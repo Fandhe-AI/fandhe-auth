@@ -12,7 +12,7 @@ use std::task::{Context, Poll, Waker};
 use fandhe_auth_core::db_contract::{
     ChangeKind, Recorded, Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
     SessionReauthentication, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
-    StoreError,
+    SessionTouchInterval, SessionTouchOutcome, StoreError,
 };
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -85,7 +85,8 @@ impl SessionStore for Model {
         &self,
         _id: &SessionId,
         _now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _interval: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 

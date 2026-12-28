@@ -4,7 +4,8 @@
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
     Rejection, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
-    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
+    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::session::{SessionExpirySeed, SessionRecoveryScopeSeed};
@@ -120,7 +121,12 @@ impl SessionStore for Fake {
         Err(StoreError::Unknown)
     }
 
-    async fn touch_session(&self, _id: &SessionId, _now_ms: i64) -> Result<(), StoreError> {
+    async fn touch_session(
+        &self,
+        _id: &SessionId,
+        _now_ms: i64,
+        _interval: SessionTouchInterval,
+    ) -> Result<SessionTouchOutcome, StoreError> {
         Err(StoreError::Unknown)
     }
 

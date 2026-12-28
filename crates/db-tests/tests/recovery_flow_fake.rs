@@ -7,7 +7,8 @@ use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
     Recorded, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection,
     SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
-    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
+    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::recovery_flow::{
@@ -492,7 +493,8 @@ impl SessionStore for Fake {
         &self,
         _: &SessionId,
         _: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
     fn revoke_session(

@@ -145,3 +145,33 @@ PostgreSQL の参照実装は「最終操作の時刻 + 行の長さ」が `bigi
 
 - 操作でないものの試験は、本番の入口の 2 つ（再認証の記録と値の入れ替え）だけに絞った。模擬を直接呼ぶだけの確認は外した。模擬は `touch_session` の呼び出しを記録し、時刻の値と呼び出し列の両方を見る。陰性対照は 2 つの入口の両方に置いた〔モック〕。
 - 検知力: 2 つの入口のそれぞれに、結果を捨てる `touch_session` の呼び出しを一時的に足すと試験が落ちることを確かめ、元に戻した。
+
+## 3/8（#1134）: 延長の条件に無操作の期限と間引きを入れた（2026-12-28）
+
+根拠は spec の `D-2026-12-22-10` の (3)(b) と `D-2026-12-28-1` の (3)(d)（後者は固定先の submodule に無い。ID で引く）。
+
+### 範囲
+
+- `SessionStore::touch_session` の 1 操作で、有効の判定・間引き・書き込みを行う。型は `SessionTouchInterval`・`SessionTouchOutcome`（名前は仮称）。
+- 参照実装（PostgreSQL）とメモリの代替に入れ、契約テストの表 `session_touch_cases`（6 件）を足した。
+- 変えていないもの: refresh の回転（#1135・#2954）、ほかの操作と一覧（#8096）、入口から設定の値を渡す結線（#1136）、件数の多い書き込みの試験（#1137）。
+
+### 参照実装の 1 文の形の理由
+
+- 更新が 0 行のときに同じ文で行を読み直す形は、行ロック待ちの間の失効を見ないので、失効の commit の後に成功を返す。そのため、間隔の外では先に行をロックしてから判定する。
+- 間隔の内は読み取りだけで返し、行を書き換えもロックもしない。
+- ロックは `FOR NO KEY UPDATE` にする（記録の表の外部キーが取るロックと衝突させない）。
+
+### 流した確かめ
+
+- `make build`・`make lint`・`make test`・`make check`・`make secret-scan`: 結果は PR 本文に書く。
+- Docker を使う `adapter-pg` の `session_touch_pg`・`session_contract_pg`・`session_pg`・`session_insert_pg`・`session_principal_pg`・`session_clock_skew_pg`: 全件合格。
+- 検知力（確かめた後に元へ戻した）: 参照実装から無操作の期限・行のロック・間引きを外すと試験が落ちる。メモリの代替から無操作の期限・間引きを外すと試験が落ちる。偽の実装の変異 9 種は `tests/session_touch_fake.rs` が持つ。
+- 版を 0.0.16 に上げた。上げる前の `cargo semver-checks`（`core`・`db-tests`）で落ちたのは、`touch_session` と `touch_session_paused` の引数の数の 2 件だけ。base は `9f84c02ee`。
+
+### 確かめていないこと・未決
+
+- `make api-diff` は `cargo-public-api` が無く流せていない。`make it-db` の全体も流していない。
+- `security-auditor` への委譲の監査は実行していない（実装の担当が自分で差分を見ただけ）。
+- `Recorded` は実装の自己申告で、組込み先の書き込み回数は契約テストでは証明できない。
+- 名前と型の形は人の確認待ち。この段で `SESS-19`・`SESS-20`・`AUDB-21` を確定にしない（`ACPT-7`）。

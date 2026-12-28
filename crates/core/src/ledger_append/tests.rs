@@ -12,7 +12,7 @@ use crate::db_contract::{
     PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation, RecoveryCodeId,
     RecoveryStart, SessionAuthentication, SessionId, SessionOriginRevocation,
     SessionReauthentication, SessionRecord, SessionRevocation, SessionScopeAssignment,
-    SigningKeyId,
+    SessionTouchInterval, SessionTouchOutcome, SigningKeyId,
 };
 use crate::db_contract::{LedgerApplicationStore, LedgerReapplyBatch, LedgerReapplyReport};
 use crate::external_login::ConnectionId;
@@ -491,7 +491,12 @@ impl SessionStore for World {
         Err(StoreError::Unknown)
     }
 
-    async fn touch_session(&self, _: &SessionId, _: i64) -> Result<(), StoreError> {
+    async fn touch_session(
+        &self,
+        _: &SessionId,
+        _: i64,
+        _: SessionTouchInterval,
+    ) -> Result<SessionTouchOutcome, StoreError> {
         self.wrote();
         Err(StoreError::Unknown)
     }

@@ -7,7 +7,8 @@ use fandhe_auth_core::db_contract::{
     PrincipalId, PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation,
     Recorded, Rejection, RevocationStore, SessionAuthentication, SessionHandle, SessionId,
     SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
-    SessionRevocation, SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
+    SessionRevocation, SessionScopeAssignment, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
@@ -351,7 +352,8 @@ impl SessionStore for Fake {
         &self,
         id: &SessionId,
         now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         let mode = self.mode;
         let mut rows = self.rows.lock().unwrap();
         let target = rows
@@ -377,7 +379,7 @@ impl SessionStore for Fake {
                 Ok(())
             }
         };
-        ready(out)
+        ready(out.map(|()| SessionTouchOutcome::Recorded))
     }
     fn revoke_sessions_by_connection(
         &self,

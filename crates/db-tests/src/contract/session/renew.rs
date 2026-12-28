@@ -8,11 +8,12 @@
 use super::SessionValueHashSource;
 use super::authenticate::presented;
 use super::{SessionRecoveryScopeSeed, assign_standard_scope, seed_recovery_scope};
+use crate::contract::session::{ONE_MINUTE_INTERVAL, touch_interval};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, PresentedSession, PrincipalId, Recorded, Rejection, SessionId, SessionLineageId,
     SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
-    SessionStore, StoreError,
+    SessionStore, SessionTouchOutcome, StoreError,
 };
 use std::fmt;
 use std::future::Future;
@@ -300,8 +301,9 @@ where
         // 4 時刻と入れ替えの時刻を全て違う値にして、欄の取り違えを見えるようにする。
         let id = expect_live(store, &old, &who, CREATED + 1, "setup").await?;
         reauth(store, &id, FIRST_AUTH).await?;
-        if store.touch_session(&id, TOUCHED).await.is_err() {
-            return Err("setup touch not ok".to_owned());
+        let interval = touch_interval(ONE_MINUTE_INTERVAL)?;
+        if store.touch_session(&id, TOUCHED, interval).await != Ok(SessionTouchOutcome::Recorded) {
+            return Err("setup touch not recorded".to_owned());
         }
         let before = states(store, &who).await?;
         let others = states(store, &other).await?;

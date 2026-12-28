@@ -13,7 +13,7 @@ use crate::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
     Rejection, SessionAuthentication, SessionHandle, SessionId, SessionOriginRevocation,
     SessionReauthentication, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
-    StoreError,
+    SessionTouchInterval, SessionTouchOutcome, StoreError,
 };
 
 pub(super) type Listed = Result<Vec<PrincipalSessionSummary>, StoreError>;
@@ -141,7 +141,8 @@ impl SessionStore for Fake {
         &self,
         _id: &SessionId,
         _now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _interval: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 

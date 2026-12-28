@@ -101,13 +101,9 @@ macro_rules! delegate_session_store {
                 let store = fandhe_auth_adapter_pg::PgSessionStore::new(self.$($pool)+.clone());
                 store.authenticate_session(presented, now_ms).await
             }
-            async fn touch_session(
-                &self,
-                id: &fandhe_auth_core::db_contract::SessionId,
-                now_ms: i64,
-            ) -> Result<(), StoreError> {
+            async fn touch_session(&self, id: &fandhe_auth_core::db_contract::SessionId, now_ms: i64, interval: fandhe_auth_core::db_contract::SessionTouchInterval) -> Result<fandhe_auth_core::db_contract::SessionTouchOutcome, StoreError> {
                 let store = fandhe_auth_adapter_pg::PgSessionStore::new(self.$($pool)+.clone());
-                store.touch_session(id, now_ms).await
+                store.touch_session(id, now_ms, interval).await
             }
             async fn revoke_session(
                 &self,

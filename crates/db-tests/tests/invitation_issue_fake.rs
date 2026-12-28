@@ -16,8 +16,8 @@ use fandhe_auth_core::db_contract::{
     PrincipalRole, PrincipalSessionSummary, PrincipalStore, Recorded, RegistrationAttempt,
     RegistrationReplay, ReinvitationRedemption, Rejection, RoleAssignment, SessionAuthentication,
     SessionId, SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
-    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, SessionValueHash,
-    StoreError,
+    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract::invitation::issue::{
     InterleavedWrite, InvitationInterleavedRevocation, InvitationInterruptedIssue,
@@ -860,7 +860,8 @@ impl SessionStore for Fake {
         &self,
         _: &SessionId,
         _: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         unknown()
     }
     fn revoke_sessions_by_connection(

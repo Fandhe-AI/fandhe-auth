@@ -20,11 +20,13 @@
 
 use super::authenticate::presented;
 use super::{SessionValueHashSource, assign_standard_scope};
+use crate::contract::session::{ONE_MINUTE_INTERVAL, touch_interval};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, OwnSessionRevocation, OwnSessionRevoked, PresentedSession, PrincipalId,
     PrincipalSessionsRevocation, Recorded, RevocationStore, SessionHandle, SessionId,
     SessionLineageId, SessionRecord, SessionRenewal, SessionRevocation, SessionStore,
+    SessionTouchOutcome,
 };
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -324,10 +326,10 @@ where
         expect_items(store, &p, Some(&b), BEFORE, &before, "items before touch").await?;
 
         for (id, at) in [(&a, TOUCHED_A), (&other, TOUCHED_OTHER)] {
-            store
-                .touch_session(id, at)
-                .await
-                .map_err(|_| "touch not ok".to_owned())?;
+            let interval = touch_interval(ONE_MINUTE_INTERVAL)?;
+            if store.touch_session(id, at, interval).await != Ok(SessionTouchOutcome::Recorded) {
+                return Err("touch not recorded".to_owned());
+            }
         }
 
         // 操作中の行と最後に操作した行が違う場合と、同じ場合の両方を見る。

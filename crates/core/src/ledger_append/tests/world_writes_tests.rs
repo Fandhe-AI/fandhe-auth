@@ -74,7 +74,7 @@ fn audb68_world_counts_every_write() {
     let renewal = Recorded::new(renewal, ChangeKind::Reauthentication);
     let _ = block_on(world.renew_session_value(&presented(), renewal));
     one_more("renew_session_value");
-    let _ = block_on(world.touch_session(&session_id(), 5));
+    let _ = block_on(world.touch_session(&session_id(), 5, touch_interval()));
     one_more("touch_session");
     let revocation = revoked(SessionRevocation::new(session_id(), 5));
     let _ = block_on(world.revoke_session(revocation));
@@ -165,4 +165,9 @@ fn orst9_a_write_outside_the_update_is_counted() {
     let result = revoking_before_the_append(&ledger, &world);
     assert_eq!(result, Err(LedgerWriteError::Ledger(StoreError::Unknown)));
     assert_eq!(world.db_calls(), 1);
+}
+
+fn touch_interval() -> crate::db_contract::SessionTouchInterval {
+    let config = crate::auth_config::AuthConfig::new();
+    crate::db_contract::SessionTouchInterval::from_config(&config).expect("default interval")
 }

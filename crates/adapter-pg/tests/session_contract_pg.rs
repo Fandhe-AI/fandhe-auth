@@ -14,7 +14,8 @@ use fandhe_auth_core::db_contract::{
     OutboxEntryId, OutboxSenderId, OwnSessionRevocation, OwnSessionRevoked, PresentedSession,
     PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RefreshJti, Rejection,
     RevocationStore, SessionId, SessionLineageId, SessionOriginRevocation, SessionRecord,
-    SessionRenewal, SessionRevocation, SessionStore, SessionValueHash, StoreError,
+    SessionRenewal, SessionRevocation, SessionStore, SessionTouchInterval, SessionTouchOutcome,
+    SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -129,7 +130,8 @@ impl SessionRecordFailure for Store {
 }
 
 const LIVE: &str = "SELECT 1 FROM auth_sessions \
-    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms";
+    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms \
+    AND $2 < last_active_at_ms + idle_timeout_ms";
 
 fn sha256(bytes: &[u8]) -> Vec<u8> {
     // SECR-23: 平文は DB へ送らず、SHA-256 だけを送る。
@@ -260,8 +262,9 @@ impl SessionStore for Store {
         &self,
         id: &SessionId,
         now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.inner.touch_session(id, now_ms)
+        interval: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
+        self.inner.touch_session(id, now_ms, interval)
     }
 
     fn revoke_session(
@@ -544,8 +547,9 @@ impl SessionPausedTouch for Store {
         &self,
         id: &SessionId,
         now_ms: i64,
+        interval: SessionTouchInterval,
         pause: &TouchPause,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         // SECR-23: 平文は DB へ送らず、SHA-256 だけを送る。
         let hash = ring::digest::digest(&ring::digest::SHA256, id.expose().as_bytes())
             .as_ref()
@@ -564,7 +568,7 @@ impl SessionPausedTouch for Store {
             if !live {
                 return Err(StoreError::Rejected(Rejection::Expired));
             }
-            self.inner.touch_session(&id, now_ms).await
+            self.inner.touch_session(&id, now_ms, interval).await
         }
     }
 }
@@ -809,6 +813,43 @@ async fn session_idle_cases_pass_on_reference_impl() {
     .await;
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (5, 0));
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 延長の有効の判定と間引きの契約ケース（SESS-19・SESS-20。TASK-224 3/8）を流す。参照実装の合格で、組込み先の合格に数えない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn session_touch_cases_pass_on_reference_impl() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(8)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_session_schema(&pool).await.expect("schema");
+    install_revocation_schema(&pool).await.expect("schema");
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::session::session_touch_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (6, 0));
 
     pool.close().await;
     running.stop().expect("stops");

@@ -97,7 +97,7 @@
 //!     fn authenticate_session(&self, _: &PresentedSession, _: i64) -> impl std::future::Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
-//!     fn touch_session(&self, _: &SessionId, _: i64) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!     fn touch_session(&self, _: &SessionId, _: i64, _: fandhe_auth_core::db_contract::SessionTouchInterval) -> impl std::future::Future<Output = Result<fandhe_auth_core::db_contract::SessionTouchOutcome, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
 //!     fn revoke_session(&self, _: Recorded<SessionRevocation>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
@@ -366,6 +366,7 @@ mod session_condition;
 pub(crate) mod session_handle;
 mod session_origin;
 mod session_record;
+mod session_touch;
 mod signing_key;
 mod store_error;
 mod token;
@@ -459,6 +460,7 @@ pub use session_condition::ActingSessionCondition;
 pub use session_handle::SessionHandle;
 pub use session_origin::{SessionOrigin, SessionOriginRevocation};
 pub use session_record::{SessionLineageId, SessionRecord, SessionRecordError, SessionValueHash};
+pub use session_touch::{SessionTouchInterval, SessionTouchOutcome};
 pub use signing_key::{NewSigningKey, SigningKeyId, SigningKeyStore};
 pub use store_error::{Rejection, StoreError};
 pub use token::{

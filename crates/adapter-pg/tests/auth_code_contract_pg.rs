@@ -14,7 +14,7 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{
     AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode,
     Recorded, Rejection, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore,
-    StoreError,
+    SessionTouchInterval, SessionTouchOutcome, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -126,8 +126,9 @@ impl SessionStore for Store {
         &self,
         id: &SessionId,
         now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.sessions.touch_session(id, now_ms)
+        interval: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
+        self.sessions.touch_session(id, now_ms, interval)
     }
 
     fn revoke_session(

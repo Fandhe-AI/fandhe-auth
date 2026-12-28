@@ -9,6 +9,10 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::SessionStore::touch_session` は、間引きの間隔 `SessionTouchInterval` を引数に取り、成功を `SessionTouchOutcome`（`Recorded`・`Thinned`）で返す。無操作の期限が切れた行も、未知の ID・失効済み・絶対期限切れと同じ `Rejected(Expired)` にする（`TASK-224` 3/8・`SESS-19`・`SESS-20`・`D-2026-12-28-1` の (3)(d)。固定先の submodule にこの決定は無い。型の名前と形は仮称で人の確認待ち）。
+  移行: 実装する型は、有効の判定（未失効・絶対期限・無操作の期限）と間引きの判定と書き込みを 1 つの原子的な操作で行う。更新が 0 行のときに行を読み直して見分けると、失効を待った後に成功を返す。呼び出し側は `SessionTouchInterval::from_config` の値を渡して自分では間引かず、`Thinned` は成功として扱う。
+- **破壊的変更**: `fandhe-auth-db-tests` の `contract::session::SessionPausedTouch::touch_session_paused` は間引きの間隔を引数に取り、`SessionTouchOutcome` を返す。表 `contract::session::session_touch_cases`（6 件）を足し、`suite::session` で流す。既存のセッションの表は、書き込む延長に `Recorded` を求める（`TASK-224` 3/8・`LIB-12`。名前は仮称で人の確認待ち）。
+  移行: 上の `touch_session` の形に合わせる。切れた行を延長する・間隔の内も書く・読んでから別の操作で書く実装は不合格になる。
 - crate 内の変更: `fandhe-auth-core` の外部ログインの接続の設定に、必須項目を足した。`authorization_endpoint`・`redirect_uri`（OIDC と OAuth 2.0）と `identity_namespace`（OAuth 2.0。名前は仮称で人の確認待ち）。2 つの URL はクエリ・フラグメント・userinfo の無い `https` だけを受ける。`identity_namespace` は 1〜128 文字の英小文字・数字・`.` `_` `-` `:` `/` で、先頭と末尾が英小文字か数字の値だけを受ける（2026-12-28 の利用者の答え。#7788 に記録）。OAuth 2.0 の根拠は、`assertion.issuer()` が `identity_namespace` と一致し、同じ流れのコード交換の印があるときだけ通る。名前空間が自社の発行者と同じ接続は登録を拒否する。接続の設定・登録の口・照合はまだ crate 内だけで、公開 API は変わらず、利用側の移行は無い。
 - **破壊的変更**: `fandhe-auth-db-tests` の外部ログイン Plugin の契約テストは、流す組を方式の割り当て表から決め、割り当てた組・ケースが結果に無ければ `PluginReport::assert_clean` が失敗する。`PluginReport::missing` と、登録する記述子と本体の版に照らす `PluginReport::assert_clean_for` を足した（`TASK-743` 8/10・`PLG-36`・`PLG-44`。名前は仮称で人の確認待ち）。
   移行: 登録の前の確認は `assert_clean_for(登録する記述子, 登録先と決めた本体の版)` に替える。本体の版に `report.core_version()` を渡さない。

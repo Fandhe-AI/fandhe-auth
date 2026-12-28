@@ -9,7 +9,8 @@ use super::{ConnectionRevokeError, revoke_established_by_connection};
 use crate::db_contract::{
     AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
     Recorded, Rejection, SessionAuthentication, SessionId, SessionOrigin, SessionOriginRevocation,
-    SessionReauthentication, SessionRevocation, SessionScopeAssignment, SessionStore, StoreError,
+    SessionReauthentication, SessionRevocation, SessionScopeAssignment, SessionStore,
+    SessionTouchInterval, SessionTouchOutcome, StoreError,
 };
 use crate::external_login::ConnectionId;
 
@@ -149,7 +150,8 @@ impl SessionStore for Fake {
         &self,
         _id: &SessionId,
         _now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _interval: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 

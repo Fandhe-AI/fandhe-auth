@@ -228,6 +228,11 @@ fn a_store_that_moves_the_time_on_reauthentication_is_detected() {
         &model, &value
     ))));
     model.take_calls();
-    assert!(block_on(model.touch_session(session.session(), LATER)).is_err());
+    assert!(block_on(model.touch_session(session.session(), LATER, touch_interval())).is_err());
     assert!(model.take_calls() == [Call::Touch], "touch is recorded");
+}
+
+fn touch_interval() -> crate::db_contract::SessionTouchInterval {
+    let config = crate::auth_config::AuthConfig::new();
+    crate::db_contract::SessionTouchInterval::from_config(&config).expect("default interval")
 }

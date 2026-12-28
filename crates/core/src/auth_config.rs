@@ -140,7 +140,7 @@ pub(crate) const DEFAULT_SESSION_ABSOLUTE_LIFETIME: Duration = Duration::from_se
 /// 無操作の期限（`SESS-19`）。行を作る関数（`SessionRecord::at_login`）も同じ定数で上限を確かめる。
 pub(crate) const DEFAULT_SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// 最後の操作の時刻の更新の間引き T_touch（`SESS-20`）。
-const DEFAULT_SESSION_TOUCH_INTERVAL: Duration = Duration::from_secs(60);
+pub(crate) const DEFAULT_SESSION_TOUCH_INTERVAL: Duration = Duration::from_secs(60);
 /// 重要な操作の再認証の窓 W（`SESS-39`・`SESS-47`）。
 pub(crate) const DEFAULT_REAUTH_WINDOW: Duration = Duration::from_secs(5 * 60);
 /// passkey の state の有効期間（`PKEY-12`）。
@@ -408,7 +408,7 @@ impl AuthConfig {
     ///
     /// - 値は行を作るときに行へ書き、判定は行の値で行う。変更は後に作るセッションだけに当たる（`SESS-24`）。
     /// - 短くしても既にあるセッションにはすぐ効かない。急ぐときは失効を使う。
-    /// - 延長（`touch_session`）はまだ無操作の期限を見ない（`TASK-224` の後続の段）。
+    /// - 延長（`touch_session`）は行の値の期限を過ぎた行を拒否する。refresh の回転とほかの操作はまだ見ない。
     #[must_use]
     pub fn with_session_idle_timeout(mut self, value: Duration) -> Self {
         self.session_idle_timeout = value;

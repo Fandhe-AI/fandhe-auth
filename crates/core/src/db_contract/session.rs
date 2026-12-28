@@ -15,7 +15,8 @@ use fandhe_auth_secret::SecretString;
 use super::SessionHandle;
 use super::{
     PrincipalId, Recorded, SessionAuthentication, SessionOriginRevocation, SessionReauthentication,
-    SessionRecord, SessionRenewal, SessionScopeAssignment, StoreError,
+    SessionRecord, SessionRenewal, SessionScopeAssignment, SessionTouchInterval,
+    SessionTouchOutcome, StoreError,
 };
 
 /// 認証セッションの内部識別子（不透明な文字列。仮称）。
@@ -230,14 +231,14 @@ impl PrincipalSessionSummary {
 /// TASK-218 1/6 で `rotate_session_with_notice` を同じ形（既定の実装は未対応の誤り）で足した。
 /// TASK-219 1/8 で `renew_session_value` を同じ形で足した。
 ///
-/// 原子的な単位: 延長は未失効のときだけの 1 つの条件付きの更新、失効も 1 更新（AUDB-21）。
+/// 原子的な単位: 延長は有効（未失効・両方の期限の内）のときだけの 1 つの操作、失効も 1 更新（AUDB-21）。
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::{
 ///     PrincipalId, PrincipalSessionSummary, Recorded, SessionAuthentication, SessionId, SessionOriginRevocation,
 ///     SessionReauthentication,
 ///     SessionRevocation, SessionScopeAssignment, SessionStore, StoreError,
-///     AuthenticatedSession, PresentedSession, SessionRecord,
+///     AuthenticatedSession, PresentedSession, SessionRecord, SessionTouchInterval, SessionTouchOutcome,
 /// };
 /// struct Unit;
 /// impl SessionStore for Unit {
@@ -258,8 +259,9 @@ impl PrincipalSessionSummary {
 ///         &self,
 ///         _id: &SessionId,
 ///         _now_ms: i64,
-///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-///         std::future::ready(Ok(()))
+///         _interval: SessionTouchInterval,
+///     ) -> impl std::future::Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
+///         std::future::ready(Err(StoreError::Unknown))
 ///     }
 ///     fn revoke_session(
 ///         &self,
@@ -453,30 +455,33 @@ pub trait SessionStore: Send + Sync {
         now_ms: i64,
     ) -> impl Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send;
 
-    /// セッションを延長する（`last_active_at` の更新。SESS-20・AUDB-21）。
+    /// セッションを延長する（`last_active_at` の更新。`SESS-19`・`SESS-20`・`AUDB-21`）。
     ///
-    /// - 条件: 1 つの条件付き更新の 1 文で、未失効かつ `now_ms < expires_at`（絶対期限）のときだけ
-    ///   `last_active_at` を更新する。値は小さくしない（`now_ms` が記録より前なら変えない）。
-    ///   読んでから書く 2 往復に割らず、行全体を書き戻さない（AUDB-2・AUDB-3・DPOL-37）。
-    /// - 不変: 絶対期限・作成時刻・`auth_time` は変えない（SESS-18）。
-    /// - 時刻: 引数の `now_ms` だけで判定し、DB・プロセスの時計を読まない（AUDB-16）。`now_ms == expires_at` は期限切れ。
-    /// - 拒否: 失効済み・期限切れ・未知の ID は区別せず同じ
-    ///   [`StoreError::Rejected`]（[`Rejection::Expired`](super::Rejection::Expired)）を返し、どの行も変えない
-    ///   （SESS-21・THRT-25）。再試行しない（AUDB-30）。成否不明は `Unknown`（AUDB-28）。
+    /// 次の順に判定する。判定と書き込みは 1 つの原子的な操作で行い、読んでから別の操作で書かず、
+    /// 行全体を書き戻さない（`AUDB-2`・`AUDB-3`・`DPOL-37`）。後から始まった失効を取りこぼした成功を返さない。
     ///
-    /// 呼び出し側の義務: 同じ `now_ms` で有効と判定した認証の後にだけ呼ぶ。間引き（`T_touch`。SESS-20）は
-    /// 呼び出し側が読んだ `last_active_at` で行い、この操作の条件は変えない。
+    /// 1. 有効でなければ拒否する。有効は、未失効、`now_ms < expires_at`、
+    ///    `now_ms < last_active_at + idle_timeout`（どちらも行の値。ちょうどは期限切れ）の全て。
+    /// 2. `now_ms < last_active_at + interval` なら何も書かず [`SessionTouchOutcome::Thinned`]。
+    ///    `now_ms` が記録より前の場合もここに入り、値は小さくならない。
+    /// 3. それ以外は `last_active_at = now_ms` だけを書いて [`SessionTouchOutcome::Recorded`]。
     ///
-    /// 無操作の期限が切れた行は、この操作（#1134）・refresh の回転（#1135。更新もしない）・ほかの操作（#8096。一覧に出さない）で
-    /// 拒否すると決まっていて、まだ入れていない。失効には条件を足さない。
+    /// - 不変: 絶対期限・作成時刻・`auth_time` は変えない（`SESS-18`）。
+    /// - 時刻: 引数の `now_ms` だけで判定し、DB・プロセスの時計を読まない（`AUDB-16`）。和を表せなければ成功にしない。
+    /// - 拒否: 未知の ID・失効済み・絶対期限切れ・無操作の期限切れは区別せず同じ
+    ///   [`StoreError::Rejected`]（[`Rejection::Expired`](super::Rejection::Expired)）で、どの行も変えない
+    ///   （`SESS-21`・`THRT-25`・`D-2026-12-28-1`）。再試行しない（`AUDB-30`）。成否不明は `Unknown`（`AUDB-28`）。
     ///
-    /// 未決（決める人は利用者。TASK-598 の計画で伺う）: 間引きの置き場（SESS-20 の置き場の追記との揃え方）。一様の拒否の種別（THRT-25 は種別を 1 つに揃えることだけを求める）は
-    /// 本書では `Expired` を仮置きするが、決まるまで実装側が従うべき必須要件にしない。
+    /// 呼び出し側の義務: 同じ `now_ms` で有効と判定した認証の後にだけ呼ぶ。`interval` は設定から作った値を渡し、
+    /// 自分では間引かない。`Thinned` は成功として扱う。
+    ///
+    /// refresh の回転（#1135・#2954）とほかの操作（#8096）は、まだ無操作の期限を見ない。失効には期限の条件を足さない。
     fn touch_session(
         &self,
         id: &SessionId,
         now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+        interval: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send;
 
     /// セッションを失効させる（AUDB-21。失効は HOST-11 の同じ単位の記録の対象）。
     ///

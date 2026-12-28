@@ -17,7 +17,7 @@ use fandhe_auth_core::db_contract::{
     RefreshRotationOutcome, Rejection, RevocationStore, SessionAuthentication, SessionHandle,
     SessionId, SessionOrigin, SessionOriginRevocation, SessionReauthentication, SessionRecord,
     SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
-    StoreError, TokenStore,
+    SessionTouchInterval, SessionTouchOutcome, StoreError, TokenStore,
 };
 
 use super::digest::{Digest, session_id_of, sha256, sha256_session, sha256_value_hash};
@@ -95,7 +95,7 @@ impl SessionRow {
 
     /// 無操作の期限内か（ちょうどは期限切れ。`SESS-19`）。和を表せなければ拒否する。
     ///
-    /// 今は認証だけが使う。延長（#1134）・refresh の回転（#1135）・ほかの操作と一覧（#8096）にも足すと決まっていて、
+    /// 今は認証と延長が使う。refresh の回転（#1135）・ほかの操作と一覧（#8096）にも足すと決まっていて、
     /// 失効には足さないので、[`Self::valid`] に混ぜない。
     fn within_idle_timeout(&self, now_ms: i64) -> bool {
         self.last_active_at_ms
@@ -254,18 +254,30 @@ impl SessionStore for MemoryStore {
         })
     }
 
-    /// 条件の確認と更新を同じロックで行い、`last_active_at` だけを書く（`AUDB-21`）。
-    async fn touch_session(&self, id: &SessionId, now_ms: i64) -> Result<(), StoreError> {
+    /// 有効と間引きの判定と更新を同じロックで行い、`last_active_at` だけを書く（`SESS-19`・`SESS-20`・`AUDB-21`）。
+    async fn touch_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+        interval: SessionTouchInterval,
+    ) -> Result<SessionTouchOutcome, StoreError> {
         self.guarded(Op::TouchSession, || {
             let key = sha256_session(id);
             let mut state = self.lock()?;
             let row = state
                 .sessions
                 .get_mut(&key)
-                .filter(|r| r.valid(now_ms))
+                .filter(|r| r.valid(now_ms) && r.within_idle_timeout(now_ms))
                 .ok_or_else(|| rejected(Rejection::Expired))?;
-            row.last_active_at_ms = row.last_active_at_ms.max(now_ms);
-            Ok(())
+            let due = row
+                .last_active_at_ms
+                .checked_add(interval.as_millis())
+                .ok_or(StoreError::Unknown)?;
+            if now_ms < due {
+                return Ok(SessionTouchOutcome::Thinned);
+            }
+            row.last_active_at_ms = now_ms;
+            Ok(SessionTouchOutcome::Recorded)
         })
     }
 

@@ -12,8 +12,8 @@ use fandhe_auth_core::db_contract::{
     PendingAuthzKey, PendingAuthzStore, PresentedInvitation, PresentedRecoveryCode, PrincipalId,
     PrincipalStore, RateLimitStore, Recorded, RecoveryCodeStore, RefreshRotation,
     RefreshRotationOutcome, RevocationStore, SessionId, SessionOriginRevocation, SessionRevocation,
-    SessionStore, SigningKeyId, SigningKeyStore, StoreError, TokenStore, WebauthnState,
-    WebauthnStateId, WebauthnStateStore,
+    SessionStore, SessionTouchInterval, SessionTouchOutcome, SigningKeyId, SigningKeyStore,
+    StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStateStore,
 };
 use fandhe_auth_core::db_contract::{
     ObtainedSid, ObtainedSub, PairwiseIdStore, PairwiseSid, PairwiseSidKey, PairwiseSub,
@@ -373,7 +373,8 @@ impl SessionStore for Unit {
         &self,
         _id: &SessionId,
         _now_ms: i64,
-    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        _interval: SessionTouchInterval,
+    ) -> impl std::future::Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
     fn revoke_session(
@@ -699,8 +700,9 @@ impl SessionPausedTouch for Unit {
         &self,
         _id: &SessionId,
         _now_ms: i64,
+        _interval: SessionTouchInterval,
         _pause: &TouchPause,
-    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+    ) -> impl std::future::Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -1571,6 +1573,13 @@ fn session_idle_table_has_five_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::session::session_idle_cases());
     assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
+}
+
+#[test]
+fn session_touch_table_has_six_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::session::session_touch_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (6, 6, 6));
 }
 
 #[test]

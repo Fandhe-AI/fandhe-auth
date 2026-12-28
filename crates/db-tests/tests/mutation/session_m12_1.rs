@@ -1,15 +1,16 @@
 //! 変異 M12-1: 延長を「行を読み、期限を延ばした行全体を書き戻す」形にした実装（TASK-598 4/4。ADB-12・AUDB-21）。
 //!
 //! 読んだ時点の失効の状態を書き戻すので、間に入った失効を消して蘇らせる。対照は 1 往復の条件付き更新。
-//! 間引き（T_touch。SESS-20）の確認もここに置く。間引きは試験の中だけの呼び出し側の判定で、間隔は試験の値であり要件の値ではない。
+//! 間引き（T_touch。SESS-20）を保存先が判定する形の確認もここに置く。
 //! 〔モック〕の確認で、AUDB-21・SESS-20 の確定にも組込み先の合格にも数えない（ACPT-7）。名前は仮称で人の確認待ち。
 //! 不合格の理由に段の名前・試行の番号だけを入れ、セッション値を出さない（SECR-23〜27）。
 
 use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
 use super::{block_on, join_all, yield_once};
+use fandhe_auth_core::auth_config::AuthConfig;
 use fandhe_auth_core::db_contract::{
     ChangeKind, Recorded, Rejection, SessionId, SessionOriginRevocation, SessionRevocation,
-    SessionStore, StoreError,
+    SessionStore, SessionTouchInterval, SessionTouchOutcome, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -21,6 +22,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -81,44 +83,34 @@ impl SimSessions {
         f(&mut self.rows.lock().unwrap())
     }
 
-    fn read_now(&self, k: &SecretString) -> Option<Snap> {
-        let rows = self.rows.lock().unwrap();
-        rows.iter()
-            .find(|r| r.key.expose() == k.expose())
-            .map(|r| r.snap)
-    }
-
-    /// 往復を使わない読み。認証で先に読んだ `last_active_at` を表す（呼び出し側の義務。SESS-20）。
-    fn observed_last_active(&self, id: &SessionId) -> Option<i64> {
-        self.read_now(&key(id)).map(|s| s.last_active)
-    }
-
     fn writes(&self) -> usize {
         self.writes.load(Ordering::SeqCst)
     }
 
-    /// 対照の延長。未失効かつ期限前のときだけ、記録を小さくせずに更新する。
-    async fn conditional_touch(&self, k: SecretString, now: i64) -> Result<(), StoreError> {
+    /// 対照の延長。有効と間引きの判定と更新を 1 往復で行う。
+    async fn conditional_touch(
+        &self,
+        k: SecretString,
+        now: i64,
+        interval: SessionTouchInterval,
+    ) -> Result<SessionTouchOutcome, StoreError> {
         let done = self
             .round_trip(move |rows| {
-                match rows
+                let r = rows
                     .iter_mut()
                     .find(|r| r.key.expose() == k.expose() && r.snap.live(now))
-                {
-                    Some(r) => {
-                        r.snap.last_active = r.snap.last_active.max(now);
-                        true
-                    }
-                    None => false,
+                    .ok_or_else(expired)?;
+                if now < r.snap.last_active + interval.as_millis() {
+                    return Ok(SessionTouchOutcome::Thinned);
                 }
+                r.snap.last_active = now;
+                Ok(SessionTouchOutcome::Recorded)
             })
             .await;
-        if done {
+        if done == Ok(SessionTouchOutcome::Recorded) {
             self.writes.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        } else {
-            Err(expired())
         }
+        done
     }
 
     /// 変異の書き込み。読んだ写しの行全体を書き戻すので、写しより後の失効を消す。
@@ -127,21 +119,25 @@ impl SimSessions {
         k: SecretString,
         snap: Option<Snap>,
         now: i64,
-    ) -> Result<(), StoreError> {
+        interval: SessionTouchInterval,
+    ) -> Result<SessionTouchOutcome, StoreError> {
         let Some(s) = snap.filter(|s| s.live(now)) else {
             return Err(expired());
         };
+        if now < s.last_active + interval.as_millis() {
+            return Ok(SessionTouchOutcome::Thinned);
+        }
         self.round_trip(move |rows| {
             if let Some(r) = rows.iter_mut().find(|r| r.key.expose() == k.expose()) {
                 r.snap = Snap {
-                    last_active: s.last_active.max(now),
+                    last_active: now,
                     ..s
                 };
             }
         })
         .await;
         self.writes.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(SessionTouchOutcome::Recorded)
     }
 }
 
@@ -207,15 +203,16 @@ impl SessionStore for SimSessions {
         &self,
         id: &SessionId,
         now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        interval: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         let k = key(id);
         async move {
             match self.mode {
-                Mode::Conditional => self.conditional_touch(k, now_ms).await,
+                Mode::Conditional => self.conditional_touch(k, now_ms, interval).await,
                 Mode::RewriteWholeRow => {
                     let k2 = key_copy(&k);
                     let snap = self.round_trip(move |rows| find(rows, &k2)).await;
-                    self.rewrite_whole_row(k, snap, now_ms).await
+                    self.rewrite_whole_row(k, snap, now_ms, interval).await
                 }
             }
         }
@@ -288,8 +285,9 @@ impl SessionPausedTouch for SimSessions {
         &self,
         id: &SessionId,
         now_ms: i64,
+        interval: SessionTouchInterval,
         pause: &TouchPause,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         let k = key(id);
         async move {
             // 判定の読み（1 往復）。変異はこの写しを持ち越す。
@@ -300,12 +298,12 @@ impl SessionPausedTouch for SimSessions {
             match self.mode {
                 Mode::Conditional => {
                     if snap.is_some_and(|s| s.live(now_ms)) {
-                        self.conditional_touch(k, now_ms).await
+                        self.conditional_touch(k, now_ms, interval).await
                     } else {
                         Err(expired())
                     }
                 }
-                Mode::RewriteWholeRow => self.rewrite_whole_row(k, snap, now_ms).await,
+                Mode::RewriteWholeRow => self.rewrite_whole_row(k, snap, now_ms, interval).await,
             }
         }
     }
@@ -417,9 +415,16 @@ fn m12_1_is_correct_without_a_race_and_summary_records_it() {
         block_on(s.seed_session_with_expiry(&id, NOW - 1_000, NOW - 1_000, EXPIRES)),
         Ok(())
     );
-    assert_eq!(block_on(s.touch_session(&id, NOW)), Ok(()));
+    let shortest = interval(1);
+    assert_eq!(
+        block_on(s.touch_session(&id, NOW, shortest)),
+        Ok(SessionTouchOutcome::Recorded)
+    );
     assert_eq!(block_on(s.revoke_session(revocation(&id))), Ok(()));
-    assert_eq!(block_on(s.touch_session(&id, NOW)), Err(expired()));
+    assert_eq!(
+        block_on(s.touch_session(&id, NOW, shortest)),
+        Err(expired())
+    );
     let mut summary = MutationSummary::default();
     summary.push(
         &M12_1,
@@ -430,10 +435,10 @@ fn m12_1_is_correct_without_a_race_and_summary_records_it() {
     assert_eq!((summary.executed(), summary.undetected()), (1, 0));
 }
 
-/// 間引きの判定。`Skipped` は書き込まない呼び出しで、成功（`Ok`）に数えない。
-enum Thinned {
-    Issued(Result<(), StoreError>),
-    Skipped,
+/// 間引きを重ねた競合の、呼び出し 1 本の結果。
+enum Done {
+    Revoke(Result<(), StoreError>),
+    Touch(Result<SessionTouchOutcome, StoreError>),
 }
 
 /// 間引きの間隔。試験の値で、要件の値ではない（T_touch の値は SESS-20 が持つ）。
@@ -442,28 +447,24 @@ const ATTEMPTS: usize = 100;
 const RACE_TOUCHES: usize = 8;
 const TAG_THIN: u8 = 0xD1;
 
-type ThinFuture<'a> = Pin<Box<dyn Future<Output = Thinned> + Send + 'a>>;
+type ThinFuture<'a> = Pin<Box<dyn Future<Output = Done> + Send + 'a>>;
 
-/// 呼び出し側の間引き。先に読んだ `last_active_at` から間隔未満なら呼ばず、そうでなければ契約の操作をそのまま呼ぶ。
-fn thinned_touch<'a, S: SessionStore>(
-    store: &'a S,
-    id: &'a SessionId,
-    now: i64,
-    observed_last_active: i64,
-) -> ThinFuture<'a> {
-    if now >= observed_last_active && now - observed_last_active < THIN_INTERVAL_MS {
-        Box::pin(async { Thinned::Skipped })
-    } else {
-        Box::pin(async move { Thinned::Issued(store.touch_session(id, now).await) })
-    }
+fn interval(millis: u64) -> SessionTouchInterval {
+    let config = AuthConfig::new().with_session_touch_interval(Duration::from_millis(millis));
+    SessionTouchInterval::from_config(&config).expect("interval")
+}
+
+fn thinned_touch<'a, S: SessionStore>(store: &'a S, id: &'a SessionId, now: i64) -> ThinFuture<'a> {
+    let interval = interval(THIN_INTERVAL_MS as u64);
+    Box::pin(async move { Done::Touch(store.touch_session(id, now, interval).await) })
 }
 
 fn thinned_revoke<'a>(store: &'a SimSessions, id: &'a SessionId) -> ThinFuture<'a> {
     let fut = store.revoke_session(revocation(id));
-    Box::pin(async move { Thinned::Issued(fut.await) })
+    Box::pin(async move { Done::Revoke(fut.await) })
 }
 
-fn is_rejected(r: &Result<(), StoreError>) -> bool {
+fn is_rejected<T>(r: &Result<T, StoreError>) -> bool {
     matches!(r, Err(StoreError::Rejected(_)))
 }
 
@@ -480,27 +481,24 @@ fn thinned_race(make: fn() -> SimSessions) -> Result<(usize, usize), String> {
             if seeded.is_err() {
                 return Err(format!("attempt {attempt}: seed failed"));
             }
-            let obs = s
-                .observed_last_active(&id)
-                .ok_or_else(|| format!("attempt {attempt}: observed missing"))?;
-            // 窓の内は呼ばず、書き込みも増えない。
+            // 窓の内は間引かれ、書き込みも増えない。
             let before = s.writes();
-            if !matches!(thinned_touch(&s, &id, NOW, obs).await, Thinned::Skipped)
-                || s.writes() != before
+            if !matches!(
+                thinned_touch(&s, &id, NOW).await,
+                Done::Touch(Ok(SessionTouchOutcome::Thinned))
+            ) || s.writes() != before
             {
-                return Err(format!("attempt {attempt}: inside window not skipped"));
+                return Err(format!("attempt {attempt}: inside window not thinned"));
             }
-            // 窓の外は契約の操作が呼ばれて成功する（陽性対照）。
+            // 窓の外は書き込む（陽性対照）。
             let outside = NOW + THIN_INTERVAL_MS;
             if !matches!(
-                thinned_touch(&s, &id, outside, obs).await,
-                Thinned::Issued(Ok(()))
-            ) {
-                return Err(format!("attempt {attempt}: outside window not issued"));
+                thinned_touch(&s, &id, outside).await,
+                Done::Touch(Ok(SessionTouchOutcome::Recorded))
+            ) || s.writes() != before + 1
+            {
+                return Err(format!("attempt {attempt}: outside window not recorded"));
             }
-            let obs = s
-                .observed_last_active(&id)
-                .ok_or_else(|| format!("attempt {attempt}: observed missing"))?;
             let (inside, far) = (outside + 1_000, outside + THIN_INTERVAL_MS);
             let revoke_first = attempt % 2 == 0;
             let mut futs: Vec<ThinFuture<'_>> = Vec::new();
@@ -509,7 +507,7 @@ fn thinned_race(make: fn() -> SimSessions) -> Result<(usize, usize), String> {
             }
             for i in 0..RACE_TOUCHES {
                 let now = if i % 2 == 0 { inside } else { far };
-                futs.push(thinned_touch(&s, &id, now, obs));
+                futs.push(thinned_touch(&s, &id, now));
             }
             if !revoke_first {
                 futs.push(thinned_revoke(&s, &id));
@@ -517,16 +515,18 @@ fn thinned_race(make: fn() -> SimSessions) -> Result<(usize, usize), String> {
             let revoke_at = if revoke_first { 0 } else { RACE_TOUCHES };
             for (i, r) in join_all(futs).await.iter().enumerate() {
                 match r {
-                    Thinned::Issued(Ok(())) if i == revoke_at => {}
-                    Thinned::Skipped if i != revoke_at => skipped += 1,
-                    Thinned::Issued(res) if i != revoke_at && (res.is_ok() || is_rejected(res)) => {
+                    Done::Revoke(Ok(())) if i == revoke_at => {}
+                    Done::Touch(Ok(SessionTouchOutcome::Thinned)) if i != revoke_at => {
+                        skipped += 1;
+                    }
+                    Done::Touch(res) if i != revoke_at && (res.is_ok() || is_rejected(res)) => {
                         issued += 1;
                     }
                     _ => return Err(format!("attempt {attempt}: racing call {i} bad result")),
                 }
             }
-            // 間引かない延長で確かめる。有効なまま残る件数 0。
-            if !is_rejected(&s.touch_session(&id, far).await) {
+            // 有効なまま残る件数 0。
+            if !is_rejected(&s.touch_session(&id, far, interval(1)).await) {
                 return Err(format!(
                     "attempt {attempt}: session still live after revoke"
                 ));
@@ -537,7 +537,7 @@ fn thinned_race(make: fn() -> SimSessions) -> Result<(usize, usize), String> {
 }
 
 #[test]
-fn thinning_does_not_change_the_conditional_update_shape() {
+fn thinning_in_store_keeps_the_conditional_update_shape() {
     let (skipped, issued) = thinned_race(conditional).expect("conditional passes with thinning");
     assert!(skipped > 0 && issued > 0);
 }

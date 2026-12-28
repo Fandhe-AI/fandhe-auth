@@ -5,7 +5,7 @@ use super::store::MemorySessionStore;
 use super::{block_on, conn};
 use fandhe_auth_core::db_contract::{
     ChangeKind, PrincipalId, Recorded, SessionId, SessionOrigin, SessionOriginRevocation,
-    SessionRevocation, SessionStore, StoreError,
+    SessionRevocation, SessionStore, SessionTouchInterval, SessionTouchOutcome, StoreError,
 };
 use fandhe_auth_db_tests::contract::session::{
     SessionLineageSeed, SessionSeed, connection_revocation_cases, lineage_revocation_cases,
@@ -122,8 +122,9 @@ impl SessionStore for Wrapped {
         &self,
         id: &SessionId,
         now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.inner.touch_session(id, now_ms)
+        interval: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
+        self.inner.touch_session(id, now_ms, interval)
     }
 
     fn revoke_session(

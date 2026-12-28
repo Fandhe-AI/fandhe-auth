@@ -145,7 +145,7 @@ fn call(f: &Fixture, op: Op) -> Result<(), StoreError> {
         Op::AuthenticateSession => {
             run(store.authenticate_session(&presented(value), LATER)).map(drop)
         }
-        Op::TouchSession => run(store.touch_session(id, LATER)),
+        Op::TouchSession => run(store.touch_session(id, LATER, touch_interval())).map(|_| ()),
         Op::RevokeSession => run(store.revoke_session(revocation())),
         Op::RevokeSessionsByConnection => {
             let origin = SessionOrigin::ExternalLogin(ConnectionId::new("conn").unwrap());
@@ -253,4 +253,11 @@ fn lib7_session_failure_touches_one_operation_until_cleared() {
             assert_eq!(call(&f, op), Ok(()), "failing {failing:?}, called {op:?}");
         }
     }
+}
+
+/// 時刻の差が小さいので、最小の間引きを渡す。
+fn touch_interval() -> fandhe_auth_core::db_contract::SessionTouchInterval {
+    let config = fandhe_auth_core::auth_config::AuthConfig::new()
+        .with_session_touch_interval(std::time::Duration::from_millis(1));
+    fandhe_auth_core::db_contract::SessionTouchInterval::from_config(&config).expect("interval")
 }

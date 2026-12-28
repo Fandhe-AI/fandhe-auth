@@ -5,7 +5,7 @@ use fandhe_auth_core::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
     Rejection, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
     SessionRecord, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
-    SessionValueHash, StoreError,
+    SessionTouchInterval, SessionTouchOutcome, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
@@ -144,7 +144,8 @@ impl SessionStore for Fake {
         &self,
         id: &SessionId,
         now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         let mut rows = self.rows.lock().unwrap();
         let out = match rows
             .iter_mut()
@@ -156,7 +157,7 @@ impl SessionStore for Fake {
             }
             None => Err(StoreError::Rejected(Rejection::Expired)),
         };
-        ready(out)
+        ready(out.map(|()| SessionTouchOutcome::Recorded))
     }
 
     fn record_session_reauthentication(

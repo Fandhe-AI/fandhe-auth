@@ -16,7 +16,7 @@ use crate::db_contract::{
     PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation, Recorded,
     RevocationStore, SessionAuthentication, SessionHandle, SessionId, SessionOriginRevocation,
     SessionReauthentication, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
-    StoreError,
+    SessionTouchInterval, SessionTouchOutcome, StoreError,
 };
 use crate::dpop::base64url;
 use crate::dpop::thumbprint::Sha256Port;
@@ -189,7 +189,8 @@ impl SessionStore for Model {
         &self,
         _: &SessionId,
         _: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }
 

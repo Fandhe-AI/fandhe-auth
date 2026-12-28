@@ -9,7 +9,7 @@ use super::block_on;
 use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
 use fandhe_auth_core::db_contract::{
     PrincipalId, Recorded, Rejection, SessionId, SessionOrigin, SessionOriginRevocation,
-    SessionRevocation, SessionStore, StoreError,
+    SessionRevocation, SessionStore, SessionTouchInterval, SessionTouchOutcome, StoreError,
 };
 use fandhe_auth_db_tests::contract::session::{
     SessionLineageSeed, SessionSeed, connection_revocation_cases, lineage_revocation_cases,
@@ -138,7 +138,8 @@ impl SessionStore for Sessions {
         &self,
         _id: &SessionId,
         _now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _interval: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 

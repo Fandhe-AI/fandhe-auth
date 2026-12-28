@@ -7,11 +7,12 @@
 //! 参照実装・偽の実装の合格は、組込み先の合格にも `SESS-13` の確定にも数えない（ACPT-7）。
 
 use super::assign_standard_scope;
+use crate::contract::session::{ONE_MINUTE_INTERVAL, touch_interval};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded, Rejection,
     SessionId, SessionLineageId, SessionReauthentication, SessionRecord, SessionStore,
-    SessionValueHash, StoreError,
+    SessionTouchOutcome, SessionValueHash, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -177,8 +178,9 @@ fn login_then_reauth<S: SessionStore + SessionValueHashSource>(store: &S) -> Cas
         let id = session_of(store, &p, &who, CREATED + 1).await?;
 
         // 4 時刻を全て違う値にして、列の取り違えと最後の操作の巻き戻しを見えるようにする。
-        if store.touch_session(&id, TOUCHED).await.is_err() {
-            return Err("touch not ok".to_owned());
+        let interval = touch_interval(ONE_MINUTE_INTERVAL)?;
+        if store.touch_session(&id, TOUCHED, interval).await != Ok(SessionTouchOutcome::Recorded) {
+            return Err("touch not recorded".to_owned());
         }
         let touched = [CREATED, CREATED, TOUCHED, EXPIRES];
         expect_only(store, &who, TOUCHED, touched, "after touch").await?;

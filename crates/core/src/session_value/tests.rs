@@ -209,7 +209,8 @@ mod create {
         AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
         Recorded, Rejection, SessionAuthentication, SessionId, SessionLineageId,
         SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRevocation,
-        SessionScopeAssignment, SessionStore, StoreError,
+        SessionScopeAssignment, SessionStore, SessionTouchInterval, SessionTouchOutcome,
+        StoreError,
     };
     use crate::ports::fixed::FixedRng;
     use crate::session_value::lifetime::SessionAbsoluteLifetime;
@@ -262,7 +263,8 @@ mod create {
             &self,
             _: &SessionId,
             _: i64,
-        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            _: SessionTouchInterval,
+        ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
             std::future::ready(Err(StoreError::Unknown))
         }
         fn revoke_session(
@@ -433,7 +435,7 @@ mod authenticate {
         AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
         Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
         SessionReauthentication, SessionRecord, SessionRevocation, SessionScopeAssignment,
-        SessionStore, StoreError,
+        SessionStore, SessionTouchInterval, SessionTouchOutcome, StoreError,
     };
     use crate::ports::fixed::FixedRng;
     use crate::session_cookie::{SameSite, SessionCookieAttributes};
@@ -500,7 +502,8 @@ mod authenticate {
             &self,
             _: &SessionId,
             _: i64,
-        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            _: SessionTouchInterval,
+        ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
             std::future::ready(Err(StoreError::Unknown))
         }
         fn revoke_session(
@@ -733,7 +736,7 @@ mod reauthenticate {
         AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
         Recorded, Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
         SessionReauthentication, SessionRecord, SessionRevocation, SessionScopeAssignment,
-        SessionStore, StoreError,
+        SessionStore, SessionTouchInterval, SessionTouchOutcome, StoreError,
     };
     use crate::session_value::{SessionReauthError, record_passkey_reauthentication};
 
@@ -789,7 +792,8 @@ mod reauthenticate {
             &self,
             _: &SessionId,
             _: i64,
-        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            _: SessionTouchInterval,
+        ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
             self.other()
         }
         fn revoke_session(

@@ -7,13 +7,14 @@ use std::hash::{BuildHasher, Hasher};
 use fandhe_auth_adapter_pg::{PgSessionStore, install_session_schema};
 use fandhe_auth_core::db_contract::{
     ChangeKind, Recorded, Rejection, SessionId, SessionRevocation, SessionScopeAssignment,
-    SessionStore, StoreError,
+    SessionStore, SessionTouchOutcome, StoreError,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
-const EXPIRED: Result<(), StoreError> = Err(StoreError::Rejected(Rejection::Expired));
+const EXPIRED: Result<SessionTouchOutcome, StoreError> =
+    Err(StoreError::Rejected(Rejection::Expired));
 const REVOKED: Result<(), StoreError> = Err(StoreError::Rejected(Rejection::AlreadyConsumed));
 
 fn rand_id() -> String {
@@ -129,22 +130,40 @@ async fn session_touch_and_revoke() {
     assert_eq!(leaked, 0);
 
     // (b) 延長は last_active だけを変え、絶対期限・作成時刻・auth_time は動かない。
-    assert_eq!(store.touch_session(&id, 500).await, Ok(()));
+    assert_eq!(
+        store.touch_session(&id, 500, touch_interval()).await,
+        Ok(SessionTouchOutcome::Recorded)
+    );
     assert_eq!(row(&pool, &s).await, (100, 90, 1_000, 500, None));
 
-    // (c) 記録より前の now は成功しても値を小さくしない。
-    assert_eq!(store.touch_session(&id, 200).await, Ok(()));
+    // (c) 記録より前の now は間引きの成功で、値を小さくしない。
+    assert_eq!(
+        store.touch_session(&id, 200, touch_interval()).await,
+        Ok(SessionTouchOutcome::Thinned)
+    );
     assert_eq!(row(&pool, &s).await.3, 500);
 
     // (d) 期限の境界: expires-1 は成功、expires 以降は拒否で行は変わらない。
-    assert_eq!(store.touch_session(&id, 999).await, Ok(()));
-    assert_eq!(store.touch_session(&id, 1_000).await, EXPIRED);
-    assert_eq!(store.touch_session(&id, 1_001).await, EXPIRED);
+    assert_eq!(
+        store.touch_session(&id, 999, touch_interval()).await,
+        Ok(SessionTouchOutcome::Recorded)
+    );
+    assert_eq!(
+        store.touch_session(&id, 1_000, touch_interval()).await,
+        EXPIRED
+    );
+    assert_eq!(
+        store.touch_session(&id, 1_001, touch_interval()).await,
+        EXPIRED
+    );
     assert_eq!(row(&pool, &s).await, (100, 90, 1_000, 999, None));
 
     // (e) 未知の ID は期限切れと同じ拒否。
     let unknown = SessionId::new(rand_id()).expect("id");
-    assert_eq!(store.touch_session(&unknown, 10).await, EXPIRED);
+    assert_eq!(
+        store.touch_session(&unknown, 10, touch_interval()).await,
+        EXPIRED
+    );
     assert_eq!(
         store.revoke_session(revocation(&unknown, 10)).await,
         REVOKED
@@ -183,7 +202,10 @@ async fn session_touch_and_revoke() {
     assert_eq!(records(&pool).await, 2);
 
     // (h) 失効の後の延長は拒否で last_active は変わらない。
-    assert_eq!(store.touch_session(&id, 700).await, EXPIRED);
+    assert_eq!(
+        store.touch_session(&id, 700, touch_interval()).await,
+        EXPIRED
+    );
     assert_eq!(row(&pool, &s).await.3, 999);
 
     // (g) 記録を書けないときは操作ごと失敗し、状態を残さない（HOST-12）。
@@ -213,4 +235,11 @@ async fn session_touch_and_revoke() {
     assert_eq!(row(&pool, &s2).await.4, Some(800));
 
     drop(running);
+}
+
+/// 時刻の差が小さいので、最小の間引きを渡す。
+fn touch_interval() -> fandhe_auth_core::db_contract::SessionTouchInterval {
+    let config = fandhe_auth_core::auth_config::AuthConfig::new()
+        .with_session_touch_interval(std::time::Duration::from_millis(1));
+    fandhe_auth_core::db_contract::SessionTouchInterval::from_config(&config).expect("interval")
 }

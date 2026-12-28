@@ -4,7 +4,8 @@
 
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, Recorded, Rejection, SessionId,
-    SessionOriginRevocation, SessionRevocation, SessionStore, StoreError,
+    SessionOriginRevocation, SessionRevocation, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, StoreError,
 };
 use fandhe_auth_db_tests::contract::{self, session::SessionPresentedSeed};
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
@@ -150,13 +151,14 @@ impl SessionStore for Fake {
         &self,
         id: &SessionId,
         now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         let mut rows = self.rows.lock().expect("lock");
         let r = match rows.iter_mut().find(|r| r.id.expose() == id.expose()) {
             Some(row) if row.revoked.is_none() && now_ms < row.expires => Ok(()),
             _ => Err(StoreError::Rejected(Rejection::Expired)),
         };
-        std::future::ready(r)
+        std::future::ready(r.map(|()| SessionTouchOutcome::Recorded))
     }
 
     fn revoke_session(

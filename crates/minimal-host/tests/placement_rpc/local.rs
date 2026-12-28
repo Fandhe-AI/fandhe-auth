@@ -172,7 +172,12 @@ impl<S: SessionStore> SessionStore for Traced<S> {
         self.note("authenticate_session", r, found)
     }
 
-    async fn touch_session(&self, _: &SessionId, _: i64) -> Result<(), StoreError> {
+    async fn touch_session(
+        &self,
+        _: &SessionId,
+        _: i64,
+        _: SessionTouchInterval,
+    ) -> Result<SessionTouchOutcome, StoreError> {
         self.unsent("touch_session")
     }
 

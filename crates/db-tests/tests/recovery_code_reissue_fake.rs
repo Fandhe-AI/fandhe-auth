@@ -6,8 +6,8 @@ use fandhe_auth_core::db_contract::{
     PrincipalId, PrincipalSessionSummary, Recorded, RecoveryCodeId, RecoveryCodeReissue,
     RecoveryCodeRevocation, RecoveryCodeStore, Rejection, SessionAuthentication, SessionId,
     SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
-    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, SessionValueHash,
-    StoreError,
+    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
@@ -459,7 +459,8 @@ impl SessionStore for Fake {
         &self,
         _: &SessionId,
         _: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         unused()
     }
 

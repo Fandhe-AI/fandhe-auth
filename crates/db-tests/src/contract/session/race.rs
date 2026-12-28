@@ -4,15 +4,17 @@
 //!
 //! - 「認証」の操作（`authenticate_session`）は契約にあるが、この試験では使わない（確認は `revoked_authentication_cases`。TASK-625 4/6）。有効かどうかは `touch_session` の成功で代理する
 //!   （SESS-20 は失効後に更新が成功する件数 0 を AUDB-21 に預けている）。セッション値による認証そのものはここでは未確認。
-//! - 拒否の種別は問わず `Rejected(_)` を拒否に数える（種別は未決。THRT-25）。`Unknown`・`Retryable` は不合格（AUDB-28・AUDB-30）。
+//! - 拒否の種別は問わず `Rejected(_)` を拒否に数える（種別は `session_touch_cases` が見る）。`Unknown`・`Retryable` は不合格（AUDB-28・AUDB-30）。
 //! - 失敗の理由は段の名前・試行の番号・件数だけで、セッション値を出さない（SECR-23〜27）。
-//! - 名前・定数は仮称で人の確認待ち。無操作の期限（SESS-19）の延長の条件は未実装で見ない（#1134）。
+//! - 名前・定数は仮称で人の確認待ち。無操作の期限（SESS-19）と間引き（SESS-20）は `session_touch_cases` が見る。
 
 use crate::contract::pause::PauseGate;
+use crate::contract::session::{SHORTEST_INTERVAL, touch_interval};
 use crate::contract::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Recorded, SessionId, SessionRevocation, SessionStore, StoreError,
+    ChangeKind, Recorded, SessionId, SessionRevocation, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, StoreError,
 };
 use std::future::Future;
 use std::sync::Mutex;
@@ -24,6 +26,7 @@ const PARALLEL: usize = 8;
 /// 失効と同時に出す延長の本数。
 const RACE_TOUCHES: usize = 8;
 /// 固定の時刻（AUDB-16。時計は読まない）。
+/// 陽性対照は 1 ms 前に延長し、競合の延長が間引かれず書き込みになるようにする。
 const NOW: i64 = 1_700_000_000_000;
 /// 十分先の絶対期限。
 const EXPIRES: i64 = NOW + 3_600_000;
@@ -49,7 +52,7 @@ pub trait SessionExpirySeed: Send + Sync {
 
 /// 止められる延長の試験専用の口（仮称・人の確認待ち。契約の操作ではない）。
 ///
-/// 延長の条件（未失効かつ `now_ms` が絶対期限より前）を 1 回読み、結果によらず [`TouchPause::arrive`] を呼ぶ。
+/// 延長の有効の条件（未失効かつ両方の期限の内）を 1 回読み、結果によらず [`TouchPause::arrive`] を呼ぶ。
 /// [`TouchPause::released`] が済むまで待ち、その後に契約の操作 `touch_session` と同じ 1 回の条件付き更新で延長する。
 /// 読みと更新を 1 つのトランザクション・ロックで包まず、待つ間に接続を握らない。
 /// 読みで対象外なら、待った後に `Rejected` を返してよい。既定の実装は置かない（HOST-23）。
@@ -59,8 +62,9 @@ pub trait SessionPausedTouch: Send + Sync {
         &self,
         id: &SessionId,
         now_ms: i64,
+        interval: SessionTouchInterval,
         pause: &TouchPause,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send;
 }
 
 /// 止めの合図（仮称）。
@@ -143,9 +147,9 @@ enum Verdict {
     Other,
 }
 
-fn verdict(r: &Result<(), StoreError>) -> Verdict {
+fn verdict<T>(r: &Result<T, StoreError>) -> Verdict {
     match r {
-        Ok(()) => Verdict::Ok,
+        Ok(_) => Verdict::Ok,
         Err(StoreError::Rejected(_)) => Verdict::Rejected,
         Err(_) => Verdict::Other,
     }
@@ -165,9 +169,12 @@ async fn seed_and_control<S: SessionStore + SessionExpirySeed>(
     {
         return Err(format!("attempt {attempt}: seed failed"));
     }
-    if verdict(&store.touch_session(&id, NOW).await) != Verdict::Ok {
+    let control = store
+        .touch_session(&id, NOW - 1, touch_interval(SHORTEST_INTERVAL)?)
+        .await;
+    if control != Ok(SessionTouchOutcome::Recorded) {
         return Err(format!(
-            "attempt {attempt}: control touch before revoke not ok"
+            "attempt {attempt}: control touch before revoke not recorded"
         ));
     }
     Ok(id)
@@ -179,6 +186,7 @@ fn concurrent_revoke_and_touch<S: SessionStore + SessionExpirySeed + SessionPaus
     store: &S,
 ) -> CaseFuture<'_> {
     Box::pin(async move {
+        let interval = touch_interval(SHORTEST_INTERVAL)?;
         for attempt in 0..ATTEMPTS {
             let id = seed_and_control(store, TAG_RACE, attempt).await?;
 
@@ -189,7 +197,8 @@ fn concurrent_revoke_and_touch<S: SessionStore + SessionExpirySeed + SessionPaus
                 futs.push(Box::pin(store.revoke_session(revocation(&id))));
             }
             for _ in 0..RACE_TOUCHES {
-                futs.push(Box::pin(store.touch_session(&id, NOW)));
+                let touch = store.touch_session(&id, NOW, interval);
+                futs.push(Box::pin(async move { touch.await.map(|_| ()) }));
             }
             if !revoke_first {
                 futs.push(Box::pin(store.revoke_session(revocation(&id))));
@@ -208,7 +217,7 @@ fn concurrent_revoke_and_touch<S: SessionStore + SessionExpirySeed + SessionPaus
                 }
             }
 
-            if verdict(&store.touch_session(&id, NOW).await) != Verdict::Rejected {
+            if verdict(&store.touch_session(&id, NOW, interval).await) != Verdict::Rejected {
                 return Err(format!(
                     "attempt {attempt}: session still live after revoke"
                 ));
@@ -224,15 +233,19 @@ fn paused_touch_then_revoke<S: SessionStore + SessionExpirySeed + SessionPausedT
     store: &S,
 ) -> CaseFuture<'_> {
     Box::pin(async move {
+        let interval = touch_interval(SHORTEST_INTERVAL)?;
         for attempt in 0..ATTEMPTS {
             let id = seed_and_control(store, TAG_PAUSED, attempt).await?;
             let pause = TouchPause::new();
-            let touch_result: Mutex<Option<Result<(), StoreError>>> = Mutex::new(None);
+            let touch_result: Mutex<Option<Result<SessionTouchOutcome, StoreError>>> =
+                Mutex::new(None);
             let failure: Mutex<Option<String>> = Mutex::new(None);
             let (id_ref, pause_ref, touch_ref, fail_ref) = (&id, &pause, &touch_result, &failure);
 
             let touch: StoreFuture<'_> = Box::pin(async move {
-                let r = store.touch_session_paused(id_ref, NOW, pause_ref).await;
+                let r = store
+                    .touch_session_paused(id_ref, NOW, interval, pause_ref)
+                    .await;
                 pause_ref.finish();
                 *touch_ref.lock().expect("touch result") = Some(r);
                 Ok(())
@@ -260,7 +273,7 @@ fn paused_touch_then_revoke<S: SessionStore + SessionExpirySeed + SessionPausedT
             if paused.as_ref().map(verdict) != Some(Verdict::Rejected) {
                 return Err(format!("attempt {attempt}: paused touch not rejected"));
             }
-            if verdict(&store.touch_session(&id, NOW).await) != Verdict::Rejected {
+            if verdict(&store.touch_session(&id, NOW, interval).await) != Verdict::Rejected {
                 return Err(format!(
                     "attempt {attempt}: session live after paused touch"
                 ));
@@ -277,13 +290,17 @@ fn requests_after_revoke_commit<S: SessionStore + SessionExpirySeed + SessionPau
     store: &S,
 ) -> CaseFuture<'_> {
     Box::pin(async move {
+        let interval = touch_interval(SHORTEST_INTERVAL)?;
         for attempt in 0..ATTEMPTS {
             let id = seed_and_control(store, TAG_AFTER, attempt).await?;
             if verdict(&store.revoke_session(revocation(&id)).await) != Verdict::Ok {
                 return Err(format!("attempt {attempt}: revoke not ok"));
             }
             let futs: Vec<StoreFuture<'_>> = (0..PARALLEL)
-                .map(|_| -> StoreFuture<'_> { Box::pin(store.touch_session(&id, NOW)) })
+                .map(|_| -> StoreFuture<'_> {
+                    let touch = store.touch_session(&id, NOW, interval);
+                    Box::pin(async move { touch.await.map(|_| ()) })
+                })
                 .collect();
             let results = join_all(futs).await;
             let rejected = results

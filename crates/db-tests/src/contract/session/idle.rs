@@ -7,10 +7,11 @@
 //! 参照実装・偽の実装の合格は、組込み先の合格にも `SESS-19` の確定にも数えない（ACPT-7）。
 
 use super::{SessionValueHashSource, assign_standard_scope};
+use crate::contract::session::{ONE_MINUTE_INTERVAL, touch_interval};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, PresentedSession, PrincipalId, Recorded, SessionId, SessionLineageId,
-    SessionRecord, SessionRenewal, SessionStore,
+    SessionRecord, SessionRenewal, SessionStore, SessionTouchOutcome,
 };
 use fandhe_auth_secret::SecretString;
 use std::time::Duration;
@@ -137,10 +138,11 @@ fn touch_moves_deadline<S: SessionStore + SessionValueHashSource>(store: &S) -> 
         let id = expect(store, "before touch", &p, touched_at, true)
             .await?
             .ok_or("session")?;
-        store
-            .touch_session(&id, touched_at)
-            .await
-            .map_err(|_| "touch not ok".to_owned())?;
+        let interval = touch_interval(ONE_MINUTE_INTERVAL)?;
+        let touched = store.touch_session(&id, touched_at, interval).await;
+        if touched != Ok(SessionTouchOutcome::Recorded) {
+            return Err("touch not recorded".to_owned());
+        }
         expect_boundary(store, "after touch", &p, touched_at + 60 * MINUTE_MS).await
     })
 }

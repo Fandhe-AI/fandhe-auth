@@ -153,7 +153,12 @@ async fn authenticate_session_in_one_statement() {
     assert_eq!(snapshot(&pool).await, before);
 
     // 返した SessionId は他の操作で使える。失効後は None。
-    assert_eq!(sessions.touch_session(a.session(), 300).await, Ok(()));
+    assert_eq!(
+        sessions
+            .touch_session(a.session(), 300, touch_interval())
+            .await,
+        Ok(fandhe_auth_core::db_contract::SessionTouchOutcome::Recorded)
+    );
     sessions
         .revoke_session(Recorded::new(
             SessionRevocation::new(a.session().clone(), 400),
@@ -186,4 +191,11 @@ async fn authenticate_session_in_one_statement() {
         assert_eq!(leaked, 0);
     }
     drop(running);
+}
+
+/// 時刻の差が小さいので、最小の間引きを渡す。
+fn touch_interval() -> fandhe_auth_core::db_contract::SessionTouchInterval {
+    let config = fandhe_auth_core::auth_config::AuthConfig::new()
+        .with_session_touch_interval(std::time::Duration::from_millis(1));
+    fandhe_auth_core::db_contract::SessionTouchInterval::from_config(&config).expect("interval")
 }

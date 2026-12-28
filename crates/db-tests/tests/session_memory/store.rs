@@ -7,7 +7,8 @@
 
 use fandhe_auth_core::db_contract::{
     ChangeKind, PrincipalId, Recorded, Rejection, SessionId, SessionOrigin,
-    SessionOriginRevocation, SessionRevocation, SessionStore, StoreError,
+    SessionOriginRevocation, SessionRevocation, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, StoreError,
 };
 use fandhe_auth_db_tests::contract::session::{
     SessionLineageSeed, SessionRevocationEffects, SessionRevocationReadBack, SessionSeed,
@@ -168,7 +169,8 @@ impl SessionStore for MemorySessionStore {
         &self,
         _id: &SessionId,
         _now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _interval: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 

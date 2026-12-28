@@ -10,7 +10,8 @@ use super::{block_on, yield_once};
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue,
     ChangeKind, IssuedTokenSet, NewAuthCode, NewRefresh, Recorded, RefreshJti, Rejection,
-    SessionId, SessionOriginRevocation, SessionRevocation, SessionStore, StoreError,
+    SessionId, SessionOriginRevocation, SessionRevocation, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     auth_code::{
@@ -363,7 +364,8 @@ impl SessionStore for Sim {
         &self,
         _id: &SessionId,
         _now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _interval: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 
