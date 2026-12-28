@@ -394,7 +394,8 @@ async fn concurrent_reapply_records_each_number_once() {
     }
 }
 
-/// 効果の行と番号の行への書き込みを数える、試験専用の表と trigger。表の名前と操作だけを残し、ID は入れない。
+/// 書き込みを数える、試験専用の表と trigger。表の名前と操作だけを残し、ID は入れない。
+/// 効果の表と適用済みの記録の表は追加・更新・削除を数える。番号の行は追加・削除と、番号が減った更新だけを数える。
 const COUNT_WRITES: [&str; 11] = [
     "CREATE TABLE public.ledger_write_log (relation text NOT NULL, op text NOT NULL)",
     "CREATE FUNCTION public.ledger_count_write() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN \
@@ -468,7 +469,7 @@ async fn audb68_repeated_and_concurrent_reapply_writes_each_effect_once() {
         assert!(once.contains(relation), "{relation}: {once}");
     }
 
-    // 2 回続けて。古い前半だけの並びも、行を 1 つも書かない。
+    // 2 回続けて。古い前半だけの並びも、数える対象の書き込みは 0。
     let rows = state_rows(&db).await;
     exec(&db, CLEAR_WRITES).await;
     for (again, name) in [(&whole, "again"), (&head, "older half")] {
@@ -477,7 +478,7 @@ async fn audb68_repeated_and_concurrent_reapply_writes_each_effect_once() {
         assert_eq!(text(&db, WRITES).await, "", "{name}");
         assert_eq!(applied(&store).await, 10, "{name}");
     }
-    // 適用済みの DB への同時の再適用も書かない。
+    // 適用済みの DB への同時の再適用も、数える対象の書き込みは 0。
     reapply_overlapped(&env.admin, "once", &opts, &db, &whole, &whole).await;
     assert_eq!(text(&db, WRITES).await, "", "concurrent on applied");
     assert!(expected == text(&db, SNAPSHOT).await, "state differs");
