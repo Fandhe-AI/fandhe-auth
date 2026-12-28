@@ -98,7 +98,7 @@ DB の側に番号を 2 つ持つ（`AUDB-70`）。適用済みの番号は DB �
 - `LedgerApplicationStore::confirmed_ledger_seq`: 読み取り。未確認は `None`。
 - `LedgerApplicationStore::advance_confirmed_ledger_seq(last)`: `last` は呼び出し元が台帳から読んだ最後の番号。適用済みの番号を続けて済んでいる所まで進め、`last` と等しいときだけ確かめた番号を進める。戻り値は `LedgerSeqMatch`（今回一致した `Matched` か、`Unmatched` と操作の後の確かめた番号）。
 - PostgreSQL の参照実装は `ledger_application_state.confirmed_seq`（0 は未確認）と、確かめた番号が適用済みの番号を越えない制約。
-- 契約テストは `ledger_application::cases` に `AUDB-70/confirm-when-equal`・`confirm-refuses-difference`・`apply-keeps-confirmed` を足して 12 件。偽の実装の壊した形を 8 つ足した。
+- 契約テストは `ledger_application::cases` に `AUDB-70/confirm-when-equal`・`confirm-refuses-difference`・`apply-keeps-confirmed` を足して 12 件。偽の実装の壊した形を 9 つ足した。
 
 見ない範囲: 台帳の読み取りから判定までの流れ・発行の停止・処理中の猶予（#1560）。この段は発行や認可の経路につながらない。並行・逆順の一式（#1563。PostgreSQL の試験は印の適用との並行の基本の形だけ）。実際の DB の復元は流していない。
 
@@ -124,3 +124,30 @@ DB の側に番号を 2 つ持つ（`AUDB-70`）。適用済みの番号は DB �
 - 並行・逆順の一式（#1563）、印を追記する入口の公開（#8146）。
 - この記録は `AUDB-70`・`ORST-21` の充足や確定を示さない（`ACPT-7`・`CG-2`）。
 
+
+### AI の監査の指摘と直し（PR #8171）
+
+高 0・中 1・低 3。直した内容は次のとおり。人のレビューではない（`CG-2`）。
+
+- 中: 記録を添えた通常の操作が確かめた番号も進める実装を、契約の文も試験も止めていなかった。契約の文に「進めるのは `advance_confirmed_ledger_seq` だけ」を足し、PostgreSQL の試験 `removal_and_recovery_keep_the_confirmed_number` を足し、契約テストの表 `ledger_backed::cases` を足した（下の節。#8174）。
+- 低: 渡す番号の読み方（呼ぶたびに読み直す・`Matched` の意味・台帳が空の扱い）と、番号の一致は中身の一致を示さない限界を、契約の文に足した。
+- 低: 確かめる操作が未適用の記録を越えて適用済みの番号を進める形を直接見ていなかった。`confirm-refuses-difference` に確認を足し、偽の実装の壊した形を足した。
+
+再監査は高 0・中 1・低 2（AI の監査）。中は上の義務を契約テストで見ていなかった点で、下の表を足した。低は、呼び直しの理由の 1 行と、この節と `CHANGELOG.md` を実態に合わせる点。
+
+### 契約テストの表 `ledger_backed`（#8174）
+
+- 入口は `suite::ledger_backed`。境界は `TombstoneLedger`・`LedgerApplicationStore`・`RevocationStore`・`RecoveryFlowStore`・`RecoveryFlowSeed`。新しい準備・読み返しの trait は足していない。既存の入口の境界は変えていない。
+- 6 件: passkey の削除と復旧の完了のそれぞれで、確かめた番号が変わらない（`AUDB-70/…-keeps-confirmed`）・適用済みの番号が続けて済んでいる所まで進む（`AUDB-68/…-advances-applied`）・拒否した操作で両方の番号が変わらない（`AUDB-68/refused-…-keeps-numbers`。復旧の側の拒否の条件は `ORST-16`）。
+- 確かめた番号の出発点は、表を流す前の値（ケースごとに新しい保存先なら未確認）と、確かめた直後の値。保存先を使い回すと未確認の出発点は流れない。
+- 固定している条件: 本人 1 人に passkey 2 件、削除は残すセッションなしで 1 件、復旧は全件の記録、直列、失敗の注入なし、記録は台帳から読み戻したもの。
+- 落とさない形: 続けて済んでいる所まで進める・欠番を越えない実装、番号を持つ行や表の形が違う実装、通常でない ID を追記の前に拒む台帳（台帳に載る ID は NUL を含めない）。
+- 見ないもの: 番号を 2 つ以上飛ばして採る台帳で番号を進めない実装、並行、途中の失敗と成否不明、失効済みの passkey の削除。
+- 偽の実装の壊した形 10 個は、狙った 1 件だけで不合格になる。PostgreSQL の参照実装はケースごとに別のデータベースで 6 件とも通り、番号を進める SQL が確かめた番号も進める形に一時的に壊すと `keeps-confirmed` の 2 件が不合格になった（〔仮想〕。`ACPT-7`）。
+
+### #1560 へ引き継ぐ点
+
+- `Matched` だけで発行を再開しない。
+- 一度見つけた差は、判定か運用担当の記録が済むまで残す。処理中の差が DB の確定だけで一致した場合は戻してよい（`ORST-13`）。
+- 台帳の最後の番号が、適用済みの番号か確かめた番号より小さいときは、台帳の側の異常として止める。
+- `Err`・`Unmatched`・台帳が空のときに、比較を飛ばして進まない。

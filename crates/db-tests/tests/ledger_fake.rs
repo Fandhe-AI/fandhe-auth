@@ -3,12 +3,16 @@
 //! 保存先の候補の差し替え（TASK-617 1/8）も確かめる。壊した形の一式と変異の枠への登録は TASK-617 の後の段。
 
 use fandhe_auth_core::db_contract::{
-    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget, LedgerWriterId,
-    NewLedgerEntry, StoreError, TombstoneLedger,
+    AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice, LedgerActor,
+    LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerReapplyBatch, LedgerReapplyReport,
+    LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget, LedgerWriterId, NewLedgerEntry,
+    OutboxEntryId, OutboxSenderId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
+    RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection, RevocationStore,
+    SessionRevocation, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
+use fandhe_auth_db_tests::contract::recovery_flow::{RecoveryFlowSeed, RecoverySeedPlan};
 use fandhe_auth_db_tests::suite::{self, LedgerCandidateReport, Report};
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -129,6 +133,28 @@ enum Mode {
     MarkConfirms,
     /// 再適用で確かめた番号も進める。
     ReapplyConfirms,
+    /// 比べた後に、適用済みの番号を記録済みの最大へ進める（未適用の記録を越える）。
+    ConfirmJumpsToMax,
+    /// 記録を添えた削除が確かめた番号も進める。
+    RemovalConfirms,
+    /// 記録を添えた復旧の完了が確かめた番号も進める。
+    RecoveryConfirms,
+    /// 削除が、未確認のときだけ確かめた番号も進める。
+    RemovalConfirmsFromNone,
+    /// 削除が、確認済みのときだけ確かめた番号も進める。
+    RemovalConfirmsFromSome,
+    /// 復旧の完了が、未確認のときだけ確かめた番号も進める。
+    RecoveryConfirmsFromNone,
+    /// 復旧の完了が、確認済みのときだけ確かめた番号も進める。
+    RecoveryConfirmsFromSome,
+    /// 記録を添えた削除が適用済みの番号を進めない。
+    RemovalSkipsApplied,
+    /// 記録を添えた復旧の完了が適用済みの番号を進めない。
+    RecoverySkipsApplied,
+    /// 拒否した削除が適用済みの番号を進める。
+    RefusedRemovalMoves,
+    /// 拒否した復旧の完了が適用済みの番号を進める。
+    RefusedRecoveryMoves,
 }
 
 #[derive(Default)]
@@ -140,6 +166,8 @@ struct State {
     /// 適用した番号と書き手の ID。
     done: BTreeMap<i64, Option<LedgerWriterId>>,
     connections: BTreeMap<String, (bool, i64)>,
+    /// 本人ごとの passkey（`true` は失効）。
+    credentials: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, bool>>,
 }
 
 impl State {
@@ -157,6 +185,41 @@ impl State {
             _ => self.confirmed,
         };
         LedgerSeq::new(value)
+    }
+
+    /// 通常の操作の記録を適用済みにする。
+    fn mark_done(&mut self, records: &[LedgerRecord]) {
+        for record in records {
+            self.done
+                .entry(record.seq().get())
+                .or_insert(record.writer());
+        }
+        self.follow();
+    }
+
+    /// 成功した通常の操作の後の番号。`removal` は削除か復旧の完了か。
+    fn after_operation(&mut self, mode: Mode, records: &[LedgerRecord], removal: bool) {
+        let skips = match mode {
+            Mode::RemovalSkipsApplied => removal,
+            Mode::RecoverySkipsApplied => !removal,
+            _ => false,
+        };
+        if !skips {
+            self.mark_done(records);
+        }
+        let none = self.confirmed == 0;
+        let confirms = match mode {
+            Mode::RemovalConfirms => removal,
+            Mode::RecoveryConfirms => !removal,
+            Mode::RemovalConfirmsFromNone => removal && none,
+            Mode::RemovalConfirmsFromSome => removal && !none,
+            Mode::RecoveryConfirmsFromNone => !removal && none,
+            Mode::RecoveryConfirmsFromSome => !removal && !none,
+            _ => false,
+        };
+        if confirms {
+            self.confirmed = self.applied;
+        }
     }
 
     fn disable_all(&mut self) {
@@ -374,6 +437,10 @@ impl LedgerApplicationStore for Fake {
             Mode::MatchedByConfirmed => last == state.confirmed,
             _ => last == state.applied,
         };
+        if self.0 == Mode::ConfirmJumpsToMax {
+            let max = state.done.keys().next_back().copied().unwrap_or(0);
+            state.applied = state.applied.max(max);
+        }
         Ok(if matched {
             LedgerSeqMatch::Matched
         } else {
@@ -510,6 +577,124 @@ impl LedgerApplicationStore for Fake {
         let applied = LedgerSeq::new(state.applied);
         Ok(LedgerReapplyReport::new(applied, skipped).with_connection_changes(off, on))
     }
+}
+
+const REFUSED: StoreError = StoreError::Rejected(Rejection::AlreadyConsumed);
+
+/// 記録を添えた削除と復旧の完了だけを持つ。ほかの失効の操作はこの試験で呼ばない。
+impl RevocationStore for Fake {
+    async fn lease_outbox_notice(
+        &self,
+        _: &OutboxSenderId,
+        _: i64,
+        _: std::num::NonZeroU32,
+    ) -> Result<Option<LeasedOutboxNotice>, StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn complete_outbox_notice(&self, _: &OutboxEntryId, _: i64) -> Result<bool, StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn revoke_session_with_notice(
+        &self,
+        _: Recorded<SessionRevocation>,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn revoke_principal_with_notice(
+        &self,
+        _: Recorded<PrincipalRevocation>,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn revoke_principal_sessions_with_notice(
+        &self,
+        _: Recorded<PrincipalSessionsRevocation>,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn revoke_agent_registration_with_notice(
+        &self,
+        _: Recorded<AgentRegistrationRevocation>,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn revoke_credential_with_notice(
+        &self,
+        revocation: Recorded<CredentialRevocation>,
+    ) -> Result<(), StoreError> {
+        YieldOnce(false).await;
+        let (change, _) = revocation.into_parts();
+        let records: Vec<LedgerRecord> = change.ledger_entry().into_iter().cloned().collect();
+        let mut state = self.state();
+        let owned = state
+            .credentials
+            .get_mut(change.principal().as_bytes())
+            .and_then(|own| own.get_mut(change.credential_id().as_bytes()));
+        let Some(revoked) = owned else {
+            if self.0 == Mode::RefusedRemovalMoves {
+                state.mark_done(&records);
+            }
+            return Err(REFUSED);
+        };
+        *revoked = true;
+        state.after_operation(self.0, &records, true);
+        Ok(())
+    }
+}
+
+impl RecoveryFlowStore for Fake {
+    /// 復旧セッションの条件はこの表の対象でないので持たない。
+    async fn start_recovery(&self, _: Recorded<RecoveryStart>) -> Result<(), StoreError> {
+        Ok(())
+    }
+    async fn complete_recovery(
+        &self,
+        completion: Recorded<RecoveryCompletion>,
+    ) -> Result<(), StoreError> {
+        YieldOnce(false).await;
+        let (completion, _) = completion.into_parts();
+        let records = completion.ledger_records().unwrap_or_default().to_vec();
+        let mut state = self.state();
+        let own = state
+            .credentials
+            .entry(completion.credential().principal().as_bytes().to_vec())
+            .or_default();
+        let covered = own.iter().filter(|(_, revoked)| !**revoked).all(|(id, _)| {
+            records.iter().any(|r| {
+                matches!(r.target(), LedgerTarget::Credential(t) if t.as_bytes() == id.as_slice())
+            })
+        });
+        if !covered {
+            if self.0 == Mode::RefusedRecoveryMoves {
+                state.mark_done(&records);
+            }
+            return Err(REFUSED);
+        }
+        own.values_mut().for_each(|revoked| *revoked = true);
+        own.insert(
+            completion.credential().credential_id().as_bytes().to_vec(),
+            false,
+        );
+        state.after_operation(self.0, &records, false);
+        Ok(())
+    }
+}
+
+impl RecoveryFlowSeed for Fake {
+    async fn seed_recovery_flow(&self, plan: RecoverySeedPlan) -> Result<(), StoreError> {
+        let own = plan
+            .credentials
+            .iter()
+            .map(|c| (c.as_bytes().to_vec(), false))
+            .collect();
+        let principal = plan.principal.as_bytes().to_vec();
+        self.state().credentials.insert(principal, own);
+        Ok(())
+    }
+}
+
+fn backed_report(mode: Mode) -> Report {
+    block_on(suite::ledger_backed_report("fake", || Fake::new(mode)))
 }
 
 fn ledger_report(mode: Mode) -> Report {
@@ -690,6 +875,10 @@ fn broken_reapplications_fail_the_aimed_case() {
         (Mode::ConfirmedIsApplied, "AUDB-70/apply-keeps-confirmed"),
         (Mode::MarkConfirms, "AUDB-70/apply-keeps-confirmed"),
         (Mode::ReapplyConfirms, "AUDB-70/apply-keeps-confirmed"),
+        (
+            Mode::ConfirmJumpsToMax,
+            "AUDB-70/confirm-refuses-difference",
+        ),
     ] {
         let report = application_report(mode);
         assert!(failed_ids(&report).contains(&id), "{mode:?} {id}");
@@ -810,4 +999,54 @@ fn the_candidate_entry_panics_on_a_broken_application() {
     block_on(suite::ledger_candidate("broken-application", || {
         fake_pair(Mode::Correct, Mode::AppliesAutomatic)
     }));
+}
+
+// 欠番のある台帳（`Gaps`）は、番号を続く所で止める正しい形。
+#[test]
+fn backed_operations_pass_correct_forms() {
+    for mode in [Mode::Correct, Mode::Gaps, Mode::RefusesUnusualAppend] {
+        let report = backed_report(mode);
+        report.assert_clean();
+        assert_eq!(report.executed(), 6);
+    }
+    let shared = Arc::new(Mutex::new(State::default()));
+    for _ in 0..2 {
+        block_on(suite::ledger_backed("fake", || {
+            Fake(Mode::Correct, Arc::clone(&shared))
+        }));
+    }
+}
+
+#[test]
+fn broken_backed_operations_fail_only_the_aimed_cases() {
+    const REMOVAL_KEEPS: &str = "AUDB-70/removal-keeps-confirmed";
+    const RECOVERY_KEEPS: &str = "AUDB-70/recovery-keeps-confirmed";
+    for (mode, ids) in [
+        (Mode::RemovalConfirms, [REMOVAL_KEEPS]),
+        (Mode::RecoveryConfirms, [RECOVERY_KEEPS]),
+        (Mode::RemovalConfirmsFromNone, [REMOVAL_KEEPS]),
+        (Mode::RemovalConfirmsFromSome, [REMOVAL_KEEPS]),
+        (Mode::RecoveryConfirmsFromNone, [RECOVERY_KEEPS]),
+        (Mode::RecoveryConfirmsFromSome, [RECOVERY_KEEPS]),
+        (
+            Mode::RemovalSkipsApplied,
+            ["AUDB-68/removal-advances-applied"],
+        ),
+        (
+            Mode::RecoverySkipsApplied,
+            ["AUDB-68/recovery-advances-applied"],
+        ),
+        (
+            Mode::RefusedRemovalMoves,
+            ["AUDB-68/refused-removal-keeps-numbers"],
+        ),
+        (
+            Mode::RefusedRecoveryMoves,
+            ["AUDB-68/refused-recovery-keeps-numbers"],
+        ),
+    ] {
+        assert_eq!(failed_ids(&backed_report(mode)), ids, "{mode:?}");
+        // 台帳の適用の表は、これらの形を見ない。
+        application_report(mode).assert_clean();
+    }
 }

@@ -546,6 +546,7 @@ fn all_reports() -> Vec<Report> {
         block_on(suite::invitation_report("unit", || Unit)),
         block_on(suite::issuance_report("unit", || Unit)),
         block_on(suite::ledger_application_report("unit", || Unit)),
+        block_on(suite::ledger_backed_report("unit", || Unit)),
         block_on(suite::pairwise_id_report("unit", || Unit)),
         block_on(suite::pending_authz_report("unit", || Unit)),
         block_on(suite::principal_report("unit", || Unit)),

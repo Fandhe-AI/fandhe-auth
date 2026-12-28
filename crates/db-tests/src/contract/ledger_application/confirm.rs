@@ -12,7 +12,9 @@ use fandhe_auth_core::db_contract::{
     TombstoneLedger,
 };
 
-async fn confirmed<S: LedgerApplicationStore>(store: &S) -> Result<Option<LedgerSeq>, String> {
+pub(crate) async fn confirmed<S: LedgerApplicationStore>(
+    store: &S,
+) -> Result<Option<LedgerSeq>, String> {
     store
         .confirmed_ledger_seq()
         .await
@@ -26,6 +28,7 @@ fn unmatched(confirmed: LedgerSeq) -> LedgerSeqMatch {
 }
 
 /// 確かめる操作を呼び、戻り値が `want` で、読み取りがそれに合うことを確かめる。`Retryable` だけやり直す。
+/// この試験では台帳が動かないので、同じ値で呼び直す。
 async fn expect_confirm<S: LedgerApplicationStore>(
     store: &S,
     last: LedgerSeq,
@@ -59,7 +62,7 @@ async fn ledger_last<S: TombstoneLedger>(store: &S) -> Result<LedgerSeq, String>
 }
 
 /// 印を 1 件足し、末尾まで適用して確かめる。戻り値はその番号。
-async fn confirm_tail<S: TombstoneLedger + LedgerApplicationStore>(
+pub(crate) async fn confirm_tail<S: TombstoneLedger + LedgerApplicationStore>(
     store: &S,
 ) -> Result<LedgerSeq, String> {
     let after = drain(store).await?;
@@ -106,6 +109,9 @@ pub(super) fn refuses_difference<S: TombstoneLedger + LedgerApplicationStore>(
                 .map_err(|_| "the mark was refused".to_owned())?;
         }
         expect_confirm(store, last, unmatched(base), "only the marks applied").await?;
+        if applied(store).await? != Some(base) {
+            return Err("confirming moved the applied seq past an unapplied record".to_owned());
+        }
         drain(store).await?;
         expect_confirm(
             store,

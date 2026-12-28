@@ -10,9 +10,12 @@
 ### Added
 
 - **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerApplicationStore` に、台帳の番号と一致したと最後に確かめた番号を読む `confirmed_ledger_seq` と、適用済みの番号が渡した番号と等しいときだけ進める `advance_confirmed_ledger_seq`（戻り値は今回一致したかを表す `LedgerSeqMatch`）を必須の操作として足した（既定の実装は無い。`TASK-618` 4/8・`AUDB-70`・`ORST-21`。名前は仮称で人の確認待ち）。PostgreSQL の参照実装（`fandhe-auth-adapter-pg`。試験専用）は `ledger_application_state` に列 `confirmed_seq` と制約を足した。
-  移行: この trait を実装する型は 2 つの操作を足す。表の定義は初期化の SQL だけで、既存の表は変えない。既存の表に列を足すときの初期値は 0（未確認）にし、適用済みの番号を写さない。
+  確かめた番号を進めるのは `advance_confirmed_ledger_seq` だけで、記録を添えた通常の操作・再適用・印の適用は進めない。渡す番号は呼ぶたびに台帳から読み直し、`Matched` は番号の一致だけで中身の一致を示さない。
+  移行: この trait を実装する型は 2 つの操作を足す。記録を添えた passkey の削除と復旧の完了が確かめた番号を進めないことは、下の表 `contract::ledger_backed::cases` が見る。表の定義は初期化の SQL だけで、既存の表は変えない。既存の表に列を足すときの初期値は 0（未確認）にし、適用済みの番号を写さない。
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::ledger_application::cases` に、確かめた番号のケース 3 件を足して 12 件にした（`TASK-618` 4/8・`AUDB-70`・`LIB-12`。名前は仮称で人の確認待ち）。
-  移行: 適用済みの番号が渡した番号と違うのに進める・戻す、適用や再適用で確かめた番号を進める、適用済みの番号を確かめた番号として返す、過去に確かめた番号と等しいだけで今回一致したと返す実装は不合格になる。
+  移行: 適用済みの番号が渡した番号と違うのに進める・戻す、確かめる操作で未適用の記録を越えて適用済みの番号を進める、適用や再適用で確かめた番号を進める、適用済みの番号を確かめた番号として返す、過去に確かめた番号と等しいだけで今回一致したと返す実装は不合格になる。
+- **破壊的変更**: `fandhe-auth-db-tests` に、記録を添えた passkey の削除と復旧の完了を流して台帳の 2 つの番号を見る表 `contract::ledger_backed::cases`（6 件）と入口 `suite::ledger_backed` / `ledger_backed_report` を足した（`TASK-618` 4/8・`AUDB-68`・`AUDB-70`・`ORST-16`・`LIB-12`。名前は仮称で人の確認待ち）。既存の入口の境界は変えていない。
+  移行: この表を流すには、1 つの型に `TombstoneLedger`・`LedgerApplicationStore`・`RevocationStore`・`RecoveryFlowStore` と準備の `RecoveryFlowSeed` を実装する（型が分かれていれば委譲の包みを作る）。`RecoveryFlowSeed` で入れた passkey は `RevocationStore` の失効からも見えるようにする。記録を添えた削除や復旧の完了で確かめた番号を進める、適用済みの番号を続けて済んでいる所まで進めない、拒否した削除や復旧の完了で番号を変える実装は不合格になる。番号を 2 つ以上飛ばして採る台帳では、番号を進めないことは見つけられない。
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::tombstone_ledger::cases` に `AUDB-70/mark-seq-increases` を足して 5 件に、`contract::ledger_application::cases` に `AUDB-70/reapply-marks-changes-nothing` を足して 9 件にした（`TASK-618` 3/8・`AUDB-70`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 印の追記で番号を増やさない実装、印を actor なしで保存する実装、印の適用や再適用で接続の状態を変える・適用済みの番号を戻す実装は不合格になる。
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に、台帳の印を追記する周期の欄 `ledger_mark_interval`（既定 1 分。1 分を超える値と 0 は拒否。`with_ledger_mark_interval`）を足した（`TASK-618` 2/8・`AUDB-70`）。本体は周期を回さない。

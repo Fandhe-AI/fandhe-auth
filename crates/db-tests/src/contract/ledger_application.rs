@@ -7,8 +7,8 @@
 //!
 //! 合格は AUDB-68 の確定にならない（ACPT-7）。ID・名前は仮称で人の確認待ち。
 
-mod confirm;
-mod mark;
+pub(super) mod confirm;
+pub(super) mod mark;
 
 use super::tombstone_ledger::{all_changes, append, entry, principal_actor, read_rest, same, tag};
 use crate::runner::{Case, CaseFuture};
@@ -80,7 +80,9 @@ pub fn cases<S: TombstoneLedger + LedgerApplicationStore>() -> Vec<Case<S>> {
     ]
 }
 
-async fn applied<S: LedgerApplicationStore>(store: &S) -> Result<Option<LedgerSeq>, String> {
+pub(super) async fn applied<S: LedgerApplicationStore>(
+    store: &S,
+) -> Result<Option<LedgerSeq>, String> {
     store
         .applied_ledger_seq()
         .await

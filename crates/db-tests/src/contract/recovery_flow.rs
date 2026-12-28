@@ -13,9 +13,9 @@
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, NewCredential, NewRecoveryCode, PresentedRecoveryCode, PrincipalId,
-    Recorded, RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, SessionId,
-    StoreError,
+    ChangeKind, CredentialId, LedgerRecord, NewCredential, NewRecoveryCode, PresentedRecoveryCode,
+    PrincipalId, Recorded, RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart,
+    SessionId, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 use std::fmt;
@@ -242,7 +242,7 @@ fn runtime_secret(tag: u8, attempt: usize, n: u8) -> SecretString {
 }
 
 /// 試験の入れ物（仮称）。旧いコードの秘密部を実行時に作って持つ。`Debug` は固定の文字列（SECR-11・SECR-13）。
-struct RecoveryFlowFixture {
+pub(super) struct RecoveryFlowFixture {
     case: u8,
     sub: u8,
     attempt: usize,
@@ -256,7 +256,7 @@ impl fmt::Debug for RecoveryFlowFixture {
 }
 
 impl RecoveryFlowFixture {
-    fn new(case: u8, sub: u8, attempt: usize) -> Self {
+    pub(super) fn new(case: u8, sub: u8, attempt: usize) -> Self {
         let secrets = (0..OLD_CODES as u8)
             .map(|n| runtime_secret(case ^ sub, attempt, n))
             .collect();
@@ -272,7 +272,7 @@ impl RecoveryFlowFixture {
         id16(self.case, self.sub, self.attempt, kind, n)
     }
 
-    fn principal(&self) -> Option<PrincipalId> {
+    pub(super) fn principal(&self) -> Option<PrincipalId> {
         PrincipalId::new(self.id(1, 0))
     }
 
@@ -285,7 +285,7 @@ impl RecoveryFlowFixture {
         )
     }
 
-    fn plan(&self) -> Option<RecoverySeedPlan> {
+    pub(super) fn plan(&self) -> Option<RecoverySeedPlan> {
         Some(RecoverySeedPlan {
             principal: self.principal()?,
             credentials: (0..OLD_CREDENTIALS as u8)
@@ -299,7 +299,7 @@ impl RecoveryFlowFixture {
         })
     }
 
-    fn recovery_session(&self) -> Option<SessionId> {
+    pub(super) fn recovery_session(&self) -> Option<SessionId> {
         self.recovery_session_n(0xA1)
     }
 
@@ -307,7 +307,7 @@ impl RecoveryFlowFixture {
         SessionId::new(runtime_hex(self.case, self.attempt, n))
     }
 
-    fn start(&self, session: &SessionId) -> Option<Recorded<RecoveryStart>> {
+    pub(super) fn start(&self, session: &SessionId) -> Option<Recorded<RecoveryStart>> {
         self.start_with(0, session, EXPIRES, NOW)
     }
 
@@ -362,6 +362,20 @@ impl RecoveryFlowFixture {
         session: &SessionId,
         at_ms: i64,
     ) -> Option<Recorded<RecoveryCompletion>> {
+        Some(record(self.input_body(session, at_ms)?))
+    }
+
+    /// 旧い passkey ごとの台帳の記録を添えた完了の入力。
+    pub(super) fn input_with_records(
+        &self,
+        session: &SessionId,
+        records: Vec<LedgerRecord>,
+    ) -> Option<Recorded<RecoveryCompletion>> {
+        let body = self.input_body(session, COMPLETE_AT)?;
+        Some(record(body.with_ledger_records(records)?))
+    }
+
+    fn input_body(&self, session: &SessionId, at_ms: i64) -> Option<RecoveryCompletion> {
         let credential = NewCredential::new(self.principal()?, CredentialId::new(self.id(4, 0))?);
         let codes: Vec<NewRecoveryCode> = (0..NEW_CODES as u8)
             .map(|n| {
@@ -371,12 +385,7 @@ impl RecoveryFlowFixture {
                 )
             })
             .collect::<Option<_>>()?;
-        Some(record(RecoveryCompletion::new(
-            session.clone(),
-            credential,
-            codes,
-            at_ms,
-        )?))
+        RecoveryCompletion::new(session.clone(), credential, codes, at_ms)
     }
 }
 

@@ -12,7 +12,7 @@ use fandhe_auth_core::db_contract::{
     LedgerWriterId, StoreError, TombstoneLedger,
 };
 
-pub(super) async fn drain<S: TombstoneLedger + LedgerApplicationStore>(
+pub(crate) async fn drain<S: TombstoneLedger + LedgerApplicationStore>(
     store: &S,
 ) -> Result<Option<LedgerSeq>, String> {
     let after = applied(store).await?;
@@ -23,7 +23,7 @@ pub(super) async fn drain<S: TombstoneLedger + LedgerApplicationStore>(
 }
 
 /// 追記して、台帳から読み戻した記録を返す。自動の印でない変更は本人の actor で追記する。
-pub(super) async fn appended<S: TombstoneLedger, const N: usize>(
+pub(crate) async fn appended<S: TombstoneLedger, const N: usize>(
     store: &S,
     after: Option<LedgerSeq>,
     changes: [LedgerChange; N],
