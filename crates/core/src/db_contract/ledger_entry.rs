@@ -204,6 +204,11 @@ pub enum LedgerEntryError {
     AutomaticMarkRequired,
 }
 
+// `ledger_append::refused` は種類によらず actor の拒否にする。列挙子が増えたらここで build を止め、その扱いを見直す。
+const _: fn(LedgerEntryError) = |error| match error {
+    LedgerEntryError::HumanActorRequired | LedgerEntryError::AutomaticMarkRequired => (),
+};
+
 impl fmt::Display for LedgerEntryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

@@ -165,3 +165,4 @@ TASK-505 の節（1/6〜）は `recovery-code-storage.md` へ移した。
 - 2026-12-26 に作業中の差分で `--include-ignored` をつけて `storage_dump_pg`・`storage_dump_m25_1_pg`・`storage_dump_m4_2_pg`・`invitation_contract_pg`・`invitation_pg` を流し、全件合格。`make it-db` 全体は流していない。
 - 追記（監査の指摘を直した後の差分で流し直した。上の行は記録した時点のもの）: `--include-ignored` をつけて `storage_dump_pg`（2 件）・`storage_dump_m25_1_pg`（2 件）・`storage_dump_m4_2_pg`（2 件）・`invitation_contract_pg`（5 件。発行の契約ケースは 10 件中 0 件が不合格）・`invitation_pg`（1 件）・`registration_finish_pg`（1 件）を流し、全件合格。`make it-db` 全体は流していない。
 - 走査の実行結果の記録は #1731 が持つ。この合格は〔仮想〕の参照実装での確かめで、`LIFE-7`・`SECR-1`・`SECR-34` を満たした・確定にしたことにはならない（`ACPT-7`・`CG-2`）。
+- 追記（上の行は記録した時点のもの）: #1731 の走査の実行結果は、`TASK-245` の記録（招待の発行）の 8/8 の節にある。

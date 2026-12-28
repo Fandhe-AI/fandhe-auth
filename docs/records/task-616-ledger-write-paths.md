@@ -27,6 +27,8 @@
 
 PostgreSQL の参照実装の試験は `crates/adapter-pg/tests/ledger_backed_ops_pg.rs`（`#[ignore]`。Docker が要り、CI では流れない）。
 
+→ #8163: core の試験の `ledger_append/tests.rs`・`tests/` は `ledger_append_tests.rs`・`ledger_append_tests/` へ移した（この記録のほかの箇所のパスは記録した時点のもの）。追記が失敗する側を実際の PostgreSQL で見る試験は `crates/adapter-pg/tests/ledger_first_pg.rs`（`task-617-ledger-contract.md` の #8163 の節）。
+
 ## 残り
 
 | 残り | 追跡先 |
