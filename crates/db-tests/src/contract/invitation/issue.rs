@@ -8,7 +8,8 @@
 //! 確認のロックを書き込みの前に手放す保存先で、失効を確認より前に始める口も、確認と書き込みの分割を見逃す。
 //! 接続が 1 本の保存先では同時発行が直列になり、重複の確認と書き込みを分けた実装を検知しない。
 //! 注入の口が何もせず `Unknown` を返しても、失敗の注入のケースは通る。
-//! 記録の種別ごとの件数は読めないので、件数が同じままの種別の取り違えは検知しない。
+//! 発行の記録の件数の読み返しは種別を分けないので、件数が同じままの種別の取り違えは、role の表（[`issue_role_cases`]。
+//! 本人の読み返しで role と 2 つの発行の種別を見る）の外では検知しない。
 //! 作成時刻が発行の時刻より後のセッションは、操作中の条件が見ないので確かめない。
 //! このケースの合格で原子性を確かめたと読まない。
 //! 参照実装・偽の実装の合格は、組込み先の合格にも `LIFE-7`・`SESS-38` の確定にも数えない（ACPT-7）。
@@ -16,6 +17,7 @@
 
 use super::{InvitationReadBack, RedemptionEffects};
 use crate::contract::principal::PrincipalSeed;
+use crate::contract::principal::profile::PrincipalProfileReadBack;
 use crate::contract::session::{
     SessionRecoveryScopeSeed, SessionValueHashSource, assign_standard_scope, seed_recovery_scope,
 };
@@ -24,7 +26,7 @@ use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, Contact, ContactRegistration,
     CredentialId, InvitationIssuance, InvitationRedemption, InvitationStore, PhoneOnlyInvitation,
-    PresentedInvitation, PresentedSession, PrincipalId, PrincipalStore, Recorded,
+    PresentedInvitation, PresentedSession, PrincipalId, PrincipalRole, PrincipalStore, Recorded,
     RegistrationBinding, Rejection, SessionId, SessionLineageId, SessionRecord, SessionRenewal,
     SessionRevocation, SessionStore, StoreError, WebauthnStateId,
 };
@@ -176,6 +178,205 @@ pub fn issue_contact_cases<
             run: registered_phone::<S>,
         },
     ]
+}
+
+/// 招待の role のケース表（`LIFE-10`・`HOST-12`。ID は仮称）。
+///
+/// 完了の後の本人の role と、発行者を対象にした 2 つの発行の種別の件数を、本人の読み返しで見る。
+/// 認可に問う操作は見ない（本体の発行の入口の担当）。
+pub fn issue_role_cases<
+    S: InvitationStore
+        + InvitationIssueReadBack
+        + PrincipalProfileReadBack
+        + SessionStore
+        + SessionValueHashSource,
+>() -> Vec<Case<S>> {
+    vec![
+        Case {
+            id: "LIFE-10/issue-default-role-is-member",
+            run: default_role_is_member::<S>,
+        },
+        Case {
+            id: "LIFE-10/issue-administrator-role",
+            run: administrator_role::<S>,
+        },
+        Case {
+            id: "LIFE-10/roles-do-not-mix",
+            run: roles_do_not_mix::<S>,
+        },
+        Case {
+            id: "HOST-12/issue-role-kind-mismatch",
+            run: role_kind_mismatch::<S>,
+        },
+    ]
+}
+
+fn issuance_kind(role: PrincipalRole) -> Result<ChangeKind, String> {
+    match role {
+        PrincipalRole::Member => Ok(ChangeKind::Issuance),
+        PrincipalRole::Administrator => Ok(ChangeKind::AdministratorInvitationIssuance),
+        _ => Err("unknown role".to_owned()),
+    }
+}
+
+/// `role` の招待を、`kinds` の記録を添えて 1 回発行する。`Member` は指定せず既定を使う。
+async fn issue_role<S: InvitationStore>(
+    store: &S,
+    admin: &IssuerSession,
+    value: &SecretString,
+    role: PrincipalRole,
+    kinds: &[ChangeKind],
+) -> Result<Result<(), StoreError>, String> {
+    let address = contact()?;
+    let mut one = issuance(&admin.id, &admin.who, NOW, value, &address, EXPIRES)?;
+    if role != PrincipalRole::Member {
+        one = one.with_role(role);
+    }
+    let (first, rest) = kinds.split_first().ok_or("kinds")?;
+    let recorded = rest
+        .iter()
+        .fold(Recorded::new(one, *first), |r, k| r.with_kind(*k));
+    Ok(store.issue_invitation(recorded).await)
+}
+
+/// 発行者を対象にした（一般の発行, 管理者の発行）の記録の件数。
+async fn issuance_kind_counts<S: PrincipalProfileReadBack>(
+    store: &S,
+    who: &PrincipalId,
+) -> Result<(usize, usize), String> {
+    let rows = store
+        .principal_profile(who)
+        .await
+        .map_err(|_| "read back failed".to_owned())?;
+    let count = |kind| rows.records.iter().filter(|k| **k == kind).count();
+    Ok((
+        count(ChangeKind::Issuance),
+        count(ChangeKind::AdministratorInvitationIssuance),
+    ))
+}
+
+/// 正しい組で発行し、役割に対応する種別だけが 1 件増えたことを確かめて、招待の値を返す。
+async fn issued<S: InvitationStore + PrincipalProfileReadBack>(
+    store: &S,
+    admin: &IssuerSession,
+    role: PrincipalRole,
+) -> Result<SecretString, String> {
+    let value = secret();
+    let before = issuance_kind_counts(store, &admin.who).await?;
+    let kind = issuance_kind(role)?;
+    if issue_role(store, admin, &value, role, &[kind]).await? != Ok(()) {
+        return Err("issue: not ok".to_owned());
+    }
+    let want = match role {
+        PrincipalRole::Member => (before.0 + 1, before.1),
+        _ => (before.0, before.1 + 1),
+    };
+    if issuance_kind_counts(store, &admin.who).await? != want {
+        return Err("issue: record kind".to_owned());
+    }
+    Ok(value)
+}
+
+/// 消費して、作られた本人の role が `want` だけであることを確かめる。
+async fn redeemed_as<S: InvitationStore + PrincipalProfileReadBack>(
+    store: &S,
+    case: u8,
+    n: u8,
+    value: &SecretString,
+    want: PrincipalRole,
+) -> Result<(), String> {
+    if redeem(store, case, n, value, NOW).await? != Ok(()) {
+        return Err("redeem: not ok".to_owned());
+    }
+    let created = PrincipalId::new(vec![TAG, case, n, 1]).ok_or("principal")?;
+    let rows = store
+        .principal_profile(&created)
+        .await
+        .map_err(|_| "read back failed".to_owned())?;
+    if rows.roles != [want] {
+        return Err("redeem: role".to_owned());
+    }
+    Ok(())
+}
+
+fn default_role_is_member<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore + PrincipalProfileReadBack + SessionStore + SessionValueHashSource,
+{
+    Box::pin(async move {
+        let admin = login(store, principal(20, 1)?).await?;
+        let value = issued(store, &admin, PrincipalRole::Member).await?;
+        redeemed_as(store, 20, 1, &value, PrincipalRole::Member).await
+    })
+}
+
+fn administrator_role<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore + PrincipalProfileReadBack + SessionStore + SessionValueHashSource,
+{
+    Box::pin(async move {
+        let admin = login(store, principal(21, 1)?).await?;
+        let value = issued(store, &admin, PrincipalRole::Administrator).await?;
+        redeemed_as(store, 21, 1, &value, PrincipalRole::Administrator).await
+    })
+}
+
+/// 発行と逆の順に消費する。両方の並びで行い、直前の発行の role を使う実装を落とす。
+fn roles_do_not_mix<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore + PrincipalProfileReadBack + SessionStore + SessionValueHashSource,
+{
+    Box::pin(async move {
+        use PrincipalRole::{Administrator, Member};
+        let admin = login(store, principal(22, 1)?).await?;
+        for (n, first, second) in [(1u8, Administrator, Member), (3, Member, Administrator)] {
+            let a = issued(store, &admin, first).await?;
+            let b = issued(store, &admin, second).await?;
+            redeemed_as(store, 22, n + 1, &b, second).await?;
+            redeemed_as(store, 22, n, &a, first).await?;
+        }
+        Ok(())
+    })
+}
+
+/// role と記録の種別が合わない発行は、行も記録も残さない。
+fn role_kind_mismatch<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore
+        + InvitationIssueReadBack
+        + PrincipalProfileReadBack
+        + SessionStore
+        + SessionValueHashSource,
+{
+    Box::pin(async move {
+        use ChangeKind::{AdministratorInvitationIssuance as Admin, Issuance};
+        use PrincipalRole::{Administrator, Member};
+        let admin = login(store, principal(23, 1)?).await?;
+        for (stage, role, kinds) in [
+            ("member as administrator", Member, &[Admin][..]),
+            ("administrator as member", Administrator, &[Issuance][..]),
+            ("member with both", Member, &[Issuance, Admin][..]),
+            (
+                "administrator with both",
+                Administrator,
+                &[Admin, Issuance][..],
+            ),
+        ] {
+            let value = secret();
+            let before = counts(store, &admin.who, &value).await?;
+            let got = issue_role(store, &admin, &value, role, kinds).await?;
+            if got != Err(StoreError::Unknown) {
+                return Err(format!("{stage}: not unknown"));
+            }
+            if counts(store, &admin.who, &value).await? != (before.0, 0) {
+                return Err(format!("{stage}: something written"));
+            }
+        }
+        // 陽性対照: 正しい組は通る。
+        issued(store, &admin, Member).await?;
+        issued(store, &admin, Administrator).await?;
+        Ok(())
+    })
 }
 
 /// 実行ごとに変わる値（SECR-23・SECR-26）。リテラルを書かない。

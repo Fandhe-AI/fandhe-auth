@@ -340,11 +340,12 @@ contracts! {
             + InvitationReadBack + ReinvitationSeed + InvitationIssueReadBack + InvitationInterruptedIssue
             + InvitationInterleavedRevocation + SessionStore + SessionValueHashSource
             + SessionRecoveryScopeSeed
-            + PrincipalStore + PrincipalSeed
+            + PrincipalStore + PrincipalSeed + PrincipalProfileReadBack
     ] {
         invitation::cases,
         invitation::issue::issue_cases,
         invitation::issue::issue_contact_cases,
+        invitation::issue::issue_role_cases,
         invitation::reinvitation_cases,
         invitation::replay::replay_cases,
         invitation::lookup::lookup_cases,

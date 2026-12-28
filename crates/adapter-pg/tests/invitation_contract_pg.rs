@@ -12,8 +12,8 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, Contact, ContactRegistration, CredentialId,
     InvitationIssuance, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PresentedSession, PrincipalId, PrincipalSessionSummary, PrincipalStore, Recorded,
-    RegistrationBinding, Rejection, RoleAssignment, SessionAuthentication, SessionId,
+    PresentedSession, PrincipalId, PrincipalRole, PrincipalSessionSummary, PrincipalStore,
+    Recorded, RegistrationBinding, Rejection, RoleAssignment, SessionAuthentication, SessionId,
     SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
     SessionRevocation, SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
     WebauthnStateId,
@@ -27,6 +27,7 @@ use fandhe_auth_db_tests::contract::{
         issue::InvitationIssueReadBack,
     },
     principal::PrincipalSeed,
+    principal::profile::{PrincipalProfileReadBack, PrincipalProfileRows},
     session::SessionValueHashSource,
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -65,6 +66,64 @@ fn fault(at: RedeemInjection) -> InvitationFault {
         RedeemInjection::AfterRole => InvitationFault::AfterRole,
         RedeemInjection::AfterAttempt => InvitationFault::AfterAttempt,
         RedeemInjection::BeforeCommit => InvitationFault::BeforeCommit,
+    }
+}
+
+/// 記録の種別名。この試験の操作が書く種別だけを読み、知らない名前は `Unknown`。
+fn read_kind(name: &str) -> Result<ChangeKind, StoreError> {
+    Ok(match name {
+        "issuance" => ChangeKind::Issuance,
+        "revocation" => ChangeKind::Revocation,
+        "principal_creation" => ChangeKind::PrincipalCreation,
+        "administrator_invitation_issuance" => ChangeKind::AdministratorInvitationIssuance,
+        _ => return Err(StoreError::Unknown),
+    })
+}
+
+fn read_role(name: &str) -> Result<PrincipalRole, StoreError> {
+    Ok(match name {
+        "member" => PrincipalRole::Member,
+        "administrator" => PrincipalRole::Administrator,
+        _ => return Err(StoreError::Unknown),
+    })
+}
+
+impl PrincipalProfileReadBack for Store {
+    async fn principal_profile(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<PrincipalProfileRows, StoreError> {
+        let id = principal.as_bytes();
+        let texts = async |sql: &'static str| -> Result<Vec<String>, StoreError> {
+            sqlx::query_scalar(sql)
+                .bind(id.to_vec())
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)
+        };
+        let count = async |sql: &'static str| -> Result<usize, StoreError> {
+            let n: i64 = sqlx::query_scalar(sql)
+                .bind(id.to_vec())
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+            usize::try_from(n).map_err(|_| StoreError::Unknown)
+        };
+        let roles = texts("SELECT role FROM principal_roles WHERE principal_id = $1").await?;
+        let records = texts("SELECT kind FROM change_records WHERE principal_id = $1").await?;
+        Ok(PrincipalProfileRows {
+            principals: count("SELECT count(*) FROM principals WHERE principal_id = $1").await?,
+            contacts: count("SELECT count(*) FROM principal_contacts WHERE principal_id = $1")
+                .await?,
+            roles: roles
+                .iter()
+                .map(|r| read_role(r))
+                .collect::<Result<_, _>>()?,
+            records: records
+                .iter()
+                .map(|k| read_kind(k))
+                .collect::<Result<_, _>>()?,
+        })
     }
 }
 
@@ -813,15 +872,24 @@ async fn issue_cases_pass_on_reference_impl() {
     .await;
     assert_eq!((report.executed(), report.failed()), (4, 0));
 
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::invitation::issue::issue_role_cases(),
+    )
+    .await;
+    assert_eq!((report.executed(), report.failed()), (4, 0));
+
     let text_columns: Vec<String> = sqlx::query_scalar(concat!(
         "SELECT column_name::text FROM information_schema.columns ",
         "WHERE table_schema = 'public' AND table_name = 'invitations' ",
-        "AND data_type IN ('text', 'character varying', 'json', 'jsonb')"
+        "AND data_type IN ('text', 'character varying', 'json', 'jsonb') ",
+        "ORDER BY column_name"
     ))
     .fetch_all(&pool)
     .await
     .expect("columns");
-    assert_eq!(text_columns, ["contact"]);
+    assert_eq!(text_columns, ["contact", "role"]);
 
     pool.close().await;
     running.stop().expect("stops");

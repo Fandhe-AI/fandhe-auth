@@ -80,6 +80,7 @@ const fn judge_conditions(action: AdminAction, input: HumanApprovalInput) -> Hum
     let method_required = match action {
         AdminAction::Reinvite => true,
         AdminAction::Invite
+        | AdminAction::InviteAdministrator
         | AdminAction::Suspend
         | AdminAction::Resume
         | AdminAction::Delete
@@ -159,7 +160,7 @@ mod tests {
     assert_not_impl!(HumanApprovalOutcome: From<Decision>);
     assert_not_impl!(HumanApprovalInput: Default);
 
-    const ACTIONS: [AdminAction; 8] = [
+    const ACTIONS: [AdminAction; 9] = [
         AdminAction::Invite,
         AdminAction::Reinvite,
         AdminAction::Suspend,
@@ -168,6 +169,7 @@ mod tests {
         AdminAction::Resume,
         AdminAction::Delete,
         AdminAction::DelegateApiKeyScope,
+        AdminAction::InviteAdministrator,
     ];
     const METHODS: [Option<HumanConfirmationMethod>; 4] = [
         None,
@@ -243,8 +245,8 @@ mod tests {
                 passed += usize::from(got);
             }
         }
-        // 再招待 3、ほか 7 操作が各 4。
-        assert_eq!(passed, 31);
+        // 再招待 3、ほか 8 操作が各 4。
+        assert_eq!(passed, 35);
     }
 
     #[test]

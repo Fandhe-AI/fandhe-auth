@@ -1514,6 +1514,13 @@ fn invitation_issue_contact_table_has_four_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn invitation_issue_role_table_has_four_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::invitation::issue::issue_role_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
+}
+
+#[test]
 fn reinvitation_table_has_three_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::invitation::reinvitation_cases());

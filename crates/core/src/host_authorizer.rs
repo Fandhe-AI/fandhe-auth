@@ -10,7 +10,7 @@
 //!
 //! 人の承認を `Allow` だけで通さない判定は `human_approval`（HOST-16・HAPR-1。#5287。crate 内のみ）。
 //!
-//! 管理者の 5 操作（招待・再招待・停止・再開・削除）の関門は `admin_operation`（HAPR-20。#5699。crate 内のみ）。
+//! 管理者の 6 操作（招待・管理者の招待・再招待・停止・再開・削除）の関門は `admin_operation`（HAPR-20。#5699。crate 内のみ）。
 //! 使い方と行・試験の対応は `docs/records/` の TASK-789 の記録（#5702。ファイル名の頭は `task-789-appr` で、`docs/records/` で 1 件だけに当たる）。
 //!
 //! 上の関門の拒否を監査へ渡す道は `audit`（`HOST-13`・`HOST-15`。crate 内のみ。公開するのは欄の型だけ）。
@@ -23,7 +23,7 @@
 //!
 //! 契約テストと許可に倒す変異の検知は `contract_tests`（試験ビルドだけ。#5289）。
 //!
-//! 管理者の 5 操作の関門の契約テストと、認可を省く変異の検知は `admin_operation_contract_tests`（試験ビルドだけ。#5701）。
+//! 管理者の 6 操作の関門の契約テストと、認可を省く変異の検知は `admin_operation_contract_tests`（試験ビルドだけ。#5701）。
 //!
 //! 本段で扱わないもの: `HostDeps` と `dyn` の取り方（TASK-714）。
 //!
@@ -270,6 +270,8 @@ pub enum AdminAction {
     ///
     /// 発行時だけでなくキーの使用のたびに問う。`actor` はキーの持ち主で、その時点で操作している本人とは限らない。
     DelegateApiKeyScope,
+    /// 管理者の招待。一般の招待（[`AdminAction::Invite`]）の許可とは別に判断する。名前は仮称で人の確認待ち。
+    InviteAdministrator,
 }
 
 /// 認可の判定。2 値に閉じる。
