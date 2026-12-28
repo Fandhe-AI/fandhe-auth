@@ -81,6 +81,8 @@
 - `fandhe-auth-db-tests` は `struct_pub_field_missing` と `constructible_struct_adds_field` の 2 件。どちらも
   `HeldStartOutcome` の `operation_committed_first` を `order` に置き換えた意図した変更で、`CHANGELOG.md` の「破壊的変更」「移行」に対応する。
   `core`・`secret`・`client`・`plugin-oidc` は 0 件。
+- 口の trait `RecoveryFlowInterleavedStart` に必須の関数 `holds_before_consume` を足したことも、実装する側を壊す変更だが、
+  この検査の結果には出ていない（理由は確かめていない）。`CHANGELOG.md` の「破壊的変更」に書いてある。
 - 版を上げた後の結果は PR の本文に置く。上げた後の `api-diff` は走る検査が 0 件になり、その合格は互換を示さない。
   `cargo-public-api` による署名差分の補完は未実施。
 
