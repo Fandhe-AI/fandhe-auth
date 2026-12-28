@@ -113,6 +113,20 @@ enum Mode {
     MarkOpDisablesOnFirstApply,
     /// 印だけの並びで、適用済みの番号を並びの最後の番号に置き換える。
     ReapplyOldMarksGoBack,
+    /// 確かめる操作が何もせず、今の確かめた番号を返す。
+    ConfirmNoop,
+    /// 一致を見ずに、渡された番号をそのまま入れる。
+    ConfirmTakesAnyNumber,
+    /// 一致でなく、適用済みの番号以下なら進める。
+    ConfirmAtOrBelowApplied,
+    /// 古い番号で確かめた番号を戻す。
+    ConfirmGoesBack,
+    /// 適用済みの番号を確かめた番号として返す。
+    ConfirmedIsApplied,
+    /// 印の適用で確かめた番号も進める。
+    MarkConfirms,
+    /// 再適用で確かめた番号も進める。
+    ReapplyConfirms,
 }
 
 #[derive(Default)]
@@ -120,6 +134,7 @@ struct State {
     records: Vec<LedgerRecord>,
     counter: i64,
     applied: i64,
+    confirmed: i64,
     /// 適用した番号と書き手の ID。
     done: BTreeMap<i64, Option<LedgerWriterId>>,
     connections: BTreeMap<String, (bool, i64)>,
@@ -131,6 +146,15 @@ impl State {
         while self.done.contains_key(&(self.applied + 1)) {
             self.applied += 1;
         }
+    }
+
+    /// `mode` が返す確かめた番号。
+    fn confirmed_as(&self, mode: Mode) -> Option<LedgerSeq> {
+        let value = match mode {
+            Mode::ConfirmedIsApplied => self.applied,
+            _ => self.confirmed,
+        };
+        LedgerSeq::new(value)
     }
 
     fn disable_all(&mut self) {
@@ -309,7 +333,38 @@ impl LedgerApplicationStore for Fake {
             state.disable_all();
         }
         state.follow();
+        if self.0 == Mode::MarkConfirms {
+            state.confirmed = state.applied;
+        }
         Ok(())
+    }
+
+    async fn confirmed_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+        YieldOnce(false).await;
+        Ok(self.state().confirmed_as(self.0))
+    }
+
+    async fn advance_confirmed_ledger_seq(
+        &self,
+        last: LedgerSeq,
+    ) -> Result<Option<LedgerSeq>, StoreError> {
+        YieldOnce(false).await;
+        let last = last.get();
+        let mut state = self.state();
+        if self.0 == Mode::ConfirmNoop {
+            return Ok(state.confirmed_as(self.0));
+        }
+        state.follow();
+        let advance = match self.0 {
+            Mode::ConfirmTakesAnyNumber => true,
+            Mode::ConfirmAtOrBelowApplied => last <= state.applied && last > state.confirmed,
+            Mode::ConfirmGoesBack => last == state.applied || last < state.confirmed,
+            _ => last == state.applied && last > state.confirmed,
+        };
+        if advance {
+            state.confirmed = last;
+        }
+        Ok(state.confirmed_as(self.0))
     }
 
     async fn reapply_ledger_records(
@@ -433,6 +488,9 @@ impl LedgerApplicationStore for Fake {
         if self.0 == Mode::HidesSkipped {
             skipped.clear();
         }
+        if self.0 == Mode::ReapplyConfirms {
+            state.confirmed = state.applied;
+        }
         let applied = LedgerSeq::new(state.applied);
         Ok(LedgerReapplyReport::new(applied, skipped).with_connection_changes(off, on))
     }
@@ -515,6 +573,11 @@ fn audb70_pair_passes_the_mark_to_the_application_store() {
     );
     assert_eq!(block_on(pair.apply_ledger_mark(&mark)), Ok(()));
     assert_eq!(block_on(pair.applied_ledger_seq()), Ok(LedgerSeq::new(1)));
+    assert_eq!(block_on(pair.confirmed_ledger_seq()), Ok(None));
+    let one = LedgerSeq::new(1);
+    let confirmed = block_on(pair.advance_confirmed_ledger_seq(one.expect("seq")));
+    assert_eq!(confirmed, Ok(one));
+    assert_eq!(block_on(pair.confirmed_ledger_seq()), Ok(one));
 }
 
 #[test]
@@ -594,6 +657,19 @@ fn broken_reapplications_fail_the_aimed_case() {
             Mode::ReapplyOldMarksGoBack,
             "AUDB-70/reapply-marks-changes-nothing",
         ),
+        (Mode::ConfirmNoop, "AUDB-70/confirm-when-equal"),
+        (
+            Mode::ConfirmTakesAnyNumber,
+            "AUDB-70/confirm-refuses-difference",
+        ),
+        (
+            Mode::ConfirmAtOrBelowApplied,
+            "AUDB-70/confirm-refuses-difference",
+        ),
+        (Mode::ConfirmGoesBack, "AUDB-70/confirm-when-equal"),
+        (Mode::ConfirmedIsApplied, "AUDB-70/apply-keeps-confirmed"),
+        (Mode::MarkConfirms, "AUDB-70/apply-keeps-confirmed"),
+        (Mode::ReapplyConfirms, "AUDB-70/apply-keeps-confirmed"),
     ] {
         let report = application_report(mode);
         assert!(failed_ids(&report).contains(&id), "{mode:?} {id}");
@@ -658,12 +734,12 @@ fn case_ids(report: &Report) -> Vec<&'static str> {
         .collect()
 }
 
-/// 正しい候補の形（不合格 0・台帳 5 件・再適用 9 件）。戻り値はケースの id の並び。
+/// 正しい候補の形（不合格 0・台帳 5 件・再適用 12 件）。戻り値はケースの id の並び。
 fn assert_correct(report: &LedgerCandidateReport) -> (Vec<&'static str>, Vec<&'static str>) {
     report.assert_clean();
     assert_eq!(report.ledger().executed(), 5);
-    assert_eq!(report.application().executed(), 9);
-    assert_eq!((report.executed(), report.failed()), (14, 0));
+    assert_eq!(report.application().executed(), 12);
+    assert_eq!((report.executed(), report.failed()), (17, 0));
     (case_ids(report.ledger()), case_ids(report.application()))
 }
 

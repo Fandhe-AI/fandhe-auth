@@ -904,6 +904,19 @@ impl LedgerApplicationStore for Marks {
         self.applied.lock().unwrap().push(mark.clone());
         ready(self.failure.map_or(Ok(()), Err))
     }
+
+    fn confirmed_ledger_seq(
+        &self,
+    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+
+    fn advance_confirmed_ledger_seq(
+        &self,
+        _: LedgerSeq,
+    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
 }
 
 fn mark_at<A: LedgerApplicationStore>(

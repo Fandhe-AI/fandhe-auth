@@ -79,4 +79,17 @@ impl<L: Send + Sync, A: LedgerApplicationStore> LedgerApplicationStore for Ledge
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.application.apply_ledger_mark(mark)
     }
+
+    fn confirmed_ledger_seq(
+        &self,
+    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+        self.application.confirmed_ledger_seq()
+    }
+
+    fn advance_confirmed_ledger_seq(
+        &self,
+        last: LedgerSeq,
+    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+        self.application.advance_confirmed_ledger_seq(last)
+    }
 }

@@ -1085,3 +1085,108 @@ async fn audb70_reapplying_marks_changes_no_target() {
     let changed = changed_rows(&env.admin, &state).await;
     assert!(changed > 0, "the comparison sees no change");
 }
+
+const CONFIRMED: &str = "SELECT confirmed_seq FROM ledger_application_state WHERE state_id = 1";
+
+/// 台帳の最後の番号を読んで確かめる操作を呼ぶ。戻り値は列の値。
+async fn confirm_last(
+    env: &Env,
+    ledger: &PgTombstoneLedger,
+    store: &PgLedgerApplicationStore,
+) -> i64 {
+    let last = ledger.last_ledger_seq().await.expect("last").expect("seq");
+    let got = store
+        .advance_confirmed_ledger_seq(last)
+        .await
+        .expect("confirm");
+    let column = number(&env.admin, CONFIRMED).await;
+    assert_eq!(got.map_or(0, LedgerSeq::get), column);
+    assert_eq!(store.confirmed_ledger_seq().await.expect("read"), got);
+    column
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_the_number_is_confirmed_only_when_it_matches_the_ledger() {
+    let env = env().await;
+    let (_, ledger_db) = database(&env, "CREATE DATABASE ledger_side", "ledger_side").await;
+    sql_ok("ledger", install_tombstone_ledger_schema(&ledger_db).await);
+    prepare(&env.admin).await;
+    let ledger = PgTombstoneLedger::new(ledger_db);
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+
+    assert_eq!(store.confirmed_ledger_seq().await.expect("read"), None);
+    let change = LedgerChange::automatic_mark();
+    append_by(&ledger, change, LedgerActor::AutomaticMark).await;
+    assert_eq!(confirm_last(&env, &ledger, &store).await, 0);
+    replay(&ledger, &store, 100).await;
+    assert_eq!(confirm_last(&env, &ledger, &store).await, 1);
+
+    let suspend = LedgerChange::principal_suspension(principal());
+    append_by(&ledger, suspend, LedgerActor::Principal(principal())).await;
+    assert_eq!(confirm_last(&env, &ledger, &store).await, 1);
+
+    // 適用した番号の記録だけがあり、適用済みの番号が手前に残る形は、確かめる操作が追い付かせる。
+    exec(
+        &env.admin,
+        "INSERT INTO ledger_applied_records (seq) VALUES (2)",
+    )
+    .await;
+    assert_eq!(applied(&store).await, 1);
+    assert_eq!(confirm_last(&env, &ledger, &store).await, 2);
+    assert_eq!(applied(&store).await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_the_confirmed_number_fails_closed_and_is_bounded() {
+    let env = env().await;
+    prepare(&env.admin).await;
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    let refused = sqlx::query("UPDATE ledger_application_state SET confirmed_seq = 1")
+        .execute(&env.admin)
+        .await;
+    let code = refused.err().and_then(|e| {
+        e.as_database_error()
+            .and_then(|d| d.code().map(String::from))
+    });
+    assert_eq!(code.as_deref(), Some("23514"));
+
+    exec(&env.admin, "DELETE FROM ledger_application_state").await;
+    assert_eq!(store.confirmed_ledger_seq().await, Err(StoreError::Unknown));
+    let one = LedgerSeq::new(1).expect("seq");
+    assert_eq!(
+        store.advance_confirmed_ledger_seq(one).await,
+        Err(StoreError::Unknown)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_marks_and_confirmations_in_parallel_keep_the_bound() {
+    let env = env().await;
+    prepare(&env.admin).await;
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    let mut confirmed = 0;
+    for seq in 1..=20 {
+        let next = mark(seq);
+        let last = LedgerSeq::new(seq).expect("seq");
+        let (applied_result, confirm_result) = tokio::join!(
+            store.apply_ledger_mark(&next),
+            store.advance_confirmed_ledger_seq(last)
+        );
+        applied_result.expect("mark");
+        let got = confirm_result.expect("confirm").map_or(0, LedgerSeq::get);
+        assert!(got >= confirmed, "the confirmed seq went back");
+        assert!(got <= applied(&store).await);
+        confirmed = got;
+    }
+    let last = LedgerSeq::new(20).expect("seq");
+    assert_eq!(
+        store
+            .advance_confirmed_ledger_seq(last)
+            .await
+            .expect("confirm"),
+        Some(last)
+    );
+}

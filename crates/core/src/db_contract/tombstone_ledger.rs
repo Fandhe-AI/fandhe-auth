@@ -508,6 +508,12 @@ pub trait TombstoneLedger: Send + Sync {
 ///     fn apply_ledger_mark(&self, _: &LedgerRecord) -> impl Future<Output = Result<(), StoreError>> + Send {
 ///         ready(Err(StoreError::Unknown))
 ///     }
+///     fn confirmed_ledger_seq(&self) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+///         ready(Err(StoreError::Unknown))
+///     }
+///     fn advance_confirmed_ledger_seq(&self, _: LedgerSeq) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+///         ready(Err(StoreError::Unknown))
+///     }
 /// }
 /// fn assert_store<T: LedgerApplicationStore>() {}
 /// assert_store::<Unit>();
@@ -576,6 +582,7 @@ pub trait LedgerApplicationStore: Send + Sync {
     ///   実装は途中と先頭の抜けを検出できない。抜けたまま番号が進むと、抜けた失効・削除が再適用されなくなる。
     /// - 前提: 呼び出し元は、復元か書き込みの失敗かの判定の結果か、運用担当の記録を DB の外に固定するまで本操作を呼ばない
     ///   （手動でも自動でも。ORST-13・AUDB-70）。先に番号が進むと見分ける手掛かりが消え、古い許可が残ったまま発行が再開しうる。
+    /// - 確かめた番号（[`LedgerApplicationStore::confirmed_ledger_seq`]）は進めない。
     /// - 未決（決める人は利用者）: 業務側の記録を同じ単位で残す形（[`super::Recorded`] で受けるか。HOST-11）。
     fn reapply_ledger_records(
         &self,
@@ -595,10 +602,34 @@ pub trait LedgerApplicationStore: Send + Sync {
     ///   取りこぼさない同じ強さの方法）。
     /// - `Ok` は適用済みの番号がこの記録の番号に達したことを示さない。達したかは
     ///   [`LedgerApplicationStore::applied_ledger_seq`] で見る。
+    /// - 確かめた番号（[`LedgerApplicationStore::confirmed_ledger_seq`]）は進めない。
     fn apply_ledger_mark(
         &self,
         mark: &LedgerRecord,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// 台帳の番号と一致したと最後に確かめた番号（`AUDB-70`・`ORST-21`。名前は仮称）。
+    ///
+    /// - 一度も確かめていなければ `Ok(None)`。減らず、適用済みの番号を越えない。
+    /// - 読み取りの失敗や行の欠けは `None` に倒さず `Err`。
+    fn confirmed_ledger_seq(
+        &self,
+    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send;
+
+    /// 適用済みの番号が `last` と等しいときだけ、確かめた番号を `last` へ進める（`AUDB-70`。名前は仮称）。
+    ///
+    /// - 前提: `last` は呼び出し元が直前に [`TombstoneLedger::last_ledger_seq`] で読んだ値。DB から読んだ
+    ///   適用済みの番号を渡さない（常に一致し、比較にならない）。
+    /// - 1 つのトランザクションで、番号の行をロックし、適用済みの番号を続けて済んでいる所まで進め
+    ///   （未適用の記録も欠番も越えない）、`last` と等しければ確かめた番号を進める。
+    /// - 戻り値: 操作の後の確かめた番号。一致しないとき（どちらが先でも）は変えずに `Ok`。減らさない。
+    ///   台帳の最後の番号より小さい値が返れば差がある。
+    /// - エラー: `Err` は確かめたと扱わない。成否不明の後は読み直す（`AUDB-28`）。
+    /// - 差を見つけた後の判定と固定の順序は呼び出し元の義務（`ORST-13`・`ORST-21`）。TODO(#1560)
+    fn advance_confirmed_ledger_seq(
+        &self,
+        last: LedgerSeq,
+    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send;
 }
 
 #[cfg(test)]
