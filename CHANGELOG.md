@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` の外部ログイン Plugin の契約テストは、流す組を方式の割り当て表から決め、割り当てた組・ケースが結果に無ければ `PluginReport::assert_clean` が失敗する。`PluginReport::missing` と、登録する記述子と本体の版に照らす `PluginReport::assert_clean_for` を足した（`TASK-743` 8/10・`PLG-36`・`PLG-44`。名前は仮称で人の確認待ち）。
+  移行: 登録の前の確認は `assert_clean_for(登録する記述子, 登録先と決めた本体の版)` に替える。本体の版に `report.core_version()` を渡さない。
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::ledger_application::cases` に、追記の後に DB の更新をしないと台帳が先行し、再適用で解消することのケース `AUDB-68/ledger-ahead-resolves` を足して 10 件にした（`TASK-617` 5/8・`AUDB-68`・`ORST-10`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 適用済みの番号は追記だけで進めない。再適用は、台帳の最後の記録まで適用済みの番号を進め、どの種類も黙って残さない。
 - **破壊的変更**: 招待の発行で役割（一般・管理者）を指定できるようにし、新しい本人への招待の有効期間を設定にした（`TASK-245` 3/8・`LIFE-6`・`LIFE-10`・`LIFE-17`・`D-2026-12-28-1` の (3)(k)(l)・#1726。固定先の submodule にこの決定は無い）。`AuthConfig` に欄 `invitation_ttl`（既定 24 時間・上限 7 日・0 は拒否。`with_invitation_ttl`）、`InvitationIssuance` に `with_role`・`role`（指定が無ければ一般）、`ChangeKind::AdministratorInvitationIssuance`、`AdminAction::InviteAdministrator` を足した。`InvitationIssuance::new`・`with_phone_policy` は、発行の時刻から 7 日を超える期限を `None` にする。

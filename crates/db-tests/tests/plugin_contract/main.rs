@@ -9,6 +9,7 @@ mod table;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,7 +17,8 @@ use std::task::{Context, Poll, Waker};
 
 use check::{Check, When};
 use fandhe_auth_core::plugin_registry::{
-    ExternalAuthMethod, PluginContractVersion, PluginRegisterError, PluginRegistry,
+    ExternalAuthMethod, PluginContractVersion, PluginDescriptor, PluginRegisterError,
+    PluginRegistry,
 };
 use fandhe_auth_db_tests::contract::plugin::PluginUnderTest;
 use fandhe_auth_db_tests::contract::plugin::common::common_cases;
@@ -85,7 +87,28 @@ fn passes(method: ExternalAuthMethod, shapes: &[Shape]) {
         assert_eq!(report.contract_version(), PluginContractVersion::CURRENT);
         // db-tests の版の定数が workspace の版からずれないこと。
         assert_eq!(report.core_version(), env!("CARGO_PKG_VERSION"));
+        assert!(report.missing().is_empty(), "{:?}", report.missing());
+        report.assert_clean_for(&make().descriptor(), env!("CARGO_PKG_VERSION"));
+        rejects_the_other_method(&report);
     });
+}
+
+/// OIDC と OAuth の報告は、同じ ID でも互いの方式の登録には使えない。
+fn rejects_the_other_method(report: &suite::PluginReport) {
+    let other = match report.method() {
+        ExternalAuthMethod::Oidc => ExternalAuthMethod::OAuth,
+        _ => ExternalAuthMethod::Oidc,
+    };
+    let descriptor = PluginDescriptor::new(
+        report.plugin_id().clone(),
+        other,
+        report.contract_version(),
+        BTreeSet::new(),
+    );
+    let check = || report.assert_clean_for(&descriptor, env!("CARGO_PKG_VERSION"));
+    let panic = catch_unwind(AssertUnwindSafe(check)).expect_err("method mismatch");
+    let why = panic.downcast_ref::<String>().expect("message");
+    assert!(why.ends_with("mismatched=[\"method\"]"), "{why}");
 }
 
 /// 1 回・2 回の通信と、client secret の送り方。
@@ -250,6 +273,13 @@ fn saml_does_not_ask_the_challenge_source() {
 #[should_panic(expected = "empty tables=[\"plugin::saml::saml_cases\"]")]
 fn saml_does_not_pass_the_entry() {
     block_on(suite::plugin("saml", saml));
+}
+
+#[test]
+#[should_panic(expected = "empty tables=[\"plugin::saml::saml_cases\"]")]
+fn saml_does_not_pass_even_when_the_registration_matches() {
+    let report = block_on(suite::plugin_report("saml", saml));
+    report.assert_clean_for(&saml().descriptor(), env!("CARGO_PKG_VERSION"));
 }
 
 #[test]
