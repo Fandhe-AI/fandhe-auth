@@ -183,3 +183,17 @@ TASK-743 の `-registration-check` の記録（同じディレクトリ）に移
 走査の表: `free_text_judgement_scan.rs` の `OAuthEvidence` の行の理由文を、本体が読む形に直した。
 
 変異（`cargo test -p fandhe-auth-core --locked --lib external_` が終了コード 101 になり、戻した）: OIDC の表の `Iss` の実行時の行を外す（コンパイル時の下限）、`Azp` を「別の段」へ移す、照合の無い行を合格にする、記述子の方式の確認を外す、発行先の比較を外す、`userinfo` の識別子の比較を外す、接続を `assertion.connection_id()` で引く、`nonce` を持つ流れの OAuth 2.0 での拒否を外す。
+
+6/10 の実行結果（2026-12-28。基準は `origin/main` の `07eec5d30`）:
+
+| コマンド | 結果 |
+|---|---|
+| `cargo test -p fandhe-auth-core --locked`・`make lint`・`make build`・`make check` | 終了コード 0 |
+| `make test` | 終了コード 0（passed 7614・failed 0・ignored 389） |
+| `make secret-scan` | 終了コード 0（0 件。記録を分けた直後はファイル名の当たり 2 件で、書き方を直した） |
+| `make secret-expose` | 終了コード 0（201 件で変化なし） |
+| `API_BASELINE_REV=<基準> make api-diff` | 終了コード 2（`cargo-public-api` が無く未検証） |
+| `make method-add` | 終了コード 2（検査不能。M0）。合格ではない |
+| `make non-exhaustive` | 終了コード 2。この段で変えたファイルの指摘は 0 |
+
+この段は実装を専門の subagent へ委譲する手段が無く、実装者が行った。セキュリティの確認は自己確認だけで、`security-auditor` の監査は未実施。合格は〔モック〕の範囲で、確定の根拠にしない。
