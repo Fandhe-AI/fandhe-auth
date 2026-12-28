@@ -422,21 +422,18 @@ fn new_codes() -> Vec<NewRecoveryCode> {
 
 /// 復旧コードを入れて開始し、復旧セッションを返す。
 async fn start_recovery(pool: &PgPool) -> SessionId {
-    let secret = rand_secret();
-    let code = || {
-        PresentedRecoveryCode::new(
-            principal(),
-            RecoveryCodeId::new(vec![1; 16]).expect("id"),
-            SecretString::new(secret.clone()),
-        )
-        .expect("code")
-    };
+    let code = PresentedRecoveryCode::new(
+        principal(),
+        RecoveryCodeId::new(vec![1; 16]).expect("id"),
+        SecretString::new(rand_secret()),
+    )
+    .expect("code");
     PgRecoveryCodeStore::new(pool.clone())
-        .seed_recovery_code(&code())
+        .seed_recovery_code(&code)
         .await
         .expect("seed code");
     let sid = SessionId::new(rand_secret()).expect("sid");
-    let start = RecoveryStart::new(code(), sid.clone(), EXPIRES, T0).expect("start");
+    let start = RecoveryStart::new(code, sid.clone(), EXPIRES, T0).expect("start");
     PgRecoveryFlowStore::new(pool.clone())
         .start_recovery(Recorded::new(start, ChangeKind::Issuance))
         .await

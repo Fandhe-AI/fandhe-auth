@@ -281,7 +281,7 @@ pub(crate) async fn passkeys_of<C: CredentialStore>(
 }
 
 /// 組み立ての拒否を契約の結果にする。種類によらず actor の拒否。
-/// 別の crate から取り込むと網羅の `match` が書けないので、全種類の確かめは試験が持つ。
+/// 別の crate から取り込むと網羅の `match` が書けないので、列挙子の追加で build を止める `match` は型の定義の側に置く。
 pub(crate) fn refused(_: LedgerEntryError) -> StoreError {
     StoreError::Rejected(Rejection::ActorNotAccepted)
 }
