@@ -281,3 +281,71 @@ pub(super) fn reapply_takes_marks<S: TombstoneLedger + LedgerApplicationStore>(
         expect_lists(&report, &records, &records, "marks")
     })
 }
+
+/// AUDB-70: 印の再適用は、繰り返しでも古い並びでも、接続の状態と適用済みの番号を戻さない。
+///
+/// 接続の状態は、無効化と再有効化の並びを渡し直して、返る一覧で読む。
+pub(super) fn reapply_changes_nothing<S: TombstoneLedger + LedgerApplicationStore>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let base = drain(store).await?;
+        let name = tag("mark-still", base);
+        let changes = [
+            LedgerChange::connection_disable(connection(format!("{name}-off"))?),
+            LedgerChange::connection_reenable(connection(format!("{name}-on"))?),
+        ];
+        let seed = appended(store, base, changes).await?;
+        let report = reapply(store, base, &seed, "seed").await?;
+        expect_applied(store, &report, &seed, "seed").await?;
+        expect_lists(&report, &seed, &seed, "seed")?;
+
+        let after = applied(store).await?;
+        let changes = [
+            LedgerChange::automatic_mark(),
+            LedgerChange::automatic_mark(),
+            LedgerChange::automatic_mark(),
+        ];
+        let marks = appended(store, after, changes).await?;
+        let [first, _, _] = &marks;
+        let older = std::slice::from_ref(first);
+        let history: Vec<LedgerRecord> = seed.iter().chain(&marks).cloned().collect();
+
+        let calls = [
+            (after, older, "first mark"),
+            (after, &marks[..], "marks"),
+            (after, &marks[..], "marks again"),
+            (after, older, "older mark"),
+            (base, &history[..], "from the base"),
+        ];
+        let mut reached = after;
+        let mut went_back = 0;
+        for (from, records, ctx) in calls {
+            let report = reapply(store, from, records, ctx).await?;
+            expect_applied(store, &report, records, ctx).await?;
+            if !report.skipped_without_actor().is_empty() {
+                return Err(format!("{ctx}: a mark was skipped"));
+            }
+            went_back += usize::from(report.applied_seq() < reached);
+            reached = report.applied_seq();
+            expect_lists(&report, records, records, ctx)?;
+
+            let state = reapply(store, base, &seed, ctx).await?;
+            expect_applied(store, &state, &seed, ctx).await?;
+            went_back += usize::from(state.applied_seq() < reached);
+            reached = state.applied_seq();
+            expect_lists(&state, &seed, &seed, ctx)?;
+        }
+        if went_back != 0 {
+            return Err(format!("applied seq went back {went_back} times"));
+        }
+
+        try_mark(store, first)
+            .await
+            .map_err(|_| "applied mark again: refused".to_owned())?;
+        expect_number(store, reached, "applied mark again").await?;
+        let state = reapply(store, base, &seed, "after the mark again").await?;
+        expect_applied(store, &state, &seed, "after the mark again").await?;
+        expect_lists(&state, &seed, &seed, "after the mark again")
+    })
+}
