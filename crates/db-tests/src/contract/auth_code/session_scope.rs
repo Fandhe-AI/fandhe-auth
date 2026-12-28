@@ -2,7 +2,9 @@
 //!
 //! 復旧のスコープと、スコープ未保存の持ち主を、一致の提示のコードと不一致の提示のコードに分けて見る。
 //! - 一致: 保存されていない値と同じ拒否で、コードもセッションも変わらない（LIFE-29）。
-//! - 不一致: 同じ拒否で何も残さず、コードは消費されて以後の正しい提示も通らない（OPRV-32）。
+//! - 不一致: 同じ拒否で何も残さず、コードは消費されて以後の正しい提示も通らない（OPRV-32）。不一致の変え方は試行ごとに回す。
+//! - 期限切れのセッション: 不一致の提示でも拒否し、コードは消費しない。期限の前の時刻の正しい提示が成功することで読む。
+//!   拒否の種類は見ない。失効させたセッションは、種類を見ずに消費の有無を読む手段が無いので流さない。
 //!
 //! 変わらないことは、発行物と記録の件数、期限の時刻の提示が「期限切れ」（消費済みなら「消費済み」）であること、拒否した提示と
 //! 同じ発行物の組が別のコードの交換で使えること（系列や refresh が残っていれば使えない）で読む。失効の通知は数えない。
@@ -10,10 +12,10 @@
 //! 理由は段の名前・試行の番号だけで、値・jti・セッション値を出さない（SECR-23〜27）。
 
 use super::injection::{AuthCodeRecordReadBack, RecordCounts};
+use super::rejection::{MISMATCH_VARIANTS, any_variant};
 use super::{
     ATTEMPTS, AuthCodeIssuedReadBack, CODE_EXPIRES_MS, IssuedCounts, NOW_MS, SESSION_EXPIRES_MS,
-    binding_for, counts, grant_for, issued_set, nothing_issued, other_client_binding,
-    recorded_issued, runtime_secret,
+    binding_for, counts, grant_for, issued_set, nothing_issued, recorded_issued, runtime_secret,
 };
 use crate::contract::SEED_IDLE_TIMEOUT;
 use crate::contract::session::{
@@ -29,7 +31,14 @@ use fandhe_auth_secret::SecretString;
 
 /// このケース群の印。
 const TAG: u8 = 0x7A;
+/// 不一致の変え方で「別のコードの付与」に使う印。保存しない。
+const OTHER_TAG: u8 = 0x7B;
 const CREATED_MS: i64 = NOW_MS - 10;
+/// 期限切れのセッションの期限。コードの期限より前に切れる。
+const SHORT_SESSION_EXPIRES_MS: i64 = NOW_MS + 500;
+/// セッションは期限切れで、コードは期限内の時刻。
+const SESSION_GONE_MS: i64 = SHORT_SESSION_EXPIRES_MS + 1;
+const _: () = assert!(NOW_MS < SHORT_SESSION_EXPIRES_MS && SESSION_GONE_MS < CODE_EXPIRES_MS);
 
 /// 持ち主のスコープと交換の契約のケース表。[0] 復旧のスコープ、[1] スコープ未保存（どちらも LIFE-29）。
 pub fn session_scope_cases<S>() -> Vec<Case<S>>
@@ -115,7 +124,12 @@ async fn issue_code<S: AuthCodeStore>(
     Ok((code_value(&plain)?, grant))
 }
 
-async fn login_with_code<S>(store: &S, slot: u8, attempt: usize) -> Result<Held, String>
+async fn login_with_code<S>(
+    store: &S,
+    slot: u8,
+    attempt: usize,
+    session_expires_ms: i64,
+) -> Result<Held, String>
 where
     S: AuthCodeStore + SessionStore + SessionValueHashSource,
 {
@@ -133,7 +147,7 @@ where
         who.clone(),
         store.session_value_hash(&presented),
         CREATED_MS,
-        SESSION_EXPIRES_MS,
+        session_expires_ms,
         SEED_IDLE_TIMEOUT,
         CREATED_MS,
     )
@@ -236,17 +250,20 @@ where
         + AuthCodeRecordReadBack,
 {
     // 役の番号と発行物の組の番号は、2 つのケースの間で重ならない。
-    let (slot, set_base) = (case * 3, usize::from(case) * 4);
+    let (slot, set_base) = (case * 4, usize::from(case) * 6);
     for attempt in 0..ATTEMPTS {
         let fail = |what: &str| Err(format!("attempt {attempt}: {what}"));
         let set = |n: usize| issued_set(TAG, attempt, set_base + n).ok_or("issued");
-        let target = login_with_code(store, slot, attempt).await?;
+        let target = login_with_code(store, slot, attempt, SESSION_EXPIRES_MS).await?;
         let (mis_value, mis_grant) = issue_code(store, &target.session, slot + 1, attempt).await?;
-        let control = login_with_code(store, slot + 2, attempt).await?;
+        let control = login_with_code(store, slot + 2, attempt, SESSION_EXPIRES_MS).await?;
+        let gone = login_with_code(store, slot + 3, attempt, SHORT_SESSION_EXPIRES_MS).await?;
         if scope.is_some() {
             seed_recovery_scope(store, &target.session, NOW_MS).await?;
         }
         assign_standard_scope(store, &control.presented, NOW_MS).await?;
+        // スコープは通常にして、拒否の理由をセッションの期限だけにする。
+        assign_standard_scope(store, &gone.presented, NOW_MS).await?;
         // 失効・期限切れでなくスコープが理由であることを、交換の前に確かめる。
         session_kept(store, &target.session, scope, "before", attempt).await?;
 
@@ -286,7 +303,9 @@ where
         unchanged(store, &target.value, "expiry", attempt).await?;
 
         // 不一致の提示: 消費だけを確定する。
-        let other = other_client_binding(&mis_grant, TAG)?;
+        let other_grant = grant_for(OTHER_TAG, attempt).ok_or("grant")?;
+        let n = attempt % MISMATCH_VARIANTS;
+        let other = any_variant(&mis_grant, &other_grant, n).ok_or("variant")?;
         let got = store
             .exchange_auth_code(&mis_value, &other, NOW_MS, recorded_issued(&refused))
             .await;
@@ -311,6 +330,22 @@ where
 
         // 拒否した提示と同じ組で対照を交換する。系列か refresh が残っていれば成功しない。
         exchanged(store, &control, &refused, "control", attempt).await?;
+
+        // セッションが期限切れの時刻の不一致の提示: 消費もしない。時刻は引数だけで判定するので、期限の前で読み直せる（AUDB-16）。
+        let wrong = any_variant(&gone.grant, &other_grant, n).ok_or("variant")?;
+        let got = store
+            .exchange_auth_code(
+                &gone.value,
+                &wrong,
+                SESSION_GONE_MS,
+                recorded_issued(&refused),
+            )
+            .await;
+        if !matches!(got, Err(StoreError::Rejected(_))) {
+            return fail("expired session: not rejected");
+        }
+        unchanged(store, &gone.value, "expired session mismatch", attempt).await?;
+        exchanged(store, &gone, &set(4)?, "expired session", attempt).await?;
 
         if scope.is_none() {
             assign_standard_scope(store, &target.presented, NOW_MS).await?;

@@ -44,6 +44,14 @@ enum Mode {
     ConsumesOnReject,
     /// 通常のスコープでないと、不一致の提示でも消費しない（`OPRV-32` を破る）。
     KeepsOnMismatch,
+    /// 同じく、`redirect_uri` か PKCE を省いた提示のときだけ消費しない。
+    KeepsOnOmission,
+    /// 同じく、PKCE だけが違う提示のときだけ消費しない。
+    KeepsOnPkceMismatch,
+    /// 同じく、`redirect_uri` だけが違う提示のときだけ消費しない。
+    KeepsOnRedirectMismatch,
+    /// セッションが無効でも、不一致の提示ならコードを消費する（条件の OR の括弧落ち）。
+    ConsumesMismatchOnInvalidSession,
     /// 不一致の提示の拒否で記録を書く。
     RecordsOnMismatch,
     /// 拒否のときにセッションを失効させる。
@@ -65,6 +73,7 @@ struct Session {
     principal: Vec<u8>,
     scope: Option<SessionScope>,
     revoked: bool,
+    expires: i64,
 }
 
 struct Code {
@@ -147,7 +156,10 @@ impl Fake {
         }
         let session = sessions.iter_mut().find(|s| id_of(s.hash) == c.session);
         let session = session.ok_or_else(expired)?;
-        if session.revoked {
+        if session.revoked || now_ms >= session.expires {
+            if self.mode == Mode::ConsumesMismatchOnInvalidSession && !c.grant.matches(presented) {
+                c.consumed = true;
+            }
             return Err(expired());
         }
         let scope = session.scope;
@@ -158,7 +170,22 @@ impl Fake {
             _ => scope == Some(SessionScope::Standard),
         };
         let matches = c.grant.matches(presented);
-        if !allowed && (matches || self.mode == Mode::KeepsOnMismatch) {
+        // 省略の無い提示のうち、違う欄がその 1 つだけかを見る。
+        let same_client = presented.client() == c.grant.client();
+        let uri = presented
+            .redirect_uri()
+            .map(|u| u == c.grant.redirect_uri());
+        let pkce = presented.pkce().map(|p| p == c.grant.pkce());
+        let keeps = match self.mode {
+            Mode::KeepsOnMismatch => true,
+            Mode::KeepsOnOmission => uri.is_none() || pkce.is_none(),
+            Mode::KeepsOnPkceMismatch => same_client && uri == Some(true) && pkce == Some(false),
+            Mode::KeepsOnRedirectMismatch => {
+                same_client && uri == Some(false) && pkce == Some(true)
+            }
+            _ => false,
+        };
+        if !allowed && (matches || keeps) {
             match self.mode {
                 Mode::ConsumesOnReject => c.consumed = true,
                 Mode::LeavesLineageOnReject => {
@@ -221,6 +248,7 @@ impl SessionStore for Fake {
             principal: r.principal().as_bytes().to_vec(),
             scope: None,
             revoked: false,
+            expires: r.expires_at_ms(),
         });
         ready(Ok(()))
     }
@@ -405,14 +433,19 @@ fn broken_stores_fail_for_the_expected_reason() {
     const CONSUMED: &str = "rejected code is not left unconsumed";
     const CONTROL: &str = "control: exchange not ok";
     // (壊し方, [復旧のスコープ, 未保存] の不合格の理由。`None` は合格)
-    let table: [(Mode, [Option<&str>; 2]); 12] = [
+    const KEPT: &str = "mismatched code is not left consumed";
+    let table: [(Mode, [Option<&str>; 2]); 16] = [
         (Mode::IgnoresScope, [Some(NOT_UNKNOWN); 2]),
         (Mode::RejectsRecoveryOnly, [None, Some(NOT_UNKNOWN)]),
         (Mode::RejectsUnsavedOnly, [Some(NOT_UNKNOWN), None]),
         (Mode::ConsumesOnReject, [Some(CONSUMED); 2]),
+        (Mode::KeepsOnMismatch, [Some(KEPT); 2]),
+        (Mode::KeepsOnOmission, [Some(KEPT); 2]),
+        (Mode::KeepsOnPkceMismatch, [Some(KEPT); 2]),
+        (Mode::KeepsOnRedirectMismatch, [Some(KEPT); 2]),
         (
-            Mode::KeepsOnMismatch,
-            [Some("mismatched code is not left consumed"); 2],
+            Mode::ConsumesMismatchOnInvalidSession,
+            [Some("expired session: exchange not ok"); 2],
         ),
         (
             Mode::RecordsOnMismatch,
