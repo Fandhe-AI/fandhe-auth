@@ -42,8 +42,12 @@ enum Mode {
     RejectsUnsavedOnly,
     /// 拒否を返すがコードを消費する。
     ConsumesOnReject,
-    /// 不一致の提示のときだけ、拒否しつつ消費する。
-    ConsumesOnMismatch,
+    /// 通常のスコープでないと、不一致の提示でも消費しない（`OPRV-32` を破る）。
+    KeepsOnMismatch,
+    /// 不一致の提示の拒否で記録を書く。
+    RecordsOnMismatch,
+    /// 拒否のときにセッションを失効させる。
+    RevokesSessionOnReject,
     /// 拒否を返すが系列（refresh）を残す。
     LeavesLineageOnReject,
     /// 拒否を返すが発行物を残す。
@@ -60,6 +64,7 @@ struct Session {
     hash: [u8; 32],
     principal: Vec<u8>,
     scope: Option<SessionScope>,
+    revoked: bool,
 }
 
 struct Code {
@@ -140,10 +145,12 @@ impl Fake {
         if now_ms >= c.expires {
             return Err(expired());
         }
-        let scope = sessions
-            .iter()
-            .find(|s| id_of(s.hash) == c.session)
-            .and_then(|s| s.scope);
+        let session = sessions.iter_mut().find(|s| id_of(s.hash) == c.session);
+        let session = session.ok_or_else(expired)?;
+        if session.revoked {
+            return Err(expired());
+        }
+        let scope = session.scope;
         let allowed = match self.mode {
             Mode::IgnoresScope => true,
             Mode::RejectsRecoveryOnly => scope != Some(SessionScope::RecoveryPasskeyRegistration),
@@ -151,21 +158,24 @@ impl Fake {
             _ => scope == Some(SessionScope::Standard),
         };
         let matches = c.grant.matches(presented);
-        if !allowed {
+        if !allowed && (matches || self.mode == Mode::KeepsOnMismatch) {
             match self.mode {
                 Mode::ConsumesOnReject => c.consumed = true,
-                Mode::ConsumesOnMismatch => c.consumed = !matches,
                 Mode::LeavesLineageOnReject => {
                     refresh.insert(jti);
                 }
                 Mode::LeavesIssuedOnReject => c.stored = 1,
                 Mode::RecordsOnReject => c.records.revocation = 1,
+                Mode::RevokesSessionOnReject => session.revoked = true,
                 Mode::RejectsDifferently => return Err(expired()),
                 _ => {}
             }
             return Err(used());
         }
-        if self.mode == Mode::NeverOk {
+        if !allowed && self.mode == Mode::RecordsOnMismatch {
+            c.records.revocation = 1;
+        }
+        if self.mode == Mode::NeverOk && matches {
             return Err(expired());
         }
         c.consumed = true;
@@ -210,6 +220,7 @@ impl SessionStore for Fake {
             hash: r.value_hash().expose(),
             principal: r.principal().as_bytes().to_vec(),
             scope: None,
+            revoked: false,
         });
         ready(Ok(()))
     }
@@ -247,7 +258,7 @@ impl SessionStore for Fake {
             .unwrap()
             .sessions
             .iter()
-            .find(|s| id_of(s.hash) == id.expose())
+            .find(|s| id_of(s.hash) == id.expose() && !s.revoked)
             .map(|s| SessionAuthentication::new(None, s.scope));
         ready(Ok(found))
     }
@@ -392,42 +403,33 @@ fn correct_store_passes_both_cases() {
 fn broken_stores_fail_for_the_expected_reason() {
     const NOT_UNKNOWN: &str = "rejected: not rejected as an unknown code";
     const CONSUMED: &str = "rejected code is not left unconsumed";
+    const CONTROL: &str = "control: exchange not ok";
     // (壊し方, [復旧のスコープ, 未保存] の不合格の理由。`None` は合格)
-    let table: [(Mode, [Option<&str>; 2]); 10] = [
-        (Mode::IgnoresScope, [Some(NOT_UNKNOWN), Some(NOT_UNKNOWN)]),
+    let table: [(Mode, [Option<&str>; 2]); 12] = [
+        (Mode::IgnoresScope, [Some(NOT_UNKNOWN); 2]),
         (Mode::RejectsRecoveryOnly, [None, Some(NOT_UNKNOWN)]),
         (Mode::RejectsUnsavedOnly, [Some(NOT_UNKNOWN), None]),
-        (Mode::ConsumesOnReject, [Some(CONSUMED), Some(CONSUMED)]),
-        (Mode::ConsumesOnMismatch, [Some(CONSUMED), Some(CONSUMED)]),
+        (Mode::ConsumesOnReject, [Some(CONSUMED); 2]),
         (
-            Mode::LeavesLineageOnReject,
-            [
-                Some("control: exchange not ok"),
-                Some("control: exchange not ok"),
-            ],
+            Mode::KeepsOnMismatch,
+            [Some("mismatched code is not left consumed"); 2],
         ),
         (
-            Mode::LeavesIssuedOnReject,
-            [Some("rejected: stored=1"), Some("rejected: stored=1")],
+            Mode::RecordsOnMismatch,
+            [Some("mismatch: records not empty"); 2],
         ),
+        (
+            Mode::RevokesSessionOnReject,
+            [Some("rejected: session changed"); 2],
+        ),
+        (Mode::LeavesLineageOnReject, [Some(CONTROL); 2]),
+        (Mode::LeavesIssuedOnReject, [Some("rejected: stored=1"); 2]),
         (
             Mode::RecordsOnReject,
-            [
-                Some("rejected: records not empty"),
-                Some("rejected: records not empty"),
-            ],
+            [Some("rejected: records not empty"); 2],
         ),
-        (
-            Mode::RejectsDifferently,
-            [Some(NOT_UNKNOWN), Some(NOT_UNKNOWN)],
-        ),
-        (
-            Mode::NeverOk,
-            [
-                Some("control: exchange not ok"),
-                Some("control: exchange not ok"),
-            ],
-        ),
+        (Mode::RejectsDifferently, [Some(NOT_UNKNOWN); 2]),
+        (Mode::NeverOk, [Some(CONTROL); 2]),
     ];
     for (mode, expected) in table {
         let r = run(mode);

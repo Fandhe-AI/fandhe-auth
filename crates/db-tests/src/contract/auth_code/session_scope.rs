@@ -1,6 +1,9 @@
 //! 持ち主のセッションが通常のスコープでない認可コードは交換できないことの契約テスト（#8059。LIFE-29・AUDB-48）。
 //!
-//! 復旧のスコープと、スコープ未保存の持ち主を見る。合格は、保存されていない値と同じ拒否で、コードも行も変わらないことだけ。
+//! 復旧のスコープと、スコープ未保存の持ち主を、一致の提示のコードと不一致の提示のコードに分けて見る。
+//! - 一致: 保存されていない値と同じ拒否で、コードもセッションも変わらない（LIFE-29）。
+//! - 不一致: 同じ拒否で何も残さず、コードは消費されて以後の正しい提示も通らない（OPRV-32）。
+//!
 //! 変わらないことは、発行物と記録の件数、期限の時刻の提示が「期限切れ」（消費済みなら「消費済み」）であること、拒否した提示と
 //! 同じ発行物の組が別のコードの交換で使えること（系列や refresh が残っていれば使えない）で読む。失効の通知は数えない。
 //! 条件の置き方は仮置き・人の確認待ち（Claude の案）。合格は組込み先の合格にも `AUDB-48`・`LIFE-29` の確定にも数えない（ACPT-7）。
@@ -91,17 +94,38 @@ fn code_value(plain: &str) -> Result<AuthCodeValue, String> {
     AuthCodeValue::new(SecretString::new(plain.to_owned())).ok_or_else(|| "code".to_owned())
 }
 
-async fn login_with_code<S>(store: &S, role: u8, attempt: usize) -> Result<Held, String>
+/// `session` に結び付いたコードを 1 件発行する。`slot` は 8 未満で、付与の ID はケース・役・試行の全部で重ならない。
+async fn issue_code<S: AuthCodeStore>(
+    store: &S,
+    session: &SessionId,
+    slot: u8,
+    attempt: usize,
+) -> Result<(AuthCodeValue, AuthCodeGrant), String> {
+    let grant = grant_for(TAG, attempt * 8 + usize::from(slot)).ok_or("grant")?;
+    let plain = runtime_secret(TAG, attempt, slot.into());
+    let new = NewAuthCode::new(
+        code_value(&plain)?,
+        grant.clone(),
+        session.clone(),
+        CODE_EXPIRES_MS,
+    );
+    if store.issue_auth_code(&new).await.is_err() {
+        return Err(format!("attempt {attempt}: issue failed"));
+    }
+    Ok((code_value(&plain)?, grant))
+}
+
+async fn login_with_code<S>(store: &S, slot: u8, attempt: usize) -> Result<Held, String>
 where
     S: AuthCodeStore + SessionStore + SessionValueHashSource,
 {
     let presented = PresentedSession::new(SecretString::new(runtime_secret(
         TAG,
         attempt,
-        0x100 + u64::from(role),
+        0x100 + u64::from(slot),
     )))
     .ok_or("presented")?;
-    let mut id = vec![TAG, role];
+    let mut id = vec![TAG, slot];
     id.extend_from_slice(&(attempt as u64).to_be_bytes());
     let who = PrincipalId::new(id.clone()).ok_or("principal")?;
     let record = SessionRecord::at_login(
@@ -122,24 +146,27 @@ where
         Ok(Some(a)) if a.principal().as_bytes() == who.as_bytes() => a.session().clone(),
         _ => return Err(format!("attempt {attempt}: setup value denied")),
     };
-    let grant = grant_for(TAG, attempt * 2 + usize::from(role % 2)).ok_or("grant")?;
-    let plain = runtime_secret(TAG, attempt, role.into());
-    let value = code_value(&plain)?;
-    let new = NewAuthCode::new(
-        code_value(&plain)?,
-        grant.clone(),
-        session.clone(),
-        CODE_EXPIRES_MS,
-    );
-    if store.issue_auth_code(&new).await.is_err() {
-        return Err(format!("attempt {attempt}: issue failed"));
-    }
+    let (value, grant) = issue_code(store, &session, slot, attempt).await?;
     Ok(Held {
         presented,
         session,
         value,
         grant,
     })
+}
+
+/// セッションが有効なままで、スコープが `scope` のままであること。
+async fn session_kept<S: SessionStore>(
+    store: &S,
+    id: &SessionId,
+    scope: Option<SessionScope>,
+    stage: &str,
+    attempt: usize,
+) -> Result<(), String> {
+    match store.session_authentication(id, NOW_MS).await {
+        Ok(Some(a)) if a.scope() == scope => Ok(()),
+        _ => Err(format!("attempt {attempt} {stage}: session changed")),
+    }
 }
 
 async fn unchanged<S: AuthCodeIssuedReadBack + AuthCodeRecordReadBack>(
@@ -197,8 +224,8 @@ where
     Ok(())
 }
 
-/// 対象の交換は、保存されていない値と同じ拒否で何も変えず、通常のスコープの対照は交換できる（陽性対照。AUDB-6）。
-/// 未保存のケースは、通常のスコープの保存の後に同じコードが交換できることも見る。
+/// 対象の 2 つのコードは保存されていない値と同じ拒否になり、一致の提示の側は何も変わらず、不一致の側は消費だけが残る。
+/// 通常のスコープの対照は交換できる（陽性対照。AUDB-6）。未保存のケースは、通常のスコープの保存の後も見る。
 async fn rejected_under<S>(store: &S, case: u8, scope: Option<SessionScope>) -> Result<(), String>
 where
     S: AuthCodeStore
@@ -208,49 +235,49 @@ where
         + AuthCodeIssuedReadBack
         + AuthCodeRecordReadBack,
 {
+    // 役の番号と発行物の組の番号は、2 つのケースの間で重ならない。
+    let (slot, set_base) = (case * 3, usize::from(case) * 4);
     for attempt in 0..ATTEMPTS {
         let fail = |what: &str| Err(format!("attempt {attempt}: {what}"));
-        let target = login_with_code(store, case * 2, attempt).await?;
-        let control = login_with_code(store, case * 2 + 1, attempt).await?;
+        let set = |n: usize| issued_set(TAG, attempt, set_base + n).ok_or("issued");
+        let target = login_with_code(store, slot, attempt).await?;
+        let (mis_value, mis_grant) = issue_code(store, &target.session, slot + 1, attempt).await?;
+        let control = login_with_code(store, slot + 2, attempt).await?;
         if scope.is_some() {
             seed_recovery_scope(store, &target.session, NOW_MS).await?;
         }
         assign_standard_scope(store, &control.presented, NOW_MS).await?;
         // 失効・期限切れでなくスコープが理由であることを、交換の前に確かめる。
-        match store.session_authentication(&target.session, NOW_MS).await {
-            Ok(Some(a)) if a.scope() == scope => {}
-            _ => return fail("target session state before the exchange"),
-        }
+        session_kept(store, &target.session, scope, "before", attempt).await?;
 
-        let set = issued_set(TAG, attempt, usize::from(case * 2)).ok_or("issued")?;
         let binding = binding_for(&target.grant);
         // 保存されていない値の拒否を、この保存先の基準にする。
         let unknown = code_value(&runtime_secret(TAG, attempt, 0xF0 + u64::from(case)))?;
         let base = match store
-            .exchange_auth_code(&unknown, &binding, NOW_MS, recorded_issued(&set))
+            .exchange_auth_code(&unknown, &binding, NOW_MS, recorded_issued(&set(0)?))
             .await
         {
             Err(e @ StoreError::Rejected(_)) => e,
             _ => return fail("unknown code was not rejected"),
         };
+        let refused = set(1)?;
 
-        let other = other_client_binding(&target.grant, TAG)?;
-        for (stage, presented) in [("rejected", &binding), ("mismatch", &other)] {
-            let got = store
-                .exchange_auth_code(&target.value, presented, NOW_MS, recorded_issued(&set))
-                .await;
-            if got != Err(base) {
-                return fail(&format!("{stage}: not rejected as an unknown code"));
-            }
-            unchanged(store, &target.value, stage, attempt).await?;
+        // 一致の提示: 何も変えない。
+        let got = store
+            .exchange_auth_code(&target.value, &binding, NOW_MS, recorded_issued(&refused))
+            .await;
+        if got != Err(base) {
+            return fail("rejected: not rejected as an unknown code");
         }
+        unchanged(store, &target.value, "rejected", attempt).await?;
+        session_kept(store, &target.session, scope, "rejected", attempt).await?;
         // 未消費なら期限の時刻は「期限切れ」で、消費済みなら「消費済み」になる。
         let got = store
             .exchange_auth_code(
                 &target.value,
                 &binding,
                 CODE_EXPIRES_MS,
-                recorded_issued(&set),
+                recorded_issued(&refused),
             )
             .await;
         if got != Err(StoreError::Rejected(Rejection::Expired)) {
@@ -258,13 +285,43 @@ where
         }
         unchanged(store, &target.value, "expiry", attempt).await?;
 
+        // 不一致の提示: 消費だけを確定する。
+        let other = other_client_binding(&mis_grant, TAG)?;
+        let got = store
+            .exchange_auth_code(&mis_value, &other, NOW_MS, recorded_issued(&refused))
+            .await;
+        if got != Err(base) {
+            return fail("mismatch: not rejected as an unknown code");
+        }
+        unchanged(store, &mis_value, "mismatch", attempt).await?;
+        session_kept(store, &target.session, scope, "mismatch", attempt).await?;
+        let mis_binding = binding_for(&mis_grant);
+        let got = store
+            .exchange_auth_code(
+                &mis_value,
+                &mis_binding,
+                CODE_EXPIRES_MS,
+                recorded_issued(&refused),
+            )
+            .await;
+        if got != Err(StoreError::Rejected(Rejection::AlreadyConsumed)) {
+            return fail("mismatched code is not left consumed");
+        }
+        unchanged(store, &mis_value, "mismatch expiry", attempt).await?;
+
         // 拒否した提示と同じ組で対照を交換する。系列か refresh が残っていれば成功しない。
-        exchanged(store, &control, &set, "control", attempt).await?;
+        exchanged(store, &control, &refused, "control", attempt).await?;
 
         if scope.is_none() {
             assign_standard_scope(store, &target.presented, NOW_MS).await?;
-            let next = issued_set(TAG, attempt, usize::from(case * 2 + 1)).ok_or("issued")?;
-            exchanged(store, &target, &next, "after standard", attempt).await?;
+            let got = store
+                .exchange_auth_code(&mis_value, &mis_binding, NOW_MS, recorded_issued(&set(2)?))
+                .await;
+            if got != Err(base) {
+                return fail("mismatched code is usable after standard");
+            }
+            unchanged(store, &mis_value, "mismatch after standard", attempt).await?;
+            exchanged(store, &target, &set(3)?, "after standard", attempt).await?;
         }
     }
     Ok(())

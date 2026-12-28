@@ -111,7 +111,8 @@ const INSERT: &str = "INSERT INTO auth_codes (code_sha256, grant_id, client_id, 
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
 
 /// 交換: 未消費・期限内・セッション有効・通常のスコープを 1 文で判定して消費する（AUDB-10・AUDB-11・AUDB-2）。
-/// 通常のスコープだけを通し、復旧（LIFE-29）と未保存（NULL）は不成立にする。
+/// 一致する提示は通常のスコープだけを通し、復旧（LIFE-29）と未保存（NULL）は不成立で何も変えない。
+/// 不一致の提示はスコープによらず消費だけを確定し、そのコードを無効にする（OPRV-32）。
 /// セッションの判定は `session.rs` の `TOUCH` と同じ形で、`FOR SHARE` により評価から書き込みまでの失効を待たせる。
 /// 提示（`$3` クライアント・`$4` `redirect_uri`・`$5` PKCE。省略は NULL）との照合も同じ文の中で行い、不一致でも消費は確定させる（AUDB-48・OPRV-32）。
 /// NULL との比較は NULL なので、`COALESCE` で不一致に倒す。時刻は `$2` だけで判定し DB の時計は使わない（AUDB-16）。
@@ -120,7 +121,9 @@ const EXCHANGE: &str = "UPDATE auth_codes c SET consumed = TRUE, \
     WHERE c.code_sha256 = $1 AND c.consumed = FALSE AND $2 < c.expires_at_ms \
     AND EXISTS (SELECT 1 FROM auth_sessions s \
     WHERE s.session_id_sha256 = c.session_id_sha256 \
-    AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms AND s.scope = 'standard' FOR SHARE OF s) \
+    AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms AND (s.scope = 'standard' \
+    OR NOT COALESCE(c.client_id = $3 AND c.redirect_uri = $4 AND c.pkce_s256 = $5, FALSE)) \
+    FOR SHARE OF s) \
     RETURNING c.grant_id, c.client_id, c.redirect_uri, c.pkce_s256, c.scope, c.auth_time_ms, \
     c.binding_mismatch";
 
@@ -620,7 +623,7 @@ mod tests {
             "$2 < c.expires_at_ms",
             "s.revoked_at_ms IS NULL",
             "$2 < s.expires_at_ms",
-            "s.scope = 'standard'",
+            "s.scope = 'standard' OR NOT COALESCE(c.client_id = $3",
             "FOR SHARE",
             "binding_mismatch = NOT COALESCE(",
             "c.client_id = $3",
