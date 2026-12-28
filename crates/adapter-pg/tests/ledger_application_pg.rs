@@ -427,6 +427,8 @@ const WRITES: &str = "SELECT coalesce(string_agg(x, ';' ORDER BY x), '') FROM (\
     SELECT relation || ':' || op || ':' || count(*) AS x FROM public.ledger_write_log \
     GROUP BY relation, op) s";
 const CLEAR_WRITES: &str = "DELETE FROM public.ledger_write_log";
+const LOWER_NUMBER: &str =
+    "UPDATE public.ledger_application_state SET applied_seq = applied_seq - 1 WHERE state_id = 1";
 
 /// [`prepare`] した業務の DB に、書き込みの回数を数える仕掛けを足す。
 async fn prepare_counted(pool: &PgPool) {
@@ -498,7 +500,12 @@ async fn audb68_repeated_and_concurrent_reapply_writes_each_effect_once() {
     exec(&db, CLEAR_WRITES).await;
     let next = record(11, LedgerChange::connection_reenable(connection("c1")));
     apply_all(&store, &batch(10, vec![next])).await;
-    assert_ne!(text(&db, WRITES).await, "");
+    let added = text(&db, WRITES).await;
+    assert_ne!(added, "");
+    assert!(!added.contains("decrease"), "{added}");
+    // 減少の数え方の陽性対照。参照実装は番号を戻さないので、試験の SQL で戻す。
+    exec(&db, LOWER_NUMBER).await;
+    assert!(text(&db, WRITES).await.contains("decrease:UPDATE:1"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
