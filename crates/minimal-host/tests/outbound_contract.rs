@@ -52,7 +52,7 @@ impl OutboundHttp for EmbeddingAdapter {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Mutation {
     IgnoresTimeLimit,
     UsesInitialTimeLimit,
@@ -444,23 +444,29 @@ fn flooring_at_the_initial_value_is_detected() {
 }
 
 #[test]
-fn returning_success_on_timeout_is_detected() {
-    assert_eq!(
-        run_mutant(Mutation::TimeoutAsSuccess).failures(),
-        expected(&TIMEOUT_CASES, OutboundViolation::SucceededInsteadOfTimeout)
-    );
+fn mistaking_a_timeout_is_detected() {
+    let cases = [
+        (
+            Mutation::TimeoutAsSuccess,
+            OutboundViolation::SucceededInsteadOfTimeout,
+        ),
+        (
+            Mutation::TimeoutAsOtherKind,
+            OutboundViolation::WrongErrorKind,
+        ),
+    ];
+    each_at_once(cases, |(mutation, violation)| {
+        assert_eq!(
+            run_mutant(mutation).failures(),
+            expected(&TIMEOUT_CASES, violation),
+            "{mutation:?}"
+        );
+    });
 }
 
+/// 最も長く待つので、名前の順で先に始まるようにする。
 #[test]
-fn returning_another_kind_on_timeout_is_detected() {
-    assert_eq!(
-        run_mutant(Mutation::TimeoutAsOtherKind).failures(),
-        expected(&TIMEOUT_CASES, OutboundViolation::WrongErrorKind)
-    );
-}
-
-#[test]
-fn never_resolving_is_detected() {
+fn a_client_that_never_resolves_is_detected() {
     let failures = run_mutant(Mutation::NeverResolves).failures().to_vec();
     let unresolved: Vec<_> = failures
         .iter()
@@ -529,34 +535,30 @@ fn trusting_a_ca_outside_the_settings_is_detected() {
     );
 }
 
-/// `HOST-7` の (1)・`RVPG-50`（TASK-401 2/8）: 証明書の検証の失敗を成功にしない。
+/// `HOST-7` の (1)・`RVPG-50`（TASK-401 2/8）: 証明書の検証の失敗を成功にせず、`Tls` で返す。
 #[test]
-fn returning_success_on_an_untrusted_ca_is_detected() {
-    assert_eq!(
-        run_mutant(Mutation::TlsFailureAsSuccess).failures(),
-        [
-            (
-                OutboundCase::UntrustedCa,
-                OutboundViolation::SucceededWithUntrustedCa
-            ),
-            (
-                OutboundCase::NameMismatch,
-                OutboundViolation::SucceededWithWrongName
-            ),
-        ]
-    );
-}
-
-/// `HOST-7` の (1)・`RVPG-50`（TASK-401 2/8）: 証明書の検証の失敗は `Tls` で返す。
-#[test]
-fn returning_another_kind_on_an_untrusted_ca_is_detected() {
-    assert_eq!(
-        run_mutant(Mutation::TlsFailureAsOtherKind).failures(),
-        expected(
-            &[OutboundCase::UntrustedCa, OutboundCase::NameMismatch],
-            OutboundViolation::WrongErrorKind
-        )
-    );
+fn mistaking_a_certificate_failure_is_detected() {
+    use OutboundCase::{NameMismatch, UntrustedCa};
+    use OutboundViolation::{SucceededWithUntrustedCa, SucceededWithWrongName, WrongErrorKind};
+    let cases = [
+        (
+            Mutation::TlsFailureAsSuccess,
+            [
+                (UntrustedCa, SucceededWithUntrustedCa),
+                (NameMismatch, SucceededWithWrongName),
+            ],
+        ),
+        (
+            Mutation::TlsFailureAsOtherKind,
+            [
+                (UntrustedCa, WrongErrorKind),
+                (NameMismatch, WrongErrorKind),
+            ],
+        ),
+    ];
+    each_at_once(cases, |(mutation, expected)| {
+        assert_eq!(run_mutant(mutation).failures(), expected, "{mutation:?}");
+    });
 }
 
 /// `HOST-7` の (1)・`RVPG-50`（TASK-401 7/8）: 名前の一致しない証明書を受け入れない。
@@ -571,7 +573,7 @@ fn ignoring_the_certificate_name_is_detected() {
 }
 
 /// 何回目かで振る舞いを変える変異。回数はクライアントごとに数える。
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Count {
     /// 20 回目の `Tls` だけ、それまでの CA も信頼し名前も書き換えて送り直す。
     TrustsAtTheTwentiethRefusal,
@@ -681,26 +683,31 @@ fn loosening_only_the_twentieth_attempt_is_detected() {
     use OutboundViolation::{
         HandshakeCount, RequestCount, SucceededWithUntrustedCa, SucceededWithWrongName,
     };
-    assert_eq!(
-        run_counting(Count::TrustsAtTheTwentiethRefusal).failures(),
-        [
-            (OutboundCase::UntrustedCa, SucceededWithUntrustedCa),
-            (OutboundCase::UntrustedCa, RequestCount),
-            (OutboundCase::UntrustedCa, HandshakeCount),
-            (OutboundCase::NameMismatch, SucceededWithWrongName),
-            (OutboundCase::NameMismatch, RequestCount),
-            (OutboundCase::NameMismatch, HandshakeCount),
-        ]
-    );
-    // 3xx の `Ok` も数えるので、3xx の 20 件の段でも 20 件目に違反が出る。
-    assert_eq!(
-        run_counting(Count::AnswersAfterNineteenSuccesses).failures(),
-        [
-            (OutboundCase::UntrustedCa, OutboundViolation::RequestCount),
-            (OutboundCase::Redirect, OutboundViolation::WrongStatus),
-            (OutboundCase::Redirect, OutboundViolation::RequestCount),
-        ]
-    );
+    let cases: [(Count, &[_]); 2] = [
+        (
+            Count::TrustsAtTheTwentiethRefusal,
+            &[
+                (OutboundCase::UntrustedCa, SucceededWithUntrustedCa),
+                (OutboundCase::UntrustedCa, RequestCount),
+                (OutboundCase::UntrustedCa, HandshakeCount),
+                (OutboundCase::NameMismatch, SucceededWithWrongName),
+                (OutboundCase::NameMismatch, RequestCount),
+                (OutboundCase::NameMismatch, HandshakeCount),
+            ],
+        ),
+        // 3xx の `Ok` も数えるので、3xx の 20 件の段でも 20 件目に違反が出る。
+        (
+            Count::AnswersAfterNineteenSuccesses,
+            &[
+                (OutboundCase::UntrustedCa, RequestCount),
+                (OutboundCase::Redirect, OutboundViolation::WrongStatus),
+                (OutboundCase::Redirect, RequestCount),
+            ],
+        ),
+    ];
+    each_at_once(cases, |(count, expected)| {
+        assert_eq!(run_counting(count).failures(), expected, "{count:?}");
+    });
 }
 
 /// `RVPG-50`（TASK-401 7/8）: 拒否を覚えて接続を省く形は、握手を確かめたことにしない。
@@ -746,42 +753,42 @@ fn following_redirects_is_detected() {
             redirect_violations(&[
                 OutboundViolation::WrongStatus,
                 OutboundViolation::RedirectFollowed
-            ])
+            ]),
+            "{mutation:?}"
         );
     });
 }
 
-/// `HOST-7` の (2)・`RVPG-51`（TASK-401 8/8）: POST の 300・304〜306 も追わない。
+/// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8・8/8）: 追い方を絞った形と、3xx の結果を変える形。
+///
+/// - POST の 300・304〜306 も追わない。
+/// - 同じ host の絶対 URL も、scheme を省いた別の host の `Location` も追わない。
+/// - 返す応答が 3xx のままでも、移動先へ送らない。
+/// - 3xx を成功にしない。生の口は 3xx を `Ok` で返す（`OutboundHttp` の義務 2。〔提案〕）。
 #[test]
-fn following_a_post_on_uncommon_statuses_is_detected() {
-    assert_eq!(
-        run_mutant(Mutation::FollowsPostOnUncommonStatuses).failures(),
-        redirect_violations(&[
-            OutboundViolation::WrongStatus,
-            OutboundViolation::RedirectFollowed
-        ])
-    );
-}
-
-/// `HOST-7` の (2)・`RVPG-51`（TASK-401 8/8）: 同じ host の絶対 URL も追わない。
-#[test]
-fn following_a_same_host_absolute_location_is_detected() {
-    assert_eq!(
-        run_mutant(Mutation::FollowsSameHostAbsoluteRedirects).failures(),
-        redirect_violations(&[OutboundViolation::RequestCount])
-    );
-}
-
-/// `HOST-7` の (2)・`RVPG-51`（TASK-401 8/8）: scheme を省いた別の host の `Location` も追わない。
-#[test]
-fn following_a_scheme_relative_location_is_detected() {
-    assert_eq!(
-        run_mutant(Mutation::FollowsSchemeRelativeRedirects).failures(),
-        redirect_violations(&[
-            OutboundViolation::WrongStatus,
-            OutboundViolation::RedirectFollowed
-        ])
-    );
+fn other_ways_of_mishandling_a_redirect_are_detected() {
+    use OutboundViolation::{Failed, RedirectFollowed, RequestCount, WrongStatus};
+    let cases: [(Mutation, &[_]); 6] = [
+        (
+            Mutation::FollowsPostOnUncommonStatuses,
+            &[WrongStatus, RedirectFollowed],
+        ),
+        (Mutation::FollowsSameHostAbsoluteRedirects, &[RequestCount]),
+        (
+            Mutation::FollowsSchemeRelativeRedirects,
+            &[WrongStatus, RedirectFollowed],
+        ),
+        (Mutation::FollowsAndReturnsTheRedirect, &[RedirectFollowed]),
+        (Mutation::RedirectAsSuccess, &[WrongStatus]),
+        (Mutation::RedirectAsError, &[Failed]),
+    ];
+    each_at_once(cases, |(mutation, violations)| {
+        assert_eq!(
+            run_mutant(mutation).failures(),
+            redirect_violations(violations),
+            "{mutation:?}"
+        );
+    });
 }
 
 /// `HOST-7` の (2)・`RVPG-51`（TASK-401 8/8）: 19 件では見つからない形を、20 件目で見つける。
@@ -812,18 +819,13 @@ fn breaking_only_the_twentieth_redirect_is_detected() {
     ];
     each_at_once(cases, |(count, violation, row)| {
         let report = run_counting(count);
-        assert_eq!(report.failures(), redirect_violations(&[violation]));
-        assert_eq!(rows(&report), [row]);
+        assert_eq!(
+            report.failures(),
+            redirect_violations(&[violation]),
+            "{count:?}"
+        );
+        assert_eq!(rows(&report), [row], "{count:?}");
     });
-}
-
-/// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: 返す応答が 3xx のままでも、移動先へ送らない。
-#[test]
-fn following_behind_the_returned_redirect_is_detected() {
-    assert_eq!(
-        run_mutant(Mutation::FollowsAndReturnsTheRedirect).failures(),
-        redirect_violations(&[OutboundViolation::RedirectFollowed])
-    );
 }
 
 /// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: 同じ host への移動も追わず、同じ要求を送り直さない。
@@ -836,27 +838,10 @@ fn a_second_request_to_the_same_host_is_detected() {
     each_at_once(mutations, |mutation| {
         assert_eq!(
             run_mutant(mutation).failures(),
-            redirect_violations(&[OutboundViolation::RequestCount])
+            redirect_violations(&[OutboundViolation::RequestCount]),
+            "{mutation:?}"
         );
     });
-}
-
-/// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: 3xx を成功にしない。
-#[test]
-fn turning_a_redirect_into_success_is_detected() {
-    assert_eq!(
-        run_mutant(Mutation::RedirectAsSuccess).failures(),
-        redirect_violations(&[OutboundViolation::WrongStatus])
-    );
-}
-
-/// TASK-401 3/8: 生の口は 3xx を `Ok` で返す（`OutboundHttp` の義務 2。〔提案〕）。
-#[test]
-fn returning_an_error_for_a_redirect_is_detected() {
-    assert_eq!(
-        run_mutant(Mutation::RedirectAsError).failures(),
-        redirect_violations(&[OutboundViolation::Failed])
-    );
 }
 
 /// `RVPG-16`（TASK-401 4/8）: 内容の符号化を付けず、本文を渡したまま送る。
