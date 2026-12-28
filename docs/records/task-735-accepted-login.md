@@ -208,6 +208,7 @@ Plugin が返す `ExternalAssertion`（`crates/core/src/external_assertion.rs`�
 
 | 条件（#5478） | 該当 | 人の判定 |
 | --- | --- | --- |
-| 連結が無いとき本人が作られないことの試験が通る | `plg19_*` の 2 件（書き込み 0 回） | 未記入 |
+| 連結が無いとき本人が作られないことの試験が通る | `plg19_unlinked_identity_yields_no_linked_user_and_writes_nothing`・`plg19_repeated_logins_stay_unlinked`（書き込み 0 回） | 未記入 |
 | 結果が本人なしを示す | `plg19_unlinked_identity_yields_no_linked_user_and_writes_nothing` | 未記入 |
 | `PLG-19` に沿う | 上の表の試験 | 未記入 |
+| 完了の入口を通っていない値から引き当てを呼べない（`PLG-40`） | `find_user` は module 内限定で `&EvidenceMatched` が要る。`plg40_rejected_completion_never_looks_up`・`plg40_lookup_has_one_production_call_site` | 未記入 |
