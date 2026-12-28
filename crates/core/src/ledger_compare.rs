@@ -26,7 +26,8 @@ use std::collections::VecDeque;
 const GRACE_MS: i64 = 60_000;
 /// 1 回の比較で確かめる操作を呼ぶ上限。
 const MAX_ATTEMPTS: u32 = 3;
-/// 起点を別々に持つ差の上限。超える分は最後の差にまとめ、起点は古いままにする（止まる側）。
+/// 起点を別々に持つ差の上限。超えるときは最も古い 2 件をまとめ、古い方の起点を残す（止まる側）。
+/// 追記から 1 分たたずに固定し得るのは、上限の件数が 1 分以内にたまった場合だけ。
 const MAX_UNSETTLED: usize = 64;
 
 /// 比較の結果。
@@ -55,6 +56,8 @@ pub(crate) struct LedgerStop {
     pub(crate) reason: LedgerStopReason,
     pub(crate) ledger: Option<LedgerSeq>,
     pub(crate) applied: Option<LedgerSeq>,
+    /// 確かめた番号の巻き戻りの停止では読んだ値、ほかは前に見た値。
+    pub(crate) confirmed: Option<LedgerSeq>,
 }
 
 /// 停止の理由。
@@ -87,7 +90,7 @@ impl LedgerStopReason {
 }
 
 /// 猶予を測っている差。`since_ms` は差を最初に見た比較で台帳を読んだ後の時刻、`target` はその時の
-/// 台帳の番号（DB の失敗で適用済みを読めなかった場合を含む。上限を超えた分は後の番号へ広げる）。
+/// 台帳の番号（DB の失敗で適用済みを読めなかった場合を含む）。上限でまとめた差は、古い方の起点を持つ。
 #[derive(Debug)]
 struct Unsettled {
     target: LedgerSeq,
@@ -157,7 +160,10 @@ impl LedgerComparator {
         if let Ok(confirmed) = confirmed {
             // 再適用は確かめた番号を進めないので、判定より先に再適用された復元もここに出る。
             if confirmed < self.seen_confirmed {
-                return Err(self.stop(LedgerStopReason::DbBehind));
+                return Err(LedgerStop {
+                    confirmed,
+                    ..self.stop(LedgerStopReason::DbBehind)
+                });
             }
             self.seen_confirmed = confirmed;
         }
@@ -302,20 +308,24 @@ impl LedgerComparator {
     /// 台帳の番号 `last` が前に見た適用済みの番号より大きければ、差の起点 `seen_at` を残す。
     ///
     /// - `seen_at`: `last` を台帳から読んだ後の時刻。
-    /// - 上限を超える分は最後の差の番号を広げ、起点は古いままにする。
+    /// - 上限を超えるときは、最も古い 2 件を古い方の起点の 1 件にまとめる。
     fn note_gap(&mut self, last: LedgerSeq, seen_at: i64) {
         if Some(last) <= self.seen_applied {
             return;
         }
-        let full = self.unsettled.len() >= MAX_UNSETTLED;
-        match self.unsettled.back_mut() {
-            Some(back) if back.target >= last => {}
-            Some(back) if full => back.target = last,
-            _ => self.unsettled.push_back(Unsettled {
-                target: last,
-                since_ms: seen_at,
-            }),
+        if self.unsettled.back().is_some_and(|u| u.target >= last) {
+            return;
         }
+        if self.unsettled.len() >= MAX_UNSETTLED
+            && let Some(oldest) = self.unsettled.pop_front()
+            && let Some(next) = self.unsettled.front_mut()
+        {
+            next.since_ms = oldest.since_ms;
+        }
+        self.unsettled.push_back(Unsettled {
+            target: last,
+            since_ms: seen_at,
+        });
     }
 
     /// DB の失敗で `last` を比べられないときの停止。固定はしない。
@@ -354,6 +364,7 @@ impl LedgerComparator {
             reason,
             ledger: self.seen_ledger,
             applied: self.seen_applied,
+            confirmed: self.seen_confirmed,
         }
     }
 }

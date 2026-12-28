@@ -249,6 +249,7 @@ fn ahead_at_start<E: Entry>() -> bool {
         reason: InFlight,
         ledger: Some(seq(100)),
         applied: Some(seq(90)),
+        confirmed: Some(seq(90)),
     };
     v == LedgerVerdict::Stopped(stop) && !v.permits_issuance() && w.confirmed() == Some(90)
 }
@@ -442,7 +443,7 @@ fn audb70_stop_debug_shows_only_reason_and_numbers() {
     let v = LedgerComparator::new().run(&w);
     assert_eq!(
         format!("{v:?}"),
-        "Stopped(LedgerStop { reason: InFlight, ledger: Some(LedgerSeq(10)), applied: Some(LedgerSeq(9)) })"
+        "Stopped(LedgerStop { reason: InFlight, ledger: Some(LedgerSeq(10)), applied: Some(LedgerSeq(9)), confirmed: Some(LedgerSeq(9)) })"
     );
 }
 
@@ -623,7 +624,13 @@ fn audb70_confirmed_going_back_latches_even_after_reapplying() {
         let mut c = LedgerComparator::new();
         assert!(c.run(&w).permits_issuance());
         w.state.lock().unwrap().confirmed = confirmed;
-        assert_eq!(reason(c.run(&w)), Some(DbBehind), "{confirmed:?}");
+        let LedgerVerdict::Stopped(stop) = c.run(&w) else {
+            panic!("{confirmed:?}");
+        };
+        assert_eq!(
+            (stop.reason, stop.confirmed),
+            (DbBehind, confirmed.map(seq))
+        );
         assert_eq!((w.advances(), w.confirmed()), (1, confirmed));
         w.state.lock().unwrap().confirmed = Some(10);
         assert_eq!(reason(c.run(&w)), Some(DbBehind));
@@ -727,22 +734,39 @@ fn audb70_failure_starts_use_the_time_the_number_was_read() {
     }
 }
 
-/// 起点は上限の件数まで持ち、超える分は最後の差にまとめて古い起点を残す。
-#[test]
-fn audb70_unsettled_starts_are_capped_on_the_stopping_side() {
-    assert_eq!(MAX_UNSETTLED, 64);
-    let w = World::new(Some(10), Some(9));
+/// 上限を超える数の差を、1 ms ごとに 1 件ずつ見せた状態。台帳は 74、適用済みは 9。
+fn overflowed(w: &World) -> LedgerComparator {
     let mut c = LedgerComparator::new();
     let max = MAX_UNSETTLED as i64;
     for i in 0..=max {
         w.set(Some(10 + i), Some(9));
         w.at(i);
-        assert_eq!(reason(c.run(&w)), Some(InFlight), "{i}");
+        assert_eq!(reason(c.run(w)), Some(InFlight), "{i}");
     }
     assert_eq!(c.unsettled.len(), MAX_UNSETTLED);
-    // 最後より前の差を済ませる。残る起点は、まとめ先の古い時刻。
-    w.set(Some(10 + max), Some(10 + max - 2));
-    w.at(max - 1 + GRACE_MS + 1);
+    c
+}
+
+/// 起点は上限の件数まで持つ。超えるときは古い 2 件を古い起点にまとめ、新しい差は自分の起点を持つ。
+#[test]
+fn audb70_unsettled_starts_are_capped_on_the_stopping_side() {
+    assert_eq!(MAX_UNSETTLED, 64);
+    let max = MAX_UNSETTLED as i64;
+
+    // まとめ先（番号 11）は、番号 10 の起点（0）を引き継ぐ。
+    let w = World::new(Some(10), Some(9));
+    let mut c = overflowed(&w);
+    w.set(Some(10 + max), Some(10));
+    w.at(GRACE_MS + 1);
+    assert_eq!(reason(c.run(&w)), Some(LedgerAhead));
+
+    // 最後の差だけが残れば、その差を見た時刻から測る。
+    let w = World::new(Some(10), Some(9));
+    let mut c = overflowed(&w);
+    w.set(Some(10 + max), Some(10 + max - 1));
+    w.at(max + GRACE_MS);
+    assert_eq!(reason(c.run(&w)), Some(InFlight));
+    w.at(max + GRACE_MS + 1);
     assert_eq!(reason(c.run(&w)), Some(LedgerAhead));
 }
 
@@ -770,6 +794,27 @@ fn audb70_ledger_behind_is_kept_when_a_db_read_fails() {
     let mut c = LedgerComparator::new();
     w.fail(Some((Op::Applied, StoreError::Unknown)));
     assert_eq!(reason(c.run(&w)), Some(LedgerBehind));
+}
+
+/// 確かめた番号との差が無くても、読み直した台帳が適用済みより小さければ固定する。
+#[test]
+fn audb70_reread_below_the_applied_number_latches() {
+    let w = World::new(Some(9), Some(10));
+    w.state.lock().unwrap().confirmed = Some(8);
+    let mut c = LedgerComparator::new();
+    assert_eq!(reason(c.run(&w)), Some(LedgerBehind));
+    assert_eq!((w.advances(), w.confirmed()), (1, Some(8)));
+    w.set(Some(10), Some(10));
+    assert_eq!(reason(c.run(&w)), Some(LedgerBehind));
+}
+
+/// この比較で足す差は、判定の後に足す。先に足すと、遅い読みの後の起点が判定の時刻より後になる。
+#[test]
+fn audb70_gap_added_by_this_comparison_is_not_judged_by_it() {
+    let w = World::new(Some(2), Some(2));
+    w.busy(1);
+    w.state.lock().unwrap().during = Some((Op::Applied, 50_000, Some(4)));
+    assert_eq!(reason(LedgerComparator::new().run(&w)), Some(InFlight));
 }
 
 #[test]
@@ -834,6 +879,7 @@ fn audb70_no_stop_reason_permits_issuance() {
             reason,
             ledger: None,
             applied: None,
+            confirmed: None,
         };
         assert!(!LedgerVerdict::Stopped(stop).permits_issuance());
     }
