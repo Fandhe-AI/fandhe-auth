@@ -36,7 +36,7 @@ use crate::invitation::{RegistrationResponseRejection, RegistrationVerifyPort};
 use crate::invitation_issue::{
     InvitationIssueEffect, InvitationIssueRequest, issue_invitation_with_session,
 };
-use crate::ledger_append::tests::CountingLedger;
+use crate::ledger_append_tests::CountingLedger;
 use crate::passkey_add::{
     PasskeyAddFinishError, PasskeyAddFinishRequest, PasskeyAddStartError, PasskeyAddStartRequest,
     finish_passkey_add, start_passkey_add,
