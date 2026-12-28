@@ -150,3 +150,5 @@ doc の文から決まらないので比べないもの: 解放の戻り値、�
 ## 追記（2026-12-28。#8151）
 
 ケースは `crates/db-tests/src/contract/session_token_store/`、模擬と対照は同じディレクトリの `mocks/`（`cfg(test)`。公開しない）へ移した。上の本文のファイル名と `fresh`・`second_instance`・`KEY` は移す前のもので、今は環境の trait の `new_records`・`open`・`KeySlot` に当たる。対照表の 74 種類のケース名と理由、片方の枝の 25・43・16、順の実行の 6,435・9,455、総当たりの 2,170・20,460・(246, 1,924) は、同じ値のまま（模擬〔モック〕）。
+
+模擬の共有の記録（`mocks/record.rs`）は、`client` の `tests/refresh_compare/shared.rs` の `MemLock` を削って写したもので、依存の向き（`LIB-16`）のため共有していない。`client` の更新の入口の試験は元の `MemLock` を使い続け、元の方は契約ケースの対象から外れた。

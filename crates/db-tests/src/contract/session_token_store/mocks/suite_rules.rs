@@ -368,6 +368,33 @@ fn a_declaration_does_not_hide_a_failure() {
     assert!(panics(&report));
 }
 
+/// 失効で refresh を消す作り（読み戻しが `None`）も通る。
+#[test]
+fn a_store_that_drops_the_refresh_on_revocation_meets_the_contract() {
+    let mut mock = ContractMockEnv::new(subject(None));
+    mock.drops_revoked_refresh = true;
+    let outcomes = all_outcomes(&mock);
+    assert_eq!(outcomes.len(), 29);
+    assert!(
+        outcomes.iter().all(|(_, v)| *v == Verdict::Passed),
+        "{outcomes:?}"
+    );
+}
+
+/// 公開の割り込みの入口は、正しい模擬を通し、割れる模擬で失敗する。
+#[test]
+fn the_public_interleaved_entries_run_the_3_cases() {
+    let good = ContractMockEnv::new(subject(None));
+    let report = crate::suite::session_token_store_interleaved_report("mock", &good);
+    assert_eq!((report.executed(), report.failed()), (3, 0));
+    crate::suite::session_token_store_interleaved("mock", &good);
+    let split = ContractMockEnv::new(subject(Some(Fault::SplitStore)));
+    let entry = std::panic::AssertUnwindSafe(|| {
+        crate::suite::session_token_store_interleaved("mock", &split);
+    });
+    assert!(std::panic::catch_unwind(entry).is_err());
+}
+
 #[test]
 fn the_entries_split_the_29_cases_without_duplicates() {
     let outcomes = all_outcomes(&ContractMockEnv::new(subject(None)));

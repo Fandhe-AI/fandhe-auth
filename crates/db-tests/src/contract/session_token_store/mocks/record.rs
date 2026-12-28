@@ -1,4 +1,6 @@
 //! 共有の記録の模擬（排他・世代・今の refresh を 1 つの記録に持つ）と、合成の refresh の番号。
+//! `client` の `tests/refresh_compare/shared.rs` の `MemLock` を削って写したもので、元の方は
+//! 契約ケースを通らない（依存の向き（LIB-16）のため共有しない）。
 
 use std::collections::BTreeMap;
 use std::future::Future;

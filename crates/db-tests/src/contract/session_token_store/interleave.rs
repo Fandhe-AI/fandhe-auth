@@ -208,15 +208,15 @@ impl RunObservations {
         port: usize,
         call: Call,
         slot: usize,
-    ) -> Res {
+    ) -> Result<Res, &'static str> {
         let argument = self.argument(call);
         let at = ports[port];
-        // 上限を超えた呼び出しは失敗の結果にする（模型と合わない）。
+        // 上限を超えた呼び出しは不合格にする。模型は解放などの戻り値を見ないので、結果に変えない。
         let raw = at
             .drive()
             .run(send(at, self.base, call, argument), 1)
-            .unwrap_or(Raw::Done(false));
-        self.record(ports, port, call, argument, slot, raw)
+            .ok_or(SLOW)?;
+        Ok(self.record(ports, port, call, argument, slot, raw))
     }
 
     /// 割り込む側の呼び出し。止まっている側を待って終わらなければ、待っている呼び出しを返す。
@@ -299,14 +299,14 @@ impl RunObservations {
         if matches!(start, Start::Unmarked) {
             return Ok(seen);
         }
-        seen.apply(ports, port, Call::Begin { observed: 0 }, 0);
+        seen.apply(ports, port, Call::Begin { observed: 0 }, 0)?;
         if seen.slots[0].is_none() {
             return Err(NOT_MARKED);
         }
         let mut again = None;
         match start {
             Start::OldNumber => {
-                seen.apply(ports, port, Call::Release { slot: Some(0) }, 0);
+                seen.apply(ports, port, Call::Release { slot: Some(0) }, 0)?;
                 again = Some(0);
             }
             Start::OldGeneration => {
@@ -314,18 +314,18 @@ impl RunObservations {
                     observed: 0,
                     number: 50,
                 };
-                if seen.apply(ports, port, call, 0) != Res::Stored {
+                if seen.apply(ports, port, call, 0)? != Res::Stored {
                     return Err(NOT_STORED);
                 }
                 again = Some(seen.generation(ports[port])?);
             }
             Start::Revoked => {
-                seen.apply(ports, port, Call::Revoke, 0);
+                seen.apply(ports, port, Call::Revoke, 0)?;
             }
             Start::Unmarked | Start::Marked => {}
         }
         if let Some(observed) = again {
-            seen.apply(ports, port, Call::Begin { observed }, 1);
+            seen.apply(ports, port, Call::Begin { observed }, 1)?;
             if seen.slots[1].is_none() {
                 return Err(NOT_MARKED);
             }
@@ -354,7 +354,7 @@ fn observe<E: SessionTokenStoreEnvironment>(
     let (generation, refresh, present) = ports[0].snapshot(First)?;
     let begin = |seen: &mut RunObservations, port: usize| {
         let observed = seen.generation(ports[port])?;
-        Ok::<_, &str>(seen.apply(ports, port, Call::Begin { observed }, X_SLOT))
+        seen.apply(ports, port, Call::Begin { observed }, X_SLOT)
     };
     // 印が無ければ、最初の開始が置く。どちらでも、この後は今の印がある。
     let marked = begin(seen, 0)? == Res::Unresolved;
@@ -393,10 +393,10 @@ fn in_one_step<E: SessionTokenStoreEnvironment>(
     let mut results = Vec::with_capacity(y.len());
     for step in 0..=y.len() {
         if step == point {
-            x_result = Some(seen.apply(ports, 0, x, X_SLOT));
+            x_result = Some(seen.apply(ports, 0, x, X_SLOT)?);
         }
         if let Some(&call) = y.get(step) {
-            results.push(seen.apply(ports, port, call, 2 + step));
+            results.push(seen.apply(ports, port, call, 2 + step)?);
         }
     }
     let (history, _) = observe(ports, &mut seen, x_result, results)?;
@@ -436,7 +436,7 @@ fn one_interleaving<E: SessionTokenStoreEnvironment>(
         let call = seen.y_call(ports[port], *op, step)?;
         calls.push(call);
         if x_result.is_some() {
-            results.push(seen.apply(ports, port, call, 2 + step));
+            results.push(seen.apply(ports, port, call, 2 + step)?);
             continue;
         }
         match seen.apply_overtaking(ports, port, call, 2 + step) {
@@ -507,7 +507,7 @@ fn one_sequence<E: SessionTokenStoreEnvironment>(
                 (seen.y_call(ports[port], op, now)?, 1 + now)
             }
         };
-        seen.apply(ports, port, call, slot);
+        seen.apply(ports, port, call, slot)?;
     }
     observe(ports, &mut seen, None, Vec::new())?;
     if seen.broke {

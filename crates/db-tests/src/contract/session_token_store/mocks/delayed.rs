@@ -10,7 +10,7 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::{
 };
 use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 
-use super::super::harness::{Case, Cx, Drive, run};
+use super::super::harness::{Case, Cx, Drive, SLOW, run};
 use super::super::{Verdict, poll_advance, store_cases};
 use super::record::{MockError, RefreshId};
 use super::subject::{Fault, FaultGuard, Subject};
@@ -27,6 +27,10 @@ struct DelayedStore {
     after: bool,
     /// 2 つ目の口は、最初の呼び出しだけを遅らせる。
     first_call_only: bool,
+    /// まだ解けていない印を古い世代で解放する呼び出し（何も変えない）だけが応答しない。
+    stuck_on_old_release: bool,
+    /// 応答した解放の印。全部の口で共有する。
+    answered: std::sync::Arc<std::sync::Mutex<Vec<SendMark>>>,
     port: usize,
     calls: AtomicUsize,
     ports: std::sync::Arc<AtomicUsize>,
@@ -70,6 +74,8 @@ impl Probe for DelayedStore {
             delay: self.delay,
             after: self.after,
             first_call_only: self.first_call_only,
+            stuck_on_old_release: self.stuck_on_old_release,
+            answered: self.answered.clone(),
             port: self.ports.fetch_add(1, Ordering::SeqCst) + 1,
             calls: AtomicUsize::new(0),
             ports: self.ports.clone(),
@@ -105,6 +111,12 @@ impl SessionTokenStore<u32> for DelayedStore {
         observed: u64,
         mark: SendMark,
     ) -> Result<(), MockError> {
+        let old = self.inner.record().generation_of(*key) != observed;
+        let first = !self.answered.lock().expect("answered").contains(&mark);
+        if self.stuck_on_old_release && old && first {
+            std::future::pending::<()>().await;
+        }
+        self.answered.lock().expect("answered").push(mark);
         self.late(self.inner.release_mark(key, observed, mark))
             .await
     }
@@ -132,6 +144,8 @@ fn exclusion_verdicts(
         delay,
         after,
         first_call_only,
+        stuck_on_old_release: false,
+        answered: Default::default(),
         port: 0,
         calls: AtomicUsize::new(0),
         ports: Default::default(),
@@ -202,4 +216,33 @@ fn generations_need_not_start_at_zero() {
         });
         assert_eq!(failed, [], "{first} {second}");
     }
+}
+
+/// 何も変えない解放だけが応答しない実装は、戻り値を見ない順の実行でも不合格になる。
+#[test]
+fn control_a_release_that_never_responds_fails_the_sequential_cases() {
+    let mock = ContractMockEnv::new(|a, b| DelayedStore {
+        inner: Subject::new(None, a, b),
+        delay: 0,
+        after: false,
+        first_call_only: false,
+        stuck_on_old_release: true,
+        answered: Default::default(),
+        port: 0,
+        calls: AtomicUsize::new(0),
+        ports: Default::default(),
+    });
+    let cases: Vec<(&'static str, Case<ContractMockEnv<DelayedStore>>)> = store_cases()
+        .into_iter()
+        .filter(|(name, _)| matches!(*name, "sequential calls" | "calls across instances"))
+        .collect();
+    let cx = Cx {
+        env: &mock,
+        drive: Drive {
+            advance: &poll_advance,
+            limit: Duration::from_millis(BOUND as u64),
+        },
+    };
+    let verdicts: Vec<_> = run(&cases, &cx).into_iter().map(|(_, v)| v).collect();
+    assert_eq!(verdicts, [Verdict::Failed(SLOW); 2]);
 }

@@ -75,6 +75,8 @@ fn block_on<T>(fut: impl Future<Output = T>) -> T {
 struct ContractMockEnv<M> {
     make: Box<dyn Fn(RefreshId, RefreshId) -> M>,
     time: TimePassage,
+    /// 失効した記録の refresh を、読み戻しで返さない（失効で消す作り）。
+    drops_revoked_refresh: bool,
 }
 
 impl<M: Probe> ContractMockEnv<M> {
@@ -82,6 +84,7 @@ impl<M: Probe> ContractMockEnv<M> {
         ContractMockEnv {
             make: Box::new(make),
             time: TimePassage::Passed,
+            drops_revoked_refresh: false,
         }
     }
 }
@@ -131,9 +134,10 @@ impl<M: Probe> SessionTokenStoreEnvironment for ContractMockEnv<M> {
 
     async fn read_back(&self, store: &M, key: &u32) -> Result<StoredRecord, EnvironmentFailed> {
         let (generation, refresh, present) = store.snapshot(*key);
+        let kept = present || !self.drops_revoked_refresh;
         Ok(StoredRecord::new(
             generation,
-            Some(refresh.to_secret()),
+            kept.then(|| refresh.to_secret()),
             present,
         ))
     }
