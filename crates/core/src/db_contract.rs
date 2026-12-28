@@ -302,6 +302,12 @@
 //!     fn apply_ledger_mark(&self, _: &LedgerRecord) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
+//!     fn confirmed_ledger_seq(&self) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn advance_confirmed_ledger_seq(&self, _: LedgerSeq) -> impl std::future::Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
 //!     fn applied_ledger_seq(&self) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
@@ -461,7 +467,7 @@ pub use token::{
 };
 pub use tombstone_ledger::{
     LedgerApplicationStore, LedgerEntryKind, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord,
-    LedgerSeq, NewLedgerEntry, TombstoneLedger,
+    LedgerSeq, LedgerSeqMatch, NewLedgerEntry, TombstoneLedger,
 };
 pub use webauthn_state::{
     WebauthnState, WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,

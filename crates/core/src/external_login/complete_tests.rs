@@ -29,7 +29,9 @@ use super::connection_status::{
     ConnectionStatusUnavailable, verify_connection_active,
 };
 use super::connection_status_tests::{Answer, SwitchLookup, conn};
-use super::evidence_match_tests::{CONN, PLUGIN, matching_assertion, oidc_setup};
+use super::evidence_match_tests::{
+    CONN, matching_assertion, matching_oauth_assertion, oauth_setup, oidc_setup,
+};
 use super::flow_store::{
     ConsumeOutcome, FlowStateStore, FlowStoreError, PutOutcome, StateKey, store_flow_state,
 };
@@ -40,7 +42,6 @@ use super::nonce::{NonceDigest, NonceDigestPort, NonceMatch, NoncePortFailed};
 use super::nonce_tests::{BINDING, MapNoncePort};
 use super::pkce::{CodeVerifier, CodeVerifierCipherPort, SealedCodeVerifier, VerifierCipherFailed};
 use super::pkce_tests::{MapCipher, NullDigest};
-use super::plugin_check_tests::registry_of;
 use super::state_tests::Seq;
 use super::{
     BeginOutcome, BeginPorts, BeginRequest, BrowserBinding, CompleteError, ConnectionId, FlowId,
@@ -89,6 +90,8 @@ const FULL: [&str; 8] = [
 enum PluginAnswer {
     Valid,
     OtherNonce,
+    /// 照合の値が全て合う OAuth 2.0 の結果。
+    OAuth,
     /// 別の接続の結果。
     OtherConnection,
     Fail(PluginError),
@@ -164,7 +167,7 @@ impl Env {
         begin_external_login(
             &req,
             &One,
-            &registry_of(&[PLUGIN]),
+            &self.plugins,
             FlowId::new(flow).unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),
             BeginPorts {
@@ -182,7 +185,10 @@ impl Env {
         let secrets = FakeSecretProvider::new([(conn(CONN), SecretString::new("s".to_string()))]);
         let verified = run(require_secrets_for_begin(out, &secrets)).unwrap();
         run(store_flow_state(&verified, &self.keys, &self.store)).unwrap();
-        *self.nonce.lock().unwrap() = out.nonce().unwrap().expose().to_owned();
+        // OAuth 2.0 の流れは `nonce` を持たない。
+        if let Some(nonce) = out.nonce() {
+            *self.nonce.lock().unwrap() = nonce.expose().to_owned();
+        }
     }
 
     /// 開始して保存する。開始の口はログイン以外を拒否するので、目的は保存の前に差し替える〔仮想〕。
@@ -403,6 +409,7 @@ impl PluginVerifyPort for Env {
         let valid = || matching_assertion(&self.nonce.lock().unwrap());
         match answer {
             PluginAnswer::Valid => Ok(valid()),
+            PluginAnswer::OAuth => Ok(matching_oauth_assertion()),
             PluginAnswer::OtherNonce => Ok(matching_assertion("another-nonce")),
             PluginAnswer::OtherConnection => {
                 let ok = valid();
@@ -782,6 +789,19 @@ fn plg7_nonce_of_another_live_flow_is_rejected() {
     *env.nonce.lock().unwrap() = other.nonce().unwrap().expose().to_owned();
     let state = presented(&out);
     let c = case("nonce of another flow", R::PluginRejected, 7);
+    rejected(&env, &c, &state);
+}
+
+// PLG-6・PLG-43: 入口はコード交換の印を渡さないので、値が全て合う OAuth 2.0 の結果も拒否し、結果は 0。
+#[test]
+fn plg6_oauth_is_rejected_at_the_entry_without_the_exchange_mark() {
+    let mut env = Env::new();
+    (env.connections, env.plugins) = oauth_setup();
+    *env.answer.lock().unwrap() = PluginAnswer::OAuth;
+    let out = env.start();
+    assert!(out.nonce().is_none());
+    let state = presented(&out);
+    let c = case("oauth without the exchange mark", R::EvidenceMissing, 6);
     rejected(&env, &c, &state);
 }
 
