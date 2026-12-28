@@ -95,6 +95,10 @@ pub fn cases<S: TombstoneLedger + LedgerApplicationStore>() -> Vec<Case<S>> {
             run: settle::races_reapply::<S>,
         },
         Case {
+            id: "AUDB-70/settle-races-mark",
+            run: settle::races_mark::<S>,
+        },
+        Case {
             id: "AUDB-70/settling-keeps-confirmed",
             run: settle::keeps_confirmed::<S>,
         },

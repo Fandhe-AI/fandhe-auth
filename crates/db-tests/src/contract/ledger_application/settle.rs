@@ -108,7 +108,7 @@ fn expect_conflict(result: Result<(), StoreError>, ctx: &str) -> Result<(), Stri
     }
 }
 
-async fn settle_once<S: LedgerApplicationStore>(
+pub(crate) async fn settle_once<S: LedgerApplicationStore>(
     store: &S,
     gaps: &LedgerGaps,
 ) -> Result<(), StoreError> {
@@ -264,46 +264,30 @@ pub(super) fn gap_refuses_late_record<S: TombstoneLedger + LedgerApplicationStor
     })
 }
 
-/// 同時に出した片方の結果。欠番の記録は `None`、再適用は結果を持つ。
-type Raced = Result<Option<LedgerReapplyReport>, StoreError>;
+/// 同時に出した片方の操作。
+pub(crate) type Attempt<'a, R> = Pin<Box<dyn Future<Output = Result<R, StoreError>> + Send + 'a>>;
 
-/// 欠番の記録か再適用を 1 回出す。
-fn attempt<'a, S: LedgerApplicationStore>(
-    store: &'a S,
-    gaps: &'a LedgerGaps,
-    batch: &'a LedgerReapplyBatch,
-    settling: bool,
-) -> Pin<Box<dyn Future<Output = Raced> + Send + 'a>> {
-    if settling {
-        Box::pin(async move { store.settle_ledger_gaps(gaps).await.map(|()| None) })
-    } else {
-        Box::pin(async move { store.reapply_ledger_records(batch).await.map(Some) })
-    }
-}
-
-/// 同時に出し、`Retryable` が残る側は譲ってからやり直す。戻り値は (欠番の記録, 再適用)。
-async fn race<S: LedgerApplicationStore>(
-    store: &S,
-    gaps: &LedgerGaps,
-    batch: &LedgerReapplyBatch,
+/// 欠番の記録（`attempt(true)`）と相手（`attempt(false)`）を同時に出し、`Retryable` が残る側は譲ってから
+/// やり直す。勝つ側は決めない。戻り値は (欠番の記録, 相手)。
+pub(crate) async fn race<'a, R: Send + 'a>(
+    attempt: impl Fn(bool) -> Attempt<'a, R>,
     settle_first: bool,
-) -> Result<(Raced, Raced), String> {
+) -> Result<(Result<R, StoreError>, Result<R, StoreError>), String> {
     let order = [settle_first, !settle_first];
-    let futures = order.map(|settling| attempt(store, gaps, batch, settling));
-    let mut results = join_all(futures.into()).await;
+    let mut results = join_all(order.map(&attempt).into()).await;
     for _ in 0..RETRIES {
         for (result, settling) in results.iter_mut().zip(order) {
             if matches!(result, Err(StoreError::Retryable)) {
                 yield_once().await;
-                *result = attempt(store, gaps, batch, settling).await;
+                *result = attempt(settling).await;
             }
         }
     }
-    let [first, second] = <[Raced; 2]>::try_from(results).map_err(|_| "race: results")?;
-    if [&first, &second]
-        .iter()
-        .any(|r| matches!(r, Err(StoreError::Retryable)))
-    {
+    let mut results = results.into_iter();
+    let (Some(first), Some(second)) = (results.next(), results.next()) else {
+        return Err("race: results".to_owned());
+    };
+    if matches!(first, Err(StoreError::Retryable)) || matches!(second, Err(StoreError::Retryable)) {
         return Err("race: retries exhausted".to_owned());
     }
     Ok(if settle_first {
@@ -313,8 +297,9 @@ async fn race<S: LedgerApplicationStore>(
     })
 }
 
-/// AUDB-70: 同じ番号の欠番の記録と再適用を同時に出すと、成功は高々一方で、再適用の成功は効果を伴い、
-/// 欠番の成功の後の再適用は拒まれて接続の状態も番号も変わらない。出す順は 2 通り。
+/// AUDB-70: 同じ番号の欠番の記録と再適用を同時に出すと、成功は高々一方で、再適用の成功は効果を伴って
+/// 番号を欠番として残さず、欠番の成功の後の再適用は拒まれて接続の状態も番号も変わらない。出す順は 2 通り。
+/// 実際の DB では重なりが確率的で、合格は重なりの証明にならない。
 pub(super) fn races_reapply<S: TombstoneLedger + LedgerApplicationStore>(
     store: &S,
 ) -> CaseFuture<'_> {
@@ -332,24 +317,31 @@ pub(super) fn races_reapply<S: TombstoneLedger + LedgerApplicationStore>(
                 LedgerChange::connection_disable(id.clone()),
                 LedgerChange::automatic_mark(),
             ];
-            let [disable, _] = appended(store, after, changes).await?;
-            let view = Hidden {
-                inner: store,
-                hidden: vec![disable.seq()],
-            };
-            let limit = NonZeroU32::new(PAGE).ok_or("page size")?;
-            let gaps = LedgerGaps::from_ledger(&view, after, limit)
-                .await
-                .map_err(|_| "gaps: the ledger read was not confirmed".to_owned())?;
+            let [disable, mark] = appended(store, after, changes).await?;
+            let gaps = gaps_hiding(store, after, disable.seq()).await?;
             let batch = LedgerReapplyBatch::new(after, vec![disable.clone()])
                 .ok_or("race: the record is not after the read position")?;
-            let (settled, reapplied) = race(store, &gaps, &batch, settle_first).await?;
+            let attempt = |settling| -> Attempt<'_, Option<LedgerReapplyReport>> {
+                let (gaps, batch) = (&gaps, &batch);
+                if settling {
+                    Box::pin(async move { store.settle_ledger_gaps(gaps).await.map(|()| None) })
+                } else {
+                    Box::pin(async move { store.reapply_ledger_records(batch).await.map(Some) })
+                }
+            };
+            let (settled, reapplied) = race(attempt, settle_first).await?;
             match (settled, reapplied) {
                 (Ok(_), Ok(_)) => return Err("race: both succeeded".to_owned()),
                 (_, Ok(report)) => {
                     let report = report.ok_or("race: report")?;
                     if !report.connections_to_disable().contains(&id) {
                         return Err("race: reapplying succeeded without its effect".to_owned());
+                    }
+                    let only = std::slice::from_ref(&disable);
+                    expect_applied(store, &report, only, "race").await?;
+                    let again = reapply(store, after, only, "race again").await?;
+                    if !again.connections_to_disable().contains(&id) {
+                        return Err("race: the applied number was left as a gap".to_owned());
                     }
                 }
                 (settled, Err(_)) => {
@@ -359,19 +351,94 @@ pub(super) fn races_reapply<S: TombstoneLedger + LedgerApplicationStore>(
                             .await
                             .map_err(|_| "race: nothing succeeded".to_owned())?;
                     }
-                    let reached = applied(store).await?;
+                    let reached = before(mark.seq());
+                    expect_number(store, reached, "race: settled").await?;
                     expect_refused(store, after, disable.clone(), "race: after settling").await?;
                     let state = reapply(store, base, &seed, "race state").await?;
                     if !state.connections_to_reenable().contains(&id) {
                         return Err("race: a refused record changed the state".to_owned());
                     }
-                    expect_number(store, reached, "race: after settling").await?;
+                    expect_number(store, reached, "race: after refusing").await?;
                 }
             }
         }
         drain(store).await?;
         Ok(())
     })
+}
+
+/// AUDB-70: 同じ番号の欠番の記録と印を同時に出すと、成功は高々一方で、印の成功は番号を進めて欠番として
+/// 残さず、欠番の成功の後の印は拒まれて番号も確かめた番号も変わらない。出す順は 2 通り。
+/// 実際の DB では重なりが確率的で、合格は重なりの証明にならない。
+pub(super) fn races_mark<S: TombstoneLedger + LedgerApplicationStore>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for settle_first in [true, false] {
+            drain(store).await?;
+            let confirmed_before = Some(confirm_tail(store).await?);
+            let after = applied(store).await?;
+            let [target, tail] = appended(store, after, marks()).await?;
+            let gaps = gaps_hiding(store, after, target.seq()).await?;
+            let attempt = |settling| -> Attempt<'_, ()> {
+                let (gaps, target) = (&gaps, &target);
+                if settling {
+                    Box::pin(store.settle_ledger_gaps(gaps))
+                } else {
+                    Box::pin(store.apply_ledger_mark(target))
+                }
+            };
+            let (settled, marked) = race(attempt, settle_first).await?;
+            match (settled, marked) {
+                (Ok(()), Ok(())) => return Err("race: both succeeded".to_owned()),
+                (_, Ok(())) => {
+                    // 手前に記録の無い番号が残る台帳では、印は番号を越えない。
+                    let next = LedgerSeq::new(after.map_or(0, LedgerSeq::get) + 1);
+                    let reached = if next == Some(target.seq()) {
+                        Some(target.seq())
+                    } else {
+                        after
+                    };
+                    expect_number(store, reached, "race: marked").await?;
+                    let only = std::slice::from_ref(&target);
+                    let report = reapply(store, after, only, "race: after the mark").await?;
+                    expect_applied(store, &report, only, "race: after the mark").await?;
+                }
+                (settled, Err(_)) => {
+                    if settled.is_err() {
+                        settle_once(store, &gaps)
+                            .await
+                            .map_err(|_| "race: nothing succeeded".to_owned())?;
+                    }
+                    let reached = before(tail.seq());
+                    expect_number(store, reached, "race: settled").await?;
+                    if try_mark(store, &target).await.is_ok() {
+                        return Err("race: a mark for a gap was accepted".to_owned());
+                    }
+                    expect_number(store, reached, "race: after refusing").await?;
+                }
+            }
+            if confirmed(store).await? != confirmed_before {
+                return Err("race: the confirmed seq moved".to_owned());
+            }
+        }
+        drain(store).await?;
+        Ok(())
+    })
+}
+
+/// `hidden` を読み取りから隠して、`after` より後の欠番を確定する。
+pub(crate) async fn gaps_hiding<S: TombstoneLedger>(
+    store: &S,
+    after: Option<LedgerSeq>,
+    hidden: LedgerSeq,
+) -> Result<LedgerGaps, String> {
+    let view = Hidden {
+        inner: store,
+        hidden: vec![hidden],
+    };
+    let limit = NonZeroU32::new(PAGE).ok_or("page size")?;
+    LedgerGaps::from_ledger(&view, after, limit)
+        .await
+        .map_err(|_| "gaps: the ledger read was not confirmed".to_owned())
 }
 
 /// AUDB-70: 欠番を済みにしても、確かめた番号は変わらない。

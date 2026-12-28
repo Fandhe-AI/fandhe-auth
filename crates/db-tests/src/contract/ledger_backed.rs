@@ -4,6 +4,7 @@
 //! - 手前に未適用の記録がある成功は、適用済みの番号を進めない（越えない）。
 //! - 拒否された操作は、どちらの番号も変えず、後の確かめる操作で番号が進む記録も残さない。
 //! - 欠番として済みにした番号の記録を添えた操作は `Err` になり、対象・復旧セッション・2 つの番号を変えない。
+//! - 欠番の記録と同時に出す 2 件は、成功が高々一方であることを 2 通りの順で見る。
 //! - 成功した操作の対象の passkey は失効し、記録を添えない削除は拒否される（拒否の扱いは契約の仮置き）。
 //! - 台帳の適用の表（`ledger_application::cases`）と境界を分け、資格情報の操作を持つ型だけが流す。
 //! - 期待する適用済みの番号は、直前の番号から続く記録の所まで。欠番のある台帳では進まないことを期待する。
@@ -14,7 +15,7 @@
 
 use super::ledger_application::confirm::{confirm_tail, confirmed, expect_confirm};
 use super::ledger_application::mark::{appended, drain};
-use super::ledger_application::settle::{Hidden, settle};
+use super::ledger_application::settle::{Attempt, Hidden, gaps_hiding, race, settle, settle_once};
 use super::ledger_application::{applied, reapply};
 use super::recovery_flow::{RecoveryFlowFixture, RecoveryFlowSeed};
 use crate::runner::{Case, CaseFuture};
@@ -39,6 +40,8 @@ const CASE_REMOVAL_AHEAD: u8 = 0x57;
 const CASE_RECOVERY_AHEAD: u8 = 0x58;
 const CASE_REMOVAL_SETTLED: u8 = 0x59;
 const CASE_RECOVERY_SETTLED: u8 = 0x5B;
+const CASE_REMOVAL_RACED: u8 = 0x5C;
+const CASE_RECOVERY_RACED: u8 = 0x5D;
 
 /// 記録を添えた通常の操作のケース表が要る境界をまとめた名前。
 trait Backed:
@@ -102,6 +105,14 @@ pub fn cases<
         Case {
             id: "AUDB-70/recovery-refused-at-settled-gap",
             run: recovery_at_settled_gap::<S>,
+        },
+        Case {
+            id: "AUDB-70/removal-races-settle",
+            run: removal_races_settle::<S>,
+        },
+        Case {
+            id: "AUDB-70/recovery-races-settle",
+            run: recovery_races_settle::<S>,
         },
     ]
 }
@@ -578,23 +589,7 @@ fn recovery_at_settled_gap<S: Backed>(store: &S) -> CaseFuture<'_> {
         let before = numbers(store).await?;
         let result = complete_recorded(store, &fx, &session, &records).await?;
         expect_refused_as_gap(store, result, before).await?;
-        // 片方の記録だけの完了が拒否されれば、もう片方の passkey は残っている。記録を添えない削除は
-        // 復旧セッションも失効させうるので、ここでは使わない。
-        let changes = fx
-            .passkeys
-            .clone()
-            .map(LedgerChange::recovery_credential_removal);
-        let probes = appended(store, Some(ledger_last(store).await?), changes).await?;
-        for one in &probes {
-            let one = std::slice::from_ref(one);
-            let result = complete_recorded(store, &fx, &session, one).await?;
-            if !matches!(result, Err(StoreError::Rejected(_))) {
-                return Err("a refused recovery revoked an old passkey".to_owned());
-            }
-        }
-        let after = Some(ledger_last(store).await?);
-        let (result, _) = complete(store, &fx, &session, after, 2).await?;
-        result.map_err(|_| "the recovery session was not usable after a refusal".to_owned())?;
+        expect_recovery_intact(store, &fx, &session).await?;
         // 欠番にした番号の記録を後の読み直しに含めないよう、手前の記録を適用して番号を越えさせる。
         let [first, _] = &records;
         let rest = std::slice::from_ref(first);
@@ -603,5 +598,180 @@ fn recovery_at_settled_gap<S: Backed>(store: &S) -> CaseFuture<'_> {
             None => Ok(()),
             Some(_) => Err("reapplying after a refusal halted".to_owned()),
         }
+    })
+}
+
+/// 拒否された復旧の完了の後で、旧い passkey が残り、復旧セッションが使えることを確かめる。
+///
+/// 片方の記録だけの完了が拒否されれば、もう片方の passkey は残っている。記録を添えない削除は
+/// 復旧セッションも失効させうるので、ここでは使わない。
+async fn expect_recovery_intact<S: Backed>(
+    store: &S,
+    fx: &Seeded,
+    session: &SessionId,
+) -> Result<(), String> {
+    let changes = fx
+        .passkeys
+        .clone()
+        .map(LedgerChange::recovery_credential_removal);
+    let probes = appended(store, Some(ledger_last(store).await?), changes).await?;
+    for one in &probes {
+        let one = std::slice::from_ref(one);
+        let result = complete_recorded(store, fx, session, one).await?;
+        if !matches!(result, Err(StoreError::Rejected(_))) {
+            return Err("a refused recovery revoked an old passkey".to_owned());
+        }
+    }
+    let after = Some(ledger_last(store).await?);
+    let (result, _) = complete(store, fx, session, after, 2).await?;
+    result.map_err(|_| "the recovery session was not usable after a refusal".to_owned())
+}
+
+/// 成功した側の操作の後に、番号が `want` で確かめた番号が変わらないことを確かめる。
+async fn expect_numbers<S: Backed>(
+    store: &S,
+    want: Option<LedgerSeq>,
+    confirmed_before: Option<LedgerSeq>,
+) -> Result<(), String> {
+    if numbers(store).await? == (want, confirmed_before) {
+        Ok(())
+    } else {
+        Err("race: the ledger numbers are not the expected ones".to_owned())
+    }
+}
+
+/// 成功した操作の番号は欠番として残らない（その番号を含む再適用が拒まれない）。
+async fn expect_not_a_gap<S: Backed>(
+    store: &S,
+    base: Option<LedgerSeq>,
+    records: &[LedgerRecord],
+) -> Result<(), String> {
+    let report = reapply(store, base, records, "race: after the operation").await?;
+    match report.halted_at_skipped() {
+        None => Ok(()),
+        Some(_) => Err("race: reapplying after the operation halted".to_owned()),
+    }
+}
+
+/// AUDB-70: 同じ番号の欠番の記録と、記録を添えた削除を同時に出すと、成功は高々一方。削除の成功は
+/// passkey を失効させて番号を欠番として残さず、欠番の成功は passkey と確かめた番号を変えない。
+/// 出す順は 2 通り。実際の DB では重なりが確率的で、合格は重なりの証明にならない。
+fn removal_races_settle<S: Backed>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for settle_first in [true, false] {
+            at_tail(store).await?;
+            confirm_tail(store).await?;
+            let (base, confirmed_before) = numbers(store).await?;
+            let sub = u8::from(settle_first);
+            let fx = seeded(store, CASE_REMOVAL_RACED, sub, base).await?;
+            let [id, _] = fx.passkeys.clone();
+            let change = LedgerChange::credential_removal(id.clone());
+            let [record] = appended(store, base, [change]).await?;
+            let mark = [LedgerChange::automatic_mark()];
+            let [mark] = appended(store, Some(record.seq()), mark).await?;
+            let gaps = gaps_hiding(store, base, record.seq()).await?;
+            let principal = fx.flow.principal().ok_or("principal")?;
+            let change = CredentialRevocation::new(principal, id, None, REMOVE_AT)
+                .with_ledger_entry(record.clone())
+                .ok_or("the record was not accepted")?;
+            let attempt = |settling| -> Attempt<'_, ()> {
+                let (gaps, change) = (&gaps, change.clone());
+                if settling {
+                    Box::pin(store.settle_ledger_gaps(gaps))
+                } else {
+                    let change = Recorded::new(change, ChangeKind::Revocation);
+                    Box::pin(store.revoke_credential_with_notice(change))
+                }
+            };
+            let records = std::slice::from_ref(&record);
+            match race(attempt, settle_first).await? {
+                (Ok(()), Ok(())) => return Err("race: both succeeded".to_owned()),
+                (_, Ok(())) => {
+                    expect_numbers(store, reached(base, records), confirmed_before).await?;
+                    expect_revoked(store, &fx, 0).await?;
+                    expect_not_a_gap(store, base, records).await?;
+                }
+                (settled, Err(_)) => {
+                    if settled.is_err() {
+                        settle_once(store, &gaps)
+                            .await
+                            .map_err(|_| "race: nothing succeeded".to_owned())?;
+                    }
+                    let want = LedgerSeq::new(mark.seq().get() - 1);
+                    expect_numbers(store, want, confirmed_before).await?;
+                    expect_live(store, &fx, 0).await?;
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// AUDB-70: 添える記録の 1 つの番号の欠番の記録と、記録を添えた復旧の完了を同時に出すと、成功は高々一方。
+/// 完了の成功は旧い passkey を失効させて番号を欠番として残さず、欠番の成功は passkey・復旧セッション・
+/// 確かめた番号を変えない。出す順は 2 通り。実際の DB では重なりが確率的で、合格は重なりの証明にならない。
+fn recovery_races_settle<S: Backed>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for settle_first in [true, false] {
+            at_tail(store).await?;
+            confirm_tail(store).await?;
+            let (base, confirmed_before) = numbers(store).await?;
+            let sub = u8::from(settle_first);
+            let fx = seeded(store, CASE_RECOVERY_RACED, sub, base).await?;
+            let session = started(store, &fx).await?;
+            let changes = fx
+                .passkeys
+                .clone()
+                .map(LedgerChange::recovery_credential_removal);
+            let records = appended(store, base, changes).await?;
+            let [first, second] = &records;
+            let mark = [LedgerChange::automatic_mark()];
+            let [_] = appended(store, Some(second.seq()), mark).await?;
+            let gaps = gaps_hiding(store, base, second.seq()).await?;
+            if fx
+                .flow
+                .input_with_records(&session, records.to_vec())
+                .is_none()
+            {
+                return Err("finish input".to_owned());
+            }
+            let attempt = |settling| -> Attempt<'_, ()> {
+                let (gaps, fx, session) = (&gaps, &fx, &session);
+                let records = records.to_vec();
+                if settling {
+                    Box::pin(store.settle_ledger_gaps(gaps))
+                } else {
+                    Box::pin(async move {
+                        match fx.flow.input_with_records(session, records) {
+                            Some(input) => store.complete_recovery(input).await,
+                            None => Err(StoreError::Unknown),
+                        }
+                    })
+                }
+            };
+            match race(attempt, settle_first).await? {
+                (Ok(()), Ok(())) => return Err("race: both succeeded".to_owned()),
+                (_, Ok(())) => {
+                    expect_numbers(store, reached(base, &records), confirmed_before).await?;
+                    expect_revoked(store, &fx, 0).await?;
+                    expect_revoked(store, &fx, 1).await?;
+                    expect_not_a_gap(store, base, &records).await?;
+                }
+                (settled, Err(_)) => {
+                    if settled.is_err() {
+                        settle_once(store, &gaps)
+                            .await
+                            .map_err(|_| "race: nothing succeeded".to_owned())?;
+                    }
+                    // 手前の記録は未適用なので、番号はその直前まで（元からの欠番は欠番の記録が埋める）。
+                    let want = LedgerSeq::new(first.seq().get() - 1);
+                    expect_numbers(store, want, confirmed_before).await?;
+                    expect_recovery_intact(store, &fx, &session).await?;
+                    // 次の順の回に欠番の番号を残さないよう、手前の記録を適用して番号を越えさせる。
+                    expect_not_a_gap(store, base, std::slice::from_ref(first)).await?;
+                }
+            }
+        }
+        Ok(())
     })
 }

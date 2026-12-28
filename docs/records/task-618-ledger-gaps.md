@@ -17,16 +17,18 @@
 
 ## 試験
 
-- `ledger_application::cases` の 5 件: 後ろに記録が来るまで欠番にしない・未適用を越えない・後から来た記録を再適用と印で拒む・同じ番号の欠番の記録と再適用を同時に出すと成功は高々一方（`AUDB-70/settle-races-reapply`。出す順は 2 通り）・確かめた番号を変えない。
-- 同時に出すケースは接続の無効化と再適用の組だけを見る。印・通常の操作との重なりは PostgreSQL の試験の削除の側だけで見る。
-- `ledger_backed::cases` の 2 件: 欠番の番号の記録を添えた passkey の削除と復旧の完了は `Err`。適用済みの番号・確かめた番号・対象の passkey は変わらず、後の確かめる操作で番号が進む行も残らない。復旧の完了は、添える記録の 1 つだけが欠番の形で、復旧セッションが後で使えることも見る。DB の行そのものの比較は契約テストではできないので、PostgreSQL の試験 `audb70_a_removal_recorded_at_a_settled_gap_is_refused` が削除の側の行を比べる。
+- `ledger_application::cases` の 6 件: 後ろに記録が来るまで欠番にしない・未適用を越えない・後から来た記録を再適用と印で拒む・同じ番号の欠番の記録と再適用を同時に出す（`AUDB-70/settle-races-reapply`）・同じく印を同時に出す（`AUDB-70/settle-races-mark`）・確かめた番号を変えない。
+- `ledger_backed::cases` の 4 件: 欠番の番号の記録を添えた passkey の削除と復旧の完了は `Err`。同じ番号の欠番の記録と、削除（`AUDB-70/removal-races-settle`）・復旧の完了（`AUDB-70/recovery-races-settle`）を同時に出す。
+- 同時に出すケースは、出す順を 2 通り流し、勝つ側を決めない。成功は高々一方で、成功した側の効果があり、拒まれた側は何も変えない。実際の DB では重なりが確率的で、合格は重なりの証明にならない。
+- 拒まれた操作が番号の行だけを残す形は、同時に出すケースでは見つけない（後から出すケースが見る）。復旧の完了が成功した後の復旧セッションの消費は、この表の準備では単独で確かめられない。
+- 拒否の後に `applied`・確かめた番号・対象の passkey が変わらないことは契約テストで見る。DB の行そのものの比較は契約テストではできないので、PostgreSQL の試験 `audb70_a_removal_recorded_at_a_settled_gap_is_refused` が削除の側の行を比べる。復旧の完了は、添える記録の 1 つだけが欠番の形で、復旧セッションが後で使えることも見る。
 - PostgreSQL: 欠番どうし・欠番と記録を添えた削除の並行を足した。
 - 契約テストは、台帳に適用すべき記録がある番号にも欠番の区分を残す。その番号より前からの再適用は、同じ保存先では `Err` になる（試験用の保存先が前提）。
 
-2026-12-28 に手元で流した結果（`main` の `0d399b00` を取り込んだ後。〔仮想〕。確定に数えない・`ACPT-7`）。
+2026-12-28 に手元で流した結果（同時に出すケースを足した後の版。`main` は `0d399b00` まで取り込み済み。〔仮想〕。確定に数えない・`ACPT-7`）。
 
 - `cargo test --locked --no-fail-fast -p fandhe-auth-core -p fandhe-auth-db-tests`: 合格 5366・不合格 0・ignored 1。
-- `cargo test --locked --no-fail-fast -p fandhe-auth-adapter-pg --test ledger_application_pg --test ledger_backed_ops_pg --test ledger_contract_pg -- --ignored --test-threads=1`: `ledger_backed_ops_pg` 16 件・`ledger_contract_pg` 1 件は合格。`ledger_application_pg` は 23 件中 22 件が合格し、1 件は試験用の DB の起動に失敗した（`StartFailed`）。その 1 件（`replaying_the_ledger_rebuilds_the_same_state`）だけを流し直して合格。
+- `cargo test --locked --no-fail-fast -p fandhe-auth-adapter-pg --test ledger_application_pg --test ledger_backed_ops_pg --test ledger_contract_pg -- --ignored --test-threads=1`: `ledger_application_pg` 23 件・`ledger_contract_pg` 1 件は合格。`ledger_backed_ops_pg` は 16 件中 15 件が合格し、1 件は試験用の DB の起動に失敗した（`StartFailed`）。その 1 件（`limit_7965_a_removal_from_a_just_revoked_session_still_succeeds`）だけを流し直して合格。
 - `cargo fmt --all --check`、clippy（`core`・`db-tests`・`adapter-pg`、`--all-targets --locked -D warnings`）、`make check`、`make secret-scan`（指摘 0）は終了コード 0。
 
 ## 落とす正しい形
