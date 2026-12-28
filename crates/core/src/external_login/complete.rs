@@ -145,6 +145,7 @@ where
 
 /// 秘密の取得・`code_verifier` の復号・Plugin の検証。戻り値を結果だけにして、秘密と `CodeVerifier` が
 /// 照合と `finish` の間に残らないようにする（`HOST-6`・`PLG-6`）。型は試験で固定する。
+/// 前提は `bound` と `active` が同じ `FlowState` の印であること。違えば秘密を引く前に `FlowMismatch` で拒否する。
 pub(super) async fn verify_with_plugin<P, V>(
     bound: &BrowserBindingVerified<'_>,
     active: &ConnectionActiveVerified<'_>,
@@ -156,6 +157,10 @@ where
     P: SecretProvider,
     V: PluginVerifyPort,
 {
+    // 別の流れの接続の状態の確認を流用させない。
+    if !core::ptr::eq(active.flow_state(), bound.flow_state()) {
+        return Err(CompleteError::new(CompleteRejectReason::FlowMismatch));
+    }
     let secrets = secrets_for_complete(active, secrets).await?;
     let verifier = open_code_verifier(bound, cipher)?;
     let scope = VerificationScope::for_active(active);

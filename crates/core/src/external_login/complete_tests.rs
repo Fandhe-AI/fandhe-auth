@@ -13,18 +13,20 @@ use fandhe_auth_secret::SecretString;
 use super::accepted_login::AcceptedLogin;
 use super::binding::{
     BindingDigest, BindingMatch, BindingPortFailed, BrowserBindingPort, BrowserBindingVerified,
+    verify_browser_binding,
 };
 use super::binding_tests::MapPort;
 use super::complete::{
     CompletePorts, CompleteRequest, PluginVerifyPort, complete_external_login, verify_with_plugin,
 };
 use super::complete_error::CompleteRejectReason as R;
+use super::completion_target::verify_completion_target;
 use super::connection_registry::ConnectionRegistry;
 use super::connection_secrets::require_secrets_for_begin;
 use super::connection_secrets_tests::poll_once;
 use super::connection_status::{
     ConnectionActiveVerified, ConnectionStatus, ConnectionStatusEntry, ConnectionStatusLookup,
-    ConnectionStatusUnavailable,
+    ConnectionStatusUnavailable, verify_connection_active,
 };
 use super::connection_status_tests::{Answer, SwitchLookup, conn};
 use super::evidence_match_tests::{CONN, PLUGIN, matching_assertion, oidc_setup};
@@ -808,6 +810,31 @@ fn plg43_registry_mismatch_stops_before_the_secret() {
         assert!(env.secrets.requests().is_empty());
         assert_eq!(env.cipher.open_calls.load(Ordering::SeqCst), 0);
     }
+}
+
+// PLG-40: 同じ接続の別の流れの印を組み合わせると、秘密を引かず、復号も Plugin の呼び出しもしない。
+#[test]
+fn plg40_marks_of_two_flows_stop_before_the_secret() {
+    let env = Env::new();
+    let first = env.start_for("flow-1", FlowPurpose::Login);
+    let second = env.start_for("flow-2", FlowPurpose::Login);
+    let binding = BrowserBinding::new(SecretString::new(BINDING.to_string()));
+    let bound =
+        |out| verify_browser_binding(BeginOutcome::flow_state(out), Some(&binding), &env).unwrap();
+    let (mine, other) = (bound(&first), bound(&second));
+    let target = verify_completion_target(&other, &conn(CONN), FlowPurpose::Login).unwrap();
+    let active = verify_connection_active(&target, &env).unwrap();
+    env.log.take();
+
+    let error = run(verify_with_plugin(&mine, &active, &env, &env, &env)).unwrap_err();
+    assert_eq!(error.reason(), R::FlowMismatch);
+    assert!(env.log.take().is_empty());
+    assert!(env.secrets.requests().is_empty());
+    assert_eq!(env.cipher.open_calls.load(Ordering::SeqCst), 0);
+
+    // 同じ流れの印なら通る（組み合わせ以外は有効であることの確かめ）。
+    run(verify_with_plugin(&other, &active, &env, &env, &env)).unwrap();
+    assert_eq!(env.log.take(), ["secret", "open", "plugin"]);
 }
 
 // PLG-3: 鍵・保存の口の失敗は通らず、ほかの口を呼ばない。
