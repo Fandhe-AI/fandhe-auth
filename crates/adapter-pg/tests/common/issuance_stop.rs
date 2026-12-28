@@ -162,7 +162,7 @@ pub async fn prepare(pool: &PgPool, route: Route, seed: &str) {
             let (value, grant, _) = exchange_inputs(seed);
             let session = SessionId::new(derive(seed, "session")).expect("session");
             PgSessionStore::new(pool.clone())
-                .seed_session(&session, NOW_MS - 1_000, NOW_MS - 1_000, NOW_MS + 3_600_000)
+                .seed_standard_session(&session, NOW_MS - 1_000, NOW_MS - 1_000, NOW_MS + 3_600_000)
                 .await
                 .expect("seed session");
             let new = NewAuthCode::new(value, grant, session, NOW_MS + 60_000);

@@ -5,6 +5,7 @@
 //! 別クライアントの提示の拒否は [`binding_mismatch_cases`]（TASK-609 5/8。AUDB-48・OPRV-32）。
 //! 交換の戻り値が発行時に結び付けた値と欄ごとに一致することは [`grant_reflection_cases`]（TASK-609 6/8。AUDB-48）。
 //! `redirect_uri`・PKCE の不一致と省略の拒否、同じ値の再保存の拒否は [`rejection_cases`]（TASK-718。OPRV-32・OPRV-34・AUDB-30）。
+//! 持ち主が通常のスコープでないコードの拒否は [`session_scope_cases`]（#8059。LIFE-29・AUDB-48）。
 //! 新しい口と表は仮称で人の確認待ち。変異 M3-1〜M3-3 は `tests/mutation/auth_code_m3.rs`。
 //! 未決（契約の doc のとおり）: 期限の後・セッション無効の後の再提示での失効と、拒否の種類。合否に入れない。
 //! 同時交換で負けた側が勝った側の発行物を失効させるかは人の確認待ちで、同時交換の合否に使わない。
@@ -12,8 +13,10 @@
 
 pub mod injection;
 mod rejection;
+mod session_scope;
 
 pub use rejection::rejection_cases;
+pub use session_scope::session_scope_cases;
 
 use super::pause::PauseGate;
 use super::session::SessionExpirySeed;

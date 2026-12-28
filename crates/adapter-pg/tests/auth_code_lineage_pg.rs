@@ -60,7 +60,7 @@ struct Seeded {
 async fn seed(pool: &PgPool) -> Seeded {
     let session = SessionId::new(rand_secret()).expect("session");
     PgSessionStore::new(pool.clone())
-        .seed_session(&session, 100, 90, 10_000)
+        .seed_standard_session(&session, 100, 90, 10_000)
         .await
         .expect("seed session");
     // 回転は通常のスコープのセッションだけで成立する（LIFE-29）。

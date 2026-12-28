@@ -189,7 +189,7 @@ async fn auth_codes(pool: &PgPool) -> (Issued, Outcomes) {
     let (mut issued, mut o) = (Issued::new(), Outcomes::default());
     for i in 0..PER_KIND {
         let (code, session) = (rand_secret(), rand_secret());
-        sess.seed_session(
+        sess.seed_standard_session(
             &SessionId::new(session.clone()).expect("s"),
             BEFORE,
             90,

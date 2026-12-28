@@ -110,7 +110,8 @@ const INSERT: &str = "INSERT INTO auth_codes (code_sha256, grant_id, client_id, 
     pkce_s256, scope, auth_time_ms, session_id_sha256, expires_at_ms) \
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
 
-/// 交換: 未消費・期限内・セッション有効を 1 文で判定して消費する（AUDB-10・AUDB-11）。
+/// 交換: 未消費・期限内・セッション有効・通常のスコープを 1 文で判定して消費する（AUDB-10・AUDB-11・AUDB-2）。
+/// 通常のスコープだけを通し、復旧（LIFE-29）と未保存（NULL）は不成立にする。
 /// セッションの判定は `session.rs` の `TOUCH` と同じ形で、`FOR SHARE` により評価から書き込みまでの失効を待たせる。
 /// 提示（`$3` クライアント・`$4` `redirect_uri`・`$5` PKCE。省略は NULL）との照合も同じ文の中で行い、不一致でも消費は確定させる（AUDB-48・OPRV-32）。
 /// NULL との比較は NULL なので、`COALESCE` で不一致に倒す。時刻は `$2` だけで判定し DB の時計は使わない（AUDB-16）。
@@ -119,12 +120,17 @@ const EXCHANGE: &str = "UPDATE auth_codes c SET consumed = TRUE, \
     WHERE c.code_sha256 = $1 AND c.consumed = FALSE AND $2 < c.expires_at_ms \
     AND EXISTS (SELECT 1 FROM auth_sessions s \
     WHERE s.session_id_sha256 = c.session_id_sha256 \
-    AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms FOR SHARE OF s) \
+    AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms AND s.scope = 'standard' FOR SHARE OF s) \
     RETURNING c.grant_id, c.client_id, c.redirect_uri, c.pkce_s256, c.scope, c.auth_time_ms, \
     c.binding_mismatch";
 
 /// 消費が 0 行だったときだけ、拒否の種類を決めるために読む。成否の判定には使わない。
-const CLASSIFY: &str = "SELECT consumed, binding_mismatch FROM auth_codes WHERE code_sha256 = $1";
+/// 3 列目は、期限内で持ち主が有効だが通常のスコープでない（`$2` は `now_ms`。LIFE-29）。
+const CLASSIFY: &str = "SELECT c.consumed, c.binding_mismatch, \
+    ($2 < c.expires_at_ms AND EXISTS (SELECT 1 FROM auth_sessions s \
+    WHERE s.session_id_sha256 = c.session_id_sha256 AND s.revoked_at_ms IS NULL \
+    AND $2 < s.expires_at_ms AND s.scope IS DISTINCT FROM 'standard')) \
+    FROM auth_codes c WHERE c.code_sha256 = $1";
 
 /// 最初の交換の発行物。refresh は SHA-256 だけを持つ（SECR-1）。`revoked_at_ms` は refresh と `jti` の失効の時刻（`now_ms`）。
 /// 表の名前・列・`jti` を一意にしないことは仮置き（人の確認待ち）。
@@ -231,13 +237,16 @@ fn inserted_from_rows(rows_affected: u64) -> Result<(), StoreError> {
     }
 }
 
-/// 0 行かつ失効 0 行のときの結果。未消費は `Expired`、行なしと不一致で消費済みは `AlreadyConsumed`（契約の仮置き。THRT-25）。
+/// 0 行かつ失効 0 行のときの結果（行は 消費済み・不一致の印・通常のスコープでない）。行なし・通常のスコープでない持ち主の
+/// 未消費（LIFE-29）・不一致で消費済みは `AlreadyConsumed`、ほかの未消費は `Expired`（契約の仮置き。THRT-25）。
 /// 消費済みで不一致の印も発行物も無いのは不変条件の破れで、拒否に見せず `Unknown`（fail closed）。
-fn unclaimed_outcome(state: Option<(bool, bool)>) -> StoreError {
+fn unclaimed_outcome(state: Option<(bool, bool, bool)>) -> StoreError {
     match state {
-        Some((false, _)) => StoreError::Rejected(Rejection::Expired),
-        None | Some((true, true)) => StoreError::Rejected(Rejection::AlreadyConsumed),
-        Some((true, false)) => StoreError::Unknown,
+        Some((false, _, false)) => StoreError::Rejected(Rejection::Expired),
+        None | Some((false, _, true) | (true, true, _)) => {
+            StoreError::Rejected(Rejection::AlreadyConsumed)
+        }
+        Some((true, false, _)) => StoreError::Unknown,
     }
 }
 
@@ -519,8 +528,9 @@ async fn exchange_statements(
         inject(a.stop, Point::RevocationRecorded)?;
         return Ok(Exchanged::Replayed);
     }
-    let state: Option<(bool, bool)> = sqlx::query_as(CLASSIFY)
+    let state: Option<(bool, bool, bool)> = sqlx::query_as(CLASSIFY)
         .bind(a.code_hash)
+        .bind(a.now_ms)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|e| db_err(&e))?;
@@ -610,6 +620,7 @@ mod tests {
             "$2 < c.expires_at_ms",
             "s.revoked_at_ms IS NULL",
             "$2 < s.expires_at_ms",
+            "s.scope = 'standard'",
             "FOR SHARE",
             "binding_mismatch = NOT COALESCE(",
             "c.client_id = $3",
@@ -633,14 +644,21 @@ mod tests {
             StoreError::Rejected(Rejection::AlreadyConsumed)
         );
         assert_eq!(
-            unclaimed_outcome(Some((false, false))),
+            unclaimed_outcome(Some((false, false, false))),
             StoreError::Rejected(Rejection::Expired)
         );
         assert_eq!(
-            unclaimed_outcome(Some((true, true))),
+            unclaimed_outcome(Some((false, false, true))),
             StoreError::Rejected(Rejection::AlreadyConsumed)
         );
-        assert_eq!(unclaimed_outcome(Some((true, false))), StoreError::Unknown);
+        assert_eq!(
+            unclaimed_outcome(Some((true, true, false))),
+            StoreError::Rejected(Rejection::AlreadyConsumed)
+        );
+        assert_eq!(
+            unclaimed_outcome(Some((true, false, false))),
+            StoreError::Unknown
+        );
     }
 
     #[test]

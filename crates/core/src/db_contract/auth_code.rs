@@ -411,7 +411,8 @@ pub trait AuthCodeStore: Send + Sync {
     ///   [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) で拒否し、`issued` は保存しない。その後の正しい提示も拒否で、`Unknown` にしない。
     ///   クライアント認証の失敗は呼び出し側が先に拒否し、この操作を呼ばない（OPRV-33）。前に読んで確かめる口は足さない（AUDB-11・AUDB-15・DPOL-37）。
     /// - 成功の条件は、コードが未消費で `now_ms < expires_at_ms`、かつ結び付いた認証セッションが同じ文
-    ///   （1 つの条件付き更新か 1 つのトランザクション）の中で有効（未失効で期限内）であること。
+    ///   （1 つの条件付き更新か 1 つのトランザクション）の中で有効（未失効で期限内）で、スコープが通常
+    ///   （[`SessionScope::Standard`](super::SessionScope::Standard)）であること（LIFE-29・AUDB-48）。
     ///   このときだけ消費済みにし、同じ単位で `issued` を「このコードの最初の交換の発行物」として保存し、`Ok(grant)` を返す。
     ///   同じ単位で、`issued.refresh()` を最初の refresh とする新しい系列を始める。持ち主はコードに結び付いたセッションで、
     ///   以後は [`TokenStore::rotate_refresh`](super::TokenStore::rotate_refresh) の対象になる。
@@ -428,6 +429,10 @@ pub trait AuthCodeStore: Send + Sync {
     ///   失効の書き込みに失敗したときは拒否で返さず、[`StoreError::Retryable`] か [`StoreError::Unknown`] で返す。渡された `issued` は保存しない。
     /// - 期限切れの未消費のコード、または結び付いたセッションが無効なときは [`Rejection::Expired`](super::Rejection::Expired) で拒否し、
     ///   どの行も変えない。保存されていない値は `AlreadyConsumed` で拒否し、どの行も変えず失効もしない。
+    /// - 期限内の未消費のコードで、結び付いたセッションが有効でもスコープが復旧
+    ///   （[`SessionScope::RecoveryPasskeyRegistration`](super::SessionScope::RecoveryPasskeyRegistration)）か未保存のときは、
+    ///   保存されていない値と同じ `AlreadyConsumed` で拒否し、何も変えない（LIFE-29・AUDB-48）。提示が不一致でも消費せず、
+    ///   系列も発行物も作らず、記録も失効の通知も書かない。期限切れとセッション無効は、スコープより先に上の `Expired` にする。
     ///   拒否の種類は内部の分類で、利用者への応答にそのまま出さない（THRT-25）。契約の結果なので再試行しない（AUDB-30）。
     /// - 時刻は `now_ms`（UTC ミリ秒）だけで判定し、DB・プロセスの時計を読まない。`now_ms == expires_at_ms` は期限切れ（AUDB-16）。
     /// - トランザクション・接続・ロック・DB の誤りコード・問い合わせ文を引数・戻り値・誤りに出さない（AUDB-3・AUDB-5・DPOL-37）。
@@ -441,7 +446,10 @@ pub trait AuthCodeStore: Send + Sync {
     /// - `Issuance` と `Revocation` の両方を含まない、または知らない種別を含むときは、経路によらず DB に触れず [`StoreError::Unknown`]。
     ///   どの経路になるかは DB を読むまで分からず、再提示の失効を記録なしで確定させないため（AUDB-52）。
     /// - 提示の不一致（`binding_mismatch`）では消費だけを確定し、発行物も発行・失効の記録も書かない（AUDB-48・OPRV-32）。
-    /// - 期限切れ・セッション無効・未知の値の拒否では、状態を変えないので記録を書かない。
+    /// - 期限切れ・セッション無効・通常のスコープでない持ち主・未知の値の拒否では、状態を変えないので記録を書かない。
+    ///
+    /// **破壊的変更**: 持ち主のセッションに通常のスコープを求める（#8059）。復旧のスコープと未保存のセッションの
+    /// コードは交換できない。
     ///
     /// **破壊的変更**: [`IssuedTokenSet`] は refresh を [`NewRefresh`](super::NewRefresh) で受け、交換は系列の開始と再提示での系列の失効を義務にする。
     ///

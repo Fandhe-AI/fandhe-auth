@@ -107,6 +107,10 @@ const SEED: &str = "INSERT INTO auth_sessions \
     (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms, idle_timeout_ms) \
     VALUES ($1, $2, $3, $4, $2, LEAST(GREATEST($4::bigint::numeric - $2::bigint::numeric, 1), $5::bigint)::bigint)";
 
+/// [`PgSessionStore::seed_standard_session`] の 2 文目。
+const SEED_STANDARD: &str =
+    "UPDATE auth_sessions SET scope = 'standard' WHERE session_id_sha256 = $1";
+
 /// 行・本人の結び付き・発行の記録を 1 文で書く。途中で失敗すれば全体が戻る（HOST-11・HOST-12）。先に読まない（AUDB-2）。
 /// `session_lineage_id` は論理名 `lineage_id`（SessionRecordColumn）の列。refresh の系譜の列と JOIN で混ざらない名前にした。
 const INSERT_SESSION: &str = "WITH s AS (\
@@ -507,6 +511,28 @@ impl PgSessionStore {
             .await
             .map(|_| ())
             .map_err(|e| classify_sqlx(&e))
+    }
+
+    /// 試験の準備専用（仮称）: [`Self::seed_session`] の行に通常のスコープを置く。変更の記録は書かない。
+    /// 認可コードの交換は通常のスコープを条件にする（LIFE-29）。
+    pub async fn seed_standard_session(
+        &self,
+        id: &SessionId,
+        created_at_ms: i64,
+        auth_time_ms: i64,
+        expires_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.seed_session(id, created_at_ms, auth_time_ms, expires_at_ms)
+            .await?;
+        sqlx::query(SEED_STANDARD)
+            .bind(session_id_sha256(id))
+            .execute(&self.pool)
+            .await
+            .map_err(|e| classify_sqlx(&e))
+            .and_then(|r| match r.rows_affected() {
+                1 => Ok(()),
+                _ => Err(StoreError::Unknown),
+            })
     }
 
     /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
