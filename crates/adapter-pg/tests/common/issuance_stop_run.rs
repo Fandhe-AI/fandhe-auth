@@ -432,8 +432,10 @@ pub async fn run_route(signal: StopSignal, child_name: &str, route: Route) {
             let seed = rand_secret();
             prepare(&pool, route, &seed).await;
             sqlx::query(concat!(
+                "WITH l AS (INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id) ",
                 "INSERT INTO auth_code_issued_tokens (code_sha256, refresh_sha256, access_jti, ",
-                "refresh_expires_at_ms, access_expires_at_ms) VALUES ($1, $2, $3, $4, $4)",
+                "refresh_expires_at_ms, access_expires_at_ms, lineage_id) ",
+                "SELECT $1, $2, $3, $4, $4, l.lineage_id FROM l",
             ))
             .bind(sha256(&derive(&seed, "code")))
             .bind(sha256(&rand_secret()))
@@ -460,8 +462,10 @@ pub async fn run_route(signal: StopSignal, child_name: &str, route: Route) {
             .await
             .expect("copy code");
             sqlx::query(concat!(
+                "WITH l AS (INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id) ",
                 "INSERT INTO auth_code_issued_tokens (code_sha256, refresh_sha256, access_jti, ",
-                "refresh_expires_at_ms, access_expires_at_ms) VALUES ($1, $2, $3, $4, $4)",
+                "refresh_expires_at_ms, access_expires_at_ms, lineage_id) ",
+                "SELECT $1, $2, $3, $4, $4, l.lineage_id FROM l",
             ))
             .bind(&extra)
             .bind(sha256(&rand_secret()))

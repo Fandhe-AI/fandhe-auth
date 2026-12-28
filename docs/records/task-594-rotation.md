@@ -50,3 +50,47 @@
 - `Recorded` に発行と失効の 2 つの種別を渡す形。
 - 系列が失効済みのときの冪等の仮置き。
 - PG の M9-1・M10-1 と全数の CI は `TASK-627`。
+
+## 認可コードの交換からの系列の開始（2026-12-27 追記。#7906）
+
+上の文は記録した時点のもので、書き換えない。`D-2026-12-25-4` に基づき、交換の成功と同じ単位で系列・最初の refresh・持ち主のセッションを保存し、コードの再提示で系列の全部を失効させる形にした
+（`IssuedTokenSet` は `NewRefresh` を持つ。破壊的変更）。契約テストは `token::exchange_lineage`（`AUDB-10`・`AUDB-17`・`AUDB-18`・`AUDB-48`・`AUDB-52`。表の名前は仮称）。
+参照実装と偽の実装での結果で、どの行も「確定」にしない（ACPT-7）。組込み先の実装の合格にも数えない。
+
+仮置き（人の確認待ち。決める人は利用者）:
+
+- 再提示の失効は再利用の検知と同じ経路にし、系列ごとの失効の記録と通知の記録を 1 件書く。
+- 保存済みの値か `jti` と重なる交換は `Unknown` で、コードを消費しない。
+- 交換の時点で、新しい refresh の期限を `now_ms` と照らさない。
+- `auth_code_issued_tokens`（参照実装）は残し、`lineage_id` で系列に結ぶ。
+- 最初の refresh の発行は認可コード側の `issuance` の記録だけで、refresh 側の記録には重ねない。
+
+契約テストには、保存済みの値か `jti` と重なる交換が `Unknown` で何も残さないことのケースも入れた（上の仮置きが変われば直す）。
+
+残り: 回転での再利用の検知は系列だけを失効させ、交換で出したアクセストークンの `jti` の印は変えない（今の契約の範囲外。追跡は #3642〔`TASK-286` 5/8・`OPRV-45`〕）。
+
+残り（2026-12-27 追記。上の文は記録した時点のもので、書き換えない）: 契約テストは再提示の失効の通知の件数を読まない（扱いは仮置き。`AgentReuseReadBack` はエージェントの登録を引数に取るので流用していない）。通知の件数を確かめるのは参照実装の試験だけ。
+
+監査の指摘を受けた追記（2026-12-27）: コードの再提示と回転を同時に出すケース（`AUDB-18/exchange-lineage/replay-while-rotating`）を足し、表は 6 件にした。
+系列に印を付けず、その時点の行だけを失効させる偽の実装は、このケースだけで不合格になる。
+
+残り（同じ追記）:
+
+- 提示したクライアントが refresh の発行先かは、この契約では確かめない。`rotate_refresh` を本番の経路へつなぐ前に塞ぐ（#8117。以前からの契約の不足）。
+- 持ち主のセッションの無操作の期限は回転の条件にしていない。交換で始まる系列にも当たる（#1134・#1135・#2954・#8096）。
+- 交換が、持ち主のセッションに通常のスコープを求めることは、契約と参照実装にまだ無い（以前からの不足。#8059。`LIFE-29`・`AUDB-48`）。復旧のスコープのセッションに結び付いたコードを交換すると、この PR の後は系列も始まるが、
+  回転は通常のスコープを求めるので拒否する。メモリの保存先は交換でも拒否する。#8059 が入るまで、復旧の開始の入口を公開・結線しない（`D-2026-12-28-4` の (3)(c)）。
+- 交換で始まる系列に、セッションの失効で `jti` の記録と通知が付くことは契約テストが見ていない。記録と通知を約束するのは `RevocationStore` の通知つきの失効で、
+  `session_revoked_token_cases` が使う `SessionStore::revoke_session` は約束しない。足すには表の境界に `RevocationStore` と通知の読み返しを増やす必要があるので、足していない。
+- `crates/db-tests/src/contract/session.rs` の `TODO(TASK-594)` は接続の失効の試験側の口の件で、この PR では触っていない。
+
+版（2026-12-27。`AGENTS.md` の 2026-12-25 の追記・`task-717-version-bump.md`）: 意図した破壊的変更で、版を 0.0.10 から 0.0.11 へ上げた。差分検査は `cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor`。
+
+- 版を上げる前（base と同じ 0.0.10）: base `cd46e555c79a8621e90989f4382d4e473cfda188`・head `0f039895879b5450bfb0dd6e5ff021b0a214036f`。
+  - `fandhe-auth-core`: `IssuedTokenSet::refresh_expires_at_ms` の削除（`inherent_method_missing`）と、`IssuedTokenSet::new` の引数の数の変更（`method_parameter_count_changed`）だけ。
+  - `fandhe-auth-db-tests`: `ExchangeInjection` の列挙子 2 つの追加（`enum_variant_added`）と、それによる後ろの列挙子の番号のずれ（`enum_no_repr_variant_discriminant_changed`）だけ。
+  - `fandhe-auth-secret`・`fandhe-auth-client`・`fandhe-auth-plugin-oidc`: 0 件。
+- どれも意図した項目で、`CHANGELOG.md` の「破壊的変更」「移行」に書いた。道具が出さない破壊的変更は、`IssuedTokenSet::new` の戻り値の型、契約の義務の追加、契約テストの表の追加（`LIB-12`）。
+- 2026-12-28 の取り直し: `main` が先に 0.0.13 まで進んだので、`main` を取り込み、版が base と同じ 0.0.13 の状態で流し直してから 0.0.14 へ上げた。base `c450ac18c18dbdd9c38d8ffcb10a2c39dba3da98`・head `4b482072316518cbf9de0c66960fdc1cafcd2aae`。出た項目は上と同じで、`core` の 2 件と `db-tests` の 2 件だけ。`secret`・`client`・`plugin-oidc` は 0 件。
+- 2026-12-28 の 2 回目の取り直し: `main` が先に 0.0.14 まで進んだので（#8171）、`main` を取り込み、版が base と同じ 0.0.14 の状態で流し直してから 0.0.15 へ上げた。base `5142c3a2a6e25bd29ab8c359bc94f7b88f478996`・head `843e5cb319ce4280d48b45106dd91c94d736ffe9`。出た項目は上と同じで、`core` の 2 件と `db-tests` の 2 件だけ。`secret`・`client`・`plugin-oidc` は 0 件。この行を足したコミットは、版の数字と記録だけを変える。
+- 版を上げた後の結果は、対象のコミットつきで PR の本文に書く（この記録に自分のコミットは書けない）。版を上げた PR では `api-diff` は走る検査が 0 件になり、その合格は互換を示さない。
