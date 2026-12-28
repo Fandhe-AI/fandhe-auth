@@ -12,7 +12,8 @@ use std::task::{Context, Poll, Waker};
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeGrantId,
     AuthCodeRedirectUri, AuthCodeScope, AuthCodeStore, AuthCodeValue, ChangeKind, IssuedTokenSet,
-    NewAuthCode, PkceS256Challenge, Recorded, Rejection, SessionId, StoreError,
+    NewAuthCode, NewRefresh, PkceS256Challenge, Recorded, RefreshJti, Rejection, SessionId,
+    StoreError,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -170,12 +171,15 @@ fn rec(set: &IssuedTokenSet) -> Recorded<&IssuedTokenSet> {
 
 fn issued() -> IssuedTokenSet {
     IssuedTokenSet::new(
-        SecretString::new(refresh_secret().to_owned()),
+        NewRefresh::new(
+            RefreshJti::new(b"rjti-1".to_vec()).expect("refresh jti"),
+            SecretString::new(refresh_secret().to_owned()),
+            2_000,
+        )
+        .expect("refresh"),
         AccessTokenJti::new(b"jti-1".to_vec()).unwrap(),
-        2_000,
         1_500,
     )
-    .unwrap()
 }
 
 fn model() -> Model {
@@ -190,10 +194,9 @@ fn empty_values_are_rejected() {
     assert!(AuthCodeGrantId::new(Vec::new()).is_none());
     assert!(AccessTokenJti::new(Vec::new()).is_none());
     assert!(
-        IssuedTokenSet::new(
+        NewRefresh::new(
+            RefreshJti::new(vec![1]).unwrap(),
             SecretString::new(String::new()),
-            AccessTokenJti::new(vec![1]).unwrap(),
-            1,
             1
         )
         .is_none()

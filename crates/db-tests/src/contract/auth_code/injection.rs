@@ -19,12 +19,16 @@ use std::future::Future;
 pub enum ExchangeInjection {
     /// 成功の経路: コードの消費の後。
     AfterConsume,
+    /// 成功の経路: 系列と最初の refresh を置いた後、発行物の保存の前。
+    AfterLineageStart,
     /// 成功の経路: 発行物の保存の後、発行の記録の前。
     AfterIssue,
     /// 成功の経路: 発行の記録の後、commit の前。
     AfterIssueRecord,
-    /// 再提示の経路: 発行物の失効の後、失効の記録の前。
+    /// 再提示の経路: 発行物の失効の後、系列の失効の前。
     AfterRevoke,
+    /// 再提示の経路: 系列の失効・jti の記録・通知の後、発行物の失効の記録の前。
+    AfterLineageRevoke,
     /// 再提示の経路: 失効の記録の後、commit の前。
     AfterRevocationRecord,
 }
@@ -65,13 +69,15 @@ pub trait AuthCodeRecordReadBack: Send + Sync {
     ) -> impl Future<Output = Result<RecordCounts, StoreError>> + Send;
 }
 
-const TAGS_ISSUE: [(ExchangeInjection, u8); 3] = [
+const TAGS_ISSUE: [(ExchangeInjection, u8); 4] = [
     (ExchangeInjection::AfterConsume, 0xE0),
+    (ExchangeInjection::AfterLineageStart, 0xED),
     (ExchangeInjection::AfterIssue, 0xE1),
     (ExchangeInjection::AfterIssueRecord, 0xE2),
 ];
-const TAGS_REPLAY: [(ExchangeInjection, u8); 2] = [
+const TAGS_REPLAY: [(ExchangeInjection, u8); 3] = [
     (ExchangeInjection::AfterRevoke, 0xE3),
+    (ExchangeInjection::AfterLineageRevoke, 0xEF),
     (ExchangeInjection::AfterRevocationRecord, 0xE4),
 ];
 
