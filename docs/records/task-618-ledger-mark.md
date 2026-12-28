@@ -129,3 +129,4 @@
 - `cargo semver-checks --release-type minor`（base `cf0cc6d3b3bc01d1481547166dd50e9a2aed5274`、head はコミット前の作業ツリー。版を上げる前後で同じ）は、`fandhe-auth-core` の `trait_method_added` の 2 操作だけ。`db-tests`・`secret`・`client`・`plugin-oidc` は 0 件（版を上げた後に流した。版を上げる前は `core`・`db-tests` だけを流した）。
 - 版は `0.0.13` から `0.0.14` へ上げた。上げ先は人の確認を経ていない。先にマージされた #8159 が `0.0.13` へ上げたので、`main` を取り込んで上げ直した。
 - 上げ直す前に、`main` を取り込んだ head `80a127be42d965dac3581ef32ca85d38b4d9dc89`・base `c450ac18c18dbdd9c38d8ffcb10a2c39dba3da98` で同じ指定を流し直した。`core`・`db-tests`・`secret`・`client`・`plugin-oidc` の結果は上の項と同じ。
+- `main` の取り込みの後に同じ指定で流し直した（base `e676cf4dfe8528a5ad2e94adb6b69c196f87192f`、head `1e0d9dc3e6f612c4edd9e91ed52aef8594831c66`。作業ツリーの差分なし）。`fandhe-auth-core` は `trait_method_added`（`settle_ledger_gaps`・`decline_ledger_entry`）だけで、`db-tests`・`secret`・`client`・`plugin-oidc` は 0 件。上の 2 項の結果より、この項が新しい。

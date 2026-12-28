@@ -75,7 +75,7 @@ PostgreSQL の参照実装の試験は `crates/adapter-pg/tests/ledger_backed_op
 - 足した表: `tombstone_ledger::cases`（`AUDB-68/append-read-back`・`concurrent-append`・`no-late-record`・`automatic-actor-refused`）と `ledger_application::cases`（`AUDB-68/accepted-ids-reapply`・`ORST-4/connection-in-one-list`・`ORST-13/automatic-actor-not-applied`）。検知の確認は `crates/db-tests/tests/ledger_fake.rs`、参照実装に流すのは `crates/adapter-pg/tests/ledger_contract_pg.rs`（`#[ignore]`。CI では流れない）。
   - 追記（`TASK-618` 2/8）: `ledger_application::cases` に `AUDB-70/` の 5 件を足して 8 件（`task-618-ledger-mark.md`）。
   - 追記（`TASK-618` 3/8）: `ledger_application::cases` は 9 件、`tombstone_ledger::cases` は 5 件。
-  - 追記（`TASK-618` #8145）: `ledger_application::cases` は 14 件。`LedgerApplicationStore` に `settle_ledger_gaps`・`decline_ledger_entry` を足した（本番の呼び出し元は無い。`task-618-ledger-mark.md`）。
+  - 追記（`TASK-618` #8145）: `ledger_application::cases` は 15 件。`LedgerApplicationStore` に `settle_ledger_gaps`・`decline_ledger_entry` を足した（本番の呼び出し元は無い。`task-618-ledger-mark.md`）。
 - 見ない範囲: 保存先の差し替えの枠、2 プロセス・途中停止、台帳先行、`ledger_ahead`、再適用の 2 回連続・同時、契約を経ない記録と警報の守り全体、変異の一式（`TASK-617`）。記録が付いた通常の操作の義務（#1546）。対象の ID 型が無い 4 種類（#1583）。漏えい報告による自動の失効の種別（#1582・#5671）。
 - 限界: 自動の actor の追記の拒否は core の型が行い、保存先には届かない。`no-late-record` は実際の DB では重なりが確率的で、合格は証明にならない。番号を越えて進めるかは未決（#2132）で、期待は今の契約の doc に合わせた。接続以外の種類は、飛ばした記録が適用されたかをこの契約の読み取りからは観測できない。
 - 人の確認待ち（Claude の案）: ケースの ID・名前。NUL を含む ID・長い ID の追記を台帳が拒む実装を合格にする扱い。`Retryable` を 20 回までやり直す扱い。
