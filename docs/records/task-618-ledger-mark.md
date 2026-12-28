@@ -118,6 +118,7 @@ DB の側に番号を 2 つ持つ（`AUDB-70`）。適用済みの番号は DB �
 - 2026-12-28 追記: 上の項の「これより後のコミットはこの記録だけを変える」は、その後のコミットで事実と違う。今の比較は次の項（base `dd6fccd5`・head `324fb49b`）が代わる。
 - 2026-12-28 に main（#8159・#8168・#8170 ほか）を取り込み、版が base と同じ `0.0.13` のまま流し直した。base `dd6fccd56f87baf3943f8d39dbf3788785ab75d3`、head `324fb49be7d2c08948e0003eb565328068df1c16`。同じ指定（0.52.0）で `core`・`db-tests`・`secret`・`client`・`plugin-oidc` を流し、`core` の `trait_method_added` の 1 件（上の 2 操作）だけ、ほかの 4 crate は 0 件。その後に版を `0.0.14` に上げた（`0.0.13` は #8159 が使った）。版を上げた後の結果は PR の本文に置く。
 - 2026-12-28 追記（いまの比較。上の各項に代わる）: 版を `0.0.14` に上げた後、main を取り込んで流し直した。base `e676cf4dfe8528a5ad2e94adb6b69c196f87192f`、head `de0b18c0cc0b7cbeef2bef58e3c04035b18dc59a`（作業ツリーの差分なし）。同じ指定（0.52.0）で `core`・`db-tests`・`secret`・`client`・`plugin-oidc` を流し、`core` の `trait_method_added` の 1 件（`LedgerApplicationStore::confirmed_ledger_seq` と `advance_confirmed_ledger_seq`。`CHANGELOG.md` の「破壊的変更」「移行」に対応する）だけ、ほかの 4 crate は 0 件。この項を足したコミットは `docs/records/` だけを変え、`crates/`・`Cargo.toml` は `de0b18c0` と同じ。
+- 2026-12-28 追記（いまの比較。上の項に代わる）: main（`4732388b`。#8178）を取り込んだだけの版で流し直した。base `4732388b0107a96605bd620f0f1ce4fed48f51da`、head `c143b515fd9d386b8d8cbf713de5e7e4d147cd9d`。結果は上の項と同じ（`core` の `trait_method_added` の 1 件だけ、ほかの 4 crate は 0 件）。この項を足したコミットは `docs/records/` だけを変える。
 - `make api-diff` は道具（`cargo-public-api`）が無く未実施。版を上げた後の合格は互換を示さない。
 
 ### 残り
