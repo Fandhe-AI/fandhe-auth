@@ -305,12 +305,15 @@ fn control_a_lock_reentrant_within_an_instance_does_not_hide_a_split() {
         (Fault::StoreBumpsAfterRefresh, STORE),
     ];
     let got = in_parallel(&splits, |&(fault, _)| {
-        failed_cases(move |a, b| Gated::reentrant_by_port(fault, a, b))
+        failed_cases(move |a, b| Gated::reentrant_by_port(Some(fault), a, b))
     });
     for (&(fault, expected), failed) in splits.iter().zip(got) {
         let names: Vec<_> = failed.iter().map(|(name, _)| *name).collect();
         assert_eq!(names, expected, "{fault:?}");
     }
+    // 口をまたぐと直列であること（別の口の割り込みは待ち、同じ口の割り込みは追い越す）。
+    let runs = paused_runs(|a, b| Gated::reentrant_by_port(None, a, b)).expect("correct form");
+    assert!(runs.waited > 0 && runs.overtaken > 0, "{runs:?}");
 }
 
 #[test]

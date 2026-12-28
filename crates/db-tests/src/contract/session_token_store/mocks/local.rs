@@ -1,5 +1,6 @@
 //! インスタンスをまたぐと破れる模擬（TASK-325）。記録の欄を 1 つだけプロセス内の写しで読む形と、
-//! プロセス内の lock だけで操作を直列にする形。`Gated` の lock を共有すれば正しい形になる。
+//! プロセス内の lock だけで操作を直列にする形。`Gated` の lock を共有すれば正しい形になる
+//! （同じ口の呼び出しを重ねて入れる再入の形を除く）。
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -237,10 +238,14 @@ impl Gated {
     }
 
     /// 口をまたぐと直列だが、同じ口の中では割れる形（接続の単位で重ねて取れる lock）。
-    pub(super) fn reentrant_by_port(fault: Fault, first: RefreshId, second: RefreshId) -> Self {
+    pub(super) fn reentrant_by_port(
+        fault: Option<Fault>,
+        first: RefreshId,
+        second: RefreshId,
+    ) -> Self {
         Gated {
             reentrant: true,
-            ..Gated::new(Some(fault), true, first, second)
+            ..Gated::new(fault, true, first, second)
         }
     }
 

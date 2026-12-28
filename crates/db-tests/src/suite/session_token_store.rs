@@ -268,7 +268,8 @@ pub fn session_token_store_report<E: SessionTokenStoreEnvironment>(
 ///
 /// 合格しても、2 者が同じ refresh を送りうる実装は残る。違う操作（保存と開始、解放と開始など）の
 /// 割り込みでだけ割れる形は、模擬専用の割り込みの総当たりでだけ見る
-/// （形の一覧は `docs/records/t325-store-obligations.md`）。
+/// （形の一覧は `docs/records/t325-store-obligations.md`）。同時の呼び出しが重ならない回は、
+/// 口ごとの lock だけの実装も通る。
 ///
 /// # Panics
 ///
