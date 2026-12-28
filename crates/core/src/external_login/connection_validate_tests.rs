@@ -420,3 +420,366 @@ fn plg29_oauth_namespace_equal_to_own_issuer_is_rejected() {
     }
     assert!(run(oauth_named("conn-b", "https://auth.example.test")).is_ok());
 }
+
+mod negative_tests {
+    //! 接続の登録の負の試験（`PLG-42` の操作 (2)(3)(4)）。通った接続は登録まで進め、登録簿が増えないことを見る。
+    //! `CASES` は spec の操作の件数に合わせた試験の量で、要件の値ではない。値は合成で、合格は〔モック〕の範囲（`ACPT-7`）。
+
+    use super::*;
+    use crate::external_login::connection_registry::ConnectionRegistry;
+    use crate::external_login::saml_connection_check::validate_rows_for_test;
+
+    const CASES: usize = 100;
+    const BASE: &str = "conn-base";
+    /// `str::trim` が空白とする文字。
+    const SPACES: [char; 5] = [' ', '\t', '\n', '\r', '\u{3000}'];
+
+    /// 登録済みの 1 件を持つ登録簿。
+    fn base() -> ConnectionRegistry {
+        let mut r = ConnectionRegistry::new();
+        r.register(run(oidc(BASE)).unwrap()).unwrap();
+        r
+    }
+
+    /// 検査を通ったら登録まで進める。試す接続の ID は `BASE` と違うので、誤って通せば件数が増える。
+    fn attempt(
+        registry: &mut ConnectionRegistry,
+        config: ConnectionConfig,
+        own: &[&str],
+    ) -> Result<(), ConnectionConfigError> {
+        let valid = validate_connection(config, &plugins(), own)?;
+        registry.register(valid).expect("distinct connection id");
+        Ok(())
+    }
+
+    fn assert_unchanged(registry: &ConnectionRegistry) {
+        assert_eq!(registry.len(), 1);
+        let kept = registry.connection(&cid(BASE)).expect("base connection");
+        assert_eq!(kept.plugin_id(), &pid("p-oidc"));
+        let MethodConfig::Oidc { config, .. } = kept.method_config() else {
+            panic!("method changed");
+        };
+        assert_eq!(config.issuer.as_deref(), Some(ISSUER));
+        assert_eq!(config.client_id.as_deref(), Some("client-a"));
+    }
+
+    /// `parts` を 0 個から `max` 個まで並べた全ての組。
+    fn sequences<'a>(parts: &[&'a str], max: usize) -> Vec<Vec<&'a str>> {
+        let mut all: Vec<Vec<&str>> = vec![Vec::new()];
+        let mut last = all.clone();
+        for _ in 0..max {
+            last = last
+                .iter()
+                .flat_map(|head| {
+                    parts.iter().map(|p| {
+                        let mut next = head.clone();
+                        next.push(p);
+                        next
+                    })
+                })
+                .collect();
+            all.extend(last.iter().cloned());
+        }
+        all
+    }
+
+    /// 空文字と、空白だけの長さ `max` までの文字列。
+    fn blanks(max: usize) -> BTreeSet<String> {
+        let spaces: Vec<String> = SPACES.iter().map(char::to_string).collect();
+        let parts: Vec<&str> = spaces.iter().map(String::as_str).collect();
+        sequences(&parts, max).iter().map(|s| s.concat()).collect()
+    }
+
+    /// `value` を 1 か所だけ変えた値（大文字小文字・削除・挿入・置換・前後の空白）。元の値は含まない。
+    fn near(value: &str) -> BTreeSet<String> {
+        let chars: Vec<char> = value.chars().collect();
+        let spliced = |at: usize, drop: usize, add: &str| -> String {
+            let head: String = chars[..at].iter().collect();
+            let tail: String = chars[at + drop..].iter().collect();
+            format!("{head}{add}{tail}")
+        };
+        let mut out = BTreeSet::new();
+        for at in 0..=chars.len() {
+            for add in ["a", "x", "0", "2", "-", "_", ".", " "] {
+                out.insert(spliced(at, 0, add));
+                if at < chars.len() {
+                    out.insert(spliced(at, 1, add));
+                }
+            }
+            if at < chars.len() {
+                let c = chars[at];
+                let flipped = if c.is_ascii_lowercase() {
+                    c.to_ascii_uppercase()
+                } else {
+                    c.to_ascii_lowercase()
+                };
+                out.insert(spliced(at, 1, &flipped.to_string()));
+                out.insert(spliced(at, 1, ""));
+            }
+        }
+        out.remove(value);
+        out
+    }
+
+    // PLG-42 の操作 (2): S256 を宣言しない接続。
+    #[test]
+    fn plg42_2_connection_without_s256_is_never_registered() {
+        let values = [
+            "s256", "S256 ", " S256", "S-256", "S25", "S2566", "plain", "PLAIN", "S384", "",
+        ];
+        let declared = sequences(&values, 2);
+        let mut registry = base();
+        let mut count = 0;
+        for (n, methods) in declared.iter().enumerate() {
+            let owned: Vec<String> = methods.iter().map(|m| (*m).to_owned()).collect();
+            let kind = if owned.is_empty() {
+                Kind::Unset
+            } else {
+                Kind::NotAllowed
+            };
+            let expected = Err(error(CheckId::PkceS256Support, kind));
+
+            let mut parts = oidc_parts();
+            parts.code_challenge_methods = owned.clone();
+            let config = oidc_with(&format!("conn-oidc-{n}"), parts);
+            assert_eq!(attempt(&mut registry, config, OWN), expected, "oidc {n}");
+
+            let mut config = oauth(&format!("conn-oauth-{n}"));
+            let MethodConfig::OAuth { config: parts, .. } = &mut config.method else {
+                panic!("method changed");
+            };
+            parts.code_challenge_methods = owned;
+            assert_eq!(attempt(&mut registry, config, OWN), expected, "oauth {n}");
+            count += 2;
+        }
+        assert!(count >= CASES, "{count}");
+        assert_unchanged(&registry);
+        assert!(run(oidc("conn-ok")).is_ok() && run(oauth("conn-ok")).is_ok());
+    }
+
+    // PLG-42 の操作 (2): 署名方式の未指定と候補外。
+    #[test]
+    fn plg42_2_oidc_signing_alg_unset_or_unknown_is_never_registered() {
+        let mut unset: Vec<Option<String>> = blanks(3).into_iter().map(Some).collect();
+        unset.push(None);
+
+        let mut unknown = near("RS256");
+        unknown.append(&mut near("ES256"));
+        for alg in ["none", "None", "HS256", "HS384", "HS512", "PS256", "EdDSA"] {
+            unknown.insert(alg.to_owned());
+        }
+        unknown.remove("RS256");
+        unknown.remove("ES256");
+
+        assert!(unset.len() >= CASES && unknown.len() >= CASES);
+        let unset = unset.into_iter().map(|a| (a, Kind::Unset));
+        let unknown = unknown.into_iter().map(|a| (Some(a), Kind::NotAllowed));
+        let mut registry = base();
+        for (n, (alg, kind)) in unset.chain(unknown).enumerate() {
+            let mut parts = oidc_parts();
+            parts.id_token_signing_alg = alg;
+            let config = oidc_with(&format!("conn-{n}"), parts);
+            let expected = Err(error(CheckId::AllowedSigningAlgorithms, kind));
+            assert_eq!(attempt(&mut registry, config, OWN), expected, "case {n}");
+        }
+        assert_unchanged(&registry);
+        for alg in ["RS256", "ES256"] {
+            let mut parts = oidc_parts();
+            parts.id_token_signing_alg = Some(alg.to_owned());
+            assert!(run(oidc_with("conn-ok", parts)).is_ok(), "{alg}");
+        }
+    }
+
+    // PLG-42・PLG-29 の操作 (2): 自社の発行者と一致する接続。
+    #[test]
+    fn plg42_2_own_issuer_is_never_registered() {
+        let origin = "https://idp.example";
+        let flips = origin
+            .char_indices()
+            .filter(|(_, c)| c.is_ascii_alphabetic())
+            .map(|(at, c)| {
+                let mut value = origin.to_owned();
+                value.replace_range(at..=at, &c.to_ascii_uppercase().to_string());
+                value
+            });
+        let origins: BTreeSet<String> = flips.chain([origin.to_owned()]).collect();
+        let mut owns = BTreeSet::new();
+        for origin in &origins {
+            for port in ["", ":", ":443", ":0443"] {
+                for slash in ["", "/"] {
+                    owns.insert(format!("{origin}{port}/tenant{slash}"));
+                }
+            }
+        }
+        assert!(owns.len() >= CASES, "{}", owns.len());
+
+        let expected = Err(error(CheckId::SelfIssuerCollision, Kind::NotAllowed));
+        let mut registry = base();
+        for (n, own) in owns.iter().enumerate() {
+            let config = oidc(&format!("conn-{n}"));
+            let got = attempt(&mut registry, config, &["https://auth.example", own]);
+            assert_eq!(got, expected, "{own}");
+            // OAuth 2.0 は名前空間を比べる。
+            let config = oauth_named(&format!("conn-oauth-{n}"), ISSUER);
+            let got = attempt(&mut registry, config, &["https://auth.example", own]);
+            assert_eq!(got, expected, "oauth {own}");
+        }
+        assert_unchanged(&registry);
+        assert!(run(oidc("conn-ok")).is_ok());
+        assert!(run(oauth_named("conn-ok", ISSUER)).is_ok());
+    }
+
+    // PLG-42 の操作 (2): 宛先の 1 つだけが許可リストの外。許可リストは正しい宛先のまま持つ。
+    #[test]
+    fn plg42_2_destination_outside_the_allowlist_is_never_registered() {
+        // 照合で同じ宛先にそろう値（`issuer` の末尾の `/`）とドットセグメントは入れない。
+        let suffixes = [
+            "x", "y", "0", "1", "-", "_", ".", "~", "A", "-2", ".json", "%20", "/x", "/y",
+            "/token", "/jwks", "/a/b", "/keys", "/v2", "/z/",
+        ];
+        type Set = fn(&mut MethodConfig, String);
+        let targets: [(&str, &str, Set); 6] = [
+            ("oidc", ISSUER, |m, v| {
+                if let MethodConfig::Oidc { config, .. } = m {
+                    config.issuer = Some(v);
+                }
+            }),
+            ("oidc", JWKS, |m, v| {
+                if let MethodConfig::Oidc { config, .. } = m {
+                    config.jwks_uri = Some(v);
+                }
+            }),
+            ("oidc", TOKEN, |m, v| {
+                if let MethodConfig::Oidc { config, .. } = m {
+                    config.token_endpoint = Some(v);
+                }
+            }),
+            ("oauth", AUTHORIZATION, |m, v| {
+                if let MethodConfig::OAuth { config, .. } = m {
+                    config.authorization_endpoint = Some(v);
+                }
+            }),
+            ("oauth", TOKEN, |m, v| {
+                if let MethodConfig::OAuth { config, .. } = m {
+                    config.token_endpoint = Some(v);
+                }
+            }),
+            ("oauth", USERINFO, |m, v| {
+                if let MethodConfig::OAuth { config, .. } = m {
+                    config.userinfo_endpoint = Some(v);
+                }
+            }),
+        ];
+        let expected = Err(error(CheckId::DestinationAllowlist, Kind::NotAllowed));
+        let mut registry = base();
+        let mut seen = BTreeSet::new();
+        for (t, (method, url, set)) in targets.into_iter().enumerate() {
+            let build = |conn: &str| match method {
+                "oidc" => oidc(conn),
+                _ => oauth(conn),
+            };
+            for (n, suffix) in suffixes.iter().enumerate() {
+                let value = format!("{url}{suffix}");
+                let conn = format!("conn-{t}-{n}");
+                let mut config = build(&conn);
+                set(&mut config.method, value.clone());
+                let got = attempt(&mut registry, config, OWN);
+                assert_eq!(got, expected, "{method} {value}");
+                seen.insert((t, value));
+            }
+            // 同じ書き換えの口に元の値を入れると通る。
+            let mut config = build("conn-ok");
+            set(&mut config.method, url.to_owned());
+            assert!(run(config).is_ok(), "{method} {url}");
+        }
+        assert!(seen.len() >= CASES, "{}", seen.len());
+        assert_unchanged(&registry);
+    }
+
+    // PLG-42 の操作 (3): SAML の必須の 1 項目の欠け。
+    #[test]
+    fn plg42_3_saml_with_a_missing_item_is_never_registered() {
+        type Set = fn(&mut SamlConnectionConfig, Option<String>);
+        let items: [(CheckId, Set); 5] = [
+            (CheckId::IdpEntityId, |c, v| c.idp_entity_id = v),
+            (CheckId::IdpVerificationKey, |c, v| {
+                c.idp_verification_key = v
+            }),
+            (CheckId::AllowedSigningAlgorithms, |c, v| c.signing_alg = v),
+            (CheckId::SpAudience, |c, v| c.sp_audience = v),
+            (CheckId::AcsUrl, |c, v| c.acs_url = v),
+        ];
+        let mut missing: Vec<Option<String>> = blanks(2).into_iter().map(Some).collect();
+        missing.push(None);
+        let specific = method_check_table(ExternalAuthMethod::Saml).specific;
+        // 署名方式の候補が空なので、署名方式の欠けを見るとき以外はその行を外す。
+        let rows_for = |item: CheckId| -> Vec<CheckItem> {
+            let alg = CheckId::AllowedSigningAlgorithms;
+            specific
+                .iter()
+                .filter(|r| item == alg || r.id != alg)
+                .copied()
+                .collect()
+        };
+        assert_eq!(
+            validate_rows_for_test(&rows_for(CheckId::AcsUrl), &saml_parts()),
+            Ok(())
+        );
+
+        let mut registry = base();
+        let mut count = 0;
+        for (item, set) in items {
+            for (n, value) in missing.iter().enumerate() {
+                let mut parts = saml_parts();
+                set(&mut parts, value.clone());
+                let got = validate_rows_for_test(&rows_for(item), &parts);
+                assert_eq!(got, Err(error(item, Kind::Unset)), "{item:?} {n}");
+
+                // 入口では SAML の Plugin を登録できないので、Plugin の行で拒まれる。
+                let mut config = saml(parts);
+                config.connection_id = cid(&format!("conn-{item:?}-{n}"));
+                let got = attempt(&mut registry, config, OWN);
+                let expected = Err(error(CheckId::PluginId, Kind::NotAllowed));
+                assert_eq!(got, expected, "{item:?} {n}");
+                count += 1;
+            }
+        }
+        assert!(count >= CASES, "{count}");
+        assert_unchanged(&registry);
+    }
+
+    // PLG-42 の操作 (4): 記述子の方式と接続の設定の方式の違い。
+    #[test]
+    fn plg42_4_descriptor_method_mismatch_is_never_registered() {
+        type Build = fn(&str) -> ConnectionConfig;
+        let saml_config: Build = |conn| {
+            let mut config = saml(saml_parts());
+            config.connection_id = cid(conn);
+            config
+        };
+        let combos: [(Build, &str); 4] = [
+            (oidc, "p-oauth"),
+            (oauth, "p-oidc"),
+            (saml_config, "p-oidc"),
+            (saml_config, "p-oauth"),
+        ];
+        let expected = Err(error(
+            CheckId::DescriptorMethodConsistency,
+            Kind::NotAllowed,
+        ));
+        let mut registry = base();
+        let mut count = 0;
+        for (c, (build, plugin)) in combos.into_iter().enumerate() {
+            for n in 0..30 {
+                let mut config = build(&format!("conn-{c}-{n}"));
+                config.plugin_id = pid(plugin);
+                let got = attempt(&mut registry, config, OWN);
+                assert_eq!(got, expected, "combo {c} {n}");
+                count += 1;
+            }
+        }
+        assert!(count >= CASES, "{count}");
+        assert_unchanged(&registry);
+        assert!(run(oidc("conn-ok")).is_ok() && run(oauth("conn-ok")).is_ok());
+    }
+}
