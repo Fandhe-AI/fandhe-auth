@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に、`client` の保存の口 `SessionTokenStore`・`SessionLock` の契約ケースを流す入口 `suite::session_token_store`・`session_token_store_report`（26 件）と、割り込みの総当たりを流す模擬専用の `suite::session_token_store_interleaved`・`session_token_store_interleaved_report`（3 件）、環境の trait `contract::session_token_store::SessionTokenStoreEnvironment` と型を足した（`TASK-325`・`OCL-56`・`AUDB-20`・`LIB-11`・`LIB-12`）。`fandhe-auth-db-tests` は `fandhe-auth-client` に依存する（通常の依存）。合格は確定の根拠にしない。名前は仮称で人の確認待ち。
+  移行: 保存の口を実装する組込み先は、試験の依存で環境の trait を実装し、future を進める関数と応答 1 回の上限を渡して流す。環境の trait は本番の型に実装しない。排他の保持中に別の口が待つ実装と、時間を進められない実装は、該当する（ケース名, 理由）を宣言する。
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に、台帳の印を追記する周期の欄 `ledger_mark_interval`（既定 1 分。1 分を超える値と 0 は拒否。`with_ledger_mark_interval`）を足した（`TASK-618` 2/8・`AUDB-70`）。本体は周期を回さない。
   移行: 既定のままなら変更は不要。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerApplicationStore` に、印を適用済みとして記録する必須の操作 `apply_ledger_mark` を足した（既定の実装は無い。`TASK-618` 2/8）。PostgreSQL の参照実装（`fandhe-auth-adapter-pg`。試験専用）は印を保存する。台帳の表の `target_id` を NULL 可にして制約を足した。表の定義は初期化の SQL だけで、既存の表は変えない。

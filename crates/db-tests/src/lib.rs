@@ -17,6 +17,8 @@
 //! - `contract`: 契約テストの本体。領域ごとの契約 trait を境界にしたケース表（ケースがあるのは auth_code・credential・device_request・recovery_code・audit の追記（`append_cases`）・写しの照合（`audit::copy::copy_cases`）・revocation の outbox の貸出（`outbox_lease_cases`）・session の接続 ID の失効（`connection_revocation_cases`・`lineage_revocation_cases`・2 回呼びの記録の `connection_revocation_record_cases`）・signing_key・webauthn_state・identity_link（`cases`・`summary::summary_cases`）・enrollment（`cases`）・墓標の台帳（`tombstone_ledger::cases`・`ledger_application::cases`）だけで、ほかは 0 件。名前は仮称）。
 //! - `runner`: 契約テストを複数の DB 実装で流す道具（TASK-9）。ケースの形は非同期（仮称）。
 //! - `suite`: 契約ごとに全部の表を流す入口と、その報告（組込み先が使う。仮称）。
+//!
+//! `client` の保存の口の契約ケースは [`contract::session_token_store`] と [`suite::session_token_store`]。
 
 #![forbid(unsafe_code)]
 

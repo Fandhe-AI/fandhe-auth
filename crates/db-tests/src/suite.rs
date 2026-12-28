@@ -2,6 +2,7 @@
 //!
 //! 組込み先は、`factory` を `dev-dependencies` の試験から入口に渡す（通常の依存に入ると本番に入りうる）。
 //! `<契約>` は合否を試験の失敗で返し、`<契約>_report` は件数の [`Report`] を返す。表は呼び出し側で選べない。
+//! `client` の保存の口は別の形の入口 [`session_token_store`] で流す（報告も別の型）。
 //! 台帳の保存先の候補は、[`ledger_candidate`] で台帳の 2 つの契約をまとめて流せる。
 //!
 //! 見ない範囲: 表でない枠（[`crate::contract::consume_once`]・[`crate::contract::expiry_boundary`]・
@@ -258,6 +259,15 @@ pub use pairwise_id::{pairwise_id, pairwise_id_report};
 
 mod plugin;
 pub use plugin::{PluginReport, plugin, plugin_report};
+
+mod session_token_store;
+pub use crate::contract::session_token_store::{UnconfirmedReason, Verdict};
+pub use session_token_store::{
+    SessionTokenStoreReport, session_token_store, session_token_store_interleaved,
+    session_token_store_interleaved_report, session_token_store_report,
+};
+#[cfg(test)]
+pub(crate) use session_token_store::{interleaved_report, store_report};
 
 contracts! {
     listed [

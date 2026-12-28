@@ -1,13 +1,19 @@
-//! インスタンスをまたぐと破れる模擬（TASK-325 3/8）。記録の欄を 1 つだけプロセス内の写しで読む形と、
+//! インスタンスをまたぐと破れる模擬（TASK-325）。記録の欄を 1 つだけプロセス内の写しで読む形と、
 //! プロセス内の lock だけで操作を直列にする形。`Gated` の lock を共有すれば正しい形になる。
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
-use super::super::*;
-use super::cases::{ABSENT_KEY, RecordProbe};
-use super::subject::{Fault, Guard, Subject};
-use crate::shared::Peek;
+use fandhe_auth_client::refresh_coalesce::session_refresh::{
+    RenewedTokens, SendMark, SessionTokenStore, StoreRenewed, StoredRefresh,
+};
+use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
+
+use super::record::{MockError, Peek, RefreshId};
+use super::subject::{Fault, FaultGuard, Subject};
+use super::{ABSENT_KEY, Probe, block_on, yield_once};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Field {
@@ -27,7 +33,7 @@ pub(super) const FIELDS: [Field; 5] = [
     Field::Mark,
 ];
 
-pub(super) struct Local {
+pub(super) struct CachedFieldStore {
     inner: Subject,
     field: Field,
     /// 写しを、自分の書き込みで直す。
@@ -36,10 +42,10 @@ pub(super) struct Local {
     copy: Mutex<HashMap<u32, Peek>>,
 }
 
-impl Local {
-    pub(super) fn new(field: Field, updates: bool) -> Self {
-        Local {
-            inner: Subject::new(None),
+impl CachedFieldStore {
+    pub(super) fn new(field: Field, updates: bool, first: RefreshId, second: RefreshId) -> Self {
+        CachedFieldStore {
+            inner: Subject::new(None, first, second),
             field,
             updates,
             copy: Mutex::default(),
@@ -102,16 +108,16 @@ impl Local {
     }
 }
 
-impl RecordProbe for Local {
+impl Probe for CachedFieldStore {
     fn revoke(&self, key: u32) {
         self.copy(key);
         self.inner.revoke(key);
         self.update(key, self.inner.record().peek(key));
     }
 
-    fn login_again(&self, key: u32) {
+    fn login_again(&self, key: u32, refresh: RefreshId) {
         self.copy(key);
-        self.inner.login_again(key);
+        self.inner.login_again(key, refresh);
         self.update(key, self.inner.record().peek(key));
     }
 
@@ -120,7 +126,7 @@ impl RecordProbe for Local {
     }
 
     fn second_instance(&self) -> Self {
-        Local {
+        CachedFieldStore {
             inner: self.inner.second_instance(),
             field: self.field,
             updates: self.updates,
@@ -128,17 +134,13 @@ impl RecordProbe for Local {
         }
     }
 
-    fn fresh(&self) -> Self {
-        Local::new(self.field, self.updates)
-    }
-
-    fn snapshot(&self, key: u32) -> (u64, u64, bool) {
+    fn snapshot(&self, key: u32) -> (u64, RefreshId, bool) {
         self.inner.snapshot(key)
     }
 }
 
-impl SessionLock<u32> for Local {
-    type Guard = Guard;
+impl SessionLock<u32> for CachedFieldStore {
+    type Guard = FaultGuard;
     type Error = MockError;
 
     async fn generation(&self, key: &u32) -> Result<u64, MockError> {
@@ -148,7 +150,7 @@ impl SessionLock<u32> for Local {
         self.inner.generation(key).await
     }
 
-    async fn acquire(&self, key: &u32) -> Result<(Guard, u64), MockError> {
+    async fn acquire(&self, key: &u32) -> Result<(FaultGuard, u64), MockError> {
         let (guard, generation) = self.inner.acquire(key).await?;
         if self.field == Field::Generation {
             return Ok((guard, self.copy(*key).generation));
@@ -157,7 +159,7 @@ impl SessionLock<u32> for Local {
     }
 }
 
-impl SessionTokenStore<u32> for Local {
+impl SessionTokenStore<u32> for CachedFieldStore {
     async fn begin_refresh(&self, key: &u32, observed: u64) -> Result<StoredRefresh, MockError> {
         self.through(*key, || block_on(self.inner.begin_refresh(key, observed)))
     }
@@ -205,9 +207,14 @@ impl Drop for Turn<'_> {
 }
 
 impl Gated {
-    pub(super) fn new(fault: Option<Fault>, shared: bool) -> Self {
+    pub(super) fn new(
+        fault: Option<Fault>,
+        shared: bool,
+        first: RefreshId,
+        second: RefreshId,
+    ) -> Self {
         Gated {
-            inner: Subject::new(fault),
+            inner: Subject::new(fault, first, second),
             busy: Arc::default(),
             shared,
             fault,
@@ -215,10 +222,10 @@ impl Gated {
         }
     }
 
-    pub(super) fn reading_before_the_lock() -> Self {
+    pub(super) fn reading_before_the_lock(first: RefreshId, second: RefreshId) -> Self {
         Gated {
             stale: true,
-            ..Gated::new(None, true)
+            ..Gated::new(None, true, first, second)
         }
     }
 
@@ -230,13 +237,13 @@ impl Gated {
     }
 }
 
-impl RecordProbe for Gated {
+impl Probe for Gated {
     fn revoke(&self, key: u32) {
         self.inner.revoke(key);
     }
 
-    fn login_again(&self, key: u32) {
-        self.inner.login_again(key);
+    fn login_again(&self, key: u32, refresh: RefreshId) {
+        self.inner.login_again(key, refresh);
     }
 
     fn pass_time(&self) {
@@ -257,27 +264,20 @@ impl RecordProbe for Gated {
         }
     }
 
-    fn fresh(&self) -> Self {
-        Gated {
-            stale: self.stale,
-            ..Gated::new(self.fault, self.shared)
-        }
-    }
-
-    fn snapshot(&self, key: u32) -> (u64, u64, bool) {
+    fn snapshot(&self, key: u32) -> (u64, RefreshId, bool) {
         self.inner.snapshot(key)
     }
 }
 
 impl SessionLock<u32> for Gated {
-    type Guard = Guard;
+    type Guard = FaultGuard;
     type Error = MockError;
 
     fn generation(&self, key: &u32) -> impl Future<Output = Result<u64, MockError>> {
         self.inner.generation(key)
     }
 
-    fn acquire(&self, key: &u32) -> impl Future<Output = Result<(Guard, u64), MockError>> {
+    fn acquire(&self, key: &u32) -> impl Future<Output = Result<(FaultGuard, u64), MockError>> {
         self.inner.acquire(key)
     }
 }

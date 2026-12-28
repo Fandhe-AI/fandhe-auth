@@ -1,0 +1,399 @@
+//! 正しい形が通ることと壊れた形が落ちること、総当たりの件数の対照（TASK-325）。
+//! 宣言・報告・件数の規則は `tests/session_token_store.rs`。
+
+use std::sync::atomic::Ordering;
+
+use super::super::harness::{Cx, Drive};
+use super::super::interleave::{self, Runs};
+use super::super::{POLL_BOUND, poll_advance};
+use super::branch::{SkewedBranchStore, TARGETS, Target, WRONGS, Wrong};
+use super::holding::{HolderViewStore, Mode};
+use super::local::{CachedFieldStore, FIELDS, Gated};
+use super::paced::{PacedStore, Shape};
+use super::record::RefreshId;
+use super::subject::{Fault, Subject};
+use super::{
+    ContractMockEnv, HELD_CASES, Probe, TimePassage, UnconfirmedReason, Verdict, all_outcomes,
+    failed_cases, flag, in_parallel, main_report, run_cases,
+};
+
+fn subject(fault: Option<Fault>) -> impl Fn(RefreshId, RefreshId) -> Subject {
+    move |a, b| Subject::new(fault, a, b)
+}
+
+fn with_cx<M: Probe, T>(
+    mock: &ContractMockEnv<M>,
+    f: impl FnOnce(&Cx<'_, ContractMockEnv<M>>) -> T,
+) -> T {
+    f(&Cx {
+        env: mock,
+        drive: Drive {
+            advance: &poll_advance,
+            limit: POLL_BOUND,
+        },
+    })
+}
+
+fn sequence<M: Probe>(
+    make: impl Fn(RefreshId, RefreshId) -> M + 'static,
+) -> Result<usize, &'static str> {
+    with_cx(&ContractMockEnv::new(make), interleave::every_sequence)
+}
+
+fn paused_runs<M: Probe>(
+    make: impl Fn(RefreshId, RefreshId) -> M + 'static,
+) -> Result<Runs, &'static str> {
+    with_cx(&ContractMockEnv::new(make), interleave::every_paused_run)
+}
+
+#[test]
+fn the_mock_store_meets_the_contract() {
+    assert_eq!(failed_cases(subject(None)), []);
+}
+
+/// 譲る位置と回数、操作が保存先で効く時点を変えても、契約どおりなら落ちない。
+#[test]
+fn correct_stores_of_other_shapes_meet_the_contract() {
+    let shapes = [
+        (1, 0, false),
+        (0, 1, false),
+        (1, 1, false),
+        (3, 3, false),
+        (0, 0, true),
+    ]
+    .map(|(before, after, server)| Shape {
+        before,
+        after,
+        server,
+    });
+    let got = in_parallel(&shapes, |&shape| {
+        failed_cases(move |a, b| PacedStore::new(shape, a, b))
+    });
+    for (shape, failed) in shapes.iter().zip(got) {
+        assert_eq!(failed, [], "{shape:?}");
+    }
+    // 開始・解放・保存を lock で直列にする形（全インスタンスで共有する）。
+    assert_eq!(failed_cases(|a, b| Gated::new(None, true, a, b)), []);
+}
+
+/// 2 つの読み書きの間で割れていても害の無い形は、落ちない。
+#[test]
+fn harmless_splits_meet_the_contract() {
+    for fault in [
+        Fault::BeginReadsRefreshBeforeChecking,
+        Fault::ReleaseChecksGenerationEarly,
+    ] {
+        assert_eq!(failed_cases(subject(Some(fault))), [], "{fault:?}");
+    }
+}
+
+/// 総当たりが流した数を固定する（組が減る変更に気づく）。
+#[test]
+fn the_exhaustive_runs_are_not_empty() {
+    let shape = Shape {
+        before: 3,
+        after: 3,
+        server: false,
+    };
+    assert_eq!(sequence(subject(None)), Ok(6_435));
+    let across = with_cx(
+        &ContractMockEnv::new(subject(None)),
+        interleave::every_sequence_across_instances,
+    );
+    assert_eq!(across, Ok(9_455));
+    let runs = |overtaken, waited| Ok(Runs { overtaken, waited });
+    assert_eq!(paused_runs(subject(None)), runs(2_170, 0));
+    assert_eq!(
+        paused_runs(move |a, b| PacedStore::new(shape, a, b)),
+        runs(20_460, 0)
+    );
+    // 全インスタンスで共有する lock では、割り込む側が待つ組が出る。
+    assert_eq!(
+        paused_runs(|a, b| Gated::new(None, true, a, b)),
+        runs(246, 1_924)
+    );
+}
+
+/// 3 手の列で初めて落ちる形。列を短くすると見逃す。
+#[test]
+fn control_an_error_needs_three_steps() {
+    let mock = ContractMockEnv::new(subject(Some(Fault::ReleaseIgnoringNumberAfterLogin)));
+    let up_to = |steps| {
+        with_cx(&mock, |cx| {
+            interleave::paused_release_up_to(cx, steps).is_ok()
+        })
+    };
+    assert!(up_to(2));
+    assert!(!up_to(3));
+}
+
+/// 有効な記録か失効した記録の片方でだけ誤る形は、順の実行が模型と合わなくなる。下の一覧は、記録を
+/// 変えたのに合ってしまう組で、どれも型の doc の文からは誤りと言えないか、口から観測できない。
+#[test]
+fn control_one_branch_errors_break_the_model() {
+    use Target::{Begin, Login, Release, Revoke, Store};
+    use Wrong::{ExtraGeneration, FlipMark, KeepGeneration, KeepMark, OtherRefresh};
+    let mut mutants: Vec<(Target, bool, Wrong)> = Vec::new();
+    for target in TARGETS {
+        for revoked in [false, true] {
+            for wrong in WRONGS {
+                if wrong != Wrong::Return || matches!(target, Begin | Store) {
+                    mutants.push((target, revoked, wrong));
+                }
+            }
+        }
+    }
+    // (模型と合ったか, 記録か戻り値を変えたか)
+    let got = in_parallel(&mutants, |&mutant| {
+        let changed = flag();
+        let shared = changed.clone();
+        let passed =
+            sequence(move |a, b| SkewedBranchStore::new(mutant, shared.clone(), a, b)).is_ok();
+        (passed, changed.load(Ordering::SeqCst))
+    });
+    let count = |want: (bool, bool)| got.iter().filter(|&&g| g == want).count();
+    // 84 組の内訳: 正しい向きと同じ 25、模型と合わない 43、変えたのに合う 16。
+    assert_eq!(
+        (
+            count((true, false)),
+            count((false, true)),
+            count((true, true))
+        ),
+        (25, 43, 16)
+    );
+    let unnoticed: Vec<_> = mutants
+        .iter()
+        .zip(&got)
+        .filter(|&(_, &g)| g == (true, true))
+        .map(|(&mutant, _)| mutant)
+        .collect();
+    let expected = [
+        // 失効した記録の refresh は比べない（消す作りもある）。印は、開始が `Missing` を返し、戻る道の
+        // 再ログインが消すので、観測できない。
+        (Begin, true, OtherRefresh),
+        (Begin, true, FlipMark),
+        (Store, true, OtherRefresh),
+        (Store, true, FlipMark),
+        (Release, true, OtherRefresh),
+        (Release, true, FlipMark),
+        // 世代は進んだかだけを見る。失効した記録に残る印と refresh は上と同じ。
+        (Revoke, false, ExtraGeneration),
+        (Revoke, false, OtherRefresh),
+        (Revoke, false, KeepMark),
+        (Revoke, false, FlipMark),
+        // 失効の重ねがけで世代が進むかは、文から決まらない。
+        (Revoke, true, KeepGeneration),
+        (Revoke, true, ExtraGeneration),
+        (Revoke, true, OtherRefresh),
+        (Revoke, true, FlipMark),
+        (Login, false, ExtraGeneration),
+        (Login, true, ExtraGeneration),
+    ];
+    assert_eq!(unnoticed, expected);
+}
+
+/// 記録の欄を 1 つだけプロセス内の写しで読む形は、写しを自分の書き込みで直しても直さなくても落ちる。
+#[test]
+fn control_a_process_local_copy_of_any_field_is_caught() {
+    let copies = FIELDS.map(|field| [(field, true), (field, false)]);
+    let copies = copies.as_flattened();
+    let got = in_parallel(copies, |&(field, updates)| {
+        failed_cases(move |a, b| CachedFieldStore::new(field, updates, a, b))
+    });
+    for (copy, failed) in copies.iter().zip(got) {
+        let names: Vec<&str> = failed.iter().map(|f| f.0).collect();
+        // 自分の書き込みで直す写しは、口をまたぐ照合だけで見える。
+        if copy.1 {
+            assert_eq!(names, ["calls across instances"], "{copy:?}");
+        } else {
+            assert!(names.contains(&"calls across instances"), "{copy:?}");
+        }
+    }
+}
+
+/// プロセス内の lock は原子性の代わりにならない。割れる形は、lock がインスタンスごとなら落ちる。
+#[test]
+fn control_a_process_local_lock_does_not_hide_a_split() {
+    const START: &[&str] = &["interleaved begin"];
+    const STORE: &[&str] = &["interleaved store"];
+    const RELEASE: &[&str] = &["interleaved release"];
+    let splits: [(Fault, &[&str]); 16] = [
+        (Fault::SplitBegin, START),
+        (Fault::BeginChecksRecordBeforeWaiting, START),
+        (Fault::BeginTakesNumberEarly, START),
+        (Fault::BeginMarksAfterCheck, START),
+        (Fault::BeginReadsRefreshAfterWaiting, START),
+        (Fault::SplitStore, STORE),
+        (Fault::SplitStoreHidesTheSecondWrite, STORE),
+        (Fault::StoreRechecksOnlyPresence, STORE),
+        (Fault::StoreBumpsAfterRefresh, STORE),
+        (
+            Fault::StoreWritesRefreshAfterGeneration,
+            &[
+                "store is unique",
+                "begin per key",
+                "store per key",
+                "interleaved store",
+            ],
+        ),
+        (Fault::StoreClearsMarkAfterWriting, STORE),
+        (Fault::StoreClearsMarkAgainLater, STORE),
+        (Fault::StoreClearsMarkBeforeWriting, STORE),
+        (Fault::SplitRelease, RELEASE),
+        (Fault::SplitReleaseAfterWaiting, RELEASE),
+        (Fault::SplitReleaseRechecksGeneration, RELEASE),
+    ];
+    let got = in_parallel(&splits, |&(fault, _)| {
+        failed_cases(move |a, b| Gated::new(Some(fault), false, a, b))
+    });
+    for (&(fault, expected), failed) in splits.iter().zip(got) {
+        let names: Vec<_> = failed.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, expected, "{fault:?}");
+    }
+}
+
+#[test]
+fn control_writes_deferred_to_the_drop_are_caught() {
+    let ran = run_cases(|a, b| HolderViewStore::new(Mode::DeferredCommit, a, b));
+    let names: Vec<_> = ran.failed.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, HELD_CASES);
+    assert_eq!(ran.unconfirmed, Vec::<&str>::new());
+}
+
+#[test]
+fn a_store_that_blocks_others_while_held_is_unconfirmed_not_failed() {
+    let ran = run_cases(|a, b| HolderViewStore::new(Mode::RowLock, a, b));
+    assert_eq!(ran.failed, []);
+    assert_eq!(ran.unconfirmed, HELD_CASES);
+}
+
+#[test]
+fn control_a_begin_reading_before_a_shared_lock_is_caught() {
+    let failed = failed_cases(Gated::reading_before_the_lock);
+    let names: Vec<_> = failed.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, ["interleaved store"]);
+}
+
+/// 6 組を宣言した、別の口が保持者を待つ実装は失敗にならず、件数と名前が出る。宣言が無ければ失敗する。
+#[test]
+fn declared_unconfirmed_cases_are_counted_and_named() {
+    let row_lock = || ContractMockEnv::new(|a, b| HolderViewStore::new(Mode::RowLock, a, b));
+    let held = HELD_CASES.map(|name| (name, UnconfirmedReason::HolderWaited));
+    let report = main_report(&row_lock(), &held);
+    report.assert_clean();
+    assert_eq!(
+        (report.executed(), report.failed(), report.unconfirmed()),
+        (26, 0, 4)
+    );
+    let text = report.to_string();
+    for name in HELD_CASES {
+        assert!(text.contains(&format!("{name}: HolderWaited, declared=true")));
+    }
+    assert!(panics(&main_report(&row_lock(), &[])));
+    assert!(panics(&main_report(&row_lock(), &held[..3])));
+
+    let mut frozen = row_lock();
+    frozen.time = TimePassage::Unsupported;
+    let time = [
+        ("marks over time", UnconfirmedReason::TimeNotPassed),
+        ("held mark over time", UnconfirmedReason::TimeNotPassed),
+    ];
+    let mut all = held.to_vec();
+    all.extend(time);
+    let report = main_report(&frozen, &all);
+    report.assert_clean();
+    assert_eq!(report.unconfirmed(), 5);
+}
+
+/// 理由の違う宣言は、どちら向きでも受け入れない。
+#[test]
+fn a_declaration_with_another_reason_does_not_cover_a_case() {
+    use UnconfirmedReason::{HolderWaited, TimeNotPassed};
+    let mut frozen = ContractMockEnv::new(subject(None));
+    frozen.time = TimePassage::Unsupported;
+    let report = main_report(&frozen, &[("marks over time", TimeNotPassed)]);
+    assert!(panics(&report), "held mark over time is not declared");
+    let report = main_report(
+        &frozen,
+        &[
+            ("marks over time", TimeNotPassed),
+            ("held mark over time", HolderWaited),
+        ],
+    );
+    assert!(panics(&report));
+    let row_lock = ContractMockEnv::new(|a, b| HolderViewStore::new(Mode::RowLock, a, b));
+    let report = main_report(
+        &row_lock,
+        &[
+            ("held mark", HolderWaited),
+            ("held store", HolderWaited),
+            ("held revoke", HolderWaited),
+            ("held mark over time", TimeNotPassed),
+        ],
+    );
+    assert!(panics(&report));
+}
+
+/// 宣言できない組・知らない名前・重複は、全ケースが通っていても失敗する。
+/// 宣言したが確かめられた件は失敗にせず、名前を出す。
+#[test]
+fn invalid_declarations_fail_even_when_every_case_passes() {
+    use UnconfirmedReason::{HolderWaited, TimeNotPassed};
+    let mock = ContractMockEnv::new(subject(None));
+    let bad: [&[(&str, UnconfirmedReason)]; 4] = [
+        &[("exclusion", HolderWaited)],
+        &[("held mark", TimeNotPassed)],
+        &[("no such case", HolderWaited)],
+        &[("held mark", HolderWaited), ("held mark", HolderWaited)],
+    ];
+    for declared in bad {
+        assert!(panics(&main_report(&mock, declared)), "{declared:?}");
+    }
+    let report = main_report(&mock, &[("held mark", HolderWaited)]);
+    report.assert_clean();
+    assert!(
+        report
+            .to_string()
+            .contains("declared but confirmed: held mark")
+    );
+}
+
+/// 宣言したケースが不合格なら、宣言で隠れない。
+#[test]
+fn a_declaration_does_not_hide_a_failure() {
+    let mock = ContractMockEnv::new(subject(Some(Fault::RecordPerInstance)));
+    let held = HELD_CASES.map(|name| (name, UnconfirmedReason::HolderWaited));
+    let report = main_report(&mock, &held);
+    assert!(report.failed() > 0);
+    assert!(panics(&report));
+}
+
+#[test]
+fn the_entries_split_the_29_cases_without_duplicates() {
+    let outcomes = all_outcomes(&ContractMockEnv::new(subject(None)));
+    let mut names: Vec<_> = outcomes.iter().map(|(name, _)| *name).collect();
+    assert!(outcomes.iter().all(|(_, v)| *v == Verdict::Passed));
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!((outcomes.len(), names.len()), (29, 29));
+    let report = main_report(&ContractMockEnv::new(subject(None)), &[]);
+    assert_eq!(
+        report.not_run(),
+        [
+            "interleaved begin",
+            "interleaved store",
+            "interleaved release"
+        ]
+    );
+    for name in report.not_run() {
+        assert!(
+            report
+                .to_string()
+                .contains(&format!("not run by this entry: {name}"))
+        );
+    }
+}
+
+fn panics(report: &crate::suite::SessionTokenStoreReport) -> bool {
+    std::panic::catch_unwind(|| report.assert_clean()).is_err()
+}

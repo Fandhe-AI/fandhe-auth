@@ -55,6 +55,7 @@ pub mod recovery_code;
 pub mod recovery_flow;
 pub mod revocation;
 pub mod session;
+pub mod session_token_store;
 pub mod signing_key;
 pub mod token;
 pub mod tombstone_ledger;

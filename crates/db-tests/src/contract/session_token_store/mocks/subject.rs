@@ -1,10 +1,16 @@
-//! 契約ケースに流す模擬の保存の口と、契約を破る向き（TASK-325 3/8）。
+//! 契約ケースに流す模擬の保存の口と、契約を破る向き（TASK-325）。
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::super::*;
-use super::cases::{ABSENT_KEY, RecordProbe, SECOND_KEY};
+use fandhe_auth_client::refresh_coalesce::session_refresh::{
+    RenewedTokens, SendMark, SessionTokenStore, StoreRenewed, StoredRefresh,
+};
+use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
+
+use super::record::{MemGuard, MemLock, MockError, RefreshId};
+use super::{ABSENT_KEY, KEY, Probe, SECOND_KEY, yield_once};
 
 /// 契約を破る向き（陰性対照）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,6 +178,8 @@ type Hidden = Arc<Mutex<Option<u64>>>;
 pub(super) struct Subject {
     lock: MemLock,
     fault: Option<Fault>,
+    /// 記録を作ったときの 2 件の refresh。
+    initial: [RefreshId; 2],
     /// key ごとの、最後に置いた印。
     placed: Marks,
     /// 記録の代わりに返す refresh。
@@ -198,16 +206,18 @@ fn clear_mark(lock: &MemLock, placed: &Marks, key: u32) {
 }
 
 impl Subject {
-    pub(super) fn new(fault: Option<Fault>) -> Self {
-        let initial = FakeProvider::new().initial();
+    pub(super) fn new(fault: Option<Fault>, first: RefreshId, second: RefreshId) -> Self {
+        let initial = first;
         let lock = match fault {
             Some(Fault::NoExclusion | Fault::WaitGivesUp) => MemLock::without_exclusion(initial),
             Some(Fault::LoginKeepsGeneration) => MemLock::without_generation_bump(initial),
             _ => MemLock::new(initial),
         };
+        lock.set_refresh(SECOND_KEY, second);
         Subject {
             lock,
             fault,
+            initial: [first, second],
             placed: Marks::default(),
             cached: Mutex::new(initial),
             first_mark: Mutex::default(),
@@ -274,7 +284,7 @@ impl Subject {
     }
 }
 
-impl RecordProbe for Subject {
+impl Probe for Subject {
     fn revoke(&self, key: u32) {
         match self.fault {
             Some(Fault::RevokeLeavesRecordValid) => self.rewrite(key),
@@ -283,7 +293,7 @@ impl RecordProbe for Subject {
         }
     }
 
-    fn login_again(&self, key: u32) {
+    fn login_again(&self, key: u32, refresh: RefreshId) {
         self.logged_in.store(true, Ordering::SeqCst);
         if self.is(Fault::LoginKeepsMark) && self.placed(key).is_some() {
             locked(&self.stuck).insert(key);
@@ -291,7 +301,7 @@ impl RecordProbe for Subject {
         if self.is(Fault::LoginKeepsRefresh) {
             self.rewrite(key);
         } else {
-            self.lock.store(key, RefreshId::from_secret(&secret(OTHER)));
+            self.lock.store(key, refresh);
         }
     }
 
@@ -306,12 +316,9 @@ impl RecordProbe for Subject {
         }
     }
 
-    fn fresh(&self) -> Self {
-        Subject::new(self.fault)
-    }
-
     fn second_instance(&self) -> Self {
-        let mut other = Subject::new(self.fault);
+        let [first, second] = self.initial;
+        let mut other = Subject::new(self.fault, first, second);
         if !self.is(Fault::RecordPerInstance) {
             other.lock = self.lock.clone();
             other.placed = Arc::clone(&self.placed);
@@ -320,16 +327,16 @@ impl RecordProbe for Subject {
         other
     }
 
-    fn snapshot(&self, key: u32) -> (u64, u64, bool) {
+    fn snapshot(&self, key: u32) -> (u64, RefreshId, bool) {
         (
             self.lock.generation_of(key),
-            self.lock.read(key).number(),
+            self.lock.read(key),
             self.lock.is_present(key),
         )
     }
 }
 
-pub(super) struct Guard {
+pub(super) struct FaultGuard {
     rolls_back: bool,
     _exclusion: Option<MemGuard>,
     clears: bool,
@@ -340,7 +347,7 @@ pub(super) struct Guard {
     keeps_on_panic: bool,
 }
 
-impl Drop for Guard {
+impl Drop for FaultGuard {
     fn drop(&mut self) {
         if self.keeps_on_panic && std::thread::panicking() {
             std::mem::forget(self._exclusion.take());
@@ -353,7 +360,7 @@ impl Drop for Guard {
 }
 
 impl SessionLock<u32> for Subject {
-    type Guard = Guard;
+    type Guard = FaultGuard;
     type Error = MockError;
 
     async fn generation(&self, key: &u32) -> Result<u64, MockError> {
@@ -367,7 +374,7 @@ impl SessionLock<u32> for Subject {
         }
     }
 
-    async fn acquire(&self, key: &u32) -> Result<(Guard, u64), MockError> {
+    async fn acquire(&self, key: &u32) -> Result<(FaultGuard, u64), MockError> {
         let key = self.key_or_first(*key, Fault::AcquireIgnoringKey);
         let before = self.lock.generation_of(key);
         if self.is(Fault::WaitGivesUp) {
@@ -388,7 +395,7 @@ impl SessionLock<u32> for Subject {
         } else {
             Some(exclusion)
         };
-        let guard = Guard {
+        let guard = FaultGuard {
             rolls_back: self.is(Fault::UnwindingRollsBackMark),
             _exclusion,
             clears: self.is(Fault::ReleaseOnUnlock)
@@ -513,7 +520,7 @@ impl SessionTokenStore<u32> for Subject {
             Some(Fault::StaleRefresh | Fault::RefreshCachedAcrossLogin) => {
                 locked(&self.cached).to_secret()
             }
-            Some(Fault::AlteredRefresh) => secret(self.lock.read(key).number() + ACCESS_OFFSET),
+            Some(Fault::AlteredRefresh) => RefreshId(self.lock.read(key).0 + 1_000).to_secret(),
             Some(Fault::BeginReadsRefreshAfterWaiting) => {
                 yield_once().await;
                 self.lock.read(key).to_secret()

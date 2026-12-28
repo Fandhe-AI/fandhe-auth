@@ -1,6 +1,6 @@
-//! 契約ケースの対照表（TASK-325 3/8）。破る向きごとに、不合格になるケースと理由を固定する。
+//! 契約ケースの対照表（TASK-325）。破る向きごとに、不合格になるケースと理由を固定する。
 
-use super::cases::{NOT_MARKED, NOT_STORED};
+use super::super::cases::{NOT_MARKED, NOT_STORED};
 use super::subject::{Fault, Subject};
 use super::{failed_cases, in_parallel};
 
@@ -15,7 +15,7 @@ const SEQUENTIAL_CALLS: Failed = (
     "sequential calls",
     "a sequential call did not match the contract model",
 );
-const INTERLEAVED_BEGIN: Failed = (
+const PAUSED_START: Failed = (
     "interleaved begin",
     "a sequential call did not match the contract model",
 );
@@ -27,15 +27,15 @@ const INTERLEAVED_STORE: Failed = (
     "interleaved store",
     "the calls match no single point for the paused call",
 );
-const BEGIN_IS_UNIQUE: Failed = (
+const START_IS_UNIQUE: Failed = (
     "begin is unique",
     "concurrent begins did not yield exactly one mark",
 );
-const INTERLEAVED_BEGIN_2: Failed = (
+const PAUSED_START_2: Failed = (
     "interleaved begin",
     "the calls match no single point for the paused call",
 );
-const BEGIN_PER_KEY: Failed = ("begin per key", "begin returned the refresh of another key");
+const START_PER_KEY: Failed = ("begin per key", "begin returned the refresh of another key");
 
 /// 理由の文言は検査の行ごとに違うので、行を足したら、その行で落ちる `Fault` を足す。
 #[test]
@@ -142,7 +142,7 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::BeginAlwaysUnresolved,
             &[
                 ("exclusion", NOT_MARKED),
-                BEGIN_IS_UNIQUE,
+                START_IS_UNIQUE,
                 ("begin order", NOT_MARKED),
                 ("begin value", NOT_MARKED),
                 ("release", NOT_MARKED),
@@ -163,19 +163,19 @@ fn control_the_contract_cases_catch_broken_stores() {
                 ("held store", NOT_MARKED),
                 ("held revoke", NOT_MARKED),
                 ("held mark over time", NOT_MARKED),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 ("interleaved store", NOT_MARKED),
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 ("interleaved release", NOT_MARKED),
             ],
         ),
-        (Fault::SplitBegin, &[BEGIN_IS_UNIQUE, INTERLEAVED_BEGIN_2]),
+        (Fault::SplitBegin, &[START_IS_UNIQUE, PAUSED_START_2]),
         (
             Fault::UnresolvedBeforeSuperseded,
             &[
                 ("begin order", "another generation was not superseded"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
             ],
@@ -187,7 +187,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "begin order",
                     "a revoked record was not missing for the old generation",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
             ],
@@ -209,7 +209,7 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::SupersededBeginClearsMark,
             &[
                 ("begin order", "a superseded begin cleared the mark"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
             ],
@@ -218,12 +218,12 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::AlteredRefresh,
             &[
                 ("begin value", "begin returned another refresh"),
-                BEGIN_PER_KEY,
+                START_PER_KEY,
                 (
                     "held store",
                     "a refresh stored by the holder was not visible",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -236,12 +236,12 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "begin value",
                     "begin after a store returned another refresh",
                 ),
-                BEGIN_PER_KEY,
+                START_PER_KEY,
                 (
                     "held store",
                     "a refresh stored by the holder was not visible",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -258,7 +258,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "held store",
                     "a refresh stored by the holder was not visible",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -267,7 +267,7 @@ fn control_the_contract_cases_catch_broken_stores() {
         (
             Fault::BeginIgnoringKey,
             &[
-                BEGIN_PER_KEY,
+                START_PER_KEY,
                 ("release per key", NOT_MARKED),
                 ("store per key", NOT_MARKED),
                 ("absent key", "a key that never existed was not missing"),
@@ -285,7 +285,7 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::NumbersRestartPerGeneration,
             &[
                 ("mark numbers", "a mark number was reused"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 ("interleaved release", "a mark number was reused"),
@@ -303,7 +303,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "release per key",
                     "a release did not clear the mark of its own key",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -375,7 +375,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "release per key",
                     "a release did not clear the mark of its own key",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -435,7 +435,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                 ("generation per key", NOT_STORED),
                 ("shared exclusion", NOT_STORED),
                 ("held store", NOT_STORED),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 ("interleaved store", NOT_STORED),
                 SEQUENTIAL_CALLS,
                 ACROSS,
@@ -449,7 +449,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "refused store",
                     "a store for the generation of a revoked record was accepted",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -466,7 +466,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "held revoke",
                     "a store was accepted after another instance revoked the record",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -493,7 +493,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                 ("begin value", "no mark could be placed after a store"),
                 ("mark numbers", "a store left the mark in place"),
                 ("store is unique", "the store did not clear the mark"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 ("interleaved store", NOT_MARKED),
                 SEQUENTIAL_CALLS,
                 ACROSS,
@@ -508,7 +508,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "store is unique",
                     "repeated stores did not advance the record once",
                 ),
-                BEGIN_PER_KEY,
+                START_PER_KEY,
                 (
                     "store per key",
                     "a store did not write the record of its own key",
@@ -517,7 +517,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "held store",
                     "a refresh stored by the holder was not visible",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -543,7 +543,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "held store",
                     "a generation stored by the holder was not visible",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 ("interleaved store", NOT_MARKED),
                 SEQUENTIAL_CALLS,
                 ACROSS,
@@ -594,7 +594,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "repeated stores did not advance the record once",
                 ),
                 ("refused store", "a refused store wrote"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -604,7 +604,7 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::RefusedStoreRevivesRevoked,
             &[
                 ("refused store", "a refused store changed a revoked record"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -616,7 +616,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                 ("store is unique", "store failed"),
                 ("refused store", "store failed"),
                 ("held revoke", "store failed"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -630,7 +630,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "a revoked record was not missing for the old generation",
                 ),
                 ("refused store", "the revocation was not recorded"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -640,7 +640,7 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::RevokeKeepsGeneration,
             &[
                 ("generation", "revocation did not advance"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -650,7 +650,7 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::LoginKeepsGeneration,
             &[
                 ("generation", "a new login did not advance"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -661,7 +661,7 @@ fn control_the_contract_cases_catch_broken_stores() {
             &[
                 ("begin value", "no mark could be placed after a login"),
                 ("mark numbers", "a new login left the mark in place"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -671,7 +671,7 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::LoginKeepsRefresh,
             &[
                 ("begin value", "the new login did not write its refresh"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -680,7 +680,7 @@ fn control_the_contract_cases_catch_broken_stores() {
         (
             Fault::BeginNeverMarks,
             &[
-                BEGIN_IS_UNIQUE,
+                START_IS_UNIQUE,
                 ("begin order", "a superseded begin cleared the mark"),
                 (
                     "release",
@@ -709,10 +709,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                 ("interleaved release", "a mark number was reused"),
             ],
         ),
-        (
-            Fault::BeginChecksRecordBeforeWaiting,
-            &[INTERLEAVED_BEGIN_2],
-        ),
+        (Fault::BeginChecksRecordBeforeWaiting, &[PAUSED_START_2]),
         (
             Fault::BeginInsertsAbsentKey,
             &[("absent key", "a key that never existed was not missing")],
@@ -793,7 +790,7 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::RefusedStoreInsertsAbsentKey,
             &[("absent key", "a refused store created a record")],
         ),
-        (Fault::BeginReadsRefreshAfterWaiting, &[INTERLEAVED_BEGIN_2]),
+        (Fault::BeginReadsRefreshAfterWaiting, &[PAUSED_START_2]),
         (
             Fault::StoreRechecksOnlyPresence,
             &[
@@ -810,7 +807,7 @@ fn control_the_contract_cases_catch_broken_stores() {
         ),
         (
             Fault::BeginMarksAfterCheck,
-            &[BEGIN_IS_UNIQUE, INTERLEAVED_BEGIN_2],
+            &[START_IS_UNIQUE, PAUSED_START_2],
         ),
         (
             Fault::SplitReleaseAfterWaiting,
@@ -840,14 +837,14 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::BeginIgnoringGeneration,
             &[
                 ("begin order", "another generation was not superseded"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
             ],
         ),
     ];
     let got = in_parallel(&table, |&(fault, _)| {
-        failed_cases(|| Subject::new(Some(fault)))
+        failed_cases(move |a, b| Subject::new(Some(fault), a, b))
     });
     for ((fault, expected), got) in table.iter().zip(got) {
         assert_eq!(got, *expected, "{fault:?}");

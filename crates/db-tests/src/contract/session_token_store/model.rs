@@ -1,17 +1,20 @@
-//! 型の doc の文だけから書いた記録の模型（TASK-325 3/8。OCL-56・AUDB-20）。口の実装も模擬の記録も
-//! 使わない。世代の値は比べず、進んだか同じかを見て、口の値を引き継ぐ。印の番号は重複だけを見る。
+//! 型の doc の文だけから書いた記録の模型（TASK-325。OCL-56・AUDB-20）。口の実装の記録は使わない。
+//! 世代の値は比べず、進んだか同じかを見て、口の値を引き継ぐ。印の番号は重複だけを見る。
 //!
 //! doc から決まらないので比べないもの: 解放の戻り値、失効した記録の refresh の値、失効した記録を
 //! もう一度失効させたときに世代が進むか。
 
-use super::super::{OTHER, SendMark};
+use fandhe_auth_client::refresh_coalesce::session_refresh::SendMark;
+
+use super::harness::OTHER;
 use super::interleave::{Call, Res};
 
 /// 手順の後に口が見せる記録。
 #[derive(Clone, Copy)]
 pub(super) struct Record {
     pub(super) generation: u64,
-    pub(super) refresh: u64,
+    /// 表に無い値は `None`。
+    pub(super) refresh: Option<u64>,
     pub(super) present: bool,
 }
 
@@ -53,7 +56,7 @@ impl Model {
             Call::Begin { observed } => (self.begin(observed, result, placed), Advance::Same),
             Call::Store { observed, number } => {
                 if now.present && now.generation == observed {
-                    self.record.refresh = number;
+                    self.record.refresh = Some(number);
                     self.mark = None;
                     (*result == Res::Stored, Advance::Must)
                 } else {
@@ -81,7 +84,7 @@ impl Model {
             }
             Call::Login => {
                 self.record.present = true;
-                self.record.refresh = OTHER;
+                self.record.refresh = Some(OTHER);
                 self.mark = None;
                 (true, Advance::Must)
             }
@@ -95,7 +98,7 @@ impl Model {
         returned
             && advanced
             && after.present == self.record.present
-            && (!after.present || after.refresh == self.record.refresh)
+            && (!after.present || (after.refresh.is_some() && after.refresh == self.record.refresh))
     }
 
     fn begin(&mut self, observed: u64, result: &Res, placed: Option<SendMark>) -> bool {
@@ -110,7 +113,8 @@ impl Model {
             let fresh = !self.issued.contains(&mark);
             self.issued.push(mark);
             self.mark = Some(mark);
-            fresh && *result == Res::Current(self.record.refresh)
+            let known = self.record.refresh.is_some();
+            fresh && known && *result == Res::Current(self.record.refresh)
         }
     }
 }

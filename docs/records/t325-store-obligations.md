@@ -61,3 +61,7 @@ Provider の口は別の口で、ここに含めない。
 型の doc の義務を見る試験は `entry/logout.rs`（模擬だけ）。失効後の記録が有効に戻らないことと、失敗で Provider へ出ないことを見る。
 確定の後の `Err` と呼び直しは、refresh を返さない模擬で Provider へ出ないことを固定する（残り。`t325-session-logout.md`）。
 失効と取り出しの原子性を破る形の対照、別のプロセス、`Err` の後の遅れた確定は見ない。
+
+## 追記（2026-12-28。#8151）
+
+上の表が引くケースは、`crates/db-tests/src/contract/session_token_store/` へ移した。ケース名は変えていない。
