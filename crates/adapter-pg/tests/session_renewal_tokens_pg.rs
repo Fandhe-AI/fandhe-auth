@@ -5,8 +5,8 @@
 mod common;
 
 use fandhe_auth_adapter_pg::{
-    PgAuthCodeStore, PgRevocationStore, PgSessionStore, PgTokenStore, install_auth_code_schema,
-    install_session_schema, install_token_schema,
+    AuthCodeFault, PgAuthCodeStore, PgRevocationStore, PgSessionStore, PgTokenStore,
+    install_auth_code_schema, install_session_schema, install_token_schema,
 };
 use fandhe_auth_core::db_contract::{
     AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, AuthenticatedSession,
@@ -17,8 +17,12 @@ use fandhe_auth_core::db_contract::{
     SessionScopeAssignment, SessionStore, SessionValueHash, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::{
-    auth_code::{AuthCodeIssuedReadBack, IssuedCounts},
+    auth_code::{
+        AuthCodeIssuedReadBack, IssuedCounts,
+        injection::{AuthCodeInterruptedExchange, ExchangeInjection},
+    },
     session::SessionValueHashSource,
+    token::exchange_lineage::code_lineage_cases,
     token::session_renewal::session_renewal_token_cases,
     token::session_revoked_tokens::session_revoked_token_cases,
     token::session_scope::session_scope_cases,
@@ -250,9 +254,12 @@ impl RefreshReuseReadBack for Store {
     }
 }
 
-/// refresh と jti は同じ行・同じ失効の列なので、2 つの件数は同じ値になる（仮置きの表の形）。
-const COUNT: &str = "SELECT count(*), count(*) FILTER (WHERE revoked_at_ms IS NULL) \
-    FROM auth_code_issued_tokens WHERE code_sha256 = $1";
+/// refresh の有効は系列の失効の印から、jti の有効は発行物の行の印から読む。
+const COUNT: &str = "SELECT count(*), \
+    count(*) FILTER (WHERE l.revoked_at_ms IS NULL), \
+    count(*) FILTER (WHERE i.revoked_at_ms IS NULL) \
+    FROM auth_code_issued_tokens i \
+    JOIN refresh_lineages l ON l.lineage_id = i.lineage_id WHERE i.code_sha256 = $1";
 
 impl AuthCodeIssuedReadBack for Store {
     fn count_issued(
@@ -262,21 +269,42 @@ impl AuthCodeIssuedReadBack for Store {
         // 平文は DB へ送らない（SECR-23）。
         let hash = sha256(code.secret().expose());
         async move {
-            let (stored, live): (i64, i64) = sqlx::query_as(COUNT)
+            let (stored, refresh, jti): (i64, i64, i64) = sqlx::query_as(COUNT)
                 .bind(hash)
                 .fetch_one(&self.pool)
                 .await
                 .map_err(|_| StoreError::Unknown)?;
-            let (stored, live) = (
-                usize::try_from(stored).map_err(|_| StoreError::Unknown)?,
-                usize::try_from(live).map_err(|_| StoreError::Unknown)?,
-            );
+            let count = |n| usize::try_from(n).map_err(|_| StoreError::Unknown);
             Ok(IssuedCounts {
-                stored,
-                live_refresh: live,
-                live_access_jti: live,
+                stored: count(stored)?,
+                live_refresh: count(refresh)?,
+                live_access_jti: count(jti)?,
             })
         }
+    }
+}
+
+/// 契約の操作と同じ関数を通る注入つきの交換。
+impl AuthCodeInterruptedExchange for Store {
+    fn exchange_auth_code_interrupted(
+        &self,
+        code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
+        now_ms: i64,
+        issued: Recorded<&IssuedTokenSet>,
+        at: ExchangeInjection,
+    ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
+        let at = match at {
+            ExchangeInjection::AfterConsume => AuthCodeFault::AfterConsume,
+            ExchangeInjection::AfterLineageStart => AuthCodeFault::AfterLineageStart,
+            ExchangeInjection::AfterIssue => AuthCodeFault::AfterIssue,
+            ExchangeInjection::AfterIssueRecord => AuthCodeFault::AfterIssueRecord,
+            ExchangeInjection::AfterRevoke => AuthCodeFault::AfterRevoke,
+            ExchangeInjection::AfterLineageRevoke => AuthCodeFault::AfterLineageRevoke,
+            ExchangeInjection::AfterRevocationRecord => AuthCodeFault::AfterRevocationRecord,
+        };
+        self.codes
+            .exchange_auth_code_interrupted(code, presented, now_ms, issued, at)
     }
 }
 
@@ -331,4 +359,10 @@ async fn session_revoked_token_cases_pass_on_reference_impl() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn session_scope_cases_pass_on_reference_impl() {
     run_on_reference_impl(session_scope_cases(), 2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn code_lineage_cases_pass_on_reference_impl() {
+    run_on_reference_impl(code_lineage_cases(), 6).await;
 }

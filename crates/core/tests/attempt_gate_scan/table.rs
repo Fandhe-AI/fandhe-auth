@@ -42,7 +42,7 @@ const CONTRACT: &str = "契約テストの部品（試験の準備・読み戻�
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 199] = [
+pub const TABLE: [(&str, &str, &str, Kind, &str); 197] = [
     ("core/src/invitation.rs", "VerifiedInvitation", "invitation", Kind::Accessor, VERIFIED),
     ("core/src/db_contract/invitation.rs", "InvitationStore", "find_invitation", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
@@ -96,7 +96,6 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 199] = [
     ("core/src/db_contract/recovery_code.rs", "PresentedRecoveryCode", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/recovery_flow.rs", "RecoveryStart", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/session.rs", "PresentedSession", "new", Kind::Constructor, SHAPE),
-    ("core/src/db_contract/token.rs", "IssuedTokenSet", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/token.rs", "NewRefresh", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/token.rs", "PresentedRefresh", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/token.rs", "RefreshRotation", "new", Kind::Constructor, SHAPE),
@@ -156,7 +155,6 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 199] = [
     ("core/src/db_contract/pending_authz.rs", "PendingAuthzKey", "secret", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/recovery_code.rs", "NewRecoveryCode", "secret", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/session.rs", "PresentedSession", "secret", Kind::Accessor, ACCESSOR),
-    ("core/src/db_contract/token.rs", "IssuedTokenSet", "refresh", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/token.rs", "NewRefresh", "secret", Kind::Accessor, ACCESSOR),
     ("core/src/external_assertion/untrusted.rs", "UntrustedExternalInput", "expose_for_verification", Kind::Accessor, ACCESSOR),
     ("core/src/external_assertion/untrusted.rs", "UntrustedExternalInput", "kind", Kind::Accessor, ACCESSOR),

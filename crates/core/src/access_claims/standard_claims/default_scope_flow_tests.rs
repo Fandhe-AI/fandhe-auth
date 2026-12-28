@@ -18,7 +18,7 @@ use crate::client_registry::{
 use crate::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeGrantId,
     AuthCodeRedirectUri, AuthCodeStore, AuthCodeValue, ChangeKind, IssuedTokenSet, NewAuthCode,
-    PkceS256Challenge, Recorded, Rejection, SessionId, StoreError,
+    NewRefresh, PkceS256Challenge, Recorded, RefreshJti, Rejection, SessionId, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -240,12 +240,15 @@ fn run_flow(regs: &LoadedRegistrations, client: &str, n: usize, c: &mut Counts) 
     block_on(store.issue_auth_code(&new_code)).expect("issue");
 
     let issued = IssuedTokenSet::new(
-        SecretString::new(runtime_value("refresh", n)),
+        NewRefresh::new(
+            RefreshJti::new(runtime_value("rjti", n).into_bytes()).expect("refresh jti"),
+            SecretString::new(runtime_value("refresh", n)),
+            auth_time_ms + 3_600_000,
+        )
+        .expect("refresh"),
         AccessTokenJti::new(runtime_value("ajti", n).into_bytes()).unwrap(),
-        auth_time_ms + 3_600_000,
         auth_time_ms + 600_000,
-    )
-    .unwrap();
+    );
     let binding = AuthCodeBinding::new(cid, Some(uri), Some(pkce));
     let rec = Recorded::new(&issued, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
     let got = block_on(store.exchange_auth_code(&code(), &binding, auth_time_ms + 1_000, rec))

@@ -16,7 +16,7 @@ use crate::contract::session::{SessionValueHashSource, assign_standard_scope};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind,
-    IssuedTokenSet, NewAuthCode, PresentedSession, PrincipalId, Recorded, RefreshJti,
+    IssuedTokenSet, NewAuthCode, NewRefresh, PresentedSession, PrincipalId, Recorded, RefreshJti,
     RefreshRotationOutcome, Rejection, SessionId, SessionLineageId, SessionRecord, SessionRenewal,
     SessionRevocation, SessionStore, StoreError, TokenStore,
 };
@@ -338,13 +338,16 @@ async fn exchange<S: AuthCodeStore>(
 fn issued(client: u8, n: u8, attempt: u32) -> Result<IssuedTokenSet, String> {
     let mut jti = bytes(2, client, attempt);
     jti.push(n);
-    IssuedTokenSet::new(
-        runtime_secret(TAG, 0x50 + client * 2 + n, attempt),
+    Ok(IssuedTokenSet::new(
+        NewRefresh::new(
+            RefreshJti::new([&[0xAAu8][..], &jti].concat()).ok_or("refresh jti")?,
+            runtime_secret(TAG, 0x50 + client * 2 + n, attempt),
+            TOKEN_EXP,
+        )
+        .ok_or("refresh")?,
         AccessTokenJti::new(jti).ok_or("jti")?,
         TOKEN_EXP,
-        TOKEN_EXP,
-    )
-    .ok_or_else(|| "issued".to_owned())
+    ))
 }
 
 async fn expect_issued<S: AuthCodeIssuedReadBack>(
