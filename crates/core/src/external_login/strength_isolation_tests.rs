@@ -109,7 +109,8 @@ const _: fn(EvidenceKind) -> AuthEvidence = AuthEvidence::new;
 const _: fn(VerifiedEvidence) -> AuthEvidence = AuthEvidence::with_verified;
 type Text = Option<String>;
 type Nonce = Option<SecretString>;
-const _: fn(&VerificationScope, Text, Vec<String>, Text, Text, Nonce) -> OidcEvidence =
+type Secs = Option<i64>;
+const _: fn(&VerificationScope, Text, Vec<String>, Text, Text, Nonce, Secs) -> OidcEvidence =
     OidcEvidence::new;
 const _: fn(&VerificationScope, Text, Text) -> OAuthEvidence = OAuthEvidence::new;
 const _: fn(&VerificationScope, Text, Text, Text, Text, Text) -> SamlEvidence = SamlEvidence::new;
@@ -222,7 +223,7 @@ fn idlk_17_no_external_strength_satisfies_the_reauthentication_gate() {
 fn idlk_17_external_step_up_does_not_give_freshness() {
     for kind in [EvidenceKind::Oidc, EvidenceKind::Saml] {
         let (model, value) = external_session();
-        let auth_time = VerifiedAuthTime::new(&VerificationScope::new(), DONE);
+        let auth_time = VerifiedAuthTime::for_test(DONE);
         let satisfied = check_step_up_result(
             FlowPurpose::StepUp,
             assertion_kind(kind),

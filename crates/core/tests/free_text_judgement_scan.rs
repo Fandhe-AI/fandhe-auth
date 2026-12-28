@@ -1994,7 +1994,7 @@ const CARRIER_CLASSES: [(&str, &str, &str); 84] = [
     (
         "OAuthEvidence",
         "STRUCT",
-        "Plugin の観測値の束。照合前で、本体はまだ値を読まない",
+        "アクセストークンの発行先と userinfo の識別子の観測値。本体の照合だけに使う",
     ),
     (
         "OidcEvidence",

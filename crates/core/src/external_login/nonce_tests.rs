@@ -18,7 +18,7 @@ use super::secrecy_scan::{B64, B64URL, base64_with, dumps, hex};
 use super::state_tests::Seq;
 use super::{
     BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, CompleteError,
-    ConnectionId, FlowId, FlowPurpose, PluginId, begin_external_login,
+    ConnectionId, ConnectionLookup, FlowId, FlowPurpose, PluginId, begin_external_login,
 };
 use crate::plugin_registry::{
     ExternalAuthMethod, PluginContractVersion, PluginDescriptor, PluginRegistry,
@@ -303,14 +303,25 @@ impl Rig {
     }
 
     pub(super) fn start(&self, flow: &str, plugins: &PluginRegistry) -> BeginOutcome {
+        self.start_on(&One, "corp-idp", flow, plugins)
+    }
+
+    /// 接続を選んで開始する。
+    pub(super) fn start_on(
+        &self,
+        connections: &impl ConnectionLookup,
+        connection: &str,
+        flow: &str,
+        plugins: &PluginRegistry,
+    ) -> BeginOutcome {
         let req = BeginRequest::new(
-            ConnectionId::new("corp-idp").unwrap(),
+            ConnectionId::new(connection).unwrap(),
             FlowPurpose::Login,
             BrowserBinding::new(SecretString::new(BINDING.to_string())),
         );
         begin_external_login(
             &req,
-            &One,
+            connections,
             plugins,
             FlowId::new(flow).unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),

@@ -1,14 +1,17 @@
-//! OIDC の根拠の照合と、照合済みの印（仮称 `EvidenceMatched`。`PLG-43`）。
+//! OIDC・OAuth 2.0 の根拠の照合と、照合済みの印（仮称 `EvidenceMatched`。`PLG-43`）。
 //!
-//! 役割: Plugin の観測値（`VerifiedEvidence`）を、登録の検査を通った接続（`PLG-42`）の値と本体が照らす。
+//! 役割: Plugin の観測値（`VerifiedEvidence`）を、検査表の本体の実行時の行に沿って接続の値と照らす。
 //! 契約:
-//! - 期待値は [`ValidConnection`] だけから取る。期待値・検査を省く旗を引数に置かない（`DPOL-30`）。
+//! - 結び付けの印と、接続が有効だと確かめた印（[`ConnectionActiveVerified`]）の両方を、同じ流れのものに限って受ける（`PLG-40`）。
+//! - 印が出るのは OIDC だけ。OAuth 2.0 は `assertion.issuer()` を照らす値が接続に無いので、項目が全て合っても拒否する。
+//! - 期待値は、流れが固定した接続 ID で [`ConnectionRegistry`] から引いた接続（`PLG-42`）だけから取る。
+//!   接続・期待値・行の一覧・検査を省く旗を引数に置かない（`DPOL-30`）。
 //! - [`EvidenceMatched`] を作るのは照合の成功だけで、複製できない。
-//! - 比較はバイト単位の完全一致（`PLG-9`）。欠けた値同士を一致にしない。
-//! - `nonce` は根拠の中の値を [`verify_id_token_nonce`] で照らす（`PLG-43`・`PLG-7`）。別の応答の照合の印は受けない。
-//! - 同じプロセスの Plugin が偽の観測値を作ることは防げない（`PLG-22`）。
+//! - 比較はバイト単位の完全一致（`PLG-9`）。欠けた値同士を一致にしない。照合の無い行は拒否する。
+//! - 限界: 開始と別の登録簿を渡すことはここで防げない（完了の入口の責務。#7168）。
+//!   同じプロセスの Plugin が偽の観測値を作ることも防げない（`PLG-22`）。
 //!
-//! I/O・時刻・乱数・ログは持たない（`DPOL-1`）。OAuth 2.0 と SAML の照合は無く、その根拠は通らない。
+//! I/O・時刻・乱数・ログは持たない（`DPOL-1`）。SAML の照合は無く、その根拠は通らない（`D-2026-12-19-12`）。
 //! 状態: 名前は仮称で〔提案〕、人の確認待ち。この module があることは `PLG-43` を満たしたことを意味しない（`ACPT-7`）。
 
 #![cfg_attr(
@@ -21,10 +24,16 @@ use core::fmt;
 use super::FlowState;
 use super::binding::BrowserBindingVerified;
 use super::complete_error::{CompleteError, CompleteRejectReason as Reason};
-use super::connection_validate::{MethodConfig, ValidConnection};
+use super::connection_registry::ConnectionRegistry;
+use super::connection_status::ConnectionActiveVerified;
+use super::connection_validate::MethodConfig;
+use super::method_check::{CheckId, CheckItem, CheckStage, method_check_table};
 use super::nonce::{NonceDigestPort, verify_id_token_nonce};
-use crate::external_assertion::verified_evidence::VerifiedEvidence;
+use super::oauth_connection_check::OAuthConnectionConfig;
+use super::oidc_connection_check::OidcConnectionConfig;
+use crate::external_assertion::verified_evidence::{OAuthEvidence, OidcEvidence, VerifiedEvidence};
 use crate::external_assertion::{EvidenceKind, ExternalAssertion};
+use crate::plugin_registry::{ExternalAuthMethod, PluginRegistry};
 
 /// 本体の照合が通った印。照合した流れと結果を指す。
 pub(crate) struct EvidenceMatched<'a, 'e> {
@@ -50,77 +59,309 @@ impl fmt::Debug for EvidenceMatched<'_, '_> {
     }
 }
 
-/// OIDC の根拠を接続の値と照らす（`PLG-1`・`PLG-43`・`D-2026-12-17-5` の (3)(a)）。
+/// 流れの接続の根拠を照らす（`PLG-1`・`PLG-42`・`PLG-43`・`D-2026-12-17-5` の (3)(a)(b)）。
 ///
-/// - 前提: `connection` は流れが固定した接続のもの。違えば拒否する。
-/// - 戻り値: 接続・方式・`nonce`・`alg`・`iss`・`aud`・`azp` が全て合うときだけ印。
+/// - 前提: `connections` は開始と同じ登録簿。接続は流れが固定した ID だけで引く。
+///   `active` は `bound` と同じ流れの印（`nonce` の照合に `bound` が要るので、両方を受ける）。違えば `FlowMismatch`。
+/// - 戻り値: 接続・記述子の方式・根拠の種別と、方式の検査表の行が全て合い、外部 Identity の鍵の issuer も
+///   照らせたときだけ印（今は OIDC だけ）。
 /// - エラー: 最初の失敗の分類だけ。どの項目が違ったかと値は運ばない。
-pub(crate) fn verify_oidc_evidence<'a, 'e>(
+pub(crate) fn verify_evidence<'a, 'e>(
     bound: &BrowserBindingVerified<'a>,
+    active: &ConnectionActiveVerified<'a>,
     nonce_port: &dyn NonceDigestPort,
-    connection: &ValidConnection,
+    connections: &ConnectionRegistry,
+    plugins: &PluginRegistry,
     assertion: &'e ExternalAssertion,
 ) -> Result<EvidenceMatched<'a, 'e>, CompleteError> {
     let reject = |reason| Err(CompleteError::new(reason));
     let state = bound.flow_state();
-    if state.connection_id() != connection.connection_id()
-        || state.plugin_id() != connection.plugin_id()
-        || assertion.connection_id() != state.connection_id()
-    {
+    // 別の流れの接続の状態の確認を流用させない。
+    if !core::ptr::eq(active.flow_state(), state) {
+        return reject(Reason::FlowMismatch);
+    }
+    let Some(connection) = connections.connection(state.connection_id()) else {
+        return reject(Reason::ConnectionUnknown);
+    };
+    if connection.plugin_id() != state.plugin_id() {
         return reject(Reason::ConnectionMismatch);
     }
-    let MethodConfig::Oidc { config, .. } = connection.method_config() else {
-        return reject(Reason::MethodConfused);
-    };
-    if assertion.evidence().kind() != EvidenceKind::Oidc {
-        return reject(Reason::MethodConfused);
+    let method = connection.method_config().method();
+    // 記述子が無ければ一致を確かめられないので、拒否する（`PLG-43`）。
+    let described = plugins.descriptor(state.plugin_id());
+    if described.is_none_or(|d| d.method() != method) {
+        return reject(Reason::DescriptorMethodMismatch);
     }
-    let evidence = match assertion.evidence().verified() {
-        Some(VerifiedEvidence::Oidc(evidence)) => evidence,
-        Some(VerifiedEvidence::OAuth(_) | VerifiedEvidence::Saml(_)) => {
-            return reject(Reason::MethodConfused);
-        }
-        None => return reject(Reason::EvidenceMissing),
-    };
-    let nonce = verify_id_token_nonce(bound, evidence.nonce(), nonce_port)?;
-    // 接続の側の値が無い場合も拒否する（`None` 同士を一致にしない）。
-    let (Some(alg), Some(issuer), Some(client_id)) = (
-        config.id_token_signing_alg.as_deref(),
-        config.issuer.as_deref(),
-        config.client_id.as_deref(),
-    ) else {
-        return reject(Reason::EvidenceMismatch);
-    };
-    match evidence.alg() {
-        None => return reject(Reason::EvidenceMissing),
-        Some(observed) if observed != alg => return reject(Reason::EvidenceMismatch),
-        Some(_) => {}
+    if assertion.connection_id() != state.connection_id() {
+        return reject(Reason::ConnectionMismatch);
     }
-    // 外部 Identity の鍵は `assertion` の issuer を使うので、根拠の `iss` と両方を照らす。
-    match evidence.iss() {
-        None => return reject(Reason::EvidenceMissing),
-        Some(observed) if observed != issuer || assertion.issuer().as_str() != issuer => {
-            return reject(Reason::EvidenceMismatch);
-        }
-        Some(_) => {}
-    }
-    let aud = evidence.aud();
-    if aud.is_empty() {
-        return reject(Reason::EvidenceMissing);
-    }
-    if !aud.iter().any(|entry| entry == client_id) {
-        return reject(Reason::EvidenceMismatch);
-    }
-    // `azp` が無いのは `aud` が 1 要素のときだけ通す（重複も数える）。
-    let azp_accepted = match evidence.azp() {
-        Some(azp) => azp == client_id,
-        None => aud.len() == 1,
-    };
-    if !azp_accepted {
-        return reject(Reason::EvidenceMismatch);
-    }
+    let pair = pair(bound, connection.method_config(), assertion)?;
+    let table = method_check_table(method);
+    let rows = table.common.iter().chain(table.specific);
+    check_rows(rows, &pair, bound, nonce_port, assertion)?;
+    check_identity_issuer(&pair, assertion).map_err(CompleteError::new)?;
     Ok(EvidenceMatched {
-        flow_state: nonce.flow_state(),
+        flow_state: state,
         assertion,
     })
+}
+
+/// 同じ方式の接続の設定と根拠の対。SAML の対は作らない。
+enum Pair<'c, 'e> {
+    Oidc {
+        config: &'c OidcConnectionConfig,
+        evidence: &'e OidcEvidence,
+    },
+    OAuth {
+        config: &'c OAuthConnectionConfig,
+        evidence: &'e OAuthEvidence,
+    },
+}
+
+/// 接続の方式と根拠の種別を突き合わせる。種別の違いは `MethodConfused`、中身が無ければ `EvidenceMissing`。
+fn pair<'c, 'e>(
+    bound: &BrowserBindingVerified<'_>,
+    method: &'c MethodConfig,
+    assertion: &'e ExternalAssertion,
+) -> Result<Pair<'c, 'e>, CompleteError> {
+    let reject = |reason| Err(CompleteError::new(reason));
+    let kind = assertion.evidence().kind();
+    let verified = assertion.evidence().verified();
+    match method {
+        MethodConfig::Oidc { config, .. } if kind == EvidenceKind::Oidc => match verified {
+            Some(VerifiedEvidence::Oidc(evidence)) => Ok(Pair::Oidc { config, evidence }),
+            Some(_) => reject(Reason::MethodConfused),
+            None => reject(Reason::EvidenceMissing),
+        },
+        MethodConfig::OAuth { config, .. } if kind == EvidenceKind::OAuth => {
+            // `nonce` を持つ流れは OIDC で始めたもの。OAuth に回して照合を飛ばさせない。
+            if bound.flow_state().nonce_digest().is_some() {
+                return reject(Reason::MethodConfused);
+            }
+            match verified {
+                Some(VerifiedEvidence::OAuth(evidence)) => Ok(Pair::OAuth { config, evidence }),
+                Some(_) => reject(Reason::MethodConfused),
+                None => reject(Reason::EvidenceMissing),
+            }
+        }
+        MethodConfig::Oidc { .. } | MethodConfig::OAuth { .. } | MethodConfig::Saml(_) => {
+            reject(Reason::MethodConfused)
+        }
+    }
+}
+
+/// OIDC の照合の項目。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OidcItem {
+    Nonce,
+    Iss,
+    Aud,
+    Alg,
+    Azp,
+}
+
+/// OAuth 2.0 の照合の項目。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OAuthItem {
+    AccessTokenAudience,
+    UserinfoSubject,
+}
+
+/// 本体の実行時の行の受け持ち。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RowOwner {
+    /// 根拠の型の照合。[`pair`] が済ませる。
+    Pairing,
+    Oidc(OidcItem),
+    OAuth(OAuthItem),
+    /// 別の段が受け持つ。ここを通っても、その段が済んだことにはならない。
+    OtherStage,
+    /// 照合が無い。拒否する。
+    Unhandled,
+}
+
+/// 行の受け持ちを返す。名指ししていない行は `Unhandled`。
+pub(super) const fn row_owner(id: CheckId) -> RowOwner {
+    use CheckId as I;
+    match id {
+        I::EvidenceMatch => RowOwner::Pairing,
+        I::Nonce => RowOwner::Oidc(OidcItem::Nonce),
+        I::Iss => RowOwner::Oidc(OidcItem::Iss),
+        I::Aud => RowOwner::Oidc(OidcItem::Aud),
+        I::Alg => RowOwner::Oidc(OidcItem::Alg),
+        I::Azp => RowOwner::Oidc(OidcItem::Azp),
+        I::AccessTokenAudience => RowOwner::OAuth(OAuthItem::AccessTokenAudience),
+        I::UserinfoSubject => RowOwner::OAuth(OAuthItem::UserinfoSubject),
+        // 受け持ちは順に、開始の入口、`completion_target`、`flow_store`（`state`・一度だけ・期限）。
+        I::StartSelectionBinding
+        | I::FlowResultBinding
+        | I::State
+        | I::SingleUse
+        | I::FlowExpiry
+        // 型（`ExternalSubject`・各型の `Debug`）、`connection_status`、`complete_error`。
+        | I::StableSubject
+        | I::SecretRedaction
+        | I::DisabledConnectionRejection
+        | I::UniformOutwardRejection
+        // `pkce_exchange`、`oidc_strength`、`reauth_check`。完了の流れへの結線は #7168。
+        | I::PkceS256
+        | I::UnsignedStrengthRejection
+        | I::StepUpSatisfaction => RowOwner::OtherStage,
+        _ => RowOwner::Unhandled,
+    }
+}
+
+/// `method` の表の本体の実行時の段に `id` の行があるか。
+const fn has_runtime_row(method: ExternalAuthMethod, id: CheckId) -> bool {
+    let table = method_check_table(method);
+    listed(table.common, id) || listed(table.specific, id)
+}
+
+const fn listed(rows: &[CheckItem], id: CheckId) -> bool {
+    let mut i = 0;
+    while i < rows.len() {
+        if matches!(rows[i].stage, CheckStage::CoreRuntime) && rows[i].id as u8 == id as u8 {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+// 表から行が消えて照合が黙って減らないようにする下限（`PLG-41`・`PLG-43`）。
+const _: () = {
+    use CheckId as I;
+    use ExternalAuthMethod::{OAuth, Oidc};
+    assert!(has_runtime_row(Oidc, I::EvidenceMatch));
+    assert!(has_runtime_row(Oidc, I::Nonce));
+    assert!(has_runtime_row(Oidc, I::Iss));
+    assert!(has_runtime_row(Oidc, I::Aud));
+    assert!(has_runtime_row(Oidc, I::Alg));
+    assert!(has_runtime_row(Oidc, I::Azp));
+    assert!(has_runtime_row(OAuth, I::EvidenceMatch));
+    assert!(has_runtime_row(OAuth, I::AccessTokenAudience));
+    assert!(has_runtime_row(OAuth, I::UserinfoSubject));
+};
+
+/// `rows` の本体の実行時の行を順に照らし、最初の失敗を返す。
+fn check_rows<'r>(
+    rows: impl Iterator<Item = &'r CheckItem>,
+    pair: &Pair<'_, '_>,
+    bound: &BrowserBindingVerified<'_>,
+    nonce_port: &dyn NonceDigestPort,
+    assertion: &ExternalAssertion,
+) -> Result<(), CompleteError> {
+    for row in rows.filter(|r| r.stage == CheckStage::CoreRuntime) {
+        match (row_owner(row.id), pair) {
+            (RowOwner::Pairing | RowOwner::OtherStage, _) => {}
+            (RowOwner::Oidc(OidcItem::Nonce), Pair::Oidc { evidence, .. }) => {
+                verify_id_token_nonce(bound, evidence.nonce(), nonce_port)?;
+            }
+            (RowOwner::Oidc(item), Pair::Oidc { config, evidence }) => {
+                check_oidc(item, config, evidence, assertion).map_err(CompleteError::new)?;
+            }
+            (RowOwner::OAuth(item), Pair::OAuth { config, evidence }) => {
+                check_oauth(item, config, evidence, assertion).map_err(CompleteError::new)?;
+            }
+            // 方式と合わない行も、照合の無い行も素通りさせない。
+            (RowOwner::Oidc(_) | RowOwner::OAuth(_) | RowOwner::Unhandled, _) => {
+                return Err(CompleteError::new(Reason::EvidenceMissing));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 観測値と期待値の完全一致。期待値が無い場合も拒否する（`None` 同士を一致にしない）。
+fn same(observed: Option<&str>, expected: Option<&str>) -> Result<(), Reason> {
+    let Some(expected) = expected else {
+        return Err(Reason::EvidenceMismatch);
+    };
+    match observed {
+        None => Err(Reason::EvidenceMissing),
+        Some(observed) if observed != expected => Err(Reason::EvidenceMismatch),
+        Some(_) => Ok(()),
+    }
+}
+
+/// OIDC の 1 項目。`Nonce` は口を使うので [`check_rows`] が照らし、ここに来たら拒否する。
+fn check_oidc(
+    item: OidcItem,
+    config: &OidcConnectionConfig,
+    evidence: &OidcEvidence,
+    assertion: &ExternalAssertion,
+) -> Result<(), Reason> {
+    let issuer = config.issuer.as_deref();
+    let client_id = config.client_id.as_deref();
+    match item {
+        OidcItem::Nonce => Err(Reason::EvidenceMissing),
+        OidcItem::Alg => same(evidence.alg(), config.id_token_signing_alg.as_deref()),
+        // 外部 Identity の鍵は `assertion` の issuer を使うので、根拠の `iss` と両方を照らす。
+        OidcItem::Iss => {
+            same(evidence.iss(), issuer)?;
+            same(Some(assertion.issuer().as_str()), issuer)
+        }
+        OidcItem::Aud => match (client_id, evidence.aud()) {
+            (None, _) => Err(Reason::EvidenceMismatch),
+            (Some(_), []) => Err(Reason::EvidenceMissing),
+            (Some(id), aud) if aud.iter().any(|entry| entry == id) => Ok(()),
+            (Some(_), _) => Err(Reason::EvidenceMismatch),
+        },
+        // `azp` が無いのは `aud` が 1 要素のときだけ通す（重複も数える）。
+        OidcItem::Azp => match (client_id, evidence.azp()) {
+            (Some(id), Some(azp)) if azp == id => Ok(()),
+            (Some(_), None) if evidence.aud().len() == 1 => Ok(()),
+            _ => Err(Reason::EvidenceMismatch),
+        },
+    }
+}
+
+/// 外部 Identity の鍵に使う `assertion.issuer()` を照らせたか。OIDC は表の `Iss` の行が照らす。
+///
+/// OAuth 2.0 は接続に期待値（識別子の名前空間）が無いので、常に拒否する。接続に足すことは
+/// `D-2026-12-27-1` で決まり、当てる方式・名前・形は未決（同 (5)(c)）。
+// TODO(TASK-743): 名前空間の項目ができたら `None` を接続の値に置き換える。あわせて、OAuth の接続 2 件の取り違えを
+// `verify_evidence` を通して見る試験と、`AcceptedLogin::new` が OAuth の種別を写す試験を足す。
+fn check_identity_issuer(pair: &Pair<'_, '_>, assertion: &ExternalAssertion) -> Result<(), Reason> {
+    match pair {
+        Pair::Oidc { .. } => Ok(()),
+        Pair::OAuth { .. } => same(Some(assertion.issuer().as_str()), None),
+    }
+}
+
+/// OAuth 2.0 の 1 項目。
+///
+/// - 発行先を観測できない根拠は拒否する（扱いは `D-2026-12-17-5` の (5)(b) で未決。厳しい側）。
+/// - `assertion.issuer()` はここで扱わない（[`check_identity_issuer`]）。
+fn check_oauth(
+    item: OAuthItem,
+    config: &OAuthConnectionConfig,
+    evidence: &OAuthEvidence,
+    assertion: &ExternalAssertion,
+) -> Result<(), Reason> {
+    match item {
+        OAuthItem::AccessTokenAudience => {
+            same(evidence.token_audience(), config.client_id.as_deref())
+        }
+        OAuthItem::UserinfoSubject => same(
+            evidence.userinfo_subject(),
+            Some(assertion.subject().as_str()),
+        ),
+    }
+}
+
+/// 試験だけが任意の行を渡す口。印は作らない。本番ビルドには無い（`PLG-43`）。
+#[cfg(test)]
+pub(super) fn check_rows_for_test(
+    rows: &[CheckItem],
+    bound: &BrowserBindingVerified<'_>,
+    nonce_port: &dyn NonceDigestPort,
+    connections: &ConnectionRegistry,
+    assertion: &ExternalAssertion,
+) -> Result<(), CompleteError> {
+    let connection = connections
+        .connection(bound.flow_state().connection_id())
+        .expect("registered connection");
+    let pair = pair(bound, connection.method_config(), assertion)?;
+    check_rows(rows.iter(), &pair, bound, nonce_port, assertion)
 }

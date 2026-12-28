@@ -101,6 +101,18 @@ enum Mode {
     ReapplyDropsEffect,
     /// 印の actor が自動の記録でも受ける（人でない actor を受ける）。
     MarkAcceptsAnyAutomatic,
+    /// 印の追記が番号を使わず、今の最後の番号を返す。
+    MarkReusesSeq,
+    /// 印だけ actor を落として保存する。
+    MarkStoredWithoutActor,
+    /// 印の再適用が全接続を無効にする。
+    ReapplyMarkDisablesConnections,
+    /// 印の操作が全接続を無効にする。
+    MarkOpDisablesConnections,
+    /// 印の操作が、未適用の番号の初回の適用でだけ全接続を無効にする。
+    MarkOpDisablesOnFirstApply,
+    /// 印だけの並びで、適用済みの番号を並びの最後の番号に置き換える。
+    ReapplyOldMarksGoBack,
 }
 
 #[derive(Default)]
@@ -118,6 +130,12 @@ impl State {
     fn follow(&mut self) {
         while self.done.contains_key(&(self.applied + 1)) {
             self.applied += 1;
+        }
+    }
+
+    fn disable_all(&mut self) {
+        for connection in self.connections.values_mut() {
+            connection.0 = true;
         }
     }
 }
@@ -185,6 +203,12 @@ impl TombstoneLedger for Fake {
             return Err(StoreError::Unknown);
         }
         let change = change_of(entry)?;
+        if self.0 == Mode::MarkReusesSeq
+            && entry.kind() == LedgerEntryKind::Mark
+            && let Some(last) = self.state().records.last().map(LedgerRecord::seq)
+        {
+            return Ok(last);
+        }
         let seq = if self.0 == Mode::SplitSeq {
             let seq = self.state().records.last().map_or(0, |r| r.seq().get()) + 1;
             YieldOnce(false).await;
@@ -201,7 +225,9 @@ impl TombstoneLedger for Fake {
             }
         }
         let number = LedgerSeq::new(seq).ok_or(StoreError::Unknown)?;
-        let actor = (self.0 != Mode::DropsActor).then(|| entry.actor().clone());
+        let dropped = self.0 == Mode::DropsActor
+            || (self.0 == Mode::MarkStoredWithoutActor && entry.kind() == LedgerEntryKind::Mark);
+        let actor = (!dropped).then(|| entry.actor().clone());
         let record = LedgerRecord::new(number, change, actor, entry.at_ms(), Some(entry.writer()));
         let mut state = self.state();
         if self.0 == Mode::LostAppend && seq % 5 == 0 {
@@ -269,12 +295,18 @@ impl LedgerApplicationStore for Fake {
         }
         let seq = mark.seq().get();
         let mut state = self.state();
+        let fresh = !state.done.contains_key(&seq);
         let stored = *state.done.entry(seq).or_insert(mark.writer());
         if stored != mark.writer() && self.0 != Mode::MarkIgnoresWriter {
             return Err(StoreError::Unknown);
         }
         if self.0 == Mode::MarkAdvancesToMax {
             state.applied = state.applied.max(seq);
+        }
+        if self.0 == Mode::MarkOpDisablesConnections
+            || (self.0 == Mode::MarkOpDisablesOnFirstApply && fresh)
+        {
+            state.disable_all();
         }
         state.follow();
         Ok(())
@@ -338,6 +370,11 @@ impl LedgerApplicationStore for Fake {
             if self.0 == Mode::ReapplyDropsEffect {
                 continue;
             }
+            if self.0 == Mode::ReapplyMarkDisablesConnections
+                && record.kind() == LedgerEntryKind::Mark
+            {
+                state.disable_all();
+            }
             let LedgerTarget::Connection(id) = record.target() else {
                 continue;
             };
@@ -365,6 +402,15 @@ impl LedgerApplicationStore for Fake {
         if !halted && self.0 == Mode::ReapplyJumpsToMax {
             let max = state.done.keys().next_back().copied().unwrap_or(0);
             state.applied = state.applied.max(max);
+        }
+        if self.0 == Mode::ReapplyOldMarksGoBack
+            && batch
+                .records()
+                .iter()
+                .all(|r| r.kind() == LedgerEntryKind::Mark)
+            && let Some(last) = batch.records().last()
+        {
+            state.applied = last.seq().get();
         }
         let mut off = Vec::new();
         let mut on = Vec::new();
@@ -482,6 +528,8 @@ fn broken_appends_fail_the_aimed_case() {
         (Mode::LostAppend, "AUDB-68/append-read-back"),
         // 拒否そのものは core の型が行うので、陽性対照の追記を捨てる形だけを確かめる。
         (Mode::LostAppend, "AUDB-68/automatic-actor-refused"),
+        (Mode::MarkReusesSeq, "AUDB-70/mark-seq-increases"),
+        (Mode::MarkStoredWithoutActor, "AUDB-70/mark-seq-increases"),
     ] {
         let report = ledger_report(mode);
         assert!(failed_ids(&report).contains(&id), "{mode:?} {id}");
@@ -529,6 +577,22 @@ fn broken_reapplications_fail_the_aimed_case() {
         (
             Mode::ReapplyStopsAtBatch,
             "AUDB-70/mark-waits-for-unapplied",
+        ),
+        (
+            Mode::ReapplyMarkDisablesConnections,
+            "AUDB-70/reapply-marks-changes-nothing",
+        ),
+        (
+            Mode::MarkOpDisablesConnections,
+            "AUDB-70/reapply-marks-changes-nothing",
+        ),
+        (
+            Mode::MarkOpDisablesOnFirstApply,
+            "AUDB-70/reapply-marks-changes-nothing",
+        ),
+        (
+            Mode::ReapplyOldMarksGoBack,
+            "AUDB-70/reapply-marks-changes-nothing",
         ),
     ] {
         let report = application_report(mode);
@@ -594,12 +658,12 @@ fn case_ids(report: &Report) -> Vec<&'static str> {
         .collect()
 }
 
-/// 正しい候補の形（不合格 0・台帳 4 件・再適用 3 件）。戻り値はケースの id の並び。
+/// 正しい候補の形（不合格 0・台帳 5 件・再適用 9 件）。戻り値はケースの id の並び。
 fn assert_correct(report: &LedgerCandidateReport) -> (Vec<&'static str>, Vec<&'static str>) {
     report.assert_clean();
-    assert_eq!(report.ledger().executed(), 4);
-    assert_eq!(report.application().executed(), 8);
-    assert_eq!((report.executed(), report.failed()), (12, 0));
+    assert_eq!(report.ledger().executed(), 5);
+    assert_eq!(report.application().executed(), 9);
+    assert_eq!((report.executed(), report.failed()), (14, 0));
     (case_ids(report.ledger()), case_ids(report.application()))
 }
 

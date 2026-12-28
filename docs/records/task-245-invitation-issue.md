@@ -12,7 +12,7 @@ spec は固定先の submodule に上の 2 決定が無いため、spec repo の
 
 ## 決まったこと
 
-- 電話番号だけの招待を許す設定の名前・置き場・型: `AuthConfig::phone_only_invitation`（設定する関数は `with_phone_only_invitation`）・列挙 `PhoneOnlyInvitation`・既定は拒否。発行の側は `InvitationIssuance::with_phone_policy`。2026-12-27 17:20 UTC の利用者の一括の答え「推奨で」（個々の問いへの答えではなく、範囲は示した推奨の文まで。spec への記録は未了）。
+- 電話番号だけの招待を許す設定の名前・置き場・型: `AuthConfig::phone_only_invitation`（設定する関数は `with_phone_only_invitation`）・列挙 `PhoneOnlyInvitation`・既定は拒否。発行の側は `InvitationIssuance::with_phone_policy`。2026-12-27 17:20 UTC の利用者の一括の答え「推奨で」（個々の問いへの答えではなく、範囲は示した推奨の文まで。spec への記録は未了）。（→ 2026-12-28: `D-2026-12-28-1` の (3)(c) に記録された。上の文は記録した時点のもの）
 
 ## 仮の値・未決（決める人は利用者）
 
