@@ -27,10 +27,10 @@
 - PostgreSQL: 欠番どうし・欠番と記録を添えた削除の並行を足した。
 - 契約テストは、台帳に適用すべき記録がある番号にも欠番の区分を残す。その番号より前からの再適用は、同じ保存先では `Err` になる（試験用の保存先が前提）。
 
-2026-12-28 に手元で流した結果（番号が欠番を越えた後の確かめを足した後の版。`main` は `0d399b00` まで取り込み済み。〔仮想〕。確定に数えない・`ACPT-7`）。
+2026-12-28 に手元で流した結果（`03d4100b`。`main` は `1e1a4f63` まで取り込み済みで、版を上げる前。〔仮想〕。確定に数えない・`ACPT-7`）。
 
-- `cargo test --locked --no-fail-fast -p fandhe-auth-core -p fandhe-auth-db-tests`: 合格 5368・不合格 0・ignored 1。
-- `cargo test --locked --no-fail-fast -p fandhe-auth-adapter-pg --test ledger_application_pg --test ledger_backed_ops_pg --test ledger_contract_pg -- --ignored --test-threads=2`: 23 件・16 件・1 件が合格。
+- `cargo test --locked --no-fail-fast --workspace`: 合格 7784・不合格 0・ignored 412。
+- `cargo test --locked --no-fail-fast -p fandhe-auth-adapter-pg --test ledger_application_pg --test ledger_backed_ops_pg --test ledger_contract_pg --test recovery_flow_pg --test ledger_first_pg -- --ignored --test-threads=2`: 計 50 件が合格。
 - `cargo fmt --all --check`、clippy（`core`・`db-tests`・`adapter-pg`、`--all-targets --locked -D warnings`）、`make check`、`make secret-scan`（指摘 0）は終了コード 0。
 
 ## 落とす正しい形
@@ -67,4 +67,4 @@
 
 - 上げる前に `cargo semver-checks -p <crate> --baseline-rev 1e1a4f63a84d4bb99d8f6d4d78328823b17de694 --release-type minor` を流した。対象のコードは `03d4100b474637722e8e9384e385f3f86c66c6ce`。
 - `fandhe-auth-core` は `trait_method_added` の 1 件だけ（`LedgerApplicationStore::settle_ledger_gaps`。意図した変更で、`CHANGELOG.md` の「破壊的変更」「移行」に対応）。`db-tests`・`secret`・`client`・`plugin-oidc` は 0 件。
-- この項を足したコミットは、版の数字とこの記録だけを変える。版を上げた後の `api-diff` は走る検査が 0 件で、その合格は互換を示さない。
+- この項を足したコミットと、その後の記録だけのコミットは、版の数字とこの記録だけを変える。版を上げた後の `api-diff` は走る検査が 0 件で、その合格は互換を示さない。
