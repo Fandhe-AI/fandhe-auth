@@ -43,6 +43,8 @@ struct State {
     fail: Option<(Op, StoreError)>,
     /// `fail` の操作のうち、成功させる先頭の回数。
     pass: u32,
+    /// この操作の呼び出しで、時計を `now_ms` へ進めて台帳を `ledger` にする。1 回だけ。
+    during: Option<(Op, i64, Option<i64>)>,
     /// 次の確かめる操作の直後に、他の呼び出し元がそろえる番号。1 回だけ。
     after_advance: Option<i64>,
     /// 確かめる操作のたびに、追記と適用が 1 件ずつ進む。残りの回数。
@@ -104,6 +106,13 @@ impl World {
     fn run<T>(&self, op: Op, f: impl FnOnce(&mut State) -> T) -> Result<T, StoreError> {
         let mut s = self.state.lock().unwrap();
         s.calls.push(op);
+        if let Some((slow, now_ms, ledger)) = s.during
+            && slow == op
+        {
+            s.during = None;
+            s.ledger = ledger;
+            self.at(now_ms);
+        }
         match s.fail {
             Some((failing, e)) if failing == op && s.pass == 0 => Err(e),
             Some((failing, _)) if failing == op => {
@@ -249,7 +258,7 @@ fn stays_latched<E: Entry>() -> bool {
     let w = World::new(Some(10), Some(9));
     let mut e = E::start();
     let first = e.run(&w);
-    w.at(GRACE_MS);
+    w.at(GRACE_MS + 1);
     let second = e.run(&w);
     w.set(Some(10), Some(10));
     let calls = w.calls();
@@ -285,7 +294,7 @@ fn audb70_equal_numbers_match_and_advance_confirmed() {
 
 #[test]
 fn audb70_gap_latches_only_after_the_grace() {
-    for (elapsed, expected) in [(GRACE_MS - 1, InFlight), (GRACE_MS, LedgerAhead)] {
+    for (elapsed, expected) in [(GRACE_MS, InFlight), (GRACE_MS + 1, LedgerAhead)] {
         let w = World::new(Some(10), Some(9));
         let mut c = LedgerComparator::new();
         w.at(1_000);
@@ -319,9 +328,9 @@ fn audb70_new_gap_after_the_old_one_settled_restarts_the_grace() {
     w.set(Some(11), Some(10));
     w.at(GRACE_MS);
     assert_eq!(reason(c.run(&w)), Some(InFlight));
-    w.at(GRACE_MS * 2 - 1);
-    assert_eq!(reason(c.run(&w)), Some(InFlight));
     w.at(GRACE_MS * 2);
+    assert_eq!(reason(c.run(&w)), Some(InFlight));
+    w.at(GRACE_MS * 2 + 1);
     assert_eq!(reason(c.run(&w)), Some(LedgerAhead));
 }
 
@@ -329,7 +338,7 @@ fn audb70_new_gap_after_the_old_one_settled_restarts_the_grace() {
 #[test]
 fn audb70_gap_seen_before_the_old_one_settled_keeps_its_start() {
     let start = GRACE_MS / 2;
-    for (elapsed, expected) in [(GRACE_MS - 1, InFlight), (GRACE_MS, LedgerAhead)] {
+    for (elapsed, expected) in [(GRACE_MS, InFlight), (GRACE_MS + 1, LedgerAhead)] {
         let w = World::new(Some(10), Some(9));
         let mut c = LedgerComparator::new();
         assert_eq!(reason(c.run(&w)), Some(InFlight));
@@ -356,9 +365,9 @@ fn audb70_gap_seen_before_the_old_one_settled_keeps_its_start() {
         w.at(now);
         assert_eq!(reason(c.run(&w)), Some(InFlight), "{now}");
     }
-    w.at(40_000 + GRACE_MS - 1);
-    assert_eq!(reason(c.run(&w)), Some(InFlight));
     w.at(40_000 + GRACE_MS);
+    assert_eq!(reason(c.run(&w)), Some(InFlight));
+    w.at(40_000 + GRACE_MS + 1);
     assert_eq!(reason(c.run(&w)), Some(LedgerAhead));
 }
 
@@ -370,7 +379,7 @@ fn audb70_later_appends_do_not_move_the_start_of_an_old_gap() {
     w.set(Some(20), Some(9));
     w.at(GRACE_MS / 2);
     assert_eq!(reason(c.run(&w)), Some(InFlight));
-    w.at(GRACE_MS);
+    w.at(GRACE_MS + 1);
     assert_eq!(reason(c.run(&w)), Some(LedgerAhead));
 }
 
@@ -442,7 +451,7 @@ fn audb70_empty_ledger_never_permits_or_confirms() {
     let w = World::new(None, Some(3));
     assert_eq!(reason(LedgerComparator::new().run(&w)), Some(LedgerBehind));
     assert_eq!((w.advances(), w.confirmed()), (0, Some(3)));
-    assert_eq!(w.calls(), [Op::Last, Op::Applied, Op::Confirmed, Op::Last]);
+    assert_eq!(w.calls(), [Op::Confirmed, Op::Last]);
 
     let w = World::new(None, None);
     let mut c = LedgerComparator::new();
@@ -462,14 +471,7 @@ fn audb70_first_entry_between_reads_is_not_latched() {
     assert_eq!(c.run(&w), LedgerVerdict::Matched(seq(1)));
     assert_eq!(
         w.calls(),
-        [
-            Op::Last,
-            Op::Applied,
-            Op::Confirmed,
-            Op::Last,
-            Op::Advance,
-            Op::Confirmed
-        ]
+        [Op::Confirmed, Op::Last, Op::Applied, Op::Last, Op::Advance]
     );
     assert!(c.run(&w).permits_issuance());
 
@@ -509,7 +511,7 @@ fn audb70_failures_stop_and_the_next_read_continues() {
         let mut c = LedgerComparator::new();
         assert_eq!(reason(c.run(&w)), Some(InFlight));
         w.fail(Some((Op::Last, failure)));
-        w.at(GRACE_MS);
+        w.at(GRACE_MS + 1);
         assert_eq!(reason(c.run(&w)), Some(Unreadable));
         w.fail(None);
         assert_eq!(reason(c.run(&w)), Some(LedgerAhead));
@@ -523,7 +525,7 @@ const DB_FAILURES: [(Op, u32); 3] = [(Op::Advance, 0), (Op::Applied, 0), (Op::La
 #[test]
 fn audb70_gap_first_seen_during_a_failure_keeps_its_start() {
     for (op, pass) in DB_FAILURES {
-        for (elapsed, expected) in [(GRACE_MS - 1, InFlight), (GRACE_MS, LedgerAhead)] {
+        for (elapsed, expected) in [(GRACE_MS, InFlight), (GRACE_MS + 1, LedgerAhead)] {
             let w = World::new(Some(10), Some(10));
             let mut c = LedgerComparator::new();
             assert!(c.run(&w).permits_issuance());
@@ -557,7 +559,7 @@ fn audb70_gap_first_seen_during_a_failure_keeps_its_start() {
     w.fail(Some((Op::Advance, StoreError::Unknown)));
     assert_eq!(reason(c.run(&w)), Some(Unreadable));
     w.fail(None);
-    w.at(GRACE_MS);
+    w.at(GRACE_MS + 1);
     assert_eq!(reason(c.run(&w)), Some(LedgerAhead));
 
     // 台帳を空と読んだ後の読み直しで現れた差も、確かめた番号を読めなくても起点を残す。
@@ -567,7 +569,7 @@ fn audb70_gap_first_seen_during_a_failure_keeps_its_start() {
     w.fail(Some((Op::Confirmed, StoreError::Unknown)));
     assert_eq!(reason(c.run(&w)), Some(Unreadable));
     w.fail(None);
-    w.at(GRACE_MS);
+    w.at(GRACE_MS + 1);
     assert_eq!(reason(c.run(&w)), Some(LedgerAhead));
 }
 
@@ -603,13 +605,145 @@ fn audb70_ledger_below_the_confirmed_number_latches() {
         LedgerVerdict::Matched(seq(10))
     );
 
-    // 一致の後に確かめた番号を読めなければ許可しない。
+    // 確かめた番号を読めなければ許可せず、DB にも書かない。
     let w = World::new(Some(10), Some(10));
     let mut c = LedgerComparator::new();
     w.fail(Some((Op::Confirmed, StoreError::Unknown)));
     assert_eq!(reason(c.run(&w)), Some(Unreadable));
+    assert_eq!(w.advances(), 0);
     w.fail(None);
     assert!(c.run(&w).permits_issuance());
+}
+
+/// 一致した後に確かめた番号が戻れば、再適用で適用済みの番号がそろっていても固定する。
+#[test]
+fn audb70_confirmed_going_back_latches_even_after_reapplying() {
+    for confirmed in [Some(8), None] {
+        let w = World::new(Some(10), Some(10));
+        let mut c = LedgerComparator::new();
+        assert!(c.run(&w).permits_issuance());
+        w.state.lock().unwrap().confirmed = confirmed;
+        assert_eq!(reason(c.run(&w)), Some(DbBehind), "{confirmed:?}");
+        assert_eq!((w.advances(), w.confirmed()), (1, confirmed));
+        w.state.lock().unwrap().confirmed = Some(10);
+        assert_eq!(reason(c.run(&w)), Some(DbBehind));
+    }
+
+    // 他の呼び出し元が進めた分は差にしない。
+    let w = World::new(Some(10), Some(10));
+    let mut c = LedgerComparator::new();
+    assert!(c.run(&w).permits_issuance());
+    w.set(Some(12), Some(12));
+    w.state.lock().unwrap().confirmed = Some(12);
+    assert_eq!(c.run(&w), LedgerVerdict::Matched(seq(12)));
+}
+
+/// 待ちの間に追記された記録の起点は、台帳から読んだ後の時刻。
+#[test]
+fn audb70_gap_appended_during_a_slow_call_starts_when_it_is_read() {
+    let w = World::new(Some(2), Some(1));
+    w.state.lock().unwrap().during = Some((Op::Advance, 50_000, Some(3)));
+    let mut c = LedgerComparator::new();
+    assert_eq!(reason(c.run(&w)), Some(InFlight));
+    w.set(Some(3), Some(2));
+    for (now, expected) in [
+        (GRACE_MS, InFlight),
+        (GRACE_MS + 1, InFlight),
+        (50_000 + GRACE_MS, InFlight),
+        (50_000 + GRACE_MS + 1, LedgerAhead),
+    ] {
+        w.at(now);
+        assert_eq!(reason(c.run(&w)), Some(expected), "{now}");
+    }
+
+    // 最初に読んだ番号が未適用のままなら、その番号の起点は最初の読みの時刻。
+    let w = World::new(Some(2), Some(1));
+    w.state.lock().unwrap().during = Some((Op::Advance, 50_000, Some(3)));
+    let mut c = LedgerComparator::new();
+    assert_eq!(reason(c.run(&w)), Some(InFlight));
+    w.at(GRACE_MS + 1);
+    assert_eq!(reason(c.run(&w)), Some(LedgerAhead));
+}
+
+/// 適用済みの番号の読みが遅くても、待ち時間を経過に数えない。
+#[test]
+fn audb70_slow_applied_read_does_not_expire_a_gap() {
+    let w = World::new(Some(10), Some(9));
+    let mut c = LedgerComparator::new();
+    assert_eq!(reason(c.run(&w)), Some(InFlight));
+    w.at(55_000);
+    w.state.lock().unwrap().during = Some((Op::Applied, 65_000, Some(10)));
+    assert_eq!(reason(c.run(&w)), Some(InFlight));
+    assert_eq!(reason(c.run(&w)), Some(LedgerAhead));
+}
+
+/// DB の失敗で停止した比較でも、起点は台帳から読んだ後の時刻。
+#[test]
+fn audb70_failure_starts_use_the_time_the_number_was_read() {
+    // 追記 3 を読めた失敗は、読んだ時刻（50 秒）が起点。
+    for (ledger, applied, slow, failing) in [
+        (Some(2), Some(1), Op::Applied, Op::Applied),
+        (None, Some(1), Op::Applied, Op::Confirmed),
+    ] {
+        let w = World::new(ledger, applied);
+        {
+            let mut s = w.state.lock().unwrap();
+            s.during = Some((slow, 50_000, Some(3)));
+            if ledger.is_none() {
+                s.confirmed = None;
+            }
+        }
+        w.fail(Some((failing, StoreError::Unknown)));
+        let mut c = LedgerComparator::new();
+        assert_eq!(reason(c.run(&w)), Some(Unreadable), "{failing:?}");
+        w.fail(None);
+        w.set(Some(3), Some(2));
+        for (now, expected) in [
+            (50_000 + GRACE_MS, InFlight),
+            (50_000 + GRACE_MS + 1, LedgerAhead),
+        ] {
+            w.at(now);
+            assert_eq!(reason(c.run(&w)), Some(expected), "{failing:?} {now}");
+        }
+    }
+
+    // 追記 3 を読めない失敗は、最初に読んだ 2 だけが残り、3 は次に読んだ時刻が起点。
+    for (op, pass) in [(Op::Advance, 0), (Op::Last, 1)] {
+        let w = World::new(Some(2), Some(1));
+        w.state.lock().unwrap().during = Some((Op::Advance, 50_000, Some(3)));
+        w.fail_after(pass, Some((op, StoreError::Unknown)));
+        let mut c = LedgerComparator::new();
+        assert_eq!(reason(c.run(&w)), Some(Unreadable), "{op:?}");
+        w.fail(None);
+        w.set(Some(3), Some(2));
+        for (now, expected) in [
+            (GRACE_MS + 1, InFlight),
+            (GRACE_MS * 2 + 1, InFlight),
+            (GRACE_MS * 2 + 2, LedgerAhead),
+        ] {
+            w.at(now);
+            assert_eq!(reason(c.run(&w)), Some(expected), "{op:?} {now}");
+        }
+    }
+}
+
+/// 起点は上限の件数まで持ち、超える分は最後の差にまとめて古い起点を残す。
+#[test]
+fn audb70_unsettled_starts_are_capped_on_the_stopping_side() {
+    assert_eq!(MAX_UNSETTLED, 64);
+    let w = World::new(Some(10), Some(9));
+    let mut c = LedgerComparator::new();
+    let max = MAX_UNSETTLED as i64;
+    for i in 0..=max {
+        w.set(Some(10 + i), Some(9));
+        w.at(i);
+        assert_eq!(reason(c.run(&w)), Some(InFlight), "{i}");
+    }
+    assert_eq!(c.unsettled.len(), MAX_UNSETTLED);
+    // 最後より前の差を済ませる。残る起点は、まとめ先の古い時刻。
+    w.set(Some(10 + max), Some(10 + max - 2));
+    w.at(max - 1 + GRACE_MS + 1);
+    assert_eq!(reason(c.run(&w)), Some(LedgerAhead));
 }
 
 /// 台帳が小さいと分かった比較は、後の DB の読みが失敗しても固定する。
@@ -647,12 +781,12 @@ fn audb70_progress_between_reads_is_read_again() {
     assert_eq!(
         w.calls(),
         [
+            Op::Confirmed,
             Op::Last,
             Op::Advance,
             Op::Applied,
             Op::Last,
-            Op::Advance,
-            Op::Confirmed
+            Op::Advance
         ]
     );
 }
