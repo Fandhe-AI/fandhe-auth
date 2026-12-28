@@ -5,6 +5,7 @@
 //! 試験専用で、本番では使わない。名前は仮称で人が確定する（`ACPT-7`）。
 //! [`HostPorts`] は core に無い `HostDeps`（`HOST-21`）の代わりではない。
 
+use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -336,7 +337,7 @@ impl HostAuthorizer for FixedAuthorizer {
 ///     FixedAuthorizer::new(Ok(Decision::Deny)),
 /// );
 /// ```
-/// 認可のポートを欠くとコンパイルできない。
+/// 時計は core の `Clock` の実装なら何でも渡せる。認可のポートを欠くとコンパイルできない。
 /// ```compile_fail
 /// use fandhe_auth_minimal_host::*;
 /// let _ = HostPorts::new(
@@ -347,9 +348,8 @@ impl HostAuthorizer for FixedAuthorizer {
 ///     MemorySink::new(Ok(())),
 /// );
 /// ```
-#[derive(Debug)]
 pub struct HostPorts {
-    clock: FixedClock,
+    clock: Box<dyn Clock>,
     rng: FixedRng,
     http: FixedHttp,
     secrets: StubSecrets,
@@ -357,11 +357,25 @@ pub struct HostPorts {
     authorizer: FixedAuthorizer,
 }
 
+impl fmt::Debug for HostPorts {
+    /// 時計は中身を出さない（時刻・ずれを載せないため。`SECR-11`）。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostPorts")
+            .field("clock", &format_args!("<clock>"))
+            .field("rng", &self.rng)
+            .field("http", &self.http)
+            .field("secrets", &self.secrets)
+            .field("sink", &self.sink)
+            .field("authorizer", &self.authorizer)
+            .finish()
+    }
+}
+
 impl HostPorts {
     /// 全てのポートを受けて組を作る。
     #[must_use]
     pub fn new(
-        clock: FixedClock,
+        clock: impl Clock + 'static,
         rng: FixedRng,
         http: FixedHttp,
         secrets: StubSecrets,
@@ -369,7 +383,7 @@ impl HostPorts {
         authorizer: FixedAuthorizer,
     ) -> Self {
         Self {
-            clock,
+            clock: Box::new(clock),
             rng,
             http,
             secrets,
@@ -380,8 +394,8 @@ impl HostPorts {
 
     /// 時刻。
     #[must_use]
-    pub fn clock(&self) -> &FixedClock {
-        &self.clock
+    pub fn clock(&self) -> &dyn Clock {
+        self.clock.as_ref()
     }
 
     /// 乱数。

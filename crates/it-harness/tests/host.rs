@@ -87,7 +87,7 @@ fn handle_answers_only_while_running() {
 
     let running = Harness::start(HarnessConfig::new().with(Box::new(component))).unwrap();
     assert_eq!(
-        handle.with(|h| (h.state(), h.ports().clock().now_ms())),
+        handle.with(|h| (h.state(), h.ports().clock().now())),
         Some((HostState::Accepting, NOW_MS))
     );
 

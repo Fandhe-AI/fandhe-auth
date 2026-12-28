@@ -15,6 +15,7 @@
 //! （SECR-11・SECR-23）。stub の合格を実物の合格に数えない（A-2026-10-28-9・ACPT-7）。
 //!
 //! 最小の組込み先の構成要素は [`host`]（TASK-716。同じプロセス・保存先は型で選ぶ。既定はメモリ）。
+//! 時計のずれを Host の時刻の源に結ぶ口は [`HostClock`]（TASK-716・#7887）。
 //! 実行の記録（版・構成・日時）は [`record`]、障害注入の種類と記録の形式は [`fault`]（TASK-13。インスタンスの停止は Unix 限定）、
 //! 2 サービスの SSO の構成は [`sso`]（TASK-662。発行者の実体は未起動。#1020）。
 //! 追記専用の保存先への転送の差し替え口と本体は [`transfer`]（TASK-482。AAUD-11）。
@@ -36,6 +37,7 @@ pub mod database;
 pub mod fault;
 pub mod harness;
 pub mod host;
+mod host_clock;
 pub mod record;
 pub mod rp_stub;
 pub mod scan_registry;
@@ -54,6 +56,7 @@ pub use harness::{
     RunningHarness,
 };
 pub use host::{HostComponent, HostHandle};
+pub use host_clock::HostClock;
 pub use record::{RecordError, RunRecord, UtcTimestamp, VersionInfo};
 pub use rp_stub::{RpStubComponent, RpStubHandle, RpStubSession};
 pub use sso::{
