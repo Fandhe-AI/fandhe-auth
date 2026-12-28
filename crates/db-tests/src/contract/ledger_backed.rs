@@ -568,9 +568,12 @@ fn removal_at_settled_gap<S: Backed>(store: &S) -> CaseFuture<'_> {
             let base = applied(store).await?;
             let sub = u8::from(unapplied_before);
             let fx = seeded(store, CASE_REMOVAL_SETTLED, sub, base).await?;
-            let [id, second] = fx.passkeys.clone();
+            // 手前の記録の対象は別の本人にする。1 人の passkey を全部消すと、最後の 1 件を守る実装が落ちる。
+            let other = seeded(store, CASE_REMOVAL_SETTLED, sub + 2, base).await?;
+            let [id, _] = fx.passkeys.clone();
             let front = if unapplied_before {
-                let change = LedgerChange::credential_removal(second);
+                let [front_id, _] = other.passkeys.clone();
+                let change = LedgerChange::credential_removal(front_id);
                 let [front] = appended(store, base, [change]).await?;
                 Some(front)
             } else {
@@ -589,7 +592,7 @@ fn removal_at_settled_gap<S: Backed>(store: &S) -> CaseFuture<'_> {
             if let Some(front) = &front {
                 let result = reapplied(store, base, vec![front.clone(), record]).await?;
                 expect_refused_as_gap(store, result, before).await?;
-                expect_live(store, &fx, 1).await?;
+                expect_live(store, &other, 0).await?;
             }
             expect_live(store, &fx, 0).await?;
             // 次のケースの読み直しに欠番の番号を含めないよう、手前の記録を適用して番号を越えさせる。
