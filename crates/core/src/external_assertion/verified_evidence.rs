@@ -10,7 +10,7 @@
 //! 状態: 名前・置き場は仮称で〔提案〕。照合済みの印と型を分けるのは spec の文を両立させる読みで、人の確認待ち。
 //! この型があることは `PLG-43` を満たしたことを意味しない（`ACPT-7`）。
 
-// 作る側の Plugin の trait がまだ無い（#7788）。照合は OIDC だけ。
+// 作る側の Plugin の trait がまだ無い（#7788）。照合は OIDC と OAuth 2.0 で、SAML は無い。
 #![cfg_attr(
     not(test),
     expect(
@@ -135,6 +135,14 @@ impl OAuthEvidence {
             token_audience,
             userinfo_subject,
         }
+    }
+
+    pub(crate) fn token_audience(&self) -> Option<&str> {
+        self.token_audience.as_deref()
+    }
+
+    pub(crate) fn userinfo_subject(&self) -> Option<&str> {
+        self.userinfo_subject.as_deref()
     }
 }
 

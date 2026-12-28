@@ -1,4 +1,4 @@
-//! OIDC の根拠の照合の試験。根拠: `PLG-1`・`PLG-9`・`PLG-32`・`PLG-43`。
+//! OIDC・OAuth 2.0 の根拠の照合の試験。根拠: `PLG-1`・`PLG-9`・`PLG-32`・`PLG-41`・`PLG-43`。
 //! 値は合成で、要件の値ではない。合格は〔モック〕の範囲で、確定の根拠にしない（`ACPT-7`・`CG-2`）。
 
 use core::sync::atomic::Ordering;
@@ -7,10 +7,14 @@ use fandhe_auth_secret::SecretString;
 
 use super::binding::{BrowserBindingVerified, verify_browser_binding};
 use super::complete_error::CompleteRejectReason as R;
+use super::connection_registry::ConnectionRegistry;
 use super::connection_validate::{
     ConnectionConfig, MethodConfig, ValidConnection, validate_connection,
 };
-use super::evidence_match::{EvidenceMatched, verify_oidc_evidence};
+use super::evidence_match::{
+    EvidenceMatched, RowOwner, check_rows_for_test, row_owner, verify_evidence,
+};
+use super::method_check::{CheckId, CheckItem, CheckStage, ContractSuite, method_check_table};
 use super::nonce::verify_id_token_nonce;
 use super::nonce_tests::{BINDING, Rig, oauth_registry};
 use super::oauth_connection_check::OAuthConnectionConfig;
@@ -25,7 +29,7 @@ use crate::external_assertion::{
     UntrustedExternalInput, VerificationScope,
 };
 use crate::outbound_http::OutboundAllowlist;
-use crate::plugin_registry::{PluginRegistry, SubjectSource};
+use crate::plugin_registry::{ExternalAuthMethod, PluginRegistry, SubjectSource};
 
 // 実装があると候補が 2 つになり推論できずコンパイルが落ちる。
 macro_rules! assert_not_impl {
@@ -75,13 +79,17 @@ fn connection(
 }
 
 fn oidc_connection(conn: &str, plugin: &str) -> ValidConnection {
-    let discovery = format!("{ISSUER}/.well-known/openid-configuration");
+    oidc_connection_with(conn, plugin, ISSUER, CLIENT)
+}
+
+fn oidc_connection_with(conn: &str, plugin: &str, issuer: &str, client: &str) -> ValidConnection {
+    let discovery = format!("{issuer}/.well-known/openid-configuration");
     let jwks = "https://keys.example/jwks";
     let token = "https://idp.example/token";
     let method = MethodConfig::Oidc {
         config: OidcConnectionConfig {
-            issuer: Some(ISSUER.to_owned()),
-            client_id: Some(CLIENT.to_owned()),
+            issuer: Some(issuer.to_owned()),
+            client_id: Some(client.to_owned()),
             id_token_signing_alg: Some(ALG.to_owned()),
             jwks_uri: Some(jwks.to_owned()),
             token_endpoint: Some(token.to_owned()),
@@ -140,12 +148,16 @@ fn oidc_evidence(o: &Observed, nonce: Option<&str>) -> AuthEvidence {
     )))
 }
 
-fn oauth_evidence() -> AuthEvidence {
+fn oauth_observed(audience: Option<&str>, subject: Option<&str>) -> AuthEvidence {
     AuthEvidence::with_verified(VerifiedEvidence::OAuth(OAuthEvidence::new(
         &VerificationScope::new(),
-        Some(CLIENT.to_owned()),
-        Some("subject".to_owned()),
+        audience.map(str::to_owned),
+        subject.map(str::to_owned),
     )))
+}
+
+fn oauth_evidence() -> AuthEvidence {
+    oauth_observed(Some(CLIENT), Some("subject"))
 }
 
 fn saml_evidence() -> AuthEvidence {
@@ -185,14 +197,48 @@ fn bind<'a>(rig: &Rig, out: &'a BeginOutcome) -> BrowserBindingVerified<'a> {
     verify_browser_binding(out.flow_state(), Some(&binding), &rig.bind).unwrap()
 }
 
+fn registry(connection: ValidConnection) -> ConnectionRegistry {
+    let mut r = ConnectionRegistry::new();
+    r.register(connection).expect("first registration");
+    r
+}
+
+fn oidc_plugins() -> PluginRegistry {
+    registry_of(&[PLUGIN])
+}
+
+/// 完了の時点の接続の登録簿と Plugin の登録簿。
+struct Registered {
+    connections: ConnectionRegistry,
+    plugins: PluginRegistry,
+}
+
+fn oidc_registered() -> Registered {
+    Registered {
+        connections: registry(oidc_connection(CONN, PLUGIN)),
+        plugins: oidc_plugins(),
+    }
+}
+
+fn oauth_registered() -> Registered {
+    Registered {
+        connections: registry(oauth_connection()),
+        plugins: oauth_registry(),
+    }
+}
+
 fn judge(
     rig: &Rig,
     out: &BeginOutcome,
-    connection: &ValidConnection,
+    registered: &Registered,
     assertion: &ExternalAssertion,
 ) -> Result<(), R> {
     let bound = bind(rig, out);
-    match verify_oidc_evidence(&bound, &rig.nonce, connection, assertion) {
+    let Registered {
+        connections,
+        plugins,
+    } = registered;
+    match verify_evidence(&bound, &rig.nonce, connections, plugins, assertion) {
         Ok(matched) => {
             assert!(core::ptr::eq(matched.flow_state(), out.flow_state()));
             assert!(core::ptr::eq(matched.assertion(), assertion));
@@ -210,18 +256,23 @@ fn judge(
 }
 
 /// 流れを 1 つ始め、その流れの `nonce` から結果を作って照らす。
-fn check(
-    connection: &ValidConnection,
-    build: impl FnOnce(&str) -> ExternalAssertion,
-) -> Result<(), R> {
+fn check(registered: &Registered, build: impl FnOnce(&str) -> ExternalAssertion) -> Result<(), R> {
     let rig = Rig::new();
     let out = start(&rig, "flow-1");
     let assertion = build(&nonce_of(&out));
-    judge(&rig, &out, connection, &assertion)
+    judge(&rig, &out, registered, &assertion)
+}
+
+/// OAuth 2.0 の Plugin で流れを始めて照らす（`nonce` を持たない）。
+fn check_oauth(registered: &Registered, assertion: &ExternalAssertion) -> Result<(), R> {
+    let rig = Rig::new();
+    let out = rig.start("flow-1", &oauth_registry());
+    assert!(out.nonce().is_none());
+    judge(&rig, &out, registered, assertion)
 }
 
 fn observed(o: Observed) -> Result<(), R> {
-    check(&oidc_connection(CONN, PLUGIN), |n| {
+    check(&oidc_registered(), |n| {
         assertion(CONN, ISSUER, oidc_evidence(&o, Some(n)))
     })
 }
@@ -230,16 +281,44 @@ fn observed(o: Observed) -> Result<(), R> {
 pub(super) fn with_matched<T>(subject: &str, f: impl FnOnce(&EvidenceMatched<'_, '_>) -> T) -> T {
     let rig = Rig::new();
     let out = start(&rig, "flow-1");
+    let evidence = oidc_evidence(&MATCHING, Some(&nonce_of(&out)));
+    lend_mark(&rig, &out, &oidc_registered(), subject, evidence, f)
+}
+
+/// [`with_matched`] の OAuth 2.0 版。
+pub(super) fn with_oauth_matched<T>(
+    subject: &str,
+    f: impl FnOnce(&EvidenceMatched<'_, '_>) -> T,
+) -> T {
+    let rig = Rig::new();
+    let out = rig.start("flow-1", &oauth_registry());
+    let evidence = oauth_observed(Some(CLIENT), Some(subject));
+    lend_mark(&rig, &out, &oauth_registered(), subject, evidence, f)
+}
+
+fn lend_mark<T>(
+    rig: &Rig,
+    out: &BeginOutcome,
+    registered: &Registered,
+    subject: &str,
+    evidence: AuthEvidence,
+    f: impl FnOnce(&EvidenceMatched<'_, '_>) -> T,
+) -> T {
     let assertion = ExternalAssertion::new(
         &VerificationScope::new(),
         cid(CONN),
         AssertionIssuer::new(ISSUER).unwrap(),
         ExternalSubject::new(subject).unwrap(),
-        oidc_evidence(&MATCHING, Some(&nonce_of(&out))),
+        evidence,
     );
-    let connection = oidc_connection(CONN, PLUGIN);
-    let bound = bind(&rig, &out);
-    let matched = verify_oidc_evidence(&bound, &rig.nonce, &connection, &assertion);
+    let bound = bind(rig, out);
+    let matched = verify_evidence(
+        &bound,
+        &rig.nonce,
+        &registered.connections,
+        &registered.plugins,
+        &assertion,
+    );
     f(&matched.expect("matching evidence"))
 }
 
@@ -251,7 +330,7 @@ fn with_nonce(nonce: Option<&str>) -> ExternalAssertion {
 #[test]
 fn plg43_nonce_must_come_from_the_same_evidence() {
     let rig = Rig::new();
-    let oidc = oidc_connection(CONN, PLUGIN);
+    let oidc = oidc_registered();
     let first = start(&rig, "flow-1");
     let second = start(&rig, "flow-2");
     let (mine, other) = (nonce_of(&first), nonce_of(&second));
@@ -351,7 +430,7 @@ fn plg43_each_observed_item_is_compared() {
 
 #[test]
 fn plg43_assertion_issuer_must_match_too() {
-    let got = check(&oidc_connection(CONN, PLUGIN), |n| {
+    let got = check(&oidc_registered(), |n| {
         let evidence = oidc_evidence(&MATCHING, Some(n));
         assertion(CONN, "https://evil.example", evidence)
     });
@@ -360,7 +439,7 @@ fn plg43_assertion_issuer_must_match_too() {
 
 #[test]
 fn plg43_declaration_without_evidence_is_missing() {
-    let got = check(&oidc_connection(CONN, PLUGIN), |_| {
+    let got = check(&oidc_registered(), |_| {
         assertion(CONN, ISSUER, AuthEvidence::new(EvidenceKind::Oidc))
     });
     assert_eq!(got, Err(R::EvidenceMissing));
@@ -368,7 +447,7 @@ fn plg43_declaration_without_evidence_is_missing() {
 
 #[test]
 fn plg43_method_confusion_is_rejected() {
-    let oidc = oidc_connection(CONN, PLUGIN);
+    let oidc = oidc_registered();
     for evidence in [
         oauth_evidence(),
         saml_evidence(),
@@ -377,30 +456,198 @@ fn plg43_method_confusion_is_rejected() {
         let got = check(&oidc, |_| assertion(CONN, ISSUER, evidence));
         assert_eq!(got, Err(R::MethodConfused));
     }
-    let oauth = oauth_connection();
+    // 流れは OIDC で始めていて、完了の接続と記述子だけが OAuth。
+    let oauth = oauth_registered();
     for evidence in [oidc_evidence(&MATCHING, None), oauth_evidence()] {
         let got = check(&oauth, |_| assertion(CONN, ISSUER, evidence));
+        assert_eq!(got, Err(R::MethodConfused));
+    }
+    for evidence in [
+        oidc_evidence(&MATCHING, None),
+        saml_evidence(),
+        AuthEvidence::new(EvidenceKind::Oidc),
+    ] {
+        let got = check_oauth(&oauth, &assertion(CONN, ISSUER, evidence));
+        assert_eq!(got, Err(R::MethodConfused));
+    }
+    let declared = AuthEvidence::new(EvidenceKind::OAuth);
+    let got = check_oauth(&oauth, &assertion(CONN, ISSUER, declared));
+    assert_eq!(got, Err(R::EvidenceMissing));
+}
+
+// PLG-7: OAuth で始めた流れ（`nonce` なし）は、OIDC の接続では完了できない。
+#[test]
+fn plg43_oauth_flow_cannot_complete_as_oidc() {
+    let rig = Rig::new();
+    let out = rig.start("flow-1", &oauth_registry());
+    let other = nonce_of(&start(&rig, "flow-2"));
+    for nonce in [None, Some(other.as_str())] {
+        let got = judge(&rig, &out, &oidc_registered(), &with_nonce(nonce));
         assert_eq!(got, Err(R::MethodConfused));
     }
 }
 
 #[test]
+fn plg43_matching_oauth_evidence_yields_the_mark() {
+    let good = assertion(CONN, ISSUER, oauth_evidence());
+    assert_eq!(check_oauth(&oauth_registered(), &good), Ok(()));
+}
+
+#[test]
+fn plg43_each_oauth_item_is_compared() {
+    use R::{EvidenceMismatch as Differs, EvidenceMissing as Missing};
+    let (client, subject) = (Some(CLIENT), Some("subject"));
+    let cases = [
+        ("audience missing", None, subject, Missing),
+        ("audience other app", Some("client-b"), subject, Differs),
+        ("audience empty", Some(""), subject, Differs),
+        ("audience case", Some("Client-A"), subject, Differs),
+        ("audience padded", Some(" client-a "), subject, Differs),
+        ("subject missing", client, None, Missing),
+        ("subject other", client, Some("other"), Differs),
+        ("subject empty", client, Some(""), Differs),
+        ("subject case", client, Some("Subject"), Differs),
+        ("subject padded", client, Some(" subject "), Differs),
+    ];
+    let oauth = oauth_registered();
+    for (name, audience, userinfo, expected) in cases {
+        let observed = assertion(CONN, ISSUER, oauth_observed(audience, userinfo));
+        assert_eq!(check_oauth(&oauth, &observed), Err(expected), "{name}");
+    }
+}
+
+// PLG-42: 期待値は登録簿の接続からだけ取る。同じ ID の別の接続に合わせた根拠は通らない。
+#[test]
+fn plg42_expected_values_come_from_the_registered_connection() {
+    let other_issuer = "https://evil.example";
+    let other_client = Observed {
+        aud: &["client-b"],
+        ..MATCHING
+    };
+    let got = observed(other_client.clone());
+    assert_eq!(got, Err(R::EvidenceMismatch));
+    let got = check(&oidc_registered(), |n| {
+        let o = Observed {
+            iss: Some(other_issuer),
+            ..MATCHING
+        };
+        assertion(CONN, other_issuer, oidc_evidence(&o, Some(n)))
+    });
+    assert_eq!(got, Err(R::EvidenceMismatch));
+
+    let mut registered = oidc_registered();
+    let replaced = oidc_connection_with(CONN, PLUGIN, ISSUER, "client-b");
+    assert!(registered.connections.register(replaced).is_err());
+    let got = check(&registered, |n| {
+        assertion(CONN, ISSUER, oidc_evidence(&other_client, Some(n)))
+    });
+    assert_eq!(got, Err(R::EvidenceMismatch));
+}
+
+#[test]
 fn plg1_other_connection_or_plugin_is_rejected() {
+    use R::{ConnectionMismatch as Differs, ConnectionUnknown as Unknown};
     let cases = [
         // 接続と結果はそろっていて、どちらも流れが固定した接続と違う。
-        (oidc_connection("other", PLUGIN), "other"),
-        // 接続の ID だけが違う。
-        (oidc_connection("other", PLUGIN), CONN),
-        (oidc_connection(CONN, "plugin-b"), CONN),
+        (oidc_connection("other", PLUGIN), "other", Unknown),
+        // 流れの接続が登録簿に無い。
+        (oidc_connection("other", PLUGIN), CONN, Unknown),
+        (oidc_connection(CONN, "plugin-b"), CONN, Differs),
         // 結果の接続 ID だけが違う。
-        (oidc_connection(CONN, PLUGIN), "other"),
+        (oidc_connection(CONN, PLUGIN), "other", Differs),
     ];
-    for (connection, conn) in cases {
-        let got = check(&connection, |n| {
+    for (connection, conn, expected) in cases {
+        let registered = Registered {
+            connections: registry(connection),
+            plugins: oidc_plugins(),
+        };
+        let got = check(&registered, |n| {
             assertion(conn, ISSUER, oidc_evidence(&MATCHING, Some(n)))
         });
-        assert_eq!(got, Err(R::ConnectionMismatch));
+        assert_eq!(got, Err(expected));
     }
+}
+
+#[test]
+fn plg43_descriptor_method_must_match_the_connection() {
+    let cases = [
+        (oidc_connection(CONN, PLUGIN), oauth_registry()),
+        (oidc_connection(CONN, PLUGIN), registry_of(&[])),
+        (oauth_connection(), oidc_plugins()),
+    ];
+    for (connection, plugins) in cases {
+        let registered = Registered {
+            connections: registry(connection),
+            plugins,
+        };
+        let got = check(&registered, |n| {
+            assertion(CONN, ISSUER, oidc_evidence(&MATCHING, Some(n)))
+        });
+        assert_eq!(got, Err(R::DescriptorMethodMismatch));
+    }
+}
+
+// PLG-41・PLG-43: 実行時の行の受け持ちが表と過不足なく合う。
+#[test]
+fn plg41_every_runtime_row_has_the_expected_owner() {
+    for method in [ExternalAuthMethod::Oidc, ExternalAuthMethod::OAuth] {
+        let table = method_check_table(method);
+        let rows = table.common.iter().chain(table.specific);
+        for row in rows.filter(|r| r.stage == CheckStage::CoreRuntime) {
+            let compared = row.refs.contains(&"PLG-43") || row.id == CheckId::Nonce;
+            let ok = match row_owner(row.id) {
+                RowOwner::Pairing => compared,
+                RowOwner::Oidc(_) => compared && method == ExternalAuthMethod::Oidc,
+                RowOwner::OAuth(_) => compared && method == ExternalAuthMethod::OAuth,
+                RowOwner::OtherStage => !compared,
+                RowOwner::Unhandled => false,
+            };
+            assert!(ok, "{method:?} {:?}", row.id);
+        }
+    }
+}
+
+// PLG-43: 照合の無い行と方式の違う行は素通りしない。
+#[test]
+fn plg43_unhandled_or_foreign_rows_are_rejected() {
+    let rig = Rig::new();
+    let out = start(&rig, "flow-1");
+    let bound = bind(&rig, &out);
+    let registered = oidc_registered();
+    let assertion = with_nonce(Some(&nonce_of(&out)));
+    let run = |rows: &[CheckItem]| {
+        check_rows_for_test(
+            rows,
+            &bound,
+            &rig.nonce,
+            &registered.connections,
+            &assertion,
+        )
+        .map_err(|e| e.reason())
+    };
+    assert_eq!(run(&[]), Ok(()));
+    let saml = method_check_table(ExternalAuthMethod::Saml);
+    let saml_only = saml
+        .specific
+        .iter()
+        .filter(|r| r.stage == CheckStage::CoreRuntime && row_owner(r.id) == RowOwner::Unhandled);
+    let synthetic = [
+        CheckId::IdTokenSignature,
+        CheckId::AccessTokenAudience,
+        CheckId::UserinfoSubject,
+    ]
+    .map(|id| CheckItem {
+        id,
+        stage: CheckStage::CoreRuntime,
+        suite: ContractSuite::Common,
+        refs: &[],
+    });
+    let mut count = 0;
+    for row in saml_only.chain(&synthetic) {
+        assert_eq!(run(&[*row]), Err(R::EvidenceMissing), "{:?}", row.id);
+        count += 1;
+    }
+    assert_eq!(count, 8);
 }
 
 #[test]
