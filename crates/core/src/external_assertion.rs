@@ -90,6 +90,7 @@
 use core::fmt;
 
 use self::verified_evidence::VerifiedEvidence;
+use crate::external_login::ConnectionActiveVerified;
 
 #[cfg(test)]
 mod assembly_tests;
@@ -229,19 +230,25 @@ impl AuthEvidence {
 
 /// 検証済みの印。crate の外からは作れない（`PLG-11`）。
 ///
-/// 本番で Plugin に渡す経路は `complete_external_login` の照合（`TASK-743`）と Plugin の文脈
-/// （`TASK-738`）で作る。
+/// 本番では、完了の入口（`complete_external_login`）が接続の有効を確かめた印から作る（`PLG-40`）。
+/// Plugin への受け渡しは Plugin の trait（#7788）と Plugin の文脈（`TASK-738`）で決まる。
 #[derive(Debug)]
 pub struct VerificationScope {
     _private: (),
 }
 
 impl VerificationScope {
-    // TODO(TASK-743): complete_external_login が印を渡すまで試験からだけ呼ぶ。
+    /// 接続が有効だと確かめた印がある流れにだけ作る（`PLG-40`）。
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "TASK-743 で印を渡すまで試験からだけ呼ぶ")
+        expect(dead_code, reason = "no production caller until #7788")
     )]
+    pub(crate) fn for_active(_active: &ConnectionActiveVerified<'_>) -> Self {
+        Self { _private: () }
+    }
+
+    /// 試験の準備だけに使う。本番ビルドには無い。
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
         Self { _private: () }
     }
