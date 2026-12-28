@@ -108,14 +108,7 @@ fn assert_nothing_written(change: &LedgerChange) {
     }
 }
 
-/// `ORST-9` の状態遷移（停止・再開・削除）を名指しで追うために残す。下の `AUDB-68` の試験と対象は重なる。
-#[test]
-fn orst9_state_transitions_write_nothing_when_the_append_fails() {
-    for change in state_transitions() {
-        assert_nothing_written(&change);
-    }
-}
-
+/// 本人の状態の遷移（`AUDB-68` の (b)）を含む。「every change kind」は印（`AUDB-70`）を除く。
 #[test]
 fn audb68_every_change_kind_is_ledger_first() {
     for change in changes() {
