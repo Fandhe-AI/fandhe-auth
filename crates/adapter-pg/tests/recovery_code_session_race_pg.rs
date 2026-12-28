@@ -344,7 +344,8 @@ async fn operation_first(pool: &PgPool, n: u8, other: Other) {
     assert!(!authenticates(pool, &prepared.value).await, "{other:?}");
 }
 
-/// 発行が行を押さえた後の実際の操作は、発行の commit を待ってから成立する。
+/// 発行が行を押さえた後の実際の操作は、発行の commit を待つ。失効と値の入れ替えは成立し、復旧の完了は
+/// 再発行が復旧セッションを失効させた後なので拒否される（`LIFE-28`）。
 async fn reissue_first(pool: &PgPool, n: u8, other: Other) {
     let prepared = prepare(pool, n, other).await;
     let p = &prepared.principal;
@@ -378,7 +379,12 @@ async fn reissue_first(pool: &PgPool, n: u8, other: Other) {
     assert!(waited, "{other:?}: the operation waits for the reissue");
     gate.commit().await.expect("commit");
 
-    assert_eq!(operation.await, Ok(()), "{other:?}");
+    let expected = if other == Other::CompleteRecovery {
+        REFUSED
+    } else {
+        Ok(())
+    };
+    assert_eq!(operation.await, expected, "{other:?}");
     assert_eq!(issuing.await.expect("join"), Ok(()), "{other:?}");
     let unused = state(pool, p).await.0;
     match other {
@@ -387,8 +393,8 @@ async fn reissue_first(pool: &PgPool, n: u8, other: Other) {
             assert!(!authenticates(pool, &prepared.value).await);
         }
         Other::CompleteRecovery => {
-            assert_eq!(unused, vec![completed_code(n)]);
-            assert!(!authenticates(pool, &prepared.value).await);
+            assert_eq!(unused, vec![vec![n; 16]]);
+            assert!(authenticates(pool, &prepared.value).await);
         }
         Other::Renew => {
             assert_eq!(unused, vec![vec![n; 16]]);
@@ -427,6 +433,74 @@ async fn a_real_operation_after_the_reissue_waits_for_it() {
     reissue_first(&pool, 21, Other::RevokeAll).await;
     reissue_first(&pool, 22, Other::CompleteRecovery).await;
     reissue_first(&pool, 23, Other::Renew).await;
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 全失効の後に本人の状態を読む（復旧セッションの残り, 通常のセッションの残り）。
+async fn live_sessions(pool: &PgPool, p: &PrincipalId) -> (i64, i64) {
+    sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE s.scope = 'recovery_passkey_registration'), \
+            count(*) FILTER (WHERE s.scope = 'standard') \
+            FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id \
+            WHERE p.principal_id = $1 AND s.revoked_at_ms IS NULL",
+    )
+    .bind(p.as_bytes())
+    .fetch_one(pool)
+    .await
+    .expect("sessions")
+}
+
+/// 全失効と再発行を実際に重ねる。どちらが負けても、片方の操作の一部だけが残らない（`LIFE-28`・`AUDB-2`）。
+/// 操作中のセッションの行を後ろへ置き直し、全失効が行を取る順と `row_id` の順が違う形にする。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn a_whole_revocation_overlapping_the_reissue_leaves_no_half_state() {
+    let (running, pool) = start().await;
+    for n in 0..40u8 {
+        let prepared = prepare(&pool, n + 1, Other::CompleteRecovery).await;
+        let p = prepared.principal.clone();
+        sqlx::query(
+            "UPDATE auth_sessions SET last_active_at_ms = last_active_at_ms + 1 \
+                WHERE scope = 'standard' AND row_id IN \
+                (SELECT session_row_id FROM session_principals WHERE principal_id = $1)",
+        )
+        .bind(p.as_bytes())
+        .execute(&pool)
+        .await
+        .expect("move the acting row");
+        let before = state(&pool, &p).await;
+        assert_eq!(live_sessions(&pool, &p).await, (1, 1));
+
+        let store = PgRecoveryCodeStore::new(pool.clone());
+        let next = reissue(&prepared.current, n + 101);
+        let revoking = operation(&pool, &prepared, n + 1, Other::RevokeAll);
+        let (issued, revoked) = tokio::join!(store.reissue_recovery_codes(next), revoking);
+
+        assert!(
+            matches!(
+                issued,
+                Ok(()) | Err(StoreError::Retryable) | Err(StoreError::Rejected(_))
+            ),
+            "round {n}: {issued:?}"
+        );
+        assert!(
+            matches!(revoked, Ok(()) | Err(StoreError::Retryable)),
+            "round {n}: {revoked:?}"
+        );
+        let after = state(&pool, &p).await;
+        if issued.is_ok() {
+            assert_eq!(after.0, vec![vec![n + 101; 16]], "round {n}: codes");
+        } else {
+            assert_eq!(after, before, "round {n}: codes of a failed reissue");
+        }
+        let expected = match (issued.is_ok(), revoked.is_ok()) {
+            (_, true) => (0, 0),
+            (true, false) => (0, 1),
+            (false, false) => (1, 1),
+        };
+        assert_eq!(live_sessions(&pool, &p).await, expected, "round {n}");
+    }
     pool.close().await;
     running.stop().expect("stops");
 }

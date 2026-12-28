@@ -9,9 +9,10 @@ use fandhe_auth_core::db_contract::{
     CredentialId, InvitationStore, IssuedTokenSet, LedgerActor, LedgerChange, LedgerRecord,
     LedgerSeq, NewAuthCode, NewCredential, NewRecoveryCode, NewRefresh, PkceS256Challenge,
     PresentedRecoveryCode, PresentedRefresh, PresentedReinvitation, PresentedSession, PrincipalId,
-    Recorded, RecoveryCodeId, RecoveryCodeStore, RecoveryCompletion, RecoveryFlowStore,
-    RecoveryStart, RefreshJti, RefreshRotation, RefreshRotationOutcome, ReinvitationRedemption,
-    Rejection, SessionId, SessionScope, SessionStore, StoreError, TokenStore,
+    Recorded, RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore,
+    RecoveryCompletion, RecoveryFlowStore, RecoveryStart, RefreshJti, RefreshRotation,
+    RefreshRotationOutcome, ReinvitationRedemption, Rejection, SessionId, SessionScope,
+    SessionStore, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
 use fandhe_auth_db_tests::contract::recovery_flow;
@@ -21,6 +22,7 @@ use super::MemoryStore;
 use super::contract_tests::{block_on, run_table};
 use super::credential::add_credential;
 use super::digest::sha256_session;
+use super::recovery::ReissueInjection;
 use super::recovery::{RecoveryCompleteInjection, RecoveryStartInjection, code_counts, seed_code};
 use super::redemption::PrincipalRow;
 use super::refresh::{LineageOwner, add_lineage};
@@ -32,8 +34,7 @@ impl recovery_flow::RecoveryFlowSeed for MemoryStore {
         plan: recovery_flow::RecoverySeedPlan,
     ) -> Result<(), StoreError> {
         self.atomically(|s| {
-            s.principals
-                .insert(plan.principal.clone(), PrincipalRow::default());
+            s.principals.entry(plan.principal.clone()).or_default();
             for id in &plan.credentials {
                 add_credential(s, &plan.principal, id)?;
             }
@@ -109,6 +110,10 @@ impl recovery_flow::RecoveryFlowInterruptedStart for MemoryStore {
 
 /// 確認と書き込みは 1 回のロックなので、挟む操作を先に終えてから契約の操作を呼ぶ。
 impl recovery_flow::RecoveryFlowInterleavedStart for MemoryStore {
+    fn holds_before_consume(&self) -> bool {
+        false
+    }
+
     async fn start_recovery_with_interleaved_change<'a>(
         &'a self,
         start: Recorded<RecoveryStart>,
@@ -121,7 +126,7 @@ impl recovery_flow::RecoveryFlowInterleavedStart for MemoryStore {
         })
     }
 
-    /// 確認と消費を分けて止められないので、原子的な操作の直前で止める（操作が先に確定する）。
+    /// 開始は 1 回のロックの不可分の操作で止められないので、操作の後に流す。
     async fn start_recovery_held_before_consume<'a>(
         &'a self,
         start: Recorded<RecoveryStart>,
@@ -131,7 +136,53 @@ impl recovery_flow::RecoveryFlowInterleavedStart for MemoryStore {
         Ok(recovery_flow::HeldStartOutcome {
             start: self.start_recovery(start).await,
             operation: operated,
-            operation_committed_first: true,
+            order: recovery_flow::HeldOrder::Sequential,
+        })
+    }
+}
+
+fn injection(at: recovery_flow::ReissueInjectionPoint) -> ReissueInjection {
+    match at {
+        recovery_flow::ReissueInjectionPoint::AfterRevokeCodes => ReissueInjection::AfterRevoke,
+        recovery_flow::ReissueInjectionPoint::AfterRevokeRecoverySessions => {
+            ReissueInjection::AfterRevokeSessions
+        }
+        recovery_flow::ReissueInjectionPoint::BeforeCommit => ReissueInjection::BeforeCommit,
+    }
+}
+
+/// 確認と書き込みは 1 回のロックなので、確定の直前では止められない。開始を確定させてから操作を流す。
+impl recovery_flow::RecoveryFlowReissueControl for MemoryStore {
+    fn holds_before_commit(&self) -> bool {
+        false
+    }
+
+    async fn reissue_recovery_codes_interrupted(
+        &self,
+        reissue: Recorded<RecoveryCodeReissue>,
+        at: recovery_flow::ReissueInjectionPoint,
+    ) -> Result<(), StoreError> {
+        self.replace_recovery_codes(reissue, Some(injection(at)))
+    }
+
+    async fn revoke_unused_recovery_codes_interrupted(
+        &self,
+        revocation: Recorded<RecoveryCodeRevocation>,
+        at: recovery_flow::ReissueInjectionPoint,
+    ) -> Result<(), StoreError> {
+        self.retire_recovery_codes(revocation, Some(injection(at)))
+    }
+
+    async fn start_recovery_held_before_commit<'a>(
+        &'a self,
+        start: Recorded<RecoveryStart>,
+        operation: InterleavedOperation<'a>,
+    ) -> Result<recovery_flow::HeldStartOutcome, StoreError> {
+        let started = self.start_recovery(start).await;
+        Ok(recovery_flow::HeldStartOutcome {
+            start: started,
+            operation: operation.await,
+            order: recovery_flow::HeldOrder::Sequential,
         })
     }
 }
@@ -491,6 +542,16 @@ fn audb_54_recovery_race() {
 fn life_28_recovery_start_race() {
     let table = recovery_flow::start_race_cases();
     assert_eq!(table.len(), 5);
+    run_table(table);
+}
+
+#[test]
+fn life_28_recovery_reissue_revokes_sessions() {
+    let table = recovery_flow::reissue_revocation_cases();
+    assert_eq!(table.len(), 8);
+    run_table(table);
+    let table = recovery_flow::reissue_held_revocation_cases();
+    assert_eq!(table.len(), 3);
     run_table(table);
 }
 

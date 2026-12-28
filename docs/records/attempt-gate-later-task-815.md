@@ -172,6 +172,10 @@
 
 契約テストの口 `RecoveryFlowInterleavedStart` の `start_recovery_with_interleaved_change` と `start_recovery_held_before_consume` を、試験の部品（`Kind::Contract`）として表に各 1 行足した。表は `main` の取り込みの後で 194 行で、判定待ちの件数は変えない。
 
+## 2026-12-28 の追記（#8132）
+
+契約テストの口 `RecoveryFlowReissueControl` の `start_recovery_held_before_commit` を、試験の部品（`Kind::Contract`）として表に 1 行足した。表は 195 行で、判定待ちの件数は変えない。
+
 ## 追記（2026-12-28。#8151）
 
-上の件数は記録した時点のもので、書き換えない。`db-tests` の保存の口の契約ケースの公開の型を、固定の表に足した: G1 の「契約テストの部品」に `SessionTokenStoreEnvironment::new_records`・`login_again` の 2 行（試験の準備。表は 194 行から 196 行）、G7 に `StoredRecord` の 1 行（読み戻しの結果。21 行から 22 行）。走査の規則と判定待ちの行は変えていない。区分は Claude の読みで、人の確認待ち。
+上の件数は記録した時点のもので、書き換えない。`db-tests` の保存の口の契約ケースの公開の型を、固定の表に足した: G1 の「契約テストの部品」に `SessionTokenStoreEnvironment::new_records`・`login_again` の 2 行（試験の準備。表は 194 行から 196 行）、G7 に `StoredRecord` の 1 行（読み戻しの結果。21 行から 22 行）。走査の規則と判定待ちの行は変えていない。区分は Claude の読みで、人の確認待ち。`main`（#8132）を取り込んだ後の表は 197 行。
