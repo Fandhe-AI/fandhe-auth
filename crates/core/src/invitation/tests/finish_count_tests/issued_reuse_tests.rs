@@ -2,7 +2,7 @@
 //! 役割: 発行の入口が返した値で「発行 → 開始 → 完了 → 再使用」を 1 つの保存先で通し、再使用の成功が 0 件かを数える。
 //! 保存先・認可・検証の口は〔モック〕で、充足や確定の根拠にしない（`ACPT-7`）。
 //! 同時の消費は契約テストが受け持つ（`AUDB-15`。`db-tests` の `contract::invitation` と `contract::consume_once`）。
-//! ここは逐次の再使用だけを見る。期限の境界は `TASK-245` の後続が持つ。
+//! ここは逐次の再使用だけを見る。期限の境界は `issued_expiry_tests` が持つ。
 
 use super::*;
 use crate::auth_config::AuthConfig;
@@ -17,10 +17,18 @@ use crate::ports::fixed::FixedClock;
 use crate::reauth_gate::fake_tests::{FakeSessions, WINDOW, presented};
 
 /// 発行の時刻。開始・完了の時刻より前。
-const ISSUED_AT: i64 = 50;
+pub(super) const ISSUED_AT: i64 = 50;
 
 /// 発行の入口で招待を 100 件作り、返った値で 1 つ目の開始を開く。
 fn issue_all(world: &World) -> Vec<Started> {
+    issue_values(world)
+        .into_iter()
+        .map(|value| world.open(OpenedStart::with_invitation(value)))
+        .collect()
+}
+
+/// 発行の入口で招待を 100 件作り、返った平文の値を返す。
+pub(super) fn issue_values(world: &World) -> Vec<SecretString> {
     let config = AuthConfig::new();
     let lifetime = InvitationLifetime::from_config(&config).expect("lifetime");
     let sessions = FakeSessions::ok(1, 0);
@@ -58,7 +66,7 @@ fn issue_all(world: &World) -> Vec<Started> {
                 &world.rng,
             ))
             .expect("issued");
-            world.open(OpenedStart::with_invitation(issued.into_plaintext()))
+            issued.into_plaintext()
         })
         .collect()
 }
