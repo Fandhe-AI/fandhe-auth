@@ -155,6 +155,18 @@ enum Mode {
     RefusedRemovalMoves,
     /// 拒否した復旧の完了が適用済みの番号を進める。
     RefusedRecoveryMoves,
+    /// 拒否した削除が、済みの番号の行だけを残す。
+    RefusedRemovalLeavesRow,
+    /// 拒否した復旧の完了が、済みの番号の行だけを残す。
+    RefusedRecoveryLeavesRow,
+    /// 削除が、未適用の記録を越えて記録の番号へ飛ぶ。
+    RemovalJumps,
+    /// 復旧の完了が、未適用の記録を越えて記録の番号へ飛ぶ。
+    RecoveryJumps,
+    /// 削除が番号を進めるだけで、passkey を失効させない。
+    RemovalKeepsPasskey,
+    /// 復旧の完了が番号を進めるだけで、旧い passkey を失効させない。
+    RecoveryKeepsPasskey,
     /// 適用済みの番号として台帳の最後の番号を返す（台帳の先行が見えない）。
     AppliedIsLast,
     /// 再適用が連絡先の変更を済みにせず、飛ばしたとも返さない（先行が解消しない）。
@@ -193,12 +205,17 @@ impl State {
 
     /// 通常の操作の記録を適用済みにする。
     fn mark_done(&mut self, records: &[LedgerRecord]) {
+        self.leave_rows(records);
+        self.follow();
+    }
+
+    /// 済みの番号の行だけを足す（適用済みの番号は動かさない）。
+    fn leave_rows(&mut self, records: &[LedgerRecord]) {
         for record in records {
             self.done
                 .entry(record.seq().get())
                 .or_insert(record.writer());
         }
-        self.follow();
     }
 
     /// 成功した通常の操作の後の番号。`removal` は削除か復旧の完了か。
@@ -210,6 +227,14 @@ impl State {
         };
         if !skips {
             self.mark_done(records);
+        }
+        let jumps = match mode {
+            Mode::RemovalJumps => removal,
+            Mode::RecoveryJumps => !removal,
+            _ => false,
+        };
+        if jumps && let Some(last) = records.last() {
+            self.applied = self.applied.max(last.seq().get());
         }
         let none = self.confirmed == 0;
         let confirms = match mode {
@@ -647,9 +672,16 @@ impl RevocationStore for Fake {
             if self.0 == Mode::RefusedRemovalMoves {
                 state.mark_done(&records);
             }
+            if self.0 == Mode::RefusedRemovalLeavesRow {
+                state.leave_rows(&records);
+            }
             return Err(REFUSED);
         };
-        *revoked = true;
+        // 失効済みへの記録なしの削除は拒否する。記録があれば番号を済みにして成功する。
+        if *revoked && records.is_empty() {
+            return Err(REFUSED);
+        }
+        *revoked = self.0 != Mode::RemovalKeepsPasskey;
         state.after_operation(self.0, &records, true);
         Ok(())
     }
@@ -681,9 +713,14 @@ impl RecoveryFlowStore for Fake {
             if self.0 == Mode::RefusedRecoveryMoves {
                 state.mark_done(&records);
             }
+            if self.0 == Mode::RefusedRecoveryLeavesRow {
+                state.leave_rows(&records);
+            }
             return Err(REFUSED);
         }
-        own.values_mut().for_each(|revoked| *revoked = true);
+        if self.0 != Mode::RecoveryKeepsPasskey {
+            own.values_mut().for_each(|revoked| *revoked = true);
+        }
         own.insert(
             completion.credential().credential_id().as_bytes().to_vec(),
             false,
@@ -1025,7 +1062,7 @@ fn backed_operations_pass_correct_forms() {
     for mode in [Mode::Correct, Mode::Gaps, Mode::RefusesUnusualAppend] {
         let report = backed_report(mode);
         report.assert_clean();
-        assert_eq!(report.executed(), 6);
+        assert_eq!(report.executed(), 8);
     }
     let shared = Arc::new(Mutex::new(State::default()));
     for _ in 0..2 {
@@ -1061,6 +1098,30 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         (
             Mode::RefusedRecoveryMoves,
             ["AUDB-68/refused-recovery-keeps-numbers"],
+        ),
+        (
+            Mode::RefusedRemovalLeavesRow,
+            ["AUDB-68/refused-removal-keeps-numbers"],
+        ),
+        (
+            Mode::RefusedRecoveryLeavesRow,
+            ["AUDB-68/refused-recovery-keeps-numbers"],
+        ),
+        (
+            Mode::RemovalJumps,
+            ["AUDB-68/removal-stops-before-unapplied"],
+        ),
+        (
+            Mode::RecoveryJumps,
+            ["AUDB-68/recovery-stops-before-unapplied"],
+        ),
+        (
+            Mode::RemovalKeepsPasskey,
+            ["AUDB-68/removal-advances-applied"],
+        ),
+        (
+            Mode::RecoveryKeepsPasskey,
+            ["AUDB-68/recovery-advances-applied"],
         ),
     ] {
         assert_eq!(failed_ids(&backed_report(mode)), ids, "{mode:?}");

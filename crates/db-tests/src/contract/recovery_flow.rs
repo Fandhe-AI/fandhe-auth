@@ -118,6 +118,7 @@ pub struct RecoverySeedPlan {
 /// 試験の準備専用（仮称）。契約の操作ではない。既定の実装は置かない（HOST-23）。
 /// `other_session` は有効な通常のスコープのセッションとして保存する。
 /// 同じ本人に 2 回目を呼んだときは、前の内容を置き換えずに足す（2 本目の通常のセッションを置くのに使う）。
+/// `ledger_backed` の表を流す場合、入れた passkey は `RevocationStore` の失効からも見えるようにする。
 pub trait RecoveryFlowSeed: Send + Sync {
     /// `plan` の内容を保存する。
     fn seed_recovery_flow(

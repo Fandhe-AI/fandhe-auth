@@ -29,7 +29,7 @@ fn unmatched(confirmed: LedgerSeq) -> LedgerSeqMatch {
 
 /// 確かめる操作を呼び、戻り値が `want` で、読み取りがそれに合うことを確かめる。`Retryable` だけやり直す。
 /// この試験では台帳が動かないので、同じ値で呼び直す。
-async fn expect_confirm<S: LedgerApplicationStore>(
+pub(crate) async fn expect_confirm<S: LedgerApplicationStore>(
     store: &S,
     last: LedgerSeq,
     want: LedgerSeqMatch,

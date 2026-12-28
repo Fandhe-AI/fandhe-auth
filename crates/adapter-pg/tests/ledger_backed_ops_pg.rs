@@ -717,13 +717,15 @@ impl RecoveryFlowSeed for Backed {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn ledger_backed_contract_table_runs() {
-    const DATABASES: [&str; 6] = [
+    const DATABASES: [&str; 8] = [
         "CREATE DATABASE ledger_backed_0",
         "CREATE DATABASE ledger_backed_1",
         "CREATE DATABASE ledger_backed_2",
         "CREATE DATABASE ledger_backed_3",
         "CREATE DATABASE ledger_backed_4",
         "CREATE DATABASE ledger_backed_5",
+        "CREATE DATABASE ledger_backed_6",
+        "CREATE DATABASE ledger_backed_7",
     ];
     let (running, admin) = setup().await;
     let mut pools = Vec::new();
