@@ -42,7 +42,7 @@ const CONTRACT: &str = "契約テストの部品（試験の準備・読み戻�
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 196] = [
+pub const TABLE: [(&str, &str, &str, Kind, &str); 197] = [
     ("core/src/invitation.rs", "VerifiedInvitation", "invitation", Kind::Accessor, VERIFIED),
     ("core/src/db_contract/invitation.rs", "InvitationStore", "find_invitation", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
@@ -207,6 +207,7 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 196] = [
     ("db-tests/src/contract/recovery_code.rs", "RecoveryCodeSeed", "seed_recovery_code", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/recovery_code.rs", "RecoveryCodeDelayedConsume", "consume_recovery_code_after_delay", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/recovery_flow.rs", "RecoveryFlowSeed", "seed_recovery_flow", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/recovery_flow/reissue_revokes.rs", "RecoveryFlowReissueControl", "start_recovery_held_before_commit", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/recovery_flow/start.rs", "RecoveryFlowInterruptedStart", "start_recovery_interrupted", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/recovery_flow/start_race.rs", "RecoveryFlowInterleavedStart", "start_recovery_held_before_consume", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/recovery_flow/start_race.rs", "RecoveryFlowInterleavedStart", "start_recovery_with_interleaved_change", Kind::Contract, CONTRACT),

@@ -35,6 +35,8 @@ impl RecoveryRow {
 pub enum ReissueInjection {
     /// 旧いコードの失効の後。
     AfterRevoke,
+    /// 復旧セッションの失効の後。
+    AfterRevokeSessions,
     /// 新しいコードの保存の後。
     AfterStore,
     /// 記録を書いた後、確定の直前。
@@ -144,6 +146,21 @@ fn retire_unused(state: &mut State, principal: &PrincipalId) -> usize {
     for row in state.recovery.values_mut() {
         if row.unused() && row.principal == *principal {
             row.revoked = true;
+            n += 1;
+        }
+    }
+    n
+}
+
+/// 本人の復旧セッションを全て失効させ、その件数を返す。通常のセッションと別の本人の行は変えない。
+fn end_recovery_sessions(state: &mut State, principal: &PrincipalId, at_ms: i64) -> usize {
+    let mut n = 0;
+    for row in state.sessions.values_mut() {
+        if row.scope == Some(SessionScope::RecoveryPasskeyRegistration)
+            && row.principal.as_ref() == Some(principal)
+            && row.revoked_at_ms.is_none()
+        {
+            row.end(at_ms);
             n += 1;
         }
     }
@@ -326,22 +343,27 @@ impl MemoryStore {
             .map(|r| r.principal.clone()))
     }
 
-    /// 対象が 0 件のときは記録も足さない。
+    /// 未使用のコードと復旧セッションを同じ単位で失効させる。どちらも無いときは記録も足さない。
     pub(super) fn retire_recovery_codes(
         &self,
         revocation: Recorded<RecoveryCodeRevocation>,
+        stop: Option<ReissueInjection>,
     ) -> Result<(), StoreError> {
         let (change, records) = revocation.into_parts();
         check_kinds(&records, &[ChangeKind::Revocation])?;
         self.atomically(|s| {
-            if retire_unused(s, change.principal()) > 0 {
+            let codes = retire_unused(s, change.principal());
+            fail_at(stop, ReissueInjection::AfterRevoke)?;
+            let sessions = end_recovery_sessions(s, change.principal(), change.at_ms());
+            fail_at(stop, ReissueInjection::AfterRevokeSessions)?;
+            if codes > 0 || sessions > 0 {
                 s.changes.push(ChangeEntry {
                     target: Target::RecoveryCodes(change.principal().clone()),
                     kind: ChangeKind::Revocation,
                     at_ms: change.at_ms(),
                 });
             }
-            Ok(())
+            fail_at(stop, ReissueInjection::BeforeCommit)
         })
     }
 
@@ -356,6 +378,8 @@ impl MemoryStore {
             require_acting(s, change.acting_session())?;
             retire_unused(s, change.principal());
             fail_at(stop, ReissueInjection::AfterRevoke)?;
+            end_recovery_sessions(s, change.principal(), change.at_ms());
+            fail_at(stop, ReissueInjection::AfterRevokeSessions)?;
             put_codes(s, change.principal(), change.codes())?;
             fail_at(stop, ReissueInjection::AfterStore)?;
             for kind in kinds {
