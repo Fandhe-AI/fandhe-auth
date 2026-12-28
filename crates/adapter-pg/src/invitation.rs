@@ -235,7 +235,7 @@ const FIND: &str = "SELECT i.consumed, i.expires_at_ms, i.contact IS NOT NULL, \
     WHERE r.principal_id = i.issuer_principal_id AND r.role = 'administrator') \
     AND NOT EXISTS (SELECT 1 FROM public.principal_ledger_states s \
     WHERE sha256(s.principal_id) = sha256(i.issuer_principal_id) \
-    AND s.principal_id = i.issuer_principal_id AND s.state IN ('suspended', 'deleted')) \
+    AND s.principal_id = i.issuer_principal_id AND s.state IS NOT NULL AND s.state <> 'active') \
     FROM invitations i WHERE i.secret_sha256 = $1";
 
 const INSERT_PRINCIPAL: &str = "INSERT INTO principals (principal_id) VALUES ($1)";

@@ -1380,10 +1380,10 @@ async fn refused_issue_leaves_no_issuer_state_row() {
     let (running, pool) = start().await;
 
     let who = PrincipalId::new(b"refused-issuer".to_vec()).expect("principal");
-    let session = SessionId::new("ab".repeat(32)).expect("session");
+    let session = SessionId::new(common::rand_secret()).expect("session");
     let issuance = InvitationIssuance::new(
         ActingSessionCondition::new(AuthenticatedSession::new(session, who), 1_000),
-        PresentedInvitation::new(SecretString::new("cd".repeat(32))).expect("invitation"),
+        PresentedInvitation::new(SecretString::new(common::rand_secret())).expect("invitation"),
         Contact::new("refused@example.com".to_owned()).expect("contact"),
         2_000,
     )

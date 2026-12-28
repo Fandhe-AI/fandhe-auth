@@ -31,7 +31,7 @@ use fandhe_auth_db_tests::contract::session::{SessionRecoveryScopeSeed, SessionV
 use fandhe_auth_db_tests::runner::run_cases;
 use fandhe_auth_secret::SecretString;
 use std::future::{Future, ready};
-use std::hash::{DefaultHasher, Hasher};
+use std::hash::{BuildHasher, DefaultHasher, Hasher, RandomState};
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
@@ -753,7 +753,9 @@ impl SessionStore for Fake {
         let (r, _) = record.into_parts();
         let mut t = self.tables.lock().unwrap();
         t.ids += 1;
-        let id = SecretString::new(format!("fake-{}", t.ids));
+        // 値は実行ごとに変える（SECR-23）。
+        let random = RandomState::new().build_hasher().finish();
+        let id = SecretString::new(format!("{random:016x}-{}", t.ids));
         t.sessions.push(Session {
             hash: SessionValueHash::new(r.value_hash().expose()),
             id,

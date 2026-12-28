@@ -277,6 +277,10 @@ where
         if redeem(store, 41, 1, &value, NOW).await? != refused(Rejection::AlreadyConsumed) {
             return Err("without issuer: not refused".to_owned());
         }
+        // 拒否は招待を変えないので、期限を過ぎれば期限切れになる。
+        if redeem(store, 41, 1, &value, EXPIRES).await? != refused(Rejection::Expired) {
+            return Err("without issuer: not expired".to_owned());
+        }
         nothing_created(store, 41, 1, "without issuer").await
     })
 }
