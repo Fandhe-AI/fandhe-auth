@@ -205,6 +205,13 @@ impl LedgerComparator {
             match application.advance_confirmed_ledger_seq(last).await {
                 Err(_) => return Err(self.unreadable(last, last_at)),
                 Ok(LedgerSeqMatch::Matched) => {
+                    // 一致は適用済みが `last` だったことを示す。前に見た値より小さければ戻っている。
+                    if Some(last) < self.seen_applied {
+                        return Err(LedgerStop {
+                            applied: Some(last),
+                            ..self.stop(LedgerStopReason::DbBehind)
+                        });
+                    }
                     self.unsettled.clear();
                     self.seen_applied = Some(last);
                     self.seen_confirmed = self.seen_confirmed.max(Some(last));

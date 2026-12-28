@@ -865,6 +865,32 @@ fn audb70_applied_below_the_confirmed_number_latches_before_confirming() {
     }
 }
 
+/// 台帳の番号より大きい適用済みを見た後の一致は、適用済みが戻ったことを示すので固定する。
+#[test]
+fn audb70_match_below_a_seen_applied_number_latches() {
+    let w = World::new(Some(10), Some(11));
+    {
+        let mut s = w.state.lock().unwrap();
+        s.confirmed = Some(10);
+        s.in_advance = Some((10, 10));
+    }
+    let mut c = LedgerComparator::new();
+    let LedgerVerdict::Stopped(stop) = c.run(&w) else {
+        panic!("matched after the applied number went back");
+    };
+    assert_eq!((stop.reason, stop.applied), (DbBehind, Some(seq(10))));
+    w.set(Some(11), Some(11));
+    assert_eq!(reason(c.run(&w)), Some(DbBehind));
+
+    // 台帳を読んだ後に追記と適用が進んだだけなら、読み直して一致する。
+    let w = World::new(Some(10), Some(10));
+    w.state.lock().unwrap().after_last = Some((11, 11));
+    assert_eq!(
+        LedgerComparator::new().run(&w),
+        LedgerVerdict::Matched(seq(11))
+    );
+}
+
 /// 確かめる操作が返した確かめた番号も、前に見た値・読み直した台帳・適用済みと比べる。
 #[test]
 fn audb70_confirmed_number_returned_by_confirming_is_checked() {

@@ -99,12 +99,13 @@ p は前に見た値。台帳 L、適用済み A、確かめた番号 C。無し
 | L | C | 台帳が後ろ | `ledger_below_the_confirmed_number_latches`・`confirmed_number_returned_by_confirming_is_checked` |
 | 読み直しの L | A | 台帳が後ろ | `reread_below_the_applied_number_latches` |
 | A | pA | DB が後ろ | `applied_going_back_latches_without_waiting` |
+| 一致が返った `last` | pA（確かめる操作の前の読みを含む） | DB が後ろ | `match_below_a_seen_applied_number_latches` |
 | A | pC・C | DB が後ろ | `applied_below_the_confirmed_number_latches_before_confirming` |
 | C | pC | DB が後ろ | `confirmed_going_back_latches_even_after_reapplying`・`confirmed_number_returned_by_confirming_is_checked` |
 
-固定しないもの: A が L・pL より小さい（処理中の差。猶予で判定）、C が pA・pL・A より小さい（確かめた番号の遅れ）、今回の値が前に見た値より大きい（進み）。確かめる操作の前に読む A が先に読んだ L より大きいのは正常にも起きるので、読み直した L で判定する。
+固定しないもの: A が L・pL より小さい（処理中の差。猶予で判定）、C が pA・pL・A より小さい（確かめた番号の遅れ）、今回の値が前に見た値より大きい（進み）。確かめる操作の前に読む A が先に読んだ L より大きいのは正常にも起きるので、読み直した L で判定する（その A を見た後に `last`＝L で一致が返れば、戻っているので固定する）。
 
-適用済みは確かめる操作の前にも読む（1 回の比較の読みが 1 回増える）。確かめる操作は適用済みを追い付かせるので、後で読むだけでは戻った形が隠れる。この読みと確かめる操作の間に戻った場合は見えないことがある。
+適用済みは確かめる操作の前にも読む（1 回の比較の読みが 1 回増える）。確かめる操作は適用済みを追い付かせるので、後で読むだけでは戻った形が隠れる。この読みの値が `last` 以下のときに、この読みと確かめる操作の間で DB が戻り、確かめる操作が追い付かせて一致した形は見えない。
 
 ### 人の確認待ち（追加）
 
@@ -121,8 +122,9 @@ p は前に見た値。台帳 L、適用済み A、確かめた番号 C。無し
 
 ### 検証（監査の直しの後）
 
-- `cargo fmt --all --check`・clippy（`core`、`--all-targets --locked -D warnings`）・`make check`・`make secret-scan`（指摘 0）は終了コード 0。`cargo test --locked --no-fail-fast -p fandhe-auth-core` は合格 4333・不合格 0・ignored 1。
+- `cargo fmt --all --check`・clippy（`core`、`--all-targets --locked -D warnings`）・`make check`・`make secret-scan`（指摘 0）は終了コード 0。`cargo test --locked --no-fail-fast -p fandhe-auth-core` は合格 4334・不合格 0・ignored 1。
 - 時刻を比較の開始の 1 回にすると、遅い呼び出しの 2 件の試験が不合格になった。判定の時刻を読み直しの後にすると `audb70_slow_applied_read_does_not_expire_a_gap` が不合格になった。
 - 判定と追加の順を逆にすると `audb70_gap_added_by_this_comparison_is_not_judged_by_it` が不合格になった。
 - 指摘 2 件の直し（適用済みの条件・確かめる操作の前の読み・台帳との比較）と返った `confirmed` の確認を 1 つずつ外すと、対応する試験が不合格になった。
+- 一致を返した `last` を前に見た適用済みと比べる条件を外すと、`audb70_match_below_a_seen_applied_number_latches` が不合格になった。
 - `make lint`・`make test` の全体と PostgreSQL の試験（`--ignored`。変えていない）は未実施。
