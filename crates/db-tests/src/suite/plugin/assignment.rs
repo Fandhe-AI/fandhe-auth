@@ -20,7 +20,7 @@ pub(super) struct PluginSuite {
     table: &'static str,
     /// 割り当ての一覧の行。
     rows: &'static [AssignedRow],
-    /// 一覧に無い行のケース。
+    /// この組の行に無いケース。
     extra_cases: &'static [&'static str],
 }
 
@@ -257,6 +257,35 @@ mod tests {
         assert_eq!(row_ids(saml), ids(&[16, 33, 34, 39, 42]));
     }
 
+    /// 見るケースが無い行（充足ではない）が黙って変わらないようにする。
+    #[test]
+    fn plg36_rows_without_a_case_are_fixed() {
+        let empty = |suite: &PluginSuite| -> Vec<&'static str> {
+            suite
+                .rows
+                .iter()
+                .filter(|r| r.cases.is_empty())
+                .map(|r| r.id)
+                .collect()
+        };
+        let [common, oidc] = suites(ExternalAuthMethod::Oidc);
+        assert_eq!(
+            empty(common),
+            [
+                "PLG-2", "PLG-3", "PLG-4", "PLG-5", "PLG-12", "PLG-29", "PLG-32", "PLG-40",
+                "PLG-41", "PLG-42",
+            ]
+        );
+        assert_eq!(empty(oidc), ["PLG-16", "PLG-42"]);
+        let oauth = suites(ExternalAuthMethod::OAuth)[1];
+        assert_eq!(empty(oauth), ["PLG-16", "PLG-42"]);
+        let saml = suites(ExternalAuthMethod::Saml)[1];
+        assert_eq!(
+            empty(saml),
+            ["PLG-16", "PLG-33", "PLG-34", "PLG-39", "PLG-42"]
+        );
+    }
+
     #[test]
     fn plg36_cases_and_rows_refer_to_each_other() {
         let common_ids = case_ids(None);
@@ -294,7 +323,7 @@ mod tests {
         }
     }
 
-    /// 一覧にある行のケースは、例外の欄へ逃がせない。
+    /// この組の行にあるケースは、例外の欄へ逃がせない。
     #[test]
     fn plg36_extra_cases_are_not_listed_rows() {
         for method in METHODS {
