@@ -72,6 +72,10 @@ pub fn revoke_cases<
             run: revoke_then_redeem::<S>,
         },
         Case {
+            id: "HOST-11/revoke-by-another-admin",
+            run: by_another_admin::<S>,
+        },
+        Case {
             id: "HOST-11/revoke-consumed-or-unknown",
             run: consumed_or_unknown::<S>,
         },
@@ -180,6 +184,37 @@ where
             }
         }
         Ok(())
+    })
+}
+
+/// 別の有効な管理者が取り消せる。記録の対象は操作した本人。
+fn by_another_admin<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore
+        + InvitationIssuerChange
+        + InvitationIssueReadBack
+        + InvitationReadBack
+        + SessionStore
+        + SessionValueHashSource,
+{
+    Box::pin(async move {
+        let issuer = prepare_admin(store, principal(57, 1)?).await?;
+        let other = prepare_admin(store, principal(57, 2)?).await?;
+        let (value, identifier) = issue_as(store, &issuer, PrincipalRole::Member).await?;
+        let issuer_before = counts(store, &issuer.who, &value).await?;
+        let other_before = counts(store, &other.who, &value).await?;
+        if store.revoke_invitation(recorded(&other, &identifier)).await != Ok(()) {
+            return Err("revoke: not ok".to_owned());
+        }
+        if counts(store, &other.who, &value).await? != (other_before.0 + 1, other_before.1)
+            || counts(store, &issuer.who, &value).await? != issuer_before
+        {
+            return Err("revoke: record not for the operator".to_owned());
+        }
+        if redeem(store, 57, 1, &value, NOW).await? != refused(Rejection::AlreadyConsumed) {
+            return Err("revoked: not refused uniformly".to_owned());
+        }
+        nothing_created(store, 57, 1, "revoked").await
     })
 }
 

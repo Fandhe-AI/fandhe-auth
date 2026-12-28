@@ -1186,13 +1186,48 @@ async fn issuer_and_revoke_cases_pass_on_reference_impl() {
     }
 
     let report = run_cases("adapter-pg", || Store::new(&pool), &revoke_cases()).await;
-    assert_eq!(report.executed(), 7);
+    assert_eq!(report.executed(), 8);
     let failed: Vec<_> = report
         .outcomes()
         .iter()
         .filter_map(|o| Some((o.id(), o.failure()?)))
         .collect();
     assert!(failed.is_empty(), "{failed:?}");
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 拒否した発行は、発行者の状態の行も残さない（`HOST-11`。#8169）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn refused_issue_leaves_no_issuer_state_row() {
+    use fandhe_auth_core::db_contract::{
+        ActingSessionCondition, AuthenticatedSession, Contact, InvitationHandle,
+        InvitationIssuance, InvitationStore, PresentedInvitation, SessionId,
+    };
+    let (running, pool) = start().await;
+
+    let who = PrincipalId::new(b"refused-issuer".to_vec()).expect("principal");
+    let session = SessionId::new("ab".repeat(32)).expect("session");
+    let issuance = InvitationIssuance::new(
+        ActingSessionCondition::new(AuthenticatedSession::new(session, who), 1_000),
+        PresentedInvitation::new(SecretString::new("cd".repeat(32))).expect("invitation"),
+        Contact::new("refused@example.com".to_owned()).expect("contact"),
+        2_000,
+    )
+    .expect("issuance")
+    .with_handle(InvitationHandle::new("A".repeat(22)).expect("handle"));
+    assert_eq!(
+        PgInvitationStore::new(pool.clone())
+            .issue_invitation(Recorded::new(issuance, ChangeKind::Issuance))
+            .await,
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM principal_ledger_states").await,
+        0
+    );
 
     pool.close().await;
     running.stop().expect("stops");

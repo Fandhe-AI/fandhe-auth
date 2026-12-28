@@ -1,7 +1,7 @@
 //! 発行した本人のケース（`issuer_cases`）と取り消し・一覧のケース（`revoke_cases`）を、試験専用の偽の実装で確かめる（#8169）。
 //!
 //! 陰性対照は、発行者を見ない・停止だけ見る・降格だけ見る・確認と書き込みを分ける・発行者なしを通す・取り消しを消費で見ない・
-//! 消費済みを取り消す・取り消しの記録を落とす・取り消しがセッションの条件を見ない・一覧に取り消し済みを出す実装。
+//! 消費済みを取り消す・自分の招待しか取り消せない・取り消しの記録を落とす・取り消しがセッションの条件を見ない・一覧に取り消し済みを出す実装。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（`ACPT-7`）。
 
 use fandhe_auth_core::db_contract::{
@@ -62,6 +62,8 @@ enum Mode {
     AllowsMissingIssuer,
     RedeemsRevoked,
     RevokesConsumed,
+    /// 発行した本人の招待しか取り消せない。
+    RevokesOnlyOwn,
     DropsRevocationRecord,
     RevokesWithoutCondition,
     ListsRevoked,
@@ -246,6 +248,8 @@ impl Fake {
             .find(|i| {
                 i.handle.as_ref() == Some(revocation.handle())
                     && (consumed_too || !i.consumed)
+                    && (self.mode != Mode::RevokesOnlyOwn
+                        || i.issuer.as_deref() == Some(acting.principal().as_bytes()))
                     && !i.revoked
             })
             .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
@@ -741,6 +745,14 @@ fn revoking_a_consumed_invitation_is_detected() {
     assert!(
         ids.contains(&"HOST-11/revoke-consumed-or-unknown"),
         "{ids:?}"
+    );
+}
+
+#[test]
+fn revoking_only_own_invitations_is_detected() {
+    assert_eq!(
+        failed(Mode::RevokesOnlyOwn),
+        ["HOST-11/revoke-by-another-admin"]
     );
 }
 

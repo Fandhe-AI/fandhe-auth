@@ -1,7 +1,7 @@
 //! `InvitationStore` の PostgreSQL 実装（AUDB-14）。試験専用で、本番の DB 実装ではない。
 //!
 //! 招待の消費・本人の作成・最初の credential の登録・連絡先・role・冪等の記録・記録を 1 トランザクションで書く（AUDB-53）。
-//! 発行は操作中のセッションの条件・招待の行・記録を 1 文で書く（SESS-38）。
+//! 発行は操作中のセッションの条件・招待の行・記録を 1 文で書く（SESS-38）。発行者の状態の行の用意と同じトランザクションで、拒否では残さない（HOST-11）。
 //! 発行と消費は、発行した本人が停止・削除されていない管理者かを行をロックして確かめる（LIFE-10）。
 //! 停止・削除・降格の書き込みは、トリガーで同じトランザクション内に発行者の未消費の招待を取り消し済みにする。招待の値は鍵なしの SHA-256 だけで保存する（SECR-4）。参照実装の合格は組込み先の合格に数えず、
 //! AUDB-14 の確定の範囲を広げない（ACPT-7）。失敗の注入・同時消費の契約テストは `tests/invitation_contract_pg.rs`、変異 M6-1 は同ファイルと db-tests の `tests/mutation/invitation_m6_1.rs`（TASK-592 4/4）。
@@ -646,27 +646,36 @@ impl InvitationStore for PgInvitationStore {
             let role = role.ok_or(StoreError::Unknown)?;
             let handle = handle.ok_or(StoreError::Unknown)?;
             let n = kinds.len();
-            // 状態の行が無いとロックできないので、先に置く。
-            sqlx::query(ENSURE_ISSUER_STATE)
-                .bind(&principal)
-                .execute(&pool)
-                .await
-                .map_err(|e| classify_sqlx(&e))?;
-            sqlx::query_as::<_, (bool, bool, i64)>(ISSUE)
-                .bind(session)
-                .bind(principal)
-                .bind(at_ms)
-                .bind(invitation)
-                .bind(expires_at_ms)
-                .bind(contact)
-                .bind(kinds)
-                .bind(contact_key)
-                .bind(role)
-                .bind(handle)
-                .fetch_one(&pool)
-                .await
-                .map_err(|e| classify_sqlx(&e))
-                .and_then(|row| issue_outcome(row, n))
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            let result = async {
+                // 状態の行が無いとロックできないので、先に置く。拒否では rollback で残さない（HOST-11）。
+                sqlx::query(ENSURE_ISSUER_STATE)
+                    .bind(&principal)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| classify_sqlx(&e))?;
+                sqlx::query_as::<_, (bool, bool, i64)>(ISSUE)
+                    .bind(session)
+                    .bind(&principal)
+                    .bind(at_ms)
+                    .bind(invitation)
+                    .bind(expires_at_ms)
+                    .bind(contact)
+                    .bind(kinds)
+                    .bind(contact_key)
+                    .bind(role)
+                    .bind(handle)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|e| classify_sqlx(&e))
+                    .and_then(|row| issue_outcome(row, n))
+            }
+            .await;
+            if let Err(e) = result {
+                let _ = tx.rollback().await;
+                return Err(e);
+            }
+            tx.commit().await.map_err(|e| classify_sqlx(&e))
         }
     }
     fn revoke_invitation(

@@ -35,3 +35,4 @@
 - `crates/db-tests/tests/recovery_code_reissue_fake.rs` の `Row`・`Session`・`Fake`（`SecretString`・`SessionId` を持つ試験専用の模擬の行と保存先。非公開で `Debug` は実装しない。TASK-236・TASK-610 6/8・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/recovery_flow/start_race.rs` の `Prepared`（非公開。再発行で置く新しいコードの秘密部を `SecretString` で、操作中のセッションを `SessionId` で持ち、旧いコードの秘密部を持つ `RecoveryFlowFixture` を含む。`Debug` は実装しない。値は実行時に作る。TASK-257・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/db-tests/src/contract/ledger_backed.rs` の `Seeded`（非公開。旧いコードの秘密部を `SecretString` で持つ `RecoveryFlowFixture` と passkey の ID を持つ。`Debug` は実装しない。値は実行時に作る。TASK-618 4/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
+- `crates/db-tests/tests/invitation_issuer_fake.rs` の `Session`・`Invitation` と、それらを持つ `Tables`・`Fake`（非公開。`SecretString` を持つ試験専用の模擬の行と保存先。`Debug` は実装しない。発行した本人と取り消しの契約テストの検知力を確かめる試験で使う。#8169・SECR-10・SECR-29・SECR-32。試験専用の入れ物）

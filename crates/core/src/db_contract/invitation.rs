@@ -994,6 +994,7 @@ pub trait InvitationStore: Send + Sync {
     ///   `Recorded` の全記録を 1 つの原子的な操作で行う。読んでから書く 2 往復にしない（AUDB-2・HOST-11・HOST-12）。
     /// - 条件の不成立・未知の識別子・消費済み・取り消し済みは区別せず
     ///   [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) を返し、何も変えない（THRT-25）。
+    /// - 管理者は、ほかの管理者が発行した招待も取り消せる。招待を発行した本人で絞らない（`HOST-11`）。
     /// - 同じ招待の消費（[`Self::redeem_invitation`]）と同時に起きても、成立するのは片方だけ。
     /// - 期限切れの未消費の行は取り消してよい。時刻は `acting.at_ms()` だけを使う（AUDB-16）。
     /// - 記録の種別は `Revocation` で、記録の対象は操作した本人（Claude の案）。`Revocation` が無いか、ほかの種別があれば、
