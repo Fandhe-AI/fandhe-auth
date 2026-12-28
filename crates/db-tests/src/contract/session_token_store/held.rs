@@ -11,7 +11,7 @@ use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 
 use super::cases::NOT_MARKED;
 use super::harness::{Cx, ENVIRONMENT, Outcome, Port, Stop, ensure};
-use super::{KeySlot, SessionTokenStoreEnvironment as Environment, UnconfirmedReason};
+use super::{KeySlot, SessionTokenStoreEnvironment, UnconfirmedReason};
 
 use KeySlot::{First, Second};
 
@@ -20,7 +20,7 @@ const HELD_TIMES: u32 = 4;
 const NOT_ACQUIRED: &str = "setup: acquire did not complete";
 
 /// 別の口の操作を進める。終わらなければ「確かめられない」。
-fn elsewhere<E: Environment, T, F>(
+fn elsewhere<E: SessionTokenStoreEnvironment, T, F>(
     other: &Port<'_, E>,
     fut: impl Future<Output = Result<T, F>>,
     failed: &'static str,
@@ -32,7 +32,7 @@ fn elsewhere<E: Environment, T, F>(
         .map_err(|_| Stop::Failed(failed))
 }
 
-fn stays_marked<E: Environment>(
+fn stays_marked<E: SessionTokenStoreEnvironment>(
     other: &Port<'_, E>,
     observed: u64,
     reason: &'static str,
@@ -43,7 +43,7 @@ fn stays_marked<E: Environment>(
 }
 
 /// 新しい記録と 2 つの口を用意し、保持者がいないときに別の口が応答することを確かめてから流す。
-fn with_ports<E: Environment>(
+fn with_ports<E: SessionTokenStoreEnvironment>(
     cx: &Cx<'_, E>,
     case: impl FnOnce(&Port<'_, E>, &Port<'_, E>) -> Outcome,
 ) -> Outcome {
@@ -55,7 +55,7 @@ fn with_ports<E: Environment>(
     case(&store, &other)
 }
 
-pub(super) fn a_held_mark_is_visible<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+pub(super) fn held_marks_are_visible<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     with_ports(cx, |store, other| {
         let (_guard, held) = store.lock_once(First, NOT_ACQUIRED)?;
         store.mark(First, held, NOT_MARKED)?;
@@ -63,7 +63,7 @@ pub(super) fn a_held_mark_is_visible<E: Environment>(cx: &Cx<'_, E>) -> Outcome 
     })
 }
 
-pub(super) fn a_held_store_is_visible<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+pub(super) fn a_held_store_is_visible<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     with_ports(cx, |store, other| {
         let (_guard, held) = store.lock_once(First, NOT_ACQUIRED)?;
         store.mark(First, held, NOT_MARKED)?;
@@ -84,7 +84,9 @@ pub(super) fn a_held_store_is_visible<E: Environment>(cx: &Cx<'_, E>) -> Outcome
     })
 }
 
-pub(super) fn a_revocation_reaches_the_holder<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+pub(super) fn a_revocation_reaches_the_holder<E: SessionTokenStoreEnvironment>(
+    cx: &Cx<'_, E>,
+) -> Outcome {
     with_ports(cx, |store, other| {
         let (_guard, held) = store.lock_once(First, NOT_ACQUIRED)?;
         store.mark(First, held, NOT_MARKED)?;
@@ -99,7 +101,7 @@ pub(super) fn a_revocation_reaches_the_holder<E: Environment>(cx: &Cx<'_, E>) ->
     })
 }
 
-pub(super) fn a_held_mark_outlives_time<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+pub(super) fn held_marks_outlive_time<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     with_ports(cx, |store, other| {
         let (_guard, held) = store.lock_once(First, NOT_ACQUIRED)?;
         store.mark(First, held, NOT_MARKED)?;

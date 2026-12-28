@@ -397,3 +397,11 @@ fn the_entries_split_the_29_cases_without_duplicates() {
 fn panics(report: &crate::suite::SessionTokenStoreReport) -> bool {
     std::panic::catch_unwind(|| report.assert_clean()).is_err()
 }
+
+/// 0 件の実行は合格にしない（AUDB-6）。
+#[test]
+fn a_report_without_any_case_fails() {
+    let report = crate::suite::empty_report();
+    assert_eq!((report.executed(), report.failed()), (0, 0));
+    assert!(panics(&report));
+}

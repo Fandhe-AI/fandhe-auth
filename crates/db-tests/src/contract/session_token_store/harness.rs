@@ -14,8 +14,8 @@ use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 use fandhe_auth_secret::SecretString;
 
 use super::{
-    EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment as Environment, Task, TimePassage,
-    UnconfirmedReason, Verdict,
+    EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment, Task, TimePassage, UnconfirmedReason,
+    Verdict,
 };
 use crate::contract::plugin::inspect::same;
 
@@ -192,7 +192,7 @@ pub(crate) struct Cx<'a, E> {
     pub(crate) drive: Drive<'a>,
 }
 
-impl<E: Environment> Cx<'_, E> {
+impl<E: SessionTokenStoreEnvironment> Cx<'_, E> {
     /// 有効で印の無い新しい記録を作る。
     pub(super) fn fresh(&self) -> Result<Records<'_, E>, &'static str> {
         let values = Values::new();
@@ -218,13 +218,13 @@ impl<E: Environment> Cx<'_, E> {
     }
 }
 
-pub(super) struct Records<'a, E: Environment> {
+pub(super) struct Records<'a, E: SessionTokenStoreEnvironment> {
     pub(super) cx: &'a Cx<'a, E>,
     records: E::Records,
     pub(super) values: Values,
 }
 
-impl<E: Environment> Records<'_, E> {
+impl<E: SessionTokenStoreEnvironment> Records<'_, E> {
     /// この記録を指す、別のインスタンスの口。
     pub(super) fn open(&self) -> Result<Port<'_, E>, &'static str> {
         let store = self.cx.call(self.cx.env.open(&self.records))?;
@@ -239,16 +239,18 @@ impl<E: Environment> Records<'_, E> {
 }
 
 /// 環境の口が返す排他の印。
-type ExclusionGuard<E> = <<E as Environment>::Store as SessionLock<<E as Environment>::Key>>::Guard;
+type ExclusionGuard<E> = <<E as SessionTokenStoreEnvironment>::Store as SessionLock<
+    <E as SessionTokenStoreEnvironment>::Key,
+>>::Guard;
 
 /// 1 つのインスタンスの口。
-pub(super) struct Port<'a, E: Environment> {
+pub(super) struct Port<'a, E: SessionTokenStoreEnvironment> {
     pub(super) records: &'a Records<'a, E>,
     pub(super) store: E::Store,
     keys: [E::Key; 3],
 }
 
-impl<E: Environment> Port<'_, E> {
+impl<E: SessionTokenStoreEnvironment> Port<'_, E> {
     pub(super) fn key(&self, slot: KeySlot) -> &E::Key {
         let [first, second, absent] = &self.keys;
         match slot {
@@ -399,7 +401,7 @@ impl<E: Environment> Port<'_, E> {
 pub(crate) type Case<E> = fn(&Cx<'_, E>) -> Outcome;
 
 /// ケースを順に流す。
-pub(crate) fn run<E: Environment>(
+pub(crate) fn run<E: SessionTokenStoreEnvironment>(
     cases: &[(&'static str, Case<E>)],
     cx: &Cx<'_, E>,
 ) -> Vec<(&'static str, Verdict)> {

@@ -24,7 +24,7 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::{
 use super::cases::{NOT_MARKED, NOT_STORED};
 use super::harness::{Cx, OTHER, Outcome, Port, Records, SLOW, poll_up_to};
 use super::model::{Model, Record};
-use super::{KeySlot, SessionTokenStoreEnvironment as Environment};
+use super::{KeySlot, SessionTokenStoreEnvironment};
 
 use KeySlot::First;
 
@@ -114,7 +114,12 @@ struct Waiting<'a> {
     fut: Pin<Box<dyn Future<Output = Raw> + 'a>>,
 }
 
-async fn send<E: Environment>(port: &Port<'_, E>, base: u64, call: Call, released: Placed) -> Raw {
+async fn send<E: SessionTokenStoreEnvironment>(
+    port: &Port<'_, E>,
+    base: u64,
+    call: Call,
+    released: Placed,
+) -> Raw {
     let (store, key) = (&port.store, port.key(First));
     let env = port.records.cx.env;
     let at = |observed: u64| base.saturating_add(observed);
@@ -152,7 +157,10 @@ struct RunObservations {
 }
 
 impl RunObservations {
-    fn generation<E: Environment>(&self, port: &Port<'_, E>) -> Result<u64, &'static str> {
+    fn generation<E: SessionTokenStoreEnvironment>(
+        &self,
+        port: &Port<'_, E>,
+    ) -> Result<u64, &'static str> {
         port.since(port.generation(First)?, self.base)
     }
 
@@ -163,7 +171,7 @@ impl RunObservations {
         }
     }
 
-    fn absorb<E: Environment>(
+    fn absorb<E: SessionTokenStoreEnvironment>(
         &mut self,
         port: &Port<'_, E>,
         call: Call,
@@ -194,7 +202,7 @@ impl RunObservations {
         }
     }
 
-    fn apply<E: Environment>(
+    fn apply<E: SessionTokenStoreEnvironment>(
         &mut self,
         ports: Ports<'_, E>,
         port: usize,
@@ -212,7 +220,7 @@ impl RunObservations {
     }
 
     /// 割り込む側の呼び出し。止まっている側を待って終わらなければ、待っている呼び出しを返す。
-    fn apply_overtaking<'a, E: Environment>(
+    fn apply_overtaking<'a, E: SessionTokenStoreEnvironment>(
         &mut self,
         ports: Ports<'a, E>,
         port: usize,
@@ -234,7 +242,7 @@ impl RunObservations {
     }
 
     /// 結果を取り込み、模型があれば照らす。記録は元の口から読み、呼んだ口の世代の読み取りも比べる。
-    fn record<E: Environment>(
+    fn record<E: SessionTokenStoreEnvironment>(
         &mut self,
         ports: Ports<'_, E>,
         port: usize,
@@ -270,7 +278,7 @@ impl RunObservations {
     }
 
     /// 始まりの状態を `port` の呼び出しで作る。
-    fn prepare<E: Environment>(
+    fn prepare<E: SessionTokenStoreEnvironment>(
         ports: Ports<'_, E>,
         port: usize,
         start: Start,
@@ -337,7 +345,7 @@ struct History {
 }
 
 /// 両方の口から記録を読み、済んだ解放をもう一度呼んでも今の印が残ることを見る。
-fn observe<E: Environment>(
+fn observe<E: SessionTokenStoreEnvironment>(
     ports: Ports<'_, E>,
     seen: &mut RunObservations,
     x: Option<Res>,
@@ -369,7 +377,7 @@ fn observe<E: Environment>(
 
 /// X を元の口で `point` 番目の手順の直前（`point` が列の長さなら後）に、止めずに実行する。
 /// 列は `port` の口で呼ぶ。
-fn in_one_step<E: Environment>(
+fn in_one_step<E: SessionTokenStoreEnvironment>(
     records: &Records<'_, E>,
     start: Start,
     x: Call,
@@ -399,7 +407,7 @@ fn in_one_step<E: Environment>(
 }
 
 /// X を元の口で `polls` 回 poll して止め、`ops` を `port` の口で挟む。
-fn one_interleaving<E: Environment>(
+fn one_interleaving<E: SessionTokenStoreEnvironment>(
     root: &Cx<'_, E>,
     start: Start,
     x: Op,
@@ -474,7 +482,7 @@ enum Step {
 }
 
 /// 順に呼んだ結果を模型に通す。`setup` は始まりの状態を作る口、各手はそれぞれの口で呼ぶ。
-fn one_sequence<E: Environment>(
+fn one_sequence<E: SessionTokenStoreEnvironment>(
     root: &Cx<'_, E>,
     start: Start,
     setup: usize,
@@ -526,7 +534,7 @@ fn placed_at(
 
 impl RunObservations {
     /// 始まりの記録で決まる X の引数。
-    fn x_call<E: Environment>(
+    fn x_call<E: SessionTokenStoreEnvironment>(
         &self,
         store: &Port<'_, E>,
         start: Start,
@@ -547,7 +555,7 @@ impl RunObservations {
     }
 
     /// Y の手順の引数は、呼ぶ直前に決める。
-    fn y_call<E: Environment>(
+    fn y_call<E: SessionTokenStoreEnvironment>(
         &self,
         store: &Port<'_, E>,
         op: Op,
@@ -607,7 +615,7 @@ pub(super) struct Runs {
     pub(super) waited: usize,
 }
 
-fn every_interleaving<E: Environment>(
+fn every_interleaving<E: SessionTokenStoreEnvironment>(
     root: &Cx<'_, E>,
     x: Op,
     starts: &[Start],
@@ -642,7 +650,7 @@ fn report_first(at: std::fmt::Arguments<'_>) {
     eprintln!("first failure: {at}");
 }
 
-fn checked<E: Environment>(
+fn checked<E: SessionTokenStoreEnvironment>(
     root: &Cx<'_, E>,
     runs: &mut usize,
     start: Start,
@@ -657,7 +665,9 @@ fn checked<E: Environment>(
 }
 
 /// 元の口だけで順に呼ぶ実行の全部（止める操作 × 始まりの状態 × 列 × X を置く位置）。流した数を返す。
-pub(super) fn every_sequence<E: Environment>(root: &Cx<'_, E>) -> Result<usize, &'static str> {
+pub(super) fn every_sequence<E: SessionTokenStoreEnvironment>(
+    root: &Cx<'_, E>,
+) -> Result<usize, &'static str> {
     let all = sequences(MAX_STEPS);
     let mut runs = 0;
     for (x, starts) in paused_operations() {
@@ -679,7 +689,7 @@ pub(super) fn every_sequence<E: Environment>(root: &Cx<'_, E>) -> Result<usize, 
 ///   2 手以下で両方、3 手は元の口（実行時間のため）。
 /// - 始まりで引数を決めた操作（古い世代・古い番号）は、列が 1 手なら口の割り当ての全部、2 手なら
 ///   「その操作だけ別の口」「交互」「始まりだけ別の口」で流す。
-pub(super) fn every_sequence_across_instances<E: Environment>(
+pub(super) fn every_sequence_across_instances<E: SessionTokenStoreEnvironment>(
     root: &Cx<'_, E>,
 ) -> Result<usize, &'static str> {
     use Start::{Marked, OldGeneration, OldNumber, Revoked, Unmarked};
@@ -731,7 +741,7 @@ pub(super) fn every_sequence_across_instances<E: Environment>(
     Ok(runs)
 }
 
-fn paused<E: Environment>(
+fn paused<E: SessionTokenStoreEnvironment>(
     root: &Cx<'_, E>,
     index: usize,
     steps: usize,
@@ -742,7 +752,9 @@ fn paused<E: Environment>(
 
 /// 3 つの操作の総当たりで比べた組の数。
 #[cfg(test)]
-pub(super) fn every_paused_run<E: Environment>(root: &Cx<'_, E>) -> Result<Runs, &'static str> {
+pub(super) fn every_paused_run<E: SessionTokenStoreEnvironment>(
+    root: &Cx<'_, E>,
+) -> Result<Runs, &'static str> {
     (0..3).try_fold(Runs::default(), |sum, index| {
         let runs = paused(root, index, MAX_STEPS)?;
         Ok(Runs {
@@ -753,26 +765,39 @@ pub(super) fn every_paused_run<E: Environment>(root: &Cx<'_, E>) -> Result<Runs,
 }
 
 /// 止めた解放の総当たりを、列の長さを `steps` までにして流す。
-pub(super) fn paused_release_up_to<E: Environment>(root: &Cx<'_, E>, steps: usize) -> Outcome {
+pub(super) fn paused_release_up_to<E: SessionTokenStoreEnvironment>(
+    root: &Cx<'_, E>,
+    steps: usize,
+) -> Outcome {
     Ok(paused(root, 2, steps).map(drop)?)
 }
 
-pub(super) fn calls_across_instances_match_the_model<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+pub(super) fn calls_across_instances_match_the_model<E: SessionTokenStoreEnvironment>(
+    cx: &Cx<'_, E>,
+) -> Outcome {
     Ok(every_sequence_across_instances(cx).map(drop)?)
 }
 
-pub(super) fn sequential_calls_match_the_model<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+pub(super) fn sequential_calls_match_the_model<E: SessionTokenStoreEnvironment>(
+    cx: &Cx<'_, E>,
+) -> Outcome {
     Ok(every_sequence(cx).map(drop)?)
 }
 
-pub(super) fn a_paused_begin_is_one_step<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+pub(super) fn a_paused_begin_is_one_step<E: SessionTokenStoreEnvironment>(
+    cx: &Cx<'_, E>,
+) -> Outcome {
     Ok(paused(cx, 0, MAX_STEPS).map(drop)?)
 }
 
-pub(super) fn a_paused_store_is_one_step<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+pub(super) fn a_paused_store_is_one_step<E: SessionTokenStoreEnvironment>(
+    cx: &Cx<'_, E>,
+) -> Outcome {
     Ok(paused(cx, 1, MAX_STEPS).map(drop)?)
 }
 
-pub(super) fn a_paused_release_is_one_step<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+pub(super) fn a_paused_release_is_one_step<E: SessionTokenStoreEnvironment>(
+    cx: &Cx<'_, E>,
+) -> Outcome {
     paused_release_up_to(cx, MAX_STEPS)
 }

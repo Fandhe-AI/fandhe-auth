@@ -12,7 +12,7 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::{
 use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 
 use super::harness::{Case, Cx, OTHER, Outcome, Pending, Port, SLOW, ensure, join_all};
-use super::{KeySlot, SessionTokenStoreEnvironment as Environment, held, interleave};
+use super::{KeySlot, SessionTokenStoreEnvironment, held, interleave};
 
 use KeySlot::{Absent, First, Second};
 
@@ -24,7 +24,7 @@ const NOT_ACQUIRED: &str = "setup: acquire did not complete";
 const HELD_TIMES: u32 = 4;
 
 /// 実際の保存先に流すケース。
-pub(crate) fn store_cases<E: Environment>() -> [(&'static str, Case<E>); 26] {
+pub(crate) fn store_cases<E: SessionTokenStoreEnvironment>() -> [(&'static str, Case<E>); 26] {
     [
         ("exclusion", exclusion_is_held_until_the_drop),
         ("begin is unique", only_one_begin_wins),
@@ -52,10 +52,10 @@ pub(crate) fn store_cases<E: Environment>() -> [(&'static str, Case<E>); 26] {
         ),
         ("absent key", a_key_never_written_has_no_record),
         ("unwinding", unwinding_releases_the_exclusion),
-        ("held mark", held::a_held_mark_is_visible),
+        ("held mark", held::held_marks_are_visible),
         ("held store", held::a_held_store_is_visible),
         ("held revoke", held::a_revocation_reaches_the_holder),
-        ("held mark over time", held::a_held_mark_outlives_time),
+        ("held mark over time", held::held_marks_outlive_time),
         (
             "sequential calls",
             interleave::sequential_calls_match_the_model,
@@ -68,7 +68,7 @@ pub(crate) fn store_cases<E: Environment>() -> [(&'static str, Case<E>); 26] {
 }
 
 /// 割り込みの総当たり。poll の回数で進み方が決まる模擬にだけ流せる。
-pub(crate) fn interleaved_cases<E: Environment>() -> [(&'static str, Case<E>); 3] {
+pub(crate) fn interleaved_cases<E: SessionTokenStoreEnvironment>() -> [(&'static str, Case<E>); 3] {
     [
         ("interleaved begin", interleave::a_paused_begin_is_one_step),
         ("interleaved store", interleave::a_paused_store_is_one_step),
@@ -81,7 +81,7 @@ pub(crate) fn interleaved_cases<E: Environment>() -> [(&'static str, Case<E>); 3
 
 /// `waiting` の口の 2 つ目の取得が、`holder` の保持中は待ち、解放の後に新しい世代で完了する。
 /// 応答が遅いだけの実装を通さないように、同じ口が上限の内で応答することを先に確かめる。
-fn excluded<E: Environment>(
+fn excluded<E: SessionTokenStoreEnvironment>(
     holder: &Port<'_, E>,
     waiting: &Port<'_, E>,
     [overlapped, stuck, stale]: [&'static str; 3],
@@ -99,7 +99,7 @@ fn excluded<E: Environment>(
     ensure(seen == holder.snapshot(First)?.0, stale)
 }
 
-fn exclusion_is_held_until_the_drop<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn exclusion_is_held_until_the_drop<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     excluded(
@@ -113,7 +113,9 @@ fn exclusion_is_held_until_the_drop<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
     )
 }
 
-fn the_exclusion_is_shared_between_instances<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn the_exclusion_is_shared_between_instances<E: SessionTokenStoreEnvironment>(
+    cx: &Cx<'_, E>,
+) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     let other = records.open()?;
@@ -130,7 +132,7 @@ fn the_exclusion_is_shared_between_instances<E: Environment>(cx: &Cx<'_, E>) -> 
 
 type Call<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
-fn only_one_begin_wins<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn only_one_begin_wins<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     let observed = store.generation(First)?;
@@ -152,7 +154,7 @@ fn only_one_begin_wins<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
     )
 }
 
-fn begin_judges_in_order<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn begin_judges_in_order<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     let base = store.generation(First)?;
@@ -178,7 +180,7 @@ fn begin_judges_in_order<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
 }
 
 /// 古い（消費済みの）refresh を返すと、再提示で系列が失効する（AUDB-19）。
-fn begin_returns_the_stored_refresh<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn begin_returns_the_stored_refresh<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     let base = store.generation(First)?;
@@ -212,7 +214,7 @@ fn begin_returns_the_stored_refresh<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
     )
 }
 
-fn release_needs_generation_and_number<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn release_needs_generation_and_number<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     let base = store.generation(First)?;
@@ -243,7 +245,7 @@ fn release_needs_generation_and_number<E: Environment>(cx: &Cx<'_, E>) -> Outcom
     Ok(())
 }
 
-fn mark_numbers_are_not_reused<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn mark_numbers_are_not_reused<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     let base = store.generation(First)?;
@@ -272,7 +274,7 @@ fn mark_numbers_are_not_reused<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
     )
 }
 
-fn only_one_store_wins<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn only_one_store_wins<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     let base = store.generation(First)?;
@@ -315,7 +317,7 @@ fn only_one_store_wins<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
     Ok(())
 }
 
-fn a_refused_store_writes_nothing<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn a_refused_store_writes_nothing<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     let base = store.generation(First)?;
@@ -347,7 +349,9 @@ fn a_refused_store_writes_nothing<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
     )
 }
 
-fn generations_are_visible_before_unlock<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn generations_are_visible_before_unlock<E: SessionTokenStoreEnvironment>(
+    cx: &Cx<'_, E>,
+) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     let (guard, held) = store.lock_once(First, NOT_ACQUIRED)?;
@@ -368,7 +372,7 @@ fn generations_are_visible_before_unlock<E: Environment>(cx: &Cx<'_, E>) -> Outc
     )
 }
 
-fn marks_outlive_the_exclusion<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn marks_outlive_the_exclusion<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     let (guard, held) = store.lock_once(First, NOT_ACQUIRED)?;
@@ -383,7 +387,7 @@ fn marks_outlive_the_exclusion<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
 }
 
 /// 両方の key を 1 回ずつ保存し、別の refresh を持たせてから見る。
-fn begin_is_per_key<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn begin_is_per_key<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     let base = store.generation(First)?;
@@ -405,7 +409,7 @@ fn begin_is_per_key<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
 }
 
 /// 印の番号は key ごとなので、両方の key で世代と番号が同じになりうる。
-fn release_is_per_key<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn release_is_per_key<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     let base = store.generation(First)?;
@@ -422,7 +426,7 @@ fn release_is_per_key<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
     Ok(())
 }
 
-fn store_is_per_key<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn store_is_per_key<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     let base = store.generation(First)?;
@@ -442,7 +446,7 @@ fn store_is_per_key<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
     )
 }
 
-fn generation_is_per_key<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn generation_is_per_key<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     let base = store.generation(First)?;
@@ -470,7 +474,7 @@ fn generation_is_per_key<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
 }
 
 /// 印は時間の経過で解けない（共有キャッシュの期限つきの印を落とす）。
-fn marks_outlive_time<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn marks_outlive_time<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     let base = store.generation(First)?;
@@ -479,7 +483,7 @@ fn marks_outlive_time<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
     store.unresolved(First, base, "the passage of time cleared the mark")
 }
 
-fn marks_are_shared_between_instances<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn marks_are_shared_between_instances<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     let other = records.open()?;
@@ -488,7 +492,9 @@ fn marks_are_shared_between_instances<E: Environment>(cx: &Cx<'_, E>) -> Outcome
     other.unresolved(First, base, "another instance did not see the mark")
 }
 
-fn generations_are_shared_between_instances<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn generations_are_shared_between_instances<E: SessionTokenStoreEnvironment>(
+    cx: &Cx<'_, E>,
+) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     let other = records.open()?;
@@ -500,7 +506,7 @@ fn generations_are_shared_between_instances<E: Environment>(cx: &Cx<'_, E>) -> O
     )
 }
 
-fn a_key_never_written_has_no_record<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn a_key_never_written_has_no_record<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     ensure(
@@ -517,7 +523,7 @@ fn a_key_never_written_has_no_record<E: Environment>(cx: &Cx<'_, E>) -> Outcome 
     )
 }
 
-fn unwinding_releases_the_exclusion<E: Environment>(cx: &Cx<'_, E>) -> Outcome {
+fn unwinding_releases_the_exclusion<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
     let (guard, held) = store.lock_once(First, NOT_ACQUIRED)?;

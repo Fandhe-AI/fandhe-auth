@@ -188,6 +188,17 @@ fn shown(report: SessionTokenStoreReport) -> SessionTokenStoreReport {
     report
 }
 
+/// 0 件の扱いの試験にだけ使う、ケースを流していない報告。
+#[cfg(test)]
+pub(crate) fn empty_report() -> SessionTokenStoreReport {
+    SessionTokenStoreReport {
+        implementation: "none",
+        outcomes: Vec::new(),
+        declared: Vec::new(),
+        not_run: &[],
+    }
+}
+
 /// 26 件の報告を、表示せずに作る。
 pub(crate) fn store_report<E: SessionTokenStoreEnvironment>(
     implementation: &'static str,

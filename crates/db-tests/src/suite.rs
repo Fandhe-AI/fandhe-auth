@@ -267,7 +267,7 @@ pub use session_token_store::{
     session_token_store_interleaved_report, session_token_store_report,
 };
 #[cfg(test)]
-pub(crate) use session_token_store::{interleaved_report, store_report};
+pub(crate) use session_token_store::{empty_report, interleaved_report, store_report};
 
 contracts! {
     listed [
