@@ -109,6 +109,8 @@ enum Mode {
     ReapplyMarkDisablesConnections,
     /// 印の操作が全接続を無効にする。
     MarkOpDisablesConnections,
+    /// 印の操作が、未適用の番号の初回の適用でだけ全接続を無効にする。
+    MarkOpDisablesOnFirstApply,
     /// 印だけの並びで、適用済みの番号を並びの最後の番号に置き換える。
     ReapplyOldMarksGoBack,
 }
@@ -293,6 +295,7 @@ impl LedgerApplicationStore for Fake {
         }
         let seq = mark.seq().get();
         let mut state = self.state();
+        let fresh = !state.done.contains_key(&seq);
         let stored = *state.done.entry(seq).or_insert(mark.writer());
         if stored != mark.writer() && self.0 != Mode::MarkIgnoresWriter {
             return Err(StoreError::Unknown);
@@ -300,7 +303,9 @@ impl LedgerApplicationStore for Fake {
         if self.0 == Mode::MarkAdvancesToMax {
             state.applied = state.applied.max(seq);
         }
-        if self.0 == Mode::MarkOpDisablesConnections {
+        if self.0 == Mode::MarkOpDisablesConnections
+            || (self.0 == Mode::MarkOpDisablesOnFirstApply && fresh)
+        {
             state.disable_all();
         }
         state.follow();
@@ -579,6 +584,10 @@ fn broken_reapplications_fail_the_aimed_case() {
         ),
         (
             Mode::MarkOpDisablesConnections,
+            "AUDB-70/reapply-marks-changes-nothing",
+        ),
+        (
+            Mode::MarkOpDisablesOnFirstApply,
             "AUDB-70/reapply-marks-changes-nothing",
         ),
         (

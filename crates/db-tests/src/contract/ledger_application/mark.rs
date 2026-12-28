@@ -282,7 +282,7 @@ pub(super) fn reapply_takes_marks<S: TombstoneLedger + LedgerApplicationStore>(
     })
 }
 
-/// AUDB-70: 印の再適用は、繰り返しでも古い並びでも、接続の状態と適用済みの番号を戻さない。
+/// AUDB-70: 印の適用と再適用は接続の状態を変えず、繰り返しでも古い並びでも適用済みの番号を戻さない。
 ///
 /// 接続の状態は、無効化と再有効化の並びを渡し直して、返る一覧で読む。
 pub(super) fn reapply_changes_nothing<S: TombstoneLedger + LedgerApplicationStore>(
@@ -312,14 +312,22 @@ pub(super) fn reapply_changes_nothing<S: TombstoneLedger + LedgerApplicationStor
         let history: Vec<LedgerRecord> = seed.iter().chain(&marks).cloned().collect();
 
         let calls = [
-            (after, older, "first mark"),
+            (after, older, "one mark"),
             (after, &marks[..], "marks"),
             (after, &marks[..], "marks again"),
             (after, older, "older mark"),
             (base, &history[..], "from the base"),
         ];
-        let mut reached = after;
-        let mut went_back = 0;
+        // 未適用の印の初回の適用（再適用より前に行う）。
+        try_mark(store, first)
+            .await
+            .map_err(|_| "unapplied mark: refused".to_owned())?;
+        let mut reached = applied(store).await?;
+        let mut went_back = usize::from(reached < after);
+        let state = reapply(store, base, &seed, "after the first apply").await?;
+        expect_applied(store, &state, &seed, "after the first apply").await?;
+        expect_lists(&state, &seed, &seed, "after the first apply")?;
+
         for (from, records, ctx) in calls {
             let report = reapply(store, from, records, ctx).await?;
             expect_applied(store, &report, records, ctx).await?;

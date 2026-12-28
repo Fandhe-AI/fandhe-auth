@@ -66,8 +66,8 @@
 試験だけを足した。参照実装と本体の型は変えていない。
 
 - `tombstone_ledger::cases` の `AUDB-70/mark-seq-increases`: 印と本人の停止が混ざる追記で、番号が毎回前より大きく、actor ごと読み返せること。欠番は許す。
-- `ledger_application::cases` の `AUDB-70/reapply-marks-changes-nothing`: 印だけの並び・同じ並びの 2 回目・古い並び・手前からの並びを再適用し、接続の一覧が変わらず、適用済みの番号が減る件数が 0 件であること。最後に適用済みの印を `apply_ledger_mark` でもう 1 回渡す。
-- `crates/db-tests/tests/ledger_fake.rs`: 壊した形を 5 つ足し、狙ったケースで不合格になることを確かめる。
+- `ledger_application::cases` の `AUDB-70/reapply-marks-changes-nothing`: 先に未適用の印 1 件を `apply_ledger_mark` で適用し、続けて印だけの並び・同じ並びの 2 回目・古い並び・手前からの並びを再適用して、接続の一覧が変わらず、適用済みの番号が減る件数が 0 件であること。最後に適用済みの印を `apply_ledger_mark` でもう 1 回渡す。
+- `crates/db-tests/tests/ledger_fake.rs`: 壊した形を 6 つ足し、狙ったケースで不合格になることを確かめる。
 - `ledger_application_pg` の `audb70_reapplying_marks_changes_no_target`: 本人・資格情報・署名鍵・接続の状態の行を印の前後で比べ、対称差が 0 件であること。通知・登録などの表は行数だけを見る。状態を変える記録を陽性対照にする。
 
 見ない範囲: 契約テストは trait から読める接続の状態と番号だけを見る。本人・資格情報・鍵の状態は PostgreSQL の試験だけが見る。並行の適用と再適用は見ない（#1563）。
@@ -76,12 +76,13 @@
 
 `--ignored` の 2 本は Docker が要り CI では流れない。手元で `--test-threads=2` で流し、`ledger_application_pg` は 17 件、`ledger_contract_pg` は 1 件が通った。並列の既定値では容器の起動の失敗（`StartFailed`）が 6 件出た。
 
+2026-12-28 に手元で流した結果: `make lint`・`make test`（7599 件合格・不合格 0・`#[ignore]` 390 件）・`make check`・`make secret-scan` は終了コード 0。`api-diff` は道具（`cargo-public-api`）が無く未実施。版は上げていない（公開の型と関数の署名は変えていない）。
+
+レビューの指摘で、未適用の印の初回の適用の後も接続の状態を確かめる形にした。直した後は `make lint`・`make check`・`cargo test -p fandhe-auth-db-tests`・`ledger_contract_pg`（`--ignored`）を流して通った。`make test` の全体は流し直していない。
+
 ### 人の確認待ち
 
 - ケースの ID・関数名・偽の実装の名前。
-
-
-2026-12-28 に手元で流した結果: `make lint`・`make test`（7599 件合格・不合格 0・`#[ignore]` 390 件）・`make check`・`make secret-scan` は終了コード 0。`api-diff` は道具（`cargo-public-api`）が無く未実施。版は上げていない（公開の型と関数の署名は変えていない）。
 
 ### 残り
 
