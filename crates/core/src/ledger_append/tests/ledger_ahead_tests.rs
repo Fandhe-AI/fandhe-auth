@@ -5,12 +5,6 @@
 
 use super::*;
 
-/// 復旧コードの秘密部を実行時に作る（固定値を置かない。`SECR-23`）。
-fn runtime_secret() -> SecretString {
-    let value = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), "recovery-code");
-    SecretString::new(format!("{value:016x}"))
-}
-
 const FAILURES: [StoreError; 3] = [
     StoreError::Retryable,
     StoreError::Unknown,

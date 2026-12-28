@@ -15,9 +15,9 @@ use fandhe_auth_secret::SecretString;
 use super::finish_tests::{OpenedStart, STATE_EXP, block_on, principal, runtime_value};
 use super::{allow, run};
 use crate::db_contract::{
-    ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PrincipalId, Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption,
-    Rejection, StoreError, WebauthnStateId,
+    ChangeKind, CredentialId, InvitationIssuance, InvitationRedemption, InvitationStore,
+    PresentedInvitation, PrincipalId, Recorded, RegistrationAttempt, RegistrationReplay,
+    ReinvitationRedemption, Rejection, StoreError, WebauthnStateId,
 };
 use crate::invitation::binding::RegistrationStateUse;
 use crate::invitation::finish::{
@@ -49,6 +49,7 @@ const INVITE_EXP: i64 = 4_000;
 
 struct Invitation {
     value: SecretString,
+    expires_at_ms: i64,
     consumed: bool,
 }
 
@@ -137,6 +138,7 @@ impl SharedStore {
         );
         rows.invitations.push(Invitation {
             value,
+            expires_at_ms: INVITE_EXP,
             consumed: false,
         });
     }
@@ -178,7 +180,7 @@ impl SharedStore {
             // 招待の行は減らないので `index` は有効なまま。未消費は再確認しない。
             rows = self.rows.lock().unwrap();
         }
-        if now_ms >= INVITE_EXP {
+        if now_ms >= rows.invitations[index].expires_at_ms {
             return Err(StoreError::Rejected(Rejection::Expired));
         }
         let first = input.first_credential();
@@ -217,8 +219,25 @@ impl SharedStore {
             } else {
                 InviteUseState::Unused
             };
-            InviteRecord::Found(InviteRecordView::new(INVITE_EXP, state))
+            InviteRecord::Found(InviteRecordView::new(i.expires_at_ms, state))
         })
+    }
+
+    /// 発行の値と期限で未使用の行を足す。操作中のセッションの条件と連絡先の重複は見ない。
+    fn issue(&self, issuance: Recorded<InvitationIssuance>) -> Result<(), StoreError> {
+        let (input, records) = issuance.into_parts();
+        let value = input.invitation().secret().expose();
+        let mut rows = self.rows.lock().unwrap();
+        if rows.invitations.iter().any(|i| i.value.expose() == value) {
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        }
+        rows.invitations.push(Invitation {
+            value: SecretString::new(value),
+            expires_at_ms: input.expires_at_ms(),
+            consumed: false,
+        });
+        rows.kinds.extend(records.iter().map(|r| r.kind()));
+        Ok(())
     }
 
     /// state・招待・credential・結び付けの全一致だけを返す。
@@ -239,6 +258,13 @@ impl SharedStore {
 
 #[cfg(test)]
 impl InvitationStore for SharedStore {
+    fn issue_invitation(
+        &self,
+        issuance: Recorded<InvitationIssuance>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(self.issue(issuance))
+    }
+
     fn redeem_invitation(
         &self,
         redemption: Recorded<InvitationRedemption>,
@@ -670,3 +696,6 @@ fn store_that_reads_then_writes_is_detected_by_the_race() {
     assert_eq!(tally.distinct_principals, 16);
     assert_ne!(tally, Tally::each(1));
 }
+
+#[cfg(test)]
+mod issued_reuse_tests;
