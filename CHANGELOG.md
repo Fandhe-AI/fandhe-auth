@@ -9,7 +9,7 @@
 
 ### Added
 
-- **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::ledger_application::cases` に、追記の後に DB の更新をしないと台帳が先行し、再適用で解消することのケースを 1 件足した（`TASK-617` 5/8・`AUDB-68`・`ORST-10`・`LIB-12`。名前は仮称で人の確認待ち）。
+- **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::ledger_application::cases` に、追記の後に DB の更新をしないと台帳が先行し、再適用で解消することのケース `AUDB-68/ledger-ahead-resolves` を足して 10 件にした（`TASK-617` 5/8・`AUDB-68`・`ORST-10`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 適用済みの番号は追記だけで進めない。再適用は、台帳の最後の記録まで適用済みの番号を進め、どの種類も黙って残さない。
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::tombstone_ledger::cases` に `AUDB-70/mark-seq-increases` を足して 5 件に、`contract::ledger_application::cases` に `AUDB-70/reapply-marks-changes-nothing` を足して 9 件にした（`TASK-618` 3/8・`AUDB-70`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 印の追記で番号を増やさない実装、印を actor なしで保存する実装、印の適用や再適用で接続の状態を変える・適用済みの番号を戻す実装は不合格になる。
