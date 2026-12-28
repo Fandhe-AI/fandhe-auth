@@ -114,6 +114,7 @@ DB の側に番号を 2 つ持つ（`AUDB-70`）。適用済みの番号は DB �
 - `cargo semver-checks -p <crate> --baseline-rev cf0cc6d3b3bc01d1481547166dd50e9a2aed5274 --release-type minor`（0.52.0）を流した。版を上げる前は `core`・`db-tests`・`adapter-pg`（head はコミット前の作業ツリー）、版を上げた後は `secret`・`client`・`plugin-oidc`・`core`（中身は `b39307443cdf77e8f4e0a584a322cc984a2efb61` のコードと同じ）。
 - `core` は `trait_method_added`（上の 2 操作）の 1 件（上げる前後とも）。ほかの crate は 0 件。
 - レビューの指摘で `advance_confirmed_ledger_seq` の戻り値を `LedgerSeqMatch` に変えた後、同じ baseline で `core` を流し直した。`trait_method_added`（上の 2 操作）の 1 件だけ（中身はこの変更のコミット前の作業ツリー）。ほかの crate は流し直していない。
+- 2026-12-28 に、コミット済みのコードと現在の base で流し直した（上の 2 項の baseline と作業ツリーの結果に代わる、今の比較）。base `8520950faa396b95881d6b56e5bcf51660035fcc`、head `2b3ae03a7ec8c01c8809503ce39d72cd091ef21e`（作業ツリーの差分なし。これより後のコミットはこの記録だけを変える）。同じ指定（0.52.0）で `core`・`db-tests`・`adapter-pg`・`secret`・`client`・`plugin-oidc` を流した。`core` は `trait_method_added` の 1 件（`LedgerApplicationStore::confirmed_ledger_seq` と `advance_confirmed_ledger_seq`）だけで、`CHANGELOG.md` の「破壊的変更」「移行」に対応する。ほかの 5 crate は 0 件。`LedgerSeqMatch` と契約テストのケースの追加は検査の項目に出ない。
 - `make api-diff` は道具（`cargo-public-api`）が無く未実施。版を上げた後の合格は互換を示さない。
 
 ### 残り
