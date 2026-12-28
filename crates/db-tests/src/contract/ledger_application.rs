@@ -55,6 +55,10 @@ pub fn cases<S: TombstoneLedger + LedgerApplicationStore>() -> Vec<Case<S>> {
             id: "AUDB-70/reapply-takes-marks",
             run: mark::reapply_takes_marks::<S>,
         },
+        Case {
+            id: "AUDB-70/reapply-marks-changes-nothing",
+            run: mark::reapply_changes_nothing::<S>,
+        },
         // 番号が止まった状態で終わるので、表の最後に置く。
         Case {
             id: "ORST-13/automatic-actor-not-applied",

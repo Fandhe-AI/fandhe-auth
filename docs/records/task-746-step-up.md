@@ -294,3 +294,30 @@ spec の本文・PoC のコードは逐語で写さず、ID と仮称で引く�
 - 使い方の文書の扱い: 未記入
 - 結果の扱い（`make test` の失敗を含む）: 未記入
 - 残りの扱い: 未記入
+
+## 追記: 検証済みの根拠の認証の時刻（#7170）
+
+2026-12-28。上の 3/6 と 6/6 の「残り」は記録した時点の文で、書き換えない。対象は `PLG-39`（検討中のまま）。名前は仮称で人の確認待ち。公開 API は増やしていない。
+
+- core: 根拠の型に `EvidenceAuthTime`（`Unknown`・`AtUnixMs`）を足した。`OidcEvidence::new` は ID トークンの `auth_time`（秒）を受ける。欠落・負・ミリ秒で表せない値は不明で、丸めない。OAuth 2.0 と SAML の根拠は欄を持たず不明。
+- core: `VerifiedAuthTime` は、本番では照合の印（`EvidenceMatched`）から `from_matched` で取る形だけにした。`VerificationScope` と任意の数値を受ける `new` はなくし、試験だけの `for_test` にした。印が出るのは今は OIDC だけ。
+- core: 時刻を持つ型の `Debug` は値を出さない。
+- plugin-oidc: `iat`・`nbf` の段で、署名を検証したペイロードの `auth_time` を読み、`IssuedAtVerified` に持たせる。無ければ不明。あるのに整数でない値（文字列・小数・指数・真偽値・`null` など）・負・ミリ秒で表せない値は、ID トークンごと `Claim` で拒否する（〔提案〕）。
+  - 理由: 任意の claim の `nbf` の扱いに揃えた。壊れた claim を黙って不明にするより受理が狭い。どちらでも再認証は通らない。
+  - 影響: 小数の `auth_time` を返す IdP は、再認証でないログインも通らない。扱いは人の確認待ち。
+- 足していないもの: 時刻の許容・丸め・期限・未来の判定（#7171。`D-2026-12-19-15` の (3)(a)）。
+
+受け渡しは未結線: plugin-oidc の読んだ値を core の `OidcEvidence` に載せる trait はまだ無い（#7788 の受け入れ条件に足した）。このため「根拠に載せる」は、型と読み取りがそろった所までで、実行時の経路は無い。
+
+わざと誤らせた実装（一時的。戻して `cmp` で一致を確認）:
+
+| 誤り | 結果 |
+| --- | --- |
+| 欠落を 0 にする（core・plugin-oidc） | 試験が落ちた |
+| 秒をミリ秒にしない・あふれを丸める（core） | 試験が落ちた |
+| 範囲の検査を外す・型の誤りを 0 にする（plugin-oidc） | 試験が落ちた |
+| 照合の外で `VerifiedAuthTime` を作る（構造体リテラル・`for_test`）、検証の段の外で `IssuedAtVerified` を作る | コンパイルできない |
+
+上の型は crate の外に出ないので、`compile_fail` の doc テストは足していない（外からは理由を問わず失敗し、確かめにならない）。合格は〔モック〕の範囲で、`PLG-39` の充足や確定を意味しない（`ACPT-7`・CG-2）。
+
+検査: `make lint`・`make check` の中身 16 種・`make secret-scan`・`make secret-expose` は終了コード 0。`cargo test`（core・plugin-oidc・minimal-host）は成功 4811・失敗 0。この後に足したのは、走査の語の一覧（`external_strength_scan.rs`）の 1 語とこの行だけで、その走査の試験は流し直して通った。
