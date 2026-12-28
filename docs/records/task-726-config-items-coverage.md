@@ -49,6 +49,7 @@
 | `status_probe_interval` が写しの有効期間より長い | `status_snapshot_max_age`・`TooShort` |
 | `max_partition` が F より長い | `change_feed_retention`・`TooShort` |
 | `logout_receiver_clock_skew` が期限の半分より長い | `logout_token_lifetime`・`TooShort` |
+| `outbound_timeout` を `outbox_lease` 以上に延ばす（2026-12-28。#8153） | `outbox_lease`・`TooShort` |
 
 検査がある行（V）のうち、次の 3 行は負の試験を作れない。
 
@@ -60,7 +61,7 @@
 追記（`TASK-618` 2/8）: 欄 `ledger_mark_interval`（A13）の境界は 1 ms・1 分。
 
 追記（2026-12-28。#8153。上の文と表は書き換えない）: 欄 `outbound_timeout`（M8）の境界は 1 ms・30 秒。`outbox_lease` の下側は
-「`outbound_timeout` より長い（C17。ちょうども拒否）」になった（上の表の 1 ms は足す前）。
+「`outbound_timeout` と 2 秒の長い方より長い（C17。ちょうども拒否）」になった（上の表の 1 ms は足す前。2 秒の側は利用者の確認待ち）。
 
 ## 3. 一覧の行の分類
 

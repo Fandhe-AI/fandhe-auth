@@ -211,6 +211,20 @@ fn outbound_timeout_must_be_shorter_than_the_outbox_lease() {
     assert_rejected(&default, "outbox_lease", ConfigErrorKind::TooShort);
 }
 
+/// 打ち切り時間を 2 秒より短くしても、貸出は通知の送出の 2 秒より長くする（二重の送出を防ぐ。利用者の確認待ち）。
+#[test]
+fn outbox_lease_is_longer_than_the_notice_timeout() {
+    let with = |lease| {
+        complete()
+            .with_outbound_timeout(secs(1))
+            .with_outbox_lease(lease)
+    };
+    for lease in [secs(1) + MS * 500, secs(2), secs(2) + MS - NS] {
+        assert_rejected(&with(lease), "outbox_lease", ConfigErrorKind::TooShort);
+    }
+    assert_accepted(&with(secs(2) + MS));
+}
+
 /// HOST-20・SECR-23: 誤りは項目名と種類だけで、設定の値を出さない。
 #[test]
 fn error_does_not_carry_the_value() {

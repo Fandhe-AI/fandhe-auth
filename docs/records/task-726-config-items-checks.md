@@ -42,6 +42,8 @@ C16（`SESS-25`）は登録の値が要るので、`client_registry` の `load_r
 - `client_assertion_max_lifetime` の上限は設定値だけを見る。assertion の実行時の検査は `TASK-307`（#3377）で、`validate` の `Ok` は `OCL-25` の受理 0 件の期待を保証しない。この設定値を実行時に必ず使う検査は #3377。
 - 試験は `tests/auth_config_validate.rs` と `external_login/flow_ttl_tests.rs`。
 
+2026-12-28 の追記（#8153）: `outbox_lease` の数値の下限は置かないままだが、関係式（C17）で、`outbound_timeout` と通知の 2 秒の長い方以下を拒否する（利用者の確認待ち）。
+
 ## 12.2 既に検査がある（数値を重ねて置かない）
 
 | 表 | 検査の場所 | 拒否の試験（関数名） | `validate` から届くか |
@@ -211,6 +213,8 @@ git grep -nE '^\s*(pub(\([a-z]+\))? )?const [A-Z0-9_]+: *(Duration|u8|u16|u32|u6
     - `outbox_lease` の長短（0・未設定・表せない値だけを拒否）
     - `status_probe_interval` は写しの有効期間との関係式だけ
     - `api_key_default_lifetime` は既定が境界でなく、最小の単位の増加は受理される（拒否は `api_key_max_lifetime` を超える側）
+
+2026-12-28 の追記（#8153。上の 6 は書き換えない）: `outbox_lease` の短い側は、C17 で拒否する値がある（利用者の確認待ち）。
 
 ### 13.5 限界と残り
 

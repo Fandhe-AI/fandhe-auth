@@ -149,6 +149,9 @@ impl HostPlugin {
 
     /// コードを交換して応答を検証する。接続の取り違えは何も送らずに拒否する。
     ///
+    /// `http` は 1 つだけなので、JWKS の取得の打ち切りは口の実装の側で分ける
+    /// （[`OutboundHttp`] の義務 3）。
+    ///
     /// # Errors
     /// 通信か検証に失敗したとき。
     pub async fn complete<H: OutboundHttp>(

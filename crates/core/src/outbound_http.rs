@@ -43,8 +43,9 @@ pub use allowlist::{OutboundAllowlist, OutboundAllowlistError};
 pub use connection::ConnectionOutbound;
 pub use resolution::check_plugin_resolution;
 
-/// 失効の通知の送出と公開鍵（JWKS）の取得の打ち切り時間（2 秒。固定。`D-2026-12-28-4`）。名前は仮称で人の確認待ち。
+/// 失効の通知の送出と公開鍵（JWKS）の取得の打ち切り時間（2 秒。固定）。名前は仮称で人の確認待ち。
 ///
+/// 根拠: 公開鍵の取得は `D-2026-12-28-4` の (3)(b)、失効の通知は `D-2026-12-28-2` の (3)(e)。
 /// この 2 つには [`AuthConfig::outbound_timeout`](crate::auth_config::AuthConfig::outbound_timeout) を当てない。
 /// 設定をこの値より短くしても、この値のままにしている（仮置き。未決で人の確認待ち）。
 pub const NOTICE_AND_JWKS_TIMEOUT: Duration = Duration::from_secs(2);
@@ -280,7 +281,10 @@ impl std::error::Error for OutboundError {}
 ///    本体は渡さないので、組込み先が実装に持たせないと効かない:
 ///    - 失効の通知の送出と公開鍵（JWKS）の取得: [`NOTICE_AND_JWKS_TIMEOUT`]。
 ///    - ほかの外向き通信: [`AuthConfig::outbound_timeout`](crate::auth_config::AuthConfig::outbound_timeout)。
+///      SAML のメタデータもこちら（既定 10 秒。Claude の読み。人の確認待ち）。値は検査を通った
+///      [`ValidConfig::config`](crate::auth_config::ValidConfig::config) から取る。
 ///    - 打ち切り時間は実装が持つので、JWKS の取得に渡す口と、コード交換などに渡す口は別に作る。
+///      口を 1 つしか渡せないときは、実装が要求の宛先を見て、接続の `jwks_uri` 宛を 2 秒で打ち切る。
 /// 4. Plugin に渡す口は接続ごとの許可リストで絞る（`HOST-7` の (4)・`HOST-8`。型は [`OutboundAllowlist`]、絞った口は [`ConnectionOutbound`]）。
 /// 5. Plugin に渡す口は、許可リストとは独立に、ループバック・リンクローカル・私設のアドレス・
 ///    クラウドのメタデータの宛先へ送らない（`HOST-8` の原文はここまで。(4) は書き手の追加の提案）。

@@ -9,8 +9,8 @@
 
 ### Added
 
-- **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に、外向き通信 1 回の打ち切り時間の欄 `outbound_timeout`（既定 10 秒・上限 30 秒・0 は拒否。`with_outbound_timeout`。名前は仮称で人の確認待ち）と、固定の定数 `outbound_http::NOTICE_AND_JWKS_TIMEOUT`（2 秒。失効の通知の送出と公開鍵の取得）を足した（`TASK-401` の追記・#8153・`HOST-7`・`HOST-17`・`D-2026-12-28-2`・`D-2026-12-28-4`）。`validate` は、`outbox_lease` が打ち切り時間以下の設定を拒否する。本体はタイマーを持たない。
-  移行: `outbox_lease` は `outbound_timeout` より長くする（既定のままなら 10 秒以下は拒否される。延ばすか、打ち切り時間を短くする）。`outbound_timeout()` を `OutboundHttp` の実装へ渡す（渡さないと効かない）。失効の通知の送出と公開鍵の取得に使う口には、この値を当てず `NOTICE_AND_JWKS_TIMEOUT` を持たせる。
+- **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に、外向き通信 1 回の打ち切り時間の欄 `outbound_timeout`（既定 10 秒・上限 30 秒・0 は拒否。`with_outbound_timeout`。名前は仮称で人の確認待ち）と、固定の定数 `outbound_http::NOTICE_AND_JWKS_TIMEOUT`（2 秒。失効の通知の送出と公開鍵の取得）を足した（`TASK-401` の追記・#8153・`HOST-7`・`HOST-17`・`D-2026-12-28-2`・`D-2026-12-28-4`）。`validate` は、`outbox_lease` が打ち切り時間と 2 秒の長い方以下の設定を拒否する（2 秒の側は利用者の確認待ち）。本体はタイマーを持たない。
+  移行: `outbox_lease` は `outbound_timeout` と 2 秒の長い方より長くする（既定のままなら 10 秒以下は拒否される。延ばすか、打ち切り時間を短くする）。検査を通った `ValidConfig::config()` の `outbound_timeout()` を `OutboundHttp` の実装へ渡す（渡さないと効かない）。失効の通知の送出と公開鍵の取得に使う口には、この値を当てず `NOTICE_AND_JWKS_TIMEOUT` を持たせる（口を 1 つしか渡せないときは、接続の `jwks_uri` 宛を 2 秒で打ち切る）。
 - **破壊的変更**: `fandhe-auth-db-tests` の外部ログイン Plugin の契約テストは、流す組を方式の割り当て表から決め、割り当てた組・ケースが結果に無ければ `PluginReport::assert_clean` が失敗する。`PluginReport::missing` と、登録する記述子と本体の版に照らす `PluginReport::assert_clean_for` を足した（`TASK-743` 8/10・`PLG-36`・`PLG-44`。名前は仮称で人の確認待ち）。
   移行: 登録の前の確認は `assert_clean_for(登録する記述子, 登録先と決めた本体の版)` に替える。本体の版に `report.core_version()` を渡さない。
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::ledger_application::cases` に、追記の後に DB の更新をしないと台帳が先行し、再適用で解消することのケース `AUDB-68/ledger-ahead-resolves` を足して 10 件にした（`TASK-617` 5/8・`AUDB-68`・`ORST-10`・`LIB-12`。名前は仮称で人の確認待ち）。
