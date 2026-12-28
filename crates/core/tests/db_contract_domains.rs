@@ -614,7 +614,7 @@ impl LedgerApplicationStore for Unit {
     fn advance_confirmed_ledger_seq(
         &self,
         _: LedgerSeq,
-    ) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+    ) -> impl std::future::Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
     fn apply_ledger_mark(

@@ -12,8 +12,8 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     CredentialId, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerWriterId, NewLedgerEntry, PrincipalId,
-    SigningKeyId, StoreError, TombstoneLedger,
+    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerWriterId, NewLedgerEntry,
+    PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
@@ -1088,21 +1088,30 @@ async fn audb70_reapplying_marks_changes_no_target() {
 
 const CONFIRMED: &str = "SELECT confirmed_seq FROM ledger_application_state WHERE state_id = 1";
 
-/// 台帳の最後の番号を読んで確かめる操作を呼ぶ。戻り値は列の値。
+/// 確かめる操作の結果に対する、操作の後の列の値（0 は未確認）。
+fn column_after(got: LedgerSeqMatch, last: LedgerSeq) -> i64 {
+    match got {
+        LedgerSeqMatch::Matched => last.get(),
+        LedgerSeqMatch::Unmatched { confirmed } => confirmed.map_or(0, LedgerSeq::get),
+    }
+}
+
+/// 台帳の最後の番号を読んで確かめる操作を呼ぶ。戻り値は今回一致したかと列の値。
 async fn confirm_last(
     env: &Env,
     ledger: &PgTombstoneLedger,
     store: &PgLedgerApplicationStore,
-) -> i64 {
+) -> (bool, i64) {
     let last = ledger.last_ledger_seq().await.expect("last").expect("seq");
     let got = store
         .advance_confirmed_ledger_seq(last)
         .await
         .expect("confirm");
     let column = number(&env.admin, CONFIRMED).await;
-    assert_eq!(got.map_or(0, LedgerSeq::get), column);
-    assert_eq!(store.confirmed_ledger_seq().await.expect("read"), got);
-    column
+    assert_eq!(column_after(got, last), column);
+    let read = store.confirmed_ledger_seq().await.expect("read");
+    assert_eq!(read.map_or(0, LedgerSeq::get), column);
+    (got == LedgerSeqMatch::Matched, column)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1118,13 +1127,13 @@ async fn audb70_the_number_is_confirmed_only_when_it_matches_the_ledger() {
     assert_eq!(store.confirmed_ledger_seq().await.expect("read"), None);
     let change = LedgerChange::automatic_mark();
     append_by(&ledger, change, LedgerActor::AutomaticMark).await;
-    assert_eq!(confirm_last(&env, &ledger, &store).await, 0);
+    assert_eq!(confirm_last(&env, &ledger, &store).await, (false, 0));
     replay(&ledger, &store, 100).await;
-    assert_eq!(confirm_last(&env, &ledger, &store).await, 1);
+    assert_eq!(confirm_last(&env, &ledger, &store).await, (true, 1));
 
     let suspend = LedgerChange::principal_suspension(principal());
     append_by(&ledger, suspend, LedgerActor::Principal(principal())).await;
-    assert_eq!(confirm_last(&env, &ledger, &store).await, 1);
+    assert_eq!(confirm_last(&env, &ledger, &store).await, (false, 1));
 
     // 適用した番号の記録だけがあり、適用済みの番号が手前に残る形は、確かめる操作が追い付かせる。
     exec(
@@ -1133,7 +1142,7 @@ async fn audb70_the_number_is_confirmed_only_when_it_matches_the_ledger() {
     )
     .await;
     assert_eq!(applied(&store).await, 1);
-    assert_eq!(confirm_last(&env, &ledger, &store).await, 2);
+    assert_eq!(confirm_last(&env, &ledger, &store).await, (true, 2));
     assert_eq!(applied(&store).await, 2);
 }
 
@@ -1176,7 +1185,7 @@ async fn audb70_marks_and_confirmations_in_parallel_keep_the_bound() {
             store.advance_confirmed_ledger_seq(last)
         );
         applied_result.expect("mark");
-        let got = confirm_result.expect("confirm").map_or(0, LedgerSeq::get);
+        let got = column_after(confirm_result.expect("confirm"), last);
         assert!(got >= confirmed, "the confirmed seq went back");
         assert!(got <= applied(&store).await);
         confirmed = got;
@@ -1187,6 +1196,6 @@ async fn audb70_marks_and_confirmations_in_parallel_keep_the_bound() {
             .advance_confirmed_ledger_seq(last)
             .await
             .expect("confirm"),
-        Some(last)
+        LedgerSeqMatch::Matched
     );
 }

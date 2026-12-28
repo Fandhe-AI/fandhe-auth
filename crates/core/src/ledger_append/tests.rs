@@ -7,11 +7,12 @@ use super::*;
 use crate::auth_config::AuthConfig;
 use crate::db_contract::{
     AgentRegistrationRevocation, AuthenticatedSession, ChangeRecord, CredentialName,
-    LeasedOutboxNotice, LedgerEntryKind, LedgerOperatorId, LedgerSeq, OutboxEntryId,
-    OutboxSenderId, PresentedSession, PrincipalHandle, PrincipalId, PrincipalRevocation,
-    PrincipalSessionSummary, PrincipalSessionsRevocation, RecoveryCodeId, RecoveryStart,
-    SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
-    SessionRecord, SessionRevocation, SessionScopeAssignment, SigningKeyId,
+    LeasedOutboxNotice, LedgerEntryKind, LedgerOperatorId, LedgerSeq, LedgerSeqMatch,
+    OutboxEntryId, OutboxSenderId, PresentedSession, PrincipalHandle, PrincipalId,
+    PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation, RecoveryCodeId,
+    RecoveryStart, SessionAuthentication, SessionId, SessionOriginRevocation,
+    SessionReauthentication, SessionRecord, SessionRevocation, SessionScopeAssignment,
+    SigningKeyId,
 };
 use crate::db_contract::{LedgerApplicationStore, LedgerReapplyBatch, LedgerReapplyReport};
 use crate::external_login::ConnectionId;
@@ -914,7 +915,7 @@ impl LedgerApplicationStore for Marks {
     fn advance_confirmed_ledger_seq(
         &self,
         _: LedgerSeq,
-    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+    ) -> impl Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }
 }

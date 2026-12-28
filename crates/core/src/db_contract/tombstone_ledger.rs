@@ -28,6 +28,21 @@ impl LedgerSeq {
     }
 }
 
+/// [`LedgerApplicationStore::advance_confirmed_ledger_seq`] の今回の呼び出しの結果（名前は仮称）。
+///
+/// 確かめた番号の大小や等しさは、過去の一致と区別できない。今回一致したかはこの型だけで判定する。
+#[must_use = "Unmatched means the ledger number was not confirmed this time"]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LedgerSeqMatch {
+    /// 適用済みの番号が渡した番号と等しく、確かめた番号も渡した番号になった。
+    Matched,
+    /// 今回は確かめられていない。`confirmed` は操作の後の確かめた番号（未確認は `None`）。
+    Unmatched {
+        /// 過去に一致した番号。渡した番号と等しくても、今回の一致ではない。
+        confirmed: Option<LedgerSeq>,
+    },
+}
+
 /// 台帳の記録の種類（列挙子の名前は仮称）。
 ///
 /// 種類は後から足す（`non_exhaustive`）ので、網羅の `match` は外から書けない。
@@ -511,7 +526,7 @@ pub trait TombstoneLedger: Send + Sync {
 ///     fn confirmed_ledger_seq(&self) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
 ///         ready(Err(StoreError::Unknown))
 ///     }
-///     fn advance_confirmed_ledger_seq(&self, _: LedgerSeq) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+///     fn advance_confirmed_ledger_seq(&self, _: LedgerSeq) -> impl Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
 ///         ready(Err(StoreError::Unknown))
 ///     }
 /// }
@@ -622,14 +637,17 @@ pub trait LedgerApplicationStore: Send + Sync {
     ///   適用済みの番号を渡さない（常に一致し、比較にならない）。
     /// - 1 つのトランザクションで、番号の行をロックし、適用済みの番号を続けて済んでいる所まで進め
     ///   （未適用の記録も欠番も越えない）、`last` と等しければ確かめた番号を進める。
-    /// - 戻り値: 操作の後の確かめた番号。一致しないとき（どちらが先でも）は変えずに `Ok`。減らさない。
-    ///   台帳の最後の番号より小さい値が返れば差がある。
+    /// - 戻り値: 今回、適用済みの番号が `last` と等しければ、確かめた番号が前から `last` でも
+    ///   [`LedgerSeqMatch::Matched`]。違えば（どちらが先でも）確かめた番号を変えずに
+    ///   [`LedgerSeqMatch::Unmatched`]。確かめた番号は減らさない。
+    /// - `Unmatched` は差の向きを示さず、`last` を読んだ後に適用が進んだだけでも返る。呼び出し元は確かめた
+    ///   と扱わず、台帳の最後の番号と適用済みの番号を読み直して照合する。`confirmed` は一致の判定に使わない。
     /// - エラー: `Err` は確かめたと扱わない。成否不明の後は読み直す（`AUDB-28`）。
     /// - 差を見つけた後の判定と固定の順序は呼び出し元の義務（`ORST-13`・`ORST-21`）。TODO(#1560)
     fn advance_confirmed_ledger_seq(
         &self,
         last: LedgerSeq,
-    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send;
+    ) -> impl Future<Output = Result<LedgerSeqMatch, StoreError>> + Send;
 }
 
 #[cfg(test)]

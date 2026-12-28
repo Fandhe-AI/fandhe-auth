@@ -20,7 +20,7 @@ use std::fmt;
 
 use fandhe_auth_core::db_contract::{
     LedgerApplicationStore, LedgerEntryKind, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord,
-    LedgerSeq, LedgerTarget, StoreError,
+    LedgerSeq, LedgerSeqMatch, LedgerTarget, StoreError,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use sqlx::{PgConnection, PgPool};
@@ -448,10 +448,15 @@ impl LedgerApplicationStore for PgLedgerApplicationStore {
     async fn advance_confirmed_ledger_seq(
         &self,
         last: LedgerSeq,
-    ) -> Result<Option<LedgerSeq>, StoreError> {
+    ) -> Result<LedgerSeqMatch, StoreError> {
         let mut tx = self.pool.begin().await.map_err(|e| classify_sqlx(&e))?;
         begin_ledger_backed(&mut tx).await?;
         advance_applied(&mut tx).await?;
+        // 行はロック済み。更新の件数は 2 回目の一致で 0 になるので、一致の判定に使わない。
+        let applied: i64 = sqlx::query_scalar(APPLIED_SEQ)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?;
         sqlx::query(CONFIRM)
             .bind(last.get())
             .execute(&mut *tx)
@@ -462,7 +467,13 @@ impl LedgerApplicationStore for PgLedgerApplicationStore {
             .await
             .map_err(|e| classify_sqlx(&e))?;
         tx.commit().await.map_err(|e| classify_sqlx(&e))?;
-        seq_from(seq)
+        if applied == last.get() {
+            Ok(LedgerSeqMatch::Matched)
+        } else {
+            Ok(LedgerSeqMatch::Unmatched {
+                confirmed: seq_from(seq)?,
+            })
+        }
     }
 
     /// 1 つのトランザクションで適用する。誤りは全体を巻き戻し、中で再試行しない。

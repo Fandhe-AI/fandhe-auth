@@ -7,7 +7,7 @@
 
 use fandhe_auth_core::db_contract::{
     LedgerApplicationStore, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq,
-    NewLedgerEntry, StoreError, TombstoneLedger,
+    LedgerSeqMatch, NewLedgerEntry, StoreError, TombstoneLedger,
 };
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -89,7 +89,7 @@ impl<L: Send + Sync, A: LedgerApplicationStore> LedgerApplicationStore for Ledge
     fn advance_confirmed_ledger_seq(
         &self,
         last: LedgerSeq,
-    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+    ) -> impl Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
         self.application.advance_confirmed_ledger_seq(last)
     }
 }

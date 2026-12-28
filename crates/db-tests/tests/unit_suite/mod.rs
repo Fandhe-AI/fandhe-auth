@@ -670,7 +670,7 @@ impl fandhe_auth_core::db_contract::LedgerApplicationStore for Unit {
     fn advance_confirmed_ledger_seq(
         &self,
         _: fandhe_auth_core::db_contract::LedgerSeq,
-    ) -> impl Future<Output = Result<Option<fandhe_auth_core::db_contract::LedgerSeq>, StoreError>> + Send
+    ) -> impl Future<Output = Result<fandhe_auth_core::db_contract::LedgerSeqMatch, StoreError>> + Send
     {
         std::future::ready(Err(StoreError::Unknown))
     }

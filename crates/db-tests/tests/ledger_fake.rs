@@ -4,8 +4,8 @@
 
 use fandhe_auth_core::db_contract::{
     LedgerActor, LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerTarget, LedgerWriterId, NewLedgerEntry,
-    StoreError, TombstoneLedger,
+    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget, LedgerWriterId,
+    NewLedgerEntry, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
@@ -121,6 +121,8 @@ enum Mode {
     ConfirmAtOrBelowApplied,
     /// 古い番号で確かめた番号を戻す。
     ConfirmGoesBack,
+    /// 確かめた番号が渡された番号と等しければ、一致と返す（過去の一致を今回の一致にする）。
+    MatchedByConfirmed,
     /// 適用済みの番号を確かめた番号として返す。
     ConfirmedIsApplied,
     /// 印の適用で確かめた番号も進める。
@@ -347,12 +349,14 @@ impl LedgerApplicationStore for Fake {
     async fn advance_confirmed_ledger_seq(
         &self,
         last: LedgerSeq,
-    ) -> Result<Option<LedgerSeq>, StoreError> {
+    ) -> Result<LedgerSeqMatch, StoreError> {
         YieldOnce(false).await;
         let last = last.get();
         let mut state = self.state();
         if self.0 == Mode::ConfirmNoop {
-            return Ok(state.confirmed_as(self.0));
+            return Ok(LedgerSeqMatch::Unmatched {
+                confirmed: state.confirmed_as(self.0),
+            });
         }
         state.follow();
         let advance = match self.0 {
@@ -364,7 +368,19 @@ impl LedgerApplicationStore for Fake {
         if advance {
             state.confirmed = last;
         }
-        Ok(state.confirmed_as(self.0))
+        let matched = match self.0 {
+            Mode::ConfirmTakesAnyNumber => true,
+            Mode::ConfirmAtOrBelowApplied => last <= state.applied,
+            Mode::MatchedByConfirmed => last == state.confirmed,
+            _ => last == state.applied,
+        };
+        Ok(if matched {
+            LedgerSeqMatch::Matched
+        } else {
+            LedgerSeqMatch::Unmatched {
+                confirmed: state.confirmed_as(self.0),
+            }
+        })
     }
 
     async fn reapply_ledger_records(
@@ -576,7 +592,7 @@ fn audb70_pair_passes_the_mark_to_the_application_store() {
     assert_eq!(block_on(pair.confirmed_ledger_seq()), Ok(None));
     let one = LedgerSeq::new(1);
     let confirmed = block_on(pair.advance_confirmed_ledger_seq(one.expect("seq")));
-    assert_eq!(confirmed, Ok(one));
+    assert_eq!(confirmed, Ok(LedgerSeqMatch::Matched));
     assert_eq!(block_on(pair.confirmed_ledger_seq()), Ok(one));
 }
 
@@ -667,6 +683,10 @@ fn broken_reapplications_fail_the_aimed_case() {
             "AUDB-70/confirm-refuses-difference",
         ),
         (Mode::ConfirmGoesBack, "AUDB-70/confirm-when-equal"),
+        (
+            Mode::MatchedByConfirmed,
+            "AUDB-70/confirm-refuses-difference",
+        ),
         (Mode::ConfirmedIsApplied, "AUDB-70/apply-keeps-confirmed"),
         (Mode::MarkConfirms, "AUDB-70/apply-keeps-confirmed"),
         (Mode::ReapplyConfirms, "AUDB-70/apply-keeps-confirmed"),

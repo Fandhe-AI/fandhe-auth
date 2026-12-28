@@ -9,10 +9,10 @@
 
 ### Added
 
-- **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerApplicationStore` に、台帳の番号と一致したと最後に確かめた番号を読む `confirmed_ledger_seq` と、適用済みの番号が渡した番号と等しいときだけ進める `advance_confirmed_ledger_seq` を必須の操作として足した（既定の実装は無い。`TASK-618` 4/8・`AUDB-70`・`ORST-21`。名前は仮称で人の確認待ち）。PostgreSQL の参照実装（`fandhe-auth-adapter-pg`。試験専用）は `ledger_application_state` に列 `confirmed_seq` と制約を足した。
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerApplicationStore` に、台帳の番号と一致したと最後に確かめた番号を読む `confirmed_ledger_seq` と、適用済みの番号が渡した番号と等しいときだけ進める `advance_confirmed_ledger_seq`（戻り値は今回一致したかを表す `LedgerSeqMatch`）を必須の操作として足した（既定の実装は無い。`TASK-618` 4/8・`AUDB-70`・`ORST-21`。名前は仮称で人の確認待ち）。PostgreSQL の参照実装（`fandhe-auth-adapter-pg`。試験専用）は `ledger_application_state` に列 `confirmed_seq` と制約を足した。
   移行: この trait を実装する型は 2 つの操作を足す。表の定義は初期化の SQL だけで、既存の表は変えない。既存の表に列を足すときの初期値は 0（未確認）にし、適用済みの番号を写さない。
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::ledger_application::cases` に、確かめた番号のケース 3 件を足して 12 件にした（`TASK-618` 4/8・`AUDB-70`・`LIB-12`。名前は仮称で人の確認待ち）。
-  移行: 適用済みの番号が渡した番号と違うのに進める・戻す、適用や再適用で確かめた番号を進める、適用済みの番号を確かめた番号として返す実装は不合格になる。
+  移行: 適用済みの番号が渡した番号と違うのに進める・戻す、適用や再適用で確かめた番号を進める、適用済みの番号を確かめた番号として返す、過去に確かめた番号と等しいだけで今回一致したと返す実装は不合格になる。
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::tombstone_ledger::cases` に `AUDB-70/mark-seq-increases` を足して 5 件に、`contract::ledger_application::cases` に `AUDB-70/reapply-marks-changes-nothing` を足して 9 件にした（`TASK-618` 3/8・`AUDB-70`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 印の追記で番号を増やさない実装、印を actor なしで保存する実装、印の適用や再適用で接続の状態を変える・適用済みの番号を戻す実装は不合格になる。
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に、台帳の印を追記する周期の欄 `ledger_mark_interval`（既定 1 分。1 分を超える値と 0 は拒否。`with_ledger_mark_interval`）を足した（`TASK-618` 2/8・`AUDB-70`）。本体は周期を回さない。

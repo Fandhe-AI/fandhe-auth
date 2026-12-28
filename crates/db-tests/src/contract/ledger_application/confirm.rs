@@ -8,7 +8,8 @@ use super::{RETRIES, applied, connection, expect_applied, reapply};
 use crate::contract::tombstone_ledger::tag;
 use crate::runner::CaseFuture;
 use fandhe_auth_core::db_contract::{
-    CredentialId, LedgerApplicationStore, LedgerChange, LedgerSeq, StoreError, TombstoneLedger,
+    CredentialId, LedgerApplicationStore, LedgerChange, LedgerSeq, LedgerSeqMatch, StoreError,
+    TombstoneLedger,
 };
 
 async fn confirmed<S: LedgerApplicationStore>(store: &S) -> Result<Option<LedgerSeq>, String> {
@@ -18,11 +19,17 @@ async fn confirmed<S: LedgerApplicationStore>(store: &S) -> Result<Option<Ledger
         .map_err(|_| "confirmed seq: read failed".to_owned())
 }
 
-/// 確かめる操作を呼び、戻り値と読み取りがどちらも `want` であることを確かめる。`Retryable` だけやり直す。
+fn unmatched(confirmed: LedgerSeq) -> LedgerSeqMatch {
+    LedgerSeqMatch::Unmatched {
+        confirmed: Some(confirmed),
+    }
+}
+
+/// 確かめる操作を呼び、戻り値が `want` で、読み取りがそれに合うことを確かめる。`Retryable` だけやり直す。
 async fn expect_confirm<S: LedgerApplicationStore>(
     store: &S,
     last: LedgerSeq,
-    want: Option<LedgerSeq>,
+    want: LedgerSeqMatch,
     ctx: &str,
 ) -> Result<(), String> {
     let mut result = Err(StoreError::Retryable);
@@ -33,8 +40,12 @@ async fn expect_confirm<S: LedgerApplicationStore>(
         }
     }
     let got = result.map_err(|_| format!("{ctx}: confirm failed"))?;
-    if got != want || confirmed(store).await? != want {
-        return Err(format!("{ctx}: unexpected confirmed seq"));
+    let stored = match want {
+        LedgerSeqMatch::Matched => Some(last),
+        LedgerSeqMatch::Unmatched { confirmed } => confirmed,
+    };
+    if got != want || confirmed(store).await? != stored {
+        return Err(format!("{ctx}: unexpected confirm result"));
     }
     Ok(())
 }
@@ -55,11 +66,11 @@ async fn confirm_tail<S: TombstoneLedger + LedgerApplicationStore>(
     appended(store, after, [LedgerChange::automatic_mark()]).await?;
     drain(store).await?;
     let last = ledger_last(store).await?;
-    expect_confirm(store, last, Some(last), "tail").await?;
+    expect_confirm(store, last, LedgerSeqMatch::Matched, "tail").await?;
     Ok(last)
 }
 
-/// AUDB-70: 一致すれば進み、2 回目も古い番号でも変わらない。
+/// AUDB-70: 一致すれば進み、2 回目も一致。古い番号は一致とせず、何も変えない。
 pub(super) fn when_equal<S: TombstoneLedger + LedgerApplicationStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let older = confirm_tail(store).await?;
@@ -67,8 +78,8 @@ pub(super) fn when_equal<S: TombstoneLedger + LedgerApplicationStore>(store: &S)
         if last <= older {
             return Err("the confirmed seq did not advance".to_owned());
         }
-        expect_confirm(store, last, Some(last), "again").await?;
-        expect_confirm(store, older, Some(last), "older number").await
+        expect_confirm(store, last, LedgerSeqMatch::Matched, "again").await?;
+        expect_confirm(store, older, unmatched(last), "older number").await
     })
 }
 
@@ -77,7 +88,7 @@ pub(super) fn refuses_difference<S: TombstoneLedger + LedgerApplicationStore>(
     store: &S,
 ) -> CaseFuture<'_> {
     Box::pin(async move {
-        let base = Some(confirm_tail(store).await?);
+        let base = confirm_tail(store).await?;
         let after = applied(store).await?;
         let name = tag("confirm-differs", after);
         let credential = CredentialId::new(name.into_bytes()).ok_or("credential id")?;
@@ -88,16 +99,24 @@ pub(super) fn refuses_difference<S: TombstoneLedger + LedgerApplicationStore>(
         ];
         let [_, middle, last_mark] = appended(store, after, changes).await?;
         let last = ledger_last(store).await?;
-        expect_confirm(store, last, base, "nothing applied").await?;
+        expect_confirm(store, last, unmatched(base), "nothing applied").await?;
         for mark in [&middle, &last_mark] {
             try_mark(store, mark)
                 .await
                 .map_err(|_| "the mark was refused".to_owned())?;
         }
-        expect_confirm(store, last, base, "only the marks applied").await?;
+        expect_confirm(store, last, unmatched(base), "only the marks applied").await?;
         drain(store).await?;
-        expect_confirm(store, middle.seq(), base, "a number behind the applied one").await?;
-        expect_confirm(store, last, Some(last), "the last number").await
+        expect_confirm(
+            store,
+            middle.seq(),
+            unmatched(base),
+            "a number behind the applied one",
+        )
+        .await?;
+        // 過去に確かめた番号と同じでも、適用済みの番号が先へ進んだ後は一致でない。
+        expect_confirm(store, base, unmatched(base), "the confirmed number again").await?;
+        expect_confirm(store, last, LedgerSeqMatch::Matched, "the last number").await
     })
 }
 
@@ -130,6 +149,6 @@ pub(super) fn apply_keeps_confirmed<S: TombstoneLedger + LedgerApplicationStore>
         if confirmed(store).await? != base {
             return Err("reapplying moved the confirmed seq".to_owned());
         }
-        expect_confirm(store, last, Some(last), "after reapplying").await
+        expect_confirm(store, last, LedgerSeqMatch::Matched, "after reapplying").await
     })
 }

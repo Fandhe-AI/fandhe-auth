@@ -96,9 +96,9 @@
 DB の側に番号を 2 つ持つ（`AUDB-70`）。適用済みの番号は DB の更新と同じトランザクションで進み、確かめた番号は台帳の番号と一致したときだけ進む。
 
 - `LedgerApplicationStore::confirmed_ledger_seq`: 読み取り。未確認は `None`。
-- `LedgerApplicationStore::advance_confirmed_ledger_seq(last)`: `last` は呼び出し元が台帳から読んだ最後の番号。適用済みの番号を続けて済んでいる所まで進め、`last` と等しいときだけ確かめた番号を進める。戻り値は操作の後の確かめた番号。
+- `LedgerApplicationStore::advance_confirmed_ledger_seq(last)`: `last` は呼び出し元が台帳から読んだ最後の番号。適用済みの番号を続けて済んでいる所まで進め、`last` と等しいときだけ確かめた番号を進める。戻り値は `LedgerSeqMatch`（今回一致した `Matched` か、`Unmatched` と操作の後の確かめた番号）。
 - PostgreSQL の参照実装は `ledger_application_state.confirmed_seq`（0 は未確認）と、確かめた番号が適用済みの番号を越えない制約。
-- 契約テストは `ledger_application::cases` に `AUDB-70/confirm-when-equal`・`confirm-refuses-difference`・`apply-keeps-confirmed` を足して 12 件。偽の実装の壊した形を 7 つ足した。
+- 契約テストは `ledger_application::cases` に `AUDB-70/confirm-when-equal`・`confirm-refuses-difference`・`apply-keeps-confirmed` を足して 12 件。偽の実装の壊した形を 8 つ足した。
 
 見ない範囲: 台帳の読み取りから判定までの流れ・発行の停止・処理中の猶予（#1560）。この段は発行や認可の経路につながらない。並行・逆順の一式（#1563。PostgreSQL の試験は印の適用との並行の基本の形だけ）。実際の DB の復元は流していない。
 
@@ -113,11 +113,12 @@ DB の側に番号を 2 つ持つ（`AUDB-70`）。適用済みの番号は DB �
 - 版を `0.0.12` から `0.0.13` に上げた。#8159（open）も `0.0.13` を使うので、先にマージされた側に合わせて上げ直しが要る。
 - `cargo semver-checks -p <crate> --baseline-rev cf0cc6d3b3bc01d1481547166dd50e9a2aed5274 --release-type minor`（0.52.0）を流した。版を上げる前は `core`・`db-tests`・`adapter-pg`（head はコミット前の作業ツリー）、版を上げた後は `secret`・`client`・`plugin-oidc`・`core`（中身は `b39307443cdf77e8f4e0a584a322cc984a2efb61` のコードと同じ）。
 - `core` は `trait_method_added`（上の 2 操作）の 1 件（上げる前後とも）。ほかの crate は 0 件。
+- レビューの指摘で `advance_confirmed_ledger_seq` の戻り値を `LedgerSeqMatch` に変えた後、同じ baseline で `core` を流し直した。`trait_method_added`（上の 2 操作）の 1 件だけ（中身はこの変更のコミット前の作業ツリー）。ほかの crate は流し直していない。
 - `make api-diff` は道具（`cargo-public-api`）が無く未実施。版を上げた後の合格は互換を示さない。
 
 ### 残り
 
-- #1560 の呼び出し元は、`advance_confirmed_ledger_seq(last)` の戻り値が `Some(last)` でなければ（大きい値でも）今回は確かめられていないと扱う。
+- #1560 の呼び出し元は、`advance_confirmed_ledger_seq(last)` の戻り値が `Matched` でなければ今回は確かめられていないと扱う。`Unmatched` の `confirmed` が `last` と等しくても過去の一致で、今回の一致ではない。差の向きも示さないので、台帳の最後の番号と適用済みの番号を読み直して照合する。
 - 比較と停止（#1560）、復元の検知の試験（#1561）、検知できない窓（#1562）。印の周期の内のバックアップや、番号の表を含まない一部の表だけの復元は、この番号でも見つからない。
 - 欠番があると適用済みの番号が止まり、確かめた番号も進まない（止まる側。#8145）。
 - 並行・逆順の一式（#1563）、印を追記する入口の公開（#8146）。
