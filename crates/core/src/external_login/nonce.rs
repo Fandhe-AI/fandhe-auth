@@ -41,8 +41,8 @@ pub(crate) const fn nonce_for_method(method: ExternalAuthMethod) -> bool {
     }
 }
 
-/// 発行した `nonce`（平文）。外へ取り出すのは認可の要求へ載せる直前だけで、[`IssuedNonce::expose`] を使う（`SECR-16`）。
-/// crate 内の URL の照合では `secret_text` を通して比べる。
+/// 発行した `nonce`（平文）。[`IssuedNonce::expose`] で取り出すのは、認可の要求へ載せる直前と、
+/// crate 内の認可要求の URL の照合だけ（`SECR-16`）。
 /// `Debug` は固定の文字列で、`Display`・`PartialEq`・`Default` は実装しない。
 #[derive(Clone)]
 pub(crate) struct IssuedNonce {

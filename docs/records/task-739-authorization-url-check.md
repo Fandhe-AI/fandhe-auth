@@ -16,16 +16,21 @@
 
 結線（#7788）では、`new` の呼び出し元を `ValidConnection` と `BeginOutcome` から組む 1 箇所に限る。組む関数は今回作っていない。`ValidConnection` が `redirect_uri` を持たず、OIDC の接続の設定は認可の宛先も持たないためである。
 
-秘密値の取り出しは、この module の非公開の関数 `secret_text` の 1 箇所だけで、`scripts/secret-expose-list.txt` に 1 行足した（承認は利用者本人が PR のコメントで行う）。通す値は URL・`state`・`nonce`・復号した写しで、行き先はこの module の中の比較と形の検査、`external_login/pkce.rs` の照合（`check_authorization_pkce`。渡すのは `code_challenge` と `code_challenge_method` の組だけ）である。
+秘密値の取り出しは、既存の口（`SecretString`・`StateToken`・`IssuedNonce` の `expose()`）を各場所で直接呼ぶ。平文を返すこの module の関数（`Component::expose`・`expose_value`）も `expose` で始まる名前にし、呼び出しが全部 `scripts/secret-expose-list.txt` に数えられるようにした（承認は利用者本人が PR のコメントで行う）。呼び出しを足す・用途を変えるときは、利用者本人の承認を取り直す。まとめ役の関数を 1 つ置く形は、呼び出しが増えても一覧に出ないのでやめた。
 
-一覧の行は 1 行だが、`secret_text` を使う場所は 4 か所ある。呼び出しを足す・用途を変えるときは、利用者本人の承認を取り直す。
+用途はどれも照合（比較と形の検査）。行き先はこの module の中と、`external_login/pkce.rs` の照合（`check_authorization_pkce`。渡すのは `code_challenge` と `code_challenge_method` の組だけ）で、誤り・`Debug`・`check_authorization_url` の戻り値へは平文で出ない。
 
-| 呼び出しの場所 | 通す値 | 用途 |
+| 一覧の行（項目・名前・件数） | 通す値 | 行き先 |
 | --- | --- | --- |
-| `Component::text` | 復号した写し | 照合 |
-| `check_authorization_url` | `state`（`StateToken` の欄を直接） | 照合 |
-| `check_authorization_url` | `nonce`（`IssuedNonce::as_secret`。既存の口の新しい用途） | 照合 |
-| `check_authorization_url` | URL 全体 | 照合 |
+| `fn check_authorization_url`・`expose`・5 | `state`（`StateToken::expose`）、`nonce`（`IssuedNonce::expose`。新しい用途）、URL 全体（`SecretString::expose`）、PKCE へ渡す名前と値（`Component::expose` 2 回） | 値の比較、URL の形の検査と分解、`pkce.rs` の照合 |
+| `fn check_authorization_url`・`expose_value`・4 | 必須の 4 項目以外も含む引数の値（完全一致の繰り返し・`nonce` の 2 経路・`response_mode`） | 値の比較 |
+| `fn decode_component`・`expose`・1 | 復号した写し | 制御文字の検査 |
+| `fn parse_query`・`expose`・1 | 引数の名前 | 名前の形・重複・似せた名前・拒否の表の検査 |
+| `fn parse_query`・`expose_value`・1 | 同じ名前の既出の値 | 有無を見るだけ |
+| `fn expose_value`・`expose`・2 | 引数の名前と値 | 名前の比較と、値の借用の返却（呼び出し元は上の行） |
+| `impl Component<'_> / fn expose`・`expose`・1 | 復号した写し（`SecretString::expose`） | 借用を呼び出し元へ返す |
+
+件数はソースの呼び出しの数で、繰り返しの中の実行回数ではない。`IssuedNonce::as_secret` と `StateToken` の欄の直接の読みは使わない。
 
 ## 照合の規則
 
@@ -54,6 +59,7 @@ OAuth 2.0 の `nonce` を拒否にした理由: 本体は OAuth で `nonce` を�
 ## 変異の結果
 
 検査を 1 つずつ外し（または緩め）、`authorization_url_tests` が落ちることを確かめた。53 個すべてで 1 件以上の試験が落ち、何も外さないときは 21 件が通った。元に戻した後、`cmp` でファイルの一致を確かめた。
+流したのは、PKCE の照合に渡す組を 2 つに絞る前で、取り出しを場所ごとの呼び出しに直す前の版。その後の版では流し直していない。
 
 - 手順: 各検査を環境変数で切り替える一時的な版を 1 回だけビルドし、53 個を順に流した（一時的な版は残していない）。
 - 対象: `;`、名前の文字（検査全体・空・字種）、正規化（`.`・`-`・小文字・照合全体）、足した拒否の名前 8 個、ホスト・ポート・角括弧、期待値の 4 条件、宛先の形の 3 条件、長さの上限（両側）、要素数の上限、使える文字、`#`、宛先の完全一致、`+`、制御文字、重複、拒否の表、元の拒否の名前 6 個、値の照合 4 項目、値の比較、`nonce` の 2 経路、`response_mode`、PKCE の照合、2 つの `Debug`。

@@ -7,7 +7,8 @@
 //! 照合の規則・名前の表・上限の値は利用者の決定（2026-12-28。spec への記録は未了）。名前と口の形は人の確認待ち
 //! （`docs/records/` の TASK-739 の URL の照合の記録）。
 //! 開始の処理への結線はまだ無い（#7788）。この module があることは `PLG-5`〜`PLG-7` を満たしたことを意味しない（`ACPT-7`）。
-//! 秘密値の取り出しは [`secret_text`] の 1 箇所だけ（`SECR-16`）。
+//! 秘密値の取り出しは既存の口の直接の呼び出しで、平文を返すこの module の関数も `expose` で始まる名前にする
+//! （呼び出しが `SECR-16` の一覧に全部数えられるように）。呼び出しを足す・用途を変えるときは利用者本人の承認を取り直す。
 
 #![cfg_attr(
     not(test),
@@ -27,10 +28,10 @@ use super::pkce::{CodeChallenge, check_authorization_pkce};
 use super::{BeginOutcome, StateToken};
 use crate::url_syntax;
 
-/// URL 全体のバイト数の上限。web サーバーの要求行の既定の上限として一般に使われる 8 KiB に合わせた仮の値。
+/// URL 全体のバイト数の上限。web サーバーの要求行の既定の上限として一般に使われる 8 KiB に合わせた値。
 pub(crate) const MAX_URL_BYTES: usize = 8192;
 
-/// クエリの要素（`&` で区切った数）の上限。標準の認可要求の引数に提供元固有の引数を足しても届かない数の仮の値。
+/// クエリの要素（`&` で区切った数）の上限。標準の認可要求の引数に提供元固有の引数を足しても届かない数。
 pub(crate) const MAX_QUERY_PARAMS: usize = 64;
 
 /// あれば拒否する名前。
@@ -176,12 +177,6 @@ fn same(a: &str, b: &str) -> bool {
     bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
 
-/// 秘密値の取り出しはここだけ（`SECR-16`）。用途は照合だけで、戻り値は関数の外（誤り・記録）へ出さない。
-/// 呼び出しを足す・用途を変えるときも利用者本人の承認を取り直す。
-fn secret_text(secret: &SecretString) -> &str {
-    secret.expose()
-}
-
 /// 使える文字だけか。非 ASCII・空白・制御文字・`\` はここで落ちる。
 fn chars_ok(s: &str) -> bool {
     s.bytes().all(url_syntax::char_ok)
@@ -209,10 +204,11 @@ enum Component<'a> {
 }
 
 impl Component<'_> {
-    fn text(&self) -> &str {
+    /// 平文を借りる。用途はこの module の中の照合だけで、誤り・記録へ出さない（`SECR-16`）。
+    fn expose(&self) -> &str {
         match self {
             Self::Raw(raw) => raw,
-            Self::Decoded(decoded) => secret_text(decoded),
+            Self::Decoded(decoded) => decoded.expose(),
         }
     }
 }
@@ -238,7 +234,7 @@ fn decode_component(raw: &str) -> Option<Component<'_>> {
         }
     }
     let decoded = Component::Decoded(SecretString::new(String::from_utf8(out).ok()?));
-    (!decoded.text().chars().any(char::is_control)).then_some(decoded)
+    (!decoded.expose().chars().any(char::is_control)).then_some(decoded)
 }
 
 /// 引数の名前に使える形（空でなく、英数字と `_`・`.`・`-`）。
@@ -277,11 +273,11 @@ fn parse_query(query: &str) -> Result<Params<'_>, AuthorizationUrlRejected> {
         let (Some(name), Some(value)) = (decode_component(name), decode_component(value)) else {
             return Err(rejected(Reason::Malformed));
         };
-        let text = name.text();
+        let text = name.expose();
         if !name_ok(text) {
             return Err(rejected(Reason::InvalidName));
         }
-        if value_of(&params, text).is_some() {
+        if expose_value(&params, text).is_some() {
             return Err(rejected(Reason::DuplicatedName));
         }
         let mut known = CHECKED_NAMES.iter().chain(REJECTED_NAMES.iter());
@@ -296,11 +292,12 @@ fn parse_query(query: &str) -> Result<Params<'_>, AuthorizationUrlRejected> {
     Ok(params)
 }
 
-fn value_of<'p>(params: &'p Params<'_>, name: &str) -> Option<&'p str> {
+/// 名前に当たる値の平文を借りる。用途は照合だけ（`SECR-16`）。
+fn expose_value<'p>(params: &'p Params<'_>, name: &str) -> Option<&'p str> {
     params
         .iter()
-        .find(|(n, _)| n.text() == name)
-        .map(|(_, v)| v.text())
+        .find(|(n, _)| n.expose() == name)
+        .map(|(_, v)| v.expose())
 }
 
 /// Plugin が作った認可要求の URL を照合する。通ったときだけ、照合した文字列そのものを包んで返す。
@@ -315,8 +312,8 @@ pub(crate) fn check_authorization_url(
 ) -> Result<VerifiedAuthorizationUrl, AuthorizationUrlRejected> {
     use AuthorizationUrlRejectReason as Reason;
 
-    let state = secret_text(&expected.state.value);
-    let nonce = expected.nonce.map(|n| secret_text(n.as_secret()));
+    let state = expected.state.expose();
+    let nonce = expected.nonce.map(IssuedNonce::expose);
     if !endpoint_shape_ok(expected.authorization_endpoint)
         || expected.client_id.is_empty()
         || expected.redirect_uri.is_empty()
@@ -324,7 +321,7 @@ pub(crate) fn check_authorization_url(
     {
         return Err(rejected(Reason::ExpectationInvalid));
     }
-    let text = secret_text(url);
+    let text = url.expose();
     if text.len() > MAX_URL_BYTES {
         return Err(rejected(Reason::TooLong));
     }
@@ -344,29 +341,29 @@ pub(crate) fn check_authorization_url(
         ("redirect_uri", expected.redirect_uri),
         ("state", state),
     ] {
-        if !value_of(&params, name).is_some_and(|got| same(got, want)) {
+        if !expose_value(&params, name).is_some_and(|got| same(got, want)) {
             return Err(rejected(Reason::ParameterMismatch));
         }
     }
     match nonce {
         Some(want) => {
-            if !value_of(&params, "nonce").is_some_and(|got| same(got, want)) {
+            if !expose_value(&params, "nonce").is_some_and(|got| same(got, want)) {
                 return Err(rejected(Reason::ParameterMismatch));
             }
         }
         None => {
-            if value_of(&params, "nonce").is_some() {
+            if expose_value(&params, "nonce").is_some() {
                 return Err(rejected(Reason::UnexpectedNonce));
             }
         }
     }
-    if value_of(&params, "response_mode").is_some_and(|m| m != "query" && m != "form_post") {
+    if expose_value(&params, "response_mode").is_some_and(|m| m != "query" && m != "form_post") {
         return Err(rejected(Reason::ResponseModeNotAllowed));
     }
     // PKCE の照合へは、要る 2 つの名前の組だけを渡す。
     let pairs: Vec<(&str, &str)> = params
         .iter()
-        .map(|(n, v)| (n.text(), v.text()))
+        .map(|(n, v)| (n.expose(), v.expose()))
         .filter(|(n, _)| matches!(*n, "code_challenge" | "code_challenge_method"))
         .collect();
     check_authorization_pkce(&pairs, expected.code_challenge)
