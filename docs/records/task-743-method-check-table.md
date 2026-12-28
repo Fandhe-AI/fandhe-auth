@@ -212,3 +212,48 @@ TASK-743 の `-registration-check` の記録（同じディレクトリ）に移
 この段は実装を専門の subagent へ委譲する手段が無く、実装者が行った。セキュリティの確認は自己確認だけで、`security-auditor` の監査は未実施。合格は〔モック〕の範囲で、確定の根拠にしない。
 
 監査の後の修正の実行結果（2026-12-28）: `cargo fmt --check`・`cargo clippy --locked -p fandhe-auth-core --all-targets -- -D warnings`・`cargo test --locked --no-fail-fast -p fandhe-auth-core`（passed 4189・failed 0）・`make secret-scan` は終了コード 0。`make test` などは流し直していない。修正後の監査は未実施。
+
+## 7/10（#5437）: 方式ごとの契約テストの組の割り当て
+
+`crates/db-tests/src/suite/plugin/assignment.rs` に、組の割り当ての表と引く関数を置いた。目印は `// method-check: suite`（形と置き場は `D-2026-12-25-1` の (3)(d)）。全て crate 内で、公開 API は増やしていない。型・関数・ファイルの名前は仮称で〔提案〕、人の確認待ち。`PLG-36`・`PLG-43`・`PLG-44` を満たしたことを意味しない（`ACPT-7`・`CG-2`）。
+
+- 引数は方式だけで、戻り値は共通の組と方式の組の 2 要素。組が無い方式は `None`（共通の組だけを返さない）。
+- 表は `PLG-36` の「割り当ての一覧」の写しで、2026-12-28 に spec の pin `e9731554` の行と 1 行ずつ照合した（Claude の照合で、人の確認ではない）。行の ID は一致した。
+- 組を流す側（`plugin_report`）は表をまだ読まない。結線は #5438。
+
+今のケース表と一覧の差（ケースは動かしていない）:
+
+- `PLG-13/evidence` は共通の表にある。一覧の `PLG-13` は OAuth の組で、`PLG-43`（共通の組）の種別の部分も同じケースで見る。
+- `PLG-30/id-token-claims` は OIDC の表にある。一覧の `PLG-30` は共通の組。
+- `PLG-24/descriptor`・`HOST-8/allowlist`・`LIB-7/transport` は一覧に無い行のケース。
+
+見るケースが無い行（充足ではない）:
+
+| 組 | 行 | 追跡先 |
+| --- | --- | --- |
+| 共通 | `PLG-2`〜`PLG-4`・`PLG-12`・`PLG-29`・`PLG-32`・`PLG-40`〜`PLG-42`、`PLG-5` の `state`・結び付けの値の保存（`state` が認可要求に載ることだけは方式の組のケースが見る） | `t718-plugin-suite.md` の対応表の追跡先 |
+| OIDC・OAuth | `PLG-16`・`PLG-42` | `TASK-743` |
+| SAML | 全行（組は 0 件） | `TASK-743` |
+
+ケースがある行も、`t718-plugin-suite.md` の対応表のとおり多くは一部だけを見る。1/10 の記録が本 issue に送った `PLG-20`・`PLG-21` は共通の組の行に置き、`PLG-41` はケースの無い行、`PLG-5` の結び付けの値の保存は上の表のとおり。
+
+`make method-add`:
+
+- `method_check_tests.rs` の文字列 1 つを enum の定義と数え、M0 の検査不能になっていた。文字列を `concat!` で分けた（値は同じ）。
+- 終了コード 0 は、目印が読め、足した方式の欠けが無いことまで。基準の 3 方式の行の欠けは見ないので、それは表の試験が受け持つ。
+
+残り: 組の実行への反映と版の照合（#5438）、件数をそろえた負の試験（#5439）、`make method-add` の `make check`・CI への結線と名前の確定（人が決める）。core の検査表の `suites` との一致は機械で突き合わせていない。
+
+変異（`cargo test --locked -p fandhe-auth-db-tests --lib assignment` が終了コード 101 になり、戻して `cmp` で一致を確かめた）: 共通の `PLG-21` の行を外す、SAML の腕を `None` にする、OAuth の腕に OIDC の組を返す、`PLG-13` を OAuth から共通へ移す、行のケース名を 1 文字変える。使い捨ての複製で列挙子を 1 つ足すと、同じ走査が M1・M2 の違反（終了コード 1）になった。
+
+この段は実装を専門の subagent へ委譲する手段が無く、実装者が行った。セキュリティの確認は自己確認だけで、`security-auditor` の監査は未実施。合格は〔モック〕の範囲で、確定の根拠にしない。
+
+7/10 の実行結果（2026-12-28。基準は `origin/main` の `4d6cf41d3`）:
+
+| コマンド | 結果 |
+|---|---|
+| `make lint`・`make build`・`make check`・`make test-hooks` | 終了コード 0（test-hooks は passed 4474・failed 0） |
+| `make test` | 終了コード 0（passed 7619・failed 0・ignored 389） |
+| `make method-add` | 終了コード 0（`violations=0 cannot-inspect=0 added=0`） |
+| `make secret-scan`・`make secret-expose` | 終了コード 0（0 件・201 件で変化なし） |
+| `make db-contract`・`make secret-impl` | 終了コード 0 |
