@@ -4,6 +4,7 @@
 //! 人のレビュー（`TASK-83`）の代わりにならない。
 
 use super::*;
+use crate::auth_config::AuthConfig;
 use crate::db_contract::{
     AgentRegistrationRevocation, AuthenticatedSession, ChangeRecord, CredentialName,
     LeasedOutboxNotice, LedgerEntryKind, LedgerOperatorId, LedgerSeq, OutboxEntryId,
@@ -12,6 +13,7 @@ use crate::db_contract::{
     SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
     SessionRecord, SessionRevocation, SessionScopeAssignment, SigningKeyId,
 };
+use crate::db_contract::{LedgerApplicationStore, LedgerReapplyBatch, LedgerReapplyReport};
 use crate::external_login::ConnectionId;
 use fandhe_auth_secret::SecretString;
 use std::cell::Cell;
@@ -20,6 +22,7 @@ use std::num::NonZeroU32;
 use std::pin::pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 const MAX_ATTEMPTS: u32 = 3;
 
@@ -868,4 +871,98 @@ fn audb68_refused_actor_never_reaches_the_update() {
             assert_eq!((ledger.calls(), updates.get()), (0, 0));
         }
     }
+}
+
+/// 印の適用の呼び出しを記録する保存先。`failure` があれば返す。
+#[derive(Default)]
+struct Marks {
+    failure: Option<StoreError>,
+    applied: Mutex<Vec<LedgerRecord>>,
+}
+
+impl LedgerApplicationStore for Marks {
+    fn applied_ledger_seq(
+        &self,
+    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+
+    fn reapply_ledger_records(
+        &self,
+        _: &LedgerReapplyBatch,
+    ) -> impl Future<Output = Result<LedgerReapplyReport, StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+
+    fn apply_ledger_mark(
+        &self,
+        mark: &LedgerRecord,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.applied.lock().unwrap().push(mark.clone());
+        ready(self.failure.map_or(Ok(()), Err))
+    }
+}
+
+fn mark_at<A: LedgerApplicationStore>(
+    ledger: &CountingLedger,
+    application: &A,
+    at_ms: i64,
+) -> Result<LedgerSeq, LedgerWriteError<Infallible>> {
+    let write = LedgerWrite {
+        ledger,
+        at_ms,
+        writer: writer(),
+    };
+    block_on(append_automatic_mark(write, application))
+}
+
+// 周期を回すのは組込み先。ここで確かめるのは 1 回の呼び出しが印 1 件と番号 1 つになることだけで、
+// 周期の間隔は試験側が渡す時刻であり、入口は設定値を読まない（値の確認は getter の分）。
+#[test]
+fn audb70_each_period_appends_one_mark_and_consumes_one_number() {
+    let shortened = AuthConfig::new().with_ledger_mark_interval(Duration::from_secs(30));
+    for (config, period_ms) in [(AuthConfig::new(), 60_000), (shortened, 30_000)] {
+        let interval = i64::try_from(config.ledger_mark_interval().as_millis()).unwrap();
+        assert_eq!(interval, period_ms);
+        let (ledger, marks) = (CountingLedger::default(), Marks::default());
+        for n in 0..5 {
+            let seq = mark_at(&ledger, &marks, n * interval).expect("mark");
+            assert_eq!(seq.get(), n + 1);
+        }
+        let applied = marks.applied.lock().unwrap().clone();
+        assert_eq!((applied.len(), ledger.entries().len()), (5, 5));
+        for (record, n) in applied.iter().zip(0i64..) {
+            assert_eq!(record.seq().get(), n + 1);
+            assert_eq!(record.at_ms(), n * period_ms);
+            assert_eq!(record.kind(), LedgerEntryKind::Mark);
+            assert_eq!(record.actor(), Some(&LedgerActor::AutomaticMark));
+            assert_eq!(*record.target(), crate::db_contract::LedgerTarget::NoTarget);
+        }
+    }
+}
+
+#[test]
+fn audb70_ledger_failure_of_a_mark_leaves_the_db_untouched() {
+    let ledger = CountingLedger::failing(StoreError::Unknown);
+    let marks = Marks::default();
+    assert_eq!(
+        mark_at(&ledger, &marks, 1),
+        Err(LedgerWriteError::Ledger(StoreError::Unknown))
+    );
+    assert!(marks.applied.lock().unwrap().is_empty());
+}
+
+#[test]
+fn audb70_db_failure_of_a_mark_is_returned_without_retry() {
+    let ledger = CountingLedger::default();
+    let marks = Marks {
+        failure: Some(StoreError::Retryable),
+        ..Marks::default()
+    };
+    assert_eq!(
+        mark_at(&ledger, &marks, 1),
+        Err(LedgerWriteError::Update(StoreError::Retryable))
+    );
+    assert_eq!(ledger.calls(), 1);
+    assert_eq!(marks.applied.lock().unwrap().len(), 1);
 }

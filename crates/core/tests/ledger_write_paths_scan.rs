@@ -12,7 +12,11 @@ use std::path::{Path, PathBuf};
 
 const SITE: &str = "ledger_append.rs";
 const APPEND: &str = "append_ledger_entry";
-const UPDATES: [&str; 2] = ["revoke_credential_with_notice", "complete_recovery"];
+const UPDATES: [&str; 3] = [
+    "revoke_credential_with_notice",
+    "complete_recovery",
+    "apply_ledger_mark",
+];
 
 fn is_id(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
@@ -207,6 +211,7 @@ fn orst12_scan_detects_synthetic_violations() {
         "fn g(l: L) { TombstoneLedger::append_ledger_entry(l, &e); }",
         "fn g(r: R) { r.revoke_credential_with_notice(x); }",
         "fn g(f: F) { RecoveryFlowStore::complete_recovery(f, x); }",
+        "fn g(a: A) { a.apply_ledger_mark(&m); }",
     ] {
         let files = [site.clone(), file("other.rs", bad)];
         assert!(!violations(&files).is_empty(), "{bad}");
