@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::ledger_application::cases` に、再適用を 2 回続けて出すケース `AUDB-68/reapply-twice-changes-nothing` と、同時に出すケース `AUDB-68/concurrent-reapply-once` を足して 12 件にした（`TASK-617` 6/8・`AUDB-68`・`ORST-5`・`LIB-12`。名前は仮称で人の確認待ち）。
+  移行: 適用したかの判定と、効果・番号の書き込みを 1 つのトランザクションで行う。適用済みの番号は大きくなるときだけ進め、適用済みの記録を渡されても状態を書き直さない。
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::ledger_application::cases` に、追記の後に DB の更新をしないと台帳が先行し、再適用で解消することのケース `AUDB-68/ledger-ahead-resolves` を足して 10 件にした（`TASK-617` 5/8・`AUDB-68`・`ORST-10`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 適用済みの番号は追記だけで進めない。再適用は、台帳の最後の記録まで適用済みの番号を進め、どの種類も黙って残さない。
 - **破壊的変更**: 招待の発行で役割（一般・管理者）を指定できるようにし、新しい本人への招待の有効期間を設定にした（`TASK-245` 3/8・`LIFE-6`・`LIFE-10`・`LIFE-17`・`D-2026-12-28-1` の (3)(k)(l)・#1726。固定先の submodule にこの決定は無い）。`AuthConfig` に欄 `invitation_ttl`（既定 24 時間・上限 7 日・0 は拒否。`with_invitation_ttl`）、`InvitationIssuance` に `with_role`・`role`（指定が無ければ一般）、`ChangeKind::AdministratorInvitationIssuance`、`AdminAction::InviteAdministrator` を足した。`InvitationIssuance::new`・`with_phone_policy` は、発行の時刻から 7 日を超える期限を `None` にする。

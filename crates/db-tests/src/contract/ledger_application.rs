@@ -9,6 +9,7 @@
 
 mod ahead;
 mod mark;
+mod repeat;
 
 use super::tombstone_ledger::{all_changes, append, entry, principal_actor, read_rest, same, tag};
 use crate::runner::{Case, CaseFuture};
@@ -63,6 +64,14 @@ pub fn cases<S: TombstoneLedger + LedgerApplicationStore>() -> Vec<Case<S>> {
         Case {
             id: "AUDB-68/ledger-ahead-resolves",
             run: ahead::ledger_ahead_resolves::<S>,
+        },
+        Case {
+            id: "AUDB-68/reapply-twice-changes-nothing",
+            run: repeat::twice::<S>,
+        },
+        Case {
+            id: "AUDB-68/concurrent-reapply-once",
+            run: repeat::concurrent_once::<S>,
         },
         // 番号が止まった状態で終わるので、表の最後に置く。
         Case {

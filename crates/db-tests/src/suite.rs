@@ -23,8 +23,8 @@
 //!   追跡: TASK-718（`docs/records/task-718-rejection-cases.md`）。
 //! - `plugin`: 模擬の外部 IdP だけを相手にする。開始と完了の本体の照合、SAML の方式の組は見ない
 //!   （一覧は `docs/records/t718-plugin-suite.md`）。
-//! - `tombstone_ledger`・`ledger_application`: 2 プロセスの追記と途中停止、台帳先行の順、同時の再適用、
-//!   記録が付いた通常の操作の義務（TASK-617）。
+//! - `tombstone_ledger`・`ledger_application`: 2 プロセスの追記と途中停止、台帳先行の順、複数プロセスからの
+//!   同時の再適用、再適用した本人・資格情報の状態、記録が付いた通常の操作の義務（TASK-617）。
 //!
 //! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code` の表は
 //! 置いたままのセッションで交換が通ること（スコープを条件にする実装は通常のスコープ）を、`token` の表は

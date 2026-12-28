@@ -340,6 +340,27 @@ async fn wait_for_two_lock_waiters(admin: &PgPool, database: &str) {
     }
 }
 
+/// 番号の行を先に押さえ、2 つの再適用がともにロック待ちになってから離して、重なりを作る。
+async fn reapply_overlapped(
+    admin: &PgPool,
+    name: &str,
+    opts: &PgConnectOptions,
+    db: &PgPool,
+    first: &LedgerReapplyBatch,
+    second: &LedgerReapplyBatch,
+) {
+    let a = PgLedgerApplicationStore::new(db.clone());
+    let b = PgLedgerApplicationStore::new(pool(opts).await);
+    let mut blocker = sql_ok("begin", db.begin().await);
+    let lock = sqlx::query(LOCK_NUMBER_ROW).execute(&mut *blocker).await;
+    sql_ok("lock", lock);
+    let release = async {
+        wait_for_two_lock_waiters(admin, name).await;
+        sql_ok("release", blocker.commit().await);
+    };
+    tokio::join!(apply_all(&a, first), apply_all(&b, second), release);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn concurrent_reapply_records_each_number_once() {
@@ -365,21 +386,119 @@ async fn concurrent_reapply_records_each_number_once() {
     for (create, name, first, second) in cases {
         let (opts, db) = database(&env, create, name).await;
         prepare(&db).await;
+        reapply_overlapped(&env.admin, name, &opts, &db, first, second).await;
         let a = PgLedgerApplicationStore::new(db.clone());
-        let b = PgLedgerApplicationStore::new(pool(&opts).await);
-        // 番号の行を先に押さえ、2 つの処理がともにロック待ちになってから離して、重なりを作る。
-        let mut blocker = sql_ok("begin", db.begin().await);
-        let lock = sqlx::query(LOCK_NUMBER_ROW).execute(&mut *blocker).await;
-        sql_ok("lock", lock);
-        let release = async {
-            wait_for_two_lock_waiters(&env.admin, name).await;
-            sql_ok("release", blocker.commit().await);
-        };
-        tokio::join!(apply_all(&a, first), apply_all(&b, second), release);
         assert_eq!(number(&db, APPLIED_COUNT).await, 10, "{name}");
         assert_eq!(applied(&a).await, 10, "{name}");
         assert!(expected == text(&db, SNAPSHOT).await, "state differs");
     }
+}
+
+/// 効果の行と番号の行への書き込みを数える、試験専用の表と trigger。表の名前と操作だけを残し、ID は入れない。
+const COUNT_WRITES: [&str; 11] = [
+    "CREATE TABLE public.ledger_write_log (relation text NOT NULL, op text NOT NULL)",
+    "CREATE FUNCTION public.ledger_count_write() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN \
+        INSERT INTO public.ledger_write_log (relation, op) VALUES (TG_TABLE_NAME, TG_OP); \
+        RETURN NULL; END $f$",
+    // 番号が減った更新だけを別の名前で残す。
+    "CREATE FUNCTION public.ledger_count_decrease() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN \
+        IF NEW.applied_seq < OLD.applied_seq THEN \
+        INSERT INTO public.ledger_write_log (relation, op) VALUES ('decrease', TG_OP); END IF; \
+        RETURN NULL; END $f$",
+    "CREATE TRIGGER x_count AFTER INSERT OR UPDATE OR DELETE ON public.credential_revocations \
+        FOR EACH ROW EXECUTE FUNCTION public.ledger_count_write()",
+    "CREATE TRIGGER x_count AFTER INSERT OR UPDATE OR DELETE ON public.principal_ledger_states \
+        FOR EACH ROW EXECUTE FUNCTION public.ledger_count_write()",
+    "CREATE TRIGGER x_count AFTER INSERT OR UPDATE OR DELETE ON public.signing_keys \
+        FOR EACH ROW EXECUTE FUNCTION public.ledger_count_write()",
+    "CREATE TRIGGER x_count AFTER INSERT OR UPDATE OR DELETE ON public.connection_ledger_states \
+        FOR EACH ROW EXECUTE FUNCTION public.ledger_count_write()",
+    "CREATE TRIGGER x_count AFTER INSERT OR UPDATE OR DELETE ON public.signing_key_ledger_states \
+        FOR EACH ROW EXECUTE FUNCTION public.ledger_count_write()",
+    "CREATE TRIGGER x_count AFTER INSERT OR UPDATE OR DELETE ON public.ledger_applied_records \
+        FOR EACH ROW EXECUTE FUNCTION public.ledger_count_write()",
+    "CREATE TRIGGER x_count AFTER INSERT OR DELETE ON public.ledger_application_state \
+        FOR EACH ROW EXECUTE FUNCTION public.ledger_count_write()",
+    "CREATE TRIGGER x_decrease AFTER UPDATE ON public.ledger_application_state \
+        FOR EACH ROW EXECUTE FUNCTION public.ledger_count_decrease()",
+];
+/// 表と操作ごとの書き込みの行数。
+const WRITES: &str = "SELECT coalesce(string_agg(x, ';' ORDER BY x), '') FROM (\
+    SELECT relation || ':' || op || ':' || count(*) AS x FROM public.ledger_write_log \
+    GROUP BY relation, op) s";
+const CLEAR_WRITES: &str = "DELETE FROM public.ledger_write_log";
+
+/// [`prepare`] した業務の DB に、書き込みの回数を数える仕掛けを足す。
+async fn prepare_counted(pool: &PgPool) {
+    prepare(pool).await;
+    for sql in COUNT_WRITES {
+        exec(pool, sql).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb68_repeated_and_concurrent_reapply_writes_each_effect_once() {
+    let env = env().await;
+    let all: Vec<LedgerRecord> = ten_changes()
+        .into_iter()
+        .zip(1..)
+        .map(|(change, n)| record(n, change))
+        .collect();
+    let whole = batch(0, all.clone());
+    let head = batch(0, all[..6].to_vec());
+
+    // 基準は競合なしの 1 回の適用。空でないことを確かめて、数え漏れで通る形を除く。
+    let (opts, db) = database(&env, "CREATE DATABASE once", "once").await;
+    prepare_counted(&db).await;
+    let store = PgLedgerApplicationStore::new(db.clone());
+    apply_all(&store, &whole).await;
+    let expected = text(&db, SNAPSHOT).await;
+    let once = text(&db, WRITES).await;
+    for relation in [
+        "credential_revocations",
+        "principal_ledger_states",
+        "signing_keys",
+        "connection_ledger_states",
+        "signing_key_ledger_states",
+        "ledger_applied_records",
+    ] {
+        assert!(once.contains(relation), "{relation}: {once}");
+    }
+
+    // 2 回続けて。古い前半だけの並びも、行を 1 つも書かない。
+    let rows = state_rows(&db).await;
+    exec(&db, CLEAR_WRITES).await;
+    for (again, name) in [(&whole, "again"), (&head, "older half")] {
+        apply_all(&store, again).await;
+        assert_eq!(changed_rows(&db, &rows).await, 0, "{name}");
+        assert_eq!(text(&db, WRITES).await, "", "{name}");
+        assert_eq!(applied(&store).await, 10, "{name}");
+    }
+    // 適用済みの DB への同時の再適用も書かない。
+    reapply_overlapped(&env.admin, "once", &opts, &db, &whole, &whole).await;
+    assert_eq!(text(&db, WRITES).await, "", "concurrent on applied");
+    assert!(expected == text(&db, SNAPSHOT).await, "state differs");
+
+    // 未適用の DB への同時の再適用は、1 回の適用と同じ回数だけ書く（番号の減少があれば一致しない）。
+    let cases = [
+        ("CREATE DATABASE count_a", "count_a", &whole, &whole),
+        ("CREATE DATABASE count_b", "count_b", &head, &whole),
+        ("CREATE DATABASE count_c", "count_c", &whole, &head),
+    ];
+    for (create, name, first, second) in cases {
+        let (opts, db) = database(&env, create, name).await;
+        prepare_counted(&db).await;
+        reapply_overlapped(&env.admin, name, &opts, &db, first, second).await;
+        assert_eq!(text(&db, WRITES).await, once, "{name}");
+        assert!(expected == text(&db, SNAPSHOT).await, "state differs");
+    }
+
+    // 陽性対照: 新しい記録の適用は数えられる。
+    exec(&db, CLEAR_WRITES).await;
+    let next = record(11, LedgerChange::connection_reenable(connection("c1")));
+    apply_all(&store, &batch(10, vec![next])).await;
+    assert_ne!(text(&db, WRITES).await, "");
 }
 
 #[tokio::test(flavor = "multi_thread")]

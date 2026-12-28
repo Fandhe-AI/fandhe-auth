@@ -10,7 +10,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
 use fandhe_auth_db_tests::suite::{self, LedgerCandidateReport, Report};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::pin::Pin;
@@ -117,6 +117,14 @@ enum Mode {
     AppliedIsLast,
     /// 再適用が連絡先の変更を済みにせず、飛ばしたとも返さない（先行が解消しない）。
     ReapplySilentlyOmitsKind,
+    /// 呼んだ時に読んだ番号を基に、他の呼び出しが進めた番号を並びの最後の番号へ書き戻す。
+    ReapplyWritesStaleNumber,
+    /// 呼んだ時に読んだ「適用した番号」で未適用かを決め、番号を比べずに接続の状態を書く。
+    ReapplyChecksBeforeWrite,
+    /// 適用済みの記録も、番号を比べずに接続の状態へ書き直す。
+    ReappliesAppliedRecords,
+    /// 並びの全部が適用済みなら、適用済みの番号を並びの最後の番号に置き換える。
+    RepeatMovesNumberBack,
 }
 
 #[derive(Default)]
@@ -324,6 +332,12 @@ impl LedgerApplicationStore for Fake {
         &self,
         batch: &LedgerReapplyBatch,
     ) -> Result<LedgerReapplyReport, StoreError> {
+        // 壊した形が使う、割り込みの前の読み。ロックはここで放す。
+        let (read_applied, read_done) = {
+            let state = self.state();
+            let done: BTreeSet<i64> = state.done.keys().copied().collect();
+            (state.applied, done)
+        };
         YieldOnce(false).await;
         if self.0 == Mode::ReapplyFailsOnUnusual
             && batch.records().iter().any(|r| unusual(r.target()))
@@ -342,6 +356,11 @@ impl LedgerApplicationStore for Fake {
         if batch.after().map_or(0, LedgerSeq::get) > state.applied {
             return Err(StoreError::Unknown);
         }
+        let applied_at_start = state.applied;
+        let repeated = batch
+            .records()
+            .iter()
+            .all(|r| state.done.contains_key(&r.seq().get()));
         let mut skipped = Vec::new();
         let mut listed = BTreeMap::new();
         let mut halted = false;
@@ -400,7 +419,12 @@ impl LedgerApplicationStore for Fake {
                 .connections
                 .entry(key.clone())
                 .or_insert((disabled, seq));
-            if seq > current.1 {
+            let write = match self.0 {
+                Mode::ReapplyChecksBeforeWrite => !read_done.contains(&seq),
+                Mode::ReappliesAppliedRecords => !fresh || seq > current.1,
+                _ => seq > current.1,
+            };
+            if write {
                 *current = (disabled, seq);
             }
             if self.0 == Mode::ListsByRecordKind {
@@ -424,6 +448,14 @@ impl LedgerApplicationStore for Fake {
             && let Some(last) = batch.records().last()
         {
             state.applied = last.seq().get();
+        }
+        if let Some(last) = batch.records().last().map(|r| r.seq().get())
+            && ((self.0 == Mode::ReapplyWritesStaleNumber
+                && applied_at_start != read_applied
+                && read_applied < last)
+                || (self.0 == Mode::RepeatMovesNumberBack && repeated))
+        {
+            state.applied = last;
         }
         let mut off = Vec::new();
         let mut on = Vec::new();
@@ -612,9 +644,40 @@ fn broken_reapplications_fail_the_aimed_case() {
             Mode::ReapplySilentlyOmitsKind,
             "AUDB-68/ledger-ahead-resolves",
         ),
+        (
+            Mode::ReapplyWritesStaleNumber,
+            "AUDB-68/concurrent-reapply-once",
+        ),
+        (
+            Mode::ReapplyChecksBeforeWrite,
+            "AUDB-68/concurrent-reapply-once",
+        ),
+        (
+            Mode::ReappliesAppliedRecords,
+            "AUDB-68/reapply-twice-changes-nothing",
+        ),
+        (
+            Mode::RepeatMovesNumberBack,
+            "AUDB-68/reapply-twice-changes-nothing",
+        ),
     ] {
         let report = application_report(mode);
         assert!(failed_ids(&report).contains(&id), "{mode:?} {id}");
+    }
+}
+
+// 逐次の呼び出しでは正しく振る舞う形は、同時のケースだけが落とす。
+#[test]
+fn audb68_read_then_write_races_fail_only_the_concurrent_case() {
+    for mode in [
+        Mode::ReapplyWritesStaleNumber,
+        Mode::ReapplyChecksBeforeWrite,
+    ] {
+        assert_eq!(
+            failed_ids(&application_report(mode)),
+            ["AUDB-68/concurrent-reapply-once"],
+            "{mode:?}"
+        );
     }
 }
 
@@ -676,12 +739,12 @@ fn case_ids(report: &Report) -> Vec<&'static str> {
         .collect()
 }
 
-/// 正しい候補の形（不合格 0・台帳 5 件・再適用 10 件）。戻り値はケースの id の並び。
+/// 正しい候補の形（不合格 0・台帳 5 件・再適用 12 件）。戻り値はケースの id の並び。
 fn assert_correct(report: &LedgerCandidateReport) -> (Vec<&'static str>, Vec<&'static str>) {
     report.assert_clean();
     assert_eq!(report.ledger().executed(), 5);
-    assert_eq!(report.application().executed(), 10);
-    assert_eq!((report.executed(), report.failed()), (15, 0));
+    assert_eq!(report.application().executed(), 12);
+    assert_eq!((report.executed(), report.failed()), (17, 0));
     (case_ids(report.ledger()), case_ids(report.application()))
 }
 
