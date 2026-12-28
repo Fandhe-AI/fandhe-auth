@@ -144,7 +144,7 @@ TASK-743 の `-registration-check` の記録（同じディレクトリ）に移
 
 ## 6/10（#5436）: 照合を検査表と登録の検査に接続
 
-照合の入口を `verify_evidence` の 1 つにし、`verify_oidc_evidence` は置き換えた。接続は流れが固定した接続 ID で `ConnectionRegistry` から引き、記述子の方式との一致を確かめ、方式の検査表の本体の実行時の行に沿って照らす。OAuth 2.0 の照合を足した。全て crate 内で、公開 API は増やしていない。名前は仮称で〔提案〕、人の確認待ち。`PLG-41`〜`PLG-43` を満たしたことを意味しない（`ACPT-7`・`CG-2`）。
+照合の入口を `verify_evidence` の 1 つにし、`verify_oidc_evidence` は置き換えた。接続は流れが固定した接続 ID で `ConnectionRegistry` から引き、記述子の方式との一致を確かめ、方式の検査表の本体の実行時の行に沿って照らす。OAuth 2.0 の項目の照合を足した。ただし OAuth 2.0 の根拠は、項目が全て合っても印を出さず拒否する（下の「監査の後の修正」）。全て crate 内で、公開 API は増やしていない。名前は仮称で〔提案〕、人の確認待ち。`PLG-41`〜`PLG-43` を満たしたことを意味しない（`ACPT-7`・`CG-2`）。
 
 実行時の行の受け持ち:
 
@@ -168,12 +168,23 @@ TASK-743 の `-registration-check` の記録（同じディレクトリ）に移
 - `nonce` を持つ流れ（OIDC で始めた流れ）は、OAuth 2.0 の照合を拒否する。
 - OAuth 2.0 の発行先は接続の `client_id`、`userinfo` の識別子は `assertion.subject()` と照らす。
 - 発行先を観測できない根拠は拒否する（`D-2026-12-17-5` の (5)(b) は未決。厳しい側）。`PLG-14` の「弱い根拠として扱う」経路は作らない。
-- OAuth 2.0 では `assertion.issuer()` を照合しない。接続に照らす値が無い（`D-2026-12-27-1` の (5)(c) は未決）。識別の組は接続 ID を含むので、ほかの接続の本人にはならないが、同じ接続で Plugin が値を変えると別の Identity になる。
+- OAuth 2.0 は `assertion.issuer()` を照らす値が接続に無いので、常に拒否する（`EvidenceMismatch`。厳しい側）。接続への識別子の名前空間の追加は `D-2026-12-27-1` で決まり、当てる方式・名前・形は未決（同 (5)(c)）。
 - OIDC の照合の順は、表の行の順の `nonce`・`iss`・`aud`・`alg`・`azp` に変わった。単独の失敗の分類は変えていない。
 - 流れの接続が登録簿に無いときの分類は、`ConnectionMismatch` から `ConnectionUnknown` に変わった。
 
+監査の後の修正: 独立の監査（AI による一次監査。人のレビューではない）で中 3・低 3 が出た。中 3 件と低 2 件を直し、残る低 1 件（開始と別の登録簿を渡せる点）は下の「残り」に置いた。再監査は高 0・中 0・低 4 で、低の文と試験を直した。
+
+- 中: OAuth 2.0 が、外部 Identity の鍵の一部の `issuer` を照らさずに印を出していた。名前空間の項目ができるまで拒否する。項目の照合のコードと試験は残した。修正前の `main` も OAuth 2.0 の根拠は通していない。
+- 中: 登録済みの接続が 2 件ある取り違えの試験が無かった。OIDC は 2 件を両方の順で登録して正常系と相手の `iss`・`aud` の拒否を、OAuth 2.0 は `client_id` の違う 2 件で項目の照合を見る。
+- 中（以前からの分）: `verify_evidence` が接続の状態の印を求めていなかった。`ConnectionActiveVerified` を引数に足し、同じ流れでなければ `FlowMismatch` で拒否する。`nonce` の照合に `BrowserBindingVerified` が要るので両方を受ける（この分類を使うのは Claude の読み）。
+- 低: 行の受け持ちの期待値を、表の根拠 ID から導かず項目名で直接並べた。
+- 低: この節を今の形に合わせた。
+
 残り:
 
+- OAuth 2.0 の外部ログインは、名前空間の項目ができて `assertion.issuer()` を照らすまで通らない。
+- `PLG-14` は、発行先を観測できない根拠の拒否と項目の照合まで。「弱い根拠」の経路は無い。
+- 接続の状態の印を、Plugin の検証の呼び出しと本人・連結の作成に求めることは未対応（#7168）。`PLG-40` を満たしたとは扱わない。
 - 開始と同じ登録簿を渡すことは完了の入口の責務（#7168）。この関数では防げない。
 - Plugin の trait・型の公開・`VerificationScope` の受け渡し（#7788）。
 - 契約テストの組の割り当てと実行（#5437・#5438）、件数をそろえた負の試験（#5439）。
@@ -182,9 +193,11 @@ TASK-743 の `-registration-check` の記録（同じディレクトリ）に移
 
 走査の表: `free_text_judgement_scan.rs` の `OAuthEvidence` の行の理由文を、本体が読む形に直した。
 
-変異（`cargo test -p fandhe-auth-core --locked --lib external_` が終了コード 101 になり、戻した）: OIDC の表の `Iss` の実行時の行を外す（コンパイル時の下限）、`Azp` を「別の段」へ移す、照合の無い行を合格にする、記述子の方式の確認を外す、発行先の比較を外す、`userinfo` の識別子の比較を外す、接続を `assertion.connection_id()` で引く、`nonce` を持つ流れの OAuth 2.0 での拒否を外す。
+監査の後の変異（同じコマンドが終了コード 101 になり、戻して `cmp` で一致を確かめた）: 期待値を根拠の `iss` に合う接続から取る（無ければ流れの接続）、OAuth 2.0 の `issuer` の拒否を外す、別の流れの印の拒否を外す、発行先の比較・`userinfo` の識別子の比較・`nonce` を持つ流れの OAuth 2.0 での拒否を外す。
 
-6/10 の実行結果（2026-12-28。基準は `origin/main` の `07eec5d30`）:
+修正前の変異（`cargo test -p fandhe-auth-core --locked --lib external_` が終了コード 101 になり、戻した）: OIDC の表の `Iss` の実行時の行を外す（コンパイル時の下限）、`Azp` を「別の段」へ移す、照合の無い行を合格にする、記述子の方式の確認を外す、発行先の比較を外す、`userinfo` の識別子の比較を外す、接続を `assertion.connection_id()` で引く、`nonce` を持つ流れの OAuth 2.0 での拒否を外す。
+
+6/10 の実行結果（監査の前。2026-12-28。基準は `origin/main` の `07eec5d30`）:
 
 | コマンド | 結果 |
 |---|---|
@@ -197,3 +210,5 @@ TASK-743 の `-registration-check` の記録（同じディレクトリ）に移
 | `make non-exhaustive` | 終了コード 2。この段で変えたファイルの指摘は 0 |
 
 この段は実装を専門の subagent へ委譲する手段が無く、実装者が行った。セキュリティの確認は自己確認だけで、`security-auditor` の監査は未実施。合格は〔モック〕の範囲で、確定の根拠にしない。
+
+監査の後の修正の実行結果（2026-12-28）: `cargo fmt --check`・`cargo clippy --locked -p fandhe-auth-core --all-targets -- -D warnings`・`cargo test --locked --no-fail-fast -p fandhe-auth-core`（passed 4189・failed 0）・`make secret-scan` は終了コード 0。`make test` などは流し直していない。修正後の監査は未実施。

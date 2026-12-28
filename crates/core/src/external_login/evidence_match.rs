@@ -2,6 +2,8 @@
 //!
 //! 役割: Plugin の観測値（`VerifiedEvidence`）を、検査表の本体の実行時の行に沿って接続の値と照らす。
 //! 契約:
+//! - 結び付けの印と、接続が有効だと確かめた印（[`ConnectionActiveVerified`]）の両方を、同じ流れのものに限って受ける（`PLG-40`）。
+//! - 印が出るのは OIDC だけ。OAuth 2.0 は `assertion.issuer()` を照らす値が接続に無いので、項目が全て合っても拒否する。
 //! - 期待値は、流れが固定した接続 ID で [`ConnectionRegistry`] から引いた接続（`PLG-42`）だけから取る。
 //!   接続・期待値・行の一覧・検査を省く旗を引数に置かない（`DPOL-30`）。
 //! - [`EvidenceMatched`] を作るのは照合の成功だけで、複製できない。
@@ -23,6 +25,7 @@ use super::FlowState;
 use super::binding::BrowserBindingVerified;
 use super::complete_error::{CompleteError, CompleteRejectReason as Reason};
 use super::connection_registry::ConnectionRegistry;
+use super::connection_status::ConnectionActiveVerified;
 use super::connection_validate::MethodConfig;
 use super::method_check::{CheckId, CheckItem, CheckStage, method_check_table};
 use super::nonce::{NonceDigestPort, verify_id_token_nonce};
@@ -59,10 +62,13 @@ impl fmt::Debug for EvidenceMatched<'_, '_> {
 /// 流れの接続の根拠を照らす（`PLG-1`・`PLG-42`・`PLG-43`・`D-2026-12-17-5` の (3)(a)(b)）。
 ///
 /// - 前提: `connections` は開始と同じ登録簿。接続は流れが固定した ID だけで引く。
-/// - 戻り値: 接続・記述子の方式・根拠の種別と、方式の検査表の行が全て合うときだけ印。
+///   `active` は `bound` と同じ流れの印（`nonce` の照合に `bound` が要るので、両方を受ける）。違えば `FlowMismatch`。
+/// - 戻り値: 接続・記述子の方式・根拠の種別と、方式の検査表の行が全て合い、外部 Identity の鍵の issuer も
+///   照らせたときだけ印（今は OIDC だけ）。
 /// - エラー: 最初の失敗の分類だけ。どの項目が違ったかと値は運ばない。
 pub(crate) fn verify_evidence<'a, 'e>(
     bound: &BrowserBindingVerified<'a>,
+    active: &ConnectionActiveVerified<'a>,
     nonce_port: &dyn NonceDigestPort,
     connections: &ConnectionRegistry,
     plugins: &PluginRegistry,
@@ -70,6 +76,10 @@ pub(crate) fn verify_evidence<'a, 'e>(
 ) -> Result<EvidenceMatched<'a, 'e>, CompleteError> {
     let reject = |reason| Err(CompleteError::new(reason));
     let state = bound.flow_state();
+    // 別の流れの接続の状態の確認を流用させない。
+    if !core::ptr::eq(active.flow_state(), state) {
+        return reject(Reason::FlowMismatch);
+    }
     let Some(connection) = connections.connection(state.connection_id()) else {
         return reject(Reason::ConnectionUnknown);
     };
@@ -89,6 +99,7 @@ pub(crate) fn verify_evidence<'a, 'e>(
     let table = method_check_table(method);
     let rows = table.common.iter().chain(table.specific);
     check_rows(rows, &pair, bound, nonce_port, assertion)?;
+    check_identity_issuer(&pair, assertion).map_err(CompleteError::new)?;
     Ok(EvidenceMatched {
         flow_state: state,
         assertion,
@@ -305,11 +316,23 @@ fn check_oidc(
     }
 }
 
+/// 外部 Identity の鍵に使う `assertion.issuer()` を照らせたか。OIDC は表の `Iss` の行が照らす。
+///
+/// OAuth 2.0 は接続に期待値（識別子の名前空間）が無いので、常に拒否する。接続に足すことは
+/// `D-2026-12-27-1` で決まり、当てる方式・名前・形は未決（同 (5)(c)）。
+// TODO(TASK-743): 名前空間の項目ができたら `None` を接続の値に置き換える。あわせて、OAuth の接続 2 件の取り違えを
+// `verify_evidence` を通して見る試験と、`AcceptedLogin::new` が OAuth の種別を写す試験を足す。
+fn check_identity_issuer(pair: &Pair<'_, '_>, assertion: &ExternalAssertion) -> Result<(), Reason> {
+    match pair {
+        Pair::Oidc { .. } => Ok(()),
+        Pair::OAuth { .. } => same(Some(assertion.issuer().as_str()), None),
+    }
+}
+
 /// OAuth 2.0 の 1 項目。
 ///
 /// - 発行先を観測できない根拠は拒否する（扱いは `D-2026-12-17-5` の (5)(b) で未決。厳しい側）。
-/// - `assertion.issuer()` は照合しない。接続に照らす値が無い（`D-2026-12-27-1` の (5)(c) で未決）。
-// TODO(TASK-743): 識別子の名前空間の項目ができたら `assertion.issuer()` を照らす。
+/// - `assertion.issuer()` はここで扱わない（[`check_identity_issuer`]）。
 fn check_oauth(
     item: OAuthItem,
     config: &OAuthConnectionConfig,
