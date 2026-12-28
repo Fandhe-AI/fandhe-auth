@@ -136,8 +136,9 @@ impl LedgerComparator {
         application: &A,
         now_ms: i64,
     ) -> Result<LedgerSeq, LedgerStop> {
-        let Some(mut last) = self.read_ledger(ledger).await? else {
-            return Err(self.stop_on_empty_ledger(application).await);
+        let mut last = match self.read_ledger(ledger).await? {
+            Some(last) => last,
+            None => self.reread_empty_ledger(ledger, application).await?,
         };
         for _ in 0..MAX_ATTEMPTS {
             // 渡すのは台帳から読んだ番号だけ。DB の番号を渡すと常に一致する。
@@ -207,22 +208,27 @@ impl LedgerComparator {
         Ok(applied)
     }
 
-    /// 台帳が空のとき。DB に番号があれば台帳の側の異常。確かめる操作は呼ばない。
-    async fn stop_on_empty_ledger<A: LedgerApplicationStore>(
+    /// 台帳を空と読んだとき。DB に番号があれば、その後で台帳を読み直す。
+    ///
+    /// - 戻り値: 読み直しが DB の番号以上ならその番号（通常の比較へ進む）。
+    /// - エラー: DB にも番号が無ければ `EmptyLedger`、読み直しが空か DB より小さければ `LedgerBehind`。
+    async fn reread_empty_ledger<L: TombstoneLedger, A: LedgerApplicationStore>(
         &mut self,
+        ledger: &L,
         application: &A,
-    ) -> LedgerStop {
-        let applied = match self.read_applied(application).await {
-            Ok(applied) => applied,
-            Err(stop) => return stop,
-        };
+    ) -> Result<LedgerSeq, LedgerStop> {
+        let applied = self.read_applied(application).await?;
         let Ok(confirmed) = application.confirmed_ledger_seq().await else {
-            return self.stop(LedgerStopReason::Unreadable);
+            return Err(self.stop(LedgerStopReason::Unreadable));
         };
-        if applied.or(confirmed).is_some() {
-            self.stop(LedgerStopReason::LedgerBehind)
-        } else {
-            self.stop(LedgerStopReason::EmptyLedger)
+        let db = applied.max(confirmed);
+        if db.is_none() {
+            return Err(self.stop(LedgerStopReason::EmptyLedger));
+        }
+        // 追記は適用より先なので、DB の後に読む台帳は正常時には DB の番号以上になる。
+        match self.read_ledger(ledger).await? {
+            Some(seq) if Some(seq) >= db => Ok(seq),
+            _ => Err(self.stop(LedgerStopReason::LedgerBehind)),
         }
     }
 

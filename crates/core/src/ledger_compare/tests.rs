@@ -43,6 +43,8 @@ struct State {
     fail: Option<(Op, StoreError)>,
     /// 確かめる操作のたびに、追記と適用が 1 件ずつ進む。残りの回数。
     busy: u32,
+    /// 次の台帳の読みが値を返した直後の（台帳, 適用済み）。1 回だけ。
+    after_last: Option<(i64, i64)>,
     calls: Vec<Op>,
 }
 
@@ -122,7 +124,13 @@ impl TombstoneLedger for World {
     fn last_ledger_seq(
         &self,
     ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
-        ready(self.run(Op::Last, |s| s.ledger.map(seq)))
+        ready(self.run(Op::Last, |s| {
+            let last = s.ledger.map(seq);
+            if let Some((ledger, applied)) = s.after_last.take() {
+                (s.ledger, s.applied) = (Some(ledger), Some(applied));
+            }
+            last
+        }))
     }
 
     fn read_ledger_records_after(
@@ -374,6 +382,7 @@ fn audb70_empty_ledger_never_permits_or_confirms() {
     let w = World::new(None, Some(3));
     assert_eq!(reason(LedgerComparator::new().run(&w)), Some(LedgerBehind));
     assert_eq!((w.advances(), w.confirmed()), (0, Some(3)));
+    assert_eq!(w.calls(), [Op::Last, Op::Applied, Op::Confirmed, Op::Last]);
 
     let w = World::new(None, None);
     let mut c = LedgerComparator::new();
@@ -382,6 +391,29 @@ fn audb70_empty_ledger_never_permits_or_confirms() {
     // 固定しない。最初の 1 件がそろえば一致する。
     w.set(Some(1), Some(1));
     assert!(c.run(&w).permits_issuance());
+}
+
+/// 空の台帳を読んだ後に追記と適用が進んでも、固定しない。
+#[test]
+fn audb70_first_entry_between_reads_is_not_latched() {
+    let w = World::new(None, None);
+    w.state.lock().unwrap().after_last = Some((1, 1));
+    let mut c = LedgerComparator::new();
+    assert_eq!(c.run(&w), LedgerVerdict::Matched(seq(1)));
+    assert_eq!(
+        w.calls(),
+        [Op::Last, Op::Applied, Op::Confirmed, Op::Last, Op::Advance]
+    );
+    assert!(c.run(&w).permits_issuance());
+
+    // 読み直しても DB の番号に届かない台帳は、固定する。
+    let w = World::new(None, None);
+    w.state.lock().unwrap().after_last = Some((2, 3));
+    let mut c = LedgerComparator::new();
+    assert_eq!(reason(c.run(&w)), Some(LedgerBehind));
+    w.set(Some(3), Some(3));
+    assert_eq!(reason(c.run(&w)), Some(LedgerBehind));
+    assert_eq!(w.advances(), 0);
 }
 
 #[test]

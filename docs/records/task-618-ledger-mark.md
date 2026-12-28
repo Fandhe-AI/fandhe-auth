@@ -174,6 +174,7 @@ crate 内の module `ledger_compare` を足した。公開の型・trait の操�
 - 起動時と定期は同じ `LedgerComparator::compare` を呼ぶ。既存の `last_ledger_seq`・`applied_ledger_seq`・`confirmed_ledger_seq`・`advance_confirmed_ledger_seq` だけを使い、台帳の適用はしない。
 - 発行してよい結果は `Matched` だけ。停止の理由は、処理中・台帳が先・台帳が後ろ・DB が後ろ・どちらも空・書き込みが続く・読めない。
 - 台帳が先の差は 1 分まで固定せずに止め、超えたら固定する（`ORST-13` の `D-2026-12-12-17` の追記の読み）。台帳が後ろ・DB が後ろは直ちに固定する。固定した後は保存先を呼ばず、解く口は無い。
+- 台帳を空と読んで DB に番号があるときは、台帳を読み直す。読み直しが DB の番号以上なら通常の比較へ進み、空か小さければ台帳が後ろとする（2 回の読みの間に最初の追記と適用が進んだ場合を固定しない）。
 - 試験は〔モック〕の台帳と保存先（`audb70_` で始まる）。写し 3 つ（適用済みの番号を渡す・固定しない・失敗を一致に倒す）が同じ場面で不合格になることを見る。
 
 **端から端までは満たしていない**: 発行の経路はこの結果をまだ読まない。発行 4 経路の旗は TASK-549、停止と 503 の結線は TASK-565。`AUDB-70` の (d) は「比較が差を返し、停止の判定になる」までを単体で見ただけである。
@@ -182,7 +183,7 @@ crate 内の module `ledger_compare` を足した。公開の型・trait の操�
 
 ### 検証
 
-- `make lint`・`make secret-scan`・`make test`（7756 件合格・不合格 0・`#[ignore]` 399 件）は終了コード 0。`cargo test -p fandhe-auth-core --locked` も 4281 件合格。
+- `make lint`・`make secret-scan`・`make test`（7757 件合格・不合格 0・`#[ignore]` 399 件）は終了コード 0。`cargo test -p fandhe-auth-core --locked` も 4282 件合格。
 - `make check` は、負荷の高い手元で 1 回の実行が 10 分を超えて完走していない。`scripts/check.sh` が呼ぶ editorconfig-checker・shellcheck・14 本の走査を個別に流し、すべて終了コード 0。
 - PostgreSQL の試験（`--ignored`）は変えておらず、流していない。
 - セキュリティは実装者が自分で OWASP の観点で差分を見ただけで、`security-auditor` の監査はしていない（未実施）。
