@@ -20,15 +20,17 @@ use std::fmt;
 
 use fandhe_auth_core::db_contract::{
     DeclinedLedgerEntry, LedgerApplicationStore, LedgerEntryKind, LedgerGaps, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerTarget, StoreError,
+    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget, StoreError,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use sqlx::{PgConnection, PgPool};
 
-/// 適用済みの番号（1 行だけ）。初期値の投入は適用し直しても番号を戻さない。
+/// 適用済みの番号と確かめた番号（1 行だけ。確かめた番号の 0 は未確認）。初期値の投入は適用し直しても番号を戻さない。
 pub(crate) const STATE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.ledger_application_state (\
     state_id smallint PRIMARY KEY CHECK (state_id = 1), \
-    applied_seq bigint NOT NULL CHECK (applied_seq >= 0)); \
+    applied_seq bigint NOT NULL CHECK (applied_seq >= 0), \
+    confirmed_seq bigint NOT NULL DEFAULT 0, \
+    CHECK (confirmed_seq >= 0 AND confirmed_seq <= applied_seq)); \
     INSERT INTO public.ledger_application_state (state_id, applied_seq) VALUES (1, 0) \
     ON CONFLICT (state_id) DO NOTHING";
 
@@ -75,6 +77,11 @@ const APPLIED_SEQ: &str =
     "SELECT applied_seq FROM public.ledger_application_state WHERE state_id = 1";
 const LOCK_APPLIED_SEQ: &str =
     "SELECT applied_seq FROM public.ledger_application_state WHERE state_id = 1 FOR UPDATE";
+const CONFIRMED_SEQ: &str =
+    "SELECT confirmed_seq FROM public.ledger_application_state WHERE state_id = 1";
+/// 適用済みの番号が渡された番号と等しいときだけ進め、戻さない（AUDB-70）。
+const CONFIRM: &str = "UPDATE public.ledger_application_state SET confirmed_seq = $1 \
+    WHERE state_id = 1 AND applied_seq = $1 AND confirmed_seq < $1";
 const ADVANCE: &str = "UPDATE public.ledger_application_state SET applied_seq = $1 \
     WHERE state_id = 1 AND applied_seq < $1";
 const MARK_APPLIED: &str = "INSERT INTO public.ledger_applied_records (seq, writer) VALUES ($1, $2) \
@@ -445,6 +452,47 @@ impl LedgerApplicationStore for PgLedgerApplicationStore {
         mark_applied(&mut tx, mark).await?;
         advance_applied(&mut tx).await?;
         tx.commit().await.map_err(|e| classify_sqlx(&e))
+    }
+
+    async fn confirmed_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+        // 行が無いのは失敗で、`None` に倒さない。
+        let seq: i64 = sqlx::query_scalar(CONFIRMED_SEQ)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| classify_sqlx(&e))?;
+        seq_from(seq)
+    }
+
+    /// 番号の行だけをロックする。誤りは全体を巻き戻し、中で再試行しない。
+    async fn advance_confirmed_ledger_seq(
+        &self,
+        last: LedgerSeq,
+    ) -> Result<LedgerSeqMatch, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+        begin_ledger_backed(&mut tx).await?;
+        advance_applied(&mut tx).await?;
+        // 行はロック済み。更新の件数は 2 回目の一致で 0 になるので、一致の判定に使わない。
+        let applied: i64 = sqlx::query_scalar(APPLIED_SEQ)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?;
+        sqlx::query(CONFIRM)
+            .bind(last.get())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?;
+        let seq: i64 = sqlx::query_scalar(CONFIRMED_SEQ)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?;
+        tx.commit().await.map_err(|e| classify_sqlx(&e))?;
+        if applied == last.get() {
+            Ok(LedgerSeqMatch::Matched)
+        } else {
+            Ok(LedgerSeqMatch::Unmatched {
+                confirmed: seq_from(seq)?,
+            })
+        }
     }
 
     /// 欠番は区分の行だけを書く。1 つでも別の区分なら全体を巻き戻す。

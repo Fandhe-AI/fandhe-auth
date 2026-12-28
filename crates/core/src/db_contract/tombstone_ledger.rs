@@ -29,6 +29,21 @@ impl LedgerSeq {
     }
 }
 
+/// [`LedgerApplicationStore::advance_confirmed_ledger_seq`] の今回の呼び出しの結果（名前は仮称）。
+///
+/// 確かめた番号の大小や等しさは、過去の一致と区別できない。今回一致したかはこの型だけで判定する。
+#[must_use = "Unmatched means the ledger number was not confirmed this time"]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LedgerSeqMatch {
+    /// 適用済みの番号が渡した番号と等しく、確かめた番号も渡した番号になった。
+    Matched,
+    /// 今回は確かめられていない。`confirmed` は操作の後の確かめた番号（未確認は `None`）。
+    Unmatched {
+        /// 過去に一致した番号。渡した番号と等しくても、今回の一致ではない。
+        confirmed: Option<LedgerSeq>,
+    },
+}
+
 /// 台帳の記録の種類（列挙子の名前は仮称）。
 ///
 /// 種類は後から足す（`non_exhaustive`）ので、網羅の `match` は外から書けない。
@@ -478,6 +493,9 @@ pub trait TombstoneLedger: Send + Sync {
     ) -> impl Future<Output = Result<LedgerSeq, StoreError>> + Send;
 
     /// 最後に追記した番号（読み取りだけ）。空なら `Ok(None)`。失敗を `None` に倒さない。
+    ///
+    /// 限界: この番号を渡して得る [`LedgerSeqMatch::Matched`] は番号の一致だけで、中身の一致を示さない。
+    /// 台帳が巻き戻った後に別の記録で同じ番号まで追い付いた場合と、別の台帳をつないだ場合は区別できない。
     fn last_ledger_seq(&self)
     -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send;
 
@@ -514,6 +532,12 @@ pub trait TombstoneLedger: Send + Sync {
 ///         ready(Err(StoreError::Unknown))
 ///     }
 ///     fn apply_ledger_mark(&self, _: &LedgerRecord) -> impl Future<Output = Result<(), StoreError>> + Send {
+///         ready(Err(StoreError::Unknown))
+///     }
+///     fn confirmed_ledger_seq(&self) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+///         ready(Err(StoreError::Unknown))
+///     }
+///     fn advance_confirmed_ledger_seq(&self, _: LedgerSeq) -> impl Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
 ///         ready(Err(StoreError::Unknown))
 ///     }
 /// }
@@ -589,6 +613,7 @@ pub trait LedgerApplicationStore: Send + Sync {
     ///   実装は途中と先頭の抜けを検出できない。抜けたまま番号が進むと、抜けた失効・削除が再適用されなくなる。
     /// - 前提: 呼び出し元は、復元か書き込みの失敗かの判定の結果か、運用担当の記録を DB の外に固定するまで本操作を呼ばない
     ///   （手動でも自動でも。ORST-13・AUDB-70）。先に番号が進むと見分ける手掛かりが消え、古い許可が残ったまま発行が再開しうる。
+    /// - 確かめた番号（[`LedgerApplicationStore::confirmed_ledger_seq`]）は進めない。
     /// - 未決（決める人は利用者）: 業務側の記録を同じ単位で残す形（[`super::Recorded`] で受けるか。HOST-11）。
     fn reapply_ledger_records(
         &self,
@@ -608,10 +633,42 @@ pub trait LedgerApplicationStore: Send + Sync {
     ///   取りこぼさない同じ強さの方法）。
     /// - `Ok` は適用済みの番号がこの記録の番号に達したことを示さない。達したかは
     ///   [`LedgerApplicationStore::applied_ledger_seq`] で見る。
+    /// - 確かめた番号（[`LedgerApplicationStore::confirmed_ledger_seq`]）は進めない。
     fn apply_ledger_mark(
         &self,
         mark: &LedgerRecord,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// 台帳の番号と一致したと最後に確かめた番号（`AUDB-70`・`ORST-21`。名前は仮称）。
+    ///
+    /// - 一度も確かめていなければ `Ok(None)`。減らず、適用済みの番号を越えない。
+    /// - 読み取りの失敗や行の欠けは `None` に倒さず `Err`。
+    /// - 進めるのは [`LedgerApplicationStore::advance_confirmed_ledger_seq`] だけ。記録を添えた通常の操作・
+    ///   再適用・印の適用は進めない。
+    fn confirmed_ledger_seq(
+        &self,
+    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send;
+
+    /// 適用済みの番号が `last` と等しいときだけ、確かめた番号を `last` へ進める（`AUDB-70`。名前は仮称）。
+    ///
+    /// - 前提: `last` は呼び出し元が [`TombstoneLedger::last_ledger_seq`] で読んだ値。呼ぶたびに台帳の主の
+    ///   保存先から読み直し、`Err` の後も前の値を使わない。DB から読んだ適用済みの番号を渡さない
+    ///   （常に一致し、比較にならない）。
+    /// - 台帳が空（`None`）で DB に番号があれば、差として扱う（この操作を飛ばして一致とみなさない）。
+    /// - 1 つのトランザクションで、番号の行をロックし、適用済みの番号を続けて済んでいる所まで進め
+    ///   （未適用の記録も済みと記録していない欠番も越えない）、`last` と等しければ確かめた番号を進める。
+    /// - 戻り値: 今回、適用済みの番号が `last` と等しければ、確かめた番号が前から `last` でも
+    ///   [`LedgerSeqMatch::Matched`]。違えば（どちらが先でも）確かめた番号を変えずに
+    ///   [`LedgerSeqMatch::Unmatched`]。確かめた番号は減らさない。
+    /// - `Matched` は、適用済みの番号が `last` を読んだ時点の台帳の番号と等しいことだけを示す。
+    /// - `Unmatched` は差の向きを示さず、`last` を読んだ後に適用が進んだだけでも返る。呼び出し元は確かめた
+    ///   と扱わず、台帳の最後の番号と適用済みの番号を読み直して照合する。`confirmed` は一致の判定に使わない。
+    /// - エラー: `Err` は確かめたと扱わない。成否不明の後は読み直す（`AUDB-28`）。
+    /// - 差を見つけた後の判定と固定の順序は呼び出し元の義務（`ORST-13`・`ORST-21`）。TODO(#1560)
+    fn advance_confirmed_ledger_seq(
+        &self,
+        last: LedgerSeq,
+    ) -> impl Future<Output = Result<LedgerSeqMatch, StoreError>> + Send;
 
     /// 台帳で確定した欠番を、済みとして記録する（`AUDB-70`。名前は仮称）。
     ///

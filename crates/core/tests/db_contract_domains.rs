@@ -606,6 +606,17 @@ impl TombstoneLedger for Unit {
 }
 
 impl LedgerApplicationStore for Unit {
+    fn confirmed_ledger_seq(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn advance_confirmed_ledger_seq(
+        &self,
+        _: LedgerSeq,
+    ) -> impl std::future::Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn settle_ledger_gaps(
         &self,
         _: &LedgerGaps,

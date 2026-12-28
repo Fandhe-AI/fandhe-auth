@@ -7,11 +7,12 @@ use super::*;
 use crate::auth_config::AuthConfig;
 use crate::db_contract::{
     AgentRegistrationRevocation, AuthenticatedSession, ChangeRecord, CredentialName,
-    LeasedOutboxNotice, LedgerEntryKind, LedgerOperatorId, LedgerSeq, OutboxEntryId,
-    OutboxSenderId, PresentedSession, PrincipalHandle, PrincipalId, PrincipalRevocation,
-    PrincipalSessionSummary, PrincipalSessionsRevocation, RecoveryCodeId, RecoveryStart,
-    SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
-    SessionRecord, SessionRevocation, SessionScopeAssignment, SigningKeyId,
+    LeasedOutboxNotice, LedgerEntryKind, LedgerOperatorId, LedgerSeq, LedgerSeqMatch,
+    OutboxEntryId, OutboxSenderId, PresentedSession, PrincipalHandle, PrincipalId,
+    PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation, RecoveryCodeId,
+    RecoveryStart, SessionAuthentication, SessionId, SessionOriginRevocation,
+    SessionReauthentication, SessionRecord, SessionRevocation, SessionScopeAssignment,
+    SigningKeyId,
 };
 use crate::db_contract::{
     DeclinedLedgerEntry, LedgerApplicationStore, LedgerGaps, LedgerReapplyBatch,
@@ -909,6 +910,19 @@ impl LedgerApplicationStore for Marks {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.applied.lock().unwrap().push(mark.clone());
         ready(self.failure.map_or(Ok(()), Err))
+    }
+
+    fn confirmed_ledger_seq(
+        &self,
+    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+
+    fn advance_confirmed_ledger_seq(
+        &self,
+        _: LedgerSeq,
+    ) -> impl Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
     }
 
     fn settle_ledger_gaps(
