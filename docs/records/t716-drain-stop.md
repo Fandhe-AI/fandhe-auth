@@ -91,5 +91,6 @@ Docker なしの `minimal_host_drain_pg`・`minimal_host_restart_pg` は 20 回�
 ### 限界・人の確認
 
 - 本物の `SIGTERM` の受け取り・HTTP の受付・outbox の送出の途中を待つ停止・複数の子の同時の停止は扱わない。
+- outbox の送出の途中を待つ停止は、`outbox_stop_restart_pg.rs` の印が指す #7880 の本文の残りに載っていない。追跡先は未定で、利用者に伺う。
 - 打ち切りの後の再送は成否を決めつけず、発行が 1 件で二重が 0 件であることだけを見る。
 - 人の確認待ち: 行の形・操作名・`timed-out` の語、`flow.park`・`flow.release`、`ChildStores`・`drain_then_close` の名前、打ち切った子を非 0 で終わらせること、くり返しの回数と上限の値。

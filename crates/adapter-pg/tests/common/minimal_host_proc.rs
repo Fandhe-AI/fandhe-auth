@@ -30,7 +30,7 @@ use fandhe_auth_minimal_host::{HostError, HostState, MemoryStore, MinimalHost};
 use fandhe_auth_secret::SecretString;
 use tokio::runtime::Runtime;
 
-use super::issuance_stop::{Route, run_op_on};
+use super::issuance_stop::{OpOutcome, Route, run_op_on};
 use super::minimal_host::{ChildStores, connect_as, drain_then_close, host_on, pg_host, runtime};
 use super::minimal_host_wire::{Op, RES, Reply, parse_reply, parse_request};
 use super::outbox_proc::{hex, unhex};
@@ -275,8 +275,9 @@ async fn apply<S: ChildStores>(stores: &S, op: Op) -> Reply {
 
 async fn issue<S: ChildStores>(stores: &S, route: Route, seed: &SecretString) -> Reply {
     match run_op_on(stores.codes(), stores.tokens(), route, seed.expose()).await {
-        Ok(true) => Reply::Ok,
-        Ok(false) => Reply::Rejected,
+        Ok(OpOutcome::Issued) => Reply::Ok,
+        Ok(OpOutcome::NotIssued) => Reply::Rejected,
+        Ok(OpOutcome::Mismatch) => Reply::Mismatch,
         Err(e) => Reply::of_error(e),
     }
 }
