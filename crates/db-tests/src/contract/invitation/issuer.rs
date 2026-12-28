@@ -212,8 +212,9 @@ where
                     .await
                     .map_err(|_| format!("{stage}: setup: change failed"))?;
                 let before = counts(store, &admin.who, &value).await?;
-                for _ in 0..2 {
-                    if redeem(store, 40, n, &value, NOW).await?
+                // 失格で使えなくした招待は取り消し済みと同じで、期限を過ぎても期限切れにしない。
+                for now_ms in [NOW, NOW, EXPIRES] {
+                    if redeem(store, 40, n, &value, now_ms).await?
                         != refused(Rejection::AlreadyConsumed)
                     {
                         return Err(format!("{stage}: not refused uniformly"));

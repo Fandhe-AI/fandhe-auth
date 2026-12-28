@@ -1,7 +1,7 @@
 //! 発行した本人のケース（`issuer_cases`）と取り消し・一覧のケース（`revoke_cases`）を、試験専用の偽の実装で確かめる（#8169）。
 //!
 //! 陰性対照は、発行者を見ない・停止だけ見る・降格だけ見る・確認と書き込みを分ける（消費と発行）・消費の時点だけ見る・
-//! 失格中の発行を通す・発行者なしを通す・取り消しを消費で見ない・取り消しで操作者の資格を見ない（全部・状態だけ・役割だけ）・取り消しの確認と書き込みを分ける・
+//! 失格中の発行を通す・発行者なしを通す・発行者を期限より先に見る・取り消しを消費で見ない・取り消しで操作者の資格を見ない（全部・状態だけ・役割だけ）・取り消しの確認と書き込みを分ける・
 //! 消費済みを取り消す・自分の招待しか取り消せない・取り消しの記録を落とす・取り消しがセッションの条件を見ない・一覧に取り消し済みを出す実装。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（`ACPT-7`）。
 
@@ -77,6 +77,8 @@ enum Mode {
     IssuesWhileDisqualified,
     AllowsMissingIssuer,
     RedeemsRevoked,
+    /// 発行者の確認を期限より先にする。
+    ChecksIssuerBeforeExpiry,
     RevokesConsumed,
     /// 発行した本人の招待しか取り消せない。
     RevokesOnlyOwn,
@@ -239,6 +241,11 @@ impl Fake {
                     && !(revoked_counts && i.revoked)
             })
             .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
+        if self.mode == Mode::ChecksIssuerBeforeExpiry
+            && !self.issuer_holds(&t, t.invitations[at].issuer.as_deref())
+        {
+            return Err(rejected(Rejection::AlreadyConsumed));
+        }
         if now_ms >= t.invitations[at].expires_at_ms {
             return Err(rejected(Rejection::Expired));
         }
@@ -946,6 +953,11 @@ fn issuing_while_disqualified_is_detected() {
 #[test]
 fn allowing_a_missing_issuer_is_detected() {
     assert_eq!(failed(Mode::AllowsMissingIssuer), [WITHOUT]);
+}
+
+#[test]
+fn checking_the_issuer_before_expiry_is_detected() {
+    assert_eq!(failed(Mode::ChecksIssuerBeforeExpiry), [WITHOUT]);
 }
 
 #[test]

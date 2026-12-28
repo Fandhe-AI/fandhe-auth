@@ -187,7 +187,7 @@ spec は固定先の submodule に上の 2 決定が無いため、spec repo の
 - 発行の途中の停止・削除・降格（`LIFE-10/issue-interleaved-issuer-change`）は、どちらの順に並んでも、書いた招待が失格の間も元へ戻した後も使えないことで判定する。参照実装の発行の `FOR SHARE` から状態と役割の行を外すと、降格の回で落ちる（2026-12-28 に手元で確かめて戻した。停止と削除の回は、状態の行を置く直前の挿入でも直列になるため通る）。
 - 取り消しの記録を書けないときに取り消しが残らないことは `HOST-11/revoke-record-failure` が見る。
 - `suite::host_authorizer` が問う操作は `RevokeInvitation`・`ListInvitations` を足して 11 件。
-- 違反する偽の実装（`crates/db-tests/tests/invitation_issuer_fake.rs`）の違反する 19 形が不合格になり、正しい別の 2 つの順（変化を待たせる・書き込みが負ける）は通る。参照実装では、発行者を確かめない消費が落ちる対照を持つ。
+- 違反する偽の実装（`crates/db-tests/tests/invitation_issuer_fake.rs`）の違反する 20 形が不合格になり、正しい別の 2 つの順（変化を待たせる・書き込みが負ける）は通る。参照実装では、発行者を確かめない消費が落ちる対照を持つ。
 
 ### 残る限界・人の確認待ち
 

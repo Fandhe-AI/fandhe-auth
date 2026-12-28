@@ -202,11 +202,11 @@ pub(crate) const ISSUER_LOSS_SCHEMA: &str = "\
     REVOKE EXECUTE ON FUNCTION revoke_invitations_before_stop_record() FROM PUBLIC; \
     CREATE OR REPLACE TRIGGER invitations_issuer_stop_recorded \
     BEFORE INSERT ON public.principal_ledger_states FOR EACH ROW \
-    WHEN (NEW.state IN ('suspended', 'deleted')) \
+    WHEN (NEW.state <> 'active') \
     EXECUTE FUNCTION revoke_invitations_before_stop_record(); \
     CREATE OR REPLACE TRIGGER invitations_issuer_stopped \
     AFTER INSERT OR UPDATE ON public.principal_ledger_states FOR EACH ROW \
-    WHEN (NEW.state IN ('suspended', 'deleted')) \
+    WHEN (NEW.state <> 'active') \
     EXECUTE FUNCTION revoke_invitations_of_stopped_issuer(); \
     CREATE OR REPLACE TRIGGER invitations_issuer_demoted \
     AFTER UPDATE ON principal_roles FOR EACH ROW \
