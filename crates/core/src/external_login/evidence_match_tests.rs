@@ -1341,7 +1341,7 @@ mod negative_tests {
         }
     }
 
-    // PLG-43・PLG-7 の操作 (2): 別の流れの `nonce` と、自分の `nonce` を 1 か所変えた値。
+    // PLG-43 の操作 (2)・PLG-7 の操作 (2)(4): 別の流れの `nonce` と、自分の `nonce` を 1 か所変えた値。
     #[test]
     fn plg43_2_nonce_of_another_flow_is_never_accepted() {
         let oidc = oidc_registered();
