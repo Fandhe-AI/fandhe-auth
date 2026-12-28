@@ -42,7 +42,7 @@ use super::oidc_connection_check::OidcConnectionConfig;
 use super::pkce_exchange::CodeExchangeAccepted;
 use crate::external_assertion::verified_evidence::{OAuthEvidence, OidcEvidence, VerifiedEvidence};
 use crate::external_assertion::{EvidenceKind, ExternalAssertion};
-use crate::plugin_registry::{ExternalAuthMethod, PluginRegistry};
+use crate::plugin_registry::{ExternalAuthMethod, PluginDescriptor, PluginRegistry};
 
 /// 本体の照合が通った印。照合した流れと結果を指す。
 pub(crate) struct EvidenceMatched<'a, 'e> {
@@ -138,6 +138,22 @@ pub(super) fn registered_connection<'c>(
         return reject(Reason::DescriptorMethodMismatch);
     }
     Ok(connection)
+}
+
+/// 渡された口が申告する記述子が、流れの固定した `plugin_id` と接続の方式に合うかを見る（`PLG-1`）。
+/// 開始と完了の入口が、口のほかの呼び出しより前に呼ぶ。申告は Plugin の自己申告で、口の実体は確かめられない。
+pub(super) fn declared_port(
+    declared: &PluginDescriptor,
+    state: &FlowState,
+    connection: &ValidConnection,
+) -> Result<(), CompleteError> {
+    if declared.plugin_id() != state.plugin_id() {
+        return Err(CompleteError::new(Reason::ConnectionMismatch));
+    }
+    if declared.method() != connection.method_config().method() {
+        return Err(CompleteError::new(Reason::DescriptorMethodMismatch));
+    }
+    Ok(())
 }
 
 /// 同じ方式の接続の設定と根拠の対。SAML の対は作らない。

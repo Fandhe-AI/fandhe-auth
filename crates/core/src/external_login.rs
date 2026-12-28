@@ -31,12 +31,13 @@
 //! `state`（TASK-729 3/10）は [`StateToken`] で、`Rng` ポートから 128 ビット以上を作る（`PLG-5`・`HOST-2`）。乱数が使えなければ状態を作らず失敗を返す。
 //! `FlowState` には持たせず `BeginOutcome` で返す。保存の鍵は組込み先の口で `state` から作る（`flow_store`）。
 //!
-//! 開始の順序（固定 → 秘密の確かめ → 状態の保存）は `start` module が持つ（`HOST-5`。crate 内だけ）。
+//! 開始の順序（固定 → 登録値 → 接続の状態 → 秘密の確かめ → Plugin の URL → URL の照合 → 状態の保存）は `start` module が
+//! 持つ（`HOST-5`。crate 内だけ）。
 //!
 //! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
 //! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の判定も同 module（`PLG-4`）／
-//! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`（`code_challenge` の付与は 3/8、暗号化した保存と交換での利用は 4/8、`nonce` の比較用の形での保管は 5/8 で crate 内に置いた。ID トークンとの照合は 6/8 で `nonce::verify_id_token_nonce` に置いた。公開は `TASK-793`）／
-//! 接続の登録の公開の口・有効化と無効化の対 → `TASK-743`／完了の時点の無効化された接続の拒否（`PLG-40`）は `connection_status` module（`TASK-746` 4/6）、開始の側の早い拒否 → `TASK-743`。
+//! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`（`code_challenge` の付与は 3/8、暗号化した保存と交換での利用は 4/8、`nonce` の比較用の形での保管は 5/8 で crate 内に置いた。ID トークンとの照合は 6/8 で `nonce::verify_id_token_nonce` に置いた。公開は #7917）／
+//! 接続の登録の公開の口・有効化と無効化の対 → `TASK-743`／完了の時点の無効化された接続の拒否（`PLG-40`）は `connection_status` module（`TASK-746` 4/6）、開始の側の早い拒否は `start` module。
 //!
 //! 完了の誤りの型（仮称 `CompleteError`。`PLG-32`・`PLG-38`）は `complete_error` module に置く（TASK-741 2/6）。
 //! Plugin の誤りの型（仮称 `PluginError`。`PLG-38`）は `plugin_error` module に置く（TASK-741 3/6）。
@@ -482,7 +483,7 @@ impl FlowState {
         not(test),
         expect(
             dead_code,
-            reason = "crate-private until the exchange is wired (TASK-714, TASK-724, TASK-793); only tests read this yet"
+            reason = "crate-private until the exchange is wired (#7788); only tests read this yet"
         )
     )]
     pub(crate) fn sealed_code_verifier(&self) -> &SealedCodeVerifier {
@@ -494,7 +495,7 @@ impl FlowState {
         not(test),
         expect(
             dead_code,
-            reason = "crate-private until the id_token check is wired (TASK-714, TASK-793); only tests and the unwired check read this"
+            reason = "crate-private until the id_token check is wired (#7788); only tests and the unwired check read this"
         )
     )]
     pub(crate) fn nonce_digest(&self) -> Option<&NonceDigest> {
@@ -518,7 +519,7 @@ pub struct BeginOutcome {
         not(test),
         expect(
             dead_code,
-            reason = "read by the crate-private start step (publication: TASK-793, TASK-726) and by tests"
+            reason = "read by the crate-private start step (publication: #7917) and by tests"
         )
     )]
     nonce: Option<IssuedNonce>,
@@ -526,31 +527,31 @@ pub struct BeginOutcome {
         not(test),
         expect(
             dead_code,
-            reason = "read by the crate-private start step (publication: TASK-793, TASK-726) and by tests"
+            reason = "read by the crate-private start step (publication: #7917) and by tests"
         )
     )]
     code_challenge: CodeChallenge,
 }
 
 impl BeginOutcome {
-    /// 認可の要求へ付ける S256 の `code_challenge`（`PLG-6`）。公開は `TASK-793`。
+    /// 認可の要求へ付ける S256 の `code_challenge`（`PLG-6`）。公開は #7917。
     #[cfg_attr(
         not(test),
         expect(
             dead_code,
-            reason = "read by the crate-private start step (publication: TASK-793, TASK-726) and by tests"
+            reason = "read by the crate-private start step (publication: #7917) and by tests"
         )
     )]
     pub(crate) fn code_challenge(&self) -> &CodeChallenge {
         &self.code_challenge
     }
 
-    /// 認可の要求へ付ける `nonce`（平文。OIDC だけ。`PLG-7`）。`FlowState` には入れない。公開は `TASK-793`。
+    /// 認可の要求へ付ける `nonce`（平文。OIDC だけ。`PLG-7`）。`FlowState` には入れない。公開は #7917。
     #[cfg_attr(
         not(test),
         expect(
             dead_code,
-            reason = "read by the crate-private start step (publication: TASK-793, TASK-726) and by tests"
+            reason = "read by the crate-private start step (publication: #7917) and by tests"
         )
     )]
     pub(crate) fn nonce(&self) -> Option<&IssuedNonce> {

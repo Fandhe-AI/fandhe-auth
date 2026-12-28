@@ -1,6 +1,7 @@
 //! 開始の Plugin の段と認可要求の URL の照合の試験（`D-2026-12-27-1` の (3)(g)(c)・`PLG-6`・`PLG-20`・`THRT-25`）。
 //! 値は合成で、代替の口は試験ビルドだけに置く（`DPOL-28`〜`DPOL-32`）。〔モック〕の範囲で、行の確定に数えない（`ACPT-7`）。
 
+use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
@@ -25,7 +26,7 @@ use super::{
     BeginError, BeginPorts, BeginRejectReason as R, BeginRequest, FlowId, FlowPurpose, PluginError,
     PluginId,
 };
-use crate::plugin_registry::{ExternalAuthMethod, PluginRegistry};
+use crate::plugin_registry::{ExternalAuthMethod, PluginDescriptor, PluginRegistry};
 use crate::secret_provider::SecretError;
 use crate::secret_provider::fake::{FakeSecretProvider, Injected};
 
@@ -93,8 +94,16 @@ type Change = fn(&mut String, &mut Params);
 
 /// 正しい URL を `change` で崩して返す Plugin。返した文字列と呼ばれた回数を残す。
 pub(super) struct UrlPlugin {
+    declared: PluginDescriptor,
     change: Change,
-    pub(super) returned: Mutex<Vec<String>>,
+    pub(super) returned: Mutex<Vec<SecretString>>,
+}
+
+/// `plugin-a` の OIDC の Plugin の申告。
+fn oidc_a() -> &'static PluginDescriptor {
+    static DECLARED: LazyLock<PluginDescriptor> =
+        LazyLock::new(|| fixtures::descriptor("plugin-a", ExternalAuthMethod::Oidc));
+    &DECLARED
 }
 
 impl UrlPlugin {
@@ -104,9 +113,17 @@ impl UrlPlugin {
 
     fn changed(change: Change) -> Self {
         Self {
+            declared: oidc_a().clone(),
             change,
             returned: Mutex::new(Vec::new()),
         }
+    }
+
+    /// 申告する記述子を差し替える。
+    fn declaring(id: &str, method: ExternalAuthMethod) -> Self {
+        let mut out = Self::honest();
+        out.declared = fixtures::descriptor(id, method);
+        out
     }
 
     fn calls(&self) -> usize {
@@ -115,11 +132,16 @@ impl UrlPlugin {
 }
 
 impl PluginBeginPort for UrlPlugin {
+    fn descriptor(&self) -> &PluginDescriptor {
+        &self.declared
+    }
+
     fn authorization_url(&self, input: &BeginInput<'_>) -> Result<SecretString, PluginError> {
         let (mut endpoint, mut params) = correct(input);
         (self.change)(&mut endpoint, &mut params);
         let url = join(&endpoint, &params);
-        self.returned.lock().unwrap().push(url.clone());
+        let kept = SecretString::new(url.clone());
+        self.returned.lock().unwrap().push(kept);
         Ok(SecretString::new(url))
     }
 }
@@ -213,13 +235,22 @@ fn oauth_env() -> StartEnv {
 #[test]
 fn plg6_start_returns_the_checked_url_and_stores_once() {
     for env in [StartEnv::new(), oauth_env()] {
-        let plugin = UrlPlugin::honest();
+        let method = env
+            .connections
+            .connection(&conn(A))
+            .unwrap()
+            .method_config()
+            .method();
+        let plugin = match method {
+            ExternalAuthMethod::OAuth => UrlPlugin::declaring("p-oauth", method),
+            _ => UrlPlugin::honest(),
+        };
         let started = env.start(A, &plugin).unwrap();
         assert_eq!(env.puts(), 1);
         assert_eq!(plugin.calls(), 1);
         assert_eq!(started.outcome().pinned().connection_id().as_str(), A);
         let url = started.into_authorization_url().into_secret();
-        assert_eq!(url.expose(), plugin.returned.lock().unwrap()[0]);
+        assert_eq!(url.expose(), plugin.returned.lock().unwrap()[0].expose());
     }
 }
 
@@ -263,7 +294,8 @@ fn plg6_wrong_urls_are_refused_before_the_store() {
 #[test]
 fn plg6_oauth_url_with_a_nonce_is_refused() {
     let env = oauth_env();
-    let plugin = UrlPlugin::changed(|_, p| p.push(("nonce", "x".to_owned())));
+    let mut plugin = UrlPlugin::declaring("p-oauth", ExternalAuthMethod::OAuth);
+    plugin.change = |_, p| p.push(("nonce", "x".to_owned()));
     assert_eq!(
         env.refused(A, &plugin).reason(),
         R::AuthorizationUrlRejected
@@ -272,15 +304,18 @@ fn plg6_oauth_url_with_a_nonce_is_refused() {
 
 /// 最初の 1 回だけ正しい URL を作り、以後は同じものを返す Plugin。
 #[derive(Default)]
-struct Replay(Mutex<Option<String>>);
+struct Replay(Mutex<Option<SecretString>>);
 
 impl PluginBeginPort for Replay {
+    fn descriptor(&self) -> &PluginDescriptor {
+        oidc_a()
+    }
+
     fn authorization_url(&self, input: &BeginInput<'_>) -> Result<SecretString, PluginError> {
         let (endpoint, params) = correct(input);
         let mut kept = self.0.lock().unwrap();
-        Ok(SecretString::new(
-            kept.get_or_insert_with(|| join(&endpoint, &params)).clone(),
-        ))
+        let url = kept.get_or_insert_with(|| SecretString::new(join(&endpoint, &params)));
+        Ok(SecretString::new(url.expose().to_owned()))
     }
 }
 
@@ -298,6 +333,10 @@ fn plg5_url_of_an_earlier_start_is_refused() {
 struct Failing;
 
 impl PluginBeginPort for Failing {
+    fn descriptor(&self) -> &PluginDescriptor {
+        oidc_a()
+    }
+
     fn authorization_url(&self, _: &BeginInput<'_>) -> Result<SecretString, PluginError> {
         Err(PluginError::InvalidResponse)
     }
@@ -377,6 +416,36 @@ fn plg23_unusable_connection_never_reaches_the_secret_or_the_plugin() {
     }
 }
 
+// PLG-1: 口の申告の `plugin_id` か方式が固定した値と違えば、秘密を引かず、URL を作らせず、保存しない。
+#[test]
+fn plg1_port_declaring_another_plugin_is_refused_before_the_secret() {
+    let cases = [
+        ("plugin-b", ExternalAuthMethod::Oidc),
+        ("plugin-a", ExternalAuthMethod::OAuth),
+    ];
+    for (id, method) in cases {
+        let env = StartEnv::new();
+        let plugin = UrlPlugin::declaring(id, method);
+        let err = env.refused(A, &plugin);
+        assert_eq!(err.reason(), R::RegistrationMismatch, "{id}");
+        assert_eq!(env.secrets.requests().len(), 0, "{id}");
+        assert_eq!(plugin.calls(), 0, "{id}");
+    }
+}
+
+// PLG-1・PLG-42: 登録簿の先頭でない接続で始めると、その接続の登録値が URL に入り、状態の口にその ID が渡る。
+#[test]
+fn plg1_start_uses_the_values_of_the_requested_connection() {
+    let env = StartEnv::new();
+    let plugin = UrlPlugin::honest();
+    let started = env.start(B, &plugin).unwrap();
+    assert_eq!(started.outcome().pinned().connection_id().as_str(), B);
+    assert_eq!(env.status.asked(), [B]);
+    let url = started.into_authorization_url().into_secret();
+    assert!(url.expose().contains("client_id=client-b&"));
+    assert!(url.expose().contains("redirect_uri=https://rp.example/b&"));
+}
+
 /// 呼ばれた時点の秘密の問い合わせと保存の件数を残す Plugin。
 struct RecordingPlugin<'a> {
     env: &'a StartEnv,
@@ -384,6 +453,10 @@ struct RecordingPlugin<'a> {
 }
 
 impl PluginBeginPort for RecordingPlugin<'_> {
+    fn descriptor(&self) -> &PluginDescriptor {
+        oidc_a()
+    }
+
     fn authorization_url(&self, input: &BeginInput<'_>) -> Result<SecretString, PluginError> {
         let seen = (self.env.secrets.requests().len(), self.env.puts());
         self.seen.lock().unwrap().push(seen);
@@ -417,13 +490,13 @@ fn thrt25_refusals_look_alike_and_debug_holds_no_value() {
     for err in [&rejected_url, &plugin_error] {
         assert_eq!(error_surface(err), surface);
     }
-    let url = marked.returned.lock().unwrap()[0].clone();
+    let url = marked.returned.lock().unwrap()[0].expose().to_owned();
     let shown = format!("{surface:?} {rejected_url:?} {rejected_url}");
     assert!(!shown.contains("zzmarkzz") && !shown.contains(&url));
 
     let honest = UrlPlugin::honest();
     let started = env.start(A, &honest).unwrap();
-    let url = honest.returned.lock().unwrap()[0].clone();
+    let url = honest.returned.lock().unwrap()[0].expose().to_owned();
     let state = started.outcome().state().expose().to_owned();
     let nonce = started.outcome().nonce().unwrap().expose().to_owned();
     for shown in [format!("{started:?}"), format!("{started:#?}")] {

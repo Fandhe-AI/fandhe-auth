@@ -15,7 +15,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private: the start step is unpublished (TASK-793, TASK-726) and the id_token check is not wired (TASK-714)"
+        reason = "crate-private: the start step is unpublished (#7917) and the id_token check is not wired (#7788)"
     )
 )]
 

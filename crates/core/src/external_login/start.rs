@@ -3,7 +3,8 @@
 //! 役割: 次の順に流し、前の段が失敗したら後の段へ進まない（fail-closed）。
 //!
 //! 1. 接続の固定（`begin_external_login`）
-//! 2. 固定した接続の登録値を引く（接続の有無・Plugin の識別子・方式。`evidence_match`）
+//! 2. 固定した接続の登録値を引く（接続の有無・Plugin の識別子・方式。`evidence_match`）。渡された口の申告する記述子も
+//!    固定した値と照らす
 //! 3. 接続が有効かを読む（`connection_status`）
 //! 4. 接続の秘密の確かめ（`connection_secrets`）
 //! 5. Plugin が認可要求の URL を作る（[`PluginBeginPort`]）
@@ -13,8 +14,12 @@
 //! 外向きは理由によらず `BeginError` の 1 種類（`THRT-25`）。URL は照合を通った型
 //! （[`VerifiedAuthorizationUrl`]）でだけ返し、呼び出し側が `state`・`nonce` を渡す引数は置かない。
 //!
-//! 限界: 渡された口が固定した `plugin_id` の Plugin であることは本体は確かめない（完了の側と同じ）。口が返らない・
-//! 遅いときの打ち切りは持たない。`scope` は照合しない。
+//! 限界:
+//! - 口の記述子は Plugin の申告で、渡された口の実体が固定した `plugin_id` の Plugin であることは確かめられない。
+//! - 口が返らない・遅いときの打ち切りは持たない。口の呼び出しは同期で、止まると呼び出した実行スレッドも塞ぐ（#7788）。
+//! - `scope` は照合しない（#7788）。
+//! - 接続の状態は呼んだ時点で 1 回だけ読む。秘密の取得を待つ間に無効にした接続でも、保存と送り出しまで進みうる。
+//!   止めるのは完了の側である（`PLG-40`）。
 //!
 //! 境界: I/O は渡された口だけで行い、時刻・再試行・ログを持たない（`DPOL-1`）。`pub(crate)`。期限の上限は決まって検査に入ったが（#7894）、公開するかは決まっていない（TODO(TASK-726): 公開する形の案は #7917）。
 //! 名前・形は仮称で人の確認待ち。この module があることは `HOST-5`・`PLG-6` を満たしたことを意味しない（`ACPT-7`）。
@@ -40,7 +45,7 @@ use super::connection_status::{
     ConnectionInactive, ConnectionStatusLookup, read_connection_active,
 };
 use super::connection_validate::{MethodConfig, ValidConnection};
-use super::evidence_match::registered_connection;
+use super::evidence_match::{declared_port, registered_connection};
 use super::flow_store::{FlowStateStore, StateKeyPort, store_flow_state};
 use super::flow_ttl::FlowExpiry;
 use super::nonce::IssuedNonce;
@@ -49,7 +54,7 @@ use super::{
     BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, FlowId, PluginError,
     StateToken, begin_external_login,
 };
-use crate::plugin_registry::PluginRegistry;
+use crate::plugin_registry::{PluginDescriptor, PluginRegistry};
 use crate::secret_provider::SecretProvider;
 
 /// Plugin が認可要求の URL を作るときに受け取る値（仮称。`PLG-20`）。作るのはこの module だけ。
@@ -90,6 +95,10 @@ impl<'a> BeginInput<'a> {
 /// - 戻り値: 認可要求の URL。本体が照合し、合わなければ開始を拒否する。失敗は [`PluginError`] で返す。
 /// - `state`・`nonce` と URL はログ・誤りに出さない（`SECR-11`・`D-2026-12-24-7` の (3)(d)）。
 pub(crate) trait PluginBeginPort: Sync {
+    /// この口の Plugin の記述子。本体は固定した `plugin_id` と接続の方式に照らし、違えば開始を拒否する。
+    /// 通信せず、同じ値を返す。
+    fn descriptor(&self) -> &PluginDescriptor;
+
     fn authorization_url(&self, input: &BeginInput<'_>) -> Result<SecretString, PluginError>;
 }
 
@@ -151,7 +160,8 @@ where
     } = ports;
     let begun = begin_external_login(request, connections, plugins, flow_id, expiry, begin)
         .and_then(|outcome| {
-            let connection = usable_connection(&outcome, connections, plugins, status)?;
+            let connection =
+                usable_connection(&outcome, connections, plugins, plugin.descriptor(), status)?;
             Ok((outcome, connection))
         });
     async move {
@@ -170,15 +180,18 @@ fn rejected(reason: BeginRejectReason) -> BeginError {
     BeginError { reason }
 }
 
-/// 固定した流れの接続の登録値を引き、有効なものだけを返す。
+/// 固定した流れの接続の登録値を引き、口の申告が合い、有効なものだけを返す。
 fn usable_connection<'c>(
     outcome: &BeginOutcome,
     connections: &'c ConnectionRegistry,
     plugins: &PluginRegistry,
+    declared: &PluginDescriptor,
     status: &dyn ConnectionStatusLookup,
 ) -> Result<&'c ValidConnection, BeginError> {
-    let connection = registered_connection(outcome.flow_state(), connections, plugins)
-        .map_err(|_| rejected(BeginRejectReason::RegistrationMismatch))?;
+    let mismatch = |_| rejected(BeginRejectReason::RegistrationMismatch);
+    let connection =
+        registered_connection(outcome.flow_state(), connections, plugins).map_err(mismatch)?;
+    declared_port(declared, outcome.flow_state(), connection).map_err(mismatch)?;
     read_connection_active(outcome.flow_state().connection_id(), status).map_err(|e| {
         rejected(match e {
             ConnectionInactive::Unknown => BeginRejectReason::ConnectionUnknown,

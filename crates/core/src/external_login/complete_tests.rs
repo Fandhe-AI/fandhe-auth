@@ -29,8 +29,9 @@ use super::connection_status::{
     ConnectionStatusUnavailable, verify_connection_active,
 };
 use super::connection_status_tests::{Answer, SwitchLookup, conn};
+use super::connection_validate_tests::descriptor;
 use super::evidence_match_tests::{
-    CONN, matching_assertion, matching_oauth_assertion, oauth_setup, oidc_setup,
+    CONN, PLUGIN, matching_assertion, matching_oauth_assertion, oauth_setup, oidc_setup,
 };
 use super::flow_store::{
     ConsumeOutcome, FlowStateStore, FlowStoreError, PutOutcome, StateKey, store_flow_state,
@@ -50,7 +51,7 @@ use super::{
 use crate::external_assertion::{
     EvidenceKind, ExternalAssertion, ExternalSubject, VerificationScope,
 };
-use crate::plugin_registry::PluginRegistry;
+use crate::plugin_registry::{ExternalAuthMethod, PluginDescriptor, PluginRegistry};
 use crate::secret_provider::fake::{ALL_FAILURES, FakeSecretProvider, Injected};
 use crate::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
 
@@ -120,6 +121,8 @@ struct Env {
     secrets: FakeSecretProvider,
     connections: ConnectionRegistry,
     plugins: PluginRegistry,
+    /// 検証の口が申告する記述子。
+    declared: PluginDescriptor,
     nonce: Mutex<String>,
     answer: Mutex<PluginAnswer>,
     broken: Mutex<Option<Broken>>,
@@ -147,6 +150,7 @@ impl Env {
             secrets: FakeSecretProvider::new([(conn(CONN), secret)]),
             connections,
             plugins,
+            declared: descriptor(PLUGIN, ExternalAuthMethod::Oidc),
             nonce: Mutex::new(String::new()),
             answer: Mutex::new(PluginAnswer::Valid),
             broken: Mutex::new(None),
@@ -391,6 +395,10 @@ impl SecretProvider for Env {
 }
 
 impl PluginVerifyPort for Env {
+    fn descriptor(&self) -> &PluginDescriptor {
+        &self.declared
+    }
+
     async fn verify(
         &self,
         scope: &VerificationScope,
@@ -797,6 +805,7 @@ fn plg7_nonce_of_another_live_flow_is_rejected() {
 fn plg6_oauth_is_rejected_at_the_entry_without_the_exchange_mark() {
     let mut env = Env::new();
     (env.connections, env.plugins) = oauth_setup();
+    env.declared = descriptor(PLUGIN, ExternalAuthMethod::OAuth);
     *env.answer.lock().unwrap() = PluginAnswer::OAuth;
     let out = env.start();
     assert!(out.nonce().is_none());
@@ -827,6 +836,28 @@ fn plg43_registry_mismatch_stops_before_the_secret() {
         change(&mut env);
         let state = presented(&out);
         rejected(&env, &case("registry", want, 3), &state);
+        assert!(env.secrets.requests().is_empty());
+        assert_eq!(env.cipher.open_calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+// PLG-1: 口の申告の `plugin_id` か方式が固定した値と違えば、秘密を引かず、復号も検証もしない。
+#[test]
+fn plg1_port_declaring_another_plugin_stops_before_the_secret() {
+    let cases = [
+        ("plugin-b", ExternalAuthMethod::Oidc, R::ConnectionMismatch),
+        (
+            PLUGIN,
+            ExternalAuthMethod::OAuth,
+            R::DescriptorMethodMismatch,
+        ),
+    ];
+    for (id, method, want) in cases {
+        let mut env = Env::new();
+        let out = env.start();
+        env.declared = descriptor(id, method);
+        let state = presented(&out);
+        rejected(&env, &case("declared port", want, 3), &state);
         assert!(env.secrets.requests().is_empty());
         assert_eq!(env.cipher.open_calls.load(Ordering::SeqCst), 0);
     }
