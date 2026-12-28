@@ -18,8 +18,8 @@
 use core::fmt;
 
 use super::connection_check::{
-    ConnectionConfigError, ConnectionConfigErrorKind, all_allowed, check_registration, pkce_s256,
-    present, same_connection,
+    ConnectionConfigError, ConnectionConfigErrorKind, all_allowed, check_registration,
+    https_endpoint, pkce_s256, present, same_connection, url_value,
 };
 use super::method_check::CheckId;
 #[cfg(test)]
@@ -39,6 +39,11 @@ pub(crate) struct OAuthConnectionConfig {
     /// subject にする識別子の出所の宣言（`PLG-15`）。
     pub(crate) subject_source: Option<SubjectSource>,
     pub(crate) client_secret_method: Option<ClientSecretMethod>,
+    /// 戻り先。
+    pub(crate) redirect_uri: Option<String>,
+    /// 利用者の識別子がどのサービスのものかを示す名前。根拠の照合が `assertion.issuer()` と完全一致で照らす。
+    /// 外部 Identity の鍵の一部なので、後から変えると同じ人が別人になる。
+    pub(crate) identity_namespace: Option<String>,
 }
 
 // 設定の値をログへ出さない（`SECR-23`）。
@@ -86,8 +91,10 @@ fn validate_item(
 ) -> Result<(), ConnectionConfigErrorKind> {
     use ConnectionConfigErrorKind::{NotAllowed, NotImplemented, Unset};
     match item {
-        CheckId::ClientId => present(&config.client_id).map(drop),
-        CheckId::AuthorizationEndpoint => present(&config.authorization_endpoint).map(drop),
+        CheckId::ClientId => url_value(&config.client_id).map(drop),
+        CheckId::AuthorizationEndpoint => https_endpoint(&config.authorization_endpoint),
+        CheckId::RedirectUri => https_endpoint(&config.redirect_uri),
+        CheckId::IdentityNamespace => present(&config.identity_namespace).map(drop),
         CheckId::TokenEndpoint => present(&config.token_endpoint).map(drop),
         CheckId::UserinfoEndpoint => present(&config.userinfo_endpoint).map(drop),
         CheckId::PkceS256Support => pkce_s256(&config.code_challenge_methods),

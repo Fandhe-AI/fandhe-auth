@@ -67,6 +67,21 @@ pub(crate) fn port_ok(s: &str) -> bool {
         && s.parse::<u16>().is_ok_and(|p| p != 0)
 }
 
+/// クエリ・フラグメント・userinfo の無い `https` の URL の形（外部ログインの接続の認可の宛先と戻り先）。
+/// userinfo と空のホストは `host_ok`・`port_ok` で落ちる。IPv6 リテラルと末尾のドットのホストは受けない。
+/// 接続の登録の検査が使う。client に写しは無い。
+pub(crate) fn https_endpoint_ok(endpoint: &str) -> bool {
+    let Some(rest) = endpoint.strip_prefix("https://") else {
+        return false;
+    };
+    let (authority, _) = split_authority(rest);
+    endpoint.bytes().all(char_ok)
+        && !endpoint.contains(['?', '#'])
+        && percent_encoding_ok(endpoint)
+        && split_host_port(authority)
+            .is_some_and(|(host, port)| host_ok(host) && port.is_none_or(port_ok))
+}
+
 #[cfg(test)]
 mod authority_tests {
     use super::*;
@@ -92,6 +107,42 @@ mod authority_tests {
         assert_eq!(split_host_port("h:80"), Some(("h", Some("80"))));
         assert_eq!(split_host_port("h:80:90"), Some(("h", Some("80:90"))));
         assert_eq!(split_host_port("h:"), Some(("h", Some(""))));
+    }
+
+    #[test]
+    fn dpol32_https_endpoint_shape() {
+        for ok in [
+            "https://idp.example",
+            "https://idp.example/authorize",
+            "https://idp.example:8443/a%20b/",
+        ] {
+            assert!(https_endpoint_ok(ok), "{ok}");
+        }
+        for ng in [
+            "",
+            "https://",
+            "http://idp.example/a",
+            "HTTPS://idp.example/a",
+            "com.example.app:/callback",
+            "https://idp.example/a?x=1",
+            "https://idp.example/a?",
+            "https://idp.example/a#f",
+            "https://idp.example/a#",
+            "https://user@idp.example/a",
+            "https://@idp.example/a",
+            "https:///a",
+            "https://idp.example./a",
+            "https://[::1]/a",
+            "https://idp.example:0/a",
+            "https://idp.example:/a",
+            "https://idp.example/a%2",
+            "https://idp.example/a b",
+            "https://idp.example\\@evil.example/a",
+            " https://idp.example/a",
+            "https://idp.example/a\n",
+        ] {
+            assert!(!https_endpoint_ok(ng), "{ng:?}");
+        }
     }
 
     #[test]

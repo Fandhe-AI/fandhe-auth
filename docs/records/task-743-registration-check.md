@@ -135,3 +135,56 @@ OIDC の行の扱い（範囲の分け方は Claude の読みで、決定では�
 | `make method-add` | 終了コード 2（検査不能。2/10 の節と同じ M0）。合格ではない |
 
 この段のセキュリティの確認は実装者の自己確認だけで、`security-auditor` の監査は未実施（実行する手段が無かった）。
+
+## 接続の必須項目の追加と OAuth 2.0 の名前空間の照合（#7788）
+
+全て crate 内で、公開 API は変えていない。欄の名前は仮称で人の確認待ち。`PLG-*` を満たしたことを意味しない（`ACPT-7`・`CG-2`）。
+
+利用者の決定（2026-12-28 の一括の答え。spec への記録は未了）:
+
+- `authorization_endpoint`（送り出す先）と `redirect_uri`（戻り先）は OIDC と OAuth 2.0 の必須項目、`identity_namespace` は OAuth 2.0 だけの必須項目。SAML には当てない（登録の拒否は今のまま）。
+- 2 つの URL は `https` で、クエリ・フラグメント・userinfo などが付かないものだけ。欠けた登録は拒否する。
+- 影響: OAuth 2.0 の正しい結果が照合を通る。代償: クエリ付きの戻り先は使えない。名前を後から変えると同じ人が別人になる。
+- 追加の根拠は `D-2026-12-27-1` の (3)(g)(e)（接続の必須項目）。
+
+Claude の案・読み（決定ではない。人の確認待ち）:
+
+| 項 | 内容 |
+|---|---|
+| URL の形 | `url_syntax::https_endpoint_ok`。小文字の `https://` だけ。IPv6 リテラル・末尾が `.` のホスト・port `0`・壊れた `%`・使えない文字も拒否する |
+| 許可リスト | OIDC の認可の宛先は形だけを見て、外向き通信の許可リストには入れない（ブラウザの行き先）。戻り先も同じ。OAuth 2.0 の認可の宛先は今までどおり許可リストも見る |
+| 名前空間の値 | 空白だけを拒む不透明な値。直さず、`assertion.issuer()` とバイト単位で照らす |
+| 自社の発行者との衝突 | OAuth 2.0 の名前空間も `SelfIssuerCollision` で比べる（`PLG-29` の比較の形） |
+| 接続どうしの同じ名前 | 拒否しない。`PLG-29`・`PLG-42` の拒否の条件に無く、外部 Identity の鍵は接続 ID を含む（`IDLK-1`） |
+| OAuth 2.0 の流れの照合 | 根拠に流れごとの値が無いので、同じ流れのコード交換の印を求める。印は本体の交換の関数だけが作る。OIDC は `nonce` が照らすので求めず、渡すなら同じ流れに限る |
+| URL に載る値 | `client_id` の制御文字と、`client_id`・2 つの URL の単独で 8192 バイト超は登録で拒否する |
+| subject | 空白だけは照合で欠落にする（`ExternalSubject` の型は変えない） |
+
+残り:
+
+- 登録簿はメモリ上だけで、保存先から読み直した接続の名前が前と変わっていないかは確かめない。
+- 2 つの URL は、まだ開始の認可要求・コードの交換・URL の照合から使っていない（#7788 の続き）。OIDC の discovery が返す認可の宛先との突合も無い。
+- OAuth 2.0 の `assertion.issuer()` は Plugin の申告で、提供元の署名は無い。
+- 公開の登録の API はまだ無い。
+- 交換の印と Plugin が返した結果は結び付いていない。Plugin が並行の処理やキャッシュの中で結果を取り違える場合は見分けられない。結び付けは完了の口を公開する PR（#7788 の続き）で扱う。
+- 値が単独で上限以下でも、組み合わせや percent-encoding で認可要求の URL が 8192 バイトを超える場合は残る。
+
+監査の後の修正（独立の監査は AI による一次監査で、人のレビューではない。中 1・低 6）: 同じ接続の別の流れの結果が OAuth 2.0 で通る点を交換の印で直し、上の表の「接続どうしの同じ名前」以下の 4 行と、記述の直しを入れた。
+
+陰性対照（検査を 1 つずつ外し、`cargo test -p fandhe-auth-core --locked --lib -- external_ url_syntax` が失敗することを確かめ、戻した）: 名前空間の照合、OAuth 2.0 の名前空間・戻り先・認可の宛先の行、OIDC の戻り先・認可の宛先の行、URL の形のクエリ・scheme・authority の拒否、OAuth 2.0 の自社の発行者との比較。
+
+実行結果（2026-12-28。基準は `origin/main` の `8520950f`）:
+
+| コマンド | 結果 |
+|---|---|
+| `cargo fmt --check`・`cargo clippy --locked -p fandhe-auth-core --all-targets -- -D warnings` | 終了コード 0 |
+| `cargo test --locked --no-fail-fast`（core・plugin-oidc・db-tests・minimal-host・third-party-host） | 終了コード 0（passed 5869・failed 0・ignored 6） |
+| `make check` の中身（4 並列で 16 検査） | 終了コード 0 |
+| `make secret-scan`・`make secret-expose` | 終了コード 0 |
+
+公開 API の差分の検査と監査は、この記録の時点で未実施。
+
+監査の後の修正の確認（2026-12-28）:
+
+- 変異（`cargo test --locked -p fandhe-auth-core --lib -- external_ url_syntax` が終了コード 101 になり、戻した）: 別の流れの交換の印の拒否、OAuth 2.0 の印なしの拒否、空白だけの subject の拒否、`client_id` の制御文字の拒否、値の長さの上限、OAuth 2.0 の `PkceS256` の行（コンパイル時の下限で落ちる）。
+- `cargo fmt --check`・`cargo clippy -p fandhe-auth-core --all-targets --locked -- -D warnings`・`cargo test --locked --no-fail-fast -p fandhe-auth-core`（passed 4209・failed 0・ignored 1）は終了コード 0。上の表の 5 crate の試験と `make check` の中身は、この修正の前の実行。

@@ -2,6 +2,8 @@
 //!
 //! 役割: 結び付けの照合を通った流れ（[`BrowserBindingVerified`]）から、暗号化した `code_verifier` を交換のときだけ復号し、
 //! 秘密値の型のまま交換の口へ渡す。`Ok` のときだけ成功にする。復号の失敗・形の不正では口を呼ばない（fail-closed）。
+//! 成功の印 [`CodeExchangeAccepted`] は交換した流れを指し、この module だけが作る。口は受理だけを返すので流れを選べない。
+//! 限界: Plugin が並行の処理やキャッシュの中で結果を取り違える場合は、この印では見分けられない。
 //!
 //! 境界: 照合するのは外部 IdP で、本体は `code_verifier` と `code_challenge` を自分で比べない。本体が持つのは
 //! 「受け入れなかった交換を成功にしない」判定だけ（記録票 R6）。暗号化は組込み先の口（`DPOL-47`）。
@@ -23,12 +25,24 @@ use std::future::Future;
 use super::binding::BrowserBindingVerified;
 use super::complete_error::CompleteRejectReason;
 use super::pkce::{CodeVerifier, CodeVerifierCipherPort};
-use super::{CompleteError, PluginError};
+use super::{CompleteError, FlowState, PluginError};
 
-/// 交換が受け入れられた印。欄を持たず、トークン応答の形は `TASK-731`・`TASK-714` が受ける。
-pub(crate) struct CodeExchangeAccepted;
+/// 交換の口が返す受理。どの流れの交換かは持たない。トークン応答の形は `TASK-731`・`TASK-714` が受ける。
+pub(crate) struct ExchangeAcknowledged;
 
-impl fmt::Debug for CodeExchangeAccepted {
+/// ある流れの交換が受け入れられた印。作る道は [`exchange_authorization_code`] の成功だけで、複製できない。
+pub(crate) struct CodeExchangeAccepted<'a> {
+    flow_state: &'a FlowState,
+}
+
+impl<'a> CodeExchangeAccepted<'a> {
+    /// 交換した流れ。
+    pub(crate) fn flow_state(&self) -> &'a FlowState {
+        self.flow_state
+    }
+}
+
+impl fmt::Debug for CodeExchangeAccepted<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("CodeExchangeAccepted")
     }
@@ -42,17 +56,17 @@ pub(crate) trait CodeExchangePort {
     fn exchange(
         &self,
         verifier: &CodeVerifier,
-    ) -> impl Future<Output = Result<CodeExchangeAccepted, PluginError>> + Send;
+    ) -> impl Future<Output = Result<ExchangeAcknowledged, PluginError>> + Send;
 }
 
 /// 交換のときだけ復号して交換の口へ渡す（`PLG-6`）。
 ///
 /// 復号の失敗・形の不正は `DependencyUnavailable`、口の `Err` は種別によらず `PluginRejected` に畳む（`PLG-32`・`PLG-38`）。
-pub(crate) async fn exchange_authorization_code(
-    verified: &BrowserBindingVerified<'_>,
+pub(crate) async fn exchange_authorization_code<'a>(
+    verified: &BrowserBindingVerified<'a>,
     cipher: &dyn CodeVerifierCipherPort,
     exchanger: &impl CodeExchangePort,
-) -> Result<CodeExchangeAccepted, CompleteError> {
+) -> Result<CodeExchangeAccepted<'a>, CompleteError> {
     let state = verified.flow_state();
     let unavailable = || CompleteError::new(CompleteRejectReason::DependencyUnavailable);
     let opened = cipher
@@ -62,5 +76,6 @@ pub(crate) async fn exchange_authorization_code(
     exchanger
         .exchange(&verifier)
         .await
+        .map(|ExchangeAcknowledged| CodeExchangeAccepted { flow_state: state })
         .map_err(|_| CompleteError::new(CompleteRejectReason::PluginRejected))
 }

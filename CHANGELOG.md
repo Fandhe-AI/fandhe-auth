@@ -9,6 +9,7 @@
 
 ### Added
 
+- crate 内の変更: `fandhe-auth-core` の外部ログインの接続の設定に、必須項目を足した。`authorization_endpoint`・`redirect_uri`（OIDC と OAuth 2.0）と `identity_namespace`（OAuth 2.0。名前は仮称で人の確認待ち）。2 つの URL はクエリ・フラグメント・userinfo の無い `https` だけを受ける。OAuth 2.0 の根拠は、`assertion.issuer()` が `identity_namespace` と一致し、同じ流れのコード交換の印があるときだけ通る。名前空間が自社の発行者と同じ接続は登録を拒否する。接続の設定・登録の口・照合はまだ crate 内だけで、公開 API は変わらず、利用側の移行は無い。
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::tombstone_ledger::cases` に `AUDB-70/mark-seq-increases` を足して 5 件に、`contract::ledger_application::cases` に `AUDB-70/reapply-marks-changes-nothing` を足して 9 件にした（`TASK-618` 3/8・`AUDB-70`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 印の追記で番号を増やさない実装、印を actor なしで保存する実装、印の適用や再適用で接続の状態を変える・適用済みの番号を戻す実装は不合格になる。
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に、台帳の印を追記する周期の欄 `ledger_mark_interval`（既定 1 分。1 分を超える値と 0 は拒否。`with_ledger_mark_interval`）を足した（`TASK-618` 2/8・`AUDB-70`）。本体は周期を回さない。

@@ -17,9 +17,13 @@ use super::ConnectionId;
 use super::method_check::{CheckId, CheckItem, CheckStage, method_check_table};
 use crate::outbound_http::{OutboundAllowlist, OutboundRequest};
 use crate::plugin_registry::ExternalAuthMethod;
+use crate::url_syntax;
 
 /// PKCE の必須の方式（`PLG-6`）。
 const PKCE_METHOD: &str = "S256";
+
+/// 認可要求の URL に載せる値の上限。これを単独で超える値は URL の上限に必ず掛かる。
+pub(super) const MAX_URL_VALUE_BYTES: usize = 8192;
 
 /// 拒否の種類。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +108,25 @@ pub(super) fn present(value: &Option<String>) -> Result<&str, ConnectionConfigEr
         .as_deref()
         .filter(|v| !v.trim().is_empty())
         .ok_or(ConnectionConfigErrorKind::Unset)
+}
+
+/// 必須で、認可要求の引数に載せられる値（制御文字を含まず、上限以下）。値は直さない。
+pub(super) fn url_value(value: &Option<String>) -> Result<&str, ConnectionConfigErrorKind> {
+    let value = present(value)?;
+    if value.len() > MAX_URL_VALUE_BYTES || value.chars().any(char::is_control) {
+        Err(ConnectionConfigErrorKind::NotAllowed)
+    } else {
+        Ok(value)
+    }
+}
+
+/// 必須で、クエリ・フラグメント・userinfo の無い `https` の URL。値は直さない。
+pub(super) fn https_endpoint(value: &Option<String>) -> Result<(), ConnectionConfigErrorKind> {
+    if url_syntax::https_endpoint_ok(url_value(value)?) {
+        Ok(())
+    } else {
+        Err(ConnectionConfigErrorKind::NotAllowed)
+    }
 }
 
 /// 提供元の PKCE の方式の宣言に `S256` の完全一致があるか。

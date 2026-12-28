@@ -3,13 +3,18 @@
 //! 役割: Plugin の観測値（`VerifiedEvidence`）を、検査表の本体の実行時の行に沿って接続の値と照らす。
 //! 契約:
 //! - 結び付けの印と、接続が有効だと確かめた印（[`ConnectionActiveVerified`]）の両方を、同じ流れのものに限って受ける（`PLG-40`）。
-//! - 印が出るのは OIDC だけ。OAuth 2.0 は `assertion.issuer()` を照らす値が接続に無いので、項目が全て合っても拒否する。
+//! - OAuth 2.0 は流れごとに変わる値が根拠に無いので、同じ流れのコード交換の印（[`CodeExchangeAccepted`]）も求める。
+//!   OIDC は `nonce` が流れを照らすので求めないが、渡すなら同じ流れのものに限る。
+//! - 空白だけの subject は欠落として拒む。
+//! - 外部 Identity の鍵の issuer も照らす。OAuth 2.0 は `assertion.issuer()` を接続の `identity_namespace` と完全一致で照らす。
 //! - 期待値は、流れが固定した接続 ID で [`ConnectionRegistry`] から引いた接続（`PLG-42`）だけから取る。
 //!   接続・期待値・行の一覧・検査を省く旗を引数に置かない（`DPOL-30`）。
 //! - [`EvidenceMatched`] を作るのは照合の成功だけで、複製できない。
 //! - 比較はバイト単位の完全一致（`PLG-9`）。欠けた値同士を一致にしない。照合の無い行は拒否する。
 //! - 限界: 開始と別の登録簿を渡すことはここで防げない（完了の入口の責務。#7168）。
 //!   同じプロセスの Plugin が偽の観測値を作ることも防げない（`PLG-22`）。
+//!   交換の印と Plugin が返した結果は結び付いていない。Plugin が並行の処理やキャッシュの中で別の流れの結果を
+//!   返す場合は見分けられない（完了の口を公開するときに扱う。#7788）。
 //!
 //! I/O・時刻・乱数・ログは持たない（`DPOL-1`）。SAML の照合は無く、その根拠は通らない（`D-2026-12-19-12`）。
 //! 状態: 名前は仮称で〔提案〕、人の確認待ち。この module があることは `PLG-43` を満たしたことを意味しない（`ACPT-7`）。
@@ -31,6 +36,7 @@ use super::method_check::{CheckId, CheckItem, CheckStage, method_check_table};
 use super::nonce::{NonceDigestPort, verify_id_token_nonce};
 use super::oauth_connection_check::OAuthConnectionConfig;
 use super::oidc_connection_check::OidcConnectionConfig;
+use super::pkce_exchange::CodeExchangeAccepted;
 use crate::external_assertion::verified_evidence::{OAuthEvidence, OidcEvidence, VerifiedEvidence};
 use crate::external_assertion::{EvidenceKind, ExternalAssertion};
 use crate::plugin_registry::{ExternalAuthMethod, PluginRegistry};
@@ -63,12 +69,14 @@ impl fmt::Debug for EvidenceMatched<'_, '_> {
 ///
 /// - 前提: `connections` は開始と同じ登録簿。接続は流れが固定した ID だけで引く。
 ///   `active` は `bound` と同じ流れの印（`nonce` の照合に `bound` が要るので、両方を受ける）。違えば `FlowMismatch`。
+///   `exchanged` も同じ流れに限る。OAuth 2.0 で無ければ `EvidenceMissing`。
 /// - 戻り値: 接続・記述子の方式・根拠の種別と、方式の検査表の行が全て合い、外部 Identity の鍵の issuer も
-///   照らせたときだけ印（今は OIDC だけ）。
+///   照らせたときだけ印。
 /// - エラー: 最初の失敗の分類だけ。どの項目が違ったかと値は運ばない。
 pub(crate) fn verify_evidence<'a, 'e>(
     bound: &BrowserBindingVerified<'a>,
     active: &ConnectionActiveVerified<'a>,
+    exchanged: Option<&CodeExchangeAccepted<'a>>,
     nonce_port: &dyn NonceDigestPort,
     connections: &ConnectionRegistry,
     plugins: &PluginRegistry,
@@ -78,6 +86,10 @@ pub(crate) fn verify_evidence<'a, 'e>(
     let state = bound.flow_state();
     // 別の流れの接続の状態の確認を流用させない。
     if !core::ptr::eq(active.flow_state(), state) {
+        return reject(Reason::FlowMismatch);
+    }
+    // 別の流れの交換の結果も流用させない。
+    if exchanged.is_some_and(|e| !core::ptr::eq(e.flow_state(), state)) {
         return reject(Reason::FlowMismatch);
     }
     let Some(connection) = connections.connection(state.connection_id()) else {
@@ -96,6 +108,13 @@ pub(crate) fn verify_evidence<'a, 'e>(
         return reject(Reason::ConnectionMismatch);
     }
     let pair = pair(bound, connection.method_config(), assertion)?;
+    if matches!(pair, Pair::OAuth { .. }) && exchanged.is_none() {
+        return reject(Reason::EvidenceMissing);
+    }
+    // 鍵の一部になる subject。型は空文字だけを拒むので、空白だけはここで拒む。
+    if assertion.subject().as_str().trim().is_empty() {
+        return reject(Reason::EvidenceMissing);
+    }
     let table = method_check_table(method);
     let rows = table.common.iter().chain(table.specific);
     check_rows(rows, &pair, bound, nonce_port, assertion)?;
@@ -203,7 +222,8 @@ pub(super) const fn row_owner(id: CheckId) -> RowOwner {
         | I::SecretRedaction
         | I::DisabledConnectionRejection
         | I::UniformOutwardRejection
-        // `pkce_exchange`、`oidc_strength`、`reauth_check`。完了の流れへの結線は #7168。
+        // `pkce_exchange`（OAuth 2.0 は `verify_evidence` が同じ流れの交換の印を求める）、`oidc_strength`、
+        // `reauth_check`。完了の流れへの結線は #7168。
         | I::PkceS256
         | I::UnsignedStrengthRejection
         | I::StepUpSatisfaction => RowOwner::OtherStage,
@@ -241,6 +261,7 @@ const _: () = {
     assert!(has_runtime_row(OAuth, I::EvidenceMatch));
     assert!(has_runtime_row(OAuth, I::AccessTokenAudience));
     assert!(has_runtime_row(OAuth, I::UserinfoSubject));
+    assert!(has_runtime_row(OAuth, I::PkceS256));
 };
 
 /// `rows` の本体の実行時の行を順に照らし、最初の失敗を返す。
@@ -316,16 +337,17 @@ fn check_oidc(
     }
 }
 
-/// 外部 Identity の鍵に使う `assertion.issuer()` を照らせたか。OIDC は表の `Iss` の行が照らす。
+/// 外部 Identity の鍵に使う `assertion.issuer()` を照らす。OIDC は表の `Iss` の行が照らす。
 ///
-/// OAuth 2.0 は接続に期待値（識別子の名前空間）が無いので、常に拒否する。接続に足すことは
-/// `D-2026-12-27-1` で決まり、当てる方式・名前・形は未決（同 (5)(c)）。
-// TODO(TASK-743): 名前空間の項目ができたら `None` を接続の値に置き換える。あわせて、OAuth の接続 2 件の取り違えを
-// `verify_evidence` を通して見る試験と、`AcceptedLogin::new` が OAuth の種別を写す試験を足す。
+/// OAuth 2.0 の期待値は接続の `identity_namespace`（`D-2026-12-27-1`）。欠けていれば拒否する。
+/// 根拠の側は Plugin が観測して申告した値で、提供元の署名は無い。
 fn check_identity_issuer(pair: &Pair<'_, '_>, assertion: &ExternalAssertion) -> Result<(), Reason> {
     match pair {
         Pair::Oidc { .. } => Ok(()),
-        Pair::OAuth { .. } => same(Some(assertion.issuer().as_str()), None),
+        Pair::OAuth { config, .. } => same(
+            Some(assertion.issuer().as_str()),
+            config.identity_namespace.as_deref(),
+        ),
     }
 }
 
