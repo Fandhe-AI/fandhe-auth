@@ -15,8 +15,15 @@ use fandhe_auth_secret::SecretString;
 use super::super::harness::ACCESS_OFFSET;
 
 /// 合成の refresh。秘密値の型との変換は、値の 10 進で行う（SECR-23〜SECR-27）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct RefreshId(pub(super) u64);
+
+/// 数は合成値そのものなので出さない。
+impl std::fmt::Debug for RefreshId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RefreshId(..)")
+    }
+}
 
 impl RefreshId {
     /// 値を消した欄（refresh・アクセストークン）。合成値は 0 にならない。

@@ -8,7 +8,7 @@
 |---|---|---|
 | 同じ key の排他は、全インスタンスを通して同時に 1 つだけ | NoExclusion、WaitGivesUp、RecordPerInstance | 別のプロセス、貸出の期限切れで 2 者が持つ形 |
 | 世代は、保存中の refresh を書き換える（失効で消す場合を含む）たびに、書き換えと同じ原子性で進む | RevokeKeepsGeneration、LoginKeepsGeneration、StoreBumpsAfterRefresh、StoreWritesRefreshAfterGeneration | poll の境目以外の割れ、失効・再ログインの側の途中の状態 |
-| 進んだ世代は排他の解放より前に見える | GenerationHiddenUntilUnlock（generation・held store・held revoke）、RevocationGenerationHiddenWhileHeld（保持中の失効の世代。held revoke）、保持中の drop まで見せない模擬（held store） | 行の lock で別の口が待つ形（確かめられないと数える）、時間で追いつく複製 |
+| 進んだ世代は排他の解放より前に見える | GenerationHiddenUntilUnlock（generation・held store・held revoke）、RevocationGenerationHiddenWhileHeld（保持中の失効の世代。held revoke）、保持中の drop まで見せない模擬（held store） | 行の lock で別の口が待つ形（確かめられないと数える）、時間で追いつく複製、保持中の再ログインで進んだ世代 |
 | 記録の追加の条件は `SessionTokenStore` が持つ | 下の表 | |
 | `Guard` は排他を持つ間だけ生かす印で、drop（取り消し・panic の巻き戻しを含む）で解放する | GuardNeverReleases、GuardKeptOnPanic | 取り消しは通常の drop と同じ経路とみなし、別には流さない。取得を待つ途中の取り消し |
 | 貸出の期限は組込み先が決める | | 見ない |
