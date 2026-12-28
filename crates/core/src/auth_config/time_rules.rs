@@ -59,6 +59,12 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
         touch,
         super::DEFAULT_SESSION_TOUCH_INTERVAL,
     )?;
+    // 周期を延ばすと復元を検知できない窓が広がるので、締める側だけを受ける（`ORST-21`）。
+    within(
+        "ledger_mark_interval",
+        config.ledger_mark_interval(),
+        super::DEFAULT_LEDGER_MARK_INTERVAL,
+    )?;
     ReauthWindow::from_config(config).map_err(|error| {
         let kind = match error {
             ReauthWindowError::TooLong => ConfigErrorKind::TooLong,
