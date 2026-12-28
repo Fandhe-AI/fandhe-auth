@@ -28,7 +28,7 @@ const NOT_KEPT: &str = "a store made while held was not complete after the drop"
 const NO_MARK: &str = "no mark remained after concurrent begins";
 /// 同時の保存が 2 回以上成立したか、誤りが無いのに成立していないときの理由。
 const NOT_ONCE: &str = "concurrent stores were not accepted once";
-/// 何も書かれていないのに、同時の保存の片方が不成立を返したときの理由。
+/// 何も書かれていないのに、同時の保存のどれかが不成立を返したときの理由。
 const REFUSED_UNWRITTEN: &str = "a concurrent store was refused although nothing was written";
 /// `Err` の保存が何も書かずに印を解いたときの理由。
 const FAILED_CLEARED: &str = "failed concurrent stores cleared the mark";
@@ -356,18 +356,18 @@ fn only_one_store_wins<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outco
     // 古い世代の遅れた保存は、進行中の送信の印を消さない。
     refused("a late store was accepted")?;
     store.unresolved(First, next, "a late store cleared the mark")?;
-    // 違う組を 2 つの口から同時に渡し、書き込んだ側の組が残ることを見る。`Err` の保存は、確定していることも
-    // 何も書いていないこともある。
-    let numbers = [11, 21];
+    // 違う組を 2 つの口から 2 件ずつ同時に渡し、書き込んだ側の組が残ることを見る（口の中で割れる形と、
+    // 口をまたいで割れる形の両方を落とす）。`Err` の保存は、確定していることも何も書いていないこともある。
+    let numbers = [11, 21, 22, 23];
     let tokens = numbers.map(|number| records.values.renewed(number));
     let calls = tokens
         .iter()
-        .zip([&store, &other])
+        .zip([&store, &other].into_iter().cycle())
         .map(|(tokens, port)| -> Call<'_, _> {
             Box::pin(port.store.store_renewed(port.key(First), next, tokens))
         })
         .collect();
-    let got = cx.drive.run(join_all(calls), 2).ok_or(SLOW)?;
+    let got = cx.drive.run(join_all(calls), 4).ok_or(SLOW)?;
     let accepted: Vec<_> = numbers
         .into_iter()
         .zip(&got)
@@ -378,7 +378,7 @@ fn only_one_store_wins<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outco
     if accepted.is_empty() {
         ensure(got.iter().any(|r| r.is_err()), NOT_ONCE)?;
         if record == Seen::valid(next, 10) {
-            // どちらも書いていないなら、条件は成り立っていたので、不成立を返せない。
+            // どれも書いていないなら、条件は成り立っていたので、不成立を返せない。
             ensure(got.iter().all(|r| r.is_err()), REFUSED_UNWRITTEN)?;
             // `Err` の保存は遅れて確定しうる。開始が不成立なら読み直して照らす。
             match store.begin(First, next)? {

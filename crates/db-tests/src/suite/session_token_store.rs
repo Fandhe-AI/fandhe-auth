@@ -266,6 +266,10 @@ pub fn session_token_store_report<E: SessionTokenStoreEnvironment>(
 ///   `held mark`・`held store`・`held revoke`・`held mark over time` と、時間を進められない
 ///   `marks over time`・`held mark over time` だけ。
 ///
+/// 合格しても、2 者が同じ refresh を送りうる実装は残る。違う操作（保存と開始、解放と開始など）の
+/// 割り込みでだけ割れる形は、模擬専用の割り込みの総当たりでだけ見る
+/// （形の一覧は `docs/records/t325-store-obligations.md`）。
+///
 /// # Panics
 ///
 /// [`SessionTokenStoreReport::assert_clean`] の条件。

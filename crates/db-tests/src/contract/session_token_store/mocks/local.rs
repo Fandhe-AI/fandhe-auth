@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fandhe_auth_client::refresh_coalesce::session_refresh::{
@@ -190,19 +190,30 @@ impl SessionTokenStore<u32> for CachedFieldStore {
 /// 開始・解放・保存を 1 つの lock で直列にする。
 pub(super) struct Gated {
     inner: Subject,
-    busy: Arc<AtomicBool>,
+    busy: Arc<Mutex<Holder>>,
     /// 別のインスタンスとも同じ lock を使う。
     shared: bool,
+    /// 同じインスタンスの呼び出しは、保持中の lock に重ねて入れる。
+    reentrant: bool,
+    port: usize,
+    ports: Arc<AtomicUsize>,
     fault: Option<Fault>,
     /// 開始が lock の外で記録を読み、lock の後は印だけを確かめる（保存は lock の中で譲る）。
     stale: bool,
 }
 
-struct Turn<'a>(&'a AtomicBool);
+/// lock を持つ口と、その口の中で重ねて入った数。
+#[derive(Default)]
+struct Holder {
+    port: usize,
+    depth: usize,
+}
+
+struct Turn<'a>(&'a Mutex<Holder>);
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        self.0.lock().expect("turn").depth -= 1;
     }
 }
 
@@ -217,8 +228,19 @@ impl Gated {
             inner: Subject::new(fault, first, second),
             busy: Arc::default(),
             shared,
+            reentrant: false,
+            port: 0,
+            ports: Arc::default(),
             fault,
             stale: false,
+        }
+    }
+
+    /// 口をまたぐと直列だが、同じ口の中では割れる形（接続の単位で重ねて取れる lock）。
+    pub(super) fn reentrant_by_port(fault: Fault, first: RefreshId, second: RefreshId) -> Self {
+        Gated {
+            reentrant: true,
+            ..Gated::new(Some(fault), true, first, second)
         }
     }
 
@@ -230,10 +252,17 @@ impl Gated {
     }
 
     async fn turn(&self) -> Turn<'_> {
-        while self.busy.swap(true, Ordering::SeqCst) {
+        loop {
+            {
+                let mut holder = self.busy.lock().expect("turn");
+                if holder.depth == 0 || (self.reentrant && holder.port == self.port) {
+                    holder.port = self.port;
+                    holder.depth += 1;
+                    return Turn(&self.busy);
+                }
+            }
             yield_once().await;
         }
-        Turn(&self.busy)
     }
 }
 
@@ -259,6 +288,9 @@ impl Probe for Gated {
                 Arc::default()
             },
             shared: self.shared,
+            reentrant: self.reentrant,
+            port: self.ports.fetch_add(1, Ordering::SeqCst) + 1,
+            ports: Arc::clone(&self.ports),
             fault: self.fault,
             stale: self.stale,
         }

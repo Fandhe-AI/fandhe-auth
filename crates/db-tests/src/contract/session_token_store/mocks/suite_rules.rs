@@ -291,6 +291,28 @@ fn control_a_process_local_lock_does_not_hide_a_split() {
     }
 }
 
+/// 口をまたぐと直列でも、同じ口の中で割れる形は、同じ口から重ねて呼ぶ公開のケースが落とす。
+#[test]
+fn control_a_lock_reentrant_within_an_instance_does_not_hide_a_split() {
+    const START: &[&str] = &["begin is unique", "interleaved begin"];
+    const STORE: &[&str] = &["store is unique", "interleaved store"];
+    let splits: [(Fault, &[&str]); 6] = [
+        (Fault::SplitBegin, START),
+        (Fault::BeginMarksAfterCheck, START),
+        (Fault::SplitStore, STORE),
+        (Fault::SplitStoreHidesTheSecondWrite, STORE),
+        (Fault::StoreRechecksOnlyPresence, STORE),
+        (Fault::StoreBumpsAfterRefresh, STORE),
+    ];
+    let got = in_parallel(&splits, |&(fault, _)| {
+        failed_cases(move |a, b| Gated::reentrant_by_port(fault, a, b))
+    });
+    for (&(fault, expected), failed) in splits.iter().zip(got) {
+        let names: Vec<_> = failed.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, expected, "{fault:?}");
+    }
+}
+
 #[test]
 fn control_writes_deferred_to_the_drop_are_caught() {
     let ran = run_cases(|a, b| HolderViewStore::new(Mode::DeferredCommit, a, b));

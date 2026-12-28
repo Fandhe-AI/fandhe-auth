@@ -51,7 +51,7 @@ Provider の口は別の口で、ここに含めない。
 | 不成立なら何も書かず、消された記録を作り直さず `Superseded` | RefusedStoreWrites、RefusedStoreRevivesRevoked、RefusalAsError、StoreInsertsAbsentKey、RefusedStoreInsertsAbsentKey、RefusedStoreWritesAccessToken、RevokedRefusedStoreWritesAccessToken、RevokedRefusedStoreWritesOtherRefresh、RefusedStoreWritesInvalidRowForAbsentKey | |
 | 条件を確かめられない失敗は `Err` | | `Err` を起こす場面 |
 | 保存の層が内部で送り直した後の不成立は `Err`（#8051。`t325-discarded-refresh.md`） | | 見ない |
-| `Err` の後の同じ引数の保存は、確定していれば何も書かない（書くのは 1 回だけ） | StoreIgnoringGeneration（繰り返し）、SplitStore（同時の 2 件） | `Err` の後の遅れた確定 |
+| `Err` の後の同じ引数の保存は、確定していれば何も書かない（書くのは 1 回だけ） | StoreIgnoringGeneration（繰り返し）、SplitStore（同時の 4 件） | `Err` の後の遅れた確定 |
 | 印の番号は、同じ key で使い直さない（`SendMark`） | NumbersRestartPerGeneration、BeginTakesNumberEarly、写し（番号） | |
 | 一度も無かった記録は `Missing`（`StoredRefresh::Missing`） | BeginInsertsAbsentKey | |
 | 保存は排他を持つ間に呼ばれ、保持中の書き込み（印・保存・失効の効き）は他の口に見える（Claude の読み） | 保持中の drop まで見せない模擬（held の 4 件） | 行の lock で別の口が待つ形 |
@@ -83,3 +83,7 @@ Provider の口は別の口で、ここに含めない。
 - 開始: BeginChecksRecordBeforeWaiting、BeginReadsRefreshAfterWaiting、BeginTakesNumberEarly、共有の lock の外で先に記録を読む形（`Gated::reading_before_the_lock`）
 - 保存が印を別の操作で消す: StoreClearsMarkBeforeWriting、StoreClearsMarkAfterWriting、StoreClearsMarkAgainLater
 - 解放: SplitRelease、SplitReleaseAfterWaiting、SplitReleaseRechecksGeneration
+
+## 追記（2026-12-28。#8181 の 6 回目の監査の指摘）
+
+同時の保存を、2 つの口から 2 件ずつの計 4 件にした。口から 1 件ずつでは、口をまたぐと直列で同じ口の中では割れる形（接続の単位で重ねて取れる lock など）が公開の 26 件を通った。この形は、開始の 2 形（begin is unique）と保存の 4 形（store is unique）で落ちることを対照で固定した（`Gated::reentrant_by_port`。開始は口ごとに 4 件を出すので、前から落ちていた）。対照表は 104 種類のまま。重なるかは保存先と進める関数による点は変わらない。
