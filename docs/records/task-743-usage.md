@@ -117,7 +117,7 @@ Plugin の作者と組込み先が使える公開のもの:
 - 検査表の行と組の割り当てを同じ変更で足し、目印 `// method-check: table`・`// method-check: suite` を保ち、`make method-add` を流す（`make check`・CI には入っていない）。
 - コンパイラが知らせないことがある手書きの箇所（方式の並びの定数や配列、登録できる方式だけの並び、`EvidenceKind` の並び、SAML だけを分ける比較、`_` の腕を持つ `match`）。直し漏れると、新しい方式が試験の対象から黙って抜ける。下は代表だけで全部ではないので、次の式で探して 1 件ずつ確かめる。
   - 式: `git grep -nE '(ExternalAuthMethod|EvidenceKind|Method)::(Oidc|OAuth|Saml|\{)' -- crates`
-  - 方式の並び: `method_check_tests.rs`、`db-tests` の `suite/plugin.rs`・`suite/plugin/assignment.rs`、`core/tests/third_plugin_no_core_branch.rs`。
+  - 方式の並び: `method_check_tests.rs`、`db-tests` の `suite/plugin.rs`・`suite/plugin/assignment.rs`、`core/tests/third_plugin_no_core_branch.rs`、`plugin_registry.rs` の中の試験の並び。
   - 登録できる方式だけの並び: `evidence_match_tests.rs`、`db-tests` の `tests/plugin_contract/main.rs`・`tests/unit_suite/mod.rs`、`core/tests/mock_third_plugin.rs`。
   - `EvidenceKind` の並び: `external_login/accepted_login.rs`、`external_assertion/secrecy_tests.rs`、`crates/trial-deps/fuzz/fuzz_targets/external_assertion_inputs.rs`。
   - SAML だけを分ける比較: `db-tests` の `contract/external.rs`・`contract/plugin/bench.rs`・`contract/plugin/common.rs`・`tests/external_fake.rs`、`crates/trial-deps/fuzz/fuzz_targets/plugin_registry_register.rs`。
