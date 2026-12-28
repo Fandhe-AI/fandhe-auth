@@ -67,7 +67,7 @@ fn without_actor(record: &LedgerRecord) -> LedgerRecord {
     altered(record, change, None, record.writer())
 }
 
-/// 同じ変更（このケースで追記する種類だけ）。
+/// 対象だけを引き継ぐ変更。種類は保たない（Connection の対象は無効化、ほかは自動の印）。
 fn change_of(record: &LedgerRecord) -> LedgerChange {
     use fandhe_auth_core::db_contract::LedgerTarget;
     match record.target() {

@@ -127,4 +127,5 @@
 - `--ignored` の `ledger_application_pg`（20 件）・`ledger_backed_ops_pg`（11 件）・`ledger_contract_pg`（1 件）・`ledger_multiprocess_pg`（3 件）は `--test-threads=2` で通った。版を上げる前に流した。
 - `make api-diff`・`make lib-api` は道具（`cargo-public-api`）が無く未実施。
 - `cargo semver-checks --release-type minor`（base `cf0cc6d3b3bc01d1481547166dd50e9a2aed5274`、head はコミット前の作業ツリー。版を上げる前後で同じ）は、`fandhe-auth-core` の `trait_method_added` の 2 操作だけ。`db-tests`・`secret`・`client`・`plugin-oidc` は 0 件（版を上げた後に流した。版を上げる前は `core`・`db-tests` だけを流した）。
-- 版は `0.0.12` から `0.0.13` へ上げた。上げ先は人の確認を経ていない。open の #8159 も `0.0.13` へ上げるので、先にマージされた側に合わせて上げ直す。
+- 版は `0.0.13` から `0.0.14` へ上げた。上げ先は人の確認を経ていない。先にマージされた #8159 が `0.0.13` へ上げたので、`main` を取り込んで上げ直した。
+- 上げ直す前に、`main` を取り込んだ head `80a127be42d965dac3581ef32ca85d38b4d9dc89`・base `c450ac18c18dbdd9c38d8ffcb10a2c39dba3da98` で同じ指定を流し直した。`core`・`db-tests`・`secret`・`client`・`plugin-oidc` の結果は上の項と同じ。
