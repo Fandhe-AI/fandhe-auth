@@ -77,6 +77,8 @@ struct ContractMockEnv<M> {
     time: TimePassage,
     /// 失効した記録の refresh を、読み戻しで返さない（失効で消す作り）。
     drops_revoked_refresh: bool,
+    /// 失効済みの記録の失効だけが、記録を変えずに失敗する。
+    fails_repeated_revocation: bool,
 }
 
 impl<M: Probe> ContractMockEnv<M> {
@@ -85,6 +87,7 @@ impl<M: Probe> ContractMockEnv<M> {
             make: Box::new(make),
             time: TimePassage::Passed,
             drops_revoked_refresh: false,
+            fails_repeated_revocation: false,
         }
     }
 }
@@ -118,6 +121,9 @@ impl<M: Probe> SessionTokenStoreEnvironment for ContractMockEnv<M> {
     }
 
     async fn revoke(&self, store: &M, key: &u32) -> Result<(), EnvironmentFailed> {
+        if self.fails_repeated_revocation && !store.snapshot(*key).2 {
+            return Err(EnvironmentFailed);
+        }
         store.revoke(*key);
         Ok(())
     }

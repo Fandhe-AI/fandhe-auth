@@ -254,6 +254,8 @@ pub fn session_token_store_report<E: SessionTokenStoreEnvironment>(
 /// - `advance`: future を、完了するか渡した時間が過ぎるまで進める関数（例: ランタイムの
 ///   `block_on` と時間切れ）。
 /// - `response_limit`: 応答 1 回の上限。超えた呼び出しは不合格。排他の確かめはこの 4 倍待つ。
+///   環境の非同期の操作（記録の作成・口を開く・読み戻し・失効・再ログイン・時間を進める）にも掛かる。
+///   実時間で待つ `pass_time` は、上限を超えれば不合格。
 /// - `declared`: 「確かめられない」を受け入れる（ケース名, 理由）。宣言できるのは、保持者を待った
 ///   `held mark`・`held store`・`held revoke`・`held mark over time` と、時間を進められない
 ///   `marks over time`・`held mark over time` だけ。

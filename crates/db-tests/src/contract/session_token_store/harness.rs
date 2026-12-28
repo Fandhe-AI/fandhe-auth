@@ -34,6 +34,9 @@ pub(crate) const POLL_BOUND: Duration = Duration::from_millis(1_000);
 pub(super) const SLOW: &str = "a call did not complete within the response limit";
 pub(super) const ENVIRONMENT: &str = "the test environment failed";
 const BACKWARDS: &str = "a generation went backwards";
+pub(super) const NOT_ACQUIRED: &str = "setup: acquire did not complete";
+/// 排他を持っている間の別の操作（2 つ目の取得・別の口の操作）を待つ時間の、応答の上限に対する倍率。
+pub(super) const HELD_TIMES: u32 = 4;
 
 /// 合格でない終わり方。
 #[derive(Debug)]

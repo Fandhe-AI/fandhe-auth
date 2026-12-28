@@ -84,6 +84,9 @@ impl std::fmt::Debug for StoredRecord {
 /// 守る条件（型では保証できない）:
 /// - [`open`](Self::open) の 2 つの口は、接続の束・プロセス内の写し・lock の表を共有しない。`clone` を
 ///   返さない。共有するのは保存先だけ。
+/// - 非同期の操作にも応答の上限が掛かり、超えると不合格になる（`held revoke` の
+///   [`revoke`](Self::revoke) は 4 倍まで待ち、超えると「確かめられない」）。実時間で待って時間を進める
+///   [`pass_time`](Self::pass_time) は、上限を超えれば不合格。
 /// - [`new_records`](Self::new_records) は、呼ぶたびに別の新しい記録を作る。
 /// - `Guard` の drop がランタイムの文脈を要る実装は、入口をその文脈の中で呼ぶ。
 pub trait SessionTokenStoreEnvironment {

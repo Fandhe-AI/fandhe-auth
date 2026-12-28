@@ -381,6 +381,32 @@ fn a_store_that_drops_the_refresh_on_revocation_meets_the_contract() {
     );
 }
 
+/// 環境の操作の失敗は、模型が戻り値を比べない手（失効の重ねがけ）でも不合格にする。
+#[test]
+fn a_failed_environment_operation_fails_the_sequences() {
+    // 途中で譲る模擬にする（1 回の poll で終わる操作は、割り込みの手が流れない）。
+    let shape = Shape {
+        before: 1,
+        after: 1,
+        server: false,
+    };
+    let mut mock = ContractMockEnv::new(move |a, b| PacedStore::new(shape, a, b));
+    mock.fails_repeated_revocation = true;
+    let failed: Vec<_> = all_outcomes(&mock)
+        .into_iter()
+        .filter(|&(_, v)| v != Verdict::Passed)
+        .collect();
+    let expected = [
+        "sequential calls",
+        "calls across instances",
+        "interleaved begin",
+        "interleaved store",
+        "interleaved release",
+    ]
+    .map(|name| (name, Verdict::Failed("the test environment failed")));
+    assert_eq!(failed, expected);
+}
+
 /// 公開の割り込みの入口は、正しい模擬を通し、割れる模擬で失敗する。
 #[test]
 fn the_public_interleaved_entries_run_the_3_cases() {

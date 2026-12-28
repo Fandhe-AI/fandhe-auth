@@ -22,9 +22,9 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::{
 };
 
 use super::cases::{NOT_MARKED, NOT_STORED};
-use super::harness::{Cx, OTHER, Outcome, Port, Records, SLOW, poll_up_to};
+use super::harness::{Cx, ENVIRONMENT, OTHER, Outcome, Port, Records, SLOW, poll_up_to};
 use super::model::{Model, Record};
-use super::{KeySlot, SessionTokenStoreEnvironment};
+use super::{EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment};
 
 use KeySlot::First;
 
@@ -106,12 +106,15 @@ enum Raw {
     NoMark,
 }
 
+/// 環境の操作の失敗は、結果に変えず不合格の理由にする（模型が戻り値を見ない手でも通さない）。
+type Sent = Result<Raw, &'static str>;
+
 type Placed = Option<(u64, SendMark)>;
 
 /// 止まっている側を待って終わらない呼び出し。
 struct Waiting<'a> {
     argument: Placed,
-    fut: Pin<Box<dyn Future<Output = Raw> + 'a>>,
+    fut: Pin<Box<dyn Future<Output = Sent> + 'a>>,
 }
 
 async fn send<E: SessionTokenStoreEnvironment>(
@@ -119,11 +122,11 @@ async fn send<E: SessionTokenStoreEnvironment>(
     base: u64,
     call: Call,
     released: Placed,
-) -> Raw {
+) -> Sent {
     let (store, key) = (&port.store, port.key(First));
     let env = port.records.cx.env;
     let at = |observed: u64| base.saturating_add(observed);
-    match call {
+    Ok(match call {
         Call::Begin { observed } => Raw::Begin(store.begin_refresh(key, at(observed)).await.ok()),
         Call::Store { observed, number } => {
             let tokens = port.values().renewed(number);
@@ -135,12 +138,18 @@ async fn send<E: SessionTokenStoreEnvironment>(
             }
             None => Raw::NoMark,
         },
-        Call::Revoke => Raw::Done(env.revoke(store, key).await.is_ok()),
+        Call::Revoke => {
+            let revoked = env.revoke(store, key).await;
+            revoked.map_err(|EnvironmentFailed| ENVIRONMENT)?;
+            Raw::Done(true)
+        }
         Call::Login => {
             let refresh = port.values().secret(OTHER);
-            Raw::Done(env.login_again(store, key, &refresh).await.is_ok())
+            let logged_in = env.login_again(store, key, &refresh).await;
+            logged_in.map_err(|EnvironmentFailed| ENVIRONMENT)?;
+            Raw::Done(true)
         }
-    }
+    })
 }
 
 /// 1 回の実行で見たもの。
@@ -215,7 +224,7 @@ impl RunObservations {
         let raw = at
             .drive()
             .run(send(at, self.base, call, argument), 1)
-            .ok_or(SLOW)?;
+            .ok_or(SLOW)??;
         Ok(self.record(ports, port, call, argument, slot, raw))
     }
 
@@ -226,9 +235,9 @@ impl RunObservations {
         port: usize,
         call: Call,
         slot: usize,
-    ) -> Result<Res, Waiting<'a>> {
+    ) -> Result<Result<Res, Waiting<'a>>, &'static str> {
         let argument = self.argument(call);
-        let mut fut: Pin<Box<dyn Future<Output = Raw> + 'a>> =
+        let mut fut: Pin<Box<dyn Future<Output = Sent> + 'a>> =
             Box::pin(send(ports[port], self.base, call, argument));
         let mut cx = Context::from_waker(Waker::noop());
         let raw = (0..BLOCKED_AFTER).find_map(|_| match fut.as_mut().poll(&mut cx) {
@@ -236,8 +245,8 @@ impl RunObservations {
             Poll::Pending => None,
         });
         match raw {
-            Some(raw) => Ok(self.record(ports, port, call, argument, slot, raw)),
-            None => Err(Waiting { argument, fut }),
+            Some(raw) => Ok(Ok(self.record(ports, port, call, argument, slot, raw?))),
+            None => Ok(Err(Waiting { argument, fut })),
         }
     }
 
@@ -439,13 +448,13 @@ fn one_interleaving<E: SessionTokenStoreEnvironment>(
             results.push(seen.apply(ports, port, call, 2 + step)?);
             continue;
         }
-        match seen.apply_overtaking(ports, port, call, 2 + step) {
+        match seen.apply_overtaking(ports, port, call, 2 + step)? {
             Ok(result) => results.push(result),
             Err(waiting) => {
-                let raw = poll_up_to(paused.as_mut(), POLL_LIMIT).ok_or(SLOW)?;
+                let raw = poll_up_to(paused.as_mut(), POLL_LIMIT).ok_or(SLOW)??;
                 x_result = Some(seen.absorb(&store, x, argument, X_SLOT, raw));
                 waited = Some(step);
-                let raw = poll_up_to(std::pin::pin!(waiting.fut), POLL_LIMIT).ok_or(SLOW)?;
+                let raw = poll_up_to(std::pin::pin!(waiting.fut), POLL_LIMIT).ok_or(SLOW)??;
                 results.push(seen.record(ports, port, call, waiting.argument, 2 + step, raw));
             }
         }
@@ -453,7 +462,7 @@ fn one_interleaving<E: SessionTokenStoreEnvironment>(
     let x_result = match x_result {
         Some(result) => result,
         None => {
-            let raw = poll_up_to(paused, POLL_LIMIT).ok_or(SLOW)?;
+            let raw = poll_up_to(paused, POLL_LIMIT).ok_or(SLOW)??;
             seen.absorb(&store, x, argument, X_SLOT, raw)
         }
     };

@@ -10,14 +10,10 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::{
 use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 
 use super::cases::NOT_MARKED;
-use super::harness::{Cx, ENVIRONMENT, Outcome, Port, Stop, ensure};
+use super::harness::{Cx, ENVIRONMENT, HELD_TIMES, NOT_ACQUIRED, Outcome, Port, Stop, ensure};
 use super::{KeySlot, SessionTokenStoreEnvironment, UnconfirmedReason};
 
 use KeySlot::{First, Second};
-
-/// 保持者がいる間の別の口の操作を待つ時間の、応答の上限に対する倍率。
-const HELD_TIMES: u32 = 4;
-const NOT_ACQUIRED: &str = "setup: acquire did not complete";
 
 /// 別の口の操作を進める。終わらなければ「確かめられない」。
 fn elsewhere<E: SessionTokenStoreEnvironment, T, F>(

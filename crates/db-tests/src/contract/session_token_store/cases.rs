@@ -11,7 +11,9 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::{
 };
 use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 
-use super::harness::{Case, Cx, OTHER, Outcome, Pending, Port, SLOW, ensure, join_all};
+use super::harness::{
+    Case, Cx, HELD_TIMES, NOT_ACQUIRED, OTHER, Outcome, Pending, Port, SLOW, ensure, join_all,
+};
 use super::{KeySlot, SessionTokenStoreEnvironment, held, interleave};
 
 use KeySlot::{Absent, First, Second};
@@ -19,9 +21,6 @@ use KeySlot::{Absent, First, Second};
 /// 前の手順が成り立たないときの理由。それ自体を見る行は別の文言にする。
 pub(super) const NOT_MARKED: &str = "setup: a mark was not placed";
 pub(super) const NOT_STORED: &str = "setup: a store was not accepted";
-const NOT_ACQUIRED: &str = "setup: acquire did not complete";
-/// 2 つ目の取得が待ち続けることを見る時間の、応答の上限に対する倍率。
-const HELD_TIMES: u32 = 4;
 
 /// 実際の保存先に流すケース。
 pub(crate) fn store_cases<E: SessionTokenStoreEnvironment>() -> [(&'static str, Case<E>); 26] {
