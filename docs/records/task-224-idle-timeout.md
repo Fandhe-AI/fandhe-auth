@@ -167,14 +167,12 @@ PostgreSQL の参照実装は「最終操作の時刻 + 行の長さ」が `bigi
 監査の低を直した後に流し直したもの（2026-12-28）。
 
 - `cargo fmt --all --check`、`core`・`db-tests`・`adapter-pg`・`minimal-host` の clippy（`--all-targets --locked -D warnings`）、`make check`・`make secret-scan`: 終了コード 0。
-- `core`・`db-tests`・`minimal-host` の `cargo test --locked`: 合格 5762・不合格 0。
-- Docker を使う `adapter-pg` の `session_touch_pg`（1 件）・`session_contract_pg`（18 件）: 全件合格。
+- `29103fff` で `cargo test --locked --workspace`: 合格 7792・不合格 0。`make check`・`make lint`・`make secret-scan`・`make secret-expose`: 指摘 0。
+- Docker を使う `adapter-pg` の `session_touch_pg`・`session_contract_pg`・`session_pg`・`session_insert_pg`・`session_principal_pg`・`session_clock_skew_pg`・`session_renewal_tokens_pg`: 合格 31・不合格 0。
 - 検知力: 偽の実装の変異は 10 種で、`tests/session_touch_fake.rs` が持つ。拒否して時刻を書く形は、絶対期限切れ（表の位置 2・5 が落ちる）・無操作の期限切れ（0・1 が落ちる）・失効済み（落ちない）に分けて流す。足した確かめを外す、または足した変異を外すと、この試験は落ちる（確かめた後に元へ戻した）。
 
 前の版で流したもの（ランの担当の記録で、直した後は流し直していない）。
 
-- `make build`・`make lint`・`make test`: 終了コード 0（`make test` は合格 7777・不合格 0）。
-- `adapter-pg` の `session_pg`・`session_insert_pg`・`session_principal_pg`・`session_clock_skew_pg`: 全件合格。
 - 参照実装から無操作の期限・行のロック・間引きを外すと試験が落ちる。メモリの代替から無操作の期限・間引きを外すと試験が落ちる（確かめた後に元へ戻した）。
 
 @@SEMVER@@
@@ -182,7 +180,7 @@ PostgreSQL の参照実装は「最終操作の時刻 + 行の長さ」が `bigi
 ### 確かめていないこと・未決
 
 - `make api-diff` は `cargo-public-api` が無く流せていない。`make it-db` の全体も流していない。
-- AI の独立の監査を 1 回流した（2026-12-28）。この PR の分は高 0・中 1（版上げの差分検査の記録の欠け）・低 4 で、直した。以前からの中 2（#1135・#2954、#8096）は残る。
+- AI の独立の監査を 2 回流した（2026-12-28）。1 回目はこの PR の分が高 0・中 1（版上げの差分検査の記録の欠け）・低 4、2 回目は記録の低 2 で、直した。以前からの中 2（#1135・#2954、#8096）は残る。この PR は悪化させていない。
 - `Recorded` は実装の自己申告で、組込み先の書き込み回数は契約テストでは証明できない。
 - 失効済みの行を拒否しつつ時刻を書く実装は、契約テストで落とせない（失効済みの行は本人の一覧に出ず、時刻を読む口が無い）。
 - 名前と型の形は人の確認待ち。この段で `SESS-19`・`SESS-20`・`AUDB-21` を確定にしない（`ACPT-7`）。
