@@ -2,16 +2,17 @@
 //! Docker・ネットワークなし。設定の値は試験の中だけの仮の値で、要件の値でも推奨値でもない。
 //! 結果は〔仮想〕〔モック〕で、確定に数えない（`ACPT-7`）。
 
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 use fandhe_auth_it_harness::{
-    Component, ComponentKind, Harness, HarnessConfig, HarnessErrorKind, HostComponent, HostHandle,
-    RpStubComponent, RunningHarness, VersionInfo,
+    Component, ComponentKind, Harness, HarnessConfig, HarnessError, HarnessErrorKind,
+    HostComponent, HostHandle, RpStubComponent, RunningHarness, VersionInfo,
 };
 use fandhe_auth_minimal_host::{
     AssertionIssuer, AuthConfig, Decision, ExternalSubject, FixedAuthorizer, FixedClock, FixedHttp,
     FixedRng, HostPorts, HostState, MemorySink, MinimalHost, MockPlugin, PluginError, PluginId,
-    StubSecrets,
+    SessionCallOutcome, StubSecrets,
 };
 use fandhe_auth_rp_stub::config::{RpStubConfig, StubValue};
 
@@ -176,4 +177,135 @@ fn debug_shows_running_flag_only() {
     assert_eq!(format!("{component:?}"), "HostComponent { running: true }");
     assert_eq!(format!("{handle:?}"), "HostHandle { running: true }");
     component.stop().unwrap();
+}
+
+/// 返るはずの呼び出しの見張りと、流れを手放すまで待つ上限（試験の値）。
+const WATCHDOG: Duration = Duration::from_secs(5);
+const LONG: Duration = Duration::from_secs(60);
+
+struct Running {
+    handle: HostHandle,
+    stop: Sender<()>,
+    stopped: Receiver<Result<(), HarnessError>>,
+}
+
+impl Running {
+    /// 構成要素を別のスレッドで持つ（停止の上限が効かなくても、試験は見張りで失敗する）。
+    fn start(limit: Option<Duration>) -> Self {
+        let (handle_tx, handle_rx) = channel();
+        let (stop, commands) = channel::<()>();
+        let (results, stopped) = channel();
+        std::thread::spawn(move || {
+            let mut component = HostComponent::new(minimal_host());
+            if let Some(limit) = limit {
+                component = component.with_stop_limit(limit);
+            }
+            component.start().unwrap();
+            handle_tx.send(component.handle()).unwrap();
+            while commands.recv().is_ok() {
+                let _ = results.send(component.stop());
+            }
+        });
+        let handle = handle_rx.recv_timeout(WATCHDOG).unwrap();
+        Self {
+            handle,
+            stop,
+            stopped,
+        }
+    }
+
+    fn request_stop(&self) {
+        self.stop.send(()).unwrap();
+    }
+
+    fn result(&self) -> Result<(), HarnessErrorKind> {
+        let result = self.stopped.recv_timeout(WATCHDOG).expect("stop returned");
+        result.map_err(|e| e.kind())
+    }
+
+    fn stop(&self) -> Result<(), HarnessErrorKind> {
+        self.request_stop();
+        self.result()
+    }
+}
+
+fn wait_until_not_running(handle: &HostHandle) {
+    let deadline = Instant::now() + WATCHDOG;
+    while handle.is_running() {
+        assert!(Instant::now() < deadline, "stop did not begin");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn stop_succeeds_after_accepted_flow_is_dropped() {
+    let running = Running::start(Some(LONG));
+    let flow = running.handle.accept().unwrap();
+    running.request_stop();
+    wait_until_not_running(&running.handle);
+    assert!(
+        running
+            .stopped
+            .recv_timeout(Duration::from_millis(50))
+            .is_err()
+    );
+    drop(flow);
+    assert_eq!(running.result(), Ok(()));
+    assert!(running.handle.accept().is_none());
+}
+
+#[test]
+fn stop_timeout_fails_and_can_be_retried() {
+    let running = Running::start(Some(Duration::from_millis(50)));
+    let flow = running.handle.accept().unwrap();
+    assert_eq!(running.stop(), Err(HarnessErrorKind::StopFailed));
+    assert!(!running.handle.is_running());
+    assert_eq!(flow.state(), HostState::Draining);
+    drop(flow);
+    assert_eq!(running.stop(), Ok(()));
+}
+
+#[test]
+fn handle_answers_while_stop_is_waiting() {
+    let running = Running::start(Some(LONG));
+    let flow = running.handle.accept().unwrap();
+    running.request_stop();
+    let handle = running.handle.clone();
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        wait_until_not_running(&handle);
+        tx.send((handle.with(|_| ()), handle.is_running())).unwrap();
+    });
+    assert_eq!(rx.recv_timeout(WATCHDOG), Ok((None, false)));
+    drop(flow);
+    assert_eq!(running.result(), Ok(()));
+}
+
+#[test]
+fn flow_in_with_still_authenticates_after_stop_begins() {
+    // 上限の指定が無いので、進行中があれば待たずに失敗する。
+    let running = Running::start(None);
+    let call = running
+        .handle
+        .with(|h| h.prepare_session_call().unwrap())
+        .unwrap();
+
+    let (entered_tx, entered_rx) = channel();
+    let (go_tx, go_rx) = channel::<()>();
+    let handle = running.handle.clone();
+    let worker = std::thread::spawn(move || {
+        handle.with(|h| {
+            entered_tx.send(()).unwrap();
+            go_rx.recv_timeout(WATCHDOG).unwrap();
+            h.authenticate_session_call(&call)
+        })
+    });
+    entered_rx.recv_timeout(WATCHDOG).unwrap();
+    assert_eq!(running.stop(), Err(HarnessErrorKind::StopFailed));
+    go_tx.send(()).unwrap();
+    assert_eq!(
+        worker.join().unwrap(),
+        Some(SessionCallOutcome::Authenticated)
+    );
+    assert_eq!(running.stop(), Ok(()));
 }

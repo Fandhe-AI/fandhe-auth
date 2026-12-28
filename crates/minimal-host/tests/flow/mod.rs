@@ -211,7 +211,8 @@ pub fn flow_with_gate(
     gate: &OnceGate,
     invite_expires_at_ms: i64,
 ) -> Result<Trace, Stop> {
-    let host = host.accept().map_err(Stop::Accept)?;
+    let flow = host.accept().map_err(Stop::Accept)?;
+    let host: &MinimalHost = &flow;
     let ports = host.ports();
     let now_ms = ports.clock().now();
 

@@ -2,13 +2,13 @@
 //!
 //! 役割: 組込み先を使わずに本体を試験で動かすための入れ物。呼び出し元は試験だけで、
 //! it-harness の `HostComponent` が `start`/`stop` の語で包む。
-//! 1 つの値は 1 回だけ起動する（試験ごとに作り直す）。
+//! 1 つの値は 1 回だけ起動する（試験ごとに作り直す）。停止は進行中の流れを上限つきで待てる（[`MinimalHost::stop_and_wait`]）。
 //!
 //! 構築時に設定とポート（[`HostPorts`]）を全て受ける。保存先は型引数で、[`MinimalHost::new`] は空の [`MemoryStore`]、
 //! [`MinimalHost::with_store`] は渡された値を持つ。この crate は保存先の契約を要求しない。設定は構築の中で
 //! [`AuthConfig::validate`] に通し、拒否されたら値を作らないので起動もできない（`HOST-17`）。保持するのは検査を通った [`ValidConfig`]。
 //! 登録も読み込む形は [`MinimalHost::with_registrations`] で、件数だけを持ち、流れの判定には渡さない。
-//! 流れは [`MinimalHost::accept`] の戻り値から始め、受け付け中だけ通す。`ports`・`store` は準備と読み返しの口で、状態を見ない。
+//! 流れは受付の値（[`AcceptedFlow`]）を通し、受け付け中だけ受ける。`ports`・`store` は準備と読み返しの口で、状態を見ない。
 //! 模擬 Plugin は起動前にだけ明示的に登録する（`PLG-23`）。
 //!
 //! 範囲外: 実際の組込み先が起動を止めること（実行は組込み先）。設定の読み込み、流れの判定への設定の値の受け渡し。
@@ -16,6 +16,9 @@
 //! 〔仮想〕の合格を確定に数えない（`ACPT-7`）。
 
 use std::fmt;
+use std::ops::Deref;
+use std::sync::Arc;
+use std::time::Duration;
 
 use fandhe_auth_core::auth_config::{AuthConfig, ConfigError, ValidConfig};
 use fandhe_auth_core::client_registry::{
@@ -25,6 +28,7 @@ use fandhe_auth_core::client_registry::{
 use fandhe_auth_core::external_login::PluginId;
 use fandhe_auth_core::plugin_registry::{PluginRegisterError, PluginRegistry};
 
+use crate::drain::{Gate, Ticket};
 use crate::memory_store::MemoryStore;
 use crate::mock_plugin::MockPlugin;
 use crate::ports::HostPorts;
@@ -37,6 +41,8 @@ pub enum HostState {
     Built,
     /// 起動済みで、流れを受け付ける。
     Accepting,
+    /// 停止中。新しい流れは断り、受け付け済みの流れだけ続く。
+    Draining,
     /// 停止済み。再起動はできない。
     Stopped,
 }
@@ -51,6 +57,10 @@ pub enum HostError {
     NotStarted,
     /// 停止済みの値に、起動か Plugin の登録をしたか、流れを始めようとした。
     Stopped,
+    /// 停止中の値に、起動か Plugin の登録をしたか、流れを始めようとした。
+    Stopping,
+    /// 上限までに進行中の流れが 0 件にならなかった。停止は終わっていない。
+    DrainTimedOut,
     /// 登録簿が Plugin の登録を拒否した。
     PluginRejected(PluginRegisterError),
 }
@@ -61,6 +71,8 @@ impl fmt::Display for HostError {
             Self::AlreadyStarted => "host already started",
             Self::NotStarted => "host not started",
             Self::Stopped => "host stopped",
+            Self::Stopping => "host is stopping",
+            Self::DrainTimedOut => "host drain timed out",
             Self::PluginRejected(_) => "host rejected plugin registration",
         })
     }
@@ -98,7 +110,7 @@ impl std::error::Error for HostBuildError {
 
 /// 最小の組込み先（試験専用）。認証・承認の判定を持たない。`S` は保存先の型。
 pub struct MinimalHost<S = MemoryStore> {
-    state: HostState,
+    gate: Arc<Gate>,
     config: ValidConfig,
     ports: HostPorts,
     store: S,
@@ -111,7 +123,7 @@ pub struct MinimalHost<S = MemoryStore> {
 impl<S> fmt::Debug for MinimalHost<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MinimalHost")
-            .field("state", &self.state)
+            .field("state", &self.gate.state())
             .finish_non_exhaustive()
     }
 }
@@ -140,7 +152,7 @@ impl<S> MinimalHost<S> {
     ) -> Result<Self, ConfigError> {
         let config = config.validate()?;
         Ok(Self {
-            state: HostState::Built,
+            gate: Arc::new(Gate::new()),
             config,
             ports,
             store,
@@ -195,13 +207,9 @@ impl<S> MinimalHost<S> {
     /// 起動前（`Built`）に模擬 Plugin を登録する。失敗時は登録済みの集合を変えない。
     ///
     /// # Errors
-    /// 起動後は `AlreadyStarted`、停止後は `Stopped`、登録簿の拒否は `PluginRejected`。
+    /// 起動後は `AlreadyStarted`、停止中は `Stopping`、停止後は `Stopped`、登録簿の拒否は `PluginRejected`。
     pub fn register_plugin(&mut self, plugin: MockPlugin) -> Result<(), HostError> {
-        match self.state {
-            HostState::Built => {}
-            HostState::Accepting => return Err(HostError::AlreadyStarted),
-            HostState::Stopped => return Err(HostError::Stopped),
-        }
+        self.gate.require_built()?;
         self.registry
             .register(plugin.descriptor())
             .map_err(HostError::PluginRejected)?;
@@ -224,49 +232,117 @@ impl<S> MinimalHost<S> {
     /// 今の状態。
     #[must_use]
     pub fn state(&self) -> HostState {
-        self.state
+        self.gate.state()
     }
 
     /// 流れを受け付けるときだけ `true`。
     #[must_use]
     pub fn is_accepting(&self) -> bool {
-        self.state == HostState::Accepting
+        self.gate.state() == HostState::Accepting
     }
 
-    /// 受け付け中のときだけ自分を返す。流れはこの戻り値から始める。認証・承認の判定ではない。
+    /// 進行中の流れ（手放していない [`AcceptedFlow`]）の件数。
+    #[must_use]
+    pub fn in_flight(&self) -> usize {
+        self.gate.in_flight()
+    }
+
+    /// 受け付け中のときだけ、1 件数えて受付の値を返す。認証・承認の判定ではない。
     ///
     /// # Errors
-    /// 起動前は `NotStarted`、停止後は `Stopped`。
-    pub fn accept(&self) -> Result<&Self, HostError> {
-        match self.state {
-            HostState::Built => Err(HostError::NotStarted),
-            HostState::Accepting => Ok(self),
-            HostState::Stopped => Err(HostError::Stopped),
-        }
+    /// 起動前は `NotStarted`、停止中は `Stopping`、停止後は `Stopped`。
+    pub fn accept(&self) -> Result<AcceptedFlow<&Self>, HostError> {
+        let ticket = self.gate.admit()?;
+        Ok(AcceptedFlow {
+            host: self,
+            _ticket: ticket,
+        })
+    }
+
+    /// [`MinimalHost::accept`] と同じ判定で、組込み先の共有を持つ受付の値を返す（spawn した流れ向け）。
+    ///
+    /// # Errors
+    /// [`MinimalHost::accept`] と同じ。
+    pub fn accept_shared(self: &Arc<Self>) -> Result<AcceptedFlow<Arc<Self>>, HostError> {
+        let ticket = self.gate.admit()?;
+        Ok(AcceptedFlow {
+            host: Arc::clone(self),
+            _ticket: ticket,
+        })
     }
 
     /// `Built` から `Accepting` へ。失敗時は状態を変えない。
     pub fn start(&mut self) -> Result<(), HostError> {
-        match self.state {
-            HostState::Built => {
-                self.state = HostState::Accepting;
-                Ok(())
-            }
-            HostState::Accepting => Err(HostError::AlreadyStarted),
-            HostState::Stopped => Err(HostError::Stopped),
-        }
+        self.gate.start()
     }
 
-    /// `Accepting` から `Stopped` へ。停止済みからは何もせず `Ok`（冪等）。
-    /// `Built` からは `NotStarted` で、状態を変えない。
+    /// 新しい受付を閉じる（`Accepting` から `Draining` へ）。停止中・停止済みでは何もせず `Ok`。
+    ///
+    /// # Errors
+    /// 起動前は `NotStarted` で、状態を変えない。
+    pub fn begin_stop(&self) -> Result<(), HostError> {
+        self.gate.begin_stop()
+    }
+
+    /// 受付を閉じ、進行中が 0 件になるまで `limit` まで同期で待って `Stopped` にする。
+    ///
+    /// - 前提: 非同期の runtime では専用のスレッドで呼ぶ。流れの中から呼ぶと自分を待って時間切れになる。
+    /// - 限界: 直接の `store`・`ports` と、流れが複製して持ち出した保存先には、停止後も届く。
+    /// - エラー: 起動前は `NotStarted`。時間切れは `DrainTimedOut` で `Draining` のまま（待ち直せる）。
+    ///   残る流れの操作は続きうるので、合格に数えない。
+    pub fn stop_and_wait(&self, limit: Duration) -> Result<(), HostError> {
+        self.gate.stop_and_wait(limit)
+    }
+
+    /// 待たない [`MinimalHost::stop_and_wait`]。停止済みからは何もせず `Ok`（冪等）。
     pub fn stop(&mut self) -> Result<(), HostError> {
-        match self.state {
-            HostState::Accepting => {
-                self.state = HostState::Stopped;
-                Ok(())
-            }
-            HostState::Stopped => Ok(()),
-            HostState::Built => Err(HostError::NotStarted),
-        }
+        self.stop_and_wait(Duration::ZERO)
+    }
+}
+
+/// 受け付けた流れ 1 件。手放すまで進行中に数え、停止の開始後も本体の呼び出しを続けられる。
+///
+/// ```
+/// # use fandhe_auth_minimal_host::{HostError, MinimalHost};
+/// fn use_then_drop(host: &MinimalHost) -> Result<(), HostError> {
+///     let flow = host.accept()?;
+///     let store = flow.store();
+///     std::hint::black_box(store);
+///     drop(flow);
+///     Ok(())
+/// }
+/// ```
+///
+/// 保存先の参照は、受付の値より長く持てない。
+///
+/// ```compile_fail
+/// # use fandhe_auth_minimal_host::{HostError, MinimalHost};
+/// fn use_after_drop(host: &MinimalHost) -> Result<(), HostError> {
+///     let flow = host.accept()?;
+///     let store = flow.store();
+///     drop(flow);
+///     std::hint::black_box(store);
+///     Ok(())
+/// }
+/// ```
+#[must_use = "dropping the value ends the flow"]
+pub struct AcceptedFlow<H> {
+    // この順で宣言する: 組込み先を先に手放し、件数が 0 になった時点で流れが共有を持たないようにする。
+    pub(crate) host: H,
+    _ticket: Ticket,
+}
+
+impl<H: Deref> Deref for AcceptedFlow<H> {
+    type Target = H::Target;
+
+    fn deref(&self) -> &H::Target {
+        &self.host
+    }
+}
+
+/// 組込み先の表示（状態だけ）に委ねる（`SECR-11`）。
+impl<H: fmt::Debug> fmt::Debug for AcceptedFlow<H> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.host, f)
     }
 }

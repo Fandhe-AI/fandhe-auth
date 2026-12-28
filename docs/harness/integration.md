@@ -60,7 +60,10 @@ Host の起動（`TASK-716`・#7886）は次の順で組む。
 3. `HostComponent::new(host)` を作り、`Box` に入れる前に `handle()` で `HostHandle` を取る。
 4. `Harness::start` で起動する。
 
-試験は `handle.with(|h| ..)` で起動中の組込み先を呼ぶ。起動前と停止後は `None`。`f` の中で同じハンドルは触らない。
+試験は `handle.with(|h| ..)` で起動中の組込み先を呼ぶ。起動前と停止の開始後は `None`。`handle.accept()` は受付の値を返し、
+手放すまで停止は進行中に数える。停止は `HostComponent::with_stop_limit` の上限まで待つ（指定が無ければ待たない）。
+時間切れは `StopFailed`。もう一度停止できるのは `Component::stop` を直接呼ぶ場合だけで、
+`Harness::start` で起動した場合は停止し直せない（`RunningHarness::stop` はハーネスを消費し、Host が失敗しても残りの停止へ進む）。`f` の中で同じ組込み先は停止しない（自分を待つ。#8208、[t716-drain-stop.md](../records/t716-drain-stop.md)）。
 再起動はできず、停止すると保存先の値は捨てる（メモリの保存先は状態も消える）。`started real` は「stub の構成要素ではない」の意味で、
 本番の組込み先を動かした意味ではない。結果は〔仮想〕〔モック〕で、確定に数えない（`ACPT-7`）。
 
