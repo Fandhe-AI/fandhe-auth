@@ -33,9 +33,9 @@
 #       （PR では macOS を起動しない。規約の例外 1）。判定の仕組みは残すため、照合も残す。ci-complete の本文と同じく、これらを変えるときは正規形も同じ変更で直す。
 #   (d) ci-complete 以外の全ジョブの steps を読み、ステップ単位の continue-on-error・shell・defaults は値によらず検査不能（2）にする。
 #       ジョブ単位の defaults も 2（最上位の defaults は最上位のキーの許可リストで 2）。ステップの `if:` は（ジョブ ID・step の name・式）の組の完全一致の
-#       許可リスト（allow_if。今は cache の保存の 2 step だけ）にあるものだけを認め、他は 2。許可リストの組は 1 回ずつしか使えない。
+#       許可リスト（allow_if。今は cache の保存の 2 step と、build-test の保存前の workspace の掃除の 1 step だけ）にあるものだけを認め、他は 2。許可リストの組は 1 回ずつしか使えない。
 #       if を許す step は、name・式に加えて step の中身（run・uses・with の入力と値〔path のブロックスカラーの本文を含む〕）も正規形（署名）と完全一致で照合する
-#       （Remove は `run: rm -rf target/tmp` だけ、Save は uses と with の path・key だけ。env・id・追加のキー・ブロックスカラーの run・値の 1 文字の違いは 2。name と if だけを合わせて中身を差し替える形を防ぐ）。
+#       （Remove は `run: rm -rf target/tmp` だけ、Save は uses と with の path・key だけ、build-test の Clean は `run: cargo clean --workspace --locked --target-dir target` だけ。env・id・追加のキー・ブロックスカラーの run・値の 1 文字の違いは 2。name と if だけを合わせて中身を差し替える形を防ぐ）。
 #       steps のキーは素の `steps:`（値なし）だけを認め、引用符付き・大文字小文字違い・フロー形式・別名・コロン前の空白は 2（steps ごと走査から隠れるため）。
 #       steps の項目とステップのキーの列は、check と同じく素の `key:` の形だけを認める許可リスト方式（引用符付きのキー・フロー形式・別名・アンカー・`<<` 等は 2）。
 #       キーは大文字小文字を区別しない。name・if の値の後の深い行（継続行・ブロックスカラー）と、素の run・uses・id の値の後の継続行は、式や中身を継ぎ足せるため 2。
@@ -108,7 +108,7 @@
 # ブロックスカラーの中で、見出しのキーの列以下の `#` 行の後に、その列より深い行が続く形は 2（ブロックは `#` 行で閉じるが、YAML では構文エラーの読み。canon_p の shallow-comment と向きは同じだが、境の列は違う（canon_p は見出しの行の字下げ、こちらはキーの列）。値の検査から外れる行を作らない）。
 # 残る限界: キーの列より深く、本文の字下げより浅い `#` 行（例: キー 8 桁目・本文 10 桁目・`#` 9 桁目）はブロックの中の行と読むため、その後の深い行は値の検査から外れる。PyYAML ではこの形も構文エラーだったが、GitHub のパーサーでは確かめていない。
 # 署名に入らないもの: 空行・ブロックスカラーの本文の各行の字下げ・行末の空白・コメントだけの行（正規化で落とすか、読み飛ばす）。署名に使う with の入力キーの列（gflush の wk2）は、with_ok と一緒に直す。
-# 見ない中身: `run` の中身は、allow_if の 2 step（署名で完全一致）を除いて見ない（#5985 のレビューが見る）。`id` の中身は、check の `changes` の canon で固定している。allow_if の式が参照する `id`（`cache`）は固定していない（影響は push 時の cache の保存の可否だけ）。
+# 見ない中身: `run` の中身は、allow_if の 3 種類の step（Remove・Save・build-test の Clean。署名で完全一致）を除いて見ない（#5985 のレビューが見る）。`id` の中身は、check の `changes` の canon で固定している。allow_if の式が参照する `id`（`cache`）は固定していない（影響は push 時の cache の保存の可否だけ）。
 # `with` の値と、checkout の `persist-credentials: false`（規約が求める値）も照合しない（キー名と組だけを見る。値の書き換えは run の中身と同じ類）。
 # 版を固定したラベル（`.` を含む。例: ubuntu-24.04）へ移すときは、runs-on の値の形の検査（^[a-z0-9-]+$）も見直す（今は 2 になる）。
 # 安全側の誤検出（steps の読みは 2 に倒れる）: (a) `run: |` の本文にタブがあっても 2 になる（steps の中のタブはブロックスカラーの中身も区別しない）。
@@ -810,22 +810,26 @@ if [ "${got_s}" != "${canon_s}" ]; then
 fi
 
 # (d) ci-complete 以外の全ジョブの step の `if:` は、（ジョブ ID・step の name・式）の組の完全一致の許可リストだけを認める。
-# 許可するのは、cache の保存の 2 step（main への push で、cache が当たらなかったときだけ保存する。#55）だけ。式は ci.yml と同じ文字列。
+# 許可するのは、cache の保存の 2 step（main への push で、cache が当たらなかったときだけ保存する。#55）と、build-test の保存前に workspace の crate の
+# 生成物を消す 1 step（同じ式。利用者の決定。2026-12-28 の一括の答え「推奨で」）だけ。式は ci.yml と同じ文字列。
 # 許可リストの各行は 1 回だけ使える（同じ組を 2 回使う形は余りとして 2 になる）。追加は、理由を添えて人が判断する（本スクリプトを直す変更で足す）。
 # 注: 許可した式は always()・failure()・cancelled() などの状態の関数を含まない（失敗した step の後でも走る形にならない）。足すときはこれを確かめる。
 # 区切りは TAB（awk の出力と同じ）。ステップ単位の continue-on-error・shell・defaults は値によらず awk 側で 2 にしている。
 cache_if="github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'"
-# step の中身も正規形（署名）と完全一致で照合する（awk の gflush の署名と同じ形）。Remove は run だけ、Save は uses と with（path・key の値まで）だけを持つ。
+# step の中身も正規形（署名）と完全一致で照合する（awk の gflush の署名と同じ形）。Remove と Clean は run だけ、Save は uses と with（path・key の値まで）だけを持つ。
 # run・uses・with のどれかが違う・足されている（env・id・shell・追加の with の入力等）・run がブロックスカラーの形は 2。
 cache_path="|^~/.cargo/registry/index/^~/.cargo/registry/cache/^~/.cargo/git/db/^target/"
 sig_rm="name=Remove target/tmp before cache save;if=${cache_if};run=rm -rf target/tmp;"
+sig_clean="name=Clean workspace build outputs before cache save;if=${cache_if};run=cargo clean --workspace --locked --target-dir target;"
 sig_save="name=Save cargo cache;if=${cache_if};uses=actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9;with=;w.path=${cache_path};w.key=\${{ steps.cache.outputs.cache-primary-key }};"
 allow_if="$(
   for j in build-test lint it-db-ci; do
     printf '%s\t%s\t%s\t%s\n' "${j}" "Remove target/tmp before cache save" "${cache_if}" "${sig_rm}"
     printf '%s\t%s\t%s\t%s\n' "${j}" "Save cargo cache" "${cache_if}" "${sig_save}"
-  done | sort
+  done
+  printf '%s\t%s\t%s\t%s\n' build-test "Clean workspace build outputs before cache save" "${cache_if}" "${sig_clean}"
 )" || exit 2
+allow_if="$(printf '%s\n' "${allow_if}" | sort)" || exit 2
 got_if="$(pick F)" || exit 2
 d="$(setdiff -23 "${got_if}" "${allow_if}")" || exit 2
 if [ -n "${d}" ]; then
