@@ -231,7 +231,7 @@ TASK-743 の `-registration-check` の記録（同じディレクトリ）に移
 
 | 組 | 行 | 追跡先 |
 | --- | --- | --- |
-| 共通 | `PLG-2`〜`PLG-4`・`PLG-12`・`PLG-29`・`PLG-32`・`PLG-40`〜`PLG-42`、`PLG-5` の `state` と結び付けの値の保存 | `t718-plugin-suite.md` の対応表の追跡先 |
+| 共通 | `PLG-2`〜`PLG-4`・`PLG-12`・`PLG-29`・`PLG-32`・`PLG-40`〜`PLG-42`、`PLG-5` の `state`・結び付けの値の保存（`state` が認可要求に載ることだけは方式の組のケースが見る） | `t718-plugin-suite.md` の対応表の追跡先 |
 | OIDC・OAuth | `PLG-16`・`PLG-42` | `TASK-743` |
 | SAML | 全行（組は 0 件） | `TASK-743` |
 

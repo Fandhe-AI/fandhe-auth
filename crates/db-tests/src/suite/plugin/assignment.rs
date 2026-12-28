@@ -43,7 +43,7 @@ const COMMON: PluginSuite = PluginSuite {
         row("PLG-2", &[]),
         row("PLG-3", &[]),
         row("PLG-4", &[]),
-        // `state` と結び付けの値の保存を見るケースは無い。
+        // `state` が認可要求に載ることは方式の組が見る。保存と結び付けを見るケースは無い。
         row("PLG-5", &[]),
         row("PLG-12", &[]),
         row("PLG-15", &["PLG-15/identity"]),
