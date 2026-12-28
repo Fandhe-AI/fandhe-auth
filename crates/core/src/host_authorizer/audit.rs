@@ -1,4 +1,4 @@
-//! 管理者の 5 操作の拒否を監査へ渡す道（`HOST-13`・`HOST-15`・`HOST-16`。`D-2026-12-22-7` の (3)(n)）。
+//! 管理者の 6 操作の拒否を監査へ渡す道（`HOST-13`・`HOST-15`・`HOST-16`。`D-2026-12-22-7` の (3)(n)）。
 //!
 //! 種別は `AuthEvent::AdminActionRejected` の 1 つで、理由は固定の語で残す。載せるのは操作・理由の語・時刻だけで、
 //! 理由の型は crate の外へ出さない。操作者と対象の識別子は置かない（`HOST-13`・`AAUD-42`。置き方は人の確認待ち）。
@@ -24,6 +24,7 @@ const fn operation_word(op: AdminOperation) -> &'static str {
         AdminOperation::Suspend => "suspend",
         AdminOperation::Resume => "resume",
         AdminOperation::Delete => "delete",
+        AdminOperation::InviteAdministrator => "invite_administrator",
     }
 }
 

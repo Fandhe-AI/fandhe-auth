@@ -42,6 +42,7 @@
 //! Plugin の誤りの型（仮称 `PluginError`。`PLG-38`）は `plugin_error` module に置く（TASK-741 3/6）。
 //! 外部ログインの結果の型（仮称 `AcceptedLogin`。`PLG-18`）は `accepted_login` module に置く（TASK-735 2/6）。
 //! 本体の根拠の照合と照合済みの印（仮称 `EvidenceMatched`。`PLG-43`。照合は OIDC と OAuth 2.0、印が出るのは OIDC だけ）は crate 内の `evidence_match` module に置く。
+//! 完了の入口（仮称 `complete_external_login`。消費から根拠の照合まで。crate 内）は `complete` module に置く。
 //! 方式ごとの検査表（仮称 `MethodCheckTable`。`PLG-41`）は crate 内の `method_check` module に置く（型と項目の一覧だけを持つ）。
 //! OIDC・OAuth 2.0・SAML の固有の登録の項目の検査は crate 内の `oidc_connection_check`・`oauth_connection_check`・
 //! `saml_connection_check` module に置く。共通の項目と固有をまとめて流す入口は `connection_validate`、通った接続だけを受ける
@@ -310,14 +311,15 @@ const _: () = assert!(STATE_ENTROPY_BYTES * 8 >= 128);
 /// 外部 IdP へ渡す `state`。[`SecretString`] で持つ（`PLG-5`・`HOST-4`）。名前は〔提案〕で、人の確認待ち。
 ///
 /// 作れるのは crate 内の生成関数だけ。`Debug` は固定の文字列で、`Display`・`PartialEq`・`Default`・`Deref`・`AsRef` は実装しない
-/// （`SECR-11`・`SECR-12`）。取り出しは [`StateToken::expose`] だけで、IdP へのリダイレクトに載せる直前に使う（`SECR-16`）。
+/// （`SECR-11`・`SECR-12`）。取り出しは [`StateToken::expose`] だけで、使うのは IdP へのリダイレクトに載せる直前と、
+/// crate 内の認可要求の URL の照合だけ（`SECR-16`）。
 #[derive(Clone)]
 pub struct StateToken {
     value: SecretString,
 }
 
 impl StateToken {
-    /// 値を取り出す唯一の口。リダイレクトに載せる直前だけで使う。
+    /// 値を取り出す唯一の口。リダイレクトに載せる直前と、crate 内の認可要求の URL の照合で使う。
     pub fn expose(&self) -> &str {
         self.value.expose()
     }
@@ -789,6 +791,7 @@ pub(crate) fn begin_external_login(
     })
 }
 
+mod authorization_url;
 mod binding;
 mod client_secret_method;
 pub use client_secret_method::ClientSecretMethod;
@@ -824,10 +827,12 @@ mod memory_flow_store;
 use binding::{BindingDigest, BrowserBindingPort};
 use nonce::{IssuedNonce, NonceDigest, NonceDigestPort};
 mod accepted_login;
+mod complete;
 mod complete_error;
 pub use complete_error::CompleteError;
 mod completion_target;
 mod connection_status;
+pub(crate) use connection_status::ConnectionActiveVerified;
 mod method_check;
 #[cfg(test)]
 mod method_check_tests;
@@ -845,9 +850,13 @@ pub use reauth::ReauthRequirement;
 mod registration;
 pub use registration::ExternalRegistration;
 #[cfg(test)]
+mod authorization_url_tests;
+#[cfg(test)]
 mod begin_tests;
 #[cfg(test)]
 mod binding_tests;
+#[cfg(test)]
+mod complete_tests;
 #[cfg(test)]
 mod completion_negative_tests;
 #[cfg(test)]

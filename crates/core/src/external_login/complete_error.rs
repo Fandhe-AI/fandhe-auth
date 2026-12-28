@@ -54,7 +54,7 @@ use core::fmt;
     not(test),
     expect(
         dead_code,
-        reason = "kept crate-private until AuthEvent carries the completion failure (#5524); no code constructs the variants yet"
+        reason = "kept crate-private until AuthEvent carries the completion failure (#5524); constructed only on paths without a production caller (#7788)"
     )
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,12 +106,12 @@ pub struct CompleteError {
 
 impl CompleteError {
     /// 分類から作る。crate の外には出さない。
-    // TODO(#7168): 完了の処理ができたら本番から呼ぶ。それまでは試験だけが使う。
+    // 本番で呼ぶのは完了の入口（`complete`）とその各段。入口に本番の呼び出し元はまだ無い（#7788）。
     #[cfg_attr(
         not(test),
         expect(
             dead_code,
-            reason = "no completion code constructs the error yet (#7168); only tests call this"
+            reason = "constructed only on the completion entry path, which has no production caller until #7788"
         )
     )]
     pub(crate) fn new(reason: CompleteRejectReason) -> Self {

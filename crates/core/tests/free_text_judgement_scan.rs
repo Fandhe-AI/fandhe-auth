@@ -948,7 +948,7 @@ fn fn_sigs(p: &Prod, impls: &[ImplBlock]) -> Vec<Sig> {
 // ---- 型をたどる ----
 
 // 値を持たない構造・標準の型と trait（引数のあるものは中身を別にたどる）。
-const STRUCTURAL: [&str; 62] = [
+const STRUCTURAL: [&str; 63] = [
     "Option",
     "Result",
     "Vec",
@@ -970,6 +970,7 @@ const STRUCTURAL: [&str; 62] = [
     "Fn",
     "FnMut",
     "FnOnce",
+    "AsyncFnOnce",
     "Send",
     "Sync",
     "Sized",
@@ -1014,7 +1015,7 @@ const STRUCTURAL: [&str; 62] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 59] = [
+const EXTERNAL: [(&str, bool, &str); 60] = [
     (
         "SessionRecoveryScopeSeed",
         false,
@@ -1084,6 +1085,11 @@ const EXTERNAL: [(&str, bool, &str); 59] = [
         "CodeExchangePort",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "PluginVerifyPort",
+        false,
+        "crate の中だけの port の trait。秘密と CodeVerifier は引数で受ける口で、値を欄に持たない。公開した後は Plugin の側が実装を持つ",
     ),
     (
         "PendingAuthorizationStore",
@@ -1831,7 +1837,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 84] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 85] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "ActorId",
@@ -1955,6 +1961,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 84] = [
         "登録した宛先。秘密値も自由文も持たない",
     ),
     ("ExpectedAudience", "PUBLIC", "登録の設定の aud。空を拒む"),
+    (
+        "ExpectedAuthorizationRequest",
+        "SECRET",
+        "認可要求の URL の照合の期待値の束（登録の値と要求ごとの秘密値）。バイト列の完全一致だけに使う",
+    ),
     (
         "ExpectedIssuer",
         "PUBLIC",

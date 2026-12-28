@@ -135,3 +135,42 @@ OIDC の行の扱い（範囲の分け方は Claude の読みで、決定では�
 | `make method-add` | 終了コード 2（検査不能。2/10 の節と同じ M0）。合格ではない |
 
 この段のセキュリティの確認は実装者の自己確認だけで、`security-auditor` の監査は未実施（実行する手段が無かった）。
+
+## 8/10（#5438）: 組の割り当てを契約テストの実行に反映
+
+`fandhe-auth-db-tests` の `suite::plugin_report` は、流す組を割り当て表（`suite/plugin/assignment.rs`）から決める。本体（core）と本番の登録の口は変えていない。名前は全て仮称で、人の確認待ち。
+
+置いたもの:
+
+- 組の種類の列挙と、`_` の無い `match` でのケース表への対応（組を足して対応を書き忘れるとコンパイルできない）。
+- 実行の後の抜けの確認。割り当て表から求めた表の名前とケースを、結果と比べる。ケースが 0 件の SAML の組は表の名前でしか分からない。ケースは全部の表を合わせて探す（`PLG-13/evidence` は共通の表にある）。欠けは `PluginReport::missing` に入り、`assert_clean` が失敗する。
+- `PluginReport::assert_clean_for`。`assert_clean` の後に、契約の版・本体の crate の版・Plugin の ID・方式を完全一致で照らす（`D-2026-12-24-8` の (3)(b)・`D-2026-12-24-9` の (3)(d)）。
+- 模擬の組込み先（`crates/third-party-host/tests/plugin_contract.rs`）の登録の流れを `assert_clean_for` に替えた。
+
+設計の判断と限界（Claude の案で、決定ではない。人の確認待ち）:
+
+- 本体の版は引数で受ける。core に公開の版の定数は足さない。`report.core_version()` を渡すと照合の意味が無くなる（型では防げない）。本番のビルドとの差は版と feature の解決の比較（V3。#5240）が受ける。core に定数を置く案は未決。
+- 見るケースが無い行は失敗にしない。7/10 の一覧のとおりで、充足ではない（`AUDB-6`・`ACPT-7`）。
+- 照合は取り違えを見つけるもので、悪意のある Plugin からの隔離ではない（`PLG-22`）。Plugin の crate の版・出所・能力は見ない。
+- `PLG-44` の期待 (3) は、模擬の組込み先で、試験に落ちた Plugin と照合が合わない報告が登録に進まない（0 件）ことを見たところまで（〔仮想〕〔モック〕）。判定の欄: （空欄。人が記録する）
+- 組の表の版は別に照らさない（`D-2026-12-24-10` の (3)(a)）。
+
+issue のコメント（#7995 からの引き継ぎ）:
+
+- `CheckId` の載せ忘れの試験は足していない。使い捨てで未使用の列挙子を足すと `cargo clippy -p fandhe-auth-core --all-targets --locked -- -D warnings` が `never constructed` で失敗した（戻した）。
+- `plugin_registry.rs` の注釈は、検査表の置き場を書いた形になっていることを確認した（変更なし）。
+
+変異（終了コード 101 を確かめて戻した）: OIDC のケース表を空にする、2 つ目の組を飛ばす、OAuth のケース表の 1 件目を落とす、欠けの検査を外す、表の名前の比較を外す、4 項目の比較を 1 つずつ外す、`assert_clean_for` の中の `assert_clean` を外す。
+
+残り: 件数をそろえた負の試験（#5439）、使い方の文書と全体の確認（#5440）、V3 と組込み先への求め方（#5240）、SAML の組の入力と確認の記録の版との照合（SAML を扱うとき）。
+
+実装を専門の subagent へ委譲する手段が無く、実装者が行った。セキュリティの確認は自己確認だけで、`security-auditor` の監査は未実施。
+
+8/10 の実行結果（基準は `origin/main` の `6160499a3`）:
+
+| コマンド | 結果 |
+|---|---|
+| `make lint`・`make build`・`make check` | 終了コード 0 |
+| `make test` | 終了コード 0（passed 7643・failed 0・ignored 391） |
+| `make method-add`・`make secret-scan`・`make secret-expose`・`make secret-impl` | 終了コード 0 |
+| `make api-diff` | 終了コード 0（`API_BASELINE_REV=6160499a3`。比較 4 crate、公開 API のシグネチャの変化 0。`cargo-public-api` を PATH に足した） |
