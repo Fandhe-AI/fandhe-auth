@@ -65,7 +65,7 @@ pub(super) const ISSUER: &str = "https://idp.example/tenant";
 const CLIENT: &str = "client-a";
 const ALG: &str = "ES256";
 pub(super) const CONN: &str = "corp-idp";
-const PLUGIN: &str = "plugin-a";
+pub(super) const PLUGIN: &str = "plugin-a";
 const OWN: &[&str] = &["https://auth.example"];
 
 fn cid(value: &str) -> ConnectionId {
@@ -314,6 +314,34 @@ fn observed(o: Observed) -> Result<(), R> {
     check(&oidc_registered(), |n| {
         assertion(CONN, ISSUER, oidc_evidence(&o, Some(n)))
     })
+}
+
+/// 他の module の試験向け: `CONN` の OIDC の接続の登録簿と Plugin の登録簿。
+pub(super) fn oidc_setup() -> (ConnectionRegistry, PluginRegistry) {
+    let Registered {
+        connections,
+        plugins,
+    } = oidc_registered();
+    (connections, plugins)
+}
+
+/// 他の module の試験向け: `CONN` の OAuth 2.0 の接続の登録簿と Plugin の登録簿。
+pub(super) fn oauth_setup() -> (ConnectionRegistry, PluginRegistry) {
+    let Registered {
+        connections,
+        plugins,
+    } = oauth_registered();
+    (connections, plugins)
+}
+
+/// 他の module の試験向け: 交換の印があれば照合に通る OAuth 2.0 の結果。
+pub(super) fn matching_oauth_assertion() -> ExternalAssertion {
+    assertion(CONN, ISSUER, oauth_evidence())
+}
+
+/// 他の module の試験向け: `nonce` が合えば照合に通る OIDC の結果。
+pub(super) fn matching_assertion(nonce: &str) -> ExternalAssertion {
+    assertion(CONN, ISSUER, oidc_evidence(&MATCHING, Some(nonce)))
 }
 
 /// 本番の照合を通した印を貸す（他の module の試験の準備用）。

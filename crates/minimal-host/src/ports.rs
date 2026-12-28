@@ -5,6 +5,7 @@
 //! 試験専用で、本番では使わない。名前は仮称で人が確定する（`ACPT-7`）。
 //! [`HostPorts`] は core に無い `HostDeps`（`HOST-21`）の代わりではない。
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
@@ -16,14 +17,11 @@ use fandhe_auth_core::host_authorizer::{
 use fandhe_auth_core::outbound_http::{
     OutboundError, OutboundHttp, OutboundRequest, OutboundResponse,
 };
-use fandhe_auth_core::ports::{Rng, RngError};
+use fandhe_auth_core::ports::{Clock, Rng, RngError};
 use fandhe_auth_core::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
 use fandhe_auth_secret::SecretString;
 
 /// 固定の時刻（Unix エポックからの UTC ミリ秒）。
-///
-/// core の `Clock` は非公開のため実装していない。`now_ms` を引数に取る判定へ値を渡して使う。
-// TODO(#5234): `Clock` が公開されたら trait を実装する
 #[derive(Debug, Clone, Copy)]
 pub struct FixedClock {
     now_ms: i64,
@@ -43,10 +41,21 @@ impl FixedClock {
     }
 }
 
+impl Clock for FixedClock {
+    fn now(&self) -> i64 {
+        self.now_ms
+    }
+}
+
 /// 再現できる乱数の代替。予測できる値なので本番に使わない。
+///
+/// 値は std の `DefaultHasher` で種・呼び出し・ブロックの番号を混ぜて作る（同じ toolchain の中で再現し、Rust の版をまたぐ一致は保証しない）。
+/// 種を知れば値を予測できる。**契約の表に合格しても暗号論的な乱数ではないので本番に使わない。**
+/// 同じ `seed` の別インスタンスは同じ列を返すので、別のインスタンスには別の種を渡す。
 #[derive(Debug)]
 pub struct FixedRng {
-    next: AtomicU64,
+    seed: u64,
+    calls: AtomicU64,
     failure: Option<RngError>,
 }
 
@@ -55,7 +64,8 @@ impl FixedRng {
     #[must_use]
     pub fn seeded(seed: u64) -> Self {
         Self {
-            next: AtomicU64::new(seed),
+            seed,
+            calls: AtomicU64::new(0),
             failure: None,
         }
     }
@@ -64,7 +74,8 @@ impl FixedRng {
     #[must_use]
     pub fn failing(failure: RngError) -> Self {
         Self {
-            next: AtomicU64::new(0),
+            seed: 0,
+            calls: AtomicU64::new(0),
             failure: Some(failure),
         }
     }
@@ -78,9 +89,12 @@ impl Rng for FixedRng {
         if let Some(e) = self.failure {
             return Err(e);
         }
-        let value = self.next.fetch_add(1, Ordering::Relaxed).to_le_bytes();
-        for (out, byte) in buf.iter_mut().zip(value.iter().cycle()) {
-            *out = byte ^ 0xA5;
+        let call = self.calls.fetch_add(1, Ordering::Relaxed);
+        for (block, chunk) in (0_u64..).zip(buf.chunks_mut(8)) {
+            let mut mixer = DefaultHasher::new();
+            (self.seed, call, block).hash(&mut mixer);
+            let value = mixer.finish().to_le_bytes();
+            chunk.copy_from_slice(&value[..chunk.len()]);
         }
         Ok(())
     }
@@ -107,19 +121,60 @@ impl OutboundHttp for FixedHttp {
     }
 }
 
-/// 登録した接続にだけ、その場で作った試験用の値を返す秘密の提供の代替。
+/// 登録した接続にだけ試験用の値を返す秘密の提供の代替。
+///
+/// 値は、差し替えていなければ接続 ID からその場で作る。ロックが毒されたときは `Unavailable`。
+/// 空の秘密は持たず、引くと `Missing` にする（`HOST-3`）。空かどうかを秘密値の型から取り出さずに
+/// 判定するため、秘密は型に包む前の文字列で受ける（試験の値だけを渡す）。
 #[derive(Debug)]
 pub struct StubSecrets {
-    connections: Vec<ConnectionId>,
+    connections: Mutex<Vec<StubConnection>>,
     failure: Option<SecretError>,
+}
+
+#[derive(Debug)]
+struct StubConnection {
+    id: ConnectionId,
+    secret: StubSecret,
+    failure: Option<SecretError>,
+}
+
+#[derive(Debug)]
+enum StubSecret {
+    /// 差し替えていない。引くときに接続 ID から作る。
+    Generated,
+    Given(SecretString),
+    /// 登録済みだが秘密が無い（空を渡された）。
+    Absent,
+}
+
+impl StubSecret {
+    fn of(plain: String) -> Self {
+        if plain.is_empty() {
+            Self::Absent
+        } else {
+            Self::Given(SecretString::new(plain))
+        }
+    }
+}
+
+impl StubConnection {
+    fn new(id: ConnectionId) -> Self {
+        Self {
+            id,
+            secret: StubSecret::Generated,
+            failure: None,
+        }
+    }
 }
 
 impl StubSecrets {
     /// `connections` を登録済みとして作る。
     #[must_use]
     pub fn new(connections: Vec<ConnectionId>) -> Self {
+        let connections = connections.into_iter().map(StubConnection::new).collect();
         Self {
-            connections,
+            connections: Mutex::new(connections),
             failure: None,
         }
     }
@@ -128,9 +183,66 @@ impl StubSecrets {
     #[must_use]
     pub fn failing(failure: SecretError) -> Self {
         Self {
-            connections: Vec::new(),
+            connections: Mutex::new(Vec::new()),
             failure: Some(failure),
         }
+    }
+
+    /// 登録を、渡した接続と秘密だけに置き換える。
+    pub fn replace_connections(&self, rows: Vec<(ConnectionId, String)>) {
+        let rows = rows.into_iter().map(|(id, secret)| StubConnection {
+            secret: StubSecret::of(secret),
+            ..StubConnection::new(id)
+        });
+        *self
+            .connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = rows.collect();
+    }
+
+    /// 登録済みの接続の秘密を差し替える。未登録なら `false`。
+    #[must_use]
+    pub fn set_secret(&self, conn: &ConnectionId, secret: String) -> bool {
+        self.update(conn, |row| row.secret = StubSecret::of(secret))
+    }
+
+    /// 登録済みの接続に失敗を注入する。未登録なら `false`。
+    #[must_use]
+    pub fn set_failure(&self, conn: &ConnectionId, failure: SecretError) -> bool {
+        self.update(conn, |row| row.failure = Some(failure))
+    }
+
+    fn update(&self, conn: &ConnectionId, f: impl FnOnce(&mut StubConnection)) -> bool {
+        self.connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter_mut()
+            .find(|row| &row.id == conn)
+            .map(f)
+            .is_some()
+    }
+
+    fn lookup(&self, conn: &ConnectionId) -> Result<ConnectionSecrets, SecretError> {
+        if let Some(e) = self.failure {
+            return Err(e);
+        }
+        let rows = self
+            .connections
+            .lock()
+            .map_err(|_| SecretError::Unavailable)?;
+        let row = rows
+            .iter()
+            .find(|row| &row.id == conn)
+            .ok_or(SecretError::Missing)?;
+        if let Some(e) = row.failure {
+            return Err(e);
+        }
+        let value = match &row.secret {
+            StubSecret::Generated => SecretString::new(format!("stub-{}", conn.as_str())),
+            StubSecret::Given(secret) => secret.clone(),
+            StubSecret::Absent => return Err(SecretError::Missing),
+        };
+        Ok(ConnectionSecrets::new(conn.clone(), value))
     }
 }
 
@@ -139,14 +251,7 @@ impl SecretProvider for StubSecrets {
         &self,
         conn: &ConnectionId,
     ) -> Result<ConnectionSecrets, SecretError> {
-        if let Some(e) = self.failure {
-            return Err(e);
-        }
-        if !self.connections.contains(conn) {
-            return Err(SecretError::Missing);
-        }
-        let value = SecretString::new(format!("stub-{}", conn.as_str()));
-        Ok(ConnectionSecrets::new(conn.clone(), value))
+        self.lookup(conn)
     }
 }
 

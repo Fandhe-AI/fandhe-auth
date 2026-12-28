@@ -430,7 +430,7 @@ impl HostAuthorizer for OnlyAllows {
 /// 役割を指定した発行 1 回。認可と監査の送り先を返り値と一緒に見る。
 fn issue_as(
     role: PrincipalRole,
-    host: &OnlyAllows,
+    host: &impl HostAuthorizer,
     sink: &FakeAuthEventSink,
     args: (&FakeSessions, i64, bool),
     store: &IssueStore,
@@ -539,3 +539,6 @@ fn an_administrator_invitation_needs_recent_authentication_and_confirmation() {
     }
     assert!(store.calls() == 0 && rng.calls.load(Ordering::SeqCst) == 0);
 }
+
+#[cfg(test)]
+mod refusal_count_tests;

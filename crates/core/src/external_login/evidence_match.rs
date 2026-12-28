@@ -11,7 +11,7 @@
 //!   接続・期待値・行の一覧・検査を省く旗を引数に置かない（`DPOL-30`）。
 //! - [`EvidenceMatched`] を作るのは照合の成功だけで、複製できない。
 //! - 比較はバイト単位の完全一致（`PLG-9`）。欠けた値同士を一致にしない。照合の無い行は拒否する。
-//! - 限界: 開始と別の登録簿を渡すことはここで防げない（完了の入口の責務。#7168）。
+//! - 限界: 開始と別の登録簿を渡すことは、ここでも完了の入口でも防げない（呼び出し元の責務。#7788）。
 //!   同じプロセスの Plugin が偽の観測値を作ることも防げない（`PLG-22`）。
 //!   交換の印と Plugin が返した結果は結び付いていない。Plugin が並行の処理やキャッシュの中で別の流れの結果を
 //!   返す場合は見分けられない（完了の口を公開するときに扱う。#7788）。
@@ -21,7 +21,10 @@
 
 #![cfg_attr(
     not(test),
-    expect(dead_code, reason = "no caller yet (#7168); only tests call these")
+    expect(
+        dead_code,
+        reason = "called by the entry in `complete`, which has no production caller until #7788"
+    )
 )]
 
 use core::fmt;
@@ -31,7 +34,7 @@ use super::binding::BrowserBindingVerified;
 use super::complete_error::{CompleteError, CompleteRejectReason as Reason};
 use super::connection_registry::ConnectionRegistry;
 use super::connection_status::ConnectionActiveVerified;
-use super::connection_validate::MethodConfig;
+use super::connection_validate::{MethodConfig, ValidConnection};
 use super::method_check::{CheckId, CheckItem, CheckStage, method_check_table};
 use super::nonce::{NonceDigestPort, verify_id_token_nonce};
 use super::oauth_connection_check::OAuthConnectionConfig;
@@ -92,18 +95,8 @@ pub(crate) fn verify_evidence<'a, 'e>(
     if exchanged.is_some_and(|e| !core::ptr::eq(e.flow_state(), state)) {
         return reject(Reason::FlowMismatch);
     }
-    let Some(connection) = connections.connection(state.connection_id()) else {
-        return reject(Reason::ConnectionUnknown);
-    };
-    if connection.plugin_id() != state.plugin_id() {
-        return reject(Reason::ConnectionMismatch);
-    }
+    let connection = registered_connection(state, connections, plugins)?;
     let method = connection.method_config().method();
-    // 記述子が無ければ一致を確かめられないので、拒否する（`PLG-43`）。
-    let described = plugins.descriptor(state.plugin_id());
-    if described.is_none_or(|d| d.method() != method) {
-        return reject(Reason::DescriptorMethodMismatch);
-    }
     if assertion.connection_id() != state.connection_id() {
         return reject(Reason::ConnectionMismatch);
     }
@@ -123,6 +116,28 @@ pub(crate) fn verify_evidence<'a, 'e>(
         flow_state: state,
         assertion,
     })
+}
+
+/// 流れが固定した接続を登録簿から引き、Plugin の識別子と記述子の方式が合うものだけを返す（`PLG-42`・`PLG-43`）。
+/// 完了の入口は秘密の取得の前にも呼ぶ。
+pub(super) fn registered_connection<'c>(
+    state: &FlowState,
+    connections: &'c ConnectionRegistry,
+    plugins: &PluginRegistry,
+) -> Result<&'c ValidConnection, CompleteError> {
+    let reject = |reason| Err(CompleteError::new(reason));
+    let Some(connection) = connections.connection(state.connection_id()) else {
+        return reject(Reason::ConnectionUnknown);
+    };
+    if connection.plugin_id() != state.plugin_id() {
+        return reject(Reason::ConnectionMismatch);
+    }
+    // 記述子が無ければ一致を確かめられないので、拒否する（`PLG-43`）。
+    let described = plugins.descriptor(state.plugin_id());
+    if described.is_none_or(|d| d.method() != connection.method_config().method()) {
+        return reject(Reason::DescriptorMethodMismatch);
+    }
+    Ok(connection)
 }
 
 /// 同じ方式の接続の設定と根拠の対。SAML の対は作らない。
