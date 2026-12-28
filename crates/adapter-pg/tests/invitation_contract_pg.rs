@@ -862,7 +862,7 @@ async fn issue_cases_pass_on_reference_impl() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (10, 0));
+    assert_eq!((report.executed(), report.failed()), (11, 0));
 
     let report = run_cases(
         "adapter-pg",
@@ -890,6 +890,73 @@ async fn issue_cases_pass_on_reference_impl() {
     .await
     .expect("columns");
     assert_eq!(text_columns, ["contact", "role"]);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 招待の行の role が知らない値のとき、消費は拒否され、招待は未消費のままで本人も作られない（LIFE-10・AUDB-28）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn redeeming_a_broken_role_changes_nothing() {
+    let (running, pool) = start().await;
+    let store = PgInvitationStore::new(pool.clone());
+    let secret = common::rand_secret();
+    let invitation =
+        || PresentedInvitation::new(SecretString::new(secret.clone())).expect("non-empty");
+    let redemption = || {
+        Recorded::new(
+            InvitationRedemption::new(
+                invitation(),
+                PrincipalId::new(vec![0xD1]).expect("principal"),
+                CredentialId::new(vec![0xD2]).expect("credential"),
+                WebauthnStateId::new(vec![0xD3]).expect("state"),
+                RegistrationBinding::new(SecretString::new(common::rand_secret()))
+                    .expect("binding"),
+            ),
+            ChangeKind::PrincipalCreation,
+        )
+    };
+    let contact =
+        Contact::new(format!("u{}@example.invalid", common::rand_secret())).expect("contact");
+    store
+        .seed_invitation_with_contact(&invitation(), &contact, 1_000_000)
+        .await
+        .expect("seed");
+    // 列の CHECK を外して、知らない値の行を作る。
+    sqlx::query("ALTER TABLE invitations DROP CONSTRAINT invitations_role_value")
+        .execute(&pool)
+        .await
+        .expect("drop constraint");
+    sqlx::query("UPDATE invitations SET role = 'unknown'")
+        .execute(&pool)
+        .await
+        .expect("break the role");
+
+    assert_eq!(
+        store.redeem_invitation(redemption(), 1_000).await,
+        Err(StoreError::Unknown)
+    );
+    for sql in [
+        "SELECT count(*) FROM principals",
+        "SELECT count(*) FROM credentials",
+        "SELECT count(*) FROM change_records",
+        "SELECT count(*) FROM principal_contacts",
+        "SELECT count(*) FROM principal_roles",
+        "SELECT count(*) FROM registration_attempts",
+    ] {
+        assert_eq!(count(&pool, sql).await, 0, "{sql}");
+    }
+    let unconsumed = "SELECT count(*) FROM invitations WHERE consumed = FALSE";
+    assert_eq!(count(&pool, unconsumed).await, 1);
+
+    // 陽性対照: 値を戻せば同じ招待を消費できる。
+    sqlx::query("UPDATE invitations SET role = 'member'")
+        .execute(&pool)
+        .await
+        .expect("restore the role");
+    assert_eq!(store.redeem_invitation(redemption(), 1_000).await, Ok(()));
+    assert_eq!(count(&pool, unconsumed).await, 0);
 
     pool.close().await;
     running.stop().expect("stops");

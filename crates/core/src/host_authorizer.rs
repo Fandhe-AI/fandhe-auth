@@ -325,6 +325,8 @@ impl std::error::Error for AuthorizeError {}
 /// - 期限を自分で持ち、超えたら [`AuthorizeError::Timeout`] を返す。
 /// - `Send + Sync` を満たす（HOST-25）。
 /// - 知らない操作には `Ok(Decision::Allow)` を返さない。
+/// - `action` を見ずに許可する実装・`_ => Allow` の実装は、操作が増えると更新しただけで許可が広がる
+///   （管理者の招待 `InviteAdministrator` も許可する）ので直す。
 ///
 /// 本体側の扱い: `Ok(Allow)` だけが次の判定に進める。`Deny` と `Err` は拒否（HOST-14・HOST-15）。
 pub trait HostAuthorizer: Send + Sync {

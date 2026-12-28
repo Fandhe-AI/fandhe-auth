@@ -1503,7 +1503,7 @@ fn invitation_table_has_seven_cases_and_unknown_is_a_failure() {
 fn invitation_issue_table_has_ten_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::invitation::issue::issue_cases());
-    assert_eq!((report.executed(), report.failed(), calls), (10, 10, 10));
+    assert_eq!((report.executed(), report.failed(), calls), (11, 11, 11));
 }
 
 #[test]
