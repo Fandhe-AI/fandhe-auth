@@ -259,3 +259,5 @@ TASK-743 の `-registration-check` の記録（同じディレクトリ）に移
 | `make method-add` | 終了コード 0（`violations=0 cannot-inspect=0 added=0`） |
 | `make secret-scan`・`make secret-expose` | 終了コード 0（0 件・201 件で変化なし） |
 | `make db-contract`・`make secret-impl` | 終了コード 0 |
+
+2026-12-28 追記（#5440）: 検査表と照合の使い方と全体の確認は `docs/records/task-743-usage.md` にある。
