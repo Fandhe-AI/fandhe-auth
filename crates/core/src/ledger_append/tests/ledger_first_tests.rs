@@ -5,12 +5,6 @@
 
 use super::*;
 
-const FAILURES: [StoreError; 3] = [
-    StoreError::Retryable,
-    StoreError::Unknown,
-    StoreError::Rejected(Rejection::ActorNotAccepted),
-];
-
 /// 追記の記録は残すが、応答を失って `Unknown` を返す台帳。
 #[derive(Default)]
 struct LostReply(CountingLedger);
@@ -99,7 +93,7 @@ fn state_transitions() -> [LedgerChange; 3] {
 }
 
 fn assert_nothing_written(change: &LedgerChange) {
-    for failure in FAILURES {
+    for failure in append_failures() {
         let ledger = CountingLedger::failing(failure);
         let outcome = run(&ledger, vec![change.clone()]);
         let found = violations(&outcome, ledger.calls(), failure, 1);
@@ -129,7 +123,7 @@ fn audb68_every_change_kind_is_ledger_first() {
 
 #[test]
 fn orst9_append_failure_at_any_position_leaves_the_db_untouched() {
-    for failure in FAILURES {
+    for failure in append_failures() {
         for at in 1..=3 {
             let ledger = CountingLedger {
                 failure: Some(failure),
@@ -231,6 +225,46 @@ fn repeating_append(ledger: &CountingLedger, change: LedgerChange) -> Outcome {
     Outcome { result, updates: 0 }
 }
 
+/// 陰性対照: `accepted` の失敗だけを追記済みとみなす写し。ほかの失敗は返し、DB を更新しない。
+fn treating_as_appended(
+    ledger: &CountingLedger,
+    change: LedgerChange,
+    accepted: StoreError,
+) -> Outcome {
+    match append_directly(ledger, change) {
+        Err(e) if e != accepted => Outcome {
+            result: Err(LedgerWriteError::Ledger(e)),
+            updates: 0,
+        },
+        _ => Outcome {
+            result: Ok(()),
+            updates: 1,
+        },
+    }
+}
+
+/// 特定の拒否を追記済みと読む順序を、その拒否を流したときに落とす（`AUDB-6`）。
+#[test]
+fn orst9_a_rejection_read_as_appended_is_detected() {
+    let rejections = append_failures()
+        .into_iter()
+        .filter(|f| matches!(f, StoreError::Rejected(_)));
+    for accepted in rejections {
+        for failure in append_failures() {
+            let ledger = CountingLedger::failing(failure);
+            let change = LedgerChange::principal_deletion(principal());
+            let outcome = treating_as_appended(&ledger, change, accepted);
+            let found = violations(&outcome, ledger.calls(), failure, 1);
+            let want: &[Violation] = if failure == accepted {
+                &[Violation::Result, Violation::Updates]
+            } else {
+                &[]
+            };
+            assert_eq!(found, want, "{accepted:?} {failure:?}");
+        }
+    }
+}
+
 /// 判定が壊れた順序を落とすことを見る（空振りの防止。`AUDB-6`）。
 #[test]
 fn orst9_broken_orders_are_detected() {
@@ -244,7 +278,7 @@ fn orst9_broken_orders_are_detected() {
         (repeating_append, &[Violation::Appends]),
     ];
     for (broken, want) in cases {
-        for failure in FAILURES {
+        for failure in append_failures() {
             for change in state_transitions() {
                 let ledger = CountingLedger::failing(failure);
                 let outcome = broken(&ledger, change);
