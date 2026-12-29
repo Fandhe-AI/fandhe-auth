@@ -68,7 +68,7 @@ impl SessionExpirySeed for CodeStore {
         let id = id.clone();
         async move {
             sessions
-                .seed_session(&id, created_at_ms, auth_time_ms, expires_at_ms)
+                .seed_standard_session(&id, created_at_ms, auth_time_ms, expires_at_ms)
                 .await
         }
     }

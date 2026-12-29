@@ -20,7 +20,7 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode,
-    SessionId,
+    NewRefresh, RefreshJti, SessionId,
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_it_harness::transfer::await_response::SystemWaitClock;
@@ -90,7 +90,7 @@ async fn exchange_one(pool: &PgPool, n: u32) {
     )
     .expect("grant");
     PgSessionStore::new(pool.clone())
-        .seed_session(&session, NOW_MS - 1_000, NOW_MS - 1_000, NOW_MS + 3_600_000)
+        .seed_standard_session(&session, NOW_MS - 1_000, NOW_MS - 1_000, NOW_MS + 3_600_000)
         .await
         .expect("seed session");
     let new = NewAuthCode::new(
@@ -104,12 +104,15 @@ async fn exchange_one(pool: &PgPool, n: u32) {
         .await
         .expect("issue code");
     let set = IssuedTokenSet::new(
-        SecretString::new(rand_secret()),
+        NewRefresh::new(
+            RefreshJti::new([&[0xAAu8][..], &id_bytes(24, 0xF2, n)].concat()).expect("refresh jti"),
+            SecretString::new(rand_secret()),
+            EXPIRES_MS,
+        )
+        .expect("refresh"),
         AccessTokenJti::new(id_bytes(24, 0xF2, n)).expect("jti"),
         EXPIRES_MS,
-        EXPIRES_MS,
-    )
-    .expect("token set");
+    );
     let r = PgAuthCodeStore::new(pool.clone())
         .exchange_auth_code(&value, &binding_for(&grant), NOW_MS, recorded_issued(&set))
         .await;

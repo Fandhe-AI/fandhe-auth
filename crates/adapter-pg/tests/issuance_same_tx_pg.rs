@@ -80,7 +80,7 @@ async fn issue_code(
     )
     .expect("grant");
     PgSessionStore::new(pool.clone())
-        .seed_session(&session, NOW_MS - 1_000, NOW_MS - 1_000, NOW_MS + 3_600_000)
+        .seed_standard_session(&session, NOW_MS - 1_000, NOW_MS - 1_000, NOW_MS + 3_600_000)
         .await
         .expect("seed session");
     let new = NewAuthCode::new(
@@ -106,12 +106,16 @@ async fn exchange_writes_tokens_and_record_in_one_transaction() {
     for n in 0..TRIALS {
         let (value, grant, _) = issue_code(&pool, n).await;
         let set = IssuedTokenSet::new(
-            SecretString::new(rand_secret()),
+            NewRefresh::new(
+                RefreshJti::new([&[0xAAu8][..], &id_bytes(24, 0xE2, n)].concat())
+                    .expect("refresh jti"),
+                SecretString::new(rand_secret()),
+                EXPIRES_MS,
+            )
+            .expect("refresh"),
             AccessTokenJti::new(id_bytes(24, 0xE2, n)).expect("jti"),
             EXPIRES_MS,
-            EXPIRES_MS,
-        )
-        .expect("token set");
+        );
         let r = store
             .exchange_auth_code(&value, &binding_for(&grant), NOW_MS, recorded_issued(&set))
             .await;
@@ -134,8 +138,10 @@ async fn exchange_writes_tokens_and_record_in_one_transaction() {
     // 陰性対照: 記録を伴わない別のトランザクションで発行物だけを足すと、数えに出る。
     let (value, _, _) = issue_code(&pool, TRIALS).await;
     sqlx::query(concat!(
+        "WITH l AS (INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id) ",
         "INSERT INTO auth_code_issued_tokens (code_sha256, refresh_sha256, access_jti, ",
-        "refresh_expires_at_ms, access_expires_at_ms) VALUES ($1, $2, $3, $4, $4)",
+        "refresh_expires_at_ms, access_expires_at_ms, lineage_id) ",
+        "SELECT $1, $2, $3, $4, $4, l.lineage_id FROM l",
     ))
     .bind(sha256(value.secret().expose()))
     .bind(sha256(&rand_secret()))

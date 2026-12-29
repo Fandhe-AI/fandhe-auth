@@ -2,10 +2,13 @@
 //! PostgreSQL 参照実装に流す（ADB-3）。Docker が要るので `#[ignore]`。
 //! 途中失敗の注入（TASK-619 3/4。AUDB-52）は `fault-injection` feature 限定の口で流し、行を数えて「発行だけ」「記録だけ」の孤児が無いことも確かめる。
 //! 提示の不一致と再保存の拒否（TASK-718。OPRV-32・OPRV-34・AUDB-30）も流す。
-//! 一式の入口（TASK-619 4/4。AUDB-52）は 6 表・17 ケースを表ごとに新しい DB へ流し、ID ごとの件数と不合格 0 を照らす。
+//! 持ち主が復旧のスコープ・未保存のコードの拒否（#8059。LIFE-29）も流す。
+//! 一式の入口（TASK-619 4/4。AUDB-52）は 7 表・19 ケースを表ごとに新しい DB へ流し、ID ごとの件数と不合格 0 を照らす。
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-10`・`AUDB-11`・`AUDB-48`・`OPRV-32` の確定の範囲の拡大に数えない（ACPT-7）。
 //! 契約ケースは戻り値と試験専用の読み出しだけを見る。行数の確認はここだけが持つ。
 //! `fault-injection` は Cargo.toml の自己 dev-dependency で試験の build に常に有効になるので、この試験は feature の条件付けを要さない（既定の lib の build には入らない）。
+
+mod common;
 
 use fandhe_auth_adapter_pg::{
     AuthCodeFault, PgAuthCodeStore, PgSessionStore, install_auth_code_schema,
@@ -13,8 +16,7 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode,
-    Recorded, Rejection, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore,
-    StoreError,
+    Recorded, Rejection, SessionId, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -81,94 +83,13 @@ impl SessionExpirySeed for Store {
         let id = id.clone();
         async move {
             sessions
-                .seed_session(&id, created_at_ms, auth_time_ms, expires_at_ms)
+                .seed_standard_session(&id, created_at_ms, auth_time_ms, expires_at_ms)
                 .await
         }
     }
 }
 
-impl SessionStore for Store {
-    fn insert_session(
-        &self,
-        _record: fandhe_auth_core::db_contract::Recorded<
-            fandhe_auth_core::db_contract::SessionRecord,
-        >,
-    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
-    {
-        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
-    }
-    fn authenticate_session(
-        &self,
-        _presented: &fandhe_auth_core::db_contract::PresentedSession,
-        _now_ms: i64,
-    ) -> impl std::future::Future<
-        Output = Result<
-            Option<fandhe_auth_core::db_contract::AuthenticatedSession>,
-            fandhe_auth_core::db_contract::StoreError,
-        >,
-    > + Send {
-        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
-    }
-    fn list_principal_sessions(
-        &self,
-        _: &fandhe_auth_core::db_contract::PrincipalId,
-        _: Option<&fandhe_auth_core::db_contract::SessionId>,
-        _: i64,
-    ) -> impl std::future::Future<
-        Output = Result<
-            Vec<fandhe_auth_core::db_contract::PrincipalSessionSummary>,
-            fandhe_auth_core::db_contract::StoreError,
-        >,
-    > + Send {
-        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
-    }
-    fn touch_session(
-        &self,
-        id: &SessionId,
-        now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.sessions.touch_session(id, now_ms)
-    }
-
-    fn revoke_session(
-        &self,
-        revocation: Recorded<SessionRevocation>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.sessions.revoke_session(revocation)
-    }
-
-    fn revoke_sessions_by_connection(
-        &self,
-        revocation: Recorded<SessionOriginRevocation>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.sessions.revoke_sessions_by_connection(revocation)
-    }
-
-    fn record_session_reauthentication(
-        &self,
-        reauthentication: Recorded<fandhe_auth_core::db_contract::SessionReauthentication>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.sessions
-            .record_session_reauthentication(reauthentication)
-    }
-
-    fn session_authentication(
-        &self,
-        id: &SessionId,
-        now_ms: i64,
-    ) -> impl Future<
-        Output = Result<Option<fandhe_auth_core::db_contract::SessionAuthentication>, StoreError>,
-    > + Send {
-        self.sessions.session_authentication(id, now_ms)
-    }
-
-    fn assign_session_scope(
-        &self,
-        assignment: Recorded<fandhe_auth_core::db_contract::SessionScopeAssignment>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.sessions.assign_session_scope(assignment)
-    }
-}
+common::recovery_acting::delegate_session_store!(Store, pool);
 
 /// 交換の条件の読み 1 回（自動 commit。トランザクションもロックも張らない）。
 const READ_LIVE: &str = "SELECT count(*) FROM auth_codes c \
@@ -205,9 +126,12 @@ impl AuthCodePausedExchange for Store {
     }
 }
 
-/// refresh と jti は同じ行・同じ失効の列なので、2 つの件数は同じ値になる（仮置きの表の形）。
-const COUNT: &str = "SELECT count(*), count(*) FILTER (WHERE revoked_at_ms IS NULL) \
-    FROM auth_code_issued_tokens WHERE code_sha256 = $1";
+/// refresh の有効は系列の失効の印から、jti の有効は発行物の行の印から読む。
+const COUNT: &str = "SELECT count(*), \
+    count(*) FILTER (WHERE l.revoked_at_ms IS NULL), \
+    count(*) FILTER (WHERE i.revoked_at_ms IS NULL) \
+    FROM auth_code_issued_tokens i \
+    JOIN refresh_lineages l ON l.lineage_id = i.lineage_id WHERE i.code_sha256 = $1";
 
 impl AuthCodeIssuedReadBack for Store {
     fn count_issued(
@@ -217,19 +141,16 @@ impl AuthCodeIssuedReadBack for Store {
         // 平文は DB へ送らない（SECR-23）。
         let hash = sha256(code.secret().expose());
         async move {
-            let (stored, live): (i64, i64) = sqlx::query_as(COUNT)
+            let (stored, refresh, jti): (i64, i64, i64) = sqlx::query_as(COUNT)
                 .bind(hash)
                 .fetch_one(&self.pool)
                 .await
                 .map_err(|_| StoreError::Unknown)?;
-            let (stored, live) = (
-                usize::try_from(stored).map_err(|_| StoreError::Unknown)?,
-                usize::try_from(live).map_err(|_| StoreError::Unknown)?,
-            );
+            let count = |n| usize::try_from(n).map_err(|_| StoreError::Unknown);
             Ok(IssuedCounts {
-                stored,
-                live_refresh: live,
-                live_access_jti: live,
+                stored: count(stored)?,
+                live_refresh: count(refresh)?,
+                live_access_jti: count(jti)?,
             })
         }
     }
@@ -238,9 +159,11 @@ impl AuthCodeIssuedReadBack for Store {
 fn fault(at: ExchangeInjection) -> AuthCodeFault {
     match at {
         ExchangeInjection::AfterConsume => AuthCodeFault::AfterConsume,
+        ExchangeInjection::AfterLineageStart => AuthCodeFault::AfterLineageStart,
         ExchangeInjection::AfterIssue => AuthCodeFault::AfterIssue,
         ExchangeInjection::AfterIssueRecord => AuthCodeFault::AfterIssueRecord,
         ExchangeInjection::AfterRevoke => AuthCodeFault::AfterRevoke,
+        ExchangeInjection::AfterLineageRevoke => AuthCodeFault::AfterLineageRevoke,
         ExchangeInjection::AfterRevocationRecord => AuthCodeFault::AfterRevocationRecord,
     }
 }
@@ -534,7 +457,7 @@ async fn injected_failures_leave_no_issued_only_or_record_only_state() {
     assert_eq!((report.executed(), report.failed()), (2, 0));
 
     // 孤児が無い: 発行物・記録は成功した交換の分だけで、どの行も消費済みのコードに結び付く。
-    // 成功の経路は 3 点×100 回、再提示の経路は 2 点×100 回で、どの試行も最後は通常の交換が 1 回成功する。
+    // 成功の経路は 4 点×100 回、再提示の経路は 3 点×100 回で、どの試行も最後は通常の交換が 1 回成功する。
     let (issued, records): (i64, i64) = (
         sqlx::query_scalar("SELECT count(*) FROM auth_code_issued_tokens")
             .fetch_one(&pool)
@@ -545,14 +468,14 @@ async fn injected_failures_leave_no_issued_only_or_record_only_state() {
             .await
             .expect("issuance count"),
     );
-    assert_eq!((issued, records), (500, 500));
+    assert_eq!((issued, records), (700, 700));
     let revocations: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM auth_code_change_records WHERE kind = 'revocation'",
     )
     .fetch_one(&pool)
     .await
     .expect("revocation count");
-    assert_eq!(revocations, 200);
+    assert_eq!(revocations, 300);
     let orphans: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM auth_code_issued_tokens i LEFT JOIN auth_code_change_records r ON r.code_sha256 = i.code_sha256 AND r.kind = 'issuance' WHERE r.code_sha256 IS NULL",
     )
@@ -627,6 +550,7 @@ async fn auth_code_issuance_suite_passes_on_postgres() {
         contract::auth_code::grant_reflection_cases(),
         contract::auth_code::injection::injection_cases(),
         contract::auth_code::rejection_cases(),
+        contract::auth_code::session_scope_cases(),
     ] {
         let (running, pool) = start().await;
         let report = run_cases("adapter-pg", || Store::new(&pool), &table).await;
@@ -638,7 +562,7 @@ async fn auth_code_issuance_suite_passes_on_postgres() {
     }
 
     // ID ごとの期待件数。件数の合計だけで代えない（AUDB-6）。ADB-3 は 5 ケースで重複する。
-    let expected: [(&str, usize); 13] = [
+    let expected: [(&str, usize); 15] = [
         ("ADB-3", 5),
         ("ADB-3/AUDB-52/success-path", 1),
         ("ADB-3/AUDB-52/replay-path", 1),
@@ -652,12 +576,14 @@ async fn auth_code_issuance_suite_passes_on_postgres() {
         ("AUDB-10/replay-with-mismatch", 1),
         ("OPRV-32/mismatch-expired", 1),
         ("AUDB-30/duplicate-code-concurrent", 1),
+        ("LIFE-29/exchange-recovery-scope", 1),
+        ("LIFE-29/exchange-unsaved-scope", 1),
     ];
     for (id, n) in expected {
         let got = outcomes.iter().filter(|o| o.id() == id).count();
         assert_eq!(got, n, "case id {id}");
     }
-    assert_eq!(outcomes.len(), 17);
+    assert_eq!(outcomes.len(), 19);
     // 不合格の理由は段・番号・件数だけで、値を含まない（SECR-23〜27）。
     let failed: Vec<&str> = outcomes
         .iter()

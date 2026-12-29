@@ -74,7 +74,7 @@ async fn exchange_one(pool: &PgPool, n: u32) {
     )
     .expect("grant");
     PgSessionStore::new(pool.clone())
-        .seed_session(&session, NOW_MS - 1_000, NOW_MS - 1_000, NOW_MS + 3_600_000)
+        .seed_standard_session(&session, NOW_MS - 1_000, NOW_MS - 1_000, NOW_MS + 3_600_000)
         .await
         .expect("seed session");
     let new = NewAuthCode::new(
@@ -88,12 +88,15 @@ async fn exchange_one(pool: &PgPool, n: u32) {
         .await
         .expect("issue code");
     let set = IssuedTokenSet::new(
-        SecretString::new(rand_secret()),
+        NewRefresh::new(
+            RefreshJti::new([&[0xAAu8][..], &id_bytes(24, 0xF2, n)].concat()).expect("refresh jti"),
+            SecretString::new(rand_secret()),
+            EXPIRES_MS,
+        )
+        .expect("refresh"),
         AccessTokenJti::new(id_bytes(24, 0xF2, n)).expect("jti"),
         EXPIRES_MS,
-        EXPIRES_MS,
-    )
-    .expect("token set");
+    );
     let r = PgAuthCodeStore::new(pool.clone())
         .exchange_auth_code(&value, &binding_for(&grant), NOW_MS, recorded_issued(&set))
         .await;
@@ -173,7 +176,9 @@ async fn issuance_records_written_with_issuance_are_transferred() {
     // 前提: 記録が発行と同じトランザクションで書かれている。
     assert_eq!(auth_code_same_tx_triples(&pool).await, i64::from(TRIALS));
     let (rows, recs) = refresh_rows_and_issuance_records(&pool).await;
-    assert_eq!((rows - 1, recs), (i64::from(TRIALS), i64::from(TRIALS)));
+    // 準備の 1 行と、交換で始まった系列の最初の行（記録は認可コードの側）を除く。
+    let rotated = rows - 1 - i64::from(TRIALS);
+    assert_eq!((rotated, recs), (i64::from(TRIALS), i64::from(TRIALS)));
     let expected = issuance_record_count(&pool).await;
     assert_eq!(expected, i64::from(2 * TRIALS));
 

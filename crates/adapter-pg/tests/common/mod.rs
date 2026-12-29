@@ -20,7 +20,11 @@ pub mod issuance_stop_run;
 pub mod ledger_proc;
 pub mod minimal_host;
 #[cfg(unix)]
+pub mod minimal_host_db;
+#[cfg(unix)]
 pub mod minimal_host_proc;
+#[cfg(unix)]
+pub mod minimal_host_wire;
 pub mod ops_registry;
 #[cfg(unix)]
 pub mod ops_run;

@@ -189,7 +189,7 @@ async fn auth_codes(pool: &PgPool) -> (Issued, Outcomes) {
     let (mut issued, mut o) = (Issued::new(), Outcomes::default());
     for i in 0..PER_KIND {
         let (code, session) = (rand_secret(), rand_secret());
-        sess.seed_session(
+        sess.seed_standard_session(
             &SessionId::new(session.clone()).expect("s"),
             BEFORE,
             90,
@@ -218,12 +218,15 @@ async fn auth_codes(pool: &PgPool) -> (Issued, Outcomes) {
         let refresh = rand_secret();
         let set = || {
             IssuedTokenSet::new(
-                SecretString::new(refresh.clone()),
+                NewRefresh::new(
+                    RefreshJti::new(id16(0xC3, i)).expect("refresh jti"),
+                    SecretString::new(refresh.clone()),
+                    EXPIRY,
+                )
+                .expect("refresh"),
                 AccessTokenJti::new(id16(0xC1, i)).expect("jti"),
                 EXPIRY,
-                EXPIRY,
             )
-            .expect("issued")
         };
         let now = if i / GROUP == 2 { AFTER } else { BEFORE };
         let r = store
@@ -241,12 +244,15 @@ async fn auth_codes(pool: &PgPool) -> (Issued, Outcomes) {
                 // 消費済みの再提示は拒否され、発行物を失効する。
                 let again = rand_secret();
                 let set2 = IssuedTokenSet::new(
-                    SecretString::new(again.clone()),
+                    NewRefresh::new(
+                        RefreshJti::new(id16(0xC4, i)).expect("refresh jti"),
+                        SecretString::new(again.clone()),
+                        EXPIRY,
+                    )
+                    .expect("refresh"),
                     AccessTokenJti::new(id16(0xC2, i)).expect("jti"),
                     EXPIRY,
-                    EXPIRY,
-                )
-                .expect("issued");
+                );
                 let r = store
                     .exchange_auth_code(&value(), &binding, BEFORE + 1, recorded_issued(&set2))
                     .await;

@@ -3,7 +3,6 @@
 //! 〔モック〕の台帳と保存先で見るだけで、`AUDB-68`・`ORST-12` を確定にしない（`ACPT-7`・`CG-2`）。
 //! 人のレビュー（`TASK-83`）の代わりにならない。
 
-use super::*;
 use crate::auth_config::AuthConfig;
 use crate::db_contract::{
     AgentRegistrationRevocation, AuthenticatedSession, ChangeRecord, CredentialName,
@@ -14,10 +13,18 @@ use crate::db_contract::{
     SessionReauthentication, SessionRecord, SessionRevocation, SessionScopeAssignment,
     SigningKeyId,
 };
+use crate::db_contract::{
+    ChangeKind, CredentialId, CredentialRevocation, CredentialStore, LedgerActor, LedgerChange,
+    LedgerEntryError, LedgerRecord, LedgerWriterId, NewCredential, NewLedgerEntry, NewRecoveryCode,
+    Recorded, RecoveryCompletion, RecoveryFlowStore, Rejection, RevocationStore, SessionScope,
+    SessionStore, StoreError, StoredCredential, TombstoneLedger,
+};
 use crate::db_contract::{LedgerApplicationStore, LedgerReapplyBatch, LedgerReapplyReport};
 use crate::external_login::ConnectionId;
+use crate::ledger_append::*;
 use fandhe_auth_secret::SecretString;
 use std::cell::Cell;
+use std::convert::Infallible;
 use std::future::{Future, ready};
 use std::num::NonZeroU32;
 use std::pin::pin;
@@ -971,6 +978,23 @@ fn audb68_refused_actor_never_reaches_the_update() {
             assert_eq!(result, Err(LedgerWriteError::Ledger(refused)));
             assert_eq!((ledger.calls(), updates.get()), (0, 0));
         }
+    }
+}
+
+/// 列挙子が増えたら、この `match` がコンパイルで止まる。
+#[test]
+fn audb30_every_entry_error_is_refused_as_actor() {
+    for error in [
+        LedgerEntryError::HumanActorRequired,
+        LedgerEntryError::AutomaticMarkRequired,
+    ] {
+        match &error {
+            LedgerEntryError::HumanActorRequired | LedgerEntryError::AutomaticMarkRequired => {}
+        }
+        assert_eq!(
+            refused(error),
+            StoreError::Rejected(Rejection::ActorNotAccepted)
+        );
     }
 }
 

@@ -8,7 +8,7 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue,
-    IssuedTokenSet, NewAuthCode, Rejection, SessionId, StoreError,
+    IssuedTokenSet, NewAuthCode, NewRefresh, RefreshJti, Rejection, SessionId, StoreError,
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
@@ -77,7 +77,7 @@ async fn seed(pool: &PgPool, kind: u8, point: usize, trial: u8) -> Seeded {
     let grant =
         test_grant(AuthCodeGrantId::new(raw).expect("grant id"), 0xF0 + kind).expect("grant");
     PgSessionStore::new(pool.clone())
-        .seed_session(&session, NOW_MS - 1_000, NOW_MS - 1_000, NOW_MS + 3_600_000)
+        .seed_standard_session(&session, NOW_MS - 1_000, NOW_MS - 1_000, NOW_MS + 3_600_000)
         .await
         .expect("seed session");
     let new = NewAuthCode::new(
@@ -103,12 +103,15 @@ fn token_set(point: usize, trial: u8, n: u64) -> IssuedTokenSet {
     jti[9] = trial;
     jti[16..].copy_from_slice(&n.to_be_bytes());
     IssuedTokenSet::new(
-        SecretString::new(runtime_secret(point, trial, 1000 + n)),
+        NewRefresh::new(
+            RefreshJti::new([&[0xAAu8][..], &jti].concat()).expect("refresh jti"),
+            SecretString::new(runtime_secret(point, trial, 1000 + n)),
+            TOKEN_EXPIRES_MS,
+        )
+        .expect("refresh"),
         AccessTokenJti::new(jti).expect("jti"),
         TOKEN_EXPIRES_MS,
-        TOKEN_EXPIRES_MS,
     )
-    .expect("token set")
 }
 
 fn sha256(s: &str) -> Vec<u8> {

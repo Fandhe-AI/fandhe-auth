@@ -22,6 +22,9 @@
 //!   操作が切れた行を拒むかと、期限の後の延長を見ない。
 //! - `auth_code`: 期限の後・セッション無効の後の再提示の失効（契約の doc で未決）、セッション無効のコードへの不一致の提示、
 //!   不一致で消費した後の再度の不一致。
+//! - `token`: 交換で始まる系列は、再提示の失効の通知の件数と、セッションの失効での `jti` の記録と通知を見ない。
+//!   回転が発行先のクライアントを確かめること（#8117）と持ち主の無操作の期限も見ない。再提示と回転の同時は
+//!   1 タスクからだけ出す。
 //! - `auth_code`・`webauthn_state`: 同じ値・同じ ID の同時の保存は、1 プロセスの 1 タスクからだけ出す。
 //!   追跡: TASK-718（`docs/records/task-718-rejection-cases.md`）。
 //! - `plugin`: 模擬の外部 IdP だけを相手にする。開始と完了の本体の照合、SAML の方式の組は見ない
@@ -32,9 +35,8 @@
 //!   記録を添えた失効済みの passkey の削除と、番号を 2 つ以上飛ばして採る台帳で番号を進めない実装は見ない
 //!   （途中の失敗・セッションの失効・失効済みの削除の追跡: #8176）。
 //!
-//! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code` の表は
-//! 置いたままのセッションで交換が通ること（スコープを条件にする実装は通常のスコープ）を、`token` の表は
-//! 通常のスコープの行を置くこと（回転はスコープを条件にする）を前提にする。
+//! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code` と `token` の
+//! 表は通常のスコープの行を置くこと（交換と回転はスコープを条件にする）を前提にする。
 //! 復旧のスコープの行は [`crate::contract::session::SessionRecoveryScopeSeed`] で置く（IDLK-16）。
 //! 契約ごとに別の包みの型を渡してよい。前提が食い違っても期待は緩めない（AUDB-6）。
 //! [`crate::contract::grant_suite`]（AUDB-48。一部の表だけの照合）は、この入口の代わりではない。
@@ -296,6 +298,7 @@ contracts! {
     fn auth_code / auth_code_report where [
         AuthCodeStore + SessionStore + SessionExpirySeed + AuthCodeIssuedReadBack
             + AuthCodePausedExchange + AuthCodeRecordReadBack + AuthCodeInterruptedExchange
+            + SessionValueHashSource + SessionRecoveryScopeSeed
     ] {
         auth_code::cases,
         auth_code::session_validity_cases,
@@ -303,6 +306,7 @@ contracts! {
         auth_code::grant_reflection_cases,
         auth_code::injection::injection_cases,
         auth_code::rejection_cases,
+        auth_code::session_scope_cases,
     }
 
     fn clock / clock_report where [Clock] {
@@ -497,7 +501,7 @@ contracts! {
         TokenStore + RefreshSeed + RefreshReuseReadBack + RefreshInterruptedRotate
             + AgentLineageSeed + AgentReuseReadBack + AgentReuseInterrupted + SessionStore
             + SessionValueHashSource + SessionExpirySeed + SessionOwnedRefreshSeed
-            + AuthCodeStore + AuthCodeIssuedReadBack
+            + AuthCodeStore + AuthCodeIssuedReadBack + AuthCodeInterruptedExchange
             + SessionRecoveryScopeSeed
     ] {
         token::rotation_cases,
@@ -510,6 +514,7 @@ contracts! {
         token::session_validity::session_validity_cases,
         token::session_revoked_tokens::session_revoked_token_cases,
         token::session_scope::session_scope_cases,
+        token::exchange_lineage::code_lineage_cases,
     }
 
     fn tombstone_ledger / tombstone_ledger_report where [TombstoneLedger] {

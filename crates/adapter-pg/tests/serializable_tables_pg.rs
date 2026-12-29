@@ -120,28 +120,32 @@ impl SessionExpirySeed for AuthCodeWrap {
         expires_at_ms: i64,
     ) -> Result<(), StoreError> {
         self.sessions
-            .seed_session(id, created_at_ms, auth_time_ms, expires_at_ms)
+            .seed_standard_session(id, created_at_ms, auth_time_ms, expires_at_ms)
             .await
     }
 }
 
-const COUNT_ISSUED: &str = "SELECT count(*), count(*) FILTER (WHERE revoked_at_ms IS NULL) \
-    FROM auth_code_issued_tokens WHERE code_sha256 = $1";
+/// refresh の有効は系列の失効の印から、jti の有効は発行物の行の印から読む。
+const COUNT_ISSUED: &str = "SELECT count(*), \
+    count(*) FILTER (WHERE l.revoked_at_ms IS NULL), \
+    count(*) FILTER (WHERE i.revoked_at_ms IS NULL) \
+    FROM auth_code_issued_tokens i \
+    JOIN refresh_lineages l ON l.lineage_id = i.lineage_id WHERE i.code_sha256 = $1";
 
 impl AuthCodeIssuedReadBack for AuthCodeWrap {
     async fn count_issued(&self, code: &AuthCodeValue) -> Result<IssuedCounts, StoreError> {
         // 平文は DB へ送らない（SECR-23）。
         let hash = common::sha256(code.secret().expose());
-        let (stored, live): (i64, i64) = sqlx::query_as(COUNT_ISSUED)
+        let (stored, refresh, jti): (i64, i64, i64) = sqlx::query_as(COUNT_ISSUED)
             .bind(hash)
             .fetch_one(&self.pool)
             .await
             .map_err(unknown)?;
-        let live = usize::try_from(live).map_err(unknown)?;
+        let refresh = usize::try_from(refresh).map_err(unknown)?;
         Ok(IssuedCounts {
             stored: usize::try_from(stored).map_err(unknown)?,
-            live_refresh: live,
-            live_access_jti: live,
+            live_refresh: refresh,
+            live_access_jti: usize::try_from(jti).map_err(unknown)?,
         })
     }
 }
@@ -158,9 +162,11 @@ impl AuthCodeInterruptedExchange for AuthCodeWrap {
     ) -> Result<AuthCodeGrant, StoreError> {
         let fault = match at {
             ExchangeInjection::AfterConsume => AuthCodeFault::AfterConsume,
+            ExchangeInjection::AfterLineageStart => AuthCodeFault::AfterLineageStart,
             ExchangeInjection::AfterIssue => AuthCodeFault::AfterIssue,
             ExchangeInjection::AfterIssueRecord => AuthCodeFault::AfterIssueRecord,
             ExchangeInjection::AfterRevoke => AuthCodeFault::AfterRevoke,
+            ExchangeInjection::AfterLineageRevoke => AuthCodeFault::AfterLineageRevoke,
             ExchangeInjection::AfterRevocationRecord => AuthCodeFault::AfterRevocationRecord,
         };
         let (set, records) = issued.into_parts();

@@ -2,7 +2,7 @@
 //!
 //! コードは鍵なしの SHA-256 だけで保存する（SECR-1・SECR-2・SECR-34）。発行の条件と有効期間は Provider の側のもので、ここでは持たない。
 //! 交換は消費と発行物の保存と発行の記録を 1 トランザクションで行い、再提示は失効と失効の記録を確定させてから拒否する（AUDB-52・HOST-11）。
-//! 系列（TASK-594）との結び付けは未充足。
+//! 交換は発行物の refresh で新しい系列を同じトランザクションで始め、再提示はその系列も失効させる（AUDB-10・AUDB-18）。
 //! 途中失敗の注入は `fault-injection` feature 限定（既定で無効。TASK-619 3/4）。
 //! 参照実装の合格は組込み先の合格に数えず、AUDB-10・AUDB-11 を確定にしない（ACPT-7）。
 
@@ -25,12 +25,16 @@ use crate::token::issuance_kinds;
 pub enum AuthCodeFault {
     /// 成功の経路: コードの消費の後。
     AfterConsume,
+    /// 成功の経路: 系列と refresh を置いた後、発行物の保存の前。
+    AfterLineageStart,
     /// 成功の経路: 発行物の保存の後、発行の記録の前。
     AfterIssue,
     /// 成功の経路: 発行の記録の後、commit の直前。
     AfterIssueRecord,
-    /// 再提示の経路: 発行物の失効の後、失効の記録の前。
+    /// 再提示の経路: 発行物の失効の後、系列の失効の前。
     AfterRevoke,
+    /// 再提示の経路: 系列の失効・jti の記録・通知の後、発行物の失効の記録の前。
+    AfterLineageRevoke,
     /// 再提示の経路: 失効の記録の後、commit の直前。
     AfterRevocationRecord,
 }
@@ -51,9 +55,11 @@ const NO_STOP: Stop = Stop;
 #[derive(Clone, Copy)]
 enum Point {
     Consumed,
+    LineageStarted,
     Issued,
     IssueRecorded,
     Revoked,
+    LineageRevoked,
     RevocationRecorded,
 }
 
@@ -62,9 +68,11 @@ enum Point {
 fn inject(stop: Stop, at: Point) -> Result<(), StoreError> {
     let here = match at {
         Point::Consumed => AuthCodeFault::AfterConsume,
+        Point::LineageStarted => AuthCodeFault::AfterLineageStart,
         Point::Issued => AuthCodeFault::AfterIssue,
         Point::IssueRecorded => AuthCodeFault::AfterIssueRecord,
         Point::Revoked => AuthCodeFault::AfterRevoke,
+        Point::LineageRevoked => AuthCodeFault::AfterLineageRevoke,
         Point::RevocationRecorded => AuthCodeFault::AfterRevocationRecord,
     };
     if stop == Some(here) {
@@ -102,7 +110,9 @@ const INSERT: &str = "INSERT INTO auth_codes (code_sha256, grant_id, client_id, 
     pkce_s256, scope, auth_time_ms, session_id_sha256, expires_at_ms) \
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
 
-/// 交換: 未消費・期限内・セッション有効を 1 文で判定して消費する（AUDB-10・AUDB-11）。
+/// 交換: 未消費・期限内・セッション有効・通常のスコープを 1 文で判定して消費する（AUDB-10・AUDB-11・AUDB-2）。
+/// 一致する提示は通常のスコープだけを通し、復旧（LIFE-29）と未保存（NULL）は不成立で何も変えない。
+/// 不一致の提示はスコープによらず消費だけを確定し、そのコードを無効にする（OPRV-32）。
 /// セッションの判定は `session.rs` の `TOUCH` と同じ形で、`FOR SHARE` により評価から書き込みまでの失効を待たせる。
 /// 提示（`$3` クライアント・`$4` `redirect_uri`・`$5` PKCE。省略は NULL）との照合も同じ文の中で行い、不一致でも消費は確定させる（AUDB-48・OPRV-32）。
 /// NULL との比較は NULL なので、`COALESCE` で不一致に倒す。時刻は `$2` だけで判定し DB の時計は使わない（AUDB-16）。
@@ -111,12 +121,19 @@ const EXCHANGE: &str = "UPDATE auth_codes c SET consumed = TRUE, \
     WHERE c.code_sha256 = $1 AND c.consumed = FALSE AND $2 < c.expires_at_ms \
     AND EXISTS (SELECT 1 FROM auth_sessions s \
     WHERE s.session_id_sha256 = c.session_id_sha256 \
-    AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms FOR SHARE OF s) \
+    AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms AND (s.scope = 'standard' \
+    OR NOT COALESCE(c.client_id = $3 AND c.redirect_uri = $4 AND c.pkce_s256 = $5, FALSE)) \
+    FOR SHARE OF s) \
     RETURNING c.grant_id, c.client_id, c.redirect_uri, c.pkce_s256, c.scope, c.auth_time_ms, \
     c.binding_mismatch";
 
 /// 消費が 0 行だったときだけ、拒否の種類を決めるために読む。成否の判定には使わない。
-const CLASSIFY: &str = "SELECT consumed, binding_mismatch FROM auth_codes WHERE code_sha256 = $1";
+/// 3 列目は、期限内で持ち主が有効だが通常のスコープでない（`$2` は `now_ms`。LIFE-29）。
+const CLASSIFY: &str = "SELECT c.consumed, c.binding_mismatch, \
+    ($2 < c.expires_at_ms AND EXISTS (SELECT 1 FROM auth_sessions s \
+    WHERE s.session_id_sha256 = c.session_id_sha256 AND s.revoked_at_ms IS NULL \
+    AND $2 < s.expires_at_ms AND s.scope IS DISTINCT FROM 'standard')) \
+    FROM auth_codes c WHERE c.code_sha256 = $1";
 
 /// 最初の交換の発行物。refresh は SHA-256 だけを持つ（SECR-1）。`revoked_at_ms` は refresh と `jti` の失効の時刻（`now_ms`）。
 /// 表の名前・列・`jti` を一意にしないことは仮置き（人の確認待ち）。
@@ -127,18 +144,24 @@ pub(crate) const ISSUED_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS auth_code_iss
     refresh_expires_at_ms bigint NOT NULL, \
     access_expires_at_ms bigint NOT NULL, \
     revoked_at_ms bigint, \
+    lineage_id bigint NOT NULL UNIQUE REFERENCES refresh_lineages (lineage_id), \
     CONSTRAINT auth_code_issued_tokens_pkey PRIMARY KEY (code_sha256), \
     CONSTRAINT auth_code_issued_tokens_refresh_key UNIQUE (refresh_sha256))";
 
 const INSERT_ISSUED: &str = "INSERT INTO auth_code_issued_tokens \
-    (code_sha256, refresh_sha256, access_jti, refresh_expires_at_ms, access_expires_at_ms) \
-    VALUES ($1, $2, $3, $4, $5)";
+    (code_sha256, refresh_sha256, access_jti, refresh_expires_at_ms, access_expires_at_ms, lineage_id) \
+    VALUES ($1, $2, $3, $4, $5, $6)";
+
+/// 系列の持ち主は、コードに結び付いたセッションだけ。呼び出し側から持ち主を受けない。
+const INSERT_OWNER: &str = "INSERT INTO refresh_lineage_owners (lineage_id, session_row_id) \
+    SELECT $1, s.row_id FROM auth_codes c \
+    JOIN auth_sessions s ON s.session_id_sha256 = c.session_id_sha256 WHERE c.code_sha256 = $2";
 
 /// 消費済みのコードの発行物を失効させる。冪等で、最初の失効の時刻を保つ。時刻は `$2` だけ（AUDB-16）。
 const REVOKE_ISSUED: &str = "UPDATE auth_code_issued_tokens i \
     SET revoked_at_ms = COALESCE(i.revoked_at_ms, $2) \
     FROM auth_codes c WHERE i.code_sha256 = $1 AND c.code_sha256 = i.code_sha256 \
-    AND c.consumed = TRUE RETURNING i.code_sha256";
+    AND c.consumed = TRUE RETURNING i.lineage_id";
 
 /// 記録の観測用の表（仮置き。人の確認待ち）。コード 1 つにつき種別ごとに最大 1 行。
 /// 文字列・秘密値の自由な欄を持たず、時刻は引数の `now_ms` だけ（HOST-10・SECR-23・AUDB-16）。
@@ -156,7 +179,9 @@ const INSERT_REVOCATION_RECORD: &str = "INSERT INTO auth_code_change_records (co
     VALUES ($1, $2, $3) ON CONFLICT (code_sha256, kind) DO NOTHING";
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
+/// 発行物が系列を参照するので、系列・セッションの側の表を先に作る。
 pub async fn install_auth_code_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
+    crate::token::install_token_schema(pool).await?;
     sqlx::query(SCHEMA).execute(pool).await?;
     sqlx::query(ISSUED_SCHEMA).execute(pool).await?;
     sqlx::query(RECORDS_SCHEMA).execute(pool).await.map(|_| ())
@@ -165,9 +190,12 @@ pub async fn install_auth_code_schema(pool: &PgPool) -> Result<(), sqlx::Error> 
 /// refresh の SHA-256（鍵なし）。
 fn refresh_sha256(issued: &IssuedTokenSet) -> Vec<u8> {
     // SECR-16: expose はハッシュ化の直前だけ。
-    ring::digest::digest(&ring::digest::SHA256, issued.refresh().expose().as_bytes())
-        .as_ref()
-        .to_vec()
+    ring::digest::digest(
+        &ring::digest::SHA256,
+        issued.refresh().secret().expose().as_bytes(),
+    )
+    .as_ref()
+    .to_vec()
 }
 
 /// 発行物の挿入の行数。1 以外は成功に倒さない（AUDB-28）。
@@ -212,13 +240,16 @@ fn inserted_from_rows(rows_affected: u64) -> Result<(), StoreError> {
     }
 }
 
-/// 0 行かつ失効 0 行のときの結果。未消費は `Expired`、行なしと不一致で消費済みは `AlreadyConsumed`（契約の仮置き。THRT-25）。
+/// 0 行かつ失効 0 行のときの結果（行は 消費済み・不一致の印・通常のスコープでない）。行なし・通常のスコープでない持ち主の
+/// 未消費（LIFE-29）・不一致で消費済みは `AlreadyConsumed`、ほかの未消費は `Expired`（契約の仮置き。THRT-25）。
 /// 消費済みで不一致の印も発行物も無いのは不変条件の破れで、拒否に見せず `Unknown`（fail closed）。
-fn unclaimed_outcome(state: Option<(bool, bool)>) -> StoreError {
+fn unclaimed_outcome(state: Option<(bool, bool, bool)>) -> StoreError {
     match state {
-        Some((false, _)) => StoreError::Rejected(Rejection::Expired),
-        None | Some((true, true)) => StoreError::Rejected(Rejection::AlreadyConsumed),
-        Some((true, false)) => StoreError::Unknown,
+        Some((false, _, false)) => StoreError::Rejected(Rejection::Expired),
+        None | Some((false, _, true) | (true, true, _)) => {
+            StoreError::Rejected(Rejection::AlreadyConsumed)
+        }
+        Some((true, false, _)) => StoreError::Unknown,
     }
 }
 
@@ -316,8 +347,8 @@ impl AuthCodeStore for PgAuthCodeStore {
         }
     }
 
-    /// 成功は消費・発行物の保存・発行の記録を 1 トランザクションで確定する。
-    /// 消費済みの再提示は発行物の失効と失効の記録を確定させてから `AlreadyConsumed`（AUDB-10・AUDB-52）。書き込みの失敗は拒否に見せない（AUDB-28）。
+    /// 成功は消費・系列の開始・発行物の保存・発行の記録を 1 トランザクションで確定する。
+    /// 消費済みの再提示は系列と発行物の失効・失効の記録を確定させてから `AlreadyConsumed`（AUDB-10・AUDB-52）。書き込みの失敗は拒否に見せない（AUDB-28）。
     fn exchange_auth_code(
         &self,
         code: &AuthCodeValue,
@@ -360,9 +391,10 @@ impl PgAuthCodeStore {
         // 平文は future に持ち込まない（SECR-16・SECR-23）。
         let code_hash = code_sha256(code);
         let refresh_hash = refresh_sha256(issued);
+        let refresh_jti = issued.refresh().jti().as_bytes().to_vec();
         let jti = issued.access_jti().as_bytes().to_vec();
         let (refresh_exp, access_exp) = (
-            issued.refresh_expires_at_ms(),
+            issued.refresh().expires_at_ms(),
             issued.access_expires_at_ms(),
         );
         // 成功は発行、再提示は失効の記録を要る。経路は DB を読むまで分からないので、両方が無い入力は DB に触れず拒む（AUDB-52）。
@@ -374,6 +406,7 @@ impl PgAuthCodeStore {
                 code_hash: &code_hash,
                 now_ms,
                 refresh_hash: &refresh_hash,
+                refresh_jti: &refresh_jti,
                 jti: &jti,
                 refresh_exp,
                 access_exp,
@@ -413,6 +446,7 @@ struct ExchangeArgs<'a> {
     code_hash: &'a [u8],
     now_ms: i64,
     refresh_hash: &'a [u8],
+    refresh_jti: &'a [u8],
     jti: &'a [u8],
     refresh_exp: i64,
     access_exp: i64,
@@ -430,6 +464,7 @@ enum Exchanged {
 }
 
 /// 交換のトランザクションの中の文。commit・rollback は呼び出し側が行う。
+/// ロックの順は、交換が「コード、セッション、新しい系列」、再提示が「発行物、系列」で、失効の経路の「セッション、系列」と逆順にならない。
 /// 成功では発行の記録、再提示の失効では失効の記録を、状態の変更と同じ単位で書く（AUDB-52）。
 async fn exchange_statements(
     tx: &mut Transaction<'_, Postgres>,
@@ -451,12 +486,15 @@ async fn exchange_statements(
             return Ok(Exchanged::Replayed);
         }
         inject(a.stop, Point::Consumed)?;
+        let lineage = start_lineage(tx, a).await?;
+        inject(a.stop, Point::LineageStarted)?;
         let r = sqlx::query(INSERT_ISSUED)
             .bind(a.code_hash)
             .bind(a.refresh_hash)
             .bind(a.jti)
             .bind(a.refresh_exp)
             .bind(a.access_exp)
+            .bind(lineage)
             .execute(&mut **tx)
             .await
             .map_err(|e| db_err(&e))?;
@@ -467,7 +505,7 @@ async fn exchange_statements(
         return Ok(Exchanged::Granted(grant));
     }
     // 分類の読み取りの前に、消費済みの発行物を条件付きで失効させる（AUDB-2）。
-    let revoked: Vec<(Vec<u8>,)> = sqlx::query_as(REVOKE_ISSUED)
+    let revoked: Vec<(i64,)> = sqlx::query_as(REVOKE_ISSUED)
         .bind(a.code_hash)
         .bind(a.now_ms)
         .fetch_all(&mut **tx)
@@ -475,17 +513,49 @@ async fn exchange_statements(
         .map_err(|e| db_err(&e))?;
     if revoked_from_rows(revoked.len())? {
         inject(a.stop, Point::Revoked)?;
+        // 失効済みの系列は何も書かれない（最初の時刻を保ち、記録も通知も重ねない）。
+        for (lineage,) in revoked {
+            crate::token::revoke_lineage_tx(
+                tx,
+                lineage,
+                a.now_ms,
+                #[cfg(feature = "fault-injection")]
+                None,
+            )
+            .await
+            .map_err(not_rejection)?;
+        }
+        inject(a.stop, Point::LineageRevoked)?;
         // 入口で `Revocation` を要求済みなので、失効と記録は必ず同じトランザクションで確定する（AUDB-52）。
         write_record(tx, a, INSERT_REVOCATION_RECORD, "revocation").await?;
         inject(a.stop, Point::RevocationRecorded)?;
         return Ok(Exchanged::Replayed);
     }
-    let state: Option<(bool, bool)> = sqlx::query_as(CLASSIFY)
+    let state: Option<(bool, bool, bool)> = sqlx::query_as(CLASSIFY)
         .bind(a.code_hash)
+        .bind(a.now_ms)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|e| db_err(&e))?;
     Ok(Exchanged::Unclaimed(unclaimed_outcome(state)))
+}
+
+/// コードのセッションを持ち主にする系列を始める。値・jti の重複を含むどの失敗も拒否にしない（AUDB-28）。
+async fn start_lineage(
+    tx: &mut Transaction<'_, Postgres>,
+    a: &ExchangeArgs<'_>,
+) -> Result<i64, StoreError> {
+    let lineage = crate::token::insert_lineage(tx, a.refresh_hash, a.refresh_jti, a.refresh_exp)
+        .await
+        .map_err(not_rejection)?;
+    let r = sqlx::query(INSERT_OWNER)
+        .bind(lineage)
+        .bind(a.code_hash)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| db_err(&e))?;
+    inserted_from_rows(r.rows_affected())?;
+    Ok(lineage)
 }
 
 /// 記録を 1 行書く。失敗は拒否に見せない（AUDB-28）。
@@ -553,6 +623,7 @@ mod tests {
             "$2 < c.expires_at_ms",
             "s.revoked_at_ms IS NULL",
             "$2 < s.expires_at_ms",
+            "s.scope = 'standard' OR NOT COALESCE(c.client_id = $3",
             "FOR SHARE",
             "binding_mismatch = NOT COALESCE(",
             "c.client_id = $3",
@@ -576,14 +647,21 @@ mod tests {
             StoreError::Rejected(Rejection::AlreadyConsumed)
         );
         assert_eq!(
-            unclaimed_outcome(Some((false, false))),
+            unclaimed_outcome(Some((false, false, false))),
             StoreError::Rejected(Rejection::Expired)
         );
         assert_eq!(
-            unclaimed_outcome(Some((true, true))),
+            unclaimed_outcome(Some((false, false, true))),
             StoreError::Rejected(Rejection::AlreadyConsumed)
         );
-        assert_eq!(unclaimed_outcome(Some((true, false))), StoreError::Unknown);
+        assert_eq!(
+            unclaimed_outcome(Some((true, true, false))),
+            StoreError::Rejected(Rejection::AlreadyConsumed)
+        );
+        assert_eq!(
+            unclaimed_outcome(Some((true, false, false))),
+            StoreError::Unknown
+        );
     }
 
     #[test]
@@ -633,6 +711,7 @@ mod tests {
             INSERT_ISSUED,
             REVOKE_ISSUED,
             ISSUED_SCHEMA,
+            INSERT_OWNER,
         ] {
             let l = sql.to_lowercase();
             for clock in ["now(", "current_timestamp", "clock_timestamp"] {
@@ -655,15 +734,14 @@ mod tests {
 
     #[test]
     fn refresh_hash_is_32_bytes_and_distinct() {
-        use fandhe_auth_core::db_contract::AccessTokenJti;
+        use fandhe_auth_core::db_contract::{AccessTokenJti, NewRefresh, RefreshJti};
         let mk = |s: String| {
             IssuedTokenSet::new(
-                SecretString::new(s),
+                NewRefresh::new(RefreshJti::new(vec![1]).unwrap(), SecretString::new(s), 1)
+                    .unwrap(),
                 AccessTokenJti::new(vec![1]).unwrap(),
                 1,
-                1,
             )
-            .unwrap()
         };
         let s = rand_secret();
         let h = refresh_sha256(&mk(s.clone()));

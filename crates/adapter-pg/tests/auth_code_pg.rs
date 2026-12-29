@@ -9,8 +9,8 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue,
-    ChangeKind, IssuedTokenSet, NewAuthCode, Recorded, Rejection, SessionId, SessionRevocation,
-    SessionStore, StoreError,
+    ChangeKind, IssuedTokenSet, NewAuthCode, NewRefresh, Recorded, RefreshJti, Rejection,
+    SessionId, SessionRevocation, SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
@@ -183,12 +183,15 @@ async fn auth_code_is_issued_hashed_and_never_overwritten() {
 
 fn issued_with(refresh: &str, jti: u8) -> IssuedTokenSet {
     IssuedTokenSet::new(
-        SecretString::new(refresh.to_owned()),
+        NewRefresh::new(
+            RefreshJti::new(sha256(refresh)).expect("refresh jti"),
+            SecretString::new(refresh.to_owned()),
+            10_000,
+        )
+        .expect("refresh"),
         AccessTokenJti::new(vec![jti; 16]).expect("jti"),
-        10_000,
         11_000,
     )
-    .expect("issued")
 }
 
 fn issued() -> IssuedTokenSet {
@@ -257,7 +260,7 @@ async fn exchange_matches_the_stored_grant_and_consumes_on_mismatch() {
     let issue = async |tag: u8| {
         let sess = rand_secret();
         sessions
-            .seed_session(
+            .seed_standard_session(
                 &SessionId::new(sess.clone()).expect("session"),
                 100,
                 90,
@@ -368,7 +371,7 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
     let seed = async |exp: i64| {
         let s = rand_secret();
         sessions
-            .seed_session(&SessionId::new(s.clone()).expect("session"), 100, 90, exp)
+            .seed_standard_session(&SessionId::new(s.clone()).expect("session"), 100, 90, exp)
             .await
             .expect("seed");
         s
@@ -665,7 +668,7 @@ async fn exchange_writes_its_change_records_in_the_same_operation() {
     let sessions = PgSessionStore::new(pool.clone());
     let sess = rand_secret();
     sessions
-        .seed_session(
+        .seed_standard_session(
             &SessionId::new(sess.clone()).expect("session"),
             100,
             90,

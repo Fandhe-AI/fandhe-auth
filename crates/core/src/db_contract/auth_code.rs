@@ -411,16 +411,31 @@ pub trait AuthCodeStore: Send + Sync {
     ///   [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) で拒否し、`issued` は保存しない。その後の正しい提示も拒否で、`Unknown` にしない。
     ///   クライアント認証の失敗は呼び出し側が先に拒否し、この操作を呼ばない（OPRV-33）。前に読んで確かめる口は足さない（AUDB-11・AUDB-15・DPOL-37）。
     /// - 成功の条件は、コードが未消費で `now_ms < expires_at_ms`、かつ結び付いた認証セッションが同じ文
-    ///   （1 つの条件付き更新か 1 つのトランザクション）の中で有効（未失効で期限内）であること。
-    ///   このときだけ消費済みにし、同じ単位で `issued` を「このコードの最初の交換の発行物」として保存し（系列の開始）、`Ok(grant)` を返す。
+    ///   （1 つの条件付き更新か 1 つのトランザクション）の中で有効（未失効で期限内）で、スコープが通常
+    ///   （[`SessionScope::Standard`](super::SessionScope::Standard)）であること（LIFE-29・AUDB-48）。
+    ///   このときだけ消費済みにし、同じ単位で `issued` を「このコードの最初の交換の発行物」として保存し、`Ok(grant)` を返す。
+    ///   同じ単位で、`issued.refresh()` を最初の refresh とする新しい系列を始める。持ち主はコードに結び付いたセッションで、
+    ///   以後は [`TokenStore::rotate_refresh`](super::TokenStore::rotate_refresh) の対象になる。
     ///   交換の前の別の読み取りでセッションを確かめない。呼び出し側に先に読む口も足さない（AUDB-2・AUDB-11・AUDB-15・DPOL-37）。
+    /// - `issued.refresh()` の値か jti が保存済みのときは、消費も含めて何も残さず [`StoreError::Unknown`]（仮置き。人の確認待ち）。
+    ///   [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered) を交換の拒否として外へ出さない。
+    ///   新しい refresh の期限は `now_ms` と比べない（期限切れの値は回転で拒否される）。
     /// - 同時に出しても成功はちょうど 1 件（AUDB-10。契約テストは `crates/db-tests`）。
     /// - 消費済みのコードの再提示は、時刻とセッションの状態によらず [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) で拒否する。
-    ///   同じ 1 操作の中で、最初の交換で保存した refresh を使えない状態にし、そのアクセストークンの `jti`（`AccessTokenJti`）を失効させ、
-    ///   系列の有効な refresh を 0 件にする。ほかの操作と違い、拒否を返しつつこの失効の書き込みは確定させる。
+    ///   同じ 1 操作の中で、最初の交換で始めた系列を（回転で増えた refresh も含めて）全部失効させ、系列の全 jti の失効の記録と
+    ///   失効の通知（再利用の検知と同じ経路。仮置き。人の確認待ち）を書き、アクセストークンの `jti`（`AccessTokenJti`）を失効させる。
+    ///   系列が失効済みなら最初の時刻を保ち、記録も通知も重ねない。同じセッションのほかの系列には触れない。
+    ///   ほかの操作と違い、拒否を返しつつこの失効の書き込みは確定させる。
     ///   失効の書き込みに失敗したときは拒否で返さず、[`StoreError::Retryable`] か [`StoreError::Unknown`] で返す。渡された `issued` は保存しない。
     /// - 期限切れの未消費のコード、または結び付いたセッションが無効なときは [`Rejection::Expired`](super::Rejection::Expired) で拒否し、
     ///   どの行も変えない。保存されていない値は `AlreadyConsumed` で拒否し、どの行も変えず失効もしない。
+    /// - 期限内の未消費のコードで、提示が一致し、結び付いたセッションが有効でもスコープが復旧
+    ///   （[`SessionScope::RecoveryPasskeyRegistration`](super::SessionScope::RecoveryPasskeyRegistration)）か未保存のときは、
+    ///   保存されていない値と同じ `AlreadyConsumed` で拒否し、何も変えない（LIFE-29・AUDB-48）。提示が一致していても消費せず、
+    ///   系列も発行物も作らず、記録も失効の通知も書かない。不一致の提示は、スコープによらず上の項のとおり消費だけを確定し、
+    ///   以後の正しい提示も拒否する（OPRV-32）。期限切れとセッション無効は、スコープより先に上の `Expired` にする。
+    ///   判定の途中でスコープが保存されたときは、一致の提示の拒否は `Expired`・`AlreadyConsumed` のどちらでもよく、
+    ///   拒否で返すなら消費しない。
     ///   拒否の種類は内部の分類で、利用者への応答にそのまま出さない（THRT-25）。契約の結果なので再試行しない（AUDB-30）。
     /// - 時刻は `now_ms`（UTC ミリ秒）だけで判定し、DB・プロセスの時計を読まない。`now_ms == expires_at_ms` は期限切れ（AUDB-16）。
     /// - トランザクション・接続・ロック・DB の誤りコード・問い合わせ文を引数・戻り値・誤りに出さない（AUDB-3・AUDB-5・DPOL-37）。
@@ -434,7 +449,12 @@ pub trait AuthCodeStore: Send + Sync {
     /// - `Issuance` と `Revocation` の両方を含まない、または知らない種別を含むときは、経路によらず DB に触れず [`StoreError::Unknown`]。
     ///   どの経路になるかは DB を読むまで分からず、再提示の失効を記録なしで確定させないため（AUDB-52）。
     /// - 提示の不一致（`binding_mismatch`）では消費だけを確定し、発行物も発行・失効の記録も書かない（AUDB-48・OPRV-32）。
-    /// - 期限切れ・セッション無効・未知の値の拒否では、状態を変えないので記録を書かない。
+    /// - 期限切れ・セッション無効・通常のスコープでない持ち主への一致の提示・未知の値の拒否では、状態を変えないので記録を書かない。
+    ///
+    /// **破壊的変更**: 持ち主のセッションに通常のスコープを求める（#8059）。復旧のスコープと未保存のセッションの
+    /// コードは交換できない。不一致の提示がコードを無効にするのは変わらない。
+    ///
+    /// **破壊的変更**: [`IssuedTokenSet`] は refresh を [`NewRefresh`](super::NewRefresh) で受け、交換は系列の開始と再提示での系列の失効を義務にする。
     ///
     /// 型は原子性を縛れない。実装（組込み先）の義務で、契約テストと変異で確かめる。
     ///
@@ -444,7 +464,7 @@ pub trait AuthCodeStore: Send + Sync {
     /// - 発行・交換・再提示の失効を HOST-11 の同じ単位の記録の対象にするか（先例は未決のまま取っていない。取ると決まれば破壊的変更）。
     ///   2026-12-15 追記（TASK-619 2/4）: 交換と再提示の失効は記録の対象にした（AUDB-52・HOST-11。Claude の読み）。
     ///   発行（`issue_auth_code`）は未決のまま。両方の種別を渡す形と、参照を包む形は人の確認待ち。
-    /// - [`IssuedTokenSet`] の形と TASK-594 との共有。
+    ///   （[`IssuedTokenSet`] の形と回転との共有は `D-2026-12-25-4` で閉じた。）
     /// - グラントの仮置き（TASK-609 2/8）: 提示の照合を交換の引数にする形、PKCE を必須にすること、不一致に `AlreadyConsumed` を使うこと、
     ///   `nonce`・`state` を持たないこと。詳細は `docs/records` の TASK-609 の記録。
     fn exchange_auth_code(

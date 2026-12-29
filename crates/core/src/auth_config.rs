@@ -318,7 +318,7 @@ impl AuthConfig {
     ///   [`NOTICE_AND_JWKS_TIMEOUT`](crate::outbound_http::NOTICE_AND_JWKS_TIMEOUT)。
     /// - この関数では拒否しない。30 秒を超える値と、ミリ秒で 0 になる値は [`AuthConfig::validate`] が拒否する。
     /// - `outbox_lease` が、この値と 2 秒の長い方以下の設定も拒否する（項目名は `outbox_lease`。2 秒の側は利用者の答え。2026-12-28。仕様への記録は次の回）。
-    /// - SAML のメタデータの取得は、この値の側とする（Claude の読み。人の確認待ち）。
+    /// - SAML のメタデータの取得は、この値に従う（利用者の答え。2026-12-29）。
     #[must_use]
     pub fn with_outbound_timeout(mut self, value: Duration) -> Self {
         self.outbound_timeout = value;

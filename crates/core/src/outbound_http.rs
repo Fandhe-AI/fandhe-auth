@@ -281,7 +281,7 @@ impl std::error::Error for OutboundError {}
 ///    本体は渡さないので、組込み先が実装に持たせないと効かない:
 ///    - 失効の通知の送出と公開鍵（JWKS）の取得: [`NOTICE_AND_JWKS_TIMEOUT`]。
 ///    - ほかの外向き通信: [`AuthConfig::outbound_timeout`](crate::auth_config::AuthConfig::outbound_timeout)。
-///      SAML のメタデータもこちら（既定 10 秒。Claude の読み。人の確認待ち）。値は検査を通った
+///      SAML のメタデータもこちら（既定 10 秒。利用者の答え。2026-12-29）。値は検査を通った
 ///      [`ValidConfig::config`](crate::auth_config::ValidConfig::config) から取る。
 ///    - 打ち切り時間は実装が持つので、JWKS の取得に渡す口と、コード交換などに渡す口は別に作る。
 ///      口を 1 つしか渡せないときは、実装が要求の宛先を見て、接続の `jwks_uri` 宛を 2 秒で打ち切る。

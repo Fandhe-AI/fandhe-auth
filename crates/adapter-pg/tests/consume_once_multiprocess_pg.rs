@@ -442,7 +442,7 @@ impl SessionStoreSeed {
     }
     async fn seed(&self, id: &SessionId) -> Result<(), fandhe_auth_core::db_contract::StoreError> {
         self.0
-            .seed_session(id, NOW - 1_000, NOW - 1_000, SESSION_EXPIRES)
+            .seed_standard_session(id, NOW - 1_000, NOW - 1_000, SESSION_EXPIRES)
             .await
     }
 }
@@ -457,12 +457,15 @@ fn grant(sd: &str) -> Option<AuthCodeGrant> {
     test_grant(AuthCodeGrantId::new(d32(sd, "grant", 0))?, 5)
 }
 fn issued_set(sd: &str, g: usize) -> Option<IssuedTokenSet> {
-    IssuedTokenSet::new(
-        dsecret(sd, "set-refresh", g),
+    Some(IssuedTokenSet::new(
+        NewRefresh::new(
+            RefreshJti::new(d16(sd, "set-refresh-jti", g))?,
+            dsecret(sd, "set-refresh", g),
+            TOKEN_EXPIRES,
+        )?,
         AccessTokenJti::new(d32(sd, "set-jti", g)[..24].to_vec())?,
         TOKEN_EXPIRES,
-        TOKEN_EXPIRES,
-    )
+    ))
 }
 fn recovery_code(sd: &str) -> Option<PresentedRecoveryCode> {
     PresentedRecoveryCode::new(
