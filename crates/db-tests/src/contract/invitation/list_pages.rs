@@ -5,18 +5,22 @@
 //! 合格は組込み先の合格にも行の確定にも数えない（`ACPT-7`）。
 
 use super::issue::IssuerSession;
-use super::issue::{NOW, contact, handle, issuance, prepare_admin, random_hex, secret};
+use super::issue::{
+    EXPIRES, NOW, contact, handle, issuance, prepare_admin, random_hex, redeem, secret,
+};
 use super::issuer::InvitationIssuerChange;
 use super::revoke::recorded;
 use crate::contract::session::SessionValueHashSource;
 use crate::runner::CaseFuture;
 use fandhe_auth_core::db_contract::{
     ChangeKind, InvitationHandle, InvitationListLimit, InvitationListPosition, InvitationStore,
-    OpenInvitation, OpenInvitationList, PrincipalId, Recorded, SessionStore,
+    OpenInvitation, OpenInvitationList, PrincipalId, Recorded, SecretString, SessionStore,
 };
 
 /// 本人 ID の先頭の印。
 const TAG: u8 = 0x8E;
+/// 消費で作る本人のケース番号（`issue::redeem`）。`revoke` の表の番号と重ねない。
+const REDEEM_CASE: u8 = 62;
 
 /// 増減のケースの期限と読む時刻。ほかの表の行（`issue::EXPIRES`）より後にして対象から外す。
 const CHANGES_EXPIRES: i64 = 2_000_000;
@@ -70,17 +74,19 @@ pub(super) async fn walk<S: InvitationStore>(
     }
 }
 
+/// 識別子と期限を決めて発行し、招待の値を返す。
 async fn issue_at<S: InvitationStore>(
     store: &S,
     admin: &IssuerSession,
     identifier: InvitationHandle,
     expires_at_ms: i64,
-) -> Result<(), String> {
+) -> Result<SecretString, String> {
+    let value = secret();
     let one = issuance(
         &admin.id,
         &admin.who,
         NOW,
-        &secret(),
+        &value,
         &contact()?,
         expires_at_ms,
     )?
@@ -88,7 +94,8 @@ async fn issue_at<S: InvitationStore>(
     store
         .issue_invitation(Recorded::new(one, ChangeKind::Issuance))
         .await
-        .map_err(|_| "setup: issue".to_owned())
+        .map_err(|_| "setup: issue".to_owned())?;
+    Ok(value)
 }
 
 fn admin_id(case: u8) -> Result<PrincipalId, String> {
@@ -154,7 +161,7 @@ where
 }
 
 /// 読んでいる途中の取り消しと発行で、始めから対象で変わっていない行は抜けず、返した行は再び出ない。
-/// 行が存在しない位置からも続きを読める。
+/// 行が存在しない位置からも続きを読める。対象外の行が 1 ページの件数より多く続いても、その後ろの行が返る。
 pub(super) fn changes<S>(store: &S) -> CaseFuture<'_>
 where
     S: InvitationStore + InvitationIssuerChange + SessionStore + SessionValueHashSource,
@@ -187,6 +194,14 @@ where
         for n in [5, 35, 70] {
             issue_at(store, &admin, own(n)?, CHANGES_EXPIRES).await?;
         }
+        // 期限切れと消費済みを、取り消し済みの 50 の前に続けて置く。件数で切ってから除く形は、ここで続きを失う。
+        for n in [46, 48] {
+            issue_at(store, &admin, own(n)?, EXPIRES).await?;
+        }
+        let value = issue_at(store, &admin, own(47)?, CHANGES_EXPIRES).await?;
+        if redeem(store, REDEEM_CASE, 1, &value, NOW).await? != Ok(()) {
+            return Err("setup: redeem".to_owned());
+        }
         let two = InvitationListLimit::new(2).ok_or("limit")?;
         let from = InvitationListPosition::after(want[2].clone());
         let rest = walk(store, two, from, CHANGES_NOW).await?;
@@ -196,6 +211,9 @@ where
             ("returned", 10, 0),
             ("returned", 20, 0),
             ("returned", 30, 0),
+            ("expired", 46, 0),
+            ("consumed", 47, 0),
+            ("expired", 48, 0),
             ("revoked unread", 50, 0),
         ] {
             let seen = times(&rest, &own(n)?);

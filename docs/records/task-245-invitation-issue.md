@@ -216,4 +216,4 @@ spec は固定先の submodule に上の 2 決定が無いため、spec repo の
 - `attempt_gate_scan` の表に、`InvitationIssuance::with_handle`・`handle` と、契約テストの口 5 つの行を足した（`main` の `1e1a4f63a` を取り込んだ版で 197 行から 204 行）。判定待ちの行は増えていない。
 - `t718-items.md` の表の `invitation` は実数（9 表 53 件）に直した。
 
-追記（#8212）: `task-245-invitation-list.md`。
+追記（#8212）: `task-245-invitation-list.md`。公開・結線の条件は #2328・#8213。

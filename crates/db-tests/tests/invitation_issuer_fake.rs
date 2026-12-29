@@ -3,7 +3,8 @@
 //! 陰性対照は、発行者を見ない・停止だけ見る・降格だけ見る・確認と書き込みを分ける（消費と発行）・消費の時点だけ見る・
 //! 失格中の発行を通す・発行者なしを通す・発行者を期限より先に見る・取り消しを消費で見ない・取り消しで操作者の資格を見ない（全部・状態だけ・役割だけ）・取り消しの確認と書き込みを分ける・
 //! 消費済みを取り消す・自分の招待しか取り消せない・取り消しの記録を落とす・取り消しがセッションの条件を見ない・一覧に取り消し済みを出す実装と、
-//! 一覧の続き読みを破る 7 形（件数の無視・続きの欠け・位置の行の重複・余分な続き・件数で飛ばす・位置の行が対象に残る前提・位置の行が存在する前提）。
+//! 一覧の続き読みを破る 9 形（件数の無視・続きの欠け・位置の行の重複・余分な続き・件数で飛ばす・位置の行が対象に残る前提・位置の行が存在する前提・
+//! 件数で切ってから対象外を除く・続きのページで期限と消費を見ない）。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（`ACPT-7`）。
 
 use fandhe_auth_core::db_contract::{
@@ -101,6 +102,10 @@ enum Mode {
     NeedsPositionRow,
     /// 位置の行が保存先に無いと続きを返さない（対象外でも行があれば続ける）。
     NeedsStoredPositionRow,
+    /// 対象外の行も数えて件数で切り、その後で除く。除いて 0 件なら続きなしにする。
+    CutsBeforeFiltering,
+    /// 続きのページでは、期限切れと消費済みを除かない。
+    LaterPagesSkipState,
 }
 
 struct Session {
@@ -445,11 +450,17 @@ impl InvitationStore for Fake {
         now_ms: i64,
     ) -> impl Future<Output = Result<OpenInvitationList, StoreError>> + Send {
         let mut t = self.tables.lock().unwrap();
+        let later = position.handle().is_some();
+        let open = |i: &Invitation| {
+            let fresh = !i.consumed && now_ms < i.expires_at_ms;
+            (fresh || (self.mode == Mode::LaterPagesSkipState && later))
+                && (self.mode == Mode::ListsRevoked || !i.revoked)
+        };
+        let raw = self.mode == Mode::CutsBeforeFiltering;
         let rows: Vec<OpenInvitation> = t
             .invitations
             .iter()
-            .filter(|i| !i.consumed && now_ms < i.expires_at_ms)
-            .filter(|i| self.mode == Mode::ListsRevoked || !i.revoked)
+            .filter(|i| raw || open(i))
             .filter_map(|i| {
                 Some(OpenInvitation::new(
                     i.handle.clone()?,
@@ -469,7 +480,21 @@ impl InvitationStore for Fake {
         } else {
             rows
         };
-        ready(self.page(&mut t.offsets, rows, limit, position))
+        let page = self.page(&mut t.offsets, rows, limit, position);
+        if !raw {
+            return ready(page);
+        }
+        ready(page.and_then(|cut| {
+            let more = cut.next().is_some();
+            let mut kept = cut.into_rows();
+            kept.retain(|r| {
+                t.invitations
+                    .iter()
+                    .any(|i| i.handle.as_ref() == Some(r.handle()) && open(i))
+            });
+            let more = more && !kept.is_empty();
+            OpenInvitationList::new(kept, more).ok_or(StoreError::Unknown)
+        }))
     }
     fn find_invitation(
         &self,
@@ -1127,6 +1152,8 @@ fn breaking_the_page_contract_is_detected() {
         (Mode::PagesByOffset, &[CHANGES]),
         (Mode::NeedsPositionRow, &[CHANGES]),
         (Mode::NeedsStoredPositionRow, &[CHANGES]),
+        (Mode::CutsBeforeFiltering, &[CHANGES]),
+        (Mode::LaterPagesSkipState, &[CHANGES]),
     ] {
         assert_eq!(failed(mode), want);
     }
