@@ -16,6 +16,8 @@
 
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::identity_link::cases` のケース `AUDB-74/exact-match` が、大文字小文字に加えて、接続 ID・issuer・subject の前後の空白、合成と分解のアクセント、アクセントの有無、全角の 1 文字の違いも別の鍵として扱うことと、各鍵の連結の前の引き当てが `None` であることを見るようにした（ケースは 7 件のまま。`TASK-735`・#8227）。
   移行: 鍵の 3 列はバイト単位で比べる照合順序にし、末尾の空白を無視する型を使わない。保存と引き当ての前に値を加工しない。
+- **破壊的変更**: `fandhe-auth-db-tests` に、記録を添えた passkey の削除と復旧の完了の、失効の効果と途中の失敗を見る表 `contract::ledger_backed::effects::effect_cases`（5 件）を足し、入口 `suite::ledger_backed` / `ledger_backed_report` で流すようにした（`TASK-617`・`AUDB-68`・`ORST-16`・`LIB-12`。名前は仮称で人の確認待ち）。入口の型の境界に `RecoveryFlowReadBack`・`RecoveryFlowInterruptedComplete`・`PrincipalInterruptedRevoke` が増えた。
+  移行: 上の 3 つの trait を試験の包みの型に実装する（`suite::recovery_flow`・`suite::revocation` を流していれば同じ実装を使える）。本番の型には実装しない。`RecoveryFlowSeed` の義務（同じ本人への 2 回目の呼び出しは追加、`other_session` は有効な通常のスコープのセッション）は前から trait の説明にあり、変わらない。`ledger_backed` だけを流す組込み先にも効くようになった。成功した削除・復旧の後にセッションが残る、成功した削除が通知か変更の記録を残さない、成功した復旧が通知を残さない・旧いコードを残す・新しいコードを保存しない、削除・復旧が別の本人を変える、途中の失敗で状態か台帳の番号の一部が残る、失効済みの passkey の記録つきの削除が拒否される・セッションを残す・通知を重ねる実装は不合格になる。
 - **破壊的変更**: `fandhe-auth-db-tests` に、追記の操作を通さずに台帳の保存先へ足された記録を適用しないことを見る表 `contract::ledger_raw_records::cases`（3 件）と入口 `suite::ledger_raw_records`・`ledger_raw_records_report`、試験専用の trait `contract::ledger_raw_records::LedgerRawAppend` を足した（`TASK-617` 7/8・`AUDB-68`・`AUDB-70`・`ORST-4`・`ORST-13`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 台帳の保存先を実装する組込み先は、試験の包みの型に `LedgerRawAppend`（actor と書き手の欠けもそのまま保存する）を実装し、`suite::ledger_raw_records` を候補に最後に流す。本番の型には実装しない。`suite::ledger_candidate` はこの表を流さない。
 - **破壊的変更**: `fandhe-auth-core` の `IdentityLinkStore::find_linked_principal` の実装の義務を足した。本人の状態で絞らず、停止・無効な本人でも連結があればその本人を返し、`Ok(None)` にしない（`TASK-735` 4/6・`IDLK-11`。Claude の案で人の確認待ち）。署名は変わらない。
