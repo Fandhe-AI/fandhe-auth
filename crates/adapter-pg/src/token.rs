@@ -59,18 +59,21 @@ const INSERT_TOKEN: &str = "INSERT INTO refresh_tokens \
 
 /// 持ち主のセッションを先に共有ロックする（結果は判定に使わない）。失効の経路の「セッション、系列」の順にそろえ、
 /// `CONSUME` の系列のロックとの逆順（40P01）を避ける。判定は `CONSUME` の条件だけで行う（AUDB-2・AUDB-33）。
+/// 発行先でないクライアントは 0 行で、何もロックしない（OPRV-53）。
 const LOCK_OWNER_SESSION: &str = "SELECT s.row_id FROM refresh_tokens t \
     JOIN refresh_lineage_owners o ON o.lineage_id = t.lineage_id \
     JOIN auth_sessions s ON s.row_id = o.session_row_id \
-    WHERE t.refresh_sha256 = $1 FOR SHARE OF s";
+    JOIN refresh_lineages l ON l.lineage_id = t.lineage_id \
+    WHERE t.refresh_sha256 = $1 AND l.client_id = $2 FOR SHARE OF s";
 
 /// 持ち主が登録の系列で、系列より先に登録の行を排他（`FOR NO KEY UPDATE`）でロックする（結果は判定に使わない）。
 /// 登録の失効の「登録、系列」の順にそろえ、逆順の待ち（40P01）を避ける。共有から格上げしない（AUDB-19・AUDB-55）。
-/// 持ち主が登録でなければ 0 行で何もロックしない。
+/// 持ち主が登録でないか、発行先でないクライアントなら 0 行で何もロックしない（OPRV-53）。
 const LOCK_OWNER_REGISTRATION: &str = "SELECT a.registration_id FROM refresh_tokens t \
     JOIN refresh_lineage_owners o ON o.lineage_id = t.lineage_id \
     JOIN agent_registrations a ON a.registration_id = o.agent_registration_id \
-    WHERE t.refresh_sha256 = $1 FOR NO KEY UPDATE OF a";
+    JOIN refresh_lineages l ON l.lineage_id = t.lineage_id \
+    WHERE t.refresh_sha256 = $1 AND l.client_id = $2 FOR NO KEY UPDATE OF a";
 
 /// 提示の値と発行先のクライアントから系列を引く（書かない）。発行先でなければ 0 行。
 const LOOKUP_LINEAGE: &str = "SELECT t.lineage_id FROM refresh_tokens t \
@@ -94,7 +97,7 @@ const CONSUME: &str = "WITH l AS (SELECT l.lineage_id FROM refresh_lineages l \
     RETURNING t.lineage_id";
 
 /// 0 行だったときの分類専用の読み取り。何も書かない。
-/// 発行先でないクライアントには行が無いのと同じに読ませ、再利用の失効に入れない（OPRV-53）。
+/// 発行先でないクライアントには行が無いのと同じに読ませる（OPRV-53）。再利用の失効に入れないのは仮置き・人の確認待ち（AUDB-18）。
 const CLASSIFY_READ: &str = "SELECT t.consumed_at_ms IS NOT NULL, t.lineage_id, t.jti \
     FROM refresh_tokens t JOIN refresh_lineages l ON l.lineage_id = t.lineage_id \
     WHERE t.refresh_sha256 = $1 AND l.client_id = $2";
@@ -563,8 +566,8 @@ async fn revoke_by_presented(
     at_ms: i64,
     #[cfg(feature = "fault-injection")] stop: Option<ReuseFault>,
 ) -> Result<(), StoreError> {
-    lock_owner_session(tx, presented).await?;
-    lock_owner_registration(tx, presented).await?;
+    lock_owner_session(tx, presented, client).await?;
+    lock_owner_registration(tx, presented, client).await?;
     let lineage: Option<i64> = sqlx::query_scalar(LOOKUP_LINEAGE)
         .bind(presented)
         .bind(client)
@@ -593,9 +596,11 @@ async fn revoke_by_presented(
 async fn lock_owner_session(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     presented: &[u8],
+    client: &[u8],
 ) -> Result<(), StoreError> {
     sqlx::query(LOCK_OWNER_SESSION)
         .bind(presented)
+        .bind(client)
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?;
@@ -606,9 +611,11 @@ async fn lock_owner_session(
 async fn lock_owner_registration(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     presented: &[u8],
+    client: &[u8],
 ) -> Result<(), StoreError> {
     sqlx::query(LOCK_OWNER_REGISTRATION)
         .bind(presented)
+        .bind(client)
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?;
@@ -621,9 +628,9 @@ async fn rotate_statements(
     a: &RotateArgs<'_>,
 ) -> Result<RefreshRotationOutcome, StoreError> {
     // 文 0: 持ち主のセッションのロックだけ（失効の経路と順をそろえる。判定には使わない）。
-    lock_owner_session(tx, a.presented).await?;
+    lock_owner_session(tx, a.presented, a.client).await?;
     // 文 0b: 持ち主が登録なら登録の行を系列より先にロックする（登録の失効と同じ順。判定には使わない）。
-    lock_owner_registration(tx, a.presented).await?;
+    lock_owner_registration(tx, a.presented, a.client).await?;
     // 文 1: 旧いものの条件付き消費。0 行なら何も書かずに捨てる。
     let lineages: Vec<i64> = sqlx::query_scalar(CONSUME)
         .bind(a.presented)
@@ -909,7 +916,12 @@ mod tests {
             assert!(CONSUME.contains(want), "missing condition");
         }
         // 分類と失効の引き当ても発行先を条件にし、発行先を書き換える文は無い。
-        for q in [CLASSIFY_READ, LOOKUP_LINEAGE] {
+        for q in [
+            CLASSIFY_READ,
+            LOOKUP_LINEAGE,
+            LOCK_OWNER_SESSION,
+            LOCK_OWNER_REGISTRATION,
+        ] {
             assert!(q.contains("l.client_id = $2"));
         }
         assert!(!REVOKE_LINEAGE.contains("client_id"));

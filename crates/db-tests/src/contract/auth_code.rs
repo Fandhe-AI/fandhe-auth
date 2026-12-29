@@ -38,6 +38,8 @@ use std::sync::Mutex;
 const PARALLEL: usize = 64;
 /// 繰り返す試行の回数（ADB-3 の PoC に合わせた試験の値）。
 const ATTEMPTS: usize = 100;
+/// クライアントの不一致で、持ち主に近い値ごとに足す試行回数。
+const NEAR_ATTEMPTS: usize = 10;
 /// 固定の時刻（AUDB-16。時計は読まない）。
 const NOW_MS: i64 = 1_700_000_000_000;
 const CODE_EXPIRES_MS: i64 = NOW_MS + 60_000;
@@ -833,37 +835,110 @@ fn client_mismatch<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedReadBack
             control_exchange_ok(store, &control, first, attempt).await?;
 
             let other = other_client_binding(&target.grant, TAG_CLIENT_MISMATCH)?;
-            let one = issued_set(TAG_CLIENT_MISMATCH, attempt, 0).ok_or("issued")?;
-            let r = store
-                .exchange_auth_code(&target.value, &other, NOW_MS, recorded_issued(&one))
-                .await;
-            if !is_already_consumed(&r) {
-                return Err(format!(
-                    "attempt {attempt} mismatch: not already_consumed (ok={})",
-                    r.is_ok()
-                ));
-            }
-            nothing_issued(store, &target.value, "mismatch", attempt).await?;
+            mismatch_consumes(store, &target, &other, attempt).await?;
+        }
+        near_client_mismatch(store).await
+    })
+}
 
-            let two = issued_set(TAG_CLIENT_MISMATCH, attempt, 1).ok_or("issued")?;
-            let owner = store
+/// 持ち主に近い値（先頭だけ一致・末尾に足す・大小だけ違う・末尾の空白）も別のクライアントとして拒否する。
+async fn near_client_mismatch<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedReadBack>(
+    store: &S,
+) -> Result<(), String> {
+    const OWNER: &[u8] = b"Client-Mismatch-Owner";
+    let owner_grant = |tag: u8, attempt: usize| -> Result<AuthCodeGrant, String> {
+        let base = grant_for(tag, attempt).ok_or("grant")?;
+        Ok(AuthCodeGrant::new(
+            base.id().clone(),
+            AuthCodeClientId::new(OWNER.to_vec()).ok_or("client")?,
+            base.redirect_uri().clone(),
+            base.pkce().clone(),
+            base.scope().clone(),
+            base.auth_time_ms(),
+        ))
+    };
+    let mut attempt = ATTEMPTS;
+    for near in crate::contract::token::client_binding::others(OWNER)? {
+        for _ in 0..NEAR_ATTEMPTS {
+            let grant = owner_grant(TAG_CLIENT_MISMATCH, attempt)?;
+            let target = seed_grant(
+                store,
+                TAG_CLIENT_MISMATCH,
+                attempt,
+                0,
+                grant,
+                SESSION_EXPIRES_MS,
+            )
+            .await?;
+            let grant = owner_grant(TAG_CLIENT_MISMATCH_CONTROL, attempt)?;
+            let control = seed_grant(
+                store,
+                TAG_CLIENT_MISMATCH_CONTROL,
+                attempt,
+                0,
+                grant,
+                SESSION_EXPIRES_MS,
+            )
+            .await?;
+            let set = issued_set(TAG_CLIENT_MISMATCH_CONTROL, attempt, 0).ok_or("issued")?;
+            let first = store
                 .exchange_auth_code(
-                    &target.value,
-                    &target.binding,
+                    &control.value,
+                    &control.binding,
                     NOW_MS,
-                    recorded_issued(&two),
+                    recorded_issued(&set),
                 )
                 .await;
-            if !is_already_consumed(&owner) {
-                return Err(format!(
-                    "attempt {attempt} owner after mismatch: not already_consumed (ok={})",
-                    owner.is_ok()
-                ));
-            }
-            nothing_issued(store, &target.value, "owner", attempt).await?;
+            control_exchange_ok(store, &control, first, attempt).await?;
+
+            let other = AuthCodeBinding::new(
+                near.clone(),
+                Some(target.grant.redirect_uri().clone()),
+                Some(target.grant.pkce().clone()),
+            );
+            mismatch_consumes(store, &target, &other, attempt).await?;
+            attempt += 1;
         }
-        Ok(())
-    })
+    }
+    Ok(())
+}
+
+/// 別のクライアントの提示は消費して発行せず、その後の持ち主の正しい提示も拒否する。
+async fn mismatch_consumes<S: AuthCodeStore + AuthCodeIssuedReadBack>(
+    store: &S,
+    target: &Seeded,
+    other: &AuthCodeBinding,
+    attempt: usize,
+) -> Result<(), String> {
+    let one = issued_set(TAG_CLIENT_MISMATCH, attempt, 0).ok_or("issued")?;
+    let r = store
+        .exchange_auth_code(&target.value, other, NOW_MS, recorded_issued(&one))
+        .await;
+    if !is_already_consumed(&r) {
+        return Err(format!(
+            "attempt {attempt} mismatch: not already_consumed (ok={})",
+            r.is_ok()
+        ));
+    }
+    nothing_issued(store, &target.value, "mismatch", attempt).await?;
+
+    let two = issued_set(TAG_CLIENT_MISMATCH, attempt, 1).ok_or("issued")?;
+    let owner = store
+        .exchange_auth_code(
+            &target.value,
+            &target.binding,
+            NOW_MS,
+            recorded_issued(&two),
+        )
+        .await;
+    if !is_already_consumed(&owner) {
+        return Err(format!(
+            "attempt {attempt} owner after mismatch: not already_consumed (ok={})",
+            owner.is_ok()
+        ));
+    }
+    nothing_issued(store, &target.value, "owner", attempt).await?;
+    Ok(())
 }
 
 /// AUDB-48・OPRV-32: 同じコードに、別クライアントの提示 32 本と持ち主の提示 32 本を同時に出す試行を 100 回行う。

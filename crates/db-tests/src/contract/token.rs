@@ -42,8 +42,8 @@ const ATTEMPTS: u32 = 100;
 /// 連鎖の回数（AUDB-17）。
 const CHAIN_LEN: u8 = 5;
 
-/// 表の共通の系列の発行先（秘密でない固定の値）。
-const CLIENT: &[u8] = b"token-contract-client";
+/// 表の共通の系列の発行先（秘密でない固定の値）。大小の違う値を作れるように大小を混ぜる。
+const CLIENT: &[u8] = b"Token-Contract-Client";
 
 fn client_of(bytes: &[u8]) -> Result<AuthCodeClientId, String> {
     AuthCodeClientId::new(bytes.to_vec()).ok_or_else(|| "client id".to_owned())

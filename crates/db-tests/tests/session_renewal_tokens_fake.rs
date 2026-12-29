@@ -127,6 +127,10 @@ enum Mode {
     ExchangeStoresOtherClient,
     /// 交換で始まる系列の回転と失効が発行先を照合しない。
     IgnoresLineageClient,
+    /// 交換で始まる系列の発行先の大小を無視する。
+    IgnoresClientCase,
+    /// 提示の末尾の空白を落として比べる。
+    TrimsClient,
 }
 
 struct Session {
@@ -467,7 +471,13 @@ impl Fake {
     }
 
     fn owns(&self, st: &State, lineage: usize, client: &AuthCodeClientId) -> bool {
-        self.mode == Mode::IgnoresLineageClient || st.lineages[lineage].client == client.as_bytes()
+        let (owner, given) = (&st.lineages[lineage].client, client.as_bytes());
+        match self.mode {
+            Mode::IgnoresLineageClient => true,
+            Mode::IgnoresClientCase => owner.eq_ignore_ascii_case(given),
+            Mode::TrimsClient => owner == given.trim_ascii_end(),
+            _ => owner == given,
+        }
     }
 
     fn revoke(&self, revocation: Recorded<RefreshLineageRevocation>) -> Result<(), StoreError> {
@@ -1201,6 +1211,8 @@ fn each_broken_store_fails_the_exchange_client_binding_case() {
         (Mode::Correct, 0),
         (Mode::ExchangeStoresOtherClient, 1),
         (Mode::IgnoresLineageClient, 1),
+        (Mode::IgnoresClientCase, 1),
+        (Mode::TrimsClient, 1),
     ] {
         let r = block_on(run_cases(
             "fake",

@@ -356,33 +356,33 @@ async fn other_client_exchange_issues_nothing() {
         report.outcomes().iter().map(|o| o.id()).collect(),
     );
 
-    // 直列は対象と対照で 200、競合は 100。どのコードも消費済みになる。
+    // 直列は対象と対照で 200、持ち主に近いクライアントの分で 100、競合は 100。どのコードも消費済みになる。
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes")
         .fetch_one(&pool)
         .await
         .expect("count");
-    assert_eq!(total, 300);
+    assert_eq!(total, 400);
     let unconsumed: i64 =
         sqlx::query_scalar("SELECT count(*) FROM auth_codes WHERE consumed = FALSE")
             .fetch_one(&pool)
             .await
             .expect("unconsumed count");
     assert_eq!(unconsumed, 0);
-    // 発行物は、対照の 100 件と、競合で持ち主が先に着いた試行の分（0〜100 件）だけ。
+    // 発行物は、対照の 150 件と、競合で持ち主が先に着いた試行の分（0〜100 件）だけ。
     let issued: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_code_issued_tokens")
         .fetch_one(&pool)
         .await
         .expect("issued count");
-    assert!((100..=200).contains(&issued), "issued={issued}");
+    assert!((150..=250).contains(&issued), "issued={issued}");
     let live: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM auth_code_issued_tokens WHERE revoked_at_ms IS NULL",
     )
     .fetch_one(&pool)
     .await
     .expect("live count");
-    // 競合で持ち主が勝った後の提示は再利用として失効させるので、有効な分は対照の 100 件以上・発行物以下。
+    // 競合で持ち主が勝った後の提示は再利用として失効させるので、有効な分は対照の 150 件以上・発行物以下。
     assert!(
-        (100..=issued).contains(&live),
+        (150..=issued).contains(&live),
         "live={live} issued={issued}"
     );
 

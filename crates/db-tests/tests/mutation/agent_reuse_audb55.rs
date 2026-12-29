@@ -42,6 +42,8 @@ enum Mode {
     SkipsRegistrationOnRevokedLineage,
     SeparateAutocommit,
     RotatesForAnyClient,
+    /// 登録が持ち主の系列の、未消費の値の回転だけ照合しない。
+    RotatesUnconsumedAgentForAnyClient,
     RevokesForAnyClient,
 }
 
@@ -268,7 +270,11 @@ impl Agents {
         };
         let lineage = &guard.lineages[row.lineage];
         // 発行先の照合は再利用の判定より先。
-        if self.mode != Mode::RotatesForAnyClient && lineage.client != *change.client() {
+        let unbound = self.mode == Mode::RotatesForAnyClient
+            || (self.mode == Mode::RotatesUnconsumedAgentForAnyClient
+                && lineage.owner.is_some()
+                && !row.consumed);
+        if !unbound && lineage.client != *change.client() {
             return uniform;
         }
         let (revoked, owner) = (lineage.revoked, lineage.owner.clone());
@@ -642,6 +648,7 @@ fn agent_client_binding_table_detects_unbound_stores() {
     for (mode, passes) in [
         (Mode::Control, true),
         (Mode::RotatesForAnyClient, false),
+        (Mode::RotatesUnconsumedAgentForAnyClient, false),
         (Mode::RevokesForAnyClient, false),
     ] {
         let run = block_on(run_cases(

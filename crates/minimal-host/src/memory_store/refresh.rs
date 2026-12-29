@@ -211,7 +211,8 @@ impl MemoryStore {
                 .ok_or_else(|| rejected(Rejection::Expired))?;
             let lineage = row.lineage;
             let family = s.lineages.get(&lineage).ok_or(StoreError::Unknown)?;
-            // 発行先でないクライアントは、消費済みの判定より先に拒否して何も変えない（OPRV-53）。
+            // 発行先でないクライアントは拒否して何も変えない（OPRV-53）。消費済みの判定より先に置くのは
+            // 仮置き・人の確認待ち（AUDB-18）。
             if family.client != *change.client() {
                 return Err(rejected(Rejection::Expired));
             }

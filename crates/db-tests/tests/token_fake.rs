@@ -79,6 +79,10 @@ enum Mode {
     OtherClientRejectedDifferently,
     /// 発行先を先頭の一致だけで通す。
     PrefixClientMatch,
+    /// 発行先の大小を無視する。
+    CaseInsensitiveClient,
+    /// 提示の末尾の空白を落として比べる。
+    TrimsClient,
 }
 
 struct Row {
@@ -104,10 +108,11 @@ impl State {
             return false;
         };
         let given = client.as_bytes();
-        if mode == Mode::PrefixClientMatch {
-            owner.starts_with(given) || given.starts_with(owner)
-        } else {
-            owner.as_slice() == given
+        match mode {
+            Mode::PrefixClientMatch => owner.starts_with(given) || given.starts_with(owner),
+            Mode::CaseInsensitiveClient => owner.eq_ignore_ascii_case(given),
+            Mode::TrimsClient => owner.as_slice() == given.trim_ascii_end(),
+            _ => owner.as_slice() == given,
         }
     }
 }
@@ -510,6 +515,8 @@ const CLIENT_BINDING_EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::RevokeIgnoresClient, &[2]),
     (Mode::OtherClientRejectedDifferently, &[0, 1, 3]),
     (Mode::PrefixClientMatch, &[0, 1, 2]),
+    (Mode::CaseInsensitiveClient, &[0, 1, 2]),
+    (Mode::TrimsClient, &[0, 1, 2]),
 ];
 
 #[test]

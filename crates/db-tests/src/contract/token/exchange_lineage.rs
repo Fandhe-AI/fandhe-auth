@@ -30,6 +30,8 @@ const TAG: u8 = 0xA1;
 /// 発行先の表の jti の印と試行回数。
 const TAG_CLIENT: u8 = 0x26;
 const CLIENT_ATTEMPTS: u32 = 10;
+/// 発行先の表のコードのクライアントの種。大小の違う値を作れる英字にする。
+const LETTER_CLIENT: u8 = b'a';
 /// ケースごと・注入点ごとの試行回数。
 const ATTEMPTS: u32 = 100;
 // 時刻は試験の値で、要件の値ではない（AUDB-16）。
@@ -125,8 +127,9 @@ where
             let rf = |role| Refresh::numbered(TAG_CLIENT, role, n);
             let (r0, r1, x, y) = (rf(0), rf(1), rf(2), rf(3));
             let session = open(store, 0x70, n).await?;
-            let code = issue(store, &session, 0x70, n).await?;
+            let code = issue_to(store, &session, 0x70, LETTER_CLIENT, n).await?;
             exchanged(store, &code, &r0, &ctx("setup")).await?;
+            expect_issued(store, &code, (1, 1, 1), &ctx("setup")).await?;
             let own = code.new.grant().client().clone();
             for other in others(own.as_bytes())? {
                 if rotate_as(store, &other, &r0, &x, TOKEN_EXP, T + 1)?.await != Err(base) {
@@ -139,12 +142,16 @@ where
             }
             super::expect_effects(store, &ctx("other issued"), &[&x], T + 2, eff(0, 0, 0)).await?;
             super::expect_effects(store, &ctx("after other"), &[&r0], T + 2, eff(1, 1, 0)).await?;
+            expect_issued(store, &code, (1, 1, 1), &ctx("after other")).await?;
             if rotate_as(store, &own, &r0, &r1, TOKEN_EXP, T + 2)?.await
                 != Ok(RefreshRotationOutcome::Rotated)
             {
                 return Err(ctx("code client could not rotate"));
             }
-            let [other, _, _] = others(own.as_bytes())?;
+            let other = others(own.as_bytes())?
+                .into_iter()
+                .next()
+                .ok_or("client id")?;
             if rotate_as(store, &other, &r0, &y, TOKEN_EXP, T + 3)?.await != Err(base) {
                 return Err(ctx("other replay was not the uniform rejection"));
             }
@@ -220,8 +227,19 @@ async fn issue<S: AuthCodeStore>(
     role: u8,
     n: u32,
 ) -> Result<Code, String> {
+    issue_to(store, session, role, 1, n).await
+}
+
+/// [`issue`] と同じで、コードのクライアントの種を指定する。
+async fn issue_to<S: AuthCodeStore>(
+    store: &S,
+    session: &SessionId,
+    role: u8,
+    client: u8,
+    n: u32,
+) -> Result<Code, String> {
     let value = AuthCodeValue::new(runtime_secret(TAG, role, n)).ok_or("code")?;
-    let grant = grant(role, 1, n)?;
+    let grant = grant(role, client, n)?;
     let binding = binding_for(&grant);
     let new = NewAuthCode::new(value, grant, session.clone(), CODE_EXP);
     store

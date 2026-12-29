@@ -188,6 +188,7 @@ impl fmt::Debug for NewRefresh {
 ///
 /// 提示された値・提示したクライアント・新しく発行する値・判定の時刻の組。`Debug` は固定の文字列。
 /// クライアントは呼び出し側が認証した内部 ID を渡し、要求の値をそのまま使わない。
+/// 資格情報を持たない（public の）クライアントでは、登録を引いて得た内部 ID を渡す。この照合は本人性の証明にはならない。
 pub struct RefreshRotation {
     presented: PresentedRefresh,
     client: AuthCodeClientId,
@@ -289,6 +290,7 @@ pub struct RefreshLineageRevocation {
 
 impl RefreshLineageRevocation {
     /// 提示された値・認証済みのクライアント・失効の時刻（UTC ミリ秒）から作る。
+    /// 資格情報を持たない（public の）クライアントでは、登録を引いて得た内部 ID を渡す。この照合は本人性の証明にはならない。
     pub fn new(presented: PresentedRefresh, client: AuthCodeClientId, at_ms: i64) -> Self {
         Self {
             presented,
@@ -335,6 +337,7 @@ impl fmt::Debug for RefreshLineageRevocation {
 /// （RFC 6749 の 6 章・10.4、OPRV-53）。条件を足さない実装は新しい契約テストに落ちる（LIB-12）。
 ///
 /// 系列の発行先: 系列の作成時に決まり、後から変えない。認可コードの交換で始まる系列は、コードに結び付いたクライアントにする。
+/// 持ち主が登録の系列は、登録に保存されたクライアントにする（始める契約の操作はまだ無い）。
 ///
 /// 原子的な単位: 回転は旧いものの消費と新しいものの発行を 1 操作にする。再利用の検知は系列の失効と失効の記録を、回転と同じ操作の中で行う（AUDB-17〜AUDB-19）。
 ///

@@ -2,7 +2,7 @@
 //!
 //! 交換で始まる系列の表は [`super::exchange_lineage`] に置く。
 //! 発行先でないクライアントの提示は未知の値と同じ拒否で、消費済みの値でも何も変えないことを合格にする（仮置き・人の確認待ち）。
-//! 別のクライアントの値は、全く違う値・末尾に 1 バイト足した値・先頭だけ一致する値の 3 つを使う。
+//! 別のクライアントの値は、全く違う値・末尾に 1 バイト足した値・先頭だけ一致する値・大小だけ違う値・末尾に空白を足した値の 5 つを使う。
 //! 理由は段の名前・試行・件数だけで、値・jti・クライアントの ID を出さない（SECR-23〜27）。参照実装の合格は組込み先の合格に数えない（ACPT-7）。
 
 use super::agent_reuse::{self, AgentLineageSeed, AgentReuseReadBack};
@@ -33,17 +33,35 @@ const RACE_ATTEMPTS: u32 = 100;
 const RETRIES: u32 = 16;
 const EXP: i64 = T + 10_000;
 
-/// 発行先でないクライアントの 3 通り（違う値・末尾に 1 バイト足した値・先頭だけ一致する値）。
-pub(super) fn others(own: &[u8]) -> Result<[AuthCodeClientId; 3], String> {
+/// 発行先でないクライアントの 5 通り（違う値・末尾に 1 バイト足した値・先頭だけ一致する値・大小だけ違う値・末尾に空白を足した値）。
+/// `own` に英字が無く大小の違う値を作れないときは `Err`（黙って通り数を減らさない。AUDB-6）。
+pub(crate) fn others(own: &[u8]) -> Result<[AuthCodeClientId; 5], String> {
     let mut longer = own.to_vec();
     longer.push(0);
     let shorter = own.get(..own.len().saturating_sub(1)).ok_or("client id")?;
     let mut unrelated = vec![0xEE];
     unrelated.extend_from_slice(own);
+    let swapped: Vec<u8> = own
+        .iter()
+        .map(|b| {
+            if b.is_ascii_lowercase() {
+                b.to_ascii_uppercase()
+            } else {
+                b.to_ascii_lowercase()
+            }
+        })
+        .collect();
+    if swapped == own {
+        return Err("client id has no letter to change".to_owned());
+    }
+    let mut spaced = own.to_vec();
+    spaced.push(b' ');
     Ok([
         client_of(&unrelated)?,
         client_of(&longer)?,
         client_of(shorter)?,
+        client_of(&swapped)?,
+        client_of(&spaced)?,
     ])
 }
 
@@ -253,7 +271,7 @@ fn race<S: TokenStore + RefreshSeed + RefreshReuseReadBack>(store: &S) -> CaseFu
     Box::pin(async move {
         let base = baseline(store, TAG_RACE).await?;
         let own = client()?;
-        let [other, _, _] = others(CLIENT)?;
+        let other = others(CLIENT)?.into_iter().next().ok_or("client id")?;
         for n in 0..RACE_ATTEMPTS {
             let ctx = |what: &str| format!("attempt {n}: {what}");
             let rf = |role| Refresh::numbered(TAG_RACE, role, n);
@@ -298,7 +316,7 @@ fn race<S: TokenStore + RefreshSeed + RefreshReuseReadBack>(store: &S) -> CaseFu
     })
 }
 
-/// 登録が持ち主の系列: 別のクライアントの再提示・失効で、登録も同じ登録の別の系列も変わらず、通知は 0 件。
+/// 登録が持ち主の系列: 別のクライアントの回転・再提示・失効で、登録も同じ登録の別の系列も変わらず、発行も通知も 0 件。
 fn agent<S>(store: &S) -> CaseFuture<'_>
 where
     S: TokenStore + AgentLineageSeed + AgentReuseReadBack,
@@ -309,7 +327,9 @@ where
         for (case, other) in (0u8..).zip(others(CLIENT)?) {
             let ctx = |what: &str| format!("other {case}: {what}");
             let rf = |role| Refresh::numbered(TAG_AGENT, role, u32::from(case));
-            let (r0, r1, s0, x, y) = (rf(0), rf(1), rf(2), rf(3), rf(4));
+            let (r0, r1, s0, r2, s1, y) = (rf(0), rf(1), rf(2), rf(3), rf(4), rf(5));
+            // 別のクライアントの回転が発行しようとする値。提示ごとに別にする。
+            let (x0, x1, x2) = (rf(6), rf(7), rf(8));
             let reg = AgentRegistrationId::new(vec![TAG_AGENT, case, 1, 2, 3, 4, 5, 6])
                 .ok_or("registration id")?;
             let principal = PrincipalId::new(vec![TAG_AGENT, case, 9, 9]).ok_or("principal")?;
@@ -332,14 +352,43 @@ where
             }
             let all = [&r0, &r1, &s0];
             let untouched = agent_reuse::eff(false, 2, 0, 0);
-            if rotate_as(store, &other, &r0, &x, EXP, T + 1)?.await != Err(base) {
+            // 未消費の値（回転で得た値と、同じ登録の別の系列の値）の回転。
+            for (from, to) in [(&r1, &x0), (&s0, &x1)] {
+                if rotate_as(store, &other, from, to, EXP, T + 1)?.await != Err(base) {
+                    return Err(ctx("other client rotated an unconsumed value"));
+                }
+            }
+            if rotate_as(store, &other, &r0, &x2, EXP, T + 1)?.await != Err(base) {
                 return Err(ctx("other replay was not the uniform rejection"));
             }
-            let got = revoke_as(store, &other, &r1, ChangeKind::Revocation, T + 2)?;
-            if got.await != Err(base) {
-                return Err(ctx("other revocation was not the uniform rejection"));
+            for presented in [&r0, &r1, &s0] {
+                let got = revoke_as(store, &other, presented, ChangeKind::Revocation, T + 2)?;
+                if got.await != Err(base) {
+                    return Err(ctx("other revocation was not the uniform rejection"));
+                }
             }
             agent_reuse::expect(store, &ctx("after other"), &reg, &all, T + 3, untouched).await?;
+            let none = agent_reuse::eff(false, 0, 0, 0);
+            let asked = [&x0, &x1, &x2];
+            agent_reuse::expect(store, &ctx("other issued"), &reg, &asked, T + 3, none).await?;
+            // 対照: 発行先は、後でどちらの系列も回転できる。
+            for (from, to) in [(&r1, &r2), (&s0, &s1)] {
+                if rotate_as(store, &own, from, to, EXP, T + 3)?.await
+                    != Ok(RefreshRotationOutcome::Rotated)
+                {
+                    return Err(ctx("owner could not rotate after the other client"));
+                }
+            }
+            let all = [&r0, &r1, &s0, &r2, &s1];
+            agent_reuse::expect(
+                store,
+                &ctx("after owner rotation"),
+                &reg,
+                &all,
+                T + 3,
+                untouched,
+            )
+            .await?;
             // 対照: 発行先の再提示は、登録ごと失効させる（AUDB-55）。
             if rotate_as(store, &own, &r0, &y, EXP, T + 4)?.await
                 != Ok(RefreshRotationOutcome::ReuseDetected)
