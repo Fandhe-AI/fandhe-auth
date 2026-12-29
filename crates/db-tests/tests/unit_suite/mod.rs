@@ -586,6 +586,7 @@ fn all_reports() -> Vec<Report> {
         block_on(suite::issuance_report("unit", || Unit)),
         block_on(suite::ledger_application_report("unit", || Unit)),
         block_on(suite::ledger_backed_report("unit", || Unit)),
+        block_on(suite::ledger_raw_records_report("unit", || Unit)),
         block_on(suite::outbound_http_report("unit", || Unit)),
         block_on(suite::pairwise_id_report("unit", || Unit)),
         block_on(suite::pending_authz_report("unit", || Unit)),
@@ -703,6 +704,19 @@ impl fandhe_auth_core::db_contract::TombstoneLedger for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend for Unit {
+    fn append_raw_ledger_record(
+        &self,
+        _: &fandhe_auth_core::db_contract::LedgerChange,
+        _: Option<&fandhe_auth_core::db_contract::LedgerActor>,
+        _: i64,
+        _: Option<fandhe_auth_core::db_contract::LedgerWriterId>,
+    ) -> impl Future<Output = Result<fandhe_auth_core::db_contract::LedgerSeq, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 impl fandhe_auth_core::db_contract::LedgerApplicationStore for Unit {
     fn settle_ledger_gaps(
         &self,

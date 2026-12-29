@@ -185,7 +185,7 @@ fn connection_states(records: &[LedgerRecord]) -> BTreeMap<&str, bool> {
 }
 
 /// ORST-4: `records` の接続が 2 つの一覧を合わせてちょうど 1 回現れ、側は `history` の後の状態に合う。
-fn expect_lists(
+pub(super) fn expect_lists(
     report: &LedgerReapplyReport,
     records: &[LedgerRecord],
     history: &[LedgerRecord],

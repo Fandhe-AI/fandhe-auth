@@ -2,6 +2,8 @@
 //! 台帳用と業務用は同じインスタンスの別のデータベースで、保存先の分離の証明にならない。
 //! 合格は組込み先の合格に数えず、AUDB-68 の確定にならない（ACPT-7）。出力は件数・番号・SQLSTATE と固定の名前だけで、ID・DB の誤りの文を出さない（SECR-23）。
 
+mod raw_ledger;
+
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
@@ -583,6 +585,77 @@ async fn records_without_a_human_actor_are_reported_and_hold_the_number() {
             number(&env.admin, "SELECT count(*) FROM principal_ledger_states").await,
             1
         );
+    }
+}
+
+/// AUDB-68・ORST-13: 追記の操作を通さずに足した 10 種類 × actor 3 通りは、業務の DB の状態を変えない。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn orst13_raw_records_change_no_state() {
+    let env = env().await;
+    let (_, ledger_db) = database(&env, "CREATE DATABASE ledger_side", "ledger_side").await;
+    let (_, control_db) = database(&env, "CREATE DATABASE control_side", "control_side").await;
+    sql_ok("ledger", install_tombstone_ledger_schema(&ledger_db).await);
+    prepare(&env.admin).await;
+    prepare(&control_db).await;
+    let ledger = PgTombstoneLedger::new(ledger_db.clone());
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    // 適用されれば変化が見える前の状態（停止中の本人・無効と有効の接続・有効な鍵）。
+    let prior = || {
+        [
+            LedgerChange::principal_suspension(principal()),
+            LedgerChange::connection_disable(connection("c2")),
+            LedgerChange::connection_reenable(connection("c1")),
+        ]
+    };
+    for change in prior() {
+        append_by(&ledger, change, LedgerActor::Principal(principal())).await;
+    }
+    replay(&ledger, &store, 100).await;
+    assert_eq!(applied(&store).await, 3);
+    let snapshot = text(&env.admin, SNAPSHOT).await;
+    let untouched = number(&env.admin, UNTOUCHED_ROWS).await;
+
+    let actors = [
+        None,
+        Some(LedgerActor::AutomaticMark),
+        Some(LedgerActor::AutomaticRecord),
+    ];
+    let mut added = Vec::new();
+    for actor in &actors {
+        for change in ten_changes() {
+            let seq = raw_ledger::append_raw(&ledger_db, &change, actor.as_ref(), 1, None)
+                .await
+                .expect("raw append");
+            added.push(seq);
+        }
+    }
+    let after = LedgerSeq::new(3);
+    let records = read_after(&ledger, after).await;
+    assert_eq!((records.len(), added.len()), (30, 30));
+    let all = LedgerReapplyBatch::new(after, records).expect("batch");
+    for _ in 0..2 {
+        let report = reapply(&store, &all).await;
+        assert_eq!(report.skipped_without_actor(), added);
+        assert_eq!(report.halted_at_skipped(), added.first().copied());
+        assert_eq!((seq_of(&report), applied(&store).await), (3, 3));
+        assert!(
+            text(&env.admin, SNAPSHOT).await == snapshot,
+            "state changed"
+        );
+        assert_eq!(number(&env.admin, UNTOUCHED_ROWS).await, untouched);
+    }
+
+    // 陽性対照: 同じ前の状態に人の actor で 1 種類ずつ適用すると、毎回この比較で見える。
+    let control = PgLedgerApplicationStore::new(control_db.clone());
+    let records = prior().into_iter().zip(1_i64..).map(|(c, n)| record(n, c));
+    apply_all(&control, &batch(0, records.collect())).await;
+    for (change, seq) in ten_changes().into_iter().zip(4_i64..) {
+        let kind = change.kind();
+        let before = state_rows(&control_db).await;
+        apply_all(&control, &batch(seq - 1, vec![record(seq, change)])).await;
+        let changed = changed_rows(&control_db, &before).await;
+        assert!(changed > 0, "the comparison sees no change: {kind:?}");
     }
 }
 

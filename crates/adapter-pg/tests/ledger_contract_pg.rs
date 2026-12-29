@@ -3,16 +3,61 @@
 //! 台帳の保存先の候補は、同じインスタンスの別のデータベースと、別のインスタンスの 2 つ。
 //! 別のインスタンスも同じホストのコンテナで、`ORST-2` の確かめや保存先の分離の証明にならない。
 //! 合格は組込み先の合格に数えず、AUDB-68 の確定にならない（ACPT-7）。出力は件数・SQLSTATE と固定の名前だけ（SECR-23）。
+//! 追記の操作を通さない記録の表（`ledger_raw_records`。TASK-617 7/8）は、番号が止まった状態で終わるので候補に最後に流す。
+
+mod raw_ledger;
 
 use fandhe_auth_adapter_pg::{
     PgLedgerApplicationStore, PgTombstoneLedger, install_ledger_application_schema,
     install_revocation_schema, install_signing_key_schema, install_tombstone_ledger_schema,
 };
+use fandhe_auth_core::db_contract::{
+    LedgerActor, LedgerChange, LedgerRecord, LedgerSeq, LedgerWriterId, NewLedgerEntry, StoreError,
+    TombstoneLedger,
+};
 use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
+use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
 use fandhe_auth_db_tests::suite;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use std::num::NonZeroU32;
+
+/// 参照実装の台帳に、試験専用の口を足した包み。契約の操作は参照実装へそのまま渡す。
+struct RawAppendLedger {
+    inner: PgTombstoneLedger,
+    pool: PgPool,
+}
+
+impl TombstoneLedger for RawAppendLedger {
+    async fn append_ledger_entry(&self, entry: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+        self.inner.append_ledger_entry(entry).await
+    }
+
+    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+        self.inner.last_ledger_seq().await
+    }
+
+    async fn read_ledger_records_after(
+        &self,
+        after: Option<LedgerSeq>,
+        limit: NonZeroU32,
+    ) -> Result<Vec<LedgerRecord>, StoreError> {
+        self.inner.read_ledger_records_after(after, limit).await
+    }
+}
+
+impl LedgerRawAppend for RawAppendLedger {
+    async fn append_raw_ledger_record(
+        &self,
+        change: &LedgerChange,
+        actor: Option<&LedgerActor>,
+        at_ms: i64,
+        writer: Option<LedgerWriterId>,
+    ) -> Result<LedgerSeq, StoreError> {
+        raw_ledger::append_raw(&self.pool, change, actor, at_ms, writer).await
+    }
+}
 
 /// 失敗は SQLSTATE だけを出す（DB の誤りの文は値を含みうる）。
 fn sql_ok<T>(what: &str, result: Result<T, sqlx::Error>) -> T {
@@ -82,6 +127,18 @@ async fn run_candidate(
     report.assert_clean();
     assert_eq!(report.ledger().executed(), 5);
     assert_eq!(report.application().executed(), 21);
+    let raw = suite::ledger_raw_records_report(candidate, || {
+        LedgerPair::new(
+            RawAppendLedger {
+                inner: PgTombstoneLedger::new(ledger.clone()),
+                pool: ledger.clone(),
+            },
+            PgLedgerApplicationStore::new(business.clone()),
+        )
+    })
+    .await;
+    raw.assert_clean();
+    assert_eq!((raw.executed(), raw.failed()), (3, 0));
     ledger.close().await;
     business.close().await;
 }

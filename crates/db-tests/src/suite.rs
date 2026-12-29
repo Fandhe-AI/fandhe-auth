@@ -34,6 +34,8 @@
 //!   再適用した本人・資格情報・鍵の状態（追跡: #8189）、
 //!   記録が付いた通常の操作の義務（TASK-617。台帳の 2 つの番号は `ledger_backed` が見る）。欠番の記録と同じ番号の再適用・
 //!   印を同時に出すことは `ledger_application` が見る（実際の DB では重なりが確率的）。
+//! - `ledger_raw_records`: 適用しなかったことは、番号と接続の 2 つの一覧で見る（本人・資格情報・鍵の状態は #8189）。
+//!   警報の送出は見ない（#2132・#2135）。
 //! - `ledger_backed`: passkey の削除と復旧の完了だけを流す。並行は欠番の記録と同時に出す組だけを見る。
 //!   ほかの並行・途中の失敗・成否不明・セッションの失効・
 //!   記録を添えた失効済みの passkey の削除と、番号を 2 つ以上飛ばして採る台帳で番号を進めない実装は見ない
@@ -78,6 +80,7 @@ use crate::contract::invitation::{
     ReinvitationSeed,
 };
 use crate::contract::issuance::IssuanceStopSeed;
+use crate::contract::ledger_raw_records::LedgerRawAppend;
 use crate::contract::outbound_http::OutboundHttpProbe;
 use crate::contract::principal::profile::{PrincipalProfileReadBack, PrincipalWriteInterrupted};
 use crate::contract::principal::{PrincipalContactProbe, PrincipalSeed};
@@ -115,9 +118,9 @@ use crate::contract::token::{RefreshInterruptedRotate, RefreshReuseReadBack, Ref
 use crate::contract::type_roundtrip::TypeRoundTrip;
 use crate::contract::{
     audit, auth_code, clock, credential, device_request, enrollment, external, host_authorizer,
-    identity_link, invitation, issuance, ledger_application, ledger_backed, outbound_http,
-    pending_authz, principal, recovery_code, recovery_flow, revocation, rng, secret_provider,
-    session, signing_key, token, tombstone_ledger, type_roundtrip, webauthn_state,
+    identity_link, invitation, issuance, ledger_application, ledger_backed, ledger_raw_records,
+    outbound_http, pending_authz, principal, recovery_code, recovery_flow, revocation, rng,
+    secret_provider, session, signing_key, token, tombstone_ledger, type_roundtrip, webauthn_state,
 };
 use crate::runner::{TableRun, run_cases};
 use fandhe_auth_core::db_contract::{
@@ -417,6 +420,12 @@ contracts! {
             + RecoveryFlowSeed
     ] {
         ledger_backed::cases,
+    }
+
+    fn ledger_raw_records / ledger_raw_records_report where [
+        TombstoneLedger + LedgerApplicationStore + LedgerRawAppend
+    ] {
+        ledger_raw_records::cases,
     }
 
     fn outbound_http / outbound_http_report where [OutboundHttpProbe] {

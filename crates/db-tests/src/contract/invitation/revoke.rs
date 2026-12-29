@@ -13,6 +13,7 @@ use super::issue::{
     prepare_admin, principal, random_hex, redeem, redeemed_principal, redemption, refused, secret,
 };
 use super::issuer::{InvitationIssuerChange, IssuerChange, found_unused, issue_as};
+use super::list_pages;
 use crate::contract::session::{
     SessionRecoveryScopeSeed, SessionValueHashSource, seed_recovery_scope,
 };
@@ -20,9 +21,9 @@ use crate::contract::{StoreFuture, join_all, save_retrying};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, InvitationHandle,
-    InvitationRedemption, InvitationRevocation, InvitationStore, OpenInvitation, PrincipalId,
-    PrincipalRole, Recorded, Rejection, SecretString, SessionId, SessionRevocation, SessionStore,
-    StoreError,
+    InvitationListLimit, InvitationListPosition, InvitationRedemption, InvitationRevocation,
+    InvitationStore, OpenInvitation, PrincipalId, PrincipalRole, Recorded, Rejection, SecretString,
+    SessionId, SessionRevocation, SessionStore, StoreError,
 };
 use std::future::Future;
 
@@ -146,6 +147,14 @@ pub fn revoke_cases<
             id: "HOST-14/list-open-invitations",
             run: list::<S>,
         },
+        Case {
+            id: "HOST-14/list-open-invitations-pages",
+            run: list_pages::pages::<S>,
+        },
+        Case {
+            id: "HOST-14/list-open-invitations-changes",
+            run: list_pages::changes::<S>,
+        },
     ]
 }
 
@@ -162,7 +171,7 @@ fn revocation(
     InvitationRevocation::new(acting, identifier.clone())
 }
 
-fn recorded(
+pub(super) fn recorded(
     admin: &IssuerSession,
     identifier: &InvitationHandle,
 ) -> Recorded<InvitationRevocation> {
@@ -177,10 +186,8 @@ async fn open_rows<S: InvitationStore>(
     now_ms: i64,
     identifier: &InvitationHandle,
 ) -> Result<Vec<OpenInvitation>, String> {
-    let rows = store
-        .list_open_invitations(now_ms)
-        .await
-        .map_err(|_| "list failed".to_owned())?;
+    let first = InvitationListPosition::first();
+    let rows = list_pages::walk(store, InvitationListLimit::MAX, first, now_ms).await?;
     Ok(rows
         .into_iter()
         .filter(|r| r.handle() == identifier)
