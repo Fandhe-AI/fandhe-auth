@@ -176,5 +176,5 @@ core の検出力は、`linked_login.rs` を一時的に壊して見た（毎回
 - Unicode は例の文字だけで、正規化の全ての違いは見ない。全角は各要素の `i` の 1 文字だけ。
 - 解除の `AUDB-74/unlink-exact-match` は大文字小文字の違いだけのまま。追跡先は未定で、起票は利用者の判断。
 - core の完了の流れで届く接続 ID は固定なので、`find_user` が接続 ID だけを小文字化・`trim` する加工は core の試験では見えない（小文字化を入れても試験は通った）。
-- core の完了の流れで届く issuer は `ISSUER` と経路の大文字だけで、`find_user` が issuer だけを `trim`・合成（NFC）・全角半角で畳む加工は core の試験では見えない。前後の空白（パス内の空白を含む）・アクセント（合成と分解）・全角を含む issuer は、試した形の全部が OIDC の接続の登録で `InvalidDestination` になった。OAuth 2.0 の `identity_namespace` は英小文字・数字と一部の記号だけを受け付ける。鍵が 3 要素の表記を保つことは `idlk_1_identity_key_keeps_the_form_of_every_element` が見る。
+- core の完了の流れで届く issuer は `ISSUER` と経路の大文字だけで、`find_user` が issuer だけを `trim`・合成（NFC）・全角半角で畳む加工は core の試験では見えない。前後の空白（パス内の空白を含む）・アクセント（合成と分解）・全角を含む issuer は、試した形の全部が、OIDC の試験の接続の準備で issuer から作る discovery の宛先を `OutboundAllowlist::new` が `InvalidDestination` で拒否した。OAuth 2.0 の `identity_namespace` は英小文字・数字と一部の記号だけを受け付ける。鍵が 3 要素の表記を保つことは `idlk_1_identity_key_keeps_the_form_of_every_element` が見る。
 - `security-auditor` の監査と人のレビュー（`TASK-83`）は未実施。実装担当の自己確認だけ。

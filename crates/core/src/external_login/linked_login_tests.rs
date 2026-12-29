@@ -391,7 +391,7 @@ fn linked_by_row(env: &Env, row: ExternalIdentityKey, issuer: &str, name: &str) 
 // PLG-19・IDLK-1・IDLK-2: issuer か接続 ID の表記だけ違う行の本人に引き当てない。
 // 限界: 完了の流れで届く接続 ID は `CONN` に固定なので、接続 ID だけを小文字化・`trim` する加工は見えない。
 // 届く issuer も `ISSUER` と経路の大文字だけで、issuer だけを `trim`・合成（NFC）・全角半角で畳む加工は見えない
-// （空白・アクセント・全角を含む issuer は接続の登録が拒否する）。
+// （空白・アクセント・全角を含む issuer は、試験の接続の準備で宛先の許可リストが拒否した）。
 #[test]
 fn plg19_issuer_or_connection_differing_only_in_form_is_not_the_linked_user() {
     let issuers = [
