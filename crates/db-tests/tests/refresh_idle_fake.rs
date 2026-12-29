@@ -1,0 +1,639 @@
+//! 回転と無操作の期限のケース（`session_idle_rotation_cases`）の検知力を、試験専用の偽の実装で確かめる（TASK-224 4/8）。
+//! 壊した形が、この表を足す前の回転の表には全て合格し、足した表では狙いのケースだけで落ちることを固定する。
+//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は組込み先の合格にも行の確定にも数えない（ACPT-7）。
+
+use fandhe_auth_core::db_contract::{
+    AgentRegistrationId, AuthCodeClientId, AuthenticatedSession, ChangeKind, NewRefresh,
+    PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded, RefreshJti,
+    RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, Rejection,
+    SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
+    SessionRecord, SessionRevocation, SessionScopeAssignment, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, SessionValueHash, StoreError, TokenStore,
+};
+use fandhe_auth_db_tests::contract::session::{SessionExpirySeed, SessionValueHashSource};
+use fandhe_auth_db_tests::contract::token::agent_reuse::AgentLineageSeed;
+use fandhe_auth_db_tests::contract::token::session_validity::SessionOwnedRefreshSeed;
+use fandhe_auth_db_tests::contract::token::{
+    self, RefreshInterruptedRotate, RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
+    RotateInjection,
+};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
+use std::collections::{HashMap, HashSet};
+use std::future::{Future, ready};
+use std::hash::{DefaultHasher, Hasher};
+use std::sync::Mutex;
+use std::task::{Context, Poll, Waker};
+
+fn block_on<F: Future>(fut: F) -> F::Output {
+    let mut fut = std::pin::pin!(fut);
+    let mut cx = Context::from_waker(Waker::noop());
+    for _ in 0..100_000 {
+        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+    panic!("future did not finish");
+}
+
+/// 壊し方。`Correct` が対照。
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    Correct,
+    NoIdleCondition,
+    AcceptsDeadline,
+    TouchesOnReject,
+    NeverTouches,
+    /// 回転の成否を決める前に、別の書き込みで時刻を進める。
+    TouchesSeparately,
+    Rewinds,
+    TouchesEverySession,
+    /// 期限切れを再利用の判定より先に見る。
+    IdleBeforeReuse,
+    /// 回転にも延長の間引きを当てる。
+    Thins,
+    TouchesOnReuse,
+    /// 登録が持ち主の系列にも期限を当てる。
+    IdleOnAgent,
+    ExtendsAbsolute,
+}
+
+const IDLE_LIMIT_MS: i64 = 60 * 60 * 1_000;
+
+struct Session {
+    /// セッション値は持たず照合用の摘要だけを持つ（SECR-30・SECR-33）。
+    key: u64,
+    principal: Vec<u8>,
+    created: i64,
+    expires: i64,
+    active: i64,
+    idle: i64,
+    revoked: bool,
+}
+
+#[derive(Clone, PartialEq)]
+enum Owner {
+    Session(u64),
+    Agent,
+}
+
+struct Row {
+    jti: Vec<u8>,
+    lineage: u64,
+    owner: Owner,
+    client: Vec<u8>,
+    exp: i64,
+    consumed: bool,
+}
+
+#[derive(Default)]
+struct State {
+    sessions: Vec<Session>,
+    rows: HashMap<u64, Row>,
+    revoked: HashSet<u64>,
+    records: HashSet<Vec<u8>>,
+    lineages: u64,
+}
+
+impl State {
+    fn add(&mut self, owner: Owner, first: &NewRefresh, client: &AuthCodeClientId) {
+        self.lineages += 1;
+        let row = Row {
+            jti: first.jti().as_bytes().to_vec(),
+            lineage: self.lineages,
+            owner,
+            client: client.as_bytes().to_vec(),
+            exp: first.expires_at_ms(),
+            consumed: false,
+        };
+        self.rows.insert(digest(first.secret().expose()), row);
+    }
+
+    fn add_session(&mut self, key: u64, principal: Vec<u8>, created: i64, expires: i64) {
+        self.sessions.push(Session {
+            key,
+            principal,
+            created,
+            expires,
+            active: created,
+            idle: expires.saturating_sub(created).clamp(1, IDLE_LIMIT_MS),
+            revoked: false,
+        });
+    }
+}
+
+struct Fake {
+    mode: Mode,
+    state: Mutex<State>,
+}
+
+fn digest(plain: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    h.write(plain.as_bytes());
+    h.finish()
+}
+
+/// 試験専用のハッシュの代わりで、暗号用ではない。
+fn fake_hash(presented: &PresentedSession) -> SessionValueHash {
+    let mut out = [0u8; 32];
+    for (salt, chunk) in (0u8..).zip(out.chunks_mut(8)) {
+        let mut h = DefaultHasher::new();
+        h.write_u8(salt);
+        h.write(presented.secret().expose().as_bytes());
+        chunk.copy_from_slice(&h.finish().to_le_bytes());
+    }
+    SessionValueHash::new(out)
+}
+
+fn id_of(hash: &[u8]) -> String {
+    hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn uniform() -> StoreError {
+    StoreError::Rejected(Rejection::Expired)
+}
+
+fn idle_ok(mode: Mode, s: &Session, now: i64) -> bool {
+    match mode {
+        Mode::AcceptsDeadline => now <= s.active + s.idle,
+        _ => now < s.active + s.idle,
+    }
+}
+
+impl Fake {
+    fn new(mode: Mode) -> Self {
+        Self {
+            mode,
+            state: Mutex::default(),
+        }
+    }
+
+    fn rotate(
+        &self,
+        rotation: Recorded<RefreshRotation>,
+        stop: bool,
+    ) -> Result<RefreshRotationOutcome, StoreError> {
+        let mode = self.mode;
+        let (change, _) = rotation.into_parts();
+        let key = digest(change.presented().secret().expose());
+        let next = change.next();
+        let next_key = digest(next.secret().expose());
+        let now = change.now_ms();
+        let mut guard = self.state.lock().expect("lock");
+        let st = &mut *guard;
+        let Some(row) = st.rows.get(&key) else {
+            return Err(uniform());
+        };
+        if row.client != change.client().as_bytes() {
+            return Err(uniform());
+        }
+        let (lineage, owner, consumed, exp) =
+            (row.lineage, row.owner.clone(), row.consumed, row.exp);
+        let session = match owner {
+            Owner::Session(k) => st.sessions.iter().position(|s| s.key == k),
+            Owner::Agent => None,
+        };
+        let idle_fresh = session.is_some_and(|i| idle_ok(mode, &st.sessions[i], now));
+        if mode == Mode::IdleBeforeReuse && session.is_some() && !idle_fresh {
+            return Err(uniform());
+        }
+        if consumed {
+            st.revoked.insert(lineage);
+            for row in st.rows.values().filter(|r| r.lineage == lineage) {
+                st.records.insert(row.jti.clone());
+            }
+            if let (Mode::TouchesOnReuse, Some(i)) = (mode, session) {
+                st.sessions[i].active = st.sessions[i].active.max(now);
+            }
+            return Ok(RefreshRotationOutcome::ReuseDetected);
+        }
+        let owner_ok = match (owner, session) {
+            (Owner::Session(_), Some(i)) => {
+                let s = &st.sessions[i];
+                !s.revoked && now < s.expires && (mode == Mode::NoIdleCondition || idle_fresh)
+            }
+            // 登録の系列に、試験の時刻の起点から 30 分の期限を当てる壊し方。
+            (Owner::Agent, _) => mode != Mode::IdleOnAgent || now < 1_000_000 + 30 * 60_000,
+            (Owner::Session(_), None) => false,
+        };
+        let valid = owner_ok && !st.revoked.contains(&lineage) && now < exp;
+        if let (Mode::TouchesSeparately, true, Some(i)) = (mode, valid, session) {
+            st.sessions[i].active = st.sessions[i].active.max(now);
+        }
+        if !valid {
+            if let (Mode::TouchesOnReject, Some(i)) = (mode, session) {
+                st.sessions[i].active = st.sessions[i].active.max(now);
+            }
+            return Err(uniform());
+        }
+        let next_jti = next.jti().as_bytes();
+        if st.rows.contains_key(&next_key) || st.rows.values().any(|r| r.jti == next_jti) {
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        }
+        if stop {
+            return Err(StoreError::Unknown);
+        }
+        let row = st.rows.get_mut(&key).ok_or(StoreError::Unknown)?;
+        row.consumed = true;
+        let issued = Row {
+            jti: next_jti.to_vec(),
+            lineage,
+            owner: row.owner.clone(),
+            client: row.client.clone(),
+            exp: next.expires_at_ms(),
+            consumed: false,
+        };
+        st.rows.insert(next_key, issued);
+        let Some(i) = session else {
+            return Ok(RefreshRotationOutcome::Rotated);
+        };
+        match mode {
+            Mode::NeverTouches => {}
+            Mode::Rewinds => st.sessions[i].active = now,
+            Mode::Thins if now < st.sessions[i].active + 60_000 => {}
+            Mode::TouchesEverySession => {
+                for s in &mut st.sessions {
+                    s.active = s.active.max(now);
+                }
+            }
+            _ => st.sessions[i].active = st.sessions[i].active.max(now),
+        }
+        if mode == Mode::ExtendsAbsolute {
+            st.sessions[i].expires = st.sessions[i].expires.saturating_add(60_000);
+        }
+        Ok(RefreshRotationOutcome::Rotated)
+    }
+}
+
+impl TokenStore for Fake {
+    fn rotate_refresh(
+        &self,
+        rotation: Recorded<RefreshRotation>,
+    ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        ready(self.rotate(rotation, false))
+    }
+
+    fn revoke_refresh_lineage(
+        &self,
+        revocation: Recorded<RefreshLineageRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (change, kinds) = revocation.into_parts();
+        let key = digest(change.presented().secret().expose());
+        let mut guard = self.state.lock().expect("lock");
+        let st = &mut *guard;
+        let lineage = st
+            .rows
+            .get(&key)
+            .filter(|r| r.client == change.client().as_bytes())
+            .map(|r| r.lineage)
+            .filter(|l| !st.revoked.contains(l));
+        let out = if !kinds.iter().any(|r| r.kind() == ChangeKind::Revocation) {
+            Err(StoreError::Unknown)
+        } else if let Some(lineage) = lineage {
+            st.revoked.insert(lineage);
+            for row in st.rows.values().filter(|r| r.lineage == lineage) {
+                st.records.insert(row.jti.clone());
+            }
+            Ok(())
+        } else {
+            Err(uniform())
+        };
+        ready(out)
+    }
+}
+
+impl RefreshInterruptedRotate for Fake {
+    fn rotate_refresh_interrupted(
+        &self,
+        rotation: Recorded<RefreshRotation>,
+        _: RotateInjection,
+    ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        ready(self.rotate(rotation, true))
+    }
+}
+
+impl RefreshSeed for Fake {
+    fn seed_refresh(
+        &self,
+        first: &NewRefresh,
+        client: &AuthCodeClientId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let mut st = self.state.lock().expect("lock");
+        let key = digest(first.secret().expose());
+        st.add_session(key, Vec::new(), 0, i64::MAX);
+        if let Some(s) = st.sessions.last_mut() {
+            s.active = first.expires_at_ms();
+        }
+        st.add(Owner::Session(key), first, client);
+        ready(Ok(()))
+    }
+}
+
+impl SessionExpirySeed for Fake {
+    fn seed_session_with_expiry(
+        &self,
+        id: &SessionId,
+        created_at_ms: i64,
+        _: i64,
+        expires_at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let mut st = self.state.lock().expect("lock");
+        st.add_session(
+            digest(id.expose()),
+            Vec::new(),
+            created_at_ms,
+            expires_at_ms,
+        );
+        ready(Ok(()))
+    }
+}
+
+impl SessionOwnedRefreshSeed for Fake {
+    fn seed_session_refresh(
+        &self,
+        session: &SessionId,
+        first: &NewRefresh,
+        client: &AuthCodeClientId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let mut st = self.state.lock().expect("lock");
+        st.add(Owner::Session(digest(session.expose())), first, client);
+        ready(Ok(()))
+    }
+}
+
+impl AgentLineageSeed for Fake {
+    fn seed_agent(
+        &self,
+        _: &AgentRegistrationId,
+        _: &PrincipalId,
+        _: &[u8],
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Ok(()))
+    }
+
+    fn seed_agent_lineage(
+        &self,
+        _: &AgentRegistrationId,
+        first: &NewRefresh,
+        client: &AuthCodeClientId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.state
+            .lock()
+            .expect("lock")
+            .add(Owner::Agent, first, client);
+        ready(Ok(()))
+    }
+
+    fn revoke_lineage_only(
+        &self,
+        _: &RefreshJti,
+        _: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+}
+
+impl RefreshReuseReadBack for Fake {
+    fn count_refresh_effects(
+        &self,
+        jtis: &[RefreshJti],
+        now_ms: i64,
+    ) -> impl Future<Output = Result<RefreshReuseEffects, StoreError>> + Send {
+        let st = self.state.lock().expect("lock");
+        let mut out = RefreshReuseEffects {
+            stored: 0,
+            active: 0,
+            revoked_records: 0,
+        };
+        for j in jtis {
+            if let Some(row) = st.rows.values().find(|r| r.jti == j.as_bytes()) {
+                out.stored += 1;
+                if !row.consumed && !st.revoked.contains(&row.lineage) && now_ms < row.exp {
+                    out.active += 1;
+                }
+            }
+            if st.records.contains(j.as_bytes()) {
+                out.revoked_records += 1;
+            }
+        }
+        ready(Ok(out))
+    }
+}
+
+impl SessionValueHashSource for Fake {
+    fn session_value_hash(&self, presented: &PresentedSession) -> SessionValueHash {
+        fake_hash(presented)
+    }
+}
+
+impl SessionStore for Fake {
+    fn insert_session(
+        &self,
+        record: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (r, _) = record.into_parts();
+        self.state.lock().expect("lock").sessions.push(Session {
+            key: digest(&id_of(&r.value_hash().expose())),
+            principal: r.principal().as_bytes().to_vec(),
+            created: r.created_at_ms(),
+            expires: r.expires_at_ms(),
+            active: r.last_active_at_ms(),
+            idle: r.idle_timeout_ms(),
+            revoked: false,
+        });
+        ready(Ok(()))
+    }
+
+    fn authenticate_session(
+        &self,
+        presented: &PresentedSession,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
+        let id = id_of(&fake_hash(presented).expose());
+        let key = digest(&id);
+        let found = self
+            .state
+            .lock()
+            .expect("lock")
+            .sessions
+            .iter()
+            .find(|s| {
+                s.key == key && !s.revoked && now_ms < s.expires && now_ms < s.active + s.idle
+            })
+            .and_then(|s| {
+                Some(AuthenticatedSession::new(
+                    SessionId::new(id)?,
+                    PrincipalId::new(s.principal.clone())?,
+                ))
+            });
+        ready(Ok(found))
+    }
+
+    fn touch_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+        interval: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
+        let key = digest(id.expose());
+        let mut st = self.state.lock().expect("lock");
+        let out = match st.sessions.iter_mut().find(|s| {
+            s.key == key && !s.revoked && now_ms < s.expires && now_ms < s.active + s.idle
+        }) {
+            None => Err(uniform()),
+            Some(s) if now_ms < s.active + interval.as_millis() => Ok(SessionTouchOutcome::Thinned),
+            Some(s) => {
+                s.active = now_ms;
+                Ok(SessionTouchOutcome::Recorded)
+            }
+        };
+        ready(out)
+    }
+
+    fn revoke_session(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (change, _) = revocation.into_parts();
+        let key = digest(change.id().expose());
+        for s in &mut self.state.lock().expect("lock").sessions {
+            if s.key == key {
+                s.revoked = true;
+            }
+        }
+        ready(Ok(()))
+    }
+
+    fn list_principal_sessions(
+        &self,
+        principal: &PrincipalId,
+        _: Option<&SessionId>,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send {
+        let rows = self
+            .state
+            .lock()
+            .expect("lock")
+            .sessions
+            .iter()
+            .filter(|s| s.principal == principal.as_bytes() && !s.revoked && now_ms < s.expires)
+            .map(|s| {
+                PrincipalSessionSummary::new(s.created, Some(s.created), s.active, s.expires, false)
+            })
+            .collect();
+        ready(Ok(rows))
+    }
+
+    fn revoke_sessions_by_connection(
+        &self,
+        _: Recorded<SessionOriginRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+
+    fn record_session_reauthentication(
+        &self,
+        _: Recorded<SessionReauthentication>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+
+    fn session_authentication(
+        &self,
+        _: &SessionId,
+        _: i64,
+    ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+
+    fn assign_session_scope(
+        &self,
+        _: Recorded<SessionScopeAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Ok(()))
+    }
+}
+
+/// この表を足す前の回転の表。壊した形はどれも全て合格する（無操作の期限を見る表が無かった）。
+fn earlier_tables(mode: Mode) -> Vec<TableRun> {
+    let new = || Fake::new(mode);
+    vec![
+        block_on(run_cases("fake", new, &token::rotation_cases())),
+        block_on(run_cases("fake", new, &token::reuse_cases())),
+        block_on(run_cases("fake", new, &token::lineage_revocation_cases())),
+        block_on(run_cases("fake", new, &token::injection_cases())),
+        block_on(run_cases(
+            "fake",
+            new,
+            &token::session_validity::session_validity_cases(),
+        )),
+    ]
+}
+
+fn idle_table(mode: Mode) -> TableRun {
+    block_on(run_cases(
+        "fake",
+        || Fake::new(mode),
+        &token::session_idle::session_idle_rotation_cases(),
+    ))
+}
+
+fn failed(run: &TableRun) -> Vec<(&str, &str)> {
+    run.outcomes()
+        .iter()
+        .filter_map(|o| o.failure().map(|f| (o.id(), f)))
+        .collect()
+}
+
+const BOUNDARY: &str = "SESS-19/rotate-idle-boundary";
+const STAYS_DEAD: &str = "SESS-21/rotate-idle-stays-dead";
+const EVERY_TIME: &str = "SESS-20/rotate-records-every-time";
+const EXTENDS: &str = "SESS-19/rotate-extends-idle";
+const ABSOLUTE: &str = "SESS-18/rotate-keeps-absolute-expiry";
+const REWIND: &str = "SESS-19/rotate-never-rewinds";
+const FAILURE: &str = "AUDB-2/rotate-failure-keeps-activity";
+const REUSE: &str = "AUDB-18/reuse-under-idle-expiry";
+const CONCURRENT: &str = "SESS-19/rotate-concurrent-activity";
+const AGENT: &str = "SESS-19/agent-lineage-has-no-idle";
+
+#[test]
+fn correct_store_passes_the_earlier_and_idle_tables() {
+    for r in earlier_tables(Mode::Correct) {
+        assert!(r.executed() > 0);
+        assert_eq!(failed(&r), Vec::<(&str, &str)>::new());
+    }
+    let r = idle_table(Mode::Correct);
+    assert_eq!(r.executed(), 10);
+    assert_eq!(failed(&r), Vec::<(&str, &str)>::new());
+}
+
+#[test]
+fn broken_stores_pass_the_earlier_tables_and_fail_exactly_the_targeted_cases() {
+    let table: [(Mode, &[&str]); 12] = [
+        (Mode::NoIdleCondition, &[BOUNDARY, STAYS_DEAD, REUSE]),
+        (Mode::AcceptsDeadline, &[BOUNDARY, STAYS_DEAD, REUSE]),
+        (Mode::TouchesOnReject, &[BOUNDARY, STAYS_DEAD, REUSE]),
+        (
+            Mode::NeverTouches,
+            &[
+                BOUNDARY, EVERY_TIME, EXTENDS, ABSOLUTE, FAILURE, REUSE, CONCURRENT,
+            ],
+        ),
+        (Mode::TouchesSeparately, &[FAILURE]),
+        (Mode::Rewinds, &[REWIND, CONCURRENT]),
+        (Mode::TouchesEverySession, &[EVERY_TIME]),
+        (Mode::IdleBeforeReuse, &[REUSE]),
+        (Mode::Thins, &[EVERY_TIME]),
+        (Mode::TouchesOnReuse, &[REUSE]),
+        (Mode::IdleOnAgent, &[AGENT]),
+        (Mode::ExtendsAbsolute, &[ABSOLUTE]),
+    ];
+    for (mode, want) in table {
+        for r in earlier_tables(mode) {
+            assert!(r.executed() > 0);
+            assert_eq!(failed(&r), Vec::<(&str, &str)>::new(), "{mode:?}");
+        }
+        let r = idle_table(mode);
+        let got: Vec<&str> = failed(&r).iter().map(|(id, _)| *id).collect();
+        assert_eq!(got, want, "{mode:?}: {:?}", failed(&r));
+    }
+}

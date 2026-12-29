@@ -23,6 +23,7 @@ pub mod agent_reuse;
 pub mod client_binding;
 pub mod concurrent;
 pub mod exchange_lineage;
+pub mod session_idle;
 pub mod session_renewal;
 pub mod session_revoked_tokens;
 pub mod session_scope;
@@ -96,6 +97,8 @@ pub trait RefreshInterruptedRotate: Send + Sync {
 ///
 /// 新しい系列を始め、未消費の refresh を 1 件置く。契約の操作ではない（最初の発行は TASK-589）。既定の実装は置かない（HOST-23）。
 /// 置く系列は回転できること（持ち主がセッションなら未失効・期限内・通常のスコープ）。
+/// 無操作の期限（`SESS-19`）も、ケースが回転に使う全ての時刻で内にすること（時刻は準備では渡らないので、
+/// `last_active_at` を refresh の期限に置くなど）。
 pub trait RefreshSeed: Send + Sync {
     /// `client` を発行先とする新しい系列を始め、未消費の refresh を 1 件保存する。
     fn seed_refresh(

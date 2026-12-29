@@ -5,14 +5,14 @@ use fandhe_auth_adapter_pg::{
     PgRevocationStore, PgSessionStore, PgTokenStore, RefreshFault, ReuseFault, install_token_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, ChangeKind, NewRefresh, PrincipalId, Recorded, RefreshJti,
-    RefreshRotation, RefreshRotationOutcome, SessionId, SessionOriginRevocation, SessionRevocation,
-    SessionScopeAssignment, SessionStore, SessionTouchInterval, SessionTouchOutcome, StoreError,
-    TokenStore,
+    AgentRegistrationId, ChangeKind, NewRefresh, PresentedSession, PrincipalId, Recorded,
+    RefreshJti, RefreshRotation, RefreshRotationOutcome, SessionId, SessionOriginRevocation,
+    SessionRecord, SessionRevocation, SessionScopeAssignment, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, SessionValueHash, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::{
     self,
-    session::SessionExpirySeed,
+    session::{SessionExpirySeed, SessionValueHashSource},
     token::agent_reuse::{
         AgentLineageSeed, AgentReuseEffects, AgentReuseReadBack,
         injection::{AgentReuseInjection, AgentReuseInterrupted},
@@ -80,16 +80,26 @@ impl SessionOwnedRefreshSeed for Store {
     }
 }
 
-/// 参照実装へ委譲する。`list_principal_sessions` だけはこの試験で使わないので `Unknown` を返す。
+impl SessionValueHashSource for Store {
+    fn session_value_hash(&self, presented: &PresentedSession) -> SessionValueHash {
+        // SECR-16: expose はハッシュ化の直前だけ。参照実装の認証が引ける形（値の SHA-256）。
+        let digest = ring::digest::digest(
+            &ring::digest::SHA256,
+            presented.secret().expose().as_bytes(),
+        );
+        let mut out = [0u8; 32];
+        out.copy_from_slice(digest.as_ref());
+        SessionValueHash::new(out)
+    }
+}
+
+/// 参照実装へ委譲する。
 impl SessionStore for Store {
     fn insert_session(
         &self,
-        _record: fandhe_auth_core::db_contract::Recorded<
-            fandhe_auth_core::db_contract::SessionRecord,
-        >,
-    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
-    {
-        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+        record: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.insert_session(record)
     }
     fn authenticate_session(
         &self,
@@ -102,13 +112,14 @@ impl SessionStore for Store {
     }
     fn list_principal_sessions(
         &self,
-        _: &PrincipalId,
-        _: Option<&SessionId>,
-        _: i64,
+        principal: &PrincipalId,
+        current: Option<&SessionId>,
+        now_ms: i64,
     ) -> impl Future<
         Output = Result<Vec<fandhe_auth_core::db_contract::PrincipalSessionSummary>, StoreError>,
     > + Send {
-        std::future::ready(Err(StoreError::Unknown))
+        self.sessions
+            .list_principal_sessions(principal, current, now_ms)
     }
     fn touch_session(
         &self,
@@ -502,6 +513,20 @@ async fn rotation_contract_cases_pass() {
         report.outcomes().iter().map(|o| o.id()).collect(),
     );
     assert_eq!(revoked_sessions().await - before, 100);
+
+    // 回転と持ち主のセッションの無操作の期限（TASK-224 4/8。SESS-19）。
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::token::session_idle::session_idle_rotation_cases(),
+    )
+    .await;
+    assert_eq!(
+        (report.executed(), report.failed()),
+        (10, 0),
+        "{:?}",
+        report.outcomes()
+    );
 
     pool.close().await;
     running.stop().expect("stops");

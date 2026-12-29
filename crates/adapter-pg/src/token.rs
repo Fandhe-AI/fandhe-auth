@@ -57,14 +57,14 @@ const INSERT_LINEAGE: &str =
 const INSERT_TOKEN: &str = "INSERT INTO refresh_tokens \
     (refresh_sha256, jti, lineage_id, expires_at_ms) VALUES ($1, $2, $3, $4)";
 
-/// 持ち主のセッションを先に共有ロックする（結果は判定に使わない）。失効の経路の「セッション、系列」の順にそろえ、
-/// `CONSUME` の系列のロックとの逆順（40P01）を避ける。判定は `CONSUME` の条件だけで行う（AUDB-2・AUDB-33）。
+/// 持ち主のセッションを先に排他（`FOR NO KEY UPDATE`）でロックする（結果は判定に使わない）。失効の経路の「セッション、系列」の順にそろえ、
+/// `CONSUME` の系列のロックとの逆順（40P01）を避ける。回転は同じ行を `TOUCH_OWNER` で書くので、共有から格上げしない。判定は `CONSUME` の条件だけで行う（AUDB-2・AUDB-33）。
 /// 発行先でないクライアントは 0 行で、何もロックしない（OPRV-53）。
 const LOCK_OWNER_SESSION: &str = "SELECT s.row_id FROM refresh_tokens t \
     JOIN refresh_lineage_owners o ON o.lineage_id = t.lineage_id \
     JOIN auth_sessions s ON s.row_id = o.session_row_id \
     JOIN refresh_lineages l ON l.lineage_id = t.lineage_id \
-    WHERE t.refresh_sha256 = $1 AND l.client_id = $2 FOR SHARE OF s";
+    WHERE t.refresh_sha256 = $1 AND l.client_id = $2 FOR NO KEY UPDATE OF s";
 
 /// 持ち主が登録の系列で、系列より先に登録の行を排他（`FOR NO KEY UPDATE`）でロックする（結果は判定に使わない）。
 /// 登録の失効の「登録、系列」の順にそろえ、逆順の待ち（40P01）を避ける。共有から格上げしない（AUDB-19・AUDB-55）。
@@ -80,21 +80,30 @@ const LOOKUP_LINEAGE: &str = "SELECT t.lineage_id FROM refresh_tokens t \
     JOIN refresh_lineages l ON l.lineage_id = t.lineage_id \
     WHERE t.refresh_sha256 = $1 AND l.client_id = $2";
 
-/// 条件付きの 1 文の消費。読んでから書かない（AUDB-2）。持ち主のセッションを `LOCK_OWNER_SESSION` で先に共有ロックし、
+/// 条件付きの 1 文の消費。読んでから書かない（AUDB-2）。持ち主のセッションを `LOCK_OWNER_SESSION` で先にロックし、
 /// 系列を排他（`FOR NO KEY UPDATE`）で 1 回だけロックしてから refresh を更新する（順は「セッション、登録、系列、refresh」。登録は `LOCK_OWNER_REGISTRATION` で先に取る。AUDB-33・AUDB-19・AUDB-55）。
-/// 持ち主が認証セッションなら未失効・`$2 < s.expires_at_ms`・通常のスコープ（未保存の NULL は不成立。LIFE-29）、登録なら行があること、
-/// 持ち主が無ければ 0 行（AUDB-48）。系列の発行先が `$3` でなければ 0 行。DB の時計は使わない（AUDB-16）。
+/// 持ち主が認証セッションなら未失効・`$2 < s.expires_at_ms`・無操作の期限の内（ちょうどは期限切れ。SESS-19）・通常のスコープ（未保存の NULL は不成立。LIFE-29）、
+/// 登録なら行があること、持ち主が無ければ 0 行（AUDB-48）。返すのは系列と、持ち主が認証セッションか。系列の発行先が `$3` でなければ 0 行。DB の時計は使わない（AUDB-16）。
 const CONSUME: &str = "WITH l AS (SELECT l.lineage_id FROM refresh_lineages l \
     JOIN refresh_tokens t ON t.lineage_id = l.lineage_id \
     WHERE t.refresh_sha256 = $1 AND l.client_id = $3 AND l.revoked_at_ms IS NULL \
     AND EXISTS (SELECT 1 FROM refresh_lineage_owners o \
     LEFT JOIN auth_sessions s ON s.row_id = o.session_row_id \
     WHERE o.lineage_id = l.lineage_id AND (o.agent_registration_id IS NOT NULL \
-    OR (s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms AND s.scope = 'standard'))) FOR NO KEY UPDATE OF l) \
+    OR (s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms \
+    AND $2 < s.last_active_at_ms + s.idle_timeout_ms AND s.scope = 'standard'))) FOR NO KEY UPDATE OF l) \
     UPDATE refresh_tokens t SET consumed_at_ms = $2 FROM l \
     WHERE t.refresh_sha256 = $1 AND t.lineage_id = l.lineage_id \
     AND t.consumed_at_ms IS NULL AND $2 < t.expires_at_ms \
-    RETURNING t.lineage_id";
+    RETURNING t.lineage_id, EXISTS (SELECT 1 FROM refresh_lineage_owners o \
+    WHERE o.lineage_id = t.lineage_id AND o.session_row_id IS NOT NULL)";
+
+/// 持ち主のセッションの最後の操作の時刻を、回転と同じトランザクションで進める（SESS-19・SESS-20。間引かない）。
+/// 後ろへ戻さず、書くのは `last_active_at_ms` だけ（SESS-18）。有効の条件を書き込みにも持ち、0 行なら回転を成立させない（AUDB-2）。
+const TOUCH_OWNER: &str = "UPDATE auth_sessions s SET last_active_at_ms = GREATEST(s.last_active_at_ms, $2) \
+    FROM refresh_lineage_owners o WHERE o.lineage_id = $1 AND s.row_id = o.session_row_id \
+    AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms \
+    AND $2 < s.last_active_at_ms + s.idle_timeout_ms";
 
 /// 0 行だったときの分類専用の読み取り。何も書かない。
 /// 発行先でないクライアントには行が無いのと同じに読ませる（OPRV-53）。再利用の失効に入れない（AUDB-18・D-2026-12-29-2 の (3)(d)）。
@@ -225,7 +234,7 @@ pub(crate) async fn insert_lineage(
 /// 時刻は渡した refresh の期限の前後 12 時間（表の期限の制約の内で、セッションが refresh より長く生きる）。
 const SEED_SESSION: &str = "INSERT INTO auth_sessions \
     (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms, scope, idle_timeout_ms) \
-    VALUES ($1, $2, $2, $3, $2, 'standard', LEAST(GREATEST($3::bigint::numeric - $2::bigint::numeric, 1), $4::bigint)::bigint) RETURNING row_id";
+    VALUES ($1, $2, $2, $3, $5, 'standard', LEAST(GREATEST($3::bigint::numeric - $2::bigint::numeric, 1), $4::bigint)::bigint) RETURNING row_id";
 const HALF_DAY_MS: i64 = 12 * 60 * 60 * 1_000;
 const SEED_OWNER: &str =
     "INSERT INTO refresh_lineage_owners (lineage_id, session_row_id) VALUES ($1, $2)";
@@ -252,6 +261,8 @@ async fn seed_statements(
                 .ok_or(StoreError::Unknown)?,
         )
         .bind(crate::session::idle_timeout_limit_ms())
+        // 回転の時刻は準備では渡らないので、refresh の期限までを無操作の期限の内にする（SESS-19）。
+        .bind(expires)
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?;
@@ -632,14 +643,14 @@ async fn rotate_statements(
     // 文 0b: 持ち主が登録なら登録の行を系列より先にロックする（登録の失効と同じ順。判定には使わない）。
     lock_owner_registration(tx, a.presented, a.client).await?;
     // 文 1: 旧いものの条件付き消費。0 行なら何も書かずに捨てる。
-    let lineages: Vec<i64> = sqlx::query_scalar(CONSUME)
+    let lineages: Vec<(i64, bool)> = sqlx::query_as(CONSUME)
         .bind(a.presented)
         .bind(a.now_ms)
         .bind(a.client)
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?;
-    let lineage = match lineages.as_slice() {
+    let (lineage, session_owned) = match lineages.as_slice() {
         [one] => *one,
         [] => {
             let row: Option<(bool, i64, Vec<u8>)> = sqlx::query_as(CLASSIFY_READ)
@@ -671,6 +682,21 @@ async fn rotate_statements(
     expect_one(n)?;
     #[cfg(feature = "fault-injection")]
     inject(a, RefreshFault::AfterIssue)?;
+
+    // 文 2b: 持ち主が認証セッションなら、最後の操作の時刻を進める。0 行は一様の拒否で、呼び出し側が全部を戻す。
+    if session_owned {
+        let n = sqlx::query(TOUCH_OWNER)
+            .bind(lineage)
+            .bind(a.now_ms)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?
+            .rows_affected();
+        if n == 0 {
+            return Err(uniform_rejection());
+        }
+        expect_one(n)?;
+    }
 
     // 文 3: 記録。回転は発行にあたる。
     for kind in a.kinds.iter().filter(|k| **k == "issuance") {
@@ -908,6 +934,7 @@ mod tests {
             "$2 < t.expires_at_ms",
             "FOR NO KEY UPDATE OF l",
             "s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms",
+            "$2 < s.last_active_at_ms + s.idle_timeout_ms",
             "s.scope = 'standard'",
             "o.agent_registration_id IS NOT NULL",
             "refresh_lineage_owners o",
@@ -934,11 +961,19 @@ mod tests {
         ] {
             assert!(!q.to_lowercase().contains("now()"));
         }
-        assert!(LOCK_OWNER_SESSION.contains("FOR SHARE OF s"));
+        assert!(LOCK_OWNER_SESSION.contains("FOR NO KEY UPDATE OF s"));
         assert!(LOCK_OWNER_REGISTRATION.contains("FOR NO KEY UPDATE OF a"));
         assert!(LOCK_OWNER_REGISTRATION.contains("agent_registrations"));
         assert!(LOCK_OWNER_REGISTRATION.contains("$1"));
         assert!(!CONSUME.contains("FOR SHARE"), "no lock upgrade");
+        for want in [
+            "SET last_active_at_ms = GREATEST(s.last_active_at_ms, $2)",
+            "s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms",
+            "$2 < s.last_active_at_ms + s.idle_timeout_ms",
+        ] {
+            assert!(TOUCH_OWNER.contains(want), "missing condition");
+        }
+        assert!(!TOUCH_OWNER.to_lowercase().contains("now()"));
     }
 
     #[test]
