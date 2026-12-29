@@ -10,6 +10,7 @@
 mod ahead;
 pub(super) mod confirm;
 pub(super) mod mark;
+mod repeat;
 pub(super) mod settle;
 
 use super::tombstone_ledger::{all_changes, append, entry, principal_actor, read_rest, same, tag};
@@ -79,6 +80,14 @@ pub fn cases<S: TombstoneLedger + LedgerApplicationStore>() -> Vec<Case<S>> {
             run: ahead::ledger_ahead_resolves::<S>,
         },
         Case {
+            id: "AUDB-68/reapply-twice-changes-nothing",
+            run: repeat::twice::<S>,
+        },
+        Case {
+            id: "AUDB-68/concurrent-reapply-once",
+            run: repeat::concurrent_once::<S>,
+        },
+        Case {
             id: "AUDB-70/gaps-settled-after-confirmation",
             run: settle::gaps_after_confirmation::<S>,
         },
@@ -113,13 +122,17 @@ pub fn cases<S: TombstoneLedger + LedgerApplicationStore>() -> Vec<Case<S>> {
 pub(super) async fn applied<S: LedgerApplicationStore>(
     store: &S,
 ) -> Result<Option<LedgerSeq>, String> {
-    store
-        .applied_ledger_seq()
-        .await
-        .map_err(|_| "applied seq: read failed".to_owned())
+    for _ in 0..RETRIES {
+        match store.applied_ledger_seq().await {
+            Ok(seq) => return Ok(seq),
+            Err(StoreError::Retryable) => crate::contract::yield_once().await,
+            Err(_) => return Err("applied seq: read failed".to_owned()),
+        }
+    }
+    Err("applied seq: read retries exhausted".to_owned())
 }
 
-/// `after` と記録の並びで再適用する。`Retryable` だけ上限つきでやり直す。
+/// `after` と記録の並びで再適用する。`Retryable` だけ上限つきでやり直し、間で順番を譲る。
 pub(super) async fn reapply<S: LedgerApplicationStore>(
     store: &S,
     after: Option<LedgerSeq>,
@@ -131,7 +144,7 @@ pub(super) async fn reapply<S: LedgerApplicationStore>(
     for _ in 0..RETRIES {
         match store.reapply_ledger_records(&batch).await {
             Ok(report) => return Ok(report),
-            Err(StoreError::Retryable) => {}
+            Err(StoreError::Retryable) => crate::contract::yield_once().await,
             Err(_) => return Err(format!("{ctx}: reapply failed")),
         }
     }
