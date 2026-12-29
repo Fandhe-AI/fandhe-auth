@@ -1,22 +1,26 @@
 //! 本人の引き当ての試験（`PLG-19`・`PLG-40`・`PLG-32`・`IDLK-2`）。保存の口は呼び出しを記録する代替〔モック〕。
 
-use std::future::{Future, ready};
+use std::future::{Future, poll_fn, ready};
+use std::pin::pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::Poll;
 
-use super::CompleteError;
 use super::accepted_login::{AcceptedLogin, AcceptedUser};
 use super::complete::{CompletePorts, CompleteRequest};
 use super::complete_error::CompleteRejectReason as R;
-use super::complete_tests::{Call, Env, TagHttp, rejections};
+use super::complete_tests::{Call, Env, TagHttp, oauth_env, rejections};
+use super::connection_secrets_tests::poll_once;
 use super::evidence_match_tests::{CONN, ISSUER, matching_assertion};
 use super::flow_store_tests::{presented, run};
 use super::linked_login::complete_linked_login;
 use super::source_scan_tests::{calls_by_file, crate_sources};
+use super::{CompleteError, ConnectionId};
 use crate::db_contract::{
     ExternalIdentityKey, ExternalIdentityLink, ExternalIdentityUnlink, IdentityLinkOutcome,
     IdentityLinkStore, IdentityUnlinkOutcome, PrincipalId, Recorded, Rejection, StoreError,
 };
+use crate::external_assertion::{AssertionIssuer, ExternalSubject};
 
 type Answer = Result<Option<PrincipalId>, StoreError>;
 
@@ -24,6 +28,10 @@ type Answer = Result<Option<PrincipalId>, StoreError>;
 struct Links<'e> {
     env: &'e Env,
     answer: Answer,
+    /// `Some` なら、この鍵に完全一致したときだけ `answer` を返し、ほかは行なし。
+    only_for: Option<ExternalIdentityKey>,
+    /// 答える前に `Pending` を返す回数。`usize::MAX` は応答しない。
+    waits: usize,
     looked_up: Mutex<Vec<ExternalIdentityKey>>,
     writes: AtomicUsize,
 }
@@ -33,6 +41,8 @@ impl<'e> Links<'e> {
         Self {
             env,
             answer,
+            only_for: None,
+            waits: 0,
             looked_up: Mutex::new(Vec::new()),
             writes: AtomicUsize::new(0),
         }
@@ -64,7 +74,21 @@ impl IdentityLinkStore for Links<'_> {
     ) -> impl Future<Output = Answer> + Send {
         self.env.log.push("find");
         self.looked_up.lock().unwrap().push(key.clone());
-        ready(self.answer.clone())
+        let mut answer = Some(match &self.only_for {
+            Some(row) if row != key => Ok(None),
+            _ => self.answer.clone(),
+        });
+        let mut waits = self.waits;
+        poll_fn(move |cx| {
+            if waits == 0 {
+                return Poll::Ready(answer.take().expect("polled after completion"));
+            }
+            if waits != usize::MAX {
+                waits -= 1;
+                cx.waker().wake_by_ref();
+            }
+            Poll::Pending
+        })
     }
 
     fn list_external_identities(
@@ -153,16 +177,41 @@ fn idlk2_linked_identity_yields_the_principal() {
     assert_eq!(links.writes(), 0);
 }
 
+/// 引き当ての口が型の上で返せる失敗の全部。
+fn lookup_failures() -> Vec<StoreError> {
+    // wildcard なしの match。種類を足すと止まるので、下の一覧も見直す。
+    let rejected = |r: Rejection| match r {
+        Rejection::AlreadyRegistered
+        | Rejection::AlreadyConsumed
+        | Rejection::Expired
+        | Rejection::Reused
+        | Rejection::CapacityReached
+        | Rejection::AlreadyLinked
+        | Rejection::LastLoginMethod
+        | Rejection::Collision
+        | Rejection::ActorNotAccepted => StoreError::Rejected(r),
+    };
+    let rejections = [
+        Rejection::AlreadyRegistered,
+        Rejection::AlreadyConsumed,
+        Rejection::Expired,
+        Rejection::Reused,
+        Rejection::CapacityReached,
+        Rejection::AlreadyLinked,
+        Rejection::LastLoginMethod,
+        Rejection::Collision,
+        Rejection::ActorNotAccepted,
+    ];
+    let mut failures = vec![StoreError::Retryable, StoreError::Unknown];
+    failures.extend(rejections.map(rejected));
+    failures
+}
+
 // PLG-19・AUDB-28: 引き当ての失敗は本人なしに畳まない。
 #[test]
 fn plg19_lookup_failure_is_not_no_linked_user() {
-    let failures = [
-        StoreError::Retryable,
-        StoreError::Rejected(Rejection::AlreadyLinked),
-        StoreError::Unknown,
-    ];
     let outside = super::secrecy_scan::error_surface(&CompleteError::new(R::StateMissing));
-    for failure in failures {
+    for failure in lookup_failures() {
         let env = Env::new();
         let out = env.start();
         let state = presented(&out);
@@ -176,6 +225,110 @@ fn plg19_lookup_failure_is_not_no_linked_user() {
         let replay = login(&env, &links, &Call::good(&state));
         assert_eq!(replay.unwrap_err().reason(), R::StateConsumed);
         assert_eq!(links.lookups(), 1, "{failure:?}");
+    }
+}
+
+// OAuth 2.0 の流れは `nonce` の段が無い。
+const OAUTH_STEPS: [&str; 7] = [
+    "consume", "binding", "status", "secret", "open", "plugin", "find",
+];
+
+// PLG-19・IDLK-2: OAuth 2.0 の根拠でも引き当てを通し、連結なしだけを本人なしにする。
+#[test]
+fn plg19_unlinked_oauth_identity_yields_no_linked_user() {
+    let attempt = |answer: Answer| {
+        let env = oauth_env();
+        let out = env.start();
+        let state = presented(&out);
+        let links = Links::new(&env, answer);
+        let result = login(&env, &links, &Call::good(&state));
+        assert_eq!(env.log.take(), OAUTH_STEPS);
+        assert_eq!(links.lookups(), 1);
+        assert_eq!(links.writes(), 0);
+        let key = links.looked_up.lock().unwrap()[0].clone();
+        assert!(key.connection_id().as_str() == CONN);
+        assert!(key.issuer().as_str() == ISSUER);
+        assert!(key.subject().as_str() == "subject");
+        result
+    };
+    let unlinked = attempt(Ok(None)).expect("accepted");
+    assert!(matches!(unlinked.user(), AcceptedUser::NoLinkedUser));
+    let linked = attempt(Ok(Some(principal()))).expect("accepted");
+    assert!(matches!(linked.user(), AcceptedUser::Linked(_)));
+    for failure in [StoreError::Retryable, StoreError::Unknown] {
+        let error = attempt(Err(failure)).expect_err("rejected");
+        assert_eq!(error.reason(), R::DependencyUnavailable);
+    }
+}
+
+// PLG-19・AUDB-28: 引き当ての答えが届くまで結果を出さず、届いた答えに従う。
+#[test]
+fn plg19_unanswered_lookup_is_not_no_linked_user() {
+    let env = Env::new();
+    let out = env.start();
+    let state = presented(&out);
+    let mut links = Links::new(&env, Ok(None));
+    links.waits = usize::MAX;
+    let call = Call::good(&state);
+    let (request, ports) = env.parts(&call);
+    let mut pending = pin!(complete_linked_login(request, ports, &links));
+    for _ in 0..8 {
+        assert!(poll_once(pending.as_mut()).is_pending());
+    }
+    assert_eq!(env.log.take(), STEPS);
+    assert_eq!(links.lookups(), 1);
+    assert_eq!(links.writes(), 0);
+
+    let late = |answer: Answer| {
+        let env = Env::new();
+        let out = env.start();
+        let state = presented(&out);
+        let mut links = Links::new(&env, answer);
+        links.waits = 3;
+        let result = login(&env, &links, &Call::good(&state));
+        assert_eq!(links.lookups(), 1);
+        assert_eq!(links.writes(), 0);
+        result
+    };
+    let error = late(Err(StoreError::Unknown)).expect_err("rejected");
+    assert_eq!(error.reason(), R::DependencyUnavailable);
+    let linked = late(Ok(Some(principal()))).expect("accepted");
+    assert!(matches!(linked.user(), AcceptedUser::Linked(_)));
+    let unlinked = late(Ok(None)).expect("accepted");
+    assert!(matches!(unlinked.user(), AcceptedUser::NoLinkedUser));
+}
+
+// PLG-19・IDLK-1・IDLK-2: 完了の側は鍵を加工せず、表記だけ違う行の本人に引き当てない。
+// 保存先の比較は `crates/db-tests` が見る。
+#[test]
+fn plg19_identity_differing_only_in_form_is_not_the_linked_user() {
+    // （場合の名前、届く subject、連結の行の subject）
+    let cases = [
+        ("upper in the assertion", "Subject-A", "subject-a"),
+        ("upper in the row", "subject-a", "SUBJECT-A"),
+        ("trailing space in the assertion", "subject-a ", "subject-a"),
+        ("leading space in the assertion", " subject-a", "subject-a"),
+    ];
+    for (name, arrived, row) in cases {
+        for (row_subject, linked) in [(row, false), (arrived, true)] {
+            let env = Env::new();
+            env.set_subject(arrived);
+            let out = env.start();
+            let state = presented(&out);
+            let mut links = Links::new(&env, Ok(Some(principal())));
+            links.only_for = Some(ExternalIdentityKey::new(
+                ConnectionId::new(CONN).unwrap(),
+                AssertionIssuer::new(ISSUER).unwrap(),
+                ExternalSubject::new(row_subject).unwrap(),
+            ));
+            let accepted = login(&env, &links, &Call::good(&state)).expect(name);
+            let got = matches!(accepted.user(), AcceptedUser::Linked(_));
+            assert!(got == linked, "{name}");
+            let looked_up = links.looked_up.lock().unwrap();
+            assert!(looked_up.len() == 1, "{name}");
+            assert!(looked_up[0].subject().as_str() == arrived, "{name}");
+            assert!(links.writes() == 0, "{name}");
+        }
     }
 }
 

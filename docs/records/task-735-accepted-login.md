@@ -283,3 +283,63 @@ Plugin が返す `ExternalAssertion`（`crates/core/src/external_assertion.rs`�
 | 判定の分離の契約テストがある | 上の表の core の 3 件 | 未記入 |
 | メモリ実装で通る | 上の「流した確かめ」 | 未記入 |
 | 許可を成功から導く変異を検知する | `plg_18_mutants_deriving_permission_from_login_are_detected` | 未記入 |
+
+## 5/6 連結なしの負の試験（#5480）
+
+下書きで、判定は人が行う（`ACPT-7`・`CG-2`）。この節があることは `PLG-19` を満たしたことを意味しない。
+基準は `origin/main` の `dd22a0f28`、spec の pin は `52dc4cc`。本番コードと公開 API は変えていない。
+
+### 足したもの
+
+| 試験（`linked_login_tests.rs`） | 固定すること |
+| --- | --- |
+| `plg19_unlinked_oauth_identity_yields_no_linked_user` | OAuth 2.0 でも引き当てを 1 回通す。連結なしは本人なし、`Retryable`・`Unknown` は拒否、連結ありは本人 |
+| `plg19_unanswered_lookup_is_not_no_linked_user` | 引き当てが答えるまで結果を出さない。遅れて届いた答えに従う |
+| `plg19_identity_differing_only_in_form_is_not_the_linked_user` | 大文字小文字・前後の空白を加工せずに引き、表記だけ違う行の本人にしない（`IDLK-1`） |
+
+`plg19_lookup_failure_is_not_no_linked_user` は、失敗の表を `Retryable`・`Unknown` と拒否の全 9 種へ広げた。
+補助として、代替 `Links` に「特定の鍵にだけ答える」「答えを遅らせる」を足し、`complete_tests.rs` の `Env` に subject の差し替えを足した。
+OIDC の連結なし・書き込み 0 回、本人なしで保護された操作が動かないことは 3/6・4/6 の試験が見るので重ねない。
+
+### 検出力の確認
+
+`linked_login.rs` の `find_user` を 1 つずつ変え、`cargo test --locked -p fandhe-auth-core --lib external_login` を流した。
+「前」は試験の 2 ファイルを基準のコミットに戻した状態（486 件）、「後」はこの変更（489 件）。毎回戻し、最後に本番コードの差分が無いことを見た。
+
+| 壊し方 | 前の終了コード | 後の終了コード | 後で落ちた試験 |
+| --- | --- | --- | --- |
+| OAuth 2.0 なら引き当てず本人なし | 0 | 101 | `…unlinked_oauth…` |
+| OAuth 2.0 の失敗だけ本人なし | 0 | 101 | `…unlinked_oauth…` |
+| 1 回だけ poll し、`Pending` は本人なし | 0 | 101 | `…unanswered_lookup…` |
+| subject を小文字化 | 0 | 101 | `…differing_only_in_form…` |
+| subject を大文字化 | 101 | 101 | 既存の 3 件に加え `…differing_only_in_form…`・`…unlinked_oauth…` |
+| subject を `trim`・`trim_start`・`trim_end` | 0 | 101 | `…differing_only_in_form…` |
+| `Rejected(Expired)`・`Rejected(Collision)` を本人なし | 0 | 101 | `…lookup_failure…` |
+
+大文字化は、前からある試験でも落ちる。
+
+### 流した確かめ
+
+| コマンド（`CARGO_BUILD_JOBS=3`） | 終了コード | 件数 |
+| --- | --- | --- |
+| `cargo test --locked -p fandhe-auth-core --lib linked_login_tests` | 0 | 合格 9 |
+| `cargo test --locked -p fandhe-auth-core` | 0 | 合格 4392・不合格 0・`ignored` 1 |
+| `make lint` | 0 | 警告 0 |
+| `make check`・`make secret-scan` | 0 | 検出 0 件 |
+
+`make test`（workspace 全体）は 590 秒で打ち切り（終了コード 124。打ち切りまでの不合格 0）、全体は未検証。
+`security-auditor` の監査はこの段では流していない（実装担当の自己確認だけ）。人のレビューは未実施（`TASK-83`）。
+
+### 残り（限界）
+
+- 〔モック〕で、保存先は代替。保存先の比較が完全一致であることは `crates/db-tests` が見る。
+- 停止・無効な本人の拒否は未実装（#2327・#2328）で、`IDLK-11` は満たしていない。
+- 本人なしに渡す外部の識別情報の形は #5546 の着手の前に決める。使い方の文書は 6/6（#5481）。
+
+### 受け入れ条件との対応
+
+| 条件（#5480） | 該当 | 人の判定 |
+| --- | --- | --- |
+| 負の試験が 3 件以上ある | 上の表の 3 件 | 未記入 |
+| すべて期待どおり | 上の「検出力の確認」 | 未記入 |
+| 試験が通る | 上の「流した確かめ」 | 未記入 |

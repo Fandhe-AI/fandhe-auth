@@ -198,6 +198,8 @@ pub(super) struct Env {
     /// 検証の口が申告する記述子。
     declared: PluginDescriptor,
     nonce: Mutex<String>,
+    /// `Valid` の結果の subject の差し替え。OAuth 2.0 の結果には使わない。
+    subject: Mutex<Option<&'static str>>,
     answer: Mutex<PluginAnswer>,
     broken: Mutex<Option<Broken>>,
     /// 口の確かめを通さず `Ok` で返す秘密（接続 ID と値）。
@@ -237,6 +239,7 @@ impl Env {
             plugins,
             declared: descriptor(PLUGIN, ExternalAuthMethod::Oidc),
             nonce: Mutex::new(String::new()),
+            subject: Mutex::new(None),
             answer: Mutex::new(PluginAnswer::Valid),
             broken: Mutex::new(None),
             raw_secret: Mutex::new(None),
@@ -293,6 +296,10 @@ impl Env {
         out.flow_state.purpose = purpose;
         self.save(&out);
         out
+    }
+
+    pub(super) fn set_subject(&self, subject: &'static str) {
+        *self.subject.lock().unwrap() = Some(subject);
     }
 
     fn breaks(&self, port: Broken) -> bool {
@@ -599,7 +606,19 @@ impl PluginCompletePort for Env {
         let answer = *self.answer.lock().unwrap();
         let valid = || made(matching_assertion(&self.nonce.lock().unwrap()));
         match answer {
-            PluginAnswer::Valid => Ok(valid()),
+            PluginAnswer::Valid => {
+                let ok = valid();
+                let Some(subject) = *self.subject.lock().unwrap() else {
+                    return Ok(ok);
+                };
+                Ok(ExternalAssertion::new(
+                    input.scope(),
+                    ok.connection_id().clone(),
+                    ok.issuer().clone(),
+                    ExternalSubject::new(subject).unwrap(),
+                    ok.evidence().clone(),
+                ))
+            }
             PluginAnswer::OAuth => {
                 let out = made(matching_oauth_assertion());
                 *self.previous.lock().unwrap() = Some(out.clone());
@@ -1187,7 +1206,7 @@ fn host8_both_plugin_ports_are_narrowed_to_the_registered_connection() {
 }
 
 /// OAuth 2.0 の接続を持つ環境。
-fn oauth_env() -> Env {
+pub(super) fn oauth_env() -> Env {
     let mut env = Env::new();
     (env.connections, env.plugins) = oauth_setup();
     env.declared = descriptor(PLUGIN, ExternalAuthMethod::OAuth);
