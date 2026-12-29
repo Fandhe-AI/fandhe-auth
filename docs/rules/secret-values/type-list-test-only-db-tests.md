@@ -41,4 +41,4 @@
 - `crates/db-tests/src/contract/ledger_backed.rs` の `Seeded`（非公開。旧いコードの秘密部を `SecretString` で持つ `RecoveryFlowFixture` と passkey の ID を持つ。`Debug` は実装しない。値は実行時に作る。TASK-618 4/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/db-tests/tests/session_touch_fake.rs` の `Row`・`Fake`（`Row` は値の代わりの印〔試験用のハッシュ〕と本人・時刻を持ち、値は持たない。非公開で `Debug` は実装しない）と、`crates/db-tests/src/contract/session/touch.rs` の `PlacedSession`（`PresentedSession`・`SessionId` を持つ契約テストの入れ物。非公開で `Debug` は実装しない）。TASK-224 3/8・SECR-10・SECR-29・SECR-32
 - `crates/db-tests/tests/invitation_issuer_fake.rs` の `Session`・`Invitation` と、それらを持つ `Tables`・`Fake`（非公開。`SecretString` を持つ試験専用の模擬の行と保存先。`Debug` は実装しない。発行した本人と取り消しの契約テストの検知力を確かめる試験で使う。#8169・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
-- `crates/db-tests/tests/mutation/agent_reuse_audb55.rs` の `Row`・`State`・`Agents`・`Lineage`・`Notice`・`Write`（値の印〔ハッシュ〕と jti と登録の ID だけを持ち、値は持たない。試験専用の模擬。非公開で `Debug` は実装しない。TASK-718 6/10・SECR-10・SECR-29・SECR-32・SECR-33）
+- `crates/db-tests/tests/mutation/agent_reuse_audb55.rs` の `Row`・`State`・`Agents`・`Lineage`・`Notice`・`Write`・`Unit`（値の印〔ハッシュ〕と jti と登録の ID だけを持ち、値は持たない。試験専用の模擬。非公開で `Debug` は実装しない。TASK-718 6/10・SECR-10・SECR-29・SECR-32・SECR-33）
