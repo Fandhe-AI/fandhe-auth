@@ -14,7 +14,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "used only by the crate-private start step and tests (TODO(TASK-726): #7917)"
+        reason = "used only by the crate-private start step and tests (TODO(TASK-726): #8216)"
     )
 )]
 

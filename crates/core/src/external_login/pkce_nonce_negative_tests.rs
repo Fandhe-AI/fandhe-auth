@@ -19,8 +19,7 @@ use super::memory_flow_store::MemoryFlowStateStore;
 use super::nonce::{NonceDigestPort, verify_id_token_nonce};
 use super::nonce_tests::{MapNoncePort, oauth_registry};
 use super::pkce::{PkceRejectReason, check_authorization_pkce};
-use super::pkce_exchange::exchange_authorization_code;
-use super::pkce_exchange_tests::{MapDigest, MockIdp};
+use super::pkce_exchange_tests::{MapDigest, MockIdp, exchange_once};
 use super::pkce_tests::{MapCipher, NullDigest};
 use super::plugin_check_tests::registry_of;
 use super::secrecy_scan::error_surface;
@@ -286,7 +285,7 @@ fn run_exchanges(mode: &Mode) -> (usize, Vec<CompleteError>, usize) {
         let flow = run(consume_flow_state(&presented(out), EXP - 1, &keys, &store)).unwrap();
         let b = bind();
         let verified = verify_browser_binding(&flow, Some(&b), &bind_port).unwrap();
-        match run(exchange_authorization_code(&verified, &cipher, &idp)) {
+        match exchange_once(&verified, &cipher, &idp) {
             Ok(_) => accepted += 1,
             Err(e) => {
                 let sealed = cipher.sealed_plaintexts();

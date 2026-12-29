@@ -14,7 +14,7 @@
 //!
 //! 入口 `begin_external_login` は `pub(crate)` で crate の外から呼べない（利用者の決定 2026-12-01。M1）。期限は設定の項目の検査を
 //! 通した `FlowExpiry` で受ける。期限の上限（15 分）は決まって検査に入ったが（`D-2026-12-25-4` の (3)(b)。#7894）、下限は置かず（`D-2026-12-25-5` の (3)(d)）、保存の契約も crate 内にある。
-//! 公開し直すかは決まっていない（TODO(TASK-726): 公開する形の案は #7917。`docs/records/` の TASK-726 の `-checks` の記録の 12.4）。入口が外に出ないので [`BeginRequest`]・[`BeginOutcome`]・
+//! 公開の形は 2026-12-29 に答えが出た。公開は #8216・#8217 が受ける（TODO(TASK-726): #8216・#8217）。入口が外に出ないので [`BeginRequest`]・[`BeginOutcome`]・
 //! [`FlowState`] などは今は外から作れないが、公開し直すときの型の名前・欄の形を変えないため公開のまま残し、下の `compile_fail` で確かめ続ける。
 //!
 //! 状態: 名前・置き場・module 名はすべて仮称で〔提案〕、人の確認待ち（ACPT-7）。この module があることは `PLG-1` を満たしたことを
@@ -36,7 +36,7 @@
 //!
 //! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
 //! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の判定も同 module（`PLG-4`）／
-//! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`（`code_challenge` の付与は 3/8、暗号化した保存と交換での利用は 4/8、`nonce` の比較用の形での保管は 5/8 で crate 内に置いた。ID トークンとの照合は 6/8 で `nonce::verify_id_token_nonce` に置いた。公開は #7917）／
+//! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`（`code_challenge` の付与は 3/8、暗号化した保存と交換での利用は 4/8、`nonce` の比較用の形での保管は 5/8 で crate 内に置いた。ID トークンとの照合は 6/8 で `nonce::verify_id_token_nonce` に置いた。公開は #8216・#8217）／
 //! 接続の登録の公開の口・有効化と無効化の対 → `TASK-743`／完了の時点の無効化された接続の拒否（`PLG-40`）は `connection_status` module（`TASK-746` 4/6）、開始の側の早い拒否は `start` module。
 //!
 //! 完了の誤りの型（仮称 `CompleteError`。`PLG-32`・`PLG-38`）は `complete_error` module に置く（TASK-741 2/6）。
@@ -484,7 +484,7 @@ impl FlowState {
         not(test),
         expect(
             dead_code,
-            reason = "crate-private until the exchange is wired (#7788); only tests read this yet"
+            reason = "crate-private until publication (#8217); only tests read this yet"
         )
     )]
     pub(crate) fn sealed_code_verifier(&self) -> &SealedCodeVerifier {
@@ -496,7 +496,7 @@ impl FlowState {
         not(test),
         expect(
             dead_code,
-            reason = "crate-private until the id_token check is wired (#7788); only tests and the unwired check read this"
+            reason = "crate-private until publication (#8217); only tests and the crate-private check read this"
         )
     )]
     pub(crate) fn nonce_digest(&self) -> Option<&NonceDigest> {
@@ -520,7 +520,7 @@ pub struct BeginOutcome {
         not(test),
         expect(
             dead_code,
-            reason = "read by the crate-private start step (publication: #7917) and by tests"
+            reason = "read by the crate-private start step (publication: #8216) and by tests"
         )
     )]
     nonce: Option<IssuedNonce>,
@@ -528,31 +528,31 @@ pub struct BeginOutcome {
         not(test),
         expect(
             dead_code,
-            reason = "read by the crate-private start step (publication: #7917) and by tests"
+            reason = "read by the crate-private start step (publication: #8216) and by tests"
         )
     )]
     code_challenge: CodeChallenge,
 }
 
 impl BeginOutcome {
-    /// 認可の要求へ付ける S256 の `code_challenge`（`PLG-6`）。公開は #7917。
+    /// 認可の要求へ付ける S256 の `code_challenge`（`PLG-6`）。公開は #8216。
     #[cfg_attr(
         not(test),
         expect(
             dead_code,
-            reason = "read by the crate-private start step (publication: #7917) and by tests"
+            reason = "read by the crate-private start step (publication: #8216) and by tests"
         )
     )]
     pub(crate) fn code_challenge(&self) -> &CodeChallenge {
         &self.code_challenge
     }
 
-    /// 認可の要求へ付ける `nonce`（平文。OIDC だけ。`PLG-7`）。`FlowState` には入れない。公開は #7917。
+    /// 認可の要求へ付ける `nonce`（平文。OIDC だけ。`PLG-7`）。`FlowState` には入れない。公開は #8216。
     #[cfg_attr(
         not(test),
         expect(
             dead_code,
-            reason = "read by the crate-private start step (publication: #7917) and by tests"
+            reason = "read by the crate-private start step (publication: #8216) and by tests"
         )
     )]
     pub(crate) fn nonce(&self) -> Option<&IssuedNonce> {
@@ -678,7 +678,7 @@ pub(crate) struct BeginPorts<'a> {
 /// 外部ログインを開始する。登録済みの接続だけを選べる（`PLG-1`）。
 ///
 /// `pub(crate)`: 期限の数値の境界が決まるまで crate の外に出さない（利用者の決定 2026-12-01。`PLG-4`・`HOST-17`）。その後、上限は
-/// 15 分と決まり検査に入った（#7894）。公開するかはまだ決まっていない（TODO(TASK-726): 公開する形の案は #7917）。
+/// 15 分と決まり検査に入った（#7894）。公開の形は 2026-12-29 に答えが出た。公開は #8216 が受ける（TODO(TASK-726): #8216）。
 ///
 /// 目的が [`FlowPurpose::Link`]・[`FlowPurpose::StepUp`] なら拒否する。本人（セッション）への結び付けが無いまま
 /// 状態を作らないため（`IDLK-5`・`PLG-2`。受け先は `TASK-752`）。外向きの形は他の拒否と同じ。
@@ -700,7 +700,7 @@ pub(crate) struct BeginPorts<'a> {
     not(test),
     expect(
         dead_code,
-        reason = "publication is undecided (TODO(TASK-726): #7917) and the store contract is crate-private; only `start` and tests call this"
+        reason = "crate-private until publication (TODO(TASK-726): #8216) and the store contract is crate-private; only `start` and tests call this"
     )
 )]
 pub(crate) fn begin_external_login(

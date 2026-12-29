@@ -267,12 +267,11 @@ fn judge(
         plugins,
     } = registered;
     let active = activate(&bound);
-    // `nonce` の無い流れ（OAuth 2.0）は、同じ流れの交換の印を渡す。
-    let exchanged = out.nonce().is_none().then(|| rig.exchange(&bound));
+    let exchanged = rig.exchange(&bound, assertion);
     match verify_evidence(
         &bound,
         &active,
-        exchanged.as_ref(),
+        &exchanged,
         &rig.nonce,
         connections,
         plugins,
@@ -380,11 +379,11 @@ fn lend_mark<T>(
     );
     let bound = bind(rig, out);
     let active = activate(&bound);
-    let exchanged = out.nonce().is_none().then(|| rig.exchange(&bound));
+    let exchanged = rig.exchange(&bound, &assertion);
     let matched = verify_evidence(
         &bound,
         &active,
-        exchanged.as_ref(),
+        &exchanged,
         &rig.nonce,
         &registered.connections,
         &registered.plugins,
@@ -700,11 +699,12 @@ fn plg40_active_mark_of_another_flow_is_rejected() {
     let good = with_nonce(Some(&nonce_of(&first)));
     let bound = bind(&rig, &first);
     let other = bind(&rig, &second);
+    let exchanged = rig.exchange(&bound, &good);
     let run = |active: &ConnectionActiveVerified<'_>| {
         verify_evidence(
             &bound,
             active,
-            None,
+            &exchanged,
             &rig.nonce,
             &registered.connections,
             &registered.plugins,
@@ -717,7 +717,7 @@ fn plg40_active_mark_of_another_flow_is_rejected() {
     assert_eq!(run(&activate(&other)), Err(R::FlowMismatch));
 }
 
-// PLG-6: OAuth 2.0 は同じ流れの交換の印が無いと通らない。同じ接続の別の流れの印も通らない。
+// PLG-6: OAuth 2.0 は、同じ接続の別の流れの印・別の呼び出しの印では通らない（印は型で必須）。
 #[test]
 fn plg6_oauth_needs_the_exchange_mark_of_the_same_flow() {
     let oauth = oauth_registered();
@@ -728,7 +728,7 @@ fn plg6_oauth_needs_the_exchange_mark_of_the_same_flow() {
     let bound_a = bind(&rig, &first);
     let bound_b = bind(&rig, &second);
     let active_b = activate(&bound_b);
-    let run = |exchanged: Option<&CodeExchangeAccepted<'_>>| {
+    let run = |exchanged: &CodeExchangeAccepted<'_>| {
         verify_evidence(
             &bound_b,
             &active_b,
@@ -741,13 +741,16 @@ fn plg6_oauth_needs_the_exchange_mark_of_the_same_flow() {
         .map(|_| ())
         .map_err(|e| e.reason())
     };
-    let (mark_a, mark_b) = (rig.exchange(&bound_a), rig.exchange(&bound_b));
-    assert_eq!(run(Some(&mark_b)), Ok(()));
-    assert_eq!(run(Some(&mark_a)), Err(R::FlowMismatch));
-    assert_eq!(run(None), Err(R::EvidenceMissing));
+    let (mark_a, mark_b) = (rig.exchange(&bound_a, &good), rig.exchange(&bound_b, &good));
+    assert_eq!(run(&mark_b), Ok(()));
+    assert_eq!(run(&mark_a), Err(R::FlowMismatch));
+    // 同じ流れの印でも、別の呼び出しの結果とは組にならない。
+    let elsewhere = assertion(CONN, ISSUER, oauth_evidence());
+    let other_call = rig.exchange(&bound_b, &elsewhere);
+    assert_eq!(run(&other_call), Err(R::FlowMismatch));
 }
 
-// PLG-6: OIDC は交換の印を求めないが、渡すなら同じ流れのものだけ。
+// PLG-6: OIDC も交換の印は同じ流れのものだけ（印は型で必須）。
 #[test]
 fn plg6_oidc_rejects_the_exchange_mark_of_another_flow() {
     let oidc = oidc_registered();
@@ -758,7 +761,7 @@ fn plg6_oidc_rejects_the_exchange_mark_of_another_flow() {
     let bound_a = bind(&rig, &first);
     let bound_b = bind(&rig, &second);
     let active_b = activate(&bound_b);
-    let run = |exchanged: Option<&CodeExchangeAccepted<'_>>| {
+    let run = |exchanged: &CodeExchangeAccepted<'_>| {
         verify_evidence(
             &bound_b,
             &active_b,
@@ -771,10 +774,9 @@ fn plg6_oidc_rejects_the_exchange_mark_of_another_flow() {
         .map(|_| ())
         .map_err(|e| e.reason())
     };
-    let (mark_a, mark_b) = (rig.exchange(&bound_a), rig.exchange(&bound_b));
-    assert_eq!(run(None), Ok(()));
-    assert_eq!(run(Some(&mark_b)), Ok(()));
-    assert_eq!(run(Some(&mark_a)), Err(R::FlowMismatch));
+    let (mark_a, mark_b) = (rig.exchange(&bound_a, &good), rig.exchange(&bound_b, &good));
+    assert_eq!(run(&mark_b), Ok(()));
+    assert_eq!(run(&mark_a), Err(R::FlowMismatch));
 }
 
 // 型は空文字だけを拒むので、空白だけの subject は照合の側で欠落にする。
