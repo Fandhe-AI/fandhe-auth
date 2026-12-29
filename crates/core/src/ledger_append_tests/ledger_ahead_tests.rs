@@ -138,6 +138,14 @@ fn swallowing_failure(mut outcome: AheadOutcome) -> AheadOutcome {
     outcome
 }
 
+/// 陰性対照: 更新の失敗を追記の失敗として返す写し。
+fn mislabeling_failure(mut outcome: AheadOutcome) -> AheadOutcome {
+    if let Err(LedgerWriteError::Update(failure)) = outcome.result {
+        outcome.result = Err(LedgerWriteError::Ledger(failure));
+    }
+    outcome
+}
+
 /// 陰性対照: 失敗した更新を繰り返す写し。
 fn repeating_update(mut outcome: AheadOutcome) -> AheadOutcome {
     let again = outcome.updates[0].clone();
@@ -163,8 +171,9 @@ fn removing_record(mut outcome: AheadOutcome) -> AheadOutcome {
 #[test]
 fn orst10_broken_outcomes_are_detected() {
     type BrokenAhead = fn(AheadOutcome) -> AheadOutcome;
-    let cases: [(BrokenAhead, &[Violation]); 4] = [
+    let cases: [(BrokenAhead, &[Violation]); 5] = [
         (swallowing_failure, &[Violation::Result]),
+        (mislabeling_failure, &[Violation::Result]),
         (repeating_update, &[Violation::Updates]),
         (appending_again, &[Violation::Appends, Violation::Records]),
         (removing_record, &[Violation::Records]),
