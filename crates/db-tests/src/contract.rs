@@ -8,7 +8,7 @@
 //! - 招待の登録の再送の照合の表は [`invitation::replay::replay_cases`]（TASK-718。LIFE-11・THRT-25。`grant_suite` には結線しない）。
 //! - 招待の照会 `find_invitation` の表は [`invitation::lookup::lookup_cases`]（#7982。`LIFE-4`・`IDLK-26`。`grant_suite` には結線しない）。
 //! - 持ち主が通常のスコープでない系列の回転の拒否の表は [`token::session_scope::session_scope_cases`]（TASK-232 残り。LIFE-29。`grant_suite` には結線しない）。
-//! - 回転と系列の失効が発行先のクライアントだけに通る表は [`token::client_binding::client_binding_cases`]・[`token::client_binding::client_binding_agent_cases`]・[`token::exchange_lineage::client_binding_exchange_cases`]（#8117。TASK-286。OPRV-53）。
+//! - 回転と系列の失効が発行先のクライアントだけに通る表は [`token::client_binding::client_binding_cases`]・[`token::client_binding::client_binding_agent_cases`]・[`token::exchange_lineage::client_binding_exchange_cases`]（#8117。TASK-286。OPRV-53。`grant_suite` には結線しない）。
 //! - 提示の不一致と同じ値・ID の再保存の拒否の表は [`recovery_code::rejection_cases`]・[`auth_code::rejection_cases`]・[`webauthn_state::rejection_cases`]（TASK-718。`grant_suite` には結線しない）。
 //! - 削除した credential がログインの引く口で引けないことの表は [`credential::deleted_login::deleted_login_cases`]（TASK-234 5/6。PKEY-26。`grant_suite` には結線しない）。
 //! - 一覧の表（`session::session_list_cases`）は、各項目の作成時刻・最後の操作の時刻・操作中の印も見る（TASK-231 3/8。SESS-37）。識別子を保存した行でその値が返り、その値で失効できることも見る（SESS-29）。
