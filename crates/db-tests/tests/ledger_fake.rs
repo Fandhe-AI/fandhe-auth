@@ -951,23 +951,47 @@ fn audb68_broken_effects_fail_only_the_state_table() {
         ),
         (Mode::EffectsRewritesStateOnRepeat, vec![FX_AGAIN, FX_RACE]),
         (Mode::EffectsStaleStateWrite, vec![FX_RACE]),
-        (Mode::EffectsReactivatesDeleted, vec![FX_LATEST, FX_AGAIN]),
+        (
+            Mode::EffectsReactivatesDeleted,
+            vec![FX_LATEST, FX_AGAIN, FX_SKIP],
+        ),
         (Mode::EffectsOlderStopWins, vec![FX_LATE]),
         (Mode::EffectsRewritesCredentialTime, vec![FX_AGAIN, FX_RACE]),
         (Mode::EffectsRewritesKeyTime, vec![FX_AGAIN, FX_RACE]),
         (Mode::EffectsAppliesSkippedPrincipal, vec![FX_SKIP]),
         (Mode::EffectsAppliesSkippedCredential, vec![FX_SKIP]),
         (Mode::EffectsAppliesSkippedKey, vec![FX_SKIP]),
-        (Mode::EffectsChangesUnrecorded, dropped.clone()),
+        (
+            Mode::EffectsChangesUnrecorded,
+            vec![FX_KINDS, FX_LATEST, FX_AGAIN, FX_RACE, FX_SKIP],
+        ),
         (
             Mode::EffectsApiKeysOverwrite,
             vec![FX_AGAIN, FX_RACE, FX_LATE],
         ),
-        (Mode::EffectsStateWriteClearsContact, vec![FX_AGAIN]),
-        (Mode::EffectsStopsDeleted, vec![FX_AGAIN]),
-        (Mode::EffectsFirstPerKind, vec![FX_AGAIN, FX_RACE]),
-        (Mode::EffectsLastPerKind, vec![FX_AGAIN]),
+        (
+            Mode::EffectsStateWriteClearsContact,
+            vec![FX_LATEST, FX_AGAIN, FX_SKIP],
+        ),
+        (
+            Mode::EffectsStopsDeleted,
+            vec![FX_LATEST, FX_AGAIN, FX_SKIP],
+        ),
+        (Mode::EffectsFirstPerKind, vec![FX_AGAIN, FX_RACE, FX_SKIP]),
+        (Mode::EffectsLastPerKind, vec![FX_AGAIN, FX_RACE, FX_SKIP]),
         (Mode::EffectsPicksLatestBeforeActor, vec![FX_SKIP]),
+        (
+            Mode::EffectsContactWriteReactivates,
+            vec![FX_LATEST, FX_SKIP],
+        ),
+        (
+            Mode::EffectsApiKeysWriteReactivates,
+            vec![FX_LATEST, FX_SKIP],
+        ),
+        (Mode::EffectsOneApiKeysRevocation, vec![FX_LATEST, FX_SKIP]),
+        (Mode::EffectsPicksLatestDestructive, vec![FX_SKIP]),
+        (Mode::EffectsDropsBehindSkipped, vec![FX_SKIP]),
+        (Mode::EffectsTwoPerKind, vec![FX_AGAIN, FX_RACE]),
     ] {
         assert_eq!(failed_ids(&effects_report(mode)), ids, "{mode:?}");
         application_report(mode).assert_clean();

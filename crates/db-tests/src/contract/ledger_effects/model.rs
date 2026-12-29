@@ -113,7 +113,11 @@ pub(super) async fn read<S: LedgerEffectReadBack>(
     Ok(snapshot)
 }
 
-/// `history`（適用した記録）の後の本人の状態。削除は番号の前後によらず勝つ（ORST-5）。
+/// 契約の規則だけで畳み込む参照の計算（`history` は適用した記録。保存先の書き方は写さない）。
+///
+/// - 削除があれば番号の前後によらず削除済み。無ければ停止・再開の番号が最大の方（ORST-5）。
+/// - API Key の失効は、停止・削除・まとめての失効の番号の最大。再開で消さない。
+/// - 連絡先の変更があれば再確認が要る。
 fn principal_after(history: &[LedgerRecord], id: &PrincipalId) -> LedgerPrincipalEffects {
     use LedgerEntryKind as K;
     let own: Vec<&LedgerRecord> = history
@@ -145,6 +149,35 @@ fn principal_after(history: &[LedgerRecord], id: &PrincipalId) -> LedgerPrincipa
     }
 }
 
+/// 参照の計算と読み返しの一致。削除済みの本人の連絡先の印は、契約の文から決まらないので比べない。
+fn matches_reference(want: LedgerPrincipalEffects, got: LedgerPrincipalEffects) -> bool {
+    want.state == got.state
+        && want.api_keys_revoked_through == got.api_keys_revoked_through
+        && (want.state == LedgerPrincipalState::Deleted
+            || want.contact_needs_reconfirmation == got.contact_needs_reconfirmation)
+}
+
+/// `shown` のうち対象に効く記録の種類の並び（ID は出さない）。
+fn kinds_of(shown: &[LedgerRecord], on: impl Fn(&LedgerTarget) -> bool) -> String {
+    let kinds: Vec<String> = shown
+        .iter()
+        .filter(|r| on(r.target()))
+        .map(|r| {
+            let skipped = if r.kind().accepts_actor(r.actor()) {
+                ""
+            } else {
+                "(skipped)"
+            };
+            format!("{:?}{skipped}", r.kind())
+        })
+        .collect();
+    if kinds.is_empty() {
+        "no record".to_owned()
+    } else {
+        kinds.join(" > ")
+    }
+}
+
 /// 読み返しが `history` の後の状態に合うことを確かめ、読んだ値を返す。
 pub(super) async fn expect<S: LedgerEffectReadBack>(
     store: &S,
@@ -152,14 +185,26 @@ pub(super) async fn expect<S: LedgerEffectReadBack>(
     history: &[LedgerRecord],
     ctx: &str,
 ) -> Result<Snapshot, String> {
+    expect_shown(store, targets, history, history, ctx).await
+}
+
+/// [`expect`] と同じ。失敗の文には、最初に違った対象の `shown` の種類の並びを出す。
+pub(super) async fn expect_shown<S: LedgerEffectReadBack>(
+    store: &S,
+    targets: &Targets,
+    history: &[LedgerRecord],
+    shown: &[LedgerRecord],
+    ctx: &str,
+) -> Result<Snapshot, String> {
     let snapshot = read(store, targets).await?;
-    let principals = targets
+    let principals: Vec<&PrincipalId> = targets
         .principals
         .iter()
         .zip(&snapshot.principals)
-        .filter(|(id, got)| principal_after(history, id) != **got)
-        .count();
-    let credentials = targets
+        .filter(|(id, got)| !matches_reference(principal_after(history, id), **got))
+        .map(|(id, _)| id)
+        .collect();
+    let credentials: Vec<&CredentialId> = targets
         .credentials
         .iter()
         .zip(&snapshot.credentials)
@@ -169,8 +214,9 @@ pub(super) async fn expect<S: LedgerEffectReadBack>(
                 .any(|r| matches!(r.target(), LedgerTarget::Credential(c) if c == *id));
             got.is_some() != revoked
         })
-        .count();
-    let keys = targets
+        .map(|(id, _)| id)
+        .collect();
+    let keys: Vec<&SigningKeyId> = targets
         .keys
         .iter()
         .zip(&snapshot.keys)
@@ -180,13 +226,32 @@ pub(super) async fn expect<S: LedgerEffectReadBack>(
                 .any(|r| matches!(r.target(), LedgerTarget::SigningKey(k) if k == *id));
             got.is_some() != retired
         })
-        .count();
-    if principals + credentials + keys != 0 {
-        return Err(format!(
-            "{ctx}: wrong principals {principals}, credentials {credentials}, keys {keys}"
-        ));
-    }
-    Ok(snapshot)
+        .map(|(id, _)| id)
+        .collect();
+    let first = if let Some(id) = principals.first() {
+        kinds_of(
+            shown,
+            |t| matches!(t, LedgerTarget::Principal(p) if p == *id),
+        )
+    } else if let Some(id) = credentials.first() {
+        kinds_of(
+            shown,
+            |t| matches!(t, LedgerTarget::Credential(c) if c == *id),
+        )
+    } else if let Some(id) = keys.first() {
+        kinds_of(
+            shown,
+            |t| matches!(t, LedgerTarget::SigningKey(k) if k == *id),
+        )
+    } else {
+        return Ok(snapshot);
+    };
+    Err(format!(
+        "{ctx}: wrong principals {}, credentials {}, keys {}; first on {first}",
+        principals.len(),
+        credentials.len(),
+        keys.len()
+    ))
 }
 
 /// 前の読み返しから、状態も時刻も変わらないことを確かめる。

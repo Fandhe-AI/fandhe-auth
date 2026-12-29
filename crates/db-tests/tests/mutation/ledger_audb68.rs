@@ -143,13 +143,6 @@ const FX_RACE: &str = "AUDB-68/concurrent-reapply-keeps-state";
 const FX_LATE: &str = "ORST-5/older-record-arriving-late";
 const FX_SKIP: &str = "ORST-13/skipped-record-keeps-state";
 
-const WRONG_PRINCIPALS: &str = "wrong principals";
-const WRONG_CREDENTIALS: &str = "credentials 1";
-/// 渡し直しのケースは credential の削除と復旧での削除を 2 件ずつ持つ。
-const BOTH_CREDENTIALS: &str = "credentials 4";
-const WRONG_KEYS: &str = "keys 1";
-/// 渡し直しのケースは鍵を 2 本持つ。
-const BOTH_KEYS: &str = "keys 2";
 const CHANGED: &str = "the state or a time changed";
 
 const RECORDS: &str = "records =";
@@ -180,7 +173,7 @@ const NO_RECOVERY_NOTICE: &str = "the recovery recorded no notice";
 const CODES_LEFT: &str = "the recovery codes are not replaced by the new set";
 const OTHER_CHANGED: &str = "another principal was changed";
 
-const ROWS: [Row; 88] = [
+const ROWS: [Row; 94] = [
     row(
         Part::A,
         Table::Tombstone,
@@ -1011,12 +1004,12 @@ const ROWS: [Row; 88] = [
             &[FX_KINDS, FX_LATEST],
         ),
         &[
-            (FX_KINDS, WRONG_PRINCIPALS),
-            (FX_LATEST, WRONG_PRINCIPALS),
-            (FX_AGAIN, WRONG_PRINCIPALS),
-            (FX_RACE, WRONG_PRINCIPALS),
-            (FX_LATE, WRONG_PRINCIPALS),
-            (FX_SKIP, WRONG_PRINCIPALS),
+            (FX_KINDS, "wrong principals 1, credentials 0, keys 0;"),
+            (FX_LATEST, "wrong principals 74, credentials 0, keys 0;"),
+            (FX_AGAIN, "wrong principals 8, credentials 0, keys 0;"),
+            (FX_RACE, "wrong principals 8, credentials 0, keys 0;"),
+            (FX_LATE, "wrong principals 1, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 1, credentials 0, keys 0;"),
         ],
     ),
     row(
@@ -1029,10 +1022,10 @@ const ROWS: [Row; 88] = [
             &[FX_KINDS],
         ),
         &[
-            (FX_KINDS, WRONG_CREDENTIALS),
-            (FX_AGAIN, BOTH_CREDENTIALS),
-            (FX_RACE, BOTH_CREDENTIALS),
-            (FX_SKIP, WRONG_CREDENTIALS),
+            (FX_KINDS, "wrong principals 0, credentials 1, keys 0;"),
+            (FX_AGAIN, "wrong principals 0, credentials 6, keys 0;"),
+            (FX_RACE, "wrong principals 0, credentials 6, keys 0;"),
+            (FX_SKIP, "wrong principals 0, credentials 1, keys 0;"),
         ],
     ),
     row(
@@ -1045,10 +1038,10 @@ const ROWS: [Row; 88] = [
             &[FX_KINDS],
         ),
         &[
-            (FX_KINDS, WRONG_KEYS),
-            (FX_AGAIN, BOTH_KEYS),
-            (FX_RACE, BOTH_KEYS),
-            (FX_SKIP, WRONG_KEYS),
+            (FX_KINDS, "wrong principals 0, credentials 0, keys 1;"),
+            (FX_AGAIN, "wrong principals 0, credentials 0, keys 3;"),
+            (FX_RACE, "wrong principals 0, credentials 0, keys 3;"),
+            (FX_SKIP, "wrong principals 0, credentials 0, keys 1;"),
         ],
     ),
     row(
@@ -1061,12 +1054,12 @@ const ROWS: [Row; 88] = [
             &[FX_KINDS],
         ),
         &[
-            (FX_KINDS, WRONG_PRINCIPALS),
-            (FX_LATEST, WRONG_PRINCIPALS),
-            (FX_AGAIN, WRONG_PRINCIPALS),
-            (FX_RACE, WRONG_PRINCIPALS),
-            (FX_LATE, WRONG_PRINCIPALS),
-            (FX_SKIP, WRONG_PRINCIPALS),
+            (FX_KINDS, "wrong principals 1, credentials 0, keys 0;"),
+            (FX_LATEST, "wrong principals 50, credentials 0, keys 0;"),
+            (FX_AGAIN, "wrong principals 6, credentials 0, keys 0;"),
+            (FX_RACE, "wrong principals 6, credentials 0, keys 0;"),
+            (FX_LATE, "wrong principals 1, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 1, credentials 0, keys 0;"),
         ],
     ),
     row(
@@ -1079,10 +1072,10 @@ const ROWS: [Row; 88] = [
             &[FX_LATEST],
         ),
         &[
-            (FX_LATEST, WRONG_PRINCIPALS),
-            (FX_AGAIN, WRONG_PRINCIPALS),
-            (FX_RACE, WRONG_PRINCIPALS),
-            (FX_SKIP, WRONG_PRINCIPALS),
+            (FX_LATEST, "wrong principals 15, credentials 0, keys 0;"),
+            (FX_AGAIN, "wrong principals 4, credentials 0, keys 0;"),
+            (FX_RACE, "wrong principals 4, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 1, credentials 0, keys 0;"),
         ],
     ),
     row(
@@ -1094,7 +1087,10 @@ const ROWS: [Row; 88] = [
             Shape::RevertsStoppedState,
             &[FX_AGAIN],
         ),
-        &[(FX_AGAIN, CHANGED), (FX_RACE, WRONG_PRINCIPALS)],
+        &[
+            (FX_AGAIN, CHANGED),
+            (FX_RACE, "wrong principals 3, credentials 0, keys 0;"),
+        ],
     ),
     row(
         Part::D,
@@ -1105,7 +1101,7 @@ const ROWS: [Row; 88] = [
             Shape::SplitReadThenWrite,
             &[FX_RACE],
         ),
-        &[(FX_RACE, WRONG_PRINCIPALS)],
+        &[(FX_RACE, "wrong principals 3, credentials 0, keys 0;")],
     ),
     row(
         Part::D,
@@ -1116,7 +1112,11 @@ const ROWS: [Row; 88] = [
             Shape::RevertsStoppedState,
             &[FX_LATEST],
         ),
-        &[(FX_LATEST, WRONG_PRINCIPALS), (FX_AGAIN, WRONG_PRINCIPALS)],
+        &[
+            (FX_LATEST, "wrong principals 18, credentials 0, keys 0;"),
+            (FX_AGAIN, "wrong principals 2, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 2, credentials 0, keys 0;"),
+        ],
     ),
     row(
         Part::D,
@@ -1127,7 +1127,7 @@ const ROWS: [Row; 88] = [
             Shape::RevertsStoppedState,
             &[FX_LATE],
         ),
-        &[(FX_LATE, WRONG_PRINCIPALS)],
+        &[(FX_LATE, "wrong principals 1, credentials 0, keys 0;")],
     ),
     row(
         Part::D,
@@ -1194,10 +1194,11 @@ const ROWS: [Row; 88] = [
             &[FX_KINDS],
         ),
         &[
-            (FX_KINDS, "credentials 2"),
-            (FX_AGAIN, WRONG_PRINCIPALS),
-            (FX_RACE, WRONG_PRINCIPALS),
-            (FX_SKIP, WRONG_CREDENTIALS),
+            (FX_KINDS, "wrong principals 0, credentials 2, keys 0;"),
+            (FX_LATEST, "wrong principals 19, credentials 0, keys 0;"),
+            (FX_AGAIN, "wrong principals 5, credentials 1, keys 1;"),
+            (FX_RACE, "wrong principals 5, credentials 1, keys 1;"),
+            (FX_SKIP, "wrong principals 0, credentials 1, keys 0;"),
         ],
     ),
     row(
@@ -1211,8 +1212,8 @@ const ROWS: [Row; 88] = [
         ),
         &[
             (FX_AGAIN, CHANGED),
-            (FX_RACE, WRONG_PRINCIPALS),
-            (FX_LATE, WRONG_PRINCIPALS),
+            (FX_RACE, "wrong principals 2, credentials 0, keys 0;"),
+            (FX_LATE, "wrong principals 1, credentials 0, keys 0;"),
         ],
     ),
     row(
@@ -1224,7 +1225,11 @@ const ROWS: [Row; 88] = [
             Shape::RewritesWholeRow,
             &[FX_AGAIN],
         ),
-        &[(FX_AGAIN, WRONG_PRINCIPALS)],
+        &[
+            (FX_LATEST, "wrong principals 4, credentials 0, keys 0;"),
+            (FX_AGAIN, "wrong principals 1, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 2, credentials 0, keys 0;"),
+        ],
     ),
     row(
         Part::D,
@@ -1235,7 +1240,11 @@ const ROWS: [Row; 88] = [
             Shape::RevertsStoppedState,
             &[FX_AGAIN],
         ),
-        &[(FX_AGAIN, WRONG_PRINCIPALS)],
+        &[
+            (FX_LATEST, "wrong principals 10, credentials 0, keys 0;"),
+            (FX_AGAIN, "wrong principals 1, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 1, credentials 0, keys 0;"),
+        ],
     ),
     row(
         Part::C,
@@ -1247,8 +1256,9 @@ const ROWS: [Row; 88] = [
             &[FX_AGAIN],
         ),
         &[
-            (FX_AGAIN, "credentials 2, keys 1"),
-            (FX_RACE, "credentials 2, keys 1"),
+            (FX_AGAIN, "wrong principals 0, credentials 4, keys 2;"),
+            (FX_RACE, "wrong principals 0, credentials 4, keys 2;"),
+            (FX_SKIP, "wrong principals 0, credentials 2, keys 0;"),
         ],
     ),
     row(
@@ -1260,7 +1270,11 @@ const ROWS: [Row; 88] = [
             Shape::OmitsRecordSilently,
             &[FX_AGAIN],
         ),
-        &[(FX_AGAIN, "credentials 2, keys 1")],
+        &[
+            (FX_AGAIN, "wrong principals 0, credentials 4, keys 2;"),
+            (FX_RACE, "wrong principals 0, credentials 2, keys 1;"),
+            (FX_SKIP, "wrong principals 0, credentials 4, keys 1;"),
+        ],
     ),
     row(
         Part::E,
@@ -1271,7 +1285,85 @@ const ROWS: [Row; 88] = [
             Shape::SkipsOperationEffect,
             &[FX_SKIP],
         ),
-        &[(FX_SKIP, WRONG_PRINCIPALS)],
+        &[(FX_SKIP, "wrong principals 2, credentials 0, keys 0;")],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsContactWriteReactivates,
+        (
+            "audb68-effects-contact-write-reactivates",
+            Shape::RewritesWholeRow,
+            &[FX_LATEST],
+        ),
+        &[
+            (FX_LATEST, "wrong principals 15, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 2, credentials 0, keys 0;"),
+        ],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsApiKeysWriteReactivates,
+        (
+            "audb68-effects-api-keys-write-reactivates",
+            Shape::RewritesWholeRow,
+            &[FX_LATEST],
+        ),
+        &[
+            (FX_LATEST, "wrong principals 15, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 2, credentials 0, keys 0;"),
+        ],
+    ),
+    row(
+        Part::C,
+        Table::Reapplied,
+        Mode::EffectsOneApiKeysRevocation,
+        (
+            "audb68-effects-one-api-keys-revocation",
+            Shape::OmitsRecordSilently,
+            &[FX_LATEST],
+        ),
+        &[
+            (FX_LATEST, "wrong principals 20, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 4, credentials 0, keys 0;"),
+        ],
+    ),
+    row(
+        Part::E,
+        Table::Reapplied,
+        Mode::EffectsPicksLatestDestructive,
+        (
+            "audb68-effects-picks-latest-destructive",
+            Shape::SkipsOperationEffect,
+            &[FX_SKIP],
+        ),
+        &[(FX_SKIP, "wrong principals 4, credentials 4, keys 1;")],
+    ),
+    row(
+        Part::E,
+        Table::Reapplied,
+        Mode::EffectsDropsBehindSkipped,
+        (
+            "audb68-effects-drops-behind-skipped",
+            Shape::SkipsOperationEffect,
+            &[FX_SKIP],
+        ),
+        &[(FX_SKIP, "wrong principals 20, credentials 4, keys 1;")],
+    ),
+    row(
+        Part::C,
+        Table::Reapplied,
+        Mode::EffectsTwoPerKind,
+        (
+            "audb68-effects-two-per-kind",
+            Shape::OmitsRecordSilently,
+            &[FX_AGAIN],
+        ),
+        &[
+            (FX_AGAIN, "wrong principals 0, credentials 2, keys 1;"),
+            (FX_RACE, "wrong principals 0, credentials 2, keys 1;"),
+        ],
     ),
 ];
 

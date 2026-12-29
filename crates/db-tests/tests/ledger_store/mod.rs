@@ -350,6 +350,18 @@ pub(crate) enum Mode {
     EffectsLastPerKind,
     /// 番号が最大の停止・再開を選んでから actor を見て飛ばし、手前の停止を落とす。
     EffectsPicksLatestBeforeActor,
+    /// 連絡先の変更の書き込みが行全体を上書きし、停止・削除を有効に戻す。
+    EffectsContactWriteReactivates,
+    /// API Key のまとめての失効の書き込みが、同じく停止・削除を有効に戻す。
+    EffectsApiKeysWriteReactivates,
+    /// 1 回の並びで、API Key のまとめての失効を最初の 1 件だけ書く。
+    EffectsOneApiKeysRevocation,
+    /// passkey・鍵・削除だけ、対象の番号が最大の記録を選んでから actor を見て、手前を落とす。
+    EffectsPicksLatestDestructive,
+    /// 飛ばした記録より後ろの記録を、効果を書かずに済みにする。
+    EffectsDropsBehindSkipped,
+    /// 1 回の並びで、資格情報・鍵の記録を種類ごとに 2 つの対象までしか書かない。
+    EffectsTwoPerKind,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1064,6 +1076,7 @@ impl LedgerApplicationStore for Fake {
                 batch.records(),
                 record,
                 fresh,
+                halted,
                 &read_done,
             );
             if self.0 == Mode::ReapplyReadsBeforeWriting && !fresh {

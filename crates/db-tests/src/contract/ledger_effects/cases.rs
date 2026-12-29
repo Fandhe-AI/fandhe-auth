@@ -1,6 +1,7 @@
 //! 状態を見るケースの本体（表は親の module）。どのケースも残りを再適用してから始める。
 
-use super::model::{expect, expect_same, seed};
+use super::combos::{principal_sequences, same_target_pairs};
+use super::model::{expect, expect_same, expect_shown, seed};
 use super::{LedgerEffectReadBack, LedgerEffectSeed};
 use crate::contract::join_all;
 use crate::contract::ledger_application::mark::drain;
@@ -77,7 +78,7 @@ pub(super) fn applies_each_kind<
     })
 }
 
-/// ORST-5: 1 回の並びの中で状態が行き来しても、最後の番号の記録に合う。削除は戻らない。
+/// ORST-5: 本人に効く種類の組み合わせを、1 回の並びでも分けた並びでも、参照の計算の状態にする。
 pub(super) fn follows_latest_state<
     S: TombstoneLedger + LedgerApplicationStore + LedgerEffectSeed + LedgerEffectReadBack,
 >(
@@ -85,26 +86,33 @@ pub(super) fn follows_latest_state<
 ) -> CaseFuture<'_> {
     Box::pin(async move {
         let base = drain(store).await?;
-        let tag = tag("fx-latest", base);
-        let p = |name: &str| principal(&tag, name);
-        let changes = [
-            LedgerChange::principal_suspension(p("stop-resume")?),
-            LedgerChange::principal_reactivation(p("stop-resume")?),
-            LedgerChange::principal_reactivation(p("resume-stop")?),
-            LedgerChange::principal_suspension(p("resume-stop")?),
-            LedgerChange::principal_suspension(p("stop-resume-stop")?),
-            LedgerChange::principal_reactivation(p("stop-resume-stop")?),
-            LedgerChange::principal_suspension(p("stop-resume-stop")?),
-            LedgerChange::principal_suspension(p("stop-delete")?),
-            LedgerChange::principal_deletion(p("stop-delete")?),
-            LedgerChange::principal_deletion(p("delete-resume")?),
-            LedgerChange::principal_reactivation(p("delete-resume")?),
-        ];
-        let targets = seed(store, &tag, &changes).await?;
+        let changes = principal_sequences(&tag("fx-latest", base))?.concat();
+        let targets = seed(store, &tag("fx-latest", base), &changes).await?;
         let records = appended(store, base, &changes).await?;
         let report = reapply(store, base, &records, "one batch").await?;
         expect_no_skip(&report, "one batch")?;
         expect(store, &targets, &records, "one batch").await?;
+
+        // 本人ごとの n 件目をまとめて 1 回の並びにし、前の並びで書いた状態に重ねる。
+        let base = drain(store).await?;
+        let tag = tag("fx-steps", base);
+        let sequences = principal_sequences(&tag)?;
+        let targets = seed(store, &tag, &sequences.concat()).await?;
+        let longest = sequences.iter().map(Vec::len).max().unwrap_or(0);
+        let mut history = Vec::new();
+        for step in 0..longest {
+            let changes: Vec<LedgerChange> = sequences
+                .iter()
+                .filter_map(|s| s.get(step).cloned())
+                .collect();
+            let after = applied(store).await?;
+            let records = appended(store, after, &changes).await?;
+            let ctx = format!("batch {} of {longest}", step + 1);
+            let report = reapply(store, after, &records, &ctx).await?;
+            expect_no_skip(&report, &ctx)?;
+            history.extend(records);
+            expect(store, &targets, &history, &ctx).await?;
+        }
         Ok(())
     })
 }
@@ -112,7 +120,7 @@ pub(super) fn follows_latest_state<
 /// 渡し直しのケースの変更と、古い前半の件数。
 ///
 /// - 同じ credential（削除と復旧での削除の種類ごと）と鍵を前半と後半に置き、時刻の書き直しを前半の渡し直しで見る。
-/// - 各種類に別の対象をもう 1 つ置き、種類ごとに 1 件だけを書く形を落とす。
+/// - 各種類に対象を 3 つ置き、種類ごとに 1 件や 2 件だけを書く形を落とす。
 /// - 同じ本人に効果を重ね、番号の戻り・印の消去・削除の取り消しを落とす（ORST-4・ORST-5）。
 fn repeated_changes(tag: &str) -> Result<(Vec<LedgerChange>, usize), String> {
     let p = |name: &str| principal(tag, name);
@@ -149,6 +157,9 @@ fn repeated_changes(tag: &str) -> Result<(Vec<LedgerChange>, usize), String> {
         LedgerChange::credential_removal(credential("c2")?),
         LedgerChange::recovery_credential_removal(credential("r2")?),
         LedgerChange::signing_key_retirement(key("k2")?),
+        LedgerChange::credential_removal(credential("c3")?),
+        LedgerChange::recovery_credential_removal(credential("r3")?),
+        LedgerChange::signing_key_retirement(key("k3")?),
     ]);
     Ok((changes, head))
 }
@@ -334,51 +345,112 @@ pub(super) fn skipped_keeps_state<
             (Some(LedgerActor::AutomaticMark), "automatic mark"),
             (Some(LedgerActor::AutomaticRecord), "automatic record"),
         ] {
-            n += 1;
-            skipped_behind_stop(store, n, actor, actor_name).await?;
+            for skipped_first in [false, true] {
+                n += 1;
+                beside_skipped(store, n, actor.clone(), actor_name, skipped_first).await?;
+            }
         }
         Ok(())
     })
 }
 
-/// 同じ並びで同じ本人の後ろの再開を飛ばしても、手前の停止は適用される。
-async fn skipped_behind_stop<
+/// 同じ対象の人の記録と飛ばす記録の全部の組を 1 回の並びにし、人の記録の効果が残ることを見る。
+///
+/// - 飛ばす記録が後ろ: 人の記録はその場で適用される。
+/// - 飛ばす記録が手前: 後ろをその場で適用するかは問わない。人の記録だけを渡し直した後に効果があること。
+async fn beside_skipped<
     S: TombstoneLedger + LedgerApplicationStore + LedgerEffectSeed + LedgerEffectReadBack,
 >(
     store: &S,
     n: usize,
     actor: Option<LedgerActor>,
     actor_name: &str,
+    skipped_first: bool,
 ) -> Result<(), String> {
     let base = drain(store).await?;
     let tag = format!("{}-{n}", tag("fx-skip", base));
-    let id = principal(&tag, "stop-then-skipped")?;
-    let changes = [
-        LedgerChange::principal_suspension(id.clone()),
-        LedgerChange::principal_reactivation(id),
-    ];
-    let ctx = format!("stop then {actor_name} reactivation");
+    let (people, others): (Vec<LedgerChange>, Vec<LedgerChange>) =
+        same_target_pairs(&tag)?.into_iter().unzip();
+    let pairs = people.len();
+    let order = if skipped_first { "before" } else { "after" };
+    let ctx = format!("{actor_name} records {order} person records");
+    let changes = if skipped_first {
+        [others, people].concat()
+    } else {
+        [people, others].concat()
+    };
     let targets = seed(store, &tag, &changes).await?;
     let records = appended(store, base, &changes).await?;
-    let [stop, resume] = &records[..] else {
-        return Err("the appended records were not read back".to_owned());
+    let skipped = if skipped_first {
+        0..pairs
+    } else {
+        pairs..pairs * 2
     };
-    let substituted = LedgerRecord::new(
-        resume.seq(),
-        LedgerChange::principal_reactivation(principal(&tag, "stop-then-skipped")?),
-        actor,
-        resume.at_ms(),
-        resume.writer(),
-    );
-    let report = reapply(store, base, &[stop.clone(), substituted], &ctx).await?;
-    if !report.skipped_without_actor().contains(&resume.seq())
-        || report.halted_at_skipped() != Some(resume.seq())
-    {
+    let batch: Vec<LedgerRecord> = records
+        .iter()
+        .zip(&changes)
+        .enumerate()
+        .map(|(at, (r, change))| {
+            if skipped.contains(&at) {
+                let actor = actor.clone();
+                LedgerRecord::new(r.seq(), change.clone(), actor, r.at_ms(), r.writer())
+            } else {
+                r.clone()
+            }
+        })
+        .collect();
+    let person: Vec<LedgerRecord> = batch
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| !skipped.contains(at))
+        .map(|(_, r)| r.clone())
+        .collect();
+    let mut report = reapply(store, base, &batch, &ctx).await?;
+    let first_skipped = records.get(skipped.start).map(LedgerRecord::seq);
+    let all_reported = records.get(skipped).is_some_and(|s| {
+        s.iter()
+            .all(|r| report.skipped_without_actor().contains(&r.seq()))
+    });
+    if !all_reported || report.halted_at_skipped() != first_skipped {
         return Err(format!("{ctx}: the record was not skipped"));
     }
-    expect(store, &targets, std::slice::from_ref(stop), &ctx).await?;
+    if skipped_first {
+        report = reapply(store, base, &person, &ctx).await?;
+        if !report.skipped_without_actor().is_empty() {
+            return Err(format!("{ctx}: a person record was skipped"));
+        }
+    }
+    expect_shown(store, &targets, &person, &batch, &ctx).await?;
+    expect_connections(&report, &batch, &ctx)?;
     let report = reapply(store, base, &records, &ctx).await?;
     expect_no_skip(&report, &ctx)?;
     expect(store, &targets, &records, &format!("{ctx}, applied")).await?;
+    Ok(())
+}
+
+/// 接続は読み返しの口が無いので、人の記録の状態が 2 つの一覧に出ることで見る。
+fn expect_connections(
+    report: &LedgerReapplyReport,
+    batch: &[LedgerRecord],
+    ctx: &str,
+) -> Result<(), String> {
+    for person in batch.iter().filter(|r| r.kind().accepts_actor(r.actor())) {
+        let LedgerTarget::Connection(id) = person.target() else {
+            continue;
+        };
+        let disabled = person.kind() == LedgerEntryKind::ConnectionDisable;
+        if report.connections_to_disable().contains(id) != disabled
+            || report.connections_to_reenable().contains(id) == disabled
+        {
+            let other = batch
+                .iter()
+                .find(|r| r.seq() != person.seq() && r.target() == person.target());
+            return Err(format!(
+                "{ctx}: the connection list does not follow {:?} beside skipped {:?}",
+                person.kind(),
+                other.map(LedgerRecord::kind)
+            ));
+        }
+    }
     Ok(())
 }

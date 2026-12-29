@@ -9,6 +9,7 @@
 //! 合格は AUDB-68・ORST-5 の確定にならない（ACPT-7）。ID・名前は仮称で人の確認待ち。
 
 mod cases;
+mod combos;
 mod model;
 
 use crate::runner::Case;

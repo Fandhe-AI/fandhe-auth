@@ -35,6 +35,8 @@ pub(crate) struct Effects {
     principals: BTreeMap<Vec<u8>, Principal>,
     credentials: BTreeMap<Vec<u8>, Option<i64>>,
     keys: BTreeMap<String, Option<i64>>,
+    /// 効果を書かずに済みにした番号（壊した形だけが使う）。
+    lost: BTreeSet<i64>,
 }
 
 fn drops(mode: Mode, target: &LedgerTarget) -> bool {
@@ -97,7 +99,12 @@ fn write(state: &mut State, mode: Mode, record: &LedgerRecord, fresh: bool, race
                     entry.state = LedgerPrincipalState::Deleted;
                     entry.state_seq = entry.state_seq.max(seq);
                 }
-                K::ContactChange => entry.contact = true,
+                K::ContactChange => {
+                    entry.contact = true;
+                    if mode == Mode::EffectsContactWriteReactivates {
+                        entry.state = LedgerPrincipalState::Active;
+                    }
+                }
                 _ => {}
             }
             let revokes = match record.kind() {
@@ -105,6 +112,11 @@ fn write(state: &mut State, mode: Mode, record: &LedgerRecord, fresh: bool, race
                 K::PrincipalSuspension | K::PrincipalDeletion => mode != Mode::EffectsNoApiKeys,
                 _ => false,
             };
+            if mode == Mode::EffectsApiKeysWriteReactivates
+                && record.kind() == K::PrincipalApiKeysRevocation
+            {
+                entry.state = LedgerPrincipalState::Active;
+            }
             if revokes {
                 entry.api_keys = if mode == Mode::EffectsApiKeysOverwrite {
                     seq
@@ -152,6 +164,28 @@ fn drops_in_batch(mode: Mode, batch: &[LedgerRecord], record: &LedgerRecord) -> 
         Mode::EffectsPicksLatestBeforeActor => {
             state(record) && others(true).any(|r| state(r) && r.target() == record.target())
         }
+        Mode::EffectsTwoPerKind => {
+            let mut earlier: Vec<&LedgerTarget> = Vec::new();
+            for r in others(false).filter(|r| same_kind(r)) {
+                if r.target() != record.target() && !earlier.contains(&r.target()) {
+                    earlier.push(r.target());
+                }
+            }
+            per_kind && earlier.len() >= 2
+        }
+        Mode::EffectsOneApiKeysRevocation => {
+            record.kind() == K::PrincipalApiKeysRevocation && others(false).any(|r| same_kind(&r))
+        }
+        Mode::EffectsPicksLatestDestructive => others(true).any(|r| {
+            r.target() == record.target()
+                && matches!(
+                    r.kind(),
+                    K::CredentialRemoval
+                        | K::RecoveryCredentialRemoval
+                        | K::SigningKeyRetirement
+                        | K::PrincipalDeletion
+                )
+        }),
         _ => false,
     }
 }
@@ -163,8 +197,14 @@ pub(super) fn apply(
     batch: &[LedgerRecord],
     record: &LedgerRecord,
     fresh: bool,
+    halted: bool,
     read_done: &BTreeSet<i64>,
 ) {
+    let seq = record.seq().get();
+    if mode == Mode::EffectsDropsBehindSkipped && (halted || state.effects.lost.contains(&seq)) {
+        state.effects.lost.insert(seq);
+        return;
+    }
     // 失効の番号は残し、状態の書き込みだけを落とす形。
     let state_only = mode == Mode::EffectsPicksLatestBeforeActor;
     if drops(mode, record.target()) || (!state_only && drops_in_batch(mode, batch, record)) {

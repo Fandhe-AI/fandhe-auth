@@ -11,7 +11,7 @@
 | 変異の表と試験 | `crates/db-tests/tests/mutation/ledger_audb68.rs` |
 | 追記の側の陰性対照 | `crates/core/src/ledger_append_tests.rs` とその子の module |
 
-## `AUDB-68` との対応（枠に登録した 38 件。#8176 で 67 件、#8189 で 82 件、その監査の指摘の直しで 88 件）
+## `AUDB-68` との対応（枠に登録した 38 件。#8176 で 67 件、#8189 で 82 件、1 回目の監査の指摘の直しで 88 件、2 回目で 94 件）
 
 「番号」は、記録を添えた操作と適用済みの番号（`AUDB-68` の前提の適用済みの番号の記録）。狙い以外に落ちるケースと理由の語は表の試験が持ち、不合格の集合が完全に一致することを見る。
 
@@ -69,24 +69,45 @@
 |---|---|---|
 | `drop-principal`・`no-api-keys` | 番号だけを進めて本人の効果を落とす・停止と削除が API Key の失効を残さない | K L A R O S |
 | `drop-credential`・`drop-key` | 番号だけを進めて資格情報・鍵の効果を落とす | K A R S |
-| `changes-unrecorded` | 記録の無い対象まで変える | K A R S |
+| `changes-unrecorded` | 記録の無い対象まで変える | K L A R S |
 | `api-keys-follow-latest` | 再開が API Key の失効を消す | L A R S |
 | `rewrites-state` | 適用済みの停止・再開を書き直す | A R |
 | `stale-state-write` | 同時の呼び出しが先に適用した状態を、番号を比べずに書く | R |
-| `reactivates-deleted` | 削除の後の再開で戻る | L A |
+| `reactivates-deleted` | 削除の後の再開で戻る | L A S |
 | `older-stop-wins` | 後から届いた古い停止で戻る | O |
 | `rewrites-credential-time`・`rewrites-key-time` | 失効・退役の時刻を書き直す | A R |
 | `applies-skipped-principal`・`-credential`・`-key` | 飛ばしたと報告しながら適用する | S |
 | `api-keys-overwrite` | API Key の失効の番号を最大を取らずに上書きする | A R O |
-| `state-write-clears-contact` | 停止・再開の書き込みが連絡先の再確認の印を消す | A |
-| `stops-deleted` | 削除の後の停止で停止中に変える | A |
-| `first-per-kind` | 1 回の並びで資格情報・鍵を種類ごとに最初の 1 件だけ書く | A R |
-| `last-per-kind` | 同じく最後の 1 件だけ書く | A |
+| `state-write-clears-contact` | 停止・再開の書き込みが連絡先の再確認の印を消す | L A S |
+| `stops-deleted` | 削除の後の停止で停止中に変える | L A S |
+| `first-per-kind` | 1 回の並びで資格情報・鍵を種類ごとに最初の 1 件だけ書く | A R S |
+| `last-per-kind` | 同じく最後の 1 件だけ書く | A R S |
 | `picks-latest-before-actor` | 番号が最大の停止・再開を選んでから actor を見て飛ばし、手前の停止を落とす | S |
+| `contact-write-reactivates` | 連絡先の変更の書き込みが停止・削除を有効に戻す | L S |
+| `api-keys-write-reactivates` | API Key のまとめての失効の書き込みが停止・削除を有効に戻す | L S |
+| `one-api-keys-revocation` | 1 回の並びで API Key のまとめての失効を 1 件だけ書く | L S |
+| `picks-latest-destructive` | passkey・鍵・削除だけ、番号が最大の記録を選んでから actor を見る | S |
+| `drops-behind-skipped` | 飛ばした記録より後ろの記録を、効果を書かずに済みにする | S |
+| `two-per-kind` | 1 回の並びで資格情報・鍵を種類ごとに 2 つの対象までしか書かない | A R |
 
-下の 6 行は監査の指摘（中 3 件）の直しで足した。期待を足す前の表には、6 形とも合格した。
+上の表の末尾 12 行のうち、前の 6 行は 1 回目の監査、後ろの 6 行は 2 回目の監査の指摘の直しで足した。期待を足す前の表には、どの形も合格した（`two-per-kind` は渡し直しの並びに 3 つ目の対象を足す前）。変異の理由の語は、件数まで固定した。
 
-`ledger_fake.rs` は、同じ 21 の形が `ledger_application` と `ledger_raw_records` には合格することも固定する。
+### 組み合わせの作り方と、期待に入れていない組（2 回目の直し。`ledger_effects/combos.rs`）
+
+- L: 本人に効く 5 種類（停止・再開・削除・API Key のまとめての失効・連絡先の変更）の順序つきの 2 つ組の全部と、停止・削除で始まる 3 つ組の全部を、本人を分けて 1 回の並びと 3 回に分けた並びで適用する。期待は適用した記録の畳み込み（`model.rs` の `principal_after`）。
+- S: 同じ対象に効く人の記録と飛ばす記録の組の全部（本人 25・資格情報 4・鍵 1・接続 4）× actor 3 種 × 前後の 2 向き。飛ばす記録が手前の向きは、人の記録だけを渡し直してから見る（手前を抜いた並びで、呼び出し元の通常の使い方ではない）。
+
+期待に入れていない組:
+
+- 失効・退役の時刻が記録の時刻と等しいか、2 件目の記録でどちらの時刻にするか（#8252）。
+- 削除済みの本人の連絡先の再確認の印（削除の後の連絡先の変更、連絡先の変更の後の削除）。契約の文から決まらない。
+- 手前の記録を飛ばしたとき、後ろの人の記録を最初の呼び出しで適用するか、後で適用するか（どちらも通る）。
+- 再開で始まる・API Key の失効で始まる・連絡先の変更で始まる 3 つ組と、同じ対象の 3 件以上に飛ばす記録が混じる組。
+- セッション・refresh の失効（#7896）と、対象の ID の型が無い 4 種類（#1583）。
+
+削除の後の停止・API Key の失効で失効の番号が進む期待は、`reapply_ledger_records` と読み返しの説明の文から出している。この文を契約に残すかは #8252 の問いのまま。
+
+`ledger_fake.rs` は、同じ 27 の形が `ledger_application` と `ledger_raw_records` には合格することも固定する。
 招待の表 `contract::ledger_invitations` の壊した形（停止で残す・最終の状態だけを見て残す・古い停止で残す・削除で残す・渡し直しで新しい招待まで消す・停止では残し再開の適用で使えなくする）は `ledger_fake.rs` の `life10_broken_forms_fail_the_aimed_invitation_cases` が見る。`Mode` でなく別の包みの型なので、枠には登録しない。最後の形は、停止だけを渡すケース（`LIFE-10/reapply-stop-then-resume-later`）を足す前の表には合格した。
 
 PostgreSQL の参照実装を一時的に壊して流した結果（手元の Docker。コミットしていない）:
@@ -230,3 +251,5 @@ PostgreSQL の参照実装を一時的に壊して流した結果（手元の Do
 追記（#8189。上の文は記録した時点のもの）: `main`（`380279fd3`。#8176 の表を含む）を取り込んだ後、`make lint`・`make test`・`make check` と、`ledger_contract_pg`・`ledger_application_pg`・`invitation_contract_pg`・`ledger_backed_ops_pg`（`-- --ignored`）を流して失敗 0。変異の登録は 82 件。
 
 追記（#8189 の監査の指摘の直し。上の文は記録した時点のもの）: 状態の表は 6 件のまま、招待の表は 5 件、変異の登録は 88 件。足した期待は、偽の実装と PostgreSQL の参照実装（壊していない形）で流した。参照実装を壊して落ちることは確かめていない。
+
+追記（2 回目の監査の指摘の直し。上の文は記録した時点のもの）: 状態の表は 6 件・招待の表は 5 件のまま、変異の登録は 94 件。足した期待は、偽の実装と PostgreSQL の参照実装（壊していない形）で流した。参照実装を壊して落ちるかは確かめていない（#8252）。
