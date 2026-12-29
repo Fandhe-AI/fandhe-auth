@@ -63,7 +63,7 @@
 | 部分 | 壊した形 | 常設の陰性対照 |
 |---|---|---|
 | (a) | 採番と追記の分割・直前の記録の書き換え・番号の減少・書き手ごとの止まり | `ledger_race_fake.rs`（`splitting_the_sequence_from_the_append_fails`・`rewriting_the_previous_record_fails`・`a_decreasing_sequence_fails`・`blocks_per_writer_fail_only_across_processes`。ケース表でなく `judge_ledger_race` で見る） |
-| (b) | 追記の失敗を無視して更新・DB を先に更新・特定の拒否や待ちを追記済みと読む | `ledger_first_tests.rs` の `orst9_broken_orders_are_detected`・`orst9_a_rejection_read_as_appended_is_detected`、`ledger_pending_tests.rs` の `orst9_updates_before_the_reply_are_detected` |
+| (b) | 追記の失敗を無視して更新・DB を先に更新（追記が失敗しても更新してから失敗を返す形を含む）・特定の拒否や待ちを追記済みと読む | `ledger_first_tests.rs` の `orst9_broken_orders_are_detected`・`orst9_a_rejection_read_as_appended_is_detected`、`ledger_pending_tests.rs` の `orst9_updates_before_the_reply_are_detected` |
 | (b) | 判定の中で失効の操作を呼んで結果を捨てる | `orst9_a_revocation_inside_the_judge_is_detected`（この段で追加） |
 | (c) | 更新の失敗を追記の失敗（`Ledger`）として返す | `orst10_broken_outcomes_are_detected` の `mislabeling_failure`（この段で追加） |
 | (e) | 複数件の変更を 1 件ずつ組み立てて追記する | `audb68_appending_one_by_one_is_detected`（この段で追加。判定は本番の試験と共有） |
@@ -79,7 +79,7 @@
 
 ## PostgreSQL の参照実装で壊した形との対応
 
-`task-617-ledger-raw.md` の「参照実装で壊して確かめたこと」の再適用の actor の判定は `audb68-applies-automatic`・`-raw`、NULL の actor の写しは `audb68-fills-actor`、「5/8」「6/8」の節の適用済みの判定は `audb68-reapplies-applied` に当たる。実際の DB の変異の全数の検知は `TASK-627`（#3254）。
+`task-617-ledger-raw.md` の「参照実装で壊して確かめたこと」の再適用の actor の判定は `audb68-applies-automatic`・`-raw`、NULL の actor の写しは `audb68-fills-actor`、「6/8」の節の適用済みの判定は `audb68-reapplies-applied` に当たる。実際の DB の変異の全数の検知は `TASK-627`（#3254）。
 
 ## 今のケースで検知できない形
 

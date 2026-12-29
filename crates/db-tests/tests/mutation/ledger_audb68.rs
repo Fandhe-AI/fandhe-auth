@@ -646,6 +646,16 @@ fn every_audb68_case_and_part_has_a_ledger_mutant() {
     let parts: BTreeSet<Part> = ROWS.iter().map(|case| case.part).collect();
     let all = [Part::A, Part::C, Part::D, Part::E, Part::Applied];
     assert_eq!(parts, BTreeSet::from(all));
+    // 狙いのケースは、期待する不合格の中にある。
+    for case in &ROWS {
+        let expected: Vec<&str> = case.expected.iter().map(|(id, _)| *id).collect();
+        let targets = case.mutant.targets;
+        assert!(
+            targets.iter().all(|t| expected.contains(t)),
+            "{}",
+            case.mutant.id
+        );
+    }
     let ids: BTreeSet<&str> = ROWS.iter().map(|case| case.mutant.id).collect();
     assert_eq!(ids.len(), ROWS.len(), "duplicate mutant id");
 }
