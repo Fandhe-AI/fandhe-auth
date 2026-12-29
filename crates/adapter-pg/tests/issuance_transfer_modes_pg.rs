@@ -90,7 +90,7 @@ async fn exchange_one(pool: &PgPool, n: u32) {
     )
     .expect("grant");
     PgSessionStore::new(pool.clone())
-        .seed_session(&session, NOW_MS - 1_000, NOW_MS - 1_000, NOW_MS + 3_600_000)
+        .seed_standard_session(&session, NOW_MS - 1_000, NOW_MS - 1_000, NOW_MS + 3_600_000)
         .await
         .expect("seed session");
     let new = NewAuthCode::new(

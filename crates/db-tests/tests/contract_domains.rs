@@ -1526,6 +1526,13 @@ fn auth_code_table_has_three_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn auth_code_session_scope_table_has_two_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::auth_code::session_scope_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
 fn auth_code_session_validity_table_has_two_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。止める口が到達しなくてもハングしない。
     let (report, calls) = run(contract::auth_code::session_validity_cases());

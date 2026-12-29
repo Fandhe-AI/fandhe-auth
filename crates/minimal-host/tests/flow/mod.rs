@@ -211,9 +211,10 @@ pub fn flow_with_gate(
     gate: &OnceGate,
     invite_expires_at_ms: i64,
 ) -> Result<Trace, Stop> {
-    let host = host.accept().map_err(Stop::Accept)?;
+    let flow = host.accept().map_err(Stop::Accept)?;
+    let host: &MinimalHost = &flow;
     let ports = host.ports();
-    let now_ms = ports.clock().now_ms();
+    let now_ms = ports.clock().now();
 
     let actor = ActorId::new("admin").unwrap();
     let resource = ResourceId::new("invitation").unwrap();
@@ -267,7 +268,7 @@ pub fn flow_with_gate(
         FAR,
         fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
         // 行を作る直前に時計の口から取り直す（作成時刻を使い回さない）。
-        ports.clock().now_ms(),
+        ports.clock().now(),
     )
     .expect("row");
     run(host

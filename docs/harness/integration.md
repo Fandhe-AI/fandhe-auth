@@ -60,7 +60,10 @@ Host の起動（`TASK-716`・#7886）は次の順で組む。
 3. `HostComponent::new(host)` を作り、`Box` に入れる前に `handle()` で `HostHandle` を取る。
 4. `Harness::start` で起動する。
 
-試験は `handle.with(|h| ..)` で起動中の組込み先を呼ぶ。起動前と停止後は `None`。`f` の中で同じハンドルは触らない。
+試験は `handle.with(|h| ..)` で起動中の組込み先を呼ぶ。起動前と停止の開始後は `None`。`handle.accept()` は受付の値を返し、
+手放すまで停止は進行中に数える。停止は `HostComponent::with_stop_limit` の上限まで待つ（指定が無ければ待たない）。
+時間切れは `StopFailed`。もう一度停止できるのは `Component::stop` を直接呼ぶ場合だけで、
+`Harness::start` で起動した場合は停止し直せない（`RunningHarness::stop` はハーネスを消費し、Host が失敗しても残りの停止へ進む）。`f` の中で同じ組込み先は停止しない（自分を待つ。#8208、[t716-drain-stop.md](../records/t716-drain-stop.md)）。
 再起動はできず、停止すると保存先の値は捨てる（メモリの保存先は状態も消える）。`started real` は「stub の構成要素ではない」の意味で、
 本番の組込み先を動かした意味ではない。結果は〔仮想〕〔モック〕で、確定に数えない（`ACPT-7`）。
 
@@ -82,11 +85,17 @@ DB の遮断を Host に効かせるときは、転送器 `DbFaultProxy` を挟�
 2. `deferred` の中では `proxy.proxied_endpoint()` の接続情報で組み立てる。検証用には転送器を通らない直結のプールを別に作る。
 3. `block`・`release_block` と重なる操作は流さない（`ORST-17`）。時間切れ・転送の失敗は比較不能とし、本体の拒否に数えない。
 
+時計のずれを Host に効かせるときは `HostClock` を通す（#7887。例は `it-harness` の `tests/host_clock.rs`）。
+
+1. `ClockSkewInjector` を作り、`HostClock::new(injector.clock())` の `port()` を `HostPorts::new` に渡す。
+2. 判定は `HostClock::judge` を通して呼ぶ。`Err` は時刻を読めなかった比較不能で、合格にも拒否にも数えない。その Host は使い続けない。
+3. `ClockSkewInjector::finish` で記録を確定する。
+
 停止と再起動の試験だけは、`minimal-host` を子プロセスで動かす（#7890。`crates/adapter-pg/tests/common/minimal_host_proc.rs`。例は `tests/minimal_host_restart_pg.rs`）。
 
 1. 呼び出す試験のバイナリに、子の入口を `#[test] #[ignore]` で置き、`run_db_child`（DB なしは `run_memory_child`）を呼ぶ。
-2. 親は `HostProc::start_db`（`start_memory`）で起動し、`call` で決まった操作を送る。応答が `None` は比較不能で、拒否に数えない。
-3. 停止は `Op::HostStop` と `finish`（stdin を閉じて終了を待つ）。途中で止めるときは `HostProc::handle` の `sigterm`・`sigkill`。
+2. 親は `HostProc::start_db`（`start_memory`）で起動する。`send` は番号を振って返し、`recv_for(番号)` で応答を取る（`call` は両方）。子は行の順に受け付けて並行に処理する。応答が `None` は比較不能で、拒否に数えない。
+3. 停止は `Op::stop()`（上限つきで進行中を待ち、`ok` の前にプールを閉じる。待ち切れなければ `timed-out`）と `finish`（stdin を閉じて終了を待つ。打ち切った子は非 0）。打ち切った操作は反映されたか不明。途中で止めるときは `HostProc::handle` の `sigterm`・`sigkill`。行の形は `common/minimal_host_wire.rs`、待つ停止の例は `tests/minimal_host_drain_pg.rs`。
 4. 起動し直すときは、子の接続が `pg_stat_activity` から消えてから、同じ接続情報で `start_db` を呼ぶ。
 
 ## DB の接続情報の受け方

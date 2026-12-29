@@ -120,7 +120,7 @@ impl SessionExpirySeed for AuthCodeWrap {
         expires_at_ms: i64,
     ) -> Result<(), StoreError> {
         self.sessions
-            .seed_session(id, created_at_ms, auth_time_ms, expires_at_ms)
+            .seed_standard_session(id, created_at_ms, auth_time_ms, expires_at_ms)
             .await
     }
 }

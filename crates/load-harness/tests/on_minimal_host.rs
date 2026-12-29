@@ -47,7 +47,7 @@ fn start() -> (HostHandle, RunningHarness, SessionCall) {
     let handle = component.handle();
     let running = Harness::start(HarnessConfig::new().with(Box::new(component))).unwrap();
     let call = handle
-        .with(MinimalHost::prepare_session_call)
+        .with(|h| h.prepare_session_call())
         .expect("host is running")
         .unwrap();
     (handle, running, call)

@@ -442,7 +442,7 @@ impl SessionStoreSeed {
     }
     async fn seed(&self, id: &SessionId) -> Result<(), fandhe_auth_core::db_contract::StoreError> {
         self.0
-            .seed_session(id, NOW - 1_000, NOW - 1_000, SESSION_EXPIRES)
+            .seed_standard_session(id, NOW - 1_000, NOW - 1_000, SESSION_EXPIRES)
             .await
     }
 }

@@ -4,31 +4,22 @@
 //! - 途中で止める位置は、親が表のロックを持って決める。本番の経路に切り替えの口を作らない（`DPOL-30`〜`DPOL-32`）。
 //! - DB を使う試験は `#[ignore]`（`make it-db`）。メモリ版の試験は Docker なしで流れる。
 //! - 値は実行時に作り、失敗の表示に値・接続情報を出さない（`SECR-23`）。
-//! - 範囲外: 本物の `SIGTERM` の受け取り・HTTP の受付・進行中の流れを待つ停止。
+//! - 範囲外: 本物の `SIGTERM` の受け取り・HTTP の受付。進行中の流れを待つ停止は `minimal_host_drain_pg.rs`。
 //!   結果は〔仮想〕〔モック〕で、`LIB-4`〜`LIB-7`・`AVLB-33` の確定に数えない（`ACPT-7`）。
 #![cfg(unix)]
 
 mod common;
 
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 use common::issuance_stop_run::StopSignal;
-use common::minimal_host_proc::{
-    CHILD_APP, HostProc, Op, REQ, Reply, WAIT, run_db_child, run_memory_child,
-};
-use common::outbox_proc::{connect_options, hex};
-use common::rand_secret;
+use common::minimal_host_db::{Db, Value, assert_clean_exit};
+use common::minimal_host_proc::{HostProc, WAIT, run_db_child, run_memory_child};
+use common::minimal_host_wire::{Op, REQ, Reply, parse_request};
+use common::outbox_proc::hex;
+use fandhe_auth_it_harness::UtcTimestamp;
 use fandhe_auth_it_harness::fault::FaultTimeline;
-use fandhe_auth_it_harness::{
-    Database, DatabaseConfig, DatabaseEndpoint, Harness, HarnessConfig, RunningHarness,
-    UtcTimestamp,
-};
-use fandhe_auth_secret::SecretString;
-use sqlx::PgPool;
-use sqlx::postgres::PgPoolOptions;
-use tokio::runtime::Runtime;
 
-const NOW: i64 = 1_000;
 const DB_CHILD: &str = "minimal_host_db_child";
 const MEMORY_CHILD: &str = "minimal_host_memory_child";
 
@@ -46,87 +37,60 @@ fn minimal_host_memory_child() {
     run_memory_child(MEMORY_CHILD);
 }
 
-/// 試験の 1 回分の秘密値（セッション値か保留の鍵）。
-struct Value(SecretString);
-
-impl Value {
-    fn new() -> Self {
-        Self(SecretString::new(rand_secret()))
-    }
-
-    fn secret(&self) -> SecretString {
-        self.0.clone()
-    }
-
-    fn insert(&self) -> Op {
-        let value = self.secret();
-        Op::SessionInsert { value, now_ms: NOW }
-    }
-
-    fn authenticate(&self) -> Op {
-        let value = self.secret();
-        let now_ms = NOW + 1;
-        Op::SessionAuthenticate { value, now_ms }
-    }
-
-    fn revoke(&self) -> Op {
-        let value = self.secret();
-        let now_ms = NOW + 1;
-        Op::SessionRevoke { value, now_ms }
-    }
-
-    fn hold(&self) -> Op {
-        let key = self.secret();
-        Op::PendingHold { key, now_ms: NOW }
-    }
-
-    fn find(&self) -> Op {
-        let key = self.secret();
-        let now_ms = NOW + 1;
-        Op::PendingFind { key, now_ms }
-    }
-
-    fn resume(&self) -> Op {
-        let key = self.secret();
-        let now_ms = NOW + 1;
-        Op::PendingResume { key, now_ms }
-    }
-}
-
-/// 子が signal なし・終了コード 0 で終わることを確かめる。
-fn assert_clean_exit(child: &mut HostProc) {
-    let exit = child.finish().expect("child exits");
-    assert_eq!((exit.code, exit.signal), (Some(0), None), "child exit");
-}
-
 #[test]
 fn request_lines_outside_the_fixed_form_are_rejected() {
     let v = hex(b"value");
     for line in [
-        format!("{REQ}host.stop\n"),
-        format!("{REQ}session.insert {v} 1"),
-        format!("{REQ}pending.resume {v} -5"),
+        format!("{REQ}1 host.stop 0"),
+        format!("{REQ}2 host.stop 30000\n"),
+        format!("{REQ}999999999 session.insert {v} 1"),
+        format!("{REQ}3 pending.resume {v} -5"),
+        format!("{REQ}4 issue.exchange {v}"),
+        format!("{REQ}5 issue.rotate {v}"),
+        format!("{REQ}6 flow.park {v} 1"),
+        format!("{REQ}7 flow.release"),
     ] {
-        assert!(Op::parse(&line).is_some());
+        assert!(matches!(parse_request(&line), Some((_, Some(_)))));
     }
+    // 番号が読めない行。
     for line in [
         String::new(),
-        "host.stop".to_owned(),
-        format!(" {REQ}host.stop"),
-        format!("{REQ}host.restart"),
-        format!("{REQ}host.stop extra"),
-        format!("{REQ}session.delete {v} 1"),
-        format!("{REQ}session.insert {v}"),
-        format!("{REQ}session.insert {v} 1 2"),
-        format!("{REQ}session.insert  {v} 1"),
-        format!("{REQ}session.insert zz 1"),
-        format!("{REQ}session.insert +f 1"),
-        format!("{REQ}session.insert abc 1"),
-        format!("{REQ}session.insert {v} now"),
-        format!("{REQ}session.insert $(id) 1"),
-        format!("{REQ}host.stop; true"),
+        "1 host.stop 0".to_owned(),
+        format!(" {REQ}1 host.stop 0"),
+        format!("{REQ}host.stop 0"),
+        format!("{REQ}0 flow.release"),
+        format!("{REQ}01 flow.release"),
+        format!("{REQ}+1 flow.release"),
+        format!("{REQ}-1 flow.release"),
+        format!("{REQ}1000000000 flow.release"),
     ] {
-        assert!(Op::parse(&line).is_none());
+        assert!(parse_request(&line).is_none());
+    }
+    // 番号は読めるが操作が読めない行。
+    for rest in [
+        "host.stop".to_owned(),
+        "host.stop 30001".to_owned(),
+        "host.stop -1".to_owned(),
+        "host.stop +1".to_owned(),
+        "host.stop 0 extra".to_owned(),
+        "host.stop; true".to_owned(),
+        "host.restart".to_owned(),
+        "flow.release extra".to_owned(),
+        format!("session.delete {v} 1"),
+        format!("session.insert {v}"),
+        format!("session.insert {v} 1 2"),
+        format!("session.insert  {v} 1"),
+        format!("session.insert {v} now"),
+        "session.insert zz 1".to_owned(),
+        "session.insert +f 1".to_owned(),
+        "session.insert abc 1".to_owned(),
+        "session.insert $(id) 1".to_owned(),
+        "issue.exchange".to_owned(),
+        "issue.exchange zz".to_owned(),
+        format!("issue.rotate {v} 1"),
+    ] {
+        let line = format!("{REQ}1 {rest}");
+        assert!(matches!(parse_request(&line), Some((1, None))));
     }
 }
 
@@ -135,7 +99,7 @@ fn child_answers_bad_and_keeps_serving() {
     let mut child = HostProc::start_memory(MEMORY_CHILD).expect("ready");
     for line in ["garbage\n", "mh-req host.stop | true\n", "\n"] {
         assert!(child.send_line(line));
-        assert_eq!(child.recv(), Some(Reply::Bad));
+        assert_eq!(child.recv_unnumbered(), Some(Reply::Bad));
     }
     let session = Value::new();
     assert_eq!(child.call(&session.insert()), Some(Reply::Ok));
@@ -144,9 +108,25 @@ fn child_answers_bad_and_keeps_serving() {
 }
 
 #[test]
+fn child_rejects_numbers_that_do_not_increase() {
+    let mut child = HostProc::start_memory(MEMORY_CHILD).expect("ready");
+    for (line, want) in [
+        ("mh-req 5 nothing\n", (Some(5), Reply::Bad)),
+        ("mh-req 5 flow.release\n", (None, Reply::Bad)),
+        ("mh-req 4 flow.release\n", (None, Reply::Bad)),
+        ("mh-req 06 flow.release\n", (None, Reply::Bad)),
+        ("mh-req 6 flow.release\n", (Some(6), Reply::Ok)),
+    ] {
+        assert!(child.send_line(line));
+        assert_eq!(child.recv_raw(), Some(want));
+    }
+    assert_clean_exit(&mut child);
+}
+
+#[test]
 fn stopped_host_refuses_operations_and_exits_when_stdin_closes() {
     let mut child = HostProc::start_memory(MEMORY_CHILD).expect("ready");
-    assert_eq!(child.call(&Op::HostStop), Some(Reply::Ok));
+    assert_eq!(child.call(&Op::stop()), Some(Reply::Ok));
     let (session, pending) = (Value::new(), Value::new());
     for op in [
         session.insert(),
@@ -155,6 +135,9 @@ fn stopped_host_refuses_operations_and_exits_when_stdin_closes() {
         pending.hold(),
         pending.find(),
         pending.resume(),
+        session.exchange(),
+        session.rotate(),
+        session.park(),
     ] {
         assert_eq!(child.call(&op), Some(Reply::Refused));
     }
@@ -179,7 +162,7 @@ fn memory_child_does_not_carry_state_over_a_restart() {
 fn db_child_with_unreadable_endpoint_never_becomes_ready() {
     let mut child = HostProc::spawn(DB_CHILD);
     assert!(child.send_line("not-an-endpoint\n"));
-    assert_eq!(child.recv(), None);
+    assert_eq!(child.recv_unnumbered(), None);
     assert_clean_exit(&mut child);
 }
 
@@ -195,103 +178,32 @@ fn request_after_the_child_is_gone_is_not_comparable() {
 
 // ---------------------------------------------------------------- DB を使う試験
 
-struct Db {
-    rt: Runtime,
-    pool: PgPool,
-    ep: DatabaseEndpoint,
-    running: RunningHarness,
-}
-
-impl Db {
-    fn start() -> Self {
-        let rt = common::minimal_host::runtime();
-        let db = Database::new(DatabaseConfig::new());
-        let handle = db.endpoint_handle();
-        let running =
-            Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
-        let ep = handle.get().expect("endpoint");
-        let options = connect_options(&ep.host, ep.port, &ep.user, &ep.dbname, &ep.password);
-        let pool = rt
-            .block_on(
-                PgPoolOptions::new()
-                    .max_connections(2)
-                    .connect_with(options),
-            )
-            .unwrap_or_else(|_| panic!("connect"));
-        Self {
-            rt,
-            pool,
-            ep,
-            running,
-        }
-    }
-
-    fn child(&self) -> HostProc {
-        HostProc::start_db(DB_CHILD, &self.ep).expect("ready")
-    }
-
-    /// `sql` の件数が `want` になるまで待つ。`$1` は子の `application_name`。
-    fn wait_count(&self, sql: &'static str, want: i64) {
-        let start = Instant::now();
-        loop {
-            let got: i64 = self
-                .rt
-                .block_on(
-                    sqlx::query_scalar(sql)
-                        .bind(CHILD_APP)
-                        .fetch_one(&self.pool),
-                )
-                .expect("count");
-            if got == want {
-                return;
-            }
-            assert!(start.elapsed() < WAIT, "timeout: child backends");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    fn wait_child_gone(&self) {
-        self.wait_count(
-            concat!(
-                "SELECT count(*) FROM pg_stat_activity ",
-                "WHERE application_name = $1 AND datname = current_database()",
-            ),
-            0,
-        );
-    }
-
-    fn stop(self) {
-        self.rt.block_on(self.pool.close());
-        self.running.stop().expect("stops");
-    }
-}
-
 #[test]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 fn restarted_host_continues_from_the_database_state() {
     let db = Db::start();
     let (session, pending) = (Value::new(), Value::new());
 
-    let mut first = db.child();
+    let mut first = db.child(DB_CHILD);
     assert_eq!(first.call(&session.insert()), Some(Reply::Ok));
     assert_eq!(first.call(&pending.hold()), Some(Reply::Ok));
-    assert_eq!(first.call(&Op::HostStop), Some(Reply::Ok));
+    assert_eq!(first.call(&Op::stop()), Some(Reply::Ok));
     assert_eq!(first.call(&session.authenticate()), Some(Reply::Refused));
     assert_clean_exit(&mut first);
     db.wait_child_gone();
 
-    let mut second = db.child();
+    let mut second = db.child(DB_CHILD);
     assert_eq!(second.call(&session.authenticate()), Some(Reply::Found));
     assert_eq!(second.call(&pending.find()), Some(Reply::Found));
     assert_eq!(second.call(&pending.resume()), Some(Reply::Found));
     assert_eq!(second.call(&pending.resume()), Some(Reply::None));
     assert_eq!(second.call(&Value::new().authenticate()), Some(Reply::None));
     assert_eq!(second.call(&session.revoke()), Some(Reply::Ok));
-    assert_eq!(second.call(&Op::HostStop), Some(Reply::Ok));
+    assert_eq!(second.call(&Op::stop()), Some(Reply::Ok));
     assert_clean_exit(&mut second);
     db.wait_child_gone();
 
-    let mut third = db.child();
+    let mut third = db.child(DB_CHILD);
     assert_eq!(third.call(&session.authenticate()), Some(Reply::None));
     assert_clean_exit(&mut third);
     db.stop();
@@ -302,7 +214,7 @@ fn stop_during_hold_then_continue(signal: StopSignal) {
     let db = Db::start();
     let (session, pending) = (Value::new(), Value::new());
 
-    let mut first = db.child();
+    let mut first = db.child(DB_CHILD);
     assert_eq!(first.call(&session.insert()), Some(Reply::Ok));
     // 保留の挿入を表のロックで止める。COMMIT が送られる前なので、子が消えれば巻き戻る。
     let mut lock = db.rt.block_on(db.pool.begin()).expect("begin");
@@ -312,7 +224,7 @@ fn stop_during_hold_then_continue(signal: StopSignal) {
                 .execute(&mut *lock),
         )
         .expect("lock");
-    assert!(first.send(&pending.hold()));
+    let held = first.send(&pending.hold()).expect("send");
     db.wait_count(
         concat!(
             "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid ",
@@ -321,7 +233,7 @@ fn stop_during_hold_then_continue(signal: StopSignal) {
         ),
         1,
     );
-    assert!(first.no_reply_yet(), "reply before the stop");
+    assert!(first.no_reply_yet(held), "reply before the stop");
 
     let mut tl = FaultTimeline::start(Instant::now(), SystemTime::now()).expect("timeline");
     signal.send(&mut first.handle, &mut tl);
@@ -334,11 +246,11 @@ fn stop_during_hold_then_continue(signal: StopSignal) {
     let recorded_at = UtcTimestamp::from_system_time(SystemTime::now()).expect("time");
     let record = tl.finish(recorded_at).expect("record");
     assert_eq!(record.events().len(), 1);
-    assert_eq!(first.recv(), None, "reply after the stop");
+    assert_eq!(first.recv_for(held), None, "reply after the stop");
     db.rt.block_on(lock.rollback()).expect("release");
     db.wait_child_gone();
 
-    let mut second = db.child();
+    let mut second = db.child(DB_CHILD);
     assert_eq!(second.call(&session.authenticate()), Some(Reply::Found));
     assert_eq!(second.call(&pending.find()), Some(Reply::None));
     assert_eq!(second.call(&pending.hold()), Some(Reply::Ok));
