@@ -129,7 +129,7 @@
   - PostgreSQL の参照実装は、持ち主の行のロックにも発行先の条件を足した（ロックの順は変えない）。
   - 限界: 拒否のケースで見る記録は、失効の記録（jti ごと）と発行物の有無まで。通知の件数は登録が持ち主の表だけが読み、`client_binding_cases` と交換の表は読めない。発行の記録の件数もこの 3 表は読まない。参照実装のロックに発行先の条件があることは文の形の試験で見て、待ちが出ないことを流して確かめた試験は無い。系列だけ失効済みで登録が有効な状態での別クライアントの提示、先頭の空白・切り詰めの緩み、登録が持ち主の系列の同時の提示は流さない。
 
-版（2026-12-29。`task-717-version-bump.md`）: 意図した破壊的変更で、版を 0.0.17 から 0.0.18 へ上げた。版を上げる前（base と同じ 0.0.17）の `cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor` の結果は次のとおり。base・その時点の head は `5bfa7f787ad1a5a557aa919827b9d6086da61fd8`（変更は未コミットの作業ツリー）。
+版（2026-12-29。`task-717-version-bump.md`）: 意図した破壊的変更で、版を 0.0.19 から 0.0.20 へ上げた。版を上げる前（base と同じ 0.0.19）の `cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor` の結果は次のとおり。base `380279fd3ef44a7f66881af8701ace87b66b0215`・head `d14b2b1a39dfea5f11fd70fd521a93853ab71e09`。この項を足したコミットは、版の数字・対応表・記録だけを変える。出た項目は `CHANGELOG.md` の「破壊的変更」「移行」に対応する。
 
 - `fandhe-auth-core`: `RefreshRotation::new`・`RefreshLineageRevocation::new` の引数の数の変更（`method_parameter_count_changed`）だけ。
 - `fandhe-auth-db-tests`: `RefreshSeed::seed_refresh`・`SessionOwnedRefreshSeed::seed_session_refresh`・`AgentLineageSeed::seed_agent_lineage` の引数の数の変更（`trait_method_parameter_count_changed`）だけ。
