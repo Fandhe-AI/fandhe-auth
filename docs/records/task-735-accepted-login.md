@@ -329,6 +329,7 @@ OIDC の連結なし・書き込み 0 回、本人なしで保護された操作
 | `make lint` | 0 | 警告 0 |
 | `make check`・`make secret-scan` | 0 | 検出 0 件 |
 
+表記の場合（合成と分解・全角と半角）を足した後は、`cargo test -p fandhe-auth-core`・`make lint`・`make secret-scan` を流し直した（終了コード 0）。`make check` は時間内に終わらず、完走は未確認。
 `make test`（workspace 全体）は 590 秒で打ち切り（終了コード 124。打ち切りまでの不合格 0）、全体は未検証。
 `security-auditor` の監査はこの段では流していない（実装担当の自己確認だけ）。人のレビューは未実施（`TASK-83`）。
 
