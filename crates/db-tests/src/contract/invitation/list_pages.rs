@@ -19,8 +19,8 @@ use fandhe_auth_core::db_contract::{
 
 /// 本人 ID の先頭の印。
 const TAG: u8 = 0x8E;
-/// 消費で作る本人のケース番号（`issue::redeem`）。`revoke` の表の番号と重ねない。
-const REDEEM_CASE: u8 = 62;
+/// 消費で作る本人のケース番号（`issue::redeem`）。`revoke` の表の番号と重ねない（60〜79 は `concurrent` が回数から作る）。
+const REDEEM_CASE: u8 = 80;
 
 /// 増減のケースの期限と読む時刻。ほかの表の行（`issue::EXPIRES`）より後にして対象から外す。
 const CHANGES_EXPIRES: i64 = 2_000_000;
