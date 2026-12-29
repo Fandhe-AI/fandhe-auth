@@ -20,7 +20,7 @@ use core::fmt;
 
 use super::connection_check::{
     ConnectionConfigError, ConnectionConfigErrorKind, all_allowed, check_registration,
-    https_endpoint, https_url, pkce_s256, present, same_connection, url_value,
+    https_endpoint, https_url, pkce_s256, present, same_connection, scope_list, url_value,
 };
 use super::method_check::CheckId;
 #[cfg(test)]
@@ -47,6 +47,8 @@ pub(crate) struct OidcConnectionConfig {
     pub(crate) authorization_endpoint: Option<String>,
     /// 戻り先。
     pub(crate) redirect_uri: Option<String>,
+    /// この接続で要求してよい scope。1 要素に 1 つ。`openid` を含める。
+    pub(crate) allowed_scopes: Vec<String>,
 }
 
 // 設定の値をログへ出さない（`SECR-23`）。
@@ -109,6 +111,15 @@ fn validate_item(
         CheckId::ClientSecretMethod => config.client_secret_method.map(drop).ok_or(Unset),
         CheckId::AuthorizationEndpoint => https_endpoint(&config.authorization_endpoint),
         CheckId::RedirectUri => https_endpoint(&config.redirect_uri),
+        CheckId::AllowedScopes => {
+            scope_list(&config.allowed_scopes)?;
+            // `openid` の無い要求は OIDC にならない。
+            if config.allowed_scopes.iter().any(|s| s == "openid") {
+                Ok(())
+            } else {
+                Err(NotAllowed)
+            }
+        }
         CheckId::DestinationAllowlist => destinations(connection_id, config, allowlist),
         _ => Err(NotImplemented),
     }

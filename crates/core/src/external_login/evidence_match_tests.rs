@@ -86,6 +86,15 @@ fn connection(
     validate_connection(config, plugins, OWN).expect("valid connection")
 }
 
+/// 接続ごとの戻り先。戻り先は接続どうしで重ねられない。`CONN` は開始の試験が照らす値のまま。
+fn redirect_of(conn: &str) -> String {
+    if conn == CONN {
+        "https://rp.example/callback".to_owned()
+    } else {
+        format!("https://rp.example/callback/{conn}")
+    }
+}
+
 fn oidc_connection(conn: &str, plugin: &str) -> ValidConnection {
     oidc_connection_with(conn, plugin, ISSUER, CLIENT)
 }
@@ -104,7 +113,8 @@ fn oidc_connection_with(conn: &str, plugin: &str, issuer: &str, client: &str) ->
             code_challenge_methods: vec!["S256".to_owned()],
             client_secret_method: Some(ClientSecretMethod::ClientSecretBasic),
             authorization_endpoint: Some("https://idp.example/authorize".to_owned()),
-            redirect_uri: Some("https://rp.example/callback".to_owned()),
+            redirect_uri: Some(redirect_of(conn)),
+            allowed_scopes: vec!["openid".to_owned()],
         },
         allowlist: OutboundAllowlist::new(cid(conn), [discovery.as_str(), jwks, token]).unwrap(),
     };
@@ -128,8 +138,9 @@ fn oauth_connection_with(conn: &str, namespace: &str, client: &str) -> ValidConn
             code_challenge_methods: vec!["S256".to_owned()],
             subject_source: Some(SubjectSource::OauthStableId),
             client_secret_method: Some(ClientSecretMethod::ClientSecretPost),
-            redirect_uri: Some("https://rp.example/callback".to_owned()),
+            redirect_uri: Some(redirect_of(conn)),
             identity_namespace: Some(namespace.to_owned()),
+            allowed_scopes: vec!["profile".to_owned()],
         },
         allowlist: OutboundAllowlist::new(cid(conn), [authorize, token, userinfo]).unwrap(),
     };
@@ -203,6 +214,16 @@ fn assertion(conn: &str, issuer: &str, evidence: AuthEvidence) -> ExternalAssert
     )
 }
 
+fn assertion_with(subject: &str, evidence: AuthEvidence) -> ExternalAssertion {
+    ExternalAssertion::new(
+        &VerificationScope::new(),
+        cid(CONN),
+        AssertionIssuer::new(ISSUER).unwrap(),
+        ExternalSubject::new(subject).unwrap(),
+        evidence,
+    )
+}
+
 /// 開始した流れの `nonce`（試験では認可の要求へ載った値の代わり）。
 fn nonce_of(out: &BeginOutcome) -> String {
     out.nonce().unwrap().expose().to_owned()
@@ -227,7 +248,7 @@ fn activate<'a>(bound: &BrowserBindingVerified<'a>) -> ConnectionActiveVerified<
 
 fn registry(connection: ValidConnection) -> ConnectionRegistry {
     let mut r = ConnectionRegistry::new();
-    r.register(connection).expect("first registration");
+    r.register_for_test(connection).expect("first registration");
     r
 }
 
@@ -334,13 +355,19 @@ pub(super) fn oauth_setup() -> (ConnectionRegistry, PluginRegistry) {
 }
 
 /// 他の module の試験向け: 交換の印があれば照合に通る OAuth 2.0 の結果。
-pub(super) fn matching_oauth_assertion() -> ExternalAssertion {
-    assertion(CONN, ISSUER, oauth_evidence())
+pub(super) fn matching_oauth_assertion_of(subject: &str) -> ExternalAssertion {
+    let evidence = oauth_observed(Some(CLIENT), Some(subject));
+    assertion_with(subject, evidence)
 }
 
 /// 他の module の試験向け: `nonce` が合えば照合に通る OIDC の結果。
 pub(super) fn matching_assertion(nonce: &str) -> ExternalAssertion {
-    assertion(CONN, ISSUER, oidc_evidence(&MATCHING, Some(nonce)))
+    matching_assertion_of("subject", nonce)
+}
+
+/// [`matching_assertion`] の subject を指定する版。
+pub(super) fn matching_assertion_of(subject: &str, nonce: &str) -> ExternalAssertion {
+    assertion_with(subject, oidc_evidence(&MATCHING, Some(nonce)))
 }
 
 /// 本番の照合を通した印を貸す（他の module の試験の準備用）。
@@ -615,7 +642,7 @@ fn two(build: impl Fn(&str, &str, &str) -> ValidConnection, reversed: bool) -> C
     }
     let mut r = ConnectionRegistry::new();
     for (conn, issuer, client) in order {
-        r.register(build(conn, issuer, client)).unwrap();
+        r.register_for_test(build(conn, issuer, client)).unwrap();
     }
     r
 }
@@ -824,7 +851,7 @@ fn plg42_expected_values_come_from_the_registered_connection() {
 
     let mut registered = oidc_registered();
     let replaced = oidc_connection_with(CONN, PLUGIN, ISSUER, "client-b");
-    assert!(registered.connections.register(replaced).is_err());
+    assert!(registered.connections.register_for_test(replaced).is_err());
     let got = check(&registered, |n| {
         assertion(CONN, ISSUER, oidc_evidence(&other_client, Some(n)))
     });
@@ -1111,6 +1138,38 @@ fn secr_23_auth_time_debug_has_no_value() {
     ] {
         assert!(!text.contains("1234567891"));
     }
+}
+
+// PLG-43 の操作 (3)・PLG-13・PLG-39: OAuth 2.0 の根拠は、step-up の充足の経路で受理されない。
+// 件数は行の操作に合わせた試験の量で、要件の値ではない。
+#[test]
+fn plg43_3_oauth_evidence_never_satisfies_step_up() {
+    const CASES: i64 = 100;
+    // 合成の現在時刻。全ての `at` より後で、窓の内。
+    const NOW_MS: i64 = 1_000;
+    const WINDOW: Duration = Duration::from_secs(300);
+    let check = |kind, at| {
+        let time = Some(VerifiedAuthTime::for_test(at));
+        check_step_up_result(FlowPurpose::StepUp, kind, time, 0, NOW_MS, Some(WINDOW))
+    };
+    let oidc = with_matched("subject", |m| m.assertion().evidence().kind());
+    let mut count = 0;
+    for at in 0..CASES {
+        let subject = format!("subject-{at}");
+        let kind = with_oauth_matched(&subject, |matched| {
+            assert!(
+                VerifiedAuthTime::from_matched(matched).is_none(),
+                "case {at}"
+            );
+            matched.assertion().evidence().kind()
+        });
+        let rejected = Err(StepUpNotSatisfied::MethodWithoutSignedTime);
+        assert_eq!(check(kind, at), rejected, "case {at}");
+        // 陽性対照: 同じ時刻と窓で、OIDC の種別なら満たす。
+        assert!(check(oidc, at).is_ok(), "case {at}");
+        count += 1;
+    }
+    assert_eq!(count, CASES);
 }
 
 mod negative_tests {
@@ -1423,7 +1482,7 @@ mod negative_tests {
                         (Oidc, Sent::Declared(EvidenceKind::Oidc)) => R::EvidenceMissing,
                         _ => R::MethodConfused,
                     };
-                    for n in 0..6 {
+                    for n in 0..CASES {
                         let subject = format!("subject-{n}");
                         let evidence = evidence_of(sent, &nonce, &subject);
                         let got = judge(&rig, &out, &registered, &assertion_of(&subject, evidence));
@@ -1435,7 +1494,7 @@ mod negative_tests {
             }
         }
         assert_eq!(combos, 20);
-        assert!(count >= CASES, "{count}");
+        assert_eq!(count, combos * CASES);
         assert_matching_passes();
     }
 

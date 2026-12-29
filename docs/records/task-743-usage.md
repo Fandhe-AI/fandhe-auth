@@ -206,3 +206,20 @@ base に、`method_check.rs` の module の doc の 1 行の変更を加えた�
 
 `identity_namespace` は登録の後に変えられない（2026-12-29 の利用者の答え）。crate 内に変更を拒否する検査
 `check_connection_change` を置いた。本番の呼び出し元はまだ無い（#8201）。詳細は `./7788-complete-port.md`。
+
+## 追記（2026-12-29・#8203。上の文は記録した時点のもので、書き換えない）
+
+7 章の `PLG-41` の操作 (2) と、`PLG-43` (3) の経路ごとの件数は、OIDC・OAuth 2.0 の分の試験を足した。
+SAML 型の入口の件数、安定した識別子の件数、完了の入口に結線した強度の経路は残る。9 章の `external_assertion.rs` の
+「不明」を表す欄は、形の案を書いたところまでで未決。詳細は `./t743-negative-tests.md` の同じ日付の追記。
+
+## 追記（2026-12-29・#8201 の 1 本目。上の文は記録した時点のもので、書き換えない）
+
+4 章と 5 章の接続の登録の説明は、次のとおり変わった（crate の中だけ。詳細と限界は `./t743-connection-checks.md`）。
+
+- 接続を登録簿に載せる口は `ConnectionRegistry::load`・`load_next`（全件を渡し、1 件でも落ちれば全体を拒否する）。
+  `validate` は 1 件の合否だけを返す。1 件ずつ足す `register` は本番のコードから外した。
+- OIDC・OAuth 2.0 の接続は `allowed_scopes` が要る。戻り先は接続どうしで重ねられない。`issuer`・
+  `identity_namespace`・方式は、登録の後に変えられない。
+- `ConnectionConfigError` の種類に `Duplicate`・`Changed` を足した。`ConnectionRegisterError` は無くなった。
+  `load`・`load_next` の誤りは、落ちた接続が入力の何件目か（0 始まり）も持つ。

@@ -303,7 +303,7 @@ impl fmt::Debug for StartScoped<'_> {
 }
 
 /// RFC 6749 3.3 の scope-token の文字（`%x21`・`%x23-5B`・`%x5D-7E`）。
-const fn is_scope_char(b: u8) -> bool {
+pub(crate) const fn is_scope_char(b: u8) -> bool {
     b == 0x21 || matches!(b, 0x23..=0x5B | 0x5D..=0x7E)
 }
 

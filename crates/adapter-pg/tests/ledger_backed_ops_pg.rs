@@ -4,6 +4,7 @@
 //! 契約テストの表 `ledger_backed::cases`・`effects::effect_cases` も、参照実装の各 store をまとめた包みで流す。
 
 mod common;
+mod ledger_rows;
 
 use common::rand_secret;
 use common::recovery_observe::{observe_recovery, recovery_fault, revocation_fault};
@@ -33,6 +34,7 @@ use fandhe_auth_db_tests::contract::revocation::principal_injection::{
 use fandhe_auth_db_tests::suite;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
+use ledger_rows::batch_of;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::future::Future;
@@ -206,7 +208,7 @@ async fn applied(pool: &PgPool) -> Option<i64> {
 }
 
 async fn reapply(pool: &PgPool, records: Vec<LedgerRecord>) {
-    let batch = LedgerReapplyBatch::new(None, records).expect("batch");
+    let batch = batch_of(None, records);
     let report = PgLedgerApplicationStore::new(pool.clone())
         .reapply_ledger_records(&batch)
         .await
@@ -493,7 +495,7 @@ async fn a_reused_number_from_another_writer_is_refused() {
         .revoke_credential_with_notice(removal(1, cid(1, 11), by(2, 11)))
         .await;
     assert_eq!(result, Err(StoreError::Unknown));
-    let batch = LedgerReapplyBatch::new(None, vec![by(2, 11)]).expect("batch");
+    let batch = batch_of(None, vec![by(2, 11)]);
     let result = PgLedgerApplicationStore::new(pool.clone())
         .reapply_ledger_records(&batch)
         .await;
@@ -941,7 +943,7 @@ async fn append(ledger: &PgTombstoneLedger, p: u8, change: LedgerChange) {
 /// 台帳の、適用済みの番号より後の記録。
 async fn unapplied(ledger: &PgTombstoneLedger, pool: &PgPool) -> Vec<LedgerRecord> {
     let after = applied(pool).await.and_then(LedgerSeq::new);
-    let limit = std::num::NonZeroU32::new(100).expect("limit");
+    let limit = NonZeroU32::new(100).expect("limit");
     ledger
         .read_ledger_records_after(after, limit)
         .await
@@ -957,7 +959,10 @@ async fn numbers(ledger: &PgTombstoneLedger, pool: &PgPool) -> (Option<i64>, Opt
 /// 台帳から読んだ記録を、そのまま再適用する。
 async fn resolve(ledger: &PgTombstoneLedger, pool: &PgPool) {
     let after = applied(pool).await.and_then(LedgerSeq::new);
-    let batch = LedgerReapplyBatch::new(after, unapplied(ledger, pool).await).expect("batch");
+    let limit = NonZeroU32::new(100).expect("limit");
+    let batch = LedgerReapplyBatch::from_ledger(ledger, after, limit)
+        .await
+        .expect("read");
     let report = PgLedgerApplicationStore::new(pool.clone())
         .reapply_ledger_records(&batch)
         .await

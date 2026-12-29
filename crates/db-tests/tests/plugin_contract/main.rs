@@ -258,6 +258,52 @@ fn saml_runs_the_common_cases_but_is_not_registrable() {
     );
 }
 
+// PLG-41 の操作 (2) のうち SAML 型で流せる範囲。1 つ壊した模擬は、共通の組で落ちる。SAML は本体の入口を
+// 流せないので、行の件数には数えない。
+#[test]
+fn broken_saml_mocks_fail_the_common_cases() {
+    use check::{Outlet, Value};
+    let rows = [
+        (
+            Check::IdentityByEmail,
+            "PLG-15/identity",
+            "outcome subject differs",
+        ),
+        (
+            Check::CompletePlugin,
+            "PLG-20/connection",
+            "sent a request: another plugin",
+        ),
+        (
+            Check::SecretsConnection,
+            "PLG-20/connection",
+            "sent a request: another secret",
+        ),
+        (
+            Check::OutboundConnection,
+            "PLG-20/connection",
+            "sent a request: another outbound",
+        ),
+        (
+            Check::Leak(Outlet::OnReject, Value::ClientSecret),
+            "PLG-38/leak",
+            "a secret goes to another destination",
+        ),
+    ];
+    for (check, id, reason) in rows {
+        let mut cases = common_cases::<Mock>();
+        cases.retain(|case| case.id == id);
+        assert_eq!(cases.len(), 1, "no case {id}");
+        let make = || mock(ExternalAuthMethod::Saml, Mode::Skip(check, When::Always));
+        let run = block_on(run_cases("saml", make, &cases));
+        let found = run.outcomes()[0].failure();
+        assert!(
+            found.is_some_and(|f| f.starts_with(reason)),
+            "{check:?}: {found:?}"
+        );
+    }
+}
+
 // SAML では `CodeChallengeSource` を呼ばないので、口がどんな値を返しても同じ結果になる。
 #[test]
 fn saml_does_not_ask_the_challenge_source() {
