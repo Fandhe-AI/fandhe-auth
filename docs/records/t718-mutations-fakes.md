@@ -146,6 +146,8 @@ Docker が要る試験を含む（`--ignored`）。参照実装での結果は�
 
 ## 2026-12-29 の追記（#5236。上の文は記録した時点のもの）
 
+「表と置き場の対応」で #5236 とした全数の確かめ（表の全部のケースに変異があるか）は、#5236 では行っていない。[`t718-detect-storage.md`](./t718-detect-storage.md) の「検知できなかった形と、確かめていない範囲」に置き、#5239 の入力にする。
+
 「計画の行」の実装先（ID は仮称で人の確認待ち）:
 
 - `token::agent_reuse_cases`・`agent_reuse_injection_cases`: `M/agent_reuse_audb55.rs`（`audb55-` の 6 件）。`audb55-separate-autocommit` は注入の表だけで落ちる。

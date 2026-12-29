@@ -227,7 +227,16 @@ id を持たない行（枠の判定・id を固定しない行）と、表を�
 
 ## 一覧の base の後に入った表
 
-[`t718-mutations-fakes.md`](./t718-mutations-fakes.md) の 2026-12-29 の追記の行は、上の `db-tests` の実行で合格した。
+[`t718-mutations-fakes.md`](./t718-mutations-fakes.md) の 2026-12-29 の追記の行ごとの、不合格を assert する試験。上の `db-tests` の実行で全て合格した。
+
+| 追記の行（変異） | 試験 |
+| --- | --- |
+| auth_code の `IgnoresScope` | `T/auth_code_session_scope_fake.rs` の `broken_stores_fail_for_the_expected_reason` |
+| invitation の `IgnoresIssuer` | `T/invitation_issuer_fake.rs` の `ignoring_the_issuer_is_detected` |
+| invitation の `RevokesConsumed` | `T/invitation_issuer_fake.rs` の `revoking_a_consumed_invitation_is_detected` |
+| session の `IgnoresIdle`（`session_touch_cases`） | `T/session_touch_fake.rs` の `ignoring_the_idle_timeout_is_detected` |
+| `ledger_application`・`ledger_backed`・`tombstone_ledger` の増分 | `T/ledger_fake.rs` の `broken_appends_fail_the_aimed_case`・`broken_reapplications_fail_the_aimed_case`・`reading_the_disposition_before_writing_fails_only_the_race_cases`・`refusals_that_leave_a_part_behind_fail_the_aimed_cases`・`breaking_below_the_number_or_when_refusing_fails_the_aimed_checks`・`broken_backed_operations_at_a_settled_gap_fail_the_aimed_cases`・`broken_backed_operations_fail_only_the_aimed_cases` |
+| `client` の保存の口の `NoExclusion` | `crates/db-tests/src/contract/session_token_store/mocks/table.rs` の `control_the_contract_cases_catch_broken_stores` |
 
 ## 検知できなかった形と、確かめていない範囲（#5239 の入力）
 
