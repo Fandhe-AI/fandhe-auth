@@ -906,6 +906,8 @@ mod oidc_strength_tests;
 #[cfg(test)]
 mod output_secrecy_tests;
 #[cfg(test)]
+mod permission_split_contract_tests;
+#[cfg(test)]
 mod pkce_exchange_tests;
 #[cfg(test)]
 mod pkce_nonce_negative_tests;
