@@ -86,6 +86,15 @@ fn connection(
     validate_connection(config, plugins, OWN).expect("valid connection")
 }
 
+/// 接続ごとの戻り先。戻り先は接続どうしで重ねられない。`CONN` は開始の試験が照らす値のまま。
+fn redirect_of(conn: &str) -> String {
+    if conn == CONN {
+        "https://rp.example/callback".to_owned()
+    } else {
+        format!("https://rp.example/callback/{conn}")
+    }
+}
+
 fn oidc_connection(conn: &str, plugin: &str) -> ValidConnection {
     oidc_connection_with(conn, plugin, ISSUER, CLIENT)
 }
@@ -104,7 +113,8 @@ fn oidc_connection_with(conn: &str, plugin: &str, issuer: &str, client: &str) ->
             code_challenge_methods: vec!["S256".to_owned()],
             client_secret_method: Some(ClientSecretMethod::ClientSecretBasic),
             authorization_endpoint: Some("https://idp.example/authorize".to_owned()),
-            redirect_uri: Some("https://rp.example/callback".to_owned()),
+            redirect_uri: Some(redirect_of(conn)),
+            allowed_scopes: vec!["openid".to_owned()],
         },
         allowlist: OutboundAllowlist::new(cid(conn), [discovery.as_str(), jwks, token]).unwrap(),
     };
@@ -128,8 +138,9 @@ fn oauth_connection_with(conn: &str, namespace: &str, client: &str) -> ValidConn
             code_challenge_methods: vec!["S256".to_owned()],
             subject_source: Some(SubjectSource::OauthStableId),
             client_secret_method: Some(ClientSecretMethod::ClientSecretPost),
-            redirect_uri: Some("https://rp.example/callback".to_owned()),
+            redirect_uri: Some(redirect_of(conn)),
             identity_namespace: Some(namespace.to_owned()),
+            allowed_scopes: vec!["profile".to_owned()],
         },
         allowlist: OutboundAllowlist::new(cid(conn), [authorize, token, userinfo]).unwrap(),
     };
@@ -237,7 +248,7 @@ fn activate<'a>(bound: &BrowserBindingVerified<'a>) -> ConnectionActiveVerified<
 
 fn registry(connection: ValidConnection) -> ConnectionRegistry {
     let mut r = ConnectionRegistry::new();
-    r.register(connection).expect("first registration");
+    r.register_for_test(connection).expect("first registration");
     r
 }
 
@@ -631,7 +642,7 @@ fn two(build: impl Fn(&str, &str, &str) -> ValidConnection, reversed: bool) -> C
     }
     let mut r = ConnectionRegistry::new();
     for (conn, issuer, client) in order {
-        r.register(build(conn, issuer, client)).unwrap();
+        r.register_for_test(build(conn, issuer, client)).unwrap();
     }
     r
 }
@@ -840,7 +851,7 @@ fn plg42_expected_values_come_from_the_registered_connection() {
 
     let mut registered = oidc_registered();
     let replaced = oidc_connection_with(CONN, PLUGIN, ISSUER, "client-b");
-    assert!(registered.connections.register(replaced).is_err());
+    assert!(registered.connections.register_for_test(replaced).is_err());
     let got = check(&registered, |n| {
         assertion(CONN, ISSUER, oidc_evidence(&other_client, Some(n)))
     });
