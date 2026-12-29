@@ -315,6 +315,7 @@ OIDC の連結なし・書き込み 0 回、本人なしで保護された操作
 | subject を大文字化 | 101 | 101 | 既存の 3 件に加え `…differing_only_in_form…`・`…unlinked_oauth…` |
 | subject を `trim`・`trim_start`・`trim_end` | 0 | 101 | `…differing_only_in_form…` |
 | subject を NFC・NFD・NFKC に正規化 | 0 | 101 | `…differing_only_in_form…` |
+| subject の全角の `a`（U+FF41）を半角に置き換え | 未確認 | 101 | `…differing_only_in_form…`（`fullwidth in the assertion`） |
 | `Rejected(Expired)`・`Rejected(Collision)` を本人なし | 0 | 101 | `…lookup_failure…` |
 
 大文字化は、前からある試験でも落ちる。
