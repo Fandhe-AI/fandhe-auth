@@ -12,6 +12,8 @@ mod cases;
 mod combos;
 mod model;
 
+pub(super) use model::retrying;
+
 use crate::runner::Case;
 use fandhe_auth_core::db_contract::{
     CredentialId, LedgerApplicationStore, LedgerSeq, PrincipalId, SigningKeyId, StoreError,

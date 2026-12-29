@@ -12,6 +12,7 @@
 use crate::contract::invitation::issue::{contact, presented, random_hex, secret};
 use crate::contract::ledger_application::mark::drain;
 use crate::contract::ledger_application::reapply;
+use crate::contract::ledger_effects::retrying;
 use crate::contract::tombstone_ledger::{append, entry, principal_actor, read_rest};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -84,10 +85,11 @@ async fn invite<S: LedgerInvitationSeed>(
 ) -> Result<SecretString, String> {
     let value = secret();
     let contact = contact()?;
-    store
-        .seed_ledger_invitation(issuer, &presented(&value)?, &contact, EXPIRES)
-        .await
-        .map_err(|_| "setup: seed invitation failed".to_owned())?;
+    let shown = presented(&value)?;
+    retrying("setup: seed invitation", || {
+        store.seed_ledger_invitation(issuer, &shown, &contact, EXPIRES)
+    })
+    .await?;
     Ok(value)
 }
 
@@ -129,10 +131,10 @@ async fn expect_unusable<S: InvitationStore>(
         return Err(format!("{ctx}: the invitation was not refused"));
     }
     // 照会も未使用と返さない。拒否で本人が残らないことは、読み返しの口が無いので見ない。
-    let found = store
-        .find_invitation(&presented(value)?)
+    let shown = presented(value)?;
+    let found = retrying("find", || store.find_invitation(&shown))
         .await
-        .map_err(|_| format!("{ctx}: find failed"))?;
+        .map_err(|e| format!("{ctx}: {e}"))?;
     let unused = InviteRecord::Found(InviteRecordView::new(EXPIRES, InviteUseState::Unused));
     if found == unused {
         return Err(format!("{ctx}: the invitation is still unused"));

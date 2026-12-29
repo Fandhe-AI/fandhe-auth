@@ -25,7 +25,8 @@ pub(super) struct Snapshot {
     keys: Vec<Option<i64>>,
 }
 
-async fn retrying<T, F, Fut>(what: &str, mut call: F) -> Result<T, String>
+/// `Retryable` だけを上限つきでやり直す。
+pub(in crate::contract) async fn retrying<T, F, Fut>(what: &str, mut call: F) -> Result<T, String>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, StoreError>>,

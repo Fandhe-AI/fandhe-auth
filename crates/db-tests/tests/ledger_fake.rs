@@ -1030,6 +1030,14 @@ fn life10_invitation_cases_pass_the_correct_form_repeatedly() {
     }
 }
 
+/// `Retryable` はやり直してよい失敗なので、返す保存先を落とさない（AUDB-6）。
+#[test]
+fn life10_a_store_returning_retryable_passes() {
+    let report = invitations_report(&WithInvitations::new(Broken::BusyEveryOther));
+    report.assert_clean();
+    assert_eq!(report.executed(), 5);
+}
+
 #[test]
 fn life10_broken_forms_fail_the_aimed_invitation_cases() {
     const ONE_BATCH: &str = "LIFE-10/reapply-stop-and-resume-in-one-batch";

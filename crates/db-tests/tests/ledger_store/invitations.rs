@@ -21,6 +21,8 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Broken {
     None,
+    /// 対照: 正しいが、招待の操作が 1 回おきに `Retryable` を返す。
+    BusyEveryOther,
     /// 停止で招待を残す。
     KeepsOnStop,
     /// 並びの後の状態だけを見る（停止と再開を 1 回で受けると残す）。
@@ -46,6 +48,7 @@ struct Invitation {
 pub(crate) struct Book {
     invitations: Vec<Invitation>,
     applied: BTreeSet<LedgerSeq>,
+    calls: usize,
 }
 
 #[derive(Clone)]
@@ -62,6 +65,19 @@ impl WithInvitations {
             broken,
             book: Arc::default(),
         }
+    }
+
+    /// [`Broken::BusyEveryOther`] のとき、奇数回目の呼び出しを `Retryable` にする。
+    fn admit(&self) -> Result<(), StoreError> {
+        if self.broken != Broken::BusyEveryOther {
+            return Ok(());
+        }
+        let mut book = self.book.lock().expect("lock");
+        book.calls += 1;
+        if book.calls % 2 == 1 {
+            return Err(StoreError::Retryable);
+        }
+        Ok(())
     }
 
     fn revoke(&self, batch: &LedgerReapplyBatch) {
@@ -112,6 +128,7 @@ impl LedgerInvitationSeed for WithInvitations {
         expires_at_ms: i64,
     ) -> Result<(), StoreError> {
         YieldOnce(false).await;
+        self.admit()?;
         self.book
             .lock()
             .expect("lock")
@@ -133,6 +150,7 @@ impl InvitationStore for WithInvitations {
         _: i64,
     ) -> Result<(), StoreError> {
         YieldOnce(false).await;
+        self.admit()?;
         let (redemption, _) = redemption.into_parts();
         let value = redemption.invitation().secret().expose();
         let mut book = self.book.lock().expect("lock");
@@ -172,6 +190,7 @@ impl InvitationStore for WithInvitations {
         invitation: &PresentedInvitation,
     ) -> Result<InviteRecord, StoreError> {
         YieldOnce(false).await;
+        self.admit()?;
         let value = invitation.secret().expose();
         let book = self.book.lock().expect("lock");
         Ok(
