@@ -3,6 +3,7 @@
 //! 台帳の保存先の候補は、同じインスタンスの別のデータベースと、別のインスタンスの 2 つ。
 //! 別のインスタンスも同じホストのコンテナで、`ORST-2` の確かめや保存先の分離の証明にならない。
 //! 合格は組込み先の合格に数えず、AUDB-68 の確定にならない（ACPT-7）。出力は件数・SQLSTATE と固定の名前だけ（SECR-23）。
+//! 状態を読む表（`ledger_effects`）は候補の後に流す。
 //! 追記の操作を通さない記録の表（`ledger_raw_records`。TASK-617 7/8）は、番号が止まった状態で終わるので候補に最後に流す。
 
 mod raw_ledger;
@@ -12,8 +13,12 @@ use fandhe_auth_adapter_pg::{
     install_revocation_schema, install_signing_key_schema, install_tombstone_ledger_schema,
 };
 use fandhe_auth_core::db_contract::{
-    LedgerActor, LedgerChange, LedgerRecord, LedgerSeq, LedgerWriterId, NewLedgerEntry, StoreError,
-    TombstoneLedger,
+    CredentialId, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerGaps,
+    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
+    LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
+};
+use fandhe_auth_db_tests::contract::ledger_effects::{
+    LedgerEffectReadBack, LedgerEffectSeed, LedgerPrincipalEffects, LedgerPrincipalState,
 };
 use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
 use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
@@ -56,6 +61,123 @@ impl LedgerRawAppend for RawAppendLedger {
         writer: Option<LedgerWriterId>,
     ) -> Result<LedgerSeq, StoreError> {
         raw_ledger::append_raw(&self.pool, change, actor, at_ms, writer).await
+    }
+}
+
+/// 参照実装の業務の側に、状態を置いて読む試験専用の口を足した包み。
+struct EffectsStore {
+    inner: PgLedgerApplicationStore,
+    pool: PgPool,
+}
+
+impl LedgerApplicationStore for EffectsStore {
+    async fn applied_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+        self.inner.applied_ledger_seq().await
+    }
+
+    async fn reapply_ledger_records(
+        &self,
+        batch: &LedgerReapplyBatch,
+    ) -> Result<LedgerReapplyReport, StoreError> {
+        self.inner.reapply_ledger_records(batch).await
+    }
+
+    async fn apply_ledger_mark(&self, mark: &LedgerRecord) -> Result<(), StoreError> {
+        self.inner.apply_ledger_mark(mark).await
+    }
+
+    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), StoreError> {
+        self.inner.settle_ledger_gaps(gaps).await
+    }
+
+    async fn confirmed_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+        self.inner.confirmed_ledger_seq().await
+    }
+
+    async fn advance_confirmed_ledger_seq(
+        &self,
+        last: LedgerSeq,
+    ) -> Result<LedgerSeqMatch, StoreError> {
+        self.inner.advance_confirmed_ledger_seq(last).await
+    }
+}
+
+// 参照実装は本人と credential の行が無くても再適用の状態を残すので、本人と credential は置く行が無い。
+impl LedgerEffectSeed for EffectsStore {
+    async fn seed_active_principal(&self, _: &PrincipalId) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    async fn seed_active_credential(
+        &self,
+        _: &PrincipalId,
+        _: &CredentialId,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    // 方式ごとの有効な鍵は 1 つの制約があるので、待機の鍵で置く。
+    async fn seed_unretired_signing_key(&self, kid: &SigningKeyId) -> Result<(), StoreError> {
+        sqlx::query("INSERT INTO signing_keys (kid, alg, state) VALUES ($1, 'ES256', 'standby')")
+            .bind(kid.as_str())
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
+            .map_err(|_| StoreError::Unknown)
+    }
+}
+
+type PrincipalRow = (Option<String>, Option<i64>, bool);
+
+impl LedgerEffectReadBack for EffectsStore {
+    async fn read_ledger_principal_effects(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<LedgerPrincipalEffects, StoreError> {
+        let row: Option<PrincipalRow> = sqlx::query_as(
+            "SELECT state, api_keys_revoked_seq, contact_reconfirm_seq IS NOT NULL FROM principal_ledger_states WHERE principal_id = $1",
+        )
+        .bind(principal.as_bytes())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|_| StoreError::Unknown)?;
+        let (state, api_keys, contact) = row.unwrap_or((None, None, false));
+        let state = match state.as_deref() {
+            None | Some("active") => LedgerPrincipalState::Active,
+            Some("suspended") => LedgerPrincipalState::Suspended,
+            Some("deleted") => LedgerPrincipalState::Deleted,
+            Some(_) => return Err(StoreError::Unknown),
+        };
+        Ok(LedgerPrincipalEffects {
+            state,
+            api_keys_revoked_through: api_keys.and_then(LedgerSeq::new),
+            contact_needs_reconfirmation: contact,
+        })
+    }
+
+    async fn read_ledger_credential_revoked_at(
+        &self,
+        credential: &CredentialId,
+    ) -> Result<Option<i64>, StoreError> {
+        sqlx::query_scalar(
+            "SELECT revoked_at_ms FROM credential_revocations WHERE credential_id = $1",
+        )
+        .bind(credential.as_bytes())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|_| StoreError::Unknown)
+    }
+
+    // 行が無ければ `Err`（退役していないと読まない）。
+    async fn read_ledger_signing_key_retired_at(
+        &self,
+        kid: &SigningKeyId,
+    ) -> Result<Option<i64>, StoreError> {
+        sqlx::query_scalar("SELECT retired_at FROM signing_keys WHERE kid = $1")
+            .bind(kid.as_str())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|_| StoreError::Unknown)
     }
 }
 
@@ -127,6 +249,18 @@ async fn run_candidate(
     report.assert_clean();
     assert_eq!(report.ledger().executed(), 5);
     assert_eq!(report.application().executed(), 21);
+    let effects = suite::ledger_effects_report(candidate, || {
+        LedgerPair::new(
+            PgTombstoneLedger::new(ledger.clone()),
+            EffectsStore {
+                inner: PgLedgerApplicationStore::new(business.clone()),
+                pool: business.clone(),
+            },
+        )
+    })
+    .await;
+    effects.assert_clean();
+    assert_eq!((effects.executed(), effects.failed()), (6, 0));
     let raw = suite::ledger_raw_records_report(candidate, || {
         LedgerPair::new(
             RawAppendLedger {

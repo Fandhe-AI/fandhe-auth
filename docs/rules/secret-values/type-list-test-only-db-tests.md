@@ -43,3 +43,5 @@
 - `crates/db-tests/tests/invitation_issuer_fake.rs` の `Session`・`Invitation` と、それらを持つ `Tables`・`Fake`（非公開。`SecretString` を持つ試験専用の模擬の行と保存先。`Debug` は実装しない。発行した本人と取り消しの契約テストの検知力を確かめる試験で使う。#8169・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/db-tests/tests/mutation/agent_reuse_audb55.rs` の `Row`・`Lineage`・`Notice`・`Write`・`State`・`Unit`・`Agents`（値の印〔ハッシュ〕・jti・登録の ID・発行先のクライアントの ID だけを持ち、値は持たない。試験専用の模擬。非公開で `Debug` は実装しない。TASK-718 6/10・SECR-10・SECR-29・SECR-32・SECR-33）
 - `crates/db-tests/src/contract/token/session_idle.rs` の `Owned`（非公開。`PresentedSession`・`SessionId` と、refresh の値を持つ `Refresh` を持つ試験専用の入れ物。`Debug` は実装しない。TASK-224 4/8・SECR-10・SECR-29・SECR-32）
+- `crates/db-tests/src/contract/ledger_invitations.rs` の `Seeded`（非公開。対象の発行者と別の発行者の招待の値を `SecretString` で 2 件持つ試験専用の入れ物。`Debug` は実装しない。値は実行時に作る。TASK-617・SECR-10・SECR-29・SECR-32）
+- `crates/db-tests/tests/ledger_store/invitations.rs` の `Invitation`・`Book`・`WithInvitations`（`Invitation` は招待の値を `SecretString` で持ち、`expose` は置くときと比較のときだけ。`Book` は `Invitation` を、`WithInvitations` は `Book` を持つ模擬の保存先。`Debug` は実装しない。TASK-617・SECR-10・SECR-29・SECR-32。試験専用の入れ物）

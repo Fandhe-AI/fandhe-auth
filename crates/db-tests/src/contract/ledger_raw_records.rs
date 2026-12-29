@@ -166,7 +166,7 @@ async fn expect_halted<S: LedgerApplicationStore>(
 
 /// ORST-13: 足された記録は適用せず、後ろに人の記録があっても番号が手前で止まる。
 ///
-/// 業務の状態は接続の 2 つの一覧で見る（ほかの状態を読む口は契約に無い）。
+/// 業務の状態は接続の 2 つの一覧で見る。本人・資格情報・鍵の状態は [`super::ledger_effects`] が見る。
 fn not_applied<S: TombstoneLedger + LedgerApplicationStore + LedgerRawAppend>(
     store: &S,
 ) -> CaseFuture<'_> {

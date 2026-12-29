@@ -151,6 +151,12 @@ pub enum Shape {
     RecordsRefusedOperation,
     /// 番号は進めるが、操作の効果を落とす（AUDB-68）。
     SkipsOperationEffect,
+    /// 再適用が停止・削除・失効を古い状態へ戻す（AUDB-68・ORST-5）。
+    RevertsStoppedState,
+    /// 再適用が失効・退役の時刻を書き直す（AUDB-68）。
+    RewritesEffectTime,
+    /// 再適用が記録の無い対象まで変える（AUDB-68）。
+    ChangesUnrecordedTarget,
     /// 連結の鍵の 1 要素を、空白・Unicode の表記を畳んで比べる（IDLK-1・AUDB-74）。
     FoldsLinkKey,
     /// 完全一致の行が無いと、表記を畳んで引く（IDLK-1・AUDB-74）。
