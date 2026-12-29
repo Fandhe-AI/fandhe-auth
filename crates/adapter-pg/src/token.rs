@@ -97,7 +97,7 @@ const CONSUME: &str = "WITH l AS (SELECT l.lineage_id FROM refresh_lineages l \
     RETURNING t.lineage_id";
 
 /// 0 行だったときの分類専用の読み取り。何も書かない。
-/// 発行先でないクライアントには行が無いのと同じに読ませる（OPRV-53）。再利用の失効に入れないのは仮置き・人の確認待ち（AUDB-18）。
+/// 発行先でないクライアントには行が無いのと同じに読ませる（OPRV-53）。再利用の失効に入れない（AUDB-18・D-2026-12-29-2 の (3)(d)）。
 const CLASSIFY_READ: &str = "SELECT t.consumed_at_ms IS NOT NULL, t.lineage_id, t.jti \
     FROM refresh_tokens t JOIN refresh_lineages l ON l.lineage_id = t.lineage_id \
     WHERE t.refresh_sha256 = $1 AND l.client_id = $2";

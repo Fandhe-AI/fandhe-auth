@@ -212,7 +212,7 @@ impl MemoryStore {
             let lineage = row.lineage;
             let family = s.lineages.get(&lineage).ok_or(StoreError::Unknown)?;
             // 発行先でないクライアントは拒否して何も変えない（OPRV-53）。消費済みの判定より先に置くのは
-            // 仮置き・人の確認待ち（AUDB-18）。
+            // 根拠: AUDB-18・D-2026-12-29-2 の (3)(d)。
             if family.client != *change.client() {
                 return Err(rejected(Rejection::Expired));
             }
