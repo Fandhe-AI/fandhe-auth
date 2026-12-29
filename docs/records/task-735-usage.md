@@ -49,7 +49,7 @@
 
 ### 4.2 組込み先
 
-- 本体の管理操作の認可は `HostAuthorizer` で答える（使い方は TASK-725 の `-host-authorizer` の記録）。
+- 本体の管理操作の認可は `HostAuthorizer` で答える（使い方は `docs/records/task-725-host-authorizer.md`）。
 - サービスの利用許可は、これとは別に、組込み先の業務の認可で判定する。
 
 ### 4.3 Plugin の作者
@@ -88,7 +88,7 @@
 
 | 行 | 確かめたこと（試験名） | 所在 | 確かめていないこと |
 | --- | --- | --- | --- |
-| `PLG-18` | 欄と列挙子の網羅（`plg_18_result_has_only_user_and_evidence`・`plg_18_assertion_has_only_identity_and_evidence`） | `accepted_login.rs` など | 名前を変えた欄の意味は、人が読んで確かめる |
+| `PLG-18` | 欄と列挙子の網羅（`plg_18_result_has_only_user_and_evidence`・`plg_18_assertion_has_only_identity_and_evidence`） | `accepted_login.rs`・`crates/core/src/external_assertion.rs` | 名前を変えた欄の意味は、人が読んで確かめる |
 | `PLG-18` | 許可への変換が無い（`assert_not_impl!`・`plg_18_constructor_takes_no_permission`） | `accepted_login.rs` | 一覧に無い型への変換 |
 | `PLG-18` | 保護された操作は組込み先の `Allow` のときだけ（`plg_18_protected_operation_needs_host_authorization`・`plg_18_mutants_deriving_permission_from_login_are_detected`） | `permission_split_contract_tests.rs` | 保護された操作は代替。組込み先はこの契約テストを流せない |
 | `PLG-18` | 完了の側に許可の型と所属・権限の名前が無い（`plg_18_login_sources_name_no_permission_or_affiliation`） | 同上 | 走査は字句だけ。別名・マクロ・一覧に無い語は見ない |
@@ -124,7 +124,7 @@
 
 ## 10. 結果（2026-12-29 に新規に実行）
 
-`linked_login.rs` のコメント 1 行を足した後のソースで流した（`CARGO_BUILD_JOBS=3`）。判定の欄は空ける。CI の結果と人のレビューの代わりにならない。
+`linked_login.rs` のコメント 1 行を足した後のソースで流した（`CARGO_BUILD_JOBS=3`）。その後に、同じ module の説明へ区切りの空行 1 行を足した（表の結果は足す前のもの）。判定の欄は空ける。CI の結果と人のレビューの代わりにならない。
 
 | コマンド | 終了コード | 件数 | 人の判定 |
 | --- | --- | --- | --- |
