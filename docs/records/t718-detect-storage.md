@@ -253,3 +253,30 @@ id を持たない行（枠の判定・id を固定しない行）と、表を�
 - 一覧の行は代表で、偽の実装の列挙子を 1 つずつ照らしてはいない。
 - 表の全部のケースに変異があるという確かめはしていない。
 - 一覧の割り当て未定の変異 ID（`M18-1` など）と `rate_limit` は対象外。
+
+## 2026-12-29 の追記: 流し直し（#5239）
+
+上の表と文は `b38a0e6ad` の時点の記録で、書き換えない。`4236392a9`（rustc 1.100.0）で流し直した。〔モック〕の結果で、充足・確定ではない（`ACPT-7`）。
+
+| コマンド | 終了コード | 合格 / 不合格 / ignore |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-db-tests --locked --test mutation -- --nocapture` | 0 | 225 / 0 / 0 |
+| `cargo test -p fandhe-auth-db-tests --locked` | 0 | 1183 / 0 / 0 |
+
+`M/` の実の変異（見本と `frame_tests.rs` の合成の行を除く）は 130 件で、全て `Detected`。内訳は、上の表の 90 件、下の 2 件、`audb68-` の 38 件
+（対応は [`task-617-mutations.md`](./task-617-mutations.md)）。上の表の 90 行を出力と機械的に照らし、ケース id の違いは 1 行だった。
+`M2-1` は、同じ ID を使う合成の行（`case-b`・`NoCases`）を除くと一致する。
+
+| 変異の ID | 不合格になったケース id | 違い |
+| --- | --- | --- |
+| `m74u-hides-inactive-principal` | `IDLK-11/find-inactive-principal-linked` | 増えた |
+| `m74u-drops-link-after-lookup` | `IDLK-11/find-inactive-principal-linked` | 増えた |
+| `m74u-links-inactive-principal` | `AUDB-74/link-inactive-principal-rejected`・`IDLK-11/find-inactive-principal-linked` | ケースが 1 つ増えた |
+
+`git diff --stat b38a0e6ad origin/main -- crates/db-tests` で見た、後から入った表の変異の置き場（Claude の読み。`T/` の試験は上の全体の実行で合格）。
+
+- 招待の一覧の続き（`HOST-14/list-open-invitations-pages`・`-changes`）: `T/invitation_issuer_fake.rs` の `breaking_the_page_contract_is_detected`。
+- `ledger_raw_records`: `T/ledger_fake.rs` の `audb68_broken_forms_fail_the_aimed_raw_record_cases`。
+- 台帳の増分: `M/ledger_audb68.rs` と `T/ledger_fake.rs`。
+
+検知できなかった形の一覧は [`t718-undetected.md`](./t718-undetected.md)。
