@@ -177,34 +177,46 @@ fn idlk2_linked_identity_yields_the_principal() {
     assert_eq!(links.writes(), 0);
 }
 
+/// wildcard なしの `match` と配列を同じ並びから作る。列挙子の足し忘れはコンパイルの失敗になる。
+macro_rules! every_variant {
+    ($ty:ident: $($v:ident),+ $(,)?) => {{
+        let _ = |x: $ty| match x { $($ty::$v => ()),+ };
+        [$($ty::$v),+]
+    }};
+}
+
+/// [`every_variant`] の値を持つ列挙向け。腕ごとに、その種類の値を一覧へ足す。
+macro_rules! every_store_error {
+    ($($kind:pat => $values:expr),+ $(,)?) => {{
+        let _ = |x: StoreError| match x { $($kind => ()),+ };
+        let mut all = Vec::new();
+        $(
+            let before = all.len();
+            all.extend($values);
+            assert!(all.len() > before, "no value: {}", stringify!($kind));
+        )+
+        all
+    }};
+}
+
 /// 引き当ての口が型の上で返せる失敗の全部。
 fn lookup_failures() -> Vec<StoreError> {
-    // wildcard なしの match。種類を足すと止まるので、下の一覧も見直す。
-    let rejected = |r: Rejection| match r {
-        Rejection::AlreadyRegistered
-        | Rejection::AlreadyConsumed
-        | Rejection::Expired
-        | Rejection::Reused
-        | Rejection::CapacityReached
-        | Rejection::AlreadyLinked
-        | Rejection::LastLoginMethod
-        | Rejection::Collision
-        | Rejection::ActorNotAccepted => StoreError::Rejected(r),
-    };
-    let variants = [
-        Rejection::AlreadyRegistered,
-        Rejection::AlreadyConsumed,
-        Rejection::Expired,
-        Rejection::Reused,
-        Rejection::CapacityReached,
-        Rejection::AlreadyLinked,
-        Rejection::LastLoginMethod,
-        Rejection::Collision,
-        Rejection::ActorNotAccepted,
-    ];
-    let mut failures = vec![StoreError::Retryable, StoreError::Unknown];
-    failures.extend(variants.map(rejected));
-    failures
+    let rejections = every_variant!(
+        Rejection: AlreadyRegistered,
+        AlreadyConsumed,
+        Expired,
+        Reused,
+        CapacityReached,
+        AlreadyLinked,
+        LastLoginMethod,
+        Collision,
+        ActorNotAccepted,
+    );
+    every_store_error!(
+        StoreError::Retryable => [StoreError::Retryable],
+        StoreError::Unknown => [StoreError::Unknown],
+        StoreError::Rejected(_) => rejections.map(StoreError::Rejected),
+    )
 }
 
 // PLG-19・AUDB-28: 引き当ての失敗は本人なしに畳まない。
@@ -254,10 +266,10 @@ fn plg19_unlinked_oauth_identity_yields_no_linked_user() {
     let unlinked = attempt(Ok(None)).expect("accepted");
     assert!(matches!(unlinked.user(), AcceptedUser::NoLinkedUser));
     let linked = attempt(Ok(Some(principal()))).expect("accepted");
-    assert!(matches!(linked.user(), AcceptedUser::Linked(_)));
-    for failure in [StoreError::Retryable, StoreError::Unknown] {
+    assert!(matches!(linked.user(), AcceptedUser::Linked(id) if *id == principal()));
+    for failure in lookup_failures() {
         let error = attempt(Err(failure)).expect_err("rejected");
-        assert_eq!(error.reason(), R::DependencyUnavailable);
+        assert_eq!(error.reason(), R::DependencyUnavailable, "{failure:?}");
     }
 }
 
@@ -293,13 +305,13 @@ fn plg19_unanswered_lookup_is_not_no_linked_user() {
     let error = late(Err(StoreError::Unknown)).expect_err("rejected");
     assert_eq!(error.reason(), R::DependencyUnavailable);
     let linked = late(Ok(Some(principal()))).expect("accepted");
-    assert!(matches!(linked.user(), AcceptedUser::Linked(_)));
+    assert!(matches!(linked.user(), AcceptedUser::Linked(id) if *id == principal()));
     let unlinked = late(Ok(None)).expect("accepted");
     assert!(matches!(unlinked.user(), AcceptedUser::NoLinkedUser));
 }
 
 // PLG-19・IDLK-1・IDLK-2: 完了の側は鍵を加工せず、表記だけ違う行の本人に引き当てない。
-// 保存先は、`crates/db-tests` が大文字小文字の違いだけを見る。前後の空白と Unicode の表記の違いは未確認。
+// ここは subject。保存先の側の完全一致は `crates/db-tests` の `AUDB-74/exact-match` が見る。
 #[test]
 fn plg19_identity_differing_only_in_form_is_not_the_linked_user() {
     // （場合の名前、届く subject、連結の行の subject）
@@ -325,9 +337,12 @@ fn plg19_identity_differing_only_in_form_is_not_the_linked_user() {
         ),
         ("fullwidth in the row", "subject-a", "subject-\u{ff41}"),
     ];
-    for (name, arrived, row) in cases {
+    let methods = [("oidc", Env::new as fn() -> Env), ("oauth", oauth_env)];
+    for ((method, env_of), (name, arrived, row)) in
+        methods.into_iter().flat_map(|m| cases.map(|c| (m, c)))
+    {
         for (row_subject, linked) in [(row, false), (arrived, true)] {
-            let env = Env::new();
+            let env = env_of();
             env.set_subject(arrived);
             let out = env.start();
             let state = presented(&out);
@@ -338,12 +353,138 @@ fn plg19_identity_differing_only_in_form_is_not_the_linked_user() {
                 ExternalSubject::new(row_subject).unwrap(),
             ));
             let accepted = login(&env, &links, &Call::good(&state)).expect(name);
-            let got = matches!(accepted.user(), AcceptedUser::Linked(_));
+            let name = format!("{method} {name}");
+            let got = match accepted.user() {
+                AcceptedUser::Linked(id) => *id == principal(),
+                AcceptedUser::NoLinkedUser => false,
+            };
             assert!(got == linked, "{name}");
+            let unlinked = matches!(accepted.user(), AcceptedUser::NoLinkedUser);
+            assert!(unlinked != linked, "{name}");
             let looked_up = links.looked_up.lock().unwrap();
             assert!(looked_up.len() == 1, "{name}");
             assert!(looked_up[0].subject().as_str() == arrived, "{name}");
             assert!(links.writes() == 0, "{name}");
+        }
+    }
+}
+
+fn row_key(connection: &str, issuer: &str) -> ExternalIdentityKey {
+    ExternalIdentityKey::new(
+        ConnectionId::new(connection).unwrap(),
+        AssertionIssuer::new(issuer).unwrap(),
+        ExternalSubject::new("subject").unwrap(),
+    )
+}
+
+/// 行を `row` だけにして完了まで流し、期待の本人に引き当たったかを返す。
+/// 引き当ての鍵は、届いた値の `arrived` のまま。
+fn linked_by_row(
+    env: &Env,
+    row: ExternalIdentityKey,
+    arrived: &ExternalIdentityKey,
+    name: &str,
+) -> bool {
+    let out = env.start();
+    let state = presented(&out);
+    let mut links = Links::new(env, Ok(Some(principal())));
+    links.only_for = Some(row);
+    let call = Call::good(&state).with_connection(arrived.connection_id().as_str());
+    let accepted = login(env, &links, &call).expect(name);
+    let looked_up = links.looked_up.lock().unwrap();
+    assert!(looked_up.len() == 1 && looked_up[0] == *arrived, "{name}");
+    assert!(links.writes() == 0, "{name}");
+    match accepted.user() {
+        AcceptedUser::Linked(id) => {
+            assert!(*id == principal(), "{name}");
+            true
+        }
+        AcceptedUser::NoLinkedUser => false,
+    }
+}
+
+// PLG-19・IDLK-1・IDLK-2: issuer か接続 ID の表記だけ違う行の本人に引き当てない（行の側の違い）。
+#[test]
+fn plg19_issuer_or_connection_differing_only_in_form_is_not_the_linked_user() {
+    let issuers = [
+        ("issuer upper", ISSUER.to_uppercase()),
+        ("issuer trailing space", format!("{ISSUER} ")),
+        ("issuer leading space", format!(" {ISSUER}")),
+        ("issuer composed accent", ISSUER.replace('e', "\u{e9}")),
+        ("issuer decomposed accent", ISSUER.replace('e', "e\u{301}")),
+        ("issuer fullwidth", ISSUER.replacen('t', "\u{ff54}", 1)),
+    ];
+    let connections = [
+        ("connection upper", CONN.to_uppercase()),
+        ("connection trailing space", format!("{CONN} ")),
+        ("connection leading space", format!(" {CONN}")),
+        ("connection composed accent", CONN.replace('o', "\u{f3}")),
+        (
+            "connection decomposed accent",
+            CONN.replace('o', "o\u{301}"),
+        ),
+        ("connection fullwidth", CONN.replacen('c', "\u{ff43}", 1)),
+    ];
+    let mut rows = vec![("same form", row_key(CONN, ISSUER), true)];
+    for (name, issuer) in &issuers {
+        assert!(issuer != ISSUER, "{name}");
+        rows.push((name, row_key(CONN, issuer), false));
+    }
+    for (name, connection) in &connections {
+        assert!(connection != CONN, "{name}");
+        rows.push((name, row_key(connection, ISSUER), false));
+    }
+    for (name, row, linked) in rows {
+        let arrived = row_key(CONN, ISSUER);
+        assert!(
+            linked_by_row(&Env::new(), row, &arrived, name) == linked,
+            "{name}"
+        );
+    }
+}
+
+// PLG-19・IDLK-1・IDLK-2: 届く接続 ID の表記を、引き当ての鍵でも保つ。
+#[test]
+fn plg19_arrived_connection_id_keeps_its_form() {
+    // （場合の名前、届く接続 ID、表記だけ違う連結の行の接続 ID）
+    let cases = [
+        ("upper", "Corp-IdP", CONN),
+        ("trailing space", "corp-idp ", CONN),
+        ("leading space", " corp-idp", CONN),
+        ("composed accent", "c\u{f3}rp-idp", "co\u{301}rp-idp"),
+        ("decomposed accent", "co\u{301}rp-idp", "c\u{f3}rp-idp"),
+        ("fullwidth", "\u{ff43}orp-idp", CONN),
+    ];
+    for (name, id, other) in cases {
+        for (row_id, linked) in [(other, false), (id, true)] {
+            let mut env = Env::new();
+            env.set_connection(id);
+            let arrived = row_key(id, ISSUER);
+            let got = linked_by_row(&env, row_key(row_id, ISSUER), &arrived, name);
+            assert!(got == linked, "{name}");
+        }
+    }
+}
+
+// PLG-19・IDLK-1・IDLK-2: 届く issuer の表記（経路とホストの大文字・既定のポート・% 符号化）を、
+// 引き当ての鍵でも保つ。末尾の `/` は、この準備では接続の登録が拒否するので流せない。
+// 限界: 空白・アクセント・全角を含む issuer と末尾の `/` は流せず、issuer のそれらだけを畳む加工は見えない。
+#[test]
+fn plg19_arrived_issuer_keeps_its_form() {
+    // （場合の名前、届く issuer、表記だけ違う連結の行の issuer）
+    let cases = [
+        ("path upper", "https://idp.example/Tenant", ISSUER),
+        ("host upper", "https://IDP.example/tenant", ISSUER),
+        ("default port", "https://idp.example:443/tenant", ISSUER),
+        ("percent encoded", "https://idp.example/%74enant", ISSUER),
+    ];
+    for (name, issuer, other) in cases {
+        for (row_issuer, linked) in [(other, false), (issuer, true)] {
+            let mut env = Env::new();
+            env.set_issuer(issuer);
+            let arrived = row_key(CONN, issuer);
+            let got = linked_by_row(&env, row_key(CONN, row_issuer), &arrived, name);
+            assert!(got == linked, "{name}");
         }
     }
 }
