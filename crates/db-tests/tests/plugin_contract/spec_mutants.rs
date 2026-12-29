@@ -130,15 +130,25 @@ fn method_mutants_pass_the_common_cases_and_fail_their_own() {
         (
             ExternalAuthMethod::Oidc,
             oidc_cases as fn() -> Vec<Case<Mock>>,
-            &[Check::Unsigned, Check::NonceFlow, method_url][..],
+            &[
+                (Check::Unsigned, &["PLG-8/signature"][..]),
+                (Check::NonceFlow, &["PLG-7/nonce"][..]),
+                (method_url, &["PLG-6/pkce", "PLG-39/reauthentication"][..]),
+            ][..],
         ),
         (
             ExternalAuthMethod::OAuth,
             oauth_cases as fn() -> Vec<Case<Mock>>,
-            &[Check::TokenAudience, method_url][..],
+            &[
+                (Check::TokenAudience, &["PLG-14/token"][..]),
+                (
+                    method_url,
+                    &["PLG-6/exchange", "PLG-39/reauthentication"][..],
+                ),
+            ][..],
         ),
     ] {
-        for &check in checks {
+        for &(check, ids) in checks {
             let mode = Mode::Skip(check, When::Always);
             let make = || Mock::new(method, mode, Shape::default());
             let common = block_on(run_cases("common", make, &common_cases::<Mock>()));
@@ -155,7 +165,9 @@ fn method_mutants_pass_the_common_cases_and_fail_their_own() {
                 .iter()
                 .filter_map(|o| o.failure().map(|why| (o.id(), why.to_string())))
                 .collect();
-            assert!(!failed.is_empty(), "{method:?} {check:?}");
+            let found: BTreeSet<&str> = failed.iter().map(|&(id, _)| id).collect();
+            let expected: BTreeSet<&str> = ids.iter().copied().collect();
+            assert_eq!(found, expected, "{method:?} {check:?}: {failed:?}");
             println!("group={method:?} check={check:?} common=passed own={failed:?}");
         }
     }
