@@ -41,8 +41,8 @@
 
 ### 4.1 連結の保存先の実装者
 
-- `IdentityLinkStore::find_linked_principal` の義務: 鍵（接続 ID・issuer・subject）の完全一致で正規化しない。読み取りだけで行を変えない。
-  本人の状態で絞らない。成否不明は `StoreError::Unknown`。
+- 鍵（接続 ID・issuer・subject）は完全一致で比べ、正規化しない（`ExternalIdentityKey` の型と、連結の一意性の契約）。引き当ても同じ比較にする。
+- `IdentityLinkStore::find_linked_principal` の義務: 読み取りだけで行を変えない。本人の状態で絞らない。成否不明は `StoreError::Unknown`。
 - 「状態で絞らない」は Claude の案で、人の確認待ち。この口を直接呼ぶ側は、停止・無効な本人の拒否を自分で先に入れる。
 - 流す契約ケース: `fandhe_auth_db_tests::contract::identity_link` の表。状態で絞らないことは `unlink::unlink_cases` の
   `IDLK-11/find-inactive-principal-linked` が見る。完全一致のケースは大文字小文字の違いだけを見る（残りは #8227）。
