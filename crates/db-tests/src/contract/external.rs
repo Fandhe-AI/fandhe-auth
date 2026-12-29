@@ -1140,7 +1140,7 @@ fn varied(
 
 /// 長い ID（接続 ID・Plugin の ID）の `put`。受け付けたら `true`。
 ///
-/// ID の長さに上限を置くかは未決（#8247）なので、`may_refuse` のときは `Retryable` 以外の誤りで拒否してよい。そのときは
+/// ID の長さに上限を置くかは未決（#8247）なので、`may_refuse` のときは `Retryable` と「登録済み」以外の誤りで拒否してよい。そのときは
 /// 一覧が直前と変わらないことを確かめて `false` を返す。`Ok` を返した内容は、呼び出し側が完全一致で確かめる。
 async fn put_or_refuse<S: ExternalStore>(
     store: &S,
@@ -1154,7 +1154,10 @@ async fn put_or_refuse<S: ExternalStore>(
         .map_err(|_| format!("{ctx}: list failed"))?;
     match store.put_connection_registration(registration).await {
         Ok(()) => Ok(true),
-        Err(StoreError::Retryable) => Err(format!("{ctx}: put failed")),
+        // 「登録済み」は保存できたと取り違えうるので、拒否に使わせない。
+        Err(StoreError::Retryable | StoreError::Rejected(Rejection::AlreadyRegistered)) => {
+            Err(format!("{ctx}: put failed"))
+        }
         Err(_) if may_refuse => {
             let after = store
                 .list_connection_registrations()
