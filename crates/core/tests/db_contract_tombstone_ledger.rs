@@ -7,10 +7,13 @@
 use fandhe_auth_core::db_contract::{
     CredentialId, LedgerActor, LedgerChange, LedgerEntryError, LedgerEntryKind, LedgerOperatorId,
     LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerTarget, LedgerWriterId,
-    NewLedgerEntry, PrincipalId, SigningKeyId,
+    NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use std::fs;
+use std::future::Future;
+use std::num::NonZeroU32;
+use std::task::{Context, Poll, Waker};
 
 const LEDGER_FILE: &str = "tombstone_ledger.rs";
 const LEDGER_OPS: [&str; 3] = [
@@ -52,14 +55,40 @@ fn seq_starts_at_one_and_is_ordered() {
     assert!(one < max);
 }
 
+/// 渡された記録をそのまま返す台帳。
+struct Rows(Vec<LedgerRecord>);
+
+impl TombstoneLedger for Rows {
+    async fn append_ledger_entry(&self, _: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn read_ledger_records_after(
+        &self,
+        _: Option<LedgerSeq>,
+        _: NonZeroU32,
+    ) -> Result<Vec<LedgerRecord>, StoreError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// 外からは台帳の読み取りを通して作る。
+fn batch_of(records: Vec<LedgerRecord>) -> LedgerReapplyBatch {
+    let limit = NonZeroU32::new(100).unwrap();
+    let ledger = Rows(records);
+    let mut future = std::pin::pin!(LedgerReapplyBatch::from_ledger(&ledger, None, limit));
+    let mut cx = Context::from_waker(Waker::noop());
+    match future.as_mut().poll(&mut cx) {
+        Poll::Ready(batch) => batch.unwrap(),
+        Poll::Pending => panic!("the ledger does not wait"),
+    }
+}
+
 #[test]
 fn batch_and_report_are_usable_from_outside() {
-    assert!(
-        LedgerReapplyBatch::new(None, Vec::new())
-            .unwrap()
-            .records()
-            .is_empty()
-    );
+    assert!(batch_of(Vec::new()).records().is_empty());
     let seq = LedgerSeq::new(2).unwrap();
     let report = LedgerReapplyReport::new(Some(seq), vec![seq]);
     assert_eq!(report.applied_seq(), Some(seq));
@@ -122,7 +151,7 @@ fn stored_rows_can_be_rebuilt_from_outside() {
         .zip(1..)
         .map(|(change, n)| LedgerRecord::new(LedgerSeq::new(n).unwrap(), change, None, n, None))
         .collect();
-    let batch = LedgerReapplyBatch::new(None, records).unwrap();
+    let batch = batch_of(records);
     assert_eq!(batch.records().len(), 10);
     for r in batch.records() {
         assert_eq!((r.actor(), r.writer()), (None, None));
@@ -149,7 +178,7 @@ fn audb70_mark_is_built_refused_and_rebuilt_from_outside() {
     let row =
         |n, actor| LedgerRecord::new(LedgerSeq::new(n).unwrap(), change.clone(), actor, n, None);
     let records = vec![row(1, Some(mark)), row(2, None)];
-    let batch = LedgerReapplyBatch::new(None, records).unwrap();
+    let batch = batch_of(records);
     let accepted: Vec<bool> = batch
         .records()
         .iter()

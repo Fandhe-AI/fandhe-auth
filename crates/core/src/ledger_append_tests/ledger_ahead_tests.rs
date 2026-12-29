@@ -44,7 +44,35 @@ fn reapplicable(records: &[LedgerRecord], kept: &[NewLedgerEntry]) -> bool {
                 && r.writer() == Some(e.writer())
                 && r.kind().accepts_actor(r.actor())
         })
-        && LedgerReapplyBatch::new(None, records.to_vec()).is_some()
+        && reads_as_batch(records)
+}
+
+/// `records` を返す台帳。
+struct Rows<'a>(&'a [LedgerRecord]);
+
+#[cfg(test)]
+impl TombstoneLedger for Rows<'_> {
+    async fn append_ledger_entry(&self, _: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn read_ledger_records_after(
+        &self,
+        _: Option<LedgerSeq>,
+        _: NonZeroU32,
+    ) -> Result<Vec<LedgerRecord>, StoreError> {
+        Ok(self.0.to_vec())
+    }
+}
+
+/// 記録の全部が、先頭からの読み取りの再適用の並びになるか。
+fn reads_as_batch(records: &[LedgerRecord]) -> bool {
+    let limit = u32::try_from(records.len()).ok().and_then(NonZeroU32::new);
+    let limit = limit.unwrap_or(NonZeroU32::MIN);
+    let batch = block_on(LedgerReapplyBatch::from_ledger(&Rows(records), None, limit));
+    batch.is_ok_and(|b| b.records() == records)
 }
 
 /// 判定。本番と陰性対照で共有する。

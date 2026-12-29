@@ -1,12 +1,12 @@
-//! 台帳の欠番を済みと数えるための証拠の型（`AUDB-70`。名前は仮称で人の確認待ち）。
+//! 台帳を読んで作る値の共通の検査と、欠番を済みと数えるための証拠の型（`AUDB-70`。名前は仮称で人の確認待ち）。
 //!
 //! 台帳を読んで作る型だけを受け渡し、番号を直接渡しては作れない。渡された台帳の実装が本物かは確かめられない。
 //! その実装が [`TombstoneLedger::read_ledger_records_after`] の契約に反する並びを返すことも、型では防げない。
 
-use super::{LedgerSeq, StoreError, TombstoneLedger};
+use super::{LedgerRecord, LedgerSeq, StoreError, TombstoneLedger};
 use std::num::NonZeroU32;
 
-/// 証拠を作れなかった理由。どちらでも証拠は無く、番号を進めない。
+/// 台帳を読んで値（欠番の証拠・再適用の並び）を作れなかった理由。どちらでも値は無く、番号を進めない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LedgerEvidenceError {
@@ -26,6 +26,27 @@ impl std::fmt::Display for LedgerEvidenceError {
 }
 
 impl std::error::Error for LedgerEvidenceError {}
+
+/// `after` の後を 1 回読み、狭義の昇順・`after` より後・`limit` 件以下であることを確かめて返す。
+pub(super) async fn read_page(
+    ledger: &impl TombstoneLedger,
+    after: Option<LedgerSeq>,
+    limit: NonZeroU32,
+) -> Result<Vec<LedgerRecord>, LedgerEvidenceError> {
+    let records = ledger
+        .read_ledger_records_after(after, limit)
+        .await
+        .map_err(LedgerEvidenceError::Read)?;
+    let start = after.map_or(0, LedgerSeq::get);
+    let ascending = records.iter().try_fold(start, |last, r| {
+        (r.seq().get() > last).then_some(r.seq().get())
+    });
+    let too_many = u32::try_from(records.len()).map_or(true, |n| n > limit.get());
+    if ascending.is_none() || too_many {
+        return Err(LedgerEvidenceError::InconsistentRead);
+    }
+    Ok(records)
+}
 
 /// 台帳を読んで確定した欠番（記録が無く、後ろに記録がある番号）。
 ///
@@ -57,24 +78,14 @@ impl LedgerGaps {
         after: Option<LedgerSeq>,
         limit: NonZeroU32,
     ) -> Result<Self, LedgerEvidenceError> {
-        let records = ledger
-            .read_ledger_records_after(after, limit)
-            .await
-            .map_err(LedgerEvidenceError::Read)?;
+        let records = read_page(ledger, after, limit).await?;
         let start = after.map_or(0, LedgerSeq::get);
-        let ascending = records.iter().try_fold(start, |last, r| {
-            (r.seq().get() > last).then_some(r.seq().get())
-        });
-        let too_many = u32::try_from(records.len()).map_or(true, |n| n > limit.get());
-        let Some(last) = ascending.filter(|_| !too_many) else {
-            return Err(LedgerEvidenceError::InconsistentRead);
-        };
-        if records.is_empty() {
+        let Some(last) = records.last().map(|r| r.seq().get()) else {
             return Ok(Self {
                 numbers: Vec::new(),
                 through: after,
             });
-        }
+        };
         let end = last.min(start.saturating_add(i64::from(limit.get())));
         let mut present = records.iter().map(|r| r.seq().get()).peekable();
         let mut numbers = Vec::new();
@@ -104,7 +115,7 @@ impl LedgerGaps {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db_contract::{LedgerChange, LedgerRecord, NewLedgerEntry, PrincipalId};
+    use crate::db_contract::{LedgerChange, NewLedgerEntry, PrincipalId};
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 

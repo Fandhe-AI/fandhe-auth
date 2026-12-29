@@ -4,6 +4,7 @@
 //! 変異 M6-1（全文を別々の自動 commit にする）は試験の中の包み `M6Store` で PostgreSQL に流す（TASK-592 4/4）。
 
 mod common;
+mod ledger_rows;
 
 use fandhe_auth_adapter_pg::{
     InvitationFault, PgInvitationStore, PgPrincipalStore, PgSessionStore,
@@ -1679,8 +1680,7 @@ mod ledger_reapply {
     use super::*;
     use fandhe_auth_adapter_pg::{PgLedgerApplicationStore, install_ledger_application_schema};
     use fandhe_auth_core::db_contract::{
-        LedgerActor, LedgerApplicationStore, LedgerChange, LedgerReapplyBatch, LedgerRecord,
-        LedgerSeq, LedgerWriterId,
+        LedgerActor, LedgerApplicationStore, LedgerChange, LedgerRecord, LedgerSeq, LedgerWriterId,
     };
 
     const NOW: i64 = 1_000;
@@ -1701,7 +1701,7 @@ mod ledger_reapply {
     }
 
     async fn reapply(pool: &PgPool, records: Vec<LedgerRecord>) {
-        let batch = LedgerReapplyBatch::new(None, records).expect("batch");
+        let batch = crate::ledger_rows::batch_of(None, records);
         let report = PgLedgerApplicationStore::new(pool.clone())
             .reapply_ledger_records(&batch)
             .await
