@@ -14,7 +14,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "begin goes through `start`, which has no production caller while publication is undecided (TODO(TASK-726): #7917); the entry in `complete` has none until #7788"
+        reason = "begin goes through `start`, which has no production caller until publication (TODO(TASK-726): #8216); the entry in `complete` has none until #8217"
     )
 )]
 

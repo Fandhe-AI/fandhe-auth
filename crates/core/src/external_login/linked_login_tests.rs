@@ -8,7 +8,7 @@ use super::CompleteError;
 use super::accepted_login::{AcceptedLogin, AcceptedUser};
 use super::complete::{CompletePorts, CompleteRequest};
 use super::complete_error::CompleteRejectReason as R;
-use super::complete_tests::{Call, Env, rejections};
+use super::complete_tests::{Call, Env, TagHttp, rejections};
 use super::evidence_match_tests::{CONN, ISSUER, matching_assertion};
 use super::flow_store_tests::{presented, run};
 use super::linked_login::complete_linked_login;
@@ -100,7 +100,7 @@ fn principal() -> PrincipalId {
 const _: () = {
     fn _bounds<'a, L: IdentityLinkStore>(
         request: CompleteRequest<'a>,
-        ports: CompletePorts<'a, Env, Env, Env>,
+        ports: CompletePorts<'a, Env, Env, Env, TagHttp, TagHttp>,
         links: &'a L,
     ) -> impl Future<Output = Result<AcceptedLogin, CompleteError>> + Send + 'a {
         complete_linked_login(request, ports, links)
