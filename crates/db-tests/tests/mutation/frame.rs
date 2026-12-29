@@ -119,6 +119,36 @@ pub enum Shape {
     SkipsRegistrationWhenLineageRevoked,
     /// 変更の記録を、操作の成否を決める前に別の単位で確定する（AUDB-74）。
     RecordsOutsideUnit,
+    /// 追記のときに追記済みの記録を書き換える（AUDB-68）。
+    RewritesAppendedRecord,
+    /// 保存しない追記を成功にする（AUDB-68）。
+    AcksWithoutAppend,
+    /// 適用済みの番号に台帳の最後の番号を返し、台帳の先行を隠す（AUDB-68）。
+    HidesLedgerAhead,
+    /// 再適用が一部の種類を適用せず、飛ばしたとも返さない（AUDB-68）。
+    OmitsRecordSilently,
+    /// 再適用が対象の ID を切り詰める（AUDB-68）。
+    TruncatesTargetId,
+    /// 適用済みの記録を番号を比べずに適用し直す（AUDB-68）。
+    ReappliesAppliedRecord,
+    /// 再適用で適用済みの番号が戻る（AUDB-68）。
+    MovesAppliedBack,
+    /// 再適用が actor の判定を外すか、一部の種類にだけ掛ける（AUDB-68・ORST-13）。
+    SkipsActorCheck,
+    /// 飛ばした記録の番号を報告に入れない（AUDB-68・ORST-13）。
+    HidesSkippedRecord,
+    /// 適用済みの番号が未適用の記録を越える（AUDB-68・ORST-13）。
+    AdvancesPastUnapplied,
+    /// 飛ばしたと返す記録の効果を適用する（AUDB-68・ORST-13）。
+    AppliesSkippedRecord,
+    /// 読むときに actor の欠けを人の actor で埋める（AUDB-68・ORST-13）。
+    FillsMissingActor,
+    /// 記録を添えた操作が適用済みの番号を進めない（AUDB-68）。
+    SkipsAppliedNumber,
+    /// 拒否した操作が番号を動かすか行を残す（AUDB-68）。
+    RecordsRefusedOperation,
+    /// 番号は進めるが、操作の効果を落とす（AUDB-68）。
+    SkipsOperationEffect,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。
