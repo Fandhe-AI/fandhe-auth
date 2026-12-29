@@ -14,6 +14,10 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に、再適用の後の本人・資格情報・鍵の状態を見る表 `contract::ledger_effects::cases`（6 件）と入口 `suite::ledger_effects`・`ledger_effects_report`、試験専用の trait `LedgerEffectSeed`・`LedgerEffectReadBack` と型 `LedgerPrincipalState`・`LedgerPrincipalEffects` を足した（`TASK-617`・`AUDB-68`・`ORST-5`・`ORST-13`・`LIB-12`。#8189。名前は仮称で人の確認待ち）。
+  移行: 台帳の再適用を実装する組込み先は、試験の包みの型に 2 つの trait を実装し、`suite::ledger_candidate` の後、`suite::ledger_raw_records` の前に `suite::ledger_effects` を流す。本番の型には実装しない。番号だけを進めて効果を落とす実装、停止・削除を古い状態へ戻す実装、停止・削除で API Key の失効を残さない実装、失効・退役の時刻を書き直す実装、飛ばした記録を適用する実装は不合格になる。
+- **破壊的変更**: `fandhe-auth-db-tests` に、台帳の再適用の停止・削除で未消費の招待が使えなくなることを見る表 `contract::ledger_invitations::cases`（4 件）と入口 `suite::ledger_invitations`・`ledger_invitations_report`、試験専用の trait `LedgerInvitationSeed` を足した（`TASK-617`・`LIFE-10`・`ORST-5`・`LIB-12`。#8189。名前は仮称で人の確認待ち）。
+  移行: `LedgerApplicationStore` と `InvitationStore` を実装する組込み先は、両方と `TombstoneLedger` を 1 つの試験の型にまとめて `LedgerInvitationSeed` を実装し、`suite::ledger_raw_records` の前に流す。停止と再開を 1 回で受けたとき、再開より後に届いた古い停止、削除のいずれでも、前に出した招待を使えなくする。適用済みの記録の渡し直しでは招待を変えない。
 - **破壊的変更**: `fandhe-auth-db-tests` に、追記の操作を通さずに台帳の保存先へ足された記録を適用しないことを見る表 `contract::ledger_raw_records::cases`（3 件）と入口 `suite::ledger_raw_records`・`ledger_raw_records_report`、試験専用の trait `contract::ledger_raw_records::LedgerRawAppend` を足した（`TASK-617` 7/8・`AUDB-68`・`AUDB-70`・`ORST-4`・`ORST-13`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 台帳の保存先を実装する組込み先は、試験の包みの型に `LedgerRawAppend`（actor と書き手の欠けもそのまま保存する）を実装し、`suite::ledger_raw_records` を候補に最後に流す。本番の型には実装しない。`suite::ledger_candidate` はこの表を流さない。
 - **破壊的変更**: `fandhe-auth-core` の `IdentityLinkStore::find_linked_principal` の実装の義務を足した。本人の状態で絞らず、停止・無効な本人でも連結があればその本人を返し、`Ok(None)` にしない（`TASK-735` 4/6・`IDLK-11`。Claude の案で人の確認待ち）。署名は変わらない。

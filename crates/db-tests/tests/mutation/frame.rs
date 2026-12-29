@@ -149,6 +149,12 @@ pub enum Shape {
     RecordsRefusedOperation,
     /// 番号は進めるが、操作の効果を落とす（AUDB-68）。
     SkipsOperationEffect,
+    /// 再適用が停止・削除・失効を古い状態へ戻す（AUDB-68・ORST-5）。
+    RevertsStoppedState,
+    /// 再適用が失効・退役の時刻を書き直す（AUDB-68）。
+    RewritesEffectTime,
+    /// 再適用が記録の無い対象まで変える（AUDB-68）。
+    ChangesUnrecordedTarget,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。

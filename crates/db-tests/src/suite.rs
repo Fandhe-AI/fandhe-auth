@@ -31,11 +31,15 @@
 //! - `plugin`: 模擬の外部 IdP だけを相手にする。開始と完了の本体の照合、SAML の方式の組は見ない
 //!   （一覧は `docs/records/t718-plugin-suite.md`）。
 //! - `tombstone_ledger`・`ledger_application`: 2 プロセスの追記と途中停止、台帳先行の順、複数プロセスからの同時の再適用、
-//!   再適用した本人・資格情報・鍵の状態（追跡: #8189）、
+//!   再適用した本人・資格情報・鍵の状態（`ledger_effects`）と未消費の招待（`ledger_invitations`）、
 //!   記録が付いた通常の操作の義務（TASK-617。台帳の 2 つの番号は `ledger_backed` が見る）。欠番の記録と同じ番号の再適用・
 //!   印を同時に出すことは `ledger_application` が見る（実際の DB では重なりが確率的）。
-//! - `ledger_raw_records`: 適用しなかったことは、番号と接続の 2 つの一覧で見る（本人・資格情報・鍵の状態は #8189）。
-//!   警報の送出は見ない（#2132・#2135）。
+//! - `ledger_raw_records`: 適用しなかったことは、番号と接続の 2 つの一覧で見る（本人・資格情報・鍵の状態は、
+//!   読んだ記録を差し替える形で `ledger_effects` が見る）。警報の送出は見ない（#2132・#2135）。
+//! - `ledger_effects`: 失効・退役の時刻が記録の時刻と等しいこと、セッション・refresh の失効と通知（#7896）、
+//!   対象の ID の型が無い 4 種類（#1583）、途中の状態は見ない。
+//!   `ledger_effects`・`ledger_invitations` は `ledger_candidate` の後、`ledger_raw_records` の前に流す
+//!   （後者は番号が止まった状態で終わる）。
 //! - `ledger_backed`: passkey の削除と復旧の完了だけを流す。並行は欠番の記録と同時に出す組だけを見る。
 //!   ほかの並行・途中の失敗・成否不明・セッションの失効・
 //!   記録を添えた失効済みの passkey の削除と、番号を 2 つ以上飛ばして採る台帳で番号を進めない実装は見ない
@@ -80,6 +84,8 @@ use crate::contract::invitation::{
     ReinvitationSeed,
 };
 use crate::contract::issuance::IssuanceStopSeed;
+use crate::contract::ledger_effects::{LedgerEffectReadBack, LedgerEffectSeed};
+use crate::contract::ledger_invitations::LedgerInvitationSeed;
 use crate::contract::ledger_raw_records::LedgerRawAppend;
 use crate::contract::outbound_http::OutboundHttpProbe;
 use crate::contract::principal::profile::{PrincipalProfileReadBack, PrincipalWriteInterrupted};
@@ -118,9 +124,10 @@ use crate::contract::token::{RefreshInterruptedRotate, RefreshReuseReadBack, Ref
 use crate::contract::type_roundtrip::TypeRoundTrip;
 use crate::contract::{
     audit, auth_code, clock, credential, device_request, enrollment, external, host_authorizer,
-    identity_link, invitation, issuance, ledger_application, ledger_backed, ledger_raw_records,
-    outbound_http, pending_authz, principal, recovery_code, recovery_flow, revocation, rng,
-    secret_provider, session, signing_key, token, tombstone_ledger, type_roundtrip, webauthn_state,
+    identity_link, invitation, issuance, ledger_application, ledger_backed, ledger_effects,
+    ledger_invitations, ledger_raw_records, outbound_http, pending_authz, principal, recovery_code,
+    recovery_flow, revocation, rng, secret_provider, session, signing_key, token, tombstone_ledger,
+    type_roundtrip, webauthn_state,
 };
 use crate::runner::{TableRun, run_cases};
 use fandhe_auth_core::db_contract::{
@@ -420,6 +427,18 @@ contracts! {
             + RecoveryFlowSeed
     ] {
         ledger_backed::cases,
+    }
+
+    fn ledger_effects / ledger_effects_report where [
+        TombstoneLedger + LedgerApplicationStore + LedgerEffectSeed + LedgerEffectReadBack
+    ] {
+        ledger_effects::cases,
+    }
+
+    fn ledger_invitations / ledger_invitations_report where [
+        TombstoneLedger + LedgerApplicationStore + InvitationStore + LedgerInvitationSeed
+    ] {
+        ledger_invitations::cases,
     }
 
     fn ledger_raw_records / ledger_raw_records_report where [

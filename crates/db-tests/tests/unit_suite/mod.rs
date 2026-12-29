@@ -586,6 +586,8 @@ fn all_reports() -> Vec<Report> {
         block_on(suite::issuance_report("unit", || Unit)),
         block_on(suite::ledger_application_report("unit", || Unit)),
         block_on(suite::ledger_backed_report("unit", || Unit)),
+        block_on(suite::ledger_effects_report("unit", || Unit)),
+        block_on(suite::ledger_invitations_report("unit", || Unit)),
         block_on(suite::ledger_raw_records_report("unit", || Unit)),
         block_on(suite::outbound_http_report("unit", || Unit)),
         block_on(suite::pairwise_id_report("unit", || Unit)),
@@ -713,6 +715,66 @@ impl fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend for Uni
         _: Option<fandhe_auth_core::db_contract::LedgerWriterId>,
     ) -> impl Future<Output = Result<fandhe_auth_core::db_contract::LedgerSeq, StoreError>> + Send
     {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl fandhe_auth_db_tests::contract::ledger_effects::LedgerEffectSeed for Unit {
+    fn seed_active_principal(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn seed_active_credential(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+        _: &fandhe_auth_core::db_contract::CredentialId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn seed_unretired_signing_key(
+        &self,
+        _: &fandhe_auth_core::db_contract::SigningKeyId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl fandhe_auth_db_tests::contract::ledger_effects::LedgerEffectReadBack for Unit {
+    fn read_ledger_principal_effects(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl Future<
+        Output = Result<
+            fandhe_auth_db_tests::contract::ledger_effects::LedgerPrincipalEffects,
+            StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn read_ledger_credential_revoked_at(
+        &self,
+        _: &fandhe_auth_core::db_contract::CredentialId,
+    ) -> impl Future<Output = Result<Option<i64>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn read_ledger_signing_key_retired_at(
+        &self,
+        _: &fandhe_auth_core::db_contract::SigningKeyId,
+    ) -> impl Future<Output = Result<Option<i64>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl fandhe_auth_db_tests::contract::ledger_invitations::LedgerInvitationSeed for Unit {
+    fn seed_ledger_invitation(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+        _: &fandhe_auth_core::db_contract::PresentedInvitation,
+        _: &fandhe_auth_core::db_contract::Contact,
+        _: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }

@@ -167,3 +167,5 @@ base の後に入った表と口の変異（新しい変異は書いていない
 `A/invitation_contract_pg.rs` には、発行者を確かめない消費の陰性対照（`consume_as_m6`）が増えた。
 
 `TASK-617` 8/8（#1554）で、台帳の `Mode` は `T/ledger_store/mod.rs` へ移り（試験の関数は `T/ledger_fake.rs` のまま）、`AUDB-68`・`ORST-13` に当たる 38 件を `M/ledger_audb68.rs`（`audb68-`）へ登録した。一覧は `task-617-mutations.md`。
+
+追記（#8189）: 台帳の状態の表の `Mode`（`Effects*` の 15 件）を `M/ledger_audb68.rs` へ足して 53 件にした。招待の表の壊した形は `T/ledger_store/invitations.rs` の `Broken`（5 件）で、`T/ledger_fake.rs` が見る。

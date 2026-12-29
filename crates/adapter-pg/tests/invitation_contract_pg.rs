@@ -1678,10 +1678,166 @@ async fn lookup_cases_pass_on_reference_impl() {
 /// 台帳の再適用を通した停止・再開・削除と、その前後の招待（`LIFE-10`・`ORST-5`。#8169）。
 mod ledger_reapply {
     use super::*;
-    use fandhe_auth_adapter_pg::{PgLedgerApplicationStore, install_ledger_application_schema};
-    use fandhe_auth_core::db_contract::{
-        LedgerActor, LedgerApplicationStore, LedgerChange, LedgerRecord, LedgerSeq, LedgerWriterId,
+    use fandhe_auth_adapter_pg::{
+        PgLedgerApplicationStore, PgTombstoneLedger, install_ledger_application_schema,
+        install_tombstone_ledger_schema,
     };
+    use fandhe_auth_core::db_contract::{
+        LedgerActor, LedgerApplicationStore, LedgerChange, LedgerGaps, LedgerReapplyBatch,
+        LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerWriterId,
+        NewLedgerEntry, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption,
+        TombstoneLedger,
+    };
+    use fandhe_auth_core::invitation::InviteRecord;
+    use fandhe_auth_db_tests::contract::ledger_invitations::LedgerInvitationSeed;
+    use fandhe_auth_db_tests::suite;
+    use std::num::NonZeroU32;
+
+    /// 台帳・再適用・招待の参照実装を 1 つにまとめた包み。
+    struct LedgerInvitations {
+        ledger: PgTombstoneLedger,
+        application: PgLedgerApplicationStore,
+        invitations: PgInvitationStore,
+        pool: PgPool,
+    }
+
+    impl TombstoneLedger for LedgerInvitations {
+        async fn append_ledger_entry(
+            &self,
+            entry: &NewLedgerEntry,
+        ) -> Result<LedgerSeq, StoreError> {
+            self.ledger.append_ledger_entry(entry).await
+        }
+
+        async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+            self.ledger.last_ledger_seq().await
+        }
+
+        async fn read_ledger_records_after(
+            &self,
+            after: Option<LedgerSeq>,
+            limit: NonZeroU32,
+        ) -> Result<Vec<LedgerRecord>, StoreError> {
+            self.ledger.read_ledger_records_after(after, limit).await
+        }
+    }
+
+    impl LedgerApplicationStore for LedgerInvitations {
+        async fn applied_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+            self.application.applied_ledger_seq().await
+        }
+
+        async fn reapply_ledger_records(
+            &self,
+            batch: &LedgerReapplyBatch,
+        ) -> Result<LedgerReapplyReport, StoreError> {
+            self.application.reapply_ledger_records(batch).await
+        }
+
+        async fn apply_ledger_mark(&self, mark: &LedgerRecord) -> Result<(), StoreError> {
+            self.application.apply_ledger_mark(mark).await
+        }
+
+        async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), StoreError> {
+            self.application.settle_ledger_gaps(gaps).await
+        }
+
+        async fn confirmed_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+            self.application.confirmed_ledger_seq().await
+        }
+
+        async fn advance_confirmed_ledger_seq(
+            &self,
+            last: LedgerSeq,
+        ) -> Result<LedgerSeqMatch, StoreError> {
+            self.application.advance_confirmed_ledger_seq(last).await
+        }
+    }
+
+    impl InvitationStore for LedgerInvitations {
+        async fn redeem_invitation(
+            &self,
+            redemption: Recorded<InvitationRedemption>,
+            now_ms: i64,
+        ) -> Result<(), StoreError> {
+            self.invitations.redeem_invitation(redemption, now_ms).await
+        }
+
+        async fn redeem_reinvitation(
+            &self,
+            redemption: Recorded<ReinvitationRedemption>,
+            now_ms: i64,
+        ) -> Result<PrincipalId, StoreError> {
+            self.invitations
+                .redeem_reinvitation(redemption, now_ms)
+                .await
+        }
+
+        async fn record_registration_attempt(
+            &self,
+            attempt: Recorded<RegistrationAttempt>,
+        ) -> Result<(), StoreError> {
+            self.invitations.record_registration_attempt(attempt).await
+        }
+
+        async fn match_registration_attempt(
+            &self,
+            replay: &RegistrationReplay,
+        ) -> Result<Option<PrincipalId>, StoreError> {
+            self.invitations.match_registration_attempt(replay).await
+        }
+
+        async fn find_invitation(
+            &self,
+            invitation: &PresentedInvitation,
+        ) -> Result<InviteRecord, StoreError> {
+            self.invitations.find_invitation(invitation).await
+        }
+    }
+
+    impl LedgerInvitationSeed for LedgerInvitations {
+        async fn seed_ledger_invitation(
+            &self,
+            issuer: &PrincipalId,
+            invitation: &PresentedInvitation,
+            contact: &Contact,
+            expires_at_ms: i64,
+        ) -> Result<(), StoreError> {
+            self.invitations.seed_issuer(issuer).await?;
+            sqlx::query(concat!(
+                "INSERT INTO invitations (secret_sha256, expires_at_ms, contact, issuer_principal_id) ",
+                "VALUES ($1, $2, $3, $4)"
+            ))
+            .bind(sha256(invitation.secret()))
+            .bind(expires_at_ms)
+            .bind(contact.as_str())
+            .bind(issuer.as_bytes())
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
+            .map_err(|_| StoreError::Unknown)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires docker (dev/postgres); run via make it-db"]
+    async fn ledger_invitation_contract_table_passes() {
+        let (running, pool) = prepare().await;
+        install_tombstone_ledger_schema(&pool)
+            .await
+            .expect("tombstone ledger schema");
+        let report = suite::ledger_invitations_report("adapter-pg", || LedgerInvitations {
+            ledger: PgTombstoneLedger::new(pool.clone()),
+            application: PgLedgerApplicationStore::new(pool.clone()),
+            invitations: PgInvitationStore::new(pool.clone()),
+            pool: pool.clone(),
+        })
+        .await;
+        report.assert_clean();
+        assert_eq!((report.executed(), report.failed()), (4, 0));
+        pool.close().await;
+        running.stop().expect("stops");
+    }
 
     const NOW: i64 = 1_000;
     const EXPIRES: i64 = 1_000_000;

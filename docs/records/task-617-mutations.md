@@ -11,7 +11,7 @@
 | 変異の表と試験 | `crates/db-tests/tests/mutation/ledger_audb68.rs` |
 | 追記の側の陰性対照 | `crates/core/src/ledger_append_tests.rs` とその子の module |
 
-## `AUDB-68` との対応（枠に登録した 38 件）
+## `AUDB-68` との対応（枠に登録した 38 件。#8189 で 53 件）
 
 「番号」は、記録を添えた操作と適用済みの番号（`AUDB-68` の前提の適用済みの番号の記録）。狙い以外に落ちるケースと理由の語は表の試験が持ち、不合格の集合が完全に一致することを見る。
 
@@ -56,8 +56,40 @@
 | 番号 | `audb68-removal-keeps-passkey` | `RemovalKeepsPasskey` | `ledger_backed` | `AUDB-68/removal-advances-applied` |
 | 番号 | `audb68-recovery-keeps-passkey` | `RecoveryKeepsPasskey` | `ledger_backed` | `AUDB-68/recovery-advances-applied` |
 
+- 追記（#8189）: `audb68-lost-append` と同じく、`audb68-page-skips` で `AUDB-68/automatic-actor-refused` が落ちるのも陽性対照の側だけである。
 - `AUDB-68/automatic-actor-refused` の拒否は core の型（`NewLedgerEntry::new`）が行い、保存先を壊しても落ちない。`audb68-lost-append` で落ちるのは陽性対照の側だけで、拒否の側は下の「追記の時点の拒否」で見る。このため、このケースはどの変異の狙いにも入れない。
 - 4 つの表の `AUDB-68/`・`ORST-13/` のケースは、上の `automatic-actor-refused` を除き、どれも 1 つ以上の変異の狙いに入る（`every_audb68_case_and_part_has_a_ledger_mutant`）。
+
+## 状態を読む表の変異（#8189。`contract::ledger_effects`）
+
+この表を足すまで、本人・資格情報・鍵の効果の検知は接続の一覧で見える分だけだった（`audb68-drops-effect` は接続の一覧で落ちる）。
+ケースは略号で、K=`AUDB-68/reapply-applies-each-kind`・L=`ORST-5/reapply-follows-latest-state`・A=`AUDB-68/reapply-again-keeps-state`・R=`AUDB-68/concurrent-reapply-keeps-state`・O=`ORST-5/older-record-arriving-late`・S=`ORST-13/skipped-record-keeps-state`。
+
+| 変異の ID（`audb68-effects-` を省く） | 壊した形 | 不合格の集合 |
+|---|---|---|
+| `drop-principal`・`no-api-keys` | 番号だけを進めて本人の効果を落とす・停止と削除が API Key の失効を残さない | K L A R O S |
+| `drop-credential`・`drop-key` | 番号だけを進めて資格情報・鍵の効果を落とす | K A R S |
+| `changes-unrecorded` | 記録の無い対象まで変える | K A R S |
+| `api-keys-follow-latest` | 再開が API Key の失効を消す | L A R S |
+| `rewrites-state` | 適用済みの停止・再開を書き直す | A R |
+| `stale-state-write` | 同時の呼び出しが先に適用した状態を、番号を比べずに書く | R |
+| `reactivates-deleted` | 削除の後の再開で戻る | L A |
+| `older-stop-wins` | 後から届いた古い停止で戻る | O |
+| `rewrites-credential-time`・`rewrites-key-time` | 失効・退役の時刻を書き直す | A R |
+| `applies-skipped-principal`・`-credential`・`-key` | 飛ばしたと報告しながら適用する | S |
+
+`ledger_fake.rs` は、同じ 15 の形が `ledger_application` と `ledger_raw_records` には合格することも固定する。
+招待の表 `contract::ledger_invitations` の壊した形（停止で残す・最終の状態だけを見て残す・古い停止で残す・削除で残す・渡し直しで新しい招待まで消す）は `ledger_fake.rs` の `life10_broken_forms_fail_the_aimed_invitation_cases` が見る。`Mode` でなく別の包みの型なので、枠には登録しない。
+
+PostgreSQL の参照実装を一時的に壊して流した結果（手元の Docker。コミットしていない）:
+
+| 一時の変更 | 落ちたケース |
+|---|---|
+| 停止・再開の「削除済みは変えない」条件を外す | L A R |
+| 停止・再開の番号の比較を外す | O |
+| 「適用済みなら効果を書かない」判定と、退役済みの鍵を書かない条件を外す | A R |
+
+「適用済みなら効果を書かない」判定を残して、退役の時刻を書き直す形（鍵の条件を外し、退役の表の時刻を新しい値にする）だけを入れると、全件に合格した（適用済みの記録は効果を書かないため）。
 
 ## 枠に入れない判定
 
@@ -87,7 +119,11 @@
 | 形 | 追跡先 |
 |---|---|
 | 記録を添えた操作で、途中の失敗の後に番号だけが済む・残るセッションを失効させない | #8176 |
-| 再適用で番号だけを進め、本人・資格情報・鍵の効果を落とす・古い状態へ戻す | #8189 |
+| 再適用で番号だけを進め、本人・資格情報・鍵の効果を落とす・古い状態へ戻す | #8189（→ 済み。上の「状態を読む表の変異」） |
+| 停止・削除を古い状態へ戻す | #8189（→ 済み） |
+| 失効・退役の時刻を書き直す | #8189（→ 済み） |
+| 飛ばしたと報告しながら本人・資格情報・鍵へ適用する | #8189（→ 済み） |
+| 失効・退役の時刻が記録の時刻と違う | 未定（契約の文に無い。人の確認待ち） |
 
 ## 枠に登録しない `Mode`
 
@@ -110,3 +146,5 @@
 | `cargo test -p fandhe-auth-core --locked --lib ledger_append` | 43 件（失敗 0） |
 
 変更前は同じ順に 21・10・222 件。足した 3 件の試験（`ledger_audb68`）の実行時間は 0.1 秒未満（`mutation` 全体の時間は手元の負荷で 24〜76 秒の幅があり、差は比べていない）。
+
+追記（#8189）: 2026-12-29、`4236392a9` に #8189 の変更を加えた作業ツリーで `cargo test -p fandhe-auth-db-tests --locked` を流し、失敗 0（終了コード 0）。上の PostgreSQL の表と、`cargo test -p fandhe-auth-adapter-pg --locked --test ledger_contract_pg --test ledger_application_pg --test invitation_contract_pg -- --ignored --test-threads=2`（壊す前の形。1 件・26 件・15 件）も手元の Docker で流した。

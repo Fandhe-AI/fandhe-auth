@@ -3,6 +3,9 @@
 //! `ledger_fake` と変異の枠（`mutation`）が共有する。メモリ実装（TASK-716）でも DB の実装でもなく、
 //! `tests/` の中だけに置く。
 
+pub(crate) mod effects;
+pub(crate) mod invitations;
+
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice, LedgerActor,
     LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerGaps, LedgerReapplyBatch,
@@ -241,6 +244,36 @@ pub(crate) enum Mode {
     HidesSkippedAutomatic,
     /// 正しい形。最初の確かめる操作だけ `Retryable` を返す。
     RetriesConfirmOnce,
+    /// 番号と接続だけを進め、本人の効果を落とす。
+    EffectsDropPrincipal,
+    /// 同じく、資格情報の効果を落とす。
+    EffectsDropCredential,
+    /// 同じく、鍵の効果を落とす。
+    EffectsDropKey,
+    /// 停止・削除が API Key の失効を残さない。
+    EffectsNoApiKeys,
+    /// 再開が API Key の失効を消す。
+    EffectsApiKeysFollowLatest,
+    /// 適用済みの停止・再開を書き直す。
+    EffectsRewritesStateOnRepeat,
+    /// 同時の呼び出しが先に適用した停止・再開を、番号を比べずに書く。
+    EffectsStaleStateWrite,
+    /// 削除の後の再開で戻る。
+    EffectsReactivatesDeleted,
+    /// 後から届いた古い停止で戻る。
+    EffectsOlderStopWins,
+    /// 失効の時刻を適用のたびに書き直す。
+    EffectsRewritesCredentialTime,
+    /// 退役の時刻を適用のたびに書き直す。
+    EffectsRewritesKeyTime,
+    /// 飛ばしたと報告しながら本人へ適用する。
+    EffectsAppliesSkippedPrincipal,
+    /// 同じく、資格情報へ適用する。
+    EffectsAppliesSkippedCredential,
+    /// 同じく、鍵へ適用する。
+    EffectsAppliesSkippedKey,
+    /// 記録の無い対象まで変える。
+    EffectsChangesUnrecorded,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -261,6 +294,8 @@ pub(crate) struct State {
     confirm_retried: bool,
     /// 本人ごとの passkey（`true` は失効）。
     credentials: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, bool>>,
+    /// 台帳の再適用が残す状態（`effects`）。
+    effects: effects::Effects,
 }
 
 impl State {
@@ -847,6 +882,7 @@ impl LedgerApplicationStore for Fake {
                 if !(self.0 == Mode::HidesSkippedAutomatic && record.actor().is_some()) {
                     skipped.push(record.seq());
                 }
+                effects::apply_skipped(&mut state, self.0, record);
                 if self.0 == Mode::AppliesSkippedDisable
                     && record.kind() == LedgerEntryKind::ConnectionDisable
                     && let LedgerTarget::Connection(id) = record.target()
@@ -868,6 +904,7 @@ impl LedgerApplicationStore for Fake {
             if !halted {
                 state.applied = state.applied.max(seq);
             }
+            effects::apply(&mut state, self.0, record, fresh, &read_done);
             if self.0 == Mode::ReapplyReadsBeforeWriting && !fresh {
                 if let LedgerTarget::Connection(id) = record.target() {
                     listed.insert((id.as_str().to_owned(), 0), false);

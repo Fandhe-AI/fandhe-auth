@@ -8,7 +8,7 @@ use super::block_on;
 use super::frame::{Detection, Mutant, MutationSummary, Shape, assess};
 use super::ledger_store::{Fake, Mode};
 use fandhe_auth_db_tests::contract::{
-    ledger_application, ledger_backed, ledger_raw_records, tombstone_ledger,
+    ledger_application, ledger_backed, ledger_effects, ledger_raw_records, tombstone_ledger,
 };
 use fandhe_auth_db_tests::runner::{Case, TableRun, run_cases};
 use std::collections::BTreeSet;
@@ -18,13 +18,15 @@ enum Table {
     Tombstone,
     Application,
     Backed,
+    Effects,
     Raw,
 }
 
-const TABLES: [Table; 4] = [
+const TABLES: [Table; 5] = [
     Table::Tombstone,
     Table::Application,
     Table::Backed,
+    Table::Effects,
     Table::Raw,
 ];
 
@@ -34,6 +36,7 @@ impl Table {
             Self::Tombstone => tombstone_ledger::cases(),
             Self::Application => ledger_application::cases(),
             Self::Backed => ledger_backed::cases(),
+            Self::Effects => ledger_effects::cases(),
             Self::Raw => ledger_raw_records::cases(),
         }
     }
@@ -124,6 +127,18 @@ const SETTLE_REAPPLY: &str = "AUDB-70/settle-races-reapply";
 const SETTLE_MARK: &str = "AUDB-70/settle-races-mark";
 const SETTLING_KEEPS: &str = "AUDB-70/settling-keeps-confirmed";
 
+const FX_KINDS: &str = "AUDB-68/reapply-applies-each-kind";
+const FX_LATEST: &str = "ORST-5/reapply-follows-latest-state";
+const FX_AGAIN: &str = "AUDB-68/reapply-again-keeps-state";
+const FX_RACE: &str = "AUDB-68/concurrent-reapply-keeps-state";
+const FX_LATE: &str = "ORST-5/older-record-arriving-late";
+const FX_SKIP: &str = "ORST-13/skipped-record-keeps-state";
+
+const WRONG_PRINCIPALS: &str = "wrong principals";
+const WRONG_CREDENTIALS: &str = "credentials 1";
+const WRONG_KEYS: &str = "keys 1";
+const CHANGED: &str = "the state or a time changed";
+
 const RECORDS: &str = "records =";
 const DROPPED: &str = "listed 0, not exactly once";
 const DIFFERS: &str = "differs";
@@ -140,7 +155,7 @@ const RACE_NUMBERS: &str = "race: the ledger numbers are not the expected ones";
 const BEHIND: &str = "the applied seq is not at the last contiguous record";
 const NOT_REVOKED: &str = "the passkey was not revoked by the operation";
 
-const ROWS: [Row; 38] = [
+const ROWS: [Row; 53] = [
     row(
         Part::A,
         Table::Tombstone,
@@ -601,11 +616,210 @@ const ROWS: [Row; 38] = [
             (RECOVERY_RACE, NOT_REVOKED),
         ],
     ),
+    row(
+        Part::C,
+        Table::Effects,
+        Mode::EffectsDropPrincipal,
+        (
+            "audb68-effects-drop-principal",
+            Shape::SkipsOperationEffect,
+            &[FX_KINDS, FX_LATEST],
+        ),
+        &[
+            (FX_KINDS, WRONG_PRINCIPALS),
+            (FX_LATEST, WRONG_PRINCIPALS),
+            (FX_AGAIN, WRONG_PRINCIPALS),
+            (FX_RACE, WRONG_PRINCIPALS),
+            (FX_LATE, WRONG_PRINCIPALS),
+            (FX_SKIP, WRONG_PRINCIPALS),
+        ],
+    ),
+    row(
+        Part::C,
+        Table::Effects,
+        Mode::EffectsDropCredential,
+        (
+            "audb68-effects-drop-credential",
+            Shape::SkipsOperationEffect,
+            &[FX_KINDS],
+        ),
+        &[
+            (FX_KINDS, WRONG_CREDENTIALS),
+            (FX_AGAIN, WRONG_CREDENTIALS),
+            (FX_RACE, WRONG_CREDENTIALS),
+            (FX_SKIP, WRONG_CREDENTIALS),
+        ],
+    ),
+    row(
+        Part::C,
+        Table::Effects,
+        Mode::EffectsDropKey,
+        (
+            "audb68-effects-drop-key",
+            Shape::SkipsOperationEffect,
+            &[FX_KINDS],
+        ),
+        &[
+            (FX_KINDS, WRONG_KEYS),
+            (FX_AGAIN, WRONG_KEYS),
+            (FX_RACE, WRONG_KEYS),
+            (FX_SKIP, WRONG_KEYS),
+        ],
+    ),
+    row(
+        Part::C,
+        Table::Effects,
+        Mode::EffectsNoApiKeys,
+        (
+            "audb68-effects-no-api-keys",
+            Shape::SkipsOperationEffect,
+            &[FX_KINDS],
+        ),
+        &[
+            (FX_KINDS, WRONG_PRINCIPALS),
+            (FX_LATEST, WRONG_PRINCIPALS),
+            (FX_AGAIN, WRONG_PRINCIPALS),
+            (FX_RACE, WRONG_PRINCIPALS),
+            (FX_LATE, WRONG_PRINCIPALS),
+            (FX_SKIP, WRONG_PRINCIPALS),
+        ],
+    ),
+    row(
+        Part::D,
+        Table::Effects,
+        Mode::EffectsApiKeysFollowLatest,
+        (
+            "audb68-effects-api-keys-follow-latest",
+            Shape::RevertsStoppedState,
+            &[FX_LATEST],
+        ),
+        &[
+            (FX_LATEST, WRONG_PRINCIPALS),
+            (FX_AGAIN, WRONG_PRINCIPALS),
+            (FX_RACE, WRONG_PRINCIPALS),
+            (FX_SKIP, WRONG_PRINCIPALS),
+        ],
+    ),
+    row(
+        Part::D,
+        Table::Effects,
+        Mode::EffectsRewritesStateOnRepeat,
+        (
+            "audb68-effects-rewrites-state",
+            Shape::RevertsStoppedState,
+            &[FX_AGAIN],
+        ),
+        &[(FX_AGAIN, CHANGED), (FX_RACE, WRONG_PRINCIPALS)],
+    ),
+    row(
+        Part::D,
+        Table::Effects,
+        Mode::EffectsStaleStateWrite,
+        (
+            "audb68-effects-stale-state-write",
+            Shape::SplitReadThenWrite,
+            &[FX_RACE],
+        ),
+        &[(FX_RACE, WRONG_PRINCIPALS)],
+    ),
+    row(
+        Part::D,
+        Table::Effects,
+        Mode::EffectsReactivatesDeleted,
+        (
+            "audb68-effects-reactivates-deleted",
+            Shape::RevertsStoppedState,
+            &[FX_LATEST],
+        ),
+        &[(FX_LATEST, WRONG_PRINCIPALS), (FX_AGAIN, WRONG_PRINCIPALS)],
+    ),
+    row(
+        Part::D,
+        Table::Effects,
+        Mode::EffectsOlderStopWins,
+        (
+            "audb68-effects-older-stop-wins",
+            Shape::RevertsStoppedState,
+            &[FX_LATE],
+        ),
+        &[(FX_LATE, WRONG_PRINCIPALS)],
+    ),
+    row(
+        Part::D,
+        Table::Effects,
+        Mode::EffectsRewritesCredentialTime,
+        (
+            "audb68-effects-rewrites-credential-time",
+            Shape::RewritesEffectTime,
+            &[FX_AGAIN],
+        ),
+        &[(FX_AGAIN, CHANGED), (FX_RACE, CHANGED)],
+    ),
+    row(
+        Part::D,
+        Table::Effects,
+        Mode::EffectsRewritesKeyTime,
+        (
+            "audb68-effects-rewrites-key-time",
+            Shape::RewritesEffectTime,
+            &[FX_AGAIN],
+        ),
+        &[(FX_AGAIN, CHANGED), (FX_RACE, CHANGED)],
+    ),
+    row(
+        Part::E,
+        Table::Effects,
+        Mode::EffectsAppliesSkippedPrincipal,
+        (
+            "audb68-effects-applies-skipped-principal",
+            Shape::AppliesSkippedRecord,
+            &[FX_SKIP],
+        ),
+        &[(FX_SKIP, CHANGED)],
+    ),
+    row(
+        Part::E,
+        Table::Effects,
+        Mode::EffectsAppliesSkippedCredential,
+        (
+            "audb68-effects-applies-skipped-credential",
+            Shape::AppliesSkippedRecord,
+            &[FX_SKIP],
+        ),
+        &[(FX_SKIP, CHANGED)],
+    ),
+    row(
+        Part::E,
+        Table::Effects,
+        Mode::EffectsAppliesSkippedKey,
+        (
+            "audb68-effects-applies-skipped-key",
+            Shape::AppliesSkippedRecord,
+            &[FX_SKIP],
+        ),
+        &[(FX_SKIP, CHANGED)],
+    ),
+    row(
+        Part::C,
+        Table::Effects,
+        Mode::EffectsChangesUnrecorded,
+        (
+            "audb68-effects-changes-unrecorded",
+            Shape::ChangesUnrecordedTarget,
+            &[FX_KINDS],
+        ),
+        &[
+            (FX_KINDS, "credentials 2"),
+            (FX_AGAIN, WRONG_PRINCIPALS),
+            (FX_RACE, WRONG_PRINCIPALS),
+            (FX_SKIP, WRONG_CREDENTIALS),
+        ],
+    ),
 ];
 
 #[test]
 fn ledger_control_passes_the_tables_and_is_undetected_as_a_mutant() {
-    for (table, count) in TABLES.into_iter().zip([5, 21, 12, 3]) {
+    for (table, count) in TABLES.into_iter().zip([5, 21, 12, 6, 3]) {
         let control = table.run("control", Mode::Correct);
         assert_eq!(
             (control.executed(), control.failed()),
@@ -661,7 +875,11 @@ fn every_audb68_case_and_part_has_a_ledger_mutant() {
         .into_iter()
         .flat_map(Table::cases)
         .map(|case| case.id)
-        .filter(|id| id.starts_with("AUDB-68/") || id.starts_with("ORST-13/"))
+        .filter(|id| {
+            ["AUDB-68/", "ORST-5/", "ORST-13/"]
+                .iter()
+                .any(|p| id.starts_with(p))
+        })
         // 拒否は core の型が行い、保存先を壊しても拒否の判定は落ちないので、狙いを求めない。
         .filter(|id| *id != REFUSED_ACTOR)
         .filter(|id| !targeted.contains(id))

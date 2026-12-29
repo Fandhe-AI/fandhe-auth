@@ -11,6 +11,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
 use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
 use fandhe_auth_db_tests::suite::{self, LedgerCandidateReport, Report};
+use ledger_store::invitations::{Broken, WithInvitations};
 use ledger_store::{Fake, Mode, State, YieldOnce, change_of};
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -735,5 +736,97 @@ fn audb68_broken_reads_pass_the_tables_that_only_append() {
     for mode in [Mode::ReadFillsMissingActor, Mode::ReadDropsRefusedRecords] {
         ledger_report(mode).assert_clean();
         application_report(mode).assert_clean();
+    }
+}
+
+fn effects_report(mode: Mode) -> Report {
+    block_on(suite::ledger_effects_report("fake", || Fake::new(mode)))
+}
+
+#[test]
+fn audb68_effects_cases_pass_correct_forms() {
+    for mode in [Mode::Correct, Mode::Gaps, Mode::RefusesUnusualAppend] {
+        let report = effects_report(mode);
+        report.assert_clean();
+        assert_eq!(report.executed(), 6);
+        let shared = Arc::new(Mutex::new(State::default()));
+        for _ in 0..2 {
+            block_on(suite::ledger_application("fake", || {
+                Fake(mode, Arc::clone(&shared))
+            }));
+            block_on(suite::ledger_effects("fake", || {
+                Fake(mode, Arc::clone(&shared))
+            }));
+        }
+    }
+}
+
+const FX_KINDS: &str = "AUDB-68/reapply-applies-each-kind";
+const FX_LATEST: &str = "ORST-5/reapply-follows-latest-state";
+const FX_AGAIN: &str = "AUDB-68/reapply-again-keeps-state";
+const FX_RACE: &str = "AUDB-68/concurrent-reapply-keeps-state";
+const FX_LATE: &str = "ORST-5/older-record-arriving-late";
+const FX_SKIP: &str = "ORST-13/skipped-record-keeps-state";
+
+// どの形も番号と接続の一覧は正しいので、状態を読まない表には合格する。
+#[test]
+fn audb68_broken_effects_fail_only_the_state_table() {
+    let all = vec![FX_KINDS, FX_LATEST, FX_AGAIN, FX_RACE, FX_LATE, FX_SKIP];
+    let dropped = vec![FX_KINDS, FX_AGAIN, FX_RACE, FX_SKIP];
+    for (mode, ids) in [
+        (Mode::EffectsDropPrincipal, all.clone()),
+        (Mode::EffectsDropCredential, dropped.clone()),
+        (Mode::EffectsDropKey, dropped.clone()),
+        (Mode::EffectsNoApiKeys, all.clone()),
+        (
+            Mode::EffectsApiKeysFollowLatest,
+            vec![FX_LATEST, FX_AGAIN, FX_RACE, FX_SKIP],
+        ),
+        (Mode::EffectsRewritesStateOnRepeat, vec![FX_AGAIN, FX_RACE]),
+        (Mode::EffectsStaleStateWrite, vec![FX_RACE]),
+        (Mode::EffectsReactivatesDeleted, vec![FX_LATEST, FX_AGAIN]),
+        (Mode::EffectsOlderStopWins, vec![FX_LATE]),
+        (Mode::EffectsRewritesCredentialTime, vec![FX_AGAIN, FX_RACE]),
+        (Mode::EffectsRewritesKeyTime, vec![FX_AGAIN, FX_RACE]),
+        (Mode::EffectsAppliesSkippedPrincipal, vec![FX_SKIP]),
+        (Mode::EffectsAppliesSkippedCredential, vec![FX_SKIP]),
+        (Mode::EffectsAppliesSkippedKey, vec![FX_SKIP]),
+        (Mode::EffectsChangesUnrecorded, dropped.clone()),
+    ] {
+        assert_eq!(failed_ids(&effects_report(mode)), ids, "{mode:?}");
+        application_report(mode).assert_clean();
+        raw_report(mode).assert_clean();
+    }
+}
+
+fn invitations_report(store: &WithInvitations) -> Report {
+    block_on(suite::ledger_invitations_report("fake", || store.clone()))
+}
+
+#[test]
+fn life10_invitation_cases_pass_the_correct_form_repeatedly() {
+    let store = WithInvitations::new(Broken::None);
+    for _ in 0..2 {
+        let report = invitations_report(&store);
+        report.assert_clean();
+        assert_eq!(report.executed(), 4);
+    }
+}
+
+#[test]
+fn life10_broken_forms_fail_the_aimed_invitation_cases() {
+    const ONE_BATCH: &str = "LIFE-10/reapply-stop-and-resume-in-one-batch";
+    const OLDER: &str = "LIFE-10/reapply-older-stop-after-resume";
+    const DELETION: &str = "LIFE-10/reapply-deletion";
+    const AGAIN: &str = "LIFE-10/reapply-again-keeps-new-invitation";
+    for (broken, ids) in [
+        (Broken::KeepsOnStop, vec![ONE_BATCH, OLDER, AGAIN]),
+        (Broken::FinalStateOnly, vec![ONE_BATCH, AGAIN]),
+        (Broken::KeepsOnOlderStop, vec![OLDER]),
+        (Broken::KeepsOnDeletion, vec![DELETION]),
+        (Broken::RevokesAgain, vec![AGAIN]),
+    ] {
+        let report = invitations_report(&WithInvitations::new(broken));
+        assert_eq!(failed_ids(&report), ids, "{broken:?}");
     }
 }

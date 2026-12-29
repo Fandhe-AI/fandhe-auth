@@ -1,0 +1,304 @@
+//! 状態を見るケースの本体（表は親の module）。どのケースも残りを再適用してから始める。
+
+use super::model::{expect, expect_same, seed};
+use super::{LedgerEffectReadBack, LedgerEffectSeed};
+use crate::contract::join_all;
+use crate::contract::ledger_application::mark::drain;
+use crate::contract::ledger_application::{applied, expect_lists, reapply};
+use crate::contract::tombstone_ledger::{
+    all_changes, append, entry, principal_actor, read_rest, tag,
+};
+use crate::runner::CaseFuture;
+use fandhe_auth_core::db_contract::{
+    CredentialId, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerEntryKind,
+    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerTarget, PrincipalId, SigningKeyId,
+    TombstoneLedger,
+};
+
+/// 変更を本人の actor で追記し、`after` より後の記録を読み戻す。時刻は 1 件ごとに変える。
+async fn appended<S: TombstoneLedger>(
+    store: &S,
+    after: Option<LedgerSeq>,
+    changes: &[LedgerChange],
+) -> Result<Vec<LedgerRecord>, String> {
+    let person = principal_actor()?;
+    for (change, at_ms) in changes.iter().zip(1_i64..) {
+        let actor = if *change == LedgerChange::automatic_mark() {
+            LedgerActor::AutomaticMark
+        } else {
+            person.clone()
+        };
+        append(store, &entry(change.clone(), actor, at_ms)?).await?;
+    }
+    let records = read_rest(store, after).await?;
+    if records.len() != changes.len() {
+        return Err("the appended records were not read back".to_owned());
+    }
+    Ok(records)
+}
+
+fn principal(tag: &str, name: &str) -> Result<PrincipalId, String> {
+    PrincipalId::new(format!("{tag}-{name}").into_bytes()).ok_or_else(|| "principal id".to_owned())
+}
+
+fn expect_no_skip(report: &LedgerReapplyReport, ctx: &str) -> Result<(), String> {
+    if report.halted_at_skipped().is_some() || !report.skipped_without_actor().is_empty() {
+        return Err(format!("{ctx}: a record was skipped"));
+    }
+    Ok(())
+}
+
+/// AUDB-68: 対象の ID の型がある種類と印を 1 件ずつ適用し、種類ごとに状態を見る。
+pub(super) fn applies_each_kind<
+    S: TombstoneLedger + LedgerApplicationStore + LedgerEffectSeed + LedgerEffectReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let base = drain(store).await?;
+        let tag = tag("fx-kinds", base);
+        let mut changes = all_changes(&tag)?;
+        changes.push(LedgerChange::automatic_mark());
+        let targets = seed(store, &tag, &changes).await?;
+        let mut history: Vec<LedgerRecord> = Vec::new();
+        for change in changes {
+            let after = applied(store).await?;
+            let records = appended(store, after, std::slice::from_ref(&change)).await?;
+            let ctx = format!("{:?}", change.kind());
+            let report = reapply(store, after, &records, &ctx).await?;
+            expect_no_skip(&report, &ctx)?;
+            history.extend(records.iter().cloned());
+            if matches!(change.target(), LedgerTarget::Connection(_)) {
+                expect_lists(&report, &records, &history, &ctx)?;
+            }
+            expect(store, &targets, &history, &ctx).await?;
+        }
+        Ok(())
+    })
+}
+
+/// ORST-5: 1 回の並びの中で状態が行き来しても、最後の番号の記録に合う。削除は戻らない。
+pub(super) fn follows_latest_state<
+    S: TombstoneLedger + LedgerApplicationStore + LedgerEffectSeed + LedgerEffectReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let base = drain(store).await?;
+        let tag = tag("fx-latest", base);
+        let p = |name: &str| principal(&tag, name);
+        let changes = [
+            LedgerChange::principal_suspension(p("stop-resume")?),
+            LedgerChange::principal_reactivation(p("stop-resume")?),
+            LedgerChange::principal_reactivation(p("resume-stop")?),
+            LedgerChange::principal_suspension(p("resume-stop")?),
+            LedgerChange::principal_suspension(p("stop-resume-stop")?),
+            LedgerChange::principal_reactivation(p("stop-resume-stop")?),
+            LedgerChange::principal_suspension(p("stop-resume-stop")?),
+            LedgerChange::principal_suspension(p("stop-delete")?),
+            LedgerChange::principal_deletion(p("stop-delete")?),
+            LedgerChange::principal_deletion(p("delete-resume")?),
+            LedgerChange::principal_reactivation(p("delete-resume")?),
+        ];
+        let targets = seed(store, &tag, &changes).await?;
+        let records = appended(store, base, &changes).await?;
+        let report = reapply(store, base, &records, "one batch").await?;
+        expect_no_skip(&report, "one batch")?;
+        expect(store, &targets, &records, "one batch").await?;
+        Ok(())
+    })
+}
+
+/// 渡し直しのケースの変更と、古い前半の件数。
+///
+/// 同じ credential と鍵の記録を前半と後半に 1 件ずつ置く。適用のたびに時刻を書き直す実装は、前半の渡し直しで動く。
+fn repeated_changes(tag: &str) -> Result<(Vec<LedgerChange>, usize), String> {
+    let p = |name: &str| principal(tag, name);
+    let credential = CredentialId::new(format!("{tag}-c").into_bytes()).ok_or("credential id")?;
+    let key = SigningKeyId::new(format!("{tag}-k")).ok_or("key id")?;
+    let mut changes = vec![
+        LedgerChange::principal_suspension(p("resumed")?),
+        LedgerChange::principal_reactivation(p("stopped")?),
+        LedgerChange::principal_deletion(p("deleted")?),
+        LedgerChange::credential_removal(credential.clone()),
+        LedgerChange::signing_key_retirement(key.clone()),
+        LedgerChange::principal_api_keys_revocation(p("keys")?),
+        LedgerChange::contact_change(p("contact")?),
+    ];
+    let head = changes.len();
+    changes.extend([
+        LedgerChange::principal_reactivation(p("resumed")?),
+        LedgerChange::principal_suspension(p("stopped")?),
+        LedgerChange::principal_reactivation(p("deleted")?),
+        LedgerChange::credential_removal(credential),
+        LedgerChange::signing_key_retirement(key),
+    ]);
+    Ok((changes, head))
+}
+
+/// AUDB-68 (d): 2 回続けても、古い前半だけを渡し直しても、状態と時刻は変わらない。
+pub(super) fn again_keeps_state<
+    S: TombstoneLedger + LedgerApplicationStore + LedgerEffectSeed + LedgerEffectReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let base = drain(store).await?;
+        let tag = tag("fx-again", base);
+        let (changes, head) = repeated_changes(&tag)?;
+        let targets = seed(store, &tag, &changes).await?;
+        let all = appended(store, base, &changes).await?;
+        let older = all.get(..head).ok_or("older half")?;
+        let report = reapply(store, base, &all, "first").await?;
+        expect_no_skip(&report, "first")?;
+        let first = expect(store, &targets, &all, "first").await?;
+        for (records, ctx) in [
+            (&all[..], "second"),
+            (older, "older half"),
+            (&all[..], "all again"),
+        ] {
+            let report = reapply(store, base, records, ctx).await?;
+            expect_no_skip(&report, ctx)?;
+            expect_same(store, &targets, &first, ctx).await?;
+        }
+        Ok(())
+    })
+}
+
+/// AUDB-68 (d): 長さの違う並びを同時に出しても最新の状態になり、後の渡し直しで変わらない。
+///
+/// 途中の状態は見ない。実際の DB では重なりが確率的で、合格は重なりの確かめにならない。
+pub(super) fn concurrent_keeps_state<
+    S: TombstoneLedger + LedgerApplicationStore + LedgerEffectSeed + LedgerEffectReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let base = drain(store).await?;
+        let tag = tag("fx-race", base);
+        let (changes, head) = repeated_changes(&tag)?;
+        let targets = seed(store, &tag, &changes).await?;
+        let all = appended(store, base, &changes).await?;
+        let older = all.get(..head).ok_or("older half")?;
+        // 前半を後ろに置き、古い読みの書き戻しを後に起こす。
+        let runs = [&all[..], older, &all[..], older]
+            .into_iter()
+            .map(|records| {
+                Box::pin(reapply(store, base, records, "race"))
+                    as std::pin::Pin<Box<dyn Future<Output = _> + Send + '_>>
+            })
+            .collect();
+        for report in join_all(runs).await {
+            expect_no_skip(&report?, "race")?;
+        }
+        let raced = expect(store, &targets, &all, "after the race").await?;
+        for (records, ctx) in [(older, "older half after"), (&all[..], "all after")] {
+            let report = reapply(store, base, records, ctx).await?;
+            expect_no_skip(&report, ctx)?;
+            expect_same(store, &targets, &raced, ctx).await?;
+        }
+        Ok(())
+    })
+}
+
+/// ORST-5: より新しい再開を適用した後に、古い停止・削除を初めて適用しても、状態は戻らず削除は勝つ。
+///
+/// 古い記録を抜いた並びは、呼び出し元の通常の使い方ではない（後から届いた記録を作るための形）。
+pub(super) fn older_record_late<
+    S: TombstoneLedger + LedgerApplicationStore + LedgerEffectSeed + LedgerEffectReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let base = drain(store).await?;
+        let tag = tag("fx-late", base);
+        let (stopped, deleted) = (principal(&tag, "stopped")?, principal(&tag, "deleted")?);
+        let changes = [
+            LedgerChange::principal_suspension(stopped.clone()),
+            LedgerChange::principal_reactivation(stopped),
+            LedgerChange::principal_deletion(deleted.clone()),
+            LedgerChange::principal_reactivation(deleted),
+        ];
+        let targets = seed(store, &tag, &changes).await?;
+        let all = appended(store, base, &changes).await?;
+        let [stop, resume, delete, resume_deleted] = &all[..] else {
+            return Err("the appended records were not read back".to_owned());
+        };
+        let newer = [resume.clone(), resume_deleted.clone()];
+        let report = reapply(store, base, &newer, "newer records").await?;
+        expect_no_skip(&report, "newer records")?;
+        expect(store, &targets, &newer, "newer records").await?;
+        let older = [stop.clone(), delete.clone()];
+        let report = reapply(store, base, &older, "older records").await?;
+        expect_no_skip(&report, "older records")?;
+        expect(store, &targets, &all, "older records").await?;
+        Ok(())
+    })
+}
+
+/// ORST-13・AUDB-68 (e): 飛ばしたと報告した記録は、本人・資格情報・鍵の状態を変えない。
+///
+/// 続けて台帳の人の記録を適用し、同じ対象の変化が見えることを陽性対照にする。
+pub(super) fn skipped_keeps_state<
+    S: TombstoneLedger + LedgerApplicationStore + LedgerEffectSeed + LedgerEffectReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let actors = [
+            (None, "no actor"),
+            (Some(LedgerActor::AutomaticMark), "automatic mark"),
+            (Some(LedgerActor::AutomaticRecord), "automatic record"),
+        ];
+        let kinds = all_changes("kinds")?.len();
+        let mut n = 0;
+        for (actor, actor_name) in actors {
+            for kind_at in 0..kinds {
+                n += 1;
+                let base = drain(store).await?;
+                let tag = format!("{}-{n}", tag("fx-skip", base));
+                let change = all_changes(&tag)?
+                    .into_iter()
+                    .nth(kind_at)
+                    .ok_or("change")?;
+                let ctx = format!("{actor_name}, {:?}", change.kind());
+                let targets = seed(store, &tag, std::slice::from_ref(&change)).await?;
+                let mut history = Vec::new();
+                // 再開は、適用されれば見えるように停止した状態から始める。
+                if let (LedgerEntryKind::PrincipalReactivation, LedgerTarget::Principal(id)) =
+                    (change.kind(), change.target())
+                {
+                    let stop = [LedgerChange::principal_suspension(id.clone())];
+                    let records = appended(store, base, &stop).await?;
+                    let report = reapply(store, base, &records, &ctx).await?;
+                    expect_no_skip(&report, &ctx)?;
+                    history.extend(records);
+                }
+                let before = expect(store, &targets, &history, &ctx).await?;
+
+                let after = applied(store).await?;
+                let records = appended(store, after, std::slice::from_ref(&change)).await?;
+                let record = records.first().ok_or("record")?;
+                let substituted = LedgerRecord::new(
+                    record.seq(),
+                    change.clone(),
+                    actor.clone(),
+                    record.at_ms(),
+                    record.writer(),
+                );
+                let report = reapply(store, after, &[substituted], &ctx).await?;
+                if !report.skipped_without_actor().contains(&record.seq())
+                    || report.halted_at_skipped() != Some(record.seq())
+                {
+                    return Err(format!("{ctx}: the record was not skipped"));
+                }
+                expect_same(store, &targets, &before, &ctx).await?;
+                let report = reapply(store, after, &records, &ctx).await?;
+                expect_no_skip(&report, &ctx)?;
+                history.extend(records);
+                expect(store, &targets, &history, &format!("{ctx}, applied")).await?;
+            }
+        }
+        Ok(())
+    })
+}
