@@ -1,7 +1,7 @@
 //! 変異（仮称 m74u-*）: 連結の解除を壊した実装（TASK-794 5/6。AUDB-74・IDLK-8・IDLK-10・THRT-25・AUDB-4）。
 //!
-//! 12 種を足す。読んでから書く 2 往復、同時の解除の再判定の欠け、残る認証手段の判定の欠け、無効な接続・未確認の接続・失効した passkey・
-//! 別の本人の手段を数える、鍵だけで消す、行の削除だけ先に確定する、無効な本人への連結、無効な本人の連結を引き当てで隠す。
+//! 13 種を足す。読んでから書く 2 往復、同時の解除の再判定の欠け、残る認証手段の判定の欠け、無効な接続・未確認の接続・失効した passkey・
+//! 別の本人の手段を数える、鍵だけで消す、行の削除だけ先に確定する、無効な本人への連結、無効な本人の連結を引き当てで隠す・引いた後に消す。
 //! 重複を許す変異（鍵・（本人, 接続 ID）の一意・再連結の重なり）は `identity_link_m74`（TASK-751 7/8）が持つ。
 //! 模擬の保存は往復ごとに順を譲り、結果は毎回同じになる（AUDB-15）。
 //! 〔モック〕の検知で、AUDB-74・IDLK-8 の充足・確定の根拠にしない（ACPT-7）。不合格の理由に値を入れない（SECR-23〜27）。
@@ -39,6 +39,7 @@ enum Mode {
     SeparateUnlinkCommit,
     LinksInactivePrincipal,
     HidesInactivePrincipal,
+    DropsAfterLookup,
     RecheckCountsInactive,
     RejectsOnConflict,
 }
@@ -246,12 +247,22 @@ impl IdentityLinkStore for Links {
         key: &ExternalIdentityKey,
     ) -> Result<Option<PrincipalId>, StoreError> {
         yield_once().await;
-        let g = self.state.lock().unwrap();
+        let mut g = self.state.lock().unwrap();
         let hides = self.mode == Mode::HidesInactivePrincipal;
-        Ok(g.rows
+        let found = g
+            .rows
             .iter()
             .find(|(p, k)| k == key && !(hides && g.inactive_principals.contains(p)))
-            .map(|(p, _)| p.clone()))
+            .map(|(p, _)| p.clone());
+        // 変異: 答えは正しいが、無効な本人の行を引いた後に消す。
+        if self.mode == Mode::DropsAfterLookup
+            && found
+                .as_ref()
+                .is_some_and(|p| g.inactive_principals.contains(p))
+        {
+            g.rows.retain(|(_, k)| k != key);
+        }
+        Ok(found)
     }
 
     async fn list_external_identities(
@@ -412,6 +423,12 @@ const HIDES_INACTIVE: Mutant = Mutant {
     targets: &["IDLK-11/find-inactive-principal-linked"],
 };
 
+const DROPS_AFTER_LOOKUP: Mutant = Mutant {
+    id: "m74u-drops-link-after-lookup",
+    shape: Shape::DropsLinkAfterLookup,
+    targets: &["IDLK-11/find-inactive-principal-linked"],
+};
+
 const RECHECK_COUNTS_INACTIVE: Mutant = Mutant {
     id: "m74u-recheck-counts-inactive",
     shape: Shape::RecheckCountsInactive,
@@ -435,6 +452,7 @@ fn mode_of(m: &Mutant) -> Mode {
         "m74u-unlink-separate-commit" => Mode::SeparateUnlinkCommit,
         "m74u-links-inactive-principal" => Mode::LinksInactivePrincipal,
         "m74u-hides-inactive-principal" => Mode::HidesInactivePrincipal,
+        "m74u-drops-link-after-lookup" => Mode::DropsAfterLookup,
         "m74u-recheck-counts-inactive" => Mode::RecheckCountsInactive,
         "m74u-rejects-on-conflict" => Mode::RejectsOnConflict,
         other => unreachable!("未知の変異 ID: {other}"),
@@ -471,7 +489,7 @@ fn detect(m: &Mutant) -> Detection {
     ))
 }
 
-const ALL: [&Mutant; 12] = [
+const ALL: [&Mutant; 13] = [
     &SPLIT_UNLINK,
     &SKIPS_LAST,
     &COUNTS_INACTIVE,
@@ -484,6 +502,7 @@ const ALL: [&Mutant; 12] = [
     &RECHECK_COUNTS_INACTIVE,
     &REJECTS_ON_CONFLICT,
     &HIDES_INACTIVE,
+    &DROPS_AFTER_LOOKUP,
 ];
 
 #[test]
@@ -604,11 +623,16 @@ fn hides_inactive_principal_is_detected() {
 }
 
 #[test]
+fn drops_link_after_lookup_is_detected() {
+    assert_detected_only_by_target(&DROPS_AFTER_LOOKUP);
+}
+
+#[test]
 fn summary_records_identity_link_unlink_m74() {
     let mut summary = MutationSummary::default();
     for m in ALL {
         summary.push(m, detect(m));
     }
-    assert_eq!(summary.executed(), 12);
+    assert_eq!(summary.executed(), 13);
     assert_eq!(summary.undetected(), 0);
 }

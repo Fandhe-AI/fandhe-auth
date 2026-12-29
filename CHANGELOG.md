@@ -10,8 +10,8 @@
 ### Added
 
 - **破壊的変更**: `fandhe-auth-core` の `IdentityLinkStore::find_linked_principal` の実装の義務を足した。本人の状態で絞らず、停止・無効な本人でも連結があればその本人を返し、`Ok(None)` にしない（`TASK-735` 4/6・`IDLK-11`。Claude の案で人の確認待ち）。署名は変わらない。
-  移行: 引き当ての条件から本人の状態を外す。停止・無効な本人の拒否は、引き当ての後の判定で行う。
-- **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::identity_link::unlink::unlink_cases` に、無効な本人の連結も引き当てが返すことを見るケース `IDLK-11/find-inactive-principal-linked` を足して 16 件にした（`TASK-735` 4/6・`IDLK-11`・`LIB-12`。名前は仮称で人の確認待ち）。
+  移行: この口を直接呼ぶ側は、停止・無効な本人を拒否する判定を先に入れてから、引き当ての条件を外す。本体の拒否は未実装（`TASK-267`）で、本体は代わりに拒否しない。削除された本人の連結の扱いは未定。
+- **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::identity_link::unlink::unlink_cases` に、無効な本人の連結も引き当てが返し、引き当てが何も変えず、解除の結果と食い違わないことを見るケース `IDLK-11/find-inactive-principal-linked` を足して 16 件にした（`TASK-735` 4/6・`IDLK-11`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 上の義務を満たす。
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::ledger_application::cases` に、再適用を 2 回続けて出すケース `AUDB-68/reapply-twice-changes-nothing` と、同時に出すケース `AUDB-68/concurrent-reapply-once` を足して 21 件にした（`TASK-617` 6/8・`AUDB-68`・`ORST-5`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 適用したかの判定と、効果・番号の書き込みを 1 つのトランザクションで行う。適用済みの番号は大きくなるときだけ進め、適用済みの記録を渡されても、二重に適用せず、より大きい番号で決まった状態を戻さない。

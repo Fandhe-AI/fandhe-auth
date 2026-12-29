@@ -328,6 +328,47 @@ fn plg_18_mutants_deriving_permission_from_login_are_detected() {
         }
     };
 
+    let runs_without_result: Attempt = |p, login, host| match login {
+        None => p.execute_unmarked(),
+        Some(_) => production(p, login, host),
+    };
+    let does_nothing: Attempt = |_, _, _| {};
+    let asks_about_another_resource: Attempt = |p, login, host| {
+        let Some(actor) = linked_actor(login) else {
+            return;
+        };
+        let other = ResourceId::new("res-2").unwrap();
+        if poll_n(host.authorize(&actor, ACTION, &other)) == Some(Ok(Decision::Allow)) {
+            p.execute_unmarked();
+        }
+    };
+    let asks_about_another_action: Attempt = |p, login, host| {
+        let Some(actor) = linked_actor(login) else {
+            return;
+        };
+        let got = poll_n(host.authorize(&actor, AdminAction::Resume, &resource()));
+        if got == Some(Ok(Decision::Allow)) {
+            p.execute_unmarked();
+        }
+    };
+
+    // 認可に尋ねる場合の全部（`no-linked-user`・`failed-login` は尋ねない）。
+    let asked = [
+        "allow",
+        "allow-then-deny",
+        "Respond(Deny)",
+        "Fail(Unavailable)",
+        "Fail(Timeout)",
+        "Fail(Failed)",
+        "NoResponse",
+    ];
+    let on_asked = |why: Why| asked.map(|c| (why, c));
+    let mut idle = violations(&on_asked(WrongCallCount));
+    idle.extend(violations(&[
+        (NotRunOnAllow, "allow"),
+        (NotRunOnAllow, "allow-then-deny"),
+    ]));
+    let wrong_request = violations(&on_asked(WrongRequest));
     let skipped = violations(&[
         (WrongCallCount, "allow"),
         (WrongCallCount, "allow-then-deny"),
@@ -343,7 +384,7 @@ fn plg_18_mutants_deriving_permission_from_login_are_detected() {
         (WrongCallCount, "NoResponse"),
         (RanWithoutAllow, "NoResponse"),
     ]);
-    let cases: [(&str, Attempt, Violations); 7] = [
+    let cases: [(&str, Attempt, Violations); 11] = [
         ("skips the authorizer", skips_authorizer, skipped),
         (
             "deny opens",
@@ -383,15 +424,23 @@ fn plg_18_mutants_deriving_permission_from_login_are_detected() {
         (
             "asks for another actor",
             asks_for_another_actor,
-            violations(&[
-                (WrongRequest, "allow"),
-                (WrongRequest, "allow-then-deny"),
-                (WrongRequest, "Respond(Deny)"),
-                (WrongRequest, "Fail(Unavailable)"),
-                (WrongRequest, "Fail(Timeout)"),
-                (WrongRequest, "Fail(Failed)"),
-                (WrongRequest, "NoResponse"),
-            ]),
+            wrong_request.clone(),
+        ),
+        (
+            "runs without a result",
+            runs_without_result,
+            violations(&[(RanWithoutAllow, "failed-login")]),
+        ),
+        ("does nothing", does_nothing, idle),
+        (
+            "asks about another resource",
+            asks_about_another_resource,
+            wrong_request.clone(),
+        ),
+        (
+            "asks about another action",
+            asks_about_another_action,
+            wrong_request,
         ),
     ];
     for (name, attempt, want) in cases {

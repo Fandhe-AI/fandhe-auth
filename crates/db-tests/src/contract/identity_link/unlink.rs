@@ -736,7 +736,8 @@ fn link_inactive_principal_rejected<
 }
 
 /// IDLK-11: 無効な本人でも、連結があれば引き当てはその本人を返し、`Ok(None)` にしない（Claude の案で人の確認待ち）。
-/// 返ることはログインの許可ではない。
+/// 引き当ては何も変えない（`IDLK-2`）。返ることはログインの許可ではない。
+/// 無効な本人の解除の成否はこの表で定めず、結果と引き当てが食い違わないことだけを見る。
 fn find_inactive_principal_linked<
     S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack,
 >(
@@ -747,14 +748,50 @@ fn find_inactive_principal_linked<
             let ctx = format!("attempt {n}");
             let p = who(&format!("ul17-{n}"))?;
             let k = key(&format!("ul17c-{n}"), "ul-iss", "ul-sub")?;
+            let other = key(&format!("ul17d-{n}"), "ul-iss", "ul-sub")?;
             // 無効な本人への連結は拒否されるので、連結が先。
             linked(store, &p, &k, &ctx).await?;
-            if find(store, &k, &ctx).await?.as_ref() != Some(&p) {
-                return Err(format!("{ctx}: active principal is not found"));
+            linked(store, &p, &other, &ctx).await?;
+            seeded(store.seed_passkey(&p).await, &ctx)?;
+            for key in [&k, &other] {
+                if find(store, key, &ctx).await?.as_ref() != Some(&p) {
+                    return Err(format!("{ctx}: active principal is not found"));
+                }
             }
             seeded(store.mark_principal_inactive(&p).await, &ctx)?;
-            if find(store, &k, &ctx).await?.as_ref() != Some(&p) {
-                return Err(format!("{ctx}: inactive principal link is not returned"));
+            // 無効の準備が効いていること。
+            let third = key(&format!("ul17e-{n}"), "ul-iss", "ul-sub")?;
+            if kind(&link(store, &p, &third).await) != Kind::Rejected {
+                return Err(format!("{ctx}: inactive principal is not rejected"));
+            }
+            let before = counts(store, &ctx).await?;
+            // 無効な本人の一覧の中身は定めない。引く前後で同じことだけを見る。
+            let listed = list(store, &p, &ctx).await?;
+            for _ in 0..2 {
+                for key in [&k, &other] {
+                    if find(store, key, &ctx).await?.as_ref() != Some(&p) {
+                        return Err(format!("{ctx}: inactive principal link is not returned"));
+                    }
+                }
+            }
+            let after = list(store, &p, &ctx).await?;
+            if after.len() != listed.len() || !listed.iter().all(|s| after.contains(s)) {
+                return Err(format!("{ctx}: list changed by lookup"));
+            }
+            if counts(store, &ctx).await? != before {
+                return Err(format!("{ctx}: record count changed by lookup"));
+            }
+            let unlinked = match unlink(store, &p, &k).await {
+                Ok(IdentityUnlinkOutcome::Unlinked) => true,
+                Err(StoreError::Rejected(_)) => false,
+                _ => return Err(format!("{ctx}: unexpected unlink result")),
+            };
+            let want = (!unlinked).then_some(&p);
+            if find(store, &k, &ctx).await?.as_ref() != want {
+                return Err(format!("{ctx}: lookup disagrees with unlink result"));
+            }
+            if find(store, &other, &ctx).await?.as_ref() != Some(&p) {
+                return Err(format!("{ctx}: remaining link is not returned"));
             }
         }
         Ok(())
