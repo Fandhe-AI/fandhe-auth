@@ -140,6 +140,28 @@ fn begins_return_possible_numbers(x: (Call, &Res), calls: &[Call], results: &[Re
         })
 }
 
+/// X と列の開始が返した refresh が、渡した世代と食い違わないか。始まりの世代なら元の組だけ。進んだ
+/// 世代は、最後に読み戻した記録がその世代のままで refresh を持つときに、記録と同じことを求める。
+fn begins_match_the_generation_passed(
+    x: (Call, &Res),
+    calls: &[Call],
+    results: &[Res],
+    base: u64,
+    record: Seen,
+) -> bool {
+    std::iter::once(x)
+        .chain(calls.iter().copied().zip(results))
+        .all(|(call, result)| match (call, result) {
+            (Call::Begin { observed: 0 }, Res::Current(number)) => *number == Some(FIRST),
+            (Call::Begin { observed }, Res::Current(number))
+                if record.generation == base + observed && record.refresh.is_some() =>
+            {
+                *number == record.refresh
+            }
+            _ => true,
+        })
+}
+
 /// `Err` を含む組の後の記録が、効きうる書き込みの組を持つか。失効した記録は、値の欄が「なし」でもよい。
 fn keeps_a_possible_pair(x: (Call, &Res), calls: &[Call], results: &[Res], record: Seen) -> bool {
     let mut allowed = possible_numbers(x, calls, results);
@@ -222,7 +244,8 @@ fn probe<E: SessionTokenStoreEnvironment>(
         return Err("a generation went backwards around a failed call");
     }
     if let Res::Current(number) = next {
-        if number.is_none() || number != record.refresh {
+        // 開始の後に保存が確定すると世代が進むので、番号は世代が同じときだけ比べる。
+        if number.is_none() || record.generation == read && number != record.refresh {
             return Err("an added begin returned a refresh the record does not hold");
         }
         // 次の口の開始が確かめられるように、置いた印を解く。
@@ -315,6 +338,7 @@ fn one_overlap<E: SessionTokenStoreEnvironment>(
             true => Some(revoked_alone(root, start)?),
             false => None,
         };
+        let mut last = None;
         for port in [0, 1] {
             let record = probe(ports, port, &mut seen, &calls, floor)?;
             if at_revoke.is_some_and(|before| !record.kept_or_erased(&before))
@@ -325,6 +349,13 @@ fn one_overlap<E: SessionTokenStoreEnvironment>(
             if !keeps_a_possible_pair((x, &x_result), &calls, &results, record) {
                 return Err("the record lost the last write around a failed call");
             }
+            last = Some(record);
+        }
+        let x = (x, &x_result);
+        if last.is_some_and(|record| {
+            !begins_match_the_generation_passed(x, &calls, &results, seen.base, record)
+        }) {
+            return Err("a begin returned a refresh that does not fit the generation it was given");
         }
     }
     let observed = if erred {

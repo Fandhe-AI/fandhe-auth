@@ -19,6 +19,7 @@ const CAME_BACK: &str = "a revoked record came back after a failed call";
 const REVOKED_CHANGED: &str = "a failed call changed the values of a revoked record";
 const STALE: &str = "an added begin returned a refresh the record does not hold";
 const STALE_STEP: &str = "a begin in the sequence returned a refresh the record could not hold";
+const UNFIT: &str = "a begin returned a refresh that does not fit the generation it was given";
 const BACKWARDS: &str = "a generation went backwards around a failed call";
 const LOST: &str = "the record lost the last write around a failed call";
 
@@ -39,7 +40,7 @@ fn caught<M: Probe>(
 /// 同じ操作どうしのケースを通る形が、重ねる 3 件だけで落ちる（他の 26 件は通る）。
 #[test]
 fn control_the_overlap_cases_catch_splits_between_different_operations() {
-    let forms: [(Fault, &str, &str); 25] = [
+    let forms: [(Fault, &str, &str); 27] = [
         (Fault::BeginChecksRecordBeforeWaiting, AT_START, NOT_ATOMIC),
         (Fault::BeginReadsRefreshAfterWaiting, AT_START, NOT_ATOMIC),
         (Fault::BeginTakesNumberEarly, AT_START, REUSED),
@@ -57,6 +58,12 @@ fn control_the_overlap_cases_catch_splits_between_different_operations() {
             Fault::BeginRewindsGenerationBesideSlowStoreThenFails,
             AT_START,
             BACKWARDS,
+        ),
+        (Fault::BeginMarksMovedRowBesideSlowStore, AT_START, UNFIT),
+        (
+            Fault::BeginReturnsReplacedRefreshAfterStoreFails,
+            AT_START,
+            UNFIT,
         ),
         (Fault::BeginKeepsCopyThenFails, AT_START, STALE),
         (
@@ -125,6 +132,34 @@ fn stores_failing_when_the_record_moved_meet_the_contract() {
     ] {
         let got = caught(move |a, b| Subject::new(Some(fault), a, b));
         assert_eq!(got, [], "{fault:?}");
+    }
+}
+
+/// `Err` を返した保存が、足した開始の後、読み戻しの前に確定する正しい形は落ちない。
+#[test]
+fn stores_committing_before_the_read_back_meet_the_contract() {
+    let got = caught(|a, b| Subject::new(Some(Fault::FailedStoresCommitBeforeReadBack), a, b));
+    assert_eq!(got, []);
+}
+
+/// 上の 2 つの正しい形は、失効が値を消す環境と、保存・失効の応答が遅い環境でも落ちない。
+#[test]
+fn erasing_or_slow_environments_meet_the_contract() {
+    let forms = [
+        Fault::BeginFailsWhenRecordMoved,
+        Fault::ReleaseFailsWhenRecordMoved,
+        Fault::StoreFailsWhenRecordMoved,
+        Fault::ReleaseAppliesThenFails,
+        Fault::StoreAppliesThenFails,
+        Fault::FailedStoresCommitBeforeReadBack,
+    ];
+    let got = in_parallel(&forms, |&fault| {
+        let erasing = caught(move |a, b| Subject::new(Some(fault), a, b).erasing());
+        let slow = caught(move |a, b| Subject::new(Some(fault), a, b).answering_slowly());
+        (erasing, slow)
+    });
+    for (fault, got) in forms.iter().zip(got) {
+        assert_eq!(got, (vec![], vec![]), "{fault:?}");
     }
 }
 
