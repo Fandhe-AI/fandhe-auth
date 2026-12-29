@@ -1134,10 +1134,12 @@ fn secr_23_auth_time_debug_has_no_value() {
 #[test]
 fn plg43_3_oauth_evidence_never_satisfies_step_up() {
     const CASES: i64 = 100;
+    // 合成の現在時刻。全ての `at` より後で、窓の内。
+    const NOW_MS: i64 = 1_000;
     const WINDOW: Duration = Duration::from_secs(300);
     let check = |kind, at| {
         let time = Some(VerifiedAuthTime::for_test(at));
-        check_step_up_result(FlowPurpose::StepUp, kind, time, 0, CASES, Some(WINDOW))
+        check_step_up_result(FlowPurpose::StepUp, kind, time, 0, NOW_MS, Some(WINDOW))
     };
     let oidc = with_matched("subject", |m| m.assertion().evidence().kind());
     let mut count = 0;

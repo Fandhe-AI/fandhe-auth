@@ -77,9 +77,9 @@ TASK-743 の `-registration-check` の記録（同じディレクトリ）から
 | (5) 秘密を出さない | 100 の流れの結果の表示を走査（完了 1 回と再提示 1 回。完了は 5 件に 1 件が受理） | 同上 |
 | (6) 無効な接続 | 開始の後の無効化 100・状態の口が別の ID を返す 149 | 同上 |
 
-- (4): `ExternalSubject` は不透明な値で、本体はメールかどうかを見分けない。件数の試験は無い。近い既存の試験は `SubjectSource` の `compile_fail` の例、`plg15_every_method_source_pair_has_explicit_outcome`、`plg43_2_each_oauth_item_mismatch_is_never_accepted`、`db-tests` の `PLG-15/identity`。
-- SAML 型: Plugin も接続も登録できず照合も無い（`D-2026-12-19-12`）。正しい組が通る対照を作れないので、入口の件数の試験は置かない。流せるのは契約テストの共通の組だけで、`broken_saml_mocks_fail_the_common_cases` が 5 通りの壊し方で落ちることを見る（行の件数には数えない）。追跡先は #6381。
-- OAuth 2.0 の既知の限界（Plugin が 1 回の呼び出しの中で交換し、別の流れの値を今の呼び出しの印で作り直す形は通る。`evidence_match.rs` の限界の節）は、拒否を期待する試験を書いていない。
+- (4): `ExternalSubject` は不透明な値で、本体はメールかどうかを見分けない。件数の試験は無い。近い既存の試験は `SubjectSource` の `compile_fail` の例、`plg15_every_method_source_pair_has_explicit_outcome`、`plg43_2_each_oauth_item_mismatch_is_never_accepted`、`db-tests` の `PLG-15/identity`。この件数を受け持つ issue は見当たらず、親の #5430 が持つかは未定。
+- SAML 型: Plugin も接続も登録できず照合も無い（`D-2026-12-19-12`）。正しい組が通る対照を作れないので、入口の件数の試験は置かない。流せるのは契約テストの共通の組だけで、`broken_saml_mocks_fail_the_common_cases` が 5 通りの壊し方で落ちることを見る（行の件数には数えない）。入口の件数を受け持つ issue は見当たらず、親の #5430 が持つかは未定（#6381 は SAML の登録の拒否の issue で、この件数は含まない）。
+- OAuth 2.0 の既知の限界（Plugin が 1 回の呼び出しの中で交換し、別の流れの値を今の呼び出しの印で作り直す形は通る。`evidence_match.rs` の限界の節）は、拒否を期待する試験を書いていない。この限界を受け持つ issue は見当たらず、#5430 が持つかは未定。
 
 ### `PLG-43` の操作 (3)
 
