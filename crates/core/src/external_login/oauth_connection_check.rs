@@ -19,7 +19,7 @@ use core::fmt;
 
 use super::connection_check::{
     ConnectionConfigError, ConnectionConfigErrorKind, all_allowed, check_registration,
-    https_endpoint, pkce_s256, present, same_connection, url_value,
+    https_endpoint, https_url, pkce_s256, present, same_connection, url_value,
 };
 use super::method_check::CheckId;
 #[cfg(test)]
@@ -102,8 +102,8 @@ fn validate_item(
                 Err(NotAllowed)
             }
         }
-        CheckId::TokenEndpoint => present(&config.token_endpoint).map(drop),
-        CheckId::UserinfoEndpoint => present(&config.userinfo_endpoint).map(drop),
+        CheckId::TokenEndpoint => https_url(&config.token_endpoint).map(drop),
+        CheckId::UserinfoEndpoint => https_url(&config.userinfo_endpoint).map(drop),
         CheckId::PkceS256Support => pkce_s256(&config.code_challenge_methods),
         CheckId::SubjectSource => {
             let source = config.subject_source.ok_or(Unset)?;

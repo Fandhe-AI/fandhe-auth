@@ -205,28 +205,33 @@ fn host8_allowlist_of_another_connection_is_rejected() {
 #[test]
 fn host8_malformed_destinations_are_rejected() {
     let expected = rejected(CheckId::DestinationAllowlist, Kind::NotAllowed);
-    let setters: [fn(&mut OAuthConnectionConfig, String); 3] = [
-        |c, u| c.authorization_endpoint = Some(u),
-        |c, u| c.token_endpoint = Some(u),
-        |c, u| c.userinfo_endpoint = Some(u),
+    let setters: [(CheckId, SetUrl); 3] = [
+        (CheckId::AuthorizationEndpoint, |c, u| {
+            c.authorization_endpoint = Some(u)
+        }),
+        (CheckId::TokenEndpoint, |c, u| c.token_endpoint = Some(u)),
+        (CheckId::UserinfoEndpoint, |c, u| {
+            c.userinfo_endpoint = Some(u)
+        }),
     ];
-    let shape = rejected(CheckId::AuthorizationEndpoint, Kind::NotAllowed);
     for url in [
         "http://idp.example/token",
         "https://user@idp.example/token",
         "https://idp.example/token?x=1",
         "https://192.0.2.1/token",
     ] {
-        for (index, set) in setters.iter().enumerate() {
+        for (item, set) in setters {
             let mut c = config();
             set(&mut c, url.to_owned());
-            // 認可の宛先の形の悪さは、固有の行が許可リストより先に拒む。
-            let want = if index == 0 && url != "https://192.0.2.1/token" {
-                shape
+            // 認可の宛先の形の悪さと、小文字の `https://` でない値は、固有の行が許可リストより先に拒む。
+            let by_row = !url.starts_with("https://")
+                || (item == CheckId::AuthorizationEndpoint && url != "https://192.0.2.1/token");
+            let want = if by_row {
+                rejected(item, Kind::NotAllowed)
             } else {
                 expected
             };
-            assert_eq!(run(&c), want, "{index} {url}");
+            assert_eq!(run(&c), want, "{item:?} {url}");
         }
     }
 }
@@ -402,5 +407,53 @@ fn identity_namespace_missing_or_blank_is_unset() {
         let mut c = config();
         c.identity_namespace = value.map(str::to_owned);
         assert_eq!(run(&c), expected, "{value:?}");
+    }
+}
+
+/// `len` バイトの `https://` の URL。
+fn url_of_len(len: usize) -> String {
+    let base = "https://long.example/";
+    format!("{base}{}", "a".repeat(len - base.len()))
+}
+
+/// scheme が小文字の `https://` でない値。
+const BAD_SCHEMES: [&str; 3] = [
+    "HTTPS://idp.example/x",
+    "Https://idp.example/x",
+    "http://idp.example/x",
+];
+
+/// 値を欄に入れ、その値の宛先を許可リストにも足して確かめる（許可リストが理由の拒否にしない）。
+fn run_with_url(set: SetUrl, url: &str) -> Result<(), ConnectionConfigError> {
+    let mut c = config();
+    set(&mut c, url.to_owned());
+    let mut urls = vec![AUTHORIZATION, TOKEN, USERINFO];
+    // 許可リストは `http` の宛先を登録できない。
+    if !url.starts_with("http://") {
+        urls.push(url);
+    }
+    validate_oauth_connection(&id("conn-a"), &c, &allow(&urls))
+}
+
+#[test]
+fn plg42_connection_urls_are_limited_in_length_and_scheme() {
+    let fields: [(CheckId, SetUrl); 2] = [
+        (CheckId::TokenEndpoint, |c, u| c.token_endpoint = Some(u)),
+        (CheckId::UserinfoEndpoint, |c, u| {
+            c.userinfo_endpoint = Some(u)
+        }),
+    ];
+    for (item, set) in fields {
+        assert_eq!(
+            run_with_url(set, "https://other.example/x"),
+            Ok(()),
+            "{item:?}"
+        );
+        assert_eq!(run_with_url(set, &url_of_len(8192)), Ok(()), "{item:?}");
+        let expected = rejected(item, Kind::NotAllowed);
+        assert_eq!(run_with_url(set, &url_of_len(8193)), expected, "{item:?}");
+        for url in BAD_SCHEMES {
+            assert_eq!(run_with_url(set, url), expected, "{item:?} {url}");
+        }
     }
 }

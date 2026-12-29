@@ -92,6 +92,16 @@ OIDC の行の扱い（範囲の分け方は Claude の読みで、決定では�
 
 この段のセキュリティの確認は実装者の自己確認だけで、`security-auditor` の監査は未実施（実行する手段が無かった）。
 
+## 接続の残りの URL の長さと scheme（#7788）
+
+`issuer`・`jwks_uri`・`token_endpoint`・`userinfo_endpoint` に、8192 バイトを超える値と小文字の `https://` で始まらない値の拒否を当てる（`PLG-42`。利用者の答え〔2026-12-28 の伺い 67-2。#7788 に記録〕）。
+
+- 部品は `connection_check` の `https_url`。`client_id` と同じ `url_value` を通すので制御文字も拒む（4 つとも、今までも宛先の照合が拒んでいた）。クエリ・パスの条件は足さない。上限は登録の値に当て、`issuer` から組み立てる discovery の URL（最大で 8225 バイト）には当てていない。
+- OIDC の `token_endpoint` は固有の行が無いので、宛先の行（`DestinationAllowlist`）で拒む。`userinfo_endpoint` は OAuth 2.0 だけの欄で必須のまま。SAML に 4 つの欄は無い。
+- `issuer`・`jwks_uri`・OAuth の 2 欄の `http://` などは、宛先の行ではなく欄の行が先に拒む（種類は `NotAllowed` のまま）。
+- 確かめ（2026-12-28。〔モック〕）: `cargo test -p fandhe-auth-core --locked --no-fail-fast` は終了コード 0（`main` の `1e1a4f63` を取り込んだ形で合格 4301・不合格 0）。欄ごとに検査を外した変異 5 件は、取り込みの前の版で試験が落ちた。
+- 検査は crate 内だけで、公開の登録の口は無い。`CHANGELOG.md` は、接続の必須項目の「crate 内の変更」の項に一文足した。
+
 ## 4/10（#5434）: 接続の登録の検査の入口と登録の口
 
 `external_login/` に `connection_validate.rs`（`validate_connection` と検査済みの型 `ValidConnection`）と `connection_registry.rs`（`ValidConnection` だけを受ける登録の口）を置いた。全て crate 内で、公開 API は変えていない。名前と置き場は仮称で〔提案〕、人の確認待ち。`PLG-41`〜`PLG-43` を満たしたことを意味しない（`ACPT-7`）。
@@ -253,51 +263,4 @@ main `4732388b` を取り込んだ後の確認（2026-12-28。上の実行結果
 
 ## 9/10（#5439）: 検査表と照合の負の試験
 
-追加は試験と本節だけ（本番コード・公開 API・依存は不変）。件数の 100 は spec の操作の件数に合わせた試験の量で、要件の値ではない。合格は〔モック〕の範囲で、`PLG-41`〜`PLG-43` を満たした・確定したとは書かない（`ACPT-7`・`CG-2`）。
-
-置き場は照合と登録の入口の試験ファイル末尾の `mod negative_tests`（別ファイルは `start_tests.rs` の階層の走査か `jws_issue` の `typ` の走査が失敗）。
-
-操作ごとの件数と、期待する拒否の分類（完全一致）。「通り」の行は同じ組を ID だけ変えて繰り返す:
-
-| 操作 | 件数 | 期待 |
-|---|---|---|
-| `PLG-43` (1) 根拠の欠け | 133 | `nonce` の欠けは `PluginRejected`、ほかは `EvidenceMissing` |
-| `PLG-43` (2) OIDC の 1 項目の不一致 | `iss` 769・`assertion.issuer()` 769・`aud` 248・`azp` 248・`alg` 159 | `EvidenceMismatch` |
-| `PLG-43` (2) 別の流れの `nonce` | 931 | `PluginRejected` |
-| `PLG-43` (2) OAuth 2.0 の 1 項目の不一致 | 名前空間 769・発行先 248・識別子 222 | `EvidenceMismatch` |
-| `PLG-43` (3) 方式の取り違え | 120（20 通り） | `MethodConfused`（1 通りは `EvidenceMissing`） |
-| `PLG-43` (4) 記述子と接続の不一致・記述子なし | 144（48 通り） | `DescriptorMethodMismatch` |
-| `PLG-43` (5) 申告だけ | 120（2 通り） | `EvidenceMissing` |
-| `PLG-42` (2) S256 なし | 222 | `PkceS256Support` |
-| `PLG-42` (2) 署名方式の未指定・候補外 | 157・184 | `AllowedSigningAlgorithms` |
-| `PLG-42` (2) 自社の発行者と一致 | OIDC 128・OAuth 2.0 128 | `SelfIssuerCollision` |
-| `PLG-42` (2) 許可リスト外 | 120 | `DestinationAllowlist` |
-| `PLG-42` (3) SAML の 1 項目の欠け | 160（1 項目あたり 32） | 行だけの口でその項目の `Unset`。入口は `PluginId` |
-| `PLG-42` (4) 記述子と設定の方式の違い | 120（4 通り） | `DescriptorMethodConsistency` |
-
-陽性対照と限界:
-
-- 照合の試験は、正しい組で `verify_evidence` が印を出すことを見る（OAuth 2.0 は同じ流れの交換の印を渡す）。
-- SAML は登録できないので、項目ごとの欠けは固有の行の口で見る。署名方式の行は候補が空のため、その欠けを見るとき以外は外している。入口で示せるのは登録簿が変わらないことだけ。
-- 代替の乱数は周期を持つので、実際に始めた別の流れの `nonce` は 3 件で、残りは自分の値を 1 か所変えた値。
-- 検査表そのもの（`PLG-41`）の壊れた表・照合の無い行・行の下限の試験は既にあり、足していない。
-
-変異（`negative_tests::` に絞った実行が終了コード 101 になり、戻して一致を確かめた）: 照合の `iss`・`assertion.issuer()`・`aud`・`azp`・`alg`・`nonce`、OAuth 2.0 の名前空間・発行先・識別子、中身なしの分類、種別の確かめ、`nonce` を持つ流れの OAuth での拒否、記述子の方式（照合・登録）、S256 の完全一致、署名方式の有無と候補、自社の発行者（OAuth 2.0 の名前空間の比較を含む）、OIDC・OAuth の許可リスト、SAML の 5 項目（#7788 の取り込み後に全部流し直した）。
-
-残り:
-
-- SAML の接続に OIDC の根拠を渡す組と、`InResponseTo`・Audience・ACS の URL の不一致（SAML は登録できず照合も無い。`D-2026-12-19-12`）。SAML の署名方式の行の陽性対照と、SAML の登録が通る期待は、候補が未決。
-- 完了の入口を通した同じ試験と通し（#7844）、拒否の分類が監査に残ることの確認（#5524）。
-- `PLG-43` (3) の OAuth の根拠を OIDC の強度の経路へ渡す例は、経路の件数分は未実施（照合の拒否と、単発の `plg_13_method_swap_does_not_raise` だけ）。
-- `PLG-41` の操作 (2)（不変条件 6 件を 3 方式の模擬 Plugin で各 100 件）は満たしていない。
-- 使い方の文書と全体の確認（#5440）、人のセキュリティレビュー（`TASK-83`。未実施）。
-
-実装を専門の subagent へ委譲する手段が無く、実装者が行った。セキュリティの確認は自己確認だけで、`security-auditor` の監査は未実施。
-
-9/10 の実行結果（基準は `origin/main` の `4577a44fe`）:
-
-| コマンド | 結果 |
-|---|---|
-| `cargo test -p fandhe-auth-core --locked` | 終了コード 0（passed 4294・failed 0） |
-| `make lint`・`make build`・`make check`・`make secret-scan`・`make secret-expose` | 終了コード 0 |
-| `make test` | 終了コード 0（passed 7769・failed 0・ignored 399） |
+節の中身は `t743-negative-tests.md` へ移した（1 ファイル 30,000 バイトの上限のため。文は、同じファイルの「移した後の直し」に挙げた 3 点のほかは変えていない）。

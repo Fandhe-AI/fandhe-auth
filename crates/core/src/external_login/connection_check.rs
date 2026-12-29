@@ -119,6 +119,17 @@ pub(super) fn url_value(value: &Option<String>) -> Result<&str, ConnectionConfig
     }
 }
 
+/// 必須で、小文字の `https://` で始まる URL（制御文字を含まず [`MAX_URL_BYTES`] 以下。`PLG-42`）。値は直さない。
+/// 形のほかの条件はここで見ず、宛先の照合（[`all_allowed`]）が持つ。
+pub(super) fn https_url(value: &Option<String>) -> Result<&str, ConnectionConfigErrorKind> {
+    let value = url_value(value)?;
+    if value.starts_with("https://") {
+        Ok(value)
+    } else {
+        Err(ConnectionConfigErrorKind::NotAllowed)
+    }
+}
+
 /// 必須で、クエリ・フラグメント・userinfo の無い `https` の URL。値は直さない。
 pub(super) fn https_endpoint(value: &Option<String>) -> Result<(), ConnectionConfigErrorKind> {
     if url_syntax::https_endpoint_ok(url_value(value)?) {
