@@ -12,7 +12,9 @@ use std::task::Poll;
 
 use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 
-use super::super::harness::{Cx, Drive, ENVIRONMENT, FIRST, OTHER, Outcome, SLOW, Seen, Unpaused};
+use super::super::harness::{
+    Cx, Drive, ENVIRONMENT, FIRST, OTHER, Outcome, Port, SLOW, Seen, Unpaused,
+};
 use super::super::{EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment};
 use super::{
     Call, Op, Res, RunObservations, Start, X_SLOT, matches_one_step, observe, report_first, send,
@@ -92,38 +94,65 @@ fn beside<X: Future + ?Sized, Y: Future>(
     y_out.ok_or(SLOW)
 }
 
-/// `Err` を含む組の後の記録が、効きうる書き込みの組を持つか。再ログインの列は再ログインの組、保存が
-/// 成立した列は最後に成立した組か後に `Err` を返した列の保存の組、ほかは元の組か `Err` を返した保存の
-/// 組。世代は増えるだけなので、X（始まりの世代で保存する）と列の保存が両方成立したなら列の側が後。
-/// 失効した記録は、値の欄が「なし」でもよい。
-fn keeps_a_possible_pair(x: (Call, &Res), calls: &[Call], results: &[Res], record: Seen) -> bool {
-    let mut allowed = vec![FIRST];
-    let stores: Vec<(u64, &Res)> = std::iter::once(x)
-        .chain(calls.iter().copied().zip(results))
-        .filter_map(|(call, result)| match call {
+/// 列の `calls` の時点で、記録の refresh でありうる番号。再ログインの列は再ログインの組、列の保存が
+/// 成立していれば最後に成立した組か後に `Err` を返した列の保存の組、ほかは元の組か `Err` を返した
+/// 保存の組か X の保存の組。世代は増えるだけなので、X（始まりの世代で保存する）は成立した列の保存の
+/// 後には書けない。
+fn possible_numbers(x: (Call, &Res), calls: &[Call], results: &[Res]) -> Vec<u64> {
+    if calls.iter().any(|call| matches!(call, Call::Login)) {
+        return vec![OTHER];
+    }
+    let stores: Vec<(u64, &Res)> = calls
+        .iter()
+        .zip(results)
+        .filter_map(|(call, result)| match *call {
             Call::Store { number, .. } => Some((number, result)),
             _ => None,
         })
         .collect();
-    if let Some(last) = stores.iter().rposition(|&(_, r)| *r == Res::Stored) {
-        allowed = vec![stores[last].0];
-        // X が唯一の成立なら、列の `Err` の保存はどれも後でありうる。
-        allowed.extend(
-            stores[last + 1..]
-                .iter()
-                .filter(|&&(_, r)| *r == Res::Failed)
-                .map(|&(number, _)| number),
-        );
-    } else {
-        allowed.extend(
-            stores
-                .iter()
-                .filter(|&&(_, r)| *r == Res::Failed)
-                .map(|&(number, _)| number),
-        );
+    let last = stores.iter().rposition(|&(_, r)| *r == Res::Stored);
+    // X の保存だけが成立していれば、列の時点より前か後かは決まらない。
+    let mut allowed = vec![last.map_or(FIRST, |last| stores[last].0)];
+    if last.is_none()
+        && let (Call::Store { number, .. }, Res::Stored | Res::Failed) = x
+    {
+        allowed.push(number);
     }
-    if calls.iter().any(|call| matches!(call, Call::Login)) {
-        allowed = vec![OTHER];
+    allowed.extend(
+        stores[last.map_or(0, |last| last + 1)..]
+            .iter()
+            .filter(|&&(_, r)| *r == Res::Failed)
+            .map(|&(number, _)| number),
+    );
+    allowed
+}
+
+/// 列の開始が返した refresh が、どれもその時点でありうる番号か。
+fn begins_return_possible_numbers(x: (Call, &Res), calls: &[Call], results: &[Res]) -> bool {
+    results
+        .iter()
+        .enumerate()
+        .all(|(step, result)| match *result {
+            Res::Current(number) => number.is_some_and(|number| {
+                possible_numbers(x, &calls[..step], &results[..step]).contains(&number)
+            }),
+            _ => true,
+        })
+}
+
+/// `Err` を含む組の後の記録が、効きうる書き込みの組を持つか。失効した記録は、値の欄が「なし」でもよい。
+fn keeps_a_possible_pair(x: (Call, &Res), calls: &[Call], results: &[Res], record: Seen) -> bool {
+    let mut allowed = possible_numbers(x, calls, results);
+    // X の保存が成立して列の保存が成立していなければ、終わった後の記録は元の組ではない。
+    let y_stored = calls
+        .iter()
+        .zip(results)
+        .any(|(call, result)| matches!(call, Call::Store { .. }) && *result == Res::Stored);
+    if let (Call::Store { .. }, Res::Stored) = x
+        && !y_stored
+        && !calls.iter().any(|call| matches!(call, Call::Login))
+    {
+        allowed.retain(|&number| number != FIRST);
     }
     let possible = |field: Option<u64>| field.is_some_and(|number| allowed.contains(&number));
     if calls.iter().any(|call| matches!(call, Call::Revoke)) {
@@ -134,6 +163,72 @@ fn keeps_a_possible_pair(x: (Call, &Res), calls: &[Call], results: &[Res], recor
     } else {
         record.present && possible(record.refresh) && record.access == record.refresh
     }
+}
+
+/// 同じ始まりから、何も重ねずに失効した記録。
+fn revoked_alone<E: SessionTokenStoreEnvironment>(
+    root: &Cx<'_, E>,
+    start: Start,
+) -> Result<Seen, &'static str> {
+    let records = root.fresh()?;
+    let store = records.open()?;
+    let other = records.open()?;
+    let ports = [&store, &other];
+    let mut seen = RunObservations::prepare(ports, 0, start, false)?;
+    seen.apply(ports, 0, Call::Revoke, 0)?;
+    store.snapshot(KeySlot::First)
+}
+
+/// 失効が消した値の欄が、戻っている。
+fn restores_an_erased_value(record: &Seen, revoked: &Seen) -> bool {
+    revoked.refresh.is_none() && record.refresh.is_some()
+        || revoked.access.is_none() && record.access.is_some()
+}
+
+/// 始まりの世代から、成立した保存・失効・再ログインの数だけは進んでいる。
+fn floor_of(base: u64, calls: &[Call], results: &[&Res]) -> u64 {
+    let stored = results.iter().filter(|&&r| *r == Res::Stored).count();
+    let changed = calls
+        .iter()
+        .filter(|call| matches!(call, Call::Revoke | Call::Login))
+        .count();
+    base + (stored + changed) as u64
+}
+
+/// 足した開始と読み戻しを口 `port` で行い、`Err` を含む組の後の記録を確かめる。
+fn probe<E: SessionTokenStoreEnvironment>(
+    ports: [&Port<'_, E>; 2],
+    port: usize,
+    seen: &mut RunObservations,
+    calls: &[Call],
+    floor: u64,
+) -> Result<Seen, &'static str> {
+    let at = ports[port];
+    let read = at.generation(KeySlot::First)?;
+    let observed = at.since(read, seen.base)?;
+    let next = seen.apply(ports, port, Call::Begin { observed }, X_SLOT)?;
+    // 環境の失効は成功している（失敗はここより前で不合格）。失効の後に有効へ戻すのは再ログイン
+    // だけで、再ログインは同じ列に入れないので、どの順に効いた実装でも `Missing` になる。
+    if calls.iter().any(|call| matches!(call, Call::Revoke))
+        && !matches!(next, Res::Missing | Res::Failed)
+    {
+        return Err("a revoked record came back after a failed call");
+    }
+    if seen.handed_out_twice() {
+        return Err("the same refresh was handed out twice around a failed call");
+    }
+    let record = at.snapshot(KeySlot::First)?;
+    if read < floor || record.generation < read {
+        return Err("a generation went backwards around a failed call");
+    }
+    if let Res::Current(number) = next {
+        if number.is_none() || number != record.refresh {
+            return Err("an added begin returned a refresh the record does not hold");
+        }
+        // 次の口の開始が確かめられるように、置いた印を解く。
+        seen.apply(ports, port, Call::Release { slot: Some(X_SLOT) }, X_SLOT)?;
+    }
+    Ok(record)
 }
 
 /// 1 組を流す。X が `polls` 回より前に終われば偽（これより後の回数は流さない）。`port` は列 Y の口。
@@ -206,33 +301,30 @@ fn one_overlap<E: SessionTokenStoreEnvironment>(
         None => drive.run(paused, 1).ok_or(SLOW)?,
     };
     let x_result = seen.absorb(&store, x, argument, X_SLOT, raw?);
-    // `Err` の呼び出しは後で確定することもあるので、順の結果とは照らさない。もう 1 回開始してから
-    // 読み戻し、失効した記録が戻らないこと、同じ refresh が 2 度渡らないこと、世代が下がらないこと、
-    // 記録の組を見る。
+    // `Err` の呼び出しは後で確定することもあるので、順の結果とは照らさない。両方の口で 1 回ずつ開始して
+    // から読み戻し、失効した記録が戻らないこと、同じ refresh が 2 度渡らないこと、開始が記録と違う値を
+    // 返さないこと、世代が下がらないこと、記録の組を見る。
     let erred = x_result == Res::Failed || results.contains(&Res::Failed);
     if erred {
-        let read = other.generation(KeySlot::First)?;
-        let observed = other.since(read, seen.base)?;
-        let next = seen.apply(ports, 1, Call::Begin { observed }, X_SLOT)?;
-        // 環境の失効は成功している（失敗はここより前で不合格）。失効の後に有効へ戻すのは再ログイン
-        // だけで、再ログインは同じ列に入れないので、どの順に効いた実装でも `Missing` になる。
-        if calls.iter().any(|call| matches!(call, Call::Revoke))
-            && !matches!(next, Res::Missing | Res::Failed)
-        {
-            return Err("a revoked record came back after a failed call");
+        if !begins_return_possible_numbers((x, &x_result), &calls, &results) {
+            return Err("a begin in the sequence returned a refresh the record could not hold");
         }
-        if seen.handed_out_twice() {
-            return Err("the same refresh was handed out twice around a failed call");
-        }
-        let record = other.snapshot(KeySlot::First)?;
-        if read < floor || record.generation < read {
-            return Err("a generation went backwards around a failed call");
-        }
-        if at_revoke.is_some_and(|before| !record.kept_or_erased(&before)) {
-            return Err("a failed call changed the values of a revoked record");
-        }
-        if !keeps_a_possible_pair((x, &x_result), &calls, &results, record) {
-            return Err("the record lost the last write around a failed call");
+        let all: Vec<&Res> = std::iter::once(&x_result).chain(&results).collect();
+        floor = floor.max(floor_of(seen.base, &calls, &all));
+        let revoked = match calls.iter().any(|call| matches!(call, Call::Revoke)) {
+            true => Some(revoked_alone(root, start)?),
+            false => None,
+        };
+        for port in [0, 1] {
+            let record = probe(ports, port, &mut seen, &calls, floor)?;
+            if at_revoke.is_some_and(|before| !record.kept_or_erased(&before))
+                || revoked.is_some_and(|quiet| restores_an_erased_value(&record, &quiet))
+            {
+                return Err("a failed call changed the values of a revoked record");
+            }
+            if !keeps_a_possible_pair((x, &x_result), &calls, &results, record) {
+                return Err("the record lost the last write around a failed call");
+            }
         }
     }
     let observed = if erred {

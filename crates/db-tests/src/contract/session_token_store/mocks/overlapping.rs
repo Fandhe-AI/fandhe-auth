@@ -17,6 +17,8 @@ const REUSED: &str = "a mark number was reused across overlapping calls";
 const TWICE: &str = "the same refresh was handed out twice around a failed call";
 const CAME_BACK: &str = "a revoked record came back after a failed call";
 const REVOKED_CHANGED: &str = "a failed call changed the values of a revoked record";
+const STALE: &str = "an added begin returned a refresh the record does not hold";
+const STALE_STEP: &str = "a begin in the sequence returned a refresh the record could not hold";
 const BACKWARDS: &str = "a generation went backwards around a failed call";
 const LOST: &str = "the record lost the last write around a failed call";
 
@@ -37,7 +39,7 @@ fn caught<M: Probe>(
 /// 同じ操作どうしのケースを通る形が、重ねる 3 件だけで落ちる（他の 26 件は通る）。
 #[test]
 fn control_the_overlap_cases_catch_splits_between_different_operations() {
-    let forms: [(Fault, &str, &str); 21] = [
+    let forms: [(Fault, &str, &str); 25] = [
         (Fault::BeginChecksRecordBeforeWaiting, AT_START, NOT_ATOMIC),
         (Fault::BeginReadsRefreshAfterWaiting, AT_START, NOT_ATOMIC),
         (Fault::BeginTakesNumberEarly, AT_START, REUSED),
@@ -51,6 +53,22 @@ fn control_the_overlap_cases_catch_splits_between_different_operations() {
         (Fault::BeginRestoresTokensThenFails, AT_START, LOST),
         (Fault::BeginRestoresAccessThenFails, AT_START, LOST),
         (Fault::BeginRewindsGenerationThenFails, AT_START, BACKWARDS),
+        (
+            Fault::BeginRewindsGenerationBesideSlowStoreThenFails,
+            AT_START,
+            BACKWARDS,
+        ),
+        (Fault::BeginKeepsCopyThenFails, AT_START, STALE),
+        (
+            Fault::BeginSharesCopyInFlightThenFails,
+            AT_START,
+            STALE_STEP,
+        ),
+        (
+            Fault::BeginRestoresErasedTokensBesideSlowRevokeThenFails,
+            AT_START,
+            REVOKED_CHANGED,
+        ),
         (
             Fault::BeginRestoresErasedTokensThenFails,
             AT_START,

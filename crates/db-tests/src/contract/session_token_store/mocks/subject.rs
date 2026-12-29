@@ -180,6 +180,14 @@ pub(super) enum Fault {
     BeginRestoresTokensThenFails,
     /// 開始が、途中で世代が進んでいれば、世代だけを読んだ値へ戻して `Err` を返す。
     BeginRewindsGenerationThenFails,
+    /// 開始が `Err` を返すときに、読んだ refresh を口ごとの写しに残し、次の開始がそれを返す。
+    BeginKeepsCopyThenFails,
+    /// 開始が進行中の間、口ごとの写しを同じ口の別の開始が返す。世代が進んでいれば `Err` を返す。
+    BeginSharesCopyInFlightThenFails,
+    /// `BeginRewindsGenerationThenFails` と同じで、保存が効いた後の応答が遅い。
+    BeginRewindsGenerationBesideSlowStoreThenFails,
+    /// `BeginRestoresErasedTokensThenFails` と同じで、失効が効いた後の応答が遅い。
+    BeginRestoresErasedTokensBesideSlowRevokeThenFails,
     /// 同じく、アクセストークンだけを書き戻す。
     BeginRestoresAccessThenFails,
     /// 失効は組を消し、開始が失効に重なると、読んだ組を失効した記録へ書き戻して `Err` を返す。
@@ -334,6 +342,8 @@ pub(super) struct Subject {
     uncommitted: Uncommitted,
     /// 同時の呼び出しの重なりを数える欄。口の間で共有する。
     overlap: Arc<Overlap>,
+    /// 口ごとのプロセス内の refresh の写し（口の間で共有しない）。
+    copy: Mutex<Option<RefreshId>>,
 }
 
 #[derive(Default)]
@@ -342,6 +352,8 @@ struct Overlap {
     beginning: AtomicUsize,
     /// 進行中の保存の数。
     storing: AtomicUsize,
+    /// 保存が効いた後の、遅い応答を返し始めた。
+    answering_late: AtomicBool,
     /// 開始が印を置かなくなった。
     stopped_marking: AtomicBool,
     /// 次の開始で確定する、`Err` を返した保存の（key・世代・refresh）。
@@ -352,6 +364,13 @@ struct Overlap {
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().expect("subject state")
+}
+
+/// 上限の 1/10（ここでは 100 回の poll）を超えてから応答する。
+async fn answer_late() {
+    for _ in 0..150 {
+        yield_once().await;
+    }
 }
 
 fn clear_mark(lock: &MemLock, placed: &Marks, key: u32) {
@@ -382,6 +401,7 @@ impl Subject {
             inserted: AtomicBool::new(false),
             uncommitted: Uncommitted::default(),
             overlap: Arc::default(),
+            copy: Mutex::default(),
         }
     }
 
@@ -477,6 +497,7 @@ impl Probe for Subject {
                     | Fault::StaleReleaseRestoresErasedRefresh
                     | Fault::StaleReleaseRestoresErasedTokens
                     | Fault::BeginRestoresErasedTokensThenFails
+                    | Fault::BeginRestoresErasedTokensBesideSlowRevokeThenFails
             )
         ) {
             self.lock.set_refresh(key, RefreshId::ERASED);
@@ -488,6 +509,7 @@ impl Probe for Subject {
                     | Fault::RevokeErasesBoth
                     | Fault::StaleReleaseRestoresErasedTokens
                     | Fault::BeginRestoresErasedTokensThenFails
+                    | Fault::BeginRestoresErasedTokensBesideSlowRevokeThenFails
             )
         ) {
             self.lock.set_access(key, RefreshId::ERASED);
@@ -514,6 +536,12 @@ impl Probe for Subject {
         }
         if self.is(Fault::LeaseExpiryDropsMark) && self.lock.holders_of(KEY) > 0 {
             clear_mark(&self.lock, &self.placed, KEY);
+        }
+    }
+
+    async fn answer_revocation(&self) {
+        if self.is(Fault::BeginRestoresErasedTokensBesideSlowRevokeThenFails) {
+            answer_late().await;
         }
     }
 
@@ -646,6 +674,9 @@ impl SessionTokenStore<u32> for Subject {
         }
         let generation_before = self.lock.generation_of(key);
         let row = self.lock.peek(key);
+        let shared = (self.is(Fault::BeginSharesCopyInFlightThenFails)
+            && !self.lock.is_marked(key))
+        .then(|| *locked(&self.copy).get_or_insert(row.refresh));
         let split = self.is(Fault::SplitBegin);
         let was_marked = split && self.lock.is_marked(key);
         let read_early = (self.is(Fault::BeginChecksRecordBeforeWaiting)
@@ -686,14 +717,27 @@ impl SessionTokenStore<u32> for Subject {
         {
             return Err(MockError);
         }
+        if shared.is_some() {
+            *locked(&self.copy) = None;
+        }
         if self.lock.generation_of(key) != generation_before {
             match self.fault {
+                Some(Fault::BeginSharesCopyInFlightThenFails) => return Err(MockError),
+                Some(Fault::BeginKeepsCopyThenFails) => {
+                    *locked(&self.copy) = Some(row.refresh);
+                    return Err(MockError);
+                }
                 Some(Fault::BeginRestoresTokensThenFails) => {
                     self.lock.set_refresh(key, row.refresh);
                     self.lock.set_access(key, row.access);
                     return Err(MockError);
                 }
-                Some(Fault::BeginRewindsGenerationThenFails) => {
+                Some(
+                    Fault::BeginRewindsGenerationThenFails
+                    | Fault::BeginRewindsGenerationBesideSlowStoreThenFails,
+                ) if self.is(Fault::BeginRewindsGenerationThenFails)
+                    || self.overlap.answering_late.load(Ordering::SeqCst) =>
+                {
                     let now = self.lock.peek(key);
                     let generation = row.generation;
                     self.lock.poke(key, Peek { generation, ..now });
@@ -703,7 +747,10 @@ impl SessionTokenStore<u32> for Subject {
                     self.lock.set_access(key, row.access);
                     return Err(MockError);
                 }
-                Some(Fault::BeginRestoresErasedTokensThenFails) if !self.lock.is_present(key) => {
+                Some(
+                    Fault::BeginRestoresErasedTokensThenFails
+                    | Fault::BeginRestoresErasedTokensBesideSlowRevokeThenFails,
+                ) if !self.lock.is_present(key) => {
                     self.lock.set_refresh(key, row.refresh);
                     self.lock.set_access(key, row.access);
                     return Err(MockError);
@@ -850,7 +897,11 @@ impl SessionTokenStore<u32> for Subject {
                 self.lock.read(key).to_secret()
             }
             Some(Fault::BeginReadsRefreshBeforeChecking) => early.to_secret(),
-            _ => refresh,
+            Some(Fault::BeginKeepsCopyThenFails) => {
+                let copy = locked(&self.copy).take();
+                copy.map_or(refresh, |copy| copy.to_secret())
+            }
+            _ => shared.map_or(refresh, |copy| copy.to_secret()),
         };
         if self.is(Fault::WinningBeginReturnsError) && contended {
             return Err(MockError);
@@ -978,6 +1029,23 @@ impl SessionTokenStore<u32> for Subject {
     }
 
     async fn store_renewed(
+        &self,
+        key: &u32,
+        observed: u64,
+        tokens: &RenewedTokens,
+    ) -> Result<StoreRenewed, MockError> {
+        let stored = self.apply_store(key, observed, tokens).await;
+        if self.is(Fault::BeginRewindsGenerationBesideSlowStoreThenFails) {
+            self.overlap.answering_late.store(true, Ordering::SeqCst);
+            answer_late().await;
+        }
+        stored
+    }
+}
+
+impl Subject {
+    /// 保存の本体。
+    async fn apply_store(
         &self,
         key: &u32,
         observed: u64,

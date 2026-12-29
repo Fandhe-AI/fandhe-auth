@@ -49,6 +49,8 @@ trait Probe: SessionTokenStore<u32> {
     fn pass_time(&self);
     /// 別の口の読み書きが保持者を待つ模擬は、環境の操作の前にここで待つ。
     async fn wait_for_holder(&self) {}
+    /// 失効が効いた後の応答を遅らせる模擬は、ここで待つ。
+    async fn answer_revocation(&self) {}
     /// 同じ共有の記録を指す、別のインスタンスの口。
     fn second_instance(&self) -> Self;
     /// 世代・保存中の refresh・アクセストークン・記録の有無。
@@ -125,6 +127,7 @@ impl<M: Probe> SessionTokenStoreEnvironment for ContractMockEnv<M> {
         }
         store.wait_for_holder().await;
         store.revoke(*key);
+        store.answer_revocation().await;
         Ok(())
     }
 
