@@ -39,7 +39,7 @@ enum Flaw {
 #[derive(Default)]
 struct Row {
     generation: u64,
-    /// 一度も書いていない行は値を持たない。
+    /// 一度も書いていない行と、失効した行は値を持たない。
     refresh: Option<SecretString>,
     access: Option<SecretString>,
     present: bool,
@@ -337,6 +337,9 @@ impl SessionTokenStoreEnvironment for Environment {
     async fn revoke(&self, store: &Port, key: &u64) -> Result<(), EnvironmentFailed> {
         store
             .with(*key, |row| {
+                // 残しても契約には反しないが、失効した後まで秘密値を持たない。
+                row.refresh = None;
+                row.access = None;
                 row.present = false;
                 row.generation += 1;
                 row.mark = None;
