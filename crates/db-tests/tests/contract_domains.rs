@@ -1848,7 +1848,7 @@ fn pairwise_id_tables_have_five_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn ledger_tables_have_5_21_12_5_6_4_and_3_cases_and_unknown_is_a_failure() {
+fn ledger_tables_have_5_21_12_5_6_5_and_3_cases_and_unknown_is_a_failure() {
     // 読み取りの成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::tombstone_ledger::cases());
     assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
@@ -1861,7 +1861,7 @@ fn ledger_tables_have_5_21_12_5_6_4_and_3_cases_and_unknown_is_a_failure() {
     let (report, calls) = run(contract::ledger_effects::cases());
     assert_eq!((report.executed(), report.failed(), calls), (6, 6, 6));
     let (report, calls) = run(contract::ledger_invitations::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
+    assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
     let (report, calls) = run(contract::ledger_raw_records::cases());
     assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
 }

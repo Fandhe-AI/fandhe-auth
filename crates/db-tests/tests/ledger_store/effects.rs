@@ -75,15 +75,22 @@ fn write(state: &mut State, mode: Mode, record: &LedgerRecord, fresh: bool, race
                 .or_default();
             match record.kind() {
                 K::PrincipalSuspension | K::PrincipalReactivation => {
-                    let deleted = entry.state == LedgerPrincipalState::Deleted
-                        && mode != Mode::EffectsReactivatesDeleted;
-                    if !deleted && (unguarded || seq > entry.state_seq) {
+                    let ignores_deletion = mode == Mode::EffectsReactivatesDeleted
+                        || (mode == Mode::EffectsStopsDeleted
+                            && record.kind() == K::PrincipalSuspension);
+                    let deleted = entry.state == LedgerPrincipalState::Deleted && !ignores_deletion;
+                    // この形は、呼び出し側が落とすと決めた記録の状態を書かない。
+                    let dropped = mode == Mode::EffectsPicksLatestBeforeActor;
+                    if !deleted && !dropped && (unguarded || seq > entry.state_seq) {
                         entry.state = if record.kind() == K::PrincipalSuspension {
                             LedgerPrincipalState::Suspended
                         } else {
                             LedgerPrincipalState::Active
                         };
                         entry.state_seq = seq;
+                        if mode == Mode::EffectsStateWriteClearsContact {
+                            entry.contact = false;
+                        }
                     }
                 }
                 K::PrincipalDeletion => {
@@ -99,7 +106,11 @@ fn write(state: &mut State, mode: Mode, record: &LedgerRecord, fresh: bool, race
                 _ => false,
             };
             if revokes {
-                entry.api_keys = entry.api_keys.max(seq);
+                entry.api_keys = if mode == Mode::EffectsApiKeysOverwrite {
+                    seq
+                } else {
+                    entry.api_keys.max(seq)
+                };
             }
             if mode == Mode::EffectsApiKeysFollowLatest && record.kind() == K::PrincipalReactivation
             {
@@ -120,19 +131,52 @@ fn write(state: &mut State, mode: Mode, record: &LedgerRecord, fresh: bool, race
     }
 }
 
+/// 1 回の並びの中の別の記録を理由に、この記録の反映を落とす壊した形。
+fn drops_in_batch(mode: Mode, batch: &[LedgerRecord], record: &LedgerRecord) -> bool {
+    use LedgerEntryKind as K;
+    let same_kind = |r: &&LedgerRecord| r.kind() == record.kind();
+    let per_kind = matches!(
+        record.target(),
+        LedgerTarget::Credential(_) | LedgerTarget::SigningKey(_)
+    );
+    let state =
+        |r: &LedgerRecord| matches!(r.kind(), K::PrincipalSuspension | K::PrincipalReactivation);
+    let others = |newer: bool| {
+        batch
+            .iter()
+            .filter(move |r| r.seq() != record.seq() && (r.seq() > record.seq()) == newer)
+    };
+    match mode {
+        Mode::EffectsFirstPerKind => per_kind && others(false).any(|r| same_kind(&r)),
+        Mode::EffectsLastPerKind => per_kind && others(true).any(|r| same_kind(&r)),
+        Mode::EffectsPicksLatestBeforeActor => {
+            state(record) && others(true).any(|r| state(r) && r.target() == record.target())
+        }
+        _ => false,
+    }
+}
+
 /// 適用する記録の反映。`read_done` は呼び出しの最初に読んだ済みの番号。
 pub(super) fn apply(
     state: &mut State,
     mode: Mode,
+    batch: &[LedgerRecord],
     record: &LedgerRecord,
     fresh: bool,
     read_done: &BTreeSet<i64>,
 ) {
-    if drops(mode, record.target()) {
+    // 失効の番号は残し、状態の書き込みだけを落とす形。
+    let state_only = mode == Mode::EffectsPicksLatestBeforeActor;
+    if drops(mode, record.target()) || (!state_only && drops_in_batch(mode, batch, record)) {
         return;
     }
     let raced = !fresh && !read_done.contains(&record.seq().get());
-    write(state, mode, record, fresh, raced);
+    let mode_of_write = if state_only && !drops_in_batch(mode, batch, record) {
+        Mode::Correct
+    } else {
+        mode
+    };
+    write(state, mode_of_write, record, fresh, raced);
     if mode == Mode::EffectsChangesUnrecorded {
         for principal in state.effects.principals.values_mut() {
             principal.contact |= record.kind() == LedgerEntryKind::ContactChange;

@@ -52,6 +52,10 @@ pub fn cases<
 >() -> Vec<Case<S>> {
     vec![
         Case {
+            id: "LIFE-10/reapply-stop-then-resume-later",
+            run: stop_then_resume_later::<S>,
+        },
+        Case {
             id: "LIFE-10/reapply-stop-and-resume-in-one-batch",
             run: stop_and_resume_in_one_batch::<S>,
         },
@@ -206,6 +210,27 @@ fn stop_and_resume(issuer: &PrincipalId) -> Vec<LedgerChange> {
         LedgerChange::principal_suspension(issuer.clone()),
         LedgerChange::principal_reactivation(issuer.clone()),
     ]
+}
+
+/// LIFE-10: 停止だけの適用で停止の前の招待は使えず、後の並びで再開を受けても使えないまま。
+fn stop_then_resume_later<
+    S: TombstoneLedger + LedgerApplicationStore + InvitationStore + LedgerInvitationSeed,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let s = seeded(store).await?;
+        let stop = vec![LedgerChange::principal_suspension(s.issuer.clone())];
+        let records = appended(store, s.base, stop).await?;
+        apply(store, s.base, &records, "stop").await?;
+        expect_unusable(store, &s.old, "stop").await?;
+        let stopped = records.last().map(LedgerRecord::seq);
+        let resume = vec![LedgerChange::principal_reactivation(s.issuer.clone())];
+        let records = appended(store, stopped, resume).await?;
+        apply(store, stopped, &records, "resume").await?;
+        expect_unusable(store, &s.old, "resume").await?;
+        expect_usable(store, &s.other, "another issuer").await
+    })
 }
 
 /// LIFE-10: 停止と再開を 1 回の並びで受けても、停止の前の招待は使えない。

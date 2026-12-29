@@ -171,3 +171,5 @@ base の後に入った表と口の変異（新しい変異は書いていない
 追記（#8176。上の文は記録した時点のもの）: `ledger_backed::effects::effect_cases`（5 件）の変異 29 件を `M/ledger_audb68.rs` へ足し、`audb68-` は 67 件。一覧は `task-617-mutations.md`。
 
 追記（#8189）: 台帳の状態の表の `Mode`（`Effects*` の 15 件）を `M/ledger_audb68.rs` へ足して、`audb68-` は 82 件。招待の表の壊した形は `T/ledger_store/invitations.rs` の `Broken`（5 件）で、`T/ledger_fake.rs` が見る。
+
+追記（#8189 の監査の指摘の直し。上の文は記録した時点のもの）: 状態の表の `Mode` は 6 件増えて 21 件、`audb68-` は 88 件。招待の表の `Broken` は 6 件。

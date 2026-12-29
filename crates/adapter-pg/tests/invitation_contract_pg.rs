@@ -1834,7 +1834,7 @@ mod ledger_reapply {
         })
         .await;
         report.assert_clean();
-        assert_eq!((report.executed(), report.failed()), (4, 0));
+        assert_eq!((report.executed(), report.failed()), (5, 0));
         pool.close().await;
         running.stop().expect("stops");
     }

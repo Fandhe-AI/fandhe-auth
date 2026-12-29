@@ -11,7 +11,7 @@
 | 変異の表と試験 | `crates/db-tests/tests/mutation/ledger_audb68.rs` |
 | 追記の側の陰性対照 | `crates/core/src/ledger_append_tests.rs` とその子の module |
 
-## `AUDB-68` との対応（枠に登録した 38 件。#8176 で 67 件、#8189 で 82 件）
+## `AUDB-68` との対応（枠に登録した 38 件。#8176 で 67 件、#8189 で 82 件、その監査の指摘の直しで 88 件）
 
 「番号」は、記録を添えた操作と適用済みの番号（`AUDB-68` の前提の適用済みの番号の記録）。狙い以外に落ちるケースと理由の語は表の試験が持ち、不合格の集合が完全に一致することを見る。
 
@@ -77,9 +77,17 @@
 | `older-stop-wins` | 後から届いた古い停止で戻る | O |
 | `rewrites-credential-time`・`rewrites-key-time` | 失効・退役の時刻を書き直す | A R |
 | `applies-skipped-principal`・`-credential`・`-key` | 飛ばしたと報告しながら適用する | S |
+| `api-keys-overwrite` | API Key の失効の番号を最大を取らずに上書きする | A R O |
+| `state-write-clears-contact` | 停止・再開の書き込みが連絡先の再確認の印を消す | A |
+| `stops-deleted` | 削除の後の停止で停止中に変える | A |
+| `first-per-kind` | 1 回の並びで資格情報・鍵を種類ごとに最初の 1 件だけ書く | A R |
+| `last-per-kind` | 同じく最後の 1 件だけ書く | A |
+| `picks-latest-before-actor` | 番号が最大の停止・再開を選んでから actor を見て飛ばし、手前の停止を落とす | S |
 
-`ledger_fake.rs` は、同じ 15 の形が `ledger_application` と `ledger_raw_records` には合格することも固定する。
-招待の表 `contract::ledger_invitations` の壊した形（停止で残す・最終の状態だけを見て残す・古い停止で残す・削除で残す・渡し直しで新しい招待まで消す）は `ledger_fake.rs` の `life10_broken_forms_fail_the_aimed_invitation_cases` が見る。`Mode` でなく別の包みの型なので、枠には登録しない。
+下の 6 行は監査の指摘（中 3 件）の直しで足した。期待を足す前の表には、6 形とも合格した。
+
+`ledger_fake.rs` は、同じ 21 の形が `ledger_application` と `ledger_raw_records` には合格することも固定する。
+招待の表 `contract::ledger_invitations` の壊した形（停止で残す・最終の状態だけを見て残す・古い停止で残す・削除で残す・渡し直しで新しい招待まで消す・停止では残し再開の適用で使えなくする）は `ledger_fake.rs` の `life10_broken_forms_fail_the_aimed_invitation_cases` が見る。`Mode` でなく別の包みの型なので、枠には登録しない。最後の形は、停止だけを渡すケース（`LIFE-10/reapply-stop-then-resume-later`）を足す前の表には合格した。
 
 PostgreSQL の参照実装を一時的に壊して流した結果（手元の Docker。コミットしていない）:
 
@@ -123,8 +131,8 @@ PostgreSQL の参照実装を一時的に壊して流した結果（手元の Do
 | 停止・削除を古い状態へ戻す | #8189（→ 済み） |
 | 同じ記録の渡し直しで失効・退役の時刻を書き直す | #8189（→ 済み） |
 | 飛ばしたと報告しながら本人・資格情報・鍵へ適用する | #8189（→ 済み） |
-| 失効・退役の時刻が記録の時刻と違う | 未定（契約の文に無い。人の確認待ち） |
-| 番号で重複を除いた上で、同じ資格情報・鍵への別の新しい記録が、後の呼び出しで失効・退役の時刻を上書きする（コードの読みで、実行して確かめていない） | 未定（契約の文に無い。人の確認待ち） |
+| 失効・退役の時刻が記録の時刻と違う | #8252（契約の文に無い。人の判断待ち） |
+| 番号で重複を除いた上で、同じ資格情報・鍵への別の新しい記録が、後の呼び出しで失効・退役の時刻を上書きする（コードの読みで、実行して確かめていない） | #8252（契約の文に無い。人の判断待ち） |
 
 ## 枠に登録しない `Mode`
 
@@ -220,3 +228,5 @@ PostgreSQL の参照実装を一時的に壊して流した結果（手元の Do
 追記（#8189）: 2026-12-29、`4236392a9` に #8189 の変更を加えた作業ツリーで `cargo test -p fandhe-auth-db-tests --locked` を流し、失敗 0（終了コード 0）。上の PostgreSQL の表と、`cargo test -p fandhe-auth-adapter-pg --locked --test ledger_contract_pg --test ledger_application_pg --test invitation_contract_pg -- --ignored --test-threads=2`（壊す前の形。1 件・26 件・15 件）も手元の Docker で流した。
 
 追記（#8189。上の文は記録した時点のもの）: `main`（`380279fd3`。#8176 の表を含む）を取り込んだ後、`make lint`・`make test`・`make check` と、`ledger_contract_pg`・`ledger_application_pg`・`invitation_contract_pg`・`ledger_backed_ops_pg`（`-- --ignored`）を流して失敗 0。変異の登録は 82 件。
+
+追記（#8189 の監査の指摘の直し。上の文は記録した時点のもの）: 状態の表は 6 件のまま、招待の表は 5 件、変異の登録は 88 件。足した期待は、偽の実装と PostgreSQL の参照実装（壊していない形）で流した。参照実装を壊して落ちることは確かめていない。

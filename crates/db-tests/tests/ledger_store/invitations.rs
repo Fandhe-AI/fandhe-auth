@@ -31,6 +31,8 @@ pub(crate) enum Broken {
     KeepsOnDeletion,
     /// 渡し直しで、後から出した招待も使えなくする。
     RevokesAgain,
+    /// 停止では残し、再開の適用で使えなくする。
+    RevokesOnResume,
 }
 
 struct Invitation {
@@ -76,7 +78,7 @@ impl WithInvitations {
             }
             let revokes = match record.kind() {
                 Kind::PrincipalSuspension => match self.broken {
-                    Broken::KeepsOnStop => false,
+                    Broken::KeepsOnStop | Broken::RevokesOnResume => false,
                     Broken::KeepsOnOlderStop => Some(record.seq()) > newest,
                     Broken::FinalStateOnly => !batch.records().iter().any(|later| {
                         later.kind() == Kind::PrincipalReactivation
@@ -86,6 +88,7 @@ impl WithInvitations {
                     _ => true,
                 },
                 Kind::PrincipalDeletion => self.broken != Broken::KeepsOnDeletion,
+                Kind::PrincipalReactivation => self.broken == Broken::RevokesOnResume,
                 _ => false,
             };
             if revokes {

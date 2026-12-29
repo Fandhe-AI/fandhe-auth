@@ -338,6 +338,18 @@ pub(crate) enum Mode {
     EffectsAppliesSkippedKey,
     /// 記録の無い対象まで変える。
     EffectsChangesUnrecorded,
+    /// API Key の失効の番号を、最大を取らずに上書きする。
+    EffectsApiKeysOverwrite,
+    /// 停止・再開の書き込みが連絡先の再確認の印を消す。
+    EffectsStateWriteClearsContact,
+    /// 削除の後の停止で停止中に変える。
+    EffectsStopsDeleted,
+    /// 1 回の並びで、資格情報・鍵の記録を種類ごとに最初の 1 件だけ書く。
+    EffectsFirstPerKind,
+    /// 同じく、最後の 1 件だけ書く。
+    EffectsLastPerKind,
+    /// 番号が最大の停止・再開を選んでから actor を見て飛ばし、手前の停止を落とす。
+    EffectsPicksLatestBeforeActor,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1046,7 +1058,14 @@ impl LedgerApplicationStore for Fake {
             if !halted {
                 state.applied = state.applied.max(seq);
             }
-            effects::apply(&mut state, self.0, record, fresh, &read_done);
+            effects::apply(
+                &mut state,
+                self.0,
+                batch.records(),
+                record,
+                fresh,
+                &read_done,
+            );
             if self.0 == Mode::ReapplyReadsBeforeWriting && !fresh {
                 if let LedgerTarget::Connection(id) = record.target() {
                     listed.insert((id.as_str().to_owned(), 0), false);

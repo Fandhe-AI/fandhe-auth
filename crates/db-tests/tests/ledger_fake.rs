@@ -959,6 +959,15 @@ fn audb68_broken_effects_fail_only_the_state_table() {
         (Mode::EffectsAppliesSkippedCredential, vec![FX_SKIP]),
         (Mode::EffectsAppliesSkippedKey, vec![FX_SKIP]),
         (Mode::EffectsChangesUnrecorded, dropped.clone()),
+        (
+            Mode::EffectsApiKeysOverwrite,
+            vec![FX_AGAIN, FX_RACE, FX_LATE],
+        ),
+        (Mode::EffectsStateWriteClearsContact, vec![FX_AGAIN]),
+        (Mode::EffectsStopsDeleted, vec![FX_AGAIN]),
+        (Mode::EffectsFirstPerKind, vec![FX_AGAIN, FX_RACE]),
+        (Mode::EffectsLastPerKind, vec![FX_AGAIN]),
+        (Mode::EffectsPicksLatestBeforeActor, vec![FX_SKIP]),
     ] {
         assert_eq!(failed_ids(&effects_report(mode)), ids, "{mode:?}");
         application_report(mode).assert_clean();
@@ -976,7 +985,7 @@ fn life10_invitation_cases_pass_the_correct_form_repeatedly() {
     for _ in 0..2 {
         let report = invitations_report(&store);
         report.assert_clean();
-        assert_eq!(report.executed(), 4);
+        assert_eq!(report.executed(), 5);
     }
 }
 
@@ -986,8 +995,10 @@ fn life10_broken_forms_fail_the_aimed_invitation_cases() {
     const OLDER: &str = "LIFE-10/reapply-older-stop-after-resume";
     const DELETION: &str = "LIFE-10/reapply-deletion";
     const AGAIN: &str = "LIFE-10/reapply-again-keeps-new-invitation";
+    const STOP: &str = "LIFE-10/reapply-stop-then-resume-later";
     for (broken, ids) in [
-        (Broken::KeepsOnStop, vec![ONE_BATCH, OLDER, AGAIN]),
+        (Broken::KeepsOnStop, vec![STOP, ONE_BATCH, OLDER, AGAIN]),
+        (Broken::RevokesOnResume, vec![STOP]),
         (Broken::FinalStateOnly, vec![ONE_BATCH, AGAIN]),
         (Broken::KeepsOnOlderStop, vec![OLDER]),
         (Broken::KeepsOnDeletion, vec![DELETION]),

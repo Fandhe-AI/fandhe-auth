@@ -111,30 +111,44 @@ pub(super) fn follows_latest_state<
 
 /// 渡し直しのケースの変更と、古い前半の件数。
 ///
-/// 同じ credential（削除と復旧での削除の種類ごと）と鍵の記録を前半と後半に 1 件ずつ置く。適用のたびに時刻を書き直す実装は、前半の渡し直しで動く。
+/// - 同じ credential（削除と復旧での削除の種類ごと）と鍵を前半と後半に置き、時刻の書き直しを前半の渡し直しで見る。
+/// - 各種類に別の対象をもう 1 つ置き、種類ごとに 1 件だけを書く形を落とす。
+/// - 同じ本人に効果を重ね、番号の戻り・印の消去・削除の取り消しを落とす（ORST-4・ORST-5）。
 fn repeated_changes(tag: &str) -> Result<(Vec<LedgerChange>, usize), String> {
     let p = |name: &str| principal(tag, name);
-    let credential = CredentialId::new(format!("{tag}-c").into_bytes()).ok_or("credential id")?;
-    let recovered = CredentialId::new(format!("{tag}-r").into_bytes()).ok_or("credential id")?;
-    let key = SigningKeyId::new(format!("{tag}-k")).ok_or("key id")?;
+    let credential =
+        |name: &str| CredentialId::new(format!("{tag}-{name}").into_bytes()).ok_or("credential id");
+    let key = |name: &str| SigningKeyId::new(format!("{tag}-{name}")).ok_or("key id");
     let mut changes = vec![
         LedgerChange::principal_suspension(p("resumed")?),
         LedgerChange::principal_reactivation(p("stopped")?),
         LedgerChange::principal_deletion(p("deleted")?),
-        LedgerChange::credential_removal(credential.clone()),
-        LedgerChange::recovery_credential_removal(recovered.clone()),
-        LedgerChange::signing_key_retirement(key.clone()),
+        LedgerChange::credential_removal(credential("c")?),
+        LedgerChange::recovery_credential_removal(credential("r")?),
+        LedgerChange::signing_key_retirement(key("k")?),
         LedgerChange::principal_api_keys_revocation(p("keys")?),
         LedgerChange::contact_change(p("contact")?),
+        LedgerChange::principal_suspension(p("stopped-twice")?),
+        LedgerChange::principal_reactivation(p("stopped-twice")?),
+        LedgerChange::contact_change(p("contact-then-stop")?),
+        LedgerChange::principal_deletion(p("deleted-then-stop")?),
     ];
     let head = changes.len();
     changes.extend([
         LedgerChange::principal_reactivation(p("resumed")?),
         LedgerChange::principal_suspension(p("stopped")?),
         LedgerChange::principal_reactivation(p("deleted")?),
-        LedgerChange::credential_removal(credential),
-        LedgerChange::recovery_credential_removal(recovered),
-        LedgerChange::signing_key_retirement(key),
+        LedgerChange::credential_removal(credential("c")?),
+        LedgerChange::recovery_credential_removal(credential("r")?),
+        LedgerChange::signing_key_retirement(key("k")?),
+        LedgerChange::principal_suspension(p("stopped-twice")?),
+        LedgerChange::principal_suspension(p("contact-then-stop")?),
+        LedgerChange::principal_reactivation(p("contact-then-stop")?),
+        LedgerChange::principal_suspension(p("deleted-then-stop")?),
+        LedgerChange::principal_reactivation(p("deleted-then-stop")?),
+        LedgerChange::credential_removal(credential("c2")?),
+        LedgerChange::recovery_credential_removal(credential("r2")?),
+        LedgerChange::signing_key_retirement(key("k2")?),
     ]);
     Ok((changes, head))
 }
@@ -204,7 +218,8 @@ pub(super) fn concurrent_keeps_state<
     })
 }
 
-/// ORST-5: より新しい再開を適用した後に、古い停止・削除を初めて適用しても、状態は戻らず削除は勝つ。
+/// ORST-5: より新しい再開・停止を適用した後に、古い停止・削除を初めて適用しても、状態も失効の番号も戻らず
+/// 削除は勝つ。
 ///
 /// 古い記録を抜いた並びは、呼び出し元の通常の使い方ではない（後から届いた記録を作るための形）。
 pub(super) fn older_record_late<
@@ -216,22 +231,33 @@ pub(super) fn older_record_late<
         let base = drain(store).await?;
         let tag = tag("fx-late", base);
         let (stopped, deleted) = (principal(&tag, "stopped")?, principal(&tag, "deleted")?);
+        let restopped = principal(&tag, "restopped")?;
         let changes = [
             LedgerChange::principal_suspension(stopped.clone()),
             LedgerChange::principal_reactivation(stopped),
             LedgerChange::principal_deletion(deleted.clone()),
             LedgerChange::principal_reactivation(deleted),
+            LedgerChange::principal_suspension(restopped.clone()),
+            LedgerChange::principal_suspension(restopped),
         ];
         let targets = seed(store, &tag, &changes).await?;
         let all = appended(store, base, &changes).await?;
-        let [stop, resume, delete, resume_deleted] = &all[..] else {
+        let [
+            stop,
+            resume,
+            delete,
+            resume_deleted,
+            first_stop,
+            second_stop,
+        ] = &all[..]
+        else {
             return Err("the appended records were not read back".to_owned());
         };
-        let newer = [resume.clone(), resume_deleted.clone()];
+        let newer = [resume.clone(), resume_deleted.clone(), second_stop.clone()];
         let report = reapply(store, base, &newer, "newer records").await?;
         expect_no_skip(&report, "newer records")?;
         expect(store, &targets, &newer, "newer records").await?;
-        let older = [stop.clone(), delete.clone()];
+        let older = [stop.clone(), delete.clone(), first_stop.clone()];
         let report = reapply(store, base, &older, "older records").await?;
         expect_no_skip(&report, "older records")?;
         expect(store, &targets, &all, "older records").await?;
@@ -303,6 +329,56 @@ pub(super) fn skipped_keeps_state<
                 expect(store, &targets, &history, &format!("{ctx}, applied")).await?;
             }
         }
+        for (actor, actor_name) in [
+            (None, "no actor"),
+            (Some(LedgerActor::AutomaticMark), "automatic mark"),
+            (Some(LedgerActor::AutomaticRecord), "automatic record"),
+        ] {
+            n += 1;
+            skipped_behind_stop(store, n, actor, actor_name).await?;
+        }
         Ok(())
     })
+}
+
+/// 同じ並びで同じ本人の後ろの再開を飛ばしても、手前の停止は適用される。
+async fn skipped_behind_stop<
+    S: TombstoneLedger + LedgerApplicationStore + LedgerEffectSeed + LedgerEffectReadBack,
+>(
+    store: &S,
+    n: usize,
+    actor: Option<LedgerActor>,
+    actor_name: &str,
+) -> Result<(), String> {
+    let base = drain(store).await?;
+    let tag = format!("{}-{n}", tag("fx-skip", base));
+    let id = principal(&tag, "stop-then-skipped")?;
+    let changes = [
+        LedgerChange::principal_suspension(id.clone()),
+        LedgerChange::principal_reactivation(id),
+    ];
+    let ctx = format!("stop then {actor_name} reactivation");
+    let targets = seed(store, &tag, &changes).await?;
+    let records = appended(store, base, &changes).await?;
+    let [stop, resume] = &records[..] else {
+        return Err("the appended records were not read back".to_owned());
+    };
+    let substituted = LedgerRecord::new(
+        resume.seq(),
+        LedgerChange::principal_reactivation(principal(&tag, "stop-then-skipped")?),
+        actor,
+        resume.at_ms(),
+        resume.writer(),
+    );
+    let report = reapply(store, base, &[stop.clone(), substituted], &ctx).await?;
+    if !report.skipped_without_actor().contains(&resume.seq())
+        || report.halted_at_skipped() != Some(resume.seq())
+    {
+        return Err(format!("{ctx}: the record was not skipped"));
+    }
+    expect(store, &targets, std::slice::from_ref(stop), &ctx).await?;
+    let report = reapply(store, base, &records, &ctx).await?;
+    expect_no_skip(&report, &ctx)?;
+    expect(store, &targets, &records, &format!("{ctx}, applied")).await?;
+    Ok(())
 }
