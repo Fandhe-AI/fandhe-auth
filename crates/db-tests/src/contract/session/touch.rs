@@ -72,7 +72,7 @@ pub fn session_touch_cases<S: SessionStore + SessionValueHashSource>() -> Vec<Ca
     ]
 }
 
-struct Placed {
+struct PlacedSession {
     presented: PresentedSession,
     principal: PrincipalId,
     id: SessionId,
@@ -85,7 +85,7 @@ async fn place<S: SessionStore + SessionValueHashSource>(
     n: usize,
     expires_at_ms: i64,
     idle: Duration,
-) -> Result<Placed, String> {
+) -> Result<PlacedSession, String> {
     let p = presented(tag, n, 0).ok_or("presented")?;
     let row = u8::try_from(n).map_err(|_| "row".to_owned())?;
     let principal = PrincipalId::new(vec![tag, row, 0xA7]).ok_or("principal")?;
@@ -108,7 +108,7 @@ async fn place<S: SessionStore + SessionValueHashSource>(
         _ => return Err("placed session not accepted".to_owned()),
     };
     assign_standard_scope(store, &p, CREATED).await?;
-    Ok(Placed {
+    Ok(PlacedSession {
         presented: p,
         principal,
         id,
@@ -118,7 +118,7 @@ async fn place<S: SessionStore + SessionValueHashSource>(
 /// 本人の 1 件の行の最後の操作の時刻。`now_ms` は行の期限の内にする。
 async fn last_active<S: SessionStore>(
     store: &S,
-    placed: &Placed,
+    placed: &PlacedSession,
     now_ms: i64,
     stage: &str,
 ) -> Result<i64, String> {
@@ -134,7 +134,7 @@ async fn last_active<S: SessionStore>(
 
 async fn expect_record<S: SessionStore>(
     store: &S,
-    placed: &Placed,
+    placed: &PlacedSession,
     now_ms: i64,
     want: i64,
     stage: &str,

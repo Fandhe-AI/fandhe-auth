@@ -2,6 +2,7 @@
 //!
 //! 組込み先は、`factory` を `dev-dependencies` の試験から入口に渡す（通常の依存に入ると本番に入りうる）。
 //! `<契約>` は合否を試験の失敗で返し、`<契約>_report` は件数の [`Report`] を返す。表は呼び出し側で選べない。
+//! `client` の保存の口は別の形の入口 [`session_token_store`] で流す（報告も別の型）。
 //! 台帳の保存先の候補は、[`ledger_candidate`] で台帳の 2 つの契約をまとめて流せる。
 //!
 //! 依存ポート（`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http`）も同じ形で流す。
@@ -30,14 +31,15 @@
 //! - `plugin`: 模擬の外部 IdP だけを相手にする。開始と完了の本体の照合、SAML の方式の組は見ない
 //!   （一覧は `docs/records/t718-plugin-suite.md`）。
 //! - `tombstone_ledger`・`ledger_application`: 2 プロセスの追記と途中停止、台帳先行の順、同時の再適用、
-//!   記録が付いた通常の操作の義務（TASK-617。台帳の 2 つの番号は `ledger_backed` が見る）。
-//! - `ledger_backed`: passkey の削除と復旧の完了だけを流す。並行・途中の失敗・成否不明・セッションの失効・
+//!   記録が付いた通常の操作の義務（TASK-617。台帳の 2 つの番号は `ledger_backed` が見る）。欠番の記録と同じ番号の再適用・
+//!   印を同時に出すことは `ledger_application` が見る（実際の DB では重なりが確率的）。
+//! - `ledger_backed`: passkey の削除と復旧の完了だけを流す。並行は欠番の記録と同時に出す組だけを見る。
+//!   ほかの並行・途中の失敗・成否不明・セッションの失効・
 //!   記録を添えた失効済みの passkey の削除と、番号を 2 つ以上飛ばして採る台帳で番号を進めない実装は見ない
 //!   （途中の失敗・セッションの失効・失効済みの削除の追跡: #8176）。
 //!
-//! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code` の表は
-//! 置いたままのセッションで交換が通ること（スコープを条件にする実装は通常のスコープ）を、`token` の表は
-//! 通常のスコープの行を置くこと（回転はスコープを条件にする）を前提にする。
+//! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code` と `token` の
+//! 表は通常のスコープの行を置くこと（交換と回転はスコープを条件にする）を前提にする。
 //! 復旧のスコープの行は [`crate::contract::session::SessionRecoveryScopeSeed`] で置く（IDLK-16）。
 //! 契約ごとに別の包みの型を渡してよい。前提が食い違っても期待は緩めない（AUDB-6）。
 //! [`crate::contract::grant_suite`]（AUDB-48。一部の表だけの照合）は、この入口の代わりではない。
@@ -62,6 +64,13 @@ use crate::contract::identity_link::unlink::{
 };
 use crate::contract::invitation::issue::{
     InvitationInterleavedRevocation, InvitationInterruptedIssue, InvitationIssueReadBack,
+};
+use crate::contract::invitation::issuer::{
+    InvitationInterleavedIssuerChange, InvitationIssuerChange, InvitationIssuerSeed,
+    InvitationWithoutIssuerSeed,
+};
+use crate::contract::invitation::revoke::{
+    InvitationInterleavedInvitationRevocation, InvitationInterruptedInvitationRevocation,
 };
 use crate::contract::invitation::{
     InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
@@ -275,6 +284,15 @@ pub use pairwise_id::{pairwise_id, pairwise_id_report};
 mod plugin;
 pub use plugin::{PluginReport, plugin, plugin_report};
 
+mod session_token_store;
+pub use crate::contract::session_token_store::{UnconfirmedReason, Verdict};
+pub use session_token_store::{
+    SessionTokenStoreReport, session_token_store, session_token_store_interleaved,
+    session_token_store_interleaved_report, session_token_store_report,
+};
+#[cfg(test)]
+pub(crate) use session_token_store::{empty_report, interleaved_report, store_report};
+
 contracts! {
     listed [
         ("pairwise_id", "pairwise_id::cases"),
@@ -299,6 +317,7 @@ contracts! {
     fn auth_code / auth_code_report where [
         AuthCodeStore + SessionStore + SessionExpirySeed + AuthCodeIssuedReadBack
             + AuthCodePausedExchange + AuthCodeRecordReadBack + AuthCodeInterruptedExchange
+            + SessionValueHashSource + SessionRecoveryScopeSeed
     ] {
         auth_code::cases,
         auth_code::session_validity_cases,
@@ -306,6 +325,7 @@ contracts! {
         auth_code::grant_reflection_cases,
         auth_code::injection::injection_cases,
         auth_code::rejection_cases,
+        auth_code::session_scope_cases,
     }
 
     fn clock / clock_report where [Clock] {
@@ -365,6 +385,9 @@ contracts! {
             + InvitationInterleavedRevocation + SessionStore + SessionValueHashSource
             + SessionRecoveryScopeSeed
             + PrincipalStore + PrincipalSeed + PrincipalProfileReadBack
+            + InvitationIssuerSeed + InvitationIssuerChange + InvitationInterleavedIssuerChange
+            + InvitationWithoutIssuerSeed + InvitationInterleavedInvitationRevocation
+            + InvitationInterruptedInvitationRevocation
     ] {
         invitation::cases,
         invitation::issue::issue_cases,
@@ -373,6 +396,8 @@ contracts! {
         invitation::reinvitation_cases,
         invitation::replay::replay_cases,
         invitation::lookup::lookup_cases,
+        invitation::issuer::issuer_cases,
+        invitation::revoke::revoke_cases,
     }
 
     fn issuance / issuance_report where [IssuanceStore + RevocationStore + IssuanceStopSeed] {

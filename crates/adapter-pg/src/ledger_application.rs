@@ -2,8 +2,9 @@
 //!
 //! - 表は業務の DB に置く。台帳の DB とは別。
 //! - 呼び出し元の義務: 復元か書き込みの失敗かの判定の結果か、運用担当の記録を固定する前に再適用を呼ばない（ORST-13）。
-//! - 本人の状態・API Key・連絡先・接続・退役した鍵の表は、まだどの認証・発行・鍵の登録の経路からも読まれない。
-//!   読む経路の追跡先（割り当ては Claude の読み）: 本人の状態 TODO(#2327)、API Key TODO(#5668)、
+//! - 本人の状態の表を読むのは今は招待の発行・消費・照会・取り消し（[`crate::invitation`]）だけで、API Key・連絡先・接続・退役した鍵の
+//!   表は、まだどの認証・発行・鍵の登録の経路からも読まれない。
+//!   読む経路の追跡先（割り当ては Claude の読み）: 本人の状態のほかの経路 TODO(#2327)、API Key TODO(#5668)、
 //!   連絡先 TODO(#1732)、接続 TODO(#5537)、退役した鍵 TODO(#1588)（再登録の拒否は #1588 の追記で追う）。
 //!   また、停止・削除・passkey の削除（復旧での全削除を含む）の適用で、既存のセッション・refresh・エージェントの
 //!   登録を失効させることを定めていない（未決。TODO(#7896)）。それらが使えるまま残るうちや、読む経路の無い種類が
@@ -19,8 +20,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    LedgerApplicationStore, LedgerEntryKind, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord,
-    LedgerSeq, LedgerSeqMatch, LedgerTarget, StoreError,
+    LedgerApplicationStore, LedgerEntryKind, LedgerGaps, LedgerReapplyBatch, LedgerReapplyReport,
+    LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget, StoreError,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use sqlx::{PgConnection, PgPool};
@@ -34,10 +35,12 @@ pub(crate) const STATE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.ledger_
     INSERT INTO public.ledger_application_state (state_id, applied_seq) VALUES (1, 0) \
     ON CONFLICT (state_id) DO NOTHING";
 
-/// 適用した番号の 1 件ずつの記録。
+/// 適用した番号の 1 件ずつの記録。区分は適用と欠番。欠番は書き手を持たない。
 pub(crate) const APPLIED_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.ledger_applied_records (\
     seq bigint PRIMARY KEY CHECK (seq >= 1), \
-    writer bytea CHECK (octet_length(writer) = 16))";
+    writer bytea CHECK (octet_length(writer) = 16), \
+    disposition text NOT NULL DEFAULT 'applied' CHECK (disposition IN ('applied', 'gap')), \
+    CHECK (disposition <> 'gap' OR writer IS NULL))";
 
 /// 本人ごとの状態。復元で本人の行が無くても残すので、外部キーは張らない。
 pub(crate) const PRINCIPAL_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.principal_ledger_states (\
@@ -80,7 +83,14 @@ const ADVANCE: &str = "UPDATE public.ledger_application_state SET applied_seq = 
     WHERE state_id = 1 AND applied_seq < $1";
 const MARK_APPLIED: &str = "INSERT INTO public.ledger_applied_records (seq, writer) VALUES ($1, $2) \
     ON CONFLICT (seq) DO NOTHING RETURNING seq";
-const APPLIED_WRITER: &str = "SELECT writer FROM public.ledger_applied_records WHERE seq = $1";
+const APPLIED_WRITER: &str =
+    "SELECT writer, disposition = 'applied' FROM public.ledger_applied_records WHERE seq = $1";
+/// 昇順に入れて、並行する適用とのロックの順をそろえる。
+const INSERT_GAPS: &str = "INSERT INTO public.ledger_applied_records (seq, disposition) \
+    SELECT s, 'gap' FROM unnest($1::bigint[]) AS s ORDER BY s ON CONFLICT (seq) DO NOTHING";
+/// 挿入とは別の文にする。READ COMMITTED で、並行して確定した別の区分の行が見える。
+const COUNT_GAPS: &str = "SELECT count(*) FROM public.ledger_applied_records \
+    WHERE seq = ANY($1) AND disposition = 'gap'";
 const APPLIED_AFTER: &str =
     "SELECT seq FROM public.ledger_applied_records WHERE seq > $1 ORDER BY seq LIMIT $2";
 /// 1 回に読む適用済みの番号の上限。欠番の後ろが増えても、番号の行のロック中に読む量を抑える。
@@ -190,6 +200,7 @@ fn effect<'a>(kind: LedgerEntryKind, target: &'a LedgerTarget) -> Result<Effect<
 
 /// 並びを適用した後の番号の下限。`records` は（番号, 飛ばしたか）の昇順。
 ///
+/// 並びの中の記録の無い番号は越える（呼び出し元が台帳の読み取りを抜かさず渡す前提）。
 /// 今の番号より大きい飛ばした記録があれば、その直前の記録まで。戻り値の `true` は飛ばしがあったこと。
 fn advance_over_batch(current: i64, records: &[(i64, bool)]) -> (i64, bool) {
     let mut reached = current;
@@ -205,7 +216,7 @@ fn advance_over_batch(current: i64, records: &[(i64, bool)]) -> (i64, bool) {
     (reached, false)
 }
 
-/// `from` から 1 ずつ続けて済んでいる所まで進める。`applied` は `from` より後の昇順で、欠番は越えない。
+/// `from` から 1 ずつ続けて済んでいる所まで進める。`applied` は `from` より後の昇順で、済みと記録していない欠番は越えない。
 fn advance_contiguous(from: i64, applied: &[i64]) -> i64 {
     applied.iter().fold(from, |reached, &seq| {
         if reached.checked_add(1) == Some(seq) {
@@ -324,9 +335,9 @@ pub(crate) async fn begin_ledger_backed(conn: &mut PgConnection) -> Result<(), S
         .map_err(|e| classify_sqlx(&e))
 }
 
-/// 番号を適用済みとして記録する。`false` は同じ書き手で記録済み（再適用か通常の操作が先）。
+/// 番号を適用済みとして記録する。`false` は同じ書き手で適用済み（再適用か通常の操作が先）。
 ///
-/// 記録済みの書き手の ID が違えば `Unknown`（台帳と DB の食い違いを成功にしない）。書き手が同じ別の記録は
+/// 記録済みの書き手の ID が違うか、欠番の番号なら `Unknown`（台帳と DB の食い違いを成功にしない）。書き手が同じ別の記録は
 /// 見分けない（適用済みの表は番号と書き手だけを持つ）。
 pub(crate) async fn mark_applied(
     conn: &mut PgConnection,
@@ -342,12 +353,12 @@ pub(crate) async fn mark_applied(
     if first.is_some() {
         return Ok(true);
     }
-    let stored: Option<Vec<u8>> = sqlx::query_scalar(APPLIED_WRITER)
+    let (stored, applied): (Option<Vec<u8>>, bool) = sqlx::query_as(APPLIED_WRITER)
         .bind(record.seq().get())
         .fetch_one(conn)
         .await
         .map_err(|e| classify_sqlx(&e))?;
-    if stored == writer {
+    if applied && stored == writer {
         Ok(false)
     } else {
         Err(StoreError::Unknown)
@@ -368,7 +379,7 @@ async fn lock_applied_seq(conn: &mut PgConnection) -> Result<i64, StoreError> {
         .map_err(|e| classify_sqlx(&e))
 }
 
-/// `from` より後の適用済みを、欠番の手前まで辿る。番号の行のロック後に呼ぶ（並行の確定分が見える）。
+/// `from` より後の済みの番号を、済みと記録していない欠番の手前まで辿る。番号の行のロック後に呼ぶ（並行の確定分が見える）。
 async fn reach_applied(conn: &mut PgConnection, from: i64) -> Result<i64, StoreError> {
     let mut reached = from;
     loop {
@@ -379,7 +390,7 @@ async fn reach_applied(conn: &mut PgConnection, from: i64) -> Result<i64, StoreE
             .await
             .map_err(|e| classify_sqlx(&e))?;
         reached = advance_contiguous(reached, &applied);
-        // 頁が埋まらないか、途中の欠番で止まったら終わり。
+        // 頁が埋まらないか、途中の済みと記録していない欠番で止まったら終わり。
         if applied.len() < usize::from(APPLIED_PAGE) || applied.last() != Some(&reached) {
             return Ok(reached);
         }
@@ -431,6 +442,28 @@ impl LedgerApplicationStore for PgLedgerApplicationStore {
         let mut tx = self.pool.begin().await.map_err(|e| classify_sqlx(&e))?;
         begin_ledger_backed(&mut tx).await?;
         mark_applied(&mut tx, mark).await?;
+        advance_applied(&mut tx).await?;
+        tx.commit().await.map_err(|e| classify_sqlx(&e))
+    }
+
+    /// 欠番は区分の行だけを書く。1 つでも別の区分なら全体を巻き戻す。
+    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), StoreError> {
+        let seqs: Vec<i64> = gaps.numbers().iter().map(|s| s.get()).collect();
+        let mut tx = self.pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+        begin_ledger_backed(&mut tx).await?;
+        sqlx::query(INSERT_GAPS)
+            .bind(&seqs)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?;
+        let settled: i64 = sqlx::query_scalar(COUNT_GAPS)
+            .bind(&seqs)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?;
+        if usize::try_from(settled).ok() != Some(seqs.len()) {
+            return Err(StoreError::Unknown);
+        }
         advance_applied(&mut tx).await?;
         tx.commit().await.map_err(|e| classify_sqlx(&e))
     }

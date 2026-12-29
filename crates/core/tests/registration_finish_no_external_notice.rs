@@ -42,6 +42,8 @@ const PORT_SHAPES: [PortShape; 4] = [
             "match_registration_attempt",
             "issue_invitation",
             "find_invitation",
+            "revoke_invitation",
+            "list_open_invitations",
         ],
     ),
     (
@@ -245,7 +247,7 @@ const EXIT_TARGETS: [ExitTarget; 6] = [
     ),
 ];
 // `(crates/ からのファイル, 名前, 件数)`。定義・宣言・実装と、完了からの 1 回の呼び出し。
-const CALL_SITES: [(&str, &str, usize); 7] = [
+const CALL_SITES: [(&str, &str, usize); 9] = [
     ("adapter-pg/src/invitation.rs", "redeem_invitation", 1),
     ("core/src/db_contract/invitation.rs", "redeem_invitation", 1),
     ("core/src/invitation/finish.rs", "complete_registration", 1),
@@ -255,9 +257,21 @@ const CALL_SITES: [(&str, &str, usize); 7] = [
         "verify_registration_finish",
         1,
     ),
+    // メモリ実装の割り込みの試験の口（試験専用）が、同じ保存先の完了を呼ぶ。外部への通知は無い。
+    (
+        "minimal-host/src/memory_store/contract_suite_tests.rs",
+        "redeem_invitation",
+        3,
+    ),
     // 発行の試験の模擬の保存先の定義で、完了の呼び出しではない。
     (
         "core/src/invitation_issue/store_tests.rs",
+        "redeem_invitation",
+        1,
+    ),
+    // 取り消しと一覧の試験の模擬の保存先の定義。同上。
+    (
+        "core/src/invitation_revoke/tests.rs",
         "redeem_invitation",
         1,
     ),

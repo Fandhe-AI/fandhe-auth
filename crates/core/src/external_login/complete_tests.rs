@@ -29,8 +29,9 @@ use super::connection_status::{
     ConnectionStatusUnavailable, verify_connection_active,
 };
 use super::connection_status_tests::{Answer, SwitchLookup, conn};
+use super::connection_validate_tests::{descriptor, drifted};
 use super::evidence_match_tests::{
-    CONN, matching_assertion, matching_oauth_assertion, oauth_setup, oidc_setup,
+    CONN, PLUGIN, matching_assertion, matching_oauth_assertion, oauth_setup, oidc_setup,
 };
 use super::flow_store::{
     ConsumeOutcome, FlowStateStore, FlowStoreError, PutOutcome, StateKey, store_flow_state,
@@ -50,7 +51,7 @@ use super::{
 use crate::external_assertion::{
     EvidenceKind, ExternalAssertion, ExternalSubject, VerificationScope,
 };
-use crate::plugin_registry::PluginRegistry;
+use crate::plugin_registry::{ExternalAuthMethod, PluginDescriptor, PluginRegistry};
 use crate::secret_provider::fake::{ALL_FAILURES, FakeSecretProvider, Injected};
 use crate::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
 
@@ -70,14 +71,14 @@ const _: () = {
 
 /// 呼ばれた段の記録。
 #[derive(Default)]
-struct Log(Mutex<Vec<&'static str>>);
+pub(super) struct Log(Mutex<Vec<&'static str>>);
 
 impl Log {
-    fn push(&self, step: &'static str) {
+    pub(super) fn push(&self, step: &'static str) {
         self.0.lock().unwrap().push(step);
     }
 
-    fn take(&self) -> Vec<&'static str> {
+    pub(super) fn take(&self) -> Vec<&'static str> {
         std::mem::take(&mut *self.0.lock().unwrap())
     }
 }
@@ -108,8 +109,8 @@ enum Broken {
     Nonce,
 }
 
-struct Env {
-    log: Log,
+pub(super) struct Env {
+    pub(super) log: Log,
     bind: MapPort,
     nonces: MapNoncePort,
     cipher: MapCipher,
@@ -120,6 +121,8 @@ struct Env {
     secrets: FakeSecretProvider,
     connections: ConnectionRegistry,
     plugins: PluginRegistry,
+    /// 検証の口が申告する記述子。
+    declared: PluginDescriptor,
     nonce: Mutex<String>,
     answer: Mutex<PluginAnswer>,
     broken: Mutex<Option<Broken>>,
@@ -132,7 +135,7 @@ struct Env {
 }
 
 impl Env {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let (connections, plugins) = oidc_setup();
         let secret = SecretString::new((6 * 7).to_string());
         Self {
@@ -147,6 +150,7 @@ impl Env {
             secrets: FakeSecretProvider::new([(conn(CONN), secret)]),
             connections,
             plugins,
+            declared: descriptor(PLUGIN, ExternalAuthMethod::Oidc),
             nonce: Mutex::new(String::new()),
             answer: Mutex::new(PluginAnswer::Valid),
             broken: Mutex::new(None),
@@ -192,7 +196,7 @@ impl Env {
     }
 
     /// 開始して保存する。開始の口はログイン以外を拒否するので、目的は保存の前に差し替える〔仮想〕。
-    fn start_for(&self, flow: &str, purpose: FlowPurpose) -> BeginOutcome {
+    pub(super) fn start_for(&self, flow: &str, purpose: FlowPurpose) -> BeginOutcome {
         let mut out = self.begin(flow);
         out.flow_state.purpose = purpose;
         self.save(&out);
@@ -203,14 +207,15 @@ impl Env {
         *self.broken.lock().unwrap() == Some(port)
     }
 
-    fn start(&self) -> BeginOutcome {
+    pub(super) fn start(&self) -> BeginOutcome {
         self.start_for("flow-1", FlowPurpose::Login)
     }
 
-    fn call<'a>(
+    /// 入口へ渡す要求と口の束ね。
+    pub(super) fn parts<'a>(
         &'a self,
         call: &'a Call<'a>,
-    ) -> impl Future<Output = Result<AcceptedLogin, CompleteError>> + Send + 'a {
+    ) -> (CompleteRequest<'a>, CompletePorts<'a, Self, Self, Self>) {
         let request = CompleteRequest {
             state: call.state,
             binding: call.binding.as_ref(),
@@ -230,6 +235,14 @@ impl Env {
             connections: &self.connections,
             plugins: &self.plugins,
         };
+        (request, ports)
+    }
+
+    fn call<'a>(
+        &'a self,
+        call: &'a Call<'a>,
+    ) -> impl Future<Output = Result<AcceptedLogin, CompleteError>> + Send + 'a {
+        let (request, ports) = self.parts(call);
         complete_external_login(request, ports, async move |matched| {
             // 続きが非同期で待っても、入口の future は `Send` のまま（戻り値の型が確かめる）。
             YieldOnce(false).await;
@@ -295,7 +308,7 @@ impl CodeVerifierCipherPort for Env {
     }
 }
 
-struct Call<'a> {
+pub(super) struct Call<'a> {
     state: &'a SecretString,
     binding: Option<BrowserBinding>,
     connection: ConnectionId,
@@ -304,7 +317,7 @@ struct Call<'a> {
 }
 
 impl<'a> Call<'a> {
-    fn good(state: &'a SecretString) -> Self {
+    pub(super) fn good(state: &'a SecretString) -> Self {
         Self {
             state,
             binding: Some(BrowserBinding::new(SecretString::new(BINDING.to_string()))),
@@ -391,6 +404,10 @@ impl SecretProvider for Env {
 }
 
 impl PluginVerifyPort for Env {
+    fn descriptor(&self) -> &PluginDescriptor {
+        &self.declared
+    }
+
     async fn verify(
         &self,
         scope: &VerificationScope,
@@ -457,12 +474,12 @@ fn plg40_positive_control_runs_every_step_in_order() {
 }
 
 /// 1 段だけを失敗させる設定と、期待する内部の理由・呼ばれる段の数。
-struct Case {
-    name: &'static str,
-    purpose: FlowPurpose,
-    setup: fn(&Env),
-    call: fn(&mut Call<'_>),
-    want: R,
+pub(super) struct Case {
+    pub(super) name: &'static str,
+    pub(super) purpose: FlowPurpose,
+    pub(super) setup: fn(&Env),
+    pub(super) call: fn(&mut Call<'_>),
+    pub(super) want: R,
     steps: usize,
 }
 
@@ -478,7 +495,7 @@ fn case(name: &'static str, want: R, steps: usize) -> Case {
 }
 
 /// 消費の後で拒否する全ての場合。
-fn rejections() -> Vec<Case> {
+pub(super) fn rejections() -> Vec<Case> {
     let disabled = |env: &Env| {
         env.status.set(Answer::Status(ConnectionStatus::Disabled));
     };
@@ -797,6 +814,7 @@ fn plg7_nonce_of_another_live_flow_is_rejected() {
 fn plg6_oauth_is_rejected_at_the_entry_without_the_exchange_mark() {
     let mut env = Env::new();
     (env.connections, env.plugins) = oauth_setup();
+    env.declared = descriptor(PLUGIN, ExternalAuthMethod::OAuth);
     *env.answer.lock().unwrap() = PluginAnswer::OAuth;
     let out = env.start();
     assert!(out.nonce().is_none());
@@ -827,6 +845,33 @@ fn plg43_registry_mismatch_stops_before_the_secret() {
         change(&mut env);
         let state = presented(&out);
         rejected(&env, &case("registry", want, 3), &state);
+        assert!(env.secrets.requests().is_empty());
+        assert_eq!(env.cipher.open_calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+// PLG-1: 口の申告が登録した記述子とどれか 1 欄でも違えば、秘密を引かず、復号も検証もしない。
+#[test]
+fn plg1_port_declaring_another_plugin_stops_before_the_secret() {
+    let [version, source] = drifted(PLUGIN);
+    let cases = [
+        (
+            descriptor("plugin-b", ExternalAuthMethod::Oidc),
+            R::ConnectionMismatch,
+        ),
+        (
+            descriptor(PLUGIN, ExternalAuthMethod::OAuth),
+            R::DescriptorMethodMismatch,
+        ),
+        (version, R::ConnectionMismatch),
+        (source, R::ConnectionMismatch),
+    ];
+    for (declared, want) in cases {
+        let mut env = Env::new();
+        let out = env.start();
+        env.declared = declared;
+        let state = presented(&out);
+        rejected(&env, &case("declared port", want, 3), &state);
         assert!(env.secrets.requests().is_empty());
         assert_eq!(env.cipher.open_calls.load(Ordering::SeqCst), 0);
     }

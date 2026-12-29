@@ -19,7 +19,9 @@ use crate::db_contract::{
     Recorded, RecoveryCompletion, RecoveryFlowStore, Rejection, RevocationStore, SessionScope,
     SessionStore, StoreError, StoredCredential, TombstoneLedger,
 };
-use crate::db_contract::{LedgerApplicationStore, LedgerReapplyBatch, LedgerReapplyReport};
+use crate::db_contract::{
+    LedgerApplicationStore, LedgerGaps, LedgerReapplyBatch, LedgerReapplyReport,
+};
 use crate::external_login::ConnectionId;
 use crate::ledger_append::*;
 use fandhe_auth_secret::SecretString;
@@ -1030,6 +1032,13 @@ impl LedgerApplicationStore for Marks {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.applied.lock().unwrap().push(mark.clone());
         ready(self.failure.map_or(Ok(()), Err))
+    }
+
+    fn settle_ledger_gaps(
+        &self,
+        _: &LedgerGaps,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
     }
 
     fn confirmed_ledger_seq(

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use super::AuthConfig;
 use super::validate::{ConfigError, ConfigErrorKind, rejected, require};
+use crate::outbound_http::NOTICE_AND_JWKS_TIMEOUT;
 use crate::reauth_gate::window::{ReauthWindow, ReauthWindowError};
 
 /// 最初の passkey の登録の許可の期限の範囲（`IDLK-22`・`D-2026-12-18-5` の (3)(c)）。
@@ -34,6 +35,8 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
     let touch = config.session_touch_interval();
     let state = config.passkey_state_ttl();
     let pending = config.pending_authz_ttl();
+    let lease = require("outbox_lease", config.outbox_lease())?;
+    let outbound = config.outbound_timeout();
     let assertion = require(
         "client_assertion_max_lifetime",
         config.client_assertion_max_lifetime(),
@@ -54,6 +57,8 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
         config.invitation_ttl(),
         super::MAX_INVITATION_TTL,
     )?;
+    // 外向き通信の打ち切りも既定値（10 秒）より長い上限を持つ（30 秒。`D-2026-12-28-2`）。
+    within("outbound_timeout", outbound, super::MAX_OUTBOUND_TIMEOUT)?;
     // 上限は各行の初期値で、緩める側は受けない（`SESS-19`・`SESS-20`・`SESS-39`・`PKEY-12`・`OPRV-24`）。
     within(
         "session_idle_timeout",
@@ -102,6 +107,10 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
     at_least("change_feed_retention", feed, partition)?;
     at_least("pending_authz_ttl", pending, state)?;
     longer_than("session_idle_timeout", idle, touch)?;
+    // 貸出の期限は、外向き通信の打ち切りより長い（`D-2026-12-28-2`）。通知の送出の固定の 2 秒とも比べる
+    // （短いと送出の途中で貸出が切れて二重に送りうる。2 秒の側は利用者の答え。2026-12-28。仕様への記録は次の回）。
+    let longest = outbound.max(NOTICE_AND_JWKS_TIMEOUT);
+    longer_than("outbox_lease", lease, longest)?;
     at_least("rp_iat_future_tolerance", tolerance, config.clock_skew())?;
     // 今の範囲では破れないが、行が求める式なので残す（`IDLK-22`）。
     at_least("first_passkey_grant_ttl", grant, state)

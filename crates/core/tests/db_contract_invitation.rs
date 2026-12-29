@@ -360,6 +360,8 @@ fn no_standalone_principal_creation_in_contract() {
             "redeem_reinvitation".to_string(),
             "issue_invitation".to_string(),
             "find_invitation".to_string(),
+            "revoke_invitation".to_string(),
+            "list_open_invitations".to_string(),
         ]
     );
 }

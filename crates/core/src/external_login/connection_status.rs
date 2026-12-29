@@ -1,7 +1,9 @@
-//! 完了の時点の接続の状態の検査（仮称。TASK-746 4/6。`PLG-40`・`IDLK-10`）。
+//! 接続の状態の検査（仮称。TASK-746 4/6。`PLG-40`・`IDLK-10`）。開始と完了の入口が使う。
 //!
 //! 役割: 消費・結び付け・接続と目的の照合を通した流れについて、固定した接続が今も有効かを組込み先の口から読み直す。
 //! 無効・未登録・口の失敗は全て拒否する（fail-closed）。通ったときだけ印 [`ConnectionActiveVerified`] を返す。
+//!
+//! 開始の側は `read_connection_active` で同じ読み取りと分類を使う（印は返さない）。以下は完了の側の話である。
 //!
 //! 前提: 接続・目的の照合の印 [`CompletionTargetVerified`] を受け取り、順序を型で強制する。状態は呼ばれた時点の接続の設定から読む。本体は値を保持せず、開始で取った値を使わない（`PLG-40`・R6）。
 //! 引く ID は固定した接続だけで、コールバックの入力から選び直さない（`PLG-1`）。
@@ -13,7 +15,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "called by the completion entry (`complete`), which has no production caller until #7788"
+        reason = "called by `start` and `complete`, which have no production caller until #7788"
     )
 )]
 
@@ -85,26 +87,47 @@ impl fmt::Debug for ConnectionActiveVerified<'_> {
     }
 }
 
+/// 有効と確かめられなかった理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ConnectionInactive {
+    /// 口が引けない・返した ID が一致しない。
+    Unknown,
+    Disabled,
+    /// 口の失敗。
+    Unavailable,
+}
+
+/// `id` の接続が今も有効かを読む。開始と完了で同じ判定を使う。印は作らない。
+pub(super) fn read_connection_active(
+    id: &ConnectionId,
+    connections: &dyn ConnectionStatusLookup,
+) -> Result<(), ConnectionInactive> {
+    match connections.status(id) {
+        Err(ConnectionStatusUnavailable) => Err(ConnectionInactive::Unavailable),
+        Ok(None) => Err(ConnectionInactive::Unknown),
+        Ok(Some(e)) if e.connection_id.as_str().as_bytes() != id.as_str().as_bytes() => {
+            Err(ConnectionInactive::Unknown)
+        }
+        Ok(Some(e)) => match e.status {
+            ConnectionStatus::Enabled => Ok(()),
+            ConnectionStatus::Disabled => Err(ConnectionInactive::Disabled),
+        },
+    }
+}
+
 /// 固定した接続が今も有効かを完了の時点で読み直す（`PLG-40`）。
 /// 未登録・ID の不一致は `ConnectionUnknown`、無効は `ConnectionDisabled`、口の失敗は `DependencyUnavailable`。
 pub(crate) fn verify_connection_active<'a>(
     verified: &CompletionTargetVerified<'a>,
     connections: &dyn ConnectionStatusLookup,
 ) -> Result<ConnectionActiveVerified<'a>, CompleteError> {
-    let reject = |r| CompleteError::new(r);
     let state = verified.flow_state();
-    let id = state.connection_id();
-    match connections.status(id) {
-        Err(ConnectionStatusUnavailable) => {
-            Err(reject(CompleteRejectReason::DependencyUnavailable))
-        }
-        Ok(None) => Err(reject(CompleteRejectReason::ConnectionUnknown)),
-        Ok(Some(e)) if e.connection_id.as_str().as_bytes() != id.as_str().as_bytes() => {
-            Err(reject(CompleteRejectReason::ConnectionUnknown))
-        }
-        Ok(Some(e)) => match e.status {
-            ConnectionStatus::Enabled => Ok(ConnectionActiveVerified { flow_state: state }),
-            ConnectionStatus::Disabled => Err(reject(CompleteRejectReason::ConnectionDisabled)),
-        },
-    }
+    read_connection_active(state.connection_id(), connections).map_err(|e| {
+        CompleteError::new(match e {
+            ConnectionInactive::Unknown => CompleteRejectReason::ConnectionUnknown,
+            ConnectionInactive::Disabled => CompleteRejectReason::ConnectionDisabled,
+            ConnectionInactive::Unavailable => CompleteRejectReason::DependencyUnavailable,
+        })
+    })?;
+    Ok(ConnectionActiveVerified { flow_state: state })
 }

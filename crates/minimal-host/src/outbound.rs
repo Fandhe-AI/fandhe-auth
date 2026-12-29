@@ -49,7 +49,7 @@ pub use stalled_contract::{
 };
 
 /// 打ち切り時間の初期値（`T_http`。`RVPG-48`・`RVPG-49`）。
-pub const INITIAL_TIME_LIMIT: Duration = Duration::from_secs(2);
+pub const INITIAL_TIME_LIMIT: Duration = fandhe_auth_core::outbound_http::NOTICE_AND_JWKS_TIMEOUT;
 
 /// クライアントと受け口が使う暗号の提供元。プロセス全体の既定に頼らない。
 ///

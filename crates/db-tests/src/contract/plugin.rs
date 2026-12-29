@@ -84,6 +84,9 @@ pub trait PluginUnderTest: CodeChallengeSource + Send + Sync {
 
     /// コールバックを受けて検証を終える。
     ///
+    /// `http` は 1 つだけなので、JWKS の取得の打ち切りは口の実装の側で分ける
+    /// （[`OutboundHttp`] の義務 3）。
+    ///
     /// # Errors
     /// 通信か検証に失敗したとき。
     fn complete<H: OutboundHttp>(

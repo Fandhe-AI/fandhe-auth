@@ -254,6 +254,8 @@ pub trait RecoveryFlowStore: Send + Sync {
     /// - 失効させた passkey に記録の無いものが 1 件でもある、または記録の対象が本人のものでなければ、
     ///   全体を戻して拒否する（`ORST-16`）。
     /// - 番号を記録できない実装は、何も変えずに [`StoreError::Unknown`] を返す。
+    /// - 欠番と記録した番号の記録が 1 つでもあれば、`Err` にし何も変えない
+    ///   （[`LedgerApplicationStore::settle_ledger_gaps`](super::LedgerApplicationStore::settle_ledger_gaps)）。
     ///
     /// 記録を付けない呼び出しは台帳先行（`AUDB-68`・`ORST-12`）を満たさないので、本番の復旧の完了に使わない。
     fn complete_recovery(

@@ -9,7 +9,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the caller lands (#5478); only tests use this yet"
+        reason = "crate-private until the Plugin trait calls it (#7788); only tests use this yet"
     )
 )]
 
@@ -41,7 +41,7 @@ impl AcceptedLogin {
     ///
     /// 印は本体の照合の成功だけが作るので、照合していない結果からは作れない（`PLG-43`）。
     /// `linked` の型は誤りを受けないが、呼び出し元が `.ok()` などで `None` に変えれば畳める。
-    /// 引き当ての誤り・成否不明を本人なしに畳まないことは、この関数は確かめない（呼び出し元の責務。#5478）。
+    /// 引き当ての誤り・成否不明を本人なしに畳まないことは、この関数は確かめない（`linked_login` が受け持つ）。
     /// 認証の強さは運ばない（載せるときは `oidc_strength`・`saml_strength` の判定を通す。#8018）。
     pub(crate) fn new(matched: &EvidenceMatched<'_, '_>, linked: Option<PrincipalId>) -> Self {
         Self::assemble(matched.assertion().evidence().kind(), linked)

@@ -34,6 +34,7 @@
 //! 本人が passkey を削除する操作の入口は `passkey_delete` に置く。再認証の鮮度を確かめてから `ledger_append` の台帳先行の削除を通し、操作中のセッションは残す（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-33`・`SESS-34`・`SESS-38`・`AUDB-68`・TASK-234 1/6・4/6・TASK-616 6/8）。
 //! passkey の操作を始めてよいかの判定は `passkey_start` に置く（仮称・crate 内・人の確認待ち。`UISF-7` の本体の部分。TASK-774 4/8）。
 //! passkey の state の種類と本人を持つ型は `passkey_state` に置く（仮称・crate 内・人の確認待ち。TASK-190 1/8・2/8 で state の保存と `state_id` だけを返す処理、3/8 で一度だけの消費と期限の判定、追記 1/2 で login/finish の種類の照合を追加）。
+//! 未使用の招待の取り消しと一覧の入口は `invitation_revoke` に置く（仮称・crate 内・人の確認待ち）。
 //! `SESS-38` の 5 操作の残りの入口は `passkey_add`・`recovery_code_reissue`・`contact_change`・`invitation_issue` に置き、共通の関門を通す（仮称・crate 内・人の確認待ち。TASK-236 4/8）。
 //! 復旧コード 8 本の生成は `recovery_code_issue` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-256 2/6）。
 //! 復旧コードの検証と消費は `recovery_code_redeem` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-256 3/6）。
@@ -56,6 +57,7 @@
 //! 復旧の手段を 3 つに限る分類は `recovery_means` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`IDLK-16`・TASK-753 3/6）。
 //! 低エントロピーの値を HMAC-SHA-256 で保存する形は `low_entropy_hmac` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-504 3/8）。
 //! 墓標の台帳へ先に書く 1 つの入口は `ledger_append` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`AUDB-68`・`ORST-12`・TASK-616 3/8・6/8）。
+//! 台帳と DB の番号の比較と停止の判定は `ledger_compare` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`AUDB-70`・`ORST-21`・TASK-618 5/8）。
 
 #![forbid(unsafe_code)]
 
@@ -186,6 +188,14 @@ mod invitation_issue;
     not(test),
     expect(
         dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no production caller yet"
+    )
+)]
+mod invitation_revoke;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
         reason = "crate-private until the production port and its placement are decided (TASK-347)"
     )
 )]
@@ -216,6 +226,14 @@ mod keyless_hash;
 mod ledger_append;
 #[cfg(test)]
 mod ledger_append_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement and publicity are decided by a human; callers land in TASK-549 and TASK-565"
+    )
+)]
+mod ledger_compare;
 #[cfg_attr(
     not(test),
     expect(

@@ -178,16 +178,19 @@ impl MemoryStore {
                 }
                 return Ok(None);
             }
-            let session_valid = s
-                .sessions
-                .get(&row.session)
-                .is_some_and(|x| x.serves_tokens(now_ms));
-            if now_ms >= row.expires_at_ms || !session_valid {
+            let session = s.sessions.get(&row.session);
+            if now_ms >= row.expires_at_ms || !session.is_some_and(|x| x.valid(now_ms)) {
                 return Err(rejected(Rejection::Expired));
+            }
+            // 一致する提示でも、復旧のスコープと未保存は保存していない値と同じ拒否で何も変えない（LIFE-29・AUDB-48）。
+            // 不一致の提示はスコープによらず下で消費する（OPRV-32）。
+            let matches = row.grant.matches(presented);
+            if matches && !session.is_some_and(|x| x.serves_tokens(now_ms)) {
+                return Err(rejected(Rejection::AlreadyConsumed));
             }
             row.consumed = true;
             fail_at(stop, ExchangeInjection::AfterConsume)?;
-            if !row.grant.matches(presented) {
+            if !matches {
                 return Ok(None);
             }
             let grant = row.grant.clone();

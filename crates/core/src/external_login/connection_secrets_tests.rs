@@ -1,5 +1,5 @@
 //! 秘密を得られないときの拒否の試験（`TASK-722` 3/8。`HOST-5`）。
-//! 開始は `start_external_login`（固定 → 秘密の確かめ → 保存）、完了は「消費 → 結び付け → 接続・目的 → 接続の状態 → 秘密」の順に流す。
+//! 開始は `start_external_login`（固定 → 登録値 → 接続の状態 → 秘密の確かめ → Plugin の URL → 照合 → 保存）、完了は「消費 → 結び付け → 接続・目的 → 接続の状態 → 秘密」の順に流す。
 //! 契約に反する振る舞い（空・別の ID）はこのファイルの `Secrets` で作る。契約どおりの振る舞いは、名前に
 //! `shared_fake` を含む試験が共用の `secret_provider::fake`、ほかの試験が `Secrets` を差し込む。
 //! どちらも試験ビルドだけに置く（DPOL-28〜32）。秘密値は実行時に作り、失敗の文言に出さない（`SECR-23`）。
@@ -30,6 +30,7 @@ use super::flow_store_tests::{EXP, KeyMap, presented, run, store_checked};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::secrecy_scan::error_surface;
 use super::start::{StartPorts, start_external_login};
+use super::start_url_tests::{UrlPlugin, active_status, registry};
 use super::state_tests::Seq;
 use super::{
     BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, CompleteError,
@@ -198,9 +199,10 @@ impl Rig {
         secrets: &impl SecretProvider,
     ) -> Result<BeginOutcome, BeginError> {
         let req = BeginRequest::new(conn(connection), FlowPurpose::Login, bind("b-1"));
+        let (status, plugin) = (active_status(), UrlPlugin::honest());
         run(start_external_login(
             &req,
-            &Both,
+            &registry(&[A, B]),
             &super::plugin_check_tests::registry_of(&["plugin-a"]),
             FlowId::new("flow-1").unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),
@@ -212,11 +214,14 @@ impl Rig {
                     verifier_cipher: &super::pkce_tests::MapCipher::new(),
                     nonce: &super::nonce_tests::MapNoncePort::new(),
                 },
+                status: &status,
                 secrets,
+                plugin: &plugin,
                 keys: &self.keys,
                 store: &self.store,
             },
         ))
+        .map(|started| started.outcome().clone())
     }
 
     /// 呼び出し側の秘密の口を使わずに保存する（完了の側だけを失敗させる準備）。

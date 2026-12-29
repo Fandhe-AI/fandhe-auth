@@ -302,6 +302,9 @@
 //!     fn apply_ledger_mark(&self, _: &LedgerRecord) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
+//!     fn settle_ledger_gaps(&self, _: &LedgerGaps) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
 //!     fn confirmed_ledger_seq(&self) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
@@ -350,8 +353,10 @@ mod first_passkey_grant;
 mod hex32;
 mod identity_link;
 mod invitation;
+mod invitation_handle;
 mod issuance;
 mod ledger_entry;
+mod ledger_settlement;
 mod pairwise_id;
 mod pending_authz;
 mod principal;
@@ -411,10 +416,11 @@ pub use identity_link::{
     IdentityUnlinkOutcome, LinkedIdentitySummary, StoredIdentityLink,
 };
 pub use invitation::{
-    InvitationIssuance, InvitationRedemption, InvitationStore, PhoneOnlyInvitation,
-    PresentedInvitation, PresentedReinvitation, RegistrationAttempt, RegistrationBinding,
-    RegistrationReplay, ReinvitationRedemption,
+    InvitationIssuance, InvitationRedemption, InvitationRevocation, InvitationStore,
+    OpenInvitation, PhoneOnlyInvitation, PresentedInvitation, PresentedReinvitation,
+    RegistrationAttempt, RegistrationBinding, RegistrationReplay, ReinvitationRedemption,
 };
+pub use invitation_handle::InvitationHandle;
 pub use issuance::{
     IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, NewIssuance,
     PrincipalClientIssuance,
@@ -422,6 +428,7 @@ pub use issuance::{
 pub use ledger_entry::{
     LedgerActor, LedgerChange, LedgerEntryError, LedgerOperatorId, LedgerTarget, LedgerWriterId,
 };
+pub use ledger_settlement::{LedgerEvidenceError, LedgerGaps};
 pub use pairwise_id::{
     ObtainOutcome, ObtainedSid, ObtainedSub, PairwiseIdStore, PairwiseSector, PairwiseSectorKind,
     PairwiseSid, PairwiseSidKey, PairwiseSub, PairwiseSubKey, SidClientId, SidLineage,

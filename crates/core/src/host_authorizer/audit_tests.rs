@@ -26,13 +26,14 @@ const ACTOR: &str = "actor-secret-marker";
 const RESOURCE: &str = "resource-secret-marker";
 const ALLOW: HostInjected = HostInjected::Respond(Decision::Allow);
 
-const OPS: [(AdminOperation, &str); 6] = [
+const OPS: [(AdminOperation, &str); 7] = [
     (AdminOperation::Invite, "invite"),
     (AdminOperation::Reinvite, "reinvite"),
     (AdminOperation::Suspend, "suspend"),
     (AdminOperation::Resume, "resume"),
     (AdminOperation::Delete, "delete"),
     (AdminOperation::InviteAdministrator, "invite_administrator"),
+    (AdminOperation::RevokeInvitation, "revoke_invitation"),
 ];
 
 const HOST_FAILURES: [(HostInjected, &str); 4] = [
@@ -224,8 +225,8 @@ fn host_16_multiple_missing_conditions_record_the_first_one() {
             }
         }
     }
-    // 16 通りのうち通るのは、再招待が 1、ほか 5 操作が各 2。
-    assert_eq!(refused, 16 * 6 - 11);
+    // 16 通りのうち通るのは、再招待が 1、ほか 6 操作が各 2。
+    assert_eq!(refused, 16 * 7 - 13);
 }
 
 #[test]

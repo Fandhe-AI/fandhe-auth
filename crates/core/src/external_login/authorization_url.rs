@@ -6,7 +6,7 @@
 //!
 //! 照合の規則・名前の表・上限の値は利用者の決定（`D-2026-12-28-3` の (3)(f)）。名前と口の形は人の確認待ち
 //! （`docs/records/` の TASK-739 の URL の照合の記録）。
-//! 開始の処理への結線はまだ無い（#7788）。この module があることは `PLG-5`〜`PLG-7` を満たしたことを意味しない（`ACPT-7`）。
+//! 呼び出し元は開始の順序（`start`）で、開始の順序は crate 内にある。この module があることは `PLG-5`〜`PLG-7` を満たしたことを意味しない（`ACPT-7`）。
 //! 秘密値の取り出しは既存の口の直接の呼び出しで、平文を返すこの module の関数も `expose` で始まる名前にする
 //! （呼び出しが `SECR-16` の一覧に全部数えられるように）。呼び出しを足す・用途を変えるときは利用者本人の承認を取り直す。
 
@@ -14,7 +14,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the begin step wires the plugin authorization URL (#7788); only tests call this yet"
+        reason = "used only by the crate-private start step and tests (TODO(TASK-726): #7917)"
     )
 )]
 
@@ -79,8 +79,7 @@ impl<'a> ExpectedAuthorizationRequest<'a> {
     /// `state`・`nonce`・`code_challenge` は、同じ開始の結果から取る。方式による `nonce` の有無も開始の結果に従う。
     ///
     /// - 前提: 宛先・`client_id`・`redirect_uri` は、`outcome` が固定した接続の登録値。3 つは同じ型で、取り違えは型で止まらない。
-    /// - 結線（#7788）では、呼び出し元を `ValidConnection` と `BeginOutcome` から組む 1 箇所に限る。
-    ///   `ValidConnection` は 2 つの宛先を持つが、結線はまだ無いので値で受ける。
+    /// - 本番の呼び出し元は、`ValidConnection` と `BeginOutcome` から組む `start` の 1 箇所に限る（試験で固定する）。
     pub(crate) fn new(
         authorization_endpoint: &'a str,
         client_id: &'a str,
