@@ -234,3 +234,5 @@ CA・打ち切り時間は通信を伴わない口では作れず、許可リス
 - `C/external_login/permission_split_contract_tests.rs`（認可のポートに関わる）は 5 章に入れた。
 - 認可の操作の追加（`AdminAction`）に対応する変異は、`T/port_contract/main.rs` に入っていた。
 - `client` の保存の口の契約テスト（`session_token_store`。`TASK-325`）は依存ポートの 5 契約の外で、この記録では流していない。結果は `t325-results.md` にある。`TASK-718` のどの段が変異の一覧に入れるかは決まっていない（#5239 の入力）。
+
+2026-12-29 の追記（#5239）: 扱いの一覧は [`t718-undetected.md`](./t718-undetected.md)。
