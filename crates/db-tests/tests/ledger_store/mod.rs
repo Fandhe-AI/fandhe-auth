@@ -273,6 +273,38 @@ pub(crate) enum Mode {
     HidesSkippedAutomatic,
     /// 正しい形。最初の確かめる操作だけ `Retryable` を返す。
     RetriesConfirmOnce,
+    /// 削除が失効の通知も変更の記録も書かない。
+    RemovalSilent,
+    /// 削除が失効の通知だけを書かない。
+    RemovalSkipsNotice,
+    /// 削除が変更の記録だけを書かない。
+    RemovalSkipsRecord,
+    /// 復旧の完了が失効の通知も変更の記録も書かない。
+    RecoverySilent,
+    /// 復旧の完了が旧いコードを使えるまま残す。
+    RecoveryKeepsOldCodes,
+    /// 復旧の完了が新しいコードを保存しない。
+    RecoveryDropsNewCodes,
+    /// 削除が別の本人の passkey も失効させる。
+    RemovalRevokesOtherPasskeys,
+    /// 削除が別の本人のセッションも失効させる。
+    RemovalEndsOtherSessions,
+    /// 復旧の完了が別の本人の passkey も失効させる。
+    RecoveryRevokesOtherPasskeys,
+    /// 復旧の完了が別の本人のセッションも失効させる。
+    RecoveryEndsOtherSessions,
+    /// 復旧の完了が復旧セッションだけを残す。
+    RecoveryKeepsRecoverySessions,
+    /// 復旧の完了が通常のセッションだけを残す。
+    RecoveryKeepsNormalSessions,
+    /// 途中で失敗した削除が、通知だけを残す。
+    InterruptedRemovalLeavesNotice,
+    /// 途中で失敗した削除が、変更の記録だけを残す。
+    InterruptedRemovalLeavesRecord,
+    /// 途中で失敗した復旧の完了が、通知だけを残す。
+    InterruptedRecoveryLeavesNotice,
+    /// 途中で失敗した復旧の完了が、変更の記録だけを残す。
+    InterruptedRecoveryLeavesRecord,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -300,6 +332,9 @@ pub(crate) struct State {
     /// 失効の通知と変更の記録の件数。
     notices: usize,
     change_records: usize,
+    /// 途中の失敗の注入が呼ばれた位置（削除, 復旧の完了）。
+    pub(crate) removal_points: BTreeSet<String>,
+    pub(crate) recovery_points: BTreeSet<String>,
 }
 
 impl State {
@@ -424,10 +459,51 @@ impl State {
             .is_some_and(|(normal, _)| std::mem::take(normal) > 0)
     }
 
-    /// 失効の通知と変更の記録を 1 件ずつ足す。
-    fn notify(&mut self) {
-        self.notices += 1;
-        self.change_records += 1;
+    /// 本人の復旧のスコープのセッションだけを失効させる。
+    fn end_recovery_sessions(&mut self, principal: &[u8]) {
+        if let Some((_, recovery)) = self.sessions.get_mut(principal) {
+            *recovery = 0;
+        }
+    }
+
+    /// 失効の通知と変更の記録を 1 件ずつ足す。`removal` は削除か復旧の完了か。
+    fn notify(&mut self, mode: Mode, removal: bool) {
+        let silent = match mode {
+            Mode::RemovalSilent => removal,
+            Mode::RecoverySilent => !removal,
+            _ => false,
+        };
+        if !silent && !(removal && mode == Mode::RemovalSkipsNotice) {
+            self.notices += 1;
+        }
+        if !silent && !(removal && mode == Mode::RemovalSkipsRecord) {
+            self.change_records += 1;
+        }
+    }
+
+    /// `principal` 以外の本人の状態にも効果を広げる壊した形。
+    fn spill(&mut self, mode: Mode, principal: &[u8], removal: bool) {
+        let (passkeys, sessions) = if removal {
+            (
+                Mode::RemovalRevokesOtherPasskeys,
+                Mode::RemovalEndsOtherSessions,
+            )
+        } else {
+            (
+                Mode::RecoveryRevokesOtherPasskeys,
+                Mode::RecoveryEndsOtherSessions,
+            )
+        };
+        if mode == passkeys {
+            for (other, own) in &mut self.credentials {
+                if other != principal {
+                    own.values_mut().for_each(|revoked| *revoked = true);
+                }
+            }
+        }
+        if mode == sessions {
+            self.sessions.retain(|other, _| other == principal);
+        }
     }
 
     fn disable_all(&mut self) {
@@ -1125,8 +1201,9 @@ impl RevocationStore for Fake {
                 state.end_sessions(principal)
             };
         if !again || ended || self.0 == Mode::RevokedRemovalRepeatsNotice {
-            state.notify();
+            state.notify(self.0, true);
         }
+        state.spill(self.0, principal, true);
         state.after_operation(self.0, &records, true);
         Ok(())
     }
@@ -1221,13 +1298,24 @@ impl RecoveryFlowStore for Fake {
             false,
         );
         let principal = completion.credential().principal().as_bytes();
-        if self.0 != Mode::RecoveryKeepsSessions {
-            state.end_sessions(principal);
+        match self.0 {
+            Mode::RecoveryKeepsSessions => {}
+            Mode::RecoveryKeepsRecoverySessions => {
+                state.end_normal_sessions(principal);
+            }
+            Mode::RecoveryKeepsNormalSessions => state.end_recovery_sessions(principal),
+            _ => {
+                state.end_sessions(principal);
+            }
         }
-        state
-            .codes
-            .insert(principal.to_vec(), completion.codes().len());
-        state.notify();
+        let codes = state.codes.entry(principal.to_vec()).or_default();
+        *codes = match self.0 {
+            Mode::RecoveryKeepsOldCodes => *codes + completion.codes().len(),
+            Mode::RecoveryDropsNewCodes => 0,
+            _ => completion.codes().len(),
+        };
+        state.notify(self.0, false);
+        state.spill(self.0, principal, false);
         state.after_operation(self.0, &records, false);
         Ok(())
     }
@@ -1270,18 +1358,21 @@ impl RecoveryFlowReadBack for Fake {
     }
 }
 
-/// 注入の位置は区別しない。正しい形は何も残さず、壊した形だけが一部を残す。
+/// 注入の位置は控えるだけで、結果は変えない。正しい形は何も残さず、壊した形だけが一部を残す。
 impl RecoveryFlowInterruptedComplete for Fake {
     async fn complete_recovery_interrupted(
         &self,
         completion: Recorded<RecoveryCompletion>,
-        _: CompleteInjection,
+        at: CompleteInjection,
     ) -> Result<(), StoreError> {
         let (completion, _) = completion.into_parts();
         let records = completion.ledger_records().unwrap_or_default();
         let principal = completion.credential().principal().as_bytes();
         let mut state = self.state();
+        state.recovery_points.insert(format!("{at:?}"));
         match self.0 {
+            Mode::InterruptedRecoveryLeavesNotice => state.notices += 1,
+            Mode::InterruptedRecoveryLeavesRecord => state.change_records += 1,
             Mode::InterruptedRecoveryLeavesRow => state.leave_rows(records),
             Mode::InterruptedRecoveryLeavesLaterRow => {
                 state.leave_rows(records.get(1..).unwrap_or_default());
@@ -1318,13 +1409,16 @@ impl PrincipalInterruptedRevoke for Fake {
     async fn revoke_credential_interrupted(
         &self,
         revocation: Recorded<CredentialRevocation>,
-        _: PrincipalRevokeInjection,
+        at: PrincipalRevokeInjection,
     ) -> Result<(), StoreError> {
         let (change, _) = revocation.into_parts();
         let records: Vec<LedgerRecord> = change.ledger_entry().into_iter().cloned().collect();
         let principal = change.principal().as_bytes();
         let mut state = self.state();
+        state.removal_points.insert(format!("{at:?}"));
         match self.0 {
+            Mode::InterruptedRemovalLeavesNotice => state.notices += 1,
+            Mode::InterruptedRemovalLeavesRecord => state.change_records += 1,
             Mode::InterruptedRemovalLeavesRow => state.leave_rows(&records),
             Mode::InterruptedRemovalMovesApplied => state.move_applied(&records),
             Mode::InterruptedRemovalKeepsState => {

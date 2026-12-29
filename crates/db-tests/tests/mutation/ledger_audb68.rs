@@ -155,7 +155,13 @@ const NUMBER_MOVED: &str = "the interrupted operation moved a ledger number";
 const STATE_CHANGED: &str = "the interrupted operation changed the state";
 const LATER_ROW_LEFT: &str = "the interrupted operation left a later record's number";
 
-const ROWS: [Row; 51] = [
+const NO_NOTICE: &str = "the removal recorded no notice";
+const NO_RECORD: &str = "the removal recorded no change record";
+const NO_RECOVERY_NOTICE: &str = "the recovery recorded no notice";
+const CODES_LEFT: &str = "the recovery codes are not replaced by the new set";
+const OTHER_CHANGED: &str = "another principal was changed";
+
+const ROWS: [Row; 67] = [
     row(
         Part::A,
         Table::Tombstone,
@@ -769,6 +775,212 @@ const ROWS: [Row; 51] = [
             &[REVOKED_REMOVAL],
         ),
         &[(REVOKED_REMOVAL, "added a notice")],
+    ),
+    row(
+        Part::Applied,
+        Table::Effects,
+        Mode::RemovalSilent,
+        (
+            "audb68-removal-silent",
+            Shape::SkipsOperationEffect,
+            &[REMOVAL_SESSIONS],
+        ),
+        &[
+            (REMOVAL_SESSIONS, NO_NOTICE),
+            (REMOVAL_INTERRUPTED, NO_NOTICE),
+        ],
+    ),
+    row(
+        Part::Applied,
+        Table::Effects,
+        Mode::RemovalSkipsNotice,
+        (
+            "audb68-removal-skips-notice",
+            Shape::SkipsOperationEffect,
+            &[REMOVAL_SESSIONS],
+        ),
+        &[
+            (REMOVAL_SESSIONS, NO_NOTICE),
+            (REMOVAL_INTERRUPTED, NO_NOTICE),
+        ],
+    ),
+    row(
+        Part::Applied,
+        Table::Effects,
+        Mode::RemovalSkipsRecord,
+        (
+            "audb68-removal-skips-record",
+            Shape::SkipsOperationEffect,
+            &[REMOVAL_SESSIONS],
+        ),
+        &[
+            (REMOVAL_SESSIONS, NO_RECORD),
+            (REMOVAL_INTERRUPTED, NO_RECORD),
+        ],
+    ),
+    row(
+        Part::Applied,
+        Table::Effects,
+        Mode::RecoverySilent,
+        (
+            "audb68-recovery-silent",
+            Shape::SkipsOperationEffect,
+            &[RECOVERY_SESSIONS],
+        ),
+        &[
+            (RECOVERY_SESSIONS, NO_RECOVERY_NOTICE),
+            (RECOVERY_INTERRUPTED, NO_RECOVERY_NOTICE),
+        ],
+    ),
+    row(
+        Part::Applied,
+        Table::Effects,
+        Mode::RecoveryKeepsOldCodes,
+        (
+            "audb68-recovery-keeps-old-codes",
+            Shape::SkipsOperationEffect,
+            &[RECOVERY_SESSIONS],
+        ),
+        &[
+            (RECOVERY_SESSIONS, CODES_LEFT),
+            (RECOVERY_INTERRUPTED, CODES_LEFT),
+        ],
+    ),
+    row(
+        Part::Applied,
+        Table::Effects,
+        Mode::RecoveryDropsNewCodes,
+        (
+            "audb68-recovery-drops-new-codes",
+            Shape::SkipsOperationEffect,
+            &[RECOVERY_SESSIONS],
+        ),
+        &[
+            (RECOVERY_SESSIONS, CODES_LEFT),
+            (RECOVERY_INTERRUPTED, CODES_LEFT),
+        ],
+    ),
+    row(
+        Part::Applied,
+        Table::Effects,
+        Mode::RecoveryKeepsRecoverySessions,
+        (
+            "audb68-recovery-keeps-recovery-sessions",
+            Shape::SkipsOperationEffect,
+            &[RECOVERY_SESSIONS],
+        ),
+        &[
+            (RECOVERY_SESSIONS, LIVE_AFTER_RECOVERY),
+            (RECOVERY_INTERRUPTED, LIVE_AFTER_RECOVERY),
+        ],
+    ),
+    row(
+        Part::Applied,
+        Table::Effects,
+        Mode::RecoveryKeepsNormalSessions,
+        (
+            "audb68-recovery-keeps-normal-sessions",
+            Shape::SkipsOperationEffect,
+            &[RECOVERY_SESSIONS],
+        ),
+        &[
+            (RECOVERY_SESSIONS, LIVE_AFTER_RECOVERY),
+            (RECOVERY_INTERRUPTED, LIVE_AFTER_RECOVERY),
+        ],
+    ),
+    row(
+        Part::Applied,
+        Table::Effects,
+        Mode::RemovalRevokesOtherPasskeys,
+        (
+            "audb68-removal-revokes-other-passkeys",
+            Shape::ChangesOtherPrincipals,
+            &[REMOVAL_SESSIONS],
+        ),
+        &[
+            (REMOVAL_SESSIONS, OTHER_CHANGED),
+            (REVOKED_REMOVAL, OTHER_CHANGED),
+        ],
+    ),
+    row(
+        Part::Applied,
+        Table::Effects,
+        Mode::RemovalEndsOtherSessions,
+        (
+            "audb68-removal-ends-other-sessions",
+            Shape::ChangesOtherPrincipals,
+            &[REMOVAL_SESSIONS],
+        ),
+        &[
+            (REMOVAL_SESSIONS, OTHER_CHANGED),
+            (REVOKED_REMOVAL, OTHER_CHANGED),
+        ],
+    ),
+    row(
+        Part::Applied,
+        Table::Effects,
+        Mode::RecoveryRevokesOtherPasskeys,
+        (
+            "audb68-recovery-revokes-other-passkeys",
+            Shape::ChangesOtherPrincipals,
+            &[RECOVERY_SESSIONS],
+        ),
+        &[(RECOVERY_SESSIONS, OTHER_CHANGED)],
+    ),
+    row(
+        Part::Applied,
+        Table::Effects,
+        Mode::RecoveryEndsOtherSessions,
+        (
+            "audb68-recovery-ends-other-sessions",
+            Shape::ChangesOtherPrincipals,
+            &[RECOVERY_SESSIONS],
+        ),
+        &[(RECOVERY_SESSIONS, OTHER_CHANGED)],
+    ),
+    row(
+        Part::Applied,
+        Table::Effects,
+        Mode::InterruptedRemovalLeavesNotice,
+        (
+            "audb68-interrupted-removal-leaves-notice",
+            Shape::SeparateAutocommit,
+            &[REMOVAL_INTERRUPTED],
+        ),
+        &[(REMOVAL_INTERRUPTED, STATE_CHANGED)],
+    ),
+    row(
+        Part::Applied,
+        Table::Effects,
+        Mode::InterruptedRemovalLeavesRecord,
+        (
+            "audb68-interrupted-removal-leaves-record",
+            Shape::SeparateAutocommit,
+            &[REMOVAL_INTERRUPTED],
+        ),
+        &[(REMOVAL_INTERRUPTED, STATE_CHANGED)],
+    ),
+    row(
+        Part::Applied,
+        Table::Effects,
+        Mode::InterruptedRecoveryLeavesNotice,
+        (
+            "audb68-interrupted-recovery-leaves-notice",
+            Shape::SeparateAutocommit,
+            &[RECOVERY_INTERRUPTED],
+        ),
+        &[(RECOVERY_INTERRUPTED, STATE_CHANGED)],
+    ),
+    row(
+        Part::Applied,
+        Table::Effects,
+        Mode::InterruptedRecoveryLeavesRecord,
+        (
+            "audb68-interrupted-recovery-leaves-record",
+            Shape::SeparateAutocommit,
+            &[RECOVERY_INTERRUPTED],
+        ),
+        &[(RECOVERY_INTERRUPTED, STATE_CHANGED)],
     ),
 ];
 

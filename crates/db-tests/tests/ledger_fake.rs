@@ -12,7 +12,7 @@ use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
 use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
 use fandhe_auth_db_tests::suite::{self, LedgerCandidateReport, Report};
 use ledger_store::{Fake, Mode, State, YieldOnce, change_of};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
@@ -71,6 +71,37 @@ fn one_store_shared_by_all_cases_passes_repeatedly() {
             }));
         }
     }
+}
+
+/// 偽の実装の注入は位置で結果を変えないので、表が全ての位置を呼ぶことをここで見る。
+#[test]
+fn effect_cases_call_every_injection_point() {
+    let shared = Arc::new(Mutex::new(State::default()));
+    block_on(suite::ledger_backed("fake", || {
+        Fake(Mode::Correct, Arc::clone(&shared))
+    }));
+    let state = shared.lock().expect("lock");
+    let removal = [
+        "AfterCredentialMark",
+        "AfterSessions",
+        "AfterLineages",
+        "AfterLineageRecords",
+        "AfterRecord",
+        "AfterNotice",
+        "BeforeCommit",
+    ];
+    let recovery = [
+        "AfterMarkUsed",
+        "AfterRevokeCredentials",
+        "AfterRegisterCredential",
+        "AfterRevokeCodes",
+        "AfterReissueCodes",
+        "AfterRevocation",
+        "BeforeCommit",
+    ];
+    let expected = |names: [&str; 7]| BTreeSet::from(names.map(str::to_owned));
+    assert_eq!(state.removal_points, expected(removal));
+    assert_eq!(state.recovery_points, expected(recovery));
 }
 
 #[test]
@@ -725,6 +756,68 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         (Mode::RevokedRemovalKeepsSessions, vec![REVOKED_REMOVAL]),
         (Mode::RevokedRemovalRefused, vec![REVOKED_REMOVAL]),
         (Mode::RevokedRemovalRepeatsNotice, vec![REVOKED_REMOVAL]),
+        (
+            Mode::RemovalSilent,
+            vec![REMOVAL_SESSIONS, REMOVAL_INTERRUPTED],
+        ),
+        (
+            Mode::RemovalSkipsNotice,
+            vec![REMOVAL_SESSIONS, REMOVAL_INTERRUPTED],
+        ),
+        (
+            Mode::RemovalSkipsRecord,
+            vec![REMOVAL_SESSIONS, REMOVAL_INTERRUPTED],
+        ),
+        (
+            Mode::RecoverySilent,
+            vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::RecoveryKeepsOldCodes,
+            vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::RecoveryDropsNewCodes,
+            vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::RemovalRevokesOtherPasskeys,
+            vec![
+                "AUDB-70/removal-refused-at-settled-gap",
+                REMOVAL_SESSIONS,
+                REVOKED_REMOVAL,
+            ],
+        ),
+        (
+            Mode::RemovalEndsOtherSessions,
+            vec![REMOVAL_SESSIONS, REVOKED_REMOVAL],
+        ),
+        (Mode::RecoveryRevokesOtherPasskeys, vec![RECOVERY_SESSIONS]),
+        (Mode::RecoveryEndsOtherSessions, vec![RECOVERY_SESSIONS]),
+        (
+            Mode::RecoveryKeepsRecoverySessions,
+            vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::RecoveryKeepsNormalSessions,
+            vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::InterruptedRemovalLeavesNotice,
+            vec![REMOVAL_INTERRUPTED],
+        ),
+        (
+            Mode::InterruptedRemovalLeavesRecord,
+            vec![REMOVAL_INTERRUPTED],
+        ),
+        (
+            Mode::InterruptedRecoveryLeavesNotice,
+            vec![RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::InterruptedRecoveryLeavesRecord,
+            vec![RECOVERY_INTERRUPTED],
+        ),
     ] {
         assert_eq!(failed_ids(&backed_report(mode)), ids, "{mode:?}");
         // 台帳の適用の表は、これらの形を見ない。
