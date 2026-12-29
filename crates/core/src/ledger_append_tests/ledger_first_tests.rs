@@ -1,4 +1,5 @@
 //! 台帳への追記が失敗したら DB を更新せず、失敗を返すことの試験（`AUDB-68` の (b)・`ORST-9`・`AUDB-28`）。
+//! 判定の中の失効と 1 件ずつの追記（`AUDB-68` の (e)）の陰性対照もここに置く。
 //!
 //! 本番の [`write_ledger_first`] と削除・復旧の入口を通す。台帳と保存先は〔モック〕で、合格は充足や確定を
 //! 示さない（`ACPT-7`・`CG-2`）。失敗の表示には種類の名前と件数だけを出す（`SECR-23`）。
@@ -287,4 +288,82 @@ fn orst9_broken_orders_are_detected() {
             }
         }
     }
+}
+
+/// 陰性対照: 削除の判定の中で失効の操作を呼んで結果を捨てる写し。
+fn revoking_in_judge(
+    ledger: &CountingLedger,
+    world: &World,
+    whole_principal: bool,
+) -> Result<(), LedgerWriteError<EntranceRefusal>> {
+    let judge = async {
+        let kind = ChangeKind::Revocation;
+        if whole_principal {
+            let all = PrincipalSessionsRevocation::new(principal(), None, 5);
+            let revocation = Recorded::new(all, kind);
+            let _ = world
+                .revoke_principal_sessions_with_notice(revocation)
+                .await;
+        } else {
+            let one = SessionRevocation::new(holder().session().clone(), 5);
+            let _ = world.revoke_session(Recorded::new(one, kind)).await;
+        }
+        Ok(vec![LedgerChange::credential_removal(cid(3))])
+    };
+    let actor = Some(LedgerActor::Principal(principal()));
+    block_on(write_ledger_first(write(ledger), actor, judge, |_| {
+        ready(Ok(()))
+    }))
+}
+
+/// 判定の中の失効は、戻り値が正しくても DB の操作の件数で落ちる（`AUDB-68` の (b)・`AUDB-6`）。
+#[test]
+fn orst9_a_revocation_inside_the_judge_is_detected() {
+    for failure in append_failures() {
+        for whole_principal in [true, false] {
+            let ledger = CountingLedger::failing(failure);
+            let world = World::new(&[3], SessionScope::Standard);
+            let result = revoking_in_judge(&ledger, &world, whole_principal);
+            assert_eq!(result, Err(LedgerWriteError::Ledger(failure)));
+            assert!(!left_db_untouched(&ledger, &world), "{failure:?}");
+            assert_eq!(world.db_calls(), 1, "{failure:?}");
+        }
+    }
+}
+
+/// 陰性対照: 複数件の変更を 1 件ずつ組み立てて追記する写し。
+fn appending_one_by_one(
+    ledger: &CountingLedger,
+    actor: &LedgerActor,
+    changes: Vec<LedgerChange>,
+) -> BatchOutcome {
+    let updates = Cell::new(0);
+    let mut result = Ok(());
+    for change in changes {
+        let judge = ready(Ok::<_, ()>(vec![change]));
+        let actor = Some(actor.clone());
+        result = block_on(write_ledger_first(write(ledger), actor, judge, |_| {
+            updates.set(updates.get() + 1);
+            ready(Ok(()))
+        }));
+        if result.is_err() {
+            break;
+        }
+    }
+    (result, ledger.calls(), updates.get())
+}
+
+/// 後ろだけが拒否の並びで、手前の記録が台帳に残る形を落とす（`AUDB-68` の (e)・`AUDB-6`）。
+#[test]
+fn audb68_appending_one_by_one_is_detected() {
+    let ledger = CountingLedger::default();
+    let changes = vec![
+        LedgerChange::automatic_mark(),
+        LedgerChange::principal_suspension(principal()),
+    ];
+    let outcome = appending_one_by_one(&ledger, &LedgerActor::AutomaticMark, changes);
+    assert!(!appended_none(&outcome), "{outcome:?}");
+    let refused = StoreError::Rejected(Rejection::ActorNotAccepted);
+    assert_eq!(outcome, (Err(LedgerWriteError::Ledger(refused)), 1, 1));
+    assert_eq!(ledger.entries().len(), 1);
 }
