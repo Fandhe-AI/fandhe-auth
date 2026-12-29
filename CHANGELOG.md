@@ -14,8 +14,8 @@
 
 ### Added
 
-- **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::identity_link::cases` のケース `AUDB-74/exact-match` が、大文字小文字に加えて、接続 ID・issuer・subject の前後の空白、合成と分解のアクセント、アクセントの有無、全角の 1 文字の違いも別の鍵として扱うことと、各鍵の連結の前の引き当てが `None` であることを見るようにした（ケースは 7 件のまま。`TASK-735`・#8227）。
-  移行: 鍵の 3 列はバイト単位で比べる照合順序にし、末尾の空白を無視する型を使わない。保存と引き当ての前に値を加工しない。
+- **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::identity_link::cases` のケース `AUDB-74/exact-match` と、表 `contract::identity_link::unlink::unlink_cases` のケース `AUDB-74/unlink-exact-match` が、大文字小文字に加えて、接続 ID・issuer・subject の前後の空白、合成と分解のアクセント、アクセントの有無、全角の 1 文字、ゼロ幅の文字（U+200B）、制御文字（U+0001）の違いと、255 文字の subject の末尾の 1 文字の違い、要素の境界を 1 文字ずらした違いも別の鍵として扱うことを見るようにした。引き当ての側は各鍵の連結の前が `None` であること、解除の側は違う鍵が `NotLinked` で行と記録が変わらないことと、接続 ID の表記だけが違う鍵を持つ本人の解除が指した 1 件だけを消すことを見る（ケースは 7 件と 16 件のまま。`TASK-735`・#8227）。
+  移行: 鍵の 3 列はバイト単位で比べる照合順序にし、末尾の空白を無視する型を使わない。subject は 255 文字まで切り詰めずに持つ。3 要素は別の列にして比べ、つなげた 1 つの文字列を鍵にしない。保存・引き当て・解除の前に値を加工しない。既にある行が加工した値で保存されている場合、元の値は行からは戻せない。列の照合順序や型を変えるときは、一意の索引を作り直す。
 - **破壊的変更**: `fandhe-auth-db-tests` に、記録を添えた passkey の削除と復旧の完了の、失効の効果と途中の失敗を見る表 `contract::ledger_backed::effects::effect_cases`（5 件）を足し、入口 `suite::ledger_backed` / `ledger_backed_report` で流すようにした（`TASK-617`・`AUDB-68`・`ORST-16`・`LIB-12`。名前は仮称で人の確認待ち）。入口の型の境界に `RecoveryFlowReadBack`・`RecoveryFlowInterruptedComplete`・`PrincipalInterruptedRevoke` が増えた。
   移行: 上の 3 つの trait を試験の包みの型に実装する（`suite::recovery_flow`・`suite::revocation` を流していれば同じ実装を使える）。本番の型には実装しない。`RecoveryFlowSeed` の義務（同じ本人への 2 回目の呼び出しは追加、`other_session` は有効な通常のスコープのセッション）は前から trait の説明にあり、変わらない。`ledger_backed` だけを流す組込み先にも効くようになった。成功した削除・復旧の後にセッションが残る、成功した削除が通知か変更の記録を残さない、成功した復旧が通知を残さない・旧いコードを残す・新しいコードを保存しない、削除・復旧が別の本人を変える、途中の失敗で状態か台帳の番号の一部が残る、失効済みの passkey の記録つきの削除が拒否される・セッションを残す・通知を重ねる実装は不合格になる。
 - **破壊的変更**: `fandhe-auth-db-tests` に、追記の操作を通さずに台帳の保存先へ足された記録を適用しないことを見る表 `contract::ledger_raw_records::cases`（3 件）と入口 `suite::ledger_raw_records`・`ledger_raw_records_report`、試験専用の trait `contract::ledger_raw_records::LedgerRawAppend` を足した（`TASK-617` 7/8・`AUDB-68`・`AUDB-70`・`ORST-4`・`ORST-13`・`LIB-12`。名前は仮称で人の確認待ち）。

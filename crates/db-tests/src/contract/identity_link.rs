@@ -313,8 +313,14 @@ fn distinct_connections<S: IdentityLinkStore>(store: &S) -> CaseFuture<'_> {
 const EXACT_BASE: [&str; 3] = ["idlk-c6", "idlk-iss", "idlk-sub"];
 const EXACT_ELEMENTS: [&str; 3] = ["connection id", "issuer", "subject"];
 
-/// 基準の 1 要素を、末尾・先頭の空白、合成と分解のアクセント、アクセント無し、全角の 1 文字に変える。
-fn exact_forms(base: &str) -> [(&'static str, String); 6] {
+/// 基準の 1 要素を、末尾・先頭の空白、合成と分解のアクセント、アクセント無し、全角の 1 文字に変えるか、
+/// ゼロ幅の文字・制御文字を挟む。NUL は正しい保存先も拒否しうるので使わない。
+fn exact_forms(base: &str) -> [(&'static str, String); 8] {
+    let within = |c: char| {
+        let mut value = base.to_owned();
+        value.insert(1, c);
+        value
+    };
     [
         ("trailing space", format!("{base} ")),
         ("leading space", format!(" {base}")),
@@ -322,29 +328,72 @@ fn exact_forms(base: &str) -> [(&'static str, String); 6] {
         ("decomposed accent", format!("{base}e\u{301}")),
         ("no accent", format!("{base}e")),
         ("fullwidth", base.replacen('i', "\u{ff49}", 1)),
+        ("zero width space", within('\u{200b}')),
+        ("control character", within('\u{1}')),
     ]
 }
 
-/// IDLK-1: 比較は完全一致。大文字小文字・前後の空白・アクセント・全角半角だけ違う鍵は別の鍵（正規化しない）。
+/// 大文字小文字の違いと [`exact_forms`]。`base` の要素は ASCII で、小文字の `i` を含むこと。
+fn exact_variants(base: &str) -> Vec<(&'static str, String)> {
+    let mut variants = vec![("case", base.to_uppercase())];
+    variants.extend(exact_forms(base));
+    variants
+}
+
+/// OpenID Connect Core 1.0 の 2 章が定める `sub` の長さの上限。issuer と接続 ID には定めが無いので足さない。
+const SUBJECT_MAX: usize = 255;
+
+/// 完全一致を見る鍵（名前と鍵）。先頭が基準で、残りは基準と表記・長い subject の末尾・要素の境界だけが違う。
+/// 鍵はどれも互いに違う。
+fn exact_keys(base: [&str; 3]) -> Result<Vec<(String, ExternalIdentityKey)>, &'static str> {
+    let [conn, iss, sub] = base;
+    let mut keys = vec![("base".to_owned(), key(conn, iss, sub)?)];
+    for (i, element) in EXACT_ELEMENTS.iter().enumerate() {
+        for (form, value) in exact_variants(base[i]) {
+            let mut parts = base;
+            parts[i] = &value;
+            let [c, n, s] = parts;
+            keys.push((format!("{element} {form}"), key(c, n, s)?));
+        }
+    }
+    // 上限の長さで、最後の 1 文字だけが違う subject。
+    for last in ["1", "2"] {
+        let long = format!("{}{last}", "s".repeat(SUBJECT_MAX - 1));
+        keys.push((format!("subject long {last}"), key(conn, iss, &long)?));
+    }
+    // 境界を 1 文字ずらした組。区切り無しか、値に含む区切りを挟んでつなげると同じになる。
+    for (name, sep) in [("none", ""), ("bar", "|"), ("colon", ":")] {
+        let pairs = [
+            (
+                "connection id and issuer",
+                key(&format!("{conn}{sep}x"), iss, sub)?,
+                key(conn, &format!("x{sep}{iss}"), sub)?,
+            ),
+            (
+                "issuer and subject",
+                key(conn, &format!("{iss}{sep}x"), sub)?,
+                key(conn, iss, &format!("x{sep}{sub}"))?,
+            ),
+        ];
+        for (between, left, right) in pairs {
+            keys.push((format!("{between} {name} left"), left));
+            keys.push((format!("{between} {name} right"), right));
+        }
+    }
+    for (n, (_, k)) in keys.iter().enumerate() {
+        if keys[..n].iter().any(|(_, earlier)| earlier == k) {
+            return Err("exact: the keys are not distinct");
+        }
+    }
+    Ok(keys)
+}
+
+/// IDLK-1: 比較は完全一致。[`exact_keys`] の鍵はどれも別の鍵（正規化・切り詰め・要素の連結をしない）。
 ///
 /// 連結の前の引き当てが `None` であることも見る（緩い一致へ落ちる引き当ては、ここでだけ分かる）。
 fn exact_match<S: IdentityLinkStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        let [conn, iss, sub] = EXACT_BASE;
-        let mut keys = vec![
-            ("base".to_owned(), key(conn, iss, sub)?),
-            ("subject case".to_owned(), key(conn, iss, "IDLK-SUB")?),
-            ("issuer case".to_owned(), key(conn, "IDLK-ISS", sub)?),
-            ("connection id case".to_owned(), key("IDLK-C6", iss, sub)?),
-        ];
-        for (i, element) in EXACT_ELEMENTS.iter().enumerate() {
-            for (form, value) in exact_forms(EXACT_BASE[i]) {
-                let mut parts = EXACT_BASE;
-                parts[i] = &value;
-                let [c, n, s] = parts;
-                keys.push((format!("{element} {form}"), key(c, n, s)?));
-            }
-        }
+        let keys = exact_keys(EXACT_BASE)?;
         // 同じ接続の 2 件目の拒否に当てないように、鍵ごとに別の本人を使う。
         let ps = (0..keys.len())
             .map(|n| who(&format!("e{n}")))

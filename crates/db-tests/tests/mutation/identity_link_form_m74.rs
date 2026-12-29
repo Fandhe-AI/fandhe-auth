@@ -1,6 +1,7 @@
 //! 変異（仮称 m74-fold-*・m74-find-fallback）: 表記の違いを同一視する保存先（AUDB-74・IDLK-1・AUDB-4）。
 //!
-//! 鍵の 1 要素を畳んで比べる 15 種と、完全一致の行が無いときだけ畳んで引く 1 種。狙いは `AUDB-74/exact-match`。
+//! 鍵の 1 要素を畳んで比べる 22 種（うち切り詰めは subject だけ）、3 要素をつなげて比べる 3 種、完全一致の行が
+//! 無いときだけ畳んで引く 1 種。狙いは `AUDB-74/exact-match`。
 //! 畳み込みはケースの文字だけを扱う手書きで、Unicode の正規化の実装ではない。
 //! 〔モック〕の検知で、IDLK-1・AUDB-74 の充足・確定の根拠にしない（ACPT-7）。
 
@@ -15,8 +16,8 @@ use fandhe_auth_db_tests::contract::identity_link::cases;
 use fandhe_auth_db_tests::runner::run_cases;
 use std::sync::Mutex;
 
-#[derive(Clone, Copy)]
-enum Form {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Form {
     TrailingSpace,
     LeadingSpace,
     Composition,
@@ -24,6 +25,10 @@ enum Form {
     /// アクセント無しの鍵の検出力を確かめられない。
     PrecomposedAccent,
     Fullwidth,
+    ZeroWidth,
+    Control,
+    /// 254 文字を超える分を捨てる。
+    Truncation,
 }
 
 #[derive(Clone, Copy)]
@@ -38,9 +43,11 @@ enum Mode {
     Control,
     Folds(Form, Element),
     FindFallsBack,
+    /// 3 要素を区切りの文字列でつなげて比べる。
+    Joins(&'static str),
 }
 
-fn fold(form: Form, value: &str) -> String {
+pub(super) fn fold(form: Form, value: &str) -> String {
     match form {
         Form::TrailingSpace => value.trim_end_matches(' ').to_owned(),
         Form::LeadingSpace => value.trim_start_matches(' ').to_owned(),
@@ -53,10 +60,13 @@ fn fold(form: Form, value: &str) -> String {
                 _ => c,
             })
             .collect(),
+        Form::ZeroWidth => value.replace('\u{200b}', ""),
+        Form::Control => value.chars().filter(|c| !c.is_control()).collect(),
+        Form::Truncation => value.chars().take(254).collect(),
     }
 }
 
-fn parts(key: &ExternalIdentityKey) -> [String; 3] {
+pub(super) fn parts(key: &ExternalIdentityKey) -> [String; 3] {
     [
         key.connection_id().as_str().to_owned(),
         key.issuer().as_str().to_owned(),
@@ -65,7 +75,7 @@ fn parts(key: &ExternalIdentityKey) -> [String; 3] {
 }
 
 /// 全ての要素に全ての畳み方を掛ける（緩い引き当ての側だけが使う）。
-fn fold_all(key: &ExternalIdentityKey) -> [String; 3] {
+pub(super) fn fold_all(key: &ExternalIdentityKey) -> [String; 3] {
     parts(key).map(|v| {
         [
             Form::TrailingSpace,
@@ -102,6 +112,7 @@ impl Links {
                 };
                 view(a) == view(b)
             }
+            Mode::Joins(separator) => parts(a).join(separator) == parts(b).join(separator),
             Mode::Control | Mode::FindFallsBack => a == b,
         }
     }
@@ -186,7 +197,15 @@ const fn folding(id: &'static str) -> Mutant {
     }
 }
 
-const ALL: [(Mutant, Mode); 16] = [
+const fn joining(id: &'static str) -> Mutant {
+    Mutant {
+        id,
+        shape: Shape::ConcatenatesLinkKey,
+        targets: &["AUDB-74/exact-match"],
+    }
+}
+
+const ALL: [(Mutant, Mode); 26] = [
     (
         folding("m74-fold-trailing-space-connection"),
         Mode::Folds(Form::TrailingSpace, Element::Connection),
@@ -255,6 +274,37 @@ const ALL: [(Mutant, Mode); 16] = [
         },
         Mode::FindFallsBack,
     ),
+    (
+        folding("m74-fold-zero-width-connection"),
+        Mode::Folds(Form::ZeroWidth, Element::Connection),
+    ),
+    (
+        folding("m74-fold-zero-width-issuer"),
+        Mode::Folds(Form::ZeroWidth, Element::Issuer),
+    ),
+    (
+        folding("m74-fold-zero-width-subject"),
+        Mode::Folds(Form::ZeroWidth, Element::Subject),
+    ),
+    (
+        folding("m74-fold-control-connection"),
+        Mode::Folds(Form::Control, Element::Connection),
+    ),
+    (
+        folding("m74-fold-control-issuer"),
+        Mode::Folds(Form::Control, Element::Issuer),
+    ),
+    (
+        folding("m74-fold-control-subject"),
+        Mode::Folds(Form::Control, Element::Subject),
+    ),
+    (
+        folding("m74-fold-truncation-subject"),
+        Mode::Folds(Form::Truncation, Element::Subject),
+    ),
+    (joining("m74-join-without-separator"), Mode::Joins("")),
+    (joining("m74-join-with-bar"), Mode::Joins("|")),
+    (joining("m74-join-with-colon"), Mode::Joins(":")),
 ];
 
 fn detect(m: &Mutant, mode: Mode) -> Detection {
@@ -288,5 +338,5 @@ fn summary_records_identity_link_form_m74() {
     for (m, mode) in &ALL {
         summary.push(m, detect(m, *mode));
     }
-    assert_eq!((summary.executed(), summary.undetected()), (16, 0));
+    assert_eq!((summary.executed(), summary.undetected()), (26, 0));
 }

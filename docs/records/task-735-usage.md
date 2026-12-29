@@ -150,8 +150,10 @@
 
 ### 足した形
 
-- 契約ケース `AUDB-74/exact-match`: 接続 ID・issuer・subject の 1 要素だけを、末尾の空白、先頭の空白、合成（U+00E9）、分解（e と U+0301）、アクセント無し、全角の 1 文字に変えた鍵を足した（大文字小文字の 4 鍵と合わせて 22 鍵）。鍵ごとに、連結の前の引き当てが `None`、連結が `Linked`、全部の連結の後の引き当てが自分の本人。
-- 偽の実装（`crates/db-tests/tests/mutation/identity_link_form_m74.rs`）: 末尾の空白・先頭の空白・合成と分解・アクセントの有無（U+00E9 を e にする）・全角半角のどれかで 1 要素を畳んで比べる 15 種と、完全一致の行が無いと畳んで引く 1 種。
+- 契約ケース `AUDB-74/exact-match`: 鍵を 42 にした（基準と、大文字小文字を含めて 22 鍵に、20 鍵を足した）。接続 ID・issuer・subject の 1 要素だけを、大文字、末尾の空白、先頭の空白、合成（U+00E9）、分解（e と U+0301）、アクセント無し、全角の 1 文字、U+200B の挿入、U+0001 の挿入に変えた鍵。255 文字で最後の 1 文字だけが違う subject の 2 鍵。接続 ID と issuer、issuer と subject の境界を 1 文字ずらした組（区切り無し・`|`・`:` の 3 通りで 12 鍵）。鍵ごとに、連結の前の引き当てが `None`、連結が `Linked`、全部の連結の後の引き当てが自分の本人。
+- 契約ケース `AUDB-74/unlink-exact-match`: 同じ作りの鍵の一覧を使う。基準だけを持つ本人がほかの 41 鍵を解除して `NotLinked`、全部の鍵を別々の本人に連結した後も各本人がほかの鍵を解除して `NotLinked` で、どちらも行と記録が変わらない。さらに、接続 ID の表記だけが違う 10 鍵を持つ本人で、解除が指した 1 件だけを消すことを見る。
+- 偽の実装（`crates/db-tests/tests/mutation/identity_link_form_m74.rs`）: 末尾の空白・先頭の空白・合成と分解・アクセントの有無（U+00E9 を e にする）・全角半角・ゼロ幅・制御文字のどれかで 1 要素を畳んで比べる 21 種、subject を 254 文字に切り詰める 1 種、3 要素を区切り無し・`|`・`:` でつなげて比べる 3 種、完全一致の行が無いと畳んで引く 1 種。
+- 解除の偽の実装（`identity_link_unlink_m74.rs`）: 解除だけが上の 7 つの畳み方か切り詰めで行を探す 8 種と、表記だけ違う同じ本人の行も一緒に消す 1 種。
 - core の試験: 行の側の issuer・接続 ID の表記の違い、届く接続 ID の表記（大文字・末尾の空白・先頭の空白・合成・分解・全角）と届く issuer の表記（経路とホストの大文字・既定のポート・% 符号化）を完了まで流して引き当ての鍵が保つこと、`identity_key()` が 3 要素の表記を保つこと。
 - 型が作成の時点で拒否する値は空文字だけで、上の形は 3 要素とも作れた（足せなかった鍵は無い）。
 
@@ -161,6 +163,8 @@
 | --- | --- |
 | 直す前の契約ケースに 16 種を流す | 16 種とも `Undetected`（合格していた） |
 | 直した後の契約ケースに 16 種を流す | 16 種とも `AUDB-74/exact-match` だけが不合格 |
+| 鍵を足す前の 2 ケースに、足した偽の実装 19 種を流す | 18 種が `Undetected`。区切り無しの連結の 1 種は `Detected`（末尾の空白と次の要素の先頭の空白の鍵の組が、つなげると同じになるため） |
+| 鍵を足した後の 2 ケースに、足した偽の実装 19 種を流す | 19 種とも狙いのケースだけが不合格 |
 | `cargo test --locked -p fandhe-auth-db-tests`（メモリの保存先を含む） | 合格 1178・不合格 0 |
 | `cargo test --locked -p fandhe-auth-minimal-host audb_74`（メモリの代替） | 合格 2・不合格 0 |
 | `cargo test --locked -p fandhe-auth-core` | 不合格 0 |
@@ -171,12 +175,15 @@ core の検出力は、`linked_login.rs` を一時的に壊して見た（毎回
 
 レビューの指摘の直し（`93f5f91f` に直しを足した作業ツリー。上の表の数はその前のもの）の後は、`cargo fmt --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`make check`、`make secret-scan` が終了コード 0、`cargo test --locked -p fandhe-auth-core -p fandhe-auth-db-tests` が終了コード 0（合格 5609・不合格 0・`ignored` 1）。
 
+監査の指摘の直し（`e5f6493b` に直しを足した作業ツリー）の後は、`cargo fmt --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`make check`、`make db-contract`、`make secret-scan` が終了コード 0、`cargo test --locked -p fandhe-auth-core -p fandhe-auth-db-tests` が合格 5619・不合格 0・`ignored` 1、`cargo test --locked -p fandhe-auth-minimal-host` が合格 387・不合格 0・`ignored` 5。`plg19_identity_differing_only_in_form_is_not_the_linked_user` は OIDC と OAuth 2.0 の両方で流す。
+
 ### 限界
 
-- **PostgreSQL は未検証。** この repo に `IdentityLinkStore` の PostgreSQL 実装が無く、流す対象が無い（`TASK-794` の連結の保存の記録）。`make it-db` の成功はこのケースの根拠にならない。参照実装を作るか、組込み先の確認にするかは利用者の判断。
+- **PostgreSQL は未検証。** この repo に `IdentityLinkStore` の PostgreSQL 実装が無く、流す対象が無い（`TASK-794` の連結の保存の記録）。`make it-db` の成功はこのケースの根拠にならない。参照実装を作るか、組込み先の確認にするかは利用者の判断。追跡先は #8247。
 - 合格の根拠はメモリの保存先だけ（〔モック〕）。`IDLK-1`・`AUDB-74` の確定にも組込み先の合格にも数えない。
-- Unicode は例の文字だけで、正規化の全ての違いは見ない。全角は各要素の `i` の 1 文字だけ。
-- 解除の `AUDB-74/unlink-exact-match` は大文字小文字の違いだけのまま。追跡先は未定で、起票は利用者の判断。
+- Unicode は例の文字だけで、正規化の全ての違いは見ない。全角は各要素の `i` の 1 文字だけ。制御文字は U+0001 だけで、NUL は正しい保存先も拒否しうるので使わない。
+- 長さの上限を見るのは subject の 255 文字（OpenID Connect Core 1.0 の 2 章の `sub`）だけ。issuer と接続 ID には長さの定めが見当たらないので足しておらず、切り詰めは見えない。subject も 255 文字を超える値は見ない。
+- 区切りつきの連結は `|` と `:` だけを見る。ほかの区切り文字でつなげる実装は見えないことがある。
 - core の接続 ID と issuer の試験は OIDC の流れだけで、OAuth 2.0 の流れでは表記を変えて流していない。
 - core の完了の流れで届く issuer の表記は、`ISSUER`・経路とホストの大文字・既定のポート・% 符号化だけで、`find_user` が issuer だけを `trim`・合成（NFC）・全角半角で畳む、末尾の `/` を除く加工は core の試験では見えない。前後の空白（パス内の空白を含む）・アクセント（合成と分解）・全角を含む issuer は、試した形の全部が、OIDC の試験の接続の準備で issuer から作る discovery の宛先を `OutboundAllowlist::new` が `InvalidDestination` で拒否した。末尾の `/` の issuer は、接続の登録の検査が `DestinationAllowlist`（`NotAllowed`）で拒否した。OAuth 2.0 の `identity_namespace` は英小文字・数字と一部の記号だけを受け付ける。鍵が 3 要素の表記を保つことは `idlk_1_identity_key_keeps_the_form_of_every_element` が見る。
 - core の試験が見るのは上に挙げた表記だけで、それらを変えない加工（長さの切り詰めなど）は見えない。

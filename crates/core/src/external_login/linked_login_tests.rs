@@ -190,7 +190,11 @@ macro_rules! every_store_error {
     ($($kind:pat => $values:expr),+ $(,)?) => {{
         let _ = |x: StoreError| match x { $($kind => ()),+ };
         let mut all = Vec::new();
-        $(all.extend($values);)+
+        $(
+            let before = all.len();
+            all.extend($values);
+            assert!(all.len() > before, "no value: {}", stringify!($kind));
+        )+
         all
     }};
 }
@@ -333,9 +337,12 @@ fn plg19_identity_differing_only_in_form_is_not_the_linked_user() {
         ),
         ("fullwidth in the row", "subject-a", "subject-\u{ff41}"),
     ];
-    for (name, arrived, row) in cases {
+    let methods = [("oidc", Env::new as fn() -> Env), ("oauth", oauth_env)];
+    for ((method, env_of), (name, arrived, row)) in
+        methods.into_iter().flat_map(|m| cases.map(|c| (m, c)))
+    {
         for (row_subject, linked) in [(row, false), (arrived, true)] {
-            let env = Env::new();
+            let env = env_of();
             env.set_subject(arrived);
             let out = env.start();
             let state = presented(&out);
@@ -346,6 +353,7 @@ fn plg19_identity_differing_only_in_form_is_not_the_linked_user() {
                 ExternalSubject::new(row_subject).unwrap(),
             ));
             let accepted = login(&env, &links, &Call::good(&state)).expect(name);
+            let name = format!("{method} {name}");
             let got = match accepted.user() {
                 AcceptedUser::Linked(id) => *id == principal(),
                 AcceptedUser::NoLinkedUser => false,

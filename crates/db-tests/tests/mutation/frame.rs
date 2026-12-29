@@ -155,6 +155,12 @@ pub enum Shape {
     FoldsLinkKey,
     /// 完全一致の行が無いと、表記を畳んで引く（IDLK-1・AUDB-74）。
     FallsBackToFoldedKey,
+    /// 連結の鍵の 3 要素を 1 つの文字列につなげて比べる（IDLK-1・AUDB-74）。
+    ConcatenatesLinkKey,
+    /// 解除だけが、鍵の表記を畳んで行を探す（IDLK-1・AUDB-74）。
+    FoldsUnlinkKey,
+    /// 解除が、表記だけ違う同じ本人の行も一緒に消す（IDLK-1・AUDB-74）。
+    UnlinkRemovesFoldedSiblings,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。
