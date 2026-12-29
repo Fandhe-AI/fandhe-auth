@@ -214,7 +214,11 @@ impl Rng for TestRng {
             RngMode::PeriodTwo => {
                 let side = self.count.fetch_add(1, Ordering::SeqCst) % 2;
                 for (i, chunk) in buf.chunks_mut(8).enumerate() {
-                    let block = self.keys.hash_one((side, i)).to_le_bytes();
+                    // もう一方はビット反転にする。全ての位置が必ず違い、不合格の理由が回ごとに変わらない。
+                    let mut block = self.keys.hash_one(i).to_le_bytes();
+                    if side == 1 {
+                        block = block.map(|b| !b);
+                    }
                     chunk.copy_from_slice(&block[..chunk.len()]);
                 }
             }

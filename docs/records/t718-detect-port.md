@@ -35,7 +35,8 @@
 
 `port_contract` の出力の形は `mutant=<契約>/<Mode> result=<Detected|Survived> failed=<ケース id> reasons=<理由>`。
 全 176 行で、`Detected` 175、`Survived` 1。`mutant=` の行に panic の目印・`val-`・`conn-`・`://`・`dummy` を含むものは 0 件。
-実行時間の表示は変更前 0.39 秒、変更後 0.20 秒（回ごとのばらつきがある）。
+実行時間の表示は変更前 0.39 秒、変更後 0.29 秒（回ごとのばらつきがある）。
+同じ試験のバイナリを 1,000 回流し、不合格は 0 回で、並べ替えた `mutant=` の行は毎回同じだった。
 
 ## 3. `HOST-24` の内容と変異の対応
 
@@ -86,6 +87,8 @@ CA・打ち切り時間は通信を伴わない口では作れず、許可リス
 | `ShortFill` | `Detected` | fills-long-buffer | rng: a position never changes |
 | `UnavailableIsOtherKind` | `Detected` | unavailable | rng: failed source reported another kind |
 | `UnavailableIsSuccess` | `Detected` | unavailable | rng: failed source reported success |
+
+`PeriodTwo` の 2 つの出力は互いのビット反転にする。全ての位置の値が必ず違うため、`a position never changes` に偶然当たらず、理由が回ごとに変わらない。
 
 ### secret_provider
 
