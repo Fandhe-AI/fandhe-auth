@@ -1,15 +1,21 @@
-//! 契約どおりで、譲る位置と操作が効く時点だけが違う模擬（TASK-325 3/8）。どのケースにも通る。
+//! 契約どおりで、譲る位置と操作が効く時点だけが違う模擬（TASK-325）。どのケースにも通る。
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, MutexGuard};
+use std::future::Future;
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::super::*;
-use super::cases::RecordProbe;
-use super::subject::{Guard, Subject};
+use fandhe_auth_client::refresh_coalesce::session_refresh::{
+    RenewedTokens, SendMark, SessionTokenStore, StoreRenewed, StoredRefresh,
+};
+use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
+
+use super::record::{MockError, RefreshId};
+use super::subject::{FaultGuard, Subject};
+use super::{Probe, block_on, yield_once};
 
 enum Request {
     Begin(u32, u64),
-    Store(u32, u64, u64),
+    Store(u32, u64, RefreshId),
     Release(u32, u64, SendMark),
 }
 
@@ -21,7 +27,7 @@ enum Reply {
 
 /// 保存先に送ったがまだ返していない要求。届いた順に効く。
 #[derive(Default)]
-struct Server {
+struct PacedQueue {
     queue: VecDeque<(u64, Request)>,
     replies: HashMap<u64, Reply>,
     next: u64,
@@ -35,10 +41,10 @@ pub(super) struct Shape {
     pub(super) server: bool,
 }
 
-pub(super) struct Paced {
+pub(super) struct PacedStore {
     inner: Subject,
     shape: Shape,
-    server: Arc<Mutex<Server>>,
+    server: Arc<Mutex<PacedQueue>>,
 }
 
 async fn pause(times: usize) {
@@ -47,16 +53,16 @@ async fn pause(times: usize) {
     }
 }
 
-impl Paced {
-    pub(super) fn new(shape: Shape) -> Self {
-        Paced {
-            inner: Subject::new(None),
+impl PacedStore {
+    pub(super) fn new(shape: Shape, first: RefreshId, second: RefreshId) -> Self {
+        PacedStore {
+            inner: Subject::new(None, first, second),
             shape,
             server: Arc::default(),
         }
     }
 
-    fn server(&self) -> MutexGuard<'_, Server> {
+    fn server(&self) -> MutexGuard<'_, PacedQueue> {
         self.server.lock().expect("server queue")
     }
 
@@ -65,8 +71,8 @@ impl Paced {
             Request::Begin(key, observed) => Reply::Begin(
                 block_on(self.inner.begin_refresh(&key, observed)).expect("mock begin"),
             ),
-            Request::Store(key, observed, number) => {
-                let tokens = RenewedTokens::new(secret(number + ACCESS_OFFSET), secret(number));
+            Request::Store(key, observed, refresh) => {
+                let tokens = RenewedTokens::new(refresh.to_secret(), refresh.to_secret());
                 Reply::Store(
                     block_on(self.inner.store_renewed(&key, observed, &tokens))
                         .expect("mock store"),
@@ -112,15 +118,15 @@ impl Paced {
     }
 }
 
-impl RecordProbe for Paced {
+impl Probe for PacedStore {
     fn revoke(&self, key: u32) {
         self.drain();
         self.inner.revoke(key);
     }
 
-    fn login_again(&self, key: u32) {
+    fn login_again(&self, key: u32, refresh: RefreshId) {
         self.drain();
-        self.inner.login_again(key);
+        self.inner.login_again(key, refresh);
     }
 
     fn pass_time(&self) {
@@ -128,36 +134,32 @@ impl RecordProbe for Paced {
     }
 
     fn second_instance(&self) -> Self {
-        Paced {
+        PacedStore {
             inner: self.inner.second_instance(),
             shape: self.shape,
             server: Arc::clone(&self.server),
         }
     }
 
-    fn fresh(&self) -> Self {
-        Paced::new(self.shape)
-    }
-
-    fn snapshot(&self, key: u32) -> (u64, u64, bool) {
+    fn snapshot(&self, key: u32) -> (u64, RefreshId, RefreshId, bool) {
         self.inner.snapshot(key)
     }
 }
 
-impl SessionLock<u32> for Paced {
-    type Guard = Guard;
+impl SessionLock<u32> for PacedStore {
+    type Guard = FaultGuard;
     type Error = MockError;
 
     fn generation(&self, key: &u32) -> impl Future<Output = Result<u64, MockError>> {
         self.inner.generation(key)
     }
 
-    fn acquire(&self, key: &u32) -> impl Future<Output = Result<(Guard, u64), MockError>> {
+    fn acquire(&self, key: &u32) -> impl Future<Output = Result<(FaultGuard, u64), MockError>> {
         self.inner.acquire(key)
     }
 }
 
-impl SessionTokenStore<u32> for Paced {
+impl SessionTokenStore<u32> for PacedStore {
     async fn begin_refresh(&self, key: &u32, observed: u64) -> Result<StoredRefresh, MockError> {
         match self.request(Request::Begin(*key, observed)).await {
             Reply::Begin(result) => Ok(result),
@@ -183,8 +185,8 @@ impl SessionTokenStore<u32> for Paced {
         observed: u64,
         tokens: &RenewedTokens,
     ) -> Result<StoreRenewed, MockError> {
-        let number = RefreshId::from_secret(tokens.refresh_token()).number();
-        match self.request(Request::Store(*key, observed, number)).await {
+        let refresh = RefreshId::from_secret(tokens.refresh_token());
+        match self.request(Request::Store(*key, observed, refresh)).await {
             Reply::Store(result) => Ok(result),
             _ => Err(MockError),
         }

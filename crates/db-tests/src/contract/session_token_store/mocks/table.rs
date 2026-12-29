@@ -1,6 +1,6 @@
-//! 契約ケースの対照表（TASK-325 3/8）。破る向きごとに、不合格になるケースと理由を固定する。
+//! 契約ケースの対照表（TASK-325）。破る向きごとに、不合格になるケースと理由を固定する。
 
-use super::cases::{NOT_MARKED, NOT_STORED};
+use super::super::cases::{NOT_MARKED, NOT_STORED};
 use super::subject::{Fault, Subject};
 use super::{failed_cases, in_parallel};
 
@@ -15,7 +15,7 @@ const SEQUENTIAL_CALLS: Failed = (
     "sequential calls",
     "a sequential call did not match the contract model",
 );
-const INTERLEAVED_BEGIN: Failed = (
+const PAUSED_START: Failed = (
     "interleaved begin",
     "a sequential call did not match the contract model",
 );
@@ -27,20 +27,31 @@ const INTERLEAVED_STORE: Failed = (
     "interleaved store",
     "the calls match no single point for the paused call",
 );
-const BEGIN_IS_UNIQUE: Failed = (
+const START_IS_UNIQUE: Failed = (
     "begin is unique",
     "concurrent begins did not yield exactly one mark",
 );
-const INTERLEAVED_BEGIN_2: Failed = (
+const PAUSED_START_2: Failed = (
     "interleaved begin",
     "the calls match no single point for the paused call",
 );
-const BEGIN_PER_KEY: Failed = ("begin per key", "begin returned the refresh of another key");
+/// 読み戻した refresh が表に無い値のとき（どの行でも同じ理由）。
+const UNKNOWN_REFRESH: &str = "read back a refresh that the case never wrote";
+const UNKNOWN_ACCESS: &str = "read back an access token that the case never wrote";
+const HELD_REFUSED: Failed = (
+    "held revoke",
+    "a store refused while held changed the revoked record",
+);
+const HELD_REVOCATION_HIDDEN: Failed = (
+    "held revoke",
+    "a revocation made while held was not visible before unlock",
+);
+const START_PER_KEY: Failed = ("begin per key", "begin returned the refresh of another key");
 
 /// 理由の文言は検査の行ごとに違うので、行を足したら、その行で落ちる `Fault` を足す。
 #[test]
 fn control_the_contract_cases_catch_broken_stores() {
-    let table: [(Fault, &[(&str, &str)]); 74] = [
+    let table: [(Fault, &[(&str, &str)]); 104] = [
         (
             Fault::NoExclusion,
             &[
@@ -136,13 +147,18 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "held store",
                     "a generation stored by the holder was not visible",
                 ),
+                HELD_REVOCATION_HIDDEN,
             ],
+        ),
+        (
+            Fault::RevocationGenerationHiddenWhileHeld,
+            &[HELD_REVOCATION_HIDDEN],
         ),
         (
             Fault::BeginAlwaysUnresolved,
             &[
                 ("exclusion", NOT_MARKED),
-                BEGIN_IS_UNIQUE,
+                START_IS_UNIQUE,
                 ("begin order", NOT_MARKED),
                 ("begin value", NOT_MARKED),
                 ("release", NOT_MARKED),
@@ -163,19 +179,19 @@ fn control_the_contract_cases_catch_broken_stores() {
                 ("held store", NOT_MARKED),
                 ("held revoke", NOT_MARKED),
                 ("held mark over time", NOT_MARKED),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 ("interleaved store", NOT_MARKED),
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 ("interleaved release", NOT_MARKED),
             ],
         ),
-        (Fault::SplitBegin, &[BEGIN_IS_UNIQUE, INTERLEAVED_BEGIN_2]),
+        (Fault::SplitBegin, &[START_IS_UNIQUE, PAUSED_START_2]),
         (
             Fault::UnresolvedBeforeSuperseded,
             &[
                 ("begin order", "another generation was not superseded"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
             ],
@@ -187,7 +203,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "begin order",
                     "a revoked record was not missing for the old generation",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
             ],
@@ -209,7 +225,7 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::SupersededBeginClearsMark,
             &[
                 ("begin order", "a superseded begin cleared the mark"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
             ],
@@ -218,12 +234,12 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::AlteredRefresh,
             &[
                 ("begin value", "begin returned another refresh"),
-                BEGIN_PER_KEY,
+                START_PER_KEY,
                 (
                     "held store",
                     "a refresh stored by the holder was not visible",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -236,12 +252,12 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "begin value",
                     "begin after a store returned another refresh",
                 ),
-                BEGIN_PER_KEY,
+                START_PER_KEY,
                 (
                     "held store",
                     "a refresh stored by the holder was not visible",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -258,7 +274,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "held store",
                     "a refresh stored by the holder was not visible",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -267,7 +283,7 @@ fn control_the_contract_cases_catch_broken_stores() {
         (
             Fault::BeginIgnoringKey,
             &[
-                BEGIN_PER_KEY,
+                START_PER_KEY,
                 ("release per key", NOT_MARKED),
                 ("store per key", NOT_MARKED),
                 ("absent key", "a key that never existed was not missing"),
@@ -285,7 +301,7 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::NumbersRestartPerGeneration,
             &[
                 ("mark numbers", "a mark number was reused"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 ("interleaved release", "a mark number was reused"),
@@ -303,7 +319,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "release per key",
                     "a release did not clear the mark of its own key",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -375,7 +391,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "release per key",
                     "a release did not clear the mark of its own key",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -435,7 +451,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                 ("generation per key", NOT_STORED),
                 ("shared exclusion", NOT_STORED),
                 ("held store", NOT_STORED),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 ("interleaved store", NOT_STORED),
                 SEQUENTIAL_CALLS,
                 ACROSS,
@@ -449,7 +465,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "refused store",
                     "a store for the generation of a revoked record was accepted",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -466,7 +482,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "held revoke",
                     "a store was accepted after another instance revoked the record",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -493,7 +509,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                 ("begin value", "no mark could be placed after a store"),
                 ("mark numbers", "a store left the mark in place"),
                 ("store is unique", "the store did not clear the mark"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 ("interleaved store", NOT_MARKED),
                 SEQUENTIAL_CALLS,
                 ACROSS,
@@ -503,21 +519,29 @@ fn control_the_contract_cases_catch_broken_stores() {
         (
             Fault::StoreWritesOldRefresh,
             &[
+                (
+                    "exclusion",
+                    "a store made while held was not complete after the drop",
+                ),
                 ("begin value", "the store did not write the new refresh"),
                 (
                     "store is unique",
                     "repeated stores did not advance the record once",
                 ),
-                BEGIN_PER_KEY,
+                START_PER_KEY,
                 (
                     "store per key",
                     "a store did not write the record of its own key",
                 ),
                 (
+                    "shared exclusion",
+                    "a store made while held was not complete after the drop",
+                ),
+                (
                     "held store",
                     "a refresh stored by the holder was not visible",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -526,6 +550,10 @@ fn control_the_contract_cases_catch_broken_stores() {
         (
             Fault::StoreReportsWithoutWriting,
             &[
+                (
+                    "exclusion",
+                    "a store made while held was not complete after the drop",
+                ),
                 ("begin value", "the store did not write the new refresh"),
                 ("mark numbers", "a store left the mark in place"),
                 ("store is unique", "a repeated store was accepted"),
@@ -540,10 +568,14 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "setup: the generations of the two keys are equal",
                 ),
                 (
+                    "shared exclusion",
+                    "a store made while held was not complete after the drop",
+                ),
+                (
                     "held store",
                     "a generation stored by the holder was not visible",
                 ),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 ("interleaved store", NOT_MARKED),
                 SEQUENTIAL_CALLS,
                 ACROSS,
@@ -565,7 +597,7 @@ fn control_the_contract_cases_catch_broken_stores() {
             &[
                 (
                     "store is unique",
-                    "concurrent stores did not advance the record once",
+                    "concurrent stores did not keep only the winning tokens",
                 ),
                 INTERLEAVED_STORE,
             ],
@@ -594,7 +626,8 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "repeated stores did not advance the record once",
                 ),
                 ("refused store", "a refused store wrote"),
-                INTERLEAVED_BEGIN,
+                HELD_REFUSED,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -604,7 +637,8 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::RefusedStoreRevivesRevoked,
             &[
                 ("refused store", "a refused store changed a revoked record"),
-                INTERLEAVED_BEGIN,
+                HELD_REFUSED,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -616,7 +650,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                 ("store is unique", "store failed"),
                 ("refused store", "store failed"),
                 ("held revoke", "store failed"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -630,7 +664,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "a revoked record was not missing for the old generation",
                 ),
                 ("refused store", "the revocation was not recorded"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -640,7 +674,8 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::RevokeKeepsGeneration,
             &[
                 ("generation", "revocation did not advance"),
-                INTERLEAVED_BEGIN,
+                HELD_REVOCATION_HIDDEN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -650,7 +685,7 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::LoginKeepsGeneration,
             &[
                 ("generation", "a new login did not advance"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -661,7 +696,7 @@ fn control_the_contract_cases_catch_broken_stores() {
             &[
                 ("begin value", "no mark could be placed after a login"),
                 ("mark numbers", "a new login left the mark in place"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -670,8 +705,8 @@ fn control_the_contract_cases_catch_broken_stores() {
         (
             Fault::LoginKeepsRefresh,
             &[
-                ("begin value", "the new login did not write its refresh"),
-                INTERLEAVED_BEGIN,
+                ("begin value", "the new login did not write its tokens"),
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
                 INTERLEAVED_RELEASE,
@@ -680,7 +715,7 @@ fn control_the_contract_cases_catch_broken_stores() {
         (
             Fault::BeginNeverMarks,
             &[
-                BEGIN_IS_UNIQUE,
+                START_IS_UNIQUE,
                 ("begin order", "a superseded begin cleared the mark"),
                 (
                     "release",
@@ -709,10 +744,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                 ("interleaved release", "a mark number was reused"),
             ],
         ),
-        (
-            Fault::BeginChecksRecordBeforeWaiting,
-            &[INTERLEAVED_BEGIN_2],
-        ),
+        (Fault::BeginChecksRecordBeforeWaiting, &[PAUSED_START_2]),
         (
             Fault::BeginInsertsAbsentKey,
             &[("absent key", "a key that never existed was not missing")],
@@ -728,6 +760,10 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::RecordPerInstance,
             &[
                 (
+                    "begin is unique",
+                    "concurrent begins did not yield exactly one mark",
+                ),
+                (
                     "shared exclusion",
                     "two instances held the exclusion at once",
                 ),
@@ -741,10 +777,7 @@ fn control_the_contract_cases_catch_broken_stores() {
                     "held store",
                     "a generation stored by the holder was not visible",
                 ),
-                (
-                    "held revoke",
-                    "a store was accepted after another instance revoked the record",
-                ),
+                HELD_REVOCATION_HIDDEN,
                 ("held mark over time", "a held mark was lost as time passed"),
                 ("interleaved begin", "a mark number was reused"),
                 SEQUENTIAL_CALLS,
@@ -770,6 +803,10 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::StoreWritesRefreshAfterGeneration,
             &[
                 (
+                    "exclusion",
+                    "a store made while held was not complete after the drop",
+                ),
+                (
                     "store is unique",
                     "repeated stores did not advance the record once",
                 ),
@@ -777,6 +814,14 @@ fn control_the_contract_cases_catch_broken_stores() {
                 (
                     "store per key",
                     "a store did not write the record of its own key",
+                ),
+                (
+                    "shared exclusion",
+                    "a store made while held was not complete after the drop",
+                ),
+                (
+                    "held store",
+                    "the record stored by the holder was not visible",
                 ),
                 INTERLEAVED_STORE,
             ],
@@ -793,7 +838,7 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::RefusedStoreInsertsAbsentKey,
             &[("absent key", "a refused store created a record")],
         ),
-        (Fault::BeginReadsRefreshAfterWaiting, &[INTERLEAVED_BEGIN_2]),
+        (Fault::BeginReadsRefreshAfterWaiting, &[PAUSED_START_2]),
         (
             Fault::StoreRechecksOnlyPresence,
             &[
@@ -810,7 +855,7 @@ fn control_the_contract_cases_catch_broken_stores() {
         ),
         (
             Fault::BeginMarksAfterCheck,
-            &[BEGIN_IS_UNIQUE, INTERLEAVED_BEGIN_2],
+            &[START_IS_UNIQUE, PAUSED_START_2],
         ),
         (
             Fault::SplitReleaseAfterWaiting,
@@ -840,14 +885,330 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::BeginIgnoringGeneration,
             &[
                 ("begin order", "another generation was not superseded"),
-                INTERLEAVED_BEGIN,
+                PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
             ],
         ),
+        (
+            Fault::RefusedStoreWritesAccessTokenOverErased,
+            &[
+                ("refused store", UNKNOWN_REFRESH),
+                ("held revoke", UNKNOWN_REFRESH),
+                ("interleaved begin", UNKNOWN_REFRESH),
+                ("sequential calls", UNKNOWN_REFRESH),
+                ("calls across instances", UNKNOWN_REFRESH),
+                ("interleaved release", UNKNOWN_REFRESH),
+            ],
+        ),
+        (
+            Fault::RevokedReleaseWritesOtherRefresh,
+            &[PAUSED_START, SEQUENTIAL_CALLS, ACROSS, INTERLEAVED_RELEASE],
+        ),
+        (
+            Fault::StaleReleaseRestoresErasedRefresh,
+            &[PAUSED_START, SEQUENTIAL_CALLS, ACROSS, INTERLEAVED_RELEASE],
+        ),
+        (
+            Fault::StaleReleaseRestoresErasedTokens,
+            &[PAUSED_START, SEQUENTIAL_CALLS, ACROSS, INTERLEAVED_RELEASE],
+        ),
+        (
+            Fault::RevokedBeginWritesOtherRefresh,
+            &[PAUSED_START, SEQUENTIAL_CALLS, ACROSS, INTERLEAVED_RELEASE],
+        ),
+        (
+            Fault::RevokedRefusedStoreWritesOtherRefresh,
+            &[
+                ("refused store", "a refused store changed a revoked record"),
+                HELD_REFUSED,
+                PAUSED_START,
+                SEQUENTIAL_CALLS,
+                ACROSS,
+                INTERLEAVED_RELEASE,
+            ],
+        ),
+        (
+            Fault::RefusedStoreWritesInvalidRowForAbsentKey,
+            &[(
+                "absent key",
+                "a refused store wrote to a key that never existed",
+            )],
+        ),
+        (
+            Fault::StoreKeepsOldAccessToken,
+            &[
+                (
+                    "exclusion",
+                    "a store made while held was not complete after the drop",
+                ),
+                (
+                    "begin value",
+                    "the store did not write the new access token",
+                ),
+                (
+                    "store is unique",
+                    "repeated stores did not advance the record once",
+                ),
+                (
+                    "store per key",
+                    "a store did not write the record of its own key",
+                ),
+                (
+                    "shared exclusion",
+                    "a store made while held was not complete after the drop",
+                ),
+                (
+                    "held store",
+                    "the record stored by the holder was not visible",
+                ),
+                PAUSED_START,
+                SEQUENTIAL_CALLS,
+                ACROSS,
+                INTERLEAVED_RELEASE,
+            ],
+        ),
+        (
+            Fault::StoreDropsAccessToken,
+            &[
+                (
+                    "exclusion",
+                    "a store made while held was not complete after the drop",
+                ),
+                (
+                    "begin value",
+                    "the store did not write the new access token",
+                ),
+                (
+                    "store is unique",
+                    "repeated stores did not advance the record once",
+                ),
+                (
+                    "store per key",
+                    "a store did not write the record of its own key",
+                ),
+                (
+                    "shared exclusion",
+                    "a store made while held was not complete after the drop",
+                ),
+                (
+                    "held store",
+                    "the record stored by the holder was not visible",
+                ),
+                PAUSED_START,
+                SEQUENTIAL_CALLS,
+                ACROSS,
+                INTERLEAVED_RELEASE,
+            ],
+        ),
+        (
+            Fault::StoreWritesRefreshAsAccessToken,
+            &[
+                ("exclusion", UNKNOWN_ACCESS),
+                ("begin value", UNKNOWN_ACCESS),
+                ("store is unique", UNKNOWN_ACCESS),
+                ("store per key", UNKNOWN_ACCESS),
+                ("generation per key", UNKNOWN_ACCESS),
+                ("shared exclusion", UNKNOWN_ACCESS),
+                ("shared generation", UNKNOWN_ACCESS),
+                ("held store", UNKNOWN_ACCESS),
+                ("interleaved begin", UNKNOWN_ACCESS),
+                ("sequential calls", UNKNOWN_ACCESS),
+                ("calls across instances", UNKNOWN_ACCESS),
+                ("interleaved release", UNKNOWN_ACCESS),
+            ],
+        ),
+        (
+            Fault::RefusedStoreWritesAccessToken,
+            &[
+                (
+                    "store is unique",
+                    "concurrent stores did not keep only the winning tokens",
+                ),
+                ("refused store", "a refused store wrote"),
+                HELD_REFUSED,
+                PAUSED_START,
+                SEQUENTIAL_CALLS,
+                ACROSS,
+                INTERLEAVED_RELEASE,
+            ],
+        ),
+        (
+            Fault::RevokedRefusedStoreWritesAccessToken,
+            &[
+                ("refused store", "a refused store changed a revoked record"),
+                HELD_REFUSED,
+                PAUSED_START,
+                SEQUENTIAL_CALLS,
+                ACROSS,
+                INTERLEAVED_RELEASE,
+            ],
+        ),
+        (
+            Fault::ReleaseWritesAccessToken,
+            &[
+                ("release", "a release changed the record"),
+                PAUSED_START,
+                SEQUENTIAL_CALLS,
+                ACROSS,
+                INTERLEAVED_RELEASE,
+            ],
+        ),
+        (
+            Fault::BeginErasesAccessToken,
+            &[
+                ("begin is unique", "concurrent begins changed the record"),
+                ("begin value", "a begin changed the record"),
+                (
+                    "held store",
+                    "the record stored by the holder was not visible",
+                ),
+                PAUSED_START,
+                SEQUENTIAL_CALLS,
+                ACROSS,
+                INTERLEAVED_RELEASE,
+            ],
+        ),
+        (
+            Fault::WaitTimesOutWithError,
+            &[
+                (
+                    "exclusion",
+                    "a waiting acquire failed while the exclusion was held",
+                ),
+                (
+                    "shared exclusion",
+                    "a waiting acquire failed while the exclusion was held",
+                ),
+            ],
+        ),
+        (
+            Fault::StoreDropsAccessTokenWhileHeld,
+            &[
+                (
+                    "exclusion",
+                    "a store made while held was not complete after the drop",
+                ),
+                (
+                    "shared exclusion",
+                    "a store made while held was not complete after the drop",
+                ),
+                (
+                    "held store",
+                    "the record stored by the holder was not visible",
+                ),
+            ],
+        ),
+        (
+            Fault::AccessTokenRolledBackOnRelease,
+            &[
+                (
+                    "exclusion",
+                    "a store made while held was not complete after the drop",
+                ),
+                (
+                    "shared exclusion",
+                    "a store made while held was not complete after the drop",
+                ),
+            ],
+        ),
+        (
+            Fault::LosingStoreWritesAccessToken,
+            &[
+                (
+                    "store is unique",
+                    "concurrent stores did not keep only the winning tokens",
+                ),
+                INTERLEAVED_STORE,
+            ],
+        ),
+        (
+            Fault::LaterCallsEraseRevokedTokens,
+            &[PAUSED_START, SEQUENTIAL_CALLS, ACROSS, INTERLEAVED_RELEASE],
+        ),
+        (
+            Fault::RevokedRefusedStoreErasesTokens,
+            &[
+                ("refused store", "a refused store changed a revoked record"),
+                HELD_REFUSED,
+                PAUSED_START,
+                SEQUENTIAL_CALLS,
+                ACROSS,
+                INTERLEAVED_RELEASE,
+            ],
+        ),
+        (
+            Fault::RepeatedRevocationErasesWithoutAdvancing,
+            &[PAUSED_START, SEQUENTIAL_CALLS, ACROSS, INTERLEAVED_RELEASE],
+        ),
+        (
+            Fault::HeldRevokedRefusedStoreWritesAccessToken,
+            &[HELD_REFUSED],
+        ),
+        (
+            Fault::LosingBeginClearsMarkAndFails,
+            &[(
+                "begin is unique",
+                "no mark remained after concurrent begins",
+            )],
+        ),
+        (
+            Fault::BeginStopsMarkingAfterContention,
+            &[
+                (
+                    "begin is unique",
+                    "no mark remained after concurrent begins",
+                ),
+                ("interleaved begin", "a mark number was reused"),
+            ],
+        ),
+        (
+            Fault::ContendedStoresWriteAndFail,
+            &[
+                (
+                    "store is unique",
+                    "concurrent stores did not keep only the winning tokens",
+                ),
+                INTERLEAVED_STORE,
+            ],
+        ),
+        (
+            Fault::FailingBeginWritesRefresh,
+            &[
+                ("begin is unique", "concurrent begins changed the record"),
+                PAUSED_START_2,
+            ],
+        ),
+        (
+            Fault::FailingBeginWritesAccessToken,
+            &[
+                ("begin is unique", "concurrent begins changed the record"),
+                PAUSED_START_2,
+            ],
+        ),
+        (
+            Fault::ContendedStoresClearMarkAndFail,
+            &[
+                (
+                    "store is unique",
+                    "failed concurrent stores cleared the mark",
+                ),
+                INTERLEAVED_STORE,
+            ],
+        ),
+        (
+            Fault::RefusesAlthoughNothingWasWritten,
+            &[
+                (
+                    "store is unique",
+                    "a concurrent store was refused although nothing was written",
+                ),
+                INTERLEAVED_STORE,
+            ],
+        ),
     ];
     let got = in_parallel(&table, |&(fault, _)| {
-        failed_cases(|| Subject::new(Some(fault)))
+        failed_cases(move |a, b| Subject::new(Some(fault), a, b))
     });
     for ((fault, expected), got) in table.iter().zip(got) {
         assert_eq!(got, *expected, "{fault:?}");

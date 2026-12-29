@@ -19,6 +19,8 @@
 //! - `mock`: 固定の時計・乱数・秘密（試験の部品。仮称）。
 //! - `runner`: 契約テストを複数の DB 実装で流す道具（TASK-9）。ケースの形は非同期（仮称）。
 //! - `suite`: 契約ごとに全部の表を流す入口と、その報告（組込み先が使う。仮称）。
+//!
+//! `client` の保存の口の契約ケースは [`contract::session_token_store`] と [`suite::session_token_store`]。
 
 #![forbid(unsafe_code)]
 

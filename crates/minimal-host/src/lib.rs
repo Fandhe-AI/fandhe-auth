@@ -3,8 +3,8 @@
 //!
 //! 役割: 組込み先を使わずに本体を試験で動かすための部品（`LIB-4`〜`LIB-7`）を 1 か所に置く。
 //! 呼び出し元は試験（試験ビルド）だけ。TASK-7・TASK-10 の本体側の受け皿でもある。
-//! 設定の検査を通ったときだけ組み立てる起動・停止の骨組み（`host`）・ポートの代替実装（`ports`）・メモリ実装（`memory_store`）・
-//! 模擬 Plugin（`mock_plugin`）・core の型を外に出さないセッション認証の口（`session_call`）・試験専用の外向き HTTP クライアントと契約テストの入口（`outbound`）を置く。
+//! 設定の検査を通ったときだけ組み立てる起動・停止の骨組み（`host`）・進行中の流れを数えて待つ停止（`drain`）・ポートの代替実装（`ports`）・メモリ実装（`memory_store`）・
+//! 模擬 Plugin（`mock_plugin`）・読み取り口を core の時計にする [`SourceClock`]・core の型を外に出さないセッション認証の口（`session_call`）・試験専用の外向き HTTP クライアントと契約テストの入口（`outbound`）を置く。
 //!
 //! 範囲外: 後続の段の中身、組込み先の実行（HTTP の受付・DB の実装）。
 //!
@@ -19,12 +19,14 @@
 
 #![forbid(unsafe_code)]
 
+mod drain;
 mod host;
 mod memory_store;
 mod mock_plugin;
 mod outbound;
 mod ports;
 mod session_call;
+mod source_clock;
 
 // 試験専用の crate が core への辺を足さずに組み立てと模擬 Plugin の登録をするための型だけ（#7886）。
 // ポートの代替実装へ `Err` を注入する誤りの型は再公開していない。
@@ -32,7 +34,7 @@ pub use fandhe_auth_core::auth_config::AuthConfig;
 pub use fandhe_auth_core::external_assertion::{AssertionIssuer, ExternalSubject};
 pub use fandhe_auth_core::external_login::{PluginError, PluginId};
 pub use fandhe_auth_core::host_authorizer::Decision;
-pub use host::{HostBuildError, HostError, HostState, MinimalHost};
+pub use host::{AcceptedFlow, HostBuildError, HostError, HostState, MinimalHost};
 pub use memory_store::MemoryStore;
 pub use memory_store::auth_code::{ExchangeInjection, IssuedCounts, RecordCounts};
 pub use memory_store::issuance::IssuanceInjection;
@@ -57,3 +59,4 @@ pub use ports::{
     FixedAuthorizer, FixedClock, FixedHttp, FixedRng, HostPorts, MemorySink, StubSecrets,
 };
 pub use session_call::{SessionCall, SessionCallError, SessionCallOutcome};
+pub use source_clock::SourceClock;

@@ -23,7 +23,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "called by the entry in `complete`, which has no production caller until #7788"
+        reason = "called by `start` and `complete`, which have no production caller until #7788"
     )
 )]
 
@@ -42,7 +42,7 @@ use super::oidc_connection_check::OidcConnectionConfig;
 use super::pkce_exchange::CodeExchangeAccepted;
 use crate::external_assertion::verified_evidence::{OAuthEvidence, OidcEvidence, VerifiedEvidence};
 use crate::external_assertion::{EvidenceKind, ExternalAssertion};
-use crate::plugin_registry::{ExternalAuthMethod, PluginRegistry};
+use crate::plugin_registry::{ExternalAuthMethod, PluginDescriptor, PluginRegistry};
 
 /// 本体の照合が通った印。照合した流れと結果を指す。
 pub(crate) struct EvidenceMatched<'a, 'e> {
@@ -138,6 +138,28 @@ pub(super) fn registered_connection<'c>(
         return reject(Reason::DescriptorMethodMismatch);
     }
     Ok(connection)
+}
+
+/// 渡された口が申告する記述子が、流れの固定した `plugin_id` の登録した記述子と全部の欄で一致するかを見る（`PLG-1`）。
+/// 開始と完了の入口が、口のほかの呼び出しより前に呼ぶ。申告は Plugin の自己申告で、口の実体は確かめられない。
+/// 登録した記述子の方式と接続の方式の一致は [`registered_connection`] が先に確かめる。
+pub(super) fn declared_port(
+    declared: &PluginDescriptor,
+    state: &FlowState,
+    plugins: &PluginRegistry,
+) -> Result<(), CompleteError> {
+    let reject = |reason| Err(CompleteError::new(reason));
+    let Some(registered) = plugins.descriptor(state.plugin_id()) else {
+        return reject(Reason::DescriptorMethodMismatch);
+    };
+    if declared == registered {
+        return Ok(());
+    }
+    // 分類は内部の記録用。同じ `plugin_id` で方式が違うものだけを方式の不一致にする。
+    if declared.plugin_id() == registered.plugin_id() && declared.method() != registered.method() {
+        return reject(Reason::DescriptorMethodMismatch);
+    }
+    reject(Reason::ConnectionMismatch)
 }
 
 /// 同じ方式の接続の設定と根拠の対。SAML の対は作らない。

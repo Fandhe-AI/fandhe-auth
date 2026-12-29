@@ -4,6 +4,7 @@
 //! 起動前に取った [`HostHandle`] を通して呼べるようにする。呼び出し元は結合試験だけ。
 //!
 //! 使い方の制約: `MinimalHost` は 1 回だけ起動でき、再起動できない。停止すると保存先の値は捨てる（既定のメモリ版は状態も消える）。
+//! 停止は [`HostComponent::with_stop_limit`] の上限まで進行中の流れを待つ。
 //! 起動後にしか作れない保存先（DB の接続情報を使うもの）は [`HostComponent::deferred`] で起動時に組み立てる。
 //!
 //! 記録の `component: Host started real` は「stub の構成要素ではない」の意味で、本番の組込み先を動かした
@@ -14,14 +15,17 @@
 
 use std::fmt;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
-use fandhe_auth_minimal_host::{MemoryStore, MinimalHost};
+use fandhe_auth_minimal_host::{AcceptedFlow, MemoryStore, MinimalHost};
 
 use crate::component::{Component, ComponentKind};
 use crate::harness::{HarnessError, HarnessErrorKind};
 
 /// 起動中の最小の組込み先への共有ハンドル。起動前と停止後は何も返さない。`S` は保存先の型。
-pub struct HostHandle<S = MemoryStore>(Arc<RwLock<Option<MinimalHost<S>>>>);
+pub struct HostHandle<S = MemoryStore>(Slot<S>);
+
+type Slot<S> = Arc<RwLock<Option<Arc<MinimalHost<S>>>>>;
 
 // derive だと `S` に `Clone`・`Default` が要るので手で書く。
 impl<S> Clone for HostHandle<S> {
@@ -37,18 +41,28 @@ impl<S> Default for HostHandle<S> {
 }
 
 impl<S> HostHandle<S> {
-    /// 起動して受け付け中の間だけ `Some(f の戻り値)`。起動前・停止後・lock の毒化は `None`。
+    /// 起動して受け付け中の間だけ受付の値を返す。起動前・停止の開始後・lock の毒化は `None`。
     ///
-    /// `f` の実行中は読みの lock を握る。`f` の中で同じハンドルを触らない（停止の書き込みが待つと止まりうる）。
-    pub fn with<R>(&self, f: impl FnOnce(&MinimalHost<S>) -> R) -> Option<R> {
-        let slot = self.0.read().ok()?;
-        let host = slot.as_ref()?.accept().ok()?;
-        Some(f(host))
+    /// lock は共有を写す間だけ握る。返した値を手放すまで、停止は進行中に数える。
+    pub fn accept(&self) -> Option<AcceptedFlow<Arc<MinimalHost<S>>>> {
+        self.current()?.accept_shared().ok()
     }
 
-    /// 起動中か。
+    /// [`HostHandle::accept`] した流れの中で `f` を呼ぶ。`f` の間は lock を握らない。
+    ///
+    /// `f` の中で同じ組込み先の停止を呼ぶと、自分の流れを待って時間切れになる。
+    pub fn with<R>(&self, f: impl FnOnce(&AcceptedFlow<Arc<MinimalHost<S>>>) -> R) -> Option<R> {
+        let flow = self.accept()?;
+        Some(f(&flow))
+    }
+
+    /// 受け付け中か。件数は動かさない。
     pub fn is_running(&self) -> bool {
-        self.with(|_| ()).is_some()
+        self.current().is_some_and(|h| h.is_accepting())
+    }
+
+    fn current(&self) -> Option<Arc<MinimalHost<S>>> {
+        self.0.read().ok()?.clone()
     }
 }
 
@@ -67,6 +81,8 @@ pub struct HostComponent<S = MemoryStore> {
     /// 起動前だけ持つ。最初の `start` で取り出して呼ぶ。
     build: Option<Build<S>>,
     handle: HostHandle<S>,
+    /// 停止が進行中の流れを待つ上限。
+    stop_limit: Duration,
 }
 
 impl<S: 'static> HostComponent<S> {
@@ -83,11 +99,19 @@ impl<S: 'static> HostComponent<S> {
         Self {
             build: Some(Box::new(build)),
             handle: HostHandle::default(),
+            stop_limit: Duration::ZERO,
         }
     }
 }
 
 impl<S> HostComponent<S> {
+    /// 停止が進行中の流れを待つ上限を置く。置かなければ待たない（進行中があれば `StopFailed`）。
+    #[must_use]
+    pub fn with_stop_limit(mut self, limit: Duration) -> Self {
+        self.stop_limit = limit;
+        self
+    }
+
     /// 共有ハンドル。`Box<dyn Component>` に入れる前に試験が取る。
     pub fn handle(&self) -> HostHandle<S> {
         self.handle.clone()
@@ -115,17 +139,20 @@ impl<S> Component for HostComponent<S> {
         let mut host = build().ok_or(fail)?;
         host.start().map_err(|_| fail)?;
         let mut slot = self.handle.0.write().map_err(|_| fail)?;
-        *slot = Some(host);
+        *slot = Some(Arc::new(host));
         Ok(())
     }
 
-    /// ハンドルから取り出して停止する。起動していなければ何もせず成功する。
+    /// 受付を閉じて進行中を待ち、終わればハンドルを空にする。起動していなければ何もせず成功する。
+    /// 時間切れは `StopFailed` で、停止中の組込み先をハンドルに残す（再び呼んで待ち直せる）。
     fn stop(&mut self) -> Result<(), HarnessError> {
         let fail = HarnessError::new(HarnessErrorKind::StopFailed, ComponentKind::Host);
-        let mut slot = self.handle.0.write().map_err(|_| fail)?;
-        match slot.take() {
-            Some(mut host) => host.stop().map_err(|_| fail),
-            None => Ok(()),
-        }
+        // 待つ間に受付の判定が止まらないよう、lock は手放してから待つ。
+        let Some(host) = self.handle.0.read().map_err(|_| fail)?.clone() else {
+            return Ok(());
+        };
+        host.stop_and_wait(self.stop_limit).map_err(|_| fail)?;
+        *self.handle.0.write().map_err(|_| fail)? = None;
+        Ok(())
     }
 }

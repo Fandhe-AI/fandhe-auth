@@ -114,6 +114,8 @@ workspace の members は 15 crate で、ルートの `Cargo.toml` に明示し�
 段階 2 の `frontend`・`webauthn-wasm` と、組込み先が担当する crate（`server`・`db-pg`・`db-fandhe`・`db-migrate`）は
 この repo では置きません（`LIB-14`・`LIB-15`）。
 
+`db-tests` の通常の依存は `core`・`secret`・`client` です。`client` への依存は、保存の口の契約ケースを組込み先が流すためのものです（`TASK-325`）。`client` から `core`・`db-tests` への依存は置きません（`LIB-16`）。
+
 - `backend`（`fandhe-auth-backend`）: `TASK-9` の暫定の置き場として残しています（`D-2026-11-20-1`）。spec 上は段階 2 で、
   `LIB-15` の判定の記録までは中身を足しません（`D-2026-11-20-3`）。最初のリリースから除く仕組みは未決です（`Q-2026-11-20-1`）。
 - `rp-stub`（RP の検証用 stub。`TASK-7`）: 試験専用で、段階 1 のリリースのメンバーではなく、どの crate からも依存しません。

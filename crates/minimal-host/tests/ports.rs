@@ -21,10 +21,11 @@ use fandhe_auth_core::invitation::{InviteValueFormat, verify_invitation};
 use fandhe_auth_core::outbound_http::{
     OutboundError, OutboundHttp, OutboundMethod, OutboundRequest,
 };
-use fandhe_auth_core::ports::{Rng, RngError};
+use fandhe_auth_core::ports::{Clock, Rng, RngError};
 use fandhe_auth_core::secret_provider::{SecretError, SecretProvider};
 use fandhe_auth_minimal_host::{
-    FixedAuthorizer, FixedHttp, FixedRng, MemorySink, MinimalHost, StubSecrets,
+    FixedAuthorizer, FixedHttp, FixedRng, HostPorts, MemorySink, MinimalHost, SourceClock,
+    StubSecrets,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -94,7 +95,7 @@ fn invite_starts(host: &MinimalHost) -> bool {
         host.store(),
         presented(),
         &format,
-        host.ports().clock().now_ms(),
+        host.ports().clock().now(),
     ))
     .is_ok()
 }
@@ -207,4 +208,43 @@ fn lib5_substitutes_satisfy_core_ports() {
     authorizer::<FixedAuthorizer>();
     let _ = sink_is_accepted_by_record_attempt::<AdminActionDenied>;
     assert!(host(0, 1, Ok(Decision::Deny)).ports().sink().is_empty());
+}
+
+/// この crate の外で定義した時計。
+struct OwnClock(i64);
+
+impl Clock for OwnClock {
+    fn now(&self) -> i64 {
+        self.0
+    }
+}
+
+#[test]
+fn lib5_audb16_ports_accept_any_core_clock() {
+    let at = |now| {
+        let ports = HostPorts::new(
+            OwnClock(now),
+            FixedRng::seeded(1),
+            FixedHttp::new(Ok(200)),
+            StubSecrets::new(Vec::new()),
+            MemorySink::new(Ok(())),
+            FixedAuthorizer::new(Ok(Decision::Deny)),
+        );
+        invite_starts(&MinimalHost::new(&host_config::config(), ports).expect("config"))
+    };
+    assert!(at(EXPIRES_AT_MS - 1));
+    assert!(!at(EXPIRES_AT_MS));
+}
+
+#[test]
+#[should_panic(expected = "source clock cannot represent the current time")]
+fn source_clock_without_value_panics() {
+    let _ = SourceClock::new(|| None).now();
+}
+
+#[test]
+fn source_clock_debug_has_no_value() {
+    let clock = SourceClock::new(|| Some(123_457));
+    assert_eq!(clock.now(), 123_457);
+    assert_eq!(format!("{clock:?}"), "SourceClock(..)");
 }

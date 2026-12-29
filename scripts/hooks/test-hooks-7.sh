@@ -224,6 +224,15 @@ fandhe-auth-secret = { path = "../secret" }'
   cd_write client '[dependencies]
 fandhe-auth-secret = { path = "../secret" }'
   cd_run "OK: client -> secret" 0
+  # db-tests -> client（通常の辺）は通る。逆向きは下の対照が拒否する（TASK-325・#8151）。
+  cd_write db-tests '[dependencies]
+fandhe-auth-client = { path = "../client" }
+fandhe-auth-core = { path = "../core" }
+fandhe-auth-secret = { path = "../secret" }'
+  cd_run "OK: db-tests -> client" 0
+  cd_write db-tests '[dependencies]
+fandhe-auth-core = { path = "../core" }
+fandhe-auth-secret = { path = "../secret" }'
   for cd_target in core db-tests; do
     cd_dep="fandhe-auth-${cd_target} = { path = \"../${cd_target}\" }"
     cd_write client "[dependencies]

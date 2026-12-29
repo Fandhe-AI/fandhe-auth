@@ -395,6 +395,7 @@ dependencies = [
 name = "fandhe-auth-db-tests"
 version = "0.0.16"
 dependencies = [
+ "fandhe-auth-client",
  "fandhe-auth-core",
  "fandhe-auth-secret",
  "ring",

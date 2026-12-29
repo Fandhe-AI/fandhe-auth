@@ -54,6 +54,10 @@ impl SwitchLookup {
     pub(super) fn set(&self, a: Answer) {
         *self.answer.lock().unwrap() = a;
     }
+    /// 問い合わせを受けた接続 ID（順に）。
+    pub(super) fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
