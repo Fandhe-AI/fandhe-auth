@@ -342,6 +342,8 @@ impl std::error::Error for OutboxLeaseError {}
 ///
 /// 数値の上限は置かない（実際の値の決定は組込み先。`AUDB-23`。`D-2026-12-25-4` の (3)(b)。#7894）。
 /// 数値の下限は置かない（利用者の決定。`D-2026-12-25-5` の (3)(d)）。短すぎる値は、送り直しの側に倒れる。
+/// ただし `AuthConfig::validate` は、`outbound_timeout` 以下（`D-2026-12-28-2` の (3)(e)）と、通知の送出の 2 秒以下を
+/// 拒否する。2 秒の側は実質の下限で、上の決定を改めた（利用者の答え。2026-12-28。仕様への記録は次の回）。この関数はどちらも見ない。
 pub(crate) fn outbox_lease_ms(config: &AuthConfig) -> Result<NonZeroU32, OutboxLeaseError> {
     let lease = config.outbox_lease().ok_or(OutboxLeaseError::Unset)?;
     let millis =

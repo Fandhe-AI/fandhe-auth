@@ -51,6 +51,7 @@ const VALIDATED: &[(&str, &[&str])] = &[
     ("M2", &["delivered_code_ttl"]),
     ("M3", &["delivered_code_max_failures"]),
     ("M4", &["api_key_default_lifetime", "api_key_max_lifetime"]),
+    ("M8", &["outbound_timeout"]),
     (
         "C1",
         &[
@@ -71,6 +72,7 @@ const VALIDATED: &[(&str, &[&str])] = &[
         &["logout_token_lifetime", "logout_receiver_clock_skew"],
     ),
     ("C15", &["api_key_default_lifetime", "api_key_max_lifetime"]),
+    ("C17", &["outbound_timeout", "outbox_lease"]),
 ];
 
 /// E: 別の場所の検査を持つ行と、その（`crates/` からのファイル, 試験の関数）。
@@ -195,7 +197,6 @@ const UNCHECKED: &[(&str, &str)] = &[
     ("M1", "#5615"),
     ("M5", "TASK-767"),
     ("M7", "TASK-740"),
-    ("M8", "TASK-723・TASK-401"),
     // 固定値で、検査は要らないと決まった行（`-checks` の記録の 12.3）。
     ("M9", "plugin-oidc の固定値"),
     ("M10", "plugin-oidc の固定値"),
@@ -309,7 +310,7 @@ fn every_list_row_has_one_classification() {
     let listed = all_list_ids();
     for (prefix, count) in [
         ("A", 13),
-        ("C", 16),
+        ("C", 17),
         ("T", 14),
         ("P", 22),
         ("G", 9),
@@ -408,7 +409,7 @@ fn referenced_checks_exist_and_unchecked_rows_have_owners() {
         }
     }
     assert!(UNCHECKED.iter().all(|r| !r.1.is_empty()));
-    assert_eq!(UNCHECKED.len(), 40);
+    assert_eq!(UNCHECKED.len(), 39);
 }
 
 /// 公開の設定の型の走査の対象。`crates/` の全 crate の割り当ては記録の 5 章の表が持つ。

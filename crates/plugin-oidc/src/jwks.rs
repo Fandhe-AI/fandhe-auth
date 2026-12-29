@@ -226,7 +226,8 @@ impl fmt::Debug for ConnectionJwks {
 /// 1. 渡された `source` の `jwks_uri` からだけ取得し、ほかの宛先へ送らない。応答の中身から宛先を足さない（`HOST-8`）。
 /// 2. 本体の外向き通信の口を通し、独自の HTTP クライアントを持たない（`HOST-9`・`PLG-22`。隔離の保証ではない）。
 /// 3. リダイレクトを追わない（`HOST-7`）。
-/// 4. 打ち切り時間と応答サイズの上限を持ち、超えたら `Err` にする（`HOST-7` の (3)）。
+/// 4. 打ち切り時間と応答サイズの上限を持ち、超えたら `Err` にする（`HOST-7` の (3)）。打ち切り時間は
+///    `outbound_http::NOTICE_AND_JWKS_TIMEOUT`（2 秒）で、設定の `outbound_timeout` を当てない。
 /// 5. `source` の接続の許可リスト内の宛先だけに接続する（`HOST-8`。別の接続の口では送らない）。
 /// 6. 失敗は必ず `Err` で返し、空の集まりを成功として返さない。通信の失敗は
 ///    [`PluginError::IdpUnavailable`]、受けられない形の応答は [`PluginError::InvalidResponse`]（`PLG-31`・`PLG-38`）。
@@ -267,6 +268,7 @@ impl JwksFetchLimits {
 /// 外向き通信の口で JWKS を取得する [`JwksFetch`] の実装。GET を 1 回だけ送り、再試行もキャッシュもしない。
 ///
 /// - 前提: `http` は取得する接続に絞った口で、内側の実装が打ち切り時間と受信中の上限を持つ。
+///   打ち切り時間は `outbound_http::NOTICE_AND_JWKS_TIMEOUT`。口を分けられないときは `OutboundHttp` の義務 3 による。
 /// - 戻り値: 200 で上限内の、鍵が 1 件以上ある JWKS の形の本文。
 /// - エラー: 通信の失敗と 5xx は `IdpUnavailable`。ほかの状態・大きさの超過・形の誤り・`kid` の重複は `InvalidResponse`。
 ///   別の接続の口と許可リスト外の取得先は、送らずに `IdpUnavailable`。

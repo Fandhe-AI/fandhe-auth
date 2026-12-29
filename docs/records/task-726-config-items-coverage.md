@@ -49,6 +49,7 @@
 | `status_probe_interval` が写しの有効期間より長い | `status_snapshot_max_age`・`TooShort` |
 | `max_partition` が F より長い | `change_feed_retention`・`TooShort` |
 | `logout_receiver_clock_skew` が期限の半分より長い | `logout_token_lifetime`・`TooShort` |
+| `outbound_timeout` を `outbox_lease` 以上に延ばす（2026-12-28。#8153） | `outbox_lease`・`TooShort` |
 
 検査がある行（V）のうち、次の 3 行は負の試験を作れない。
 
@@ -59,12 +60,17 @@
 
 追記（`TASK-618` 2/8）: 欄 `ledger_mark_interval`（A13）の境界は 1 ms・1 分。
 
+追記（2026-12-28。#8153。上の文と表は書き換えない）: 欄 `outbound_timeout`（M8）の境界は 1 ms・30 秒。`outbox_lease` の下側は
+「`outbound_timeout` と 2 秒の長い方より長い（C17。ちょうども拒否）」になった（上の表の 1 ms は足す前。2 秒の側は利用者の答え。2026-12-28。仕様への記録は次の回）。
+
 ## 3. 一覧の行の分類
 
 試験は `crates/core/tests/config_item_list_scan.rs`。一覧の 91 行（表 A 12・表 B 63・表 C 16）を次の 1 つに割り当てる。
 割り当ての無い行・二重の割り当て・記録に無い ID は失敗する。記録の表を変えたら、この試験の表も直す。
 
 追記（2026-12-28。`TASK-618` 2/8 で A13 を足した後の数。上の文と下の表は足す前）: 一覧は 92 行（表 A 13・表 B 63・表 C 16）。V は 41、V の欄は 33（数値の欄と `delivered_code_alphabet`）。E 11・N 40 は変わらない。
+
+追記（2026-12-28。#8153。T14 と M8・C17 の後の数）: 一覧は 94 行（表 A 13・表 B 64・表 C 17）。V は 44、V の欄は 35。E は 11、N は 39。
 
 | 分類 | 件数 | 内容 |
 | --- | --- | --- |
@@ -128,6 +134,9 @@ T13 は、分岐点のコードでは N だった。取り込んだ `main` の `
 
 M8 の持ち主のうち `TASK-723` は閉じていて、`core` の `outbound_http` に打ち切り時間の設定の欄は無い。
 `TASK-401` は open。M8 をどの TASK が追うかは利用者の判断を待つ。
+
+追記（2026-12-28。#8153。上の表と文は書き換えない）: `TASK-401` の追記分（#8153）で欄と検査を足し、M8 は未検査の行から外れた（3 章の V）。
+値を実装へ渡して打ち切るのは組込み先で、本体の検査はそれを保証しない。
 
 ## 5. 公開の設定の型の走査
 
