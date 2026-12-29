@@ -1,6 +1,7 @@
-//! 割り込みの総当たり（TASK-325 3/8。OCL-56・AUDB-20）。
+//! 割り込みの総当たり（TASK-325。OCL-56・AUDB-20）。
 //! 操作 X を決まった回数 poll して止め、列 Y を最後まで実行してから X を終える。X が 1 つの原子的な
 //! 操作なら、同じ呼び出しを「X を Y のどこか 1 点で止めずに実行する」順で呼んだ結果のどれかと一致する。
+//! `Err` で返った呼び出しは、比べる側で「実行して返り値を捨てる」か「実行しない」のどちらでもよい。
 //! 比べる相手も同じ口なので、実装の内部は見ない。
 //!
 //! 列は 5 つの操作を 1〜3 個つないだ全部で、絞らない。解放は、直近に返った印を渡す（返った印が
@@ -9,13 +10,24 @@
 //! 同じ口どうしの比較では、止めなくても同じように誤る形が見えない。止めずに順に呼ぶ実行は、比べる側を
 //! 含めて全部、型の doc から書いた模型（`model.rs`）にも通す。
 //!
-//! 一部の欄や lock をプロセス内に持つ作りは、1 つの口だけでは見えない。毎回 `second_instance` の口を
-//! 用意し、順の実行は口の割り当てを変え、割り込みは列を元の口と別の口の両方で流し、最後は両方の口から
+//! 一部の欄や lock をプロセス内に持つ作りは、1 つの口だけでは見えない。毎回 2 つ目の口を
+//! 開き、順の実行は口の割り当てを変え、割り込みは列を元の口と別の口の両方で流し、最後は両方の口から
 //! 記録を読む。
 
-use super::super::*;
-use super::cases::{NOT_MARKED, NOT_STORED, Outcome, RecordProbe};
-use super::model::{Model, Record};
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+
+use fandhe_auth_client::refresh_coalesce::session_refresh::{
+    SendMark, SessionTokenStore, StoreRenewed, StoredRefresh,
+};
+
+use super::cases::{NOT_MARKED, NOT_STORED};
+use super::harness::{Cx, ENVIRONMENT, OTHER, Outcome, Port, Records, SLOW, Seen, poll_up_to};
+use super::model::Model;
+use super::{EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment};
+
+use KeySlot::First;
 
 /// X を割り込みの前に poll する回数の最大。これより前に X が終われば、そこで止める。
 const INTERLEAVE_POLLS: usize = 8;
@@ -24,6 +36,8 @@ const MAX_STEPS: usize = 3;
 const BLOCKED_AFTER: usize = 100;
 /// 印の番号を覚える欄。0・1 は準備、2〜4 は Y の各手順、5 は X。
 const SLOTS: usize = 6;
+/// 止めた呼び出しを終えるまでの poll の上限。
+const POLL_LIMIT: usize = 1_000;
 const X_SLOT: usize = 5;
 const BROKE_THE_MODEL: &str = "a sequential call did not match the contract model";
 
@@ -50,8 +64,8 @@ enum Start {
     Revoked,
 }
 
-/// 同じ記録を指す 2 つの口。0 が元の口、1 が `second_instance` の口。
-type Ports<'a, S> = [&'a S; 2];
+/// 同じ記録を指す 2 つの口。0 が元の口、1 が 2 つ目の口。
+type Ports<'a, E> = [&'a Port<'a, E>; 2];
 
 /// 割り込みの 1 組の結果。
 enum Ran {
@@ -75,7 +89,7 @@ pub(super) enum Call {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Res {
-    Current(u64),
+    Current(Option<u64>),
     Missing,
     Superseded,
     Unresolved,
@@ -93,54 +107,55 @@ enum Raw {
     NoMark,
 }
 
+/// 環境の操作の失敗は、結果に変えず不合格の理由にする（模型が戻り値を見ない手でも通さない）。
+type Sent = Result<Raw, &'static str>;
+
 type Placed = Option<(u64, SendMark)>;
 
 /// 止まっている側を待って終わらない呼び出し。
 struct Waiting<'a> {
     argument: Placed,
-    fut: Pin<Box<dyn Future<Output = Raw> + 'a>>,
+    fut: Pin<Box<dyn Future<Output = Sent> + 'a>>,
 }
 
-async fn send<S>(store: &S, base: u64, call: Call, released: Placed) -> Raw
-where
-    S: SessionTokenStore<u32> + RecordProbe,
-{
-    match call {
-        Call::Begin { observed } => {
-            Raw::Begin(store.begin_refresh(&KEY, base + observed).await.ok())
-        }
+async fn send<E: SessionTokenStoreEnvironment>(
+    port: &Port<'_, E>,
+    base: u64,
+    call: Call,
+    released: Placed,
+) -> Sent {
+    let (store, key) = (&port.store, port.key(First));
+    let env = port.records.cx.env;
+    let at = |observed: u64| base.saturating_add(observed);
+    Ok(match call {
+        Call::Begin { observed } => Raw::Begin(store.begin_refresh(key, at(observed)).await.ok()),
         Call::Store { observed, number } => {
-            let tokens = RenewedTokens::new(secret(number + ACCESS_OFFSET), secret(number));
-            Raw::Store(
-                store
-                    .store_renewed(&KEY, base + observed, &tokens)
-                    .await
-                    .ok(),
-            )
+            let tokens = port.values().renewed(number);
+            Raw::Store(store.store_renewed(key, at(observed), &tokens).await.ok())
         }
         Call::Release { .. } => match released {
-            Some((observed, mark)) => Raw::Done(
-                store
-                    .release_mark(&KEY, base + observed, mark)
-                    .await
-                    .is_ok(),
-            ),
+            Some((observed, mark)) => {
+                Raw::Done(store.release_mark(key, at(observed), mark).await.is_ok())
+            }
             None => Raw::NoMark,
         },
         Call::Revoke => {
-            store.revoke(KEY);
+            let revoked = env.revoke(store, key).await;
+            revoked.map_err(|EnvironmentFailed| ENVIRONMENT)?;
             Raw::Done(true)
         }
         Call::Login => {
-            store.login_again(KEY);
+            let tokens = port.values().renewed(OTHER);
+            let logged_in = env.login_again(store, key, &tokens).await;
+            logged_in.map_err(|EnvironmentFailed| ENVIRONMENT)?;
             Raw::Done(true)
         }
-    }
+    })
 }
 
 /// 1 回の実行で見たもの。
 #[derive(Default)]
-struct Seen {
+struct RunObservations {
     base: u64,
     slots: [Placed; SLOTS],
     numbers: Vec<SendMark>,
@@ -151,11 +166,12 @@ struct Seen {
     broke: bool,
 }
 
-impl Seen {
-    fn generation<S: SessionLock<u32>>(&self, store: &S) -> Result<u64, &'static str> {
-        block_on(store.generation(&KEY))
-            .map(|now| now - self.base)
-            .map_err(|_| "generation failed")
+impl RunObservations {
+    fn generation<E: SessionTokenStoreEnvironment>(
+        &self,
+        port: &Port<'_, E>,
+    ) -> Result<u64, &'static str> {
+        port.since(port.generation(First)?, self.base)
     }
 
     fn argument(&self, call: Call) -> Placed {
@@ -165,7 +181,14 @@ impl Seen {
         }
     }
 
-    fn absorb(&mut self, call: Call, argument: Placed, slot: usize, raw: Raw) -> Res {
+    fn absorb<E: SessionTokenStoreEnvironment>(
+        &mut self,
+        port: &Port<'_, E>,
+        call: Call,
+        argument: Placed,
+        slot: usize,
+        raw: Raw,
+    ) -> Res {
         match raw {
             Raw::Begin(Some(StoredRefresh::Current { refresh, mark })) => {
                 self.reused |= self.numbers.contains(&mark);
@@ -173,7 +196,7 @@ impl Seen {
                 if let Call::Begin { observed } = call {
                     self.slots[slot] = Some((observed, mark));
                 }
-                Res::Current(RefreshId::from_secret(&refresh).number())
+                Res::Current(port.values().number(&refresh))
             }
             Raw::Begin(Some(StoredRefresh::Missing)) => Res::Missing,
             Raw::Begin(Some(StoredRefresh::Superseded)) => Res::Superseded,
@@ -189,28 +212,33 @@ impl Seen {
         }
     }
 
-    fn apply<S>(&mut self, ports: Ports<S>, port: usize, call: Call, slot: usize) -> Res
-    where
-        S: SessionTokenStore<u32> + RecordProbe,
-    {
-        let argument = self.argument(call);
-        let raw = block_on(send(ports[port], self.base, call, argument));
-        self.record(ports, port, call, argument, slot, raw)
-    }
-
-    /// 割り込む側の呼び出し。止まっている側を待って終わらなければ、待っている呼び出しを返す。
-    fn apply_overtaking<'a, S>(
+    fn apply<E: SessionTokenStoreEnvironment>(
         &mut self,
-        ports: Ports<'a, S>,
+        ports: Ports<'_, E>,
         port: usize,
         call: Call,
         slot: usize,
-    ) -> Result<Res, Waiting<'a>>
-    where
-        S: SessionTokenStore<u32> + RecordProbe,
-    {
+    ) -> Result<Res, &'static str> {
         let argument = self.argument(call);
-        let mut fut: Pin<Box<dyn Future<Output = Raw> + 'a>> =
+        let at = ports[port];
+        // 上限を超えた呼び出しは不合格にする。模型は解放などの戻り値を見ないので、結果に変えない。
+        let raw = at
+            .drive()
+            .run(send(at, self.base, call, argument), 1)
+            .ok_or(SLOW)??;
+        Ok(self.record(ports, port, call, argument, slot, raw))
+    }
+
+    /// 割り込む側の呼び出し。止まっている側を待って終わらなければ、待っている呼び出しを返す。
+    fn apply_overtaking<'a, E: SessionTokenStoreEnvironment>(
+        &mut self,
+        ports: Ports<'a, E>,
+        port: usize,
+        call: Call,
+        slot: usize,
+    ) -> Result<Result<Res, Waiting<'a>>, &'static str> {
+        let argument = self.argument(call);
+        let mut fut: Pin<Box<dyn Future<Output = Sent> + 'a>> =
             Box::pin(send(ports[port], self.base, call, argument));
         let mut cx = Context::from_waker(Waker::noop());
         let raw = (0..BLOCKED_AFTER).find_map(|_| match fut.as_mut().poll(&mut cx) {
@@ -218,75 +246,64 @@ impl Seen {
             Poll::Pending => None,
         });
         match raw {
-            Some(raw) => Ok(self.record(ports, port, call, argument, slot, raw)),
-            None => Err(Waiting { argument, fut }),
+            Some(raw) => Ok(Ok(self.record(ports, port, call, argument, slot, raw?))),
+            None => Ok(Err(Waiting { argument, fut })),
         }
     }
 
     /// 結果を取り込み、模型があれば照らす。記録は元の口から読み、呼んだ口の世代の読み取りも比べる。
-    fn record<S>(
+    fn record<E: SessionTokenStoreEnvironment>(
         &mut self,
-        ports: Ports<S>,
+        ports: Ports<'_, E>,
         port: usize,
         call: Call,
         argument: Placed,
         slot: usize,
         raw: Raw,
-    ) -> Res
-    where
-        S: SessionTokenStore<u32> + RecordProbe,
-    {
+    ) -> Res {
         let numbers = self.numbers.len();
-        let result = self.absorb(call, argument, slot, raw);
+        let result = self.absorb(ports[port], call, argument, slot, raw);
         let base = self.base;
         let read = self.generation(ports[port]);
         if let Some(model) = &mut self.model {
-            let (generation, refresh, present) = ports[0].snapshot(KEY);
             let placed = self.numbers.get(numbers).copied();
-            let after = Record {
-                generation: generation - base,
-                refresh,
-                present,
+            let after = since_base(ports[0], base);
+            self.broke |= match after {
+                Ok(after) => {
+                    read != Ok(after.generation)
+                        || !model.accepts(call, argument, &result, placed, after)
+                }
+                Err(_) => true,
             };
-            self.broke |= read != Ok(after.generation)
-                || !model.accepts(call, argument, &result, placed, after);
         }
         result
     }
 
     /// 始まりの状態を `port` の呼び出しで作る。
-    fn prepare<S>(
-        ports: Ports<S>,
+    fn prepare<E: SessionTokenStoreEnvironment>(
+        ports: Ports<'_, E>,
         port: usize,
         start: Start,
         checked: bool,
-    ) -> Result<Seen, &'static str>
-    where
-        S: SessionTokenStore<u32> + RecordProbe,
-    {
-        let mut seen = Seen {
-            base: block_on(ports[0].generation(&KEY)).map_err(|_| "generation failed")?,
-            ..Seen::default()
+    ) -> Result<RunObservations, &'static str> {
+        let mut seen = RunObservations {
+            base: ports[0].generation(First)?,
+            ..RunObservations::default()
         };
         if checked {
-            let (_, refresh, present) = ports[0].snapshot(KEY);
-            seen.model = Some(Model::new(Record {
-                generation: 0,
-                refresh,
-                present,
-            }));
+            seen.model = Some(Model::new(since_base(ports[0], seen.base)?));
         }
         if matches!(start, Start::Unmarked) {
             return Ok(seen);
         }
-        seen.apply(ports, port, Call::Begin { observed: 0 }, 0);
+        seen.apply(ports, port, Call::Begin { observed: 0 }, 0)?;
         if seen.slots[0].is_none() {
             return Err(NOT_MARKED);
         }
         let mut again = None;
         match start {
             Start::OldNumber => {
-                seen.apply(ports, port, Call::Release { slot: Some(0) }, 0);
+                seen.apply(ports, port, Call::Release { slot: Some(0) }, 0)?;
                 again = Some(0);
             }
             Start::OldGeneration => {
@@ -294,18 +311,18 @@ impl Seen {
                     observed: 0,
                     number: 50,
                 };
-                if seen.apply(ports, port, call, 0) != Res::Stored {
+                if seen.apply(ports, port, call, 0)? != Res::Stored {
                     return Err(NOT_STORED);
                 }
                 again = Some(seen.generation(ports[port])?);
             }
             Start::Revoked => {
-                seen.apply(ports, port, Call::Revoke, 0);
+                seen.apply(ports, port, Call::Revoke, 0)?;
             }
             Start::Unmarked | Start::Marked => {}
         }
         if let Some(observed) = again {
-            seen.apply(ports, port, Call::Begin { observed }, 1);
+            seen.apply(ports, port, Call::Begin { observed }, 1)?;
             if seen.slots[1].is_none() {
                 return Err(NOT_MARKED);
             }
@@ -319,33 +336,41 @@ impl Seen {
 struct History {
     x: Option<Res>,
     y: Vec<Res>,
-    /// 世代（始まりとの差）・refresh の番号・記録の有無。
-    record: (u64, u64, bool),
+    /// 世代は始まりとの差。
+    record: Seen,
     marked: bool,
 }
 
+/// `First` の記録を読み、世代を始まりとの差にする。
+fn since_base<E: SessionTokenStoreEnvironment>(
+    port: &Port<'_, E>,
+    base: u64,
+) -> Result<Seen, &'static str> {
+    let seen = port.snapshot(First)?;
+    Ok(Seen {
+        generation: port.since(seen.generation, base)?,
+        ..seen
+    })
+}
+
 /// 両方の口から記録を読み、済んだ解放をもう一度呼んでも今の印が残ることを見る。
-fn observe<S>(
-    ports: Ports<S>,
-    seen: &mut Seen,
+fn observe<E: SessionTokenStoreEnvironment>(
+    ports: Ports<'_, E>,
+    seen: &mut RunObservations,
     x: Option<Res>,
     y: Vec<Res>,
-) -> Result<(History, bool), &'static str>
-where
-    S: SessionTokenStore<u32> + RecordProbe,
-{
-    let (generation, refresh, present) = ports[0].snapshot(KEY);
-    let begin = |seen: &mut Seen, port: usize| {
+) -> Result<(History, bool), &'static str> {
+    let record = since_base(ports[0], seen.base)?;
+    let begin = |seen: &mut RunObservations, port: usize| {
         let observed = seen.generation(ports[port])?;
-        Ok::<_, &str>(seen.apply(ports, port, Call::Begin { observed }, X_SLOT))
+        seen.apply(ports, port, Call::Begin { observed }, X_SLOT)
     };
     // 印が無ければ、最初の開始が置く。どちらでも、この後は今の印がある。
     let marked = begin(seen, 0)? == Res::Unresolved;
     begin(seen, 1)?;
     for (observed, mark) in seen.released.clone() {
         for port in ports {
-            block_on(port.release_mark(&KEY, seen.base + observed, mark))
-                .map_err(|_| "release failed")?;
+            port.stale_release(First, seen.base.saturating_add(observed), mark)?;
         }
     }
     let after = begin(seen, 0)?;
@@ -353,36 +378,101 @@ where
     let history = History {
         x,
         y,
-        record: (generation - seen.base, refresh, present),
+        record,
         marked,
     };
-    Ok((history, !present || after == Res::Unresolved))
+    Ok((history, !record.present || after == Res::Unresolved))
 }
 
-/// X を元の口で `point` 番目の手順の直前（`point` が列の長さなら後）に、止めずに実行する。
-/// 列は `port` の口で呼ぶ。
-fn in_one_step<S>(
-    store: &S,
+/// `Err` で返った呼び出しを、1 点の実行でどう置くか。`Err` は効きが残ることも残らないこともある。
+#[derive(Clone, Copy)]
+enum Erred {
+    /// 実行するが、返った印を呼び出し側は持たない。
+    Applied,
+    /// 実行しない。
+    Skipped,
+}
+
+impl RunObservations {
+    /// `erred` があれば、その置き方で呼んで、結果を `Err` にする。
+    fn apply_as<E: SessionTokenStoreEnvironment>(
+        &mut self,
+        ports: Ports<'_, E>,
+        port: usize,
+        call: Call,
+        slot: usize,
+        erred: Option<Erred>,
+    ) -> Result<Res, &'static str> {
+        let Some(erred) = erred else {
+            return self.apply(ports, port, call, slot);
+        };
+        if matches!(erred, Erred::Applied) {
+            let (held, released) = (self.slots[slot], self.released.len());
+            self.apply(ports, port, call, slot)?;
+            self.slots[slot] = held;
+            self.released.truncate(released);
+        }
+        Ok(Res::Failed)
+    }
+}
+
+/// `history` が `Err` を含むときは、各 `Err` の置き方の全部を試し、どれかと一致するかを返す。
+fn matches_one_step<E: SessionTokenStoreEnvironment>(
+    root: &Cx<'_, E>,
     start: Start,
     x: Call,
     y: &[Call],
     point: usize,
     port: usize,
-) -> Result<History, &'static str>
-where
-    S: SessionTokenStore<u32> + RecordProbe,
-{
-    let other = store.second_instance();
-    let ports = [store, &other];
-    let mut seen = Seen::prepare(ports, 0, start, true)?;
+    history: &History,
+) -> Result<bool, &'static str> {
+    let results = history.x.iter().chain(&history.y);
+    let erred: Vec<usize> = results
+        .enumerate()
+        .filter_map(|(at, result)| (*result == Res::Failed).then_some(at))
+        .collect();
+    for choice in 0..1_u32 << erred.len() {
+        // 0 が X、1 からが Y の手順。
+        let placed: Vec<_> = (0..=y.len())
+            .map(|at| {
+                let bit = erred.iter().position(|&e| e == at)?;
+                Some(if choice & (1 << bit) == 0 {
+                    Erred::Applied
+                } else {
+                    Erred::Skipped
+                })
+            })
+            .collect();
+        if in_one_step(&root.fresh()?, start, x, y, point, port, &placed)? == *history {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// X を元の口で `point` 番目の手順の直前（`point` が列の長さなら後）に、止めずに実行する。
+/// 列は `port` の口で呼ぶ。
+fn in_one_step<E: SessionTokenStoreEnvironment>(
+    records: &Records<'_, E>,
+    start: Start,
+    x: Call,
+    y: &[Call],
+    point: usize,
+    port: usize,
+    erred: &[Option<Erred>],
+) -> Result<History, &'static str> {
+    let store = records.open()?;
+    let other = records.open()?;
+    let ports = [&store, &other];
+    let mut seen = RunObservations::prepare(ports, 0, start, true)?;
     let mut x_result = None;
     let mut results = Vec::with_capacity(y.len());
     for step in 0..=y.len() {
         if step == point {
-            x_result = Some(seen.apply(ports, 0, x, X_SLOT));
+            x_result = Some(seen.apply_as(ports, 0, x, X_SLOT, erred[0])?);
         }
         if let Some(&call) = y.get(step) {
-            results.push(seen.apply(ports, port, call, 2 + step));
+            results.push(seen.apply_as(ports, port, call, 2 + step, erred[1 + step])?);
         }
     }
     let (history, _) = observe(ports, &mut seen, x_result, results)?;
@@ -393,21 +483,19 @@ where
 }
 
 /// X を元の口で `polls` 回 poll して止め、`ops` を `port` の口で挟む。
-fn one_interleaving<S>(
-    root: &S,
+fn one_interleaving<E: SessionTokenStoreEnvironment>(
+    root: &Cx<'_, E>,
     start: Start,
     x: Op,
     polls: usize,
     ops: &[Op],
     port: usize,
-) -> Result<Ran, &'static str>
-where
-    S: SessionTokenStore<u32> + RecordProbe,
-{
-    let store = root.fresh();
-    let other = store.second_instance();
+) -> Result<Ran, &'static str> {
+    let records = root.fresh()?;
+    let store = records.open()?;
+    let other = records.open()?;
     let ports = [&store, &other];
-    let mut seen = Seen::prepare(ports, 0, start, false)?;
+    let mut seen = RunObservations::prepare(ports, 0, start, false)?;
     let x = seen.x_call(&store, start, x)?;
     let argument = seen.argument(x);
     let mut paused = std::pin::pin!(send(&store, seen.base, x, argument));
@@ -424,16 +512,16 @@ where
         let call = seen.y_call(ports[port], *op, step)?;
         calls.push(call);
         if x_result.is_some() {
-            results.push(seen.apply(ports, port, call, 2 + step));
+            results.push(seen.apply(ports, port, call, 2 + step)?);
             continue;
         }
-        match seen.apply_overtaking(ports, port, call, 2 + step) {
+        match seen.apply_overtaking(ports, port, call, 2 + step)? {
             Ok(result) => results.push(result),
             Err(waiting) => {
-                let raw = block_on(paused.as_mut());
-                x_result = Some(seen.absorb(x, argument, X_SLOT, raw));
+                let raw = poll_up_to(paused.as_mut(), POLL_LIMIT).ok_or(SLOW)??;
+                x_result = Some(seen.absorb(&store, x, argument, X_SLOT, raw));
                 waited = Some(step);
-                let raw = block_on(waiting.fut);
+                let raw = poll_up_to(std::pin::pin!(waiting.fut), POLL_LIMIT).ok_or(SLOW)??;
                 results.push(seen.record(ports, port, call, waiting.argument, 2 + step, raw));
             }
         }
@@ -441,8 +529,8 @@ where
     let x_result = match x_result {
         Some(result) => result,
         None => {
-            let raw = block_on(paused);
-            seen.absorb(x, argument, X_SLOT, raw)
+            let raw = poll_up_to(paused, POLL_LIMIT).ok_or(SLOW)??;
+            seen.absorb(&store, x, argument, X_SLOT, raw)
         }
     };
     let (history, kept) = observe(ports, &mut seen, Some(x_result), results)?;
@@ -453,7 +541,7 @@ where
         return Err("a repeated release cleared the current mark");
     }
     for point in 0..=waited.map_or(calls.len(), |step| step + 1) {
-        if in_one_step(&root.fresh(), start, x, &calls, point, port)? == history {
+        if matches_one_step(root, start, x, &calls, point, port, &history)? {
             return Ok(waited.map_or(Ran::Checked, |_| Ran::Waited));
         }
     }
@@ -470,19 +558,17 @@ enum Step {
 }
 
 /// 順に呼んだ結果を模型に通す。`setup` は始まりの状態を作る口、各手はそれぞれの口で呼ぶ。
-fn one_sequence<S>(
-    root: &S,
+fn one_sequence<E: SessionTokenStoreEnvironment>(
+    root: &Cx<'_, E>,
     start: Start,
     setup: usize,
     steps: &[(Step, usize)],
-) -> Result<(), &'static str>
-where
-    S: SessionTokenStore<u32> + RecordProbe,
-{
-    let store = root.fresh();
-    let other = store.second_instance();
+) -> Result<(), &'static str> {
+    let records = root.fresh()?;
+    let store = records.open()?;
+    let other = records.open()?;
     let ports = [&store, &other];
-    let mut seen = Seen::prepare(ports, setup, start, true)?;
+    let mut seen = RunObservations::prepare(ports, setup, start, true)?;
     let fixed = steps.iter().find_map(|&(step, port)| match step {
         Step::Fixed(op) => Some(seen.x_call(ports[port], start, op)),
         Step::Now(_) => None,
@@ -497,7 +583,7 @@ where
                 (seen.y_call(ports[port], op, now)?, 1 + now)
             }
         };
-        seen.apply(ports, port, call, slot);
+        seen.apply(ports, port, call, slot)?;
     }
     observe(ports, &mut seen, None, Vec::new())?;
     if seen.broke {
@@ -522,11 +608,11 @@ fn placed_at(
         .collect()
 }
 
-impl Seen {
+impl RunObservations {
     /// 始まりの記録で決まる X の引数。
-    fn x_call<S: SessionLock<u32>>(
+    fn x_call<E: SessionTokenStoreEnvironment>(
         &self,
-        store: &S,
+        store: &Port<'_, E>,
         start: Start,
         x: Op,
     ) -> Result<Call, &'static str> {
@@ -545,9 +631,9 @@ impl Seen {
     }
 
     /// Y の手順の引数は、呼ぶ直前に決める。
-    fn y_call<S: SessionLock<u32>>(
+    fn y_call<E: SessionTokenStoreEnvironment>(
         &self,
-        store: &S,
+        store: &Port<'_, E>,
         op: Op,
         step: usize,
     ) -> Result<Call, &'static str> {
@@ -605,15 +691,12 @@ pub(super) struct Runs {
     pub(super) waited: usize,
 }
 
-fn every_interleaving<S>(
-    root: &S,
+fn every_interleaving<E: SessionTokenStoreEnvironment>(
+    root: &Cx<'_, E>,
     x: Op,
     starts: &[Start],
     steps: usize,
-) -> Result<Runs, &'static str>
-where
-    S: SessionTokenStore<u32> + RecordProbe,
-{
+) -> Result<Runs, &'static str> {
     let all = sequences(steps);
     let mut runs = Runs::default();
     for port in [0, 1] {
@@ -625,9 +708,9 @@ where
                         Ok(Ran::Waited) => runs.waited += 1,
                         Ok(Ran::Finished) => break,
                         Err(reason) => {
-                            eprintln!(
-                                "first failure: {x:?} from {start:?}, {polls} polls, {ops:?} on {port}"
-                            );
+                            report_first(format_args!(
+                                "{x:?} from {start:?}, {polls} polls, {ops:?} on {port}"
+                            ));
                             return Err(reason);
                         }
                     }
@@ -638,28 +721,29 @@ where
     Ok(runs)
 }
 
-fn checked<S>(
-    root: &S,
+/// 落ちた組の手順を標準エラーに出す（操作の名前と順だけで、値を含まない）。
+fn report_first(at: std::fmt::Arguments<'_>) {
+    eprintln!("first failure: {at}");
+}
+
+fn checked<E: SessionTokenStoreEnvironment>(
+    root: &Cx<'_, E>,
     runs: &mut usize,
     start: Start,
     setup: usize,
     steps: &[(Step, usize)],
-) -> Result<(), &'static str>
-where
-    S: SessionTokenStore<u32> + RecordProbe,
-{
+) -> Result<(), &'static str> {
     one_sequence(root, start, setup, steps).inspect_err(|_| {
-        eprintln!("first failure: from {start:?}, setup on {setup}, {steps:?}");
+        report_first(format_args!("from {start:?}, setup on {setup}, {steps:?}"));
     })?;
     *runs += 1;
     Ok(())
 }
 
 /// 元の口だけで順に呼ぶ実行の全部（止める操作 × 始まりの状態 × 列 × X を置く位置）。流した数を返す。
-pub(super) fn every_sequence<S>(root: &S) -> Result<usize, &'static str>
-where
-    S: SessionTokenStore<u32> + RecordProbe,
-{
+pub(super) fn every_sequence<E: SessionTokenStoreEnvironment>(
+    root: &Cx<'_, E>,
+) -> Result<usize, &'static str> {
     let all = sequences(MAX_STEPS);
     let mut runs = 0;
     for (x, starts) in paused_operations() {
@@ -681,10 +765,9 @@ where
 ///   2 手以下で両方、3 手は元の口（実行時間のため）。
 /// - 始まりで引数を決めた操作（古い世代・古い番号）は、列が 1 手なら口の割り当ての全部、2 手なら
 ///   「その操作だけ別の口」「交互」「始まりだけ別の口」で流す。
-pub(super) fn every_sequence_across_instances<S>(root: &S) -> Result<usize, &'static str>
-where
-    S: SessionTokenStore<u32> + RecordProbe,
-{
+pub(super) fn every_sequence_across_instances<E: SessionTokenStoreEnvironment>(
+    root: &Cx<'_, E>,
+) -> Result<usize, &'static str> {
     use Start::{Marked, OldGeneration, OldNumber, Revoked, Unmarked};
     let mut runs = 0;
     let symbols: Vec<(Op, usize)> = OPS.iter().flat_map(|&op| [(op, 0), (op, 1)]).collect();
@@ -734,19 +817,20 @@ where
     Ok(runs)
 }
 
-fn paused<S>(root: &S, index: usize, steps: usize) -> Result<Runs, &'static str>
-where
-    S: SessionTokenStore<u32> + RecordProbe,
-{
+fn paused<E: SessionTokenStoreEnvironment>(
+    root: &Cx<'_, E>,
+    index: usize,
+    steps: usize,
+) -> Result<Runs, &'static str> {
     let (x, starts) = paused_operations()[index];
     every_interleaving(root, x, starts, steps)
 }
 
 /// 3 つの操作の総当たりで比べた組の数。
-pub(super) fn every_paused_run<S>(root: &S) -> Result<Runs, &'static str>
-where
-    S: SessionTokenStore<u32> + RecordProbe,
-{
+#[cfg(test)]
+pub(super) fn every_paused_run<E: SessionTokenStoreEnvironment>(
+    root: &Cx<'_, E>,
+) -> Result<Runs, &'static str> {
     (0..3).try_fold(Runs::default(), |sum, index| {
         let runs = paused(root, index, MAX_STEPS)?;
         Ok(Runs {
@@ -757,44 +841,39 @@ where
 }
 
 /// 止めた解放の総当たりを、列の長さを `steps` までにして流す。
-pub(super) fn paused_release_up_to<S>(root: &S, steps: usize) -> Outcome
-where
-    S: SessionTokenStore<u32> + RecordProbe,
-{
-    paused(root, 2, steps).map(drop)
+pub(super) fn paused_release_up_to<E: SessionTokenStoreEnvironment>(
+    root: &Cx<'_, E>,
+    steps: usize,
+) -> Outcome {
+    Ok(paused(root, 2, steps).map(drop)?)
 }
 
-pub(super) fn calls_across_instances_match_the_model<S>(store: &S) -> Outcome
-where
-    S: SessionTokenStore<u32> + RecordProbe,
-{
-    every_sequence_across_instances(store).map(drop)
+pub(super) fn calls_across_instances_match_the_model<E: SessionTokenStoreEnvironment>(
+    cx: &Cx<'_, E>,
+) -> Outcome {
+    Ok(every_sequence_across_instances(cx).map(drop)?)
 }
 
-pub(super) fn sequential_calls_match_the_model<S>(store: &S) -> Outcome
-where
-    S: SessionTokenStore<u32> + RecordProbe,
-{
-    every_sequence(store).map(drop)
+pub(super) fn sequential_calls_match_the_model<E: SessionTokenStoreEnvironment>(
+    cx: &Cx<'_, E>,
+) -> Outcome {
+    Ok(every_sequence(cx).map(drop)?)
 }
 
-pub(super) fn a_paused_begin_is_one_step<S>(store: &S) -> Outcome
-where
-    S: SessionTokenStore<u32> + RecordProbe,
-{
-    paused(store, 0, MAX_STEPS).map(drop)
+pub(super) fn a_paused_begin_is_one_step<E: SessionTokenStoreEnvironment>(
+    cx: &Cx<'_, E>,
+) -> Outcome {
+    Ok(paused(cx, 0, MAX_STEPS).map(drop)?)
 }
 
-pub(super) fn a_paused_store_is_one_step<S>(store: &S) -> Outcome
-where
-    S: SessionTokenStore<u32> + RecordProbe,
-{
-    paused(store, 1, MAX_STEPS).map(drop)
+pub(super) fn a_paused_store_is_one_step<E: SessionTokenStoreEnvironment>(
+    cx: &Cx<'_, E>,
+) -> Outcome {
+    Ok(paused(cx, 1, MAX_STEPS).map(drop)?)
 }
 
-pub(super) fn a_paused_release_is_one_step<S>(store: &S) -> Outcome
-where
-    S: SessionTokenStore<u32> + RecordProbe,
-{
-    paused_release_up_to(store, MAX_STEPS)
+pub(super) fn a_paused_release_is_one_step<E: SessionTokenStoreEnvironment>(
+    cx: &Cx<'_, E>,
+) -> Outcome {
+    paused_release_up_to(cx, MAX_STEPS)
 }

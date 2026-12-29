@@ -60,14 +60,9 @@ struct Seeded {
 async fn seed(pool: &PgPool) -> Seeded {
     let session = SessionId::new(rand_secret()).expect("session");
     PgSessionStore::new(pool.clone())
-        .seed_session(&session, 100, 90, 10_000)
+        .seed_standard_session(&session, 100, 90, 10_000)
         .await
         .expect("seed session");
-    // 回転は通常のスコープのセッションだけで成立する（LIFE-29）。
-    sqlx::query("UPDATE auth_sessions SET scope = 'standard'")
-        .execute(pool)
-        .await
-        .expect("scope");
     let grant = test_grant(AuthCodeGrantId::new(vec![1; 16]).expect("grant id"), 1).expect("grant");
     // `AuthCodeValue` は写せないので、発行に渡す分と交換に使う分を同じ値から作る。
     let raw = rand_secret();

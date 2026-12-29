@@ -5,6 +5,7 @@
 
 use std::fmt;
 use std::future::Future;
+use std::ops::Deref;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
@@ -15,7 +16,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_core::ports::Rng;
 use fandhe_auth_secret::SecretString;
 
-use crate::host::MinimalHost;
+use crate::host::{AcceptedFlow, MinimalHost};
 
 /// 試験用のセッションの寿命（要件の値ではない）。
 const LIFETIME_MS: i64 = 86_400_000;
@@ -73,62 +74,86 @@ fn poll_once<T>(f: impl Future<Output = T>) -> Option<T> {
 }
 
 impl MinimalHost {
-    /// セッションを 1 件保存し、それを指す値を返す。値はポートの乱数から作る。
+    /// 受け付けてから、セッションを 1 件保存し、それを指す値を返す。値はポートの乱数から作る。
     ///
     /// # Errors
-    /// 起動前・停止後は `NotAccepting`、乱数の失敗は `Rng`、保存できなければ `Store`。
+    /// 起動前・停止の開始後は `NotAccepting`、乱数の失敗は `Rng`、保存できなければ `Store`。
     pub fn prepare_session_call(&self) -> Result<SessionCall, SessionCallError> {
-        let host = self.accept().map_err(|_| SessionCallError::NotAccepting)?;
-        let ports = host.ports();
-        let mut bytes = [0; 32];
-        let mut lineage = [0; 16];
-        ports
-            .rng()
-            .fill(&mut bytes)
-            .and_then(|()| ports.rng().fill(&mut lineage))
-            .map_err(|_| SessionCallError::Rng)?;
-        let value: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        let mut hash = [0; 32];
-        hash.copy_from_slice(
-            ring::digest::digest(&ring::digest::SHA256, value.as_bytes()).as_ref(),
-        );
-        let presented =
-            PresentedSession::new(SecretString::new(value)).ok_or(SessionCallError::Store)?;
-
-        let now_ms = ports.clock().now_ms();
-        let record = SessionRecord::at_login(
-            SessionLineageId::new(lineage.to_vec()).ok_or(SessionCallError::Store)?,
-            PrincipalId::new(vec![1]).ok_or(SessionCallError::Store)?,
-            SessionValueHash::new(hash),
-            now_ms,
-            now_ms
-                .checked_add(LIFETIME_MS)
-                .ok_or(SessionCallError::Store)?,
-            // 検査を通ったその時点の設定の値を行へ書く（`SESS-19`・`SESS-24`）。
-            host.config().config().session_idle_timeout(),
-            // 行を作る直前に時計の口から取り直す（作成時刻を使い回さない）。
-            ports.clock().now_ms(),
-        )
-        .map_err(|_| SessionCallError::Store)?;
-        poll_once(
-            host.store()
-                .insert_session(Recorded::new(record, ChangeKind::Issuance)),
-        )
-        .and_then(Result::ok)
-        .ok_or(SessionCallError::Store)?;
-        Ok(SessionCall(presented))
+        let flow = self.accept().map_err(|_| SessionCallError::NotAccepting)?;
+        flow.prepare_session_call()
     }
 
-    /// `call` のセッションを保存先に問い合わせる。時刻は固定の時計の値。
+    /// 受け付けてから、`call` のセッションを保存先に問い合わせる。時刻は渡された時計の値。
     pub fn authenticate_session_call(&self, call: &SessionCall) -> SessionCallOutcome {
-        let Ok(host) = self.accept() else {
-            return SessionCallOutcome::Unavailable;
-        };
-        let now_ms = host.ports().clock().now_ms();
-        match poll_once(host.store().authenticate_session(&call.0, now_ms)) {
-            Some(Ok(Some(_))) => SessionCallOutcome::Authenticated,
-            Some(Ok(None)) => SessionCallOutcome::NotAuthenticated,
-            Some(Err(_)) | None => SessionCallOutcome::Unavailable,
+        match self.accept() {
+            Ok(flow) => flow.authenticate_session_call(call),
+            Err(_) => SessionCallOutcome::Unavailable,
         }
+    }
+}
+
+/// 受け直さない口。停止の開始後も、受け付け済みの流れは続けられる。
+impl<H: Deref<Target = MinimalHost>> AcceptedFlow<H> {
+    /// [`MinimalHost::prepare_session_call`] の、受付済みの版。
+    ///
+    /// # Errors
+    /// 乱数の失敗は `Rng`、保存できなければ `Store`。
+    pub fn prepare_session_call(&self) -> Result<SessionCall, SessionCallError> {
+        prepare(&self.host)
+    }
+
+    /// [`MinimalHost::authenticate_session_call`] の、受付済みの版。
+    pub fn authenticate_session_call(&self, call: &SessionCall) -> SessionCallOutcome {
+        authenticate(&self.host, call)
+    }
+}
+
+/// 呼び出し元が受付の値を持っていること。
+fn prepare(host: &MinimalHost) -> Result<SessionCall, SessionCallError> {
+    let ports = host.ports();
+    let mut bytes = [0; 32];
+    let mut lineage = [0; 16];
+    ports
+        .rng()
+        .fill(&mut bytes)
+        .and_then(|()| ports.rng().fill(&mut lineage))
+        .map_err(|_| SessionCallError::Rng)?;
+    let value: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let mut hash = [0; 32];
+    hash.copy_from_slice(ring::digest::digest(&ring::digest::SHA256, value.as_bytes()).as_ref());
+    let presented =
+        PresentedSession::new(SecretString::new(value)).ok_or(SessionCallError::Store)?;
+
+    let now_ms = ports.clock().now();
+    let record = SessionRecord::at_login(
+        SessionLineageId::new(lineage.to_vec()).ok_or(SessionCallError::Store)?,
+        PrincipalId::new(vec![1]).ok_or(SessionCallError::Store)?,
+        SessionValueHash::new(hash),
+        now_ms,
+        now_ms
+            .checked_add(LIFETIME_MS)
+            .ok_or(SessionCallError::Store)?,
+        // 検査を通ったその時点の設定の値を行へ書く（`SESS-19`・`SESS-24`）。
+        host.config().config().session_idle_timeout(),
+        // 行を作る直前に時計の口から取り直す（作成時刻を使い回さない）。
+        ports.clock().now(),
+    )
+    .map_err(|_| SessionCallError::Store)?;
+    poll_once(
+        host.store()
+            .insert_session(Recorded::new(record, ChangeKind::Issuance)),
+    )
+    .and_then(Result::ok)
+    .ok_or(SessionCallError::Store)?;
+    Ok(SessionCall(presented))
+}
+
+/// 呼び出し元が受付の値を持っていること。
+fn authenticate(host: &MinimalHost, call: &SessionCall) -> SessionCallOutcome {
+    let now_ms = host.ports().clock().now();
+    match poll_once(host.store().authenticate_session(&call.0, now_ms)) {
+        Some(Ok(Some(_))) => SessionCallOutcome::Authenticated,
+        Some(Ok(None)) => SessionCallOutcome::NotAuthenticated,
+        Some(Err(_)) | None => SessionCallOutcome::Unavailable,
     }
 }

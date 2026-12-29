@@ -260,7 +260,7 @@ async fn exchange_matches_the_stored_grant_and_consumes_on_mismatch() {
     let issue = async |tag: u8| {
         let sess = rand_secret();
         sessions
-            .seed_session(
+            .seed_standard_session(
                 &SessionId::new(sess.clone()).expect("session"),
                 100,
                 90,
@@ -371,7 +371,7 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
     let seed = async |exp: i64| {
         let s = rand_secret();
         sessions
-            .seed_session(&SessionId::new(s.clone()).expect("session"), 100, 90, exp)
+            .seed_standard_session(&SessionId::new(s.clone()).expect("session"), 100, 90, exp)
             .await
             .expect("seed");
         s
@@ -668,7 +668,7 @@ async fn exchange_writes_its_change_records_in_the_same_operation() {
     let sessions = PgSessionStore::new(pool.clone());
     let sess = rand_secret();
     sessions
-        .seed_session(
+        .seed_standard_session(
             &SessionId::new(sess.clone()).expect("session"),
             100,
             90,

@@ -1,10 +1,18 @@
-//! 有効な記録か失効した記録の、片方でだけ誤る模擬（TASK-325 3/8）。正しい操作の後で、記録の 1 つの欄か
+//! 有効な記録か失効した記録の、片方でだけ誤る模擬（TASK-325）。正しい操作の後で、記録の 1 つの欄か
 //! 戻り値を壊す。操作・枝・壊し方の組を機械的に全部作る。
 
-use super::super::*;
-use super::cases::RecordProbe;
-use super::subject::{Guard, Subject};
-use crate::shared::Peek;
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use fandhe_auth_client::refresh_coalesce::session_refresh::{
+    RenewedTokens, SendMark, SessionTokenStore, StoreRenewed, StoredRefresh,
+};
+use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
+
+use super::Probe;
+use super::record::{MockError, Peek, RefreshId};
+use super::subject::{FaultGuard, Subject};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Target {
@@ -20,7 +28,10 @@ pub(super) enum Wrong {
     KeepGeneration,
     ExtraGeneration,
     KeepRefresh,
+    /// 合成値の表にある、別の refresh。
     OtherRefresh,
+    /// 表に無い値（ケースが書いていない refresh）。
+    UnknownRefresh,
     KeepMark,
     FlipMark,
     KeepPresence,
@@ -37,11 +48,12 @@ pub(super) const TARGETS: [Target; 5] = [
     Target::Login,
 ];
 
-pub(super) const WRONGS: [Wrong; 9] = [
+pub(super) const WRONGS: [Wrong; 10] = [
     Wrong::KeepGeneration,
     Wrong::ExtraGeneration,
     Wrong::KeepRefresh,
     Wrong::OtherRefresh,
+    Wrong::UnknownRefresh,
     Wrong::KeepMark,
     Wrong::FlipMark,
     Wrong::KeepPresence,
@@ -49,7 +61,7 @@ pub(super) const WRONGS: [Wrong; 9] = [
     Wrong::Return,
 ];
 
-pub(super) struct Branch {
+pub(super) struct SkewedBranchStore {
     inner: Subject,
     target: Target,
     /// 失効した記録への呼び出しでだけ誤る。
@@ -59,19 +71,21 @@ pub(super) struct Branch {
     changed: Arc<AtomicBool>,
 }
 
-impl Branch {
-    pub(super) fn new(target: Target, revoked: bool, wrong: Wrong) -> Self {
-        Branch {
-            inner: Subject::new(None),
+impl SkewedBranchStore {
+    /// `changed` は、全ての口と記録の組で共有する。
+    pub(super) fn new(
+        (target, revoked, wrong): (Target, bool, Wrong),
+        changed: Arc<AtomicBool>,
+        first: RefreshId,
+        second: RefreshId,
+    ) -> Self {
+        SkewedBranchStore {
+            inner: Subject::new(None, first, second),
             target,
             revoked,
             wrong,
-            changed: Arc::default(),
+            changed,
         }
-    }
-
-    pub(super) fn changed(&self) -> bool {
-        self.changed.load(Ordering::SeqCst)
     }
 
     fn before(&self, key: u32) -> Peek {
@@ -89,7 +103,8 @@ impl Branch {
             Wrong::KeepGeneration => after.generation = before.generation,
             Wrong::ExtraGeneration => after.generation += 1,
             Wrong::KeepRefresh => after.refresh = before.refresh,
-            Wrong::OtherRefresh => after.refresh = RefreshId::from_secret(&secret(777)),
+            Wrong::OtherRefresh => after.refresh = correct.refresh.other(),
+            Wrong::UnknownRefresh => after.refresh = RefreshId(777),
             Wrong::KeepMark => after.mark = before.mark,
             Wrong::FlipMark => after.mark = after.mark.xor(Some(99)),
             Wrong::KeepPresence => after.present = before.present,
@@ -104,16 +119,16 @@ impl Branch {
     }
 }
 
-impl RecordProbe for Branch {
+impl Probe for SkewedBranchStore {
     fn revoke(&self, key: u32) {
         let before = self.before(key);
         self.inner.revoke(key);
         self.skew(Target::Revoke, key, before);
     }
 
-    fn login_again(&self, key: u32) {
+    fn login_again(&self, key: u32, refresh: RefreshId) {
         let before = self.before(key);
-        self.inner.login_again(key);
+        self.inner.login_again(key, refresh);
         self.skew(Target::Login, key, before);
     }
 
@@ -122,7 +137,7 @@ impl RecordProbe for Branch {
     }
 
     fn second_instance(&self) -> Self {
-        Branch {
+        SkewedBranchStore {
             inner: self.inner.second_instance(),
             target: self.target,
             revoked: self.revoked,
@@ -131,32 +146,25 @@ impl RecordProbe for Branch {
         }
     }
 
-    fn fresh(&self) -> Self {
-        Branch {
-            changed: Arc::clone(&self.changed),
-            ..Branch::new(self.target, self.revoked, self.wrong)
-        }
-    }
-
-    fn snapshot(&self, key: u32) -> (u64, u64, bool) {
+    fn snapshot(&self, key: u32) -> (u64, RefreshId, RefreshId, bool) {
         self.inner.snapshot(key)
     }
 }
 
-impl SessionLock<u32> for Branch {
-    type Guard = Guard;
+impl SessionLock<u32> for SkewedBranchStore {
+    type Guard = FaultGuard;
     type Error = MockError;
 
     fn generation(&self, key: &u32) -> impl Future<Output = Result<u64, MockError>> {
         self.inner.generation(key)
     }
 
-    fn acquire(&self, key: &u32) -> impl Future<Output = Result<(Guard, u64), MockError>> {
+    fn acquire(&self, key: &u32) -> impl Future<Output = Result<(FaultGuard, u64), MockError>> {
         self.inner.acquire(key)
     }
 }
 
-impl SessionTokenStore<u32> for Branch {
+impl SessionTokenStore<u32> for SkewedBranchStore {
     async fn begin_refresh(&self, key: &u32, observed: u64) -> Result<StoredRefresh, MockError> {
         let before = self.before(*key);
         let result = self.inner.begin_refresh(key, observed).await?;
