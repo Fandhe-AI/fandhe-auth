@@ -8,6 +8,8 @@
 //! 契約: 受ける保存の口は [`IdentityLinkStore`] だけで、呼ぶのは読み取りの `find_linked_principal` だけ。
 //! 引き当ての誤りは本人なしに畳まず拒否する（`AUDB-28`）。利用許可は判定しない（`PLG-18`）。
 //!
+//! 使い方: `docs/records/task-735-usage.md`。
+//!
 //! 状態: crate 内だけ。名前・置き場は仮称で人の確認待ち。この module があることは `PLG-19`・`PLG-40` を満たしたことを
 //! 意味しない（`ACPT-7`）。
 

@@ -5,10 +5,8 @@
 //! 番号の絶対値と連続は期待に置かない（欠番を許す。`D-2026-10-30-3`）。
 
 use super::mark::drain;
-use super::{applied, expect_applied, expect_lists, reapply};
-use crate::contract::tombstone_ledger::{
-    all_changes, append, entry, last, principal_actor, read_rest, tag,
-};
+use super::{applied, expect_applied, expect_lists, reapply_batch, rest_batch};
+use crate::contract::tombstone_ledger::{all_changes, append, entry, last, principal_actor, tag};
 use crate::runner::CaseFuture;
 use fandhe_auth_core::db_contract::{
     LedgerActor, LedgerApplicationStore, LedgerChange, LedgerSeq, TombstoneLedger,
@@ -58,10 +56,10 @@ async fn resolve<S: TombstoneLedger + LedgerApplicationStore>(
     ctx: &str,
 ) -> Result<(), String> {
     let after = applied(store).await?;
-    let records = read_rest(store, after).await?;
-    let report = reapply(store, after, &records, ctx).await?;
-    expect_applied(store, &report, &records, ctx).await?;
-    expect_lists(&report, &records, &records, ctx)?;
+    let batch = rest_batch(store, after, ctx).await?;
+    let report = reapply_batch(store, &batch, ctx).await?;
+    expect_applied(store, &report, batch.records(), ctx).await?;
+    expect_lists(&report, batch.records(), batch.records(), ctx)?;
     if applied(store).await? != Some(latest) || last(store).await? != Some(latest) {
         return Err(format!("{ctx}: the ledger is still ahead"));
     }

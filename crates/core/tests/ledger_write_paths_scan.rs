@@ -2,7 +2,8 @@
 //!
 //! 読み方: `crates/core/src` の本番の部分で、次の識別子の呼び出し（`fn` の定義を除く。メソッド形と
 //! `Trait::method` 形の両方）が `src/ledger_append.rs` にだけあることを見る。追記はちょうど 1 件。
-//! 欠番の操作は、呼び出しがどのファイルにも無いことを見る（`AUDB-70`。結線の条件は未決）。
+//! 欠番の操作と再適用は、呼び出しがどのファイルにも無いことを見る（`AUDB-70`・`ORST-5`）。結線の条件
+//! （`ORST-13` の固定など）は未決で、core から結線する変更が `UNWIRED` の行を外す。
 //! 除くもの: コメント・文字列、ファイル名が `tests.rs`・`*_tests.rs` か `tests/` の下のもの（試験の module）、
 //! `#[cfg(test)]` の付いた波括弧の module。
 //! 見えない範囲: マクロ生成、別の名前で取り込んだ呼び出し、他の crate（組込み先・参照実装）の呼び出し。
@@ -19,7 +20,7 @@ const UPDATES: [&str; 3] = [
     "apply_ledger_mark",
 ];
 
-const UNWIRED: [&str; 1] = ["settle_ledger_gaps"];
+const UNWIRED: [&str; 2] = ["settle_ledger_gaps", "reapply_ledger_records"];
 
 fn is_id(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
@@ -223,6 +224,8 @@ fn orst12_scan_detects_synthetic_violations() {
         "fn g(a: A) { a.apply_ledger_mark(&m); }",
         "fn g(a: A) { a.settle_ledger_gaps(&x); }",
         "fn g(a: A) { LedgerApplicationStore::settle_ledger_gaps(a, &x); }",
+        "fn g(a: A) { a.reapply_ledger_records(&b); }",
+        "fn g(a: A) { LedgerApplicationStore::reapply_ledger_records(a, &b); }",
     ] {
         let files = [site.clone(), file("other.rs", bad)];
         assert!(!violations(&files).is_empty(), "{bad}");

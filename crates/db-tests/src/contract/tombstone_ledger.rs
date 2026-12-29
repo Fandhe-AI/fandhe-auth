@@ -30,7 +30,7 @@ const PARALLEL: usize = 64;
 const OVERLAP: usize = 32;
 /// 小さいページと大きいページの幅。
 const SMALL_PAGE: NonZeroU32 = NonZeroU32::MIN.saturating_add(2);
-const LARGE_PAGE: NonZeroU32 = NonZeroU32::MIN.saturating_add(999);
+pub(super) const LARGE_PAGE: NonZeroU32 = NonZeroU32::MIN.saturating_add(999);
 
 /// 墓標の台帳の追記・採番・拒否の契約のケース表。
 pub fn cases<S: TombstoneLedger>() -> Vec<Case<S>> {

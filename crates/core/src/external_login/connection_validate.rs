@@ -94,6 +94,18 @@ impl ValidConnection {
         &self.config.method
     }
 
+    /// 戻り先を、重複を比べる形にそろえたもの。戻り先を持たない SAML は `None`。登録した値は変えない。
+    ///
+    /// そろえる範囲と残る違いは [`redirect_comparison_form`]。
+    pub(super) fn redirect_form(&self) -> Option<String> {
+        let redirect_uri = match &self.config.method {
+            MethodConfig::Oidc { config, .. } => config.redirect_uri.as_deref(),
+            MethodConfig::OAuth { config, .. } => config.redirect_uri.as_deref(),
+            MethodConfig::Saml(_) => None,
+        };
+        redirect_uri.map(redirect_comparison_form)
+    }
+
     /// 登録の検査に使った `token_endpoint`。SAML は持たない。
     pub(super) fn token_endpoint(&self) -> Option<&str> {
         match &self.config.method {
@@ -114,39 +126,42 @@ impl ValidConnection {
     }
 }
 
-/// 同じ接続の設定を変えることを拒否した。値は持たない。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ConnectionChangeRejected;
-
-/// 登録した接続の設定を変える前に呼ぶ。`identity_namespace` は登録の後に変えられない（`IDLK-1`。2026-12-29 の利用者の
-/// 答え。#7788）。名前は仮称で Claude の案。
+/// 登録済みの接続 `before` を `after` に置き換えてよいかを見る。登録の後に変えてはならない値は、外部 Identity の
+/// 鍵と、その鍵を作る方式（`IDLK-1`。2026-12-29 の利用者の答え。#8201）。名前は仮称で Claude の案。
 ///
-/// - 拒否する: 名前の値の違い（バイトの完全一致）、名前の有無の違い（OIDC と OAuth 2.0 の間の方式の変更）、
-///   接続 ID の違う 2 つを渡すこと（別の接続は新しい登録として検査する）。後の 2 つは Claude の案。
-/// - 限界: 本体は変更前の設定を持たない。組込み先がこれを呼ばなければ変更は見つからない。ほかの項目の検査は
-///   しない（変更後の設定は [`validate_connection`] にも通す）。名前を変えずに `token_endpoint`・
-///   `userinfo_endpoint` などを別の提供元へ変えても通り、別の提供元の同じ識別子が元の利用者に当たりうる。
-///   提供元を変えるときは新しい接続にする。変更前の設定は未検査の型で受けるので、呼ぶ側が実際と違う値を渡しても
-///   分からない（`&ValidConnection` で受ける形は #8201 で検討する）。
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "crate-private until registration is published (#8201)"
-    )
-)]
-pub(crate) fn check_connection_change(
-    before: &ConnectionConfig,
+/// - 拒否する: 接続 ID の違う 2 つ、方式の違い、OIDC の `issuer` の違い、OAuth 2.0 の `identity_namespace` の違い。
+///   値はバイトの完全一致で比べる。
+/// - 限界: ほかの項目の変更は拒否しない。`issuer`・名前を変えずに宛先を別の提供元へ変えても通り、別の提供元の
+///   同じ識別子が元の利用者に当たりうる（提供元を変えるときは新しい接続にする）。Plugin の ID の変更も拒否しない。
+///   `after` の検査はしない（登録簿の口が [`validate_connection`] と合わせて呼ぶ）。
+pub(super) fn check_connection_change(
+    before: &ValidConnection,
     after: &ConnectionConfig,
-) -> Result<(), ConnectionChangeRejected> {
-    fn namespace(config: &ConnectionConfig) -> Option<&str> {
-        match &config.method {
-            MethodConfig::OAuth { config, .. } => config.identity_namespace.as_deref(),
-            MethodConfig::Oidc { .. } | MethodConfig::Saml(_) => None,
-        }
+) -> Result<(), ConnectionConfigError> {
+    let changed = |item| {
+        Err(ConnectionConfigError {
+            item,
+            kind: ConnectionConfigErrorKind::Changed,
+        })
+    };
+    if before.connection_id() != &after.connection_id {
+        return changed(CheckId::ConnectionId);
     }
-    if before.connection_id != after.connection_id || namespace(before) != namespace(after) {
-        return Err(ConnectionChangeRejected);
+    match (before.method_config(), &after.method) {
+        (MethodConfig::Oidc { config: old, .. }, MethodConfig::Oidc { config: new, .. }) => {
+            if old.issuer != new.issuer {
+                return changed(CheckId::Issuer);
+            }
+        }
+        (MethodConfig::OAuth { config: old, .. }, MethodConfig::OAuth { config: new, .. }) => {
+            if old.identity_namespace != new.identity_namespace {
+                return changed(CheckId::IdentityNamespace);
+            }
+        }
+        // 方式の変更（登録できない SAML どうしも、ここで拒否する）。名前の有無からではなく、方式を直接比べる。
+        (MethodConfig::Oidc { .. } | MethodConfig::OAuth { .. } | MethodConfig::Saml(_), _) => {
+            return changed(CheckId::DescriptorMethodConsistency);
+        }
     }
     Ok(())
 }
@@ -278,8 +293,14 @@ fn comparison_form(value: &str) -> String {
     let Some((scheme, rest)) = value.split_once("://") else {
         return value.to_owned();
     };
-    let scheme = scheme.to_ascii_lowercase();
     let (authority, tail) = url_syntax::split_authority(rest);
+    let origin = origin_form(scheme, authority);
+    format!("{origin}{}", tail.trim_end_matches('/'))
+}
+
+/// scheme と authority をそろえた形。
+fn origin_form(scheme: &str, authority: &str) -> String {
+    let scheme = scheme.to_ascii_lowercase();
     let mut authority = authority.to_ascii_lowercase();
     if let Some((host, port)) = authority.rsplit_once(':')
         && port.bytes().all(|b| b.is_ascii_digit())
@@ -291,7 +312,68 @@ fn comparison_form(value: &str) -> String {
             format!("{host}:{number}")
         };
     }
-    format!("{scheme}://{authority}{}", tail.trim_end_matches('/'))
+    format!("{scheme}://{authority}")
+}
+
+/// 戻り先の重複を比べる形。ブラウザと受け口が同じ経路として扱う書き方を、同じ値にする（mix-up を防ぐ向き）。
+/// 比べ方は未決で、今の形は Claude の案（`D-2026-12-29-1` の (5)(e)）。
+///
+/// - 前提: 登録の検査を通った `https` の戻り先（クエリ・フラグメント・userinfo が無い）。
+/// - そろえる: scheme と authority（[`origin_form`]）、経路にそのまま書ける文字の percent-encoding の復号（1 回。
+///   [`normalize_percent_encoding`]）、残る percent-encoding の 16 進の大文字化、ドットセグメントの除去
+///   （RFC 3986 5.2.4。符号化した `.` を含む）、末尾の `/`。
+/// - そろえない: `%2F` と `/`、連続する `/`、経路の大文字小文字、`;` 以降の引数、数値の host の別の表記、二重の符号化。
+fn redirect_comparison_form(value: &str) -> String {
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return value.to_owned();
+    };
+    let (authority, path) = url_syntax::split_authority(rest);
+    let origin = origin_form(scheme, authority);
+    // 復号が先。符号化した `.` も、ドットセグメントになる。
+    let path = remove_dot_segments(&normalize_percent_encoding(path));
+    format!("{origin}{}", path.trim_end_matches('/'))
+}
+
+/// 経路の区切りの中にそのまま書ける文字（RFC 3986 の pchar。非予約文字と `: @ ! $ & ' ( ) * + , ; =`）の
+/// percent-encoding を復号する。ほか（`/`・`%`・`?`・`#`・空白・制御文字・非 ASCII など）は復号せず、16 進を
+/// 大文字にする。形の違う `%` はそのまま残す。
+fn normalize_percent_encoding(path: &str) -> String {
+    let mut parts = path.split('%');
+    let mut out = String::from(parts.next().unwrap_or_default());
+    for part in parts {
+        let decoded = part
+            .get(..2)
+            .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        out.push('%');
+        let Some(byte) = decoded else {
+            out.push_str(part);
+            continue;
+        };
+        if byte.is_ascii_alphanumeric() || b"-._~:@!$&'()*+,;=".contains(&byte) {
+            out.pop();
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&part[..2].to_ascii_uppercase());
+        }
+        out.push_str(&part[2..]);
+    }
+    out
+}
+
+/// 絶対パスの `.` と `..` の区切りを除く（RFC 3986 5.2.4）。空の区切りは残す。
+fn remove_dot_segments(path: &str) -> String {
+    let mut kept = Vec::new();
+    for segment in path.split('/').skip(1) {
+        match segment {
+            "." => {}
+            ".." => {
+                kept.pop();
+            }
+            _ => kept.push(segment),
+        }
+    }
+    kept.iter().map(|segment| format!("/{segment}")).collect()
 }
 
 /// 試験だけが、登録簿を通さず記述子を渡す口。[`ValidConnection`] は作らない。

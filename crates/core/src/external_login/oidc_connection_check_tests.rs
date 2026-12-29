@@ -37,6 +37,7 @@ fn config() -> OidcConnectionConfig {
         client_secret_method: Some(ClientSecretMethod::ClientSecretBasic),
         authorization_endpoint: Some("https://idp.example/authorize".to_owned()),
         redirect_uri: Some("https://rp.example/callback".to_owned()),
+        allowed_scopes: vec!["openid".to_owned()],
     }
 }
 
@@ -52,7 +53,7 @@ type Break = fn(&mut OidcConnectionConfig);
 type SetUrl = fn(&mut OidcConnectionConfig, String);
 
 /// 項目を 1 つだけ欠かす例。
-const MISSING: [(CheckId, Break); 9] = [
+const MISSING: [(CheckId, Break); 10] = [
     (CheckId::Issuer, |c| c.issuer = None),
     (CheckId::ClientId, |c| c.client_id = None),
     (CheckId::AllowedSigningAlgorithms, |c| {
@@ -69,6 +70,7 @@ const MISSING: [(CheckId, Break); 9] = [
         c.authorization_endpoint = None
     }),
     (CheckId::RedirectUri, |c| c.redirect_uri = None),
+    (CheckId::AllowedScopes, |c| c.allowed_scopes.clear()),
     (CheckId::DestinationAllowlist, |c| c.token_endpoint = None),
 ];
 
@@ -295,6 +297,7 @@ fn secr23_debug_of_config_and_error_holds_no_value() {
         client_secret_method: None,
         authorization_endpoint: Some(MARK.to_owned()),
         redirect_uri: Some(MARK.to_owned()),
+        allowed_scopes: vec![MARK.to_owned()],
     };
     assert!(!format!("{c:?}").contains(MARK));
     let error = run(&c).unwrap_err();

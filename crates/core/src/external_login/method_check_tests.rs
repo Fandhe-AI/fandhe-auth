@@ -144,6 +144,7 @@ fn expected_specific(method: ExternalAuthMethod) -> Specific {
                 (I::ClientSecretMethod, O, &["PLG-42"]),
                 (I::AuthorizationEndpoint, O, &["PLG-42"]),
                 (I::RedirectUri, O, &["PLG-42"]),
+                (I::AllowedScopes, O, &["PLG-42"]),
                 (I::DestinationAllowlist, O, &["HOST-8", "PLG-42"]),
             ],
             runtime: &[
@@ -178,6 +179,7 @@ fn expected_specific(method: ExternalAuthMethod) -> Specific {
                 (I::SubjectSource, A, &["PLG-42"]),
                 (I::ClientSecretMethod, A, &["PLG-42"]),
                 (I::RedirectUri, A, &["PLG-42"]),
+                (I::AllowedScopes, A, &["PLG-42"]),
                 (I::IdentityNamespace, A, &["PLG-42"]),
                 (I::DestinationAllowlist, A, &["HOST-8", "PLG-42"]),
             ],

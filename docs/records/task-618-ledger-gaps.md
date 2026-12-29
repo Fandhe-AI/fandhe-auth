@@ -50,6 +50,18 @@
 
 #8145 の受け入れ条件のうち、「適用しない」記録は #8184 に、再適用の経路の「確定していない番号は済みにならない」は #8190 に残る。この PR では #8145 を閉じない。
 
+2026-12-29 の追記（#8190。上の文は記録した時点のもので、書き換えない。書いたのは Claude）:
+
+- issue の「決定事項（2026-12-29）」（利用者の一括の答え。個々の問いへの答えではない）に従い、再適用の並びを台帳の読み取り（`LedgerReapplyBatch::from_ledger`・`rest_from_ledger`）からだけ作れる形にし、`new` を削除した。この決定は `D-2026-12-29-1` の (3)(b) に記録された。
+- 正しく読んだ並びの欠番は、今までどおり越える（`D-2026-10-30-3` は変えない）。越えた番号は欠番と記録しないので、後から来た記録は適用できる。
+- 残る限界: 台帳の実装が記録を落とせば分からない。別の台帳から作った並びを渡しても分からない。`TombstoneLedger` を自作して並びを作ることは型で防げない。別の台帳を照らす仕組みと、`rest_from_ledger` の終わりの上限は無い（#8234）。
+- 結線の条件は #2040 の本文に移した。
+- core から再適用を呼ぶ経路は無い（`ledger_write_paths_scan` の `UNWIRED`。この扱いと名前は Claude の案で、人の確認待ち）。
+- 版を上げる前の `cargo semver-checks --baseline-rev 9673e4f121b3538c1016e110777a9571e8d8c430 --release-type minor`（head は `main` のこの基準を取り込んだ `52b276cbc`）は、`fandhe-auth-core` の `inherent_method_missing`（`LedgerReapplyBatch::new`）の 1 件だけで、`secret`・`db-tests`・`client`・`plugin-oidc` は 0 件。版は 0.0.18 から 0.0.19 に上げた（0.0.18 は並行の PR #8225 が先に使った）。版を上げた後に同じコマンドを流し直し、結果は同じだった。`make api-diff` は `cargo-public-api` が無い環境のため流していない。
+- 監査の指摘の直しの後に流し直した: 基準は `d506c29b24a6ba9cde6dcbb9f4455d0bb0c07d0e`（取り込み済みの `main`）、head は `3b3a55b9662823ad619d46ae8f2d837f28b50d91`（版の数字と対応表だけを基準の値に戻した一時のコミットで流した。push していない）。`fandhe-auth-core` の `inherent_method_missing`（`LedgerReapplyBatch::new`）の 1 件だけで、`secret`・`db-tests`・`client`・`plugin-oidc` は 0 件。この項を足したコミットは記録だけを変える。
+- 独立の監査（AI による一次監査。安全の確定ではない）: この変更の分は高 0・中 0・低 4。低 3 件は直し、`rest_from_ledger` の終わりの上限は #8234 に入れた。以前からの中 1 件（別の台帳から作った並びを適用できる）は #8234 が追う。人のセキュリティレビュー（`TASK-83`）は未実施。
+- PostgreSQL の試験（CI では流れない。同じ head で手元で流した）: `invitation_contract_pg` 14・`ledger_application_pg` 26・`ledger_backed_ops_pg` 16 が合格、失敗 0。
+
 ## 人の確認待ち
 
 - 型・操作・ケース・偽の実装の名前。

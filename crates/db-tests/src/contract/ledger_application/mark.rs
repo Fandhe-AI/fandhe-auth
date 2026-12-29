@@ -4,7 +4,9 @@
 //! - 印の操作は欠番を越えないので、印の番号が直後の番号でなければ番号は変わらないことを期待する。
 //! - 本人・資格情報の状態は trait から読めないので、番号と接続の一覧だけで確かめる。
 
-use super::{RETRIES, applied, connection, expect_applied, expect_lists, reapply};
+use super::{
+    RETRIES, applied, connection, expect_applied, expect_lists, reapply, reapply_batch, rest_batch,
+};
 use crate::contract::tombstone_ledger::{append, entry, principal_actor, read_rest, tag};
 use crate::runner::CaseFuture;
 use fandhe_auth_core::db_contract::{
@@ -15,10 +17,9 @@ use fandhe_auth_core::db_contract::{
 pub(crate) async fn drain<S: TombstoneLedger + LedgerApplicationStore>(
     store: &S,
 ) -> Result<Option<LedgerSeq>, String> {
-    let after = applied(store).await?;
-    let records = read_rest(store, after).await?;
-    let report = reapply(store, after, &records, "drain").await?;
-    expect_applied(store, &report, &records, "drain").await?;
+    let batch = rest_batch(store, applied(store).await?, "drain").await?;
+    let report = reapply_batch(store, &batch, "drain").await?;
+    expect_applied(store, &report, batch.records(), "drain").await?;
     applied(store).await
 }
 

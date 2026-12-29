@@ -8,13 +8,13 @@
 
 use super::confirm::{confirm_tail, confirmed};
 use super::mark::{altered, appended, drain, expect_number, try_mark};
-use super::{RETRIES, applied, connection, expect_applied, expect_lists, reapply};
+use super::{RETRIES, applied, connection, expect_applied, expect_lists, reapply, rows};
 use crate::contract::tombstone_ledger::{principal_actor, tag};
 use crate::contract::{join_all, yield_once};
 use crate::runner::CaseFuture;
 use fandhe_auth_core::db_contract::{
-    LedgerApplicationStore, LedgerChange, LedgerGaps, LedgerReapplyBatch, LedgerReapplyReport,
-    LedgerRecord, LedgerSeq, NewLedgerEntry, StoreError, TombstoneLedger,
+    LedgerApplicationStore, LedgerChange, LedgerGaps, LedgerReapplyReport, LedgerRecord, LedgerSeq,
+    NewLedgerEntry, StoreError, TombstoneLedger,
 };
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -87,7 +87,8 @@ async fn expect_refused<S: LedgerApplicationStore>(
     records: Vec<LedgerRecord>,
     ctx: &str,
 ) -> Result<(), String> {
-    let batch = LedgerReapplyBatch::new(after, records)
+    let batch = rows::batch_of(after, &records)
+        .await
         .ok_or_else(|| format!("{ctx}: the record is not after the read position"))?;
     for _ in 0..RETRIES {
         match store.reapply_ledger_records(&batch).await {
@@ -395,7 +396,8 @@ pub(super) fn races_reapply<S: TombstoneLedger + LedgerApplicationStore>(
             let [disable, target, mark] = appended(store, after, changes).await?;
             let gaps = gaps_hiding(store, after, &[target.seq()]).await?;
             let records = [disable.clone(), target.clone(), mark.clone()];
-            let batch = LedgerReapplyBatch::new(after, records.to_vec())
+            let batch = rows::batch_of(after, &records)
+                .await
                 .ok_or("race: the records are not after the read position")?;
             let attempt = |settling| -> Attempt<'_, Option<LedgerReapplyReport>> {
                 let (gaps, batch) = (&gaps, &batch);

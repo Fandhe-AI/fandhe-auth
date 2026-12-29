@@ -13,9 +13,12 @@
     )
 )]
 
+use std::collections::BTreeSet;
+
 use super::ConnectionId;
 use super::authorization_url::MAX_URL_BYTES;
 use super::method_check::{CheckId, CheckItem, CheckStage, method_check_table};
+use crate::device_authorization::is_scope_char;
 use crate::outbound_http::{OutboundAllowlist, OutboundRequest};
 use crate::plugin_registry::ExternalAuthMethod;
 use crate::url_syntax;
@@ -34,6 +37,10 @@ pub(crate) enum ConnectionConfigErrorKind {
     NotImplemented,
     /// 方式を今は登録できない（SAML。`D-2026-12-19-12`）。
     MethodNotRegistrable,
+    /// ほかの接続と重なる値。
+    Duplicate,
+    /// 登録の後に変えてはならない値の変更。
+    Changed,
 }
 
 /// 拒否した項目と種類。設定の値は持たない。
@@ -98,6 +105,33 @@ pub(super) fn check_common_rows_for_test(
     check: impl Fn(CheckId) -> Result<(), ConnectionConfigError>,
 ) -> Result<(), ConnectionConfigError> {
     check_rows(rows, check)
+}
+
+/// 接続に許す scope の一覧（`allowed_scopes`。2026-12-29 の利用者の答え。#8201）。値は直さない。
+///
+/// - 拒否する: 空の一覧、scope-token（RFC 6749 3.3）でない要素、同じ要素の 2 度書き（大文字小文字は区別する）、
+///   空白 1 文字でつないだ全長が [`MAX_URL_BYTES`] を超える一覧（超える一覧を全部載せた認可要求は、URL の照合で
+///   必ず落ちる）。
+pub(super) fn scope_list(scopes: &[String]) -> Result<(), ConnectionConfigErrorKind> {
+    if scopes.is_empty() {
+        return Err(ConnectionConfigErrorKind::Unset);
+    }
+    // 要素の間の空白は、要素の数より 1 つ少ない。長さを先に見て、後の走査の量を抑える。
+    let joined = scopes.iter().fold(scopes.len() - 1, |total, scope| {
+        total.saturating_add(scope.len())
+    });
+    if joined > MAX_URL_BYTES {
+        return Err(ConnectionConfigErrorKind::NotAllowed);
+    }
+    let mut seen = BTreeSet::new();
+    let ok = scopes.iter().all(|scope| {
+        !scope.is_empty() && scope.bytes().all(is_scope_char) && seen.insert(scope.as_str())
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(ConnectionConfigErrorKind::NotAllowed)
+    }
 }
 
 /// 未設定・空文字・空白だけを拒否して値を返す。値は切り詰めない。

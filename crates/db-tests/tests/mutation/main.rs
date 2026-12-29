@@ -29,6 +29,7 @@
 //! 期限判定の M8-1 のモデルは `expiry_m8_1`（TASK-593 6/8。本命は adapter-pg の `expiry_boundary_pg`）。
 //! refresh の同時提示の M11-1 のモデルは `refresh_concurrent_m11_1`（TASK-595 6/8。本命は adapter-pg の `refresh_concurrent_m11_1_pg`）。
 //! pairwise の `sub`・`sid` の保存の変異は `pairwise_id_audb72`（TASK-707 7/8。spec の変異 ID は無い。本命は adapter-pg の試験）。
+//! 墓標の台帳の変異は `ledger_audb68`（TASK-617 8/8。spec の変異 ID は無い。偽の実装は `ledger_store` を共有）。
 //! 型の往復の M21-2 のモデルは `type_roundtrip_m21_2`（TASK-593 8/8。本命は adapter-pg の `type_roundtrip_pg`）。
 
 mod agent_reuse_audb55;
@@ -49,6 +50,10 @@ mod identity_link_m74;
 mod identity_link_unlink_m74;
 mod invitation_m6_1;
 mod issuance_m15_1;
+mod ledger_audb68;
+#[path = "../ledger_store/mod.rs"]
+#[expect(dead_code, reason = "変異の表に載せない壊した形は ledger_fake が使う")]
+mod ledger_store;
 mod outbox_lease_m14;
 mod pairwise_id_audb72;
 mod recovery_code_m4_1;
