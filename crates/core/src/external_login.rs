@@ -37,7 +37,7 @@
 //! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
 //! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の判定も同 module（`PLG-4`）／
 //! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`（`code_challenge` の付与は 3/8、暗号化した保存と交換での利用は 4/8、`nonce` の比較用の形での保管は 5/8 で crate 内に置いた。ID トークンとの照合は 6/8 で `nonce::verify_id_token_nonce` に置いた。公開は #8216・#8217）／
-//! 接続の登録の公開の口・有効化と無効化の対 → `TASK-743`／完了の時点の無効化された接続の拒否（`PLG-40`）は `connection_status` module（`TASK-746` 4/6）、開始の側の早い拒否は `start` module。
+//! 接続の有効化と無効化の対 → `TASK-743`／完了の時点の無効化された接続の拒否（`PLG-40`）は `connection_status` module（`TASK-746` 4/6）、開始の側の早い拒否は `start` module。
 //!
 //! 完了の誤りの型（仮称 `CompleteError`。`PLG-32`・`PLG-38`）は `complete_error` module に置く（TASK-741 2/6）。
 //! Plugin の誤りの型（仮称 `PluginError`。`PLG-38`）は `plugin_error` module に置く（TASK-741 3/6）。
@@ -49,7 +49,8 @@
 //! 方式ごとの検査表（仮称 `MethodCheckTable`。`PLG-41`）は crate 内の `method_check` module に置く（型と項目の一覧だけを持つ）。
 //! OIDC・OAuth 2.0・SAML の固有の登録の項目の検査は crate 内の `oidc_connection_check`・`oauth_connection_check`・
 //! `saml_connection_check` module に置く。共通の項目と固有をまとめて流す入口は `connection_validate`、通った接続だけを受ける
-//! 登録の口は `connection_registry` module に置く（どれも crate 内で、公開の登録の API はまだ無い。`PLG-42`）。
+//! 登録の口は `connection_registry` module に置く（`PLG-42`）。公開するのは接続の設定の型・検査済みの型・登録簿・誤りで、
+//! 検査の関数は crate 内。
 //! client secret の送り方の型 [`ClientSecretMethod`] は本体に定義を置く（`PLG-42`）。
 //!
 //! 外から [`PinnedConnection`] を作れないことは次で確かめる（`compile_fail` は別の誤りでも合格になるため、同じ形で公開の型を
@@ -215,7 +216,9 @@ impl PluginId {
 ///
 /// 暫定で公開のコンストラクタを置く。`TASK-743` で検査済みの型（`ValidConnection`）からだけ
 /// 作る形に置き換える。置き換えは破壊的変更になる（crate は未公開の 0.x）。
-// TODO(TASK-743): 検査済みの型からだけ作る形に置き換える。
+///
+/// この型は検査済みの証拠にならない。検査済みの接続は [`ConnectionRegistry::connection`] で読む。
+// TODO(TASK-743): #8201。検査済みの型からだけ作る形に置き換える。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RegisteredConnection {
@@ -809,11 +812,14 @@ mod binding;
 mod client_secret_method;
 pub use client_secret_method::ClientSecretMethod;
 mod connection_check;
+pub use connection_check::{ConnectionConfigError, ConnectionConfigErrorKind};
 mod connection_registry;
+pub use connection_registry::{ConnectionLoadError, ConnectionRegistry};
 #[cfg(test)]
 mod connection_registry_tests;
 mod connection_secrets;
 mod connection_validate;
+pub use connection_validate::{ConnectionConfig, ValidConnection};
 #[cfg(test)]
 mod connection_validate_tests;
 mod evidence_match;
@@ -826,9 +832,11 @@ mod linked_login;
 mod linked_login_tests;
 mod nonce;
 mod oauth_connection_check;
+pub use oauth_connection_check::OAuthConnectionConfig;
 #[cfg(test)]
 mod oauth_connection_check_tests;
 mod oidc_connection_check;
+pub use oidc_connection_check::OidcConnectionConfig;
 #[cfg(test)]
 mod oidc_connection_check_tests;
 mod pkce;

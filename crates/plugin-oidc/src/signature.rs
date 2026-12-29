@@ -228,7 +228,7 @@ pub(crate) fn requested_kid<P: JwsVerifyPort + ?Sized>(
     Ok(header.kid)
 }
 
-// TODO(TASK-743): keys の件数の上限を受けて、超過を InvalidResponse で拒否する（本文の上限は取得の実装が見る）。
+// TODO(TASK-743): #8202。keys の件数の上限を受けて、超過を InvalidResponse で拒否する（本文の上限は取得の実装が見る）。
 fn parse_jwks(text: &str) -> Result<Vec<Jwk>, PluginError> {
     let bad = PluginError::InvalidResponse;
     let top = json::top_level_members(text).ok_or(bad)?;

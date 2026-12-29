@@ -8,14 +8,6 @@
 //!
 //! 状態: 名前は仮称で〔提案〕、人の確認待ち。この module があることは `PLG-42` を満たしたことを意味しない（`ACPT-7`）。
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no public registration entry exists yet (TASK-743); only tests call these"
-    )
-)]
-
 use core::fmt;
 
 use super::connection_check::{

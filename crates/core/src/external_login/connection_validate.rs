@@ -9,18 +9,11 @@
 //! I/O・時刻・乱数・ログは持たない（`DPOL-1`）。
 //! 状態: 名前は仮称で〔提案〕、人の確認待ち。この module があることは `PLG-42` を満たしたことを意味しない（`ACPT-7`）。
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no public registration entry exists yet (TASK-743); only tests call these"
-    )
-)]
-
 use core::fmt;
 
 use super::connection_check::{
-    ConnectionConfigError, ConnectionConfigErrorKind, check_common_registration,
+    ConnectionConfigError, ConnectionConfigErrorKind, attribute_destination,
+    check_common_registration,
 };
 use super::method_check::CheckId;
 #[cfg(test)]
@@ -44,6 +37,13 @@ pub(crate) enum MethodConfig {
         allowlist: OutboundAllowlist,
     },
     /// 本体から送る宛先が無いので、許可リストを要求しない（`PLG-42`）。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "SAML cannot be registered and has no public constructor (D-2026-12-19-12)"
+        )
+    )]
     Saml(SamlConnectionConfig),
 }
 
@@ -63,11 +63,51 @@ impl fmt::Debug for MethodConfig {
     }
 }
 
-/// 未検査の接続の設定。
-pub(crate) struct ConnectionConfig {
+/// 未検査の接続の設定（仮称）。欄は非公開で、方式ごとの関数で作る。
+///
+/// 検査は [`ConnectionRegistry`](super::ConnectionRegistry) が行う。SAML の接続を作る口は無い
+/// （SAML は登録できない。`D-2026-12-19-12`）。client secret の値は持たない（送り方だけを設定に持つ）。
+///
+/// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
+pub struct ConnectionConfig {
     pub(crate) connection_id: ConnectionId,
     pub(crate) plugin_id: PluginId,
     pub(crate) method: MethodConfig,
+}
+
+impl ConnectionConfig {
+    /// OIDC の接続の設定。`allowlist` はその接続の宛先の許可リストで、提供元の応答から作らない（`HOST-8`）。
+    /// 同じ接続 ID で作り、`issuer` の discovery の URL（`/.well-known/openid-configuration`）・`jwks_uri`・
+    /// `token_endpoint` を含める。
+    #[must_use]
+    pub fn oidc(
+        connection_id: ConnectionId,
+        plugin_id: PluginId,
+        config: OidcConnectionConfig,
+        allowlist: OutboundAllowlist,
+    ) -> Self {
+        Self {
+            connection_id,
+            plugin_id,
+            method: MethodConfig::Oidc { config, allowlist },
+        }
+    }
+
+    /// OAuth 2.0 の接続の設定。`allowlist` の前提は [`Self::oidc`] と同じで、含めるのは
+    /// `authorization_endpoint`・`token_endpoint`・`userinfo_endpoint`。
+    #[must_use]
+    pub fn oauth(
+        connection_id: ConnectionId,
+        plugin_id: PluginId,
+        config: OAuthConnectionConfig,
+        allowlist: OutboundAllowlist,
+    ) -> Self {
+        Self {
+            connection_id,
+            plugin_id,
+            method: MethodConfig::OAuth { config, allowlist },
+        }
+    }
 }
 
 impl fmt::Debug for ConnectionConfig {
@@ -76,18 +116,50 @@ impl fmt::Debug for ConnectionConfig {
     }
 }
 
-/// 登録の検査を通った接続。検査に使った許可リストを持ち、差し替えられない（`HOST-8`）。
-pub(crate) struct ValidConnection {
+/// 登録の検査を通った接続（仮称）。作る公開の口は無く、[`ConnectionRegistry::connection`] で読む。
+///
+/// 検査に使った許可リストを持ち、差し替えられない（`HOST-8`）。
+///
+/// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
+///
+/// [`ConnectionRegistry::connection`]: super::ConnectionRegistry::connection
+///
+/// `compile_fail` は別の誤りでも合格になるため、同じ形で型を名指しする合格の例を先に置く。
+///
+/// ```
+/// use fandhe_auth_core::external_login::{ConnectionConfig, ValidConnection};
+/// fn _make(_config: ConnectionConfig) -> Option<ValidConnection> {
+///     None
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use fandhe_auth_core::external_login::{ConnectionConfig, ValidConnection};
+/// fn _make(config: ConnectionConfig) -> Option<ValidConnection> {
+///     Some(ValidConnection { config })
+/// }
+/// ```
+pub struct ValidConnection {
     config: ConnectionConfig,
 }
 
 impl ValidConnection {
-    pub(crate) fn connection_id(&self) -> &ConnectionId {
+    /// 接続 ID。
+    #[must_use]
+    pub fn connection_id(&self) -> &ConnectionId {
         &self.config.connection_id
     }
 
-    pub(crate) fn plugin_id(&self) -> &PluginId {
+    /// Plugin の識別子。
+    #[must_use]
+    pub fn plugin_id(&self) -> &PluginId {
         &self.config.plugin_id
+    }
+
+    /// 認証の方式。
+    #[must_use]
+    pub fn method(&self) -> ExternalAuthMethod {
+        self.config.method.method()
     }
 
     pub(crate) fn method_config(&self) -> &MethodConfig {
@@ -96,14 +168,14 @@ impl ValidConnection {
 
     /// 戻り先を、重複を比べる形にそろえたもの。戻り先を持たない SAML は `None`。登録した値は変えない。
     ///
-    /// そろえる範囲と残る違いは [`redirect_comparison_form`]。
+    /// そろえる範囲は [`comparison_form`]。紛らわしい書き方は登録の検査が先に拒否する（`D-2026-12-29-2` の (3)(a)）。
     pub(super) fn redirect_form(&self) -> Option<String> {
         let redirect_uri = match &self.config.method {
             MethodConfig::Oidc { config, .. } => config.redirect_uri.as_deref(),
             MethodConfig::OAuth { config, .. } => config.redirect_uri.as_deref(),
             MethodConfig::Saml(_) => None,
         };
-        redirect_uri.map(redirect_comparison_form)
+        redirect_uri.map(comparison_form)
     }
 
     /// 登録の検査に使った `token_endpoint`。SAML は持たない。
@@ -232,10 +304,30 @@ fn check_method_config(
 ) -> Result<(), ConnectionConfigError> {
     match method {
         MethodConfig::Oidc { config, allowlist } => {
-            validate_oidc_connection(connection_id, config, allowlist)
+            validate_oidc_connection(connection_id, config, allowlist).map_err(|error| {
+                attribute_destination(
+                    error,
+                    &[
+                        (CheckId::JwksUri, &config.jwks_uri),
+                        (CheckId::TokenEndpoint, &config.token_endpoint),
+                    ],
+                )
+            })
         }
         MethodConfig::OAuth { config, allowlist } => {
-            validate_oauth_connection(connection_id, config, allowlist)
+            validate_oauth_connection(connection_id, config, allowlist).map_err(|error| {
+                attribute_destination(
+                    error,
+                    &[
+                        (
+                            CheckId::AuthorizationEndpoint,
+                            &config.authorization_endpoint,
+                        ),
+                        (CheckId::TokenEndpoint, &config.token_endpoint),
+                        (CheckId::UserinfoEndpoint, &config.userinfo_endpoint),
+                    ],
+                )
+            })
         }
         MethodConfig::Saml(config) => refuse_saml(validate_saml_connection(config)),
     }
@@ -313,67 +405,6 @@ fn origin_form(scheme: &str, authority: &str) -> String {
         };
     }
     format!("{scheme}://{authority}")
-}
-
-/// 戻り先の重複を比べる形。ブラウザと受け口が同じ経路として扱う書き方を、同じ値にする（mix-up を防ぐ向き）。
-/// 比べ方は未決で、今の形は Claude の案（`D-2026-12-29-1` の (5)(e)）。
-///
-/// - 前提: 登録の検査を通った `https` の戻り先（クエリ・フラグメント・userinfo が無い）。
-/// - そろえる: scheme と authority（[`origin_form`]）、経路にそのまま書ける文字の percent-encoding の復号（1 回。
-///   [`normalize_percent_encoding`]）、残る percent-encoding の 16 進の大文字化、ドットセグメントの除去
-///   （RFC 3986 5.2.4。符号化した `.` を含む）、末尾の `/`。
-/// - そろえない: `%2F` と `/`、連続する `/`、経路の大文字小文字、`;` 以降の引数、数値の host の別の表記、二重の符号化。
-fn redirect_comparison_form(value: &str) -> String {
-    let Some((scheme, rest)) = value.split_once("://") else {
-        return value.to_owned();
-    };
-    let (authority, path) = url_syntax::split_authority(rest);
-    let origin = origin_form(scheme, authority);
-    // 復号が先。符号化した `.` も、ドットセグメントになる。
-    let path = remove_dot_segments(&normalize_percent_encoding(path));
-    format!("{origin}{}", path.trim_end_matches('/'))
-}
-
-/// 経路の区切りの中にそのまま書ける文字（RFC 3986 の pchar。非予約文字と `: @ ! $ & ' ( ) * + , ; =`）の
-/// percent-encoding を復号する。ほか（`/`・`%`・`?`・`#`・空白・制御文字・非 ASCII など）は復号せず、16 進を
-/// 大文字にする。形の違う `%` はそのまま残す。
-fn normalize_percent_encoding(path: &str) -> String {
-    let mut parts = path.split('%');
-    let mut out = String::from(parts.next().unwrap_or_default());
-    for part in parts {
-        let decoded = part
-            .get(..2)
-            .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        out.push('%');
-        let Some(byte) = decoded else {
-            out.push_str(part);
-            continue;
-        };
-        if byte.is_ascii_alphanumeric() || b"-._~:@!$&'()*+,;=".contains(&byte) {
-            out.pop();
-            out.push(char::from(byte));
-        } else {
-            out.push_str(&part[..2].to_ascii_uppercase());
-        }
-        out.push_str(&part[2..]);
-    }
-    out
-}
-
-/// 絶対パスの `.` と `..` の区切りを除く（RFC 3986 5.2.4）。空の区切りは残す。
-fn remove_dot_segments(path: &str) -> String {
-    let mut kept = Vec::new();
-    for segment in path.split('/').skip(1) {
-        match segment {
-            "." => {}
-            ".." => {
-                kept.pop();
-            }
-            _ => kept.push(segment),
-        }
-    }
-    kept.iter().map(|segment| format!("/{segment}")).collect()
 }
 
 /// 試験だけが、登録簿を通さず記述子を渡す口。[`ValidConnection`] は作らない。

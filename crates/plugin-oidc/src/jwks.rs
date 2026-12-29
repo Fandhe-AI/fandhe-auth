@@ -84,7 +84,7 @@ impl JwksUriLimits {
 /// （登録値に秘密値を載せる形を許さない）（`HOST-7` の TLS の前提と `SECR-25` に沿った、
 /// この repo の〔提案〕の締め。spec の値ではない）。許可リストの検査（`HOST-8`）は含まない。
 /// `FromStr`・`TryFrom<&str>`・`Deserialize` は実装しない。
-// TODO(TASK-743): 検査を通した OIDC の接続の設定（`jwks_uri` が許可リスト内。`PLG-42`・`HOST-8`）からだけ作る形にする。
+// TODO(TASK-743): #8202。検査を通した OIDC の接続の設定（`jwks_uri` が許可リスト内。`PLG-42`・`HOST-8`）からだけ作る形にする。
 #[derive(Clone, PartialEq, Eq)]
 pub struct JwksUri(String);
 
@@ -119,7 +119,7 @@ pub struct ConnectionKeySource {
 
 impl ConnectionKeySource {
     /// 暫定のコンストラクタ。
-    // TODO(TASK-743): 検査済みの接続の型から作る形に置き換える。
+    // TODO(TASK-743): #8202。検査済みの接続の型から作る形に置き換える。
     pub fn new(connection_id: ConnectionId, jwks_uri: JwksUri) -> Self {
         Self {
             connection_id,
@@ -156,7 +156,7 @@ impl JwksDocument {
     /// 取得の口（[`JwksFetch`]）の実装だけが使う。ほかの箇所から作った値を検証に渡さない。
     ///
     /// 注意: 暫定のコンストラクタで、本文の検査も長さの上限も持たない（外部の応答をそのまま包む）。
-    // TODO(TASK-743): 検査済み（長さの上限つき）の形から作る形に置き換える。
+    // TODO(TASK-743): #8202。検査済み（長さの上限つき）の形から作る形に置き換える。
     pub fn new(body: String) -> Self {
         Self { body }
     }
