@@ -263,7 +263,7 @@ id を持たない行（枠の判定・id を固定しない行）と、表を�
 | `cargo test -p fandhe-auth-db-tests --locked --test mutation -- --nocapture` | 0 | 225 / 0 / 0 |
 | `cargo test -p fandhe-auth-db-tests --locked` | 0 | 1183 / 0 / 0 |
 
-`M/` の実の変異（見本と `frame_tests.rs` の合成の行を除く）は 130 件で、全て `Detected`。内訳は、上の表の 90 件、下の 2 件、`audb68-` の 38 件
+`M/` の実の変異（見本と `frame_tests.rs` の合成の行を除く）は 130 件で、全て `Detected`。内訳は、上の表の 90 件、下の表の違いが「増えた」の 2 件（残る `m74u-links-inactive-principal` は上の 90 件に含む）、`audb68-` の 38 件
 （対応は [`task-617-mutations.md`](./task-617-mutations.md)）。上の表の 90 行を出力と機械的に照らし、ケース id の違いは 1 行だった。
 `M2-1` は、同じ ID を使う合成の行（`case-b`・`NoCases`）を除くと一致する。
 
