@@ -14,6 +14,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` の入口 `suite::session_token_store`・`session_token_store_report` に、違う操作（開始・保存・解放・失効・再ログイン）を別の口と同じ口で重ねるケース `overlap begin`・`overlap store`・`overlap release` を足して 29 件にした（`TASK-325`・`OCL-56`・`AUDB-20`・`LIB-12`・#8224。名前は仮称で人の確認待ち）。同じ操作どうしのケースを通っていた、操作を内部で分ける実装が不合格になる。重ならなかった回は何も確かめず、合格は確定の根拠にしない（`docs/records/t325-store-overlap.md`）。
+  移行: 開始・解放・保存を、それぞれ 1 つの原子的な操作にする。環境の `revoke`・`login_again` は、重なった操作との競合を環境の側で送り直す。失効した記録を有効として扱わないよう、開始は有無・世代・印を、保存は有無・世代を（保存は印があっても成立する）、書き込みと同じ原子的な操作で確かめる。`Err` を返すときも、書き込みが済まないうちに印だけを解かず、前に読んだ値を書き戻さない。`client` の `SessionLock` の説明に「世代は減らない（開始・保存・解放・失効のどの呼び出しでも、`Err` を返すときを含む）」を足した（仮置き・人の確認待ち）。どれかの呼び出しで世代を下げる実装は直す。口の future は応答が来たら `Waker` を起こし、同期の lock を保ったまま譲らない。待ちの時間切れは、今までどおり応答の上限の 4 倍より長くする。件数を固定して照らしている試験は 26 を 29 にする。
 - **破壊的変更**: `fandhe-auth-db-tests` に、追記の操作を通さずに台帳の保存先へ足された記録を適用しないことを見る表 `contract::ledger_raw_records::cases`（3 件）と入口 `suite::ledger_raw_records`・`ledger_raw_records_report`、試験専用の trait `contract::ledger_raw_records::LedgerRawAppend` を足した（`TASK-617` 7/8・`AUDB-68`・`AUDB-70`・`ORST-4`・`ORST-13`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 台帳の保存先を実装する組込み先は、試験の包みの型に `LedgerRawAppend`（actor と書き手の欠けもそのまま保存する）を実装し、`suite::ledger_raw_records` を候補に最後に流す。本番の型には実装しない。`suite::ledger_candidate` はこの表を流さない。
 - **破壊的変更**: `fandhe-auth-core` の `IdentityLinkStore::find_linked_principal` の実装の義務を足した。本人の状態で絞らず、停止・無効な本人でも連結があればその本人を返し、`Ok(None)` にしない（`TASK-735` 4/6・`IDLK-11`。Claude の案で人の確認待ち）。署名は変わらない。

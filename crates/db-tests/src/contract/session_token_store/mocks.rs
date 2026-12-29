@@ -5,6 +5,7 @@ mod branch;
 mod delayed;
 mod holding;
 mod local;
+mod overlapping;
 mod paced;
 mod record;
 mod subject;
@@ -193,10 +194,11 @@ fn main_report<M: Probe>(
         &super::poll_advance,
         super::POLL_BOUND,
         declared,
+        false,
     )
 }
 
-/// 実際の保存先向けの 26 件と、割り込みの 3 件を続けた結果。
+/// 実際の保存先向けの 29 件と、割り込みの 3 件を続けた結果。
 fn all_outcomes<M: Probe>(mock: &ContractMockEnv<M>) -> Vec<(&'static str, Verdict)> {
     let mut outcomes = main_report(mock, &[]).outcomes().to_vec();
     outcomes.extend_from_slice(interleaved_report("mock", mock).outcomes());
@@ -211,7 +213,7 @@ struct Ran {
 /// 対照表の並び（26 件の後ろ 2 件の前に、割り込みの開始と保存）に直して返す。
 fn run_cases<M: Probe>(make: impl Fn(RefreshId, RefreshId) -> M + 'static) -> Ran {
     let mut outcomes = all_outcomes(&ContractMockEnv::new(make));
-    assert_eq!(outcomes.len(), 29);
+    assert_eq!(outcomes.len(), 32);
     outcomes.sort_by_key(|(name, _)| ORDER.iter().position(|n| n == name));
     let mut ran = Ran {
         failed: Vec::new(),
@@ -228,7 +230,7 @@ fn run_cases<M: Probe>(make: impl Fn(RefreshId, RefreshId) -> M + 'static) -> Ra
 }
 
 /// 対照表が理由を並べる順。
-const ORDER: [&str; 29] = [
+const ORDER: [&str; 32] = [
     "exclusion",
     "begin is unique",
     "begin order",
@@ -258,7 +260,13 @@ const ORDER: [&str; 29] = [
     "sequential calls",
     "calls across instances",
     "interleaved release",
+    "overlap begin",
+    "overlap store",
+    "overlap release",
 ];
+
+/// 違う操作を重ねるケース。対照は `mocks/overlapping.rs` が持つ。
+const OVERLAP_CASES: [&str; 3] = ["overlap begin", "overlap store", "overlap release"];
 
 /// 全ケースが確かめられる実装の、不合格のケース名と理由を返す。
 fn failed_cases<M: Probe>(
@@ -267,6 +275,15 @@ fn failed_cases<M: Probe>(
     let ran = run_cases(make);
     assert_eq!(ran.unconfirmed, Vec::<&str>::new());
     ran.failed
+}
+
+/// 重ねる 3 件を除いた、不合格のケース名と理由。3 件を足す前からの対照の期待はこれと比べる。
+fn failed_without_overlap<M: Probe>(
+    make: impl Fn(RefreshId, RefreshId) -> M + 'static,
+) -> Vec<(&'static str, &'static str)> {
+    let mut failed = failed_cases(make);
+    failed.retain(|(name, _)| !OVERLAP_CASES.contains(name));
+    failed
 }
 
 /// 全部の口と記録の組で共有する印。

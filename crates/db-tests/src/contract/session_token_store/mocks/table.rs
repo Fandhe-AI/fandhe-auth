@@ -2,7 +2,7 @@
 
 use super::super::cases::{NOT_MARKED, NOT_STORED};
 use super::subject::{Fault, Subject};
-use super::{failed_cases, in_parallel};
+use super::{failed_without_overlap, in_parallel};
 
 /// 不合格のケースと理由は完全一致で比べる（全件が落ちる壊れ方や、別の検査で落ちる形を通さない）。
 /// 何度も現れる（ケース名, 理由）。
@@ -1208,7 +1208,7 @@ fn control_the_contract_cases_catch_broken_stores() {
         ),
     ];
     let got = in_parallel(&table, |&(fault, _)| {
-        failed_cases(move |a, b| Subject::new(Some(fault), a, b))
+        failed_without_overlap(move |a, b| Subject::new(Some(fault), a, b))
     });
     for ((fault, expected), got) in table.iter().zip(got) {
         assert_eq!(got, *expected, "{fault:?}");
