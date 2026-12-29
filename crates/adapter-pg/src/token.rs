@@ -13,7 +13,7 @@
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, NewRefresh, Recorded, RefreshLineageRevocation, RefreshRotation,
+    AuthCodeClientId, ChangeKind, NewRefresh, Recorded, RefreshLineageRevocation, RefreshRotation,
     RefreshRotationOutcome, Rejection, StoreError, TokenStore,
 };
 use sqlx::PgPool;
@@ -27,6 +27,7 @@ use crate::session::SCHEMA_SESSIONS;
 /// 系列。失効の列は #780 で表の形を変えずに済むよう今から持つ。
 pub(crate) const LINEAGES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_lineages (\
     lineage_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
+    client_id bytea NOT NULL CHECK (octet_length(client_id) > 0), \
     revoked_at_ms bigint)";
 
 /// refresh。平文・可逆な形の列を持たない（SECR-1・SECR-4）。時刻は UTC ミリ秒の整数だけ（AUDB-16）。
@@ -51,35 +52,41 @@ pub(crate) const NOTICE_TARGETS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refre
     entry_id bytea PRIMARY KEY REFERENCES outbox_notices (entry_id), \
     lineage_id bigint NOT NULL UNIQUE REFERENCES refresh_lineages (lineage_id))";
 
-const INSERT_LINEAGE: &str = "INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id";
+const INSERT_LINEAGE: &str =
+    "INSERT INTO refresh_lineages (client_id) VALUES ($1) RETURNING lineage_id";
 const INSERT_TOKEN: &str = "INSERT INTO refresh_tokens \
     (refresh_sha256, jti, lineage_id, expires_at_ms) VALUES ($1, $2, $3, $4)";
 
 /// 持ち主のセッションを先に共有ロックする（結果は判定に使わない）。失効の経路の「セッション、系列」の順にそろえ、
 /// `CONSUME` の系列のロックとの逆順（40P01）を避ける。判定は `CONSUME` の条件だけで行う（AUDB-2・AUDB-33）。
+/// 発行先でないクライアントは 0 行で、何もロックしない（OPRV-53）。
 const LOCK_OWNER_SESSION: &str = "SELECT s.row_id FROM refresh_tokens t \
     JOIN refresh_lineage_owners o ON o.lineage_id = t.lineage_id \
     JOIN auth_sessions s ON s.row_id = o.session_row_id \
-    WHERE t.refresh_sha256 = $1 FOR SHARE OF s";
+    JOIN refresh_lineages l ON l.lineage_id = t.lineage_id \
+    WHERE t.refresh_sha256 = $1 AND l.client_id = $2 FOR SHARE OF s";
 
 /// 持ち主が登録の系列で、系列より先に登録の行を排他（`FOR NO KEY UPDATE`）でロックする（結果は判定に使わない）。
 /// 登録の失効の「登録、系列」の順にそろえ、逆順の待ち（40P01）を避ける。共有から格上げしない（AUDB-19・AUDB-55）。
-/// 持ち主が登録でなければ 0 行で何もロックしない。
+/// 持ち主が登録でないか、発行先でないクライアントなら 0 行で何もロックしない（OPRV-53）。
 const LOCK_OWNER_REGISTRATION: &str = "SELECT a.registration_id FROM refresh_tokens t \
     JOIN refresh_lineage_owners o ON o.lineage_id = t.lineage_id \
     JOIN agent_registrations a ON a.registration_id = o.agent_registration_id \
-    WHERE t.refresh_sha256 = $1 FOR NO KEY UPDATE OF a";
+    JOIN refresh_lineages l ON l.lineage_id = t.lineage_id \
+    WHERE t.refresh_sha256 = $1 AND l.client_id = $2 FOR NO KEY UPDATE OF a";
 
-/// 提示の値から系列を引く（書かない）。
-const LOOKUP_LINEAGE: &str = "SELECT lineage_id FROM refresh_tokens WHERE refresh_sha256 = $1";
+/// 提示の値と発行先のクライアントから系列を引く（書かない）。発行先でなければ 0 行。
+const LOOKUP_LINEAGE: &str = "SELECT t.lineage_id FROM refresh_tokens t \
+    JOIN refresh_lineages l ON l.lineage_id = t.lineage_id \
+    WHERE t.refresh_sha256 = $1 AND l.client_id = $2";
 
 /// 条件付きの 1 文の消費。読んでから書かない（AUDB-2）。持ち主のセッションを `LOCK_OWNER_SESSION` で先に共有ロックし、
 /// 系列を排他（`FOR NO KEY UPDATE`）で 1 回だけロックしてから refresh を更新する（順は「セッション、登録、系列、refresh」。登録は `LOCK_OWNER_REGISTRATION` で先に取る。AUDB-33・AUDB-19・AUDB-55）。
 /// 持ち主が認証セッションなら未失効・`$2 < s.expires_at_ms`・通常のスコープ（未保存の NULL は不成立。LIFE-29）、登録なら行があること、
-/// 持ち主が無ければ 0 行（AUDB-48）。DB の時計は使わない（AUDB-16）。
+/// 持ち主が無ければ 0 行（AUDB-48）。系列の発行先が `$3` でなければ 0 行。DB の時計は使わない（AUDB-16）。
 const CONSUME: &str = "WITH l AS (SELECT l.lineage_id FROM refresh_lineages l \
     JOIN refresh_tokens t ON t.lineage_id = l.lineage_id \
-    WHERE t.refresh_sha256 = $1 AND l.revoked_at_ms IS NULL \
+    WHERE t.refresh_sha256 = $1 AND l.client_id = $3 AND l.revoked_at_ms IS NULL \
     AND EXISTS (SELECT 1 FROM refresh_lineage_owners o \
     LEFT JOIN auth_sessions s ON s.row_id = o.session_row_id \
     WHERE o.lineage_id = l.lineage_id AND (o.agent_registration_id IS NOT NULL \
@@ -90,8 +97,10 @@ const CONSUME: &str = "WITH l AS (SELECT l.lineage_id FROM refresh_lineages l \
     RETURNING t.lineage_id";
 
 /// 0 行だったときの分類専用の読み取り。何も書かない。
-const CLASSIFY_READ: &str = "SELECT consumed_at_ms IS NOT NULL, lineage_id, jti \
-    FROM refresh_tokens WHERE refresh_sha256 = $1";
+/// 発行先でないクライアントには行が無いのと同じに読ませる（OPRV-53）。再利用の失効に入れない（AUDB-18・D-2026-12-29-2 の (3)(d)）。
+const CLASSIFY_READ: &str = "SELECT t.consumed_at_ms IS NOT NULL, t.lineage_id, t.jti \
+    FROM refresh_tokens t JOIN refresh_lineages l ON l.lineage_id = t.lineage_id \
+    WHERE t.refresh_sha256 = $1 AND l.client_id = $2";
 
 const INSERT_RECORD: &str =
     "INSERT INTO refresh_change_records (lineage_id, kind, at_ms) VALUES ($1, $2, $3)";
@@ -148,12 +157,16 @@ impl PgTokenStore {
     /// 新しい系列を始め、未消費の refresh を 1 件置く。試験の準備専用で、契約の操作ではない。
     /// 未失効・通常のスコープで refresh の期限より長く生きる合成のセッションを作り、系列の持ち主にする（回転できる系列を 1 本作る）。
     /// 最初の発行の記録は書かない（認可コードの交換の範囲。TASK-589）。
-    pub async fn seed_refresh(&self, first: &NewRefresh) -> Result<(), StoreError> {
+    pub async fn seed_refresh(
+        &self,
+        first: &NewRefresh,
+        client: &AuthCodeClientId,
+    ) -> Result<(), StoreError> {
         let hash = refresh_sha256(first);
         let jti = first.jti().as_bytes().to_vec();
         let expires = first.expires_at_ms();
         let mut tx = self.pool.begin().await.map_err(|e| classify_sqlx(&e))?;
-        let r = seed_statements(&mut tx, &hash, &jti, expires).await;
+        let r = seed_statements(&mut tx, client.as_bytes(), &hash, &jti, expires).await;
         match r {
             Ok(()) => tx.commit().await.map_err(|e| classify_sqlx(&e)),
             Err(e) => {
@@ -168,9 +181,11 @@ impl PgTokenStore {
 pub(crate) async fn seed_lineage_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     first: &NewRefresh,
+    client: &AuthCodeClientId,
 ) -> Result<i64, StoreError> {
     insert_lineage(
         tx,
+        client.as_bytes(),
         &refresh_sha256(first),
         first.jti().as_bytes(),
         first.expires_at_ms(),
@@ -183,11 +198,13 @@ pub(crate) async fn seed_lineage_tx(
 /// 値か jti の重複は `AlreadyRegistered`。拒否に見せない呼び出し側は写し直す。
 pub(crate) async fn insert_lineage(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    client: &[u8],
     hash: &[u8],
     jti: &[u8],
     expires_at_ms: i64,
 ) -> Result<i64, StoreError> {
     let lineage: i64 = sqlx::query_scalar(INSERT_LINEAGE)
+        .bind(client)
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?;
@@ -215,6 +232,7 @@ const SEED_OWNER: &str =
 
 async fn seed_statements(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    client: &[u8],
     hash: &[u8],
     jti: &[u8],
     expires: i64,
@@ -237,7 +255,7 @@ async fn seed_statements(
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?;
-    let lineage = insert_lineage(tx, hash, jti, expires).await?;
+    let lineage = insert_lineage(tx, client, hash, jti, expires).await?;
     let n = sqlx::query(SEED_OWNER)
         .bind(lineage)
         .bind(session)
@@ -353,7 +371,7 @@ fn classify_sqlx(e: &sqlx::Error) -> StoreError {
     }
 }
 
-/// 消費が 0 行だったときの拒否。未知・不一致・期限切れ・系列の失効済みは区別しない（THRT-25）。
+/// 消費が 0 行だったときの拒否。未知・不一致・発行先でない・期限切れ・系列の失効済みは区別しない（THRT-25）。
 /// 消費済みの再提示は呼び出し側が再利用として扱う（AUDB-18）。
 fn uniform_rejection() -> StoreError {
     StoreError::Rejected(Rejection::Expired)
@@ -361,6 +379,7 @@ fn uniform_rejection() -> StoreError {
 
 struct RotateArgs<'a> {
     presented: &'a [u8],
+    client: &'a [u8],
     next_hash: &'a [u8],
     next_jti: &'a [u8],
     next_expires: i64,
@@ -433,6 +452,7 @@ impl PgTokenStore {
         let (change, records) = revocation.into_parts();
         // 平文は future に持ち込まない（SECR-16・SECR-23）。
         let presented = sha256_of(change.presented().secret().expose());
+        let client = change.client().as_bytes().to_vec();
         let at_ms = change.at_ms();
         let known = records_have_revocation(records.iter().map(|r| r.kind()));
         async move {
@@ -443,6 +463,7 @@ impl PgTokenStore {
             let res = revoke_by_presented(
                 &mut tx,
                 &presented,
+                &client,
                 at_ms,
                 #[cfg(feature = "fault-injection")]
                 stop,
@@ -468,6 +489,7 @@ impl PgTokenStore {
         let (change, records) = rotation.into_parts();
         // 平文は future に持ち込まない（SECR-16・SECR-23）。
         let presented = sha256_of(change.presented().secret().expose());
+        let client = change.client().as_bytes().to_vec();
         let next_hash = refresh_sha256(change.next());
         let next_jti = change.next().jti().as_bytes().to_vec();
         let next_expires = change.next().expires_at_ms();
@@ -477,6 +499,7 @@ impl PgTokenStore {
             let kinds = kinds.ok_or(StoreError::Unknown)?;
             let args = RotateArgs {
                 presented: &presented,
+                client: &client,
                 next_hash: &next_hash,
                 next_jti: &next_jti,
                 next_expires,
@@ -535,17 +558,19 @@ fn records_have_revocation(kinds: impl IntoIterator<Item = ChangeKind>) -> bool 
     names.is_some_and(|n| n.contains(&"revocation"))
 }
 
-/// 提示の値で系列を引いて失効させる。未知・失効済みは何も書かず一様の拒否（THRT-25）。
+/// 提示の値で系列を引いて失効させる。未知・発行先でない・失効済みは何も書かず一様の拒否（THRT-25・OPRV-53）。
 async fn revoke_by_presented(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     presented: &[u8],
+    client: &[u8],
     at_ms: i64,
     #[cfg(feature = "fault-injection")] stop: Option<ReuseFault>,
 ) -> Result<(), StoreError> {
-    lock_owner_session(tx, presented).await?;
-    lock_owner_registration(tx, presented).await?;
+    lock_owner_session(tx, presented, client).await?;
+    lock_owner_registration(tx, presented, client).await?;
     let lineage: Option<i64> = sqlx::query_scalar(LOOKUP_LINEAGE)
         .bind(presented)
+        .bind(client)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?;
@@ -571,9 +596,11 @@ async fn revoke_by_presented(
 async fn lock_owner_session(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     presented: &[u8],
+    client: &[u8],
 ) -> Result<(), StoreError> {
     sqlx::query(LOCK_OWNER_SESSION)
         .bind(presented)
+        .bind(client)
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?;
@@ -584,9 +611,11 @@ async fn lock_owner_session(
 async fn lock_owner_registration(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     presented: &[u8],
+    client: &[u8],
 ) -> Result<(), StoreError> {
     sqlx::query(LOCK_OWNER_REGISTRATION)
         .bind(presented)
+        .bind(client)
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?;
@@ -599,13 +628,14 @@ async fn rotate_statements(
     a: &RotateArgs<'_>,
 ) -> Result<RefreshRotationOutcome, StoreError> {
     // 文 0: 持ち主のセッションのロックだけ（失効の経路と順をそろえる。判定には使わない）。
-    lock_owner_session(tx, a.presented).await?;
+    lock_owner_session(tx, a.presented, a.client).await?;
     // 文 0b: 持ち主が登録なら登録の行を系列より先にロックする（登録の失効と同じ順。判定には使わない）。
-    lock_owner_registration(tx, a.presented).await?;
+    lock_owner_registration(tx, a.presented, a.client).await?;
     // 文 1: 旧いものの条件付き消費。0 行なら何も書かずに捨てる。
     let lineages: Vec<i64> = sqlx::query_scalar(CONSUME)
         .bind(a.presented)
         .bind(a.now_ms)
+        .bind(a.client)
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?;
@@ -614,6 +644,7 @@ async fn rotate_statements(
         [] => {
             let row: Option<(bool, i64, Vec<u8>)> = sqlx::query_as(CLASSIFY_READ)
                 .bind(a.presented)
+                .bind(a.client)
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(|e| classify_sqlx(&e))?;
@@ -880,9 +911,20 @@ mod tests {
             "s.scope = 'standard'",
             "o.agent_registration_id IS NOT NULL",
             "refresh_lineage_owners o",
+            "l.client_id = $3",
         ] {
             assert!(CONSUME.contains(want), "missing condition");
         }
+        // 分類と失効の引き当ても発行先を条件にし、発行先を書き換える文は無い。
+        for q in [
+            CLASSIFY_READ,
+            LOOKUP_LINEAGE,
+            LOCK_OWNER_SESSION,
+            LOCK_OWNER_REGISTRATION,
+        ] {
+            assert!(q.contains("l.client_id = $2"));
+        }
+        assert!(!REVOKE_LINEAGE.contains("client_id"));
         for q in [
             CONSUME,
             LOCK_OWNER_SESSION,

@@ -21,6 +21,12 @@ use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
+/// 交換で始まる系列の発行先（[`seed`] のコードのクライアント）。
+fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
+    let id = AuthCodeGrantId::new(vec![1; 16]).expect("grant id");
+    test_grant(id, 1).expect("grant").client().clone()
+}
+
 const NOW: i64 = 200;
 const CODE_EXP: i64 = 5_000;
 const TOKEN_EXP: i64 = 10_000;
@@ -116,7 +122,7 @@ async fn exchange(
 
 async fn rotate(pool: &PgPool, from: &str, to: &str) -> Result<RefreshRotationOutcome, StoreError> {
     let presented = PresentedRefresh::new(SecretString::new(from.to_owned())).expect("presented");
-    let change = RefreshRotation::new(presented, refresh(to), NOW).expect("rotation");
+    let change = RefreshRotation::new(presented, client(), refresh(to), NOW).expect("rotation");
     let recorded = Recorded::new(change, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
     PgTokenStore::new(pool.clone())
         .rotate_refresh(recorded)

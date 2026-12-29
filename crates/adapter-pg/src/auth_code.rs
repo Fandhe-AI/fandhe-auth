@@ -486,7 +486,8 @@ async fn exchange_statements(
             return Ok(Exchanged::Replayed);
         }
         inject(a.stop, Point::Consumed)?;
-        let lineage = start_lineage(tx, a).await?;
+        // 発行先は保存済みのコードのクライアント。提示の値は使わない。
+        let lineage = start_lineage(tx, a, grant.client().as_bytes()).await?;
         inject(a.stop, Point::LineageStarted)?;
         let r = sqlx::query(INSERT_ISSUED)
             .bind(a.code_hash)
@@ -544,10 +545,12 @@ async fn exchange_statements(
 async fn start_lineage(
     tx: &mut Transaction<'_, Postgres>,
     a: &ExchangeArgs<'_>,
+    client: &[u8],
 ) -> Result<i64, StoreError> {
-    let lineage = crate::token::insert_lineage(tx, a.refresh_hash, a.refresh_jti, a.refresh_exp)
-        .await
-        .map_err(not_rejection)?;
+    let lineage =
+        crate::token::insert_lineage(tx, client, a.refresh_hash, a.refresh_jti, a.refresh_exp)
+            .await
+            .map_err(not_rejection)?;
     let r = sqlx::query(INSERT_OWNER)
         .bind(lineage)
         .bind(a.code_hash)

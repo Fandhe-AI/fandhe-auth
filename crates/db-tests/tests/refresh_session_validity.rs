@@ -114,6 +114,7 @@ impl SessionOwnedRefreshSeed for Fake {
         &self,
         session: &SessionId,
         first: &NewRefresh,
+        _: &fandhe_auth_core::db_contract::AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.state.lock().expect("lock").rows.insert(
             digest(first.secret().expose()),

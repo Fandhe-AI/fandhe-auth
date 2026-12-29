@@ -4,6 +4,7 @@
 //! DB のパスワードと試行の seed は stdin の 1 行で子へ渡し、argv・環境変数に置かない（SECR-6・SECR-10）。
 //! 子の出力は印だけで、値・jti・ハッシュを出さない（SECR-23・AAUD-30）。参照実装の確認で、`AAUD-9` の確定に数えない（ACPT-7）。
 
+use super::client;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{ChildStdin, Command, Stdio};
@@ -135,7 +136,7 @@ fn rotation_input(seed: &str) -> Recorded<RefreshRotation> {
     .expect("next");
     let presented =
         PresentedRefresh::new(SecretString::new(derive(seed, "cur"))).expect("presented");
-    let rotation = RefreshRotation::new(presented, next, NOW_MS).expect("rotation");
+    let rotation = RefreshRotation::new(presented, client(), next, NOW_MS).expect("rotation");
     Recorded::new(rotation, ChangeKind::Issuance).with_kind(ChangeKind::Revocation)
 }
 
@@ -179,7 +180,7 @@ pub async fn prepare(pool: &PgPool, route: Route, seed: &str) {
             )
             .expect("first");
             PgTokenStore::new(pool.clone())
-                .seed_refresh(&first)
+                .seed_refresh(&first, &client())
                 .await
                 .expect("seed refresh");
         }

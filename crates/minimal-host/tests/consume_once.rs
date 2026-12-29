@@ -174,7 +174,7 @@ fn audb_14_invitation_is_redeemed_once() {
 fn audb_18_refresh_is_rotated_once() {
     let store = MemoryStore::new();
     let first = plain();
-    run(store.seed_refresh(&new_refresh(&first))).unwrap();
+    run(store.seed_refresh(&new_refresh(&first), &client())).unwrap();
     race(
         |_| match run(store.rotate_refresh(rotation(&first, &plain(), NOW))) {
             Ok(RefreshRotationOutcome::Rotated) => Seen::Success,
@@ -241,12 +241,12 @@ fn audb_16_expiry_boundary_and_no_state_change() {
 fn audb_16_refresh_expiry_boundary() {
     let store = MemoryStore::new();
     let first = plain();
-    run(store.seed_refresh(&new_refresh(&first))).unwrap();
+    run(store.seed_refresh(&new_refresh(&first), &client())).unwrap();
     let rotate = |now: i64| {
         let presented = PresentedRefresh::new(secret(&first)).unwrap();
         let next = plain();
         let next = NewRefresh::new(refresh_jti(&next), secret(&next), now + 1).unwrap();
-        let change = RefreshRotation::new(presented, next, now).unwrap();
+        let change = RefreshRotation::new(presented, client(), next, now).unwrap();
         let change = Recorded::new(change, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
         run(store.rotate_refresh(change))
     };

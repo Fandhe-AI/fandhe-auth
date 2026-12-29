@@ -6,7 +6,7 @@
 
 use super::session_renewal::insert_session_row;
 use super::session_validity::{SessionOwnedRefreshSeed, baseline, count};
-use super::{ATTEMPTS, Refresh, RefreshReuseReadBack, T, rotate, runtime_secret};
+use super::{ATTEMPTS, Refresh, RefreshReuseReadBack, T, client, rotate, runtime_secret};
 use crate::contract::session::{
     SessionRecoveryScopeSeed, SessionValueHashSource, assign_standard_scope, seed_recovery_scope,
 };
@@ -120,7 +120,7 @@ where
         let (a0, a1, b0, b1) = (rf(2), rf(3), rf(4), rf(5));
         for (session, first) in [(&target, &a0), (&other, &b0)] {
             store
-                .seed_session_refresh(session, &first.issue(REFRESH_EXP)?)
+                .seed_session_refresh(session, &first.issue(REFRESH_EXP)?, &client()?)
                 .await
                 .map_err(|_| ctx("setup: seed refresh failed"))?;
         }

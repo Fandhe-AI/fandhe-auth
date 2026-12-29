@@ -3,7 +3,7 @@
 //! 変異 M9-1・M10-1 の本試験は `mutation/token_m9_m10.rs`。ここは表そのものの検知力の確認。
 
 use fandhe_auth_core::db_contract::{
-    NewRefresh, Recorded, RefreshJti, RefreshLineageRevocation, RefreshRotation,
+    AuthCodeClientId, NewRefresh, Recorded, RefreshJti, RefreshLineageRevocation, RefreshRotation,
     RefreshRotationOutcome, Rejection, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract;
@@ -65,6 +65,24 @@ enum Mode {
     LineageRecordOnUnknown,
     /// 失効の口が系列を失効させない。
     LineageNoRevoke,
+    /// 回転が発行先を照合しない。
+    RotateIgnoresClient,
+    /// 別のクライアントの提示を拒否するが、旧いものを消費する。
+    ConsumesOnOtherClient,
+    /// 別のクライアントの提示を拒否するが、新しいものを保存する。
+    IssuesOnOtherClient,
+    /// 別のクライアントの消費済みの提示を再利用として扱う。
+    OtherClientReplayIsReuse,
+    /// 失効の口が発行先を照合しない。
+    RevokeIgnoresClient,
+    /// 別のクライアントを別の拒否の種別で返す。
+    OtherClientRejectedDifferently,
+    /// 発行先を先頭の一致だけで通す。
+    PrefixClientMatch,
+    /// 発行先の大小を無視する。
+    CaseInsensitiveClient,
+    /// 提示の末尾の空白を落として比べる。
+    TrimsClient,
 }
 
 struct Row {
@@ -80,6 +98,23 @@ struct State {
     revoked_lineages: HashSet<u64>,
     records: HashSet<Vec<u8>>,
     next_lineage: u64,
+    /// 系列の発行先。
+    clients: HashMap<u64, Vec<u8>>,
+}
+
+impl State {
+    fn owns(&self, lineage: u64, client: &AuthCodeClientId, mode: Mode) -> bool {
+        let Some(owner) = self.clients.get(&lineage) else {
+            return false;
+        };
+        let given = client.as_bytes();
+        match mode {
+            Mode::PrefixClientMatch => owner.starts_with(given) || given.starts_with(owner),
+            Mode::CaseInsensitiveClient => owner.eq_ignore_ascii_case(given),
+            Mode::TrimsClient => owner.as_slice() == given.trim_ascii_end(),
+            _ => owner.as_slice() == given,
+        }
+    }
 }
 
 struct Fake {
@@ -100,10 +135,12 @@ impl RefreshSeed for Fake {
     fn seed_refresh(
         &self,
         first: &NewRefresh,
+        client: &AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let mut st = self.state.lock().expect("lock");
         st.next_lineage += 1;
         let lineage = st.next_lineage;
+        st.clients.insert(lineage, client.as_bytes().to_vec());
         st.rows.insert(
             digest(first.secret().expose()),
             Row {
@@ -183,6 +220,9 @@ impl Fake {
         let mut guard = self.state.lock().expect("lock");
         let st = &mut *guard;
         let lineage = st.rows.get(&key).map(|r| r.lineage);
+        let lineage = lineage.filter(|l| {
+            self.mode == Mode::RevokeIgnoresClient || st.owns(*l, change.client(), self.mode)
+        });
         let uniform = Err(StoreError::Rejected(Rejection::Expired));
         let Some(lineage) = lineage.filter(|l| !st.revoked_lineages.contains(l)) else {
             if self.mode == Mode::LineageRecordOnUnknown {
@@ -257,10 +297,29 @@ impl Fake {
             st.rows.get(&key).map(|r| (r.lineage, r.consumed, r.exp))
         else {
             if self.mode == Mode::IssueOnReject {
+                st.clients.insert(0, change.client().as_bytes().to_vec());
                 st.rows.insert(next_key, new_row(0));
             }
             return std::future::ready(Err(StoreError::Rejected(Rejection::Expired)));
         };
+        let as_reuse = consumed && self.mode == Mode::OtherClientReplayIsReuse;
+        if self.mode != Mode::RotateIgnoresClient
+            && !as_reuse
+            && !st.owns(lineage, change.client(), self.mode)
+        {
+            let mut rejection = Rejection::Expired;
+            match self.mode {
+                Mode::ConsumesOnOtherClient => {
+                    st.rows.get_mut(&key).expect("row").consumed = true;
+                }
+                Mode::IssuesOnOtherClient => {
+                    st.rows.insert(next_key, new_row(lineage));
+                }
+                Mode::OtherClientRejectedDifferently => rejection = Rejection::AlreadyConsumed,
+                _ => {}
+            }
+            return std::future::ready(Err(StoreError::Rejected(rejection)));
+        }
         if consumed {
             let r = match self.mode {
                 Mode::RejectOnReuse => Err(StoreError::Rejected(Rejection::Expired)),
@@ -444,4 +503,31 @@ fn suite_ids_match_the_grant_suite_table() {
         "token::lineage_revocation_cases",
         r.outcomes().iter().map(|o| o.id()).collect(),
     );
+}
+
+/// 発行先の表（[0] 未消費、[1] 消費済み、[2] 系列の失効、[3] 同時の提示）。値は不合格になるケースの位置。
+const CLIENT_BINDING_EXPECTED: &[(Mode, &[usize])] = &[
+    (Mode::Correct, &[]),
+    (Mode::RotateIgnoresClient, &[0, 1, 3]),
+    (Mode::ConsumesOnOtherClient, &[0, 3]),
+    (Mode::IssuesOnOtherClient, &[0, 1, 3]),
+    (Mode::OtherClientReplayIsReuse, &[1, 3]),
+    (Mode::RevokeIgnoresClient, &[2]),
+    (Mode::OtherClientRejectedDifferently, &[0, 1, 3]),
+    (Mode::PrefixClientMatch, &[0, 1, 2]),
+    (Mode::CaseInsensitiveClient, &[0, 1, 2]),
+    (Mode::TrimsClient, &[0, 1, 2]),
+];
+
+#[test]
+fn each_broken_store_fails_the_expected_client_binding_cases() {
+    for (i, (mode, want)) in CLIENT_BINDING_EXPECTED.iter().enumerate() {
+        let r = block_on(run_cases(
+            "fake",
+            || Fake::new(*mode),
+            &contract::token::client_binding::client_binding_cases(),
+        ));
+        assert_eq!(r.executed(), 4, "0 件や欠けを合格と読まない（AUDB-6）");
+        assert_eq!(failed(&r), *want, "row {i}");
+    }
 }

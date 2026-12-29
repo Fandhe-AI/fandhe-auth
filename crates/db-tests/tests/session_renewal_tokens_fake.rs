@@ -5,13 +5,13 @@
 //! 値は摘要だけを持つ。合格は組込み先の合格にも `SESS-12`・`SESS-30` の確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
-    AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, AuthenticatedSession, ChangeKind,
-    IssuedTokenSet, NewAuthCode, NewRefresh, PresentedSession, PrincipalId,
-    PrincipalSessionSummary, Recorded, RefreshJti, RefreshLineageRevocation, RefreshRotation,
-    RefreshRotationOutcome, Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
-    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
-    SessionScopeAssignment, SessionStore, SessionTouchInterval, SessionTouchOutcome,
-    SessionValueHash, StoreError, TokenStore,
+    AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeStore, AuthCodeValue,
+    AuthenticatedSession, ChangeKind, IssuedTokenSet, NewAuthCode, NewRefresh, PresentedSession,
+    PrincipalId, PrincipalSessionSummary, Recorded, RefreshJti, RefreshLineageRevocation,
+    RefreshRotation, RefreshRotationOutcome, Rejection, SessionAuthentication, SessionId,
+    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
+    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, SessionValueHash, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::auth_code::injection::{
     AuthCodeInterruptedExchange, ExchangeInjection,
@@ -19,7 +19,9 @@ use fandhe_auth_db_tests::contract::auth_code::injection::{
 use fandhe_auth_db_tests::contract::auth_code::{AuthCodeIssuedReadBack, IssuedCounts};
 use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
-use fandhe_auth_db_tests::contract::token::exchange_lineage::code_lineage_cases;
+use fandhe_auth_db_tests::contract::token::exchange_lineage::{
+    client_binding_exchange_cases, code_lineage_cases,
+};
 use fandhe_auth_db_tests::contract::token::session_renewal::session_renewal_token_cases;
 use fandhe_auth_db_tests::contract::token::session_revoked_tokens::session_revoked_token_cases;
 use fandhe_auth_db_tests::contract::token::session_scope::session_scope_cases;
@@ -121,6 +123,14 @@ enum Mode {
     RejectsDuplicate,
     /// 重複する refresh の交換が、保存済みの値を上書きして成立する。
     OverwritesDuplicate,
+    /// 交換が、コードのクライアントではない値を発行先に保存する。
+    ExchangeStoresOtherClient,
+    /// 交換で始まる系列の回転と失効が発行先を照合しない。
+    IgnoresLineageClient,
+    /// 交換で始まる系列の発行先の大小を無視する。
+    IgnoresClientCase,
+    /// 提示の末尾の空白を落として比べる。
+    TrimsClient,
 }
 
 struct Session {
@@ -155,6 +165,7 @@ enum Owner {
 
 struct Lineage {
     owner: Owner,
+    client: Vec<u8>,
     revoked: bool,
 }
 
@@ -375,6 +386,9 @@ impl Fake {
             .get(&key)
             .map(|t| (t.lineage, t.consumed, t.expires))
             .ok_or_else(expired)?;
+        if !self.owns(&st, lineage, change.client()) {
+            return Err(expired());
+        }
         if consumed {
             st.end_lineage(lineage);
             return Ok(RefreshRotationOutcome::ReuseDetected);
@@ -421,6 +435,7 @@ impl Fake {
         &self,
         st: &mut State,
         session: &SessionId,
+        client: &AuthCodeClientId,
         first: &NewRefresh,
     ) -> Option<usize> {
         let row = st
@@ -433,8 +448,13 @@ impl Fake {
             Owner::Row(row)
         };
         let lineage = st.lineages.len();
+        let mut client = client.as_bytes().to_vec();
+        if self.mode == Mode::ExchangeStoresOtherClient {
+            client.push(0);
+        }
         st.lineages.push(Lineage {
             owner,
+            client,
             revoked: false,
         });
         st.tokens.insert(
@@ -448,6 +468,28 @@ impl Fake {
             },
         );
         Some(lineage)
+    }
+
+    fn owns(&self, st: &State, lineage: usize, client: &AuthCodeClientId) -> bool {
+        let (owner, given) = (&st.lineages[lineage].client, client.as_bytes());
+        match self.mode {
+            Mode::IgnoresLineageClient => true,
+            Mode::IgnoresClientCase => owner.eq_ignore_ascii_case(given),
+            Mode::TrimsClient => owner == given.trim_ascii_end(),
+            _ => owner == given,
+        }
+    }
+
+    fn revoke(&self, revocation: Recorded<RefreshLineageRevocation>) -> Result<(), StoreError> {
+        let (change, _) = revocation.into_parts();
+        let key = digest(change.presented().secret().expose());
+        let mut st = self.state.lock().unwrap();
+        let lineage = st.tokens.get(&key).map(|t| t.lineage).ok_or_else(expired)?;
+        if !self.owns(&st, lineage, change.client()) || st.lineages[lineage].revoked {
+            return Err(expired());
+        }
+        st.end_lineage(lineage);
+        Ok(())
     }
 
     /// コードの再提示の失効。
@@ -531,7 +573,7 @@ impl Fake {
             && presented.pkce() == Some(grant.pkce());
         if !matches {
             if self.mode == Mode::LineageOnMismatch {
-                self.start_lineage(st, &session, first);
+                self.start_lineage(st, &session, grant.client(), first);
             }
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
         }
@@ -549,7 +591,7 @@ impl Fake {
             let lineage = match self.mode {
                 Mode::ExchangeStartsNoLineage => None,
                 _ => Some(
-                    self.start_lineage(st, &session, first)
+                    self.start_lineage(st, &session, grant.client(), first)
                         .ok_or(StoreError::Unknown)?,
                 ),
             };
@@ -576,7 +618,8 @@ impl Fake {
         match (self.mode, at) {
             (Mode::LineageLeftOnFailure, ExchangeInjection::AfterLineageStart) => {
                 let session = stored.session.clone();
-                self.start_lineage(st, &session, first);
+                let client = stored.grant.client().clone();
+                self.start_lineage(st, &session, &client, first);
             }
             (Mode::ConsumeLeftOnFailure, ExchangeInjection::AfterConsume) => {
                 stored.consumed = true;
@@ -779,9 +822,9 @@ impl TokenStore for Fake {
 
     fn revoke_refresh_lineage(
         &self,
-        _: Recorded<RefreshLineageRevocation>,
+        revocation: Recorded<RefreshLineageRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        ready(self.revoke(revocation))
     }
 }
 
@@ -790,10 +833,11 @@ impl SessionOwnedRefreshSeed for Fake {
         &self,
         session: &SessionId,
         first: &NewRefresh,
+        client: &AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let mut st = self.state.lock().unwrap();
         let out = self
-            .start_lineage(&mut st, session, first)
+            .start_lineage(&mut st, session, client, first)
             .map(|_| ())
             .ok_or(StoreError::Unknown);
         ready(out)
@@ -1159,4 +1203,23 @@ fn failure_reasons_carry_no_values() {
         }
     }
     assert!(seen > 0, "no failure reason was checked");
+}
+
+#[test]
+fn each_broken_store_fails_the_exchange_client_binding_case() {
+    for (mode, want) in [
+        (Mode::Correct, 0),
+        (Mode::ExchangeStoresOtherClient, 1),
+        (Mode::IgnoresLineageClient, 1),
+        (Mode::IgnoresClientCase, 1),
+        (Mode::TrimsClient, 1),
+    ] {
+        let r = block_on(run_cases(
+            "fake",
+            || Fake::new(mode),
+            &client_binding_exchange_cases(),
+        ));
+        assert_eq!(r.executed(), 1, "0 件や欠けを合格と読まない（AUDB-6）");
+        assert_eq!(r.failed(), want, "{mode:?}");
+    }
 }

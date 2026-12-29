@@ -4,11 +4,11 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 
 use fandhe_auth_core::db_contract::{
-    ActingSessionCondition, AgentRegistrationId, AuthenticatedSession, ChangeKind, NewRecoveryCode,
-    NewRefresh, PresentedRecoveryCode, PresentedRefresh, PrincipalId, Recorded, RecoveryCodeId,
-    RecoveryCodeReissue, RecoveryCodeStore, RecoveryFlowStore, RecoveryStart, RefreshJti,
-    RefreshRotation, RefreshRotationOutcome, Rejection, SessionId, SessionScopeAssignment,
-    SessionStore, StoreError, TokenStore,
+    ActingSessionCondition, AgentRegistrationId, AuthCodeClientId, AuthenticatedSession,
+    ChangeKind, NewRecoveryCode, NewRefresh, PresentedRecoveryCode, PresentedRefresh, PrincipalId,
+    Recorded, RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeStore, RecoveryFlowStore,
+    RecoveryStart, RefreshJti, RefreshRotation, RefreshRotationOutcome, Rejection, SessionId,
+    SessionScopeAssignment, SessionStore, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::token;
 use fandhe_auth_db_tests::contract::token::agent_reuse::{self, injection};
@@ -24,8 +24,12 @@ use super::revocation::record_jtis;
 use super::session::SessionRow;
 
 impl token::RefreshSeed for MemoryStore {
-    async fn seed_refresh(&self, first: &NewRefresh) -> Result<(), StoreError> {
-        MemoryStore::seed_refresh(self, first).await
+    async fn seed_refresh(
+        &self,
+        first: &NewRefresh,
+        client: &AuthCodeClientId,
+    ) -> Result<(), StoreError> {
+        MemoryStore::seed_refresh(self, first, client).await
     }
 }
 
@@ -64,9 +68,10 @@ impl session_validity::SessionOwnedRefreshSeed for MemoryStore {
         &self,
         session: &SessionId,
         first: &NewRefresh,
+        client: &AuthCodeClientId,
     ) -> Result<(), StoreError> {
         let owner = LineageOwner::Session(sha256_session(session));
-        self.atomically(|s| add_lineage(s, owner, first))
+        self.atomically(|s| add_lineage(s, owner, client.clone(), first))
     }
 }
 
@@ -84,8 +89,9 @@ impl agent_reuse::AgentLineageSeed for MemoryStore {
         &self,
         registration: &AgentRegistrationId,
         first: &NewRefresh,
+        client: &AuthCodeClientId,
     ) -> Result<(), StoreError> {
-        self.seed_agent_refresh(registration, first).await
+        self.seed_agent_refresh(registration, first, client).await
     }
 
     async fn revoke_lineage_only(&self, jti: &RefreshJti, at_ms: i64) -> Result<(), StoreError> {
@@ -175,6 +181,16 @@ fn audb_48_lineage_revocation() {
 }
 
 #[test]
+fn oprv_53_client_binding() {
+    run_table(token::client_binding::client_binding_cases());
+}
+
+#[test]
+fn oprv_53_client_binding_agent() {
+    run_table(token::client_binding::client_binding_agent_cases());
+}
+
+#[test]
 fn audb_48_session_validity() {
     run_table(session_validity::session_validity_cases());
 }
@@ -195,6 +211,11 @@ fn plain() -> String {
     format!("{:016x}{:016x}", part(), part())
 }
 
+/// 試験の系列の発行先。
+fn client() -> AuthCodeClientId {
+    AuthCodeClientId::new(b"host-client".to_vec()).unwrap()
+}
+
 /// `session` が持ち主の系列を置いて 1 回だけ回転する。
 fn rotate_owned_by(
     store: &MemoryStore,
@@ -204,10 +225,10 @@ fn rotate_owned_by(
     let jti = || RefreshJti::new(plain().into_bytes()).unwrap();
     let first = plain();
     let new = NewRefresh::new(jti(), SecretString::new(&first), i64::MAX).unwrap();
-    block_on(store.seed_session_refresh(session, &new)).unwrap();
+    block_on(store.seed_session_refresh(session, &new, &client())).unwrap();
     let next = NewRefresh::new(jti(), SecretString::new(plain()), i64::MAX).unwrap();
     let presented = PresentedRefresh::new(SecretString::new(&first)).unwrap();
-    let change = RefreshRotation::new(presented, next, now_ms).unwrap();
+    let change = RefreshRotation::new(presented, client(), next, now_ms).unwrap();
     let change = Recorded::new(change, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
     block_on(store.rotate_refresh(change))
 }
@@ -264,12 +285,12 @@ fn life_29_unscoped_session_owned_lineage_does_not_rotate_until_assigned() {
     let jti = || RefreshJti::new(plain().into_bytes()).unwrap();
     let (first, next) = (plain(), plain());
     let new = NewRefresh::new(jti(), SecretString::new(&first), i64::MAX).unwrap();
-    block_on(store.seed_session_refresh(&session, &new)).unwrap();
+    block_on(store.seed_session_refresh(&session, &new, &client())).unwrap();
     let next_jti = jti();
     let rotate = || {
         let next = NewRefresh::new(next_jti.clone(), SecretString::new(&next), i64::MAX).unwrap();
         let presented = PresentedRefresh::new(SecretString::new(&first)).unwrap();
-        let change = RefreshRotation::new(presented, next, 0).unwrap();
+        let change = RefreshRotation::new(presented, client(), next, 0).unwrap();
         let change = Recorded::new(change, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
         block_on(store.rotate_refresh(change))
     };

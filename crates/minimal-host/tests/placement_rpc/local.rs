@@ -36,6 +36,7 @@ pub trait Prep: Send + Sync {
     fn seed_first_refresh(
         &self,
         first: &NewRefresh,
+        client: &AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
     /// 保存・有効・失効の記録の件数。
@@ -63,8 +64,12 @@ impl Prep for MemoryStore {
         Ok([c.stored, c.live_refresh, c.live_access_jti])
     }
 
-    async fn seed_first_refresh(&self, first: &NewRefresh) -> Result<(), StoreError> {
-        self.seed_refresh(first).await
+    async fn seed_first_refresh(
+        &self,
+        first: &NewRefresh,
+        client: &AuthCodeClientId,
+    ) -> Result<(), StoreError> {
+        self.seed_refresh(first, client).await
     }
 
     async fn refresh_counts(&self, jtis: &[RefreshJti], now_ms: i64) -> Result<Counts, StoreError> {
@@ -503,8 +508,12 @@ impl<S: Prep> auth_code::AuthCodeIssuedReadBack for Traced<S> {
 }
 
 impl<S: Prep> token::RefreshSeed for Traced<S> {
-    async fn seed_refresh(&self, first: &NewRefresh) -> Result<(), StoreError> {
-        let r = self.inner.seed_first_refresh(first).await;
+    async fn seed_refresh(
+        &self,
+        first: &NewRefresh,
+        client: &AuthCodeClientId,
+    ) -> Result<(), StoreError> {
+        let r = self.inner.seed_first_refresh(first, client).await;
         self.note("seed_refresh", r, done)
     }
 }

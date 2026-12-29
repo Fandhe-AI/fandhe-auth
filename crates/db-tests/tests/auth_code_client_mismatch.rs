@@ -50,6 +50,26 @@ enum Mode {
     MismatchUnknown,
     /// 読み出しが常に 0 件。
     ReadEmpty,
+    /// クライアントの大小を無視する。
+    CaseInsensitiveClient,
+    /// 提示の末尾の空白を落として比べる。
+    TrimsClient,
+    /// クライアントを先頭の一致だけで通す。
+    PrefixClientMatch,
+}
+
+/// クライアントだけを緩く比べる壊し方。ほかの結び付けは厳密のまま。
+fn matches(mode: Mode, grant: &AuthCodeGrant, presented: &AuthCodeBinding) -> bool {
+    let (owner, given) = (grant.client().as_bytes(), presented.client().as_bytes());
+    let loose = match mode {
+        Mode::CaseInsensitiveClient => owner.eq_ignore_ascii_case(given),
+        Mode::TrimsClient => owner == given.trim_ascii_end(),
+        Mode::PrefixClientMatch => owner.starts_with(given) || given.starts_with(owner),
+        _ => return grant.matches(presented),
+    };
+    loose
+        && presented.redirect_uri() == Some(grant.redirect_uri())
+        && presented.pkce() == Some(grant.pkce())
 }
 
 struct Entry {
@@ -115,7 +135,9 @@ impl AuthCodeStore for Fake {
         {
             None => used,
             Some(e) if e.consumed => used,
-            Some(e) if self.mode == Mode::IgnoreClient || e.grant.matches(presented) => {
+            Some(e)
+                if self.mode == Mode::IgnoreClient || matches(self.mode, &e.grant, presented) =>
+            {
                 e.consumed = true;
                 e.stored += 1;
                 Ok(e.grant.clone())
@@ -182,6 +204,20 @@ fn broken_stores_fail() {
         for i in want {
             assert!(r.outcomes()[*i].failure().is_some(), "case {i}");
         }
+    }
+}
+
+/// 持ち主に近い値を通す壊し方は、クライアント不一致のケース（[0]）だけが落とす。
+#[test]
+fn stores_that_compare_the_client_loosely_fail_the_mismatch_case() {
+    for mode in [
+        Mode::CaseInsensitiveClient,
+        Mode::TrimsClient,
+        Mode::PrefixClientMatch,
+    ] {
+        let r = run(|| Fake::new(mode));
+        let failed: Vec<bool> = r.outcomes().iter().map(|o| o.failure().is_some()).collect();
+        assert_eq!(failed, [true, false]);
     }
 }
 

@@ -91,8 +91,12 @@ impl TokenStore for M25PlainRefreshStore {
 }
 
 impl RefreshSeed for M25PlainRefreshStore {
-    async fn seed_refresh(&self, first: &NewRefresh) -> Result<(), StoreError> {
-        self.inner.seed_refresh(first).await?;
+    async fn seed_refresh(
+        &self,
+        first: &NewRefresh,
+        client: &fandhe_auth_core::db_contract::AuthCodeClientId,
+    ) -> Result<(), StoreError> {
+        self.inner.seed_refresh(first, client).await?;
         self.write_plain(first.secret()).await
     }
 }

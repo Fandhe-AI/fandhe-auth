@@ -352,6 +352,7 @@ impl RefreshSeed for Fake {
     fn seed_refresh(
         &self,
         first: &NewRefresh,
+        _: &fandhe_auth_core::db_contract::AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.t.lock().expect("lock").refresh.insert(
             digest(first.secret().expose()),

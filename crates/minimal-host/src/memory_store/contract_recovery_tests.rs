@@ -293,6 +293,11 @@ fn issued_code(store: &MemoryStore, session: &SessionId, n: u8) -> AuthCodeValue
     AuthCodeValue::new(SecretString::new(format!("code-{n}"))).unwrap()
 }
 
+/// 試験の系列の発行先。
+fn client() -> AuthCodeClientId {
+    AuthCodeClientId::new(b"host-client".to_vec()).unwrap()
+}
+
 fn refresh(name: &str) -> NewRefresh {
     let jti = RefreshJti::new(name.as_bytes().to_vec()).unwrap();
     NewRefresh::new(jti, SecretString::new(name), i64::MAX).unwrap()
@@ -300,7 +305,8 @@ fn refresh(name: &str) -> NewRefresh {
 
 fn rotate(store: &MemoryStore, name: &str) -> Result<RefreshRotationOutcome, StoreError> {
     let presented = PresentedRefresh::new(SecretString::new(name)).unwrap();
-    let change = RefreshRotation::new(presented, refresh(&format!("{name}-next")), 2).unwrap();
+    let next = refresh(&format!("{name}-next"));
+    let change = RefreshRotation::new(presented, client(), next, 2).unwrap();
     let records = Recorded::new(change, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
     block_on(store.rotate_refresh(records))
 }
@@ -323,14 +329,14 @@ fn audb_54_completion_cuts_lineages_agents_and_issued_tokens() {
         store
             .atomically(|s| {
                 s.sessions.insert(key, row);
-                add_lineage(s, LineageOwner::Session(key), &first)
+                add_lineage(s, LineageOwner::Session(key), client(), &first)
             })
             .unwrap();
         codes.push(issued_code(&store, &session, n));
         let agent = AgentRegistrationId::new(vec![n; 16]).unwrap();
         block_on(store.seed_agent(&agent, &principal)).unwrap();
         let first = refresh(&format!("agent-refresh-{who}"));
-        block_on(store.seed_agent_refresh(&agent, &first)).unwrap();
+        block_on(store.seed_agent_refresh(&agent, &first, &client())).unwrap();
     }
     let owner = PrincipalId::new(vec![1]).unwrap();
     let recovery = SessionId::new("recovery".to_owned()).unwrap();

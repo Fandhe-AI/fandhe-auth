@@ -9,7 +9,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, AgentRegistrationRevocation, ChangeKind, ChangeRecord,
+    AgentRegistrationId, AgentRegistrationRevocation, AuthCodeClientId, ChangeKind, ChangeRecord,
     CredentialRevocation, LeasedOutboxNotice, LedgerRecord, NewRefresh, OutboxEntryId, OutboxJti,
     OutboxSenderId, OwnSessionRevocation, OwnSessionRevoked, PrincipalId, PrincipalRevocation,
     PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore, SessionId,
@@ -310,9 +310,10 @@ impl PgRevocationStore {
         &self,
         id: &SessionId,
         first: &NewRefresh,
+        client: &AuthCodeClientId,
     ) -> Result<(), StoreError> {
         let hash = session::session_id_sha256(id);
-        self.seed_lineage(first, SEED_LINEAGE_OWNER_SESSION, &hash)
+        self.seed_lineage(first, client, SEED_LINEAGE_OWNER_SESSION, &hash)
             .await
     }
 
@@ -321,14 +322,16 @@ impl PgRevocationStore {
         &self,
         id: &AgentRegistrationId,
         first: &NewRefresh,
+        client: &AuthCodeClientId,
     ) -> Result<(), StoreError> {
-        self.seed_lineage(first, SEED_LINEAGE_OWNER_AGENT, id.as_bytes())
+        self.seed_lineage(first, client, SEED_LINEAGE_OWNER_AGENT, id.as_bytes())
             .await
     }
 
     async fn seed_lineage(
         &self,
         first: &NewRefresh,
+        client: &AuthCodeClientId,
         owner_sql: &'static str,
         owner: &[u8],
     ) -> Result<(), StoreError> {
@@ -338,7 +341,7 @@ impl PgRevocationStore {
             .await
             .map_err(|e| classify_revoke_sqlx(&e))?;
         let res = async {
-            let lineage = token::seed_lineage_tx(&mut tx, first).await?;
+            let lineage = token::seed_lineage_tx(&mut tx, first, client).await?;
             let r = sqlx::query(owner_sql)
                 .bind(lineage)
                 .bind(owner)

@@ -4,6 +4,7 @@
 //! 試験の数値は要件の値ではない（AUDB-23）。失敗の文に ID・セッション値・`jti` を出さない（SECR-23〜27）。
 
 mod common;
+use common::client;
 use common::recovery_observe::revocation_fault;
 use common::sha256;
 
@@ -165,13 +166,17 @@ impl PrincipalScopeSeed for Store {
                         .seed_session_principal(id, fx.principal(who))
                         .await?;
                     let first = fx.new_refresh(who, slot).ok_or(StoreError::Unknown)?;
-                    self.inner.seed_session_lineage(id, &first).await?;
+                    self.inner
+                        .seed_session_lineage(id, &first, &client())
+                        .await?;
                 }
                 self.inner
                     .seed_agent_registration(fx.agent(who), fx.principal(who), fx.client_id(who))
                     .await?;
                 let first = fx.new_refresh(who, 2).ok_or(StoreError::Unknown)?;
-                self.inner.seed_agent_lineage(fx.agent(who), &first).await?;
+                self.inner
+                    .seed_agent_lineage(fx.agent(who), &first, &client())
+                    .await?;
             }
             Ok(())
         }
@@ -506,6 +511,7 @@ async fn lineages_are_unusable_recorded_and_notified_on_postgres() {
         };
         let rot = RefreshRotation::new(
             PresentedRefresh::new(fx.refresh_secret(who, slot)).expect("presented"),
+            client(),
             next,
             fx.at_ms() + 10,
         )

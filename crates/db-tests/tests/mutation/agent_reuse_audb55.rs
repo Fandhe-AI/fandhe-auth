@@ -6,8 +6,9 @@
 use super::block_on;
 use super::frame::{Detection, Mutant, MutationSummary, Shape, assess, run_mutant};
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, NewRefresh, PrincipalId, Recorded, RefreshJti, RefreshLineageRevocation,
-    RefreshRotation, RefreshRotationOutcome, Rejection, StoreError, TokenStore,
+    AgentRegistrationId, AuthCodeClientId, NewRefresh, PrincipalId, Recorded, RefreshJti,
+    RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, Rejection, StoreError,
+    TokenStore,
 };
 use fandhe_auth_db_tests::contract::token::RefreshSeed;
 use fandhe_auth_db_tests::contract::token::agent_reuse::injection::{
@@ -16,6 +17,7 @@ use fandhe_auth_db_tests::contract::token::agent_reuse::injection::{
 use fandhe_auth_db_tests::contract::token::agent_reuse::{
     AgentLineageSeed, AgentReuseEffects, AgentReuseReadBack, agent_reuse_cases,
 };
+use fandhe_auth_db_tests::contract::token::client_binding::client_binding_agent_cases;
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -39,6 +41,10 @@ enum Mode {
     UnownedRevokesOthers,
     SkipsRegistrationOnRevokedLineage,
     SeparateAutocommit,
+    RotatesForAnyClient,
+    /// 登録が持ち主の系列の、未消費の値の回転だけ照合しない。
+    RotatesUnconsumedAgentForAnyClient,
+    RevokesForAnyClient,
 }
 
 #[derive(Clone)]
@@ -52,6 +58,8 @@ struct Row {
 struct Lineage {
     owner: Option<AgentRegistrationId>,
     revoked: bool,
+    /// 系列の発行先。作成の後は変えない。
+    client: AuthCodeClientId,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -94,11 +102,17 @@ impl State {
         }
     }
 
-    fn add_lineage(&mut self, owner: Option<AgentRegistrationId>, first: &NewRefresh) {
+    fn add_lineage(
+        &mut self,
+        owner: Option<AgentRegistrationId>,
+        first: &NewRefresh,
+        client: &AuthCodeClientId,
+    ) {
         let lineage = self.lineages.len();
         self.lineages.push(Lineage {
             owner,
             revoked: false,
+            client: client.clone(),
         });
         self.apply(Write::Insert(
             mark(first.secret().expose()),
@@ -255,6 +269,14 @@ impl Agents {
             return uniform;
         };
         let lineage = &guard.lineages[row.lineage];
+        // 発行先の照合は再利用の判定より先。
+        let unbound = self.mode == Mode::RotatesForAnyClient
+            || (self.mode == Mode::RotatesUnconsumedAgentForAnyClient
+                && lineage.owner.is_some()
+                && !row.consumed);
+        if !unbound && lineage.client != *change.client() {
+            return uniform;
+        }
         let (revoked, owner) = (lineage.revoked, lineage.owner.clone());
         let owner_valid = owner
             .as_ref()
@@ -293,12 +315,33 @@ impl Agents {
     }
 }
 
+impl Agents {
+    /// 発行先の提示だけが系列を失効させる。それ以外は未知の値と同じ拒否で何も変えない。
+    fn revoke(&self, revocation: Recorded<RefreshLineageRevocation>) -> Result<(), StoreError> {
+        let (change, _) = revocation.into_parts();
+        let key = mark(change.presented().secret().expose());
+        let mut st = self.state.lock().expect("lock");
+        let uniform = Err(StoreError::Rejected(Rejection::Expired));
+        let Some(at) = st.rows.get(&key).map(|row| row.lineage) else {
+            return uniform;
+        };
+        if self.mode != Mode::RevokesForAnyClient && st.lineages[at].client != *change.client() {
+            return uniform;
+        }
+        if !st.lineages[at].revoked {
+            st.apply(Write::RevokeLineage(at));
+            st.apply(Write::Notify(Notice::Lineage(at)));
+        }
+        Ok(())
+    }
+}
+
 impl TokenStore for Agents {
     fn revoke_refresh_lineage(
         &self,
-        _: Recorded<RefreshLineageRevocation>,
+        revocation: Recorded<RefreshLineageRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        ready(self.revoke(revocation))
     }
 
     fn rotate_refresh(
@@ -335,8 +378,12 @@ impl RefreshSeed for Agents {
     fn seed_refresh(
         &self,
         first: &NewRefresh,
+        client: &AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.state.lock().expect("lock").add_lineage(None, first);
+        self.state
+            .lock()
+            .expect("lock")
+            .add_lineage(None, first, client);
         ready(Ok(()))
     }
 }
@@ -357,9 +404,10 @@ impl AgentLineageSeed for Agents {
         &self,
         registration: &AgentRegistrationId,
         first: &NewRefresh,
+        client: &AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let mut st = self.state.lock().expect("lock");
-        st.add_lineage(Some(registration.clone()), first);
+        st.add_lineage(Some(registration.clone()), first, client);
         ready(Ok(()))
     }
 
@@ -591,4 +639,28 @@ fn summary_records_audb55() {
     }
     summary.push(&SEPARATE, detect_separate());
     assert_eq!((summary.executed(), summary.undetected()), (6, 0));
+}
+
+/// 登録が持ち主の系列の発行先の表の陰性対照（TASK-286。AUDB-6）。回転と失効のどちらの照合を外しても落ちる。
+/// 上の AUDB-55 の変異の集計には数えない。
+#[test]
+fn agent_client_binding_table_detects_unbound_stores() {
+    for (mode, passes) in [
+        (Mode::Control, true),
+        (Mode::RotatesForAnyClient, false),
+        (Mode::RotatesUnconsumedAgentForAnyClient, false),
+        (Mode::RevokesForAnyClient, false),
+    ] {
+        let run = block_on(run_cases(
+            "client-binding",
+            move || make(mode),
+            &client_binding_agent_cases(),
+        ));
+        let failures: Vec<_> = run.outcomes().iter().filter_map(|o| o.failure()).collect();
+        assert_eq!(
+            (run.executed(), run.failed()),
+            (1, usize::from(!passes)),
+            "{failures:?}"
+        );
+    }
 }
