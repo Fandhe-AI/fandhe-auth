@@ -481,7 +481,7 @@ where
 }
 
 /// 実行ごとに変わる値（SECR-23・SECR-26）。リテラルを書かない。
-pub(super) fn random_hex() -> String {
+pub(in crate::contract) fn random_hex() -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
     let part = |salt: u64| {
@@ -492,16 +492,16 @@ pub(super) fn random_hex() -> String {
     format!("{:016x}{:016x}", part(1), part(2))
 }
 
-pub(super) fn secret() -> SecretString {
+pub(in crate::contract) fn secret() -> SecretString {
     SecretString::new(random_hex())
 }
 
-pub(super) fn presented(value: &SecretString) -> Result<PresentedInvitation, String> {
+pub(in crate::contract) fn presented(value: &SecretString) -> Result<PresentedInvitation, String> {
     PresentedInvitation::new(value.clone()).ok_or_else(|| "invitation".to_owned())
 }
 
 /// 予約済みの無効なドメインの、実行ごとに変わる連絡先。
-pub(super) fn contact() -> Result<Contact, String> {
+pub(in crate::contract) fn contact() -> Result<Contact, String> {
     Contact::new(format!("u{}@example.invalid", random_hex())).ok_or_else(|| "contact".to_owned())
 }
 

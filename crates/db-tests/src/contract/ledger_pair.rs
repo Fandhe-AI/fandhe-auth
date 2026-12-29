@@ -5,11 +5,12 @@
 //! - 1 つの候補の台帳と業務の DB は常に同じ組で使う。適用済みの番号は台帳ごとの値なので、業務の DB を候補の間で共有しない。
 //! - ケースの間にほかの書き手を入れない。
 
+use super::ledger_effects::{LedgerEffectReadBack, LedgerEffectSeed, LedgerPrincipalEffects};
 use super::ledger_raw_records::LedgerRawAppend;
 use fandhe_auth_core::db_contract::{
-    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerGaps, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerWriterId, NewLedgerEntry,
-    StoreError, TombstoneLedger,
+    CredentialId, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerGaps,
+    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
+    LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
 };
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -114,5 +115,54 @@ impl<L: Send + Sync, A: LedgerApplicationStore> LedgerApplicationStore for Ledge
         last: LedgerSeq,
     ) -> impl Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
         self.application.advance_confirmed_ledger_seq(last)
+    }
+}
+
+// 試験専用の口。適用側へ渡す。
+impl<L: Send + Sync, A: LedgerEffectSeed> LedgerEffectSeed for LedgerPair<L, A> {
+    fn seed_active_principal(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.application.seed_active_principal(principal)
+    }
+
+    fn seed_active_credential(
+        &self,
+        owner: &PrincipalId,
+        credential: &CredentialId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.application.seed_active_credential(owner, credential)
+    }
+
+    fn seed_unretired_signing_key(
+        &self,
+        kid: &SigningKeyId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.application.seed_unretired_signing_key(kid)
+    }
+}
+
+impl<L: Send + Sync, A: LedgerEffectReadBack> LedgerEffectReadBack for LedgerPair<L, A> {
+    fn read_ledger_principal_effects(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<LedgerPrincipalEffects, StoreError>> + Send {
+        self.application.read_ledger_principal_effects(principal)
+    }
+
+    fn read_ledger_credential_revoked_at(
+        &self,
+        credential: &CredentialId,
+    ) -> impl Future<Output = Result<Option<i64>, StoreError>> + Send {
+        self.application
+            .read_ledger_credential_revoked_at(credential)
+    }
+
+    fn read_ledger_signing_key_retired_at(
+        &self,
+        kid: &SigningKeyId,
+    ) -> impl Future<Output = Result<Option<i64>, StoreError>> + Send {
+        self.application.read_ledger_signing_key_retired_at(kid)
     }
 }
