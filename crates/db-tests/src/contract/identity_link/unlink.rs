@@ -8,7 +8,10 @@
 //! 未充足: 復元の後の再適用（`TASK-752`・`TASK-560`）、passkey の削除との同時（`TASK-752`。削除の契約の拒否は `TASK-614`）。
 
 use super::boundary::{IdentityLinkReadBack, IdentityLinkRecordCounts};
-use super::{Kind, PARALLEL, expect_listed, find, join_all, key, kind, link, list, who};
+use super::{
+    Kind, PARALLEL, exact_keys, exact_variants, expect_listed, find, join_all, key, kind, link,
+    list, who,
+};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, ExternalIdentityKey, ExternalIdentityUnlink, IdentityLinkStore,
@@ -447,25 +450,84 @@ fn other_principal_not_linked<
     })
 }
 
-/// IDLK-1: 大文字小文字だけ違う鍵では解除されない。
+/// 解除の完全一致を見る基準の値。[`exact_keys`] の条件を満たす。
+const UNLINK_EXACT_BASE: [&str; 3] = ["ul6i-c", "ul-iss", "ul-sub-i"];
+
+/// IDLK-1: 解除は完全一致の行だけに効く。表記・長さの末尾・要素の境界だけが違う鍵では、何も変わらない。
+///
+/// 解除の鍵に行が無い場合と、別の本人の行だけがある場合の両方を見る。
 fn exact_match<S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack>(
     store: &S,
 ) -> CaseFuture<'_> {
     Box::pin(async move {
-        let p = who("ul6")?;
-        seeded(store.seed_passkey(&p).await, "exact")?;
-        let k = key("ul6c", "ul-iss", "ul-sub")?;
-        linked(store, &p, &k, "exact").await?;
+        let keys = exact_keys(UNLINK_EXACT_BASE)?;
+        let ps = (0..keys.len())
+            .map(|n| who(&format!("ul6-{n}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let ((_, base), first) = (&keys[0], &ps[0]);
+        seeded(store.seed_passkey(first).await, "exact")?;
+        linked(store, first, base, "exact").await?;
         let before = counts(store, "exact").await?;
-        for other in [
-            key("ul6c", "ul-iss", "UL-SUB")?,
-            key("ul6c", "UL-ISS", "ul-sub")?,
-            key("UL6C", "ul-iss", "ul-sub")?,
-        ] {
-            expect_unlink(store, &p, &other, UKind::NotLinked, "exact").await?;
+        for (name, other) in &keys[1..] {
+            let ctx = format!("exact: {name}: not linked");
+            expect_unlink(store, first, other, UKind::NotLinked, &ctx).await?;
+            expect_untouched(store, first, base, before, &ctx).await?;
         }
-        expect_untouched(store, &p, &k, before, "exact").await
+
+        for (p, (name, k)) in ps.iter().zip(&keys).skip(1) {
+            let ctx = format!("exact: {name}");
+            seeded(store.seed_passkey(p).await, &ctx)?;
+            linked(store, p, k, &ctx).await?;
+        }
+        let before = counts(store, "exact").await?;
+        for (n, (p, (name, own))) in ps.iter().zip(&keys).enumerate() {
+            let ctx = format!("exact: {name}: linked by another");
+            for (m, (_, other)) in keys.iter().enumerate() {
+                if m != n {
+                    expect_unlink(store, p, other, UKind::NotLinked, &ctx).await?;
+                }
+            }
+            expect_untouched(store, p, own, before, &ctx).await?;
+        }
+        unlink_one_of_similar_keys(store).await
     })
+}
+
+/// 接続 ID の表記だけが違う鍵を同じ本人が持つとき、解除は指した 1 件だけを消す。
+async fn unlink_one_of_similar_keys<
+    S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack,
+>(
+    store: &S,
+) -> Result<(), String> {
+    let [conn, iss, _] = UNLINK_EXACT_BASE;
+    let p = who("ul6-similar")?;
+    seeded(store.seed_passkey(&p).await, "similar")?;
+    let mut keys = vec![key(conn, iss, "ul-sub-similar")?];
+    for (_, form) in exact_variants(conn) {
+        keys.push(key(&form, iss, "ul-sub-similar")?);
+    }
+    for k in &keys {
+        linked(store, &p, k, "similar").await?;
+    }
+    let before = counts(store, "similar").await?;
+    for (n, k) in keys.iter().enumerate() {
+        let ctx = format!("similar {n}");
+        expect_unlink(store, &p, k, UKind::Unlinked, &ctx).await?;
+        if find(store, k, &ctx).await?.is_some() {
+            return Err(format!("{ctx}: link left after unlink"));
+        }
+        for left in &keys[n + 1..] {
+            if find(store, left, &ctx).await?.as_ref() != Some(&p) {
+                return Err(format!("{ctx}: another link was removed"));
+            }
+            expect_listed(store, &p, left, 1, &ctx).await?;
+        }
+    }
+    let after = counts(store, "similar").await?;
+    if after.unlink != before.unlink + keys.len() || after.link != before.link {
+        return Err("similar: record count".to_owned());
+    }
+    Ok(())
 }
 
 /// IDLK-20 (1)・AUDB-74 (3): 有効な連結を 2 件ずつ持つ本人たちの解除を同時に出す。
