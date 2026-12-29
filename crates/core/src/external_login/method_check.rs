@@ -8,14 +8,6 @@
 //! 状態: 名前は全て仮称で〔提案〕、人の確認待ち。表があることは `PLG-41` を満たしたことを意味しない（`ACPT-7`）。
 //! 組の割り当ての正本は `PLG-36`。使い方は `docs/records/task-743-usage.md`、spec との対応は、その記録の 7 章と、`docs/records/` の検査表（#5431）の記録。
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no public registration entry exists yet (TASK-743); only tests read the table"
-    )
-)]
-
 use crate::plugin_registry::ExternalAuthMethod;
 
 /// 検査を確かめる段。
@@ -134,8 +126,10 @@ pub(crate) struct CheckItem {
     pub(crate) stage: CheckStage,
     /// 段によらず、その項目を確かめる契約テストの組。組に入れる項目は、`stage` ではなく `suite` で引く。
     /// 組の中身の正は `PLG-36` の割り当ての一覧（この表の行が組の全部とは限らない）。
+    #[cfg_attr(not(test), expect(dead_code, reason = "read only by tests"))]
     pub(crate) suite: ContractSuite,
     /// 根拠のビヘイビア ID。
+    #[cfg_attr(not(test), expect(dead_code, reason = "read only by tests"))]
     pub(crate) refs: &'static [&'static str],
 }
 
@@ -147,6 +141,7 @@ pub(crate) struct MethodCheckTable {
     /// 方式に固有の項目。`suite` が `Common` の行は、固有の項目を共通の組で確かめる。
     pub(crate) specific: &'static [CheckItem],
     /// この方式の Plugin に流す契約テストの組。
+    #[cfg_attr(not(test), expect(dead_code, reason = "read only by tests"))]
     pub(crate) suites: &'static [ContractSuite],
 }
 
