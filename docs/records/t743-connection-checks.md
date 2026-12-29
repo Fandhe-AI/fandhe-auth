@@ -159,3 +159,13 @@
   同じ ID の置き換えは拒否できない。255 文字・128 文字を超える ID を拒否する偽の実装は 11 件に合格し、拒否と返しながら
   行を書く・別の行を消す形は `replace-field` と `similar-ids` で落ちる（どちらも、許す前の表では「put 失敗」で落ちて
   いた）。URL・`client_id`・scope の長い値は、登録の検査が 8,192 バイトまで通すので保存を求める。
+
+版（2026-12-29。`task-717-version-bump.md`）: 意図した破壊的変更で、版を 0.0.20 から 0.0.21 へ上げた。版を上げる前（base と同じ
+0.0.20）の `cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor` の結果は次のとおり。base
+`b6430adb7bf1658ef6051c0f7197c65a7ebcfaf8`・head `3ad0eb076fe20b4039f7c07661c6e38d17a5cc38`。この項を足したコミットは記録と
+版の数字だけを変える。
+
+- `fandhe-auth-core`: `inherent_method_missing` の 1 種類だけ（`ExternalRegistration::new`・`authn_context_map`。`db_contract` と
+  `external_login` の 2 つの経路で 2 件ずつ）。保存の型の置き換え（`D-2026-12-29-1` の (3)(s)）で意図した削除。
+- `secret`・`db-tests`・`client`・`plugin-oidc`: 0 件。`put` の契約と契約ケースの追加は差分検査が数えないので、
+  `CHANGELOG.md` に書いた。
