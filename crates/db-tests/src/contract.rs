@@ -26,6 +26,7 @@
 //! - `sub`・`sid` の保存の表は [`pairwise_id::cases`]・[`pairwise_id::use_order::use_order_cases`]・[`pairwise_id::tamper::tamper_cases`]、複数プロセスの枠は [`pairwise_id::race`]（TASK-707 5/8。AUDB-72。結線しない）。
 //! - 墓標の台帳の表は [`tombstone_ledger::cases`]（追記・採番・拒否）と [`ledger_application::cases`]（再適用）（TASK-616 7/8。AUDB-68。結線しない）。
 //! - 記録を添えた passkey の削除・復旧の完了と台帳の 2 つの番号の表は [`ledger_backed::cases`]（`AUDB-68`・`AUDB-70`。境界が違うので `ledger_application` と分ける）。
+//! - 同じ操作の失効の効果と途中の失敗の表は [`ledger_backed::effects::effect_cases`]（`AUDB-68`・`ORST-16`。読み戻しと注入の口が要る）。
 //! - 依存ポート（`HOST-24`）の表は [`clock::cases`]・[`rng::cases`]・[`secret_provider::cases`]・[`host_authorizer::cases`]・[`outbound_http::cases`]（DB の契約ではない。共通の部品は [`port`]）。
 //! - 追記の操作を通さずに足された台帳の記録の表は [`ledger_raw_records::cases`]（TASK-617 7/8。AUDB-68・ORST-13）。
 //! - 台帳の保存先を候補ごとに差し替える組は [`ledger_pair`]（TASK-617 1/8。AUDB-68）。
