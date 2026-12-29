@@ -153,6 +153,7 @@ where
 }
 
 /// 読んでいる途中の取り消しと発行で、始めから対象で変わっていない行は抜けず、返した行は再び出ない。
+/// 行が存在しない位置からも続きを読める。
 pub(super) fn changes<S>(store: &S) -> CaseFuture<'_>
 where
     S: InvitationStore + InvitationIssuerChange + SessionStore + SessionValueHashSource,
@@ -200,6 +201,13 @@ where
             if seen != expected {
                 return Err(format!("{stage}: seen {seen} times"));
             }
+        }
+        // 発行していない識別子を位置にしても、値の比較でその後ろの行が返る。
+        let absent = InvitationListPosition::after(own(45)?);
+        let got = page(store, two, &absent, CHANGES_NOW).await?;
+        let want = [own(60)?, own(70)?];
+        if !got.rows().iter().map(OpenInvitation::handle).eq(&want) {
+            return Err("absent position: rows".to_owned());
         }
         Ok(())
     })

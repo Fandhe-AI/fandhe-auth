@@ -3,7 +3,7 @@
 //! 陰性対照は、発行者を見ない・停止だけ見る・降格だけ見る・確認と書き込みを分ける（消費と発行）・消費の時点だけ見る・
 //! 失格中の発行を通す・発行者なしを通す・発行者を期限より先に見る・取り消しを消費で見ない・取り消しで操作者の資格を見ない（全部・状態だけ・役割だけ）・取り消しの確認と書き込みを分ける・
 //! 消費済みを取り消す・自分の招待しか取り消せない・取り消しの記録を落とす・取り消しがセッションの条件を見ない・一覧に取り消し済みを出す実装と、
-//! 一覧の続き読みを破る 6 形（件数の無視・続きの欠け・位置の行の重複・余分な続き・件数で飛ばす・位置の行の存在を前提にする）。
+//! 一覧の続き読みを破る 7 形（件数の無視・続きの欠け・位置の行の重複・余分な続き・件数で飛ばす・位置の行が対象に残る前提・位置の行が存在する前提）。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（`ACPT-7`）。
 
 use fandhe_auth_core::db_contract::{
@@ -99,6 +99,8 @@ enum Mode {
     PagesByOffset,
     /// 位置の行が対象に残っていないと続きを返さない。
     NeedsPositionRow,
+    /// 位置の行が保存先に無いと続きを返さない（対象外でも行があれば続ける）。
+    NeedsStoredPositionRow,
 }
 
 struct Session {
@@ -457,6 +459,16 @@ impl InvitationStore for Fake {
                 ))
             })
             .collect();
+        let missing = position.handle().is_some_and(|p| {
+            !t.invitations
+                .iter()
+                .any(|i| i.handle.as_ref().map(|h| h.as_str()) == Some(p.as_str()))
+        });
+        let rows = if self.mode == Mode::NeedsStoredPositionRow && missing {
+            Vec::new()
+        } else {
+            rows
+        };
         ready(self.page(&mut t.offsets, rows, limit, position))
     }
     fn find_invitation(
@@ -1114,6 +1126,7 @@ fn breaking_the_page_contract_is_detected() {
         (Mode::FullPageHasMore, &[PAGES]),
         (Mode::PagesByOffset, &[CHANGES]),
         (Mode::NeedsPositionRow, &[CHANGES]),
+        (Mode::NeedsStoredPositionRow, &[CHANGES]),
     ] {
         assert_eq!(failed(mode), want);
     }
