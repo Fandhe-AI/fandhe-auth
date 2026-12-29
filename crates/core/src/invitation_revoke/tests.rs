@@ -10,9 +10,10 @@ use super::{
 use crate::auth_event_sink::AuthEvent;
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected as SinkInjected};
 use crate::db_contract::{
-    ChangeKind, InvitationHandle, InvitationRedemption, InvitationRevocation, InvitationStore,
-    OpenInvitation, PresentedInvitation, PrincipalId, Recorded, RegistrationAttempt,
-    RegistrationReplay, ReinvitationRedemption, Rejection, StoreError,
+    ChangeKind, Contact, InvitationHandle, InvitationListLimit, InvitationListPosition,
+    InvitationRedemption, InvitationRevocation, InvitationStore, OpenInvitation,
+    OpenInvitationList, PresentedInvitation, PrincipalId, PrincipalRole, Recorded,
+    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection, StoreError,
 };
 use crate::host_authorizer::audit::AdminAuditDeps;
 use crate::host_authorizer::fake::{ALL_FAILURES, FakeHostAuthorizer, Injected};
@@ -43,7 +44,27 @@ struct RevokeMockStore {
     /// `Some` なら取り消しと一覧がこの誤りを返す。
     failure: Option<StoreError>,
     revoked: Mutex<Vec<(String, Vec<ChangeKind>)>>,
-    listed: Mutex<Vec<i64>>,
+    listed: Mutex<Vec<Listed>>,
+    /// 一覧が返す行の識別子の番号。指定の件数や位置を無視する。
+    rows: Vec<usize>,
+}
+
+/// 一覧に渡った件数・位置・時刻。
+type Listed = (InvitationListLimit, InvitationListPosition, i64);
+
+fn row_handle(n: usize) -> InvitationHandle {
+    InvitationHandle::new(format!("{n:021}A")).expect("handle")
+}
+
+fn page(numbers: &[usize]) -> OpenInvitationList {
+    let rows = numbers
+        .iter()
+        .map(|n| {
+            let contact = Contact::new("tst@example.invalid".to_string()).expect("contact");
+            OpenInvitation::new(row_handle(*n), contact, PrincipalRole::Member, FRESH + 1)
+        })
+        .collect();
+    OpenInvitationList::new(rows, false).expect("page")
 }
 
 impl RevokeMockStore {
@@ -66,10 +87,13 @@ impl InvitationStore for RevokeMockStore {
     }
     fn list_open_invitations(
         &self,
+        limit: InvitationListLimit,
+        position: &InvitationListPosition,
         now_ms: i64,
-    ) -> impl Future<Output = Result<Vec<OpenInvitation>, StoreError>> + Send {
-        self.listed.lock().unwrap().push(now_ms);
-        std::future::ready(self.failure.map_or(Ok(Vec::new()), Err))
+    ) -> impl Future<Output = Result<OpenInvitationList, StoreError>> + Send {
+        let call = (limit, position.clone(), now_ms);
+        self.listed.lock().unwrap().push(call);
+        std::future::ready(self.failure.map_or_else(|| Ok(page(&self.rows)), Err))
     }
     async fn redeem_invitation(
         &self,
@@ -152,12 +176,25 @@ impl RevokeEnv {
         &self,
         sessions: &FakeSessions,
         now_ms: i64,
-    ) -> Result<Vec<OpenInvitation>, InvitationListError> {
+    ) -> Result<OpenInvitationList, InvitationListError> {
+        let first = InvitationListPosition::first();
+        self.list_page(sessions, InvitationListLimit::MAX, &first, now_ms)
+    }
+
+    fn list_page(
+        &self,
+        sessions: &FakeSessions,
+        limit: InvitationListLimit,
+        position: &InvitationListPosition,
+        now_ms: i64,
+    ) -> Result<OpenInvitationList, InvitationListError> {
         let presented = presented();
         let resource = ResourceId::new("tst-resource").expect("resource");
         let request = InvitationListRequest {
             presented: &presented,
             resource: &resource,
+            limit,
+            position,
             now_ms,
         };
         block_on(list_open_invitations_with_session(
@@ -217,8 +254,34 @@ fn an_allowed_list_reads_once() {
     assert!(env.list(&sessions, FRESH).is_ok());
     let requests = env.host.requests();
     assert!(requests.len() == 1 && requests[0].1 == AdminAction::ListInvitations);
-    assert!(*env.store.listed.lock().unwrap() == vec![FRESH]);
+    let listed = env.store.listed.lock().unwrap();
+    let first = InvitationListPosition::first();
+    assert!(*listed == vec![(InvitationListLimit::MAX, first, FRESH)]);
     assert!(env.sink.calls() == 0);
+}
+
+// 件数と位置はそのまま保存先へ渡る。上限を超える行・位置以前の行は外へ出さない。
+#[test]
+fn a_page_beyond_the_request_is_not_returned() {
+    let sessions = FakeSessions::ok(WHO, AUTH_AT);
+    let limit = InvitationListLimit::new(2).expect("limit");
+    let after = InvitationListPosition::after(row_handle(5));
+    for (rows, ok) in [
+        (vec![6, 7], true),
+        (vec![6, 7, 8], false),
+        (vec![5, 6], false),
+        (vec![4], false),
+    ] {
+        let mut env = RevokeEnv::new(ALLOW);
+        env.store.rows = rows;
+        let got = env.list_page(&sessions, limit, &after, FRESH);
+        assert!(*env.store.listed.lock().unwrap() == vec![(limit, after.clone(), FRESH)]);
+        match got {
+            Ok(page) => assert!(ok && page.rows().len() == 2),
+            Err(InvitationListError::Store(StoreError::Unknown)) => assert!(!ok),
+            Err(_) => panic!("unexpected error"),
+        }
+    }
 }
 
 #[test]
@@ -274,9 +337,12 @@ fn _assert_send(sessions: &FakeSessions, env: &RevokeEnv) {
     fn send<T: Send>(_: &T) {}
     let presented = presented();
     let resource = ResourceId::new("tst-resource").expect("resource");
+    let first = InvitationListPosition::first();
     let request = InvitationListRequest {
         presented: &presented,
         resource: &resource,
+        limit: InvitationListLimit::MAX,
+        position: &first,
         now_ms: 0,
     };
     send(&list_open_invitations_with_session(
