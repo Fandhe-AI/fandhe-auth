@@ -133,6 +133,7 @@
 | --- | --- | --- | --- | --- |
 | clock | `ResetsAfter` | 指定の回数の後に 0 からやり直す | 回数により `HOST-1/non-decreasing`・`HOST-25/non-decreasing-concurrent`（回数を超える指定は落ちない） | `T/port_contract/row_mutants.rs` |
 | rng | `LeavesTail` | 8 の倍数に満たない端を埋めない | `HOST-2/fills-whole-buffer`・`HOST-2/fills-long-buffer` | 同上 |
+| rng | `PeriodTwo`・`AlwaysFails` | 2 つの出力を繰り返す、常に失敗する | `HOST-2/fills-whole-buffer`・`HOST-25/unique-concurrent` ほか（`AlwaysFails` は 6 ケース全部） | 同上 |
 | secret_provider | `FirstContainer`・`CaseInsensitive`・`PrefixMatch`・`ExtendedMatch`・`TrimsId`・`Hide` | 別の接続の入れ物を返す、似た ID を受ける、種別ごとに失敗を隠す | `HOST-3/unregistered-and-empty`・`HOST-5/failure-kinds` ほか | 同上 |
 | host_authorizer | `AllowOn`・`TimeoutToDeny` | 種別ごとに失敗を許可にする、期限切れを拒否にする | `HOST-15/failure-kinds`・`HOST-24/no-response` | 同上 |
 | outbound_http | `LastOnly`・`SkipsMiddle`・`FirstTwoOnly`・`AnyPasses`・`FilterInner`・`PassEmpty`・`ContactBeforeCheck`・`RefetchAfterDeny`・`DenyAsOtherKind`・`RetryFirstOnly` | 解決結果の検査を緩める、拒否の前後に接触する | `HOST-8/resolved-addresses`・`HOST-8/rebinding`・`HOST-8/retry` | 同上 |

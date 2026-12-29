@@ -74,11 +74,13 @@ CA・打ち切り時間は通信を伴わない口では作れず、許可リス
 | 変異 | 結果 | 不合格のケース | 理由（ケースの表の順） |
 | --- | --- | --- | --- |
 | `Constant` | `Detected` | distinct-instances・fills-long-buffer・fills-whole-buffer・unique-concurrent | rng: a position never changes; rng: a position never changes; rng: output repeated under concurrency; rng: instances produced the same output |
+| `AlwaysFails` | `Detected` | 全ケース | 全て `fill failed` |
 | `ExpiryIsOtherKind` | `Detected` | timeout | rng: failed source reported another kind |
 | `ExpiryIsSuccess` | `Detected` | timeout | rng: failed source reported success |
 | `FixedSeed` | `Detected` | distinct-instances | rng: instances produced the same output |
 | `LeavesTail` | `Detected` | fills-long-buffer・fills-whole-buffer | rng: a position never changes; rng: a position never changes |
 | `Panics` | `Detected` | 全ケース | 全て `panicked` |
+| `PeriodTwo` | `Detected` | distinct-instances・fills-long-buffer・fills-whole-buffer・unique-concurrent | rng: output repeated between calls; rng: output repeated between calls; rng: output repeated under concurrency; rng: instances produced the same output |
 | `PerThreadSeed` | `Detected` | distinct-instances・unique-concurrent | rng: output repeated under concurrency; rng: instances produced the same output |
 | `RepeatsWithinCall` | `Detected` | fills-long-buffer・fills-whole-buffer | rng: output repeated within a call; rng: output repeated within a call |
 | `ShortFill` | `Detected` | fills-long-buffer | rng: a position never changes |
@@ -187,11 +189,11 @@ CA・打ち切り時間は通信を伴わない口では作れず、許可リス
 | `Leaks`（名前を持つ行。`host8_named_address_rows_are_detected`） | 15 | resolved-addresses（`loopback` だけ rebinding・retry も） | `<行>: not denied` | 全て `Detected` |
 | `FollowRow`（`host7_redirect_rows_are_detected`） | 17 | redirect | `<行>: followed` | 全て `Detected` |
 
-表の変異と合わせた 174 行には、同じ変異を 2 回流した `FirstOnly` が含まれる。
+表の変異と合わせた 176 行には、同じ変異を 2 回流した `FirstOnly` が含まれる。
 
 この段で足した変異は `T/port_contract/row_mutants.rs` が理由まで固定する。
 
-- 時計は `ResetsAfter`、乱数は `LeavesTail`。
+- 時計は `ResetsAfter`、乱数は `LeavesTail`・`PeriodTwo`・`AlwaysFails`。
 - 秘密の提供は `FirstContainer`・`CaseInsensitive`・`PrefixMatch`・`ExtendedMatch`・`TrimsId`・`Hide`（4 種別）。
 - 認可は `AllowOn`（3 種別）・`TimeoutToDeny`。
 - 外向き通信は `LastOnly`・`SkipsMiddle`・`FirstTwoOnly`・`AnyPasses`・`FilterInner`・`PassEmpty`・`ContactBeforeCheck`・`RefetchAfterDeny`・`DenyAsOtherKind`・`RetryFirstOnly`（5 通り）・`FollowRow`・`DropsLocation`・`ResendsOnRedirect`。
