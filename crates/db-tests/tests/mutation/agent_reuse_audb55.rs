@@ -315,7 +315,19 @@ impl AgentReuseInterrupted for Agents {
         rotation: Recorded<RefreshRotation>,
         at: AgentReuseInjection,
     ) -> impl Future<Output = Outcome> + Send {
-        ready(self.run(rotation, Some(at)))
+        use AgentReuseInjection as A;
+        // `_` を使わない。点が増えたら、ここの網羅の誤りで気付く。
+        ready(match at {
+            A::AfterLineageRevoke
+            | A::AfterJtiRecords
+            | A::AfterLineageNotice
+            | A::AfterRegistrationRevoke
+            | A::AfterSiblingLineages
+            | A::AfterSiblingRecords
+            | A::AfterChangeRecord
+            | A::AfterRegistrationNotice
+            | A::BeforeCommit => self.run(rotation, Some(at)),
+        })
     }
 }
 

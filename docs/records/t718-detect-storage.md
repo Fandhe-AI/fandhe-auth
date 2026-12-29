@@ -124,7 +124,8 @@
 
 一覧の代表の行ごとに、その変異の不合格を assert する試験の関数。上の `db-tests` の実行で全て合格した。
 位置の番号で assert する試験があるので、流すときだけ runner に出力を一時的に足し（コミットしない）、一覧の代表のケース id が不合格の集合に入ることを照らした。
-id を持たない行（枠の判定・id を固定しない行）は、この照合の対象外。
+照合は試験の関数名ごとで、別のファイルの同名の関数の分は合わせて数える。列挙子ごとの根拠は、各試験の assert である。
+id を持たない行（枠の判定・id を固定しない行）と、表を流さず枠の判定で見る行（`type_roundtrip` の `Alter`）は、この照合の対象外。
 
 | 契約 | 変異（代表） | 試験 |
 | --- | --- | --- |
@@ -163,7 +164,7 @@ id を持たない行（枠の判定・id を固定しない行）は、この�
 | recovery_code | `NoRevoke` | `recovery_code_reissue_fake.rs` の `no_revoke_is_detected` |
 | recovery_code | `IgnoresPrincipal` | `recovery_code_rejection_fake.rs` の `every_broken_store_is_detected` |
 | recovery_flow | `KeepRecoveryOnReissue` | `recovery_flow_fake.rs` の `wrong_recovery_revocations_on_reissue_are_detected` |
-| revocation | `NoRecord` | `principal_scope_fake.rs` の `missing_record_is_caught` |
+| revocation | `NoRecord` | `principal_scope_fake.rs` の `credential_delete_negative_controls_are_caught` |
 | revocation | `complete_marks_done` | `outbox_lease_concurrent.rs` の `complete_that_does_nothing_is_detected` |
 | revocation | `atomic` | `revocation_notice_fake.rs` の `fake_that_keeps_partial_writes_fails_only_the_injection_case` |
 | session | `Noop` | `session_memory/by_connection.rs` の `noop_revocation_fails_every_case` |
@@ -230,7 +231,7 @@ id を持たない行（枠の判定・id を固定しない行）は、この�
 
 ## 検知できなかった形と、確かめていない範囲（#5239 の入力）
 
-一覧の行と足した 8 件に、検知できなかったものは無い。試験が「落ちない」と固定している次の形がある。
+一覧の行と足した 8 件に、検知できなかったものは無い。試験が「落ちない」と固定している次の形がある（語の検索で見つけた分で、全数の確かめではない）。
 
 | 形 | 見つかる場所 |
 | --- | --- |
