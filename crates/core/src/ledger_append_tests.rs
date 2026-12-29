@@ -715,6 +715,20 @@ fn recover(
     recover_with(ledger, world, NewCredential::new(principal(), cid(50)), 2)
 }
 
+/// 追記が 1 回失敗した書き込みで、DB の操作が 0 件か。本番の試験と陰性対照で共有する。
+fn left_db_untouched(ledger: &CountingLedger, world: &World) -> bool {
+    (ledger.calls(), world.db_calls()) == (1, 0)
+}
+
+/// 複数件の変更を 1 回出した戻り値・追記の呼び出し回数・DB の更新の回数。
+type BatchOutcome = (Result<(), LedgerWriteError<()>>, u32, u32);
+
+/// 後ろが拒否の変更で、何も追記せず更新もしていないか。本番の試験と陰性対照で共有する。
+fn appended_none(outcome: &BatchOutcome) -> bool {
+    let refused = StoreError::Rejected(Rejection::ActorNotAccepted);
+    *outcome == (Err(LedgerWriteError::Ledger(refused)), 0, 0)
+}
+
 #[test]
 fn orst9_removal_appends_then_updates_with_the_record() {
     let ledger = CountingLedger::default();
@@ -741,7 +755,7 @@ fn orst9_ledger_failure_leaves_the_db_untouched() {
             remove(&ledger, &world, 3),
             Err(LedgerWriteError::Ledger(failure))
         );
-        assert_eq!((ledger.calls(), world.db_calls()), (1, 0));
+        assert!(left_db_untouched(&ledger, &world), "removal {failure:?}");
 
         let ledger = CountingLedger::failing(failure);
         let world = World::new(&[3], SessionScope::RecoveryPasskeyRegistration);
@@ -749,7 +763,7 @@ fn orst9_ledger_failure_leaves_the_db_untouched() {
             recover(&ledger, &world),
             Err(LedgerWriteError::Ledger(failure))
         );
-        assert_eq!((ledger.calls(), world.db_calls()), (1, 0));
+        assert!(left_db_untouched(&ledger, &world), "recovery {failure:?}");
     }
 }
 
@@ -1007,9 +1021,8 @@ fn audb68_one_refused_change_appends_none_of_the_batch() {
         updates.set(updates.get() + 1);
         ready(Ok(()))
     }));
-    let refused = StoreError::Rejected(Rejection::ActorNotAccepted);
-    assert_eq!(result, Err(LedgerWriteError::Ledger(refused)));
-    assert_eq!((ledger.calls(), updates.get()), (0, 0));
+    let outcome = (result, ledger.calls(), updates.get());
+    assert!(appended_none(&outcome), "{outcome:?}");
 }
 
 /// 列挙子が増えたら、この `match` がコンパイルで止まる。
