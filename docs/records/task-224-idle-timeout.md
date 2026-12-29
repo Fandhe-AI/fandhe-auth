@@ -175,7 +175,16 @@ PostgreSQL の参照実装は「最終操作の時刻 + 行の長さ」が `bigi
 
 - 参照実装から無操作の期限・行のロック・間引きを外すと試験が落ちる。メモリの代替から無操作の期限・間引きを外すと試験が落ちる（確かめた後に元へ戻した）。
 
-@@SEMVER@@
+### 版の上げ（0.0.16 から 0.0.17）
+
+- 版が基準と同じ状態で `cargo semver-checks -p <crate> --baseline-rev b1c561ac3ce28d029b4678443d03c40d92f6a6aa --release-type minor` を流した。対象のコードは `b6e512620b828055b25eea13e084aa6c2a2cff27`。
+- 落ちたのは `trait_method_parameter_count_changed` の 2 件だけ（`core` の `SessionStore::touch_session` と `db-tests` の `SessionPausedTouch::touch_session_paused`）。意図した変更で、`CHANGELOG.md` の「破壊的変更」「移行」に対応する。`secret`・`client`・`plugin-oidc` は 0 件。
+- この項を足したコミットは、版の数字・版の対応表・この記録だけを変える。版を上げた後の `api-diff` は走る検査が 0 件で、その合格は互換を示さない。
+
+### `main` の取り込み（2026-12-29）
+
+- `main` に新しく入った試験用の保存先 2 つ（`invitation_issuer_fake.rs`・`auth_code_session_scope_fake.rs`）を、新しい引数の形に合わせた。
+- 契約テストの入れ物 `Placed` を `PlacedSession` に改名した。`session_token_store/interleave.rs` の別の型と名前が重なり、`check-principal-exits.sh` が取り違えて落ちるため（検査は変えていない）。
 
 ### 確かめていないこと・未決
 
