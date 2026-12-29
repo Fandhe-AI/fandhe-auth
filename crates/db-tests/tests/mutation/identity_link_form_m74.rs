@@ -1,6 +1,6 @@
 //! 変異（仮称 m74-fold-*・m74-find-fallback）: 表記の違いを同一視する保存先（AUDB-74・IDLK-1・AUDB-4）。
 //!
-//! 鍵の 1 要素を畳んで比べる 12 種と、完全一致の行が無いときだけ畳んで引く 1 種。狙いは `AUDB-74/exact-match`。
+//! 鍵の 1 要素を畳んで比べる 15 種と、完全一致の行が無いときだけ畳んで引く 1 種。狙いは `AUDB-74/exact-match`。
 //! 畳み込みはケースの文字だけを扱う手書きで、Unicode の正規化の実装ではない。
 //! 〔モック〕の検知で、IDLK-1・AUDB-74 の充足・確定の根拠にしない（ACPT-7）。
 
@@ -20,6 +20,9 @@ enum Form {
     TrailingSpace,
     LeadingSpace,
     Composition,
+    /// 合成済みのアクセント文字だけを落とす。分解の形も落とすと、合成と分解の鍵が先に衝突し、
+    /// アクセント無しの鍵の検出力を確かめられない。
+    PrecomposedAccent,
     Fullwidth,
 }
 
@@ -42,6 +45,7 @@ fn fold(form: Form, value: &str) -> String {
         Form::TrailingSpace => value.trim_end_matches(' ').to_owned(),
         Form::LeadingSpace => value.trim_start_matches(' ').to_owned(),
         Form::Composition => value.replace("e\u{0301}", "\u{e9}"),
+        Form::PrecomposedAccent => value.replace('\u{e9}', "e"),
         Form::Fullwidth => value
             .chars()
             .map(|c| match c {
@@ -67,6 +71,7 @@ fn fold_all(key: &ExternalIdentityKey) -> [String; 3] {
             Form::TrailingSpace,
             Form::LeadingSpace,
             Form::Composition,
+            Form::PrecomposedAccent,
             Form::Fullwidth,
         ]
         .into_iter()
@@ -181,7 +186,7 @@ const fn folding(id: &'static str) -> Mutant {
     }
 }
 
-const ALL: [(Mutant, Mode); 13] = [
+const ALL: [(Mutant, Mode); 16] = [
     (
         folding("m74-fold-trailing-space-connection"),
         Mode::Folds(Form::TrailingSpace, Element::Connection),
@@ -217,6 +222,18 @@ const ALL: [(Mutant, Mode); 13] = [
     (
         folding("m74-fold-composition-subject"),
         Mode::Folds(Form::Composition, Element::Subject),
+    ),
+    (
+        folding("m74-fold-precomposed-accent-connection"),
+        Mode::Folds(Form::PrecomposedAccent, Element::Connection),
+    ),
+    (
+        folding("m74-fold-precomposed-accent-issuer"),
+        Mode::Folds(Form::PrecomposedAccent, Element::Issuer),
+    ),
+    (
+        folding("m74-fold-precomposed-accent-subject"),
+        Mode::Folds(Form::PrecomposedAccent, Element::Subject),
     ),
     (
         folding("m74-fold-fullwidth-connection"),
@@ -271,5 +288,5 @@ fn summary_records_identity_link_form_m74() {
     for (m, mode) in &ALL {
         summary.push(m, detect(m, *mode));
     }
-    assert_eq!((summary.executed(), summary.undetected()), (13, 0));
+    assert_eq!((summary.executed(), summary.undetected()), (16, 0));
 }

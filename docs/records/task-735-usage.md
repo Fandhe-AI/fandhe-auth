@@ -151,7 +151,7 @@
 ### 足した形
 
 - 契約ケース `AUDB-74/exact-match`: 接続 ID・issuer・subject の 1 要素だけを、末尾の空白、先頭の空白、合成（U+00E9）、分解（e と U+0301）、アクセント無し、全角の 1 文字に変えた鍵を足した（大文字小文字の 4 鍵と合わせて 22 鍵）。鍵ごとに、連結の前の引き当てが `None`、連結が `Linked`、全部の連結の後の引き当てが自分の本人。
-- 偽の実装（`crates/db-tests/tests/mutation/identity_link_form_m74.rs`）: 末尾の空白・先頭の空白・合成と分解・全角半角のどれかで 1 要素を畳んで比べる 12 種と、完全一致の行が無いと畳んで引く 1 種。
+- 偽の実装（`crates/db-tests/tests/mutation/identity_link_form_m74.rs`）: 末尾の空白・先頭の空白・合成と分解・アクセントの有無（U+00E9 を e にする）・全角半角のどれかで 1 要素を畳んで比べる 15 種と、完全一致の行が無いと畳んで引く 1 種。
 - core の試験: 行の側の issuer・接続 ID の表記の違い、届く issuer の経路の大文字、`identity_key()` が 3 要素の表記を保つこと。
 - 型が作成の時点で拒否する値は空文字だけで、上の形は 3 要素とも作れた（足せなかった鍵は無い）。
 
@@ -159,8 +159,8 @@
 
 | 対象 | 結果 |
 | --- | --- |
-| 直す前の契約ケースに 13 種を流す | 13 種とも `Undetected`（合格していた） |
-| 直した後の契約ケースに 13 種を流す | 13 種とも `AUDB-74/exact-match` だけが不合格 |
+| 直す前の契約ケースに 16 種を流す | 16 種とも `Undetected`（合格していた） |
+| 直した後の契約ケースに 16 種を流す | 16 種とも `AUDB-74/exact-match` だけが不合格 |
 | `cargo test --locked -p fandhe-auth-db-tests`（メモリの保存先を含む） | 合格 1178・不合格 0 |
 | `cargo test --locked -p fandhe-auth-minimal-host audb_74`（メモリの代替） | 合格 2・不合格 0 |
 | `cargo test --locked -p fandhe-auth-core` | 不合格 0 |
