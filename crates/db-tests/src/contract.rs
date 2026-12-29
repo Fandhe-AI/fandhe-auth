@@ -64,6 +64,7 @@ pub mod revocation;
 pub mod rng;
 pub mod secret_provider;
 pub mod session;
+pub mod session_token_store;
 pub mod signing_key;
 pub mod token;
 pub mod tombstone_ledger;
