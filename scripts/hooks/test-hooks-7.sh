@@ -247,6 +247,21 @@ extra = [\"dep:fandhe-auth-${cd_target}\"]
 fandhe-auth-${cd_target} = { path = \"../${cd_target}\", optional = true }"
     cd_run "NG: client -> ${cd_target} as optional dependency" 1 "forbidden dependency: fandhe-auth-client -> fandhe-auth-${cd_target}"
   done
+  # third-party-host -> client は dev の辺だけ通る（TASK-325・#8152。D-2026-12-28-1 の (3)(i)）。
+  cd_write client '[dependencies]
+fandhe-auth-secret = { path = "../secret" }'
+  cm_table "${cd_fx}" "段階 1|crates/secret" "段階 1|crates/core" "段階 1|crates/db-tests" "段階 1|crates/client" "試験専用|crates/third-party-host"
+  mkdir -p "${cd_fx}/crates/third-party-host/src"
+  : > "${cd_fx}/crates/third-party-host/src/lib.rs"
+  cd_third() {
+    printf '[package]\nname = "fandhe-auth-third-party-host"\nversion = "0.0.0"\nedition = "2021"\npublish = false\n[%s]\nfandhe-auth-client = { path = "../client" }\n' "$1" > "${cd_fx}/crates/third-party-host/Cargo.toml"
+  }
+  cd_third dev-dependencies
+  cd_run "OK: third-party-host -> client as dev-dependency" 0
+  for cd_target in dependencies build-dependencies; do
+    cd_third "${cd_target}"
+    cd_run "NG: third-party-host -> client as ${cd_target}" 1 "forbidden dependency: fandhe-auth-third-party-host -> fandhe-auth-client"
+  done
   # 対応表の検査（#6356。D-2026-11-21-7・D-2026-11-21-8）。表と members の食い違い・読めない表・区分による拒否。
   cm_fx="${work_dir}/crate-deps-map-fx"
   mkdir -p "${cm_fx}/scripts"
