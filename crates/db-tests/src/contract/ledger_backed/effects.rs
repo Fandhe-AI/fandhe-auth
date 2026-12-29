@@ -6,7 +6,7 @@
 //! - 失効済みの passkey の削除は、残るセッションの失効・番号の済み・通知の非二重を見る
 //!   （[`RevocationStore::revoke_credential_with_notice`] の契約の doc の義務）。
 //! - 再適用で済んだ番号でのやり直し、再適用によるセッションの失効、通知の厳密な件数、`keep_session` は見ない。
-//! - 系列の失効は見ない（読み戻しに系列の件数が無い。契約の文の義務のうち未検査の分。#8243）。
+//! - 系列の失効はここで見ない（[`super::lineages::lineage_cases`] が見る。境界が違うので分ける）。
 //! - ケースの間にほかの書き手がいないことが前提。不合格の理由は固定の文言と注入点の名前だけ（SECR-23）。
 //!
 //! 合格は AUDB-68・ORST-16 の確定にならない（ACPT-7）。
@@ -239,7 +239,7 @@ fn recovery_revokes_sessions<S: Effects>(store: &S) -> CaseFuture<'_> {
 }
 
 /// 途中の失敗の結果。成功と契約の拒否は、注入が効いていない。
-fn expect_interrupted(result: Result<(), StoreError>, at: &str) -> Result<(), String> {
+pub(super) fn expect_interrupted(result: Result<(), StoreError>, at: &str) -> Result<(), String> {
     if result.is_ok() || matches!(result, Err(StoreError::Rejected(_))) {
         Err(format!("{at}: injection not effective"))
     } else {

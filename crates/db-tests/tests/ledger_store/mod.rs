@@ -5,6 +5,7 @@
 
 pub(crate) mod effects;
 pub(crate) mod invitations;
+pub(crate) mod lineages;
 
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice, LedgerActor,
@@ -12,7 +13,7 @@ use fandhe_auth_core::db_contract::{
     LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget, LedgerWriterId,
     NewLedgerEntry, OutboxEntryId, OutboxSenderId, PrincipalId, PrincipalRevocation,
     PrincipalSessionsRevocation, Recorded, RecoveryCompletion, RecoveryFlowStore, RecoveryStart,
-    Rejection, RevocationStore, SessionRevocation, StoreError, TombstoneLedger,
+    Rejection, RevocationStore, SessionId, SessionRevocation, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
@@ -368,6 +369,52 @@ pub(crate) enum Mode {
     EffectsDeletedApiKeysGoBack,
     /// 接続で、番号が最大の記録を選んでから actor を見る。
     EffectsPicksLatestConnection,
+    /// 削除が系列を失効させない。
+    RemovalKeepsLineages,
+    /// 復旧の完了が系列を失効させない。
+    RecoveryKeepsLineages,
+    /// 削除が最初の系列だけ失効させる。
+    RemovalRevokesFirstLineageOnly,
+    /// 削除が最後の系列だけ失効させる。
+    RemovalRevokesLastLineageOnly,
+    /// 復旧の完了が最初の系列だけ失効させる。
+    RecoveryRevokesFirstLineageOnly,
+    /// 復旧の完了が最後の系列だけ失効させる。
+    RecoveryRevokesLastLineageOnly,
+    /// 削除が別の発行先の系列を残す。
+    RemovalKeepsOtherClientLineages,
+    /// 削除が `jti` を記録しない。
+    RemovalSkipsJtiRecords,
+    /// 復旧の完了が `jti` を記録しない。
+    RecoverySkipsJtiRecords,
+    /// 削除が最後の `jti` だけ記録する。
+    RemovalRecordsLatestJtiOnly,
+    /// 削除が `jti` を記録するだけで系列を失効させない。
+    RemovalRecordsWithoutRevoking,
+    /// 復旧の完了が登録の系列を残す。
+    RecoveryKeepsAgentLineages,
+    /// 削除が登録の系列も失効させる。
+    RemovalRevokesAgentLineages,
+    /// 削除が残すセッションの系列も失効させる。
+    RemovalRevokesKeptLineages,
+    /// 削除が別の本人の系列も失効させる。
+    RemovalRevokesOtherPrincipalLineages,
+    /// 復旧の完了が別の本人の系列も失効させる。
+    RecoveryRevokesOtherPrincipalLineages,
+    /// 失効済みの passkey の削除が系列を失効させない。
+    RevokedRemovalKeepsLineages,
+    /// 途中で止めた削除が系列の失効を残す。
+    InterruptedRemovalRevokesLineages,
+    /// 途中で止めた削除が `jti` の記録を残す。
+    InterruptedRemovalRecordsJtis,
+    /// 途中で止めた復旧の完了が系列の失効を残す。
+    InterruptedRecoveryRevokesLineages,
+    /// 途中で止めた復旧の完了が `jti` の記録を残す。
+    InterruptedRecoveryRecordsJtis,
+    /// 系列を逆順に失効させる（正しい形の対照）。
+    LineagesReversed,
+    /// 操作と読み出しが 1 回おきに `Retryable` を返す（正しい形の対照）。
+    LineagesRetryEveryOther,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -400,6 +447,7 @@ pub(crate) struct State {
     pub(crate) recovery_points: BTreeSet<String>,
     /// 台帳の再適用が残す状態（`effects`）。
     effects: effects::Effects,
+    lineages: lineages::Lineages,
 }
 
 impl State {
@@ -1240,6 +1288,9 @@ impl RevocationStore for Fake {
             YieldOnce(false).await;
         }
         let mut state = self.state();
+        if state.lineages.busy(self.0) {
+            return Err(StoreError::Retryable);
+        }
         let above = self.0 == Mode::RemovalPassesGapAboveApplied
             && records.iter().all(|r| r.seq().get() > state.applied);
         if state.settled(&records) && self.0 != Mode::LateOperationPasses && !reads_first && !above
@@ -1283,6 +1334,8 @@ impl RevocationStore for Fake {
             } else {
                 state.end_sessions(principal)
             };
+        let keep = change.keep_session().map(SessionId::expose);
+        state.lineages.removal(self.0, principal, keep, again);
         if !again || ended || self.0 == Mode::RevokedRemovalRepeatsNotice {
             state.notify(self.0, true);
         }
@@ -1318,6 +1371,9 @@ impl RecoveryFlowStore for Fake {
             YieldOnce(false).await;
         }
         let mut state = self.state();
+        if state.lineages.busy(self.0) {
+            return Err(StoreError::Retryable);
+        }
         let late = state.settled(&records) && self.0 != Mode::LateOperationPasses && !reads_first;
         let writes_late = self.0 == Mode::LateOperationWritesThenRefuses;
         if matches!(
@@ -1397,6 +1453,7 @@ impl RecoveryFlowStore for Fake {
             Mode::RecoveryDropsNewCodes => 0,
             _ => completion.codes().len(),
         };
+        state.lineages.recovery(self.0, principal);
         state.notify(self.0, false);
         state.spill(self.0, principal, false);
         state.after_operation(self.0, &records, false);
@@ -1413,6 +1470,7 @@ impl RecoveryFlowSeed for Fake {
             own.entry(credential.as_bytes().to_vec()).or_insert(false);
         }
         *state.codes.entry(principal.clone()).or_default() += plan.codes.len();
+        state.lineages.session(&plan.other_session, &principal);
         state.sessions.entry(principal).or_default().0 += 1;
         Ok(())
     }
@@ -1453,6 +1511,7 @@ impl RecoveryFlowInterruptedComplete for Fake {
         let principal = completion.credential().principal().as_bytes();
         let mut state = self.state();
         state.recovery_points.insert(format!("{at:?}"));
+        state.lineages.interrupted(self.0, principal, false);
         match self.0 {
             Mode::InterruptedRecoveryLeavesNotice => state.notices += 1,
             Mode::InterruptedRecoveryLeavesRecord => state.change_records += 1,
@@ -1499,6 +1558,7 @@ impl PrincipalInterruptedRevoke for Fake {
         let principal = change.principal().as_bytes();
         let mut state = self.state();
         state.removal_points.insert(format!("{at:?}"));
+        state.lineages.interrupted(self.0, principal, true);
         match self.0 {
             Mode::InterruptedRemovalLeavesNotice => state.notices += 1,
             Mode::InterruptedRemovalLeavesRecord => state.change_records += 1,

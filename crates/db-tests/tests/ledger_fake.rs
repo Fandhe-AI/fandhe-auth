@@ -610,10 +610,16 @@ fn breaking_below_the_number_or_when_refusing_fails_the_aimed_checks() {
 // 欠番のある台帳（`Gaps`）は、番号を続く所で止める正しい形。
 #[test]
 fn backed_operations_pass_correct_forms() {
-    for mode in [Mode::Correct, Mode::Gaps, Mode::RefusesUnusualAppend] {
+    for mode in [
+        Mode::Correct,
+        Mode::Gaps,
+        Mode::RefusesUnusualAppend,
+        Mode::LineagesReversed,
+        Mode::LineagesRetryEveryOther,
+    ] {
         let report = backed_report(mode);
         report.assert_clean();
-        assert_eq!(report.executed(), 17);
+        assert_eq!(report.executed(), 23);
     }
     let shared = Arc::new(Mutex::new(State::default()));
     for _ in 0..2 {
@@ -654,6 +660,12 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
     const REMOVAL_INTERRUPTED: &str = "AUDB-68/interrupted-removal-changes-nothing";
     const RECOVERY_INTERRUPTED: &str = "AUDB-68/interrupted-recovery-changes-nothing";
     const REVOKED_REMOVAL: &str = "AUDB-68/revoked-passkey-removal-revokes-sessions";
+    const L_REMOVAL: &str = "AUDB-18/recorded-removal-revokes-lineages";
+    const L_KEPT: &str = "AUDB-18/recorded-removal-keeps-kept-lineages";
+    const L_RECOVERY: &str = "AUDB-18/recorded-recovery-revokes-lineages";
+    const L_AGAIN: &str = "AUDB-18/revoked-passkey-removal-revokes-lineages";
+    const L_CUT_REMOVAL: &str = "AUDB-18/interrupted-recorded-removal-keeps-lineages";
+    const L_CUT_RECOVERY: &str = "AUDB-18/interrupted-recorded-recovery-keeps-lineages";
     // 同時に出すケースは、成功した側の効果と番号も見るので、一緒に落ちる形がある。
     for (mode, ids) in [
         (Mode::RemovalConfirms, vec![REMOVAL_KEEPS, REMOVAL_RACE]),
@@ -755,7 +767,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
             vec![RECOVERY_INTERRUPTED],
         ),
         (Mode::RevokedRemovalKeepsSessions, vec![REVOKED_REMOVAL]),
-        (Mode::RevokedRemovalRefused, vec![REVOKED_REMOVAL]),
+        (Mode::RevokedRemovalRefused, vec![REVOKED_REMOVAL, L_AGAIN]),
         (Mode::RevokedRemovalRepeatsNotice, vec![REVOKED_REMOVAL]),
         (
             Mode::RemovalSilent,
@@ -819,6 +831,57 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
             Mode::InterruptedRecoveryLeavesRecord,
             vec![RECOVERY_INTERRUPTED],
         ),
+        (Mode::RemovalKeepsLineages, vec![L_REMOVAL, L_KEPT, L_AGAIN]),
+        (Mode::RecoveryKeepsLineages, vec![L_RECOVERY]),
+        (
+            Mode::RemovalRevokesFirstLineageOnly,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN],
+        ),
+        (
+            Mode::RemovalRevokesLastLineageOnly,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN],
+        ),
+        (Mode::RecoveryRevokesFirstLineageOnly, vec![L_RECOVERY]),
+        (Mode::RecoveryRevokesLastLineageOnly, vec![L_RECOVERY]),
+        (
+            Mode::RemovalKeepsOtherClientLineages,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN],
+        ),
+        (
+            Mode::RemovalSkipsJtiRecords,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN],
+        ),
+        (Mode::RecoverySkipsJtiRecords, vec![L_RECOVERY]),
+        (
+            Mode::RemovalRecordsLatestJtiOnly,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN],
+        ),
+        (
+            Mode::RemovalRecordsWithoutRevoking,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN],
+        ),
+        (Mode::RecoveryKeepsAgentLineages, vec![L_RECOVERY]),
+        (
+            Mode::RemovalRevokesAgentLineages,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN],
+        ),
+        (Mode::RemovalRevokesKeptLineages, vec![L_KEPT]),
+        (
+            Mode::RemovalRevokesOtherPrincipalLineages,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN],
+        ),
+        (
+            Mode::RecoveryRevokesOtherPrincipalLineages,
+            vec![L_RECOVERY],
+        ),
+        (Mode::RevokedRemovalKeepsLineages, vec![L_AGAIN]),
+        (Mode::InterruptedRemovalRevokesLineages, vec![L_CUT_REMOVAL]),
+        (Mode::InterruptedRemovalRecordsJtis, vec![L_CUT_REMOVAL]),
+        (
+            Mode::InterruptedRecoveryRevokesLineages,
+            vec![L_CUT_RECOVERY],
+        ),
+        (Mode::InterruptedRecoveryRecordsJtis, vec![L_CUT_RECOVERY]),
     ] {
         assert_eq!(failed_ids(&backed_report(mode)), ids, "{mode:?}");
         // 台帳の適用の表は、これらの形を見ない。
