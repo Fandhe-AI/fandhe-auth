@@ -57,6 +57,8 @@
 | 条件 | 破ると起こりうること |
 |---|---|
 | 本番の失効・再ログイン・ログアウトが、記録の書き換えと同じ原子的な操作で世代を進め、印を消す（26 件が使うのは、環境に書いた試験用の失効と再ログインで、本番の処理と `SessionLogoutStore` は流れない） | 進んでいた古い更新の保存が成立し、新しいログインの組を前のセッションの組で上書きする |
+| 行を消して作り直すときも含めて、同じ key では世代を前の値に戻さず、印の番号も使い直さない | 前のセッションの遅れた保存が、一致した世代で成立する。遅れた解放が、新しい印を解く |
+| ログアウト（`SessionLogoutStore`）は、refresh の取り出しも失効と同じ原子的な操作で行い、排他も世代の一致も条件にしない | 間に成立した更新の新しい refresh を取り逃し、Provider の側で有効なまま残る |
 | 条件を確かめられない失敗は `Err` で返す。保存の層（DB のドライバー・中継を含む）が内部で送り直した後の不成立も、`Superseded` でなく `Err` で返す | 確定済みの保存を不成立と読み、保存したばかりの refresh を `client` が Provider で失効させる |
 | 排他の貸出の期限は、更新 1 回の所要（保存 2 回分と、失効の口の時間を含む）より長くする | 期限切れで 2 者が排他を持つ |
 | 読み取り・保存・解放は、有限の時間で返る | 排他を持ったまま止まる |
@@ -65,7 +67,7 @@
 | key は一意の非秘密の識別子にし、key・結果をログや誤りに出さない | 識別子や秘密値が漏れる |
 | ログアウトさせる側は、Provider の refresh の系列も失効させる | 手元でログアウトしても、Provider の側の refresh が残る |
 
-この表は主な条件を抜き出したもので、全部ではない。残りは `t325-store-obligations.md` の「見ない」の列を読む。
+この表は主な条件を抜き出したもので、全部ではない。残りは `t325-store-obligations.md` の「見ない」の列と「ログアウトの保存の口」の節、`SessionTokenStore`・`SessionLock`・`SessionLogoutStore`・`SendMark` の型の doc を読む。
 
 ### 5.2 契約ケースが見ないもの
 
@@ -86,10 +88,11 @@
 ```bash
 out="$(cargo tree --locked -p "$PROD_CRATE" -e normal,build --target all --features "$PROD_FEATURES" --prefix none)" || { echo "cannot inspect" >&2; exit 2; }
 case "$out" in "$PROD_CRATE v"*) ;; *) echo "cannot inspect" >&2; exit 2 ;; esac
-printf '%s\n' "$out" | awk '$1 == "fandhe-auth-db-tests" { n++ } END { print n + 0; exit (n > 0) }'
+printf '%s\n' "$out" | awk '$1 == "fandhe-auth-db-tests" { n++ } END { print n + 0; exit (n > 0) }' || exit 1
 ```
 
 - スクリプトのファイルに書いて流す（`exit` を含むので、対話のシェルに貼ると閉じる）。
+- crate が複数あるときは繰り返しの中で流してよい。見つかった crate で止まる（末尾の `|| exit 1`）。
 - 合格は、終了コード 0 で出力が `0`。1 は契約テストの crate が見つかった、2 は調べられなかった（`cargo tree` の失敗・空の出力。0 件と読まない）。
 - `fandhe-auth-client` は本番の依存として現れてよく、数えない。
 - 陰性の対照: 試験の依存を一時的に通常の依存へ移すと、1 件以上・終了コード 1 になる。確かめたら戻し、差分が無いことを見る。
