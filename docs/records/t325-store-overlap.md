@@ -46,6 +46,7 @@ X を元の口で 1〜8 回の poll で止め（X が先に終われば打ち切
 | StoreAdvancesBeforeWritingThenFails（先に世代を進めて印を消し、書かずに `Err`） | `overlap store` | 同じ refresh が 2 度渡った |
 | ReleaseClearsAnyMarkThenFails（同じ印の 2 回目の解放が後の印を消して `Err`） | `overlap release` | 同じ refresh が 2 度渡った |
 | StoreRestoresMarkCounter（古い行を書き戻して番号の数え上げも戻す） | `overlap store` | 番号の使い直し |
+| SecondPortKeepsOldGenerationAfterFailedStore（2 つ目の口の保存が効いた後に `Err` を返し、その口だけが前の世代を読み続ける） | `overlap release` | 世代が下がった |
 | SplitRelease・AfterWaiting・RechecksGeneration・AfterThreeWaits | `overlap release` | 原子的に見えない |
 | 口をまたぐと直列で、同じ口の中で割れる SplitRelease・StoreClearsMark の 3 形 | `overlap release`・`overlap store` | 原子的に見えない |
 
@@ -106,6 +107,8 @@ X を元の口で 1〜8 回の poll で止め（X が先に終われば打ち切
 5 回目の監査（AI による一次監査）の残りは、この変更の分が中 0・低 2 と、次の 2 点。(1) `Err` を返した保存が足した開始の後・読み戻しの前に確定する正しい形を、番号の比較が落としていた。比較を、読み戻しの世代が渡した世代と同じときに限った。合格の対照 `stores_committing_before_the_read_back_meet_the_contract` を常設し、直す前の判定では `overlap release` が落ちることを確かめた。(2) 開始が返した番号を渡した世代と照らす確かめ (h) と、対照 2 形（合わせて 27 形）を足した。2 形とも直す前の 29 件を通ることと、直した後に表の理由で落ちることを確かめた。失効が値を消す環境と、保存・失効の応答が遅い環境の合格の対照も常設した（`erasing_or_slow_environments_meet_the_contract`）。低 2 は判定を変えず、前提を「ほかの限界」と公開の入口の説明に書いた。これを直した後の監査は、この記録の時点では無い。
 
 5 回目の後の全体の検査で、`third-party-host` の割れの試験が高負荷の下で落ちた（`split-store` の回で `overlap store` が不合格にならない）。試験の保存先は別のスレッドが応答するので、混むと最初の poll の前に 2 つの依頼の応答が届き、重ならなかった（落ちた回は `overlap store` の 56 組中 50 組が一度も止まらない）。試験の保存先の各依頼の最初の poll を必ず待ちにし、一度も止まらない組が 0 であることも試験に足した。契約ケースは変えていない。
+
+PR #8251 のレビューの指摘（P2）で、足した開始と読み戻しの 1 つ目の口が読んだ世代が、2 つ目の口の下限に入っていないことが分かった。下限に反映し、対照 SecondPortKeepsOldGenerationAfterFailedStore を足した（合わせて 28 形）。直す前の 29 件を通ることと、直した後に `overlap release` が「世代が下がった」で落ちることを流して確かめた。これを直した後の監査は、この記録の時点では無い。
 
 ## 判定
 

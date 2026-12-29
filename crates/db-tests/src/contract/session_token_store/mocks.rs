@@ -213,7 +213,8 @@ struct Ran {
     unconfirmed: Vec<&'static str>,
 }
 
-/// 対照表の並び（26 件の後ろ 2 件の前に、割り込みの開始と保存）に直して返す。
+/// 32 件を流し、[`ORDER`] の並び（割り込みの総当たり 3 件を前の表の位置に置き、重ねる 3 件が末尾）に
+/// 直して返す。
 fn run_cases<M: Probe>(make: impl Fn(RefreshId, RefreshId) -> M + 'static) -> Ran {
     let mut outcomes = all_outcomes(&ContractMockEnv::new(make));
     assert_eq!(outcomes.len(), 32);

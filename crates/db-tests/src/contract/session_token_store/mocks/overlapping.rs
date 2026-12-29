@@ -40,7 +40,7 @@ fn caught<M: Probe>(
 /// 同じ操作どうしのケースを通る形が、重ねる 3 件だけで落ちる（他の 26 件は通る）。
 #[test]
 fn control_the_overlap_cases_catch_splits_between_different_operations() {
-    let forms: [(Fault, &str, &str); 27] = [
+    let forms: [(Fault, &str, &str); 28] = [
         (Fault::BeginChecksRecordBeforeWaiting, AT_START, NOT_ATOMIC),
         (Fault::BeginReadsRefreshAfterWaiting, AT_START, NOT_ATOMIC),
         (Fault::BeginTakesNumberEarly, AT_START, REUSED),
@@ -85,6 +85,11 @@ fn control_the_overlap_cases_catch_splits_between_different_operations() {
         // 番号の照合が、後の確かめ（開始の呼び出し）より後にあることを固定する。
         (Fault::StoreRestoresMarkCounter, AT_SAVE, REUSED),
         (Fault::ReleaseClearsAnyMarkThenFails, AT_FREE, TWICE),
+        (
+            Fault::SecondPortKeepsOldGenerationAfterFailedStore,
+            AT_FREE,
+            BACKWARDS,
+        ),
         (Fault::SplitRelease, AT_FREE, NOT_ATOMIC),
         (Fault::SplitReleaseAfterWaiting, AT_FREE, NOT_ATOMIC),
         (Fault::SplitReleaseRechecksGeneration, AT_FREE, NOT_ATOMIC),

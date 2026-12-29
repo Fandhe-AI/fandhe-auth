@@ -195,6 +195,9 @@ pub(super) enum Fault {
     BeginReturnsReplacedRefreshAfterStoreFails,
     /// 正しい向き: 解放が止まっている間の保存は `Err` を返し、読み戻しの前に世代を確かめて確定する。
     FailedStoresCommitBeforeReadBack,
+    /// 解放が止まっている間の 2 つ目の口の保存は効いた後に `Err` を返し、その口だけが前の世代を
+    /// 読み続ける。
+    SecondPortKeepsOldGenerationAfterFailedStore,
     /// 同じく、アクセストークンだけを書き戻す。
     BeginRestoresAccessThenFails,
     /// 失効は組を消し、開始が失効に重なると、読んだ組を失効した記録へ書き戻して `Err` を返す。
@@ -351,6 +354,8 @@ pub(super) struct Subject {
     overlap: Arc<Overlap>,
     /// 口ごとのプロセス内の refresh の写し（口の間で共有しない）。
     copy: Mutex<Option<RefreshId>>,
+    /// この記録の 2 つ目の口。
+    second: bool,
     /// 失効が値も消す環境。
     erases: bool,
     /// 保存と失効の応答が遅い環境。
@@ -363,6 +368,10 @@ struct Overlap {
     beginning: AtomicUsize,
     /// 進行中の保存の数。
     storing: AtomicUsize,
+    /// 作った口の数。
+    opened: AtomicUsize,
+    /// 2 つ目の口が読み続ける世代。
+    kept_generation: Mutex<Option<u64>>,
     /// 進行中の解放の数。
     releasing: AtomicUsize,
     /// 保存が効いた後の、遅い応答を返し始めた。
@@ -415,6 +424,7 @@ impl Subject {
             uncommitted: Uncommitted::default(),
             overlap: Arc::default(),
             copy: Mutex::default(),
+            second: false,
             erases: false,
             slow: false,
         }
@@ -578,6 +588,7 @@ impl Probe for Subject {
         let [first, second] = self.initial;
         let mut other = Subject::new(self.fault, first, second);
         other.overlap = Arc::clone(&self.overlap);
+        other.second = self.overlap.opened.fetch_add(1, Ordering::SeqCst) == 1;
         other.erases = self.erases;
         other.slow = self.slow;
         if !self.is(Fault::RecordPerInstance) {
@@ -589,6 +600,7 @@ impl Probe for Subject {
         other
     }
 
+    /// 記録を読む。`FailedStoresCommitBeforeReadBack` だけは、読む前に遅れた保存を確定する（書き込む）。
     fn snapshot(&self, key: u32) -> (u64, RefreshId, RefreshId, bool) {
         if self.is(Fault::FailedStoresCommitBeforeReadBack)
             && let Some((key, observed, next)) = locked(&self.overlap.late).take()
@@ -640,7 +652,8 @@ impl SessionLock<u32> for Subject {
 
     async fn generation(&self, key: &u32) -> Result<u64, MockError> {
         let hidden = *locked(&self.hidden);
-        match hidden {
+        let kept = *locked(&self.overlap.kept_generation);
+        match hidden.or(kept.filter(|_| self.second)) {
             Some(generation) => Ok(generation),
             None => {
                 let key = self.key_or_first(*key, Fault::GenerationIgnoringKey);
@@ -1099,6 +1112,20 @@ impl SessionTokenStore<u32> for Subject {
             let next = RefreshId::from_secret(tokens.refresh_token());
             *locked(&self.overlap.late) = Some((*key, observed, next));
             return Err(MockError);
+        }
+        if self.is(Fault::SecondPortKeepsOldGenerationAfterFailedStore)
+            && self.second
+            && self.overlap.releasing.load(Ordering::SeqCst) > 0
+        {
+            let before = self.lock.generation_of(*key);
+            if matches!(
+                self.apply_store(key, observed, tokens).await,
+                Ok(StoreRenewed::Stored)
+            ) {
+                *locked(&self.overlap.kept_generation) = Some(before);
+                return Err(MockError);
+            }
+            return Ok(StoreRenewed::Superseded);
         }
         let replaced = self.lock.read(*key);
         let stored = self.apply_store(key, observed, tokens).await;

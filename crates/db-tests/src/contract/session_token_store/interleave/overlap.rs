@@ -349,6 +349,8 @@ fn one_overlap<E: SessionTokenStoreEnvironment>(
             if !keeps_a_possible_pair((x, &x_result), &calls, &results, record) {
                 return Err("the record lost the last write around a failed call");
             }
+            // 世代は減らないので、この口が読んだ世代は次の口の下限になる。
+            floor = floor.max(record.generation);
             last = Some(record);
         }
         let x = (x, &x_result);
