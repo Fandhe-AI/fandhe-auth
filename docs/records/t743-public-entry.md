@@ -17,7 +17,7 @@
 | 本人の引き当てつきの完了 | `complete_linked_login` | `external_login/linked_login.rs` | crate 内。停止の拒否は未実装（`TODO(TASK-267)`） |
 | Plugin の完了の口 | `PluginVerifyPort` | `external_login/complete.rs` | crate 内 |
 | コード交換の口 | `CodeExchangePort` | `external_login/pkce_exchange.rs` | crate 内。完了の入口には未結線 |
-| 接続の登録 | `ConnectionRegistry`・`validate_connection`・`ValidConnection` | `external_login/connection_registry.rs`・`connection_validate.rs` | crate 内 |
+| 接続の登録 | `ConnectionRegistry`・`validate_connection`・`ValidConnection` | `external_login/connection_registry.rs`・`connection_validate.rs` | crate 内 （→ 2026-12-29: 登録簿は公開になった〔#8201〕。`validate_connection` は crate 内のままで、公開の 1 件の検査は `ConnectionRegistry::validate`） |
 | 接続の引き当て | `ConnectionLookup`・`RegisteredConnection` の `new` | `external_login.rs` | 公開（検査を通らない値を作れる） （→ 2026-12-29: 2 つとも削除した） |
 | 保存と照合の口 | `StateKeyPort`・`FlowStateStore`・`BrowserBindingPort`・`ConnectionStatusLookup`・`CodeVerifierCipherPort`・`NonceDigestPort` | `external_login/` の各ファイル | crate 内 |
 | 期限 | `FlowTtl`・`FlowExpiry` | `external_login/flow_ttl.rs` | crate 内 |

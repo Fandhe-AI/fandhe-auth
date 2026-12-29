@@ -70,7 +70,7 @@
 
 - `load_next` で消えた接続 ID を知らせる口を置くか（2 本目の論点）。
 - #8201 の 2 本目（設定の型・検査済みの型・登録簿・誤りの公開）、3 本目（保存の型の置き換え）、
-  4 本目（`RegisteredConnection`・`ConnectionLookup` の撤去）。`TODO(TASK-743)` の付け替えもそこで行う。
+  4 本目（`RegisteredConnection`・`ConnectionLookup` の撤去）。`TODO(TASK-743)` の付け替えもそこで行う。（→ 2026-12-29: 4 本目で、番号の無かった 4 か所に #8018・#8217 を付けた）
 - #8216（開始の scope の照合）・#8217（完了の公開と発行者名の照合）・#8202。
 
 ## 6. 追記（2026-12-29。#8201 の 2 本目。上の文は記録した時点のもので、書き換えない）
@@ -184,15 +184,31 @@
 - crate の中にも残していない。開始は `ConnectionRegistry` を受け、検査済みの接続の値で `PinnedConnection` を作る。
 
 拒否の種類と順は変えていない。接続 ID の不一致（`LookupMismatch`）の確かめは `require_exact_id` に移して残した。
-登録簿の引きは完全一致なので、入口からはこの拒否を起こせない（Claude の案）。そのため次の試験の形が変わった。
+登録簿の引きは完全一致なので、入口からはこの拒否を起こせない（Claude の案）。そのため次の試験が消えた・弱まった。
 
-- 緩い引きの代替を入口に渡していた試験は、`require_exact_id` を直接呼ぶ形にした。
-- 不一致の経路で乱数と SHA-256 を使わないことと、Plugin の確かめより先に拒否することは、試験では確かめられない。
-- 呼び出しを外す変更は、動きの試験では分からず、`connection_registry_surface_scan.rs` の文字列の走査だけが見つける。
+- `plg6_rejections_consume_neither_rng_nor_digest`: 不一致の 1 件を外した。
+- `plg_23_existing_classifications_come_first`: 不一致の分は `require_exact_id` を直接呼ぶ形にした（入口での分類の
+  順は見ない）。
+- `secr_13_binding_value_is_not_in_rejection_output`: 拒否の種類が `LookupMismatch` から `ConnectionUnknown` に変わった。
+- 直接の呼び出しに変えたもの: `external_login.rs` の試験の `mismatch_of` を使うもの、`begin_tests` の
+  `plg_1_a_result_with_another_id_is_rejected_by_exact_match_check`・
+  `plg_32_rejections_look_the_same_and_do_not_echo_the_requested_id`、`plg_1_another_connection_never_yields_a_flow_state`、
+  `output_secrecy_tests` の不一致の分。
 
-`scripts/check-plugin-args.sh` は `ConnectionLookup` を残し、`ConnectionRegistry`・`ValidConnection` を足した
-（`PLG-20`。Claude の案）。`ValidConnection` は当該の接続 1 件でも Plugin の trait の引数にできなくなる。緩めるなら
-利用者の判断が要る。
+代わりに `connection_registry_surface_scan.rs` が、`require_exact_id` の呼び出しが `plugins.descriptor`・
+`generate_state`・各 port より前にあることを文字列の位置で固定する。不一致の経路で乱数と SHA-256 を使わないこと、
+Plugin の確かめより先に拒否することは、この位置の走査で守る（動きの試験ではない）。同じ走査は
+`PinnedConnection` を作る関数・`Self { .. }`・`From`・`Default`・derive の追加も落とす。
+
+`scripts/check-plugin-args.sh` は `ConnectionLookup` の語と `ConnectionRegistry` の禁止を残し（後者は今回足した）、
+`ValidConnection` は要素に持つ集まりだけを禁じる（`PLG-20`。Claude の案）。当該の接続 1 件は `PLG-20` が渡すことを
+認めていて #8202・#8216 が使うので許す（`main` に無い禁止なので緩和ではない）。別名（`as`）と複数行にまたがる
+集まりは、`ConnectionConfig` と同じく見えない。
+
+残り:
+
+- 読み直しの契機と複数インスタンスへの反映（`Q-2026-11-02-13`）: #8255 で追う。
+- 開始と完了の入口は未公開（#8216・#8217）。
 
 限界: 走査は文字列で、`use` の別名・マクロが作る項目・型の別名を返す関数は見えない（`ACPT-7`。人のレビューの
-代わりにならない）。開始と完了の入口は未公開のまま（#8216・#8217）。
+代わりにならない）。

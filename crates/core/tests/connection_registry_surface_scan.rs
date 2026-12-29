@@ -1,21 +1,30 @@
-//! `ValidConnection`・`ConnectionRegistry` を外へ渡す公開の関数と trait の実装を固定する走査（`PLG-42`）。
+//! `ValidConnection`・`ConnectionRegistry`・`PinnedConnection` を作る所と渡す関数・trait の実装を固定する走査（`PLG-42`）。
 //!
-//! 検査を通さない作り方（公開の関数・`From`・`Default`・derive）を足すと落ちる。足すときは、検査を通ることを
+//! 検査を通さない作り方（関数・`Self { .. }`・`From`・`Default`・derive）を足すと落ちる。足すときは、検査を通ることを
 //! 確かめてから、下の一覧を直す。あわせて、検査なしで「登録済み」を表していた型と口（`RegisteredConnection`・
-//! `ConnectionLookup`）が公開にも crate の中にも無いことと、固定した接続（`PinnedConnection`）を作る所と返す口を固定する。限界: `use` の別名、マクロが作る項目、型の別名を返す関数は見えない。
+//! `ConnectionLookup`）が公開にも crate の中にも無いことと、固定した接続（`PinnedConnection`）を作る所と返す口を固定し、
+//! 接続 ID の重ねた確かめが開始の中で Plugin の確かめ・乱数より前にあることを固定する。限界: `use` の別名、マクロが作る項目、型の別名を返す関数は見えない。
 //! 〔仮想〕の静的な走査で、人のレビュー（`TASK-83`）の代わりにならない。
 
 use std::fs;
 use std::path::Path;
 
-const TYPES: [&str; 2] = ["ValidConnection", "ConnectionRegistry"];
+const TYPES: [&str; 3] = ["ValidConnection", "ConnectionRegistry", "PinnedConnection"];
 
 fn names_type(text: &str) -> bool {
     text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .any(|word| TYPES.contains(&word))
 }
 
-/// `source` の中の、対象の型を返す公開の関数・trait の実装・derive。
+/// 関数の宣言の行か（公開の範囲は問わない。非公開の関数も子の module から呼べる）。
+fn declares_fn(code: &str) -> bool {
+    code.contains("fn ")
+        && ["pub", "fn ", "const ", "async "]
+            .iter()
+            .any(|start| code.starts_with(start))
+}
+
+/// `source` の中の、対象の型を返す関数・trait の実装・derive と、対象の型の `impl` の中で値を作る式。
 fn surface(source: &str) -> Vec<String> {
     let lines: Vec<&str> = source
         .lines()
@@ -46,7 +55,14 @@ fn surface(source: &str) -> Vec<String> {
         } else if *line == "}" {
             inside = false;
         }
-        if code.starts_with("pub ") && code.contains("fn ") {
+        if inside
+            && (code.contains("Self {") || code.contains("Self("))
+            && !code.contains("->")
+            && !code.starts_with("impl")
+        {
+            found.push(format!("builds {code}"));
+        }
+        if declares_fn(code) {
             let head = header(at);
             if let Some((name, output)) = head.split_once("->")
                 && (names_type(output) || (inside && output.contains("Self")))
@@ -78,7 +94,8 @@ fn walk(dir: &Path, out: &mut Vec<String>) {
         if path.is_dir() {
             walk(&path, out);
         } else if name.ends_with(".rs") && !name.ends_with("_tests.rs") {
-            out.extend(surface(&fs::read_to_string(&path).expect("source")));
+            let source = fs::read_to_string(&path).expect("source");
+            out.extend(surface(&source).iter().map(|f| format!("{name}: {f}")));
         }
     }
 }
@@ -91,14 +108,27 @@ fn plg42_only_the_checked_paths_hand_out_connections() {
         &mut found,
     );
     found.sort_unstable();
+    // 公開の口は `connection`・`load`・`load_next`・`pinned` だけ。`new`（空の登録簿）・`validate_*`（検査そのもの）は
+    // 非公開の範囲で、残りは検査済みの値を借りて返すだけ。
     assert_eq!(
         found,
         [
-            "fn connection",
-            "fn load",
-            "fn load_next",
-            "impl fmt::Debug for ConnectionRegistry",
-            "impl fmt::Debug for ValidConnection",
+            "complete.rs: fn connection",
+            "connection_registry.rs: builds Self {",
+            "connection_registry.rs: fn connection",
+            "connection_registry.rs: fn load",
+            "connection_registry.rs: fn load_next",
+            "connection_registry.rs: fn new",
+            "connection_registry.rs: fn validate_entry",
+            "connection_registry.rs: impl fmt::Debug for ConnectionRegistry",
+            "connection_validate.rs: fn validate_connection",
+            "connection_validate.rs: impl fmt::Debug for ValidConnection",
+            "evidence_match.rs: fn registered_connection",
+            "external_login.rs: #[derive(Debug, Clone, PartialEq, Eq)]",
+            "external_login.rs: fn pinned",
+            "external_login.rs: fn pinned",
+            "start.rs: fn connection",
+            "start.rs: fn usable_connection",
         ]
     );
 }
@@ -112,6 +142,17 @@ fn plg42_the_scan_detects_unchecked_ways_to_make_them() {
         "pub fn unchecked(c: ConnectionConfig) -> ValidConnection {\n}\n",
         "impl ConnectionRegistry {\n    pub fn empty() -> Self {\n    }\n}\n",
         "#[derive(Default)]\npub struct ConnectionRegistry {\n}\n",
+        "impl PinnedConnection {\n    pub fn new(a: ConnectionId, b: PluginId) -> Self {\n    }\n}\n",
+        "impl PinnedConnection {\n    pub(crate) fn new(a: ConnectionId, b: PluginId) -> Self {\n    }\n}\n",
+        "impl PinnedConnection {\n    pub(super) const fn new(a: ConnectionId, b: PluginId) -> Self {\n    }\n}\n",
+        "impl PinnedConnection {\n    fn new(a: ConnectionId, b: PluginId) -> Option<Self> {\n    }\n}\n",
+        "impl PinnedConnection {\n    fn reset(&mut self) {\n        *self = Self { connection_id, plugin_id };\n    }\n}\n",
+        "impl PinnedConnection {\n    fn reset(&mut self) {\n        *self = Self(connection_id, plugin_id);\n    }\n}\n",
+        "impl From<(ConnectionId, PluginId)> for PinnedConnection {\n}\n",
+        "impl Default for PinnedConnection {\n}\n",
+        "impl<'de> serde::Deserialize<'de> for PinnedConnection {\n}\n",
+        "#[derive(Default)]\npub struct PinnedConnection {\n}\n",
+        "#[derive(serde::Deserialize)]\npub struct PinnedConnection {\n}\n",
     ] {
         assert_eq!(surface(added).len(), 1, "{added}");
     }
@@ -173,8 +214,7 @@ fn plg42_no_unchecked_way_to_say_registered_remains() {
     // `begin_external_login` の 1 か所だけが固定した接続を作る。
     assert_eq!(built, 1);
     // 接続 ID の重ねた確かめは登録簿の引きが完全一致なので、呼び出しを外しても動きの試験では分からない。
-    let check = "require_exact_id(found, request.connection_id())?;";
-    assert_eq!(lines.iter().filter(|l| l.as_str() == check).count(), 1);
+    assert_eq!(lines.iter().filter(|l| l.as_str() == CHECK).count(), 1);
     returned.sort_unstable();
     assert_eq!(
         returned,
@@ -183,6 +223,57 @@ fn plg42_no_unchecked_way_to_say_registered_remains() {
             "pub fn pinned(&self) -> &PinnedConnection",
         ]
     );
+}
+
+const CHECK: &str = "require_exact_id(found, request.connection_id())?;";
+
+/// `source` の `begin_external_login` で、接続 ID の確かめが Plugin の確かめ・乱数・各 port より前にあるか。
+fn id_is_checked_first(source: &str) -> bool {
+    let lines: Vec<&str> = source
+        .lines()
+        .map(str::trim_start)
+        .filter(|l| !l.starts_with("//"))
+        .skip_while(|l| !l.contains("fn begin_external_login("))
+        .collect();
+    let at = |needle: &str| lines.iter().position(|l| l.contains(needle));
+    let (Some(check), Some(plugin), Some(random)) = (
+        at(CHECK),
+        at("plugins.descriptor(found.plugin_id())"),
+        at("generate_state(ports.rng)"),
+    ) else {
+        return false;
+    };
+    let port = at("ports.").unwrap_or(random);
+    check < plugin && check < random && check < port
+}
+
+// 接続 ID が違う要求では、Plugin の確かめ・乱数・SHA-256 に進まない（位置で固定する）。
+#[test]
+fn plg42_the_id_is_checked_before_the_plugin_and_the_random_source() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/external_login.rs");
+    assert!(id_is_checked_first(
+        &fs::read_to_string(path).expect("source")
+    ));
+}
+
+// 陽性対照: 確かめを後ろへ動かした形・外した形を拾う。
+#[test]
+fn plg42_the_scan_detects_a_late_id_check() {
+    let body = |steps: [&str; 4]| format!("fn begin_external_login(\n{}\n", steps.join("\n"));
+    let plugin = "let d = plugins.descriptor(found.plugin_id());";
+    let digest = "let x = ports.binding.protect(value);";
+    let random = "let s = generate_state(ports.rng);";
+    assert!(id_is_checked_first(&body([CHECK, plugin, digest, random])));
+    for late in [
+        [plugin, CHECK, digest, random],
+        [plugin, digest, CHECK, random],
+        [plugin, digest, random, CHECK],
+        [digest, CHECK, plugin, random],
+        [random, CHECK, plugin, digest],
+        [plugin, digest, random, ""],
+    ] {
+        assert!(!id_is_checked_first(&body(late)), "{late:?}");
+    }
 }
 
 // 陽性対照: 外した型を戻す形、固定した接続を別の所で作る形・返す公開の関数を足す形を拾う。

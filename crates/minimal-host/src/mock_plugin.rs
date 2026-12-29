@@ -173,7 +173,7 @@ impl fmt::Debug for MockPlugin {
 }
 
 /// 模擬の完了の結果。検証済みの `ExternalAssertion` ではなく、本体は受け入れない（`PLG-11`）。
-// TODO(TASK-743): 検証済みの印を受け取れるようになったら `ExternalAssertion` に置き換える。
+// TODO(TASK-743): #8217。検証済みの印を受け取れるようになったら `ExternalAssertion` に置き換える。
 pub struct MockCompletion {
     identity_key: ExternalIdentityKey,
     evidence: AuthEvidence,
