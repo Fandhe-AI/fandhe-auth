@@ -124,3 +124,18 @@
 
 - 「`state` を消費しない」の行の追跡先 #7788 は閉じている。公開の口は #8216 が受ける。
 - SAML 型の模擬にも共通の組の変異を当てる（版の変異は落ちない）。`WrongEvidence` は SAML 型では OIDC の根拠を返す。
+
+## 2026-12-29 の追記（8/10。#5238）
+
+検知の出力は [`t718-detect-port.md`](./t718-detect-port.md)。上の記録は書き換えない。足した名前は仮称で人の確認待ち。
+
+| 契約 | 変異の ID | 壊し方 | 不合格になるべきケース id | 置き場 |
+| --- | --- | --- | --- | --- |
+| clock | `ResetsAfter` | 指定の回数の後に 0 からやり直す | 回数により `HOST-1/non-decreasing`・`HOST-25/non-decreasing-concurrent`（回数を超える指定は落ちない） | `T/port_contract/row_mutants.rs` |
+| rng | `LeavesTail` | 8 の倍数に満たない端を埋めない | `HOST-2/fills-whole-buffer`・`HOST-2/fills-long-buffer` | 同上 |
+| secret_provider | `FirstContainer`・`CaseInsensitive`・`PrefixMatch`・`ExtendedMatch`・`TrimsId`・`Hide` | 別の接続の入れ物を返す、似た ID を受ける、種別ごとに失敗を隠す | `HOST-3/unregistered-and-empty`・`HOST-5/failure-kinds` ほか | 同上 |
+| host_authorizer | `AllowOn`・`TimeoutToDeny` | 種別ごとに失敗を許可にする、期限切れを拒否にする | `HOST-15/failure-kinds`・`HOST-24/no-response` | 同上 |
+| outbound_http | `LastOnly`・`SkipsMiddle`・`FirstTwoOnly`・`AnyPasses`・`FilterInner`・`PassEmpty`・`ContactBeforeCheck`・`RefetchAfterDeny`・`DenyAsOtherKind`・`RetryFirstOnly` | 解決結果の検査を緩める、拒否の前後に接触する | `HOST-8/resolved-addresses`・`HOST-8/rebinding`・`HOST-8/retry` | 同上 |
+| outbound_http | `FollowRow`・`DropsLocation`・`ResendsOnRedirect` | 1 行の 3xx だけを追う、`location` を落とす、送り直す | `HOST-7/redirect` | 同上 |
+
+一覧に無かった core の表は `C/ports`・`C/secret_provider`・`C/host_authorizer`・`C/outbound_http` の各 `contract_tests.rs` と `C/external_login/permission_split_contract_tests.rs`。

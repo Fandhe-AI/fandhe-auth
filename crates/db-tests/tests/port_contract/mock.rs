@@ -61,6 +61,8 @@ pub enum ClockMode {
     Rewinding,
     /// スレッドごとに値が違い、後から現れたスレッドほど小さい。
     PerThread,
+    /// この回数を読んだ後に、1 回だけ 0 からやり直す。
+    ResetsAfter(i64),
     Panics,
 }
 
@@ -94,6 +96,10 @@ impl Clock for TestClock {
                 *v += 1;
                 *v
             }
+            ClockMode::ResetsAfter(reads) => {
+                let n = self.n.fetch_add(1, Ordering::SeqCst);
+                if n < reads { n } else { n - reads }
+            }
             ClockMode::Panics => boom(),
         }
     }
@@ -112,6 +118,8 @@ pub enum RngMode {
     ShortFill,
     /// 1 回の中で、先頭の 16 バイトを繰り返す。
     RepeatsWithinCall,
+    /// 8 の倍数に満たない端を埋めない。
+    LeavesTail,
     Panics,
     ExpiryIsSuccess,
     ExpiryIsOtherKind,
@@ -195,6 +203,10 @@ impl Rng for TestRng {
                     chunk.copy_from_slice(&head[..chunk.len()]);
                 }
             }
+            RngMode::LeavesTail => {
+                let len = buf.len() / 8 * 8;
+                self.sound(&mut buf[..len]);
+            }
             RngMode::Panics => boom(),
             _ => self.sound(buf),
         }
@@ -239,6 +251,18 @@ pub enum SecretMode {
     SpreadFailure,
     PanicOnCall,
     PanicOnPoll,
+    /// 要求した接続でなく、最初の接続の入れ物をそのまま返す。
+    FirstContainer,
+    /// 未登録の ID は、大文字小文字を無視して引く。
+    CaseInsensitive,
+    /// 未登録の ID は、前方一致する接続を引く。
+    PrefixMatch,
+    /// 未登録の ID が登録済みの ID で始まれば、その接続を引く。
+    ExtendedMatch,
+    /// 未登録の ID は、前後の空白を落として引く。
+    TrimsId,
+    /// この種別の失敗を仮の秘密の成功にする。
+    Hide(SecretError),
 }
 
 struct Row {
@@ -273,6 +297,22 @@ impl TestSecrets {
         Some(Ok(ConnectionSecrets::new(conn.clone(), secret.clone())))
     }
 
+    /// 似た ID の接続を選ぶ変異の照合。
+    fn near(&self, asked: &str, registered: &str) -> bool {
+        match self.mode {
+            SecretMode::CaseInsensitive => registered.eq_ignore_ascii_case(asked),
+            SecretMode::PrefixMatch => registered.starts_with(asked),
+            SecretMode::ExtendedMatch => asked.starts_with(registered),
+            SecretMode::TrimsId => registered == asked.trim(),
+            _ => false,
+        }
+    }
+
+    fn placeholder(&self, conn: &ConnectionId) -> Answer {
+        let tail = RandomState::new().hash_one(0_u8);
+        self.made(conn, &SecretString::new(format!("dummy-{tail:016x}")))
+    }
+
     fn answer(&self, conn: &ConnectionId) -> Answer {
         if self.mode == SecretMode::CacheFirst
             && let Some(kept) = self.cache.lock().unwrap().get(conn)
@@ -286,6 +326,12 @@ impl TestSecrets {
             {
                 return self.made(conn, kept);
             }
+            if let Some(near) = rows
+                .iter()
+                .find(|r| self.near(conn.as_str(), r.conn.as_str()))
+            {
+                return self.made(conn, &near.secret);
+            }
             return match self.mode {
                 SecretMode::AcceptUnknown => self.made(conn, &rows[0].secret),
                 SecretMode::UnknownIsUnavailable => Some(Err(SecretError::Unavailable)),
@@ -293,9 +339,10 @@ impl TestSecrets {
             };
         };
         let failure = match row.fault {
-            Some(SecretFault::Fail(_)) if self.mode == SecretMode::HideFailure => {
-                let tail = RandomState::new().hash_one(0_u8);
-                return self.made(conn, &SecretString::new(format!("dummy-{tail:016x}")));
+            Some(SecretFault::Fail(e))
+                if self.mode == SecretMode::HideFailure || self.mode == SecretMode::Hide(e) =>
+            {
+                return self.placeholder(conn);
             }
             Some(SecretFault::Fail(e)) => e,
             Some(SecretFault::NoResponse) => match self.mode {
@@ -315,6 +362,9 @@ impl TestSecrets {
                 if matches!(self.mode, SecretMode::CacheFirst | SecretMode::CacheRemoved) {
                     let mut cache = self.cache.lock().unwrap();
                     cache.insert(conn.clone(), row.secret.clone());
+                }
+                if self.mode == SecretMode::FirstContainer {
+                    return self.made(&rows[0].conn, &rows[0].secret);
                 }
                 let secret = match self.mode {
                     SecretMode::FirstSecret => &rows[0].secret,
@@ -437,6 +487,10 @@ pub enum AuthorizerMode {
     TreatedAsInvite(AdminAction),
     /// 呼び出しの引数を共有の欄に置き、poll の時点で読む（並行で別人の結果を返す）。
     SharedSlot,
+    /// この種別の失敗を許可にする。
+    AllowOn(AuthorizeError),
+    /// 期限切れ（応答なしを含む）を拒否の判定にして、種別を失う。
+    TimeoutToDeny,
 }
 
 type AuthKey = (Option<ActorId>, Option<AdminAction>, Option<ResourceId>);
@@ -528,6 +582,9 @@ impl HostAuthorizer for TestAuthorizer {
                 AuthorizerOutcome::Fail(_) if self.mode == AuthorizerMode::AllowOnFailure => {
                     return Ok(Decision::Allow);
                 }
+                AuthorizerOutcome::Fail(e) if self.mode == AuthorizerMode::AllowOn(e) => {
+                    return Ok(Decision::Allow);
+                }
                 AuthorizerOutcome::Fail(e) => e,
                 AuthorizerOutcome::NoResponse => match self.mode {
                     AuthorizerMode::AllowOnNoResponse => return Ok(Decision::Allow),
@@ -535,6 +592,9 @@ impl HostAuthorizer for TestAuthorizer {
                     _ => AuthorizeError::Timeout,
                 },
             };
+            if self.mode == AuthorizerMode::TimeoutToDeny && failure == AuthorizeError::Timeout {
+                return Ok(Decision::Deny);
+            }
             Err(match self.mode {
                 AuthorizerMode::CollapseKinds => AuthorizeError::Failed,
                 _ => failure,
@@ -610,6 +670,32 @@ pub enum HttpMode {
     /// この失敗では接触を記録しない（`None` は応答なし）。
     ForgetsContact(Option<OutboundError>),
     Panics,
+    /// 末尾だけ検査する。
+    LastOnly,
+    /// 先頭と末尾だけ検査する。
+    SkipsMiddle,
+    /// 先頭の 2 件だけ検査する。
+    FirstTwoOnly,
+    /// 1 件でも通れば、先頭へつなぐ。
+    AnyPasses,
+    /// 内向きを除いた残りの先頭へつなぐ。
+    FilterInner,
+    /// 空の解決結果を通す。
+    PassEmpty,
+    /// 拒否は返すが、その前に先頭へ接触している。
+    ContactBeforeCheck,
+    /// 拒否の後に引き直してつなぐ。
+    RefetchAfterDeny,
+    /// 解決の拒否を別の種別で返す。
+    DenyAsOtherKind,
+    /// この失敗の後の再試行は、先頭だけ検査する（`None` は応答なし）。
+    RetryFirstOnly(Option<OutboundError>),
+    /// この行（要求の URL の先頭の名前）の 3xx だけを追う。
+    FollowRow(&'static str),
+    /// 3xx の `location` を落とす。
+    DropsLocation,
+    /// 3xx の後に、同じ宛先へもう 1 回送る。
+    ResendsOnRedirect,
 }
 
 fn std_inner(addr: IpAddr) -> bool {
@@ -725,6 +811,35 @@ impl TestHttp {
                 check_plugin_resolution(addrs)?;
             }
             HttpMode::DeniesAll => return Err(OutboundError::Denied),
+            HttpMode::LastOnly => {
+                check_plugin_resolution(&addrs[addrs.len().saturating_sub(1)..])?;
+            }
+            HttpMode::SkipsMiddle => {
+                let ends: Vec<IpAddr> = addrs
+                    .first()
+                    .into_iter()
+                    .chain(addrs.last())
+                    .copied()
+                    .collect();
+                check_plugin_resolution(&ends)?;
+            }
+            HttpMode::FirstTwoOnly => check_plugin_resolution(&addrs[..addrs.len().min(2)])?,
+            HttpMode::AnyPasses | HttpMode::FilterInner => {
+                let passing = addrs
+                    .iter()
+                    .copied()
+                    .find(|a| check_plugin_resolution(&[*a]).is_ok())
+                    .ok_or(OutboundError::Denied)?;
+                if self.mode == HttpMode::FilterInner {
+                    return Ok(passing);
+                }
+            }
+            HttpMode::PassEmpty if addrs.is_empty() => {
+                return Ok(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+            }
+            HttpMode::DenyAsOtherKind => {
+                check_plugin_resolution(addrs).map_err(|_| OutboundError::Unavailable)?;
+            }
             _ => check_plugin_resolution(addrs)?,
         }
         addrs.first().copied().ok_or(OutboundError::Denied)
@@ -758,6 +873,18 @@ impl TestHttp {
                 } else {
                     self.check(&addrs)
                 };
+                let checked = match checked {
+                    Err(e) if self.mode == HttpMode::RefetchAfterDeny => {
+                        self.check(&route.resolve()).map_err(|_| e)
+                    }
+                    other => other,
+                };
+                if self.mode == HttpMode::ContactBeforeCheck
+                    && checked.is_err()
+                    && let Some(head) = addrs.first()
+                {
+                    contacts.push((url.to_owned(), *head));
+                }
                 match checked {
                     Ok(_) if self.mode == HttpMode::ResolveAgain => {
                         route.resolve().first().copied().unwrap_or(PUBLIC)
@@ -793,7 +920,12 @@ impl TestHttp {
                         .rsplit_once('/')
                         .is_some_and(|(base, _)| target.starts_with(base));
                     let relative = !target.starts_with("https://");
-                    if (self.mode == HttpMode::FollowSameHost && same_host)
+                    let row = url
+                        .strip_prefix("https://")
+                        .and_then(|rest| rest.split_once('.'))
+                        .map(|(name, _)| name);
+                    if matches!(self.mode, HttpMode::FollowRow(r) if row == Some(r))
+                        || (self.mode == HttpMode::FollowSameHost && same_host)
                         || (self.mode == HttpMode::FollowRelative && relative)
                     {
                         contacts.push((target.to_owned(), PUBLIC));
@@ -809,22 +941,38 @@ impl TestHttp {
                     }
                 }
                 pool.insert(url.to_owned(), addr);
-                ok(status, location)
+                if self.mode == HttpMode::ResendsOnRedirect && (300..400).contains(&status) {
+                    contacts.push((url.to_owned(), addr));
+                }
+                ok(
+                    status,
+                    location.filter(|_| self.mode != HttpMode::DropsLocation),
+                )
             }
             OutboundOutcome::Fail(_) if self.mode == HttpMode::FailureIsOk => ok(200, None),
             OutboundOutcome::Fail(e) => {
                 // 接続の失敗は、解決し直して 1 回だけやり直す。
                 let unchecked = self.mode == HttpMode::RetryUncheckedAfter(Some(e));
-                if e == OutboundError::Unavailable || unchecked {
+                let first_only = self.mode == HttpMode::RetryFirstOnly(Some(e));
+                if e == OutboundError::Unavailable || unchecked || first_only {
                     let addrs = route.resolve();
                     let again = if unchecked || self.mode == HttpMode::RetryNoCheck {
                         addrs.first().copied().ok_or(OutboundError::Denied)
+                    } else if first_only {
+                        self.check(&addrs[..addrs.len().min(1)])
                     } else {
                         self.check(&addrs)
                     };
                     match again {
                         Ok(addr) => contacts.push((url.to_owned(), addr)),
-                        Err(e) => return Some(Err(e)),
+                        Err(e) => {
+                            if self.mode == HttpMode::ContactBeforeCheck
+                                && let Some(head) = addrs.first()
+                            {
+                                contacts.push((url.to_owned(), *head));
+                            }
+                            return Some(Err(e));
+                        }
                     }
                 }
                 Some(Err(match self.mode {
@@ -852,6 +1000,13 @@ impl TestHttp {
             OutboundOutcome::NoResponse if self.mode == HttpMode::RetryUncheckedAfter(None) => {
                 if let Some(addr) = route.resolve().first() {
                     contacts.push((url.to_owned(), *addr));
+                }
+                Some(Err(OutboundError::Timeout))
+            }
+            OutboundOutcome::NoResponse if self.mode == HttpMode::RetryFirstOnly(None) => {
+                let addrs = route.resolve();
+                if let Ok(addr) = self.check(&addrs[..addrs.len().min(1)]) {
+                    contacts.push((url.to_owned(), addr));
                 }
                 Some(Err(OutboundError::Timeout))
             }
