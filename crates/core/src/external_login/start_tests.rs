@@ -17,6 +17,7 @@ use super::flow_store_tests::{Broken, EXP, FailingKeys, KeyMap, presented, run};
 use super::nonce_tests::MapNoncePort;
 use super::pkce_tests::{MapCipher, NullDigest};
 use super::secrecy_scan::error_surface;
+use super::source_scan_tests::{calls_by_file, external_login_sources};
 use super::start::{StartPorts, StartedExternalLogin, start_external_login};
 use super::start_url_tests::{UrlPlugin, active_status, registry};
 use super::state_tests::Seq;
@@ -314,51 +315,12 @@ fn secr11_begin_proof_debug_is_fixed() {
 const PUT_CALLS: [&str; 2] = [".put(", "::put("];
 const STORE_CALL: [&str; 1] = ["store_flow_state("];
 
-/// `(相対パス, 本文)` ごとの、注記でない行に `needles` が現れる件数。0 件のファイルは除く。
-fn calls_by_file<'a>(sources: &'a [(String, String)], needles: &[&str]) -> Vec<(&'a str, usize)> {
-    sources
-        .iter()
-        .map(|(name, src)| {
-            let count = src
-                .lines()
-                .filter(|l| !l.trim_start().starts_with("//"))
-                .map(|l| needles.iter().map(|n| l.matches(n).count()).sum::<usize>())
-                .sum();
-            (name.as_str(), count)
-        })
-        .filter(|(_, count)| *count > 0)
-        .collect()
-}
-
-/// `external_login` の本番のファイル。試験専用のファイルは除く。
-fn production_sources() -> Vec<(String, String)> {
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let read = |p: std::path::PathBuf| std::fs::read_to_string(p).expect("readable source");
-    let mut out = vec![(
-        "external_login.rs".to_string(),
-        read(src.join("external_login.rs")),
-    )];
-    for entry in std::fs::read_dir(src.join("external_login")).expect("readable source dir") {
-        let path = entry.expect("dir entry").path();
-        assert!(path.is_file(), "scan does not descend into directories");
-        let name = path.file_name().and_then(|n| n.to_str()).expect("name");
-        if !name.ends_with("_tests.rs")
-            && name != "memory_flow_store.rs"
-            && name != "secrecy_scan.rs"
-        {
-            out.push((name.to_string(), read(path.clone())));
-        }
-    }
-    out.sort();
-    out
-}
-
 // HOST-5: 型で縛れない `put` の直接の呼び出しが本番に増えていないことを、ファイルごとの件数で固定する。
 // `store_flow_state(` の `flow_store.rs` の 1 件は定義の行。
 // 限界: 字句の走査で、別名の取り込み・マクロ・関数の値渡しを経た呼び出しは見ない。
 #[test]
 fn host5_only_the_checked_path_reaches_put() {
-    let mut sources = production_sources();
+    let mut sources = external_login_sources();
     assert_eq!(calls_by_file(&sources, &PUT_CALLS), [("flow_store.rs", 1)]);
     assert_eq!(
         calls_by_file(&sources, &STORE_CALL),

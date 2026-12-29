@@ -27,7 +27,8 @@
 //! - 認証の強さは流していないので、結果（`AcceptedLogin`）に外部の強さは載らない。強さを載せるときは
 //!   `oidc_strength`・`saml_strength` の判定を通す（#8018）。
 //!
-//! 流していないもの: 認証の強さ・step-up の結果の検査・別の処理の `state` の照合（#7169）・本人と連結の引き当てと作成。
+//! 流していないもの: 認証の強さ・step-up の結果の検査・別の処理の `state` の照合（#7169）・本人と連結の作成
+//! （引き当ては `linked_login`）。
 //! `pub(crate)` で、crate の外から呼べない。
 //!
 //! I/O は渡された口だけで行い、時刻は引数で受ける（`DPOL-1`・`DPOL-3`）。名前・形は仮称で人の確認待ち。
@@ -37,7 +38,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the Plugin trait calls it (#7788); only tests call this"
+        reason = "crate-private until the Plugin trait calls it (#7788); called by `linked_login`, which only tests call"
     )
 )]
 

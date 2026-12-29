@@ -45,6 +45,7 @@
 //! 本体の根拠の照合と照合済みの印（仮称 `EvidenceMatched`。`PLG-43`。照合は OIDC と OAuth 2.0。OAuth 2.0 は同じ流れのコード交換の印も求める。完了の入口は印を渡さないので、入口から照合の印が出るのは OIDC だけ）は crate 内の `evidence_match` module に置く。
 //! 開始の順序（仮称 `start_external_login`。固定から Plugin の URL の照合・保存まで。crate 内）は `start` module に置く。
 //! 完了の入口（仮称 `complete_external_login`。消費から根拠の照合まで。crate 内）は `complete` module に置く。
+//! 完了の後の本人の引き当て（仮称 `complete_linked_login`。`PLG-19`。crate 内）は `linked_login` module に置く。
 //! 方式ごとの検査表（仮称 `MethodCheckTable`。`PLG-41`）は crate 内の `method_check` module に置く（型と項目の一覧だけを持つ）。
 //! OIDC・OAuth 2.0・SAML の固有の登録の項目の検査は crate 内の `oidc_connection_check`・`oauth_connection_check`・
 //! `saml_connection_check` module に置く。共通の項目と固有をまとめて流す入口は `connection_validate`、通った接続だけを受ける
@@ -820,6 +821,9 @@ mod evidence_match;
 mod evidence_match_tests;
 mod flow_store;
 pub(crate) mod flow_ttl;
+mod linked_login;
+#[cfg(test)]
+mod linked_login_tests;
 mod nonce;
 mod oauth_connection_check;
 #[cfg(test)]
@@ -931,6 +935,8 @@ mod session_acr_tests;
 mod session_amr_tests;
 #[cfg(test)]
 mod session_auth_time_tests;
+#[cfg(test)]
+mod source_scan_tests;
 #[cfg(test)]
 mod start_tests;
 #[cfg(test)]
