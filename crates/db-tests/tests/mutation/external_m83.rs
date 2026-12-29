@@ -1,9 +1,11 @@
 //! 変異（仮称 m83-*）: 接続の登録の往復を壊した実装（TASK-800 5/6。AUDB-83 の操作 (6)・AUDB-4）。
 //!
-//! 3 種を足す。`put` が 1 項目を落とす 3 件、`list` が一部の登録を落とす 2 件、`put` を「読んでから書く」2 往復に分けた 1 件。
-//! 「落とす」は、固定の値か未設定への置き換えとして書く（書き手の読み）。
-//! 置き換え（`D-2026-12-29-2` の (3)(c)）を壊す形は、拒否する・1 欄だけ古いまま・未設定の欄を古いまま残す・欄ごとに
-//! 別々に書く、の 4 つ。
+//! 往復を壊す形は、`put` が項目を落とす・切り詰める、`list` が一部の登録を落とす、`put` を「読んでから書く」2 往復に分ける、
+//! の 3 種。「落とす」は、固定の値か未設定への置き換えとして書く（書き手の読み）。
+//! 置き換え（`D-2026-12-29-2` の (3)(c)）を壊す形は、拒否する・古い欄を残す・欄ごとに別々に書く・一部の欄や緩めた値
+//! （大文字小文字・末尾の空白・並びの件数や順）だけを比べて書かない・一度見た内容は書かない・競り負けを書かずに「登録済み」で
+//! 返す形。接続の取り違えは、ID を緩く照合する形（大文字小文字・末尾の空白・正規化・先頭だけ・`LIKE`）と、全件を 1 つの塊で
+//! 書き戻す形。全部を `ALL` に入れる。
 //! 模擬の保存は往復ごとに順を譲り、結果は毎回同じになる（AUDB-15）。
 //! 〔モック〕の検知で、AUDB-83 の充足・確定の根拠にしない（ACPT-7）。不合格の理由に ID・値を入れない（SECR-23〜27）。
 
@@ -41,6 +43,14 @@ enum Mode {
     NormalizesAccent,
     ComparesPrefix,
     RewritesWholeSet,
+    LosesRaceAsRegistered,
+    SkipsSameListLengths,
+    SkipsListOrder,
+    FoldsValueCase,
+    TrimsValueSpace,
+    TruncatesValues,
+    MatchesIdByLike,
+    ComparesLongPrefix,
     ListDropsLast,
     ListDropsSaml,
     SplitReadThenWrite,
@@ -152,6 +162,7 @@ fn dropped(reg: &ExternalRegistration, mode: Mode) -> ExternalRegistration {
         }
         Mode::DropsAllowedScopes => with_oidc(reg, |s| s.with_allowed_scopes(Vec::new())),
         Mode::DropsDestination => one_destination(reg),
+        Mode::TruncatesValues => mapped(reg, &|v| v.chars().take(VALUE_LIMIT).collect(), &|v| v),
         _ => reg.clone(),
     }
 }
@@ -194,7 +205,100 @@ fn same_id(mode: Mode, a: &ExternalRegistration, b: &ExternalRegistration) -> bo
             a.replace("e\u{301}", "\u{e9}") == b.replace("e\u{301}", "\u{e9}")
         }
         Mode::ComparesPrefix => a.chars().take(PREFIX).eq(b.chars().take(PREFIX)),
+        Mode::ComparesLongPrefix => a.chars().take(VALUE_LIMIT).eq(b.chars().take(VALUE_LIMIT)),
+        // 後から保存する ID を `LIKE` の形として使う。
+        Mode::MatchesIdByLike => like(
+            &b.chars().collect::<Vec<_>>(),
+            &a.chars().collect::<Vec<_>>(),
+        ),
         _ => a == b,
+    }
+}
+
+/// 登録の文字列と並びの全部に手を加えた写し（接続 ID は変えない）。
+fn mapped(
+    reg: &ExternalRegistration,
+    text: &dyn Fn(&str) -> String,
+    list: &dyn Fn(Vec<String>) -> Vec<String>,
+) -> ExternalRegistration {
+    fn set<C>(c: C, v: Option<&str>, f: &dyn Fn(&str) -> String, with: fn(C, String) -> C) -> C {
+        match v {
+            Some(v) => with(c, f(v)),
+            None => c,
+        }
+    }
+    let items = |v: &[String]| list(v.iter().map(|i| text(i)).collect());
+    let c = reg.config();
+    let id = c.connection_id().clone();
+    let plugin = PluginId::new(text(c.plugin_id().as_str())).expect("plugin");
+    let destinations = c.allowlist().map(|a| {
+        OutboundAllowlist::new(
+            a.connection_id().clone(),
+            a.destination_urls().iter().map(|u| text(u)),
+        )
+        .expect("allowlist")
+    });
+    ExternalRegistration::from_stored(if let Some(s) = c.oidc_config() {
+        let mut n = s
+            .clone()
+            .with_code_challenge_methods(items(s.code_challenge_methods()))
+            .with_allowed_scopes(items(s.allowed_scopes()));
+        n = set(n, s.issuer(), text, |c, v| c.with_issuer(v));
+        n = set(n, s.client_id(), text, |c, v| c.with_client_id(v));
+        n = set(n, s.jwks_uri(), text, |c, v| c.with_jwks_uri(v));
+        n = set(n, s.token_endpoint(), text, |c, v| c.with_token_endpoint(v));
+        n = set(n, s.authorization_endpoint(), text, |c, v| {
+            c.with_authorization_endpoint(v)
+        });
+        n = set(n, s.redirect_uri(), text, |c, v| c.with_redirect_uri(v));
+        ConnectionConfig::oidc(id, plugin, n, destinations.expect("allowlist"))
+    } else if let Some(s) = c.oauth_config() {
+        let mut n = s
+            .clone()
+            .with_code_challenge_methods(items(s.code_challenge_methods()))
+            .with_allowed_scopes(items(s.allowed_scopes()));
+        n = set(n, s.client_id(), text, |c, v| c.with_client_id(v));
+        n = set(n, s.authorization_endpoint(), text, |c, v| {
+            c.with_authorization_endpoint(v)
+        });
+        n = set(n, s.token_endpoint(), text, |c, v| c.with_token_endpoint(v));
+        n = set(n, s.userinfo_endpoint(), text, |c, v| {
+            c.with_userinfo_endpoint(v)
+        });
+        n = set(n, s.redirect_uri(), text, |c, v| c.with_redirect_uri(v));
+        ConnectionConfig::oauth(id, plugin, n, destinations.expect("allowlist"))
+    } else {
+        ConnectionConfig::saml(id, plugin, c.saml_config().expect("saml").clone())
+    })
+}
+
+/// 値か並びを緩く比べる変異が使う、そろえた形。
+fn loosened(mode: Mode, reg: &ExternalRegistration) -> Option<ExternalRegistration> {
+    let same = |v: &str| v.to_owned();
+    let keep = |v: Vec<String>| v;
+    Some(match mode {
+        Mode::SkipsSameListLengths => mapped(reg, &same, &|v| vec!["x".to_owned(); v.len()]),
+        Mode::SkipsListOrder => mapped(reg, &same, &|mut v| {
+            v.sort_unstable();
+            v
+        }),
+        Mode::FoldsValueCase => mapped(reg, &str::to_lowercase, &keep),
+        Mode::TrimsValueSpace => mapped(reg, &|v| v.trim_end().to_owned(), &keep),
+        _ => return None,
+    })
+}
+
+/// 保存する値を切り詰める長さ。
+const VALUE_LIMIT: usize = 255;
+
+/// `pattern` の `_` を任意の 1 文字、`%` を任意の並びとして照合する。
+fn like(pattern: &[char], value: &[char]) -> bool {
+    match pattern.split_first() {
+        None => value.is_empty(),
+        Some(('%', rest)) => (0..=value.len()).any(|i| like(rest, &value[i..])),
+        Some((p, rest)) => value
+            .split_first()
+            .is_some_and(|(v, tail)| (*p == '_' || p == v) && like(rest, tail)),
     }
 }
 
@@ -206,7 +310,7 @@ fn skips(mode: Mode, old: &ExternalRegistration, new: &ExternalRegistration) -> 
             old.plugin_id() == new.plugin_id()
                 && old.config().allowlist() == new.config().allowlist()
         }
-        _ => false,
+        _ => loosened(mode, old).is_some_and(|o| Some(o) == loosened(mode, new)),
     }
 }
 
@@ -264,6 +368,28 @@ impl ExternalStore for Registrations {
                 None => all.push(new),
             }
             *self.rows.lock().unwrap() = all;
+            return Ok(());
+        }
+        if self.mode == Mode::LosesRaceAsRegistered {
+            // 変異: 行を読み、順を譲り、行が変わっていたら書かずに「登録済み」を返す。
+            let find = |rows: &[ExternalRegistration]| {
+                rows.iter()
+                    .find(|r| r.connection_id() == new.connection_id())
+                    .cloned()
+            };
+            let before = find(&self.rows.lock().unwrap());
+            yield_once().await;
+            let mut g = self.rows.lock().unwrap();
+            if find(&g) != before {
+                return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+            }
+            match g
+                .iter_mut()
+                .find(|r| r.connection_id() == new.connection_id())
+            {
+                Some(r) => *r = new,
+                None => g.push(new),
+            }
             return Ok(());
         }
         if self.mode == Mode::SplitFields {
@@ -403,6 +529,22 @@ fn mode_of(m: &Mutant) -> Mode {
         "m83-stale-redirect" => Mode::KeepsStaleRedirect,
         "m83-stale-unset" => Mode::KeepsValuesWhenUnset,
         "m83-split-fields" => Mode::SplitFields,
+        "m83-skip-same-plugin" => Mode::SkipsSamePlugin,
+        "m83-skip-some-fields" => Mode::SkipsSomeFieldsEqual,
+        "m83-skip-seen" => Mode::SkipsSeenContent,
+        "m83-skip-list-lengths" => Mode::SkipsSameListLengths,
+        "m83-skip-list-order" => Mode::SkipsListOrder,
+        "m83-fold-value-case" => Mode::FoldsValueCase,
+        "m83-trim-value-space" => Mode::TrimsValueSpace,
+        "m83-truncate-values" => Mode::TruncatesValues,
+        "m83-fold-case" => Mode::FoldsCase,
+        "m83-trim-space" => Mode::TrimsTrailingSpace,
+        "m83-normalize" => Mode::NormalizesAccent,
+        "m83-prefix" => Mode::ComparesPrefix,
+        "m83-long-prefix" => Mode::ComparesLongPrefix,
+        "m83-like-id" => Mode::MatchesIdByLike,
+        "m83-rewrite-set" => Mode::RewritesWholeSet,
+        "m83-lost-race-registered" => Mode::LosesRaceAsRegistered,
         other => unreachable!("未知の変異 ID: {other}"),
     }
 }
@@ -415,7 +557,7 @@ fn detect(m: &Mutant) -> Detection {
     ))
 }
 
-const ALL: [&Mutant; 12] = [
+const ALL: [&Mutant; 28] = [
     &DROP_MAP,
     &DROP_PLUGIN,
     &DROP_METHOD,
@@ -428,6 +570,22 @@ const ALL: [&Mutant; 12] = [
     &STALE_REDIRECT,
     &STALE_UNSET,
     &SPLIT_FIELDS,
+    &SKIP_SAME_PLUGIN,
+    &SKIP_SOME_FIELDS,
+    &SKIP_SEEN,
+    &SKIP_LIST_LENGTHS,
+    &SKIP_LIST_ORDER,
+    &FOLD_VALUE_CASE,
+    &TRIM_VALUE_SPACE,
+    &TRUNCATE_VALUES,
+    &FOLD_ID_CASE,
+    &TRIM_ID_SPACE,
+    &NORMALIZE_ID,
+    &PREFIX_ID,
+    &LONG_PREFIX_ID,
+    &LIKE_ID,
+    &REWRITE_SET,
+    &LOST_AS_REGISTERED,
 ];
 
 #[test]
@@ -650,69 +808,122 @@ fn summary_records_external_m83() {
     for m in ALL {
         summary.push(m, detect(m));
     }
-    assert_eq!(summary.executed(), 12);
+    assert_eq!(summary.executed(), 28);
     assert_eq!(summary.undetected(), 0);
 }
 
 const FIELD: &[&str] = &["AUDB-83/replace-field"];
 const SIMILAR: &[&str] = &["AUDB-83/similar-ids"];
 const DISTINCT: &[&str] = &["AUDB-83/concurrent-distinct"];
+const CONCURRENT_REPLACE: &[&str] = &["AUDB-83/concurrent-replace"];
 
-/// 一部だけを比べて書かない・別の接続に当たる形。どれも欄を足す前の表（8 件）には合格した。落ちるケースの全部を固定する。
+// 一部や緩い形で比べて書かない・値を切り詰める・別の接続に当たる・書かずに「登録済み」を返す形。
+const SKIP_SAME_PLUGIN: Mutant = Mutant {
+    id: "m83-skip-same-plugin",
+    shape: Shape::KeepsStaleField,
+    targets: FIELD,
+};
+const SKIP_SOME_FIELDS: Mutant = Mutant {
+    id: "m83-skip-some-fields",
+    shape: Shape::KeepsStaleField,
+    targets: FIELD,
+};
+const SKIP_SEEN: Mutant = Mutant {
+    id: "m83-skip-seen",
+    shape: Shape::KeepsStaleField,
+    targets: FIELD,
+};
+const SKIP_LIST_LENGTHS: Mutant = Mutant {
+    id: "m83-skip-list-lengths",
+    shape: Shape::KeepsStaleField,
+    targets: FIELD,
+};
+const SKIP_LIST_ORDER: Mutant = Mutant {
+    id: "m83-skip-list-order",
+    shape: Shape::KeepsStaleField,
+    targets: FIELD,
+};
+const FOLD_VALUE_CASE: Mutant = Mutant {
+    id: "m83-fold-value-case",
+    shape: Shape::KeepsStaleField,
+    targets: FIELD,
+};
+const TRIM_VALUE_SPACE: Mutant = Mutant {
+    id: "m83-trim-value-space",
+    shape: Shape::KeepsStaleField,
+    targets: FIELD,
+};
+const TRUNCATE_VALUES: Mutant = Mutant {
+    id: "m83-truncate-values",
+    shape: Shape::DropsField,
+    targets: FIELD,
+};
+const FOLD_ID_CASE: Mutant = Mutant {
+    id: "m83-fold-case",
+    shape: Shape::ConfusesIds,
+    targets: SIMILAR,
+};
+const TRIM_ID_SPACE: Mutant = Mutant {
+    id: "m83-trim-space",
+    shape: Shape::ConfusesIds,
+    targets: SIMILAR,
+};
+const NORMALIZE_ID: Mutant = Mutant {
+    id: "m83-normalize",
+    shape: Shape::ConfusesIds,
+    targets: SIMILAR,
+};
+const PREFIX_ID: Mutant = Mutant {
+    id: "m83-prefix",
+    shape: Shape::ConfusesIds,
+    targets: SIMILAR,
+};
+const LONG_PREFIX_ID: Mutant = Mutant {
+    id: "m83-long-prefix",
+    shape: Shape::ConfusesIds,
+    targets: SIMILAR,
+};
+const LIKE_ID: Mutant = Mutant {
+    id: "m83-like-id",
+    shape: Shape::ConfusesIds,
+    targets: SIMILAR,
+};
+const REWRITE_SET: Mutant = Mutant {
+    id: "m83-rewrite-set",
+    shape: Shape::RewritesWholeRow,
+    targets: DISTINCT,
+};
+const LOST_AS_REGISTERED: Mutant = Mutant {
+    id: "m83-lost-race-registered",
+    shape: Shape::KeepsStaleField,
+    targets: CONCURRENT_REPLACE,
+};
+
+/// どれも、狙いのケースを足す前の表には合格した。落ちるケースの全部（狙いの 1 件だけ）を固定する。
 #[test]
 fn skipping_and_confusing_mutants_are_detected() {
-    let mutant = |id, shape, targets| Mutant { id, shape, targets };
-    let table: [(Mode, Mutant, &[&str]); 8] = [
-        (
-            Mode::SkipsSamePlugin,
-            mutant("m83-skip-same-plugin", Shape::KeepsStaleField, FIELD),
-            FIELD,
-        ),
-        (
-            Mode::SkipsSomeFieldsEqual,
-            mutant("m83-skip-some-fields", Shape::KeepsStaleField, FIELD),
-            FIELD,
-        ),
-        (
-            Mode::SkipsSeenContent,
-            mutant("m83-skip-seen", Shape::KeepsStaleField, FIELD),
-            FIELD,
-        ),
-        (
-            Mode::FoldsCase,
-            mutant("m83-fold-case", Shape::ConfusesIds, SIMILAR),
-            SIMILAR,
-        ),
-        (
-            Mode::TrimsTrailingSpace,
-            mutant("m83-trim-space", Shape::ConfusesIds, SIMILAR),
-            SIMILAR,
-        ),
-        (
-            Mode::NormalizesAccent,
-            mutant("m83-normalize", Shape::ConfusesIds, SIMILAR),
-            SIMILAR,
-        ),
-        (
-            Mode::ComparesPrefix,
-            mutant("m83-prefix", Shape::ConfusesIds, SIMILAR),
-            SIMILAR,
-        ),
-        (
-            Mode::RewritesWholeSet,
-            mutant("m83-rewrite-set", Shape::RewritesWholeRow, DISTINCT),
-            DISTINCT,
-        ),
-    ];
-    for (mode, m, want) in table {
-        let detection = block_on(run_mutant(
-            ("control", control, &cases()),
-            (&m, move || store(mode), &cases()),
-        ));
+    for m in [
+        &SKIP_SAME_PLUGIN,
+        &SKIP_SOME_FIELDS,
+        &SKIP_SEEN,
+        &SKIP_LIST_LENGTHS,
+        &SKIP_LIST_ORDER,
+        &FOLD_VALUE_CASE,
+        &TRIM_VALUE_SPACE,
+        &TRUNCATE_VALUES,
+        &FOLD_ID_CASE,
+        &TRIM_ID_SPACE,
+        &NORMALIZE_ID,
+        &PREFIX_ID,
+        &LONG_PREFIX_ID,
+        &LIKE_ID,
+        &REWRITE_SET,
+        &LOST_AS_REGISTERED,
+    ] {
         assert_eq!(
-            detection,
+            detect(m),
             Detection::Detected {
-                failed: want.to_vec()
+                failed: m.targets.to_vec()
             },
             "{}",
             m.id

@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
 fn block_on<F: Future>(fut: F) -> F::Output {
@@ -89,6 +89,10 @@ enum Mode {
     CorrectListsReversed,
     /// 正しい実装で、保存の途中の `list` は 1 回おきに `Retryable` を返す。
     CorrectRetryableDuringPut,
+    /// 正しい実装で、版を読んでから書き、競り負けは `Retryable`（同じ内容でも書く）。
+    CorrectCompareAndSwap,
+    /// 正しい実装で、書き込みは一度に 1 本だけ通し、ほかは `Retryable`。途中の `list` も `Retryable`。
+    CorrectOneAtATime,
     /// 確かめずに足す。
     AppendsOnReput,
     /// ロックを外して読み、yield の後に足す（読んでから書く 2 操作）。
@@ -125,6 +129,10 @@ struct Fake(
     /// 途中の `put` の数と、途中の `list` の回数。
     AtomicUsize,
     AtomicUsize,
+    /// 版。
+    AtomicUsize,
+    /// 書き込み中の印。
+    AtomicBool,
 );
 impl Fake {
     fn new(m: Mode) -> Self {
@@ -133,7 +141,20 @@ impl Fake {
             Mutex::new(Vec::new()),
             AtomicUsize::new(0),
             AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicBool::new(false),
         )
+    }
+}
+
+/// 同じ ID は全体を置き換え、無ければ足す。
+fn upsert(rows: &mut Vec<ExternalRegistration>, reg: &ExternalRegistration) {
+    match rows
+        .iter_mut()
+        .find(|r| r.connection_id() == reg.connection_id())
+    {
+        Some(r) => r.clone_from(reg),
+        None => rows.push(reg.clone()),
     }
 }
 
@@ -146,6 +167,29 @@ impl ExternalStore for Fake {
         &self,
         reg: &ExternalRegistration,
     ) -> Result<(), StoreError> {
+        match self.0 {
+            Mode::CorrectCompareAndSwap => {
+                let seen = self.4.load(Ordering::SeqCst);
+                YieldOnce(false).await;
+                let mut rows = self.1.lock().expect("lock");
+                if self.4.load(Ordering::SeqCst) != seen {
+                    return Err(StoreError::Retryable);
+                }
+                self.4.fetch_add(1, Ordering::SeqCst);
+                upsert(&mut rows, reg);
+                return Ok(());
+            }
+            Mode::CorrectOneAtATime => {
+                if self.5.swap(true, Ordering::SeqCst) {
+                    return Err(StoreError::Retryable);
+                }
+                YieldOnce(false).await;
+                upsert(&mut self.1.lock().expect("lock"), reg);
+                self.5.store(false, Ordering::SeqCst);
+                return Ok(());
+            }
+            _ => {}
+        }
         self.2.fetch_add(1, Ordering::SeqCst);
         YieldOnce(false).await;
         self.2.fetch_sub(1, Ordering::SeqCst);
@@ -170,6 +214,7 @@ impl ExternalStore for Fake {
                 }
                 Ok(())
             }
+            Mode::CorrectCompareAndSwap | Mode::CorrectOneAtATime => Err(StoreError::Unknown),
             Mode::Correct
             | Mode::CorrectListsReversed
             | Mode::CorrectRetryableDuringPut
@@ -234,6 +279,7 @@ impl ExternalStore for Fake {
         std::future::ready(match self.0 {
             Mode::CorrectListsReversed => Ok(stored.iter().rev().cloned().collect()),
             Mode::CorrectRetryableDuringPut if retry => Err(StoreError::Retryable),
+            Mode::CorrectOneAtATime if self.5.load(Ordering::SeqCst) => Err(StoreError::Retryable),
             Mode::ListFails => Err(StoreError::Unknown),
             Mode::EmptyListErrs if stored.is_empty() => Err(StoreError::Unknown),
             Mode::PhantomWhenEmpty if stored.is_empty() => ConnectionId::new("audb83-phantom")
@@ -348,7 +394,12 @@ fn store_rejecting_duplicates_passes() {
 /// 並びの順と、保存の途中の `Retryable` は、正しい実装の振る舞いとして落とさない。
 #[test]
 fn stores_with_other_order_or_retryable_reads_pass() {
-    for mode in [Mode::CorrectListsReversed, Mode::CorrectRetryableDuringPut] {
+    for mode in [
+        Mode::CorrectListsReversed,
+        Mode::CorrectRetryableDuringPut,
+        Mode::CorrectCompareAndSwap,
+        Mode::CorrectOneAtATime,
+    ] {
         let r = run(mode);
         assert_eq!((r.executed(), r.failed()), (11, 0), "{:?}", r.outcomes());
     }

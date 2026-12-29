@@ -88,18 +88,27 @@ pub(crate) type StoreFuture<'a> = Pin<Box<dyn Future<Output = Result<(), StoreEr
 type Slot<'a, T> = (Pin<Box<dyn Future<Output = T> + Send + 'a>>, Option<T>);
 
 /// 同時の保存の競争者 1 本分で `Retryable` をやり直す回数の上限（試験の値で、要件の値ではない）。
-pub(crate) const SAVE_RETRIES: usize = 20;
+const SAVE_RETRIES: usize = 20;
 
 /// 保存を 1 回分出し、`Retryable` だけを上限つきでやり直す。間で順番を譲る。
 ///
 /// ほかの結果（`Unknown` を含む）はそのまま返し、上限を超えたら `Retryable` を返す。呼び出し側はどちらも不合格にする
 /// （AUDB-28・AUDB-30）。
-pub(crate) async fn save_retrying<F, Fut>(mut save: F) -> Result<(), StoreError>
+pub(crate) async fn save_retrying<F, Fut>(save: F) -> Result<(), StoreError>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<(), StoreError>>,
 {
-    for _ in 0..SAVE_RETRIES {
+    save_retrying_up_to(SAVE_RETRIES, save).await
+}
+
+/// [`save_retrying`] と同じで、やり直しの上限を呼び出し側が決める（競争者が多いケース用）。
+pub(crate) async fn save_retrying_up_to<F, Fut>(limit: usize, mut save: F) -> Result<(), StoreError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<(), StoreError>>,
+{
+    for _ in 0..limit {
         match save().await {
             Err(StoreError::Retryable) => yield_once().await,
             other => return other,

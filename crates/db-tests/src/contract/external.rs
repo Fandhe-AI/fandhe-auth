@@ -13,10 +13,13 @@
 //! `similar-ids`（印 `f8`）は、大文字小文字・前後の空白・合成と分解・長い共通の先頭の後だけが違う ID が別の接続のままで
 //! あることを見る（`ConnectionId` は空以外を全部受け付けるので、外した形は無い）。`concurrent-distinct`（印 `f9`）は、
 //! 違う ID の同時の `put` が互いを消さないことを見る。
-//! 同時に流すケースは、`put` の `Ok` と「登録済み」を受け、`put` と `list` の `Retryable` は上限つきでやり直す。
+//! 同時に流すケースは、`put` と `list` の `Retryable` を上限つきでやり直す。同じ内容が混じる組は `put` の `Ok` と「登録済み」を
+//! 受け、全部違う内容の組は `Ok` だけを受ける。
+//! 値の違いは、大文字小文字だけ・末尾の空白だけ・長い値の末尾だけ・並びの順だけの組も流す。登録の検査を通らない値に
+//! なる欄には当てない（`replace-field` の欄の一覧の形を参照）。
 //! 0 件の表や偽の実装の合格を充足の根拠にしない（AUDB-6）。
 
-use super::{SAVE_RETRIES, StoreFuture, join_all, save_retrying, yield_once};
+use super::{StoreFuture, join_all, save_retrying_up_to, yield_once};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{ExternalRegistration, ExternalStore, Rejection, StoreError};
 use fandhe_auth_core::external_login::{
@@ -32,6 +35,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const PARALLEL: usize = 64;
 /// 繰り返す試行の回数。
 const ATTEMPTS: usize = 100;
+/// 同時に流すケースで `Retryable` をやり直す回数の上限（試験の値で、要件の値ではない）。競り負けを `Retryable` で返す
+/// 保存先は、1 本あたり最大で競争者の数だけ負ける。直列化して 1 本ずつ通す形は、待つ間の回数がその数倍になる。
+const CONTENDED_RETRIES: usize = PARALLEL * 4;
 
 /// 外部ログインの接続の登録の契約のケース表。
 pub fn cases<S: ExternalStore>() -> Vec<Case<S>> {
@@ -333,7 +339,7 @@ fn concurrent_put<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
         for attempt in 0..ATTEMPTS {
             let reg = registration(format!("audb83-conc-{attempt}"), ExternalAuthMethod::Saml)?;
             let futs: Vec<StoreFuture<'_>> = (0..PARALLEL)
-                .map(|_| -> StoreFuture<'_> { Box::pin(store.put_connection_registration(&reg)) })
+                .map(|_| -> StoreFuture<'_> { Box::pin(put_contended(store, &reg)) })
                 .collect();
             let results = join_all(futs).await;
             let ok = results.iter().filter(|r| r.is_ok()).count();
@@ -680,11 +686,22 @@ fn accepted(result: &Result<(), StoreError>) -> bool {
     )
 }
 
-/// `list` の `Retryable` だけを上限つきでやり直す（保存の [`save_retrying`] と同じ考え方）。
+/// 競り負けの `Retryable` だけを上限つきでやり直す `put`。
+async fn put_contended<S: ExternalStore>(
+    store: &S,
+    registration: &ExternalRegistration,
+) -> Result<(), StoreError> {
+    save_retrying_up_to(CONTENDED_RETRIES, || {
+        store.put_connection_registration(registration)
+    })
+    .await
+}
+
+/// `list` の `Retryable` だけを上限つきでやり直す（保存の [`put_contended`] と同じ考え方）。
 async fn list_retrying<S: ExternalStore>(
     store: &S,
 ) -> Result<Vec<ExternalRegistration>, StoreError> {
-    for _ in 0..SAVE_RETRIES {
+    for _ in 0..CONTENDED_RETRIES {
         match store.list_connection_registrations().await {
             Err(StoreError::Retryable) => yield_once().await,
             other => return other,
@@ -712,9 +729,7 @@ fn concurrent_replace<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
             let mut futs: Vec<StoreFuture<'_>> = Vec::with_capacity(PARALLEL * 2);
             for i in 0..PARALLEL {
                 let next = if (i / 2) % 2 == 0 { &first } else { &second };
-                futs.push(Box::pin(save_retrying(move || {
-                    store.put_connection_registration(next)
-                })));
+                futs.push(Box::pin(put_contended(store, next)));
                 let (torn, target) = (&torn, &old);
                 futs.push(Box::pin(async move {
                     let listed = list_retrying(store).await?;
@@ -760,8 +775,82 @@ fn concurrent_replace<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
                 ));
             }
         }
-        Ok(())
+        all_different_puts(store).await
     })
+}
+
+/// 全部違う内容の `put` を同時に出す回数。
+const DIFFERENT_ATTEMPTS: usize = 10;
+
+/// 同じ ID への全部違う内容の `put` は、どれも「登録済み」にならず `Ok`（競り負けは `Retryable` でやり直す）。
+/// 書かずに「登録済み」を返す保存先は、呼び出し側には保存できたと区別できないので落とす。残るのは出した 1 つの全体。
+async fn all_different_puts<S: ExternalStore>(store: &S) -> Result<(), String> {
+    let before = list_retrying(store)
+        .await
+        .map_err(|_| "different: list failed".to_owned())?
+        .len();
+    for attempt in 0..DIFFERENT_ATTEMPTS {
+        let id = format!("audb83-9f-different-{attempt}");
+        let method = METHODS[attempt % METHODS.len()];
+        let seed = stored(&id, method, Values::A, Fill::Full)?;
+        store
+            .put_connection_registration(&seed)
+            .await
+            .map_err(|_| format!("different {attempt}: seed put failed"))?;
+        let next = (0..PARALLEL)
+            .map(|n| numbered(&id, method, n))
+            .collect::<Result<Vec<_>, _>>()?;
+        let futs: Vec<StoreFuture<'_>> = next
+            .iter()
+            .map(|reg| -> StoreFuture<'_> { Box::pin(put_contended(store, reg)) })
+            .collect();
+        let failed = join_all(futs).await.iter().filter(|r| r.is_err()).count();
+        if failed != 0 {
+            return Err(format!("different {attempt}: puts not saved = {failed}"));
+        }
+        let listed = list_retrying(store)
+            .await
+            .map_err(|_| format!("different {attempt}: list failed"))?;
+        let kept = listed
+            .iter()
+            .filter(|r| r.connection_id() == seed.connection_id())
+            .collect::<Vec<_>>();
+        if !matches!(kept.as_slice(), [got] if next.contains(got)) {
+            return Err(format!(
+                "different {attempt}: the kept entry is not one of the new contents"
+            ));
+        }
+        if listed.len() != before + attempt + 1 {
+            return Err(format!(
+                "different {attempt}: total entries = {}",
+                listed.len()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `n` ごとに 1 欄の値が違う設定。
+fn numbered(
+    id: &str,
+    method: ExternalAuthMethod,
+    n: usize,
+) -> Result<ExternalRegistration, &'static str> {
+    let connection = ConnectionId::new(id.to_owned()).map_err(|_| "connection id")?;
+    let plugin = PluginId::new(format!("audb83-plugin-{n}")).map_err(|_| "plugin id")?;
+    let base = stored(id, method, Values::B, Fill::Full)?.into_config();
+    let list = base.allowlist().cloned();
+    let config = match (base.oidc_config(), base.oauth_config(), base.saml_config()) {
+        (Some(c), ..) => {
+            ConnectionConfig::oidc(connection, plugin, c.clone(), list.ok_or("allowlist")?)
+        }
+        (_, Some(c), _) => {
+            ConnectionConfig::oauth(connection, plugin, c.clone(), list.ok_or("allowlist")?)
+        }
+        (_, _, Some(c)) => ConnectionConfig::saml(connection, plugin, c.clone()),
+        _ => return Err("unknown method"),
+    };
+    Ok(ExternalRegistration::from_stored(config))
 }
 
 /// 1 欄の値の選び。`Base` が元の値で、ほかは `Base` と違う。
@@ -776,12 +865,28 @@ enum Pick {
     Changed,
     /// 省ける欄を省く（並びと対応表は空）。
     Omitted,
+    /// 並びの順だけを変える。
+    Reordered,
+    /// `Base` と大文字小文字だけが違う。
+    Cased,
+    /// `Base` と末尾の空白だけが違う。
+    Spaced,
+    /// 長い値。`LongA` と `LongB` は末尾の 1 文字だけが違う。
+    LongA,
+    LongB,
 }
 
-/// 欄の形。作る組の集合を決める。
+/// 欄の形。作る組の集合を決める。大文字小文字・末尾の空白・長さの組は、登録の検査を通る値になる欄だけに当てる。
 #[derive(Clone, Copy)]
 enum Kind {
+    /// 値の集合が決まっている欄（署名方式・送り方・出所）、形が小文字と 128 バイトまでの欄（名前空間）、登録できない
+    /// SAML の欄。
     Scalar,
+    /// URL の欄。末尾の空白は通らない。
+    Url,
+    /// 空でなければ通る欄（`client_id`）。
+    Free,
+    /// scope と PKCE の方式の並び。要素の末尾の空白は通らない。
     List,
     Map,
     Plugin,
@@ -790,51 +895,63 @@ enum Kind {
 
 impl Kind {
     /// （前の値, 後の値）の組。
-    fn changes(self) -> &'static [(Pick, Pick)] {
-        use Pick::{Base, Changed, Omitted, Other, Shrunk};
+    fn changes(self) -> Vec<(Pick, Pick)> {
+        use Pick::{Base, Cased, Changed, LongA, LongB, Omitted, Other, Reordered, Shrunk, Spaced};
+        let scalar = [(Base, Other), (Base, Omitted), (Omitted, Base)];
+        let list = [
+            (Base, Other),
+            (Base, Shrunk),
+            (Base, Omitted),
+            (Omitted, Base),
+        ];
+        let long = (LongA, LongB);
         match self {
-            Self::Scalar => &[(Base, Other), (Base, Omitted), (Omitted, Base)],
-            Self::List => &[
-                (Base, Other),
-                (Base, Shrunk),
-                (Base, Omitted),
-                (Omitted, Base),
-            ],
-            Self::Map => &[
+            Self::Scalar => scalar.to_vec(),
+            Self::Url => [&scalar[..], &[(Base, Cased), long]].concat(),
+            Self::Free => [&scalar[..], &[(Base, Cased), (Base, Spaced), long]].concat(),
+            Self::List => [
+                &list[..],
+                &[(Base, Changed), (Base, Reordered), (Base, Cased), long],
+            ]
+            .concat(),
+            Self::Map => [&list[..], &[(Base, Changed)]].concat(),
+            Self::Plugin => vec![(Base, Other), (Base, Cased), (Base, Spaced), long],
+            Self::Allowlist => vec![
                 (Base, Other),
                 (Base, Shrunk),
                 (Base, Changed),
-                (Base, Omitted),
-                (Omitted, Base),
+                (Base, Cased),
+                long,
             ],
-            Self::Plugin => &[(Base, Other)],
-            Self::Allowlist => &[(Base, Other), (Base, Shrunk), (Base, Changed)],
         }
     }
 }
 
+/// 長い値の伸ばす分（登録の検査の URL の上限の内側）。
+const LONG: usize = 8000;
+
 // 欄の一覧は core の構造体の欄と 1 対 1（この module の試験が名前を照らす）。接続 ID は組の鍵なので変えない。
 const OIDC_FIELDS: &[(&str, Kind)] = &[
-    ("issuer", Kind::Scalar),
-    ("client_id", Kind::Scalar),
+    ("issuer", Kind::Url),
+    ("client_id", Kind::Free),
     ("id_token_signing_alg", Kind::Scalar),
-    ("jwks_uri", Kind::Scalar),
-    ("token_endpoint", Kind::Scalar),
+    ("jwks_uri", Kind::Url),
+    ("token_endpoint", Kind::Url),
     ("code_challenge_methods", Kind::List),
     ("client_secret_method", Kind::Scalar),
-    ("authorization_endpoint", Kind::Scalar),
-    ("redirect_uri", Kind::Scalar),
+    ("authorization_endpoint", Kind::Url),
+    ("redirect_uri", Kind::Url),
     ("allowed_scopes", Kind::List),
 ];
 const OAUTH_FIELDS: &[(&str, Kind)] = &[
-    ("client_id", Kind::Scalar),
-    ("authorization_endpoint", Kind::Scalar),
-    ("token_endpoint", Kind::Scalar),
-    ("userinfo_endpoint", Kind::Scalar),
+    ("client_id", Kind::Free),
+    ("authorization_endpoint", Kind::Url),
+    ("token_endpoint", Kind::Url),
+    ("userinfo_endpoint", Kind::Url),
     ("code_challenge_methods", Kind::List),
     ("subject_source", Kind::Scalar),
     ("client_secret_method", Kind::Scalar),
-    ("redirect_uri", Kind::Scalar),
+    ("redirect_uri", Kind::Url),
     ("identity_namespace", Kind::Scalar),
     ("allowed_scopes", Kind::List),
 ];
@@ -854,17 +971,24 @@ fn field_changes(method: ExternalAuthMethod) -> Vec<(&'static str, Pick, Pick)> 
         ExternalAuthMethod::OAuth => (OAUTH_FIELDS, true),
         _ => (SAML_FIELDS, false),
     };
-    let common = [("plugin_id", Kind::Plugin)];
+    let plugin = match method {
+        ExternalAuthMethod::Saml => Kind::Scalar,
+        _ => Kind::Plugin,
+    };
+    let common = [("plugin_id", plugin)];
     let list = allowlist.then_some(("allowlist", Kind::Allowlist));
-    common
+    let changes = common
         .iter()
         .chain(fields)
         .chain(list.iter())
         .flat_map(|(name, kind)| {
             kind.changes()
-                .iter()
-                .map(move |(from, to)| (*name, *from, *to))
-        })
+                .into_iter()
+                .map(move |(from, to)| (*name, from, to))
+        });
+    // Plugin の ID は省けない。
+    changes
+        .filter(|(name, from, to)| *name != "plugin_id" || ![*from, *to].contains(&Pick::Omitted))
         .collect()
 }
 
@@ -876,20 +1000,33 @@ fn varied(
     pick: Pick,
 ) -> Result<ExternalRegistration, &'static str> {
     let of = |name: &str| if name == field { pick } else { Pick::Base };
+    let long = |pick: Pick| {
+        let last = if pick == Pick::LongA { "a" } else { "b" };
+        format!("{}{last}", "x".repeat(LONG))
+    };
     let text = |name: &str| {
-        let value = match of(name) {
-            Pick::Base => "base",
+        let pick = of(name);
+        let base = format!("audb83-base-{name}");
+        Some(match pick {
+            Pick::Base => base,
             Pick::Omitted => return None,
-            _ => "other",
-        };
-        Some(format!("audb83-{value}-{name}"))
+            Pick::Cased => format!("audb83-BASE-{name}"),
+            Pick::Spaced => format!("{base} "),
+            Pick::LongA | Pick::LongB => format!("{base}-{}", long(pick)),
+            _ => format!("audb83-other-{name}"),
+        })
     };
     let list = |name: &str| {
         let item = |n: u8| format!("audb83-{name}-{n}");
-        match of(name) {
+        let pick = of(name);
+        match pick {
             Pick::Omitted => Vec::new(),
             Pick::Shrunk => vec![item(2)],
             Pick::Other => vec![item(2), item(1), item(3)],
+            Pick::Changed => vec![item(2), item(9)],
+            Pick::Reordered => vec![item(1), item(2)],
+            Pick::Cased => vec![item(2), item(1).to_uppercase()],
+            Pick::LongA | Pick::LongB => vec![item(2), long(pick)],
             _ => vec![item(2), item(1)],
         }
     };
@@ -917,6 +1054,8 @@ fn varied(
         Pick::Other => vec![url("one"), url("two"), url("three")],
         Pick::Shrunk => vec![url("one")],
         Pick::Changed => vec![url("one"), url("three")],
+        Pick::Cased => vec![url("one"), url("TWO")],
+        pick @ (Pick::LongA | Pick::LongB) => vec![url("one"), url(&long(pick))],
         _ => vec![url("one"), url("two")],
     };
     let allowlist =
@@ -985,7 +1124,7 @@ fn varied(
                     entry(3, "level-3"),
                 ],
                 Pick::Changed => vec![entry(1, "level-1"), entry(2, "level-9")],
-                Pick::Base => vec![entry(1, "level-1"), entry(2, "level-2")],
+                _ => vec![entry(1, "level-1"), entry(2, "level-2")],
             };
             ConnectionConfig::saml(
                 connection,
@@ -1017,7 +1156,18 @@ fn replace_field<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
                         .map_err(|_| format!("{ctx}: {step} put failed"))?;
                     expect_single(store, next, n + 1, &format!("{ctx}: {step}")).await?;
                 }
-                want.push(old);
+                // 長い値を残すと、以後の `list` が毎回その全部を運んで試験が遅くなるので、短い値へ置き換えて残す。
+                if from == Pick::LongA {
+                    let short = varied(&id, method, field, Pick::Base)?;
+                    store
+                        .put_connection_registration(&short)
+                        .await
+                        .map_err(|_| format!("{ctx}: shorten put failed"))?;
+                    expect_single(store, &short, n + 1, &format!("{ctx}: shorten")).await?;
+                    want.push(short);
+                } else {
+                    want.push(old);
+                }
             }
         }
         let listed = store
@@ -1032,6 +1182,7 @@ fn replace_field<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
 fn similar_ids<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let long = format!("audb83-f8-{}", "x".repeat(200));
+        let longer = format!("audb83-f8-{}", "y".repeat(1000));
         let pairs = [
             ["audb83-f8-case".to_owned(), "audb83-f8-CASE".to_owned()],
             ["audb83-f8-tail".to_owned(), "audb83-f8-tail ".to_owned()],
@@ -1041,6 +1192,10 @@ fn similar_ids<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
                 "audb83-f8-e\u{301}".to_owned(),
             ],
             [format!("{long}1"), format!("{long}2")],
+            [format!("{longer}1"), format!("{longer}2")],
+            // ID を `LIKE` の形として引く保存先は、後の ID の `_`・`%` が前の ID に当たる。
+            ["audb83-f8-abc".to_owned(), "audb83-f8-a_c".to_owned()],
+            ["audb83-f8-pXYZ".to_owned(), "audb83-f8-p%".to_owned()],
         ];
         let ids: Vec<String> = pairs.into_iter().flatten().collect();
         let mut want = Vec::with_capacity(ids.len());
@@ -1096,11 +1251,7 @@ fn concurrent_distinct<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
                 }
                 let futs: Vec<StoreFuture<'_>> = next
                     .iter()
-                    .map(|reg| -> StoreFuture<'_> {
-                        Box::pin(save_retrying(move || {
-                            store.put_connection_registration(reg)
-                        }))
-                    })
+                    .map(|reg| -> StoreFuture<'_> { Box::pin(put_contended(store, reg)) })
                     .collect();
                 let failed = join_all(futs).await.iter().filter(|r| !accepted(r)).count();
                 if failed != 0 {
