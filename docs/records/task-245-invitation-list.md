@@ -14,6 +14,6 @@
 
 ## 版の上げ（0.0.17 から 0.0.18）
 
-- 版が基準と同じ状態で `cargo semver-checks -p <crate> --baseline-rev 5ed796c675a48dc6d722eed7cfde5b8328b57806 --release-type minor` を流した（2026-12-29）。対象のコードは `79bfd269449390836cc79e7a8583b9b84b26fd18`。この枝は版を先に上げていたので、版の数字と対応表だけを基準に戻した一時のコミットで流した。
+- 版が基準と同じ状態で `cargo semver-checks -p <crate> --baseline-rev 5ed796c675a48dc6d722eed7cfde5b8328b57806 --release-type minor` を流した（2026-12-29）。対象のコードは `baac65adf7a7d8124b23da75b70ff54d60a1647b`。この枝は版を先に上げていたので、版の数字と対応表だけを基準に戻した一時のコミットで流した。
 - 落ちたのは `trait_method_parameter_count_changed` の 1 件だけ（`core` の `InvitationStore::list_open_invitations`。引数が 1 つから 3 つ）。意図した変更で、`CHANGELOG.md` の「破壊的変更」「移行」に対応する。戻り値の型の変更は、この検査では出ていない。`db-tests`・`secret`・`client`・`plugin-oidc` は 0 件。
 - この項を足したコミットは、この記録だけを変える。版を上げた後の `api-diff` は走る検査が 0 件で、その合格は互換を示さない。
