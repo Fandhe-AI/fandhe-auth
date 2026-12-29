@@ -268,7 +268,8 @@ fn check(attempt: Attempt) -> Violations {
             if host.calls() != calls {
                 found.push(Why::WrongCallCount);
             } else {
-                let actor = ActorId::new(principal_ref(&principal())).unwrap();
+                // 期待はリテラル（`principal` の 1 バイト `7` の base64url）で持つ。
+                let actor = ActorId::new("Bw").unwrap();
                 let want = (actor, ACTION, resource.clone());
                 if host.requests() != vec![want; calls] {
                     found.push(Why::WrongRequest);
