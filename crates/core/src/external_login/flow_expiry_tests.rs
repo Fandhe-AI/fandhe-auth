@@ -12,7 +12,7 @@ use super::complete_error::CompleteRejectReason;
 use super::flow_store::{
     ConsumeOutcome, FlowStateStore, FlowStoreError, StateKeyPort, consume_flow_state,
 };
-use super::flow_store_tests::{Broken, IgnoresExpiry, KeyMap, One, presented, run, store_checked};
+use super::flow_store_tests::{Broken, IgnoresExpiry, KeyMap, one, presented, run, store_checked};
 use super::flow_ttl::FlowTtl;
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::state_tests::Seq;
@@ -42,7 +42,7 @@ fn begin_at(start: i64, binding: &str, port: &MapPort) -> BeginOutcome {
     );
     begin_external_login(
         &req,
-        &One,
+        &one(),
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         expiry,

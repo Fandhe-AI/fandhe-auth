@@ -9,13 +9,14 @@
 #
 # 禁止の語（F1〜F5。識別子の単位で照合する）:
 #   F1 末尾が Store・Storage・Repository・Repo / F2 SecretProvider・KeyProvider・KeyMaterial / F3 HostDeps
-#   F4 ConnectionLookup・PluginRegistry、ConnectionConfig・ConnectionSecrets を要素に持つ集まり（同じ行の中）
+#   F4 ConnectionLookup・ConnectionRegistry・ValidConnection・PluginRegistry、ConnectionConfig・ConnectionSecrets を要素に持つ集まり（同じ行の中）
 #   F5 末尾が Pool・Database・Db、DbHandle、db_contract、sqlx・tokio_postgres・postgres・diesel・rusqlite
 # 規則（合否 = 1 件でも違反。違反が 0 件で検査不能があれば 2）:
 #   P0 対象の特定: `trait ExternalLoginPlugin` がちょうど 1 件で、`{}` の対応が取れること。0 件・2 件以上・不対応は検査不能
 #   P1 trait の範囲（見出しの supertrait・generics・where を含む）に F1〜F5 が出ること
 #   P2 trait の範囲に現れる型の定義（struct・enum・type・trait・union）の本体を深さ 6 までたどり、F1〜F5 が出ること。上限は検査不能
-#   P3 crates/plugin-*/ の *.rs に F2・F3・ConnectionLookup・PluginRegistry・db_contract が出ること（trait の有無によらない）
+#   P3 crates/plugin-*/ の *.rs に F2・F3・ConnectionLookup・ConnectionRegistry・ValidConnection・PluginRegistry・db_contract が
+#      出ること（trait の有無によらない）
 # 限界: 行ごとの発見的な走査。`//` で始まる行は除くが、ブロックコメント・文字列・マクロが作る型・外部 crate の型の中身は見ない。
 #   同名の型が複数あれば全てを見る。別名（`X as Y`）は元の名前の定義も深さ 6 までたどる。実行時の出力は規則 ID・件数・パスと行番号・型名だけ。
 # 終了コード: 自己試験の失敗は 1（本走査をしない）。本走査は違反あり 1・検査不能 2・どちらも無ければ 0。
@@ -92,9 +93,9 @@ function addnames(s, d, chain,   rest, id) {
   q = index(r, "\t"); n++; F[n] = f; N[n] = substr(r, 1, q - 1); T[n] = substr(r, q + 1)
 }
 END {
-  split("SecretProvider KeyProvider KeyMaterial HostDeps ConnectionLookup PluginRegistry DbHandle db_contract sqlx tokio_postgres postgres diesel rusqlite", ex, " ")
+  split("SecretProvider KeyProvider KeyMaterial HostDeps ConnectionLookup ConnectionRegistry ValidConnection PluginRegistry DbHandle db_contract sqlx tokio_postgres postgres diesel rusqlite", ex, " ")
   for (i in ex) EXACT[ex[i]] = 1
-  split("SecretProvider KeyProvider KeyMaterial HostDeps ConnectionLookup PluginRegistry db_contract", p3, " ")
+  split("SecretProvider KeyProvider KeyMaterial HostDeps ConnectionLookup ConnectionRegistry ValidConnection PluginRegistry db_contract", p3, " ")
   for (i in p3) P3SET[p3[i]] = 1
   # `X as Y` の X が禁止の語なら Y も禁止の語として扱う（別名で取り込んだ型の見落とし防止。PLG-20・HOST-3）
   # 宣言順によらないよう、禁止の語の伝播は変化が無くなるまで繰り返す
@@ -246,6 +247,8 @@ EOF
   tcase S3 P1 'x: &impl SecretProvider'
   tcase S4 P1 'x: &HostDeps'
   tcase S5a P1 'x: &dyn ConnectionLookup'
+  tcase S5e P1 'x: &ConnectionRegistry'
+  tcase S5f P1 'x: &ValidConnection'
   tcase S5b P1 'x: &[ConnectionConfig]'
   tcase S6a P1 'x: &PgPool'
   tcase S6b P1 'x: &db_contract::Handle'
@@ -423,6 +426,11 @@ EOF
 use core::secret_provider::SecretProvider;
 EOF
   expect S15 1 P3 "${d}"
+  for name in ConnectionRegistry ValidConnection; do
+    d="$(newfx)"
+    printf 'use core::external_login::%s;\n' "${name}" | fx "${d}" crates/plugin-x/src/lib.rs
+    expect "S15-${name}" 1 P3 "${d}"
+  done
   d="$(newfx)"
   fx "${d}" crates/plugin-x/src/lib.rs <<'EOF'
 pub struct Harmless;

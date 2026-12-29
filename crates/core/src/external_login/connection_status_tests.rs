@@ -17,7 +17,7 @@ use super::connection_status::{
     verify_connection_active,
 };
 use super::flow_store::consume_flow_state;
-use super::flow_store_tests::{EXP, KeyMap, One, presented, run, store_checked};
+use super::flow_store_tests::{EXP, KeyMap, one, presented, run, store_checked};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::state_tests::Seq;
 use super::{
@@ -118,7 +118,7 @@ impl Rig {
         let req = BeginRequest::new(conn("corp-idp"), FlowPurpose::Login, bind("b-1"));
         let mut out = begin_external_login(
             &req,
-            &One,
+            &one(),
             &super::plugin_check_tests::registry_of(&["plugin-a"]),
             FlowId::new(flow).unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),

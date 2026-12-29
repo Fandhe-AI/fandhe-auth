@@ -2,10 +2,12 @@
 //! 代替の登録簿・`Rng` は試験ファイルの中だけに置く（DPOL-28〜32）。
 //! 有効化の側の拒否は `TASK-743` で、ここでは確かめない。
 
+use super::connection_registry::ConnectionRegistry;
+use super::connection_validate::{MethodConfig, validate_connection};
+use super::connection_validate_tests as fixtures;
 use super::{
     BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding,
-    ConnectionId, ConnectionLookup, FlowId, FlowPurpose, PluginId, RegisteredConnection,
-    begin_external_login,
+    ConnectionId, FlowId, FlowPurpose, PluginId, begin_external_login,
 };
 use crate::plugin_registry::{
     ExternalAuthMethod, PluginContractVersion, PluginDescriptor, PluginRegistry,
@@ -31,31 +33,25 @@ pub(super) fn registry_of(ids: &[&str]) -> PluginRegistry {
     r
 }
 
-/// 完全一致で 1 件だけ返す接続の登録簿。
-struct One(RegisteredConnection);
-
-impl ConnectionLookup for One {
-    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
-        (self.0.connection_id.as_str() == id.as_str()).then(|| self.0.clone())
+/// `(接続 ID, Plugin の識別子)` を、本番の検査を通した OIDC の接続として載せた登録簿。戻り先は件ごとに変える。
+pub(super) fn connections_of(entries: &[(&str, &str)]) -> ConnectionRegistry {
+    let mut out = ConnectionRegistry::new();
+    for (n, (connection, plugin)) in entries.iter().enumerate() {
+        let mut config = fixtures::oidc(connection);
+        config.plugin_id = PluginId::new(*plugin).unwrap();
+        let MethodConfig::Oidc { config: oidc, .. } = &mut config.method else {
+            unreachable!("the fixture is OIDC")
+        };
+        oidc.redirect_uri = Some(format!("https://rp.example/cb/{n}"));
+        let plugins = registry_of(&[plugin]);
+        let valid = validate_connection(config, &plugins, &["https://auth.example"]).unwrap();
+        out.register_for_test(valid).unwrap();
     }
+    out
 }
 
-/// 何も登録していない接続の登録簿。
-struct NoConnections;
-
-impl ConnectionLookup for NoConnections {
-    fn lookup(&self, _: &ConnectionId) -> Option<RegisteredConnection> {
-        None
-    }
-}
-
-/// 何を聞かれても同じ接続を返す緩い代替。
-struct Loose(RegisteredConnection);
-
-impl ConnectionLookup for Loose {
-    fn lookup(&self, _: &ConnectionId) -> Option<RegisteredConnection> {
-        Some(self.0.clone())
-    }
+fn conn(plugin: &str) -> ConnectionRegistry {
+    connections_of(&[("corp-idp", plugin)])
 }
 
 /// 呼び出し回数を数える代替。
@@ -79,15 +75,8 @@ fn request(id: &str) -> BeginRequest {
     )
 }
 
-fn conn(plugin: &str) -> RegisteredConnection {
-    RegisteredConnection::new(
-        ConnectionId::new("corp-idp").unwrap(),
-        PluginId::new(plugin).unwrap(),
-    )
-}
-
 fn begin(
-    lookup: &impl ConnectionLookup,
+    lookup: &ConnectionRegistry,
     plugins: &PluginRegistry,
     rng: &dyn Rng,
 ) -> Result<BeginOutcome, BeginError> {
@@ -110,7 +99,7 @@ fn begin(
 }
 
 fn begin_plugin(plugin: &str, plugins: &PluginRegistry) -> Result<BeginOutcome, BeginError> {
-    begin(&One(conn(plugin)), plugins, &Counting(AtomicUsize::new(0)))
+    begin(&conn(plugin), plugins, &Counting(AtomicUsize::new(0)))
 }
 
 #[test]
@@ -176,8 +165,8 @@ fn plg_23_many_unregistered_plugins_are_never_accepted() {
 fn plg_23_reason_is_internal_and_outward_shape_is_the_same() {
     let plugins = registry_of(&["plugin-a"]);
     let rng = Counting(AtomicUsize::new(0));
-    let unplugged = begin(&One(conn("secret-plugin-probe")), &plugins, &rng).unwrap_err();
-    let unknown = begin(&NoConnections, &plugins, &rng).unwrap_err();
+    let unplugged = begin(&conn("secret-plugin-probe"), &plugins, &rng).unwrap_err();
+    let unknown = begin(&ConnectionRegistry::new(), &plugins, &rng).unwrap_err();
     assert_eq!(unplugged.reason(), BeginRejectReason::PluginNotRegistered);
     assert_eq!(unknown.reason(), BeginRejectReason::ConnectionUnknown);
     assert_eq!(unplugged.to_string(), unknown.to_string());
@@ -189,7 +178,7 @@ fn plg_23_reason_is_internal_and_outward_shape_is_the_same() {
 #[test]
 fn plg_23_rejection_does_not_consume_rng() {
     let rng = Counting(AtomicUsize::new(0));
-    assert!(begin(&One(conn("plugin-a")), &registry_of(&[]), &rng).is_err());
+    assert!(begin(&conn("plugin-a"), &registry_of(&[]), &rng).is_err());
     assert_eq!(rng.0.load(Ordering::Relaxed), 0);
 }
 
@@ -197,25 +186,14 @@ fn plg_23_rejection_does_not_consume_rng() {
 fn plg_23_existing_classifications_come_first() {
     let plugins = registry_of(&[]);
     let rng = Counting(AtomicUsize::new(0));
-    let unknown = begin(&NoConnections, &plugins, &rng).unwrap_err();
+    let unknown = begin(&ConnectionRegistry::new(), &plugins, &rng).unwrap_err();
     assert_eq!(unknown.reason(), BeginRejectReason::ConnectionUnknown);
-    let req = request("OTHER");
-    let mismatch = begin_external_login(
-        &req,
-        &Loose(conn("plugin-a")),
-        &plugins,
-        FlowId::new("f").unwrap(),
-        super::flow_ttl_tests::expiry_at(1),
-        BeginPorts {
-            rng: &rng,
-
-            binding: &super::binding_tests::MapPort::new(),
-
-            digest: &super::pkce_tests::NullDigest,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
-            nonce: &super::nonce_tests::MapNoncePort::new(),
-        },
-    )
-    .unwrap_err();
+    // 登録簿は完全一致で引くので、入口からは不一致にならない。重ねた確かめは直接呼んで確かめる。
+    let connections = conn("plugin-a");
+    let found = connections
+        .connection(&ConnectionId::new("corp-idp").unwrap())
+        .unwrap();
+    let requested = ConnectionId::new("OTHER").unwrap();
+    let mismatch = super::require_exact_id(found, &requested).unwrap_err();
     assert_eq!(mismatch.reason(), BeginRejectReason::LookupMismatch);
 }

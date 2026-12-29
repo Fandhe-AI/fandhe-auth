@@ -10,9 +10,7 @@ use std::task::{Context, Poll, Waker};
 use fandhe_auth_core::external_assertion::{
     AssertionIssuer, AuthEvidence, EvidenceKind, ExternalIdentityKey, ExternalSubject,
 };
-use fandhe_auth_core::external_login::{
-    ConnectionId, PluginError, PluginId, ReauthRequirement, RegisteredConnection,
-};
+use fandhe_auth_core::external_login::{ConnectionId, PluginError, PluginId, ReauthRequirement};
 use fandhe_auth_core::outbound_http::{
     ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundRequest,
     OutboundResponse,
@@ -57,7 +55,8 @@ fn under_test(broken: bool) -> UnderTest {
 
 fn host_flow(flow: &PluginFlow) -> HostFlow<'_> {
     HostFlow {
-        connection: flow.connection(),
+        connection_id: flow.connection_id(),
+        plugin_id: flow.plugin_id(),
         secrets: flow.secrets(),
         issuer: flow.issuer(),
         client_id: flow.client_id(),
@@ -134,7 +133,7 @@ impl PluginUnderTest for UnderTest {
             Ok((identity, evidence)) => Ok(PluginOutcome::new(identity, evidence)),
             Err(_) if self.broken => Ok(PluginOutcome::new(
                 ExternalIdentityKey::new(
-                    flow.connection().connection_id().clone(),
+                    flow.connection_id().clone(),
                     AssertionIssuer::new(flow.issuer()).map_err(|_| PluginError::Issuer)?,
                     ExternalSubject::new("unverified").map_err(|_| PluginError::Claim)?,
                 ),
@@ -361,13 +360,13 @@ fn values_with_delimiters_survive_the_query_and_the_form() {
     let marked = |kind: &str| format!("{kind} &x=+%23#?/");
     let id = PluginId::new("third-party-oidc").expect("id");
     let connection_id = ConnectionId::new("conn-encoding").expect("id");
-    let connection = RegisteredConnection::new(connection_id.clone(), id.clone());
     let secrets = ConnectionSecrets::new(connection_id.clone(), SecretString::new(marked("cs")));
     let [state, nonce, challenge, verifier, code] =
         ["st", "nc", "cc", "cv", "grant"].map(|kind| SecretString::new(marked(kind)));
     let client_id = marked("client");
     let flow = HostFlow {
-        connection: &connection,
+        connection_id: &connection_id,
+        plugin_id: &id,
         secrets: &secrets,
         issuer: "https://idp.invalid",
         client_id: &client_id,
@@ -381,7 +380,7 @@ fn values_with_delimiters_survive_the_query_and_the_form() {
         authorization_endpoint: "https://idp.invalid/authorize",
         redirect_uri: "https://app.invalid/callback?a=1&b=2",
     };
-    let plugin = HostPlugin::new(id);
+    let plugin = HostPlugin::new(id.clone());
     let value = |found: &[(String, String)], name: &str| {
         let mut values = found.iter().filter(|(n, _)| n == name);
         let first = values.next().map(|(_, v)| v.clone());
@@ -401,7 +400,8 @@ fn values_with_delimiters_survive_the_query_and_the_form() {
         assert!(value(&query, name) == Some(marked(kind)), "{name}");
     }
 
-    let scope = OutboundAllowlist::new(connection_id, vec![TOKEN_URL.to_string()]).expect("scope");
+    let scope =
+        OutboundAllowlist::new(connection_id.clone(), vec![TOKEN_URL.to_string()]).expect("scope");
     let http = Capture::default();
     let sent = block_on(plugin.complete(&flow, &ConnectionOutbound::new(&scope, &http)));
     assert!(matches!(sent, Err(PluginError::IdpUnavailable)));

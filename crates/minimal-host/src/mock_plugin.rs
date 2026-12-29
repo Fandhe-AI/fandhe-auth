@@ -11,9 +11,7 @@ use std::fmt;
 use fandhe_auth_core::external_assertion::{
     AssertionIssuer, AuthEvidence, EvidenceKind, ExternalIdentityKey, ExternalSubject,
 };
-use fandhe_auth_core::external_login::{
-    PluginError, PluginId, ReauthRequirement, RegisteredConnection,
-};
+use fandhe_auth_core::external_login::{ConnectionId, PluginError, PluginId, ReauthRequirement};
 use fandhe_auth_core::outbound_http::{
     ConnectionOutbound, OutboundError, OutboundHttp, OutboundMethod, OutboundRequest,
 };
@@ -107,10 +105,10 @@ impl MockPlugin {
     /// 接続がこの Plugin のものでなければ [`PluginError::IdpUnavailable`]。
     pub fn begin(
         &self,
-        conn: &RegisteredConnection,
+        plugin_id: &PluginId,
         reauth: ReauthRequirement,
     ) -> Result<String, PluginError> {
-        if conn.plugin_id() != &self.plugin_id {
+        if plugin_id != &self.plugin_id {
             return Err(PluginError::IdpUnavailable);
         }
         let mut url = String::from(Self::AUTHORIZATION_URL);
@@ -122,17 +120,17 @@ impl MockPlugin {
 
     /// [`Self::TOKEN_URL`] へ POST を 1 回送り、状態が 200 なら注入した結果を返す。
     ///
-    /// - 前提: `secrets` と `http` は `conn` の接続のもの。
+    /// - 前提: `connection_id` と `plugin_id` は流れが固定した接続の値で、`secrets` と `http` はその接続のもの。
     /// - エラー: 接続・秘密・通信の口の取り違えは送らず [`PluginError::IdpUnavailable`]。
     ///   通信の失敗と 5xx は `IdpUnavailable`、受けられない応答は `InvalidResponse`。
     pub async fn complete<H: OutboundHttp + ?Sized>(
         &self,
-        conn: &RegisteredConnection,
+        connection_id: &ConnectionId,
+        plugin_id: &PluginId,
         secrets: &ConnectionSecrets,
         http: &ConnectionOutbound<'_, H>,
     ) -> Result<MockCompletion, PluginError> {
-        let connection_id = conn.connection_id();
-        if conn.plugin_id() != &self.plugin_id
+        if plugin_id != &self.plugin_id
             || secrets.connection_id() != connection_id
             || http.connection_id() != connection_id
         {

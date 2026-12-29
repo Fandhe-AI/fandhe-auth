@@ -169,3 +169,30 @@
   `external_login` の 2 つの経路で 2 件ずつ）。保存の型の置き換え（`D-2026-12-29-1` の (3)(s)）で意図した削除。
 - `secret`・`db-tests`・`client`・`plugin-oidc`: 0 件。`put` の契約と契約ケースの追加は差分検査が数えないので、
   `CHANGELOG.md` に書いた。
+
+## 9. 追記（2026-12-29。#8201 の 4 本目。上の文は記録した時点のもので、書き換えない）
+
+検査なしで「登録済み」を表せた公開の型と口を削除した（`D-2026-12-29-1` の (3)(r)）。3 章・5 章・6 章・8 章の
+`RegisteredConnection`・`ConnectionLookup` の文は当てはまらない。
+
+公開の変更（破壊的）:
+
+- 削除: `external_login::RegisteredConnection`・`external_login::ConnectionLookup`、`ConnectionRegistry` の
+  `ConnectionLookup` の実装（`lookup`）。
+- `fandhe-auth-db-tests`: `PluginFlow::connection()` を `connection_id()`・`plugin_id()` に替えた（名前は仮称）。
+- `minimal-host`: `MockPlugin::begin`・`complete` の引数を ID に替えた。`third-party-host` の `HostFlow` も同じ。
+- crate の中にも残していない。開始は `ConnectionRegistry` を受け、検査済みの接続の値で `PinnedConnection` を作る。
+
+拒否の種類と順は変えていない。接続 ID の不一致（`LookupMismatch`）の確かめは `require_exact_id` に移して残した。
+登録簿の引きは完全一致なので、入口からはこの拒否を起こせない（Claude の案）。そのため次の試験の形が変わった。
+
+- 緩い引きの代替を入口に渡していた試験は、`require_exact_id` を直接呼ぶ形にした。
+- 不一致の経路で乱数と SHA-256 を使わないことと、Plugin の確かめより先に拒否することは、試験では確かめられない。
+- 呼び出しを外す変更は、動きの試験では分からず、`connection_registry_surface_scan.rs` の文字列の走査だけが見つける。
+
+`scripts/check-plugin-args.sh` は `ConnectionLookup` を残し、`ConnectionRegistry`・`ValidConnection` を足した
+（`PLG-20`。Claude の案）。`ValidConnection` は当該の接続 1 件でも Plugin の trait の引数にできなくなる。緩めるなら
+利用者の判断が要る。
+
+限界: 走査は文字列で、`use` の別名・マクロが作る項目・型の別名を返す関数は見えない（`ACPT-7`。人のレビューの
+代わりにならない）。開始と完了の入口は未公開のまま（#8216・#8217）。

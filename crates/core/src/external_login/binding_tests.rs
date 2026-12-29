@@ -7,10 +7,11 @@ use super::binding::{
     issue_browser_binding, verify_browser_binding,
 };
 use super::complete_error::CompleteRejectReason;
+use super::connection_registry::ConnectionRegistry;
 use super::state_tests::Seq;
 use super::{
-    BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId, ConnectionLookup,
-    FlowId, FlowPurpose, FlowState, PluginId, RegisteredConnection, begin_external_login,
+    BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose,
+    FlowState, begin_external_login,
 };
 use crate::ports::{Rng, RngError};
 use fandhe_auth_secret::SecretString;
@@ -95,19 +96,8 @@ impl Rng for Const {
     }
 }
 
-struct One(RegisteredConnection);
-
-impl ConnectionLookup for One {
-    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
-        (self.0.connection_id().as_str() == id.as_str()).then(|| self.0.clone())
-    }
-}
-
-fn registry() -> One {
-    One(RegisteredConnection::new(
-        ConnectionId::new("corp-idp").unwrap(),
-        PluginId::new("plugin-a").unwrap(),
-    ))
+fn registry() -> ConnectionRegistry {
+    super::plugin_check_tests::connections_of(&[("corp-idp", "plugin-a")])
 }
 
 fn start(binding: BrowserBinding, port: &MapPort) -> Result<FlowState, super::BeginError> {

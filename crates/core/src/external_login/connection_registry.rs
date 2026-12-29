@@ -1,7 +1,7 @@
 //! 検査済みの接続だけを受ける登録簿（仮称 `ConnectionRegistry`。`PLG-42`・`D-2026-11-21-9` の (4)(g)）。
 //!
 //! 役割: 接続の設定の検査に、1 件ずつでは見えない検査（接続 ID と戻り先の重複・登録の後に変えてはならない値の
-//! 変更）を合わせて通し、[`ConnectionLookup`] を満たす。
+//! 変更）を合わせて通す。開始と完了はこの登録簿から接続を引く。
 //! 契約:
 //! - 同じ接続 ID の 2 重登録と、戻り先の重複は、方式の違いをまたいで拒否する。戻り先を共有すると、どの接続の
 //!   応答かを戻り先から決められない（mix-up）。
@@ -13,12 +13,12 @@
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::ConnectionId;
 use super::connection_check::{ConnectionConfigError, ConnectionConfigErrorKind};
 use super::connection_validate::{
     ConnectionConfig, ValidConnection, check_connection_change, validate_connection,
 };
 use super::method_check::CheckId;
-use super::{ConnectionId, ConnectionLookup, RegisteredConnection};
 use crate::plugin_registry::PluginRegistry;
 
 /// 全件の読み込みの拒否（仮称）。落ちた位置と、項目名と種類だけを持つ。設定の値と接続 ID は持たない。
@@ -252,14 +252,5 @@ fn duplicate(item: CheckId) -> ConnectionConfigError {
     ConnectionConfigError {
         item,
         kind: ConnectionConfigErrorKind::Duplicate,
-    }
-}
-
-/// 返す [`RegisteredConnection`] は公開の `new` でも作れるので、検査済みの証拠にならない。検査済みの接続は
-/// [`ConnectionRegistry::connection`] で読む。
-impl ConnectionLookup for ConnectionRegistry {
-    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
-        self.connection(id)
-            .map(|c| RegisteredConnection::new(c.connection_id().clone(), c.plugin_id().clone()))
     }
 }

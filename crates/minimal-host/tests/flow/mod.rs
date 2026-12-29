@@ -15,9 +15,7 @@ use fandhe_auth_core::db_contract::{
     SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_core::external_assertion::{AssertionIssuer, ExternalSubject};
-use fandhe_auth_core::external_login::{
-    ConnectionId, PluginError, PluginId, ReauthRequirement, RegisteredConnection,
-};
+use fandhe_auth_core::external_login::{ConnectionId, PluginError, PluginId, ReauthRequirement};
 use fandhe_auth_core::host_authorizer::{
     ActorId, AdminAction, AuthorizeError, Decision, ResourceId, authorize_admin_action,
 };
@@ -301,16 +299,15 @@ fn plugin_step(host: &MinimalHost) -> Result<(), Stop> {
     let id = PluginId::new(PLUGIN).unwrap();
     let plugin = host.plugin(&id).ok_or(Stop::Plugin)?;
     let connection_id = ConnectionId::new(CONNECTION).unwrap();
-    let connection = RegisteredConnection::new(connection_id.clone(), id);
     plugin
-        .begin(&connection, ReauthRequirement::NotRequired)
+        .begin(&id, ReauthRequirement::NotRequired)
         .map_err(Stop::Begin)?;
     let secrets =
         run(host.ports().secrets().connection_secrets(&connection_id)).map_err(Stop::Secret)?;
     let allowlist = OutboundAllowlist::new(connection_id.clone(), [MockPlugin::TOKEN_URL]).unwrap();
     let outbound = ConnectionOutbound::new(&allowlist, host.ports().http());
     let completion =
-        run(plugin.complete(&connection, &secrets, &outbound)).map_err(Stop::Complete)?;
+        run(plugin.complete(&connection_id, &id, &secrets, &outbound)).map_err(Stop::Complete)?;
     if completion.identity_key().connection_id() != &connection_id {
         return Err(Stop::Plugin);
     }

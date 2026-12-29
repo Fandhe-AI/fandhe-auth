@@ -18,7 +18,7 @@
 | Plugin の完了の口 | `PluginVerifyPort` | `external_login/complete.rs` | crate 内 |
 | コード交換の口 | `CodeExchangePort` | `external_login/pkce_exchange.rs` | crate 内。完了の入口には未結線 |
 | 接続の登録 | `ConnectionRegistry`・`validate_connection`・`ValidConnection` | `external_login/connection_registry.rs`・`connection_validate.rs` | crate 内 |
-| 接続の引き当て | `ConnectionLookup`・`RegisteredConnection` の `new` | `external_login.rs` | 公開（検査を通らない値を作れる） |
+| 接続の引き当て | `ConnectionLookup`・`RegisteredConnection` の `new` | `external_login.rs` | 公開（検査を通らない値を作れる） （→ 2026-12-29: 2 つとも削除した） |
 | 保存と照合の口 | `StateKeyPort`・`FlowStateStore`・`BrowserBindingPort`・`ConnectionStatusLookup`・`CodeVerifierCipherPort`・`NonceDigestPort` | `external_login/` の各ファイル | crate 内 |
 | 期限 | `FlowTtl`・`FlowExpiry` | `external_login/flow_ttl.rs` | crate 内 |
 | 結果と印 | `VerifiedAuthorizationUrl`・`AcceptedLogin`・`EvidenceMatched`・`ConnectionActiveVerified` | `external_login/` の各ファイル | crate 内 |
@@ -50,7 +50,7 @@
 
 | 対象 | 変化 | 受け持ち |
 | --- | --- | --- |
-| `RegisteredConnection` の `new`・`ExternalRegistration` の `new` | 検査を通る形に置き換える（破壊的）。公開の `ConnectionLookup` も公開の入口では受けない（非公開にするか消すかは #8201。案） | #8201 |
+| `RegisteredConnection` の `new`・`ExternalRegistration` の `new` | 検査を通る形に置き換える（破壊的）。公開の `ConnectionLookup` も公開の入口では受けない（非公開にするか消すかは #8201。案） | #8201 （→ 2026-12-29: 済み。`ConnectionLookup` は消した） |
 | 接続の設定 | 許す `scope` の範囲が必須項目に増える | 登録は #8201、開始の拒否は #8216（答え 102） |
 | `plugin-oidc` の接続ごとの値の `new`（`ConnectionAlg`・`ConnectionIssuer`・`ConnectionClientId`・`ConnectionKeySource`・`ConnectionTokenClient` など） | 検査済みの接続から作る形にする（破壊的） | #8202 |
 | `OidcPlugin` | `new` が時計のずれの許容値と応答の大きさの上限を受ける。trait を実装する（破壊的） | #8216（答え 97・99） |
@@ -131,7 +131,7 @@ spec への記録は次の回で、この時点では未記録。向きの欄が
 | 条件 | 今 | 守り方と受け持ち |
 | --- | --- | --- |
 | 検査した設定（`ValidConfig`）を渡さないと開始できない | 期限は `FlowTtl` の `from_config` が `AuthConfig` を受けて作る（crate 内） | 開始の入口は `ValidConfig` だけを受ける。#8216 の受け入れ条件 |
-| 検査を通っていない接続から進めない | 開始と完了は `ConnectionRegistry` を受ける（中身は `ValidConnection` だけ）。公開の `ConnectionLookup`・`RegisteredConnection` は検査を通らない | #8201 が登録と読み直しに同じ検査を通し、#8216 の入口はその登録簿だけを受ける |
+| 検査を通っていない接続から進めない | 開始と完了は `ConnectionRegistry` を受ける（中身は `ValidConnection` だけ）。公開の `ConnectionLookup`・`RegisteredConnection` は検査を通らない | #8201 が登録と読み直しに同じ検査を通し、#8216 の入口はその登録簿だけを受ける （→ 2026-12-29: `ConnectionLookup`・`RegisteredConnection` は削除した） |
 | 完了で接続の確認を飛ばせない（`PLG-40`） | `ConnectionActiveVerified` は crate 内で、作れるのは確認の成功だけ | #8216 は完了の入口を公開せず、`CompleteInput` を crate の外で作れないようにする。#8217 は入口の中で確認を流し、公開の引数で省けないようにする |
 | 停止された人を通さない（`IDLK-11`） | 未実装 | 拒否（#2327・#2328）が入るまで、`complete_linked_login` の結果を crate の中でもセッションの確立につなげない。#8217 は、引き当てと確立の操作の両方で拒否を確かめてから公開し（`LIFE-51`）、本人なしでは外部の識別情報を返さない |
 | 登録した許可リストの外へ送れない（`HOST-8`・`PLG-20`） | `ConnectionOutbound` は公開で、任意の許可リストから作れる | 完了の入口と契約テスト用の関数は絞る前の口を 2 つ受け、本体が検査済みの接続の許可リストで両方を絞る。組込み先が作った絞り込みは受けない（#8216・#8217） |
@@ -183,3 +183,7 @@ AI の一次監査の 1 回目は、この記録の分が高 0・中 5・低 5�
 `from_stored`・読む口）。`ValidConnection` へ直接変える口は置いていない。SAML の行を保存の型で作るために
 `ConnectionConfig::saml`・`SamlConnectionConfig` を公開した（登録は拒否のまま）。`RegisteredConnection`・
 `ConnectionLookup` の撤去は残る。
+
+## 追記（2026-12-29・#8201 の 4 本目。上の文は記録した時点のもので、書き換えない）
+
+`RegisteredConnection` と `ConnectionLookup` を削除した。公開の変更と限界は `t743-connection-checks.md` の 9 章。

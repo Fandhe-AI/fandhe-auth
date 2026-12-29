@@ -1,7 +1,8 @@
 //! `ValidConnection`・`ConnectionRegistry` を外へ渡す公開の関数と trait の実装を固定する走査（`PLG-42`）。
 //!
 //! 検査を通さない作り方（公開の関数・`From`・`Default`・derive）を足すと落ちる。足すときは、検査を通ることを
-//! 確かめてから、下の一覧を直す。限界: `use` の別名、マクロが作る項目、型の別名を返す関数は見えない。
+//! 確かめてから、下の一覧を直す。あわせて、検査なしで「登録済み」を表していた型と口（`RegisteredConnection`・
+//! `ConnectionLookup`）が公開にも crate の中にも無いことと、固定した接続（`PinnedConnection`）を作る所と返す口を固定する。限界: `use` の別名、マクロが作る項目、型の別名を返す関数は見えない。
 //! 〔仮想〕の静的な走査で、人のレビュー（`TASK-83`）の代わりにならない。
 
 use std::fs;
@@ -96,7 +97,6 @@ fn plg42_only_the_checked_paths_hand_out_connections() {
             "fn connection",
             "fn load",
             "fn load_next",
-            "impl ConnectionLookup for ConnectionRegistry",
             "impl fmt::Debug for ConnectionRegistry",
             "impl fmt::Debug for ValidConnection",
         ]
@@ -115,4 +115,85 @@ fn plg42_the_scan_detects_unchecked_ways_to_make_them() {
     ] {
         assert_eq!(surface(added).len(), 1, "{added}");
     }
+}
+
+/// `src` の全ての `.rs`（試験を含む）の、コメントでない行。
+fn code_lines(dir: &Path, out: &mut Vec<String>) {
+    for entry in fs::read_dir(dir).expect("source directory") {
+        let path = entry.expect("entry").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if path.is_dir() {
+            code_lines(&path, out);
+        } else if name.ends_with(".rs") {
+            let source = fs::read_to_string(&path).expect("source");
+            let lines = source.lines().map(str::trim_start);
+            out.extend(lines.filter(|l| !l.starts_with("//")).map(str::to_owned));
+        }
+    }
+}
+
+const REMOVED: [&str; 2] = ["RegisteredConnection", "ConnectionLookup"];
+
+/// 外した型と口の名前、`PinnedConnection` を作る式、`PinnedConnection` を返す公開の関数。
+fn unchecked_ways(lines: &[String]) -> (Vec<&'static str>, usize, Vec<String>) {
+    let word = |line: &str, w: &str| {
+        line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|part| part == w)
+    };
+    let removed = REMOVED
+        .into_iter()
+        .filter(|name| lines.iter().any(|l| word(l, name)))
+        .collect();
+    let built = lines
+        .iter()
+        .filter(|l| l.contains("PinnedConnection {"))
+        .filter(|l| !l.contains("struct ") && !l.starts_with("impl") && !l.contains("->"))
+        .count();
+    let returned = lines
+        .iter()
+        .filter(|l| l.starts_with("pub ") && l.contains("fn "))
+        .filter(|l| {
+            l.split_once("->")
+                .is_some_and(|(_, output)| word(output, "PinnedConnection"))
+        })
+        .map(|l| l.trim_end_matches([' ', '{']).to_owned())
+        .collect();
+    (removed, built, returned)
+}
+
+#[test]
+fn plg42_no_unchecked_way_to_say_registered_remains() {
+    let mut lines = Vec::new();
+    code_lines(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut lines,
+    );
+    let (removed, built, mut returned) = unchecked_ways(&lines);
+    assert_eq!(removed, Vec::<&str>::new());
+    // `begin_external_login` の 1 か所だけが固定した接続を作る。
+    assert_eq!(built, 1);
+    // 接続 ID の重ねた確かめは登録簿の引きが完全一致なので、呼び出しを外しても動きの試験では分からない。
+    let check = "require_exact_id(found, request.connection_id())?;";
+    assert_eq!(lines.iter().filter(|l| l.as_str() == check).count(), 1);
+    returned.sort_unstable();
+    assert_eq!(
+        returned,
+        [
+            "pub fn pinned(&self) -> &PinnedConnection",
+            "pub fn pinned(&self) -> &PinnedConnection",
+        ]
+    );
+}
+
+// 陽性対照: 外した型を戻す形、固定した接続を別の所で作る形・返す公開の関数を足す形を拾う。
+#[test]
+fn plg42_the_scan_detects_the_removed_ways() {
+    let one = |line: &str| unchecked_ways(&[line.to_owned()]);
+    assert_eq!(one("pub struct RegisteredConnection {").0, [REMOVED[0]]);
+    assert_eq!(one("pub(crate) trait ConnectionLookup {").0, [REMOVED[1]]);
+    assert_eq!(one("let pinned = PinnedConnection {").1, 1);
+    assert_eq!(
+        one("pub fn unchecked(id: ConnectionId) -> PinnedConnection {").2,
+        ["pub fn unchecked(id: ConnectionId) -> PinnedConnection"]
+    );
 }
