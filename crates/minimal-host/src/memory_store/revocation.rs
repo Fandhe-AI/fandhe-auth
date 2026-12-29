@@ -9,10 +9,10 @@
 use std::collections::HashSet;
 
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, AgentRegistrationRevocation, ChangeKind, CredentialRevocation, NewRefresh,
-    PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
-    RefreshLineageRevocation, Rejection, SessionId, SessionOrigin, SessionOriginRevocation,
-    SessionRevocation, StoreError,
+    AgentRegistrationId, AgentRegistrationRevocation, AuthCodeClientId, ChangeKind,
+    CredentialRevocation, NewRefresh, PrincipalId, PrincipalRevocation,
+    PrincipalSessionsRevocation, Recorded, RefreshLineageRevocation, Rejection, SessionId,
+    SessionOrigin, SessionOriginRevocation, SessionRevocation, StoreError,
 };
 
 use super::auth_code::revoke_issued_of_sessions;
@@ -373,10 +373,11 @@ impl MemoryStore {
                 .get(&presented)
                 .map(|r| r.lineage)
                 .ok_or_else(|| rejected(Rejection::Expired))?;
+            // 発行先でないクライアントは、失効の印を付ける前に同じ拒否にする（OPRV-53）。
             let row = s
                 .lineages
                 .get_mut(&lineage)
-                .filter(|l| !l.revoked)
+                .filter(|l| !l.revoked && l.client == *change.client())
                 .ok_or_else(|| rejected(Rejection::Expired))?;
             row.revoked = true;
             record_jtis(s, &[lineage], change.at_ms());
@@ -414,12 +415,14 @@ impl MemoryStore {
         &self,
         registration: &AgentRegistrationId,
         first: &NewRefresh,
+        client: &AuthCodeClientId,
     ) -> Result<(), StoreError> {
         self.atomically(|s| {
             if !s.agents.contains_key(registration) {
                 return Err(StoreError::Unknown);
             }
-            add_lineage(s, LineageOwner::Agent(registration.clone()), first)
+            let owner = LineageOwner::Agent(registration.clone());
+            add_lineage(s, owner, client.clone(), first)
         })
     }
 }

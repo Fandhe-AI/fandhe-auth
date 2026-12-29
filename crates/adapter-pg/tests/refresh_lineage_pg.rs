@@ -3,6 +3,7 @@
 
 mod common;
 
+use common::client;
 use common::rand_secret;
 use fandhe_auth_adapter_pg::{
     PgRevocationStore, PgSessionStore, PgTokenStore, ReuseFault, install_revocation_schema,
@@ -32,6 +33,7 @@ fn refresh(jti: u8, plain: &str, exp: i64) -> NewRefresh {
 fn rotate(from: &str, jti: u8, to: &str, now: i64) -> Recorded<RefreshRotation> {
     let r = RefreshRotation::new(
         PresentedRefresh::new(SecretString::new(from.to_owned())).expect("presented"),
+        client(),
         refresh(jti, to, 1_000_000),
         now,
     )
@@ -41,7 +43,10 @@ fn rotate(from: &str, jti: u8, to: &str, now: i64) -> Recorded<RefreshRotation> 
 
 fn revoke(v: &str, at: i64) -> Recorded<RefreshLineageRevocation> {
     let p = PresentedRefresh::new(SecretString::new(v.to_owned())).expect("presented");
-    Recorded::new(RefreshLineageRevocation::new(p, at), ChangeKind::Revocation)
+    Recorded::new(
+        RefreshLineageRevocation::new(p, client(), at),
+        ChangeKind::Revocation,
+    )
 }
 
 async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
@@ -107,7 +112,7 @@ async fn lineage_revocation_is_atomic_idempotent_and_uniform() {
     let store = PgTokenStore::new(pool.clone());
     let (r0, r1, r2, unknown) = (rand_secret(), rand_secret(), rand_secret(), rand_secret());
     store
-        .seed_refresh(&refresh(1, &r0, 1_000_000))
+        .seed_refresh(&refresh(1, &r0, 1_000_000), &client())
         .await
         .expect("seed");
     assert_eq!(
@@ -119,7 +124,10 @@ async fn lineage_revocation_is_atomic_idempotent_and_uniform() {
 
     // 記録に Revocation が無ければ状態を変える前に Unknown。
     let p = PresentedRefresh::new(SecretString::new(r1.clone())).expect("presented");
-    let no_kind = Recorded::new(RefreshLineageRevocation::new(p, 20), ChangeKind::Issuance);
+    let no_kind = Recorded::new(
+        RefreshLineageRevocation::new(p, client(), 20),
+        ChangeKind::Issuance,
+    );
     assert_eq!(
         store.revoke_refresh_lineage(no_kind).await,
         Err(StoreError::Unknown)
@@ -191,7 +199,7 @@ async fn rotation_requires_a_valid_owner_session() {
     // 陽性の対照: 有効なセッションの系列は回転できる。
     let (s1, a0, a1) = (rand_secret(), rand_secret(), rand_secret());
     seed_standard(&sessions, &sid(&s1), exp).await;
-    rev.seed_session_lineage(&sid(&s1), &refresh(10, &a0, 1_000_000))
+    rev.seed_session_lineage(&sid(&s1), &refresh(10, &a0, 1_000_000), &client())
         .await
         .expect("lineage");
     assert_eq!(
@@ -202,7 +210,7 @@ async fn rotation_requires_a_valid_owner_session() {
     // 期限の境界: exp-1 は成立、exp と exp+1 は一様の拒否で行は変わらない。
     let (s2, b0, b1) = (rand_secret(), rand_secret(), rand_secret());
     seed_standard(&sessions, &sid(&s2), exp).await;
-    rev.seed_session_lineage(&sid(&s2), &refresh(20, &b0, 1_000_000))
+    rev.seed_session_lineage(&sid(&s2), &refresh(20, &b0, 1_000_000), &client())
         .await
         .expect("lineage");
     for now in [exp, exp + 1] {
@@ -219,7 +227,7 @@ async fn rotation_requires_a_valid_owner_session() {
     // セッションの失効（系列を失効させない口）の後の回転は拒否。行は変わらない。
     let (s3, c0, c1) = (rand_secret(), rand_secret(), rand_secret());
     seed_standard(&sessions, &sid(&s3), 10_000).await;
-    rev.seed_session_lineage(&sid(&s3), &refresh(30, &c0, 1_000_000))
+    rev.seed_session_lineage(&sid(&s3), &refresh(30, &c0, 1_000_000), &client())
         .await
         .expect("lineage");
     let rec = Recorded::new(SessionRevocation::new(sid(&s3), 60), ChangeKind::Revocation);
@@ -264,7 +272,7 @@ async fn rotation_requires_a_valid_owner_session() {
             None => {}
             Some(_) => panic!("unexpected scope in setup"),
         }
-        rev.seed_session_lineage(&sid(&s), &refresh(jti, &e0, 1_000_000))
+        rev.seed_session_lineage(&sid(&s), &refresh(jti, &e0, 1_000_000), &client())
             .await
             .expect("lineage");
         let before = (consumed().await, counts(&pool).await, tokens().await);
@@ -283,7 +291,7 @@ async fn rotation_requires_a_valid_owner_session() {
     // 持ち主の無い系列の回転は拒否（安全側）。
     let d0 = rand_secret();
     store
-        .seed_refresh(&refresh(40, &d0, 1_000_000))
+        .seed_refresh(&refresh(40, &d0, 1_000_000), &client())
         .await
         .expect("seed");
     sqlx::query("DELETE FROM refresh_lineage_owners WHERE lineage_id = (SELECT max(lineage_id) FROM refresh_lineages)")

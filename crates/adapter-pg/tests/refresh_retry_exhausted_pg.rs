@@ -10,6 +10,7 @@
 
 mod common;
 
+use common::client;
 use common::deadlock_absorb::AbsorbingPreFixStore;
 use common::{rand_secret, sha256};
 use fandhe_auth_adapter_pg::{RetryPolicy, install_token_schema};
@@ -101,8 +102,8 @@ async fn rotate(
     seq: u8,
 ) -> Result<RefreshRotationOutcome, StoreError> {
     let presented = PresentedRefresh::new(presented.clone()).expect("p");
-    let rotation =
-        RefreshRotation::new(presented, new_refresh(next, case, seq), NOW_MS).expect("rotation");
+    let rotation = RefreshRotation::new(presented, client(), new_refresh(next, case, seq), NOW_MS)
+        .expect("rotation");
     store
         .rotate_refresh(
             Recorded::new(rotation, ChangeKind::Issuance).with_kind(ChangeKind::Revocation),
@@ -175,7 +176,7 @@ async fn prepare(
     clear_plan(pool).await;
     let (presented, next) = (secret_value(), secret_value());
     store
-        .seed_refresh(&new_refresh(&presented, case, 0))
+        .seed_refresh(&new_refresh(&presented, case, 0), &client())
         .await
         .expect("seed");
     let winner = if point == Point::Revoke {

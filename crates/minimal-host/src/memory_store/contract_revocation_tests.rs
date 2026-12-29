@@ -22,6 +22,11 @@ use super::revocation::{AgentRow, RevocationInjection};
 use super::session::SessionRow;
 use super::{MemoryStore, State};
 
+/// 試験の系列の発行先。
+fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
+    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"host-client".to_vec()).unwrap()
+}
+
 impl revocation::OutboxNoticeSeed for MemoryStore {
     async fn seed_outbox_notice(
         &self,
@@ -192,7 +197,7 @@ impl principal_scope::PrincipalScopeSeed for MemoryStore {
                 owners.push(LineageOwner::Agent(fx.agent(who).clone()));
                 for (slot, owner) in owners.into_iter().enumerate() {
                     let first = fx.new_refresh(who, slot).ok_or(StoreError::Unknown)?;
-                    add_lineage(s, owner, &first)?;
+                    add_lineage(s, owner, client(), &first)?;
                 }
             }
             Ok(())

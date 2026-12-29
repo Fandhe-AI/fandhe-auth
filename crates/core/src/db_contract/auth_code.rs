@@ -69,6 +69,8 @@ impl fmt::Debug for AuthCodeGrantId {
 }
 
 /// 認可コードに結び付くクライアントの内部 ID（不透明なバイト列。仮称）。空は作れない。`Debug` は値を出さない（SECR-23）。
+///
+/// refresh の系列の発行先にも使う（[`RefreshRotation`](super::RefreshRotation)）。
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct AuthCodeClientId(Vec<u8>);
 
@@ -453,6 +455,8 @@ pub trait AuthCodeStore: Send + Sync {
     ///
     /// **破壊的変更**: 持ち主のセッションに通常のスコープを求める（#8059）。復旧のスコープと未保存のセッションの
     /// コードは交換できない。不一致の提示がコードを無効にするのは変わらない。
+    ///
+    /// 交換で始める系列の発行先は、保存済みのコードに結び付いたクライアントにする。提示の値から作らない（[`TokenStore`](super::TokenStore)）。
     ///
     /// **破壊的変更**: [`IssuedTokenSet`] は refresh を [`NewRefresh`](super::NewRefresh) で受け、交換は系列の開始と再提示での系列の失効を義務にする。
     ///

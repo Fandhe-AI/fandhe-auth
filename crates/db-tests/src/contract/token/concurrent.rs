@@ -10,7 +10,7 @@
 //! 4/8 の `check_revocation_records` は、試行の後の記録と系列の失効の整合だけを読み返しの件数で見る（AUDB-18・AUDB-19）。
 //! 変異 M11-1 の検知は adapter-pg の `refresh_concurrent_m11_1_pg`、デッドロック 0 件は `refresh_deadlock_free_pg`（6/8）。合格は `AUDB-19` の確定にも組込み先の合格にも数えない（ACPT-7）。
 
-use super::{Refresh, RefreshReuseReadBack, RefreshSeed, T, recorded};
+use super::{Refresh, RefreshReuseReadBack, RefreshSeed, T, client, recorded};
 use crate::contract::join_all;
 use fandhe_auth_core::db_contract::{RefreshJti, RefreshRotationOutcome, StoreError, TokenStore};
 use std::future::Future;
@@ -213,7 +213,7 @@ async fn present_once_inner<S: TokenStore + RefreshSeed>(
     let issued = first
         .issue(T + 10_000)
         .map_err(|_| format!("parallel {label} trial {trial}: build failed"))?;
-    if store.seed_refresh(&issued).await.is_err() {
+    if store.seed_refresh(&issued, &client()?).await.is_err() {
         return Err(format!("parallel {label} trial {trial}: seed failed"));
     }
     let mut futs: Vec<Outcome<'_>> = Vec::with_capacity(p.count());

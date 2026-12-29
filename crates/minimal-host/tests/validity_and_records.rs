@@ -76,7 +76,8 @@ fn audb_48_rotation_requires_a_valid_owner() {
     for (owner_end, revoked) in [(NOW, false), (NOW - 1, false), (FAR, true)] {
         let store = MemoryStore::new();
         let (first, next) = (plain(), plain());
-        run(store.seed_refresh_with_owner(&new_refresh(&first), owner_end, revoked)).unwrap();
+        run(store.seed_refresh_with_owner(&new_refresh(&first), &client(), owner_end, revoked))
+            .unwrap();
         assert_eq!(
             run(store.rotate_refresh(rotation(&first, &next, NOW))),
             rejected(Rejection::Expired)

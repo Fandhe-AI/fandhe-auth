@@ -273,7 +273,7 @@ fn audb_47_principal_revocation_ends_every_owner_of_that_principal_only() {
     let agent = AgentRegistrationId::new(vec![9]).unwrap();
     let (first, next) = (plain(), plain());
     run(store.seed_agent(&agent, &principal(1))).unwrap();
-    run(store.seed_agent_refresh(&agent, &new_refresh(&first))).unwrap();
+    run(store.seed_agent_refresh(&agent, &new_refresh(&first), &client())).unwrap();
     let sessions = || run(store.count_recovery_sessions(&principal(1), NOW)).unwrap();
     assert_eq!(sessions(), 1);
 
@@ -307,10 +307,10 @@ fn audb_47_the_kept_session_survives() {
 fn audb_48_lineage_revocation_refuses_the_next_rotation() {
     let store = MemoryStore::new();
     let (first, other) = (plain(), plain());
-    run(store.seed_refresh(&new_refresh(&first))).unwrap();
-    run(store.seed_refresh(&new_refresh(&other))).unwrap();
+    run(store.seed_refresh(&new_refresh(&first), &client())).unwrap();
+    run(store.seed_refresh(&new_refresh(&other), &client())).unwrap();
     let presented = PresentedRefresh::new(secret(&first)).unwrap();
-    let change = RefreshLineageRevocation::new(presented, NOW);
+    let change = RefreshLineageRevocation::new(presented, client(), NOW);
     run(store.revoke_refresh_lineage(Recorded::new(change, ChangeKind::Revocation))).unwrap();
     assert_eq!(
         run(store.rotate_refresh(rotation(&first, &plain(), NOW))),

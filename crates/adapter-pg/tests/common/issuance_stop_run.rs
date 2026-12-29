@@ -432,7 +432,7 @@ pub async fn run_route(signal: StopSignal, child_name: &str, route: Route) {
             let seed = rand_secret();
             prepare(&pool, route, &seed).await;
             sqlx::query(concat!(
-                "WITH l AS (INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id) ",
+                "WITH l AS (INSERT INTO refresh_lineages (client_id) VALUES ($5) RETURNING lineage_id) ",
                 "INSERT INTO auth_code_issued_tokens (code_sha256, refresh_sha256, access_jti, ",
                 "refresh_expires_at_ms, access_expires_at_ms, lineage_id) ",
                 "SELECT $1, $2, $3, $4, $4, l.lineage_id FROM l",
@@ -441,6 +441,7 @@ pub async fn run_route(signal: StopSignal, child_name: &str, route: Route) {
             .bind(sha256(&rand_secret()))
             .bind(sha256(&rand_secret())[..24].to_vec())
             .bind(EXPIRES_MS)
+            .bind(super::CLIENT_ID)
             .execute(&pool)
             .await
             .expect("bare insert");
@@ -462,7 +463,7 @@ pub async fn run_route(signal: StopSignal, child_name: &str, route: Route) {
             .await
             .expect("copy code");
             sqlx::query(concat!(
-                "WITH l AS (INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id) ",
+                "WITH l AS (INSERT INTO refresh_lineages (client_id) VALUES ($5) RETURNING lineage_id) ",
                 "INSERT INTO auth_code_issued_tokens (code_sha256, refresh_sha256, access_jti, ",
                 "refresh_expires_at_ms, access_expires_at_ms, lineage_id) ",
                 "SELECT $1, $2, $3, $4, $4, l.lineage_id FROM l",
@@ -471,6 +472,7 @@ pub async fn run_route(signal: StopSignal, child_name: &str, route: Route) {
             .bind(sha256(&rand_secret()))
             .bind(sha256(&rand_secret())[..24].to_vec())
             .bind(EXPIRES_MS)
+            .bind(super::CLIENT_ID)
             .execute(&mut *tx)
             .await
             .expect("extra issued");
@@ -495,8 +497,9 @@ pub async fn run_route(signal: StopSignal, child_name: &str, route: Route) {
 
             // 陰性対照: 記録を伴わない別のトランザクションの先頭の行は、同じトランザクションの記録を持たない。
             let lineage: i64 = sqlx::query_scalar(
-                "INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id",
+                "INSERT INTO refresh_lineages (client_id) VALUES ($1) RETURNING lineage_id",
             )
+            .bind(super::CLIENT_ID)
             .fetch_one(&pool)
             .await
             .expect("lineage");

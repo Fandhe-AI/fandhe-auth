@@ -1,7 +1,8 @@
 //! `client` の保存の口の契約ケースを流す入口と報告（TASK-325。OCL-56・AUDB-20・LIB-11。名前は仮称）。
 //!
-//! [`session_token_store`] は実際の保存先に流せる 26 件、[`session_token_store_interleaved`] は
-//! 割り込みの総当たり 3 件（poll の回数で進み方が決まる模擬専用）を流す。
+//! [`session_token_store`] は実際の保存先に流せる 29 件、[`session_token_store_interleaved`] は
+//! 割り込みの総当たり 3 件（poll の回数で進み方が決まる模擬専用）を流す。29 件のうち `overlap begin`・
+//! `overlap store`・`overlap release`（`D-2026-12-29-2` の (3)(f)）は、違う操作を別の口と同じ口で重ねる。
 //!
 //! 見ない範囲: 割り込みの総当たり（実際の保存先）、別のプロセス、2 つの口が状態を共有していないこと
 //! （型では防げない）、流した実装が本番と同じであること、失効の直後に値の欄を表にある別の値へ
@@ -13,14 +14,32 @@
 //! この照らし方は Claude の読み）。同時の開始と保存は、成立を返すのが多くて 1 件で、`Err` があれば
 //! 0 件も通し、後の記録で確かめる。同時の呼び出しは 2 つの口に分けるが、重なるかは保存先と進める
 //! 関数によるので、実際の保存先では重ならない回がありうる（その回は、口ごとの lock だけの実装も通る）。
+//!
+//! 重ねる 3 件は、元の口の操作を 1〜8 回の poll で止め、その間に別の口と同じ口の操作（開始・保存・
+//! 解放を 2 手まで、または失効か再ログインを 1 手）を流す。部品が止められるのは呼び出し側の進みだけで、
+//! 保存先の側で実際に重なったかは確かめられない。合格は、重なった回の根拠にならない。1 回の poll で
+//! 終わる口（同期の口を包んだ実装）では何も重ならない。poll の間で分かれない割れ（1 回の poll の中の
+//! 複数の依頼、別のスレッドへ投げた処理）も見えない。応答が別の場所から届く口では、応答の速さや混み具合で
+//! 重ならない回があり、同じ欠陥の実装が合格することがある。1 回の合格を、欠陥が無いことの根拠にしない。`Err` を返した呼び出しを含む組は、後で確定する
+//! こともあるので順の結果とは照らさず、番号の使い直し、同じ refresh を返した数（解放に渡した別々の印の
+//! 数 + 1 まで）、開始が返す refresh がありうる番号で、渡した世代や記録と食い違わないこと、失効した記録が戻らず値も
+//! 変わらないこと、世代が下がらないこと、記録の組が効きうる書き込みの組であることだけを見る。`Err` の
+//! 後に世代を確かめずに遅れて書く形と、呼び出しの途中で契約に反する状態を作り後の確かめより前に戻す形は
+//! 見ない。組込み先がコードで確かめる（#8240）。ログアウトは重ねない。重ねずに失効した記録とも比べるので、
+//! 失効が値を消すかどうかは毎回同じであることと、`Err` を返した口を続けて使えることを前提にする。
+//!
+//! 同期の lock を保ったまま譲り、別の呼び出しが poll の中でその lock を待つ口は、試験が止まる（始めた
+//! ケースの名前を標準エラーに出す）。待つ実装は、待った組ごとに応答の上限の 1/10 以上が掛かる。全ての
+//! 組で待つと最大 1,120 回になり、上限 5 秒なら 9 分を超えうる。1 回も止められなかった組の数は、
+//! 報告に出す（合否に使わない）。
 
 use std::fmt;
 use std::io::Write;
 use std::time::Duration;
 
 use crate::contract::session_token_store::{
-    Case, Cx, Drive, POLL_BOUND, SessionTokenStoreEnvironment, Task, UnconfirmedReason, Verdict,
-    interleaved_cases, poll_advance, run, store_cases,
+    Case, Cx, Drive, POLL_BOUND, SessionTokenStoreEnvironment, Task, UnconfirmedReason, Unpaused,
+    Verdict, interleaved_cases, poll_advance, run, store_cases,
 };
 
 /// 宣言できる（ケース名, 理由）の組。
@@ -44,7 +63,7 @@ const NOT_RUN: &[&str] = &[
 ///
 /// ```compile_fail
 /// use fandhe_auth_db_tests::suite::SessionTokenStoreReport;
-/// let r = SessionTokenStoreReport { implementation: "a", outcomes: Vec::new(), declared: Vec::new(), not_run: &[] };
+/// let r = SessionTokenStoreReport { implementation: "a", outcomes: Vec::new(), declared: Vec::new(), not_run: &[], unpaused: Vec::new() };
 /// ```
 ///
 /// 型の参照だけなら通る（上の失敗が欄の非公開によることの対照）。
@@ -60,6 +79,7 @@ pub struct SessionTokenStoreReport {
     outcomes: Vec<(&'static str, Verdict)>,
     declared: Vec<(&'static str, UnconfirmedReason)>,
     not_run: &'static [&'static str],
+    unpaused: Vec<Unpaused>,
 }
 
 impl SessionTokenStoreReport {
@@ -165,6 +185,12 @@ impl fmt::Display for SessionTokenStoreReport {
                 writeln!(f, "  declared but confirmed: {name}: {reason:?}")?;
             }
         }
+        for &Unpaused { case, never, total } in &self.unpaused {
+            writeln!(
+                f,
+                "  never paused (information only, not a verdict): {case}: {never} of {total}"
+            )?;
+        }
         for name in self.not_run {
             writeln!(f, "  not run by this entry: {name}")?;
         }
@@ -180,11 +206,13 @@ fn collect<E: SessionTokenStoreEnvironment>(
     declared: &[(&'static str, UnconfirmedReason)],
     not_run: &'static [&'static str],
 ) -> SessionTokenStoreReport {
+    let outcomes = run(cases, cx);
     SessionTokenStoreReport {
         implementation,
-        outcomes: run(cases, cx),
+        outcomes,
         declared: declared.to_vec(),
         not_run,
+        unpaused: cx.unpaused.take(),
     }
 }
 
@@ -202,24 +230,25 @@ pub(crate) fn empty_report() -> SessionTokenStoreReport {
         outcomes: Vec::new(),
         declared: Vec::new(),
         not_run: &[],
+        unpaused: Vec::new(),
     }
 }
 
-/// 26 件の報告を、表示せずに作る。
+/// 29 件の報告を、表示せずに作る。
 pub(crate) fn store_report<E: SessionTokenStoreEnvironment>(
     implementation: &'static str,
     environment: &E,
     advance: &dyn Fn(Task<'_>, Duration),
     response_limit: Duration,
     declared: &[(&'static str, UnconfirmedReason)],
+    announce: bool,
 ) -> SessionTokenStoreReport {
-    let cx = Cx {
-        env: environment,
-        drive: Drive {
-            advance,
-            limit: response_limit,
-        },
+    let drive = Drive {
+        advance,
+        limit: response_limit,
     };
+    let mut cx = Cx::new(environment, drive);
+    cx.announce = announce;
     collect(implementation, &store_cases(), &cx, declared, NOT_RUN)
 }
 
@@ -228,17 +257,15 @@ pub(crate) fn interleaved_report<E: SessionTokenStoreEnvironment>(
     implementation: &'static str,
     environment: &E,
 ) -> SessionTokenStoreReport {
-    let cx = Cx {
-        env: environment,
-        drive: Drive {
-            advance: &poll_advance,
-            limit: POLL_BOUND,
-        },
+    let drive = Drive {
+        advance: &poll_advance,
+        limit: POLL_BOUND,
     };
+    let cx = Cx::new(environment, drive);
     collect(implementation, &interleaved_cases(), &cx, &[], &[])
 }
 
-/// 26 件を流して報告を返す。引数は [`session_token_store`] と同じ。
+/// 29 件を流して報告を返す。引数は [`session_token_store`] と同じ。
 pub fn session_token_store_report<E: SessionTokenStoreEnvironment>(
     implementation: &'static str,
     environment: &E,
@@ -252,10 +279,11 @@ pub fn session_token_store_report<E: SessionTokenStoreEnvironment>(
         &advance,
         response_limit,
         declared,
+        true,
     ))
 }
 
-/// 組込み先の保存の口に契約ケース 26 件を流し、問題があれば試験を失敗させる。
+/// 組込み先の保存の口に契約ケース 29 件を流し、問題があれば試験を失敗させる。
 ///
 /// - `advance`: future を、完了するか渡した時間が過ぎるまで進める関数（例: ランタイムの
 ///   `block_on` と時間切れ）。
@@ -266,10 +294,10 @@ pub fn session_token_store_report<E: SessionTokenStoreEnvironment>(
 ///   `held mark`・`held store`・`held revoke`・`held mark over time` と、時間を進められない
 ///   `marks over time`・`held mark over time` だけ。
 ///
-/// 合格しても、2 者が同じ refresh を送りうる実装は残る。違う操作（保存と開始、解放と開始など）の
-/// 割り込みでだけ割れる形は、模擬専用の割り込みの総当たりでだけ見る
-/// （形の一覧は `docs/records/t325-store-obligations.md`）。同時の呼び出しが重ならない回は、
-/// 口ごとの lock だけの実装も通る。
+/// 合格しても、2 者が同じ refresh を送りうる実装は残る。違う操作（保存と開始、解放と開始など）を
+/// 重ねるのは `overlap` の 3 件だけで、重ならなかった回は何も確かめていない（限界はこの module の
+/// 説明と `docs/records/t325-store-overlap.md`）。同時の呼び出しが重ならない回は、口ごとの lock だけの
+/// 実装も通る。
 ///
 /// # Panics
 ///

@@ -7,7 +7,7 @@
 
 use super::session_validity::SessionOwnedRefreshSeed;
 use super::{
-    ATTEMPTS, Refresh, RefreshReuseEffects, RefreshReuseReadBack, T, rotate, runtime_secret,
+    ATTEMPTS, Refresh, RefreshReuseEffects, RefreshReuseReadBack, T, client, rotate, runtime_secret,
 };
 use crate::contract::auth_code::{
     AuthCodeIssuedReadBack, IssuedCounts, binding_for, recorded_issued, test_grant,
@@ -159,7 +159,7 @@ async fn seed_refresh<S: SessionOwnedRefreshSeed>(
     first: &Refresh,
 ) -> Result<(), String> {
     store
-        .seed_session_refresh(session, &first.issue(REFRESH_EXP)?)
+        .seed_session_refresh(session, &first.issue(REFRESH_EXP)?, &client()?)
         .await
         .map_err(|_| "setup: seed refresh failed".to_owned())
 }

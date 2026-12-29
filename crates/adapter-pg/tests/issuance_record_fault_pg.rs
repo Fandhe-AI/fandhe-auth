@@ -6,6 +6,7 @@
 
 mod common;
 
+use common::client;
 use common::issuance_same_tx::{
     auth_code_records_without_issue, auth_code_same_tx_triples, auth_code_unrecorded_issues,
     refresh_rows_and_issuance_records, refresh_tip_count, refresh_tip_same_tx_records,
@@ -164,7 +165,7 @@ async fn rotation_record_write_failure_cancels_issuance() {
         EXPIRES_MS,
     )
     .expect("first");
-    store.seed_refresh(&first).await.expect("seed");
+    store.seed_refresh(&first, &client()).await.expect("seed");
     let (mut failures, mut successes, mut n) = (0u32, 0u32, 0u32);
     for point in REFRESH_POINTS {
         for trial in 0..TRIALS {
@@ -179,7 +180,8 @@ async fn rotation_record_write_failure_cancels_issuance() {
                 .expect("next");
                 let presented =
                     PresentedRefresh::new(SecretString::new(cur.to_owned())).expect("p");
-                let rotation = RefreshRotation::new(presented, next, NOW_MS).expect("rotation");
+                let rotation =
+                    RefreshRotation::new(presented, client(), next, NOW_MS).expect("rotation");
                 Recorded::new(rotation, ChangeKind::Issuance).with_kind(ChangeKind::Revocation)
             };
             let before = refresh_rows_and_issuance_records(&pool).await;
@@ -329,7 +331,7 @@ async fn exchange_record_write_failure_cancels_issuance() {
     // 陰性対照: 記録を伴わない別のトランザクションで発行物だけを足すと、数えに出る。
     let (bare, _) = issue_code(&pool, n + 1).await;
     sqlx::query(concat!(
-        "WITH l AS (INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id) ",
+        "WITH l AS (INSERT INTO refresh_lineages (client_id) VALUES ($5) RETURNING lineage_id) ",
         "INSERT INTO auth_code_issued_tokens (code_sha256, refresh_sha256, access_jti, ",
         "refresh_expires_at_ms, access_expires_at_ms, lineage_id) ",
         "SELECT $1, $2, $3, $4, $4, l.lineage_id FROM l",
@@ -338,6 +340,7 @@ async fn exchange_record_write_failure_cancels_issuance() {
     .bind(sha256(&rand_secret()))
     .bind(id_bytes(24, 0xC5, 0))
     .bind(EXPIRES_MS)
+    .bind(common::CLIENT_ID)
     .execute(&pool)
     .await
     .expect("bare insert");

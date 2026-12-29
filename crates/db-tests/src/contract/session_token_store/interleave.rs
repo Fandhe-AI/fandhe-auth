@@ -14,6 +14,8 @@
 //! 開き、順の実行は口の割り当てを変え、割り込みは列を元の口と別の口の両方で流し、最後は両方の口から
 //! 記録を読む。
 
+mod overlap;
+
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
@@ -26,6 +28,8 @@ use super::cases::{NOT_MARKED, NOT_STORED};
 use super::harness::{Cx, ENVIRONMENT, OTHER, Outcome, Port, Records, SLOW, Seen, poll_up_to};
 use super::model::Model;
 use super::{EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment};
+
+pub(super) use overlap::{overlapping_begin, overlapping_release, overlapping_store};
 
 use KeySlot::First;
 
@@ -41,7 +45,7 @@ const POLL_LIMIT: usize = 1_000;
 const X_SLOT: usize = 5;
 const BROKE_THE_MODEL: &str = "a sequential call did not match the contract model";
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Op {
     Begin,
     Store,
@@ -161,6 +165,10 @@ struct RunObservations {
     numbers: Vec<SendMark>,
     reused: bool,
     released: Vec<(u64, SendMark)>,
+    /// 開始が返した refresh の番号と印。
+    currents: Vec<(Option<u64>, SendMark)>,
+    /// 解放に渡した世代と印（`Err` を含む）。
+    release_calls: Vec<(u64, SendMark)>,
     /// 順の実行でだけ持つ。
     model: Option<Model>,
     broke: bool,
@@ -189,14 +197,17 @@ impl RunObservations {
         slot: usize,
         raw: Raw,
     ) -> Res {
+        self.release_calls.extend(argument);
         match raw {
             Raw::Begin(Some(StoredRefresh::Current { refresh, mark })) => {
                 self.reused |= self.numbers.contains(&mark);
                 self.numbers.push(mark);
+                let number = port.values().number(&refresh);
+                self.currents.push((number, mark));
                 if let Call::Begin { observed } = call {
                     self.slots[slot] = Some((observed, mark));
                 }
-                Res::Current(port.values().number(&refresh))
+                Res::Current(number)
             }
             Raw::Begin(Some(StoredRefresh::Missing)) => Res::Missing,
             Raw::Begin(Some(StoredRefresh::Superseded)) => Res::Superseded,
@@ -249,6 +260,20 @@ impl RunObservations {
             Some(raw) => Ok(Ok(self.record(ports, port, call, argument, slot, raw?))),
             None => Ok(Err(Waiting { argument, fut })),
         }
+    }
+
+    /// 同じ refresh を返した数が、その refresh と一緒に返した印のうち解放に渡した別々の印の数 + 1 を
+    /// 超えた。同じ refresh がもう 1 回返るのは、印が解放されるか書き換えられた後だけで、書き換えは
+    /// refresh を替えるか記録を無効にするので、契約どおりの実装は超えない。
+    fn handed_out_twice(&self) -> bool {
+        self.currents.iter().any(|&(number, _)| {
+            let same = self.currents.iter().filter(|&&(n, _)| n == number);
+            let released = same
+                .clone()
+                .filter(|&&(_, mark)| self.release_calls.iter().any(|&(_, m)| m == mark))
+                .count();
+            same.count() > released + 1
+        })
     }
 
     /// 結果を取り込み、模型があれば照らす。記録は元の口から読み、呼んだ口の世代の読み取りも比べる。
@@ -339,6 +364,16 @@ struct History {
     /// 世代は始まりとの差。
     record: Seen,
     marked: bool,
+    /// 世代は進んだかだけを比べる。
+    coarse: bool,
+}
+
+impl History {
+    /// 世代は進んだかだけを残す。失効と再ログインが世代を何進めるかは決まっていない。
+    fn coarsen(&mut self) {
+        self.coarse = true;
+        self.record.generation = self.record.generation.min(1);
+    }
 }
 
 /// `First` の記録を読み、世代を始まりとの差にする。
@@ -380,6 +415,7 @@ fn observe<E: SessionTokenStoreEnvironment>(
         y,
         record,
         marked,
+        coarse: false,
     };
     Ok((history, !record.present || after == Res::Unresolved))
 }
@@ -443,7 +479,11 @@ fn matches_one_step<E: SessionTokenStoreEnvironment>(
                 })
             })
             .collect();
-        if in_one_step(&root.fresh()?, start, x, y, point, port, &placed)? == *history {
+        let mut got = in_one_step(&root.fresh()?, start, x, y, point, port, &placed)?;
+        if history.coarse {
+            got.coarsen();
+        }
+        if got == *history {
             return Ok(true);
         }
     }
@@ -637,12 +677,19 @@ impl RunObservations {
         op: Op,
         step: usize,
     ) -> Result<Call, &'static str> {
-        Ok(match op {
-            Op::Begin => Call::Begin {
-                observed: self.generation(store)?,
-            },
+        let observed = match op {
+            Op::Begin | Op::Store => self.generation(store)?,
+            Op::Release | Op::Revoke | Op::Login => 0,
+        };
+        Ok(self.call_at(op, step, observed))
+    }
+
+    /// `observed` を読み済みの世代として、Y の手順の呼び出しを作る。
+    fn call_at(&self, op: Op, step: usize, observed: u64) -> Call {
+        match op {
+            Op::Begin => Call::Begin { observed },
             Op::Store => Call::Store {
-                observed: self.generation(store)?,
+                observed,
                 number: 20 + step as u64,
             },
             Op::Release => Call::Release {
@@ -650,7 +697,7 @@ impl RunObservations {
             },
             Op::Revoke => Call::Revoke,
             Op::Login => Call::Login,
-        })
+        }
     }
 }
 

@@ -8,6 +8,7 @@
 
 mod common;
 
+use common::client;
 use std::fmt::Write as _;
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -168,6 +169,7 @@ fn redemption(sd: &str, g: usize) -> Option<Recorded<InvitationRedemption>> {
 fn rotation(sd: &str, g: usize) -> Option<Recorded<RefreshRotation>> {
     let rot = RefreshRotation::new(
         PresentedRefresh::new(dsecret(sd, "first", 0))?,
+        client(),
         new_refresh(sd, "next", g)?,
         NOW,
     )?;
@@ -245,7 +247,8 @@ async fn prepare(pool: &PgPool, target: ConsumeOnceTarget, sd: &str) -> Result<(
         ConsumeOnceTarget::Refresh => {
             let first = new_refresh(sd, "first", 0).ok_or("refresh")?;
             let store = PgTokenStore::new(pool.clone());
-            retry!(&scratch, "prepare", store.seed_refresh(&first))
+            let owner = client();
+            retry!(&scratch, "prepare", store.seed_refresh(&first, &owner))
                 .await
                 .map_err(fail)
         }
@@ -415,8 +418,12 @@ impl TokenStore for RefreshStore {
 }
 
 impl RefreshSeed for RefreshStore {
-    async fn seed_refresh(&self, first: &NewRefresh) -> Result<(), StoreError> {
-        self.inner.seed_refresh(first).await
+    async fn seed_refresh(
+        &self,
+        first: &NewRefresh,
+        client: &fandhe_auth_core::db_contract::AuthCodeClientId,
+    ) -> Result<(), StoreError> {
+        self.inner.seed_refresh(first, client).await
     }
 }
 

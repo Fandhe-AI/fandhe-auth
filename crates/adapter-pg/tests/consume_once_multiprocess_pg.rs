@@ -14,6 +14,7 @@
 
 mod common;
 
+use common::client;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{ChildStdin, Command, Stdio};
@@ -343,7 +344,7 @@ impl Ctx {
                     .map_err(fail)
             }
             ConsumeOnceTarget::Refresh => PgTokenStore::new(pool)
-                .seed_refresh(&new_refresh(sd, "first", 0).ok_or("refresh")?)
+                .seed_refresh(&new_refresh(sd, "first", 0).ok_or("refresh")?, &client())
                 .await
                 .map_err(fail),
         }
@@ -423,7 +424,7 @@ impl Ctx {
                 ) else {
                     return ConsumeAttempt::Failed;
                 };
-                let Some(rot) = RefreshRotation::new(from, next, NOW) else {
+                let Some(rot) = RefreshRotation::new(from, client(), next, NOW) else {
                     return ConsumeAttempt::Failed;
                 };
                 let rec =

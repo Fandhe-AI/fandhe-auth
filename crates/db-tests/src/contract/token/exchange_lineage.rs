@@ -4,8 +4,12 @@
 //! 失敗の理由は段の名前・注入点・試行の番号・件数だけで、値・jti を出さない（SECR-23〜27）。
 //! 表の名前と id は仮称で人の確認待ち。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
+use super::client_binding::{baseline, eff, others};
 use super::session_renewal::insert_session_row;
-use super::{Refresh, RefreshReuseEffects, RefreshReuseReadBack, T, rotate, runtime_secret};
+use super::{
+    Refresh, RefreshReuseEffects, RefreshReuseReadBack, T, grant_client, revoke_as, rotate_as,
+    runtime_secret,
+};
 use crate::contract::auth_code::injection::{AuthCodeInterruptedExchange, ExchangeInjection};
 use crate::contract::auth_code::{
     AuthCodeIssuedReadBack, binding_for, recorded_issued, test_grant,
@@ -23,6 +27,11 @@ use std::pin::Pin;
 
 /// このケース群の印。
 const TAG: u8 = 0xA1;
+/// 発行先の表の jti の印と試行回数。
+const TAG_CLIENT: u8 = 0x26;
+const CLIENT_ATTEMPTS: u32 = 10;
+/// 発行先の表のコードのクライアントの種。大小の違う値を作れる英字にする。
+const LETTER_CLIENT: u8 = b'a';
 /// ケースごと・注入点ごとの試行回数。
 const ATTEMPTS: u32 = 100;
 // 時刻は試験の値で、要件の値ではない（AUDB-16）。
@@ -85,6 +94,91 @@ where
     ]
 }
 
+/// 交換で始まる系列の発行先の表（OPRV-53。TASK-286）。発行先はコードに結び付いたクライアントで、他は回転も失効もできない。
+pub fn client_binding_exchange_cases<S>() -> Vec<Case<S>>
+where
+    S: SessionStore
+        + SessionValueHashSource
+        + TokenStore
+        + AuthCodeStore
+        + AuthCodeIssuedReadBack
+        + RefreshReuseReadBack,
+{
+    vec![Case {
+        id: "OPRV-53/client-binding/exchange",
+        run: code_client_only::<S>,
+    }]
+}
+
+/// 交換で始まる系列は、コードに結び付いたクライアントだけが回転・失効できる。
+fn code_client_only<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore
+        + SessionValueHashSource
+        + TokenStore
+        + AuthCodeStore
+        + AuthCodeIssuedReadBack
+        + RefreshReuseReadBack,
+{
+    Box::pin(async move {
+        let base = baseline(store, TAG_CLIENT).await?;
+        for n in 0..CLIENT_ATTEMPTS {
+            let ctx = |what: &str| format!("attempt {n}: {what}");
+            let rf = |role| Refresh::numbered(TAG_CLIENT, role, n);
+            let (r0, r1, x, y) = (rf(0), rf(1), rf(2), rf(3));
+            let session = open(store, 0x70, n).await?;
+            let code = issue_to(store, &session, 0x70, LETTER_CLIENT, n).await?;
+            exchanged(store, &code, &r0, &ctx("setup")).await?;
+            expect_issued(store, &code, (1, 1, 1), &ctx("setup")).await?;
+            let own = code.new.grant().client().clone();
+            for other in others(own.as_bytes())? {
+                if rotate_as(store, &other, &r0, &x, TOKEN_EXP, T + 1)?.await != Err(base) {
+                    return Err(ctx("other client rotated the exchanged lineage"));
+                }
+                let got = revoke_as(store, &other, &r0, ChangeKind::Revocation, T + 1)?;
+                if got.await != Err(base) {
+                    return Err(ctx("other client revoked the exchanged lineage"));
+                }
+            }
+            super::expect_effects(store, &ctx("other issued"), &[&x], T + 2, eff(0, 0, 0)).await?;
+            super::expect_effects(store, &ctx("after other"), &[&r0], T + 2, eff(1, 1, 0)).await?;
+            expect_issued(store, &code, (1, 1, 1), &ctx("after other")).await?;
+            if rotate_as(store, &own, &r0, &r1, TOKEN_EXP, T + 2)?.await
+                != Ok(RefreshRotationOutcome::Rotated)
+            {
+                return Err(ctx("code client could not rotate"));
+            }
+            let other = others(own.as_bytes())?
+                .into_iter()
+                .next()
+                .ok_or("client id")?;
+            if rotate_as(store, &other, &r0, &y, TOKEN_EXP, T + 3)?.await != Err(base) {
+                return Err(ctx("other replay was not the uniform rejection"));
+            }
+            super::expect_effects(
+                store,
+                &ctx("after replay"),
+                &[&r0, &r1],
+                T + 3,
+                eff(2, 1, 0),
+            )
+            .await?;
+            if revoke_as(store, &own, &r1, ChangeKind::Revocation, T + 4)?.await != Ok(()) {
+                return Err(ctx("code client could not revoke"));
+            }
+            super::expect_effects(
+                store,
+                &ctx("after revoke"),
+                &[&r0, &r1],
+                T + 5,
+                eff(2, 0, 2),
+            )
+            .await?;
+        }
+        Ok(())
+    })
+}
+
 /// 通常のスコープのセッションを 1 件置く（回転の条件。LIFE-29）。
 async fn open<S>(store: &S, role: u8, n: u32) -> Result<SessionId, String>
 where
@@ -106,6 +200,21 @@ fn grant(role: u8, client: u8, n: u32) -> Result<AuthCodeGrant, String> {
     test_grant(id, client).ok_or_else(|| "grant".to_owned())
 }
 
+/// 交換で始めた系列の回転。提示するクライアントはコードに結び付いたもの（[`grant`] の番号 1）。
+fn rotate<'a, S: TokenStore>(
+    store: &'a S,
+    from: &Refresh,
+    to: &Refresh,
+    to_expires_at_ms: i64,
+    now_ms: i64,
+) -> Result<
+    impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send + use<'a, S>,
+    String,
+> {
+    let owner = grant_client(1)?;
+    rotate_as(store, &owner, from, to, to_expires_at_ms, now_ms)
+}
+
 /// 発行済みのコードと、正しい提示の組。
 struct Code {
     new: NewAuthCode,
@@ -118,8 +227,19 @@ async fn issue<S: AuthCodeStore>(
     role: u8,
     n: u32,
 ) -> Result<Code, String> {
+    issue_to(store, session, role, 1, n).await
+}
+
+/// [`issue`] と同じで、コードのクライアントの種を指定する。
+async fn issue_to<S: AuthCodeStore>(
+    store: &S,
+    session: &SessionId,
+    role: u8,
+    client: u8,
+    n: u32,
+) -> Result<Code, String> {
     let value = AuthCodeValue::new(runtime_secret(TAG, role, n)).ok_or("code")?;
-    let grant = grant(role, 1, n)?;
+    let grant = grant(role, client, n)?;
     let binding = binding_for(&grant);
     let new = NewAuthCode::new(value, grant, session.clone(), CODE_EXP);
     store

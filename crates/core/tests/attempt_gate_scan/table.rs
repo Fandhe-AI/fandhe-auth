@@ -42,7 +42,7 @@ const CONTRACT: &str = "契約テストの部品（試験の準備・読み戻�
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 205] = [
+pub const TABLE: [(&str, &str, &str, Kind, &str); 207] = [
     ("core/src/invitation.rs", "VerifiedInvitation", "invitation", Kind::Accessor, VERIFIED),
     ("core/src/db_contract/invitation.rs", "InvitationStore", "find_invitation", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
@@ -143,7 +143,9 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 205] = [
     ("core/src/db_contract/recovery_flow.rs", "RecoveryStart", "session", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/token.rs", "PresentedRefresh", "secret", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/token.rs", "RefreshLineageRevocation", "at_ms", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/token.rs", "RefreshLineageRevocation", "client", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/token.rs", "RefreshLineageRevocation", "presented", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/token.rs", "RefreshRotation", "client", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/token.rs", "RefreshRotation", "next", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/token.rs", "RefreshRotation", "now_ms", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/token.rs", "RefreshRotation", "presented", Kind::Accessor, ACCESSOR),

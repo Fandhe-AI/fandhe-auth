@@ -6,6 +6,7 @@
 
 mod common;
 
+use common::client;
 use common::issuance_same_tx::{
     auth_code_records_without_issue, auth_code_same_tx_triples, auth_code_unrecorded_issues,
     refresh_rows_and_issuance_records, refresh_tip_count, refresh_tip_same_tx_records,
@@ -138,7 +139,7 @@ async fn exchange_writes_tokens_and_record_in_one_transaction() {
     // 陰性対照: 記録を伴わない別のトランザクションで発行物だけを足すと、数えに出る。
     let (value, _, _) = issue_code(&pool, TRIALS).await;
     sqlx::query(concat!(
-        "WITH l AS (INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id) ",
+        "WITH l AS (INSERT INTO refresh_lineages (client_id) VALUES ($5) RETURNING lineage_id) ",
         "INSERT INTO auth_code_issued_tokens (code_sha256, refresh_sha256, access_jti, ",
         "refresh_expires_at_ms, access_expires_at_ms, lineage_id) ",
         "SELECT $1, $2, $3, $4, $4, l.lineage_id FROM l",
@@ -147,6 +148,7 @@ async fn exchange_writes_tokens_and_record_in_one_transaction() {
     .bind(sha256(&rand_secret()))
     .bind(id_bytes(24, 0xE3, 0))
     .bind(EXPIRES_MS)
+    .bind(common::CLIENT_ID)
     .execute(&pool)
     .await
     .expect("bare insert");
@@ -171,7 +173,7 @@ async fn rotation_writes_refresh_and_record_in_one_transaction() {
         EXPIRES_MS,
     )
     .expect("first");
-    store.seed_refresh(&first).await.expect("seed");
+    store.seed_refresh(&first, &client()).await.expect("seed");
     for n in 1..=TRIALS {
         let next_value = rand_secret();
         let next = NewRefresh::new(
@@ -181,7 +183,7 @@ async fn rotation_writes_refresh_and_record_in_one_transaction() {
         )
         .expect("next");
         let presented = PresentedRefresh::new(SecretString::new(current.clone())).expect("p");
-        let rotation = RefreshRotation::new(presented, next, NOW_MS).expect("rotation");
+        let rotation = RefreshRotation::new(presented, client(), next, NOW_MS).expect("rotation");
         let recorded =
             Recorded::new(rotation, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
         let out = store.rotate_refresh(recorded).await;
@@ -195,11 +197,13 @@ async fn rotation_writes_refresh_and_record_in_one_transaction() {
     assert_eq!((rows - 1, recs), (i64::from(TRIALS), i64::from(TRIALS)));
 
     // 陰性対照: 記録を伴わない別のトランザクションの先頭の行は、同じトランザクションの記録を持たない。
-    let lineage: i64 =
-        sqlx::query_scalar("INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id")
-            .fetch_one(&pool)
-            .await
-            .expect("lineage");
+    let lineage: i64 = sqlx::query_scalar(
+        "INSERT INTO refresh_lineages (client_id) VALUES ($1) RETURNING lineage_id",
+    )
+    .bind(common::CLIENT_ID)
+    .fetch_one(&pool)
+    .await
+    .expect("lineage");
     sqlx::query(
         "INSERT INTO refresh_tokens (refresh_sha256, jti, lineage_id, expires_at_ms) VALUES ($1, $2, $3, $4)",
     )

@@ -15,7 +15,7 @@ use super::{
 use crate::contract::auth_code::recorded_issued;
 use crate::contract::invitation::InvitationContactSeed;
 use crate::contract::session::SessionExpirySeed;
-use crate::contract::token::RefreshSeed;
+use crate::contract::token::{RefreshSeed, client};
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind, Contact,
     CredentialId, DeviceRequestId, DeviceRequestStore, InvitationRedemption, InvitationStore,
@@ -337,6 +337,7 @@ fn rotation(
 ) -> Option<Recorded<RefreshRotation>> {
     let rotation = RefreshRotation::new(
         presented(n, 0)?,
+        client().ok()?,
         new_refresh(n, next_role, next_exp)?,
         now_ms,
     )?;
@@ -352,7 +353,10 @@ fn refresh_one<'s, S: TokenStore + RefreshSeed>(
         let Some(first_value) = new_refresh(n, 0, p.expires_at_ms) else {
             return ExpiryVerdict::Other;
         };
-        if store.seed_refresh(&first_value).await.is_err() {
+        let Ok(owner) = client() else {
+            return ExpiryVerdict::Other;
+        };
+        if store.seed_refresh(&first_value, &owner).await.is_err() {
             return ExpiryVerdict::Other;
         }
         let (Some(a), Some(b)) = (

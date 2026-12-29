@@ -313,7 +313,7 @@ fn get_scope(r: &mut R) -> Option<AuthCodeScope> {
     AuthCodeScope::new(r.list(R::text)?)
 }
 
-fn get_client(r: &mut R) -> Option<AuthCodeClientId> {
+pub fn get_client(r: &mut R) -> Option<AuthCodeClientId> {
     AuthCodeClientId::new(r.bytes()?)
 }
 
@@ -404,13 +404,16 @@ pub fn get_refresh(r: &mut R) -> Option<NewRefresh> {
 }
 
 pub fn put_rotation(w: W, c: &RefreshRotation) -> W {
-    let w = w.text(c.presented().secret().expose());
+    let w = w
+        .text(c.presented().secret().expose())
+        .bytes(c.client().as_bytes());
     put_refresh(w, c.next()).num(c.now_ms())
 }
 
 pub fn get_rotation(r: &mut R) -> Option<RefreshRotation> {
     RefreshRotation::new(
         PresentedRefresh::new(r.secret()?)?,
+        get_client(r)?,
         get_refresh(r)?,
         r.num()?,
     )

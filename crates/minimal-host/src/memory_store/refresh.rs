@@ -5,8 +5,8 @@
 use std::collections::HashSet;
 
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, ChangeKind, NewRefresh, Recorded, RefreshJti, RefreshRotation,
-    RefreshRotationOutcome, Rejection, SessionScope, StoreError,
+    AgentRegistrationId, AuthCodeClientId, ChangeKind, NewRefresh, Recorded, RefreshJti,
+    RefreshRotation, RefreshRotationOutcome, Rejection, SessionScope, StoreError,
 };
 
 use super::digest::{Digest, sha256};
@@ -26,6 +26,8 @@ pub(super) enum LineageOwner {
 #[derive(Clone)]
 pub(super) struct LineageRow {
     pub(super) owner: LineageOwner,
+    /// 発行先のクライアント。系列の作成後は変えない。
+    pub(super) client: AuthCodeClientId,
     pub(super) revoked: bool,
 }
 
@@ -155,15 +157,17 @@ fn taken(state: &State, key: &Digest, jti: &RefreshJti) -> bool {
 pub(super) fn add_lineage(
     state: &mut State,
     owner: LineageOwner,
+    client: AuthCodeClientId,
     first: &NewRefresh,
 ) -> Result<(), StoreError> {
-    start_lineage(state, owner, first).map(drop)
+    start_lineage(state, owner, client, first).map(drop)
 }
 
 /// [`add_lineage`] と同じで、始めた系列の番号を返す。
 pub(super) fn start_lineage(
     state: &mut State,
     owner: LineageOwner,
+    client: AuthCodeClientId,
     first: &NewRefresh,
 ) -> Result<u64, StoreError> {
     let key = sha256(first.secret());
@@ -174,6 +178,7 @@ pub(super) fn start_lineage(
     let lineage = u64::try_from(state.lineages.len()).map_err(|_| StoreError::Unknown)?;
     let row = LineageRow {
         owner,
+        client,
         revoked: false,
     };
     state.lineages.insert(lineage, row);
@@ -205,12 +210,17 @@ impl MemoryStore {
                 .get(&presented)
                 .ok_or_else(|| rejected(Rejection::Expired))?;
             let lineage = row.lineage;
+            let family = s.lineages.get(&lineage).ok_or(StoreError::Unknown)?;
+            // 発行先でないクライアントは拒否して何も変えない（OPRV-53）。消費済みの判定より先に置くのは
+            // 根拠: AUDB-18・D-2026-12-29-2 の (3)(d)。
+            if family.client != *change.client() {
+                return Err(rejected(Rejection::Expired));
+            }
             // 消費済みの提示は、持ち主や期限によらず再利用（AUDB-18）。
             if row.consumed {
                 end_reused(s, lineage, now_ms, stop)?;
                 return Ok(RefreshRotationOutcome::ReuseDetected);
             }
-            let family = s.lineages.get(&lineage).ok_or(StoreError::Unknown)?;
             let owner_valid = match &family.owner {
                 LineageOwner::Session(key) => {
                     s.sessions.get(key).is_some_and(|x| x.serves_tokens(now_ms))
@@ -252,8 +262,12 @@ impl MemoryStore {
     ///
     /// # Errors
     /// 同じ値か jti があれば `AlreadyRegistered`。
-    pub async fn seed_refresh(&self, first: &NewRefresh) -> Result<(), StoreError> {
-        self.put_refresh(first, i64::MAX, false)
+    pub async fn seed_refresh(
+        &self,
+        first: &NewRefresh,
+        client: &AuthCodeClientId,
+    ) -> Result<(), StoreError> {
+        self.put_refresh(first, client, i64::MAX, false)
     }
 
     /// 試験の準備専用: 持ち主のセッションの期限と失効を指定して置く（契約の操作ではない）。
@@ -263,15 +277,17 @@ impl MemoryStore {
     pub async fn seed_refresh_with_owner(
         &self,
         first: &NewRefresh,
+        client: &AuthCodeClientId,
         owner_expires_at_ms: i64,
         owner_revoked: bool,
     ) -> Result<(), StoreError> {
-        self.put_refresh(first, owner_expires_at_ms, owner_revoked)
+        self.put_refresh(first, client, owner_expires_at_ms, owner_revoked)
     }
 
     fn put_refresh(
         &self,
         first: &NewRefresh,
+        client: &AuthCodeClientId,
         owner_expires_at_ms: i64,
         owner_revoked: bool,
     ) -> Result<(), StoreError> {
@@ -289,7 +305,7 @@ impl MemoryStore {
                 owner.end(0);
             }
             s.sessions.insert(key, owner);
-            add_lineage(s, LineageOwner::Session(key), first)
+            add_lineage(s, LineageOwner::Session(key), client.clone(), first)
         })
     }
 

@@ -3,6 +3,7 @@
 //! 契約ケースは戻り値だけを見る。行数の確認はここだけが持つ。
 
 mod common;
+use common::client;
 use common::rand_secret;
 
 use fandhe_auth_adapter_pg::{
@@ -410,7 +411,9 @@ impl SessionLineageSeed for Store {
             let jti = RefreshJti::new(rand_secret().into_bytes()).ok_or(StoreError::Unknown)?;
             let first = NewRefresh::new(jti, SecretString::new(rand_secret()), 1_000_000_000)
                 .ok_or(StoreError::Unknown)?;
-            owners.seed_session_lineage(&session, &first).await
+            owners
+                .seed_session_lineage(&session, &first, &client())
+                .await
         }
     }
 

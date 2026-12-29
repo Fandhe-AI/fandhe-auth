@@ -313,7 +313,9 @@ impl TokenStore for Remote {
         revocation: Recorded<RefreshLineageRevocation>,
     ) -> Result<(), StoreError> {
         let w = codec::put_recorded(W::new("token.revoke"), revocation, |w, c| {
-            w.text(c.presented().secret().expose()).num(c.at_ms())
+            w.text(c.presented().secret().expose())
+                .bytes(c.client().as_bytes())
+                .num(c.at_ms())
         });
         self.unit(w)
     }
@@ -547,8 +549,13 @@ impl Prep for Remote {
         self.call(w, counts)
     }
 
-    async fn seed_first_refresh(&self, first: &NewRefresh) -> Result<(), StoreError> {
-        self.unit(codec::put_refresh(W::new("prep.seed_refresh"), first))
+    async fn seed_first_refresh(
+        &self,
+        first: &NewRefresh,
+        client: &AuthCodeClientId,
+    ) -> Result<(), StoreError> {
+        let w = codec::put_refresh(W::new("prep.seed_refresh"), first);
+        self.unit(w.bytes(client.as_bytes()))
     }
 
     async fn refresh_counts(&self, jtis: &[RefreshJti], now_ms: i64) -> Result<Counts, StoreError> {
