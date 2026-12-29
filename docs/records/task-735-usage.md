@@ -45,7 +45,7 @@
 - `IdentityLinkStore::find_linked_principal` の義務: 読み取りだけで行を変えない。本人の状態で絞らない。成否不明は `StoreError::Unknown`。
 - 「状態で絞らない」は Claude の案で、人の確認待ち。この口を直接呼ぶ側は、停止・無効な本人の拒否を自分で先に入れる。
 - 流す契約ケース: `fandhe_auth_db_tests::contract::identity_link` の表。状態で絞らないことは `unlink::unlink_cases` の
-  `IDLK-11/find-inactive-principal-linked` が見る。完全一致のケースは大文字小文字の違いだけを見る（残りは #8227）。
+  `IDLK-11/find-inactive-principal-linked` が見る。完全一致のケースは大文字小文字の違いだけを見る（残りは #8227）。 → 2026-12-29: 見る形を足した（11 章）。PostgreSQL での確認は #8247
   2026-12-29 追記（#8227）: 前後の空白と Unicode の表記も見るようになった（11 章）。
 
 ### 4.2 組込み先
