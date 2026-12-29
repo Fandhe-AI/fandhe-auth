@@ -16,7 +16,8 @@
 //! 同時に流すケースは、`put` と `list` の `Retryable` を上限つきでやり直す。同じ内容が混じる組は `put` の `Ok` と「登録済み」を
 //! 受け、全部違う内容の組は `Ok` だけを受ける。
 //! 値の違いは、大文字小文字だけ・末尾の空白だけ・長い値の末尾だけ・並びの順だけの組も流す。登録の検査を通らない値に
-//! なる欄には当てない（`replace-field` の欄の一覧の形を参照）。
+//! なる欄には当てない（`replace-field` の欄の一覧の形を参照）。長い接続 ID と長い Plugin の ID は、長さの上限が未決
+//! （#8247）なので、何も変えずに拒否する保存先を落とさない。
 //! 0 件の表や偽の実装の合格を充足の根拠にしない（AUDB-6）。
 
 use super::{StoreFuture, join_all, save_retrying_up_to, yield_once};
@@ -333,7 +334,7 @@ fn reput_idempotent<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
 }
 
 /// AUDB-83 (3): 同じ ID・同じ内容の `put` を 64 本同時に出し、100 回繰り返す。保存はちょうど 1 件。
-/// 各結果は `Ok` か「登録済み」だけで、`Ok` は 1 件以上。
+/// 各結果は `Ok` か「登録済み」だけで、`Ok` は 1 件以上。`Retryable` は上限までやり直した後の結果で見る。
 fn concurrent_put<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         for attempt in 0..ATTEMPTS {
@@ -1137,6 +1138,35 @@ fn varied(
     Ok(ExternalRegistration::from_stored(config))
 }
 
+/// 長い ID（接続 ID・Plugin の ID）の `put`。受け付けたら `true`。
+///
+/// ID の長さに上限を置くかは未決（#8247）なので、`may_refuse` のときは `Retryable` 以外の誤りで拒否してよい。そのときは
+/// 一覧が直前と変わらないことを確かめて `false` を返す。`Ok` を返した内容は、呼び出し側が完全一致で確かめる。
+async fn put_or_refuse<S: ExternalStore>(
+    store: &S,
+    registration: &ExternalRegistration,
+    may_refuse: bool,
+    ctx: &str,
+) -> Result<bool, String> {
+    let before = store
+        .list_connection_registrations()
+        .await
+        .map_err(|_| format!("{ctx}: list failed"))?;
+    match store.put_connection_registration(registration).await {
+        Ok(()) => Ok(true),
+        Err(StoreError::Retryable) => Err(format!("{ctx}: put failed")),
+        Err(_) if may_refuse => {
+            let after = store
+                .list_connection_registrations()
+                .await
+                .map_err(|_| format!("{ctx}: list failed"))?;
+            check_same_set(&after, &before, &format!("{ctx}: refused put"))?;
+            Ok(false)
+        }
+        Err(_) => Err(format!("{ctx}: put failed")),
+    }
+}
+
 /// 同じ ID で 1 欄だけが違う内容の `put` も、全体を置き換える。続けて元の内容へ戻す `put` も置き換える
 /// （`D-2026-12-29-2` の (3)(c)。一部の欄だけの比較や、前に見た内容の除去で捨てない）。
 fn replace_field<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
@@ -1149,12 +1179,24 @@ fn replace_field<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
                 let id = format!("audb83-f7-{n}");
                 let old = varied(&id, method, field, from)?;
                 let new = varied(&id, method, field, to)?;
+                // 長い Plugin の ID だけは拒否してよい。最初を受け付けたら、同じ長さの後の 2 回も受け付ける。
+                let long_plugin = field == "plugin_id" && from == Pick::LongA;
+                let mut refused = false;
                 for (step, next) in [("first", &old), ("change", &new), ("revert", &old)] {
-                    store
-                        .put_connection_registration(next)
-                        .await
-                        .map_err(|_| format!("{ctx}: {step} put failed"))?;
-                    expect_single(store, next, n + 1, &format!("{ctx}: {step}")).await?;
+                    let at = format!("{ctx}: {step}");
+                    if long_plugin {
+                        let may_refuse = step == "first" || refused;
+                        if !put_or_refuse(store, next, may_refuse, &at).await? {
+                            refused = true;
+                            continue;
+                        }
+                    } else {
+                        store
+                            .put_connection_registration(next)
+                            .await
+                            .map_err(|_| format!("{ctx}: {step} put failed"))?;
+                    }
+                    expect_single(store, next, n + 1, &at).await?;
                 }
                 // 長い値を残すと、以後の `list` が毎回その全部を運んで試験が遅くなるので、短い値へ置き換えて残す。
                 if from == Pick::LongA {
@@ -1178,6 +1220,9 @@ fn replace_field<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
     })
 }
 
+/// これより長い接続 ID は、長さの上限が未決（#8247）なので、書かずに拒否してよい。
+const LONG_ID: usize = 100;
+
 /// 見た目の近い ID は別の接続（ID は完全一致。`IDLK-1` の鍵の 1 つ）。片方の置き換えで、他方は変わらない。
 fn similar_ids<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
@@ -1198,32 +1243,34 @@ fn similar_ids<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
             ["audb83-f8-pXYZ".to_owned(), "audb83-f8-p%".to_owned()],
         ];
         let ids: Vec<String> = pairs.into_iter().flatten().collect();
-        let mut want = Vec::with_capacity(ids.len());
-        for (i, id) in ids.iter().enumerate() {
-            let old = stored(id, METHODS[i % METHODS.len()], Values::A, Fill::Full)?;
-            store
-                .put_connection_registration(&old)
-                .await
-                .map_err(|_| format!("entry {i}: put failed"))?;
-            want.push(old);
-            let listed = store
-                .list_connection_registrations()
-                .await
-                .map_err(|_| format!("entry {i}: list failed"))?;
-            check_same_set(&listed, &want, &format!("entry {i}"))?;
-        }
-        for (i, id) in ids.iter().enumerate() {
-            let new = stored(id, METHODS[i % METHODS.len()], Values::B, Fill::Full)?;
-            store
-                .put_connection_registration(&new)
-                .await
-                .map_err(|_| format!("entry {i}: replacing put failed"))?;
-            want[i] = new;
-            let listed = store
-                .list_connection_registrations()
-                .await
-                .map_err(|_| format!("entry {i}: list failed"))?;
-            check_same_set(&listed, &want, &format!("replaced {i}"))?;
+        // 長い接続 ID は拒否してよい。拒否された ID は `None` のままで、一覧に現れない。
+        let mut want: Vec<Option<ExternalRegistration>> = vec![None; ids.len()];
+        let kept = |want: &[Option<ExternalRegistration>]| {
+            want.iter().flatten().cloned().collect::<Vec<_>>()
+        };
+        for (values, phase) in [(Values::A, "insert"), (Values::B, "replace")] {
+            for (i, id) in ids.iter().enumerate() {
+                let next = stored(id, METHODS[i % METHODS.len()], values, Fill::Full)?;
+                let at = format!("{phase} {i}");
+                let accepted = if id.len() > LONG_ID {
+                    // 一度受け付けた ID の置き換えは拒否できない。
+                    put_or_refuse(store, &next, want[i].is_none(), &at).await?
+                } else {
+                    store
+                        .put_connection_registration(&next)
+                        .await
+                        .map_err(|_| format!("{at}: put failed"))?;
+                    true
+                };
+                if accepted {
+                    want[i] = Some(next);
+                }
+                let listed = store
+                    .list_connection_registrations()
+                    .await
+                    .map_err(|_| format!("{at}: list failed"))?;
+                check_same_set(&listed, &kept(&want), &at)?;
+            }
         }
         Ok(())
     })

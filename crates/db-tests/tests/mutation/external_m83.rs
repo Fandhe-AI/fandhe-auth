@@ -5,7 +5,7 @@
 //! 置き換え（`D-2026-12-29-2` の (3)(c)）を壊す形は、拒否する・古い欄を残す・欄ごとに別々に書く・一部の欄や緩めた値
 //! （大文字小文字・末尾の空白・並びの件数や順）だけを比べて書かない・一度見た内容は書かない・競り負けを書かずに「登録済み」で
 //! 返す形。接続の取り違えは、ID を緩く照合する形（大文字小文字・末尾の空白・正規化・先頭だけ・`LIKE`）と、全件を 1 つの塊で
-//! 書き戻す形。全部を `ALL` に入れる。
+//! 書き戻す形。長い ID を拒否と返しながら書く・別の行を消す形もある。全部を `ALL` に入れる。
 //! 模擬の保存は往復ごとに順を譲り、結果は毎回同じになる（AUDB-15）。
 //! 〔モック〕の検知で、AUDB-83 の充足・確定の根拠にしない（ACPT-7）。不合格の理由に ID・値を入れない（SECR-23〜27）。
 
@@ -44,6 +44,8 @@ enum Mode {
     ComparesPrefix,
     RewritesWholeSet,
     LosesRaceAsRegistered,
+    RefusesLongButWrites,
+    RefusesLongButTouchesOther,
     SkipsSameListLengths,
     SkipsListOrder,
     FoldsValueCase,
@@ -370,6 +372,27 @@ impl ExternalStore for Registrations {
             *self.rows.lock().unwrap() = all;
             return Ok(());
         }
+        if matches!(
+            self.mode,
+            Mode::RefusesLongButWrites | Mode::RefusesLongButTouchesOther
+        ) && (new.connection_id().as_str().len() > VALUE_LIMIT
+            || new.plugin_id().as_str().len() > VALUE_LIMIT)
+        {
+            // 変異: 長い ID に「拒否」を返しながら、その行を書くか、別の行を消す。
+            let mut g = self.rows.lock().unwrap();
+            if self.mode == Mode::RefusesLongButTouchesOther {
+                g.pop();
+            } else {
+                match g
+                    .iter_mut()
+                    .find(|r| r.connection_id() == new.connection_id())
+                {
+                    Some(r) => *r = new,
+                    None => g.push(new),
+                }
+            }
+            return Err(StoreError::Unknown);
+        }
         if self.mode == Mode::LosesRaceAsRegistered {
             // 変異: 行を読み、順を譲り、行が変わっていたら書かずに「登録済み」を返す。
             let find = |rows: &[ExternalRegistration]| {
@@ -545,6 +568,8 @@ fn mode_of(m: &Mutant) -> Mode {
         "m83-like-id" => Mode::MatchesIdByLike,
         "m83-rewrite-set" => Mode::RewritesWholeSet,
         "m83-lost-race-registered" => Mode::LosesRaceAsRegistered,
+        "m83-refused-but-written" => Mode::RefusesLongButWrites,
+        "m83-refused-touches-other" => Mode::RefusesLongButTouchesOther,
         other => unreachable!("未知の変異 ID: {other}"),
     }
 }
@@ -557,7 +582,7 @@ fn detect(m: &Mutant) -> Detection {
     ))
 }
 
-const ALL: [&Mutant; 28] = [
+const ALL: [&Mutant; 30] = [
     &DROP_MAP,
     &DROP_PLUGIN,
     &DROP_METHOD,
@@ -586,6 +611,8 @@ const ALL: [&Mutant; 28] = [
     &LIKE_ID,
     &REWRITE_SET,
     &LOST_AS_REGISTERED,
+    &REFUSED_WRITES,
+    &REFUSED_TOUCHES,
 ];
 
 #[test]
@@ -808,7 +835,7 @@ fn summary_records_external_m83() {
     for m in ALL {
         summary.push(m, detect(m));
     }
-    assert_eq!(summary.executed(), 28);
+    assert_eq!(summary.executed(), 30);
     assert_eq!(summary.undetected(), 0);
 }
 
@@ -816,6 +843,18 @@ const FIELD: &[&str] = &["AUDB-83/replace-field"];
 const SIMILAR: &[&str] = &["AUDB-83/similar-ids"];
 const DISTINCT: &[&str] = &["AUDB-83/concurrent-distinct"];
 const CONCURRENT_REPLACE: &[&str] = &["AUDB-83/concurrent-replace"];
+
+const LONG_CASES: &[&str] = &["AUDB-83/replace-field", "AUDB-83/similar-ids"];
+const REFUSED_WRITES: Mutant = Mutant {
+    id: "m83-refused-but-written",
+    shape: Shape::RejectsButWrites,
+    targets: LONG_CASES,
+};
+const REFUSED_TOUCHES: Mutant = Mutant {
+    id: "m83-refused-touches-other",
+    shape: Shape::RejectsButWrites,
+    targets: LONG_CASES,
+};
 
 // 一部や緩い形で比べて書かない・値を切り詰める・別の接続に当たる・書かずに「登録済み」を返す形。
 const SKIP_SAME_PLUGIN: Mutant = Mutant {
@@ -899,7 +938,8 @@ const LOST_AS_REGISTERED: Mutant = Mutant {
     targets: CONCURRENT_REPLACE,
 };
 
-/// どれも、狙いのケースを足す前の表には合格した。落ちるケースの全部（狙いの 1 件だけ）を固定する。
+/// 落ちるケースの全部を固定する。`m83-refused-*` 以外は、狙いのケースを足す前の表に合格した（`m83-refused-*` は、長い ID の
+/// 拒否を許す前の表では「put 失敗」で落ちていた）。
 #[test]
 fn skipping_and_confusing_mutants_are_detected() {
     for m in [
@@ -919,6 +959,8 @@ fn skipping_and_confusing_mutants_are_detected() {
         &LIKE_ID,
         &REWRITE_SET,
         &LOST_AS_REGISTERED,
+        &REFUSED_WRITES,
+        &REFUSED_TOUCHES,
     ] {
         assert_eq!(
             detect(m),

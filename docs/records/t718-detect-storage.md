@@ -292,4 +292,4 @@ id を持たない行（枠の判定・id を固定しない行）と、表を�
 - 足した変異の狙いのケースは `t718-mutations.md` の追記。`m83-drop-scopes`・`m83-drop-destination` は 7 件
   （8 件のうち `concurrent-put` 以外）、`m83-rejects-replacement`・`m83-stale-redirect` は 5 件（`replace`・
   `concurrent-replace`・`replace-field`・`similar-ids`・`concurrent-distinct`）、`m83-stale-unset` は 3 件（前の 3 つ）、
-  残りは狙いの 1 件だけ。
+  `m83-refused-but-written`・`m83-refused-touches-other` は 2 件（`replace-field`・`similar-ids`）、残りは狙いの 1 件だけ。

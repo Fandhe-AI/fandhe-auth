@@ -132,7 +132,7 @@
 
 ## 2026-12-29 の追記: 接続の登録の置き換え（#8201 の 3 本目。上の文は記録した時点のもので、書き換えない）
 
-`M/external_m83.rs` の変異は 28 件になった（`AUDB-83`）。上の表の 6 件のほかに足した形は次のとおり。
+`M/external_m83.rs` の変異は 30 件になった（`AUDB-83`）。上の表の 6 件のほかに足した形は次のとおり。
 
 | 変異 | 壊し方 | 狙いのケース |
 | --- | --- | --- |
@@ -144,3 +144,4 @@
 | `m83-fold-case`・`m83-trim-space`・`m83-normalize`・`m83-prefix`・`m83-long-prefix`・`m83-like-id` | 別の ID を同じ接続にする | `similar-ids` |
 | `m83-rewrite-set` | 全件を 1 つの塊で書き戻す | `concurrent-distinct` |
 | `m83-lost-race-registered` | 競り負けを書かずに「登録済み」で返す | `concurrent-replace` |
+| `m83-refused-but-written`・`m83-refused-touches-other` | 長い ID を拒否と返しながら行を書く・別の行を消す | `replace-field`・`similar-ids` |

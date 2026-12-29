@@ -167,6 +167,8 @@ pub enum Shape {
     SplitFieldWrites,
     /// 違う ID を同じ接続とみなす（AUDB-83）。
     ConfusesIds,
+    /// 拒否と返しながら保存を変える（AUDB-83）。
+    RejectsButWrites,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。

@@ -93,6 +93,8 @@ enum Mode {
     CorrectCompareAndSwap,
     /// 正しい実装で、書き込みは一度に 1 本だけ通し、ほかは `Retryable`。途中の `list` も `Retryable`。
     CorrectOneAtATime,
+    /// 正しい実装で、接続 ID か Plugin の ID がこの長さを超える登録は、書かずに拒否する。
+    CorrectRefusesLong(usize),
     /// 確かめずに足す。
     AppendsOnReput,
     /// ロックを外して読み、yield の後に足す（読んでから書く 2 操作）。
@@ -168,6 +170,16 @@ impl ExternalStore for Fake {
         reg: &ExternalRegistration,
     ) -> Result<(), StoreError> {
         match self.0 {
+            Mode::CorrectRefusesLong(limit) => {
+                let too_long = reg.connection_id().as_str().len() > limit
+                    || reg.plugin_id().as_str().len() > limit;
+                YieldOnce(false).await;
+                if too_long {
+                    return Err(StoreError::Unknown);
+                }
+                upsert(&mut self.1.lock().expect("lock"), reg);
+                return Ok(());
+            }
             Mode::CorrectCompareAndSwap => {
                 let seen = self.4.load(Ordering::SeqCst);
                 YieldOnce(false).await;
@@ -214,7 +226,9 @@ impl ExternalStore for Fake {
                 }
                 Ok(())
             }
-            Mode::CorrectCompareAndSwap | Mode::CorrectOneAtATime => Err(StoreError::Unknown),
+            Mode::CorrectRefusesLong(_) | Mode::CorrectCompareAndSwap | Mode::CorrectOneAtATime => {
+                Err(StoreError::Unknown)
+            }
             Mode::Correct
             | Mode::CorrectListsReversed
             | Mode::CorrectRetryableDuringPut
@@ -399,6 +413,9 @@ fn stores_with_other_order_or_retryable_reads_pass() {
         Mode::CorrectRetryableDuringPut,
         Mode::CorrectCompareAndSwap,
         Mode::CorrectOneAtATime,
+        // 長さの上限を持つ保存先（上限を契約に置くかは未決。#8247）。
+        Mode::CorrectRefusesLong(255),
+        Mode::CorrectRefusesLong(128),
     ] {
         let r = run(mode);
         assert_eq!((r.executed(), r.failed()), (11, 0), "{:?}", r.outcomes());
