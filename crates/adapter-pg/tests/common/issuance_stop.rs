@@ -15,7 +15,7 @@ use fandhe_auth_adapter_pg::{PgAuthCodeStore, PgSessionStore, PgTokenStore};
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind,
     IssuedTokenSet, NewAuthCode, NewRefresh, PresentedRefresh, Recorded, RefreshJti,
-    RefreshRotation, RefreshRotationOutcome, SessionId, TokenStore,
+    RefreshRotation, RefreshRotationOutcome, SessionId, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_it_harness::DatabaseEndpoint;
@@ -188,19 +188,52 @@ pub async fn prepare(pool: &PgPool, route: Route, seed: &str) {
 
 /// 発行の操作を 1 回呼ぶ。成功（交換は認可の控え、回転は `Rotated`）なら true。
 pub async fn run_op(pool: &PgPool, route: Route, seed: &str) -> bool {
+    let codes = PgAuthCodeStore::new(pool.clone());
+    let tokens = PgTokenStore::new(pool.clone());
+    run_op_on(&codes, &tokens, route, seed).await == Ok(OpOutcome::Issued)
+}
+
+/// [`run_op_on`] の保存先が誤りを返さなかったときの応答。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpOutcome {
+    /// 期待どおりの発行。
+    Issued,
+    /// 新しい発行の無い応答（再利用の検知など）。
+    NotIssued,
+    /// 交換は成功したが、返った grant が期待と違う（拒否ではない）。
+    Mismatch,
+}
+
+/// [`run_op`] と同じ操作を渡した保存先へ呼ぶ。
+pub async fn run_op_on(
+    codes: &impl AuthCodeStore,
+    tokens: &impl TokenStore,
+    route: Route,
+    seed: &str,
+) -> Result<OpOutcome, StoreError> {
     match route {
         Route::Exchange => {
             let (value, grant, set) = exchange_inputs(seed);
-            let out = PgAuthCodeStore::new(pool.clone())
+            let out = codes
                 .exchange_auth_code(&value, &binding_for(&grant), NOW_MS, recorded_issued(&set))
                 .await;
-            out == Ok(grant)
+            out.map(|got| {
+                if got == grant {
+                    OpOutcome::Issued
+                } else {
+                    OpOutcome::Mismatch
+                }
+            })
         }
         Route::Rotate => {
-            let out = PgTokenStore::new(pool.clone())
-                .rotate_refresh(rotation_input(seed))
-                .await;
-            out == Ok(RefreshRotationOutcome::Rotated)
+            let out = tokens.rotate_refresh(rotation_input(seed)).await;
+            out.map(|o| {
+                if o == RefreshRotationOutcome::Rotated {
+                    OpOutcome::Issued
+                } else {
+                    OpOutcome::NotIssued
+                }
+            })
         }
     }
 }

@@ -94,8 +94,8 @@ DB の遮断を Host に効かせるときは、転送器 `DbFaultProxy` を挟�
 停止と再起動の試験だけは、`minimal-host` を子プロセスで動かす（#7890。`crates/adapter-pg/tests/common/minimal_host_proc.rs`。例は `tests/minimal_host_restart_pg.rs`）。
 
 1. 呼び出す試験のバイナリに、子の入口を `#[test] #[ignore]` で置き、`run_db_child`（DB なしは `run_memory_child`）を呼ぶ。
-2. 親は `HostProc::start_db`（`start_memory`）で起動し、`call` で決まった操作を送る。応答が `None` は比較不能で、拒否に数えない。
-3. 停止は `Op::HostStop` と `finish`（stdin を閉じて終了を待つ）。途中で止めるときは `HostProc::handle` の `sigterm`・`sigkill`。
+2. 親は `HostProc::start_db`（`start_memory`）で起動する。`send` は番号を振って返し、`recv_for(番号)` で応答を取る（`call` は両方）。子は行の順に受け付けて並行に処理する。応答が `None` は比較不能で、拒否に数えない。
+3. 停止は `Op::stop()`（上限つきで進行中を待ち、`ok` の前にプールを閉じる。待ち切れなければ `timed-out`）と `finish`（stdin を閉じて終了を待つ。打ち切った子は非 0）。打ち切った操作は反映されたか不明。途中で止めるときは `HostProc::handle` の `sigterm`・`sigkill`。行の形は `common/minimal_host_wire.rs`、待つ停止の例は `tests/minimal_host_drain_pg.rs`。
 4. 起動し直すときは、子の接続が `pg_stat_activity` から消えてから、同じ接続情報で `start_db` を呼ぶ。
 
 ## DB の接続情報の受け方
