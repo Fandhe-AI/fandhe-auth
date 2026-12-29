@@ -9,6 +9,10 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` の `IdentityLinkStore::find_linked_principal` の実装の義務を足した。本人の状態で絞らず、停止・無効な本人でも連結があればその本人を返し、`Ok(None)` にしない（`TASK-735` 4/6・`IDLK-11`。Claude の案で人の確認待ち）。署名は変わらない。
+  移行: 引き当ての条件から本人の状態を外す。停止・無効な本人の拒否は、引き当ての後の判定で行う。
+- **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::identity_link::unlink::unlink_cases` に、無効な本人の連結も引き当てが返すことを見るケース `IDLK-11/find-inactive-principal-linked` を足して 16 件にした（`TASK-735` 4/6・`IDLK-11`・`LIB-12`。名前は仮称で人の確認待ち）。
+  移行: 上の義務を満たす。
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::ledger_application::cases` に、再適用を 2 回続けて出すケース `AUDB-68/reapply-twice-changes-nothing` と、同時に出すケース `AUDB-68/concurrent-reapply-once` を足して 21 件にした（`TASK-617` 6/8・`AUDB-68`・`ORST-5`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 適用したかの判定と、効果・番号の書き込みを 1 つのトランザクションで行う。適用済みの番号は大きくなるときだけ進め、適用済みの記録を渡されても、二重に適用せず、より大きい番号で決まった状態を戻さない。
 - **破壊的変更**: `fandhe-auth-db-tests` に、`client` の保存の口 `SessionTokenStore`・`SessionLock` の契約ケースを流す入口 `suite::session_token_store`・`session_token_store_report`（26 件）と、割り込みの総当たりを流す模擬専用の `suite::session_token_store_interleaved`・`session_token_store_interleaved_report`（3 件）、環境の trait `contract::session_token_store::SessionTokenStoreEnvironment` と型を足した（`TASK-325`・`OCL-56`・`AUDB-20`・`LIB-11`・`LIB-12`）。`fandhe-auth-db-tests` は `fandhe-auth-client` に依存する（通常の依存）。合格は確定の根拠にしない。ケースは refresh とアクセストークンの両方の欄を見る（保持中の保存と同時の保存を含む）。失効した記録の値を変えられるのは失効の操作と再ログインだけとして照らす。名前は仮称で人の確認待ち。

@@ -222,3 +222,44 @@ Plugin が返す `ExternalAssertion`（`crates/core/src/external_assertion.rs`�
 | 結果が本人なしを示す | `plg19_unlinked_identity_yields_no_linked_user_and_writes_nothing` | 未記入 |
 | `PLG-19` に沿う | 上の表の試験 | 未記入 |
 | 完了の入口を通っていない値から引き当てを呼べない（`PLG-40`） | `find_user` は module 内限定で `&EvidenceMatched` が要る。`plg40_rejected_completion_never_looks_up`・`plg40_lookup_has_one_production_call_site` | 未記入 |
+
+## 4/6 判定の分離の契約テスト（#5479）
+
+3 章の規則 1・3 の試験の記録。名前・置き場はすべて仮称で〔提案〕、判定は人が行う（`ACPT-7`・`CG-2`）。
+この節があることは `PLG-18`・`IDLK-11` を満たしたことを意味しない。
+
+### 置いたもの
+
+- `crates/core/src/external_login/permission_split_contract_tests.rs`（試験専用）。`complete_linked_login` を流した結果から、
+  保護された操作の代替を `authorize_admin_action` を通して試みる。本番コードと公開 API は足していない。
+- ここでの「メモリ実装」は、この試験の連結の行（`MemoryLinks`）・完了の試験の保存先と口・`FakeHostAuthorizer` を指す。
+- `find_linked_principal` の doc に、本人の状態で絞らない義務を足した（Claude の案で人の確認待ち）。
+- `unlink_cases` にケース `IDLK-11/find-inactive-principal-linked`、変異 `m74u-hides-inactive-principal` を足した。
+
+### 試験と検出力の確認
+
+| 試験 | 固定すること |
+| --- | --- |
+| `plg_18_protected_operation_needs_host_authorization` | `Allow` のときだけ実行。拒否・誤り・応答なし・本人なし・ログインの失敗は実行 0 回。前の許可を覚えない。本番と独立の参照が違反 0 |
+| `plg_18_mutants_deriving_permission_from_login_are_detected` | 成功から許可を導く変異 7 種が、決まった違反を出す |
+| `plg_18_login_sources_name_no_permission_or_affiliation` | 完了の側の本番部に、許可の型と所属・権限の名前が無い（陽性対照つき） |
+| `IDLK-11/find-inactive-principal-linked` | 無効な本人の連結を引き当てが返す |
+
+検出力は 2026-12-29 に手元で確かめ、変更は戻した。`linked_login.rs` に `tenant_id` の欄を足すと走査の試験が落ち、
+参照実装 `identity_link_memory` の引き当てで無効な本人を除くと解除の表の試験が落ちた。
+
+### 残り（限界）
+
+- 判定の分離の契約テストは core の crate 内だけで、組込み先は流せない（型が未公開。公開の範囲は利用者の未決）。
+- 試験の口が表すのは「無効」だけで、「停止」を分けて置けない（core に本人の状態の型が無い）。
+- `IDLK-11` の「無効な本人の外部ログインは成功しない」は満たしていない（`TASK-266`・`TASK-267`）。
+- 走査は字句の照合で、別名・マクロ・一覧に無い語・複合語の一部は見ない。
+- 負の試験の網羅は 5/6（#5480）、使い方の文書は 6/6（#5481）。
+
+### 受け入れ条件との対応
+
+| 条件（#5479） | 該当 | 人の判定 |
+| --- | --- | --- |
+| 判定の分離の契約テストがある | 上の表の core の 3 件 | 未記入 |
+| メモリ実装で通る | PR の検証の欄 | 未記入 |
+| 許可を成功から導く変異を検知する | `plg_18_mutants_deriving_permission_from_login_are_detected` | 未記入 |
