@@ -17,7 +17,8 @@ use super::binding::{
 };
 use super::binding_tests::MapPort;
 use super::complete::{
-    CompletePorts, CompleteRequest, PluginVerifyPort, complete_external_login, verify_with_plugin,
+    CompleteInput, CompletePorts, CompleteRequest, PluginCompletePort, complete_external_login,
+    complete_with_plugin,
 };
 use super::complete_error::CompleteRejectReason as R;
 use super::completion_target::verify_completion_target;
@@ -29,6 +30,7 @@ use super::connection_status::{
     ConnectionStatusUnavailable, verify_connection_active,
 };
 use super::connection_status_tests::{Answer, SwitchLookup, conn};
+use super::connection_validate::ValidConnection;
 use super::connection_validate_tests::{descriptor, drifted};
 use super::evidence_match_tests::{
     CONN, PLUGIN, matching_assertion, matching_oauth_assertion, oauth_setup, oidc_setup,
@@ -41,7 +43,8 @@ use super::flow_store_tests::{EXP, KeyMap, One, presented, run};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::nonce::{NonceDigest, NonceDigestPort, NonceMatch, NoncePortFailed};
 use super::nonce_tests::{BINDING, MapNoncePort};
-use super::pkce::{CodeVerifier, CodeVerifierCipherPort, SealedCodeVerifier, VerifierCipherFailed};
+use super::pkce::{CodeVerifierCipherPort, SealedCodeVerifier, VerifierCipherFailed};
+use super::pkce_exchange::CodeExchangeAccepted;
 use super::pkce_tests::{MapCipher, NullDigest};
 use super::state_tests::Seq;
 use super::{
@@ -51,23 +54,90 @@ use super::{
 use crate::external_assertion::{
     EvidenceKind, ExternalAssertion, ExternalSubject, VerificationScope,
 };
+use crate::outbound_http::{ConnectionOutbound, OutboundMethod};
+use crate::outbound_http::{OutboundError, OutboundHttp, OutboundRequest, OutboundResponse};
 use crate::plugin_registry::{ExternalAuthMethod, PluginDescriptor, PluginRegistry};
+use crate::ports::Clock;
 use crate::secret_provider::fake::{ALL_FAILURES, FakeSecretProvider, Injected};
 use crate::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
 
 // PLG-40: 検証の印を作る本番の口は、接続が有効だと確かめた印を要る。型が変わるとコンパイルが落ちる。
 const _: fn(&ConnectionActiveVerified<'_>) -> VerificationScope = VerificationScope::for_active;
 
-// HOST-6・PLG-6: 秘密と `CodeVerifier` を持つ段は結果だけを返す。戻りの型が変わるとコンパイルが落ちる。
+// HOST-6・PLG-6: 秘密と `CodeVerifier` を持つ段は結果と交換の印だけを返す。戻りの型が変わるとコンパイルが落ちる。
 const _: () = {
-    fn _only_the_assertion_leaves<'a>(
+    fn _only_the_result_and_the_mark_leave<'a>(
         bound: &'a BrowserBindingVerified<'a>,
         active: &'a ConnectionActiveVerified<'a>,
-        env: &'a Env,
-    ) -> impl Future<Output = Result<ExternalAssertion, CompleteError>> + 'a {
-        verify_with_plugin(bound, active, env, env, env)
+        connection: &'a ValidConnection,
+        code: &'a SecretString,
+        ports: &'a CompletePorts<'a, Env, Env, Env, TagHttp, TagHttp>,
+    ) -> impl Future<Output = Result<(ExternalAssertion, CodeExchangeAccepted<'a>), CompleteError>> + 'a
+    {
+        complete_with_plugin(bound, active, connection, code, ports)
     }
 };
+
+/// 受けた要求の数だけを数える通信の口。応答は固定〔モック〕。
+#[derive(Default)]
+pub(super) struct TagHttp(
+    pub(super) AtomicUsize,
+    /// 応答の状態。0 は 200。[`NO_ANSWER`] は応答しない。
+    pub(super) AtomicUsize,
+);
+
+pub(super) const NO_ANSWER: usize = usize::MAX;
+
+impl OutboundHttp for TagHttp {
+    async fn send(&self, _: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        let status = match self.1.load(Ordering::SeqCst) {
+            0 => 200,
+            NO_ANSWER => std::future::pending().await,
+            status => u16::try_from(status).expect("a status"),
+        };
+        Ok(OutboundResponse::new(
+            status,
+            vec![],
+            SecretString::new("ok"),
+        ))
+    }
+}
+
+/// 模擬の Plugin が、交換として何を送るか。
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Exchange {
+    /// 登録した `token_endpoint` へ POST する。
+    Posts,
+    /// 何も送らない。
+    Nothing,
+    /// 許可リスト内の別の宛先へ POST する。
+    OtherUrl,
+    /// `token_endpoint` へ GET する。
+    Get,
+    /// 公開鍵用の口から `token_endpoint` へ POST する。
+    KeyPort,
+    /// 応答を待たずに打ち切る。
+    Abandoned,
+}
+
+pub(super) fn token_post() -> OutboundRequest {
+    OutboundRequest::new(OutboundMethod::Post, "https://idp.example/token".to_owned())
+}
+
+// 交換用の口は、`&ConnectionOutbound<'_, H>` を受ける関数（同梱の Plugin の交換と契約テストの口の形）へ渡せる。
+fn takes_connection_outbound<H: OutboundHttp>(_: &ConnectionOutbound<'_, H>) {}
+
+/// 固定の時刻を返す時計。
+pub(super) struct At(pub(super) i64);
+
+impl Clock for At {
+    fn now(&self) -> i64 {
+        self.0
+    }
+}
+
+pub(super) const CLOCK: At = At(EXP - 2);
 
 /// 呼ばれた段の記録。
 #[derive(Default)]
@@ -95,6 +165,10 @@ enum PluginAnswer {
     OAuth,
     /// 別の接続の結果。
     OtherConnection,
+    /// 前の呼び出しで作った結果をそのまま返す。
+    Previous,
+    /// 前の呼び出しの結果の中身を、この呼び出しの印で作り直して返す。
+    Rewrapped,
     Fail(PluginError),
     /// 応答しない。
     Pending,
@@ -129,6 +203,17 @@ pub(super) struct Env {
     /// 口の確かめを通さず `Ok` で返す秘密（接続 ID と値）。
     raw_secret: Mutex<Option<(&'static str, &'static str)>>,
     received: Mutex<Vec<SecretString>>,
+    /// コールバックで受けた認可コードの役。
+    code: SecretString,
+    http: TagHttp,
+    key_http: TagHttp,
+    /// 直前の呼び出しで返した結果（別の呼び出しの結果を返す Plugin の役に使う）。
+    previous: Mutex<Option<ExternalAssertion>>,
+    /// Plugin の中で `nonce` の照合の口を呼ぶ。
+    probe_nonce: AtomicBool,
+    /// Plugin の中で、登録の内と外の宛先へ 2 つの通信の口から送る。
+    probe_hosts: AtomicBool,
+    exchange: Mutex<Exchange>,
     /// 続きの関数を応答させない。
     stall_finish: AtomicBool,
     finished: AtomicUsize,
@@ -156,6 +241,13 @@ impl Env {
             broken: Mutex::new(None),
             raw_secret: Mutex::new(None),
             received: Mutex::new(Vec::new()),
+            code: SecretString::new("code-".to_owned() + &(6 * 7).to_string()),
+            http: TagHttp::default(),
+            key_http: TagHttp::default(),
+            previous: Mutex::new(None),
+            probe_nonce: AtomicBool::new(false),
+            probe_hosts: AtomicBool::new(false),
+            exchange: Mutex::new(Exchange::Posts),
             stall_finish: AtomicBool::new(false),
             finished: AtomicUsize::new(0),
         }
@@ -215,15 +307,23 @@ impl Env {
     pub(super) fn parts<'a>(
         &'a self,
         call: &'a Call<'a>,
-    ) -> (CompleteRequest<'a>, CompletePorts<'a, Self, Self, Self>) {
+    ) -> (
+        CompleteRequest<'a>,
+        CompletePorts<'a, Self, Self, Self, TagHttp, TagHttp>,
+    ) {
         let request = CompleteRequest {
             state: call.state,
             binding: call.binding.as_ref(),
             callback_connection: &call.connection,
             purpose: call.purpose,
+            code: &self.code,
             now_ms: call.now_ms,
         };
-        let ports = CompletePorts {
+        (request, self.ports())
+    }
+
+    fn ports(&self) -> CompletePorts<'_, Self, Self, Self, TagHttp, TagHttp> {
+        CompletePorts {
             keys: self,
             store: self,
             binding: self,
@@ -231,11 +331,13 @@ impl Env {
             secrets: self,
             cipher: self,
             plugin: self,
+            http: &self.http,
+            key_http: &self.key_http,
+            clock: &CLOCK,
             nonce: self,
             connections: &self.connections,
             plugins: &self.plugins,
-        };
-        (request, ports)
+        }
     }
 
     fn call<'a>(
@@ -403,35 +505,124 @@ impl SecretProvider for Env {
     }
 }
 
-impl PluginVerifyPort for Env {
+impl PluginCompletePort for Env {
     fn descriptor(&self) -> &PluginDescriptor {
         &self.declared
     }
 
-    async fn verify(
+    async fn complete<H: OutboundHttp + ?Sized, J: OutboundHttp + ?Sized>(
         &self,
-        scope: &VerificationScope,
-        active: &ConnectionActiveVerified<'_>,
-        secrets: &ConnectionSecrets,
-        verifier: &CodeVerifier,
+        input: CompleteInput<'_, H, J>,
     ) -> Result<ExternalAssertion, PluginError> {
         self.log.push("plugin");
-        assert_eq!(active.flow_state().connection_id().as_str(), CONN);
-        assert_eq!(secrets.connection_id().as_str(), CONN);
+        assert_eq!(input.connection().connection_id().as_str(), CONN);
+        assert_eq!(input.secrets().connection_id().as_str(), CONN);
+        assert_eq!(input.flow().purpose(), FlowPurpose::Login);
+        assert!(input.flow().flow_id().as_str().starts_with("flow-"));
+        // OIDC の流れだけが照合の口を持つ。OAuth 2.0 は持たない。
+        let oauth = input.connection().method_config().method() == ExternalAuthMethod::OAuth;
+        assert_eq!(input.flow().nonce_check().is_none(), oauth);
+        // 照合の口の呼び出しは段の記録に残るので、確かめる試験だけが呼ぶ。
+        if let Some(check) = input.flow().nonce_check()
+            && self.probe_nonce.load(Ordering::SeqCst)
+        {
+            let issued = SecretString::new(self.nonce.lock().unwrap().clone());
+            assert_eq!(check.matches(&issued).unwrap(), NonceMatch::Matched);
+            let other = SecretString::new("another-nonce".to_owned());
+            assert_eq!(check.matches(&other).unwrap(), NonceMatch::Mismatched);
+        }
+        assert_eq!(input.http().connection_id().as_str(), CONN);
+        assert_eq!(input.key_http().connection_id().as_str(), CONN);
+        assert_eq!(input.clock().now(), EXP - 2);
+        assert!(input.code().expose() == self.code.expose());
         self.received
             .lock()
             .unwrap()
-            .push(SecretString::new(verifier.expose().to_string()));
+            .push(SecretString::new(input.verifier().expose().to_string()));
+        if self.probe_hosts.load(Ordering::SeqCst) {
+            let request = |url: &str| OutboundRequest::new(OutboundMethod::Post, url.to_owned());
+            for url in [
+                "https://elsewhere.example/token",
+                "http://idp.example/token",
+            ] {
+                let sent = input.http().send(request(url)).await;
+                assert!(matches!(sent, Err(OutboundError::Denied)), "{url}");
+                let sent = input.key_http().send(request(url)).await;
+                assert!(matches!(sent, Err(OutboundError::Denied)), "{url}");
+            }
+            let exchange_post = request("https://idp.example/token");
+            assert!(input.http().send(exchange_post).await.is_ok());
+            let keys = request("https://keys.example/jwks");
+            assert!(input.key_http().send(keys).await.is_ok());
+        }
+        // 型の固定。`H` は `?Sized` なので、`Sized` を求める形へは、包んだ型が `Sized` であることで渡る。
+        takes_connection_outbound(input.http());
+        let exchange = *self.exchange.lock().unwrap();
+        let other = |method, url: &str| OutboundRequest::new(method, url.to_owned());
+        match exchange {
+            Exchange::Posts => {
+                let _ = input.http().send(token_post()).await;
+            }
+            Exchange::Nothing => {}
+            Exchange::OtherUrl => {
+                let url = "https://idp.example/authorize";
+                let sent = input.http().send(other(OutboundMethod::Post, url)).await;
+                assert!(sent.is_ok());
+            }
+            Exchange::Get => {
+                let url = "https://idp.example/token";
+                let sent = input.http().send(other(OutboundMethod::Get, url)).await;
+                assert!(sent.is_ok());
+            }
+            Exchange::KeyPort => {
+                assert!(input.key_http().send(token_post()).await.is_ok());
+            }
+            Exchange::Abandoned => {
+                let mut sent = pin!(input.http().send(token_post()));
+                std::future::poll_fn(|cx| {
+                    assert!(sent.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+            }
+        }
+        // 結果はこの呼び出しの印で作り直す。
+        let made = |a: ExternalAssertion| {
+            ExternalAssertion::new(
+                input.scope(),
+                a.connection_id().clone(),
+                a.issuer().clone(),
+                a.subject().clone(),
+                a.evidence().clone(),
+            )
+        };
         let answer = *self.answer.lock().unwrap();
-        let valid = || matching_assertion(&self.nonce.lock().unwrap());
+        let valid = || made(matching_assertion(&self.nonce.lock().unwrap()));
         match answer {
             PluginAnswer::Valid => Ok(valid()),
-            PluginAnswer::OAuth => Ok(matching_oauth_assertion()),
-            PluginAnswer::OtherNonce => Ok(matching_assertion("another-nonce")),
+            PluginAnswer::OAuth => {
+                let out = made(matching_oauth_assertion());
+                *self.previous.lock().unwrap() = Some(out.clone());
+                Ok(out)
+            }
+            PluginAnswer::Previous => Ok(self
+                .previous
+                .lock()
+                .unwrap()
+                .clone()
+                .expect("an earlier result")),
+            PluginAnswer::Rewrapped => Ok(made(
+                self.previous
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .expect("an earlier result"),
+            )),
+            PluginAnswer::OtherNonce => Ok(made(matching_assertion("another-nonce"))),
             PluginAnswer::OtherConnection => {
                 let ok = valid();
                 Ok(ExternalAssertion::new(
-                    scope,
+                    input.scope(),
                     conn("other-idp"),
                     ok.issuer().clone(),
                     ExternalSubject::new("subject").unwrap(),
@@ -740,20 +931,10 @@ fn plg3_a_failure_after_the_match_keeps_the_state_consumed() {
         binding: call.binding.as_ref(),
         callback_connection: &call.connection,
         purpose: call.purpose,
+        code: &env.code,
         now_ms: call.now_ms,
     };
-    let ports = CompletePorts {
-        keys: &env,
-        store: &env,
-        binding: &env,
-        status: &env,
-        secrets: &env,
-        cipher: &env,
-        plugin: &env,
-        nonce: &env,
-        connections: &env.connections,
-        plugins: &env.plugins,
-    };
+    let ports = env.ports();
     let got = run(complete_external_login(request, ports, async |_| {
         Err::<(), _>(CompleteError::new(R::DependencyUnavailable))
     }));
@@ -809,18 +990,39 @@ fn plg7_nonce_of_another_live_flow_is_rejected() {
     rejected(&env, &c, &state);
 }
 
-// PLG-6・PLG-43: 入口はコード交換の印を渡さないので、値が全て合う OAuth 2.0 の結果も拒否し、結果は 0。
+// PLG-6・PLG-43: OAuth 2.0 の結果は、この呼び出しで `token_endpoint` への POST が成功の応答を得れば通る。
 #[test]
-fn plg6_oauth_is_rejected_at_the_entry_without_the_exchange_mark() {
+fn plg6_oauth_result_of_the_same_call_is_accepted() {
     let mut env = Env::new();
     (env.connections, env.plugins) = oauth_setup();
     env.declared = descriptor(PLUGIN, ExternalAuthMethod::OAuth);
     *env.answer.lock().unwrap() = PluginAnswer::OAuth;
     let out = env.start();
     assert!(out.nonce().is_none());
-    let state = presented(&out);
-    let c = case("oauth without the exchange mark", R::EvidenceMissing, 6);
-    rejected(&env, &c, &state);
+    let accepted = env
+        .complete(&Call::good(&presented(&out)))
+        .expect("accepted");
+    assert_eq!(accepted.evidence().kind(), EvidenceKind::OAuth);
+    assert_eq!(env.finished(), 1);
+    assert_eq!(env.http.0.load(Ordering::SeqCst), 1);
+}
+
+// PLG-6: 別の呼び出し（別の流れ）で作った結果は、この呼び出しの交換の印と組にならない。
+#[test]
+fn plg6_result_of_an_earlier_call_is_not_paired_with_this_exchange() {
+    let mut env = Env::new();
+    (env.connections, env.plugins) = oauth_setup();
+    env.declared = descriptor(PLUGIN, ExternalAuthMethod::OAuth);
+    *env.answer.lock().unwrap() = PluginAnswer::OAuth;
+    let first = env.start();
+    let _accepted = env
+        .complete(&Call::good(&presented(&first)))
+        .expect("accepted");
+    *env.answer.lock().unwrap() = PluginAnswer::Previous;
+    let second = env.start_for("flow-2", FlowPurpose::Login);
+    let error = env.complete(&Call::good(&presented(&second))).unwrap_err();
+    assert_eq!(error.reason(), R::FlowMismatch);
+    assert_eq!(env.finished(), 1);
 }
 
 // PLG-42・PLG-43: 登録簿と記述子が合わない接続には、秘密を引かず Plugin も呼ばない。
@@ -891,14 +1093,22 @@ fn plg40_marks_of_two_flows_stop_before_the_secret() {
     let active = verify_connection_active(&target, &env).unwrap();
     env.log.take();
 
-    let error = run(verify_with_plugin(&mine, &active, &env, &env, &env)).unwrap_err();
+    let connection = env.connections.connection(&conn(CONN)).unwrap();
+    let ports = env.ports();
+    let error = run(complete_with_plugin(
+        &mine, &active, connection, &env.code, &ports,
+    ))
+    .unwrap_err();
     assert_eq!(error.reason(), R::FlowMismatch);
     assert!(env.log.take().is_empty());
     assert!(env.secrets.requests().is_empty());
     assert_eq!(env.cipher.open_calls.load(Ordering::SeqCst), 0);
 
     // 同じ流れの印なら通る（組み合わせ以外は有効であることの確かめ）。
-    run(verify_with_plugin(&other, &active, &env, &env, &env)).unwrap();
+    run(complete_with_plugin(
+        &other, &active, connection, &env.code, &ports,
+    ))
+    .unwrap();
     assert_eq!(env.log.take(), ["secret", "open", "plugin"]);
 }
 
@@ -945,4 +1155,95 @@ fn plg3_dropping_the_future_keeps_the_state_consumed() {
         assert_eq!(replay.unwrap_err().reason(), R::StateConsumed);
         assert_eq!(env.finished(), 0);
     }
+}
+
+// PLG-7: Plugin には照合の口だけが届き、この流れの `nonce` にだけ一致する。通信の口は呼ばれていない。
+#[test]
+fn plg7_plugin_gets_only_a_nonce_check_of_this_flow() {
+    let env = Env::new();
+    env.probe_nonce.store(true, Ordering::SeqCst);
+    let out = env.start();
+    let _accepted = env
+        .complete(&Call::good(&presented(&out)))
+        .expect("accepted");
+    // 照合の口の 2 回と、本体の照合の 1 回。
+    assert_eq!(env.log.take().iter().filter(|s| **s == "nonce").count(), 3);
+    assert_eq!(env.http.0.load(Ordering::SeqCst), 1);
+    assert_eq!(env.key_http.0.load(Ordering::SeqCst), 0);
+}
+
+// HOST-8・PLG-20: 2 つの通信の口はどちらも登録した接続の許可リストで絞られ、外の宛先は内側の口に届かない。
+#[test]
+fn host8_both_plugin_ports_are_narrowed_to_the_registered_connection() {
+    let env = Env::new();
+    env.probe_hosts.store(true, Ordering::SeqCst);
+    let out = env.start();
+    let _accepted = env
+        .complete(&Call::good(&presented(&out)))
+        .expect("accepted");
+    // 内側の口に届いたのは登録の内だけ（`http` は確かめの 1 件と交換の 1 件）。
+    assert_eq!(env.http.0.load(Ordering::SeqCst), 2);
+    assert_eq!(env.key_http.0.load(Ordering::SeqCst), 1);
+}
+
+/// OAuth 2.0 の接続を持つ環境。
+fn oauth_env() -> Env {
+    let mut env = Env::new();
+    (env.connections, env.plugins) = oauth_setup();
+    env.declared = descriptor(PLUGIN, ExternalAuthMethod::OAuth);
+    *env.answer.lock().unwrap() = PluginAnswer::OAuth;
+    env
+}
+
+// PLG-6・PLG-43: 交換用の口から `token_endpoint` への POST が成功の応答を得ていない呼び出しは、通らない。
+#[test]
+fn plg6_oauth_without_an_answered_token_post_is_rejected() {
+    // 状態は交換用の口の応答。
+    let cases = [
+        (Exchange::Nothing, 0),
+        (Exchange::OtherUrl, 0),
+        (Exchange::Get, 0),
+        (Exchange::KeyPort, 0),
+        (Exchange::Posts, 400),
+        (Exchange::Posts, 500),
+        (Exchange::Posts, 302),
+        (Exchange::Abandoned, NO_ANSWER),
+    ];
+    for (exchange, status) in cases {
+        let env = oauth_env();
+        *env.exchange.lock().unwrap() = exchange;
+        env.http.1.store(status, Ordering::SeqCst);
+        let out = env.start();
+        let error = env.complete(&Call::good(&presented(&out))).unwrap_err();
+        assert_eq!(error.reason(), R::EvidenceMissing, "{exchange:?} {status}");
+        assert_eq!(env.finished(), 0);
+    }
+}
+
+// PLG-6: OIDC も、`nonce` が合っていても、交換の成功の応答が無ければ通らない。
+#[test]
+fn plg6_oidc_without_an_answered_token_post_is_rejected() {
+    let env = Env::new();
+    *env.exchange.lock().unwrap() = Exchange::Nothing;
+    let out = env.start();
+    let error = env.complete(&Call::good(&presented(&out))).unwrap_err();
+    assert_eq!(error.reason(), R::EvidenceMissing);
+    assert_eq!(env.finished(), 0);
+}
+
+// PLG-6: 前の呼び出しの結果の中身をこの呼び出しの印で作り直しても、交換が無ければ通らない。前の呼び出しの
+// 成功の記録は次の呼び出しに残らない。
+#[test]
+fn plg6_rewrapped_earlier_result_without_an_exchange_is_rejected() {
+    let env = oauth_env();
+    let first = env.start();
+    let _accepted = env
+        .complete(&Call::good(&presented(&first)))
+        .expect("accepted");
+    *env.answer.lock().unwrap() = PluginAnswer::Rewrapped;
+    *env.exchange.lock().unwrap() = Exchange::Nothing;
+    let second = env.start_for("flow-2", FlowPurpose::Login);
+    let error = env.complete(&Call::good(&presented(&second))).unwrap_err();
+    assert_eq!(error.reason(), R::EvidenceMissing);
+    assert_eq!(env.finished(), 1);
 }

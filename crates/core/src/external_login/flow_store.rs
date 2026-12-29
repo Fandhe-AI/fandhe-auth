@@ -16,7 +16,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "the entry points are unpublished while publication is undecided (TODO(TASK-726): #7917); no production caller"
+        reason = "the entry points are unpublished until publication (TODO(TASK-726): #8216, #8217); no production caller"
     )
 )]
 

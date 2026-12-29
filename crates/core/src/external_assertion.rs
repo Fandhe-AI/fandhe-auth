@@ -33,43 +33,94 @@
 //! let _ = EvidenceKind::Oidc;
 //! fn _names(_: Option<ExternalAssertion>, _: Option<&VerificationScope>) {}
 //! ```
-//! ```compile_fail
-//! // PLG-11: 構造体リテラルで作れない（欄が非公開）
-//! use fandhe_auth_core::external_assertion::{
-//!     AssertionIssuer, AuthEvidence, ConnectionId, EvidenceKind, ExternalAssertion, ExternalSubject,
-//! };
-//! // 全部の欄を書く。失敗の理由は「欄が非公開であること」だけになる
-//! let _ = ExternalAssertion {
-//!     connection_id: ConnectionId::new("c").unwrap(),
-//!     issuer: AssertionIssuer::new("i").unwrap(),
-//!     subject: ExternalSubject::new("s").unwrap(),
-//!     evidence: AuthEvidence::new(EvidenceKind::Oidc),
-//! };
+//! 欄は読めない（欄が非公開）。取得のメソッドは使える（陽性対照）。
+//! - stable の rustdoc は誤り番号（`E0616` など）を照合せず、別の誤りで落ちても合格になる。
+//! - 欄の名前を変えたら、下の例も直す（直さないと「欄が無い」で落ちて合格のままになる）。
+//! - `call` の欄を読む 2 例は、型 `CallMark` が非公開なので、欄を公開しても落ち続ける。欄の公開の検知には数えない。
 //! ```
-//! ```compile_fail
-//! // PLG-11: 検証済みの印なしでは ExternalAssertion::new を呼べない（印を作る手段が外に無い）
+//! use fandhe_auth_core::external_assertion::ExternalAssertion;
+//! fn read(a: &ExternalAssertion) {
+//!     let _ = (a.connection_id(), a.issuer(), a.subject(), a.evidence());
+//! }
+//! ```
+//! ```compile_fail,E0616
+//! // PLG-11: 欄 `connection_id` は非公開
+//! fn read(a: &fandhe_auth_core::external_assertion::ExternalAssertion) {
+//!     let _ = &a.connection_id;
+//! }
+//! ```
+//! ```compile_fail,E0616
+//! // PLG-11: 欄 `issuer` は非公開
+//! fn read(a: &fandhe_auth_core::external_assertion::ExternalAssertion) {
+//!     let _ = &a.issuer;
+//! }
+//! ```
+//! ```compile_fail,E0616
+//! // PLG-11: 欄 `subject` は非公開
+//! fn read(a: &fandhe_auth_core::external_assertion::ExternalAssertion) {
+//!     let _ = &a.subject;
+//! }
+//! ```
+//! ```compile_fail,E0616
+//! // PLG-11: 欄 `evidence` は非公開
+//! fn read(a: &fandhe_auth_core::external_assertion::ExternalAssertion) {
+//!     let _ = &a.evidence;
+//! }
+//! ```
+//! ```compile_fail,E0616
+//! // PLG-11: 欄 `call` は非公開
+//! fn read(a: &fandhe_auth_core::external_assertion::ExternalAssertion) {
+//!     let _ = &a.call;
+//! }
+//! ```
+//! 検証済みの印の型は名指しできる（陽性対照）が、中の欄は読めない:
+//! ```
+//! fn hold(_: &fandhe_auth_core::external_assertion::VerificationScope) {}
+//! ```
+//! ```compile_fail,E0616
+//! // PLG-11: 検証済みの印の欄は非公開
+//! fn read(s: &fandhe_auth_core::external_assertion::VerificationScope) {
+//!     let _ = &s.call;
+//! }
+//! ```
+//! 検証済みの印を渡す形でだけ作れる（陽性対照と、印を渡さない形）:
+//! ```
 //! use fandhe_auth_core::external_assertion::{
 //!     AssertionIssuer, AuthEvidence, ConnectionId, EvidenceKind, ExternalAssertion, ExternalSubject,
-//!     VerificationScope,
 //! };
-//! let scope = VerificationScope { _private: () };
-//! let _ = ExternalAssertion::new(
-//!     &scope,
-//!     ConnectionId::new("c").unwrap(),
-//!     AssertionIssuer::new("i").unwrap(),
-//!     ExternalSubject::new("s").unwrap(),
-//!     AuthEvidence::new(EvidenceKind::Oidc),
-//! );
+//! fn make(scope: &fandhe_auth_core::external_assertion::VerificationScope) {
+//!     let _ = ExternalAssertion::new(
+//!         scope,
+//!         ConnectionId::new("c").unwrap(),
+//!         AssertionIssuer::new("i").unwrap(),
+//!         ExternalSubject::new("s").unwrap(),
+//!         AuthEvidence::new(EvidenceKind::Oidc),
+//!     );
+//! }
+//! ```
+//! ```compile_fail,E0061
+//! // PLG-11: 検証済みの印なしでは ExternalAssertion::new を呼べない
+//! use fandhe_auth_core::external_assertion::{
+//!     AssertionIssuer, AuthEvidence, ConnectionId, EvidenceKind, ExternalAssertion, ExternalSubject,
+//! };
+//! fn make() {
+//!     let _ = ExternalAssertion::new(
+//!         ConnectionId::new("c").unwrap(),
+//!         AssertionIssuer::new("i").unwrap(),
+//!         ExternalSubject::new("s").unwrap(),
+//!         AuthEvidence::new(EvidenceKind::Oidc),
+//!     );
+//! }
 //! ```
 //! ```compile_fail
 //! // PLG-11: Default で作れない
 //! use fandhe_auth_core::external_assertion::ExternalAssertion;
 //! let _ = ExternalAssertion::default();
 //! ```
-//! ```compile_fail
-//! // PLG-11: 検証済みの印を構造体リテラルで作れない
+//! ```compile_fail,E0451
+//! // PLG-11: 検証済みの印を構造体リテラルで作れない（欄が非公開）
 //! use fandhe_auth_core::external_assertion::VerificationScope;
-//! let _ = VerificationScope { _private: () };
+//! let _ = VerificationScope { call: todo!() };
 //! ```
 //! ```compile_fail
 //! // PLG-11: 検証済みの印を crate の外から作れない
@@ -206,7 +257,7 @@ impl AuthEvidence {
         not(test),
         expect(
             dead_code,
-            reason = "no Plugin entry yet (#7788); only tests call this"
+            reason = "no published Plugin entry yet (#8216); only tests call this"
         )
     )]
     pub(crate) fn with_verified(verified: VerifiedEvidence) -> Self {
@@ -228,29 +279,78 @@ impl AuthEvidence {
     }
 }
 
+/// Plugin の 1 回の呼び出しを見分ける印（Claude の案）。印 [`VerificationScope`] ごとに新しく作り、結果に写す。
+/// 値ではなく確保した場所で比べるので、写しを持つ限り別の呼び出しと一致しない。
+#[derive(Clone)]
+pub(crate) struct CallMark(std::sync::Arc<()>);
+
+impl CallMark {
+    fn new() -> Self {
+        Self(std::sync::Arc::new(()))
+    }
+
+    /// 同じ呼び出しの印かを見る。
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// 結果の値の比較には加えない（呼び出しを比べるのは [`CallMark::same`]）。`ExternalAssertion` の比較の導出を
+/// 変えないための実装。
+impl PartialEq for CallMark {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for CallMark {}
+
+impl fmt::Debug for CallMark {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CallMark")
+    }
+}
+
 /// 検証済みの印。crate の外からは作れない（`PLG-11`）。
 ///
 /// 本番では、完了の入口（`complete_external_login`）が接続の有効を確かめた印から作る（`PLG-40`）。
-/// Plugin への受け渡しは Plugin の trait（#7788）と Plugin の文脈（`TASK-738`）で決まる。
+/// Plugin への受け渡しは Plugin の trait（#8216）と Plugin の文脈（`TASK-738`）で決まる。
 #[derive(Debug)]
 pub struct VerificationScope {
-    _private: (),
+    call: CallMark,
 }
 
 impl VerificationScope {
     /// 接続が有効だと確かめた印がある流れにだけ作る（`PLG-40`）。
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "no production caller until #7788")
+        expect(dead_code, reason = "no production caller until #8217")
     )]
     pub(crate) fn for_active(_active: &ConnectionActiveVerified<'_>) -> Self {
-        Self { _private: () }
+        Self {
+            call: CallMark::new(),
+        }
+    }
+
+    /// 試験専用: `result` を作った呼び出しの印を持つ検証の印。
+    #[cfg(test)]
+    pub(crate) fn of(result: &ExternalAssertion) -> Self {
+        Self {
+            call: result.call.clone(),
+        }
+    }
+
+    /// この印の呼び出し。
+    pub(crate) fn call_mark(&self) -> &CallMark {
+        &self.call
     }
 
     /// 試験の準備だけに使う。本番ビルドには無い。
     #[cfg(test)]
     pub(crate) fn new() -> Self {
-        Self { _private: () }
+        Self {
+            call: CallMark::new(),
+        }
     }
 }
 
@@ -269,6 +369,8 @@ pub struct ExternalAssertion {
     issuer: AssertionIssuer,
     subject: ExternalSubject,
     evidence: AuthEvidence,
+    /// 作るのに使った印の呼び出し。結果の値ではないので、`==` では常に等しく、`Debug` に含めない。
+    call: CallMark,
 }
 
 impl fmt::Debug for ExternalAssertion {
@@ -286,7 +388,7 @@ impl ExternalAssertion {
     /// 検証済みの印と必須の 4 項目から作る。
     #[must_use]
     pub fn new(
-        _scope: &VerificationScope,
+        scope: &VerificationScope,
         connection_id: ConnectionId,
         issuer: AssertionIssuer,
         subject: ExternalSubject,
@@ -297,7 +399,13 @@ impl ExternalAssertion {
             issuer,
             subject,
             evidence,
+            call: scope.call.clone(),
         }
+    }
+
+    /// この結果を作った呼び出し。
+    pub(crate) fn call_mark(&self) -> &CallMark {
+        &self.call
     }
 
     /// 接続 ID。
@@ -353,6 +461,8 @@ mod tests {
             issuer,
             subject,
             evidence,
+            // 呼び出しの印は本人の特定にも権限にも使わない。
+            call: _,
         } = ExternalAssertion::new(
             &VerificationScope::new(),
             ConnectionId::new("c").unwrap(),

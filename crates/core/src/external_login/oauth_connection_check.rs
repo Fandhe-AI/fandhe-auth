@@ -42,7 +42,7 @@ pub(crate) struct OAuthConnectionConfig {
     /// 戻り先。
     pub(crate) redirect_uri: Option<String>,
     /// 利用者の識別子がどのサービスのものかを示す名前。根拠の照合が `assertion.issuer()` と完全一致で照らす。
-    /// 外部 Identity の鍵の一部で、登録後の変更を見つける仕組みは無い。変えると同じ人が別の外部 Identity になる。
+    /// 外部 Identity の鍵の一部で、登録の後に変えられない（`check_connection_change` が拒否する）。
     /// 秘密値・個人情報を入れない。形は [`namespace_form_ok`]。
     pub(crate) identity_namespace: Option<String>,
 }
