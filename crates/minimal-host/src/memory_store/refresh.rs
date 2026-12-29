@@ -221,7 +221,6 @@ impl MemoryStore {
                 end_reused(s, lineage, now_ms, stop)?;
                 return Ok(RefreshRotationOutcome::ReuseDetected);
             }
-            let family = s.lineages.get(&lineage).ok_or(StoreError::Unknown)?;
             let owner_valid = match &family.owner {
                 LineageOwner::Session(key) => {
                     s.sessions.get(key).is_some_and(|x| x.serves_tokens(now_ms))
