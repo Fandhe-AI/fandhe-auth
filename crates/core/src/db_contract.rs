@@ -354,6 +354,7 @@ mod hex32;
 mod identity_link;
 mod invitation;
 mod invitation_handle;
+mod invitation_list;
 mod issuance;
 mod ledger_entry;
 mod ledger_settlement;
@@ -421,6 +422,7 @@ pub use invitation::{
     RegistrationAttempt, RegistrationBinding, RegistrationReplay, ReinvitationRedemption,
 };
 pub use invitation_handle::InvitationHandle;
+pub use invitation_list::{InvitationListLimit, InvitationListPosition, OpenInvitationList};
 pub use issuance::{
     IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, NewIssuance,
     PrincipalClientIssuance,
