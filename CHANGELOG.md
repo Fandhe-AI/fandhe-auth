@@ -9,7 +9,7 @@
 
 ### Removed
 
-- **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerReapplyBatch::new` を削除した。再適用の並びは台帳を読む `LedgerReapplyBatch::from_ledger`（1 回の読み）か `rest_from_ledger`（`after` より後の残り全部）からだけ作れる。呼び出し元が記録を抜いた並びは作れない。正しく読んだ欠番は今までどおり入る（`TASK-618`・`AUDB-68`・`AUDB-70`・`ORST-5`・`D-2026-10-30-3`。#8190。名前は仮称で人の確認待ち）。台帳の実装が記録を落とす場合は分からない。
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerReapplyBatch::new` を削除した。再適用の並びは台帳を読む `LedgerReapplyBatch::from_ledger`（1 回の読み）か `rest_from_ledger`（`after` より後の残り全部）からだけ作れる。抜いた並びを直接は作れない。`TombstoneLedger` を自作するか本物を包んで落とす形は型では防げない。正しく読んだ欠番は今までどおり入る（`TASK-618`・`AUDB-68`・`AUDB-70`・`ORST-5`・`D-2026-10-30-3`。#8190。名前は仮称で人の確認待ち）。台帳の実装が記録を落とす場合は分からない。`from_ledger` は `limit` で切れると後ろの記録が残り、その並びを適用しても台帳の最後まで済んだことにはならない。別の台帳を渡さないのは呼び出し元の義務で、照らす仕組みは今は無く、`rest_from_ledger` には終わりの上限も無い（#8234）。
   移行: `new` の呼び出しを、DB と組の台帳と適用済みの番号（かそれより前）を渡す `from_ledger` に替える。番号が止まったときに残り全部を渡す所は `rest_from_ledger` にする（追記を止めてから呼ぶ）。戻り値は `Option` から `Result<_, LedgerEvidenceError>` になる。`Err` のときは再適用せず、発行も再開しない。
 
 ### Added

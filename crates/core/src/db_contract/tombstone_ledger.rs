@@ -324,10 +324,11 @@ impl LedgerRecord {
 
 /// 再適用に渡す、読み始めの位置（`after`）と記録の並び。台帳を読んで作る。空の並びは可。
 ///
-/// [`TombstoneLedger`] の読み取りからだけ作れる。呼び出し元が記録を抜いた並びは作れず、正しく読んだ欠番
-/// （`D-2026-10-30-3`）はそのまま入る。限界:
-/// - 台帳の実装が本物かは確かめられず、その実装が記録を落とせば分からない。
-/// - どの台帳から読んだかを持たない。
+/// [`TombstoneLedger`] の読み取りからだけ作れる。呼び出し元は記録を抜いた並びを直接は作れず、正しく読んだ
+/// 欠番（`D-2026-10-30-3`）はそのまま入る。限界:
+/// - `TombstoneLedger` を自作するか本物を包んで記録を落とす形は、型では防げない。
+/// - どの台帳から読んだかを持たず、照らす仕組みも無い。呼び出し元は、適用先の DB と組の台帳から読み、
+///   別の台帳を渡さない。TODO(#8234)
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::*;
@@ -347,6 +348,8 @@ pub struct LedgerReapplyBatch {
 impl LedgerReapplyBatch {
     /// `after` の後を 1 回だけ読む（最大 `limit` 件。`None` は先頭から）。
     ///
+    /// `limit` で切れると後ろの記録が残る。この並びを適用しても、台帳の最後まで済んだことにはならない。
+    ///
     /// - エラー: 読み取りの失敗は [`LedgerEvidenceError::Read`]。並びが狭義の昇順でない、`after` 以下の番号がある、
     ///   `limit` を超える、のどれかは [`LedgerEvidenceError::InconsistentRead`]。`Err` は空の並びと扱わない。
     pub async fn from_ledger(
@@ -360,7 +363,8 @@ impl LedgerReapplyBatch {
 
     /// `after` の後を `page` 件ずつ、空になるまで読んで 1 つの並びにする（並びの `after` は渡した値のまま）。
     ///
-    /// - 前提: 追記を止めてから呼ぶ（続く間は読み終わらず、残り全部をメモリに持つ）。
+    /// - 前提: 追記を止めてから呼ぶ（続く間は読み終わらず、残り全部をメモリに持つ）。終わりの上限は無い。
+    ///   TODO(#8234)
     /// - エラー: [`Self::from_ledger`] と同じ。途中の誤りでは部分の並びを返さない。
     pub async fn rest_from_ledger(
         ledger: &impl TombstoneLedger,
@@ -760,6 +764,8 @@ mod tests {
         seqs: Vec<i64>,
         honest: bool,
         failing_after: i64,
+        /// 1 回に返す件数の上限。`limit` より少なく返す台帳を作る。
+        per_read: usize,
     }
 
     impl TombstoneLedger for Rows {
@@ -781,7 +787,7 @@ mod tests {
             let seqs = self.seqs.iter().copied();
             let seqs = seqs.filter(|&s| !self.honest || s > after);
             let take = if self.honest {
-                limit.get() as usize
+                self.per_read.min(limit.get() as usize)
             } else {
                 usize::MAX
             };
@@ -794,6 +800,7 @@ mod tests {
             seqs: seqs.to_vec(),
             honest,
             failing_after: i64::MAX,
+            per_read: usize::MAX,
         }
     }
 
@@ -856,6 +863,14 @@ mod tests {
                 .records()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn batch_rest_reads_past_short_pages() {
+        let mut ledger = rows(&[1, 3, 4, 7], true);
+        ledger.per_read = 1;
+        let batch = read_rest(&ledger, 0, 9).unwrap();
+        assert_eq!(seqs(&batch), vec![1, 3, 4, 7]);
     }
 
     #[test]
