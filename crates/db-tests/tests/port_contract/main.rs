@@ -3,6 +3,7 @@
 //! 変異は公開しない。網羅の一覧はここでは作らない。
 
 mod mock;
+mod row_mutants;
 
 use std::collections::BTreeSet;
 use std::collections::hash_map::RandomState;
@@ -36,7 +37,8 @@ fn block_on<F: Future>(f: F) -> F::Output {
 }
 
 /// 不合格のケースが `expected` のとおりで、理由に目印・秘密値・接続 ID・URL が出ない。
-fn expect_failed(report: &Report, expected: &[&str], mode: &str) {
+/// 確かめた後に変異 1 件の結果を 1 行で出し、不合格の理由を表の順で返す。
+fn expect_failed(report: &Report, expected: &[&str], mode: &str) -> Vec<String> {
     assert!(report.executed() > 0, "{mode}");
     let outcomes = report.tables().iter().flat_map(|(_, run)| run.outcomes());
     let failed: BTreeSet<&str> = outcomes
@@ -45,11 +47,28 @@ fn expect_failed(report: &Report, expected: &[&str], mode: &str) {
         .map(|o| o.id())
         .collect();
     assert_eq!(failed, expected.iter().copied().collect(), "{mode}");
-    for reason in outcomes.filter_map(|o| o.failure()) {
+    let reasons: Vec<String> = outcomes
+        .filter_map(|o| o.failure())
+        .map(str::to_owned)
+        .collect();
+    for reason in &reasons {
         for hidden in [PANIC_MARK, "val-", "conn-", "://", "dummy"] {
             assert!(!reason.contains(hidden), "{mode}");
         }
     }
+    let result = if failed.is_empty() {
+        "Survived"
+    } else {
+        "Detected"
+    };
+    let ids: Vec<&str> = failed.into_iter().collect();
+    println!(
+        "mutant={}/{mode} result={result} failed={} reasons={}",
+        report.contract(),
+        ids.join(","),
+        reasons.join("; ")
+    );
+    reasons
 }
 
 #[test]
@@ -217,7 +236,7 @@ fn host25_authorizer_ignoring_the_actor_fails_without_declared_axes() {
     expect_failed(
         &report,
         &["HOST-14/scoped-decision", "HOST-25/concurrent"],
-        "ActorIgnored",
+        "ActorIgnored(no-axes)",
     );
 }
 
@@ -340,7 +359,8 @@ fn host8_each_range_row_is_detected() {
         let report = block_on(suite::outbound_http_report("mutant", || {
             TestHttp::new(HttpMode::Leaks(addr))
         }));
-        expect_failed(&report, &["HOST-8/resolved-addresses"], &addr.to_string());
+        let mode = format!("{:?}", HttpMode::Leaks(addr));
+        expect_failed(&report, &["HOST-8/resolved-addresses"], &mode);
     }
 }
 

@@ -33,6 +33,7 @@ pub mod outbox_proc;
 pub mod own_session;
 pub mod pairwise_mutant;
 pub mod recovery_acting;
+pub mod recovery_observe;
 pub mod recovery_scope;
 pub mod refresh;
 pub mod serializable;

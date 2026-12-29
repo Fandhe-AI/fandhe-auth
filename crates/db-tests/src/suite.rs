@@ -37,9 +37,9 @@
 //! - `ledger_raw_records`: 適用しなかったことは、番号と接続の 2 つの一覧で見る（本人・資格情報・鍵の状態は #8189）。
 //!   警報の送出は見ない（#2132・#2135）。
 //! - `ledger_backed`: passkey の削除と復旧の完了だけを流す。並行は欠番の記録と同時に出す組だけを見る。
-//!   ほかの並行・途中の失敗・成否不明・セッションの失効・
-//!   記録を添えた失効済みの passkey の削除と、番号を 2 つ以上飛ばして採る台帳で番号を進めない実装は見ない
-//!   （途中の失敗・セッションの失効・失効済みの削除の追跡: #8176）。
+//!   ほかの並行・成否不明（確定したかもしれない `Unknown`）・再適用で済んだ番号でのやり直し・
+//!   再適用によるセッションの失効と、番号を 2 つ以上飛ばして採る台帳で番号を進めない実装は見ない。
+//!   記録を添えた削除・復旧の完了の、系列の失効も見ない（`TASK-617` の残り。追跡: #8243）。
 //!
 //! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code` と `token` の
 //! 表は通常のスコープの行を置くこと（交換と回転はスコープを条件にする）を前提にする。
@@ -417,9 +417,11 @@ contracts! {
 
     fn ledger_backed / ledger_backed_report where [
         TombstoneLedger + LedgerApplicationStore + RevocationStore + RecoveryFlowStore
-            + RecoveryFlowSeed
+            + RecoveryFlowSeed + RecoveryFlowReadBack + RecoveryFlowInterruptedComplete
+            + PrincipalInterruptedRevoke
     ] {
         ledger_backed::cases,
+        ledger_backed::effects::effect_cases,
     }
 
     fn ledger_raw_records / ledger_raw_records_report where [
