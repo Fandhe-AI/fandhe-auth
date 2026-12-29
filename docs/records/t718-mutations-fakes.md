@@ -165,3 +165,5 @@ base の後に入った表と口の変異（新しい変異は書いていない
 | `client` の保存の口（`suite::session_token_store`。別の形の入口） | `NoExclusion` | 保持中でも取得が完了する | ケース名 `exclusion`・`shared exclusion` | `crates/db-tests/src/contract/session_token_store/mocks/`（`subject.rs` の `Fault`、対照表は `table.rs`） | 118 | 実装あり | #5236 |
 
 `A/invitation_contract_pg.rs` には、発行者を確かめない消費の陰性対照（`consume_as_m6`）が増えた。
+
+`TASK-617` 8/8（#1554）で、台帳の `Mode` は `T/ledger_store/mod.rs` へ移り（試験の関数は `T/ledger_fake.rs` のまま）、`AUDB-68`・`ORST-13` に当たる 37 件を `M/ledger_audb68.rs`（`audb68-`）へ登録した。一覧は `task-617-mutations.md`。
