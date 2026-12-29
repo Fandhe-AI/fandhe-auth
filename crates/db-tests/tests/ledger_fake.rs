@@ -250,6 +250,8 @@ enum Mode {
     ReadDropsRefusedRecords,
     /// 自動の actor の記録は適用しないが、番号を返さない（actor なしだけ返す）。
     HidesSkippedAutomatic,
+    /// 正しい形。最初の確かめる操作だけ `Retryable` を返す。
+    RetriesConfirmOnce,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -267,6 +269,7 @@ struct State {
     /// 済みの番号の区分と書き手の ID。
     done: BTreeMap<i64, (Disposition, Option<LedgerWriterId>)>,
     connections: BTreeMap<String, (bool, i64)>,
+    confirm_retried: bool,
     /// 本人ごとの passkey（`true` は失効）。
     credentials: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, bool>>,
 }
@@ -632,6 +635,10 @@ impl LedgerApplicationStore for Fake {
         YieldOnce(false).await;
         let last = last.get();
         let mut state = self.state();
+        if self.0 == Mode::RetriesConfirmOnce && !state.confirm_retried {
+            state.confirm_retried = true;
+            return Err(StoreError::Retryable);
+        }
         if self.0 == Mode::ConfirmNoop {
             return Ok(LedgerSeqMatch::Unmatched {
                 confirmed: state.confirmed_as(self.0),
@@ -1808,7 +1815,12 @@ const RAW_CONFIRM: &str = "AUDB-70/raw-record-keeps-difference";
 
 #[test]
 fn audb68_raw_record_cases_pass_correct_forms_and_candidates() {
-    for mode in [Mode::Correct, Mode::Gaps, Mode::RefusesUnusualAppend] {
+    for mode in [
+        Mode::Correct,
+        Mode::Gaps,
+        Mode::RefusesUnusualAppend,
+        Mode::RetriesConfirmOnce,
+    ] {
         let report = raw_report(mode);
         report.assert_clean();
         assert_eq!(report.executed(), 3);

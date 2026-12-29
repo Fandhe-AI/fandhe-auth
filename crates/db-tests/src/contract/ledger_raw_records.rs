@@ -1,4 +1,4 @@
-//! 領域「追記の操作を通さずに保存先へ足された台帳の記録」の契約テストの本体（TASK-617 7/8。AUDB-68・ORST-4・ORST-13）。
+//! 領域「追記の操作を通さずに保存先へ足された台帳の記録」の契約テストの本体（TASK-617 7/8。AUDB-68・AUDB-70・ORST-4・ORST-13）。
 //!
 //! - 足す口 [`LedgerRawAppend`] は試験専用で、契約の操作ではない。
 //! - 期待する番号は足したときの戻り値から作る（読んだ記録の actor から作ると、書き換えて読む保存先を見逃す）。
@@ -7,7 +7,7 @@
 //! - 前提はケースの間にほかの書き手が追記・再適用をしないこと。欠番は許す。
 //! - 不合格の理由は件数・番号・固定の文言だけで、ID を出さない（SECR-23）。
 //!
-//! 合格は AUDB-68 の確定にならない（ACPT-7）。ID・名前は仮称で人の確認待ち。
+//! 合格は AUDB-68・AUDB-70 の確定にならない（ACPT-7）。ID・名前は仮称で人の確認待ち。
 
 use super::ledger_application::{applied, expect_lists, reapply};
 use super::tombstone_ledger::{all_changes, append, entry, last, principal_actor, read_rest, tag};
@@ -281,10 +281,15 @@ fn keeps_difference<S: TombstoneLedger + LedgerApplicationStore + LedgerRawAppen
         };
         let before = read().await?;
         let end = last(store).await?.ok_or("last seq: empty")?;
-        let got = store
-            .advance_confirmed_ledger_seq(end)
-            .await
-            .map_err(|_| "confirm failed".to_owned())?;
+        let mut result = Err(StoreError::Retryable);
+        for _ in 0..RETRIES {
+            result = store.advance_confirmed_ledger_seq(end).await;
+            if result != Err(StoreError::Retryable) {
+                break;
+            }
+            crate::contract::yield_once().await;
+        }
+        let got = result.map_err(|_| "confirm failed".to_owned())?;
         if matches!(got, LedgerSeqMatch::Matched) || read().await? != before {
             return Err("the number was confirmed across an added record".to_owned());
         }
