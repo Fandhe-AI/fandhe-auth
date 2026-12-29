@@ -55,7 +55,7 @@ pub struct ExternalRegistration {
 
 impl ExternalRegistration {
     /// 検査なしで作る。`PLG-42` の検査を通った型への置き換え・結び付けは `TASK-743`。
-    // TODO(TASK-743): PLG-42 の検査を通った型に置き換えるか結ぶ。
+    // TODO(TASK-743): #8201。PLG-42 の検査を通った型に置き換えるか結ぶ。
     pub fn new(
         connection_id: ConnectionId,
         plugin_id: PluginId,

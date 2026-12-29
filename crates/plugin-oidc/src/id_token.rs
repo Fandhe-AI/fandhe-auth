@@ -156,7 +156,7 @@ impl fmt::Debug for IdToken {
 /// 値は接続の登録済みの設定からだけ渡す。トークンのヘッダ・discovery・JWKS から作らない。型だけでは出どころを
 /// 保証しない。候補の集合（G10）は決めない。空・`none`・`HS` 始まり（対称鍵。JWKS の鍵は公開）の拒否は
 /// 拒否を足す締めで、G10 の決定ではない〔提案〕。`FromStr`・`Default`・`Deserialize` は実装しない。
-// TODO(TASK-743): 検査済みの接続の型から作る形に置き換え、候補の集合（G10）で絞る。
+// TODO(TASK-743): #8202。検査済みの接続の型から作る形に置き換え、候補の集合（G10）で絞る。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionAlg(String);
 
@@ -182,7 +182,7 @@ impl ConnectionAlg {
 /// 値は接続の登録済みの設定からだけ渡す。トークン・discovery・JWKS から作らない（型だけでは出どころを保証しない）。
 /// 形（`https` 等）の検査・複数の許可・別表記の受け入れは持たない（登録時の検査は `TASK-743`、実物の表記は `PLG-45`）。
 /// `FromStr`・`Default`・`Deserialize`・`Display` は実装せず、`Debug` は値を出さない。
-// TODO(TASK-743): 検査済みの接続の型から作る形に置き換える。
+// TODO(TASK-743): #8202。検査済みの接続の型から作る形に置き換える。
 #[derive(Clone, PartialEq, Eq)]
 pub struct ConnectionIssuer {
     connection_id: ConnectionId,
@@ -220,7 +220,7 @@ impl fmt::Debug for ConnectionIssuer {
 /// 値は接続の登録済みの設定からだけ渡す。トークン・discovery・JWKS から作らない（型だけでは出どころを保証しない）。
 /// 空は作れない。形の検査・別表記・複数の許可は持たない（登録時の検査は `TASK-743`）。
 /// `FromStr`・`Default`・`Deserialize`・`Display` は実装せず、`Debug` は値を出さない。
-// TODO(TASK-743): 検査済みの接続の型から作る形に置き換える。
+// TODO(TASK-743): #8202。検査済みの接続の型から作る形に置き換える。
 #[derive(Clone, PartialEq, Eq)]
 pub struct ConnectionClientId {
     connection_id: ConnectionId,
@@ -303,7 +303,7 @@ impl<'a> SignatureInput<'a> {
 /// `iat`・`nbf` の時刻のずれの許容（`PLG-10`・`D-2026-12-19-13` の (3)(a)）。`exp` には当てない。
 /// 既定は 60 秒で、0〜300 秒の範囲だけ作れる（範囲外は拒否し、丸めない）。値が決定済みなので既定を持つ
 /// （値が未決の `JwksUriLimits` とは違う）。名前・置き場は〔提案〕。
-// TODO(TASK-743): 検査を通した接続の設定からこの型を作って渡す。環境変数・ファイルは読まない。
+// TODO(TASK-743): #8202。値は Plugin を作るときの設定で受ける（`D-2026-12-29-1` の (3)(h)）。環境変数・ファイルは読まない。
 ///
 /// ```
 /// use fandhe_auth_plugin_oidc::id_token::ClockSkewTolerance;

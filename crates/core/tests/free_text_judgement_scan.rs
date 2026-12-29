@@ -2185,7 +2185,7 @@ const CARRIER_CLASSES: [(&str, &str, &str); 87] = [
     ),
 ];
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。
-const RAW_ARG_NAMES: [(&str, &str, &str, &str); 26] = [
+const RAW_ARG_NAMES: [(&str, &str, &str, &str); 28] = [
     (
         "check_response",
         "observed",
@@ -2321,6 +2321,18 @@ const RAW_ARG_NAMES: [(&str, &str, &str, &str); 26] = [
         "iss",
         "PUBLIC",
         "発行者の URL。host が localhost かだけを見る（DPOL-32）",
+    ),
+    (
+        "with_issuer",
+        "value",
+        "PUBLIC",
+        "接続の設定に入れる提供元の発行者の URL。登録の検査が形と一致だけを見る（PLG-42）",
+    ),
+    (
+        "with_authorization_endpoint",
+        "value",
+        "PUBLIC",
+        "接続の設定に入れる提供元の URL。登録の検査が形だけを見る（PLG-42）",
     ),
 ];
 // 自由文らしい名前の引数（R1。`(関数, 引数, 分類, 理由)`）。分類「自由文」は 0 件を求める。

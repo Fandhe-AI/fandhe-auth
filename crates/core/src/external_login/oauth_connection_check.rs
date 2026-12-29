@@ -7,19 +7,12 @@
 //!
 //! 状態: 名前は仮称で〔提案〕、人の確認待ち。この module があることは `PLG-42` を満たしたことを意味しない（`ACPT-7`）。
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no public registration entry exists yet (TASK-743); only tests call these"
-    )
-)]
-
 use core::fmt;
 
 use super::connection_check::{
     ConnectionConfigError, ConnectionConfigErrorKind, all_allowed, check_registration,
-    https_endpoint, https_url, pkce_s256, present, same_connection, scope_list, url_value,
+    https_endpoint, https_url, pkce_s256, present, redirect_uri, same_connection, scope_list,
+    url_value,
 };
 use super::method_check::CheckId;
 #[cfg(test)]
@@ -28,8 +21,13 @@ use super::{ClientSecretMethod, ConnectionId};
 use crate::outbound_http::{OutboundAllowlist, OutboundMethod, OutboundRequest};
 use crate::plugin_registry::{ExternalAuthMethod, SubjectSource, subject_source_allowed};
 
-/// 未検査の OAuth 2.0 の接続の設定。欠けを表せる形で受け、既定値で埋めない（`HOST-17`）。`Default` は実装しない。
-pub(crate) struct OAuthConnectionConfig {
+/// 未検査の OAuth 2.0 の接続の設定（仮称）。`new` で作り、`with_*` で項目を入れる。欄は非公開で、`Default` は実装しない。
+///
+/// 全ての項目が必須で、欠け・許されない値は [`ConnectionRegistry`](super::ConnectionRegistry) が拒否する。
+/// URL はクエリ・フラグメント・userinfo の無い `https` を使い、ほかの接続の秘密を入れない。`Debug` は値を出さない。
+///
+/// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
+pub struct OAuthConnectionConfig {
     pub(crate) client_id: Option<String>,
     pub(crate) authorization_endpoint: Option<String>,
     pub(crate) token_endpoint: Option<String>,
@@ -47,6 +45,100 @@ pub(crate) struct OAuthConnectionConfig {
     pub(crate) identity_namespace: Option<String>,
     /// この接続で要求してよい scope。1 要素に 1 つ。
     pub(crate) allowed_scopes: Vec<String>,
+}
+
+impl OAuthConnectionConfig {
+    /// 全ての項目が未設定の設定。欠けは登録簿の検査が拒否し、既定値で埋めない（`HOST-17`）。
+    #[must_use]
+    #[expect(
+        clippy::new_without_default,
+        reason = "an unset config has no meaningful default (HOST-17)"
+    )]
+    pub fn new() -> Self {
+        Self {
+            client_id: None,
+            authorization_endpoint: None,
+            token_endpoint: None,
+            userinfo_endpoint: None,
+            code_challenge_methods: Vec::new(),
+            subject_source: None,
+            client_secret_method: None,
+            redirect_uri: None,
+            identity_namespace: None,
+            allowed_scopes: Vec::new(),
+        }
+    }
+
+    /// 提供元に登録した client ID。
+    #[must_use]
+    pub fn with_client_id(mut self, value: impl Into<String>) -> Self {
+        self.client_id = Some(value.into());
+        self
+    }
+
+    /// 利用者を送り出す先。
+    #[must_use]
+    pub fn with_authorization_endpoint(mut self, value: impl Into<String>) -> Self {
+        self.authorization_endpoint = Some(value.into());
+        self
+    }
+
+    /// コードの交換の宛先。許可リスト内であること。
+    #[must_use]
+    pub fn with_token_endpoint(mut self, value: impl Into<String>) -> Self {
+        self.token_endpoint = Some(value.into());
+        self
+    }
+
+    /// 利用者の識別子を取る宛先。許可リスト内であること。
+    #[must_use]
+    pub fn with_userinfo_endpoint(mut self, value: impl Into<String>) -> Self {
+        self.userinfo_endpoint = Some(value.into());
+        self
+    }
+
+    /// 提供元が使える PKCE の方式の宣言。`S256` を含める。
+    #[must_use]
+    pub fn with_code_challenge_methods(mut self, value: Vec<String>) -> Self {
+        self.code_challenge_methods = value;
+        self
+    }
+
+    /// subject にする識別子の出所の宣言。
+    #[must_use]
+    pub fn with_subject_source(mut self, value: SubjectSource) -> Self {
+        self.subject_source = Some(value);
+        self
+    }
+
+    /// client secret の送り方。秘密の値は持たない。
+    #[must_use]
+    pub fn with_client_secret_method(mut self, value: ClientSecretMethod) -> Self {
+        self.client_secret_method = Some(value);
+        self
+    }
+
+    /// 戻り先。接続どうしで重ねられない。経路の `%`、`.`・`..` だけの区切り、続けた `/`、非 ASCII は登録できない。
+    #[must_use]
+    pub fn with_redirect_uri(mut self, value: impl Into<String>) -> Self {
+        self.redirect_uri = Some(value.into());
+        self
+    }
+
+    /// 利用者の識別子がどのサービスのものかを示す名前。登録の後に変えられない。秘密値・個人情報を入れない。
+    #[must_use]
+    pub fn with_identity_namespace(mut self, value: impl Into<String>) -> Self {
+        self.identity_namespace = Some(value.into());
+        self
+    }
+
+    /// この接続で要求してよい scope。1 要素に 1 つ。
+    /// 今は登録の検査だけで、開始のときに要求する scope とは照らしていない（#8216）。
+    #[must_use]
+    pub fn with_allowed_scopes(mut self, value: Vec<String>) -> Self {
+        self.allowed_scopes = value;
+        self
+    }
 }
 
 // 設定の値をログへ出さない（`SECR-23`）。
@@ -96,7 +188,7 @@ fn validate_item(
     match item {
         CheckId::ClientId => url_value(&config.client_id).map(drop),
         CheckId::AuthorizationEndpoint => https_endpoint(&config.authorization_endpoint),
-        CheckId::RedirectUri => https_endpoint(&config.redirect_uri),
+        CheckId::RedirectUri => redirect_uri(&config.redirect_uri),
         CheckId::AllowedScopes => scope_list(&config.allowed_scopes),
         CheckId::IdentityNamespace => {
             if namespace_form_ok(present(&config.identity_namespace)?) {

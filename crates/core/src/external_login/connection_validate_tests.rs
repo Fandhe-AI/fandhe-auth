@@ -1,6 +1,8 @@
 //! 接続の登録の検査の入口の試験（`PLG-42`）。値は試験専用の合成で、要件の値ではない。
 
-use super::connection_check::{ConnectionConfigError, ConnectionConfigErrorKind as Kind};
+use super::connection_check::{
+    ConnectionConfigError, ConnectionConfigErrorKind as Kind, item_name,
+};
 use super::connection_validate::{
     ConnectionConfig, MethodConfig, ValidConnection, check_connection_change,
     check_connection_for_test, check_rows_with_config_for_test, refuse_saml, validate_connection,
@@ -936,4 +938,51 @@ fn plg42_oidc_requires_the_openid_scope() {
         run(with_scopes(oidc("c"), &["groups", "openid"])).map(drop),
         Ok(())
     );
+}
+
+// 公開の項目名の対応表を、固定の期待値で照らす。
+#[test]
+fn item_names_match_the_fixed_table() {
+    use CheckId as I;
+    let expected = [
+        (I::ConnectionId, "connection_id"),
+        (I::PluginId, "plugin_id"),
+        (I::DescriptorMethodConsistency, "method"),
+        (I::ConfigCheck, "method"),
+        (I::SelfIssuerCollision, "self_issuer"),
+        (I::DestinationAllowlist, "allowlist"),
+        (I::Issuer, "issuer"),
+        (I::ClientId, "client_id"),
+        (I::AllowedSigningAlgorithms, "id_token_signing_alg"),
+        (I::JwksUri, "jwks_uri"),
+        (I::PkceS256Support, "code_challenge_methods"),
+        (I::ClientSecretMethod, "client_secret_method"),
+        (I::AuthorizationEndpoint, "authorization_endpoint"),
+        (I::TokenEndpoint, "token_endpoint"),
+        (I::UserinfoEndpoint, "userinfo_endpoint"),
+        (I::RedirectUri, "redirect_uri"),
+        (I::AllowedScopes, "allowed_scopes"),
+        (I::IdentityNamespace, "identity_namespace"),
+        (I::SubjectSource, "subject_source"),
+        (I::IdpEntityId, "idp_entity_id"),
+        (I::IdpVerificationKey, "idp_verification_key"),
+        (I::SpAudience, "sp_audience"),
+        (I::AcsUrl, "acs_url"),
+        (I::State, "connection"),
+    ];
+    for (id, name) in expected {
+        assert_eq!(item_name(id), name, "{id:?}");
+    }
+}
+
+// SECR-23: 登録の段の全ての行が、公開の項目名を持つ（行を足して名前を忘れた場合に落ちる）。
+#[test]
+fn secr23_every_registration_row_has_a_public_item_name() {
+    for method in [ExternalAuthMethod::Oidc, ExternalAuthMethod::OAuth] {
+        let table = method_check_table(method);
+        let rows = table.common.iter().chain(table.specific);
+        for row in rows.filter(|r| r.stage == CheckStage::Registration) {
+            assert_ne!(item_name(row.id), "connection", "{:?}", row.id);
+        }
+    }
 }

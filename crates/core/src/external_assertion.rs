@@ -227,7 +227,7 @@ pub enum EvidenceKind {
 /// 認証根拠。種別は必須。方式ごとの根拠は照合前の観測値で、無いものは本体の照合で欠落になる（`PLG-43`）。
 /// `Debug` は種別だけを出す。`==` は、`nonce` の観測値を値で比べず、別に作った 2 つを等しくしない。
 ///
-/// TODO(TASK-743): 確かめられないものを「不明」と表す欄を足す。
+/// TODO(TASK-743): #8018。確かめられないものを「不明」と表す欄を足す。
 #[derive(Clone, PartialEq, Eq)]
 pub struct AuthEvidence {
     kind: EvidenceKind,

@@ -223,3 +223,9 @@ SAML 型の入口の件数、安定した識別子の件数、完了の入口に
   `identity_namespace`・方式は、登録の後に変えられない。
 - `ConnectionConfigError` の種類に `Duplicate`・`Changed` を足した。`ConnectionRegisterError` は無くなった。
   `load`・`load_next` の誤りは、落ちた接続が入力の何件目か（0 始まり）も持つ。
+
+## 追記（2026-12-29・#8201 の 2 本目。上の文は記録した時点のもので、書き換えない）
+
+接続の設定の型・検査済みの型・登録簿・誤りは、`fandhe_auth_core::external_login` の公開の名前になった
+（一覧と限界は `./t743-connection-checks.md` の 6 章）。「crate の中だけ」という上の説明は、この 4 種類には当たらない。
+開始と完了の入口は crate の中のままである。
