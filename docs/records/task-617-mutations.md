@@ -110,3 +110,43 @@
 | `cargo test -p fandhe-auth-core --locked --lib ledger_append` | 43 件（失敗 0） |
 
 変更前は同じ順に 21・10・222 件。足した 3 件の試験（`ledger_audb68`）の実行時間は 0.1 秒未満（`mutation` 全体の時間は手元の負荷で 24〜76 秒の幅があり、差は比べていない）。
+
+## 追記（#8176・2026-12-29。上の文は記録した時点のもの）: 削除・復旧の失効と途中の失敗
+
+表 `contract::ledger_backed::effects::effect_cases`（5 件。名前は全て仮称で人の確認待ち）を足し、`suite::ledger_backed` で `ledger_backed::cases`（12 件）の後に流す。上の「今のケースで検知できない形」の #8176 の行はこの追記で扱う。合格は行の確定にも組込み先の合格にも数えない（`ACPT-7`）。
+
+### ケースと変異（枠の登録は 49 件）
+
+全て `AUDB-68/` の下のケース。追加の 11 件の表は `ledger_backed::effects`。
+
+| 狙いのケース | 見ること | 変異の ID（`audb68-`） |
+|---|---|---|
+| `removal-revokes-sessions` | 削除の後に有効な passkey 1・セッション 0・番号の到達 | `removal-keeps-sessions` |
+| `recovery-revokes-sessions` | 復旧の後に有効な passkey は新しい 1 件・通常と復旧のセッション 0 | `recovery-keeps-sessions` |
+| `interrupted-removal-changes-nothing` | `CREDENTIAL_POINTS` の各点で状態と 2 つの番号が不変・記録が未適用・同じ記録でやり直せる | `interrupted-removal-leaves-row`・`-moves-applied`・`-keeps-state` |
+| `interrupted-recovery-changes-nothing` | 復旧の完了の各注入点で同じ | `interrupted-recovery-leaves-row`・`-moves-applied`・`-keeps-state` |
+| `revoked-passkey-removal-revokes-sessions` | 失効済みの passkey の記録つきの削除が `Ok`・残るセッションを失効・通知を重ねない | `revoked-removal-keeps-sessions`・`-refused`・`-repeats-notice` |
+
+失効済みの passkey の削除の期待は、`RevocationStore::revoke_credential_with_notice` の契約の doc（`ledger_entry` があるときの義務）による。
+
+### PostgreSQL の参照実装
+
+`ledger_backed_ops_pg`（16 件）・`principal_scope_pg`（12 件）・`recovery_flow_contract_pg`（1 件）を `-- --ignored` で流して失敗 0。表は 2 つで 17 件。
+
+参照実装を一時的に壊して流し、戻した（コミットしていない）。
+
+| 一時の変更 | 落ちたケース |
+|---|---|
+| 削除が残りのセッションを失効させない | `removal-revokes-sessions`・`interrupted-removal-changes-nothing`・`revoked-passkey-removal-revokes-sessions` |
+| 失効済みの削除だけセッションを残す | `revoked-passkey-removal-revokes-sessions` |
+| 削除の番号の行を先に確定する | `refused-removal-keeps-numbers`・`interrupted-removal-changes-nothing` |
+| 復旧の完了がセッションを失効させない | `recovery-revokes-sessions`・`interrupted-recovery-changes-nothing` |
+| 復旧の番号の行を先に確定する | `refused-recovery-keeps-numbers`・`interrupted-recovery-changes-nothing` |
+
+### 見ない範囲と未決（決める人は利用者）
+
+- 偽の実装の注入は位置を区別しない。位置ごとの違いは参照実装だけで流れる。
+- 確定したかもしれない `Unknown`（成否不明）と、削除・復旧の同時実行（#1563 ほか）は見ない。
+- 再適用で済んだ番号と同じ記録で操作をやり直したときの結果は、契約の文に明記が無いので期待に入れない。
+- 再適用そのものがセッションを失効させるかは期待に入れない（#7896）。
+- 通知の件数の厳密値（契約の doc で仮置き）と、`keep_session` を付けた失効済みの passkey の削除は期待に入れない。

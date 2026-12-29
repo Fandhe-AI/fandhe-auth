@@ -581,7 +581,7 @@ fn backed_operations_pass_correct_forms() {
     for mode in [Mode::Correct, Mode::Gaps, Mode::RefusesUnusualAppend] {
         let report = backed_report(mode);
         report.assert_clean();
-        assert_eq!(report.executed(), 12);
+        assert_eq!(report.executed(), 17);
     }
     let shared = Arc::new(Mutex::new(State::default()));
     for _ in 0..2 {
@@ -617,6 +617,11 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
     const RECOVERY_REFUSED: &str = "AUDB-68/refused-recovery-keeps-numbers";
     const REMOVAL_RACE: &str = "AUDB-70/removal-races-settle";
     const RECOVERY_RACE: &str = "AUDB-70/recovery-races-settle";
+    const REMOVAL_SESSIONS: &str = "AUDB-68/removal-revokes-sessions";
+    const RECOVERY_SESSIONS: &str = "AUDB-68/recovery-revokes-sessions";
+    const REMOVAL_INTERRUPTED: &str = "AUDB-68/interrupted-removal-changes-nothing";
+    const RECOVERY_INTERRUPTED: &str = "AUDB-68/interrupted-recovery-changes-nothing";
+    const REVOKED_REMOVAL: &str = "AUDB-68/revoked-passkey-removal-revokes-sessions";
     // 同時に出すケースは、成功した側の効果と番号も見るので、一緒に落ちる形がある。
     for (mode, ids) in [
         (Mode::RemovalConfirms, vec![REMOVAL_KEEPS, REMOVAL_RACE]),
@@ -633,11 +638,21 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::RemovalSkipsApplied,
-            vec![REMOVAL_APPLIED, REMOVAL_RACE],
+            vec![
+                REMOVAL_APPLIED,
+                REMOVAL_RACE,
+                REMOVAL_SESSIONS,
+                REMOVAL_INTERRUPTED,
+            ],
         ),
         (
             Mode::RecoverySkipsApplied,
-            vec![RECOVERY_APPLIED, RECOVERY_RACE],
+            vec![
+                RECOVERY_APPLIED,
+                RECOVERY_RACE,
+                RECOVERY_SESSIONS,
+                RECOVERY_INTERRUPTED,
+            ],
         ),
         (Mode::RefusedRemovalMoves, vec![REMOVAL_REFUSED]),
         (Mode::RefusedRecoveryMoves, vec![RECOVERY_REFUSED]),
@@ -653,12 +668,55 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::RemovalKeepsPasskey,
-            vec![REMOVAL_APPLIED, REMOVAL_RACE],
+            vec![
+                REMOVAL_APPLIED,
+                REMOVAL_RACE,
+                REMOVAL_SESSIONS,
+                REMOVAL_INTERRUPTED,
+                REVOKED_REMOVAL,
+            ],
         ),
         (
             Mode::RecoveryKeepsPasskey,
-            vec![RECOVERY_APPLIED, RECOVERY_RACE],
+            vec![
+                RECOVERY_APPLIED,
+                RECOVERY_RACE,
+                RECOVERY_SESSIONS,
+                RECOVERY_INTERRUPTED,
+            ],
         ),
+        (
+            Mode::RemovalKeepsSessions,
+            vec![REMOVAL_SESSIONS, REMOVAL_INTERRUPTED, REVOKED_REMOVAL],
+        ),
+        (
+            Mode::RecoveryKeepsSessions,
+            vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
+        ),
+        (Mode::InterruptedRemovalLeavesRow, vec![REMOVAL_INTERRUPTED]),
+        (
+            Mode::InterruptedRemovalMovesApplied,
+            vec![REMOVAL_INTERRUPTED],
+        ),
+        (
+            Mode::InterruptedRemovalKeepsState,
+            vec![REMOVAL_INTERRUPTED],
+        ),
+        (
+            Mode::InterruptedRecoveryLeavesRow,
+            vec![RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::InterruptedRecoveryMovesApplied,
+            vec![RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::InterruptedRecoveryKeepsState,
+            vec![RECOVERY_INTERRUPTED],
+        ),
+        (Mode::RevokedRemovalKeepsSessions, vec![REVOKED_REMOVAL]),
+        (Mode::RevokedRemovalRefused, vec![REVOKED_REMOVAL]),
+        (Mode::RevokedRemovalRepeatsNotice, vec![REVOKED_REMOVAL]),
     ] {
         assert_eq!(failed_ids(&backed_report(mode)), ids, "{mode:?}");
         // 台帳の適用の表は、これらの形を見ない。

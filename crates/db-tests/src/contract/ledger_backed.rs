@@ -11,6 +11,8 @@
 //!   そのため、番号を 2 つ以上飛ばして採る台帳では、番号を進めない実装を見つけられない。
 //! - ケースの間にほかの書き手が追記・適用をしないことが前提。不合格の理由は固定の文言だけ（SECR-23）。
 //!
+//! セッションの失効・途中の失敗・失効済みの passkey の削除は [`effects::effect_cases`]（境界が違うので分ける）。
+//!
 //! 合格は AUDB-68・AUDB-70 の確定にならない（ACPT-7）。
 
 use super::ledger_application::confirm::{confirm_tail, confirmed, expect_confirm};
@@ -24,6 +26,8 @@ use fandhe_auth_core::db_contract::{
     LedgerReapplyBatch, LedgerRecord, LedgerSeq, LedgerSeqMatch, Recorded, RecoveryFlowStore,
     RevocationStore, SessionId, StoreError, TombstoneLedger,
 };
+
+pub mod effects;
 
 /// `Retryable` をやり直す回数の上限（試験の値）。
 const RETRIES: usize = 20;

@@ -90,7 +90,7 @@ pub enum CompleteInjection {
     BeforeCommit,
 }
 
-const POINTS: [(CompleteInjection, u8); 7] = [
+pub(super) const POINTS: [(CompleteInjection, u8); 7] = [
     (CompleteInjection::AfterMarkUsed, 0),
     (CompleteInjection::AfterRevokeCredentials, 1),
     (CompleteInjection::AfterRegisterCredential, 2),

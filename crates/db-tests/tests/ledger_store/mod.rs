@@ -13,7 +13,13 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
-use fandhe_auth_db_tests::contract::recovery_flow::{RecoveryFlowSeed, RecoverySeedPlan};
+use fandhe_auth_db_tests::contract::recovery_flow::{
+    CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack, RecoveryFlowSeed,
+    RecoveryObservation, RecoverySeedPlan,
+};
+use fandhe_auth_db_tests::contract::revocation::principal_injection::{
+    PrincipalInterruptedRevoke, PrincipalRevokeInjection,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -221,6 +227,28 @@ pub(crate) enum Mode {
     RemovalKeepsPasskey,
     /// 復旧の完了が番号を進めるだけで、旧い passkey を失効させない。
     RecoveryKeepsPasskey,
+    /// 削除が passkey の失効と番号は扱うが、セッションを失効させない。
+    RemovalKeepsSessions,
+    /// 復旧の完了が passkey と番号は扱うが、セッションを失効させない。
+    RecoveryKeepsSessions,
+    /// 途中で失敗した削除が、番号の行だけを残す。
+    InterruptedRemovalLeavesRow,
+    /// 途中で失敗した削除が、適用済みの番号だけを動かす。
+    InterruptedRemovalMovesApplied,
+    /// 途中で失敗した削除が、状態の更新だけを残す。
+    InterruptedRemovalKeepsState,
+    /// 途中で失敗した復旧の完了が、番号の行だけを残す。
+    InterruptedRecoveryLeavesRow,
+    /// 途中で失敗した復旧の完了が、適用済みの番号だけを動かす。
+    InterruptedRecoveryMovesApplied,
+    /// 途中で失敗した復旧の完了が、状態の更新だけを残す。
+    InterruptedRecoveryKeepsState,
+    /// 失効済みの passkey の削除が、番号だけ進めてセッションを残す。
+    RevokedRemovalKeepsSessions,
+    /// 失効済みの passkey の記録つきの削除を拒否する。
+    RevokedRemovalRefused,
+    /// 失効させるものが無い削除が通知を重ねる。
+    RevokedRemovalRepeatsNotice,
     /// 適用済みの番号として台帳の最後の番号を返す（台帳の先行が見えない）。
     AppliedIsLast,
     /// 再適用が連絡先の変更を済みにせず、飛ばしたとも返さない（先行が解消しない）。
@@ -261,6 +289,13 @@ pub(crate) struct State {
     confirm_retried: bool,
     /// 本人ごとの passkey（`true` は失効）。
     credentials: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, bool>>,
+    /// 本人ごとの有効な（通常, 復旧）セッションの数。
+    sessions: BTreeMap<Vec<u8>, (usize, usize)>,
+    /// 本人ごとの未使用の復旧コードの数。
+    codes: BTreeMap<Vec<u8>, usize>,
+    /// 失効の通知と変更の記録の件数。
+    notices: usize,
+    change_records: usize,
 }
 
 impl State {
@@ -292,6 +327,13 @@ impl State {
             self.done
                 .entry(record.seq().get())
                 .or_insert((Disposition::Applied, record.writer()));
+        }
+    }
+
+    /// 番号の行を残さず、適用済みの番号だけを記録の番号まで動かす。
+    fn move_applied(&mut self, records: &[LedgerRecord]) {
+        for record in records {
+            self.applied = self.applied.max(record.seq().get());
         }
     }
 
@@ -362,6 +404,19 @@ impl State {
         if confirms {
             self.confirmed = self.applied;
         }
+    }
+
+    /// 本人の全セッションを失効させ、あったかを返す。
+    fn end_sessions(&mut self, principal: &[u8]) -> bool {
+        self.sessions
+            .remove(principal)
+            .is_some_and(|(normal, recovery)| normal + recovery > 0)
+    }
+
+    /// 失効の通知と変更の記録を 1 件ずつ足す。
+    fn notify(&mut self) {
+        self.notices += 1;
+        self.change_records += 1;
     }
 
     fn disable_all(&mut self) {
@@ -1044,18 +1099,28 @@ impl RevocationStore for Fake {
             return Err(REFUSED);
         };
         // 失効済みへの記録なしの削除は拒否する。記録があれば番号を済みにして成功する。
-        if *revoked && records.is_empty() {
+        let again = *revoked;
+        if again && (records.is_empty() || self.0 == Mode::RevokedRemovalRefused) {
             return Err(REFUSED);
         }
         *revoked = self.0 != Mode::RemovalKeepsPasskey;
+        let keeps = self.0 == Mode::RemovalKeepsSessions
+            || (again && self.0 == Mode::RevokedRemovalKeepsSessions);
+        let ended = !keeps && state.end_sessions(change.principal().as_bytes());
+        if !again || ended || self.0 == Mode::RevokedRemovalRepeatsNotice {
+            state.notify();
+        }
         state.after_operation(self.0, &records, true);
         Ok(())
     }
 }
 
 impl RecoveryFlowStore for Fake {
-    /// 復旧セッションの条件はこの表の対象でないので持たない。
-    async fn start_recovery(&self, _: Recorded<RecoveryStart>) -> Result<(), StoreError> {
+    /// 復旧セッションの条件はこの表の対象でないので、数だけを持つ。
+    async fn start_recovery(&self, start: Recorded<RecoveryStart>) -> Result<(), StoreError> {
+        let (start, _) = start.into_parts();
+        let principal = start.code().principal().as_bytes().to_vec();
+        self.state().sessions.entry(principal).or_default().1 += 1;
         Ok(())
     }
     async fn complete_recovery(
@@ -1138,6 +1203,14 @@ impl RecoveryFlowStore for Fake {
             completion.credential().credential_id().as_bytes().to_vec(),
             false,
         );
+        let principal = completion.credential().principal().as_bytes();
+        if self.0 != Mode::RecoveryKeepsSessions {
+            state.end_sessions(principal);
+        }
+        state
+            .codes
+            .insert(principal.to_vec(), completion.codes().len());
+        state.notify();
         state.after_operation(self.0, &records, false);
         Ok(())
     }
@@ -1145,13 +1218,105 @@ impl RecoveryFlowStore for Fake {
 
 impl RecoveryFlowSeed for Fake {
     async fn seed_recovery_flow(&self, plan: RecoverySeedPlan) -> Result<(), StoreError> {
-        let own = plan
-            .credentials
-            .iter()
-            .map(|c| (c.as_bytes().to_vec(), false))
-            .collect();
         let principal = plan.principal.as_bytes().to_vec();
-        self.state().credentials.insert(principal, own);
+        let mut state = self.state();
+        let own = state.credentials.entry(principal.clone()).or_default();
+        for credential in &plan.credentials {
+            own.entry(credential.as_bytes().to_vec()).or_insert(false);
+        }
+        *state.codes.entry(principal.clone()).or_default() += plan.codes.len();
+        state.sessions.entry(principal).or_default().0 += 1;
         Ok(())
+    }
+}
+
+impl RecoveryFlowReadBack for Fake {
+    async fn observe_recovery(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<RecoveryObservation, StoreError> {
+        let state = self.state();
+        let key = principal.as_bytes();
+        let own = state.credentials.get(key);
+        let (normal, recovery) = state.sessions.get(key).copied().unwrap_or_default();
+        Ok(RecoveryObservation {
+            valid_credentials: own.map_or(0, |c| c.values().filter(|r| !**r).count()),
+            credential_rows: own.map_or(0, BTreeMap::len),
+            unused_codes: state.codes.get(key).copied().unwrap_or_default(),
+            consumed_codes: 0,
+            revoked_codes: 0,
+            active_other_sessions: normal,
+            active_recovery_sessions: recovery,
+            notices: state.notices,
+            records: state.change_records,
+        })
+    }
+}
+
+/// 注入の位置は区別しない。正しい形は何も残さず、壊した形だけが一部を残す。
+impl RecoveryFlowInterruptedComplete for Fake {
+    async fn complete_recovery_interrupted(
+        &self,
+        completion: Recorded<RecoveryCompletion>,
+        _: CompleteInjection,
+    ) -> Result<(), StoreError> {
+        let (completion, _) = completion.into_parts();
+        let records = completion.ledger_records().unwrap_or_default();
+        let principal = completion.credential().principal().as_bytes();
+        let mut state = self.state();
+        match self.0 {
+            Mode::InterruptedRecoveryLeavesRow => state.leave_rows(records),
+            Mode::InterruptedRecoveryMovesApplied => state.move_applied(records),
+            Mode::InterruptedRecoveryKeepsState => {
+                if let Some(own) = state.credentials.get_mut(principal) {
+                    own.values_mut().for_each(|revoked| *revoked = true);
+                }
+                state.end_sessions(principal);
+            }
+            _ => {}
+        }
+        Err(StoreError::Unknown)
+    }
+}
+
+/// この表が呼ぶのは認証手段の失効の注入だけ。
+impl PrincipalInterruptedRevoke for Fake {
+    async fn revoke_principal_interrupted(
+        &self,
+        _: Recorded<PrincipalRevocation>,
+        _: PrincipalRevokeInjection,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn revoke_principal_sessions_interrupted(
+        &self,
+        _: Recorded<PrincipalSessionsRevocation>,
+        _: PrincipalRevokeInjection,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn revoke_credential_interrupted(
+        &self,
+        revocation: Recorded<CredentialRevocation>,
+        _: PrincipalRevokeInjection,
+    ) -> Result<(), StoreError> {
+        let (change, _) = revocation.into_parts();
+        let records: Vec<LedgerRecord> = change.ledger_entry().into_iter().cloned().collect();
+        let principal = change.principal().as_bytes();
+        let mut state = self.state();
+        match self.0 {
+            Mode::InterruptedRemovalLeavesRow => state.leave_rows(&records),
+            Mode::InterruptedRemovalMovesApplied => state.move_applied(&records),
+            Mode::InterruptedRemovalKeepsState => {
+                if let Some(own) = state.credentials.get_mut(principal)
+                    && let Some(revoked) = own.get_mut(change.credential_id().as_bytes())
+                {
+                    *revoked = true;
+                }
+                state.end_sessions(principal);
+            }
+            _ => {}
+        }
+        Err(StoreError::Unknown)
     }
 }
