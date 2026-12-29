@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use crate::auth_event_sink::{AuthEventSink, SinkError};
 use crate::db_contract::{
-    ActingSessionCondition, ChangeKind, InvitationHandle, InvitationRevocation, InvitationStore,
-    OpenInvitation, PresentedSession, Recorded, SessionStore, StoreError,
+    ActingSessionCondition, ChangeKind, InvitationHandle, InvitationListLimit,
+    InvitationListPosition, InvitationRevocation, InvitationStore, OpenInvitationList,
+    PresentedSession, Recorded, SessionStore, StoreError,
 };
 use crate::host_authorizer::admin_operation::{
     AdminOperation, AdminOperationEffect, AdminOperationRefused, AdminRead,
@@ -129,6 +130,10 @@ pub(crate) struct InvitationListRequest<'a> {
     pub(crate) presented: &'a PresentedSession,
     /// 認可に問う対象。意味は未決で、そのまま渡す。
     pub(crate) resource: &'a ResourceId,
+    /// 1 ページの件数。
+    pub(crate) limit: InvitationListLimit,
+    /// 読み始める位置。権限の証明にならない。
+    pub(crate) position: &'a InvitationListPosition,
     /// 判定に使う時刻（UTC ミリ秒。`AUDB-16`）。
     pub(crate) now_ms: i64,
 }
@@ -148,16 +153,16 @@ pub(crate) enum InvitationListError {
     Store(StoreError),
 }
 
-/// セッションと認可を確かめてから、未使用の招待の一覧を読む。
+/// セッションと認可を確かめてから、未使用の招待の一覧を 1 ページ読む。
 ///
 /// - 前提: CSRF の検査は呼び出し側。
-/// - エラー: 拒否では保存先を呼ばない。
+/// - エラー: 拒否では保存先を呼ばない。件数の超過・位置以前の行・件数に満たない続きありを返す保存先は `Unknown` にする。
 pub(crate) async fn list_open_invitations_with_session<S, H, K, I>(
     sessions: &S,
     deps: &AdminAuditDeps<'_, H, K>,
     request: InvitationListRequest<'_>,
     store: &I,
-) -> Result<Vec<OpenInvitation>, InvitationListError>
+) -> Result<OpenInvitationList, InvitationListError>
 where
     S: SessionStore,
     H: HostAuthorizer,
@@ -175,8 +180,18 @@ where
             let (refused, recorded) = outcome.into_parts();
             InvitationListError::Refused { refused, recorded }
         })?;
-    store
-        .list_open_invitations(request.now_ms)
+    let page = store
+        .list_open_invitations(request.limit, request.position, request.now_ms)
         .await
-        .map_err(InvitationListError::Store)
+        .map_err(InvitationListError::Store)?;
+    // ページは昇順なので、位置との比較は先頭の行だけでよい。
+    let not_after = match (request.position.handle(), page.rows().first()) {
+        (Some(position), Some(first)) => first.handle().as_str() <= position.as_str(),
+        _ => false,
+    };
+    let short = page.next().is_some() && page.rows().len() < request.limit.get();
+    if page.rows().len() > request.limit.get() || not_after || short {
+        return Err(InvitationListError::Store(StoreError::Unknown));
+    }
+    Ok(page)
 }

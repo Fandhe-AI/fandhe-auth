@@ -19,7 +19,7 @@ use core::fmt;
 
 use super::connection_check::{
     ConnectionConfigError, ConnectionConfigErrorKind, all_allowed, check_registration,
-    https_endpoint, https_url, pkce_s256, present, same_connection, url_value,
+    https_endpoint, https_url, pkce_s256, present, same_connection, scope_list, url_value,
 };
 use super::method_check::CheckId;
 #[cfg(test)]
@@ -42,9 +42,11 @@ pub(crate) struct OAuthConnectionConfig {
     /// 戻り先。
     pub(crate) redirect_uri: Option<String>,
     /// 利用者の識別子がどのサービスのものかを示す名前。根拠の照合が `assertion.issuer()` と完全一致で照らす。
-    /// 外部 Identity の鍵の一部で、登録の後に変えられない（`check_connection_change` が拒否する）。
+    /// 外部 Identity の鍵の一部で、登録の後に変えられない（登録簿の変更の検査が拒否する）。
     /// 秘密値・個人情報を入れない。形は [`namespace_form_ok`]。
     pub(crate) identity_namespace: Option<String>,
+    /// この接続で要求してよい scope。1 要素に 1 つ。
+    pub(crate) allowed_scopes: Vec<String>,
 }
 
 // 設定の値をログへ出さない（`SECR-23`）。
@@ -95,6 +97,7 @@ fn validate_item(
         CheckId::ClientId => url_value(&config.client_id).map(drop),
         CheckId::AuthorizationEndpoint => https_endpoint(&config.authorization_endpoint),
         CheckId::RedirectUri => https_endpoint(&config.redirect_uri),
+        CheckId::AllowedScopes => scope_list(&config.allowed_scopes),
         CheckId::IdentityNamespace => {
             if namespace_form_ok(present(&config.identity_namespace)?) {
                 Ok(())

@@ -45,7 +45,7 @@ pub(super) fn registry(ids: &[&str]) -> ConnectionRegistry {
             config.redirect_uri = Some("https://rp.example/b".to_owned());
         }
         let valid = validate_connection(config, &plugins, &["https://auth.example"]).unwrap();
-        out.register(valid).unwrap();
+        out.register_for_test(valid).unwrap();
     }
     out
 }
@@ -236,7 +236,7 @@ fn oauth_env() -> StartEnv {
     let plugins = fixtures::plugins();
     let valid = validate_connection(fixtures::oauth(A), &plugins, &["https://auth.example"]);
     env.connections = ConnectionRegistry::new();
-    env.connections.register(valid.unwrap()).unwrap();
+    env.connections.register_for_test(valid.unwrap()).unwrap();
     env.plugins = plugins;
     env
 }

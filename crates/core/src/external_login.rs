@@ -872,6 +872,8 @@ mod begin_tests;
 #[cfg(test)]
 mod binding_tests;
 #[cfg(test)]
+mod common_invariant_tests;
+#[cfg(test)]
 mod complete_tests;
 #[cfg(test)]
 mod completion_negative_tests;

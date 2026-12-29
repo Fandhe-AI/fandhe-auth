@@ -33,7 +33,8 @@ use super::connection_status_tests::{Answer, SwitchLookup, conn};
 use super::connection_validate::ValidConnection;
 use super::connection_validate_tests::{descriptor, drifted};
 use super::evidence_match_tests::{
-    CONN, PLUGIN, matching_assertion, matching_oauth_assertion, oauth_setup, oidc_setup,
+    CONN, PLUGIN, matching_assertion, matching_assertion_of, matching_oauth_assertion_of,
+    oauth_setup, oidc_setup,
 };
 use super::flow_store::{
     ConsumeOutcome, FlowStateStore, FlowStoreError, PutOutcome, StateKey, store_flow_state,
@@ -51,9 +52,7 @@ use super::{
     BeginOutcome, BeginPorts, BeginRequest, BrowserBinding, CompleteError, ConnectionId, FlowId,
     FlowPurpose, FlowState, PluginError, PluginId, begin_external_login,
 };
-use crate::external_assertion::{
-    EvidenceKind, ExternalAssertion, ExternalSubject, VerificationScope,
-};
+use crate::external_assertion::{EvidenceKind, ExternalAssertion, VerificationScope};
 use crate::outbound_http::{ConnectionOutbound, OutboundMethod};
 use crate::outbound_http::{OutboundError, OutboundHttp, OutboundRequest, OutboundResponse};
 use crate::plugin_registry::{ExternalAuthMethod, PluginDescriptor, PluginRegistry};
@@ -158,7 +157,7 @@ const FULL: [&str; 8] = [
 ];
 
 #[derive(Clone, Copy)]
-enum PluginAnswer {
+pub(super) enum PluginAnswer {
     Valid,
     OtherNonce,
     /// 照合の値が全て合う OAuth 2.0 の結果。
@@ -200,9 +199,16 @@ pub(super) struct Env {
     nonce: Mutex<String>,
     answer: Mutex<PluginAnswer>,
     broken: Mutex<Option<Broken>>,
+    /// 開始で保存する結び付けの値。
+    binding_value: Mutex<String>,
+    /// Plugin が返す結果の subject と、`OtherConnection` の接続 ID。
+    subject: Mutex<String>,
+    other_connection: Mutex<String>,
     /// 口の確かめを通さず `Ok` で返す秘密（接続 ID と値）。
     raw_secret: Mutex<Option<(&'static str, &'static str)>>,
     received: Mutex<Vec<SecretString>>,
+    /// Plugin が受けた認可コードと client secret。
+    received_credentials: Mutex<Vec<(SecretString, SecretString)>>,
     /// コールバックで受けた認可コードの役。
     code: SecretString,
     http: TagHttp,
@@ -239,8 +245,12 @@ impl Env {
             nonce: Mutex::new(String::new()),
             answer: Mutex::new(PluginAnswer::Valid),
             broken: Mutex::new(None),
+            binding_value: Mutex::new(BINDING.to_string()),
+            subject: Mutex::new("subject".to_string()),
+            other_connection: Mutex::new("other-idp".to_string()),
             raw_secret: Mutex::new(None),
             received: Mutex::new(Vec::new()),
+            received_credentials: Mutex::new(Vec::new()),
             code: SecretString::new("code-".to_owned() + &(6 * 7).to_string()),
             http: TagHttp::default(),
             key_http: TagHttp::default(),
@@ -258,7 +268,9 @@ impl Env {
         let req = BeginRequest::new(
             conn(CONN),
             FlowPurpose::Login,
-            BrowserBinding::new(SecretString::new(BINDING.to_string())),
+            BrowserBinding::new(SecretString::new(
+                self.binding_value.lock().unwrap().clone(),
+            )),
         );
         begin_external_login(
             &req,
@@ -293,6 +305,59 @@ impl Env {
         out.flow_state.purpose = purpose;
         self.save(&out);
         out
+    }
+
+    /// 代替の乱数の初期値を変える。件ごとに `state`・`nonce`・`code_verifier` を変える。
+    pub(super) fn seeded(mut self, first: u8) -> Self {
+        self.seq = Seq::starting_at(first);
+        self
+    }
+
+    pub(super) fn set_binding_value(&self, value: &str) {
+        *self.binding_value.lock().unwrap() = value.to_string();
+    }
+
+    pub(super) fn set_answer(&self, answer: PluginAnswer) {
+        *self.answer.lock().unwrap() = answer;
+    }
+
+    pub(super) fn set_subject(&self, subject: &str) {
+        *self.subject.lock().unwrap() = subject.to_string();
+    }
+
+    pub(super) fn set_other_connection(&self, id: &str) {
+        *self.other_connection.lock().unwrap() = id.to_string();
+    }
+
+    /// Plugin が返す OIDC の結果の `nonce` を差し替える。
+    pub(super) fn set_returned_nonce(&self, nonce: &str) {
+        *self.nonce.lock().unwrap() = nonce.to_owned();
+    }
+
+    pub(super) fn set_status(&self, answer: Answer) {
+        self.status.set(answer);
+    }
+
+    /// コールバックの認可コードと接続の秘密を差し替える。
+    pub(super) fn set_code_and_secret(&mut self, code: &SecretString, secret: &SecretString) {
+        self.code = code.clone();
+        self.secrets.replace_secret(&conn(CONN), secret.clone());
+    }
+
+    /// 直前に開始した流れの `code_verifier`。
+    pub(super) fn last_verifier(&self) -> Option<SecretString> {
+        self.cipher.sealed_plaintexts().pop()
+    }
+
+    /// Plugin が直前に受けた認可コード・client secret・`code_verifier`。呼ばれていなければ `None`。
+    pub(super) fn take_plugin_inputs(&self) -> Option<(SecretString, SecretString, SecretString)> {
+        let verifier = self.received.lock().unwrap().pop()?;
+        let (code, secret) = self.received_credentials.lock().unwrap().pop()?;
+        Some((code, secret, verifier))
+    }
+
+    pub(super) fn secret_requests(&self) -> usize {
+        self.secrets.requests().len()
     }
 
     fn breaks(&self, port: Broken) -> bool {
@@ -357,11 +422,11 @@ impl Env {
         })
     }
 
-    fn complete(&self, call: &Call<'_>) -> Result<AcceptedLogin, CompleteError> {
+    pub(super) fn complete(&self, call: &Call<'_>) -> Result<AcceptedLogin, CompleteError> {
         run(self.call(call))
     }
 
-    fn finished(&self) -> usize {
+    pub(super) fn finished(&self) -> usize {
         self.finished.load(Ordering::SeqCst)
     }
 }
@@ -427,6 +492,16 @@ impl<'a> Call<'a> {
             purpose: FlowPurpose::Login,
             now_ms: EXP - 1,
         }
+    }
+
+    pub(super) fn with_binding(mut self, value: &str) -> Self {
+        self.binding = Some(BrowserBinding::new(SecretString::new(value.to_string())));
+        self
+    }
+
+    pub(super) fn with_connection(mut self, id: &str) -> Self {
+        self.connection = conn(id);
+        self
     }
 }
 
@@ -539,6 +614,10 @@ impl PluginCompletePort for Env {
             .lock()
             .unwrap()
             .push(SecretString::new(input.verifier().expose().to_string()));
+        self.received_credentials.lock().unwrap().push((
+            input.code().clone(),
+            input.secrets().client_secret().clone(),
+        ));
         if self.probe_hosts.load(Ordering::SeqCst) {
             let request = |url: &str| OutboundRequest::new(OutboundMethod::Post, url.to_owned());
             for url in [
@@ -597,14 +676,15 @@ impl PluginCompletePort for Env {
             )
         };
         let answer = *self.answer.lock().unwrap();
-        let valid = || made(matching_assertion(&self.nonce.lock().unwrap()));
+        let subject = self.subject.lock().unwrap().clone();
+        let valid = || made(matching_assertion_of(&subject, &self.nonce.lock().unwrap()));
+        let remember = |out: ExternalAssertion| {
+            *self.previous.lock().unwrap() = Some(out.clone());
+            Ok(out)
+        };
         match answer {
-            PluginAnswer::Valid => Ok(valid()),
-            PluginAnswer::OAuth => {
-                let out = made(matching_oauth_assertion());
-                *self.previous.lock().unwrap() = Some(out.clone());
-                Ok(out)
-            }
+            PluginAnswer::Valid => remember(valid()),
+            PluginAnswer::OAuth => remember(made(matching_oauth_assertion_of(&subject))),
             PluginAnswer::Previous => Ok(self
                 .previous
                 .lock()
@@ -620,12 +700,16 @@ impl PluginCompletePort for Env {
             )),
             PluginAnswer::OtherNonce => Ok(made(matching_assertion("another-nonce"))),
             PluginAnswer::OtherConnection => {
-                let ok = valid();
+                let ok = if oauth {
+                    made(matching_oauth_assertion_of(&subject))
+                } else {
+                    valid()
+                };
                 Ok(ExternalAssertion::new(
                     input.scope(),
-                    conn("other-idp"),
+                    conn(&self.other_connection.lock().unwrap()),
                     ok.issuer().clone(),
-                    ExternalSubject::new("subject").unwrap(),
+                    ok.subject().clone(),
                     ok.evidence().clone(),
                 ))
             }
@@ -1187,7 +1271,7 @@ fn host8_both_plugin_ports_are_narrowed_to_the_registered_connection() {
 }
 
 /// OAuth 2.0 の接続を持つ環境。
-fn oauth_env() -> Env {
+pub(super) fn oauth_env() -> Env {
     let mut env = Env::new();
     (env.connections, env.plugins) = oauth_setup();
     env.declared = descriptor(PLUGIN, ExternalAuthMethod::OAuth);

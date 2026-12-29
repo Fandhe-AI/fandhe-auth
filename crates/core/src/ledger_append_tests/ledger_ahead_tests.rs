@@ -44,7 +44,35 @@ fn reapplicable(records: &[LedgerRecord], kept: &[NewLedgerEntry]) -> bool {
                 && r.writer() == Some(e.writer())
                 && r.kind().accepts_actor(r.actor())
         })
-        && LedgerReapplyBatch::new(None, records.to_vec()).is_some()
+        && reads_as_batch(records)
+}
+
+/// `records` を返す台帳。
+struct Rows<'a>(&'a [LedgerRecord]);
+
+#[cfg(test)]
+impl TombstoneLedger for Rows<'_> {
+    async fn append_ledger_entry(&self, _: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn read_ledger_records_after(
+        &self,
+        _: Option<LedgerSeq>,
+        _: NonZeroU32,
+    ) -> Result<Vec<LedgerRecord>, StoreError> {
+        Ok(self.0.to_vec())
+    }
+}
+
+/// 記録の全部が、先頭からの読み取りの再適用の並びになるか。
+fn reads_as_batch(records: &[LedgerRecord]) -> bool {
+    let limit = u32::try_from(records.len()).ok().and_then(NonZeroU32::new);
+    let limit = limit.unwrap_or(NonZeroU32::MIN);
+    let batch = block_on(LedgerReapplyBatch::from_ledger(&Rows(records), None, limit));
+    batch.is_ok_and(|b| b.records() == records)
 }
 
 /// 判定。本番と陰性対照で共有する。
@@ -138,6 +166,14 @@ fn swallowing_failure(mut outcome: AheadOutcome) -> AheadOutcome {
     outcome
 }
 
+/// 陰性対照: 更新の失敗を追記の失敗として返す写し。
+fn mislabeling_failure(mut outcome: AheadOutcome) -> AheadOutcome {
+    if let Err(LedgerWriteError::Update(failure)) = outcome.result {
+        outcome.result = Err(LedgerWriteError::Ledger(failure));
+    }
+    outcome
+}
+
 /// 陰性対照: 失敗した更新を繰り返す写し。
 fn repeating_update(mut outcome: AheadOutcome) -> AheadOutcome {
     let again = outcome.updates[0].clone();
@@ -163,8 +199,9 @@ fn removing_record(mut outcome: AheadOutcome) -> AheadOutcome {
 #[test]
 fn orst10_broken_outcomes_are_detected() {
     type BrokenAhead = fn(AheadOutcome) -> AheadOutcome;
-    let cases: [(BrokenAhead, &[Violation]); 4] = [
+    let cases: [(BrokenAhead, &[Violation]); 5] = [
         (swallowing_failure, &[Violation::Result]),
+        (mislabeling_failure, &[Violation::Result]),
         (repeating_update, &[Violation::Updates]),
         (appending_again, &[Violation::Appends, Violation::Records]),
         (removing_record, &[Violation::Records]),

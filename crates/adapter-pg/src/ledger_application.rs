@@ -200,7 +200,7 @@ fn effect<'a>(kind: LedgerEntryKind, target: &'a LedgerTarget) -> Result<Effect<
 
 /// 並びを適用した後の番号の下限。`records` は（番号, 飛ばしたか）の昇順。
 ///
-/// 並びの中の記録の無い番号は越える（呼び出し元が台帳の読み取りを抜かさず渡す前提）。
+/// 並びの中の記録の無い番号は越える（並びは台帳の読み取りから作られ、無い番号は正しく読んだ欠番と扱う）。
 /// 今の番号より大きい飛ばした記録があれば、その直前の記録まで。戻り値の `true` は飛ばしがあったこと。
 fn advance_over_batch(current: i64, records: &[(i64, bool)]) -> (i64, bool) {
     let mut reached = current;

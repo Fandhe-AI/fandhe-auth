@@ -4,6 +4,7 @@
 //! 変異 M6-1（全文を別々の自動 commit にする）は試験の中の包み `M6Store` で PostgreSQL に流す（TASK-592 4/4）。
 
 mod common;
+mod ledger_rows;
 
 use fandhe_auth_adapter_pg::{
     InvitationFault, PgInvitationStore, PgPrincipalStore, PgSessionStore,
@@ -11,13 +12,13 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, Contact, ContactRegistration, CredentialId,
-    InvitationIssuance, InvitationRedemption, InvitationRevocation, InvitationStore,
-    OpenInvitation, PresentedInvitation, PresentedSession, PrincipalId, PrincipalRole,
-    PrincipalSessionSummary, PrincipalStore, Recorded, RegistrationBinding, Rejection,
-    RoleAssignment, SessionAuthentication, SessionId, SessionOriginRevocation,
-    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation,
-    SessionScopeAssignment, SessionStore, SessionTouchInterval, SessionTouchOutcome,
-    SessionValueHash, StoreError, WebauthnStateId,
+    InvitationIssuance, InvitationListLimit, InvitationListPosition, InvitationRedemption,
+    InvitationRevocation, InvitationStore, OpenInvitationList, PresentedInvitation,
+    PresentedSession, PrincipalId, PrincipalRole, PrincipalSessionSummary, PrincipalStore,
+    Recorded, RegistrationBinding, Rejection, RoleAssignment, SessionAuthentication, SessionId,
+    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
+    SessionRevocation, SessionScopeAssignment, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, SessionValueHash, StoreError, WebauthnStateId,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -167,9 +168,11 @@ impl InvitationStore for Store {
     }
     fn list_open_invitations(
         &self,
+        limit: InvitationListLimit,
+        position: &InvitationListPosition,
         now_ms: i64,
-    ) -> impl Future<Output = Result<Vec<OpenInvitation>, StoreError>> + Send {
-        self.inner.list_open_invitations(now_ms)
+    ) -> impl Future<Output = Result<OpenInvitationList, StoreError>> + Send {
+        self.inner.list_open_invitations(limit, position, now_ms)
     }
     fn record_registration_attempt(
         &self,
@@ -1359,7 +1362,7 @@ async fn issuer_and_revoke_cases_pass_on_reference_impl() {
     }
 
     let report = run_cases("adapter-pg", || Store::new(&pool), &revoke_cases()).await;
-    assert_eq!(report.executed(), 11);
+    assert_eq!(report.executed(), 13);
     let failed: Vec<_> = report
         .outcomes()
         .iter()
@@ -1677,8 +1680,7 @@ mod ledger_reapply {
     use super::*;
     use fandhe_auth_adapter_pg::{PgLedgerApplicationStore, install_ledger_application_schema};
     use fandhe_auth_core::db_contract::{
-        LedgerActor, LedgerApplicationStore, LedgerChange, LedgerReapplyBatch, LedgerRecord,
-        LedgerSeq, LedgerWriterId,
+        LedgerActor, LedgerApplicationStore, LedgerChange, LedgerRecord, LedgerSeq, LedgerWriterId,
     };
 
     const NOW: i64 = 1_000;
@@ -1699,7 +1701,7 @@ mod ledger_reapply {
     }
 
     async fn reapply(pool: &PgPool, records: Vec<LedgerRecord>) {
-        let batch = LedgerReapplyBatch::new(None, records).expect("batch");
+        let batch = crate::ledger_rows::batch_of(None, records);
         let report = PgLedgerApplicationStore::new(pool.clone())
             .reapply_ledger_records(&batch)
             .await

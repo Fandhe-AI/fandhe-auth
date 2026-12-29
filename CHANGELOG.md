@@ -7,6 +7,11 @@
 
 ## [Unreleased]
 
+### Removed
+
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerReapplyBatch::new` を削除した。再適用の並びは台帳を読む `LedgerReapplyBatch::from_ledger`（1 回の読み）か `rest_from_ledger`（`after` より後の残り全部）からだけ作れる。抜いた並びを直接は作れない。`TombstoneLedger` を自作するか本物を包んで落とす形は型では防げない。正しく読んだ欠番は今までどおり入る（`TASK-618`・`AUDB-68`・`AUDB-70`・`ORST-5`・`D-2026-10-30-3`。#8190。名前は仮称で人の確認待ち）。台帳の実装が記録を落とす場合は分からない。`from_ledger` は `limit` で切れると後ろの記録が残り、その並びを適用しても台帳の最後まで済んだことにはならない。別の台帳を渡さないのは呼び出し元の義務で、照らす仕組みは今は無く、`rest_from_ledger` には終わりの上限も無い（#8234）。
+  移行: `new` の呼び出しを、DB と組の台帳と適用済みの番号（かそれより前）を渡す `from_ledger` に替える。番号が止まったときに残り全部を渡す所は `rest_from_ledger` にする（追記を止めてから呼ぶ）。戻り値は `Option` から `Result<_, LedgerEvidenceError>` になる。`Err` のときは再適用せず、発行も再開しない。
+
 ### Added
 
 - **破壊的変更**: `fandhe-auth-core` の `db_contract` の refresh の回転と系列の失効は、系列の発行先のクライアントを照合する契約にした（`TASK-286`・`OPRV-53`・#8117）。`RefreshRotation::new` と `RefreshLineageRevocation::new` は、認証したクライアントの `AuthCodeClientId` を引数に取る（読み出しは `client()`）。認可コードの交換で始まる系列の発行先は、保存したコードのクライアントである。発行先でないクライアントの回転と失効は、保存されていない値と同じ拒否にして何も変えない。消費済みの値を発行先でないクライアントが出しても、再利用として扱わない（仮置きで人の確認待ち）。`fandhe-auth-db-tests` の `RefreshSeed::seed_refresh`・`SessionOwnedRefreshSeed::seed_session_refresh`・`AgentLineageSeed::seed_agent_lineage` は発行先を引数に取り、表 `contract::token::client_binding::client_binding_cases`・`client_binding_agent_cases` と `contract::token::exchange_lineage::client_binding_exchange_cases` を足した（`LIB-12`。名前は仮称で人の確認待ち）。`fandhe-auth-minimal-host` と PostgreSQL の参照実装（試験専用）も合わせた。
@@ -313,6 +318,10 @@
 - `fandhe-auth-db-tests` に `contract::identity_link::boundary`（`boundary_cases`・`IdentityLinkInjection`・`IdentityLinkInterrupted`・`IdentityLinkReadBack`・`IdentityLinkRecordCounts`）を追加した（`TASK-794` 3/6・`AUDB-74`・`IDLK-7`）。
   既存の `cases` は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。
 - `fandhe-auth-client` の更新の入口に、型 `session_refresh::ReloginNeed`（`#[non_exhaustive]`）とメソッド `SessionRefreshError::relogin_need` を追加した（`TASK-325`・`OCL-56`・`AUDB-20`。名前と対応は人の確認待ち）。更新の誤りから、再ログインが要るかを種類で返す。利用者向けの文言・画面は持たない。
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::InvitationStore::list_open_invitations` は、件数の上限 `InvitationListLimit`（1〜100）と続きの位置 `InvitationListPosition` を受け、`OpenInvitationList`（100 件以下の行と続きの有無）を返す（`TASK-245`・#8212。名前と形は仮称で人の確認待ち）。並びは識別子の文字列のバイト順の昇順で、発行順にはならない。
+  移行: `position` より後の行だけを識別子の昇順で `limit` + 1 件まで読み、余分の 1 行があれば捨てて続きありにする。並びはバイト順にする（DB の照合順序に任せない）。件数で飛ばさない。`position` の行が残っていることを前提にしない。呼び出し側は `next` が無くなるまで `InvitationListPosition::after` で読み進め、発行順・期限順が要るときは読んだ後に並べる。
+- **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::invitation::revoke::revoke_cases` に、`HOST-14/list-open-invitations-pages` と `HOST-14/list-open-invitations-changes` を足して 13 件にした（`TASK-245`・#8212・`LIB-12`。ケース名は仮称で人の確認待ち）。
+  移行: 上の `list_open_invitations` の形に合わせる。件数を無視する・100 件で切って続きを返さない・位置の行を含める・件数で飛ばす・位置の行が無いと続きを返さない・件数で切ってから対象外の行を除く・続きのページで期限切れや消費済みを除かない実装は不合格になる。
 
 ### Changed
 
