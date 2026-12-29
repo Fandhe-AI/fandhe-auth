@@ -174,6 +174,7 @@ core の検出力は、`linked_login.rs` を一時的に壊して見た（毎回
 - **PostgreSQL は未検証。** この repo に `IdentityLinkStore` の PostgreSQL 実装が無く、流す対象が無い（`TASK-794` の連結の保存の記録）。`make it-db` の成功はこのケースの根拠にならない。参照実装を作るか、組込み先の確認にするかは利用者の判断。
 - 合格の根拠はメモリの保存先だけ（〔モック〕）。`IDLK-1`・`AUDB-74` の確定にも組込み先の合格にも数えない。
 - Unicode は例の文字だけで、正規化の全ての違いは見ない。全角は各要素の `i` の 1 文字だけ。
-- 解除の `AUDB-74/unlink-exact-match` は大文字小文字の違いだけのまま。
+- 解除の `AUDB-74/unlink-exact-match` は大文字小文字の違いだけのまま。追跡先は未定で、起票は利用者の判断。
 - core の完了の流れで届く接続 ID は固定なので、`find_user` が接続 ID だけを小文字化・`trim` する加工は core の試験では見えない（小文字化を入れても試験は通った）。
+- core の完了の流れで届く issuer は `ISSUER` と経路の大文字だけで、`find_user` が issuer だけを `trim`・合成（NFC）・全角半角で畳む加工は core の試験では見えない。前後の空白（パス内の空白を含む）・アクセント（合成と分解）・全角を含む issuer は、試した形の全部が OIDC の接続の登録で `InvalidDestination` になった。OAuth 2.0 の `identity_namespace` は英小文字・数字と一部の記号だけを受け付ける。鍵が 3 要素の表記を保つことは `idlk_1_identity_key_keeps_the_form_of_every_element` が見る。
 - `security-auditor` の監査と人のレビュー（`TASK-83`）は未実施。実装担当の自己確認だけ。
