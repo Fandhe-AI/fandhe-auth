@@ -350,6 +350,7 @@ mod first_passkey_grant;
 mod hex32;
 mod identity_link;
 mod invitation;
+mod invitation_handle;
 mod issuance;
 mod ledger_entry;
 mod pairwise_id;
@@ -410,10 +411,11 @@ pub use identity_link::{
     IdentityUnlinkOutcome, LinkedIdentitySummary, StoredIdentityLink,
 };
 pub use invitation::{
-    InvitationIssuance, InvitationRedemption, InvitationStore, PhoneOnlyInvitation,
-    PresentedInvitation, PresentedReinvitation, RegistrationAttempt, RegistrationBinding,
-    RegistrationReplay, ReinvitationRedemption,
+    InvitationIssuance, InvitationRedemption, InvitationRevocation, InvitationStore,
+    OpenInvitation, PhoneOnlyInvitation, PresentedInvitation, PresentedReinvitation,
+    RegistrationAttempt, RegistrationBinding, RegistrationReplay, ReinvitationRedemption,
 };
+pub use invitation_handle::InvitationHandle;
 pub use issuance::{
     IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, NewIssuance,
     PrincipalClientIssuance,

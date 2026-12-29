@@ -13,11 +13,11 @@ use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
 
-use crate::auth_event_sink::{AuthEventSink, SinkError};
+use crate::auth_event_sink::{AttemptOutcome, AuthEventSink, SinkError};
 use crate::db_contract::{
-    ActingSessionCondition, ChangeKind, Contact, InvitationIssuance, InvitationStore,
-    PhoneOnlyInvitation, PresentedInvitation, PresentedSession, PrincipalRole, Recorded,
-    SessionStore, StoreError,
+    ActingSessionCondition, ChangeKind, Contact, InvitationHandle, InvitationIssuance,
+    InvitationStore, PhoneOnlyInvitation, PresentedInvitation, PresentedSession, PrincipalRole,
+    Recorded, SessionStore, StoreError,
 };
 use crate::dpop::base64url;
 use crate::host_authorizer::admin_operation::{
@@ -170,26 +170,31 @@ where
     };
     run_admin_operation_recorded(deps, operation, &actor, request.resource, approval, effect)
         .await
-        .map_err(|outcome| {
-            let (refused, recorded) = outcome.into_parts();
-            let reauth = match refused.reason() {
-                AdminOperationRefusal::Approval(HumanApprovalRefusal::ReauthRequired) => {
-                    Some(ReauthGateRefusal::ReauthRequired)
-                }
-                AdminOperationRefusal::Approval(
-                    HumanApprovalRefusal::NotHumanSession
-                    | HumanApprovalRefusal::NotConfirmed
-                    | HumanApprovalRefusal::MethodMissing,
-                )
-                | AdminOperationRefusal::Host(_)
-                | AdminOperationRefusal::MarkMismatch => None,
-            };
-            InvitationIssueError::Refused {
-                reauth,
-                refused,
-                recorded,
+        .map_err(InvitationIssueError::from_outcome)
+}
+
+impl InvitationIssueError {
+    /// 認可を問うた後の拒否から作る。再認証で直る理由だけを分ける。
+    pub(crate) fn from_outcome(outcome: AttemptOutcome<AdminOperationRefused>) -> Self {
+        let (refused, recorded) = outcome.into_parts();
+        let reauth = match refused.reason() {
+            AdminOperationRefusal::Approval(HumanApprovalRefusal::ReauthRequired) => {
+                Some(ReauthGateRefusal::ReauthRequired)
             }
-        })
+            AdminOperationRefusal::Approval(
+                HumanApprovalRefusal::NotHumanSession
+                | HumanApprovalRefusal::NotConfirmed
+                | HumanApprovalRefusal::MethodMissing,
+            )
+            | AdminOperationRefusal::Host(_)
+            | AdminOperationRefusal::MarkMismatch => None,
+        };
+        Self::Refused {
+            reauth,
+            refused,
+            recorded,
+        }
+    }
 }
 
 /// 発行する招待の内容。連絡先を持つので `Debug` は実装しない（`SECR-23`）。
@@ -279,6 +284,8 @@ impl<I: InvitationStore> StoreIssue<'_, I> {
         // 非空の値なので `None` にならない。到達しない分岐は失敗に畳む（fail-closed）。
         let presented = PresentedInvitation::new(plaintext.clone())
             .ok_or(InvitationWriteError::Random(RngError::Unavailable))?;
+        // 一覧と取り消しで指す識別子は、招待の値と別の乱数から作る。
+        let handle = InvitationHandle::generate(self.rng).map_err(InvitationWriteError::Random)?;
         // 連絡先と期限は上で確かめたので `None` にならない。
         let issuance = InvitationIssuance::with_phone_policy(
             acting,
@@ -288,7 +295,8 @@ impl<I: InvitationStore> StoreIssue<'_, I> {
             phone_only,
         )
         .ok_or(InvitationWriteError::InvalidExpiry)?
-        .with_role(role);
+        .with_role(role)
+        .with_handle(handle);
         let kind = match role {
             PrincipalRole::Member => ChangeKind::Issuance,
             PrincipalRole::Administrator => ChangeKind::AdministratorInvitationIssuance,

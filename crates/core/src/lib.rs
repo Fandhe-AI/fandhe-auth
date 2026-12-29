@@ -34,6 +34,7 @@
 //! 本人が passkey を削除する操作の入口は `passkey_delete` に置く。再認証の鮮度を確かめてから `ledger_append` の台帳先行の削除を通し、操作中のセッションは残す（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-33`・`SESS-34`・`SESS-38`・`AUDB-68`・TASK-234 1/6・4/6・TASK-616 6/8）。
 //! passkey の操作を始めてよいかの判定は `passkey_start` に置く（仮称・crate 内・人の確認待ち。`UISF-7` の本体の部分。TASK-774 4/8）。
 //! passkey の state の種類と本人を持つ型は `passkey_state` に置く（仮称・crate 内・人の確認待ち。TASK-190 1/8・2/8 で state の保存と `state_id` だけを返す処理、3/8 で一度だけの消費と期限の判定、追記 1/2 で login/finish の種類の照合を追加）。
+//! 未使用の招待の取り消しと一覧の入口は `invitation_revoke` に置く（仮称・crate 内・人の確認待ち）。
 //! `SESS-38` の 5 操作の残りの入口は `passkey_add`・`recovery_code_reissue`・`contact_change`・`invitation_issue` に置き、共通の関門を通す（仮称・crate 内・人の確認待ち。TASK-236 4/8）。
 //! 復旧コード 8 本の生成は `recovery_code_issue` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-256 2/6）。
 //! 復旧コードの検証と消費は `recovery_code_redeem` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-256 3/6）。
@@ -183,6 +184,14 @@ pub mod invitation;
     )
 )]
 mod invitation_issue;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no production caller yet"
+    )
+)]
+mod invitation_revoke;
 #[cfg_attr(
     not(test),
     expect(

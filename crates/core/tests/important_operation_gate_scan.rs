@@ -19,7 +19,7 @@ struct Entry {
     writes: &'static [&'static str],
 }
 
-const ENTRIES: [Entry; 6] = [
+const ENTRIES: [Entry; 7] = [
     Entry {
         file: "passkey_add.rs",
         function: "start_passkey_add",
@@ -60,10 +60,16 @@ const ENTRIES: [Entry; 6] = [
         gates: &["resolve_session(", "check_recent_auth("],
         writes: &["run_admin_operation_recorded("],
     },
+    Entry {
+        file: "invitation_revoke.rs",
+        function: "revoke_invitation_with_session",
+        gates: &["resolve_session(", "check_recent_auth("],
+        writes: &["run_admin_operation_recorded("],
+    },
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 33] = [
+const SITES: [(&str, &str, usize); 38] = [
     // 操作中のセッションの条件。関門の後の値からだけ作り、作る箇所を増やさない（もう 1 件は個別失効の公開の口）。
     ("ActingSessionCondition::new", "reauth_gate.rs", 1),
     (
@@ -111,6 +117,21 @@ const SITES: [(&str, &str, usize); 33] = [
     // 招待の発行の保存の契約（宣言と、関門の後の 1 か所の呼び出し）。
     ("issue_invitation", "db_contract/invitation.rs", 1),
     ("issue_invitation", "invitation_issue.rs", 1),
+    // 招待の取り消しの入口と、保存の契約（宣言と、関門の後の 1 か所の呼び出し）。
+    (
+        "AdminOperation::RevokeInvitation",
+        "host_authorizer/audit.rs",
+        1,
+    ),
+    (
+        "AdminOperation::RevokeInvitation",
+        "invitation_revoke.rs",
+        1,
+    ),
+    ("revoke_invitation", "db_contract/invitation.rs", 1),
+    ("revoke_invitation", "invitation_revoke.rs", 1),
+    // 監査の操作の語。
+    ("revoke_invitation", "host_authorizer/audit.rs", 1),
     // HAPR-1・HAPR-3: 再認証の時刻を進める入口。呼び出しは UV を伴う検証の後にだけ足す。
     ("record_passkey_reauthentication", "session_value.rs", 1),
     ("reauthenticate_session", "session_value.rs", 1),
@@ -137,7 +158,7 @@ const SITES: [(&str, &str, usize); 33] = [
     ("RecoveryConfirmationAccepted", "recovery_code_redeem.rs", 4),
 ];
 
-const GATED_FILES: [&str; 7] = [
+const GATED_FILES: [&str; 8] = [
     "reauth_gate.rs",
     "reauth_gate/window.rs",
     "passkey_add.rs",
@@ -145,6 +166,7 @@ const GATED_FILES: [&str; 7] = [
     "recovery_code_reissue.rs",
     "contact_change.rs",
     "invitation_issue.rs",
+    "invitation_revoke.rs",
 ];
 
 const SWITCHES: [&str; 6] = [
@@ -315,10 +337,16 @@ fn sess_38_the_gate_cannot_be_switched_off() {
                 .map(|l| (file, l.trim().to_owned())),
         );
     }
-    let want = vec![(
-        "invitation_issue.rs",
-        "pub(crate) human_confirmed: bool,".to_owned(),
-    )];
+    let want = vec![
+        (
+            "invitation_issue.rs",
+            "pub(crate) human_confirmed: bool,".to_owned(),
+        ),
+        (
+            "invitation_revoke.rs",
+            "pub(crate) human_confirmed: bool,".to_owned(),
+        ),
+    ];
     assert!(flags == want, "{flags:?}");
 }
 

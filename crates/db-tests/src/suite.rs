@@ -63,6 +63,13 @@ use crate::contract::identity_link::unlink::{
 use crate::contract::invitation::issue::{
     InvitationInterleavedRevocation, InvitationInterruptedIssue, InvitationIssueReadBack,
 };
+use crate::contract::invitation::issuer::{
+    InvitationInterleavedIssuerChange, InvitationIssuerChange, InvitationIssuerSeed,
+    InvitationWithoutIssuerSeed,
+};
+use crate::contract::invitation::revoke::{
+    InvitationInterleavedInvitationRevocation, InvitationInterruptedInvitationRevocation,
+};
 use crate::contract::invitation::{
     InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
     ReinvitationSeed,
@@ -376,6 +383,9 @@ contracts! {
             + InvitationInterleavedRevocation + SessionStore + SessionValueHashSource
             + SessionRecoveryScopeSeed
             + PrincipalStore + PrincipalSeed + PrincipalProfileReadBack
+            + InvitationIssuerSeed + InvitationIssuerChange + InvitationInterleavedIssuerChange
+            + InvitationWithoutIssuerSeed + InvitationInterleavedInvitationRevocation
+            + InvitationInterruptedInvitationRevocation
     ] {
         invitation::cases,
         invitation::issue::issue_cases,
@@ -384,6 +394,8 @@ contracts! {
         invitation::reinvitation_cases,
         invitation::replay::replay_cases,
         invitation::lookup::lookup_cases,
+        invitation::issuer::issuer_cases,
+        invitation::revoke::revoke_cases,
     }
 
     fn issuance / issuance_report where [IssuanceStore + RevocationStore + IssuanceStopSeed] {

@@ -41,7 +41,7 @@ const UNSUPPORTED_ALLOWED: &[(&str, &str, usize)] = &[
     ("enrollment.rs", "Err(StoreError::unsupported())", 3),
     ("session.rs", "Err(StoreError::unsupported())", 3),
     ("revocation.rs", "Err(StoreError::unsupported())", 1),
-    ("invitation.rs", "Err(StoreError::unsupported())", 1),
+    ("invitation.rs", "Err(StoreError::unsupported())", 3),
 ];
 /// `StoreError`・`Rejection` の定義のファイル（`db_contract/` からの相対パス）。ここでだけ型への `impl` を持てる。
 const ERROR_TYPES_FILE: &str = "store_error.rs";

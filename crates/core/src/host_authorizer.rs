@@ -273,6 +273,10 @@ pub enum AdminAction {
     DelegateApiKeyScope,
     /// 管理者の招待。一般の招待（[`AdminAction::Invite`]）の許可とは別に判断する。名前は仮称で人の確認待ち。
     InviteAdministrator,
+    /// 未使用の招待の取り消し。名前は仮称で人の確認待ち。
+    RevokeInvitation,
+    /// 未使用の招待の一覧の読み取り。名前は仮称で人の確認待ち。
+    ListInvitations,
 }
 
 /// 認可の判定。2 値に閉じる。

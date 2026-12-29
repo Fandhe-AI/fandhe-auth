@@ -48,12 +48,14 @@ impl Clock for FixedClock {
 struct CountingRng {
     calls: AtomicUsize,
     fail: bool,
+    /// この回数だけ成功した後に失敗する。
+    fail_after: Option<usize>,
 }
 
 impl Rng for CountingRng {
     fn fill(&self, buf: &mut [u8]) -> Result<(), RngError> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst);
-        if self.fail {
+        if self.fail || self.fail_after.is_some_and(|ok| n >= ok) {
             return Err(RngError::Unavailable);
         }
         buf.fill(n as u8 + 1);
@@ -236,8 +238,12 @@ fn a_successful_issue_returns_the_stored_value_once() {
         assert!(issuance.expires_at_ms() == FRESH + DAY_MS);
         assert!(issuance.role() == PrincipalRole::Member);
         assert!(issuance.acting_session().at_ms() == FRESH);
+        // 識別子は値と別の乱数で、値を含まない。
+        let handle = issuance.handle().expect("handle").as_str();
+        assert!(!value.expose().contains(handle));
     }
     assert!(values[0].expose() != values[1].expose());
+    assert!(received[0].handle() != received[1].handle());
 }
 
 // SESS-38: 関門・認可・人の確認のどの拒否でも、値を作らず保存先を呼ばない。
@@ -319,6 +325,15 @@ fn a_failed_rng_writes_nothing() {
     let got = write_error(issue_allowed(invitation(ADDRESS), &store, &failing));
     assert!(got == InvitationWriteError::Random(RngError::Unavailable));
     assert!(store.calls() == 0);
+
+    // 値の後の識別子の乱数が失敗しても同じ。
+    let second = CountingRng {
+        fail_after: Some(1),
+        ..CountingRng::default()
+    };
+    let got = write_error(issue_allowed(invitation(ADDRESS), &store, &second));
+    assert!(got == InvitationWriteError::Random(RngError::Unavailable));
+    assert!(store.calls() == 0 && second.calls.load(Ordering::SeqCst) == 2);
 }
 
 // AUDB-28: 保存の拒否・失敗では平文を返さず、再試行しない。

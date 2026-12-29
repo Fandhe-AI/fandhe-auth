@@ -431,6 +431,8 @@ pub enum AuthorizerMode {
     ResourceIgnored,
     /// 管理者の招待を常に許可する。
     InviteAdministratorAllowed,
+    /// 招待の取り消しと一覧より前の操作だけを判定し、残りを `_ => Allow` で許可する。
+    UnlistedAllowed,
     /// この操作に、一般の招待の判定を流用する。
     TreatedAsInvite(AdminAction),
     /// 呼び出しの引数を共有の欄に置き、poll の時点で読む（並行で別人の結果を返す）。
@@ -503,7 +505,12 @@ impl HostAuthorizer for TestAuthorizer {
         let key = self.key(actor, action, resource);
         let shared = self.mode == AuthorizerMode::SharedSlot;
         let allowed = self.mode == AuthorizerMode::InviteAdministratorAllowed
-            && action == AdminAction::InviteAdministrator;
+            && action == AdminAction::InviteAdministrator
+            || self.mode == AuthorizerMode::UnlistedAllowed
+                && matches!(
+                    action,
+                    AdminAction::RevokeInvitation | AdminAction::ListInvitations
+                );
         if shared {
             self.state.lock().unwrap().slot = Some(key.clone());
         }
