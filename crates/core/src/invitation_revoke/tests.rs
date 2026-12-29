@@ -47,6 +47,8 @@ struct RevokeMockStore {
     listed: Mutex<Vec<Listed>>,
     /// 一覧が返す行の識別子の番号。指定の件数や位置を無視する。
     rows: Vec<usize>,
+    /// 一覧が続きありと返すか。
+    more: bool,
 }
 
 /// 一覧に渡った件数・位置・時刻。
@@ -56,7 +58,7 @@ fn row_handle(n: usize) -> InvitationHandle {
     InvitationHandle::new(format!("{n:021}A")).expect("handle")
 }
 
-fn page(numbers: &[usize]) -> OpenInvitationList {
+fn page(numbers: &[usize], more: bool) -> OpenInvitationList {
     let rows = numbers
         .iter()
         .map(|n| {
@@ -64,7 +66,7 @@ fn page(numbers: &[usize]) -> OpenInvitationList {
             OpenInvitation::new(row_handle(*n), contact, PrincipalRole::Member, FRESH + 1)
         })
         .collect();
-    OpenInvitationList::new(rows, false).expect("page")
+    OpenInvitationList::new(rows, more).expect("page")
 }
 
 impl RevokeMockStore {
@@ -93,7 +95,10 @@ impl InvitationStore for RevokeMockStore {
     ) -> impl Future<Output = Result<OpenInvitationList, StoreError>> + Send {
         let call = (limit, position.clone(), now_ms);
         self.listed.lock().unwrap().push(call);
-        std::future::ready(self.failure.map_or_else(|| Ok(page(&self.rows)), Err))
+        std::future::ready(
+            self.failure
+                .map_or_else(|| Ok(page(&self.rows, self.more)), Err),
+        )
     }
     async fn redeem_invitation(
         &self,
@@ -260,24 +265,29 @@ fn an_allowed_list_reads_once() {
     assert!(env.sink.calls() == 0);
 }
 
-// 件数と位置はそのまま保存先へ渡る。上限を超える行・位置以前の行は外へ出さない。
+// 件数と位置はそのまま保存先へ渡る。上限を超える行・位置以前の行・件数に満たない続きありは外へ出さない。
 #[test]
 fn a_page_beyond_the_request_is_not_returned() {
     let sessions = FakeSessions::ok(WHO, AUTH_AT);
     let limit = InvitationListLimit::new(2).expect("limit");
     let after = InvitationListPosition::after(row_handle(5));
-    for (rows, ok) in [
-        (vec![6, 7], true),
-        (vec![6, 7, 8], false),
-        (vec![5, 6], false),
-        (vec![4], false),
+    for (rows, more, ok) in [
+        (vec![6, 7], false, true),
+        (vec![6, 7], true, true),
+        (vec![6], false, true),
+        (vec![6], true, false),
+        (vec![6, 7, 8], false, false),
+        (vec![5, 6], false, false),
+        (vec![4], false, false),
     ] {
         let mut env = RevokeEnv::new(ALLOW);
+        let len = rows.len();
         env.store.rows = rows;
+        env.store.more = more;
         let got = env.list_page(&sessions, limit, &after, FRESH);
         assert!(*env.store.listed.lock().unwrap() == vec![(limit, after.clone(), FRESH)]);
         match got {
-            Ok(page) => assert!(ok && page.rows().len() == 2),
+            Ok(page) => assert!(ok && page.rows().len() == len && page.next().is_some() == more),
             Err(InvitationListError::Store(StoreError::Unknown)) => assert!(!ok),
             Err(_) => panic!("unexpected error"),
         }

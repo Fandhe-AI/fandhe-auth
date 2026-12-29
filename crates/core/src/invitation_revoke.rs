@@ -156,7 +156,7 @@ pub(crate) enum InvitationListError {
 /// セッションと認可を確かめてから、未使用の招待の一覧を 1 ページ読む。
 ///
 /// - 前提: CSRF の検査は呼び出し側。
-/// - エラー: 拒否では保存先を呼ばない。件数の超過・位置以前の行を返す保存先は `Unknown` にする。
+/// - エラー: 拒否では保存先を呼ばない。件数の超過・位置以前の行・件数に満たない続きありを返す保存先は `Unknown` にする。
 pub(crate) async fn list_open_invitations_with_session<S, H, K, I>(
     sessions: &S,
     deps: &AdminAuditDeps<'_, H, K>,
@@ -189,7 +189,8 @@ where
         (Some(position), Some(first)) => first.handle().as_str() <= position.as_str(),
         _ => false,
     };
-    if page.rows().len() > request.limit.get() || not_after {
+    let short = page.next().is_some() && page.rows().len() < request.limit.get();
+    if page.rows().len() > request.limit.get() || not_after || short {
         return Err(InvitationListError::Store(StoreError::Unknown));
     }
     Ok(page)
