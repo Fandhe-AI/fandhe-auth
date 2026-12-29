@@ -299,7 +299,7 @@ fn plg19_unanswered_lookup_is_not_no_linked_user() {
 }
 
 // PLG-19・IDLK-1・IDLK-2: 完了の側は鍵を加工せず、表記だけ違う行の本人に引き当てない。
-// 保存先の比較は `crates/db-tests` が見る。
+// 保存先は、`crates/db-tests` が大文字小文字の違いだけを見る。前後の空白の違いは未確認。
 #[test]
 fn plg19_identity_differing_only_in_form_is_not_the_linked_user() {
     // （場合の名前、届く subject、連結の行の subject）
