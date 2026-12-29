@@ -692,6 +692,14 @@ fn audb68_raw_record_cases_pass_correct_forms_and_candidates() {
     assert_eq!(case_ids(&keyed), [RAW_READ, RAW_APPLY, RAW_CONFIRM]);
 }
 
+// 組の委譲を、別の型の台帳の候補でも通す。
+#[test]
+fn audb68_effects_cases_pass_the_paired_candidate() {
+    let report = block_on(suite::ledger_effects_report("keyed", keyed_pair));
+    report.assert_clean();
+    assert_eq!(report.executed(), 6);
+}
+
 // 共有の保存先に前の表と前の回の記録が残っていても成り立つ。
 #[test]
 fn audb68_raw_record_cases_pass_repeatedly_on_one_store() {

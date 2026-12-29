@@ -18,6 +18,7 @@ use fandhe_auth_core::db_contract::{
     PrincipalId, Recorded, RegistrationBinding, Rejection, StoreError, TombstoneLedger,
     WebauthnStateId,
 };
+use fandhe_auth_core::invitation::{InviteRecord, InviteRecordView, InviteUseState};
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
 
@@ -118,11 +119,17 @@ async fn expect_unusable<S: InvitationStore>(
     ctx: &str,
 ) -> Result<(), String> {
     let refused = Err(StoreError::Rejected(Rejection::AlreadyConsumed));
-    // 2 回目も同じ拒否なら、1 回目の拒否は招待も本人も作っていない。
-    for _ in 0..2 {
-        if redeem(store, value).await? != refused {
-            return Err(format!("{ctx}: the invitation was not refused"));
-        }
+    if redeem(store, value).await? != refused {
+        return Err(format!("{ctx}: the invitation was not refused"));
+    }
+    // 照会も未使用と返さない。拒否で本人が残らないことは、読み返しの口が無いので見ない。
+    let found = store
+        .find_invitation(&presented(value)?)
+        .await
+        .map_err(|_| format!("{ctx}: find failed"))?;
+    let unused = InviteRecord::Found(InviteRecordView::new(EXPIRES, InviteUseState::Unused));
+    if found == unused {
+        return Err(format!("{ctx}: the invitation is still unused"));
     }
     Ok(())
 }

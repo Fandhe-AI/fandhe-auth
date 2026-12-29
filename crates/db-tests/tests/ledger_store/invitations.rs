@@ -1,6 +1,6 @@
 //! 台帳の偽の実装に招待を足した型と、その壊した形（`ledger_invitations` の表に渡す）。
 //!
-//! 再適用は [`Fake`] に渡し、その後で招待を使えなくする。消費と準備の操作以外は呼ばれない。
+//! 再適用は [`Fake`] に渡し、その後で招待を使えなくする。消費・照会・準備の操作以外は呼ばれない。
 
 use super::{Fake, Mode, YieldOnce};
 use fandhe_auth_core::db_contract::LedgerEntryKind as Kind;
@@ -10,7 +10,7 @@ use fandhe_auth_core::db_contract::{
     NewLedgerEntry, PresentedInvitation, PrincipalId, Recorded, RegistrationAttempt,
     RegistrationReplay, ReinvitationRedemption, Rejection, StoreError, TombstoneLedger,
 };
-use fandhe_auth_core::invitation::InviteRecord;
+use fandhe_auth_core::invitation::{InviteRecord, InviteRecordView, InviteUseState};
 use fandhe_auth_db_tests::contract::ledger_invitations::LedgerInvitationSeed;
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
@@ -35,6 +35,7 @@ pub(crate) enum Broken {
 struct Invitation {
     value: String,
     issuer: PrincipalId,
+    expires_at_ms: i64,
     usable: bool,
 }
 
@@ -104,7 +105,7 @@ impl LedgerInvitationSeed for WithInvitations {
         issuer: &PrincipalId,
         invitation: &PresentedInvitation,
         _: &Contact,
-        _: i64,
+        expires_at_ms: i64,
     ) -> Result<(), StoreError> {
         YieldOnce(false).await;
         self.book
@@ -114,6 +115,7 @@ impl LedgerInvitationSeed for WithInvitations {
             .push(Invitation {
                 value: invitation.secret().expose().to_owned(),
                 issuer: issuer.clone(),
+                expires_at_ms,
                 usable: true,
             });
         Ok(())
@@ -161,8 +163,24 @@ impl InvitationStore for WithInvitations {
         Err(StoreError::Unknown)
     }
 
-    async fn find_invitation(&self, _: &PresentedInvitation) -> Result<InviteRecord, StoreError> {
-        Err(StoreError::Unknown)
+    async fn find_invitation(
+        &self,
+        invitation: &PresentedInvitation,
+    ) -> Result<InviteRecord, StoreError> {
+        YieldOnce(false).await;
+        let value = invitation.secret().expose();
+        let book = self.book.lock().expect("lock");
+        Ok(match book.invitations.iter().find(|i| i.value == value) {
+            None => InviteRecord::NotFound,
+            Some(found) => {
+                let state = if found.usable {
+                    InviteUseState::Unused
+                } else {
+                    InviteUseState::Revoked
+                };
+                InviteRecord::Found(InviteRecordView::new(found.expires_at_ms, state))
+            }
+        })
     }
 }
 
