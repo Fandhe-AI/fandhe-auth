@@ -36,6 +36,7 @@ fn config() -> OAuthConnectionConfig {
         client_secret_method: Some(ClientSecretMethod::ClientSecretBasic),
         redirect_uri: Some("https://rp.example/callback".to_owned()),
         identity_namespace: Some("https://api.example".to_owned()),
+        allowed_scopes: vec!["profile".to_owned()],
     }
 }
 
@@ -60,7 +61,7 @@ type Break = fn(&mut OAuthConnectionConfig);
 type SetUrl = fn(&mut OAuthConnectionConfig, String);
 
 /// 項目を 1 つだけ欠かす例。宛先の行は、欠けが先の行で見つかるので許可リストの外で確かめる。
-const MISSING: [(CheckId, Break); 9] = [
+const MISSING: [(CheckId, Break); 10] = [
     (CheckId::ClientId, |c| c.client_id = None),
     (CheckId::AuthorizationEndpoint, |c| {
         c.authorization_endpoint = None
@@ -75,6 +76,7 @@ const MISSING: [(CheckId, Break); 9] = [
         c.client_secret_method = None
     }),
     (CheckId::RedirectUri, |c| c.redirect_uri = None),
+    (CheckId::AllowedScopes, |c| c.allowed_scopes.clear()),
     (CheckId::IdentityNamespace, |c| c.identity_namespace = None),
 ];
 
@@ -273,6 +275,7 @@ fn secr23_debug_of_config_and_error_holds_no_value() {
         client_secret_method: None,
         redirect_uri: Some(MARK.to_owned()),
         identity_namespace: Some(MARK.to_owned()),
+        allowed_scopes: vec![MARK.to_owned()],
     };
     assert!(!format!("{c:?}").contains(MARK));
     let error = run(&c).unwrap_err();

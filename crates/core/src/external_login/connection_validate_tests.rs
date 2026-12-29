@@ -2,9 +2,8 @@
 
 use super::connection_check::{ConnectionConfigError, ConnectionConfigErrorKind as Kind};
 use super::connection_validate::{
-    ConnectionChangeRejected, ConnectionConfig, MethodConfig, ValidConnection,
-    check_connection_change, check_connection_for_test, check_rows_with_config_for_test,
-    refuse_saml, validate_connection,
+    ConnectionConfig, MethodConfig, ValidConnection, check_connection_change,
+    check_connection_for_test, check_rows_with_config_for_test, refuse_saml, validate_connection,
 };
 use super::method_check::{CheckId, CheckItem, CheckStage, ContractSuite, method_check_table};
 use super::oauth_connection_check::OAuthConnectionConfig;
@@ -113,6 +112,7 @@ fn oidc_parts() -> OidcConnectionConfig {
         client_secret_method: Some(ClientSecretMethod::ClientSecretBasic),
         authorization_endpoint: Some(AUTHORIZATION.to_owned()),
         redirect_uri: Some(REDIRECT.to_owned()),
+        allowed_scopes: vec!["openid".to_owned()],
     }
 }
 
@@ -127,6 +127,7 @@ fn oauth_parts() -> OAuthConnectionConfig {
         client_secret_method: Some(ClientSecretMethod::ClientSecretPost),
         redirect_uri: Some(REDIRECT.to_owned()),
         identity_namespace: Some(NAMESPACE.to_owned()),
+        allowed_scopes: vec!["profile".to_owned()],
     }
 }
 
@@ -486,7 +487,7 @@ mod negative_tests {
     /// 登録済みの 1 件を持つ登録簿。
     fn base() -> ConnectionRegistry {
         let mut r = ConnectionRegistry::new();
-        r.register(run(oidc(BASE)).unwrap()).unwrap();
+        r.register_for_test(run(oidc(BASE)).unwrap()).unwrap();
         r
     }
 
@@ -497,7 +498,9 @@ mod negative_tests {
         own: &[&str],
     ) -> Result<(), ConnectionConfigError> {
         let valid = validate_connection(config, &plugins(), own)?;
-        registry.register(valid).expect("distinct connection id");
+        registry
+            .register_for_test(valid)
+            .expect("distinct connection id");
         Ok(())
     }
 
@@ -806,9 +809,9 @@ mod negative_tests {
     }
 }
 
-// IDLK-1: 登録した後の `identity_namespace` の変更は拒否する（2026-12-29 の利用者の答え。#7788）。
+// IDLK-1: 登録の後に変えてはならない値（方式・OIDC の `issuer`・OAuth 2.0 の名前空間）と、別の接続 ID は拒否する。
 #[test]
-fn idlk1_namespace_cannot_change_after_registration() {
+fn idlk1_identity_values_cannot_change_after_registration() {
     let renamed = |value: Option<&str>| {
         let mut config = oauth("c");
         if let MethodConfig::OAuth { config, .. } = &mut config.method {
@@ -816,36 +819,121 @@ fn idlk1_namespace_cannot_change_after_registration() {
         }
         config
     };
-    let kept = oauth("c");
-    assert_eq!(check_connection_change(&kept, &oauth("c")), Ok(()));
-    assert_eq!(check_connection_change(&oidc("c"), &oidc("c")), Ok(()));
-    // 名前のほかの項目の変更は、この検査では拒否しない。
+    let reissued = |value: Option<&str>| {
+        let mut config = oidc("c");
+        if let MethodConfig::Oidc { config, .. } = &mut config.method {
+            config.issuer = value.map(str::to_owned);
+        }
+        config
+    };
+    let (kept_oauth, kept_oidc) = (run(oauth("c")).unwrap(), run(oidc("c")).unwrap());
+    assert_eq!(check_connection_change(&kept_oauth, &oauth("c")), Ok(()));
+    assert_eq!(check_connection_change(&kept_oidc, &oidc("c")), Ok(()));
+    // ほかの項目の変更は、この検査では拒否しない。
     let mut moved = oauth("c");
     if let MethodConfig::OAuth { config, .. } = &mut moved.method {
         config.client_id = Some("another-client".to_owned());
+        config.allowed_scopes = vec!["groups".to_owned()];
     }
-    assert_eq!(check_connection_change(&kept, &moved), Ok(()));
+    assert_eq!(check_connection_change(&kept_oauth, &moved), Ok(()));
 
-    let name = match &kept.method {
-        MethodConfig::OAuth { config, .. } => config.identity_namespace.clone().unwrap(),
-        _ => unreachable!("an OAuth connection"),
-    };
-    let cases = [
+    let changed = |item| Err(error(item, Kind::Changed));
+    for after in [
         renamed(Some("another")),
-        renamed(Some(&name.to_uppercase())),
-        renamed(Some(&format!("{name} "))),
+        renamed(Some(&NAMESPACE.to_uppercase())),
+        renamed(Some(&format!("{NAMESPACE} "))),
         renamed(None),
-        oidc("c"),
-        oauth("d"),
-    ];
-    for after in &cases {
-        assert_eq!(
-            check_connection_change(&kept, after),
-            Err(ConnectionChangeRejected)
-        );
+    ] {
+        let got = check_connection_change(&kept_oauth, &after);
+        assert_eq!(got, changed(CheckId::IdentityNamespace));
+    }
+    for after in [
+        reissued(Some("https://other.example")),
+        reissued(Some(&format!("{ISSUER}/"))),
+        reissued(Some(&ISSUER.to_uppercase())),
+        reissued(None),
+    ] {
+        let got = check_connection_change(&kept_oidc, &after);
+        assert_eq!(got, changed(CheckId::Issuer));
+    }
+    // 名前空間を `issuer` と同じ値にしても、方式の違いとして拒否する。
+    for (before, after) in [
+        (&kept_oauth, oidc("c")),
+        (&kept_oidc, renamed(Some(ISSUER))),
+        (
+            &kept_oidc,
+            connection("c", "p-oidc", MethodConfig::Saml(saml_parts())),
+        ),
+    ] {
+        let got = check_connection_change(before, &after);
+        assert_eq!(got, changed(CheckId::DescriptorMethodConsistency));
+    }
+    let got = check_connection_change(&kept_oauth, &oauth("d"));
+    assert_eq!(got, changed(CheckId::ConnectionId));
+}
+
+fn with_scopes(mut config: ConnectionConfig, scopes: &[&str]) -> ConnectionConfig {
+    let scopes: Vec<String> = scopes.iter().map(|s| (*s).to_owned()).collect();
+    match &mut config.method {
+        MethodConfig::Oidc { config, .. } => config.allowed_scopes = scopes,
+        MethodConfig::OAuth { config, .. } => config.allowed_scopes = scopes,
+        MethodConfig::Saml(_) => unreachable!("SAML has no scopes"),
+    }
+    config
+}
+
+// PLG-42: `allowed_scopes` は 1 要素に 1 つの scope-token で、空・重複・規則外の文字を拒否する（#8201）。
+#[test]
+fn plg42_allowed_scopes_shape_is_checked_for_both_methods() {
+    type Build = fn(&str) -> ConnectionConfig;
+    let builds: [Build; 2] = [oidc, oauth];
+    for build in builds {
+        let got = |scopes: &[&str]| run(with_scopes(build("c"), scopes)).map(drop);
+        let rejected = |kind| Err(error(CheckId::AllowedScopes, kind));
+        assert_eq!(got(&["openid"]), Ok(()));
+        // 大文字小文字は区別するので、重複ではない。
+        assert_eq!(got(&["openid", "read", "Read", "a!#[]~:/."]), Ok(()));
+        assert_eq!(got(&[]), rejected(Kind::Unset));
+        for bad in [
+            "", " ", "a b", " read", "read ", "a\tb", "a\nb", "a\"b", "a\\b", "a\u{7f}", "読む",
+        ] {
+            assert_eq!(got(&["openid", bad]), rejected(Kind::NotAllowed), "{bad:?}");
+        }
+        assert_eq!(got(&["openid", "read", "read"]), rejected(Kind::NotAllowed));
+    }
+}
+
+// PLG-42: 空白 1 文字でつないだ全長は 8,192 バイトまで。
+#[test]
+fn plg42_allowed_scopes_joined_length_boundary() {
+    // `openid`（6）+ 空白 + 残り。
+    let fill = |len: usize| "a".repeat(len - "openid ".len());
+    let rejected = Err(error(CheckId::AllowedScopes, Kind::NotAllowed));
+    type Build = fn(&str) -> ConnectionConfig;
+    let builds: [Build; 2] = [oidc, oauth];
+    for build in builds {
+        let got = |scopes: &[&str]| run(with_scopes(build("c"), scopes)).map(drop);
+        assert_eq!(got(&["openid", &fill(8192)]), Ok(()));
+        assert_eq!(got(&["openid", &fill(8193)]), rejected);
+    }
+    // 要素の間の空白も数える（`openid` の要らない OAuth 2.0 で、2 要素にする）。
+    let (left, right) = ("a".repeat(4095), "b".repeat(4096));
+    assert_eq!(left.len() + 1 + right.len(), 8192);
+    let got = |scopes: &[&str]| run(with_scopes(oauth("c"), scopes)).map(drop);
+    assert_eq!(got(&[left.as_str(), right.as_str()]), Ok(()));
+    assert_eq!(got(&[left.as_str(), &"b".repeat(4097)]), rejected);
+}
+
+// PLG-42: OIDC は `openid` を必須にする。OAuth 2.0 は求めない。
+#[test]
+fn plg42_oidc_requires_the_openid_scope() {
+    let rejected = Err(error(CheckId::AllowedScopes, Kind::NotAllowed));
+    for scopes in [&["profile"][..], &["OpenID"], &["openid2", "groups"]] {
+        assert_eq!(run(with_scopes(oidc("c"), scopes)).map(drop), rejected);
+        assert_eq!(run(with_scopes(oauth("c"), scopes)).map(drop), Ok(()));
     }
     assert_eq!(
-        check_connection_change(&oidc("c"), &kept),
-        Err(ConnectionChangeRejected)
+        run(with_scopes(oidc("c"), &["groups", "openid"])).map(drop),
+        Ok(())
     );
 }
