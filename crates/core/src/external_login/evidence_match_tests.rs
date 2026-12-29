@@ -345,6 +345,31 @@ pub(super) fn oidc_setup() -> (ConnectionRegistry, PluginRegistry) {
     (connections, plugins)
 }
 
+/// [`oidc_setup`] の issuer を差し替える版。
+pub(super) fn oidc_setup_at(issuer: &str) -> (ConnectionRegistry, PluginRegistry) {
+    let connection = oidc_connection_with(CONN, PLUGIN, issuer, CLIENT);
+    (registry(connection), oidc_plugins())
+}
+
+/// [`matching_assertion_of`] の issuer（根拠の `iss` と同じ値）を差し替える版。
+pub(super) fn matching_assertion_at(
+    issuer: &'static str,
+    subject: &str,
+    nonce: &str,
+) -> ExternalAssertion {
+    let observed = Observed {
+        iss: Some(issuer),
+        ..MATCHING
+    };
+    ExternalAssertion::new(
+        &VerificationScope::new(),
+        cid(CONN),
+        AssertionIssuer::new(issuer).unwrap(),
+        ExternalSubject::new(subject).unwrap(),
+        oidc_evidence(&observed, Some(nonce)),
+    )
+}
+
 /// 他の module の試験向け: `CONN` の OAuth 2.0 の接続の登録簿と Plugin の登録簿。
 pub(super) fn oauth_setup() -> (ConnectionRegistry, PluginRegistry) {
     let Registered {

@@ -33,8 +33,8 @@ use super::connection_status_tests::{Answer, SwitchLookup, conn};
 use super::connection_validate::ValidConnection;
 use super::connection_validate_tests::{descriptor, drifted};
 use super::evidence_match_tests::{
-    CONN, PLUGIN, matching_assertion, matching_assertion_of, matching_oauth_assertion_of,
-    oauth_setup, oidc_setup,
+    CONN, ISSUER, PLUGIN, matching_assertion, matching_assertion_at, matching_oauth_assertion_of,
+    oauth_setup, oidc_setup, oidc_setup_at,
 };
 use super::flow_store::{
     ConsumeOutcome, FlowStateStore, FlowStoreError, PutOutcome, StateKey, store_flow_state,
@@ -203,6 +203,8 @@ pub(super) struct Env {
     binding_value: Mutex<String>,
     /// Plugin が返す結果の subject と、`OtherConnection` の接続 ID。
     subject: Mutex<String>,
+    /// OIDC の接続の登録と、Plugin が返す結果の issuer。
+    issuer: &'static str,
     other_connection: Mutex<String>,
     /// 口の確かめを通さず `Ok` で返す秘密（接続 ID と値）。
     raw_secret: Mutex<Option<(&'static str, &'static str)>>,
@@ -247,6 +249,7 @@ impl Env {
             broken: Mutex::new(None),
             binding_value: Mutex::new(BINDING.to_string()),
             subject: Mutex::new("subject".to_string()),
+            issuer: ISSUER,
             other_connection: Mutex::new("other-idp".to_string()),
             raw_secret: Mutex::new(None),
             received: Mutex::new(Vec::new()),
@@ -323,6 +326,12 @@ impl Env {
 
     pub(super) fn set_subject(&self, subject: &str) {
         *self.subject.lock().unwrap() = subject.to_string();
+    }
+
+    /// OIDC の接続の issuer を差し替える。開始の前に呼ぶ。
+    pub(super) fn set_issuer(&mut self, issuer: &'static str) {
+        (self.connections, self.plugins) = oidc_setup_at(issuer);
+        self.issuer = issuer;
     }
 
     pub(super) fn set_other_connection(&self, id: &str) {
@@ -677,7 +686,10 @@ impl PluginCompletePort for Env {
         };
         let answer = *self.answer.lock().unwrap();
         let subject = self.subject.lock().unwrap().clone();
-        let valid = || made(matching_assertion_of(&subject, &self.nonce.lock().unwrap()));
+        let valid = || {
+            let nonce = self.nonce.lock().unwrap();
+            made(matching_assertion_at(self.issuer, &subject, &nonce))
+        };
         let remember = |out: ExternalAssertion| {
             *self.previous.lock().unwrap() = Some(out.clone());
             Ok(out)

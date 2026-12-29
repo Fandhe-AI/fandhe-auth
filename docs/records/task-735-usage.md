@@ -46,6 +46,7 @@
 - 「状態で絞らない」は Claude の案で、人の確認待ち。この口を直接呼ぶ側は、停止・無効な本人の拒否を自分で先に入れる。
 - 流す契約ケース: `fandhe_auth_db_tests::contract::identity_link` の表。状態で絞らないことは `unlink::unlink_cases` の
   `IDLK-11/find-inactive-principal-linked` が見る。完全一致のケースは大文字小文字の違いだけを見る（残りは #8227）。
+  2026-12-29 追記（#8227）: 前後の空白と Unicode の表記も見るようになった（11 章）。
 
 ### 4.2 組込み先
 
@@ -99,6 +100,8 @@
 | `IDLK-2` | 連結ありは本人、鍵は 3 要素（`idlk2_linked_identity_yields_the_principal`） | 同上 | 同時の連結の一意性は、この段の対象外 |
 | `IDLK-11` | 引き当てが無効な本人も返す（`IDLK-11/find-inactive-principal-linked`） | `crates/db-tests` の `contract/identity_link/unlink.rs` | **`IDLK-11` は未充足**（停止・無効な本人の拒否が無い） |
 
+2026-12-29 追記（#8227）: 表の `IDLK-1` の行の「保存先の側の空白・Unicode の表記」は契約ケースに足した（11 章）。実 DB では未検証。
+
 ## 8. `TASK-735` 全体の照合
 
 | spec の成果物 | 証拠の場所 | 人の判定 |
@@ -122,6 +125,8 @@
 | 開始から完了までの通し | #7844 |
 | 人のセキュリティレビュー（未実施） | `TASK-83` |
 
+2026-12-29 追記（#8227）: 表の「保存先の側の完全一致」の扱いは 11 章。実 DB での確認と、解除の完全一致のケースが残る。
+
 ## 10. 結果（2026-12-29 に新規に実行）
 
 `linked_login.rs` のコメント 1 行を足した後のソースで流した（`CARGO_BUILD_JOBS=3`）。その後に、同じ module の説明へ区切りの空行 1 行を足した（表の結果は足す前のもの）。判定の欄は空ける。CI の結果と人のレビューの代わりにならない。
@@ -138,3 +143,37 @@
 | `make check`・`make secret-scan`・`git diff --check` | 0 | 検出 0 件 | |
 
 `ignored` の試験は流していない。`make check`・`make secret-scan`・`git diff --check` は、記録の 2 ファイルを書き終えた後の木で流した。
+
+## 11. 完全一致の追加の確認（#8227。2026-12-29）
+
+判定の欄は置かない。充足の判定は人が行う（`ACPT-7`・`CG-2`）。
+
+### 足した形
+
+- 契約ケース `AUDB-74/exact-match`: 接続 ID・issuer・subject の 1 要素だけを、末尾の空白、先頭の空白、合成（U+00E9）、分解（e と U+0301）、アクセント無し、全角の 1 文字に変えた鍵を足した（大文字小文字の 4 鍵と合わせて 22 鍵）。鍵ごとに、連結の前の引き当てが `None`、連結が `Linked`、全部の連結の後の引き当てが自分の本人。
+- 偽の実装（`crates/db-tests/tests/mutation/identity_link_form_m74.rs`）: 末尾の空白・先頭の空白・合成と分解・全角半角のどれかで 1 要素を畳んで比べる 12 種と、完全一致の行が無いと畳んで引く 1 種。
+- core の試験: 行の側の issuer・接続 ID の表記の違い、届く issuer の経路の大文字、`identity_key()` が 3 要素の表記を保つこと。
+- 型が作成の時点で拒否する値は空文字だけで、上の形は 3 要素とも作れた（足せなかった鍵は無い）。
+
+### 結果
+
+| 対象 | 結果 |
+| --- | --- |
+| 直す前の契約ケースに 13 種を流す | 13 種とも `Undetected`（合格していた） |
+| 直した後の契約ケースに 13 種を流す | 13 種とも `AUDB-74/exact-match` だけが不合格 |
+| `cargo test --locked -p fandhe-auth-db-tests`（メモリの保存先を含む） | 合格 1178・不合格 0 |
+| `cargo test --locked -p fandhe-auth-minimal-host audb_74`（メモリの代替） | 合格 2・不合格 0 |
+| `cargo test --locked -p fandhe-auth-core` | 不合格 0 |
+| `make test`（workspace 全体。`CARGO_BUILD_JOBS=3`） | 合格 8032・不合格 0・`ignored` 429（流していない） |
+| `make lint`・`make db-contract`・`make audit-ids`・`make check`・`make secret-scan` | 終了コード 0 |
+
+core の検出力は、`linked_login.rs` を一時的に壊して見た（毎回戻した）。OAuth 2.0 の `Expired` を本人なしにする、別の本人を返す、issuer を小文字化・大文字化する、接続 ID を大文字化する、はどれも試験が落ちた。`lookup_failures` の並びから 1 種を抜くと、コンパイルが失敗した。
+
+### 限界
+
+- **PostgreSQL は未検証。** この repo に `IdentityLinkStore` の PostgreSQL 実装が無く、流す対象が無い（`TASK-794` の連結の保存の記録）。`make it-db` の成功はこのケースの根拠にならない。参照実装を作るか、組込み先の確認にするかは利用者の判断。
+- 合格の根拠はメモリの保存先だけ（〔モック〕）。`IDLK-1`・`AUDB-74` の確定にも組込み先の合格にも数えない。
+- Unicode は例の文字だけで、正規化の全ての違いは見ない。全角は各要素の `i` の 1 文字だけ。
+- 解除の `AUDB-74/unlink-exact-match` は大文字小文字の違いだけのまま。
+- core の完了の流れで届く接続 ID は固定なので、`find_user` が接続 ID だけを小文字化・`trim` する加工は core の試験では見えない（小文字化を入れても試験は通った）。
+- `security-auditor` の監査と人のレビュー（`TASK-83`）は未実施。実装担当の自己確認だけ。

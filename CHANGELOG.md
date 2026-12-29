@@ -14,6 +14,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::identity_link::cases` のケース `AUDB-74/exact-match` が、大文字小文字に加えて、接続 ID・issuer・subject の前後の空白、合成と分解のアクセント、アクセントの有無、全角の 1 文字の違いも別の鍵として扱うことと、各鍵の連結の前の引き当てが `None` であることを見るようにした（ケースは 7 件のまま。`TASK-735`・#8227）。
+  移行: 鍵の 3 列はバイト単位で比べる照合順序にし、末尾の空白を無視する型を使わない。保存と引き当ての前に値を加工しない。
 - **破壊的変更**: `fandhe-auth-db-tests` に、追記の操作を通さずに台帳の保存先へ足された記録を適用しないことを見る表 `contract::ledger_raw_records::cases`（3 件）と入口 `suite::ledger_raw_records`・`ledger_raw_records_report`、試験専用の trait `contract::ledger_raw_records::LedgerRawAppend` を足した（`TASK-617` 7/8・`AUDB-68`・`AUDB-70`・`ORST-4`・`ORST-13`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 台帳の保存先を実装する組込み先は、試験の包みの型に `LedgerRawAppend`（actor と書き手の欠けもそのまま保存する）を実装し、`suite::ledger_raw_records` を候補に最後に流す。本番の型には実装しない。`suite::ledger_candidate` はこの表を流さない。
 - **破壊的変更**: `fandhe-auth-core` の `IdentityLinkStore::find_linked_principal` の実装の義務を足した。本人の状態で絞らず、停止・無効な本人でも連結があればその本人を返し、`Ok(None)` にしない（`TASK-735` 4/6・`IDLK-11`。Claude の案で人の確認待ち）。署名は変わらない。

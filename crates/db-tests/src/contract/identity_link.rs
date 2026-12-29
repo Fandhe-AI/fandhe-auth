@@ -309,26 +309,59 @@ fn distinct_connections<S: IdentityLinkStore>(store: &S) -> CaseFuture<'_> {
     })
 }
 
-/// IDLK-1: 比較は完全一致で、大文字小文字だけ違う鍵は別の鍵（正規化しない）。
+/// 鍵の 3 要素（接続 ID・issuer・subject）の基準の値。
+const EXACT_BASE: [&str; 3] = ["idlk-c6", "idlk-iss", "idlk-sub"];
+const EXACT_ELEMENTS: [&str; 3] = ["connection id", "issuer", "subject"];
+
+/// 基準の 1 要素を、末尾・先頭の空白、合成と分解のアクセント、アクセント無し、全角の 1 文字に変える。
+fn exact_forms(base: &str) -> [(&'static str, String); 6] {
+    [
+        ("trailing space", format!("{base} ")),
+        ("leading space", format!(" {base}")),
+        ("composed accent", format!("{base}\u{e9}")),
+        ("decomposed accent", format!("{base}e\u{301}")),
+        ("no accent", format!("{base}e")),
+        ("fullwidth", base.replacen('i', "\u{ff49}", 1)),
+    ]
+}
+
+/// IDLK-1: 比較は完全一致。大文字小文字・前後の空白・アクセント・全角半角だけ違う鍵は別の鍵（正規化しない）。
+///
+/// 連結の前の引き当てが `None` であることも見る（緩い一致へ落ちる引き当ては、ここでだけ分かる）。
 fn exact_match<S: IdentityLinkStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        let keys = [
-            key("idlk-c6", "idlk-iss", "idlk-sub")?,
-            key("idlk-c6", "idlk-iss", "IDLK-SUB")?,
-            key("idlk-c6", "IDLK-ISS", "idlk-sub")?,
-            key("IDLK-C6", "idlk-iss", "idlk-sub")?,
+        let [conn, iss, sub] = EXACT_BASE;
+        let mut keys = vec![
+            ("base".to_owned(), key(conn, iss, sub)?),
+            ("subject case".to_owned(), key(conn, iss, "IDLK-SUB")?),
+            ("issuer case".to_owned(), key(conn, "IDLK-ISS", sub)?),
+            ("connection id case".to_owned(), key("IDLK-C6", iss, sub)?),
         ];
+        for (i, element) in EXACT_ELEMENTS.iter().enumerate() {
+            for (form, value) in exact_forms(EXACT_BASE[i]) {
+                let mut parts = EXACT_BASE;
+                parts[i] = &value;
+                let [c, n, s] = parts;
+                keys.push((format!("{element} {form}"), key(c, n, s)?));
+            }
+        }
+        // 同じ接続の 2 件目の拒否に当てないように、鍵ごとに別の本人を使う。
         let ps = (0..keys.len())
             .map(|n| who(&format!("e{n}")))
             .collect::<Result<Vec<_>, _>>()?;
-        for (p, k) in ps.iter().zip(&keys) {
+        for (p, (name, k)) in ps.iter().zip(&keys) {
+            if find(store, k, "exact").await?.is_some() {
+                return Err(format!("exact: {name}: resolves before it is linked"));
+            }
             if kind(&link(store, p, k).await) != Kind::Linked {
-                return Err("exact: a differently-cased key was not linked".to_owned());
+                return Err(format!("exact: {name}: was not linked as a distinct key"));
             }
         }
-        for (p, k) in ps.iter().zip(&keys) {
+        for (p, (name, k)) in ps.iter().zip(&keys) {
             if find(store, k, "exact").await?.as_ref() != Some(p) {
-                return Err("exact: find does not return its own principal".to_owned());
+                return Err(format!(
+                    "exact: {name}: find does not return its own principal"
+                ));
             }
         }
         Ok(())

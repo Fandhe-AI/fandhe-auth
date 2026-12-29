@@ -149,6 +149,10 @@ pub enum Shape {
     RecordsRefusedOperation,
     /// 番号は進めるが、操作の効果を落とす（AUDB-68）。
     SkipsOperationEffect,
+    /// 連結の鍵の 1 要素を、空白・Unicode の表記を畳んで比べる（IDLK-1・AUDB-74）。
+    FoldsLinkKey,
+    /// 完全一致の行が無いと、表記を畳んで引く（IDLK-1・AUDB-74）。
+    FallsBackToFoldedKey,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。
