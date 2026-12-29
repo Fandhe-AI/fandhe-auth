@@ -2,17 +2,20 @@
 //!
 //! 陰性対照は、発行者を見ない・停止だけ見る・降格だけ見る・確認と書き込みを分ける（消費と発行）・消費の時点だけ見る・
 //! 失格中の発行を通す・発行者なしを通す・発行者を期限より先に見る・取り消しを消費で見ない・取り消しで操作者の資格を見ない（全部・状態だけ・役割だけ）・取り消しの確認と書き込みを分ける・
-//! 消費済みを取り消す・自分の招待しか取り消せない・取り消しの記録を落とす・取り消しがセッションの条件を見ない・一覧に取り消し済みを出す実装。
+//! 消費済みを取り消す・自分の招待しか取り消せない・取り消しの記録を落とす・取り消しがセッションの条件を見ない・一覧に取り消し済みを出す実装と、
+//! 一覧の続き読みを破る 9 形（件数の無視・続きの欠け・位置の行の重複・余分な続き・件数で飛ばす・位置の行が対象に残る前提・位置の行が存在する前提・
+//! 件数で切ってから対象外を除く・続きのページで期限と消費を見ない）。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（`ACPT-7`）。
 
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, Contact, InvitationHandle, InvitationIssuance,
-    InvitationRedemption, InvitationRevocation, InvitationStore, OpenInvitation,
-    PresentedInvitation, PresentedSession, PrincipalId, PrincipalRole, PrincipalSessionSummary,
-    Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection,
-    SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
-    SessionRecord, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
-    SessionTouchInterval, SessionTouchOutcome, SessionValueHash, StoreError,
+    InvitationListLimit, InvitationListPosition, InvitationRedemption, InvitationRevocation,
+    InvitationStore, OpenInvitation, OpenInvitationList, PresentedInvitation, PresentedSession,
+    PrincipalId, PrincipalRole, PrincipalSessionSummary, Recorded, RegistrationAttempt,
+    RegistrationReplay, ReinvitationRedemption, Rejection, SessionAuthentication, SessionId,
+    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRevocation,
+    SessionScope, SessionScopeAssignment, SessionStore, SessionTouchInterval, SessionTouchOutcome,
+    SessionValueHash, StoreError,
 };
 use fandhe_auth_core::invitation::{InviteRecord, InviteRecordView, InviteUseState};
 use fandhe_auth_db_tests::contract::invitation::issue::{
@@ -87,6 +90,22 @@ enum Mode {
     WritesRevocationRecordSeparately,
     RevokesWithoutCondition,
     ListsRevoked,
+    IgnoresLimit,
+    /// 上限の件数で切り、続きを返さない。
+    CapsWithoutNext,
+    IncludesPosition,
+    /// ちょうど件数で終わるときも続きありと返す。
+    FullPageHasMore,
+    /// 位置でなく件数で飛ばす。
+    PagesByOffset,
+    /// 位置の行が対象に残っていないと続きを返さない。
+    NeedsPositionRow,
+    /// 位置の行が保存先に無いと続きを返さない（対象外でも行があれば続ける）。
+    NeedsStoredPositionRow,
+    /// 対象外の行も数えて件数で切り、その後で除く。除いて 0 件なら続きなしにする。
+    CutsBeforeFiltering,
+    /// 続きのページでは、期限切れと消費済みを除かない。
+    LaterPagesSkipState,
 }
 
 struct Session {
@@ -124,6 +143,8 @@ struct Tables {
     /// 消費で作った本人。
     principals: Vec<Vec<u8>>,
     ids: u64,
+    /// 返したページの最後の識別子と、そこまでの件数。
+    offsets: Vec<(String, usize)>,
 }
 
 struct Fake {
@@ -349,6 +370,53 @@ impl Fake {
     }
 }
 
+impl Fake {
+    /// 対象の行から 1 ページを切り出す。`offsets` は件数で飛ばす形が使う。
+    fn page(
+        &self,
+        offsets: &mut Vec<(String, usize)>,
+        mut rows: Vec<OpenInvitation>,
+        limit: InvitationListLimit,
+        position: &InvitationListPosition,
+    ) -> Result<OpenInvitationList, StoreError> {
+        rows.sort_by(|a, b| a.handle().as_str().cmp(b.handle().as_str()));
+        let after = position.handle().map(|h| h.as_str().to_owned());
+        let limit = match self.mode {
+            Mode::IgnoresLimit => InvitationListLimit::MAX.get(),
+            _ => limit.get(),
+        };
+        let mut skipped = 0;
+        if let Some(after) = after {
+            let found = rows.iter().any(|r| r.handle().as_str() == after);
+            let rank = rows
+                .iter()
+                .filter(|r| r.handle().as_str() <= after.as_str())
+                .count();
+            skipped = match self.mode {
+                Mode::IncludesPosition => rank - usize::from(found),
+                Mode::PagesByOffset => offsets
+                    .iter()
+                    .find(|(h, _)| *h == after)
+                    .map_or(rank, |(_, n)| *n),
+                Mode::NeedsPositionRow if !found => rows.len(),
+                _ => rank,
+            };
+        }
+        rows.drain(..skipped.min(rows.len()));
+        let mut has_more = rows.len() > limit;
+        rows.truncate(limit);
+        match self.mode {
+            Mode::CapsWithoutNext if limit == InvitationListLimit::MAX.get() => has_more = false,
+            Mode::FullPageHasMore => has_more = rows.len() == limit,
+            _ => {}
+        }
+        if let Some(last) = rows.last() {
+            offsets.push((last.handle().as_str().to_owned(), skipped + rows.len()));
+        }
+        OpenInvitationList::new(rows, has_more).ok_or(StoreError::Unknown)
+    }
+}
+
 fn kinds(records: &[fandhe_auth_core::db_contract::ChangeRecord]) -> Vec<ChangeKind> {
     records.iter().map(|r| r.kind()).collect()
 }
@@ -377,14 +445,22 @@ impl InvitationStore for Fake {
     }
     fn list_open_invitations(
         &self,
+        limit: InvitationListLimit,
+        position: &InvitationListPosition,
         now_ms: i64,
-    ) -> impl Future<Output = Result<Vec<OpenInvitation>, StoreError>> + Send {
-        let t = self.tables.lock().unwrap();
-        let rows = t
+    ) -> impl Future<Output = Result<OpenInvitationList, StoreError>> + Send {
+        let mut t = self.tables.lock().unwrap();
+        let later = position.handle().is_some();
+        let open = |i: &Invitation| {
+            let fresh = !i.consumed && now_ms < i.expires_at_ms;
+            (fresh || (self.mode == Mode::LaterPagesSkipState && later))
+                && (self.mode == Mode::ListsRevoked || !i.revoked)
+        };
+        let raw = self.mode == Mode::CutsBeforeFiltering;
+        let rows: Vec<OpenInvitation> = t
             .invitations
             .iter()
-            .filter(|i| !i.consumed && now_ms < i.expires_at_ms)
-            .filter(|i| self.mode == Mode::ListsRevoked || !i.revoked)
+            .filter(|i| raw || open(i))
             .filter_map(|i| {
                 Some(OpenInvitation::new(
                     i.handle.clone()?,
@@ -394,7 +470,31 @@ impl InvitationStore for Fake {
                 ))
             })
             .collect();
-        ready(Ok(rows))
+        let missing = position.handle().is_some_and(|p| {
+            !t.invitations
+                .iter()
+                .any(|i| i.handle.as_ref().map(|h| h.as_str()) == Some(p.as_str()))
+        });
+        let rows = if self.mode == Mode::NeedsStoredPositionRow && missing {
+            Vec::new()
+        } else {
+            rows
+        };
+        let page = self.page(&mut t.offsets, rows, limit, position);
+        if !raw {
+            return ready(page);
+        }
+        ready(page.and_then(|cut| {
+            let more = cut.next().is_some();
+            let mut kept = cut.into_rows();
+            kept.retain(|r| {
+                t.invitations
+                    .iter()
+                    .any(|i| i.handle.as_ref() == Some(r.handle()) && open(i))
+            });
+            let more = more && !kept.is_empty();
+            OpenInvitationList::new(kept, more).ok_or(StoreError::Unknown)
+        }))
     }
     fn find_invitation(
         &self,
@@ -1037,4 +1137,24 @@ fn splitting_the_revocation_check_is_detected() {
 fn listing_revoked_invitations_is_detected() {
     let ids = failed(Mode::ListsRevoked);
     assert!(ids.contains(&"HOST-14/list-open-invitations"), "{ids:?}");
+}
+
+const PAGES: &str = "HOST-14/list-open-invitations-pages";
+const CHANGES: &str = "HOST-14/list-open-invitations-changes";
+
+#[test]
+fn breaking_the_page_contract_is_detected() {
+    for (mode, want) in [
+        (Mode::IgnoresLimit, &[PAGES, CHANGES][..]),
+        (Mode::CapsWithoutNext, &[PAGES]),
+        (Mode::IncludesPosition, &[PAGES, CHANGES]),
+        (Mode::FullPageHasMore, &[PAGES]),
+        (Mode::PagesByOffset, &[CHANGES]),
+        (Mode::NeedsPositionRow, &[CHANGES]),
+        (Mode::NeedsStoredPositionRow, &[CHANGES]),
+        (Mode::CutsBeforeFiltering, &[CHANGES]),
+        (Mode::LaterPagesSkipState, &[CHANGES]),
+    ] {
+        assert_eq!(failed(mode), want);
+    }
 }
