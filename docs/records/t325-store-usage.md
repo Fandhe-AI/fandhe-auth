@@ -104,7 +104,7 @@ printf '%s\n' "$out" | awk '$1 == "fandhe-auth-db-tests" { n++ } END { print n +
 
 | 流したもの | 終了コード | 結果 |
 |---|---|---|
-| 6 章のコマンド（`fandhe-auth-third-party-host`） | 0 | `fandhe-auth-db-tests` 0 件、`fandhe-auth-client` 0 件 |
+| 6 章のコマンド（`fandhe-auth-third-party-host`） | 0 | `0`（`fandhe-auth-db-tests` 0 件） |
 | 陰性の対照: `db-tests` の依存を一時的に通常の依存へ移す | 1 | 1 件 |
 | 存在しない crate 名 | 2 | `cannot inspect`（0 件と読まない） |
 | `client` の依存を一時的に通常の依存へ移して `check-crate-deps.sh` | 1 | `forbidden dependency` |
