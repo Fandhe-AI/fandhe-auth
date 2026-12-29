@@ -1,0 +1,447 @@
+//! 第三者の組込み先に見立てた保存の口の実装と、契約ケースの実行（TASK-325。OCL-56・AUDB-20・LIB-11）。
+//!
+//! - 本体の公開 API と std だけで書く。`client` は試験だけの依存なので、実装は `src/` に置かない。
+//! - 保存先の役は 1 本のスレッドで、依頼 1 件が 1 つの原子的な操作に当たる。口は自分の接続だけを持つ。
+//! - 割り込みの総当たり 3 件は poll の回数で進む模擬専用なので、流さない。
+//! - 模擬の合格は確定の根拠にしない（ACPT-7）。手順は `docs/records/t325-store-usage.md`。
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Wake, Waker};
+use std::time::{Duration, Instant};
+
+use fandhe_auth_client::refresh_coalesce::session_refresh::{
+    RenewedTokens, SendMark, SessionTokenStore, StoreRenewed, StoredRefresh,
+};
+use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
+use fandhe_auth_db_tests::contract::session_token_store::{
+    EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment, StoredRecord, Task, TimePassage,
+};
+use fandhe_auth_db_tests::suite::{SessionTokenStoreReport, Verdict, session_token_store_report};
+use fandhe_auth_secret::SecretString;
+
+/// 応答 1 回の上限。
+const LIMIT: Duration = Duration::from_millis(500);
+
+/// わざと入れる欠陥。1 つの実装につき 1 つだけ。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flaw {
+    None,
+    /// 排他を口ごとに持つ（別のインスタンスを待たせない）。
+    ExclusionPerPort,
+    /// 保存が世代を見ない。
+    StoreIgnoringGeneration,
+}
+
+#[derive(Default)]
+struct Row {
+    generation: u64,
+    /// 一度も書いていない行と、失効した行は値を持たない。
+    refresh: Option<SecretString>,
+    access: Option<SecretString>,
+    present: bool,
+    mark: Option<SendMark>,
+    /// 振った印の番号の数。解けた番号も使い直さない。
+    marks: u64,
+}
+
+impl Row {
+    fn write(&mut self, tokens: &(SecretString, SecretString)) {
+        self.access = Some(tokens.0.clone());
+        self.refresh = Some(tokens.1.clone());
+        self.generation += 1;
+        self.mark = None;
+    }
+}
+
+fn owned(tokens: &RenewedTokens) -> (SecretString, SecretString) {
+    (
+        tokens.access_token().clone(),
+        tokens.refresh_token().clone(),
+    )
+}
+
+/// 排他の単位（範囲, key）。範囲は、欠陥が無ければ全ての口で同じ。
+type LockKey = (u64, u64);
+type Reply<T> = Arc<Mutex<(Option<T>, Option<Waker>)>>;
+type Job = Box<dyn FnOnce(&mut Backend) + Send>;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn deliver<T>(reply: &Reply<T>, value: T) {
+    let waker = {
+        let mut slot = lock(reply);
+        slot.0 = Some(value);
+        slot.1.take()
+    };
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
+
+/// 保存先のスレッドだけが触る状態。
+struct Backend {
+    rows: HashMap<u64, Row>,
+    held: HashSet<LockKey>,
+    waiting: HashMap<LockKey, VecDeque<Reply<(Guard, u64)>>>,
+    jobs: Sender<Job>,
+}
+
+impl Backend {
+    fn row(&mut self, key: u64) -> &mut Row {
+        self.rows.entry(key).or_default()
+    }
+
+    /// 排他を渡す。待つ側が捨てられていれば、入れ物と一緒に `Guard` が落ちて解放される。
+    fn grant(&mut self, unit: LockKey, reply: Reply<(Guard, u64)>) {
+        self.held.insert(unit);
+        let generation = self.row(unit.1).generation;
+        let guard = Guard {
+            jobs: self.jobs.clone(),
+            unit,
+        };
+        deliver(&reply, (guard, generation));
+    }
+
+    fn release(&mut self, unit: LockKey) {
+        self.held.remove(&unit);
+        if let Some(next) = self.waiting.get_mut(&unit).and_then(VecDeque::pop_front) {
+            self.grant(unit, next);
+        }
+    }
+}
+
+fn backend() -> Sender<Job> {
+    let (jobs, requests) = channel::<Job>();
+    let mut backend = Backend {
+        rows: HashMap::new(),
+        held: HashSet::new(),
+        waiting: HashMap::new(),
+        jobs: jobs.clone(),
+    };
+    std::thread::spawn(move || {
+        for job in requests {
+            job(&mut backend);
+        }
+    });
+    jobs
+}
+
+struct Guard {
+    jobs: Sender<Job>,
+    unit: LockKey,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let unit = self.unit;
+        let _ = self
+            .jobs
+            .send(Box::new(move |backend: &mut Backend| backend.release(unit)));
+    }
+}
+
+/// 保存先に届かない。内容を持たない。
+struct StoreFailure;
+
+/// 保存の口。本番の型に見立てる。
+struct Port {
+    jobs: Sender<Job>,
+    scope: u64,
+    flaw: Flaw,
+}
+
+impl Port {
+    /// 依頼を送り、保存先のスレッドが起こすまで待つ。
+    async fn request<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Backend, Reply<T>) + Send + 'static,
+    ) -> Result<T, StoreFailure> {
+        let reply = Reply::<T>::default();
+        let theirs = reply.clone();
+        self.jobs
+            .send(Box::new(move |backend: &mut Backend| job(backend, theirs)))
+            .map_err(|_| StoreFailure)?;
+        Ok(std::future::poll_fn(move |cx| {
+            let mut slot = lock(&reply);
+            match slot.0.take() {
+                Some(value) => Poll::Ready(value),
+                None => {
+                    slot.1 = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            }
+        })
+        .await)
+    }
+
+    /// `key` の行への 1 つの原子的な操作。
+    async fn with<T: Send + 'static>(
+        &self,
+        key: u64,
+        op: impl FnOnce(&mut Row) -> T + Send + 'static,
+    ) -> Result<T, StoreFailure> {
+        self.request(move |backend, reply| {
+            let value = op(backend.row(key));
+            deliver(&reply, value);
+        })
+        .await
+    }
+}
+
+impl SessionLock<u64> for Port {
+    type Guard = Guard;
+    type Error = StoreFailure;
+
+    async fn generation(&self, key: &u64) -> Result<u64, StoreFailure> {
+        self.with(*key, |row| row.generation).await
+    }
+
+    async fn acquire(&self, key: &u64) -> Result<(Guard, u64), StoreFailure> {
+        let unit = (self.scope, *key);
+        self.request(move |backend, reply| {
+            if backend.held.contains(&unit) {
+                backend.waiting.entry(unit).or_default().push_back(reply);
+            } else {
+                backend.grant(unit, reply);
+            }
+        })
+        .await
+    }
+}
+
+impl SessionTokenStore<u64> for Port {
+    async fn begin_refresh(&self, key: &u64, observed: u64) -> Result<StoredRefresh, StoreFailure> {
+        self.with(*key, move |row| {
+            let Some(refresh) = row.refresh.clone().filter(|_| row.present) else {
+                return StoredRefresh::Missing;
+            };
+            if row.generation != observed {
+                StoredRefresh::Superseded
+            } else if row.mark.is_some() {
+                StoredRefresh::Unresolved
+            } else {
+                row.marks += 1;
+                let mark = SendMark::new(row.marks);
+                row.mark = Some(mark);
+                StoredRefresh::Current { refresh, mark }
+            }
+        })
+        .await
+    }
+
+    async fn release_mark(
+        &self,
+        key: &u64,
+        observed: u64,
+        mark: SendMark,
+    ) -> Result<(), StoreFailure> {
+        self.with(*key, move |row| {
+            if row.generation == observed && row.mark == Some(mark) {
+                row.mark = None;
+            }
+        })
+        .await
+    }
+
+    async fn store_renewed(
+        &self,
+        key: &u64,
+        observed: u64,
+        tokens: &RenewedTokens,
+    ) -> Result<StoreRenewed, StoreFailure> {
+        let tokens = owned(tokens);
+        let any_generation = self.flaw == Flaw::StoreIgnoringGeneration;
+        self.with(*key, move |row| {
+            if !row.present || (!any_generation && row.generation != observed) {
+                return StoreRenewed::Superseded;
+            }
+            row.write(&tokens);
+            StoreRenewed::Stored
+        })
+        .await
+    }
+}
+
+/// 試験用の環境。失効・再ログイン・読み戻しを持つので、口の型には実装しない。
+struct Environment {
+    jobs: Sender<Job>,
+    flaw: Flaw,
+    next_key: AtomicU64,
+    next_port: AtomicU64,
+}
+
+fn environment(flaw: Flaw) -> Environment {
+    Environment {
+        jobs: backend(),
+        flaw,
+        next_key: AtomicU64::new(0),
+        next_port: AtomicU64::new(1),
+    }
+}
+
+fn failed(_: StoreFailure) -> EnvironmentFailed {
+    EnvironmentFailed
+}
+
+impl SessionTokenStoreEnvironment for Environment {
+    type Key = u64;
+    /// この組の最初の key。続く 2 つが 2 件目と、書かない key。
+    type Records = u64;
+    type Store = Port;
+
+    async fn new_records(
+        &self,
+        first: &RenewedTokens,
+        second: &RenewedTokens,
+    ) -> Result<u64, EnvironmentFailed> {
+        let base = self.next_key.fetch_add(3, Ordering::Relaxed);
+        let port = self.open(&base).await?;
+        for (key, tokens) in [(base, first), (base + 1, second)] {
+            let tokens = owned(tokens);
+            port.with(key, move |row| {
+                row.write(&tokens);
+                row.present = true;
+            })
+            .await
+            .map_err(failed)?;
+        }
+        Ok(base)
+    }
+
+    fn key(&self, base: &u64, slot: KeySlot) -> u64 {
+        match slot {
+            KeySlot::First => *base,
+            KeySlot::Second => base + 1,
+            KeySlot::Absent => base + 2,
+        }
+    }
+
+    async fn open(&self, _: &u64) -> Result<Port, EnvironmentFailed> {
+        let scope = match self.flaw {
+            Flaw::ExclusionPerPort => self.next_port.fetch_add(1, Ordering::Relaxed),
+            Flaw::None | Flaw::StoreIgnoringGeneration => 0,
+        };
+        Ok(Port {
+            jobs: self.jobs.clone(),
+            scope,
+            flaw: self.flaw,
+        })
+    }
+
+    async fn revoke(&self, store: &Port, key: &u64) -> Result<(), EnvironmentFailed> {
+        store
+            .with(*key, |row| {
+                // 残しても契約には反しないが、失効した後まで秘密値を持たない。
+                row.refresh = None;
+                row.access = None;
+                row.present = false;
+                row.generation += 1;
+                row.mark = None;
+            })
+            .await
+            .map_err(failed)
+    }
+
+    async fn login_again(
+        &self,
+        store: &Port,
+        key: &u64,
+        tokens: &RenewedTokens,
+    ) -> Result<(), EnvironmentFailed> {
+        let tokens = owned(tokens);
+        store
+            .with(*key, move |row| {
+                row.write(&tokens);
+                row.present = true;
+            })
+            .await
+            .map_err(failed)
+    }
+
+    async fn read_back(&self, store: &Port, key: &u64) -> Result<StoredRecord, EnvironmentFailed> {
+        store
+            .with(*key, |row| {
+                StoredRecord::new(
+                    row.generation,
+                    row.refresh.clone(),
+                    row.access.clone(),
+                    row.present,
+                )
+            })
+            .await
+            .map_err(failed)
+    }
+
+    async fn pass_time(&self, _: &Port) -> Result<TimePassage, EnvironmentFailed> {
+        // この保存先は時刻も期限も持たないので、どれだけ時間が過ぎても記録は同じ。
+        Ok(TimePassage::Passed)
+    }
+}
+
+struct Park(std::thread::Thread);
+
+impl Wake for Park {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// future を、完了するか `limit` が過ぎるまで今のスレッドで進める。
+fn advance(mut task: Task<'_>, limit: Duration) {
+    let waker = Waker::from(Arc::new(Park(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let deadline = Instant::now() + limit;
+    while task.as_mut().poll(&mut cx).is_pending() {
+        let now = Instant::now();
+        if now >= deadline {
+            return;
+        }
+        std::thread::park_timeout(deadline - now);
+    }
+}
+
+/// 宣言なしで 26 件を流す。
+fn report(name: &'static str, flaw: Flaw) -> SessionTokenStoreReport {
+    session_token_store_report(name, &environment(flaw), advance, LIMIT, &[])
+}
+
+fn rejected(report: &SessionTokenStoreReport) -> bool {
+    catch_unwind(AssertUnwindSafe(|| report.assert_clean())).is_err()
+}
+
+#[test]
+fn a_third_party_store_passes_without_declarations() {
+    let report = report("third-party", Flaw::None);
+    report.assert_clean();
+    assert_ne!(report.executed(), 0);
+    assert_eq!(report.unconfirmed(), 0);
+}
+
+#[test]
+fn an_exclusion_per_instance_is_rejected() {
+    let report = report("exclusion-per-instance", Flaw::ExclusionPerPort);
+    let outcomes = report.outcomes();
+    assert!(outcomes.contains(&(
+        "shared exclusion",
+        Verdict::Failed("two instances held the exclusion at once")
+    )));
+    // 同じ口の中の排他は壊していない。
+    assert!(outcomes.contains(&("exclusion", Verdict::Passed)));
+    assert!(rejected(&report));
+}
+
+#[test]
+fn a_store_ignoring_the_generation_is_rejected() {
+    let report = report("ignores-generation", Flaw::StoreIgnoringGeneration);
+    assert!(report.outcomes().contains(&(
+        "refused store",
+        Verdict::Failed("another generation was accepted")
+    )));
+    assert!(rejected(&report));
+}

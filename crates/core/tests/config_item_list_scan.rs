@@ -688,6 +688,12 @@ const STRUCTS: &[(&str, &str, &[&str], Class)] = &[
     ),
     (
         "core",
+        "InvitationListLimit",
+        &["0"],
+        Class::NotConfig("要求ごとの件数で、上限の 100 は定数"),
+    ),
+    (
+        "core",
         "RegistrationLoadError",
         &["index"],
         Class::NotConfig("拒否した登録の位置"),

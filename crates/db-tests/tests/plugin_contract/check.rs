@@ -419,4 +419,14 @@ pub enum Check {
     DeclaresMethod,
     /// 流れによらず値 `login` の引数を付け、いつも付けるとは宣言しない。
     ReauthUndeclaredAlways,
+    /// 結果の接続 ID を、issuer から引いた最初の接続にする。
+    ConnectionByIssuer,
+    /// 結果の接続 ID を、最初に見た接続のままにする。
+    FirstConnection,
+    /// 結果の issuer を、最初に見た接続のものにする。
+    FirstIssuer,
+    /// 一度通った接続では、問い合わせずに前回の識別子で成立させる。
+    ReusesLastLogin,
+    /// 再認証の引数をいつも付けると宣言し、再認証のときだけ付ける（OAuth）。
+    DeclaresAlwaysOnly,
 }

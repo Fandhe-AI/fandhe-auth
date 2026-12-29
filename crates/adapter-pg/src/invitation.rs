@@ -9,10 +9,11 @@
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Contact, InvitationHandle, InvitationIssuance, InvitationRedemption,
-    InvitationRevocation, InvitationStore, OpenInvitation, PresentedInvitation,
-    PresentedReinvitation, PrincipalId, PrincipalRole, Recorded, RegistrationAttempt,
-    RegistrationReplay, ReinvitationRedemption, Rejection, SecretString, StoreError,
+    ChangeKind, Contact, InvitationHandle, InvitationIssuance, InvitationListLimit,
+    InvitationListPosition, InvitationRedemption, InvitationRevocation, InvitationStore,
+    OpenInvitation, OpenInvitationList, PresentedInvitation, PresentedReinvitation, PrincipalId,
+    PrincipalRole, Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption,
+    Rejection, SecretString, StoreError,
 };
 use fandhe_auth_core::invitation::{InviteRecord, InviteRecordView, InviteUseState};
 use sqlx::PgPool;
@@ -150,7 +151,8 @@ const REVOKE: &str = "WITH acting AS (\
 /// 未消費・未取り消し・期限内の招待。
 const LIST_OPEN: &str = "SELECT handle, contact, role, expires_at_ms FROM invitations \
     WHERE NOT consumed AND NOT revoked AND $1 < expires_at_ms \
-    AND handle IS NOT NULL AND contact IS NOT NULL";
+    AND handle IS NOT NULL AND contact IS NOT NULL \
+    AND handle > coalesce($2::text, '') ORDER BY handle LIMIT $3";
 
 const SEED: &str = "INSERT INTO invitations (secret_sha256, expires_at_ms, issuer_principal_id) \
     VALUES ($1, $2, $3)";
@@ -742,16 +744,26 @@ impl InvitationStore for PgInvitationStore {
     }
     fn list_open_invitations(
         &self,
+        limit: InvitationListLimit,
+        position: &InvitationListPosition,
         now_ms: i64,
-    ) -> impl std::future::Future<Output = Result<Vec<OpenInvitation>, StoreError>> + Send {
+    ) -> impl std::future::Future<Output = Result<OpenInvitationList, StoreError>> + Send {
         let pool = self.pool.clone();
+        let after = position.handle().map(|h| h.as_str().to_owned());
         async move {
-            let rows: Vec<(String, String, String, i64)> = sqlx::query_as(LIST_OPEN)
+            // 続きの有無を知るために 1 行多く読み、その行は返さない。
+            let fetch = i64::try_from(limit.get() + 1).map_err(|_| StoreError::Unknown)?;
+            let mut rows: Vec<(String, String, String, i64)> = sqlx::query_as(LIST_OPEN)
                 .bind(now_ms)
+                .bind(after)
+                .bind(fetch)
                 .fetch_all(&pool)
                 .await
                 .map_err(|e| classify_sqlx(&e))?;
-            rows.into_iter()
+            let has_more = rows.len() > limit.get();
+            rows.truncate(limit.get());
+            let rows = rows
+                .into_iter()
                 .map(|(handle, contact, role, expires_at_ms)| {
                     Ok(OpenInvitation::new(
                         InvitationHandle::new(handle).ok_or(StoreError::Unknown)?,
@@ -760,7 +772,8 @@ impl InvitationStore for PgInvitationStore {
                         expires_at_ms,
                     ))
                 })
-                .collect()
+                .collect::<Result<Vec<_>, StoreError>>()?;
+            OpenInvitationList::new(rows, has_more).ok_or(StoreError::Unknown)
         }
     }
     fn record_registration_attempt(
