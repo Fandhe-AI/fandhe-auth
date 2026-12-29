@@ -168,4 +168,6 @@ base の後に入った表と口の変異（新しい変異は書いていない
 
 `TASK-617` 8/8（#1554）で、台帳の `Mode` は `T/ledger_store/mod.rs` へ移り（試験の関数は `T/ledger_fake.rs` のまま）、`AUDB-68`・`ORST-13` に当たる 38 件を `M/ledger_audb68.rs`（`audb68-`）へ登録した。一覧は `task-617-mutations.md`。
 
-追記（#8189）: 台帳の状態の表の `Mode`（`Effects*` の 15 件）を `M/ledger_audb68.rs` へ足して 53 件にした。招待の表の壊した形は `T/ledger_store/invitations.rs` の `Broken`（5 件）で、`T/ledger_fake.rs` が見る。
+追記（#8176。上の文は記録した時点のもの）: `ledger_backed::effects::effect_cases`（5 件）の変異 29 件を `M/ledger_audb68.rs` へ足し、`audb68-` は 67 件。一覧は `task-617-mutations.md`。
+
+追記（#8189）: 台帳の状態の表の `Mode`（`Effects*` の 15 件）を `M/ledger_audb68.rs` へ足して、`audb68-` は 82 件。招待の表の壊した形は `T/ledger_store/invitations.rs` の `Broken`（5 件）で、`T/ledger_fake.rs` が見る。

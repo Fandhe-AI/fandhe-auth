@@ -13,7 +13,7 @@ use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
 use fandhe_auth_db_tests::suite::{self, LedgerCandidateReport, Report};
 use ledger_store::invitations::{Broken, WithInvitations};
 use ledger_store::{Fake, Mode, State, YieldOnce, change_of};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
@@ -72,6 +72,37 @@ fn one_store_shared_by_all_cases_passes_repeatedly() {
             }));
         }
     }
+}
+
+/// 偽の実装の注入は位置で結果を変えないので、表が全ての位置を呼ぶことをここで見る。
+#[test]
+fn effect_cases_call_every_injection_point() {
+    let shared = Arc::new(Mutex::new(State::default()));
+    block_on(suite::ledger_backed("fake", || {
+        Fake(Mode::Correct, Arc::clone(&shared))
+    }));
+    let state = shared.lock().expect("lock");
+    let removal = [
+        "AfterCredentialMark",
+        "AfterSessions",
+        "AfterLineages",
+        "AfterLineageRecords",
+        "AfterRecord",
+        "AfterNotice",
+        "BeforeCommit",
+    ];
+    let recovery = [
+        "AfterMarkUsed",
+        "AfterRevokeCredentials",
+        "AfterRegisterCredential",
+        "AfterRevokeCodes",
+        "AfterReissueCodes",
+        "AfterRevocation",
+        "BeforeCommit",
+    ];
+    let expected = |names: [&str; 7]| BTreeSet::from(names.map(str::to_owned));
+    assert_eq!(state.removal_points, expected(removal));
+    assert_eq!(state.recovery_points, expected(recovery));
 }
 
 #[test]
@@ -582,7 +613,7 @@ fn backed_operations_pass_correct_forms() {
     for mode in [Mode::Correct, Mode::Gaps, Mode::RefusesUnusualAppend] {
         let report = backed_report(mode);
         report.assert_clean();
-        assert_eq!(report.executed(), 12);
+        assert_eq!(report.executed(), 17);
     }
     let shared = Arc::new(Mutex::new(State::default()));
     for _ in 0..2 {
@@ -618,6 +649,11 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
     const RECOVERY_REFUSED: &str = "AUDB-68/refused-recovery-keeps-numbers";
     const REMOVAL_RACE: &str = "AUDB-70/removal-races-settle";
     const RECOVERY_RACE: &str = "AUDB-70/recovery-races-settle";
+    const REMOVAL_SESSIONS: &str = "AUDB-68/removal-revokes-sessions";
+    const RECOVERY_SESSIONS: &str = "AUDB-68/recovery-revokes-sessions";
+    const REMOVAL_INTERRUPTED: &str = "AUDB-68/interrupted-removal-changes-nothing";
+    const RECOVERY_INTERRUPTED: &str = "AUDB-68/interrupted-recovery-changes-nothing";
+    const REVOKED_REMOVAL: &str = "AUDB-68/revoked-passkey-removal-revokes-sessions";
     // 同時に出すケースは、成功した側の効果と番号も見るので、一緒に落ちる形がある。
     for (mode, ids) in [
         (Mode::RemovalConfirms, vec![REMOVAL_KEEPS, REMOVAL_RACE]),
@@ -634,11 +670,21 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::RemovalSkipsApplied,
-            vec![REMOVAL_APPLIED, REMOVAL_RACE],
+            vec![
+                REMOVAL_APPLIED,
+                REMOVAL_RACE,
+                REMOVAL_SESSIONS,
+                REMOVAL_INTERRUPTED,
+            ],
         ),
         (
             Mode::RecoverySkipsApplied,
-            vec![RECOVERY_APPLIED, RECOVERY_RACE],
+            vec![
+                RECOVERY_APPLIED,
+                RECOVERY_RACE,
+                RECOVERY_SESSIONS,
+                RECOVERY_INTERRUPTED,
+            ],
         ),
         (Mode::RefusedRemovalMoves, vec![REMOVAL_REFUSED]),
         (Mode::RefusedRecoveryMoves, vec![RECOVERY_REFUSED]),
@@ -654,11 +700,124 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::RemovalKeepsPasskey,
-            vec![REMOVAL_APPLIED, REMOVAL_RACE],
+            vec![
+                REMOVAL_APPLIED,
+                REMOVAL_RACE,
+                REMOVAL_SESSIONS,
+                REMOVAL_INTERRUPTED,
+                REVOKED_REMOVAL,
+            ],
         ),
         (
             Mode::RecoveryKeepsPasskey,
-            vec![RECOVERY_APPLIED, RECOVERY_RACE],
+            vec![
+                RECOVERY_APPLIED,
+                RECOVERY_RACE,
+                RECOVERY_SESSIONS,
+                RECOVERY_INTERRUPTED,
+            ],
+        ),
+        (
+            Mode::RemovalKeepsSessions,
+            vec![REMOVAL_SESSIONS, REMOVAL_INTERRUPTED, REVOKED_REMOVAL],
+        ),
+        (
+            Mode::RecoveryKeepsSessions,
+            vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::RemovalKeepsRecoverySessions,
+            vec![REMOVAL_SESSIONS, REMOVAL_INTERRUPTED, REVOKED_REMOVAL],
+        ),
+        (Mode::InterruptedRemovalLeavesRow, vec![REMOVAL_INTERRUPTED]),
+        (
+            Mode::InterruptedRemovalMovesApplied,
+            vec![REMOVAL_INTERRUPTED],
+        ),
+        (
+            Mode::InterruptedRemovalKeepsState,
+            vec![REMOVAL_INTERRUPTED],
+        ),
+        (
+            Mode::InterruptedRecoveryLeavesRow,
+            vec![RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::InterruptedRecoveryMovesApplied,
+            vec![RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::InterruptedRecoveryKeepsState,
+            vec![RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::InterruptedRecoveryLeavesLaterRow,
+            vec![RECOVERY_INTERRUPTED],
+        ),
+        (Mode::RevokedRemovalKeepsSessions, vec![REVOKED_REMOVAL]),
+        (Mode::RevokedRemovalRefused, vec![REVOKED_REMOVAL]),
+        (Mode::RevokedRemovalRepeatsNotice, vec![REVOKED_REMOVAL]),
+        (
+            Mode::RemovalSilent,
+            vec![REMOVAL_SESSIONS, REMOVAL_INTERRUPTED],
+        ),
+        (
+            Mode::RemovalSkipsNotice,
+            vec![REMOVAL_SESSIONS, REMOVAL_INTERRUPTED],
+        ),
+        (
+            Mode::RemovalSkipsRecord,
+            vec![REMOVAL_SESSIONS, REMOVAL_INTERRUPTED],
+        ),
+        (
+            Mode::RecoverySilent,
+            vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::RecoveryKeepsOldCodes,
+            vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::RecoveryDropsNewCodes,
+            vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::RemovalRevokesOtherPasskeys,
+            vec![
+                "AUDB-70/removal-refused-at-settled-gap",
+                REMOVAL_SESSIONS,
+                REVOKED_REMOVAL,
+            ],
+        ),
+        (
+            Mode::RemovalEndsOtherSessions,
+            vec![REMOVAL_SESSIONS, REVOKED_REMOVAL],
+        ),
+        (Mode::RecoveryRevokesOtherPasskeys, vec![RECOVERY_SESSIONS]),
+        (Mode::RecoveryEndsOtherSessions, vec![RECOVERY_SESSIONS]),
+        (
+            Mode::RecoveryKeepsRecoverySessions,
+            vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::RecoveryKeepsNormalSessions,
+            vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::InterruptedRemovalLeavesNotice,
+            vec![REMOVAL_INTERRUPTED],
+        ),
+        (
+            Mode::InterruptedRemovalLeavesRecord,
+            vec![REMOVAL_INTERRUPTED],
+        ),
+        (
+            Mode::InterruptedRecoveryLeavesNotice,
+            vec![RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::InterruptedRecoveryLeavesRecord,
+            vec![RECOVERY_INTERRUPTED],
         ),
     ] {
         assert_eq!(failed_ids(&backed_report(mode)), ids, "{mode:?}");

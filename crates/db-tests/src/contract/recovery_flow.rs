@@ -51,7 +51,7 @@ const NOW: i64 = 1_000;
 const EXPIRES: i64 = 1_000_000;
 const COMPLETE_AT: i64 = NOW + 10;
 /// 新しい復旧コードの本数と、旧いコードの本数。
-const NEW_CODES: usize = 8;
+pub(super) const NEW_CODES: usize = 8;
 const OLD_CODES: usize = 3;
 /// ケースごとの ID の先頭の印。
 const CASE_CONTROL: u8 = 0xC1;
@@ -90,7 +90,7 @@ pub enum CompleteInjection {
     BeforeCommit,
 }
 
-const POINTS: [(CompleteInjection, u8); 7] = [
+pub(super) const POINTS: [(CompleteInjection, u8); 7] = [
     (CompleteInjection::AfterMarkUsed, 0),
     (CompleteInjection::AfterRevokeCredentials, 1),
     (CompleteInjection::AfterRegisterCredential, 2),
