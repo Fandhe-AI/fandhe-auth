@@ -120,6 +120,10 @@ pub enum RngMode {
     RepeatsWithinCall,
     /// 8 の倍数に満たない端を埋めない。
     LeavesTail,
+    /// 呼び出しをまたいで、2 つの出力を繰り返す。
+    PeriodTwo,
+    /// 注入の無いときも失敗する。
+    AlwaysFails,
     Panics,
     ExpiryIsSuccess,
     ExpiryIsOtherKind,
@@ -207,6 +211,14 @@ impl Rng for TestRng {
                 let len = buf.len() / 8 * 8;
                 self.sound(&mut buf[..len]);
             }
+            RngMode::PeriodTwo => {
+                let side = self.count.fetch_add(1, Ordering::SeqCst) % 2;
+                for (i, chunk) in buf.chunks_mut(8).enumerate() {
+                    let block = self.keys.hash_one((side, i)).to_le_bytes();
+                    chunk.copy_from_slice(&block[..chunk.len()]);
+                }
+            }
+            RngMode::AlwaysFails => return Err(RngError::Unavailable),
             RngMode::Panics => boom(),
             _ => self.sound(buf),
         }

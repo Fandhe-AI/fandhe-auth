@@ -48,12 +48,35 @@ fn host1_clock_resets_are_bounded_by_the_read_count() {
 }
 
 #[test]
-fn host2_rng_unfilled_tail_is_detected() {
-    let rows: [Row<RngMode>; 1] = [(
-        RngMode::LeavesTail,
-        &["HOST-2/fills-whole-buffer", "HOST-2/fills-long-buffer"],
-        &["rng: a position never changes"],
-    )];
+fn host2_rng_rows_are_detected() {
+    const FILL: &str = "HOST-2/fills-whole-buffer";
+    const LONG: &str = "HOST-2/fills-long-buffer";
+    const CONCURRENT: &str = "HOST-25/unique-concurrent";
+    const DISTINCT: &str = "HOST-25/distinct-instances";
+    let rows: [Row<RngMode>; 3] = [
+        (
+            RngMode::LeavesTail,
+            &[FILL, LONG],
+            &["rng: a position never changes"],
+        ),
+        (
+            RngMode::PeriodTwo,
+            &[FILL, LONG, CONCURRENT, DISTINCT],
+            &["rng: output repeated between calls"],
+        ),
+        (
+            RngMode::AlwaysFails,
+            &[
+                FILL,
+                LONG,
+                CONCURRENT,
+                DISTINCT,
+                "HOST-24/timeout",
+                "HOST-2/unavailable",
+            ],
+            &["rng: fill failed"],
+        ),
+    ];
     check(&rows, |mode| {
         block_on(suite::rng_report("mutant", || TestRng::new(mode)))
     });
@@ -257,7 +280,7 @@ fn host8_named_address_rows_are_detected() {
         ("nat64", v6([0x64, 0xff9b, 0, 0, 0, 0, 0x0a00, 0x0001])),
     ];
     for (row, addr) in rows {
-        // 内向きの代表の IPv4 の 2 件は、再解決と再試行の台本にも使われる。
+        // ループバックの IPv4 は、再解決と再試行の台本にも使われる。
         let ids: &[&str] = if row == "loopback" {
             &[RESOLVED, REBINDING, RETRY]
         } else {

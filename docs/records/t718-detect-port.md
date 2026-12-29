@@ -34,8 +34,8 @@
 | `permission_split_contract_tests` | 3 |
 
 `port_contract` の出力の形は `mutant=<契約>/<Mode> result=<Detected|Survived> failed=<ケース id> reasons=<理由>`。
-全 174 行で、`Detected` 173、`Survived` 1。`mutant=` の行に panic の目印・`val-`・`conn-`・`://`・`dummy` を含むものは 0 件。
-実行時間の表示は変更前 0.39 秒、変更後 0.22 秒（回ごとのばらつきがある）。
+全 176 行で、`Detected` 175、`Survived` 1。`mutant=` の行に panic の目印・`val-`・`conn-`・`://`・`dummy` を含むものは 0 件。
+実行時間の表示は変更前 0.39 秒、変更後 0.20 秒（回ごとのばらつきがある）。
 
 ## 3. `HOST-24` の内容と変異の対応
 
