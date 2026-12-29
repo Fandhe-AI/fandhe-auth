@@ -80,7 +80,7 @@
 
 ## PostgreSQL の参照実装で壊した形との対応
 
-`task-617-ledger-raw.md` の「参照実装で壊して確かめたこと」の再適用の actor の判定は `audb68-applies-automatic`・`-raw`、NULL の actor の写しは `audb68-fills-actor`、「6/8」の節の適用済みの判定は `audb68-reapplies-applied` に当たる。実際の DB の変異の全数の検知は `TASK-627`（#3254）。
+`task-617-ledger-raw.md` の「参照実装で壊して確かめたこと」の再適用の actor の判定は `audb68-applies-automatic`・`-raw`、NULL の actor の写しは `audb68-fills-actor`、`task-617-ledger-contract.md` の「再適用の 2 回続けて・同時（6/8）」の節の適用済みの判定は `audb68-reapplies-applied` に当たる。実際の DB の変異の全数の検知は `TASK-627`（#3254）。
 
 ## 今のケースで検知できない形
 

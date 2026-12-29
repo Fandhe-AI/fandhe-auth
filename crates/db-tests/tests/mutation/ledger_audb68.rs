@@ -315,7 +315,7 @@ const ROWS: [Row; 38] = [
         Table::Application,
         Mode::ReapplyWritesStaleNumber,
         ("audb68-stale-number", Shape::SplitReadThenWrite, &[RACE]),
-        &[(RACE, "applied seq")],
+        &[(RACE, "applied seq is not the last seq after the race")],
     ),
     row(
         Part::E,
