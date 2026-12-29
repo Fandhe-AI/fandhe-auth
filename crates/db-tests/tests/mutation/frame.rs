@@ -161,6 +161,10 @@ pub enum Shape {
     FoldsUnlinkKey,
     /// 解除が、表記だけ違う同じ本人の行も一緒に消す（IDLK-1・AUDB-74）。
     UnlinkRemovesFoldedSiblings,
+    /// 置き換えで古い内容の一部か全部を残す（AUDB-83）。
+    KeepsStaleField,
+    /// 置き換えを欄ごとの別々の書き込みにする（AUDB-83）。
+    SplitFieldWrites,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。

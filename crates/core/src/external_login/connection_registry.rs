@@ -58,11 +58,12 @@ impl std::error::Error for ConnectionLoadError {}
 /// - **無効にした接続も含めて全件を渡す**。登録簿は有効・無効を持たない。渡さなかった接続は、変更も戻り先の重複も
 ///   見つからず、次の登録簿に載らない（知らせない。[`Self::connection_ids`] で呼び出し側が比べられる）。
 /// - 動いている間の読み直しは [`Self::load_next`] を使う。失敗したら、前の登録簿を使い続けられる。
-/// - `issuer`（OIDC）・`identity_namespace`（OAuth 2.0）・方式は変えられない。変えるときは新しい接続 ID にする。
-/// - 宛先（`token_endpoint`・`userinfo_endpoint`・`jwks_uri`）・Plugin の ID・`client_id` の変更は、今は拒否しない。
-///   別の提供元へ変えるときも新しい接続 ID にする（同じ名前のまま変えると、別の提供元の利用者が、元の利用者に
-///   当たりうる）。OIDC の `client_id` を変えると、利用者ごとに別の識別子を返す提供元（pairwise の `sub`）では、
-///   同じ人が別人になりうる。
+/// - `issuer`（OIDC）・`identity_namespace`（OAuth 2.0）・方式・Plugin の ID は変えられない。変えるときは新しい接続 ID に
+///   する（`D-2026-12-29-1` の (3)(v)・`D-2026-12-29-2` の (3)(b)）。
+/// - 宛先（`authorization_endpoint`・`token_endpoint`・`userinfo_endpoint`・`jwks_uri`）と `client_id` の変更は受ける。
+///   **別の提供元へ変えるときは新しい接続にする**。同じ接続のまま宛先を別の提供元に変えると、同じ識別子を持つ別人が
+///   元の利用者としてログインできることがあり、本体は気付けない。OIDC の `client_id` を変えると、利用者ごとに別の
+///   識別子を返す提供元（pairwise の `sub`）では、同じ人が別人になりうる。
 /// - `allowed_scopes` は登録の検査だけで、開始のときに要求する scope とは照らしていない（#8216）。
 /// - 変更を見つけられないのは、再起動の直後・空の登録簿・接続を消して同じ ID で作り直した場合。保存先に書ける人が
 ///   整合した設定に書き換えれば、検査は通る。

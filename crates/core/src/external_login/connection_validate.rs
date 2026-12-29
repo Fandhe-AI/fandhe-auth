@@ -27,6 +27,7 @@ use crate::plugin_registry::{ExternalAuthMethod, PluginDescriptor, PluginRegistr
 use crate::url_syntax;
 
 /// 方式ごとの未検査の設定。方式はここから導くので、方式と設定の型は食い違わない。
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum MethodConfig {
     Oidc {
         config: OidcConnectionConfig,
@@ -37,13 +38,6 @@ pub(crate) enum MethodConfig {
         allowlist: OutboundAllowlist,
     },
     /// 本体から送る宛先が無いので、許可リストを要求しない（`PLG-42`）。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "SAML cannot be registered and has no public constructor (D-2026-12-19-12)"
-        )
-    )]
     Saml(SamlConnectionConfig),
 }
 
@@ -65,10 +59,14 @@ impl fmt::Debug for MethodConfig {
 
 /// 未検査の接続の設定（仮称）。欄は非公開で、方式ごとの関数で作る。
 ///
-/// 検査は [`ConnectionRegistry`](super::ConnectionRegistry) が行う。SAML の接続を作る口は無い
-/// （SAML は登録できない。`D-2026-12-19-12`）。client secret の値は持たない（送り方だけを設定に持つ）。
+/// 検査は [`ConnectionRegistry`](super::ConnectionRegistry) が行う。作れたことは検査を通ったことを意味しない。
+/// SAML の設定は作れるが、登録簿は常に拒否する（`D-2026-12-19-12`）。client secret の値は持たない（送り方だけを
+/// 設定に持つ。`HOST-4`）。
+///
+/// `==` は全ての欄を比べる（許可リストの宛先は順序と重複を見ない）。
 ///
 /// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
+#[derive(Clone, PartialEq, Eq)]
 pub struct ConnectionConfig {
     pub(crate) connection_id: ConnectionId,
     pub(crate) plugin_id: PluginId,
@@ -106,6 +104,78 @@ impl ConnectionConfig {
             connection_id,
             plugin_id,
             method: MethodConfig::OAuth { config, allowlist },
+        }
+    }
+
+    /// SAML の接続の設定。SAML の接続は登録できない（`D-2026-12-19-12`）。保存の形を組み立てるためだけにある。
+    #[must_use]
+    pub fn saml(
+        connection_id: ConnectionId,
+        plugin_id: PluginId,
+        config: SamlConnectionConfig,
+    ) -> Self {
+        Self {
+            connection_id,
+            plugin_id,
+            method: MethodConfig::Saml(config),
+        }
+    }
+
+    // 読む口は保存の実装が列へ入れるためのもので、値は未検査のまま返す（`D-2026-12-29-1` の (3)(s)）。
+
+    /// 接続 ID。
+    #[must_use]
+    pub fn connection_id(&self) -> &ConnectionId {
+        &self.connection_id
+    }
+
+    /// Plugin の識別子。
+    #[must_use]
+    pub fn plugin_id(&self) -> &PluginId {
+        &self.plugin_id
+    }
+
+    /// 認証の方式。
+    #[must_use]
+    pub fn method(&self) -> ExternalAuthMethod {
+        self.method.method()
+    }
+
+    /// OIDC の固有の設定。ほかの方式は `None`。
+    #[must_use]
+    pub fn oidc_config(&self) -> Option<&OidcConnectionConfig> {
+        match &self.method {
+            MethodConfig::Oidc { config, .. } => Some(config),
+            MethodConfig::OAuth { .. } | MethodConfig::Saml(_) => None,
+        }
+    }
+
+    /// OAuth 2.0 の固有の設定。ほかの方式は `None`。
+    #[must_use]
+    pub fn oauth_config(&self) -> Option<&OAuthConnectionConfig> {
+        match &self.method {
+            MethodConfig::OAuth { config, .. } => Some(config),
+            MethodConfig::Oidc { .. } | MethodConfig::Saml(_) => None,
+        }
+    }
+
+    /// SAML の固有の設定。ほかの方式は `None`。
+    #[must_use]
+    pub fn saml_config(&self) -> Option<&SamlConnectionConfig> {
+        match &self.method {
+            MethodConfig::Saml(config) => Some(config),
+            MethodConfig::Oidc { .. } | MethodConfig::OAuth { .. } => None,
+        }
+    }
+
+    /// 宛先の許可リスト。SAML は持たない。
+    #[must_use]
+    pub fn allowlist(&self) -> Option<&OutboundAllowlist> {
+        match &self.method {
+            MethodConfig::Oidc { allowlist, .. } | MethodConfig::OAuth { allowlist, .. } => {
+                Some(allowlist)
+            }
+            MethodConfig::Saml(_) => None,
         }
     }
 }
@@ -162,6 +232,10 @@ impl ValidConnection {
         self.config.method.method()
     }
 
+    pub(super) fn config(&self) -> &ConnectionConfig {
+        &self.config
+    }
+
     pub(crate) fn method_config(&self) -> &MethodConfig {
         &self.config.method
     }
@@ -199,12 +273,14 @@ impl ValidConnection {
 }
 
 /// 登録済みの接続 `before` を `after` に置き換えてよいかを見る。登録の後に変えてはならない値は、外部 Identity の
-/// 鍵と、その鍵を作る方式（`IDLK-1`。2026-12-29 の利用者の答え。#8201）。名前は仮称で Claude の案。
+/// 鍵と、その鍵を作る方式と Plugin（`IDLK-1`。`D-2026-12-29-1` の (3)(v)・`D-2026-12-29-2` の (3)(b)）。名前は仮称で
+/// Claude の案。
 ///
-/// - 拒否する: 接続 ID の違う 2 つ、方式の違い、OIDC の `issuer` の違い、OAuth 2.0 の `identity_namespace` の違い。
-///   値はバイトの完全一致で比べる。
-/// - 限界: ほかの項目の変更は拒否しない。`issuer`・名前を変えずに宛先を別の提供元へ変えても通り、別の提供元の
-///   同じ識別子が元の利用者に当たりうる（提供元を変えるときは新しい接続にする）。Plugin の ID の変更も拒否しない。
+/// - 拒否する: 接続 ID の違う 2 つ、方式の違い、OIDC の `issuer` の違い、OAuth 2.0 の `identity_namespace` の違い、
+///   Plugin の ID の違い（利用者の識別子を応答のどこから読むかは Plugin で変わる）。値はバイトの完全一致で比べる。
+/// - 受ける: 宛先と `client_id` の変更。正当な変更があるため。別の提供元へ変えるときは新しい接続にする。
+/// - 限界: `issuer`・名前を変えずに宛先を別の提供元へ変えても通り、別の提供元の同じ識別子を持つ別人が、元の利用者
+///   としてログインできることがある。本体は気付けない。
 ///   `after` の検査はしない（登録簿の口が [`validate_connection`] と合わせて呼ぶ）。
 pub(super) fn check_connection_change(
     before: &ValidConnection,
@@ -234,6 +310,10 @@ pub(super) fn check_connection_change(
         (MethodConfig::Oidc { .. } | MethodConfig::OAuth { .. } | MethodConfig::Saml(_), _) => {
             return changed(CheckId::DescriptorMethodConsistency);
         }
+    }
+    // 方式の違いは方式の項目で返したいので、方式の後で比べる。
+    if before.plugin_id() != &after.plugin_id {
+        return changed(CheckId::PluginId);
     }
     Ok(())
 }

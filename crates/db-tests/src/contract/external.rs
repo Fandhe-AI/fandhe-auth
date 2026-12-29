@@ -5,14 +5,23 @@
 //! 4/6 で 3 方式の往復の全項目（E1）と、`list` の出力の秘密値の形の走査（E5 の言い換え）を足した。
 //! 変異の検知（E6）は `tests/mutation/external_m83.rs`（5/6）。失敗の注入（E4）は戻り値だけでは足せず未充足で、保存の全体の走査と注入は組込み先の試験の担当。
 //! 組込み先が本体の版を固定してこの表を流す手順は `docs/records/` の TASK-800 の記録の 6/6 の節。
-//! 同じ ID で内容が異なる `put` は未決（`Q-2026-11-02-13`）で、ここでは試験しない。0 件の表や偽の実装の合格を充足の根拠にしない（AUDB-6）。
+//! 接続の設定の全部を往復させる（`D-2026-12-29-1` の (3)(s)）。同じ ID で内容が異なる `put` は、1 回の操作で全体を置き換える
+//! こと（`D-2026-12-29-2` の (3)(c)）を `replace`（ID の先頭の印 `8f`）と `concurrent-replace`（同 `9f`）で見る。
+//! `concurrent-replace` は置き換えの途中の `list` も見る。混ざりを見つけるのは実行の順に左右される発見的な確かめで、
+//! 合格は混ざらないことの保証ではない。SAML の行は `from_stored` で作る（SAML は登録できない）。
+//! 0 件の表や偽の実装の合格を充足の根拠にしない（AUDB-6）。
 
-use super::{StoreFuture, join_all};
+use super::{StoreFuture, join_all, save_retrying};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{ExternalRegistration, ExternalStore, Rejection, StoreError};
-use fandhe_auth_core::external_login::{ConnectionId, PluginId};
-use fandhe_auth_core::plugin_registry::ExternalAuthMethod;
+use fandhe_auth_core::external_login::{
+    ClientSecretMethod, ConnectionConfig, ConnectionId, OAuthConnectionConfig,
+    OidcConnectionConfig, PluginId, SamlConnectionConfig,
+};
+use fandhe_auth_core::outbound_http::OutboundAllowlist;
+use fandhe_auth_core::plugin_registry::{ExternalAuthMethod, SubjectSource};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// 同じ ID に同時に出す `put` の本数（AUDB-83 の操作 (3) の条件）。
 const PARALLEL: usize = 64;
@@ -46,25 +55,207 @@ pub fn cases<S: ExternalStore>() -> Vec<Case<S>> {
             id: "AUDB-83/no-secret-form",
             run: no_secret_form::<S>,
         },
+        Case {
+            id: "AUDB-83/replace",
+            run: replace::<S>,
+        },
+        Case {
+            id: "AUDB-83/concurrent-replace",
+            run: concurrent_replace::<S>,
+        },
     ]
 }
 
-/// 目印の文字列だけで登録を作る（本物の秘密値の形は置かない）。
+const METHODS: [ExternalAuthMethod; 3] = [
+    ExternalAuthMethod::Oidc,
+    ExternalAuthMethod::OAuth,
+    ExternalAuthMethod::Saml,
+];
+
+/// 設定の値の組。`A` と `B` は接続 ID 以外の全ての欄の値が違う。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Values {
+    A,
+    B,
+}
+
+/// 省ける欄を全部埋めるか、全部省くか。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fill {
+    Full,
+    Omitted,
+}
+
+/// 目印の文字列だけで設定を作る（本物の秘密値の形は置かない）。値は未検査で、登録の検査は通らなくてよい。
+fn config(
+    id: &str,
+    method: ExternalAuthMethod,
+    values: Values,
+    fill: Fill,
+) -> Result<ConnectionConfig, &'static str> {
+    let (tag, port, send, source) = match values {
+        Values::A => (
+            "a",
+            "",
+            ClientSecretMethod::ClientSecretBasic,
+            SubjectSource::OidcSub,
+        ),
+        Values::B => (
+            "b",
+            ":8443",
+            ClientSecretMethod::ClientSecretPost,
+            SubjectSource::OauthStableId,
+        ),
+    };
+    let text = |name: &str| format!("audb83-{tag}-{name}");
+    let list = |name: &str| vec![text(&format!("{name}-2")), text(&format!("{name}-1"))];
+    let connection = ConnectionId::new(id.to_owned()).map_err(|_| "connection id")?;
+    let plugin = PluginId::new(text("plugin")).map_err(|_| "plugin id")?;
+    let base = format!("https://audb83-{tag}.example{port}");
+    let allowlist = OutboundAllowlist::new(
+        connection.clone(),
+        [format!("{base}/one"), format!("{base}/two")],
+    )
+    .map_err(|_| "allowlist")?;
+    let full = fill == Fill::Full;
+    Ok(match method {
+        ExternalAuthMethod::Oidc => {
+            let mut c = OidcConnectionConfig::new();
+            if full {
+                c = c
+                    .with_issuer(text("issuer"))
+                    .with_client_id(text("client"))
+                    .with_id_token_signing_alg(text("alg"))
+                    .with_jwks_uri(text("jwks"))
+                    .with_token_endpoint(text("token"))
+                    .with_code_challenge_methods(list("challenge"))
+                    .with_client_secret_method(send)
+                    .with_authorization_endpoint(text("authorize"))
+                    .with_redirect_uri(text("redirect"))
+                    .with_allowed_scopes(list("scope"));
+            }
+            ConnectionConfig::oidc(connection, plugin, c, allowlist)
+        }
+        ExternalAuthMethod::OAuth => {
+            let mut c = OAuthConnectionConfig::new();
+            if full {
+                c = c
+                    .with_client_id(text("client"))
+                    .with_authorization_endpoint(text("authorize"))
+                    .with_token_endpoint(text("token"))
+                    .with_userinfo_endpoint(text("userinfo"))
+                    .with_code_challenge_methods(list("challenge"))
+                    .with_subject_source(source)
+                    .with_client_secret_method(send)
+                    .with_redirect_uri(text("redirect"))
+                    .with_identity_namespace(text("namespace"))
+                    .with_allowed_scopes(list("scope"));
+            }
+            ConnectionConfig::oauth(connection, plugin, c, allowlist)
+        }
+        ExternalAuthMethod::Saml => {
+            let mut c = SamlConnectionConfig::new();
+            if full {
+                c = c
+                    .with_idp_entity_id(text("entity"))
+                    .with_idp_verification_key(text("key"))
+                    .with_signing_alg(text("alg"))
+                    .with_sp_audience(text("audience"))
+                    .with_acs_url(text("acs"))
+                    .with_authn_context_map(BTreeMap::from([
+                        (text("ctx-1"), text("level-1")),
+                        (text("ctx-2"), text("level-2")),
+                    ]));
+            }
+            ConnectionConfig::saml(connection, plugin, c)
+        }
+        _ => return Err("unknown method"),
+    })
+}
+
+/// 設定を保存の型にする。
+fn stored(
+    id: &str,
+    method: ExternalAuthMethod,
+    values: Values,
+    fill: Fill,
+) -> Result<ExternalRegistration, &'static str> {
+    Ok(ExternalRegistration::from_stored(config(
+        id, method, values, fill,
+    )?))
+}
+
+/// 全ての欄を埋めた登録。
 fn registration(
     id: String,
     method: ExternalAuthMethod,
 ) -> Result<ExternalRegistration, &'static str> {
-    let mut map = BTreeMap::new();
-    if method == ExternalAuthMethod::Saml {
-        map.insert("audb83-ctx-a".to_owned(), "audb83-level-a".to_owned());
-        map.insert("audb83-ctx-b".to_owned(), "audb83-level-b".to_owned());
+    stored(&id, method, Values::A, Fill::Full)
+}
+
+/// 違う欄の名前を返す（無ければ `None`）。値は返さない。
+fn first_difference(
+    got: &ExternalRegistration,
+    want: &ExternalRegistration,
+) -> Option<&'static str> {
+    macro_rules! compare {
+        ($g:expr, $w:expr, $($field:ident),+) => {
+            $(if $g.$field() != $w.$field() {
+                return Some(stringify!($field));
+            })+
+        };
     }
-    Ok(ExternalRegistration::new(
-        ConnectionId::new(id).map_err(|_| "connection id")?,
-        PluginId::new("audb83-plugin").map_err(|_| "plugin id")?,
-        method,
-        map,
-    ))
+    let (g, w) = (got.config(), want.config());
+    compare!(g, w, connection_id, plugin_id, method);
+    if let (Some(a), Some(b)) = (g.oidc_config(), w.oidc_config()) {
+        compare!(
+            a,
+            b,
+            issuer,
+            client_id,
+            id_token_signing_alg,
+            jwks_uri,
+            token_endpoint,
+            code_challenge_methods,
+            client_secret_method,
+            authorization_endpoint,
+            redirect_uri,
+            allowed_scopes
+        );
+    }
+    if let (Some(a), Some(b)) = (g.oauth_config(), w.oauth_config()) {
+        compare!(
+            a,
+            b,
+            client_id,
+            authorization_endpoint,
+            token_endpoint,
+            userinfo_endpoint,
+            code_challenge_methods,
+            subject_source,
+            client_secret_method,
+            redirect_uri,
+            identity_namespace,
+            allowed_scopes
+        );
+    }
+    if let (Some(a), Some(b)) = (g.saml_config(), w.saml_config()) {
+        compare!(
+            a,
+            b,
+            idp_entity_id,
+            idp_verification_key,
+            signing_alg,
+            sp_audience,
+            acs_url,
+            authn_context_map
+        );
+    }
+    if g.allowlist() != w.allowlist() {
+        return Some("allowlist");
+    }
+    // 上の一覧に無い欄の違いも落とす。
+    (got != want).then_some("content")
 }
 
 /// `list` に、`expected` と等しい項目がちょうど 1 件あり、全体の件数が `total` であることを確かめる。
@@ -102,12 +293,7 @@ async fn expect_single<S: ExternalStore>(
 /// `Retryable`・`Unknown`・ほかの拒否は不合格にする（AUDB-6・AUDB-28・AUDB-30）。
 fn reput_idempotent<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        let methods = [
-            ExternalAuthMethod::Oidc,
-            ExternalAuthMethod::OAuth,
-            ExternalAuthMethod::Saml,
-        ];
-        for (i, method) in methods.into_iter().enumerate() {
+        for (i, method) in METHODS.into_iter().enumerate() {
             let reg = registration(format!("audb83-reput-{i}"), method)?;
             store
                 .put_connection_registration(&reg)
@@ -171,14 +357,9 @@ const LIST_COUNT: usize = 5;
 /// 各 `put` の直後にも件数が 1 ずつ増えることを見る。全項目の一致（E1）は 4/6 の担当で、ここは ID と件数に留める。
 fn list_all<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        let methods = [
-            ExternalAuthMethod::Oidc,
-            ExternalAuthMethod::OAuth,
-            ExternalAuthMethod::Saml,
-        ];
         let mut regs = Vec::with_capacity(LIST_COUNT);
         for i in 0..LIST_COUNT {
-            let reg = registration(format!("audb83-list-{i}"), methods[i % methods.len()])?;
+            let reg = registration(format!("audb83-list-{i}"), METHODS[i % METHODS.len()])?;
             store
                 .put_connection_registration(&reg)
                 .await
@@ -223,57 +404,25 @@ fn list_all<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
     })
 }
 
-/// 目印の文字列だけで、ID・Plugin ID・方式・対応表を指定して登録を作る。
-fn registration_with(
-    id: &str,
-    plugin: &str,
-    method: ExternalAuthMethod,
-    pairs: &[(&str, &str)],
-) -> Result<ExternalRegistration, &'static str> {
-    let map = pairs
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-        .collect();
-    Ok(ExternalRegistration::new(
-        ConnectionId::new(id.to_owned()).map_err(|_| "connection id")?,
-        PluginId::new(plugin.to_owned()).map_err(|_| "plugin id")?,
-        method,
-        map,
-    ))
-}
-
-/// 方式 3 種・SAML 2 件（対応表を変える）の 4 件。`prefix` で ID・Plugin ID を分ける。
-fn four_registrations(prefix: &str) -> Result<Vec<ExternalRegistration>, &'static str> {
-    Ok(vec![
-        registration_with(
-            &format!("{prefix}-oidc"),
-            &format!("{prefix}-plugin-oidc"),
-            ExternalAuthMethod::Oidc,
-            &[],
-        )?,
-        registration_with(
-            &format!("{prefix}-saml-a"),
-            &format!("{prefix}-plugin-saml-a"),
-            ExternalAuthMethod::Saml,
-            &[
-                ("audb83-a1", "audb83-lv-a1"),
-                ("audb83-a2", "audb83-lv-a2"),
-                ("audb83-a3", "audb83-lv-a3"),
-            ],
-        )?,
-        registration_with(
-            &format!("{prefix}-oauth"),
-            &format!("{prefix}-plugin-oauth"),
-            ExternalAuthMethod::OAuth,
-            &[],
-        )?,
-        registration_with(
-            &format!("{prefix}-saml-b"),
-            &format!("{prefix}-plugin-saml-b"),
-            ExternalAuthMethod::Saml,
-            &[("audb83-b1", "audb83-lv-b1"), ("audb83-b2", "audb83-lv-b2")],
-        )?,
-    ])
+/// 往復の組。方式ごとに、省ける欄を全部埋めた 2 件と全部省いた 1 件。`prefix` で ID を分ける。
+fn sample_set(prefix: &str) -> Result<Vec<ExternalRegistration>, &'static str> {
+    let shapes = [
+        ("full-a", Values::A, Fill::Full),
+        ("full-b", Values::B, Fill::Full),
+        ("omitted", Values::A, Fill::Omitted),
+    ];
+    let mut out = Vec::new();
+    for (i, method) in METHODS.into_iter().enumerate() {
+        for (name, values, fill) in shapes {
+            out.push(stored(
+                &format!("{prefix}-{i}-{name}"),
+                method,
+                values,
+                fill,
+            )?);
+        }
+    }
+    Ok(out)
 }
 
 /// `list` の結果が `want` と集合として一致することを確かめる（順序は比べない）。値は出さず、欄の名前と番号だけを報告する。
@@ -300,14 +449,8 @@ fn check_same_set(
                 same.len()
             ));
         };
-        if got.plugin_id() != w.plugin_id() {
-            return Err(format!("{ctx}: entry {i}: plugin_id differs"));
-        }
-        if got.method() != w.method() {
-            return Err(format!("{ctx}: entry {i}: method differs"));
-        }
-        if got.authn_context_map() != w.authn_context_map() {
-            return Err(format!("{ctx}: entry {i}: authn_context_map differs"));
+        if let Some(field) = first_difference(got, w) {
+            return Err(format!("{ctx}: entry {i}: {field} differs"));
         }
     }
     if listed
@@ -319,11 +462,11 @@ fn check_same_set(
     Ok(())
 }
 
-/// AUDB-83 (1): 方式 3 種（SAML は対応表の異なる 2 件）を `put` し、`list` で全項目が一致する。順序は比べない。
+/// AUDB-83 (1): 方式 3 種（省ける欄の有無を含む組）を `put` し、`list` で全項目が一致する。順序は比べない。
 /// 読み出しが状態を変えないことも、`list` をもう 1 回呼んで確かめる。
 fn roundtrip<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        let want = four_registrations("audb83-rt")?;
+        let want = sample_set("audb83-rt")?;
         for (i, reg) in want.iter().enumerate() {
             store
                 .put_connection_registration(reg)
@@ -379,20 +522,65 @@ fn secret_form(text: &str) -> Option<&'static str> {
     None
 }
 
-fn entry_texts(r: &ExternalRegistration) -> Vec<&str> {
-    let mut v = vec![r.connection_id().as_str(), r.plugin_id().as_str()];
-    for (k, val) in r.authn_context_map() {
-        v.push(k);
-        v.push(val);
+/// 登録が持つ文字列の全部。
+fn entry_texts(r: &ExternalRegistration) -> Vec<String> {
+    let c = r.config();
+    let mut single: Vec<Option<&str>> = vec![
+        Some(c.connection_id().as_str()),
+        Some(c.plugin_id().as_str()),
+    ];
+    let mut many: Vec<String> = Vec::new();
+    if let Some(s) = c.oidc_config() {
+        single.extend([
+            s.issuer(),
+            s.client_id(),
+            s.id_token_signing_alg(),
+            s.jwks_uri(),
+            s.token_endpoint(),
+            s.authorization_endpoint(),
+            s.redirect_uri(),
+        ]);
+        many.extend_from_slice(s.code_challenge_methods());
+        many.extend_from_slice(s.allowed_scopes());
     }
-    v
+    if let Some(s) = c.oauth_config() {
+        single.extend([
+            s.client_id(),
+            s.authorization_endpoint(),
+            s.token_endpoint(),
+            s.userinfo_endpoint(),
+            s.redirect_uri(),
+            s.identity_namespace(),
+        ]);
+        many.extend_from_slice(s.code_challenge_methods());
+        many.extend_from_slice(s.allowed_scopes());
+    }
+    if let Some(s) = c.saml_config() {
+        single.extend([
+            s.idp_entity_id(),
+            s.idp_verification_key(),
+            s.signing_alg(),
+            s.sp_audience(),
+            s.acs_url(),
+        ]);
+        for (k, v) in s.authn_context_map() {
+            many.push(k.clone());
+            many.push(v.clone());
+        }
+    }
+    if let Some(list) = c.allowlist() {
+        many.push(list.connection_id().as_str().to_owned());
+        many.extend(list.destination_urls());
+    }
+    many.extend(single.into_iter().flatten().map(str::to_owned));
+    many
 }
 
 /// AUDB-83 (5) の言い換え: 保存した登録の `list` の出力を秘密値の形で走査し、一致 0。
 /// 保存の全体（行・ログ・ダンプ）の走査は組込み先の試験の担当で、ここはその充足を主張しない。
 fn no_secret_form<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        let regs = four_registrations("audb83-ns")?;
+        let regs = sample_set("audb83-ns")?;
         for (i, reg) in regs.iter().enumerate() {
             store
                 .put_connection_registration(reg)
@@ -405,7 +593,7 @@ fn no_secret_form<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
             .map_err(|_| "list failed".to_owned())?;
         for (i, r) in listed.iter().enumerate() {
             for t in entry_texts(r) {
-                if let Some(form) = secret_form(t) {
+                if let Some(form) = secret_form(&t) {
                     return Err(format!("secret form: {form} in entry {i}"));
                 }
             }
@@ -417,6 +605,122 @@ fn no_secret_form<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
                 regs.len(),
                 listed.len()
             ));
+        }
+        Ok(())
+    })
+}
+
+/// 同じ ID で内容が違う `put` は、全体を置き換える（`D-2026-12-29-2` の (3)(c)）。2 回目の戻り値は `Ok` だけを許す。
+/// 全欄が違う組・省ける欄を省く向き・埋める向き・方式の違う組を流し、古い値が 1 欄も残らないことを見る。
+fn replace<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        use ExternalAuthMethod::{OAuth, Oidc, Saml};
+        use Fill::{Full, Omitted};
+        let pairs = [
+            (Oidc, Full, Oidc, Full),
+            (OAuth, Full, OAuth, Full),
+            (Saml, Full, Saml, Full),
+            (Oidc, Full, Oidc, Omitted),
+            (OAuth, Full, OAuth, Omitted),
+            (Saml, Full, Saml, Omitted),
+            (Oidc, Omitted, Oidc, Full),
+            (OAuth, Omitted, OAuth, Full),
+            (Saml, Omitted, Saml, Full),
+            (Oidc, Full, OAuth, Full),
+            (OAuth, Full, Saml, Full),
+            (Saml, Full, Oidc, Full),
+        ];
+        let mut want = Vec::with_capacity(pairs.len());
+        for (i, (from, from_fill, to, to_fill)) in pairs.into_iter().enumerate() {
+            let id = format!("audb83-8f-{i}");
+            let old = stored(&id, from, Values::A, from_fill)?;
+            let new = stored(&id, to, Values::B, to_fill)?;
+            store
+                .put_connection_registration(&old)
+                .await
+                .map_err(|_| format!("pair {i}: first put failed"))?;
+            store
+                .put_connection_registration(&new)
+                .await
+                .map_err(|_| format!("pair {i}: replacing put failed"))?;
+            want.push(new);
+            let listed = store
+                .list_connection_registrations()
+                .await
+                .map_err(|_| format!("pair {i}: list failed"))?;
+            check_same_set(&listed, &want, &format!("pair {i}"))?;
+        }
+        Ok(())
+    })
+}
+
+/// 同じ ID への違う内容の `put` を同時に出す。`Retryable` はやり直し、最後は全部 `Ok` で、残るのは出した内容のどれか 1 つの全体。置き換えの間に
+/// 読めるのも、前の全体か新しい全体だけ（`D-2026-12-29-2` の (3)(c)）。
+fn concurrent_replace<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for attempt in 0..ATTEMPTS {
+            let id = format!("audb83-9f-{attempt}");
+            let method = METHODS[attempt % METHODS.len()];
+            let old = stored(&id, method, Values::A, Fill::Full)?;
+            let first = stored(&id, method, Values::B, Fill::Full)?;
+            let second = stored(&id, method, Values::A, Fill::Omitted)?;
+            store
+                .put_connection_registration(&old)
+                .await
+                .map_err(|_| format!("attempt {attempt}: seed put failed"))?;
+            let torn = AtomicUsize::new(0);
+            let whole = [&old, &first, &second];
+            let mut futs: Vec<StoreFuture<'_>> = Vec::with_capacity(PARALLEL * 2);
+            for i in 0..PARALLEL {
+                let next = if i % 2 == 0 { &first } else { &second };
+                futs.push(Box::pin(save_retrying(move || {
+                    store.put_connection_registration(next)
+                })));
+                let (torn, target) = (&torn, &old);
+                futs.push(Box::pin(async move {
+                    let listed = store.list_connection_registrations().await?;
+                    let mut same_id = listed
+                        .iter()
+                        .filter(|r| r.connection_id() == target.connection_id());
+                    let ok = matches!(
+                        (same_id.next(), same_id.next()),
+                        (Some(got), None) if whole.contains(&got)
+                    );
+                    if !ok {
+                        torn.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Ok(())
+                }));
+            }
+            let failed = join_all(futs).await.iter().filter(|r| r.is_err()).count();
+            if failed != 0 {
+                return Err(format!("attempt {attempt}: failed calls = {failed}"));
+            }
+            let torn = torn.load(Ordering::SeqCst);
+            if torn != 0 {
+                return Err(format!(
+                    "attempt {attempt}: reads that saw neither whole content = {torn}"
+                ));
+            }
+            let listed = store
+                .list_connection_registrations()
+                .await
+                .map_err(|_| format!("attempt {attempt}: list failed"))?;
+            let kept = listed
+                .iter()
+                .filter(|r| r.connection_id() == old.connection_id())
+                .collect::<Vec<_>>();
+            if !matches!(kept.as_slice(), [got] if **got == first || **got == second) {
+                return Err(format!(
+                    "attempt {attempt}: the kept entry is not one of the new contents"
+                ));
+            }
+            if listed.len() != attempt + 1 {
+                return Err(format!(
+                    "attempt {attempt}: total entries = {}",
+                    listed.len()
+                ));
+            }
         }
         Ok(())
     })

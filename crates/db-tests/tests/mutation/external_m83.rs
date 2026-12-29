@@ -1,15 +1,20 @@
 //! 変異（仮称 m83-*）: 接続の登録の往復を壊した実装（TASK-800 5/6。AUDB-83 の操作 (6)・AUDB-4）。
 //!
 //! 3 種を足す。`put` が 1 項目を落とす 3 件、`list` が一部の登録を落とす 2 件、`put` を「読んでから書く」2 往復に分けた 1 件。
-//! 「落とす」は、省略できる欄が型に無いので固定の既定値への置き換えとして書く（書き手の読み）。
+//! 「落とす」は、固定の値か未設定への置き換えとして書く（書き手の読み）。
+//! 置き換え（`D-2026-12-29-2` の (3)(c)）を壊す形は、拒否する・1 欄だけ古いまま・未設定の欄を古いまま残す・欄ごとに
+//! 別々に書く、の 4 つ。
 //! 模擬の保存は往復ごとに順を譲り、結果は毎回同じになる（AUDB-15）。
 //! 〔モック〕の検知で、AUDB-83 の充足・確定の根拠にしない（ACPT-7）。不合格の理由に ID・値を入れない（SECR-23〜27）。
 
 use super::block_on;
 use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
 use super::yield_once;
-use fandhe_auth_core::db_contract::{ExternalRegistration, ExternalStore, StoreError};
-use fandhe_auth_core::external_login::PluginId;
+use fandhe_auth_core::db_contract::{ExternalRegistration, ExternalStore, Rejection, StoreError};
+use fandhe_auth_core::external_login::{
+    ConnectionConfig, ConnectionId, OidcConnectionConfig, PluginId, SamlConnectionConfig,
+};
+use fandhe_auth_core::outbound_http::OutboundAllowlist;
 use fandhe_auth_core::plugin_registry::ExternalAuthMethod;
 use fandhe_auth_db_tests::contract::external::cases;
 use fandhe_auth_db_tests::runner::run_cases;
@@ -22,6 +27,12 @@ enum Mode {
     DropsMap,
     DropsPluginId,
     DropsMethod,
+    DropsAllowedScopes,
+    DropsDestination,
+    RejectsReplacement,
+    KeepsStaleRedirect,
+    KeepsValuesWhenUnset,
+    SplitFields,
     ListDropsLast,
     ListDropsSaml,
     SplitReadThenWrite,
@@ -39,20 +50,124 @@ impl std::fmt::Debug for Registrations {
     }
 }
 
+/// 登録の一部だけを差し替える（読む口と組み立て直す口だけで作る）。`map` は SAML の対応表にだけ効く。
+fn altered(
+    reg: &ExternalRegistration,
+    plugin: Option<PluginId>,
+    map: Option<BTreeMap<String, String>>,
+) -> ExternalRegistration {
+    let c = reg.config();
+    let id = c.connection_id().clone();
+    let plugin = plugin.unwrap_or_else(|| c.plugin_id().clone());
+    let list = c.allowlist().cloned();
+    ExternalRegistration::from_stored(if let Some(s) = c.oidc_config() {
+        ConnectionConfig::oidc(id, plugin, s.clone(), list.expect("allowlist"))
+    } else if let Some(s) = c.oauth_config() {
+        ConnectionConfig::oauth(id, plugin, s.clone(), list.expect("allowlist"))
+    } else {
+        let s = c.saml_config().expect("saml").clone();
+        let s = match map {
+            Some(m) => s.with_authn_context_map(m),
+            None => s,
+        };
+        ConnectionConfig::saml(id, plugin, s)
+    })
+}
+
+/// 固定の目印だけの登録。
+fn marker(id: ConnectionId, plugin: PluginId) -> ExternalRegistration {
+    ExternalRegistration::from_stored(ConnectionConfig::saml(
+        id,
+        plugin,
+        SamlConnectionConfig::new(),
+    ))
+}
+
+/// OIDC の設定を持つ登録の、設定だけを書き換える。ほかの方式はそのまま返す。
+fn with_oidc(
+    reg: &ExternalRegistration,
+    edit: impl FnOnce(OidcConnectionConfig) -> OidcConnectionConfig,
+) -> ExternalRegistration {
+    let c = reg.config();
+    let (Some(s), Some(list)) = (c.oidc_config(), c.allowlist()) else {
+        return reg.clone();
+    };
+    ExternalRegistration::from_stored(ConnectionConfig::oidc(
+        c.connection_id().clone(),
+        c.plugin_id().clone(),
+        edit(s.clone()),
+        list.clone(),
+    ))
+}
+
+/// 許可リストの宛先を 1 件だけにする。
+fn one_destination(reg: &ExternalRegistration) -> ExternalRegistration {
+    let c = reg.config();
+    let Some(list) = c.allowlist() else {
+        return reg.clone();
+    };
+    let list = OutboundAllowlist::new(
+        list.connection_id().clone(),
+        list.destination_urls().into_iter().take(1),
+    )
+    .expect("one destination");
+    let (id, plugin) = (c.connection_id().clone(), c.plugin_id().clone());
+    ExternalRegistration::from_stored(if let Some(s) = c.oidc_config() {
+        ConnectionConfig::oidc(id, plugin, s.clone(), list)
+    } else {
+        ConnectionConfig::oauth(id, plugin, c.oauth_config().expect("oauth").clone(), list)
+    })
+}
+
 /// 保存のときに落とした値の置き換え先（固定の目印）。
 fn dropped(reg: &ExternalRegistration, mode: Mode) -> ExternalRegistration {
-    let mut plugin = reg.plugin_id().clone();
-    let mut method = reg.method();
-    let mut map = reg.authn_context_map().clone();
     match mode {
-        Mode::DropsMap => map = BTreeMap::new(),
-        Mode::DropsPluginId => {
-            plugin = PluginId::new("audb83-dropped-plugin".to_owned()).expect("marker")
+        Mode::DropsMap => altered(reg, None, Some(BTreeMap::new())),
+        Mode::DropsPluginId => altered(
+            reg,
+            Some(PluginId::new("audb83-dropped-plugin".to_owned()).expect("marker")),
+            None,
+        ),
+        // 方式を落として、どれも空の OIDC にする。
+        Mode::DropsMethod if reg.method() != ExternalAuthMethod::Oidc => {
+            let id = reg.connection_id().clone();
+            let list = OutboundAllowlist::new(id.clone(), ["https://audb83-dropped.example/x"])
+                .expect("marker");
+            ExternalRegistration::from_stored(ConnectionConfig::oidc(
+                id,
+                reg.plugin_id().clone(),
+                OidcConnectionConfig::new(),
+                list,
+            ))
         }
-        Mode::DropsMethod => method = ExternalAuthMethod::Oidc,
-        _ => {}
+        Mode::DropsAllowedScopes => with_oidc(reg, |s| s.with_allowed_scopes(Vec::new())),
+        Mode::DropsDestination => one_destination(reg),
+        _ => reg.clone(),
     }
-    ExternalRegistration::new(reg.connection_id().clone(), plugin, method, map)
+}
+
+/// 置き換えるときに、古い内容の一部を残す。
+fn replaced(
+    old: &ExternalRegistration,
+    new: &ExternalRegistration,
+    mode: Mode,
+) -> ExternalRegistration {
+    let before = old.config().oidc_config();
+    match (mode, before) {
+        (Mode::KeepsStaleRedirect, Some(before)) => {
+            with_oidc(new, |s| match before.redirect_uri() {
+                Some(v) => s.with_redirect_uri(v),
+                None => s,
+            })
+        }
+        (Mode::KeepsValuesWhenUnset, Some(before)) => {
+            with_oidc(new, |s| match (s.issuer(), before.issuer()) {
+                (None, Some(v)) => s.with_issuer(v),
+                _ => s,
+            })
+        }
+        _ => new.clone(),
+    }
 }
 
 impl Registrations {
@@ -76,18 +191,50 @@ impl ExternalStore for Registrations {
             // 変異: 往復 1 で有無を読み、往復 2 で無条件に足す。
             let seen = self.has(registration);
             yield_once().await;
-            if !seen {
+            if seen {
+                // 置き換えは 1 回で行い、壊すのは「無ければ足す」だけにする。
+                let mut g = self.rows.lock().unwrap();
+                for r in g.iter_mut() {
+                    if r.connection_id() == registration.connection_id() {
+                        r.clone_from(registration);
+                    }
+                }
+            } else {
                 self.append(registration);
             }
             return Ok(());
         }
-        // 対照と項目の変異: 1 往復で「無ければ足す」を原子的に行う。
+        let new = dropped(registration, self.mode);
+        if self.mode == Mode::SplitFields {
+            // 変異: Plugin の ID を先に書き、順を譲ってから残りを書く。
+            let torn = {
+                let mut g = self.rows.lock().unwrap();
+                match g
+                    .iter_mut()
+                    .find(|r| r.connection_id() == new.connection_id())
+                {
+                    Some(r) => {
+                        *r = altered(r, Some(new.plugin_id().clone()), None);
+                        true
+                    }
+                    None => false,
+                }
+            };
+            if torn {
+                yield_once().await;
+            }
+        }
+        // 対照と項目の変異: 1 往復で「無ければ足し、あれば全体を置き換える」を原子的に行う。
         let mut g = self.rows.lock().unwrap();
-        if !g
-            .iter()
-            .any(|r| r.connection_id() == registration.connection_id())
+        match g
+            .iter_mut()
+            .find(|r| r.connection_id() == new.connection_id())
         {
-            g.push(dropped(registration, self.mode));
+            Some(r) if self.mode == Mode::RejectsReplacement && *r != new => {
+                return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+            }
+            Some(r) => *r = replaced(r, &new, self.mode),
+            None => g.push(new),
         }
         Ok(())
     }
@@ -145,6 +292,37 @@ const LIST_DROP_SAML: Mutant = Mutant {
     shape: Shape::DropsListedEntries,
     targets: LIST_CASES,
 };
+const DROP_SCOPES: Mutant = Mutant {
+    id: "m83-drop-scopes",
+    shape: Shape::DropsField,
+    targets: ROUNDTRIP,
+};
+const DROP_DESTINATION: Mutant = Mutant {
+    id: "m83-drop-destination",
+    shape: Shape::DropsField,
+    targets: ROUNDTRIP,
+};
+const REPLACE: &[&str] = &["AUDB-83/replace"];
+const REJECTS_REPLACEMENT: Mutant = Mutant {
+    id: "m83-rejects-replacement",
+    shape: Shape::KeepsStaleField,
+    targets: REPLACE,
+};
+const STALE_REDIRECT: Mutant = Mutant {
+    id: "m83-stale-redirect",
+    shape: Shape::KeepsStaleField,
+    targets: REPLACE,
+};
+const STALE_UNSET: Mutant = Mutant {
+    id: "m83-stale-unset",
+    shape: Shape::KeepsStaleField,
+    targets: REPLACE,
+};
+const SPLIT_FIELDS: Mutant = Mutant {
+    id: "m83-split-fields",
+    shape: Shape::SplitFieldWrites,
+    targets: &["AUDB-83/concurrent-replace"],
+};
 const SPLIT_PUT: Mutant = Mutant {
     id: "m83-split-put",
     shape: Shape::SplitReadThenWrite,
@@ -159,6 +337,12 @@ fn mode_of(m: &Mutant) -> Mode {
         "m83-list-drop-last" => Mode::ListDropsLast,
         "m83-list-drop-saml" => Mode::ListDropsSaml,
         "m83-split-put" => Mode::SplitReadThenWrite,
+        "m83-drop-scopes" => Mode::DropsAllowedScopes,
+        "m83-drop-destination" => Mode::DropsDestination,
+        "m83-rejects-replacement" => Mode::RejectsReplacement,
+        "m83-stale-redirect" => Mode::KeepsStaleRedirect,
+        "m83-stale-unset" => Mode::KeepsValuesWhenUnset,
+        "m83-split-fields" => Mode::SplitFields,
         other => unreachable!("未知の変異 ID: {other}"),
     }
 }
@@ -171,19 +355,25 @@ fn detect(m: &Mutant) -> Detection {
     ))
 }
 
-const ALL: [&Mutant; 6] = [
+const ALL: [&Mutant; 12] = [
     &DROP_MAP,
     &DROP_PLUGIN,
     &DROP_METHOD,
     &LIST_DROP_LAST,
     &LIST_DROP_SAML,
     &SPLIT_PUT,
+    &DROP_SCOPES,
+    &DROP_DESTINATION,
+    &REJECTS_REPLACEMENT,
+    &STALE_REDIRECT,
+    &STALE_UNSET,
+    &SPLIT_FIELDS,
 ];
 
 #[test]
 fn control_passes_contract_table() {
     let r = block_on(run_cases("control", control, &cases()));
-    assert_eq!((r.executed(), r.failed()), (6, 0), "{:?}", r.outcomes());
+    assert_eq!((r.executed(), r.failed()), (8, 0), "{:?}", r.outcomes());
 }
 
 #[test]
@@ -203,7 +393,9 @@ fn drop_map_is_detected() {
             failed: vec![
                 "AUDB-83/reput-idempotent",
                 "AUDB-83/concurrent-put",
-                "AUDB-83/roundtrip"
+                "AUDB-83/roundtrip",
+                "AUDB-83/replace",
+                "AUDB-83/concurrent-replace"
             ]
         }
     );
@@ -217,7 +409,9 @@ fn drop_plugin_is_detected() {
             failed: vec![
                 "AUDB-83/reput-idempotent",
                 "AUDB-83/concurrent-put",
-                "AUDB-83/roundtrip"
+                "AUDB-83/roundtrip",
+                "AUDB-83/replace",
+                "AUDB-83/concurrent-replace"
             ]
         }
     );
@@ -231,7 +425,9 @@ fn drop_method_is_detected() {
             failed: vec![
                 "AUDB-83/reput-idempotent",
                 "AUDB-83/concurrent-put",
-                "AUDB-83/roundtrip"
+                "AUDB-83/roundtrip",
+                "AUDB-83/replace",
+                "AUDB-83/concurrent-replace"
             ]
         }
     );
@@ -247,7 +443,9 @@ fn list_drop_last_is_detected() {
                 "AUDB-83/concurrent-put",
                 "AUDB-83/list-all",
                 "AUDB-83/roundtrip",
-                "AUDB-83/no-secret-form"
+                "AUDB-83/no-secret-form",
+                "AUDB-83/replace",
+                "AUDB-83/concurrent-replace"
             ]
         }
     );
@@ -263,7 +461,9 @@ fn list_drop_saml_is_detected() {
                 "AUDB-83/concurrent-put",
                 "AUDB-83/list-all",
                 "AUDB-83/roundtrip",
-                "AUDB-83/no-secret-form"
+                "AUDB-83/no-secret-form",
+                "AUDB-83/replace",
+                "AUDB-83/concurrent-replace"
             ]
         }
     );
@@ -279,15 +479,49 @@ fn split_put_is_detected() {
     );
 }
 
+/// 1 欄を落とす・置き換えを壊す形は、狙いのケースだけでなく、落ちるケースの全部を固定する。
+#[test]
+fn field_and_replacement_mutants_are_detected() {
+    let failed = |m: &Mutant| match detect(m) {
+        Detection::Detected { failed } => failed,
+        other => panic!("{}: {other:?}", m.id),
+    };
+    for m in [&DROP_SCOPES, &DROP_DESTINATION] {
+        assert_eq!(
+            failed(m),
+            // `concurrent-put` は SAML の行なので、OIDC・OAuth の欄と宛先は落ちない。
+            [
+                "AUDB-83/reput-idempotent",
+                "AUDB-83/roundtrip",
+                "AUDB-83/replace",
+                "AUDB-83/concurrent-replace"
+            ],
+            "{}",
+            m.id
+        );
+    }
+    assert_eq!(
+        failed(&REJECTS_REPLACEMENT),
+        ["AUDB-83/replace", "AUDB-83/concurrent-replace"]
+    );
+    assert_eq!(
+        failed(&STALE_REDIRECT),
+        ["AUDB-83/replace", "AUDB-83/concurrent-replace"]
+    );
+    assert_eq!(
+        failed(&STALE_UNSET),
+        ["AUDB-83/replace", "AUDB-83/concurrent-replace"]
+    );
+    assert_eq!(failed(&SPLIT_FIELDS), ["AUDB-83/concurrent-replace"]);
+}
+
 /// 分けた put は、1 本ずつ呼べば再 put でも件数が 1 のまま（自明に壊れた変異ではない）。
 #[test]
 fn split_put_is_correct_sequentially() {
     let s = store(Mode::SplitReadThenWrite);
-    let reg = ExternalRegistration::new(
-        fandhe_auth_core::external_login::ConnectionId::new("audb83-seq".to_owned()).unwrap(),
+    let reg = marker(
+        ConnectionId::new("audb83-seq".to_owned()).unwrap(),
         PluginId::new("audb83-plugin".to_owned()).unwrap(),
-        ExternalAuthMethod::Oidc,
-        BTreeMap::new(),
     );
     block_on(async {
         s.put_connection_registration(&reg).await.unwrap();
@@ -301,12 +535,14 @@ fn split_put_is_correct_sequentially() {
 fn drops_are_effective_on_the_first_put() {
     for mode in [Mode::DropsMap, Mode::DropsPluginId, Mode::DropsMethod] {
         let s = store(mode);
-        let reg = ExternalRegistration::new(
-            fandhe_auth_core::external_login::ConnectionId::new("audb83-first".to_owned()).unwrap(),
+        let reg = ExternalRegistration::from_stored(ConnectionConfig::saml(
+            ConnectionId::new("audb83-first".to_owned()).unwrap(),
             PluginId::new("audb83-plugin".to_owned()).unwrap(),
-            ExternalAuthMethod::Saml,
-            BTreeMap::from([("audb83-ctx".to_owned(), "audb83-lv".to_owned())]),
-        );
+            SamlConnectionConfig::new().with_authn_context_map(BTreeMap::from([(
+                "audb83-ctx".to_owned(),
+                "audb83-lv".to_owned(),
+            )])),
+        ));
         block_on(s.put_connection_registration(&reg)).unwrap();
         let listed = block_on(s.list_connection_registrations()).unwrap();
         assert_eq!(listed.len(), 1);
@@ -320,6 +556,6 @@ fn summary_records_external_m83() {
     for m in ALL {
         summary.push(m, detect(m));
     }
-    assert_eq!(summary.executed(), 6);
+    assert_eq!(summary.executed(), 12);
     assert_eq!(summary.undetected(), 0);
 }

@@ -176,3 +176,10 @@ AI の一次監査の 1 回目は、この記録の分が高 0・中 5・低 5�
 1 章の表の「接続の登録」の行は、crate 内から公開に変わった（`ConnectionRegistry`・`ValidConnection` と、設定と誤りの型。
 `validate_connection` は crate 内のまま）。名前の一覧は `./t743-connection-checks.md` の 6 章。ほかの行は変わらない。
 `RegisteredConnection` の `new` と公開の `ConnectionLookup` の置き換えは残る（#8201 の後の PR）。
+
+## 追記（2026-12-29・#8201 の 3 本目。上の文は記録した時点のもので、書き換えない）
+
+2 章の「変わる・消える公開の名前」のうち、保存の型 `ExternalRegistration` の置き換えを行った（`from_valid`・
+`from_stored`・読む口）。`ValidConnection` へ直接変える口は置いていない。SAML の行を保存の型で作るために
+`ConnectionConfig::saml`・`SamlConnectionConfig` を公開した（登録は拒否のまま）。`RegisteredConnection`・
+`ConnectionLookup` の撤去は残る。

@@ -9,8 +9,12 @@ use std::num::NonZeroU32;
 use std::str::{FromStr, SplitAsciiWhitespace};
 
 use fandhe_auth_core::db_contract::*;
-use fandhe_auth_core::external_login::{ConnectionId, PluginId};
-use fandhe_auth_core::plugin_registry::ExternalAuthMethod;
+use fandhe_auth_core::external_login::{
+    ClientSecretMethod, ConnectionConfig, ConnectionId, OAuthConnectionConfig,
+    OidcConnectionConfig, PluginId, SamlConnectionConfig,
+};
+use fandhe_auth_core::outbound_http::OutboundAllowlist;
+use fandhe_auth_core::plugin_registry::SubjectSource;
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_secret::SecretString;
 
@@ -562,35 +566,183 @@ pub fn get_issuance(r: &mut R) -> Option<NewIssuance> {
     Some(NewIssuance::new(id, record))
 }
 
+// 接続の設定は欄を 1 つも落とさずに運ぶ。読めない方式・値は `None` にする。
 pub fn put_registration(w: W, g: &ExternalRegistration) -> W {
-    let method = match g.method() {
-        ExternalAuthMethod::Oidc => "oidc",
-        ExternalAuthMethod::OAuth => "oauth",
-        ExternalAuthMethod::Saml => "saml",
-        _ => "uncodable",
-    };
-    let pairs: Vec<(&String, &String)> = g.authn_context_map().iter().collect();
+    let c = g.config();
     let w = w
-        .text(g.connection_id().as_str())
-        .text(g.plugin_id().as_str())
-        .word(method);
-    put_list(w, &pairs, |w, (k, v)| w.text(k).text(v))
+        .text(c.connection_id().as_str())
+        .text(c.plugin_id().as_str());
+    let w = if let Some(s) = c.oidc_config() {
+        let w = w.word("oidc");
+        let w = w.opt(s.issuer(), W::text).opt(s.client_id(), W::text);
+        let w = w
+            .opt(s.id_token_signing_alg(), W::text)
+            .opt(s.jwks_uri(), W::text)
+            .opt(s.token_endpoint(), W::text);
+        let w = put_texts(w, s.code_challenge_methods())
+            .opt(s.client_secret_method(), put_send)
+            .opt(s.authorization_endpoint(), W::text)
+            .opt(s.redirect_uri(), W::text);
+        put_texts(w, s.allowed_scopes())
+    } else if let Some(s) = c.oauth_config() {
+        let w = w.word("oauth");
+        let w = w
+            .opt(s.client_id(), W::text)
+            .opt(s.authorization_endpoint(), W::text)
+            .opt(s.token_endpoint(), W::text)
+            .opt(s.userinfo_endpoint(), W::text);
+        let w = put_texts(w, s.code_challenge_methods())
+            .opt(s.subject_source(), put_source)
+            .opt(s.client_secret_method(), put_send)
+            .opt(s.redirect_uri(), W::text)
+            .opt(s.identity_namespace(), W::text);
+        put_texts(w, s.allowed_scopes())
+    } else if let Some(s) = c.saml_config() {
+        let w = w.word("saml");
+        let w = w
+            .opt(s.idp_entity_id(), W::text)
+            .opt(s.idp_verification_key(), W::text)
+            .opt(s.signing_alg(), W::text)
+            .opt(s.sp_audience(), W::text)
+            .opt(s.acs_url(), W::text);
+        let pairs: Vec<(&String, &String)> = s.authn_context_map().iter().collect();
+        put_list(w, &pairs, |w, (k, v)| w.text(k).text(v))
+    } else {
+        w.word("uncodable")
+    };
+    w.opt(c.allowlist(), |w, list| {
+        let w = w.text(list.connection_id().as_str());
+        put_texts(w, &list.destination_urls())
+    })
+}
+
+fn put_texts(w: W, texts: &[String]) -> W {
+    put_list(w, texts, |w, t| w.text(t))
+}
+
+fn put_send(w: W, m: ClientSecretMethod) -> W {
+    w.word(match m {
+        ClientSecretMethod::ClientSecretBasic => "client_secret_basic",
+        ClientSecretMethod::ClientSecretPost => "client_secret_post",
+    })
+}
+
+fn put_source(w: W, s: SubjectSource) -> W {
+    w.word(match s {
+        SubjectSource::OidcSub => "oidc_sub",
+        SubjectSource::OauthStableId => "oauth_stable_id",
+        _ => "uncodable",
+    })
+}
+
+// 外側の `None` は読めない行、内側は未設定。
+fn get_opt<T>(r: &mut R, get: impl FnOnce(&mut R) -> Option<T>) -> Option<Option<T>> {
+    match r.word()? {
+        "none" => Some(None),
+        "some" => get(r).map(Some),
+        _ => None,
+    }
+}
+
+fn get_text(r: &mut R) -> Option<Option<String>> {
+    get_opt(r, |r| r.text())
+}
+
+fn get_texts(r: &mut R) -> Option<Vec<String>> {
+    r.list(|r| r.text())
+}
+
+fn get_send(r: &mut R) -> Option<Option<ClientSecretMethod>> {
+    get_opt(r, |r| ClientSecretMethod::from_name(r.word()?))
+}
+
+// 未設定の欄は設定しない。
+fn set<C>(config: C, value: Option<String>, with: fn(C, String) -> C) -> C {
+    match value {
+        Some(v) => with(config, v),
+        None => config,
+    }
+}
+
+enum Settings {
+    Oidc(OidcConnectionConfig),
+    OAuth(OAuthConnectionConfig),
+    Saml(SamlConnectionConfig),
+}
+
+fn get_oidc(r: &mut R) -> Option<OidcConnectionConfig> {
+    let mut c = OidcConnectionConfig::new();
+    c = set(c, get_text(r)?, |c, v| c.with_issuer(v));
+    c = set(c, get_text(r)?, |c, v| c.with_client_id(v));
+    c = set(c, get_text(r)?, |c, v| c.with_id_token_signing_alg(v));
+    c = set(c, get_text(r)?, |c, v| c.with_jwks_uri(v));
+    c = set(c, get_text(r)?, |c, v| c.with_token_endpoint(v));
+    c = c.with_code_challenge_methods(get_texts(r)?);
+    if let Some(m) = get_send(r)? {
+        c = c.with_client_secret_method(m);
+    }
+    c = set(c, get_text(r)?, |c, v| c.with_authorization_endpoint(v));
+    c = set(c, get_text(r)?, |c, v| c.with_redirect_uri(v));
+    Some(c.with_allowed_scopes(get_texts(r)?))
+}
+
+fn get_oauth(r: &mut R) -> Option<OAuthConnectionConfig> {
+    let mut c = OAuthConnectionConfig::new();
+    c = set(c, get_text(r)?, |c, v| c.with_client_id(v));
+    c = set(c, get_text(r)?, |c, v| c.with_authorization_endpoint(v));
+    c = set(c, get_text(r)?, |c, v| c.with_token_endpoint(v));
+    c = set(c, get_text(r)?, |c, v| c.with_userinfo_endpoint(v));
+    c = c.with_code_challenge_methods(get_texts(r)?);
+    let source = get_opt(r, |r| match r.word()? {
+        "oidc_sub" => Some(SubjectSource::OidcSub),
+        "oauth_stable_id" => Some(SubjectSource::OauthStableId),
+        _ => None,
+    })?;
+    if let Some(s) = source {
+        c = c.with_subject_source(s);
+    }
+    if let Some(m) = get_send(r)? {
+        c = c.with_client_secret_method(m);
+    }
+    c = set(c, get_text(r)?, |c, v| c.with_redirect_uri(v));
+    c = set(c, get_text(r)?, |c, v| c.with_identity_namespace(v));
+    Some(c.with_allowed_scopes(get_texts(r)?))
+}
+
+fn get_saml(r: &mut R) -> Option<SamlConnectionConfig> {
+    let mut c = SamlConnectionConfig::new();
+    c = set(c, get_text(r)?, |c, v| c.with_idp_entity_id(v));
+    c = set(c, get_text(r)?, |c, v| c.with_idp_verification_key(v));
+    c = set(c, get_text(r)?, |c, v| c.with_signing_alg(v));
+    c = set(c, get_text(r)?, |c, v| c.with_sp_audience(v));
+    c = set(c, get_text(r)?, |c, v| c.with_acs_url(v));
+    let map: BTreeMap<String, String> = r
+        .list(|r| Some((r.text()?, r.text()?)))?
+        .into_iter()
+        .collect();
+    Some(c.with_authn_context_map(map))
 }
 
 pub fn get_registration(r: &mut R) -> Option<ExternalRegistration> {
     let connection = ConnectionId::new(r.text()?).ok()?;
     let plugin = PluginId::new(r.text()?).ok()?;
-    let method = match r.word()? {
-        "oidc" => ExternalAuthMethod::Oidc,
-        "oauth" => ExternalAuthMethod::OAuth,
-        "saml" => ExternalAuthMethod::Saml,
+    let settings = match r.word()? {
+        "oidc" => Settings::Oidc(get_oidc(r)?),
+        "oauth" => Settings::OAuth(get_oauth(r)?),
+        "saml" => Settings::Saml(get_saml(r)?),
         _ => return None,
     };
-    let map: BTreeMap<String, String> = r
-        .list(|r| Some((r.text()?, r.text()?)))?
-        .into_iter()
-        .collect();
-    Some(ExternalRegistration::new(connection, plugin, method, map))
+    let allowlist = get_opt(r, |r| {
+        let id = ConnectionId::new(r.text()?).ok()?;
+        OutboundAllowlist::new(id, get_texts(r)?).ok()
+    })?;
+    let config = match (settings, allowlist) {
+        (Settings::Oidc(s), Some(list)) => ConnectionConfig::oidc(connection, plugin, s, list),
+        (Settings::OAuth(s), Some(list)) => ConnectionConfig::oauth(connection, plugin, s, list),
+        (Settings::Saml(s), None) => ConnectionConfig::saml(connection, plugin, s),
+        _ => return None,
+    };
+    Some(ExternalRegistration::from_stored(config))
 }
 
 pub fn get_recovery_id(r: &mut R) -> Option<RecoveryCodeId> {

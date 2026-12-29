@@ -2,7 +2,9 @@
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもなく、`tests/` の中だけに置く。
 
 use fandhe_auth_core::db_contract::{ExternalRegistration, ExternalStore, Rejection, StoreError};
-use fandhe_auth_core::external_login::{ConnectionId, PluginId};
+use fandhe_auth_core::external_login::{
+    ConnectionConfig, ConnectionId, PluginId, SamlConnectionConfig,
+};
 use fandhe_auth_core::plugin_registry::ExternalAuthMethod;
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
@@ -37,10 +39,50 @@ impl Future for YieldOnce {
     }
 }
 
+/// 登録の一部だけを差し替える（読む口と組み立て直す口だけで作る）。`map` は SAML の対応表にだけ効く。
+fn altered(
+    reg: &ExternalRegistration,
+    plugin: Option<PluginId>,
+    map: Option<BTreeMap<String, String>>,
+) -> ExternalRegistration {
+    let c = reg.config();
+    let id = c.connection_id().clone();
+    let plugin = plugin.unwrap_or_else(|| c.plugin_id().clone());
+    let list = c.allowlist().cloned();
+    ExternalRegistration::from_stored(if let Some(s) = c.oidc_config() {
+        ConnectionConfig::oidc(id, plugin, s.clone(), list.expect("allowlist"))
+    } else if let Some(s) = c.oauth_config() {
+        ConnectionConfig::oauth(id, plugin, s.clone(), list.expect("allowlist"))
+    } else {
+        let s = c.saml_config().expect("saml").clone();
+        let s = match map {
+            Some(m) => s.with_authn_context_map(m),
+            None => s,
+        };
+        ConnectionConfig::saml(id, plugin, s)
+    })
+}
+
+fn map_of(reg: &ExternalRegistration) -> BTreeMap<String, String> {
+    reg.config()
+        .saml_config()
+        .map(|s| s.authn_context_map().clone())
+        .unwrap_or_default()
+}
+
+/// 固定の目印だけの登録（中身は見ないケース用）。
+fn marker(id: ConnectionId, plugin: PluginId) -> ExternalRegistration {
+    ExternalRegistration::from_stored(ConnectionConfig::saml(
+        id,
+        plugin,
+        SamlConnectionConfig::new(),
+    ))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Correct,
-    /// 同じ ID があれば「登録済み」を返す。
+    /// 同じ ID・同じ内容があれば「登録済み」を返す（内容が違えば置き換える）。
     CorrectRejectsDup,
     /// 確かめずに足す。
     AppendsOnReput,
@@ -97,8 +139,16 @@ impl ExternalStore for Fake {
             Mode::SplitReadThenWrite => {
                 let exists = has(&self.1.lock().expect("lock"), reg.connection_id());
                 YieldOnce(false).await;
-                if !exists {
-                    self.1.lock().expect("lock").push(reg.clone());
+                let mut m = self.1.lock().expect("lock");
+                if exists {
+                    // 置き換えは 1 回で行い、壊すのは「無ければ足す」だけにする。
+                    for r in m.iter_mut() {
+                        if r.connection_id() == reg.connection_id() {
+                            r.clone_from(reg);
+                        }
+                    }
+                } else {
+                    m.push(reg.clone());
                 }
                 Ok(())
             }
@@ -120,12 +170,7 @@ impl ExternalStore for Fake {
                     if self.0 == Mode::PutClearsOtherMaps {
                         for r in m.iter_mut() {
                             if r.method() == ExternalAuthMethod::Saml {
-                                *r = ExternalRegistration::new(
-                                    r.connection_id().clone(),
-                                    r.plugin_id().clone(),
-                                    r.method(),
-                                    BTreeMap::new(),
-                                );
+                                *r = altered(r, None, Some(BTreeMap::new()));
                             }
                         }
                     }
@@ -133,21 +178,28 @@ impl ExternalStore for Fake {
                     return Ok(());
                 }
                 match self.0 {
-                    Mode::CorrectRejectsDup => {
+                    Mode::CorrectRejectsDup if m.contains(reg) => {
                         Err(StoreError::Rejected(Rejection::AlreadyRegistered))
                     }
                     Mode::RetryableOnReput => Err(StoreError::Retryable),
                     Mode::DropsMapOnReput => {
                         m.retain(|r| r.connection_id() != reg.connection_id());
-                        m.push(ExternalRegistration::new(
-                            reg.connection_id().clone(),
-                            PluginId::new("audb83-plugin").map_err(|_| StoreError::Unknown)?,
-                            reg.method(),
-                            BTreeMap::new(),
+                        m.push(altered(
+                            reg,
+                            Some(PluginId::new("audb83-plugin").map_err(|_| StoreError::Unknown)?),
+                            Some(BTreeMap::new()),
                         ));
                         Ok(())
                     }
-                    _ => Ok(()),
+                    // 正しい扱い: 同じ ID は全体を置き換える。
+                    _ => {
+                        for r in m.iter_mut() {
+                            if r.connection_id() == reg.connection_id() {
+                                r.clone_from(reg);
+                            }
+                        }
+                        Ok(())
+                    }
                 }
             }
         }
@@ -162,14 +214,7 @@ impl ExternalStore for Fake {
             Mode::EmptyListErrs if stored.is_empty() => Err(StoreError::Unknown),
             Mode::PhantomWhenEmpty if stored.is_empty() => ConnectionId::new("audb83-phantom")
                 .and_then(|id| PluginId::new("audb83-plugin").map(|p| (id, p)))
-                .map(|(id, p)| {
-                    vec![ExternalRegistration::new(
-                        id,
-                        p,
-                        ExternalAuthMethod::Oidc,
-                        BTreeMap::new(),
-                    )]
-                })
+                .map(|(id, p)| vec![marker(id, p)])
                 .map_err(|_| StoreError::Unknown),
             Mode::ListDropsOne => Ok(stored[..stored.len().saturating_sub(1)].to_vec()),
             Mode::ListDuplicatesOne => {
@@ -189,12 +234,7 @@ impl ExternalStore for Fake {
                 ConnectionId::new("audb83-phantom")
                     .and_then(|id| PluginId::new("audb83-plugin").map(|p| (id, p)))
                     .map(|(id, p)| {
-                        v.push(ExternalRegistration::new(
-                            id,
-                            p,
-                            ExternalAuthMethod::Oidc,
-                            BTreeMap::new(),
-                        ));
+                        v.push(marker(id, p));
                         v
                     })
                     .map_err(|_| StoreError::Unknown)
@@ -203,14 +243,7 @@ impl ExternalStore for Fake {
                 .iter()
                 .map(|r| {
                     PluginId::new("audb83-plugin")
-                        .map(|p| {
-                            ExternalRegistration::new(
-                                r.connection_id().clone(),
-                                p,
-                                r.method(),
-                                r.authn_context_map().clone(),
-                            )
-                        })
+                        .map(|p| altered(r, Some(p), None))
                         .map_err(|_| StoreError::Unknown)
                 })
                 .collect(),
@@ -220,16 +253,11 @@ impl ExternalStore for Fake {
                 Ok(stored
                     .iter()
                     .map(|r| {
-                        let mut map = r.authn_context_map().clone();
+                        let mut map = map_of(r);
                         if r.method() == ExternalAuthMethod::Saml {
                             map.insert("audb83-leak".to_owned(), leak.clone());
                         }
-                        ExternalRegistration::new(
-                            r.connection_id().clone(),
-                            r.plugin_id().clone(),
-                            r.method(),
-                            map,
-                        )
+                        altered(r, None, Some(map))
                     })
                     .collect())
             }
@@ -275,23 +303,28 @@ const LIST_EMPTY: &str = "AUDB-83/list-empty";
 const LIST_ALL: &str = "AUDB-83/list-all";
 const ROUNDTRIP: &str = "AUDB-83/roundtrip";
 const NO_SECRET: &str = "AUDB-83/no-secret-form";
+const REPLACE: &str = "AUDB-83/replace";
+const CONCURRENT_REPLACE: &str = "AUDB-83/concurrent-replace";
 
 #[test]
 fn correct_store_passes() {
     let r = run(Mode::Correct);
-    assert_eq!((r.executed(), r.failed()), (6, 0));
+    assert_eq!((r.executed(), r.failed()), (8, 0));
 }
 
 #[test]
 fn store_rejecting_duplicates_passes() {
     let r = run(Mode::CorrectRejectsDup);
-    assert_eq!((r.executed(), r.failed()), (6, 0));
+    assert_eq!((r.executed(), r.failed()), (8, 0));
 }
 
 #[test]
 fn store_appending_on_reput_fails_both_cases() {
     let r = run(Mode::AppendsOnReput);
-    assert_eq!(failed_ids(&r), [CONCURRENT, REPUT]);
+    assert_eq!(
+        failed_ids(&r),
+        [CONCURRENT, CONCURRENT_REPLACE, REPLACE, REPUT]
+    );
 }
 
 #[test]
@@ -318,7 +351,14 @@ fn store_failing_list_fails_all_cases() {
     assert_eq!(
         failed_ids(&r),
         [
-            CONCURRENT, LIST_ALL, LIST_EMPTY, NO_SECRET, REPUT, ROUNDTRIP
+            CONCURRENT,
+            CONCURRENT_REPLACE,
+            LIST_ALL,
+            LIST_EMPTY,
+            NO_SECRET,
+            REPLACE,
+            REPUT,
+            ROUNDTRIP
         ]
     );
 }
@@ -363,16 +403,19 @@ fn store_replacing_an_entry_with_an_unsaved_id_fails_the_list_all_case_on_ids() 
 }
 
 #[test]
-fn store_clearing_other_maps_on_put_fails_only_the_roundtrip_case() {
+fn store_clearing_other_maps_on_put_fails_the_roundtrip_and_replace_cases() {
     let r = run(Mode::PutClearsOtherMaps);
-    assert_eq!(failed_ids(&r), [ROUNDTRIP]);
+    assert_eq!(failed_ids(&r), [REPLACE, ROUNDTRIP]);
     assert!(failure_of(&r, ROUNDTRIP).contains("authn_context_map"));
 }
 
 #[test]
-fn store_resetting_the_plugin_id_on_list_fails_only_the_roundtrip_case() {
+fn store_resetting_the_plugin_id_on_list_fails_the_content_cases() {
     let r = run(Mode::ListResetsPluginId);
-    assert_eq!(failed_ids(&r), [ROUNDTRIP]);
+    assert_eq!(
+        failed_ids(&r),
+        [CONCURRENT, CONCURRENT_REPLACE, REPLACE, REPUT, ROUNDTRIP]
+    );
     assert!(failure_of(&r, ROUNDTRIP).contains("plugin_id"));
 }
 
