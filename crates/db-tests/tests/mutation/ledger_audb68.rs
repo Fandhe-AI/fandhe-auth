@@ -8,7 +8,7 @@ use super::block_on;
 use super::frame::{Detection, Mutant, MutationSummary, Shape, assess};
 use super::ledger_store::{Fake, Mode};
 use fandhe_auth_db_tests::contract::{
-    ledger_application, ledger_backed, ledger_raw_records, tombstone_ledger,
+    ledger_application, ledger_backed, ledger_effects, ledger_raw_records, tombstone_ledger,
 };
 use fandhe_auth_db_tests::runner::{Case, TableRun, run_cases};
 use std::collections::BTreeSet;
@@ -19,14 +19,16 @@ enum Table {
     Application,
     Backed,
     Effects,
+    Reapplied,
     Raw,
 }
 
-const TABLES: [Table; 5] = [
+const TABLES: [Table; 6] = [
     Table::Tombstone,
     Table::Application,
     Table::Backed,
     Table::Effects,
+    Table::Reapplied,
     Table::Raw,
 ];
 
@@ -37,6 +39,7 @@ impl Table {
             Self::Application => ledger_application::cases(),
             Self::Backed => ledger_backed::cases(),
             Self::Effects => ledger_backed::effects::effect_cases(),
+            Self::Reapplied => ledger_effects::cases(),
             Self::Raw => ledger_raw_records::cases(),
         }
     }
@@ -133,6 +136,15 @@ const SETTLE_REAPPLY: &str = "AUDB-70/settle-races-reapply";
 const SETTLE_MARK: &str = "AUDB-70/settle-races-mark";
 const SETTLING_KEEPS: &str = "AUDB-70/settling-keeps-confirmed";
 
+const FX_KINDS: &str = "AUDB-68/reapply-applies-each-kind";
+const FX_LATEST: &str = "ORST-5/reapply-follows-latest-state";
+const FX_AGAIN: &str = "AUDB-68/reapply-again-keeps-state";
+const FX_RACE: &str = "AUDB-68/concurrent-reapply-keeps-state";
+const FX_LATE: &str = "ORST-5/older-record-arriving-late";
+const FX_SKIP: &str = "ORST-13/skipped-record-keeps-state";
+
+const CHANGED: &str = "the state or a time changed";
+
 const RECORDS: &str = "records =";
 const DROPPED: &str = "listed 0, not exactly once";
 const DIFFERS: &str = "differs";
@@ -161,7 +173,7 @@ const NO_RECOVERY_NOTICE: &str = "the recovery recorded no notice";
 const CODES_LEFT: &str = "the recovery codes are not replaced by the new set";
 const OTHER_CHANGED: &str = "another principal was changed";
 
-const ROWS: [Row; 67] = [
+const ROWS: [Row; 96] = [
     row(
         Part::A,
         Table::Tombstone,
@@ -982,11 +994,410 @@ const ROWS: [Row; 67] = [
         ),
         &[(RECOVERY_INTERRUPTED, STATE_CHANGED)],
     ),
+    row(
+        Part::C,
+        Table::Reapplied,
+        Mode::EffectsDropPrincipal,
+        (
+            "audb68-effects-drop-principal",
+            Shape::SkipsOperationEffect,
+            &[FX_KINDS, FX_LATEST],
+        ),
+        &[
+            (FX_KINDS, "wrong principals 1, credentials 0, keys 0;"),
+            (FX_LATEST, "wrong principals 74, credentials 0, keys 0;"),
+            (FX_AGAIN, "wrong principals 8, credentials 0, keys 0;"),
+            (FX_RACE, "wrong principals 8, credentials 0, keys 0;"),
+            (FX_LATE, "wrong principals 1, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 1, credentials 0, keys 0;"),
+        ],
+    ),
+    row(
+        Part::C,
+        Table::Reapplied,
+        Mode::EffectsDropCredential,
+        (
+            "audb68-effects-drop-credential",
+            Shape::SkipsOperationEffect,
+            &[FX_KINDS],
+        ),
+        &[
+            (FX_KINDS, "wrong principals 0, credentials 1, keys 0;"),
+            (FX_AGAIN, "wrong principals 0, credentials 6, keys 0;"),
+            (FX_RACE, "wrong principals 0, credentials 6, keys 0;"),
+            (FX_SKIP, "wrong principals 0, credentials 1, keys 0;"),
+        ],
+    ),
+    row(
+        Part::C,
+        Table::Reapplied,
+        Mode::EffectsDropKey,
+        (
+            "audb68-effects-drop-key",
+            Shape::SkipsOperationEffect,
+            &[FX_KINDS],
+        ),
+        &[
+            (FX_KINDS, "wrong principals 0, credentials 0, keys 1;"),
+            (FX_AGAIN, "wrong principals 0, credentials 0, keys 3;"),
+            (FX_RACE, "wrong principals 0, credentials 0, keys 3;"),
+            (FX_SKIP, "wrong principals 0, credentials 0, keys 1;"),
+        ],
+    ),
+    row(
+        Part::C,
+        Table::Reapplied,
+        Mode::EffectsNoApiKeys,
+        (
+            "audb68-effects-no-api-keys",
+            Shape::SkipsOperationEffect,
+            &[FX_KINDS],
+        ),
+        &[
+            (FX_KINDS, "wrong principals 1, credentials 0, keys 0;"),
+            (FX_LATEST, "wrong principals 50, credentials 0, keys 0;"),
+            (FX_AGAIN, "wrong principals 6, credentials 0, keys 0;"),
+            (FX_RACE, "wrong principals 6, credentials 0, keys 0;"),
+            (FX_LATE, "wrong principals 1, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 1, credentials 0, keys 0;"),
+        ],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsApiKeysFollowLatest,
+        (
+            "audb68-effects-api-keys-follow-latest",
+            Shape::RevertsStoppedState,
+            &[FX_LATEST],
+        ),
+        &[
+            (FX_LATEST, "wrong principals 15, credentials 0, keys 0;"),
+            (FX_AGAIN, "wrong principals 4, credentials 0, keys 0;"),
+            (FX_RACE, "wrong principals 4, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 1, credentials 0, keys 0;"),
+        ],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsRewritesStateOnRepeat,
+        (
+            "audb68-effects-rewrites-state",
+            Shape::RevertsStoppedState,
+            &[FX_AGAIN],
+        ),
+        &[
+            (FX_AGAIN, CHANGED),
+            (FX_RACE, "wrong principals 3, credentials 0, keys 0;"),
+        ],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsStaleStateWrite,
+        (
+            "audb68-effects-stale-state-write",
+            Shape::SplitReadThenWrite,
+            &[FX_RACE],
+        ),
+        &[(FX_RACE, "wrong principals 3, credentials 0, keys 0;")],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsReactivatesDeleted,
+        (
+            "audb68-effects-reactivates-deleted",
+            Shape::RevertsStoppedState,
+            &[FX_LATEST],
+        ),
+        &[
+            (FX_LATEST, "wrong principals 18, credentials 0, keys 0;"),
+            (FX_AGAIN, "wrong principals 2, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 2, credentials 0, keys 0;"),
+        ],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsOlderStopWins,
+        (
+            "audb68-effects-older-stop-wins",
+            Shape::RevertsStoppedState,
+            &[FX_LATE],
+        ),
+        &[(FX_LATE, "wrong principals 1, credentials 0, keys 0;")],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsRewritesCredentialTime,
+        (
+            "audb68-effects-rewrites-credential-time",
+            Shape::RewritesEffectTime,
+            &[FX_AGAIN],
+        ),
+        &[(FX_AGAIN, CHANGED), (FX_RACE, CHANGED)],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsRewritesKeyTime,
+        (
+            "audb68-effects-rewrites-key-time",
+            Shape::RewritesEffectTime,
+            &[FX_AGAIN],
+        ),
+        &[(FX_AGAIN, CHANGED), (FX_RACE, CHANGED)],
+    ),
+    row(
+        Part::E,
+        Table::Reapplied,
+        Mode::EffectsAppliesSkippedPrincipal,
+        (
+            "audb68-effects-applies-skipped-principal",
+            Shape::AppliesSkippedRecord,
+            &[FX_SKIP],
+        ),
+        &[(FX_SKIP, CHANGED)],
+    ),
+    row(
+        Part::E,
+        Table::Reapplied,
+        Mode::EffectsAppliesSkippedCredential,
+        (
+            "audb68-effects-applies-skipped-credential",
+            Shape::AppliesSkippedRecord,
+            &[FX_SKIP],
+        ),
+        &[(FX_SKIP, CHANGED)],
+    ),
+    row(
+        Part::E,
+        Table::Reapplied,
+        Mode::EffectsAppliesSkippedKey,
+        (
+            "audb68-effects-applies-skipped-key",
+            Shape::AppliesSkippedRecord,
+            &[FX_SKIP],
+        ),
+        &[(FX_SKIP, CHANGED)],
+    ),
+    row(
+        Part::C,
+        Table::Reapplied,
+        Mode::EffectsChangesUnrecorded,
+        (
+            "audb68-effects-changes-unrecorded",
+            Shape::ChangesUnrecordedTarget,
+            &[FX_KINDS],
+        ),
+        &[
+            (FX_KINDS, "wrong principals 0, credentials 2, keys 0;"),
+            (FX_LATEST, "wrong principals 19, credentials 0, keys 0;"),
+            (FX_AGAIN, "wrong principals 5, credentials 1, keys 1;"),
+            (FX_RACE, "wrong principals 5, credentials 1, keys 1;"),
+            (FX_SKIP, "wrong principals 0, credentials 1, keys 0;"),
+        ],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsApiKeysOverwrite,
+        (
+            "audb68-effects-api-keys-overwrite",
+            Shape::RevertsStoppedState,
+            &[FX_AGAIN],
+        ),
+        &[
+            (FX_AGAIN, CHANGED),
+            (FX_RACE, "wrong principals 2, credentials 0, keys 0;"),
+            (FX_LATE, "wrong principals 1, credentials 0, keys 0;"),
+        ],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsStateWriteClearsContact,
+        (
+            "audb68-effects-state-write-clears-contact",
+            Shape::RewritesWholeRow,
+            &[FX_AGAIN],
+        ),
+        &[
+            (FX_LATEST, "wrong principals 4, credentials 0, keys 0;"),
+            (FX_AGAIN, "wrong principals 1, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 2, credentials 0, keys 0;"),
+        ],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsStopsDeleted,
+        (
+            "audb68-effects-stops-deleted",
+            Shape::RevertsStoppedState,
+            &[FX_AGAIN],
+        ),
+        &[
+            (FX_LATEST, "wrong principals 10, credentials 0, keys 0;"),
+            (FX_AGAIN, "wrong principals 1, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 1, credentials 0, keys 0;"),
+        ],
+    ),
+    row(
+        Part::C,
+        Table::Reapplied,
+        Mode::EffectsFirstPerKind,
+        (
+            "audb68-effects-first-per-kind",
+            Shape::OmitsRecordSilently,
+            &[FX_AGAIN],
+        ),
+        &[
+            (FX_AGAIN, "wrong principals 0, credentials 4, keys 2;"),
+            (FX_RACE, "wrong principals 0, credentials 4, keys 2;"),
+            (FX_SKIP, "wrong principals 0, credentials 2, keys 0;"),
+        ],
+    ),
+    row(
+        Part::C,
+        Table::Reapplied,
+        Mode::EffectsLastPerKind,
+        (
+            "audb68-effects-last-per-kind",
+            Shape::OmitsRecordSilently,
+            &[FX_AGAIN],
+        ),
+        &[
+            (FX_AGAIN, "wrong principals 0, credentials 4, keys 2;"),
+            (FX_RACE, "wrong principals 0, credentials 2, keys 1;"),
+            (FX_SKIP, "wrong principals 0, credentials 4, keys 1;"),
+        ],
+    ),
+    row(
+        Part::E,
+        Table::Reapplied,
+        Mode::EffectsPicksLatestBeforeActor,
+        (
+            "audb68-effects-picks-latest-before-actor",
+            Shape::SkipsOperationEffect,
+            &[FX_SKIP],
+        ),
+        &[(FX_SKIP, "wrong principals 2, credentials 0, keys 0;")],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsContactWriteReactivates,
+        (
+            "audb68-effects-contact-write-reactivates",
+            Shape::RewritesWholeRow,
+            &[FX_LATEST],
+        ),
+        &[
+            (FX_LATEST, "wrong principals 15, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 2, credentials 0, keys 0;"),
+        ],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsApiKeysWriteReactivates,
+        (
+            "audb68-effects-api-keys-write-reactivates",
+            Shape::RewritesWholeRow,
+            &[FX_LATEST],
+        ),
+        &[
+            (FX_LATEST, "wrong principals 15, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 2, credentials 0, keys 0;"),
+        ],
+    ),
+    row(
+        Part::C,
+        Table::Reapplied,
+        Mode::EffectsOneApiKeysRevocation,
+        (
+            "audb68-effects-one-api-keys-revocation",
+            Shape::OmitsRecordSilently,
+            &[FX_LATEST],
+        ),
+        &[
+            (FX_LATEST, "wrong principals 11, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 4, credentials 0, keys 0;"),
+        ],
+    ),
+    row(
+        Part::E,
+        Table::Reapplied,
+        Mode::EffectsPicksLatestDestructive,
+        (
+            "audb68-effects-picks-latest-destructive",
+            Shape::SkipsOperationEffect,
+            &[FX_SKIP],
+        ),
+        &[(FX_SKIP, "wrong principals 4, credentials 4, keys 1;")],
+    ),
+    row(
+        Part::E,
+        Table::Reapplied,
+        Mode::EffectsDropsBehindSkipped,
+        (
+            "audb68-effects-drops-behind-skipped",
+            Shape::SkipsOperationEffect,
+            &[FX_SKIP],
+        ),
+        &[(FX_SKIP, "wrong principals 20, credentials 4, keys 1;")],
+    ),
+    row(
+        Part::C,
+        Table::Reapplied,
+        Mode::EffectsTwoPerKind,
+        (
+            "audb68-effects-two-per-kind",
+            Shape::OmitsRecordSilently,
+            &[FX_AGAIN],
+        ),
+        &[
+            (FX_AGAIN, "wrong principals 0, credentials 2, keys 1;"),
+            (FX_RACE, "wrong principals 0, credentials 2, keys 1;"),
+        ],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsDeletedApiKeysGoBack,
+        (
+            "audb68-effects-deleted-api-keys-go-back",
+            Shape::RevertsStoppedState,
+            &[FX_LATEST],
+        ),
+        &[
+            (FX_LATEST, "wrong principals 9, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 1, credentials 0, keys 0;"),
+        ],
+    ),
+    row(
+        Part::E,
+        Table::Reapplied,
+        Mode::EffectsPicksLatestConnection,
+        (
+            "audb68-effects-picks-latest-connection",
+            Shape::SkipsOperationEffect,
+            &[FX_SKIP],
+        ),
+        &[(
+            FX_SKIP,
+            "the connection list does not follow ConnectionDisable beside skipped ConnectionDisable",
+        )],
+    ),
 ];
 
 #[test]
 fn ledger_control_passes_the_tables_and_is_undetected_as_a_mutant() {
-    for (table, count) in TABLES.into_iter().zip([5, 21, 12, 5, 3]) {
+    for (table, count) in TABLES.into_iter().zip([5, 21, 12, 5, 6, 3]) {
         let control = table.run("control", Mode::Correct);
         assert_eq!(
             (control.executed(), control.failed()),
@@ -1042,7 +1453,11 @@ fn every_audb68_case_and_part_has_a_ledger_mutant() {
         .into_iter()
         .flat_map(Table::cases)
         .map(|case| case.id)
-        .filter(|id| id.starts_with("AUDB-68/") || id.starts_with("ORST-13/"))
+        .filter(|id| {
+            ["AUDB-68/", "ORST-5/", "ORST-13/"]
+                .iter()
+                .any(|p| id.starts_with(p))
+        })
         // 拒否は core の型が行い、保存先を壊しても拒否の判定は落ちないので、狙いを求めない。
         .filter(|id| *id != REFUSED_ACTOR)
         .filter(|id| !targeted.contains(id))

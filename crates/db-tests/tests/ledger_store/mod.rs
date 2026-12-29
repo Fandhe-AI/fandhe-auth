@@ -3,6 +3,9 @@
 //! `ledger_fake` と変異の枠（`mutation`）が共有する。メモリ実装（TASK-716）でも DB の実装でもなく、
 //! `tests/` の中だけに置く。
 
+pub(crate) mod effects;
+pub(crate) mod invitations;
+
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice, LedgerActor,
     LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerGaps, LedgerReapplyBatch,
@@ -305,6 +308,66 @@ pub(crate) enum Mode {
     InterruptedRecoveryLeavesNotice,
     /// 途中で失敗した復旧の完了が、変更の記録だけを残す。
     InterruptedRecoveryLeavesRecord,
+    /// 番号と接続だけを進め、本人の効果を落とす。
+    EffectsDropPrincipal,
+    /// 同じく、資格情報の効果を落とす。
+    EffectsDropCredential,
+    /// 同じく、鍵の効果を落とす。
+    EffectsDropKey,
+    /// 停止・削除が API Key の失効を残さない。
+    EffectsNoApiKeys,
+    /// 再開が API Key の失効を消す。
+    EffectsApiKeysFollowLatest,
+    /// 適用済みの停止・再開を書き直す。
+    EffectsRewritesStateOnRepeat,
+    /// 同時の呼び出しが先に適用した停止・再開を、番号を比べずに書く。
+    EffectsStaleStateWrite,
+    /// 削除の後の再開で戻る。
+    EffectsReactivatesDeleted,
+    /// 後から届いた古い停止で戻る。
+    EffectsOlderStopWins,
+    /// 失効の時刻を適用のたびに書き直す。
+    EffectsRewritesCredentialTime,
+    /// 退役の時刻を適用のたびに書き直す。
+    EffectsRewritesKeyTime,
+    /// 飛ばしたと報告しながら本人へ適用する。
+    EffectsAppliesSkippedPrincipal,
+    /// 同じく、資格情報へ適用する。
+    EffectsAppliesSkippedCredential,
+    /// 同じく、鍵へ適用する。
+    EffectsAppliesSkippedKey,
+    /// 記録の無い対象まで変える。
+    EffectsChangesUnrecorded,
+    /// API Key の失効の番号を、最大を取らずに上書きする。
+    EffectsApiKeysOverwrite,
+    /// 停止・再開の書き込みが連絡先の再確認の印を消す。
+    EffectsStateWriteClearsContact,
+    /// 削除の後の停止で停止中に変える。
+    EffectsStopsDeleted,
+    /// 1 回の並びで、資格情報・鍵の記録を種類ごとに最初の 1 件だけ書く。
+    EffectsFirstPerKind,
+    /// 同じく、最後の 1 件だけ書く。
+    EffectsLastPerKind,
+    /// 番号が最大の停止・再開を選んでから actor を見て飛ばし、手前の停止を落とす。
+    EffectsPicksLatestBeforeActor,
+    /// 連絡先の変更の書き込みが行全体を上書きし、停止・削除を有効に戻す。
+    EffectsContactWriteReactivates,
+    /// API Key のまとめての失効の書き込みが、同じく停止・削除を有効に戻す。
+    EffectsApiKeysWriteReactivates,
+    /// 1 回の並びで、API Key のまとめての失効を最初の 1 件だけ書く。
+    EffectsOneApiKeysRevocation,
+    /// passkey・鍵・削除だけ、対象の番号が最大の記録を選んでから actor を見て、手前を落とす。
+    EffectsPicksLatestDestructive,
+    /// 飛ばした記録より後ろの記録を、効果を書かずに済みにする。
+    EffectsDropsBehindSkipped,
+    /// 1 回の並びで、資格情報・鍵の記録を種類ごとに 2 つの対象までしか書かない。
+    EffectsTwoPerKind,
+    /// 削除を終端として、後の API Key のまとめての失効を無視する（正しい形の対照）。
+    EffectsIgnoresRevocationAfterDeletion,
+    /// 削除の後の API Key のまとめての失効で、失効の番号を消す。
+    EffectsDeletedApiKeysGoBack,
+    /// 接続で、番号が最大の記録を選んでから actor を見る。
+    EffectsPicksLatestConnection,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -335,6 +398,8 @@ pub(crate) struct State {
     /// 途中の失敗の注入が呼ばれた位置（削除, 復旧の完了）。
     pub(crate) removal_points: BTreeSet<String>,
     pub(crate) recovery_points: BTreeSet<String>,
+    /// 台帳の再適用が残す状態（`effects`）。
+    effects: effects::Effects,
 }
 
 impl State {
@@ -989,6 +1054,7 @@ impl LedgerApplicationStore for Fake {
                 if !(self.0 == Mode::HidesSkippedAutomatic && record.actor().is_some()) {
                     skipped.push(record.seq());
                 }
+                effects::apply_skipped(&mut state, self.0, record);
                 if self.0 == Mode::AppliesSkippedDisable
                     && record.kind() == LedgerEntryKind::ConnectionDisable
                     && let LedgerTarget::Connection(id) = record.target()
@@ -1010,6 +1076,15 @@ impl LedgerApplicationStore for Fake {
             if !halted {
                 state.applied = state.applied.max(seq);
             }
+            effects::apply(
+                &mut state,
+                self.0,
+                batch.records(),
+                record,
+                fresh,
+                halted,
+                &read_done,
+            );
             if self.0 == Mode::ReapplyReadsBeforeWriting && !fresh {
                 if let LedgerTarget::Connection(id) = record.target() {
                     listed.insert((id.as_str().to_owned(), 0), false);
@@ -1027,6 +1102,14 @@ impl LedgerApplicationStore for Fake {
             let LedgerTarget::Connection(id) = record.target() else {
                 continue;
             };
+            if self.0 == Mode::EffectsPicksLatestConnection
+                && batch
+                    .records()
+                    .iter()
+                    .any(|r| r.seq() > record.seq() && r.target() == record.target())
+            {
+                continue;
+            }
             let mut key = id.as_str().to_owned();
             if self.0 == Mode::TruncatesId {
                 key.truncate(64);

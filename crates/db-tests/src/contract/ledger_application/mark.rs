@@ -2,7 +2,7 @@
 //!
 //! - どのケースも、残りを再適用して番号を台帳の末尾にそろえてから始める。
 //! - 印の操作は欠番を越えないので、印の番号が直後の番号でなければ番号は変わらないことを期待する。
-//! - 本人・資格情報の状態は trait から読めないので、番号と接続の一覧だけで確かめる。
+//! - 番号と接続の一覧だけで確かめる（本人・資格情報の状態は [`crate::contract::ledger_effects`] が見る）。
 
 use super::{
     RETRIES, applied, connection, expect_applied, expect_lists, reapply, reapply_batch, rest_batch,
