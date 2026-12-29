@@ -217,3 +217,5 @@ PostgreSQL の参照実装を一時的に壊して流した結果（手元の Do
 残りの追跡先: refresh の系列の失効は #8243、済んだ番号でのやり直しは #7896、削除・復旧の同時実行は #1563。
 
 追記（#8189）: 2026-12-29、`4236392a9` に #8189 の変更を加えた作業ツリーで `cargo test -p fandhe-auth-db-tests --locked` を流し、失敗 0（終了コード 0）。上の PostgreSQL の表と、`cargo test -p fandhe-auth-adapter-pg --locked --test ledger_contract_pg --test ledger_application_pg --test invitation_contract_pg -- --ignored --test-threads=2`（壊す前の形。1 件・26 件・15 件）も手元の Docker で流した。
+
+追記（#8189。上の文は記録した時点のもの）: `main`（`380279fd3`。#8176 の表を含む）を取り込んだ後、`make lint`・`make test`・`make check` と、`ledger_contract_pg`・`ledger_application_pg`・`invitation_contract_pg`・`ledger_backed_ops_pg`（`-- --ignored`）を流して失敗 0。変異の登録は 82 件。
