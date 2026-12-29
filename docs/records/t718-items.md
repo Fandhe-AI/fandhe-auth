@@ -119,6 +119,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `issuance` | 2 | 9 | `MemoryStore` | |
 | `ledger_application` | 1 | 3 | `ledger_fake` の偽の実装 | |
 | `ledger_backed` | 1 | 8 | `ledger_fake` の偽の実装・PostgreSQL 参照実装 | |
+| `ledger_raw_records` | 1 | 3 | `ledger_fake` の偽の実装・PostgreSQL 参照実装 | |
 | `pairwise_id` | 3 | 5 | `pairwise_id_fake` の偽の実装 | |
 | `pending_authz` | 1 | 5 | `MemoryStore` | |
 | `principal` | 2 | 16 | `principal_profile_fake` の偽の実装・`MemoryStore`・第三者役 | |
