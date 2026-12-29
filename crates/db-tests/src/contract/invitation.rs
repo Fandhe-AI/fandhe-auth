@@ -6,11 +6,14 @@
 //! 連絡先つきの招待の同時消費（64 本 × 100 回）は `AUDB-53/concurrent`（TASK-620 4/4）が見る。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-14` の確定にも数えない（ACPT-7）。
 //! 登録の再送の照合は [`replay::replay_cases`]、照会は [`lookup::lookup_cases`]。
+//! 発行した本人の失格は [`issuer::issuer_cases`]、取り消しと一覧は [`revoke::revoke_cases`]。
 
 pub mod lookup;
 pub mod replay;
 
 pub mod issue;
+pub mod issuer;
+pub mod revoke;
 
 use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
@@ -82,6 +85,8 @@ const POINTS_ALL: [(RedeemInjection, u8); 7] = [
 ];
 
 /// 試験の準備専用の招待の保存（仮称）。招待の発行の契約の操作ではない。既定の実装は置かない（HOST-23）。
+///
+/// 義務: 発行した本人は、実装が有効な管理者を用意して招待に結び付ける（無いと消費できない）。
 pub trait InvitationSeed: Send + Sync {
     /// 未消費の招待を 1 件保存する。
     fn seed_invitation(
@@ -92,6 +97,8 @@ pub trait InvitationSeed: Send + Sync {
 }
 
 /// 試験の準備専用の連絡先つきの招待の保存（仮称）。招待の発行の契約の操作ではない。既定の実装は置かない（HOST-23）。
+///
+/// 義務: 発行した本人は、実装が有効な管理者を用意して招待に結び付ける（無いと消費できない）。
 pub trait InvitationContactSeed: Send + Sync {
     /// 連絡先が結び付いた未消費の招待を 1 件保存する。
     /// 同じ連絡先か、大文字小文字だけ違う連絡先の未消費の招待を複数置ける必要がある（消費の競合を見るため。発行の操作の扱いとは別）。

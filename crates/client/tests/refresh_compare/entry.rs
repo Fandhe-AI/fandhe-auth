@@ -27,7 +27,6 @@ mod logout;
 mod relogin;
 mod revocation;
 mod sharing;
-mod store_contract;
 mod two_instances;
 mod unbundled;
 

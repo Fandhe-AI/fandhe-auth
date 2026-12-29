@@ -88,3 +88,7 @@
 判定者:
 判定日:
 結果:
+
+## 追記（2026-12-28。#8151）
+
+`entry/store_contract*` は `crates/db-tests/src/contract/session_token_store/` へ移した。上の件数と対応は移す前の記録で、書き換えない。移した後の試験は `cargo test -p fandhe-auth-db-tests --locked`（模擬〔モック〕）。

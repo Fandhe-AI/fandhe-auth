@@ -463,7 +463,11 @@ fn blocked_database_is_rejected_and_the_host_recovers_after_release() {
     }
 
     handle
-        .with(|h| rt.block_on(h.store().close()))
+        .with(|h| {
+            // 進行中は自分の流れだけ（`PgHostStores::close` の前提）。
+            assert_eq!(h.in_flight(), 1);
+            rt.block_on(h.store().close());
+        })
         .expect("close");
     rt.block_on(direct.close());
     running.stop().expect("stops");

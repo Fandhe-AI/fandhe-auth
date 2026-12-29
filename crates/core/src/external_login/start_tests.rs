@@ -13,16 +13,15 @@ use super::connection_secrets::{BeginSecretsVerified, require_secrets_for_begin}
 use super::connection_secrets_tests::{A, CountingStore, poll_once, shared_fake};
 use super::connection_status_tests::{bind, conn};
 use super::flow_store::{FlowStateStore, FlowStoreError, StateKeyPort, consume_flow_state};
-use super::flow_store_tests::{Broken, EXP, FailingKeys, KeyMap, One, presented, run};
+use super::flow_store_tests::{Broken, EXP, FailingKeys, KeyMap, presented, run};
 use super::nonce_tests::MapNoncePort;
 use super::pkce_tests::{MapCipher, NullDigest};
 use super::secrecy_scan::error_surface;
-use super::start::{StartPorts, start_external_login};
+use super::source_scan_tests::{calls_by_file, external_login_sources};
+use super::start::{StartPorts, StartedExternalLogin, start_external_login};
+use super::start_url_tests::{UrlPlugin, active_status, registry};
 use super::state_tests::Seq;
-use super::{
-    BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, ConnectionId,
-    ConnectionLookup, FlowId, FlowPurpose, RegisteredConnection,
-};
+use super::{BeginError, BeginPorts, BeginRejectReason, BeginRequest, FlowId, FlowPurpose};
 use crate::dpop::thumbprint::Sha256Port;
 use crate::secret_provider::fake::{FakeSecretProvider, Injected};
 
@@ -44,15 +43,19 @@ fn ports<'a>(
     }
 }
 
-fn start<'a, S: FlowStateStore>(
+type Ports<'a, S> = StartPorts<'a, FakeSecretProvider, S, UrlPlugin>;
+
+fn start<S: FlowStateStore>(
     connection: &str,
     purpose: FlowPurpose,
-    ports: StartPorts<'a, FakeSecretProvider, S>,
-) -> impl Future<Output = Result<BeginOutcome, BeginError>> + Send + use<'a, S> {
+    ports: Ports<'_, S>,
+) -> impl Future<Output = Result<StartedExternalLogin, BeginError>> + Send {
+    // future が登録簿を借り続けるので、試験の間は残す。
+    let connections = Box::leak(Box::new(registry(&[A])));
     let req = BeginRequest::new(conn(connection), purpose, bind("b-1"));
     start_external_login(
         &req,
-        &One,
+        connections,
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(EXP),
@@ -75,6 +78,8 @@ fn plg3_start_stores_once_after_asking_the_pinned_connection() {
         FlowPurpose::Login,
         StartPorts {
             begin: ports(&seq, &port, &cipher, &nonce),
+            status: &active_status(),
+            plugin: &UrlPlugin::honest(),
             secrets: &secrets,
             keys: &keys,
             store: &store,
@@ -83,7 +88,8 @@ fn plg3_start_stores_once_after_asking_the_pinned_connection() {
     .unwrap();
     assert_eq!(store.puts.load(Ordering::SeqCst), 1);
     assert_eq!(secrets.requests(), [conn(A)]);
-    let flow = run(consume_flow_state(&presented(&out), EXP - 1, &keys, &store)).unwrap();
+    let presented = presented(out.outcome());
+    let flow = run(consume_flow_state(&presented, EXP - 1, &keys, &store)).unwrap();
     assert_eq!(flow.connection_id().as_str(), A);
 }
 
@@ -111,6 +117,8 @@ fn host5_rejected_pin_asks_no_secret_and_stores_nothing() {
             purpose,
             StartPorts {
                 begin: ports(&seq, &port, &cipher, &nonce),
+                status: &active_status(),
+                plugin: &UrlPlugin::honest(),
                 secrets: &secrets,
                 keys: &keys,
                 store: &store,
@@ -134,11 +142,14 @@ fn host5_no_response_keeps_start_pending_and_stores_nothing() {
     );
     let (secrets, keys, store) = (shared_fake(), KeyMap::default(), CountingStore::default());
     secrets.set_outcome(&conn(A), Injected::NoResponse);
+    let (status, plugin) = (active_status(), UrlPlugin::honest());
     let mut pending = std::pin::pin!(start(
         A,
         FlowPurpose::Login,
         StartPorts {
             begin: ports(&seq, &port, &cipher, &nonce),
+            status: &status,
+            plugin: &plugin,
             secrets: &secrets,
             keys: &keys,
             store: &store,
@@ -163,6 +174,8 @@ fn rejected_after_secrets<S: FlowStateStore>(keys: &dyn StateKeyPort, store: &S)
         FlowPurpose::Login,
         StartPorts {
             begin: ports(&seq, &port, &cipher, &nonce),
+            status: &active_status(),
+            plugin: &UrlPlugin::honest(),
             secrets: &secrets,
             keys,
             store,
@@ -188,6 +201,8 @@ fn thrt25_store_failures_look_like_other_rejections() {
         FlowPurpose::Login,
         StartPorts {
             begin: ports(&seq, &port, &cipher, &nonce),
+            status: &active_status(),
+            plugin: &UrlPlugin::honest(),
             secrets: &secrets,
             keys: &keys,
             store: &store,
@@ -203,6 +218,8 @@ fn thrt25_store_failures_look_like_other_rejections() {
         FlowPurpose::Login,
         StartPorts {
             begin: ports(&seq, &port, &cipher, &nonce),
+            status: &active_status(),
+            plugin: &UrlPlugin::honest(),
             secrets: &secrets,
             keys: &keys,
             store: &store,
@@ -232,15 +249,6 @@ impl Sha256Port for NotSyncSha {
     }
 }
 
-/// `Sync` でない登録簿。
-struct NotSyncLookup(PhantomData<Cell<()>>);
-
-impl ConnectionLookup for NotSyncLookup {
-    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
-        One.lookup(id)
-    }
-}
-
 // HOST-25: 固定の段だけが使う口が `Sync` でなくても、返る future は `Send`。
 #[test]
 fn host25_start_future_is_send_with_non_sync_pin_ports() {
@@ -253,9 +261,11 @@ fn host25_start_future_is_send_with_non_sync_pin_ports() {
     let (secrets, keys, store) = (shared_fake(), KeyMap::default(), CountingStore::default());
     let sha = NotSyncSha(PhantomData);
     let req = BeginRequest::new(conn(A), FlowPurpose::Login, bind("b-1"));
+    let connections = registry(&[A]);
+    let (status, plugin) = (active_status(), UrlPlugin::honest());
     let future = start_external_login(
         &req,
-        &NotSyncLookup(PhantomData),
+        &connections,
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(EXP),
@@ -264,6 +274,8 @@ fn host25_start_future_is_send_with_non_sync_pin_ports() {
                 digest: &sha,
                 ..ports(&seq, &port, &cipher, &nonce)
             },
+            status: &status,
+            plugin: &plugin,
             secrets: &secrets,
             keys: &keys,
             store: &store,
@@ -303,55 +315,21 @@ fn secr11_begin_proof_debug_is_fixed() {
 const PUT_CALLS: [&str; 2] = [".put(", "::put("];
 const STORE_CALL: [&str; 1] = ["store_flow_state("];
 
-/// `(相対パス, 本文)` ごとの、注記でない行に `needles` が現れる件数。0 件のファイルは除く。
-fn calls_by_file<'a>(sources: &'a [(String, String)], needles: &[&str]) -> Vec<(&'a str, usize)> {
-    sources
-        .iter()
-        .map(|(name, src)| {
-            let count = src
-                .lines()
-                .filter(|l| !l.trim_start().starts_with("//"))
-                .map(|l| needles.iter().map(|n| l.matches(n).count()).sum::<usize>())
-                .sum();
-            (name.as_str(), count)
-        })
-        .filter(|(_, count)| *count > 0)
-        .collect()
-}
-
-/// `external_login` の本番のファイル。試験専用のファイルは除く。
-fn production_sources() -> Vec<(String, String)> {
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let read = |p: std::path::PathBuf| std::fs::read_to_string(p).expect("readable source");
-    let mut out = vec![(
-        "external_login.rs".to_string(),
-        read(src.join("external_login.rs")),
-    )];
-    for entry in std::fs::read_dir(src.join("external_login")).expect("readable source dir") {
-        let path = entry.expect("dir entry").path();
-        assert!(path.is_file(), "scan does not descend into directories");
-        let name = path.file_name().and_then(|n| n.to_str()).expect("name");
-        if !name.ends_with("_tests.rs")
-            && name != "memory_flow_store.rs"
-            && name != "secrecy_scan.rs"
-        {
-            out.push((name.to_string(), read(path.clone())));
-        }
-    }
-    out.sort();
-    out
-}
-
 // HOST-5: 型で縛れない `put` の直接の呼び出しが本番に増えていないことを、ファイルごとの件数で固定する。
 // `store_flow_state(` の `flow_store.rs` の 1 件は定義の行。
 // 限界: 字句の走査で、別名の取り込み・マクロ・関数の値渡しを経た呼び出しは見ない。
 #[test]
 fn host5_only_the_checked_path_reaches_put() {
-    let mut sources = production_sources();
+    let mut sources = external_login_sources();
     assert_eq!(calls_by_file(&sources, &PUT_CALLS), [("flow_store.rs", 1)]);
     assert_eq!(
         calls_by_file(&sources, &STORE_CALL),
         [("flow_store.rs", 1), ("start.rs", 1)]
+    );
+    // 照合の期待値を作る本番の場所は開始の順序の 1 箇所だけ。
+    assert_eq!(
+        calls_by_file(&sources, &["ExpectedAuthorizationRequest::new("]),
+        [("start.rs", 1)]
     );
     // 陽性対照: 既に呼んでいるファイルに足した 2 件目と、別のファイルの呼び出し。
     for (name, src) in &mut sources {

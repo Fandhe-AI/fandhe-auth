@@ -42,7 +42,7 @@ pub(crate) async fn appended<S: TombstoneLedger, const N: usize>(
 }
 
 /// 同じ番号と変更で、actor と書き手の ID を差し替えた記録。
-fn altered(
+pub(super) fn altered(
     record: &LedgerRecord,
     change: LedgerChange,
     actor: Option<LedgerActor>,
@@ -65,7 +65,7 @@ pub(super) async fn try_mark<S: LedgerApplicationStore>(
     result
 }
 
-async fn expect_number<S: LedgerApplicationStore>(
+pub(super) async fn expect_number<S: LedgerApplicationStore>(
     store: &S,
     want: Option<LedgerSeq>,
     ctx: &str,

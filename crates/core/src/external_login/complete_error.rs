@@ -106,7 +106,7 @@ pub struct CompleteError {
 
 impl CompleteError {
     /// 分類から作る。crate の外には出さない。
-    // 本番で呼ぶのは完了の入口（`complete`）とその各段。入口に本番の呼び出し元はまだ無い（#7788）。
+    // 本番で呼ぶのは完了の入口（`complete`）とその各段と、`linked_login`。どれも本番の呼び出し元はまだ無い（#7788）。
     #[cfg_attr(
         not(test),
         expect(

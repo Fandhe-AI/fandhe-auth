@@ -23,6 +23,7 @@ use fandhe_auth_db_tests::contract::invitation::issue::{
     InterleavedWrite, InvitationInterleavedRevocation, InvitationInterruptedIssue,
     InvitationIssueReadBack, issue_cases, issue_contact_cases, issue_role_cases,
 };
+use fandhe_auth_db_tests::contract::invitation::issuer::InvitationIssuerSeed;
 use fandhe_auth_db_tests::contract::invitation::{
     InvitationInterruptedRedeem, InvitationReadBack, RedeemInjection, RedemptionEffects,
 };
@@ -35,7 +36,7 @@ use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use fandhe_auth_db_tests::runner::run_cases;
 use fandhe_auth_secret::SecretString;
 use std::future::{Future, ready};
-use std::hash::{DefaultHasher, Hasher};
+use std::hash::{BuildHasher, DefaultHasher, Hasher, RandomState};
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
@@ -459,6 +460,13 @@ impl Fake {
     }
 }
 
+/// この偽の実装は消費で発行者を見ないので、用意するものは無い（発行者の検査は `invitation_issuer_fake.rs`）。
+impl InvitationIssuerSeed for Fake {
+    fn seed_issuer(&self, _: &PrincipalId) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Ok(()))
+    }
+}
+
 impl InvitationStore for Fake {
     fn find_invitation(
         &self,
@@ -776,7 +784,9 @@ impl SessionStore for Fake {
         let (r, _) = record.into_parts();
         let mut t = self.tables.lock().unwrap();
         t.ids += 1;
-        let id = SecretString::new(format!("fake-{}", t.ids));
+        // 値は実行ごとに変える（SECR-23）。
+        let random = RandomState::new().build_hasher().finish();
+        let id = SecretString::new(format!("{random:016x}-{}", t.ids));
         t.sessions.push(Session {
             hash: SessionValueHash::new(r.value_hash().expose()),
             id,
@@ -817,7 +827,9 @@ impl SessionStore for Fake {
         let new = renewal.into_parts().0;
         let mut t = self.tables.lock().unwrap();
         t.ids += 1;
-        let id = SecretString::new(format!("fake-{}", t.ids));
+        // 値は実行ごとに変える（SECR-23）。
+        let random = RandomState::new().build_hasher().finish();
+        let id = SecretString::new(format!("{random:016x}-{}", t.ids));
         let got = match t.sessions.iter_mut().find(|s| s.hash.expose() == old) {
             Some(s) => {
                 s.hash = SessionValueHash::new(new.value_hash().expose());

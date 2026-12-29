@@ -109,13 +109,13 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | 契約 | 表 | 件数 | 入口が通った実装 | 判定 |
 | --- | --- | --- | --- | --- |
 | `audit` | 5 | 10 | 無し（未実施。表ごとの既存の試験はある） | |
-| `auth_code` | 6 | 17 | `MemoryStore` | |
+| `auth_code` | 7 | 19 | `MemoryStore` | |
 | `credential` | 4 | 4 | `credential_lifecycle_fake` の偽の実装 | |
 | `device_request` | 2 | 8 | `MemoryStore` | |
 | `enrollment` | 3 | 18 | `enrollment_memory` のメモリ実装 | |
 | `external` | 1 | 6 | `MemoryStore`・第三者役 | |
 | `identity_link` | 6 | 30 | `identity_link_memory` のメモリ実装 | |
-| `invitation` | 7 | 38 | `MemoryStore` | |
+| `invitation` | 9 | 53 | `MemoryStore` | |
 | `issuance` | 2 | 9 | `MemoryStore` | |
 | `ledger_application` | 1 | 3 | `ledger_fake` の偽の実装 | |
 | `ledger_backed` | 1 | 8 | `ledger_fake` の偽の実装・PostgreSQL 参照実装 | |
@@ -147,9 +147,11 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
   - 3/8: 5・9 件。
   - 4/8 と `TASK-617` 5/8: 5・13 件。
   - #8174: 上の表の `ledger_backed`（`suite::ledger_backed`。1 表 8 件）を足した。
+  - 追記（`TASK-618` #8145）: `ledger_application::cases` は 19 件、`ledger_backed` は 12 件（`task-618-ledger-gaps.md`）。
 - 1/10 で #5232 に割り当てた「照会の契約の公開、照合の試験」のうち、照合の試験は `t718-replay.md` のとおり足した。招待の照会の口の公開はしていない（`crates/core/src/invitation.rs` の `TODO(TASK-584)` の人の判断待ち）。追跡先は親 #5230。
 - 追記（#7982・`D-2026-12-27-1` の (3)(f)。上の文は記録した時点のもの）: 照会の操作 `InvitationStore::find_invitation` と表 `contract::invitation::lookup`（5 件）を足した。上の表の `invitation` は実数（5 表 29 件）に直した。`LIFE-4` のケース表の移設の残りは、上の追跡のまま。
 - 追記（#1725・`TASK-245` 2/8。上の文は記録した時点のもの）: 表 `contract::invitation::issue::issue_contact_cases`（4 件）を足した。上の表の `invitation` は実数（6 表 33 件）に直した。
+- 追記（2026-12-28・#8059。上の文は記録した時点のもの）: 表 `contract::auth_code::session_scope_cases`（2 件）を足した。上の表の `auth_code` は実数（7 表 19 件）に直した。`auth_code` の表が置いたままのセッションで交換が通る前提は、通常のスコープの行を置くことに変わった。
 - `MemoryStore` の残りの未実装の操作（監査の追記など）、core の非公開の保存の口（外部ログインの進行中の状態・`api_key`）の公開と表の移設、`LIFE-4` のケース表の移設（`TASK-584` の判断待ち）は残る。追跡先は親 #5230。
 - 入口が合格しても確かめられていないもの（見つけた分で、全部ではない。`suite` の文書にも書いた）。上の台帳のほかに次がある（招待の再送の照合で見ないものは `t718-replay.md`）。
   - #8007 の分（`recovery_code`・`auth_code`・`webauthn_state` の拒否）はケースを足した。件数と見ていない範囲は [`task-718-rejection-cases.md`](./task-718-rejection-cases.md)。
@@ -173,7 +175,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 
 ## 5/10 契約を壊す変異の一覧（#5235）
 
-未記入。
+記録は `t718-mutations.md`（続きは `t718-mutations-fakes.md`・`t718-mutations-plugin-port.md`）。
 
 ## 6/10 ストレージ契約の変異（#5236）
 

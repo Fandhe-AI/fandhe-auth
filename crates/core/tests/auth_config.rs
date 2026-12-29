@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use fandhe_auth_core::auth_config::AuthConfig;
+use fandhe_auth_core::outbound_http::NOTICE_AND_JWKS_TIMEOUT;
 
 const SEVEN_DAYS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
@@ -165,6 +166,17 @@ fn invitation_ttl_defaults_to_24_hours() {
     let changed = base.clone().with_invitation_ttl(day * 2);
     assert_eq!(changed.invitation_ttl(), day * 2);
     assert_eq!(changed.with_invitation_ttl(day), base);
+}
+
+/// 打ち切り時間は既定 10 秒で、設定しても失効の通知と公開鍵の取得の固定値（2 秒）は変わらない（`D-2026-12-28-4`）。
+#[test]
+fn outbound_timeout_defaults_to_10_seconds() {
+    let base = AuthConfig::new();
+    assert_eq!(base.outbound_timeout(), Duration::from_secs(10));
+    let changed = base.clone().with_outbound_timeout(Duration::from_secs(30));
+    assert_eq!(changed.outbound_timeout(), Duration::from_secs(30));
+    assert_eq!(changed.with_outbound_timeout(Duration::from_secs(10)), base);
+    assert_eq!(NOTICE_AND_JWKS_TIMEOUT, Duration::from_secs(2));
 }
 
 /// 保持期間・コード・assertion・JWKS・device flow・API Key の欄の `with_*` は当該の欄だけを変える。

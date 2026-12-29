@@ -5,7 +5,7 @@
 //! 「1 つのインスタンスの時計を段階的にずらし、時刻に依存する判定（CLM-20・OCL-26・SESS-18・SESS-19）を調べる」
 //! 操作の道具で、判定そのもの・合否はここに無い（ACPT-7）。時計の差を測ることと警報は組込み先の担当。
 //! 呼び出し元は結合試験（試験ビルド）だけ。呼び出し先は [`super::record`]（記録）だけ。
-//! Host への結線はここに無い（TODO(#7773): Host の構築時に [`ClockSkewInjector::clock`] を時刻の源として渡す）。
+//! Host への結線は [`crate::HostClock`]。
 //!
 //! 設計上の約束:
 //! - OS の時計は触らない（権限が要り機械全体に効くため。`unsafe` も使わない）。LD_PRELOAD・環境変数・feature・
@@ -117,6 +117,18 @@ impl SkewedClock {
     /// 表せない・紀元より前なら `OutOfRange`。
     pub fn now(&self) -> Result<SystemTime, ClockSkewError> {
         shifted((self.base)(), self.skew_ms())
+    }
+
+    /// `now` の UNIX ミリ秒（切り捨て）。Host の時刻の源に使う。
+    ///
+    /// # Errors
+    /// `now` と同じ。`i64` に収まらないときも `OutOfRange`（飽和させない）。
+    pub fn unix_millis(&self) -> Result<i64, ClockSkewError> {
+        let d = self
+            .now()?
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| ClockSkewError::OutOfRange)?;
+        i64::try_from(d.as_millis()).map_err(|_| ClockSkewError::OutOfRange)
     }
 
     /// `now` の UNIX 秒（切り捨て）。stub の `now: u64` に渡す用途。

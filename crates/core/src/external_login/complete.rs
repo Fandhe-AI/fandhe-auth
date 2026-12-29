@@ -6,7 +6,7 @@
 //! 2. ブラウザとの結び付け（`binding`）
 //! 3. 接続・目的（`completion_target`）。目的はログインだけを通す
 //! 4. 接続の状態（`connection_status`）
-//! 5. 登録簿と記述子（接続の有無・Plugin の識別子・方式。`evidence_match`）
+//! 5. 登録簿と記述子（接続の有無・Plugin の識別子・方式。`evidence_match`）。渡された口の申告する記述子も登録した記述子と全部の欄で照らす
 //! 6. 接続の秘密の取得（`connection_secrets`）
 //! 7. `code_verifier` の復号（`pkce_exchange`。`PLG-6`）
 //! 8. Plugin の検証（[`PluginVerifyPort`]）
@@ -22,11 +22,13 @@
 //!   step-up の流れは、結果の検査がまだ無いので拒否する（#7171 で開ける）。
 //!
 //! 限界:
+//! - 口の記述子は Plugin の申告で、渡された口の実体が固定した `plugin_id` の Plugin であることは確かめられない。
 //! - Plugin が受け取った `code_verifier` を認可コードの交換に使うかは本体から見えない（照らすのは外部 IdP。交換の公開の型は #7788）。
 //! - 認証の強さは流していないので、結果（`AcceptedLogin`）に外部の強さは載らない。強さを載せるときは
 //!   `oidc_strength`・`saml_strength` の判定を通す（#8018）。
 //!
-//! 流していないもの: 認証の強さ・step-up の結果の検査・別の処理の `state` の照合（#7169）・本人と連結の引き当てと作成。
+//! 流していないもの: 認証の強さ・step-up の結果の検査・別の処理の `state` の照合（#7169）・本人と連結の作成
+//! （引き当ては `linked_login`）。
 //! `pub(crate)` で、crate の外から呼べない。
 //!
 //! I/O は渡された口だけで行い、時刻は引数で受ける（`DPOL-1`・`DPOL-3`）。名前・形は仮称で人の確認待ち。
@@ -36,7 +38,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the Plugin trait calls it (#7788); only tests call this"
+        reason = "crate-private until the Plugin trait calls it (#7788); called by `linked_login`, which only tests call"
     )
 )]
 
@@ -52,14 +54,16 @@ use super::connection_secrets::secrets_for_complete;
 use super::connection_status::{
     ConnectionActiveVerified, ConnectionStatusLookup, verify_connection_active,
 };
-use super::evidence_match::{EvidenceMatched, registered_connection, verify_evidence};
+use super::evidence_match::{
+    EvidenceMatched, declared_port, registered_connection, verify_evidence,
+};
 use super::flow_store::{FlowStateStore, StateKeyPort, consume_flow_state};
 use super::nonce::NonceDigestPort;
 use super::pkce::{CodeVerifier, CodeVerifierCipherPort};
 use super::pkce_exchange::open_code_verifier;
 use super::{BrowserBinding, CompleteError, ConnectionId, FlowPurpose, PluginError};
 use crate::external_assertion::{ExternalAssertion, VerificationScope};
-use crate::plugin_registry::PluginRegistry;
+use crate::plugin_registry::{PluginDescriptor, PluginRegistry};
 use crate::secret_provider::{ConnectionSecrets, SecretProvider};
 
 /// Plugin の検証を呼ぶ口（仮称）。Plugin の trait ができたら置き換える（#7788）。
@@ -69,6 +73,10 @@ use crate::secret_provider::{ConnectionSecrets, SecretProvider};
 /// - 戻り値: 検証を終えた結果。`scope` が無いと作れない（`PLG-11`）。失敗は [`PluginError`] で返す。
 /// - 秘密と `verifier` は保持・ログ出力しない（`HOST-6`・`PLG-6`・`SECR-23`）。
 pub(crate) trait PluginVerifyPort: Sync {
+    /// この口の Plugin の記述子。本体は固定した `plugin_id` の登録した記述子と全部の欄で照らし、違えば [`Self::verify`] を呼ばない。
+    /// 通信せず、同じ値を返す。
+    fn descriptor(&self) -> &PluginDescriptor;
+
     fn verify(
         &self,
         scope: &VerificationScope,
@@ -131,6 +139,8 @@ where
     let active = verify_connection_active(&target, ports.status)?;
     // 登録簿と記述子が合わない流れには、秘密を引かず Plugin も呼ばない。
     registered_connection(bound.flow_state(), ports.connections, ports.plugins)?;
+    // 渡された口の申告が登録した記述子と違えば、秘密の取得・復号・検証の前に拒否する（`PLG-1`）。
+    declared_port(ports.plugin.descriptor(), bound.flow_state(), ports.plugins)?;
     let assertion =
         verify_with_plugin(&bound, &active, ports.secrets, ports.cipher, ports.plugin).await?;
     let matched = verify_evidence(

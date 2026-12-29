@@ -36,6 +36,14 @@ use fandhe_auth_db_tests::contract::invitation::issue::{
     InterleavedWrite, InvitationInterleavedRevocation, InvitationInterruptedIssue,
     InvitationIssueReadBack,
 };
+use fandhe_auth_db_tests::contract::invitation::issuer::{
+    InvitationInterleavedIssuerChange, InvitationIssuerChange, InvitationIssuerSeed,
+    InvitationWithoutIssuerSeed, IssuerChange,
+};
+use fandhe_auth_db_tests::contract::invitation::revoke::{
+    InterleavedRevocationRace, InvitationInterleavedInvitationRevocation,
+    InvitationInterruptedInvitationRevocation,
+};
 use fandhe_auth_db_tests::contract::invitation::{
     InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
     RedeemInjection, RedemptionEffects, ReinvitationSeed,
@@ -609,6 +617,90 @@ impl InvitationInterleavedRevocation for Unit {
         &self,
         _: Recorded<fandhe_auth_core::db_contract::InvitationIssuance>,
     ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl InvitationIssuerSeed for Unit {
+    fn seed_issuer(&self, _: &PrincipalId) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl InvitationIssuerChange for Unit {
+    fn change_issuer(
+        &self,
+        _: &PrincipalId,
+        _: IssuerChange,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl InvitationInterleavedIssuerChange for Unit {
+    fn redeem_invitation_with_interleaved_issuer_change(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::InvitationRedemption>,
+        _: i64,
+        _: &PrincipalId,
+        _: IssuerChange,
+    ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn issue_invitation_with_interleaved_issuer_change(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::InvitationIssuance>,
+        _: &PrincipalId,
+        _: IssuerChange,
+    ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl InvitationWithoutIssuerSeed for Unit {
+    fn seed_invitation_without_issuer(
+        &self,
+        _: &fandhe_auth_core::db_contract::PresentedInvitation,
+        _: &fandhe_auth_core::db_contract::Contact,
+        _: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl InvitationInterruptedInvitationRevocation for Unit {
+    fn revoke_invitation_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::InvitationRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl InvitationInterleavedInvitationRevocation for Unit {
+    fn revoke_invitation_with_interleaved_session_revocation(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::InvitationRevocation>,
+    ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_invitation_with_interleaved_operator_change(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::InvitationRevocation>,
+        _: &PrincipalId,
+        _: fandhe_auth_db_tests::contract::invitation::issuer::IssuerChange,
+    ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn redeem_invitation_with_interleaved_invitation_revocation(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::InvitationRedemption>,
+        _: Recorded<fandhe_auth_core::db_contract::InvitationRevocation>,
+        _: i64,
+    ) -> impl Future<Output = Result<InterleavedRevocationRace, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_invitation_with_interleaved_redemption(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::InvitationRevocation>,
+        _: Recorded<fandhe_auth_core::db_contract::InvitationRedemption>,
+        _: i64,
+    ) -> impl Future<Output = Result<InterleavedRevocationRace, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -1434,6 +1526,13 @@ fn auth_code_table_has_three_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn auth_code_session_scope_table_has_two_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::auth_code::session_scope_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
 fn auth_code_session_validity_table_has_two_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。止める口が到達しなくてもハングしない。
     let (report, calls) = run(contract::auth_code::session_validity_cases());
@@ -1740,12 +1839,12 @@ fn pairwise_id_tables_have_five_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn ledger_tables_have_5_15_and_8_cases_and_unknown_is_a_failure() {
+fn ledger_tables_have_5_21_and_12_cases_and_unknown_is_a_failure() {
     // 読み取りの成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::tombstone_ledger::cases());
     assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
     let (report, calls) = run(contract::ledger_application::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (15, 15, 15));
+    assert_eq!((report.executed(), report.failed(), calls), (21, 21, 21));
     let (report, calls) = run(contract::ledger_backed::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (8, 8, 8));
+    assert_eq!((report.executed(), report.failed(), calls), (12, 12, 12));
 }

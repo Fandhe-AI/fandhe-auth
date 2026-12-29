@@ -462,11 +462,15 @@ fn duplicate_consumed<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedReadB
 }
 
 /// 不一致の変え方の数。`redirect_uri`・PKCE の変え方に、クライアントの不一致 1 つを続ける。
-const MISMATCH_VARIANTS: usize = REDIRECT_VARIANTS + PKCE_VARIANTS + 1;
+pub(super) const MISMATCH_VARIANTS: usize = REDIRECT_VARIANTS + PKCE_VARIANTS + 1;
 const _: () = assert!(ATTEMPTS >= MISMATCH_VARIANTS);
 
 /// `redirect_uri`・PKCE・クライアントの変え方を続けた番号 `n` の不一致の提示。
-fn any_variant(grant: &AuthCodeGrant, other: &AuthCodeGrant, n: usize) -> Option<AuthCodeBinding> {
+pub(super) fn any_variant(
+    grant: &AuthCodeGrant,
+    other: &AuthCodeGrant,
+    n: usize,
+) -> Option<AuthCodeBinding> {
     let Some(m) = n.checked_sub(REDIRECT_VARIANTS) else {
         return redirect_variant(grant, other, n);
     };
@@ -479,7 +483,7 @@ fn any_variant(grant: &AuthCodeGrant, other: &AuthCodeGrant, n: usize) -> Option
 
 /// AUDB-10・AUDB-52・HOST-11: 交換の成功の後は、不一致の提示の再提示でも発行物が失効し、失効の記録が書かれること。
 /// 再提示の拒否は提示の一致を条件にしない。
-/// 期限内の時刻と有効なセッションで見る（期限の後・セッション無効の後の再提示は契約の doc で未決）。
+/// 期限内の時刻と有効なセッションで見る（期限の後・セッション無効の後の再提示での失効は契約の doc で未決）。
 fn replay_with_mismatch<
     S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedReadBack + AuthCodeRecordReadBack,
 >(

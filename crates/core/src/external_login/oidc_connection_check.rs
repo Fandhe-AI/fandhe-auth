@@ -20,7 +20,7 @@ use core::fmt;
 
 use super::connection_check::{
     ConnectionConfigError, ConnectionConfigErrorKind, all_allowed, check_registration,
-    https_endpoint, pkce_s256, present, same_connection, url_value,
+    https_endpoint, https_url, pkce_s256, present, same_connection, url_value,
 };
 use super::method_check::CheckId;
 #[cfg(test)]
@@ -94,7 +94,7 @@ fn validate_item(
 ) -> Result<(), ConnectionConfigErrorKind> {
     use ConnectionConfigErrorKind::{NotAllowed, NotImplemented, Unset};
     match item {
-        CheckId::Issuer => present(&config.issuer).map(drop),
+        CheckId::Issuer => https_url(&config.issuer).map(drop),
         CheckId::ClientId => url_value(&config.client_id).map(drop),
         CheckId::AllowedSigningAlgorithms => {
             let alg = present(&config.id_token_signing_alg)?;
@@ -104,7 +104,7 @@ fn validate_item(
                 Err(NotAllowed)
             }
         }
-        CheckId::JwksUri => present(&config.jwks_uri).map(drop),
+        CheckId::JwksUri => https_url(&config.jwks_uri).map(drop),
         CheckId::PkceS256Support => pkce_s256(&config.code_challenge_methods),
         CheckId::ClientSecretMethod => config.client_secret_method.map(drop).ok_or(Unset),
         CheckId::AuthorizationEndpoint => https_endpoint(&config.authorization_endpoint),
@@ -126,7 +126,8 @@ fn destinations(
     same_connection(connection_id, allowlist)?;
     let issuer = present(&config.issuer)?;
     let jwks_uri = present(&config.jwks_uri)?;
-    let token_endpoint = present(&config.token_endpoint)?;
+    // `token_endpoint` は固有の行が無いので、長さと scheme をここで確かめる。
+    let token_endpoint = https_url(&config.token_endpoint)?;
     // 共通部品（plugin-oidc）の discovery の URL と同じ規則。
     let base = issuer.strip_suffix('/').unwrap_or(issuer);
     let discovery = format!("{base}/.well-known/openid-configuration");

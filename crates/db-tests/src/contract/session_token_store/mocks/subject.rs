@@ -1,10 +1,16 @@
-//! 契約ケースに流す模擬の保存の口と、契約を破る向き（TASK-325 3/8）。
+//! 契約ケースに流す模擬の保存の口と、契約を破る向き（TASK-325）。
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::super::*;
-use super::cases::{ABSENT_KEY, RecordProbe, SECOND_KEY};
+use fandhe_auth_client::refresh_coalesce::session_refresh::{
+    RenewedTokens, SendMark, SessionTokenStore, StoreRenewed, StoredRefresh,
+};
+use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
+
+use super::record::{MemGuard, MemLock, MockError, RefreshId};
+use super::{ABSENT_KEY, KEY, Probe, SECOND_KEY, yield_once};
 
 /// 契約を破る向き（陰性対照）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +30,8 @@ pub(super) enum Fault {
     GenerationIgnoringKey,
     /// 排他を解放するまで、取得した時点の世代を返し続ける。
     GenerationHiddenUntilUnlock,
+    /// 保持中の失効で記録の世代は進むが、`generation` だけが排他の解放まで前の世代を返す。
+    RevocationGenerationHiddenWhileHeld,
 
     // 送信の開始。
     /// 印を置かず、いつも `Unresolved` を返す。
@@ -163,15 +171,111 @@ pub(super) enum Fault {
     LoginKeepsGeneration,
     LoginKeepsMark,
     LoginKeepsRefresh,
+
+    /// 失効で refresh を消す（契約の内の別の形。全ケースに通る）。
+    RevokeErasesRefresh,
+    /// 失効で refresh を消し、その記録への保存を拒否しながら、refresh の欄にアクセストークンを書く。
+    RefusedStoreWritesAccessTokenOverErased,
+
+    // 失効した記録の欄。
+    /// 失効でアクセストークンだけを消す（契約の内の別の形）。
+    RevokeErasesAccessToken,
+    /// 失効で両方を消す（契約の内の別の形）。
+    RevokeErasesBoth,
+    /// 失効した記録への開始と解放が、残っていた値を消す。
+    LaterCallsEraseRevokedTokens,
+    /// 失効した記録への解放が、refresh を表にある別の値にする。
+    RevokedReleaseWritesOtherRefresh,
+    /// 失効で消した refresh を、遅れた解放が手元の古い行から書き戻す。
+    StaleReleaseRestoresErasedRefresh,
+    /// 失効で消した組を、遅れた解放が手元の古い行から書き戻す。
+    StaleReleaseRestoresErasedTokens,
+    /// 失効した記録への開始が、refresh を表にある別の値にする。
+    RevokedBeginWritesOtherRefresh,
+    /// 失効した記録への不成立の保存が、refresh を表にある別の値にする。
+    RevokedRefusedStoreWritesOtherRefresh,
+    /// 無い key の保存に不成立を返しながら、無効な行に組を書く。
+    RefusedStoreWritesInvalidRowForAbsentKey,
+
+    // アクセストークンの欄。
+    /// 保存が成立しても、前のアクセストークンを残す。
+    StoreKeepsOldAccessToken,
+    /// 保存が成立しても、アクセストークンを保存しない。
+    StoreDropsAccessToken,
+    /// アクセストークンの欄に refresh を保存する。
+    StoreWritesRefreshAsAccessToken,
+    /// 不成立を返しながら、アクセストークンの欄だけを書く。
+    RefusedStoreWritesAccessToken,
+    /// 失効した記録にだけ、不成立を返しながらアクセストークンの欄を書く。
+    RevokedRefusedStoreWritesAccessToken,
+    /// 印を解くときに、アクセストークンの欄を書き換える。
+    ReleaseWritesAccessToken,
+    /// 送信の開始で、アクセストークンを消す。
+    BeginErasesAccessToken,
+
+    // 失敗の返し方。
+    /// 印が合わない解放に `Err` を返す（契約の内の別の形）。
+    StaleReleaseReturnsError,
+    /// 同時の開始で負けた側に `Err` を返す（契約の内の別の形）。
+    LosingBeginReturnsError,
+    // 保持中の保存と、同時の保存。
+    /// 排他の保持中の保存だけ、アクセストークンを書かない。
+    StoreDropsAccessTokenWhileHeld,
+    /// 保持中に保存したアクセストークンが、排他の解放で戻る。
+    AccessTokenRolledBackOnRelease,
+    /// 同時の保存に負けた側が、アクセストークンの欄だけを上書きする。
+    LosingStoreWritesAccessToken,
+
+    // 失効した記録を変える、失効のほかの操作と、世代を進めない重ねがけ。
+    /// 失効した記録への不成立の保存が、値を消す。
+    RevokedRefusedStoreErasesTokens,
+    /// 失効の重ねがけが、世代を進めずに refresh を消す。
+    RepeatedRevocationErasesWithoutAdvancing,
+    /// 失効の重ねがけが、世代を進めて refresh を消す（契約の内の別の形）。
+    RepeatedRevocationErasesAndAdvances,
+    /// 失効の重ねがけが、世代を進めずにアクセストークンだけを消す（契約の内の別の形）。
+    RepeatedRevocationErasesAccessTokenOnly,
+    /// 排他の保持中に限り、失効した記録への不成立の保存がアクセストークンの欄を書く。
+    HeldRevokedRefusedStoreWritesAccessToken,
+
+    /// 同時の開始の全部が `Err` になり、印を置かない（契約の内の別の形）。
+    ContendedBeginsAllFail,
+    /// 同時の開始で印を置いた側が `Err` を返す（契約の内の別の形）。
+    WinningBeginReturnsError,
+    /// 同時の開始で最後に進んだ負けた側が、勝った側の印を解いて `Err` を返す。
+    LosingBeginClearsMarkAndFails,
+    /// 同時の開始が全部 `Err` になった後、開始が印を置かなくなる。
+    BeginStopsMarkingAfterContention,
+    /// 同時の保存の全部が、何も書かずに `Err` になる（契約の内の別の形）。
+    ContendedStoresAllFail,
+    /// 同時の保存で書き込んだ側が `Err` を返す（契約の内の別の形）。
+    WinningStoreReturnsError,
+    /// 同時の保存の全部が、条件を見ずに書いて `Err` を返す。
+    ContendedStoresWriteAndFail,
+    /// 同時の開始で負けた側が、refresh を表にある別の値にして `Err` を返す。
+    FailingBeginWritesRefresh,
+    /// 同時の開始で負けた側が、アクセストークンを別の値にして `Err` を返す。
+    FailingBeginWritesAccessToken,
+    /// 同時の保存の全部が `Err` になり、1 件が次の開始の前に確定する（契約の内の別の形）。
+    FailedStoresCommitLate,
+    /// 同時の保存の全部が、何も書かずに印を解いて `Err` を返す。
+    ContendedStoresClearMarkAndFail,
+    /// 同時の保存の片方が `Err`、もう片方が、何も書かれていないのに不成立を返す。
+    RefusesAlthoughNothingWasWritten,
+    /// 保持中の排他の取得が、自分の時間切れで `Err` になる。
+    WaitTimesOutWithError,
 }
 
 type Marks = Arc<Mutex<HashMap<u32, (u64, SendMark)>>>;
 type Hidden = Arc<Mutex<Option<u64>>>;
+type Uncommitted = Arc<Mutex<Option<RefreshId>>>;
 
 /// 排他の保持を前提にせず、`MemLock` をそのまま保存の口にする。`lock` のほかの欄は陰性対照だけが使う。
 pub(super) struct Subject {
     lock: MemLock,
     fault: Option<Fault>,
+    /// 記録を作ったときの 2 件の refresh。
+    initial: [RefreshId; 2],
     /// key ごとの、最後に置いた印。
     placed: Marks,
     /// 記録の代わりに返す refresh。
@@ -185,6 +289,24 @@ pub(super) struct Subject {
     logged_in: AtomicBool,
     /// 無い key の記録が作られた。
     inserted: AtomicBool,
+    /// 排他の解放で戻すアクセストークン。
+    uncommitted: Uncommitted,
+    /// 同時の呼び出しの重なりを数える欄。口の間で共有する。
+    overlap: Arc<Overlap>,
+}
+
+#[derive(Default)]
+struct Overlap {
+    /// 進行中の開始の数。
+    beginning: AtomicUsize,
+    /// 進行中の保存の数。
+    storing: AtomicUsize,
+    /// 開始が印を置かなくなった。
+    stopped_marking: AtomicBool,
+    /// 次の開始で確定する、`Err` を返した保存の（key・世代・refresh）。
+    late: Mutex<Option<(u32, u64, RefreshId)>>,
+    /// 同時の保存で、もう 1 件が先に返った。
+    refused: AtomicBool,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -198,16 +320,18 @@ fn clear_mark(lock: &MemLock, placed: &Marks, key: u32) {
 }
 
 impl Subject {
-    pub(super) fn new(fault: Option<Fault>) -> Self {
-        let initial = FakeProvider::new().initial();
+    pub(super) fn new(fault: Option<Fault>, first: RefreshId, second: RefreshId) -> Self {
+        let initial = first;
         let lock = match fault {
             Some(Fault::NoExclusion | Fault::WaitGivesUp) => MemLock::without_exclusion(initial),
             Some(Fault::LoginKeepsGeneration) => MemLock::without_generation_bump(initial),
             _ => MemLock::new(initial),
         };
+        lock.set_tokens(SECOND_KEY, second);
         Subject {
             lock,
             fault,
+            initial: [first, second],
             placed: Marks::default(),
             cached: Mutex::new(initial),
             first_mark: Mutex::default(),
@@ -215,6 +339,8 @@ impl Subject {
             stuck: Mutex::default(),
             logged_in: AtomicBool::new(false),
             inserted: AtomicBool::new(false),
+            uncommitted: Uncommitted::default(),
+            overlap: Arc::default(),
         }
     }
 
@@ -268,22 +394,64 @@ impl Subject {
         }
     }
 
+    /// 作ったときの値（呼び出し側が手元に持っていた古い行）。
+    fn first_row(&self, key: u32) -> RefreshId {
+        self.initial[usize::from(key == SECOND_KEY)]
+    }
+
     /// 今の refresh と世代のまま、記録を有効にして書き直す（世代は進み、印は消える）。
     fn rewrite(&self, key: u32) {
         self.lock.store(key, self.lock.read(key));
     }
 }
 
-impl RecordProbe for Subject {
+impl Probe for Subject {
     fn revoke(&self, key: u32) {
+        let repeated = !self.lock.is_present(key);
+        if repeated && self.is(Fault::RepeatedRevocationErasesWithoutAdvancing) {
+            self.lock.set_refresh(key, RefreshId::ERASED);
+            return;
+        }
+        if repeated && self.is(Fault::RepeatedRevocationErasesAccessTokenOnly) {
+            self.lock.set_access(key, RefreshId::ERASED);
+            return;
+        }
+        if self.is(Fault::RevocationGenerationHiddenWhileHeld) && self.lock.holders_of(key) > 0 {
+            *locked(&self.hidden) = Some(self.lock.generation_of(key));
+        }
         match self.fault {
             Some(Fault::RevokeLeavesRecordValid) => self.rewrite(key),
             Some(Fault::RevokeKeepsGeneration) => self.lock.remove_without_bump(key),
             _ => self.lock.revoke(key),
         }
+        if repeated && self.is(Fault::RepeatedRevocationErasesAndAdvances) {
+            self.lock.set_refresh(key, RefreshId::ERASED);
+        }
+        if matches!(
+            self.fault,
+            Some(
+                Fault::RevokeErasesRefresh
+                    | Fault::RevokeErasesBoth
+                    | Fault::RefusedStoreWritesAccessTokenOverErased
+                    | Fault::StaleReleaseRestoresErasedRefresh
+                    | Fault::StaleReleaseRestoresErasedTokens
+            )
+        ) {
+            self.lock.set_refresh(key, RefreshId::ERASED);
+        }
+        if matches!(
+            self.fault,
+            Some(
+                Fault::RevokeErasesAccessToken
+                    | Fault::RevokeErasesBoth
+                    | Fault::StaleReleaseRestoresErasedTokens
+            )
+        ) {
+            self.lock.set_access(key, RefreshId::ERASED);
+        }
     }
 
-    fn login_again(&self, key: u32) {
+    fn login_again(&self, key: u32, refresh: RefreshId) {
         self.logged_in.store(true, Ordering::SeqCst);
         if self.is(Fault::LoginKeepsMark) && self.placed(key).is_some() {
             locked(&self.stuck).insert(key);
@@ -291,7 +459,7 @@ impl RecordProbe for Subject {
         if self.is(Fault::LoginKeepsRefresh) {
             self.rewrite(key);
         } else {
-            self.lock.store(key, RefreshId::from_secret(&secret(OTHER)));
+            self.lock.store(key, refresh);
         }
     }
 
@@ -306,30 +474,33 @@ impl RecordProbe for Subject {
         }
     }
 
-    fn fresh(&self) -> Self {
-        Subject::new(self.fault)
-    }
-
     fn second_instance(&self) -> Self {
-        let mut other = Subject::new(self.fault);
+        let [first, second] = self.initial;
+        let mut other = Subject::new(self.fault, first, second);
+        other.overlap = Arc::clone(&self.overlap);
         if !self.is(Fault::RecordPerInstance) {
             other.lock = self.lock.clone();
             other.placed = Arc::clone(&self.placed);
             other.hidden = Arc::clone(&self.hidden);
+            other.uncommitted = Arc::clone(&self.uncommitted);
         }
         other
     }
 
-    fn snapshot(&self, key: u32) -> (u64, u64, bool) {
+    fn snapshot(&self, key: u32) -> (u64, RefreshId, RefreshId, bool) {
+        if self.is_absent(key) {
+            return (0, RefreshId::ERASED, RefreshId::ERASED, false);
+        }
         (
             self.lock.generation_of(key),
-            self.lock.read(key).number(),
+            self.lock.read(key),
+            self.lock.access_of(key),
             self.lock.is_present(key),
         )
     }
 }
 
-pub(super) struct Guard {
+pub(super) struct FaultGuard {
     rolls_back: bool,
     _exclusion: Option<MemGuard>,
     clears: bool,
@@ -337,15 +508,19 @@ pub(super) struct Guard {
     key: u32,
     placed: Marks,
     hidden: Hidden,
+    uncommitted: Uncommitted,
     keeps_on_panic: bool,
 }
 
-impl Drop for Guard {
+impl Drop for FaultGuard {
     fn drop(&mut self) {
         if self.keeps_on_panic && std::thread::panicking() {
             std::mem::forget(self._exclusion.take());
         }
         *locked(&self.hidden) = None;
+        if let Some(access) = locked(&self.uncommitted).take() {
+            self.lock.set_access(self.key, access);
+        }
         if self.clears || (self.rolls_back && std::thread::panicking()) {
             clear_mark(&self.lock, &self.placed, self.key);
         }
@@ -353,7 +528,7 @@ impl Drop for Guard {
 }
 
 impl SessionLock<u32> for Subject {
-    type Guard = Guard;
+    type Guard = FaultGuard;
     type Error = MockError;
 
     async fn generation(&self, key: &u32) -> Result<u64, MockError> {
@@ -367,13 +542,19 @@ impl SessionLock<u32> for Subject {
         }
     }
 
-    async fn acquire(&self, key: &u32) -> Result<(Guard, u64), MockError> {
+    async fn acquire(&self, key: &u32) -> Result<(FaultGuard, u64), MockError> {
         let key = self.key_or_first(*key, Fault::AcquireIgnoringKey);
         let before = self.lock.generation_of(key);
         if self.is(Fault::WaitGivesUp) {
             for _ in 0..3 {
                 yield_once().await;
             }
+        }
+        if self.is(Fault::WaitTimesOutWithError) && self.lock.holders_of(key) > 0 {
+            for _ in 0..3 {
+                yield_once().await;
+            }
+            return Err(MockError);
         }
         let (exclusion, generation) = self.lock.acquire(&key).await?;
         if self.is(Fault::GenerationHiddenUntilUnlock) {
@@ -388,7 +569,7 @@ impl SessionLock<u32> for Subject {
         } else {
             Some(exclusion)
         };
-        let guard = Guard {
+        let guard = FaultGuard {
             rolls_back: self.is(Fault::UnwindingRollsBackMark),
             _exclusion,
             clears: self.is(Fault::ReleaseOnUnlock)
@@ -397,6 +578,7 @@ impl SessionLock<u32> for Subject {
             key,
             placed: Arc::clone(&self.placed),
             hidden: Arc::clone(&self.hidden),
+            uncommitted: Arc::clone(&self.uncommitted),
             keeps_on_panic: self.is(Fault::GuardKeptOnPanic),
         };
         let generation = match self.fault {
@@ -416,6 +598,9 @@ impl SessionTokenStore<u32> for Subject {
         } else {
             observed
         };
+        if let Some((key, observed, next)) = locked(&self.overlap.late).take() {
+            self.lock.store_if(key, observed, next);
+        }
         let split = self.is(Fault::SplitBegin);
         let was_marked = split && self.lock.is_marked(key);
         let read_early = (self.is(Fault::BeginChecksRecordBeforeWaiting)
@@ -424,8 +609,29 @@ impl SessionTokenStore<u32> for Subject {
         let unmarked = self.matches(key, observed) && !self.lock.is_marked(key);
         let number = self.lock.mark_count(key) + 1;
         let early = self.lock.read(key);
+        let earlier = self.overlap.beginning.fetch_add(1, Ordering::SeqCst);
         // 正しい向きでも原子的な操作の前に 1 回譲り、交錯のケースが割り込めるようにする。
         yield_once().await;
+        let pending = self.overlap.beginning.fetch_sub(1, Ordering::SeqCst);
+        let contended = earlier > 0 || pending > 1;
+        if self.is(Fault::ContendedBeginsAllFail) && contended {
+            return Err(MockError);
+        }
+        if self.is(Fault::BeginStopsMarkingAfterContention) {
+            if contended {
+                self.overlap.stopped_marking.store(true, Ordering::SeqCst);
+                return Err(MockError);
+            }
+            if self.overlap.stopped_marking.load(Ordering::SeqCst)
+                && self.matches(key, observed)
+                && !self.lock.is_marked(key)
+            {
+                return Ok(StoredRefresh::Current {
+                    refresh: self.lock.read(key).to_secret(),
+                    mark: SendMark::new(number),
+                });
+            }
+        }
         if self.is(Fault::BeginInsertsAbsentKey) && key == ABSENT_KEY {
             self.inserted.store(true, Ordering::SeqCst);
         }
@@ -485,6 +691,18 @@ impl SessionTokenStore<u32> for Subject {
             }
             _ => {}
         }
+        if !self.lock.is_present(key) {
+            match self.fault {
+                Some(Fault::RevokedBeginWritesOtherRefresh) => {
+                    self.lock.set_refresh(key, self.lock.read(key).other());
+                }
+                Some(Fault::LaterCallsEraseRevokedTokens) => {
+                    self.lock.set_refresh(key, RefreshId::ERASED);
+                    self.lock.set_access(key, RefreshId::ERASED);
+                }
+                _ => {}
+            }
+        }
         let (refresh, mark) = match self.lock.begin_at(key, observed) {
             StoredRefresh::Current { refresh, mark } => (refresh, mark),
             StoredRefresh::Unresolved if split && !was_marked => {
@@ -496,9 +714,37 @@ impl SessionTokenStore<u32> for Subject {
                 {
                     clear_mark(&self.lock, &self.placed, key);
                 }
+                if self.is(Fault::LosingBeginReturnsError)
+                    && matches!(other, StoredRefresh::Unresolved)
+                    && self.lock.mark_count(key) + 1 != number
+                {
+                    return Err(MockError);
+                }
+                if matches!(other, StoredRefresh::Unresolved) && contended {
+                    if self.is(Fault::FailingBeginWritesRefresh) {
+                        self.lock.set_refresh(key, self.lock.read(key).other());
+                        return Err(MockError);
+                    }
+                    if self.is(Fault::FailingBeginWritesAccessToken) {
+                        self.lock
+                            .set_access(key, self.lock.read(key).other().access());
+                        return Err(MockError);
+                    }
+                }
+                if self.is(Fault::LosingBeginClearsMarkAndFails)
+                    && matches!(other, StoredRefresh::Unresolved)
+                    && earlier > 0
+                    && pending == 1
+                {
+                    clear_mark(&self.lock, &self.placed, key);
+                    return Err(MockError);
+                }
                 return Ok(other);
             }
         };
+        if self.is(Fault::BeginErasesAccessToken) {
+            self.lock.set_access(key, RefreshId::ERASED);
+        }
         if locked(&self.stuck).contains(&key) {
             self.lock.release_mark(key, observed, mark);
             return Ok(StoredRefresh::Unresolved);
@@ -513,7 +759,7 @@ impl SessionTokenStore<u32> for Subject {
             Some(Fault::StaleRefresh | Fault::RefreshCachedAcrossLogin) => {
                 locked(&self.cached).to_secret()
             }
-            Some(Fault::AlteredRefresh) => secret(self.lock.read(key).number() + ACCESS_OFFSET),
+            Some(Fault::AlteredRefresh) => RefreshId(self.lock.read(key).0 + 1_000).to_secret(),
             Some(Fault::BeginReadsRefreshAfterWaiting) => {
                 yield_once().await;
                 self.lock.read(key).to_secret()
@@ -521,6 +767,9 @@ impl SessionTokenStore<u32> for Subject {
             Some(Fault::BeginReadsRefreshBeforeChecking) => early.to_secret(),
             _ => refresh,
         };
+        if self.is(Fault::WinningBeginReturnsError) && contended {
+            return Err(MockError);
+        }
         Ok(StoredRefresh::Current {
             refresh,
             mark: self.issued(observed, mark),
@@ -582,7 +831,31 @@ impl SessionTokenStore<u32> for Subject {
                 }
             }
             Some(Fault::ReleaseRewritesRecord) if is_current() => self.rewrite(key),
+            Some(Fault::ReleaseWritesAccessToken) if is_current() => {
+                self.lock.release_mark(key, observed, mark);
+                self.lock
+                    .set_access(key, self.lock.read(key).other().access());
+            }
+            Some(Fault::StaleReleaseReturnsError) if !is_current() => return Err(MockError),
             _ => self.lock.release_mark(key, observed, mark),
+        }
+        if !self.lock.is_present(key) {
+            match self.fault {
+                Some(Fault::RevokedReleaseWritesOtherRefresh) => {
+                    self.lock.set_refresh(key, self.lock.read(key).other());
+                }
+                Some(Fault::StaleReleaseRestoresErasedRefresh) => {
+                    self.lock.set_refresh(key, self.first_row(key));
+                }
+                Some(Fault::StaleReleaseRestoresErasedTokens) => {
+                    self.lock.set_tokens(key, self.first_row(key));
+                }
+                Some(Fault::LaterCallsEraseRevokedTokens) => {
+                    self.lock.set_refresh(key, RefreshId::ERASED);
+                    self.lock.set_access(key, RefreshId::ERASED);
+                }
+                _ => {}
+            }
         }
         Ok(())
     }
@@ -597,6 +870,45 @@ impl SessionTokenStore<u32> for Subject {
         let mut next = RefreshId::from_secret(tokens.refresh_token());
         let mut expected = observed;
         let (present, marked) = (self.lock.is_present(key), self.lock.is_marked(key));
+        // 同時の保存の形だけが譲る（ほかの形の poll の回数を変えない）。
+        let contended = matches!(
+            self.fault,
+            Some(
+                Fault::ContendedStoresAllFail
+                    | Fault::WinningStoreReturnsError
+                    | Fault::ContendedStoresWriteAndFail
+                    | Fault::FailedStoresCommitLate
+                    | Fault::ContendedStoresClearMarkAndFail
+                    | Fault::RefusesAlthoughNothingWasWritten
+            )
+        ) && {
+            let earlier = self.overlap.storing.fetch_add(1, Ordering::SeqCst);
+            yield_once().await;
+            let pending = self.overlap.storing.fetch_sub(1, Ordering::SeqCst);
+            earlier > 0 || pending > 1
+        };
+        if contended && self.is(Fault::ContendedStoresAllFail) {
+            return Err(MockError);
+        }
+        if contended && self.is(Fault::FailedStoresCommitLate) {
+            *locked(&self.overlap.late) = Some((key, observed, next));
+            return Err(MockError);
+        }
+        if contended && self.is(Fault::ContendedStoresClearMarkAndFail) {
+            clear_mark(&self.lock, &self.placed, key);
+            return Err(MockError);
+        }
+        if contended && self.is(Fault::RefusesAlthoughNothingWasWritten) {
+            return if self.overlap.refused.swap(true, Ordering::SeqCst) {
+                Ok(StoreRenewed::Superseded)
+            } else {
+                Err(MockError)
+            };
+        }
+        if contended && self.is(Fault::ContendedStoresWriteAndFail) {
+            self.lock.store(key, next);
+            return Err(MockError);
+        }
         let matched = self.matches(key, observed);
         if self.is_absent(key) {
             if self.is(Fault::StoreInsertsAbsentKey) {
@@ -607,11 +919,16 @@ impl SessionTokenStore<u32> for Subject {
             if self.is(Fault::RefusedStoreInsertsAbsentKey) {
                 self.inserted.store(true, Ordering::SeqCst);
             }
+            if self.is(Fault::RefusedStoreWritesInvalidRowForAbsentKey) {
+                self.inserted.store(true, Ordering::SeqCst);
+                self.lock.set_tokens(key, next);
+                self.lock.remove_without_bump(key);
+            }
             return Ok(StoreRenewed::Superseded);
         }
         match self.fault {
             Some(Fault::StoreBumpsAfterRefresh) if matched => {
-                self.lock.set_refresh(key, next);
+                self.lock.set_tokens(key, next);
                 yield_once().await;
                 self.lock.advance(key);
                 return Ok(StoreRenewed::Stored);
@@ -682,9 +999,25 @@ impl SessionTokenStore<u32> for Subject {
                 });
             }
             Some(Fault::LosingStoreRestoresMark) => yield_once().await,
+            Some(Fault::LosingStoreWritesAccessToken) if matched => yield_once().await,
             _ => {}
         }
+        let old_access = self.lock.access_of(key);
         if self.lock.store_if(key, expected, next) {
+            match self.fault {
+                Some(Fault::StoreKeepsOldAccessToken) => self.lock.set_access(key, old_access),
+                Some(Fault::StoreDropsAccessToken) => {
+                    self.lock.set_access(key, RefreshId::ERASED);
+                }
+                Some(Fault::StoreWritesRefreshAsAccessToken) => self.lock.set_access(key, next),
+                Some(Fault::StoreDropsAccessTokenWhileHeld) if self.lock.holders_of(key) > 0 => {
+                    self.lock.set_access(key, old_access);
+                }
+                Some(Fault::AccessTokenRolledBackOnRelease) if self.lock.holders_of(key) > 0 => {
+                    *locked(&self.uncommitted) = Some(old_access);
+                }
+                _ => {}
+            }
             if self.is(Fault::RefreshCachedAcrossLogin) {
                 *locked(&self.cached) = next;
             }
@@ -699,6 +1032,9 @@ impl SessionTokenStore<u32> for Subject {
                     clear_mark(&self.lock, &self.placed, other);
                 }
             }
+            if contended && self.is(Fault::WinningStoreReturnsError) {
+                return Err(MockError);
+            }
             return Ok(StoreRenewed::Stored);
         }
         match self.fault {
@@ -706,6 +1042,35 @@ impl SessionTokenStore<u32> for Subject {
             Some(Fault::RefusedStoreWrites) => self.lock.store(key, next),
             Some(Fault::LosingStoreRestoresMark) if matched && marked => {
                 let _ = self.lock.begin_at(key, self.lock.generation_of(key));
+            }
+            Some(Fault::RefusedStoreWritesAccessTokenOverErased) if !present => {
+                let access = RefreshId::from_secret(tokens.access_token());
+                self.lock.set_refresh(key, access);
+            }
+            Some(Fault::RefusedStoreWritesAccessToken) => {
+                let access = RefreshId::from_secret(tokens.access_token());
+                self.lock.set_access(key, access);
+            }
+            Some(Fault::RevokedRefusedStoreWritesAccessToken) if !present => {
+                let access = RefreshId::from_secret(tokens.access_token());
+                self.lock.set_access(key, access);
+            }
+            Some(Fault::RevokedRefusedStoreWritesOtherRefresh) if !present => {
+                self.lock.set_refresh(key, self.lock.read(key).other());
+            }
+            Some(Fault::LosingStoreWritesAccessToken) if matched => {
+                let access = RefreshId::from_secret(tokens.access_token());
+                self.lock.set_access(key, access);
+            }
+            Some(Fault::RevokedRefusedStoreErasesTokens) if !present => {
+                self.lock.set_refresh(key, RefreshId::ERASED);
+                self.lock.set_access(key, RefreshId::ERASED);
+            }
+            Some(Fault::HeldRevokedRefusedStoreWritesAccessToken)
+                if !present && self.lock.holders_of(key) > 0 =>
+            {
+                let access = RefreshId::from_secret(tokens.access_token());
+                self.lock.set_access(key, access);
             }
             Some(Fault::RefusalAsError) => return Err(MockError),
             _ => {}

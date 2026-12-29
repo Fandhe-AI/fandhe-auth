@@ -46,7 +46,8 @@ const COMMAND_WAIT: Duration = Duration::from_secs(120);
 const GATE_WAIT: Duration = Duration::from_secs(30);
 
 /// `(表, 件数の SQL)`。`public` の全ての表で、増減の漏れを `information_schema` と照らす。
-const TABLES: [(&str, &str); 24] = [
+// 本人・role・状態の表は、準備専用の招待の発行者の行を数えない。
+const TABLES: [(&str, &str); 25] = [
     (
         "agent_registrations",
         "SELECT count(*) FROM agent_registrations",
@@ -68,8 +69,18 @@ const TABLES: [(&str, &str); 24] = [
         "principal_enrollments",
         "SELECT count(*) FROM principal_enrollments",
     ),
-    ("principal_roles", "SELECT count(*) FROM principal_roles"),
-    ("principals", "SELECT count(*) FROM principals"),
+    (
+        "principal_ledger_states",
+        "SELECT count(*) FROM principal_ledger_states WHERE principal_id <> convert_to('seed-invitation-issuer', 'UTF8')",
+    ),
+    (
+        "principal_roles",
+        "SELECT count(*) FROM principal_roles WHERE principal_id <> convert_to('seed-invitation-issuer', 'UTF8')",
+    ),
+    (
+        "principals",
+        "SELECT count(*) FROM principals WHERE principal_id <> convert_to('seed-invitation-issuer', 'UTF8')",
+    ),
     (
         "refresh_change_records",
         "SELECT count(*) FROM refresh_change_records",

@@ -1015,7 +1015,12 @@ const STRUCTURAL: [&str; 63] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 60] = [
+const EXTERNAL: [(&str, bool, &str); 62] = [
+    (
+        "IdentityLinkStore",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
     (
         "SessionRecoveryScopeSeed",
         false,
@@ -1090,6 +1095,11 @@ const EXTERNAL: [(&str, bool, &str); 60] = [
         "PluginVerifyPort",
         false,
         "crate の中だけの port の trait。秘密と CodeVerifier は引数で受ける口で、値を欄に持たない。公開した後は Plugin の側が実装を持つ",
+    ),
+    (
+        "PluginBeginPort",
+        false,
+        "crate の中だけの port の trait。開始の値は引数で受ける口で、値を欄に持たない。公開した後は Plugin の側が実装を持つ",
     ),
     (
         "PendingAuthorizationStore",
@@ -1837,7 +1847,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 86] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 87] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "ActorId",
@@ -2043,6 +2053,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 86] = [
         "RegisteredClient",
         "DISPLAY",
         "承認画面の要約の登録済みクライアントの申告値。表示専用",
+    ),
+    (
+        "InvitationHandle",
+        "ID",
+        "招待の一覧と取り消しが指す不透明な識別子。16 バイトの正準な base64url だけを受け、`Debug` は値を出さない",
     ),
     ("RegistrationEntry", "STRUCT", "登録の項目の束"),
     (

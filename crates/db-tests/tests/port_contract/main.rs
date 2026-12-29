@@ -180,6 +180,15 @@ fn host14_host15_authorizer_contract_passes_and_detects() {
         (AuthorizerMode::ResourceIgnored, &[scoped, concurrent][..]),
         (AuthorizerMode::SharedSlot, &[concurrent][..]),
         (AuthorizerMode::InviteAdministratorAllowed, &all[..]),
+        (AuthorizerMode::UnlistedAllowed, &all[..]),
+        (
+            AuthorizerMode::TreatedAsInvite(AdminAction::RevokeInvitation),
+            &[scoped, concurrent][..],
+        ),
+        (
+            AuthorizerMode::TreatedAsInvite(AdminAction::ListInvitations),
+            &[scoped, concurrent][..],
+        ),
         (
             AuthorizerMode::TreatedAsInvite(AdminAction::InviteAdministrator),
             &[scoped, concurrent][..],
