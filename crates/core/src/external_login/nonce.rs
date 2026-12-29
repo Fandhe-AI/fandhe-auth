@@ -15,7 +15,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private: the start step is unpublished (#7917) and the id_token check is not wired (#7788)"
+        reason = "crate-private until publication (#8216, #8217); only tests call these"
     )
 )]
 
@@ -135,6 +135,24 @@ pub(crate) trait NonceDigestPort: Send + Sync {
         stored: &NonceDigest,
         presented: &SecretString,
     ) -> Result<NonceMatch, NoncePortFailed>;
+}
+
+/// Plugin に渡す `nonce` の照合だけの口（`D-2026-12-27-1` の (3)(g)(b)・`PLG-7`）。生の値も保存の形も読めない。
+pub(crate) struct NonceCheck<'a> {
+    port: &'a dyn NonceDigestPort,
+    stored: &'a NonceDigest,
+}
+
+impl<'a> NonceCheck<'a> {
+    /// 流れが持つ比較用の形と、照らす口から作る。
+    pub(super) fn new(port: &'a dyn NonceDigestPort, stored: &'a NonceDigest) -> Self {
+        Self { port, stored }
+    }
+
+    /// ID トークンの `nonce` を照らす。本体はこの結果と別に、自分でも照合する。
+    pub(crate) fn matches(&self, presented: &SecretString) -> Result<NonceMatch, NoncePortFailed> {
+        self.port.matches(self.stored, presented)
+    }
 }
 
 /// `nonce` の照合が通った印。同じ `FlowState` を指し、複製できない。作る道は [`verify_id_token_nonce`] の成功だけ。
