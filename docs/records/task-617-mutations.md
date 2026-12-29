@@ -11,7 +11,7 @@
 | 変異の表と試験 | `crates/db-tests/tests/mutation/ledger_audb68.rs` |
 | 追記の側の陰性対照 | `crates/core/src/ledger_append_tests.rs` とその子の module |
 
-## `AUDB-68` との対応（枠に登録した 37 件）
+## `AUDB-68` との対応（枠に登録した 38 件）
 
 「番号」は、記録を添えた操作と適用済みの番号（`AUDB-68` の前提の適用済みの番号の記録）。狙い以外に落ちるケースと理由の語は表の試験が持ち、不合格の集合が完全に一致することを見る。
 
@@ -20,12 +20,13 @@
 | (a) | `audb68-split-seq` | `SplitSeq` | `tombstone_ledger` | `AUDB-68/concurrent-append` |
 | (a) | `audb68-late-insert` | `LateInsert` | `tombstone_ledger` | `AUDB-68/no-late-record` |
 | (a) | `audb68-rewrites-previous` | `RewritesPrevious` | `tombstone_ledger` | `AUDB-68/append-read-back` |
-| (a) | `audb68-lost-append` | `LostAppend` | `tombstone_ledger` | `AUDB-68/append-read-back`・`AUDB-68/automatic-actor-refused` |
+| (a) | `audb68-lost-append` | `LostAppend` | `tombstone_ledger` | `AUDB-68/append-read-back` |
 | (a) | `audb68-page-skips` | `PageSkips` | `tombstone_ledger` | `AUDB-68/append-read-back` |
 | (e) | `audb68-drops-actor` | `DropsActor` | `tombstone_ledger` | `AUDB-68/append-read-back` |
 | (c) | `audb68-applied-is-last` | `AppliedIsLast` | `ledger_application` | `AUDB-68/ledger-ahead-resolves` |
 | (c) | `audb68-omits-kind` | `ReapplySilentlyOmitsKind` | `ledger_application` | `AUDB-68/ledger-ahead-resolves` |
 | (c) | `audb68-truncates-id` | `TruncatesId` | `ledger_application` | `AUDB-68/accepted-ids-reapply` |
+| (c) | `audb68-drops-effect` | `ReapplyDropsEffect` | `ledger_application` | `AUDB-68/accepted-ids-reapply`・`AUDB-68/ledger-ahead-resolves` |
 | (d) | `audb68-reapplies-applied` | `ReappliesAppliedRecords` | `ledger_application` | `AUDB-68/reapply-twice-changes-nothing` |
 | (d) | `audb68-number-goes-back` | `RepeatMovesNumberBack` | `ledger_application` | `AUDB-68/reapply-twice-changes-nothing` |
 | (d) | `audb68-check-then-write` | `ReapplyChecksBeforeWrite` | `ledger_application` | `AUDB-68/concurrent-reapply-once` |
@@ -55,8 +56,8 @@
 | 番号 | `audb68-removal-keeps-passkey` | `RemovalKeepsPasskey` | `ledger_backed` | `AUDB-68/removal-advances-applied` |
 | 番号 | `audb68-recovery-keeps-passkey` | `RecoveryKeepsPasskey` | `ledger_backed` | `AUDB-68/recovery-advances-applied` |
 
-- `AUDB-68/automatic-actor-refused` の拒否は core の型（`NewLedgerEntry::new`）が行い、保存先を壊しても落ちない。`audb68-lost-append` で落ちるのは陽性対照の側だけで、拒否の側は下の「追記の時点の拒否」で見る。
-- 4 つの表の `AUDB-68/`・`ORST-13/` のケースは、どれも 1 つ以上の変異の狙いに入る（`every_audb68_case_and_part_has_a_ledger_mutant`）。
+- `AUDB-68/automatic-actor-refused` の拒否は core の型（`NewLedgerEntry::new`）が行い、保存先を壊しても落ちない。`audb68-lost-append` で落ちるのは陽性対照の側だけで、拒否の側は下の「追記の時点の拒否」で見る。このため、このケースはどの変異の狙いにも入れない。
+- 4 つの表の `AUDB-68/`・`ORST-13/` のケースは、上の `automatic-actor-refused` を除き、どれも 1 つ以上の変異の狙いに入る（`every_audb68_case_and_part_has_a_ledger_mutant`）。
 
 ## 枠に入れない判定
 
@@ -92,7 +93,7 @@
 
 - `ReapplyFailsOnUnusual`: 再適用が誤りを返すだけの形で、誤りだけの不合格は検知に数えない。`ledger_fake.rs` が見る。
 - `OmitsApplied`・`BothLists`・`ListsByRecordKind`: `ORST-4/connection-in-one-list` だけを狙う形で、`ledger_fake.rs` が見る。
-- `AUDB-70` だけに当たる形（印・確かめた番号・欠番の操作と、それを同時に出す形）: `TASK-618` の範囲で、`ledger_fake.rs` が見る。
+- 狙いが `AUDB-70` のケースの形（印・確かめた番号・欠番の操作と、それを同時に出す形など）: `TASK-618` の範囲で、`ledger_fake.rs` が見る。一部は `AUDB-68`・`ORST-13` のケースも落とす。
 - `Correct`・`Gaps`・`RefusesUnusualAppend`・`RetriesConfirmOnce`: 正しい形。
 
 ## 範囲外

@@ -1,7 +1,7 @@
 //! 墓標の台帳の契約テストに壊した実装を差し込む（TASK-617 8/8。AUDB-68・AUDB-2・AUDB-4・AUDB-6）。
 //!
 //! 壊した形は `ledger_store` の `Mode`。変異 ID は仮称で人の確認待ち（spec にこの領域の変異 ID は無い。
-//! ACPT-7）。〔モック〕の検知で、充足・確定・組込み先の合格に数えない。AUDB-70 だけに当たる形は載せない
+//! ACPT-7）。〔モック〕の検知で、充足・確定・組込み先の合格に数えない。狙いが `AUDB-70` の形は載せない
 //! （`ledger_fake` が見る）。不合格の理由の語まで照合し、狙いと違う理由の不合格を検知に数えない。
 
 use super::block_on;
@@ -125,6 +125,7 @@ const SETTLE_MARK: &str = "AUDB-70/settle-races-mark";
 const SETTLING_KEEPS: &str = "AUDB-70/settling-keeps-confirmed";
 
 const RECORDS: &str = "records =";
+const DROPPED: &str = "listed 0, not exactly once";
 const DIFFERS: &str = "differs";
 const UNEXPECTED_APPLIED: &str = "unexpected applied seq";
 const MARK_COUNTED: &str = "an invalid mark was counted as applied";
@@ -139,7 +140,7 @@ const RACE_NUMBERS: &str = "race: the ledger numbers are not the expected ones";
 const BEHIND: &str = "the applied seq is not at the last contiguous record";
 const NOT_REVOKED: &str = "the passkey was not revoked by the operation";
 
-const ROWS: [Row; 37] = [
+const ROWS: [Row; 38] = [
     row(
         Part::A,
         Table::Tombstone,
@@ -173,11 +174,7 @@ const ROWS: [Row; 37] = [
         Part::A,
         Table::Tombstone,
         Mode::LostAppend,
-        (
-            "audb68-lost-append",
-            Shape::AcksWithoutAppend,
-            &[READ_BACK, REFUSED_ACTOR],
-        ),
+        ("audb68-lost-append", Shape::AcksWithoutAppend, &[READ_BACK]),
         &[
             (READ_BACK, RECORDS),
             (CONCURRENT, RECORDS),
@@ -251,6 +248,31 @@ const ROWS: [Row; 37] = [
         Mode::TruncatesId,
         ("audb68-truncates-id", Shape::TruncatesTargetId, &[IDS]),
         &[(IDS, "not exactly once")],
+    ),
+    row(
+        Part::C,
+        Table::Application,
+        Mode::ReapplyDropsEffect,
+        (
+            "audb68-drops-effect",
+            Shape::SkipsOperationEffect,
+            &[IDS, AHEAD],
+        ),
+        &[
+            (IDS, DROPPED),
+            (CONNECTIONS, DROPPED),
+            (MARK_WAITS, DROPPED),
+            (MARK_REFUSES, DROPPED),
+            (TAKES_MARKS, DROPPED),
+            (MARKS_CHANGE_NOTHING, DROPPED),
+            (AHEAD, DROPPED),
+            (TWICE, DROPPED),
+            (RACE, DROPPED),
+            (GAPS_NEVER, DROPPED),
+            (GAP_LATE, "a refused batch changed the state"),
+            (SETTLE_REAPPLY, "a refused batch changed the state"),
+            (NOT_APPLIED, "the connection is not only disabled"),
+        ],
     ),
     row(
         Part::D,
@@ -640,6 +662,8 @@ fn every_audb68_case_and_part_has_a_ledger_mutant() {
         .flat_map(Table::cases)
         .map(|case| case.id)
         .filter(|id| id.starts_with("AUDB-68/") || id.starts_with("ORST-13/"))
+        // 拒否は core の型が行い、保存先を壊しても拒否の判定は落ちないので、狙いを求めない。
+        .filter(|id| *id != REFUSED_ACTOR)
         .filter(|id| !targeted.contains(id))
         .collect();
     assert!(missing.is_empty(), "cases without a mutant: {missing:?}");
