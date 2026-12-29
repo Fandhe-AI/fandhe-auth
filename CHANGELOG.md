@@ -14,7 +14,7 @@
 
 ### Added
 
-- `fandhe-auth-core` の `external_login` で、外部ログインの接続の登録を公開した。型は `ConnectionConfig`・`OidcConnectionConfig`・`OAuthConnectionConfig`・`ValidConnection`・`ConnectionRegistry`、誤りは `ConnectionConfigError`・`ConnectionConfigErrorKind`・`ConnectionLoadError`（#8201・`PLG-42`・`HOST-17`。名前は仮称で人の確認待ち）。追加だけで、移行は無い。登録簿に載せただけでは、ログインは始められない（開始と完了の入口は未公開）。
+- `fandhe-auth-core` の `external_login` で、外部ログインの接続の登録を公開した。型は `ConnectionConfig`・`OidcConnectionConfig`・`OAuthConnectionConfig`・`ValidConnection`・`ConnectionRegistry`、誤りは `ConnectionConfigError`・`ConnectionConfigErrorKind`・`ConnectionLoadError`（#8201・`PLG-42`・`HOST-17`。名前は仮称で人の確認待ち）。追加だけで、移行は無い。戻り先の経路に `%`・`.` や `..` だけの区切り・続けた `/`・非 ASCII を含む接続は登録できない（`D-2026-12-29-2` の (3)(a)）。登録簿に載せただけでは、ログインは始められない（開始と完了の入口は未公開）。
 - **破壊的変更**: `fandhe-auth-db-tests` に、追記の操作を通さずに台帳の保存先へ足された記録を適用しないことを見る表 `contract::ledger_raw_records::cases`（3 件）と入口 `suite::ledger_raw_records`・`ledger_raw_records_report`、試験専用の trait `contract::ledger_raw_records::LedgerRawAppend` を足した（`TASK-617` 7/8・`AUDB-68`・`AUDB-70`・`ORST-4`・`ORST-13`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 台帳の保存先を実装する組込み先は、試験の包みの型に `LedgerRawAppend`（actor と書き手の欠けもそのまま保存する）を実装し、`suite::ledger_raw_records` を候補に最後に流す。本番の型には実装しない。`suite::ledger_candidate` はこの表を流さない。
 - **破壊的変更**: `fandhe-auth-core` の `IdentityLinkStore::find_linked_principal` の実装の義務を足した。本人の状態で絞らず、停止・無効な本人でも連結があればその本人を返し、`Ok(None)` にしない（`TASK-735` 4/6・`IDLK-11`。Claude の案で人の確認待ち）。署名は変わらない。

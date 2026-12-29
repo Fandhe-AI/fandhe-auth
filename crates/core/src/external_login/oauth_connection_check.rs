@@ -11,7 +11,8 @@ use core::fmt;
 
 use super::connection_check::{
     ConnectionConfigError, ConnectionConfigErrorKind, all_allowed, check_registration,
-    https_endpoint, https_url, pkce_s256, present, same_connection, scope_list, url_value,
+    https_endpoint, https_url, pkce_s256, present, redirect_uri, same_connection, scope_list,
+    url_value,
 };
 use super::method_check::CheckId;
 #[cfg(test)]
@@ -117,7 +118,7 @@ impl OAuthConnectionConfig {
         self
     }
 
-    /// 戻り先。接続どうしで重ねられない。
+    /// 戻り先。接続どうしで重ねられない。経路の `%`、`.`・`..` だけの区切り、続けた `/`、非 ASCII は登録できない。
     #[must_use]
     pub fn with_redirect_uri(mut self, value: impl Into<String>) -> Self {
         self.redirect_uri = Some(value.into());
@@ -187,7 +188,7 @@ fn validate_item(
     match item {
         CheckId::ClientId => url_value(&config.client_id).map(drop),
         CheckId::AuthorizationEndpoint => https_endpoint(&config.authorization_endpoint),
-        CheckId::RedirectUri => https_endpoint(&config.redirect_uri),
+        CheckId::RedirectUri => redirect_uri(&config.redirect_uri),
         CheckId::AllowedScopes => scope_list(&config.allowed_scopes),
         CheckId::IdentityNamespace => {
             if namespace_form_ok(present(&config.identity_namespace)?) {

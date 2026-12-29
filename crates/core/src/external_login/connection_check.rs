@@ -265,6 +265,26 @@ pub(super) fn https_endpoint(value: &Option<String>) -> Result<(), ConnectionCon
     }
 }
 
+/// 戻り先。[`https_endpoint`] の条件に加え、紛らわしい書き方の経路を拒否する（`D-2026-12-29-2` の (3)(a)）。
+///
+/// 拒否するのは、経路の `%`、`.` か `..` だけの区切り、続けた `/`。ブラウザや受け口が別の経路に読み替えうる書き方を
+/// 登録に残さないためで、残る値は host の大文字小文字・既定の port・末尾の `/` だけをそろえて重複を比べる。
+/// 非 ASCII・空白・制御文字・`\`・`?`・`#` は [`https_endpoint`] が拒否する。値は直さない。
+pub(super) fn redirect_uri(value: &Option<String>) -> Result<(), ConnectionConfigErrorKind> {
+    https_endpoint(value)?;
+    let value = present(value)?;
+    let rest = value.split_once("://").map_or(value, |(_, rest)| rest);
+    let (_, path) = url_syntax::split_authority(rest);
+    let ambiguous = path.contains('%')
+        || path.contains("//")
+        || path.split('/').any(|segment| matches!(segment, "." | ".."));
+    if ambiguous {
+        Err(ConnectionConfigErrorKind::NotAllowed)
+    } else {
+        Ok(())
+    }
+}
+
 /// 提供元の PKCE の方式の宣言に `S256` の完全一致があるか。
 pub(super) fn pkce_s256(methods: &[String]) -> Result<(), ConnectionConfigErrorKind> {
     if methods.is_empty() {

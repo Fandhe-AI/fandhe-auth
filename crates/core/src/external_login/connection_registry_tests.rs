@@ -135,17 +135,6 @@ fn plg42_shared_redirect_uri_is_rejected_across_methods() {
         "https://rp.example:443/callback/first",
         "https://rp.example:0443/callback/first",
         "https://rp.example/callback/first/",
-        "https://rp.example/x/../callback/first",
-        "https://rp.example/callback/./first",
-        "https://rp.example/x/%2e%2e/callback/first",
-        "https://rp.example/x/%2E%2E/callback/first",
-        "https://rp.example/callback/%2e/first",
-        "https://rp.example/x/.%2e/callback/first",
-        "https://rp.example/../callback/first",
-        "https://rp.example/callback/first/.",
-        "https://rp.example/callback/first/x/..",
-        "https://rp.example/callback/%66irst",
-        "https://rp.example/%63allback/first",
     ];
     for spelled in same {
         for (a, b) in [
@@ -159,66 +148,89 @@ fn plg42_shared_redirect_uri_is_rejected_across_methods() {
             assert_eq!(got.err(), Some(expected), "{spelled}");
         }
     }
-    // 経路にそのまま書ける文字は、生の形と符号化した形が同じになる。
-    for c in ":@!$&'()*+,;=1-_~".chars() {
-        let raw = format!("https://rp.example/callback/a{c}b");
-        let encoded = format!("https://rp.example/callback/a%{:02x}b", u32::from(c));
-        let got = load(vec![at(oidc("a"), &raw), at(oauth("b"), &encoded)]);
-        assert_eq!(got.err(), Some(at_index(1, duplicate_redirect())), "{c}");
-    }
-    // 復号しない符号化は、16 進の大文字小文字だけがそろう。二重の符号化とは別の値のまま。
-    for kept in ["%2F", "%20", "%3F", "%23", "%00", "%C3%A9"] {
-        let stored = format!("https://rp.example/callback/a{kept}b");
-        for (other, rejected) in [
-            (kept.to_ascii_lowercase(), true),
-            (kept.replace('%', "%25"), false),
-        ] {
-            let other = format!("https://rp.example/callback/a{other}b");
-            let got = load(vec![at(oidc("a"), &stored), at(oauth("b"), &other)]);
-            assert_eq!(got.is_err(), rejected, "{other}");
-        }
-    }
-    let slash = "https://rp.example/callback%2Ffirst";
-    for (stored, spelled, rejected) in [
-        (slash, "https://rp.example/callback%2ffirst", true),
-        (slash, FIRST, false),
-        (FIRST, "https://rp.example/callback/%2566irst", false),
-        (
-            "https://rp.example/callback/%41",
-            "https://rp.example/callback/%2541",
-            false,
-        ),
-    ] {
-        let got = load(vec![at(oidc("a"), stored), at(oauth("b"), spelled)]);
-        assert_eq!(got.is_err(), rejected, "{spelled}");
+}
+
+/// 戻り先の拒否。
+fn refused_redirect() -> ConnectionConfigError {
+    ConnectionConfigError {
+        item: CheckId::RedirectUri,
+        kind: ConnectionConfigErrorKind::NotAllowed,
     }
 }
 
-// PLG-42: 違う経路は通る。そろえない違い（限界）も、ここで今の形を固定する。
+// PLG-42: 紛らわしい書き方の戻り先は、1 件だけでも、どの口でも拒否する（`D-2026-12-29-2` の (3)(a)）。
+#[test]
+fn plg42_ambiguous_redirect_uris_are_refused_at_every_entry() {
+    let previous = load(vec![at(oidc("z"), SECOND)]).unwrap();
+    for path in [
+        // 経路の `%`。
+        "/%63b",
+        "/%2e%2e/cb",
+        "/a%2Fb",
+        "/cb%20",
+        // `.`・`..` だけの区切り。
+        "/a/../cb",
+        "/./cb",
+        "/cb/..",
+        "/cb/.",
+        "/..",
+        // 続けた `/`。
+        "//cb",
+        "/a//b",
+        "/cb//",
+        // 今の URL の検査が拒否する文字。
+        "/\u{30b3}",
+        "/a\\b",
+        "/a b",
+        "/cb ",
+        "/a\tb",
+        "/a\u{0}b",
+        "/cb?x=1",
+        "/cb#x",
+    ] {
+        let redirect = format!("https://rp.example{path}");
+        for config in [oidc("a"), oauth("a")] {
+            let got = load(vec![at(config, &redirect)]).err();
+            assert_eq!(got, Some(at_index(0, refused_redirect())), "{path:?}");
+        }
+        let next = previous.load_next([at(oidc("a"), &redirect)], &plugins(), OWN);
+        assert_eq!(
+            next.err(),
+            Some(at_index(0, refused_redirect())),
+            "{path:?}"
+        );
+        let one = previous.validate(at(oauth("a"), &redirect), &plugins(), OWN);
+        assert_eq!(one, Err(refused_redirect()), "{path:?}");
+    }
+}
+
+// PLG-42: 紛らわしくない経路は通る。そろえない違い（限界）は、別の URL として通る形を固定する。
 #[test]
 fn plg42_distinct_redirect_uris_are_accepted() {
-    for distinct in [
+    for accepted in [
+        "https://rp.example",
+        "https://rp.example/",
+        "https://rp.example/.well-known/cb",
+        "https://rp.example/a..b",
+        "https://rp.example/...",
+        "https://rp.example/cb/",
         SECOND,
-        "https://rp.example/callback/first/x",
-        "https://rp.example/callback/first/..x",
-        "https://rp.example/callback/...",
         "https://rp.example:8443/callback/first",
         "https://other.example/callback/first",
         // そろえない違い。
-        "https://rp.example/callback//first",
         "https://rp.example/callback/First",
         "https://rp.example/callback/first;x",
-        "https://rp.example/callback/%2566irst",
+        "https://127.1/callback/first",
     ] {
-        let got = load(vec![at(oidc("a"), FIRST), at(oauth("b"), distinct)]);
-        assert_eq!(got.map(|r| r.len()).ok(), Some(2), "{distinct}");
+        let got = load(vec![at(oidc("a"), FIRST), at(oauth("b"), accepted)]);
+        assert_eq!(got.map(|r| r.len()).ok(), Some(2), "{accepted}");
     }
 }
 
 // PLG-42: 登録する値は変えない。
 #[test]
 fn plg42_the_registered_redirect_uri_is_not_rewritten() {
-    let spelled = "https://RP.example:443/x/../callback/%66irst/";
+    let spelled = "https://RP.example:443/callback/first/";
     let registry = load(vec![at(oidc("a"), spelled)]).unwrap();
     let kept = registry.connection(&cid("a")).expect("loaded");
     let MethodConfig::Oidc { config, .. } = kept.method_config() else {

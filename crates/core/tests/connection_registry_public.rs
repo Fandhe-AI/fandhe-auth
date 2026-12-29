@@ -213,6 +213,20 @@ fn plg42_shared_redirect_and_changed_identity_are_rejected() {
     assert_eq!(named(switched.unwrap_err()), ("method", Changed));
 }
 
+// PLG-42: 紛らわしい書き方の戻り先は拒否し、誤りに値を出さない。
+#[test]
+fn plg42_an_ambiguous_redirect_uri_is_refused_without_showing_it() {
+    let settings =
+        oidc_settings("a", ISSUER).with_redirect_uri("https://rp.example/x/../marker-value");
+    let rejected = ConnectionRegistry::load([oidc("a", settings)], &plugins(), OWN).unwrap_err();
+    assert_eq!(
+        named(rejected.error()),
+        ("redirect_uri", ConnectionConfigErrorKind::NotAllowed)
+    );
+    let shown = format!("{rejected} {rejected:?}");
+    assert!(!shown.contains("marker-value"), "{shown}");
+}
+
 // SECR-23: OAuth 2.0 の設定の表示にも値が出ない。
 #[test]
 fn secr23_oauth_settings_debug_shows_no_value() {
