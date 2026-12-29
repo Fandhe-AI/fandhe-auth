@@ -117,6 +117,15 @@ fn write(state: &mut State, mode: Mode, record: &LedgerRecord, fresh: bool, race
             {
                 entry.state = LedgerPrincipalState::Active;
             }
+            let revoked_after_deletion = record.kind() == K::PrincipalApiKeysRevocation
+                && entry.state == LedgerPrincipalState::Deleted;
+            if mode == Mode::EffectsDeletedApiKeysGoBack && revoked_after_deletion {
+                entry.api_keys = 0;
+                return;
+            }
+            if mode == Mode::EffectsIgnoresRevocationAfterDeletion && revoked_after_deletion {
+                return;
+            }
             if revokes {
                 entry.api_keys = if mode == Mode::EffectsApiKeysOverwrite {
                     seq

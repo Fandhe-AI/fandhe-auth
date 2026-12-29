@@ -997,6 +997,23 @@ fn audb68_broken_effects_fail_only_the_state_table() {
         application_report(mode).assert_clean();
         raw_report(mode).assert_clean();
     }
+    let go_back = Mode::EffectsDeletedApiKeysGoBack;
+    assert_eq!(
+        failed_ids(&effects_report(go_back)),
+        vec![FX_LATEST, FX_SKIP]
+    );
+    // 接続の一覧の確かめ。同じ形は適用の表でも落ちるので、上の並びに入れない。
+    let connection = Mode::EffectsPicksLatestConnection;
+    assert_eq!(failed_ids(&effects_report(connection)), vec![FX_SKIP]);
+}
+
+/// 削除を終端として後の API Key のまとめての失効を無視する保存先は合格する（対照。#8252）。
+#[test]
+fn audb68_ignoring_a_revocation_after_deletion_passes() {
+    let mode = Mode::EffectsIgnoresRevocationAfterDeletion;
+    effects_report(mode).assert_clean();
+    application_report(mode).assert_clean();
+    raw_report(mode).assert_clean();
 }
 
 fn invitations_report(store: &WithInvitations) -> Report {

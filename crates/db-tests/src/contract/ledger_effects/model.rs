@@ -2,8 +2,8 @@
 
 use super::{LedgerEffectReadBack, LedgerEffectSeed, LedgerPrincipalEffects, LedgerPrincipalState};
 use fandhe_auth_core::db_contract::{
-    CredentialId, LedgerChange, LedgerEntryKind, LedgerRecord, LedgerTarget, PrincipalId,
-    SigningKeyId, StoreError,
+    CredentialId, LedgerChange, LedgerEntryKind, LedgerRecord, LedgerSeq, LedgerTarget,
+    PrincipalId, SigningKeyId, StoreError,
 };
 use std::future::Future;
 
@@ -149,10 +149,40 @@ fn principal_after(history: &[LedgerRecord], id: &PrincipalId) -> LedgerPrincipa
     }
 }
 
-/// 参照の計算と読み返しの一致。削除済みの本人の連絡先の印は、契約の文から決まらないので比べない。
-fn matches_reference(want: LedgerPrincipalEffects, got: LedgerPrincipalEffects) -> bool {
+/// 失効の番号の下限。最初の削除より後の API Key のまとめての失効は、番号を進める契約の文が無いので
+/// 数えない（削除を終端にする保存先も通す。#8252）。
+fn api_keys_floor(history: &[LedgerRecord], id: &PrincipalId) -> Option<LedgerSeq> {
+    use LedgerEntryKind as K;
+    let own = || {
+        history
+            .iter()
+            .filter(|r| matches!(r.target(), LedgerTarget::Principal(p) if p == id))
+    };
+    let deleted = own()
+        .filter(|r| r.kind() == K::PrincipalDeletion)
+        .map(LedgerRecord::seq)
+        .min();
+    own()
+        .filter(|r| match r.kind() {
+            K::PrincipalSuspension | K::PrincipalDeletion => true,
+            K::PrincipalApiKeysRevocation => deleted.is_none_or(|d| r.seq() < d),
+            _ => false,
+        })
+        .map(LedgerRecord::seq)
+        .max()
+}
+
+/// 参照の計算と読み返しの一致。
+///
+/// - 失効の番号は `floor` 以上、参照の計算の値以下。2 つは削除の後のまとめての失効があるときだけ違う。
+/// - 削除済みの本人の連絡先の印は、契約の文から決まらないので比べない。
+fn matches_reference(
+    want: LedgerPrincipalEffects,
+    floor: Option<LedgerSeq>,
+    got: LedgerPrincipalEffects,
+) -> bool {
     want.state == got.state
-        && want.api_keys_revoked_through == got.api_keys_revoked_through
+        && (floor..=want.api_keys_revoked_through).contains(&got.api_keys_revoked_through)
         && (want.state == LedgerPrincipalState::Deleted
             || want.contact_needs_reconfirmation == got.contact_needs_reconfirmation)
 }
@@ -201,7 +231,10 @@ pub(super) async fn expect_shown<S: LedgerEffectReadBack>(
         .principals
         .iter()
         .zip(&snapshot.principals)
-        .filter(|(id, got)| !matches_reference(principal_after(history, id), **got))
+        .filter(|(id, got)| {
+            let want = principal_after(history, id);
+            !matches_reference(want, api_keys_floor(history, id), **got)
+        })
         .map(|(id, _)| id)
         .collect();
     let credentials: Vec<&CredentialId> = targets

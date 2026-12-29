@@ -173,7 +173,7 @@ const NO_RECOVERY_NOTICE: &str = "the recovery recorded no notice";
 const CODES_LEFT: &str = "the recovery codes are not replaced by the new set";
 const OTHER_CHANGED: &str = "another principal was changed";
 
-const ROWS: [Row; 94] = [
+const ROWS: [Row; 96] = [
     row(
         Part::A,
         Table::Tombstone,
@@ -1325,7 +1325,7 @@ const ROWS: [Row; 94] = [
             &[FX_LATEST],
         ),
         &[
-            (FX_LATEST, "wrong principals 20, credentials 0, keys 0;"),
+            (FX_LATEST, "wrong principals 11, credentials 0, keys 0;"),
             (FX_SKIP, "wrong principals 4, credentials 0, keys 0;"),
         ],
     ),
@@ -1364,6 +1364,34 @@ const ROWS: [Row; 94] = [
             (FX_AGAIN, "wrong principals 0, credentials 2, keys 1;"),
             (FX_RACE, "wrong principals 0, credentials 2, keys 1;"),
         ],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsDeletedApiKeysGoBack,
+        (
+            "audb68-effects-deleted-api-keys-go-back",
+            Shape::RevertsStoppedState,
+            &[FX_LATEST],
+        ),
+        &[
+            (FX_LATEST, "wrong principals 9, credentials 0, keys 0;"),
+            (FX_SKIP, "wrong principals 1, credentials 0, keys 0;"),
+        ],
+    ),
+    row(
+        Part::E,
+        Table::Reapplied,
+        Mode::EffectsPicksLatestConnection,
+        (
+            "audb68-effects-picks-latest-connection",
+            Shape::SkipsOperationEffect,
+            &[FX_SKIP],
+        ),
+        &[(
+            FX_SKIP,
+            "the connection list does not follow ConnectionDisable beside skipped ConnectionDisable",
+        )],
     ),
 ];
 

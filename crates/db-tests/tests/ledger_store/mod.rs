@@ -362,6 +362,12 @@ pub(crate) enum Mode {
     EffectsDropsBehindSkipped,
     /// 1 回の並びで、資格情報・鍵の記録を種類ごとに 2 つの対象までしか書かない。
     EffectsTwoPerKind,
+    /// 削除を終端として、後の API Key のまとめての失効を無視する（正しい形の対照）。
+    EffectsIgnoresRevocationAfterDeletion,
+    /// 削除の後の API Key のまとめての失効で、失効の番号を消す。
+    EffectsDeletedApiKeysGoBack,
+    /// 接続で、番号が最大の記録を選んでから actor を見る。
+    EffectsPicksLatestConnection,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1096,6 +1102,14 @@ impl LedgerApplicationStore for Fake {
             let LedgerTarget::Connection(id) = record.target() else {
                 continue;
             };
+            if self.0 == Mode::EffectsPicksLatestConnection
+                && batch
+                    .records()
+                    .iter()
+                    .any(|r| r.seq() > record.seq() && r.target() == record.target())
+            {
+                continue;
+            }
             let mut key = id.as_str().to_owned();
             if self.0 == Mode::TruncatesId {
                 key.truncate(64);

@@ -445,10 +445,10 @@ fn expect_connections(
             let other = batch
                 .iter()
                 .find(|r| r.seq() != person.seq() && r.target() == person.target());
+            let other = other.map_or_else(String::new, |r| format!("{:?}", r.kind()));
             return Err(format!(
-                "{ctx}: the connection list does not follow {:?} beside skipped {:?}",
-                person.kind(),
-                other.map(LedgerRecord::kind)
+                "{ctx}: the connection list does not follow {:?} beside skipped {other}",
+                person.kind()
             ));
         }
     }

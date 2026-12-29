@@ -75,3 +75,60 @@ pub(super) fn same_target_pairs(tag: &str) -> Result<Vec<(LedgerChange, LedgerCh
     }
     Ok(pairs)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{principal_sequences, same_target_pairs};
+    use crate::contract::tombstone_ledger::all_changes;
+    use std::collections::BTreeSet;
+
+    /// 対象の ID の型が無い 4 種類（#1583）と、対象の無い印（`applies_each_kind` が足す）。
+    const WITHOUT_TARGET: [&str; 5] = [
+        "ApiKeyRevocation",
+        "IdentityUnlink",
+        "TotpRemoval",
+        "ConsentWithdrawal",
+        "Mark",
+    ];
+
+    fn kinds_of_all_changes() -> BTreeSet<String> {
+        let changes = all_changes("kinds").expect("changes");
+        changes.iter().map(|c| format!("{:?}", c.kind())).collect()
+    }
+
+    /// core の外からは `non_exhaustive` の種類を `match` で尽くせないので、定義の文から列挙子を読む。
+    fn declared_kinds() -> BTreeSet<String> {
+        let source = include_str!("../../../../core/src/db_contract/tombstone_ledger.rs");
+        let (_, rest) = source
+            .split_once("pub enum LedgerEntryKind {")
+            .expect("the enum");
+        let (body, _) = rest.split_once("\n}").expect("the end of the enum");
+        body.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("//") && !line.starts_with('#'))
+            .map(|line| line.trim_end_matches(',').to_owned())
+            .collect()
+    }
+
+    /// 種類を足したら、`all_changes` に足すか、対象の無い種類として挙げるまで落ちる。
+    #[test]
+    fn all_changes_and_the_listed_kinds_cover_the_enum() {
+        let targeted = kinds_of_all_changes();
+        let listed: BTreeSet<String> = WITHOUT_TARGET.iter().map(|k| (*k).to_owned()).collect();
+        assert!(targeted.is_disjoint(&listed));
+        let covered: BTreeSet<String> = targeted.union(&listed).cloned().collect();
+        assert_eq!(covered, declared_kinds());
+    }
+
+    /// `all_changes` の全種類が、組み合わせのどれかに出る。
+    #[test]
+    fn every_kind_of_all_changes_is_in_a_combination() {
+        let mut combined: Vec<_> = principal_sequences("kinds").expect("sequences").concat();
+        for (first, second) in same_target_pairs("kinds").expect("pairs") {
+            combined.extend([first, second]);
+        }
+        let combined: BTreeSet<String> =
+            combined.iter().map(|c| format!("{:?}", c.kind())).collect();
+        assert_eq!(combined, kinds_of_all_changes());
+    }
+}
