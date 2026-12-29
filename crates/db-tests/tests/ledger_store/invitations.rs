@@ -12,6 +12,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_core::invitation::{InviteRecord, InviteRecordView, InviteUseState};
 use fandhe_auth_db_tests::contract::ledger_invitations::LedgerInvitationSeed;
+use fandhe_auth_secret::SecretString;
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
@@ -33,7 +34,7 @@ pub(crate) enum Broken {
 }
 
 struct Invitation {
-    value: String,
+    value: SecretString,
     issuer: PrincipalId,
     expires_at_ms: i64,
     usable: bool,
@@ -113,7 +114,7 @@ impl LedgerInvitationSeed for WithInvitations {
             .expect("lock")
             .invitations
             .push(Invitation {
-                value: invitation.secret().expose().to_owned(),
+                value: SecretString::new(invitation.secret().expose().to_owned()),
                 issuer: issuer.clone(),
                 expires_at_ms,
                 usable: true,
@@ -135,7 +136,7 @@ impl InvitationStore for WithInvitations {
         let found = book
             .invitations
             .iter_mut()
-            .find(|i| i.value == value && i.usable)
+            .find(|i| i.value.expose() == value && i.usable)
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
         found.usable = false;
         Ok(())
@@ -170,17 +171,19 @@ impl InvitationStore for WithInvitations {
         YieldOnce(false).await;
         let value = invitation.secret().expose();
         let book = self.book.lock().expect("lock");
-        Ok(match book.invitations.iter().find(|i| i.value == value) {
-            None => InviteRecord::NotFound,
-            Some(found) => {
-                let state = if found.usable {
-                    InviteUseState::Unused
-                } else {
-                    InviteUseState::Revoked
-                };
-                InviteRecord::Found(InviteRecordView::new(found.expires_at_ms, state))
-            }
-        })
+        Ok(
+            match book.invitations.iter().find(|i| i.value.expose() == value) {
+                None => InviteRecord::NotFound,
+                Some(found) => {
+                    let state = if found.usable {
+                        InviteUseState::Unused
+                    } else {
+                        InviteUseState::Revoked
+                    };
+                    InviteRecord::Found(InviteRecordView::new(found.expires_at_ms, state))
+                }
+            },
+        )
     }
 }
 

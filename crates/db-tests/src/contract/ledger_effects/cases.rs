@@ -111,16 +111,18 @@ pub(super) fn follows_latest_state<
 
 /// 渡し直しのケースの変更と、古い前半の件数。
 ///
-/// 同じ credential と鍵の記録を前半と後半に 1 件ずつ置く。適用のたびに時刻を書き直す実装は、前半の渡し直しで動く。
+/// 同じ credential（削除と復旧での削除の種類ごと）と鍵の記録を前半と後半に 1 件ずつ置く。適用のたびに時刻を書き直す実装は、前半の渡し直しで動く。
 fn repeated_changes(tag: &str) -> Result<(Vec<LedgerChange>, usize), String> {
     let p = |name: &str| principal(tag, name);
     let credential = CredentialId::new(format!("{tag}-c").into_bytes()).ok_or("credential id")?;
+    let recovered = CredentialId::new(format!("{tag}-r").into_bytes()).ok_or("credential id")?;
     let key = SigningKeyId::new(format!("{tag}-k")).ok_or("key id")?;
     let mut changes = vec![
         LedgerChange::principal_suspension(p("resumed")?),
         LedgerChange::principal_reactivation(p("stopped")?),
         LedgerChange::principal_deletion(p("deleted")?),
         LedgerChange::credential_removal(credential.clone()),
+        LedgerChange::recovery_credential_removal(recovered.clone()),
         LedgerChange::signing_key_retirement(key.clone()),
         LedgerChange::principal_api_keys_revocation(p("keys")?),
         LedgerChange::contact_change(p("contact")?),
@@ -131,6 +133,7 @@ fn repeated_changes(tag: &str) -> Result<(Vec<LedgerChange>, usize), String> {
         LedgerChange::principal_suspension(p("stopped")?),
         LedgerChange::principal_reactivation(p("deleted")?),
         LedgerChange::credential_removal(credential),
+        LedgerChange::recovery_credential_removal(recovered),
         LedgerChange::signing_key_retirement(key),
     ]);
     Ok((changes, head))
@@ -239,6 +242,7 @@ pub(super) fn older_record_late<
 /// ORST-13・AUDB-68 (e): 飛ばしたと報告した記録は、本人・資格情報・鍵の状態を変えない。
 ///
 /// 続けて台帳の人の記録を適用し、同じ対象の変化が見えることを陽性対照にする。
+/// 接続の 2 種類は [`LedgerEffectReadBack`] で対象を読まないので、飛ばした報告と対照の不変だけを見る。
 pub(super) fn skipped_keeps_state<
     S: TombstoneLedger + LedgerApplicationStore + LedgerEffectSeed + LedgerEffectReadBack,
 >(

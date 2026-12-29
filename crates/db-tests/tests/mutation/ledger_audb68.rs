@@ -145,6 +145,8 @@ const FX_SKIP: &str = "ORST-13/skipped-record-keeps-state";
 
 const WRONG_PRINCIPALS: &str = "wrong principals";
 const WRONG_CREDENTIALS: &str = "credentials 1";
+/// 渡し直しのケースは credential の削除と復旧での削除を 1 件ずつ持つ。
+const BOTH_CREDENTIALS: &str = "credentials 2";
 const WRONG_KEYS: &str = "keys 1";
 const CHANGED: &str = "the state or a time changed";
 
@@ -1026,8 +1028,8 @@ const ROWS: [Row; 82] = [
         ),
         &[
             (FX_KINDS, WRONG_CREDENTIALS),
-            (FX_AGAIN, WRONG_CREDENTIALS),
-            (FX_RACE, WRONG_CREDENTIALS),
+            (FX_AGAIN, BOTH_CREDENTIALS),
+            (FX_RACE, BOTH_CREDENTIALS),
             (FX_SKIP, WRONG_CREDENTIALS),
         ],
     ),
