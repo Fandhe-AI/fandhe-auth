@@ -72,3 +72,69 @@
 - #8201 の 2 本目（設定の型・検査済みの型・登録簿・誤りの公開）、3 本目（保存の型の置き換え）、
   4 本目（`RegisteredConnection`・`ConnectionLookup` の撤去）。`TODO(TASK-743)` の付け替えもそこで行う。
 - #8216（開始の scope の照合）・#8217（完了の公開と発行者名の照合）・#8202。
+
+## 6. 追記（2026-12-29。#8201 の 2 本目。上の文は記録した時点のもので、書き換えない）
+
+接続の登録を `fandhe_auth_core::external_login` の公開 API にした。追加だけで、既存の公開の名前は変えていない。
+版は上げていない。開始と完了の入口、Plugin の口は公開していない（#8216・#8217）。
+
+公開した名前:
+
+- `ConnectionConfig`: `oidc`・`oauth`
+- `OidcConnectionConfig`: `new`・`with_issuer`・`with_client_id`・`with_id_token_signing_alg`・`with_jwks_uri`・
+  `with_token_endpoint`・`with_code_challenge_methods`・`with_client_secret_method`・`with_authorization_endpoint`・
+  `with_redirect_uri`・`with_allowed_scopes`
+- `OAuthConnectionConfig`: `new`・`with_client_id`・`with_authorization_endpoint`・`with_token_endpoint`・
+  `with_userinfo_endpoint`・`with_code_challenge_methods`・`with_subject_source`・`with_client_secret_method`・
+  `with_redirect_uri`・`with_identity_namespace`・`with_allowed_scopes`
+- `ValidConnection`: `connection_id`・`plugin_id`・`method`
+- `ConnectionRegistry`: `load`・`load_next`・`validate`・`connection`・`connection_ids`（既にある公開の
+  `ConnectionLookup` の実装も、外から見えるようになる）
+- `ConnectionConfigError`: `item`・`kind`／`ConnectionLoadError`: `index`・`error`
+- `ConnectionConfigErrorKind`: `Unset`・`NotAllowed`・`NotImplemented`・`MethodNotRegistrable`・`Duplicate`・`Changed`
+
+決定と案の別:
+
+- 利用者の決定（`D-2026-12-29-1` の (3)(r)(t)〜(w)）: 名前は仕様の仮称、検査は登録簿にまとめて通らないと載らない、
+  有効化だけの関数は置かない、1 件でも落ちれば全体を拒否する。
+- Claude の案: `new` と `with_*` の形（`Default` は実装しない）、方式ごとの関数で設定を作る（SAML を作る口は無い）、
+  読む口の範囲、項目名の文字列、誤りの型の形と表示の文。
+
+限界（3 章に加えて）:
+
+- `ValidConnection` から読めるのは ID と方式だけ。Plugin が使う値の読む口は #8202 で足す。
+- `ConnectionRegistry` の `ConnectionLookup` の実装が返す `RegisteredConnection` は、公開の `new` でも作れる
+  （#8201 の 4 本目まで）。
+- `make lib-api` は、道具（`cargo-public-api`）が無いので流していない。
+
+残り:
+
+- #8201 の 3 本目（保存の型の置き換え）・4 本目（`RegisteredConnection`・`ConnectionLookup` の撤去）。
+- #8202（`plugin-oidc` の値を検査済みの接続から作る。公開の口を使う別 crate の試験）・#8216・#8217。
+
+追加の残りと判断（独立の監査の指摘を直した時点）:
+
+- 残り: 戻り先の比べ方の伺い（`D-2026-12-29-1` の (5)(e)）。この PR のマージの前に伺う。
+- `load_next` に渡されなかった接続を知らせる口は置かない（Claude の案）。組込み先は `connection_ids` で前後を
+  比べられる。知らせる形（戻り値の型か誤りか）を先に公開すると、後から変えるのは破壊的変更になる。
+- 宛先の欠けと形の誤りは、その欄の項目名で返す。拒否か合格かは変えていない。
+- 検査を通さない作り方が増えないことは `tests/connection_registry_surface_scan.rs` で固定した。`use` の別名と
+  マクロで作る項目は見えない。
+- 監査: AI による一次監査で高 0・中 0・低 6。6 件とも直した。以前からの中 2 件（#8201・#8216）は悪化していない。
+  人のレビューではない。
+
+## 7. 追記（2026-12-29。戻り先の書き方の制限。上の文は記録した時点のもので、書き換えない）
+
+戻り先の比べ方の伺い（2・3・6 章の (5)(e)）に答えが出た（`D-2026-12-29-2` の (3)(a)）。
+紛らわしい書き方の URL は登録で拒否する。2 章の「戻り先は専用の形にそろえて比べる」と、3 章の戻り先の限界は、
+次に置き換わる。
+
+- 拒否する: 経路の `%`、`.` か `..` だけの区切り、続けた `/`。`redirect_uri`・`not allowed` で返し、値は出さない。
+  非 ASCII・空白・制御文字・`\`・`?`・`#` は、前からの URL の検査が拒否する。
+- 比べる: host の大文字小文字・既定の port・末尾の `/` だけをそろえる。percent-encoding の復号とドットセグメントの
+  除去は外した。
+- 限界（示した代償）: 日本語などを含む経路は登録できない。経路の大文字小文字の違い、`;x`、`127.1` のような host の
+  書き方は、別の URL として通る。`..;` のようにドットに `;` が付く区切りも `;x` と同じ残りで通る。`;` 以降を落として
+  からドットを畳む受け口では別の経路になる（監査の気付き。拒否は決定の 3 つの対象に無いので足していない）。
+
+ほかの仮置き（名前など）は変わらない。

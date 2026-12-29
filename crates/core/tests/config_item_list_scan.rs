@@ -698,6 +698,12 @@ const STRUCTS: &[(&str, &str, &[&str], Class)] = &[
         &["index"],
         Class::NotConfig("拒否した登録の位置"),
     ),
+    (
+        "core",
+        "ConnectionLoadError",
+        &["index"],
+        Class::NotConfig("拒否した接続の位置"),
+    ),
 ];
 
 #[derive(Debug, PartialEq, Eq)]

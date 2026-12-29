@@ -146,6 +146,11 @@ impl OutboundAllowlist {
         })
     }
 
+    /// 許可リストの宛先として解釈できる形の URL か（一覧との照合はしない）。
+    pub(crate) fn destination_form_ok(url: &str) -> bool {
+        Destination::parse(url).is_some()
+    }
+
     /// この許可リストを持つ接続の ID。要求を出す接続との照合は、絞った口を受け取る側が行う。
     pub fn connection_id(&self) -> &ConnectionId {
         &self.connection_id

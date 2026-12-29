@@ -5,14 +5,7 @@
 //!
 //! 状態: 名前は仮称で〔提案〕、人の確認待ち（`ACPT-7`）。
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no public registration entry exists yet (TASK-743); only tests call these"
-    )
-)]
-
+use core::fmt;
 use std::collections::BTreeSet;
 
 use super::ConnectionId;
@@ -26,9 +19,10 @@ use crate::url_syntax;
 /// PKCE の必須の方式（`PLG-6`）。
 const PKCE_METHOD: &str = "S256";
 
-/// 拒否の種類。
+/// 接続の登録の拒否の種類（仮称）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ConnectionConfigErrorKind {
+#[non_exhaustive]
+pub enum ConnectionConfigErrorKind {
     /// 未設定・空。
     Unset,
     /// 許されない値・宛先。
@@ -43,11 +37,109 @@ pub(crate) enum ConnectionConfigErrorKind {
     Changed,
 }
 
-/// 拒否した項目と種類。設定の値は持たない。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ConnectionConfigError {
+/// 接続の登録の拒否（仮称）。項目名と種類だけを持ち、設定の値と接続 ID を持たない（`SECR-23`）。
+///
+/// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ConnectionConfigError {
     pub(crate) item: CheckId,
     pub(crate) kind: ConnectionConfigErrorKind,
+}
+
+impl ConnectionConfigError {
+    /// 拒否した項目名。
+    ///
+    /// 設定の項目は欄の名前（`client_id`・`redirect_uri` など）で返す。ほかは次の名前。
+    /// `method`（Plugin の記述子の方式と合わない・方式を変えた・方式を登録できない）、`self_issuer`（自社の発行者の
+    /// 指定が空か、外部の識別子の名前がそれと一致する）。`allowlist` は次の場合。宛先の許可リストが別の接続のもの、
+    /// 形の正しい宛先が許可リストに無い、`issuer` から作る discovery の URL（OIDC）が照合に通らない。
+    /// 宛先の欠けと形の誤りは、その欄の名前で返す。項目は後から増えうる。
+    #[must_use]
+    pub fn item(&self) -> &'static str {
+        item_name(self.item)
+    }
+
+    /// 拒否の種類。
+    #[must_use]
+    pub fn kind(&self) -> ConnectionConfigErrorKind {
+        self.kind
+    }
+}
+
+// 検査表の内部の識別子ではなく、公開の項目名を出す。
+impl fmt::Debug for ConnectionConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectionConfigError")
+            .field("item", &self.item())
+            .field("kind", &self.kind)
+            .finish()
+    }
+}
+
+impl fmt::Display for ConnectionConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = match self.kind {
+            ConnectionConfigErrorKind::Unset => "unset",
+            ConnectionConfigErrorKind::NotAllowed => "not allowed",
+            ConnectionConfigErrorKind::NotImplemented => "not implemented",
+            ConnectionConfigErrorKind::MethodNotRegistrable => "method not registrable",
+            ConnectionConfigErrorKind::Duplicate => "duplicate",
+            ConnectionConfigErrorKind::Changed => "changed",
+        };
+        write!(f, "invalid {}: {kind}", self.item())
+    }
+}
+
+impl std::error::Error for ConnectionConfigError {}
+
+/// 公開する項目名（`item`・`Debug`・`Display` が出す名前）。登録の段の行に無い識別子は `connection`。
+pub(super) fn item_name(item: CheckId) -> &'static str {
+    match item {
+        CheckId::ConnectionId => "connection_id",
+        CheckId::PluginId => "plugin_id",
+        CheckId::DescriptorMethodConsistency | CheckId::ConfigCheck => "method",
+        CheckId::SelfIssuerCollision => "self_issuer",
+        CheckId::DestinationAllowlist => "allowlist",
+        CheckId::Issuer => "issuer",
+        CheckId::ClientId => "client_id",
+        CheckId::AllowedSigningAlgorithms => "id_token_signing_alg",
+        CheckId::JwksUri => "jwks_uri",
+        CheckId::PkceS256Support => "code_challenge_methods",
+        CheckId::ClientSecretMethod => "client_secret_method",
+        CheckId::AuthorizationEndpoint => "authorization_endpoint",
+        CheckId::TokenEndpoint => "token_endpoint",
+        CheckId::UserinfoEndpoint => "userinfo_endpoint",
+        CheckId::RedirectUri => "redirect_uri",
+        CheckId::AllowedScopes => "allowed_scopes",
+        CheckId::IdentityNamespace => "identity_namespace",
+        CheckId::SubjectSource => "subject_source",
+        CheckId::IdpEntityId => "idp_entity_id",
+        CheckId::IdpVerificationKey => "idp_verification_key",
+        CheckId::SpAudience => "sp_audience",
+        CheckId::AcsUrl => "acs_url",
+        _ => "connection",
+    }
+}
+
+/// 宛先の照合の拒否のうち、宛先の欄そのものの欠けと形の誤りは、その欄の項目にする。拒否か合格かは変えない。
+pub(super) fn attribute_destination(
+    error: ConnectionConfigError,
+    fields: &[(CheckId, &Option<String>)],
+) -> ConnectionConfigError {
+    if error.item != CheckId::DestinationAllowlist {
+        return error;
+    }
+    fields
+        .iter()
+        .find_map(|&(item, value)| {
+            let kind = match https_url(value) {
+                Ok(url) if OutboundAllowlist::destination_form_ok(url) => return None,
+                Ok(_) => ConnectionConfigErrorKind::NotAllowed,
+                Err(kind) => kind,
+            };
+            Some(ConnectionConfigError { item, kind })
+        })
+        .unwrap_or(error)
 }
 
 /// `method` の表の固有の登録の行を順に確かめる。
@@ -170,6 +262,26 @@ pub(super) fn https_endpoint(value: &Option<String>) -> Result<(), ConnectionCon
         Ok(())
     } else {
         Err(ConnectionConfigErrorKind::NotAllowed)
+    }
+}
+
+/// 戻り先。[`https_endpoint`] の条件に加え、紛らわしい書き方の経路を拒否する（`D-2026-12-29-2` の (3)(a)）。
+///
+/// 拒否するのは、経路の `%`、`.` か `..` だけの区切り、続けた `/`。ブラウザや受け口が別の経路に読み替えうる書き方を
+/// 登録に残さないためで、残る値は host の大文字小文字・既定の port・末尾の `/` だけをそろえて重複を比べる。
+/// 非 ASCII・空白・制御文字・`\`・`?`・`#` は [`https_endpoint`] が拒否する。値は直さない。
+pub(super) fn redirect_uri(value: &Option<String>) -> Result<(), ConnectionConfigErrorKind> {
+    https_endpoint(value)?;
+    let value = present(value)?;
+    let rest = value.split_once("://").map_or(value, |(_, rest)| rest);
+    let (_, path) = url_syntax::split_authority(rest);
+    let ambiguous = path.contains('%')
+        || path.contains("//")
+        || path.split('/').any(|segment| matches!(segment, "." | ".."));
+    if ambiguous {
+        Err(ConnectionConfigErrorKind::NotAllowed)
+    } else {
+        Ok(())
     }
 }
 
