@@ -27,6 +27,7 @@
 //! - 墓標の台帳の表は [`tombstone_ledger::cases`]（追記・採番・拒否）と [`ledger_application::cases`]（再適用）（TASK-616 7/8。AUDB-68。結線しない）。
 //! - 記録を添えた passkey の削除・復旧の完了と台帳の 2 つの番号の表は [`ledger_backed::cases`]（`AUDB-68`・`AUDB-70`。境界が違うので `ledger_application` と分ける）。
 //! - 依存ポート（`HOST-24`）の表は [`clock::cases`]・[`rng::cases`]・[`secret_provider::cases`]・[`host_authorizer::cases`]・[`outbound_http::cases`]（DB の契約ではない。共通の部品は [`port`]）。
+//! - 追記の操作を通さずに足された台帳の記録の表は [`ledger_raw_records::cases`]（TASK-617 7/8。AUDB-68・ORST-13）。
 //! - 台帳の保存先を候補ごとに差し替える組は [`ledger_pair`]（TASK-617 1/8。AUDB-68）。
 //! - 台帳への同時の追記の駆動と判定は [`tombstone_ledger::race`]（TASK-617 2/8。AUDB-68。結線しない）。
 //! - 試験の道具（[`crate::runner`]）とは別に置く。`#[cfg(test)]` の項目を本体から参照しない（AUDB-81）。
@@ -49,6 +50,7 @@ pub mod issuance;
 pub mod ledger_application;
 pub mod ledger_backed;
 pub mod ledger_pair;
+pub mod ledger_raw_records;
 pub mod outbound_http;
 pub mod pairwise_id;
 mod pause;
