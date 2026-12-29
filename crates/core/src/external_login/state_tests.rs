@@ -17,7 +17,11 @@ pub(super) struct Seq(AtomicU8);
 
 impl Seq {
     pub(super) fn new() -> Self {
-        Self(AtomicU8::new(1))
+        Self::starting_at(1)
+    }
+
+    pub(super) fn starting_at(first: u8) -> Self {
+        Self(AtomicU8::new(first))
     }
 }
 

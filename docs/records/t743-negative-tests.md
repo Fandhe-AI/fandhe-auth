@@ -59,3 +59,71 @@ TASK-743 の `-registration-check` の記録（同じディレクトリ）から
 - 件数の表の `nonce` の行を、別の流れで発行した値と 1 か所変えた値に分けた。根拠は `PLG-7` の操作 (2)（不一致）と (4)（別の流れ）。
 - 「残り」に、試していない組 3 つを足した。
 - 監査の未実施の文に、PR #8193 で流した監査の結果を足した。
+
+## 追記（2026-12-29・#8203。上の文は記録した時点のもので、書き換えない）
+
+追加は試験と記録だけ（本番コード・公開 API・`ExternalAssertion` の欄・CI・依存は不変。`external_login.rs` は試験の `mod` の 1 行）。100 は行の操作の件数に合わせた試験の量で、要件の値ではない。合格は〔モック〕の範囲で、`PLG-41`・`PLG-43` を満たした・確定したとは書かない（`ACPT-7`・`CG-2`）。
+
+### `PLG-41` の操作 (2)
+
+試験は完了の入口を通し、内部の理由の完全一致と呼ばれた段を見る。試験名は `common_invariant_tests` の `plg41_2_N_*`。
+
+| 不変条件 | OIDC・OAuth 2.0（方式ごとの件数） | SAML 型 |
+|---|---|---|
+| (1) 接続の固定 | コールバック 149・Plugin の結果 149 | 入口で流せない |
+| (2) 開始と完了の結び付け | 別の流れの結び付けの値 100・先の流れの結果 100・別の流れの `nonce` 100（OIDC だけ） | 同上 |
+| (3) 一度だけ | 受理の後の再提示 100・拒否の後の再提示 100 | 同上 |
+| (4) 安定した識別子 | core に拒否の試験を足していない（下） | 同上 |
+| (5) 秘密を出さない | 100 の流れの結果の表示を走査（完了 1 回と再提示 1 回。完了は 5 件に 1 件が受理） | 同上 |
+| (6) 無効な接続 | 開始の後の無効化 100・状態の口が別の ID を返す 149 | 同上 |
+
+- (4): `ExternalSubject` は不透明な値で、本体はメールかどうかを見分けない。件数の試験は無い。近い既存の試験は `SubjectSource` の `compile_fail` の例、`plg15_every_method_source_pair_has_explicit_outcome`、`plg43_2_each_oauth_item_mismatch_is_never_accepted`、`db-tests` の `PLG-15/identity`。
+- SAML 型: Plugin も接続も登録できず照合も無い（`D-2026-12-19-12`）。正しい組が通る対照を作れないので、入口の件数の試験は置かない。流せるのは契約テストの共通の組だけで、`broken_saml_mocks_fail_the_common_cases` が 5 通りの壊し方で落ちることを見る（行の件数には数えない）。追跡先は #6381。
+- OAuth 2.0 の既知の限界（Plugin が 1 回の呼び出しの中で交換し、別の流れの値を今の呼び出しの印で作り直す形は通る。`evidence_match.rs` の限界の節）は、拒否を期待する試験を書いていない。
+
+### `PLG-43` の操作 (3)
+
+経路の数え方は Claude の読み（`PLG-13` の操作の文から）。
+
+| 経路 | 試験 | 件数 |
+|---|---|---|
+| 照合 | `plg43_3_method_confusion_is_never_accepted` | 20 通り × 100 |
+| 認証強度の主張（`decide_oidc_strength`） | `plg_43_3_oauth_evidence_never_gets_an_oidc_strength` | 100 の外部値 ×（`amr` だけ・`acr` だけ） |
+| step-up の充足（`from_matched`・`check_step_up_result`） | `plg43_3_oauth_evidence_never_satisfies_step_up` | 100 |
+
+自社の `acr`・`amr` の判定は根拠の種別を受け取らないので経路に数えない（`plg_17_mapped_strong_external_login_gets_no_own_acr_or_amr`）。強度の判定（#8018）と step-up（#7171）は完了の入口に結線されておらず、入口を通した件数ではない。
+
+### 変異
+
+1 か所ずつ壊し、対象の試験が失敗し（終了コード 101。コンパイルは通る）、戻すことを確かめた。(1) 接続 ID の比較（`completion_target`・`evidence_match`）、(2) 結び付け・呼び出しの印・`nonce`、(3) 消費（試験専用の `memory_flow_store` の側）、(6) 無効の腕・状態の ID の比較、照合の種別の確かめ、`oidc_strength`・`reauth_check` の OAuth の腕、(5) 完了の誤りの `Debug` が認可コードを出す形（仮の static を足した）。呼び出しの印の変異は、試験が先に回す OIDC で落ちたことまでを見た（OAuth 2.0 が受理になることは分けて確かめていない）。
+
+### 「不明」を表す欄（`PLG-11`。`external_assertion.rs` の `TODO(TASK-743)`）
+
+| 確かめられないもの | 今の扱い |
+|---|---|
+| `iss`・`aud`・`alg`・`nonce`、OAuth 2.0 の発行先・識別子 | `None`（`aud` は空の一覧）で持ち、照合で拒否する |
+| 認証の時刻 | `EvidenceAuthTime::Unknown` で通り、step-up は満たさない |
+| 認証強度（`amr`・`acr`・`AuthnContext`） | 判定の結果に `ExternalStrength::Unknown` はあるが、結果の型は値を運ばない（#8018） |
+
+形の案（どれも必須の項目の欠けは今までどおり拒否する。実装していない）:
+
+- (A) 欄を 1 つ足さず、#8018 の結線のときに項目ごとの読み取り結果（`ClaimReading` の形）を根拠に載せる（Claude の推奨。必須の項目の欠けを「不明」として通す余地を作らない）
+- (B) `AuthEvidence` に「不明」の項目の一覧を持たせる
+- (C) 今のまま
+
+利用者の判定: （空欄）。`TODO(TASK-743)` は残した。
+
+### 残りと実行結果
+
+満たしていないもの: SAML の全ての件数、(4) の件数、入口に結線した強度の経路、拒否の分類の監査への記録（#5524）、OAuth 2.0 の限界、人のセキュリティレビュー（未実施。`TASK-83`）。セキュリティの確認は実装者の自己確認だけで、`security-auditor` の監査は未実施。
+
+基準は `origin/main` の `dd22a0f28`。`make test` は 10 分に収まらないので、分けて流した。
+
+| コマンド | 結果 |
+|---|---|
+| `cargo test -p fandhe-auth-core --locked` | 終了コード 0（passed 4400・failed 0） |
+| `cargo test -p fandhe-auth-db-tests --locked` | 終了コード 0（passed 1153・failed 0） |
+| `cargo test --workspace --locked --exclude fandhe-auth-db-tests` | 終了コード 101。`minimal-host` の `retrying_after_a_failure_without_the_check_is_detected` が 1 件失敗（この変更が触れないファイル） |
+| `cargo test -p fandhe-auth-minimal-host --locked`（再実行） | 終了コード 0（passed 387・failed 0） |
+| 上の失敗で流れなかった `plugin-oidc`・`rp-stub`・`secret`・`third-party-host`・`trial-deps` と文書の試験 | 終了コード 0 |
+| `make build`・`make lint`・`make check`・`make secret-scan` | 終了コード 0 |
