@@ -201,6 +201,8 @@ pub(super) struct Gated {
     fault: Option<Fault>,
     /// 開始が lock の外で記録を読み、lock の後は印だけを確かめる（保存は lock の中で譲る）。
     stale: bool,
+    /// 世代の読み取りも lock を待ち、保存は lock の中で譲る正しい形。値は世代の読み取りが待った回数。
+    blocking_reads: Option<Arc<AtomicUsize>>,
 }
 
 /// lock を持つ口と、その口の中で重ねて入った数。
@@ -234,6 +236,7 @@ impl Gated {
             ports: Arc::default(),
             fault,
             stale: false,
+            blocking_reads: None,
         }
     }
 
@@ -252,6 +255,17 @@ impl Gated {
     pub(super) fn reading_before_the_lock(first: RefreshId, second: RefreshId) -> Self {
         Gated {
             stale: true,
+            ..Gated::new(None, true, first, second)
+        }
+    }
+
+    pub(super) fn blocking_reads(
+        waited: Arc<AtomicUsize>,
+        first: RefreshId,
+        second: RefreshId,
+    ) -> Self {
+        Gated {
+            blocking_reads: Some(waited),
             ..Gated::new(None, true, first, second)
         }
     }
@@ -298,6 +312,7 @@ impl Probe for Gated {
             ports: Arc::clone(&self.ports),
             fault: self.fault,
             stale: self.stale,
+            blocking_reads: self.blocking_reads.clone(),
         }
     }
 
@@ -310,8 +325,17 @@ impl SessionLock<u32> for Gated {
     type Guard = FaultGuard;
     type Error = MockError;
 
-    fn generation(&self, key: &u32) -> impl Future<Output = Result<u64, MockError>> {
-        self.inner.generation(key)
+    async fn generation(&self, key: &u32) -> Result<u64, MockError> {
+        let _turn = match &self.blocking_reads {
+            Some(waited) => {
+                if self.busy.lock().expect("turn").depth > 0 {
+                    waited.fetch_add(1, Ordering::SeqCst);
+                }
+                Some(self.turn().await)
+            }
+            None => None,
+        };
+        self.inner.generation(key).await
     }
 
     fn acquire(&self, key: &u32) -> impl Future<Output = Result<(FaultGuard, u64), MockError>> {
@@ -355,7 +379,7 @@ impl SessionTokenStore<u32> for Gated {
         tokens: &RenewedTokens,
     ) -> Result<StoreRenewed, MockError> {
         let _turn = self.turn().await;
-        if self.stale {
+        if self.stale || self.blocking_reads.is_some() {
             yield_once().await;
         }
         self.inner.store_renewed(key, observed, tokens).await

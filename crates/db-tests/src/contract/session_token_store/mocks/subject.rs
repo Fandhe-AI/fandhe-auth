@@ -9,7 +9,7 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::{
 };
 use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 
-use super::record::{MemGuard, MemLock, MockError, RefreshId};
+use super::record::{MemGuard, MemLock, MockError, Peek, RefreshId};
 use super::{ABSENT_KEY, KEY, Probe, SECOND_KEY, yield_once};
 
 /// 契約を破る向き（陰性対照）。
@@ -158,6 +158,65 @@ pub(super) enum Fault {
     /// 無い key の保存に不成立を返しながら、記録を作る。
     RefusedStoreInsertsAbsentKey,
 
+    // 違う操作が重なったときだけ割れる形（対照は `overlapping.rs`）。
+    /// 3 回譲ってから、確認と消去を割る解放。
+    SplitReleaseAfterThreeWaits,
+    /// 保存が有無と世代を先に確かめ、書き込みの条件は「refresh が読んだ値と同じ」だけ。
+    StoreConditionedOnRefresh,
+    /// 開始が有無と世代を先に確かめ、印を置く条件は「refresh が読んだ値と同じで印が無い」だけ。
+    /// 印は読みの時点では確かめない。
+    BeginConditionedOnRefresh,
+    /// 保存が先に印を消し、書き込みまでに次の印が置かれていれば、書かずに `Err` を返す。
+    StoreClearsMarkThenFails,
+
+    /// 解放が番号を先に確かめ、世代だけを条件に消し、別の印を消したと気づいて `Err` を返す。
+    ReleaseClearsAnyMarkThenFails,
+    /// 保存が「refresh が読んだ値と同じ」を条件に書き、後で世代の食い違いに気づいて `Err` を返す。
+    StoreRevivesThenFails,
+    /// 保存が読んだ行を丸ごと書き戻し、印の番号の数え上げも戻す。
+    StoreRestoresMarkCounter,
+
+    /// 開始が、途中で世代が進んでいれば、読んだ組を書き戻して `Err` を返す。
+    BeginRestoresTokensThenFails,
+    /// 開始が、途中で世代が進んでいれば、世代だけを読んだ値へ戻して `Err` を返す。
+    BeginRewindsGenerationThenFails,
+    /// 開始が `Err` を返すときに、読んだ refresh を口ごとの写しに残し、次の開始がそれを返す。
+    BeginKeepsCopyThenFails,
+    /// 開始が進行中の間、口ごとの写しを同じ口の別の開始が返す。世代が進んでいれば `Err` を返す。
+    BeginSharesCopyInFlightThenFails,
+    /// `BeginRewindsGenerationThenFails` と同じで、保存が効いた後の応答が遅い。
+    BeginRewindsGenerationBesideSlowStoreThenFails,
+    /// `BeginRestoresErasedTokensThenFails` と同じで、失効が効いた後の応答が遅い。
+    BeginRestoresErasedTokensBesideSlowRevokeThenFails,
+    /// 遅い保存の間、世代を確かめて止まった開始が世代を確かめ直さずに印を置き、後で読んだ refresh を
+    /// 返す。保存は応答の間に印が置かれていれば `Err` を返す。
+    BeginMarksMovedRowBesideSlowStore,
+    /// 開始が止まっている間の最初の保存は効いた後に `Err` を返し、別の開始が置き換える前の refresh を返す。
+    BeginReturnsReplacedRefreshAfterStoreFails,
+    /// 正しい向き: 解放が止まっている間の保存は `Err` を返し、読み戻しの前に世代を確かめて確定する。
+    FailedStoresCommitBeforeReadBack,
+    /// 解放が止まっている間の 2 つ目の口の保存は効いた後に `Err` を返し、その口だけが前の世代を
+    /// 読み続ける。
+    SecondPortKeepsOldGenerationAfterFailedStore,
+    /// 同じく、アクセストークンだけを書き戻す。
+    BeginRestoresAccessThenFails,
+    /// 失効は組を消し、開始が失効に重なると、読んだ組を失効した記録へ書き戻して `Err` を返す。
+    BeginRestoresErasedTokensThenFails,
+    /// 保存が先に世代を進めて印を消し、後で組を書く。間に印か世代が動けば、書かずに `Err` を返す。
+    StoreAdvancesBeforeWritingThenFails,
+
+    // 重なりで `Err` を返す正しい形（全ケースに通る）。
+    /// 解放は効くが、後で世代か印が動いていれば `Err` を返す。
+    ReleaseAppliesThenFails,
+    /// 保存は効くが、後で世代か印が動いていれば `Err` を返す。
+    StoreAppliesThenFails,
+    /// 開始が、途中で記録の世代が進んでいれば、何もせず `Err` を返す。
+    BeginFailsWhenRecordMoved,
+    /// 解放が、途中で記録の世代が進んでいれば、何もせず `Err` を返す。
+    ReleaseFailsWhenRecordMoved,
+    /// 保存が、途中で記録の世代が進んでいれば、何もせず `Err` を返す。
+    StoreFailsWhenRecordMoved,
+
     // 割っても害の無い形（全ケースに通る）。
     /// refresh を譲る前に読み、条件と印の設置は 1 つの操作で行う。
     BeginReadsRefreshBeforeChecking,
@@ -293,6 +352,14 @@ pub(super) struct Subject {
     uncommitted: Uncommitted,
     /// 同時の呼び出しの重なりを数える欄。口の間で共有する。
     overlap: Arc<Overlap>,
+    /// 口ごとのプロセス内の refresh の写し（口の間で共有しない）。
+    copy: Mutex<Option<RefreshId>>,
+    /// この記録の 2 つ目の口。
+    second: bool,
+    /// 失効が値も消す環境。
+    erases: bool,
+    /// 保存と失効の応答が遅い環境。
+    slow: bool,
 }
 
 #[derive(Default)]
@@ -301,6 +368,14 @@ struct Overlap {
     beginning: AtomicUsize,
     /// 進行中の保存の数。
     storing: AtomicUsize,
+    /// 作った口の数。
+    opened: AtomicUsize,
+    /// 2 つ目の口が読み続ける世代。
+    kept_generation: Mutex<Option<u64>>,
+    /// 進行中の解放の数。
+    releasing: AtomicUsize,
+    /// 保存が効いた後の、遅い応答を返し始めた。
+    answering_late: AtomicBool,
     /// 開始が印を置かなくなった。
     stopped_marking: AtomicBool,
     /// 次の開始で確定する、`Err` を返した保存の（key・世代・refresh）。
@@ -311,6 +386,13 @@ struct Overlap {
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().expect("subject state")
+}
+
+/// 上限の 1/10（ここでは 100 回の poll）を超えてから応答する。
+async fn answer_late() {
+    for _ in 0..150 {
+        yield_once().await;
+    }
 }
 
 fn clear_mark(lock: &MemLock, placed: &Marks, key: u32) {
@@ -341,7 +423,21 @@ impl Subject {
             inserted: AtomicBool::new(false),
             uncommitted: Uncommitted::default(),
             overlap: Arc::default(),
+            copy: Mutex::default(),
+            second: false,
+            erases: false,
+            slow: false,
         }
+    }
+
+    pub(super) fn erasing(mut self) -> Self {
+        self.erases = true;
+        self
+    }
+
+    pub(super) fn answering_slowly(mut self) -> Self {
+        self.slow = true;
+        self
     }
 
     /// 片方の枝だけ誤る模擬が、記録を直接読み書きする口。
@@ -427,26 +523,34 @@ impl Probe for Subject {
         if repeated && self.is(Fault::RepeatedRevocationErasesAndAdvances) {
             self.lock.set_refresh(key, RefreshId::ERASED);
         }
-        if matches!(
-            self.fault,
-            Some(
-                Fault::RevokeErasesRefresh
-                    | Fault::RevokeErasesBoth
-                    | Fault::RefusedStoreWritesAccessTokenOverErased
-                    | Fault::StaleReleaseRestoresErasedRefresh
-                    | Fault::StaleReleaseRestoresErasedTokens
+        if self.erases
+            || matches!(
+                self.fault,
+                Some(
+                    Fault::RevokeErasesRefresh
+                        | Fault::RevokeErasesBoth
+                        | Fault::RefusedStoreWritesAccessTokenOverErased
+                        | Fault::StaleReleaseRestoresErasedRefresh
+                        | Fault::StaleReleaseRestoresErasedTokens
+                        | Fault::BeginRestoresErasedTokensThenFails
+                        | Fault::BeginRestoresErasedTokensBesideSlowRevokeThenFails
+                )
             )
-        ) {
+        {
             self.lock.set_refresh(key, RefreshId::ERASED);
         }
-        if matches!(
-            self.fault,
-            Some(
-                Fault::RevokeErasesAccessToken
-                    | Fault::RevokeErasesBoth
-                    | Fault::StaleReleaseRestoresErasedTokens
+        if self.erases
+            || matches!(
+                self.fault,
+                Some(
+                    Fault::RevokeErasesAccessToken
+                        | Fault::RevokeErasesBoth
+                        | Fault::StaleReleaseRestoresErasedTokens
+                        | Fault::BeginRestoresErasedTokensThenFails
+                        | Fault::BeginRestoresErasedTokensBesideSlowRevokeThenFails
+                )
             )
-        ) {
+        {
             self.lock.set_access(key, RefreshId::ERASED);
         }
     }
@@ -474,10 +578,19 @@ impl Probe for Subject {
         }
     }
 
+    async fn answer_revocation(&self) {
+        if self.slow || self.is(Fault::BeginRestoresErasedTokensBesideSlowRevokeThenFails) {
+            answer_late().await;
+        }
+    }
+
     fn second_instance(&self) -> Self {
         let [first, second] = self.initial;
         let mut other = Subject::new(self.fault, first, second);
         other.overlap = Arc::clone(&self.overlap);
+        other.second = self.overlap.opened.fetch_add(1, Ordering::SeqCst) == 1;
+        other.erases = self.erases;
+        other.slow = self.slow;
         if !self.is(Fault::RecordPerInstance) {
             other.lock = self.lock.clone();
             other.placed = Arc::clone(&self.placed);
@@ -487,7 +600,13 @@ impl Probe for Subject {
         other
     }
 
+    /// 記録を読む。`FailedStoresCommitBeforeReadBack` だけは、読む前に遅れた保存を確定する（書き込む）。
     fn snapshot(&self, key: u32) -> (u64, RefreshId, RefreshId, bool) {
+        if self.is(Fault::FailedStoresCommitBeforeReadBack)
+            && let Some((key, observed, next)) = locked(&self.overlap.late).take()
+        {
+            self.lock.store_if(key, observed, next);
+        }
         if self.is_absent(key) {
             return (0, RefreshId::ERASED, RefreshId::ERASED, false);
         }
@@ -533,7 +652,8 @@ impl SessionLock<u32> for Subject {
 
     async fn generation(&self, key: &u32) -> Result<u64, MockError> {
         let hidden = *locked(&self.hidden);
-        match hidden {
+        let kept = *locked(&self.overlap.kept_generation);
+        match hidden.or(kept.filter(|_| self.second)) {
             Some(generation) => Ok(generation),
             None => {
                 let key = self.key_or_first(*key, Fault::GenerationIgnoringKey);
@@ -598,9 +718,16 @@ impl SessionTokenStore<u32> for Subject {
         } else {
             observed
         };
-        if let Some((key, observed, next)) = locked(&self.overlap.late).take() {
+        if !self.is(Fault::FailedStoresCommitBeforeReadBack)
+            && let Some((key, observed, next)) = locked(&self.overlap.late).take()
+        {
             self.lock.store_if(key, observed, next);
         }
+        let generation_before = self.lock.generation_of(key);
+        let row = self.lock.peek(key);
+        let shared = (self.is(Fault::BeginSharesCopyInFlightThenFails)
+            && !self.lock.is_marked(key))
+        .then(|| *locked(&self.copy).get_or_insert(row.refresh));
         let split = self.is(Fault::SplitBegin);
         let was_marked = split && self.lock.is_marked(key);
         let read_early = (self.is(Fault::BeginChecksRecordBeforeWaiting)
@@ -609,6 +736,7 @@ impl SessionTokenStore<u32> for Subject {
         let unmarked = self.matches(key, observed) && !self.lock.is_marked(key);
         let number = self.lock.mark_count(key) + 1;
         let early = self.lock.read(key);
+        let conditioned = self.is(Fault::BeginConditionedOnRefresh) && self.matches(key, observed);
         let earlier = self.overlap.beginning.fetch_add(1, Ordering::SeqCst);
         // 正しい向きでも原子的な操作の前に 1 回譲り、交錯のケースが割り込めるようにする。
         yield_once().await;
@@ -635,8 +763,78 @@ impl SessionTokenStore<u32> for Subject {
         if self.is(Fault::BeginInsertsAbsentKey) && key == ABSENT_KEY {
             self.inserted.store(true, Ordering::SeqCst);
         }
+        if self.is(Fault::BeginMarksMovedRowBesideSlowStore)
+            && generation_before == observed
+            && self.lock.generation_of(key) != observed
+            && self.overlap.answering_late.load(Ordering::SeqCst)
+            && self.lock.is_present(key)
+            && !self.lock.is_marked(key)
+        {
+            let number = self.lock.mark_count(key) + 1;
+            self.lock.put_mark(key, number);
+            locked(&self.placed).insert(key, (observed, SendMark::new(number)));
+            return Ok(StoredRefresh::Current {
+                refresh: self.lock.read(key).to_secret(),
+                mark: SendMark::new(number),
+            });
+        }
+        if self.is(Fault::BeginFailsWhenRecordMoved)
+            && self.lock.generation_of(key) != generation_before
+        {
+            return Err(MockError);
+        }
+        if shared.is_some() {
+            *locked(&self.copy) = None;
+        }
+        if self.lock.generation_of(key) != generation_before {
+            match self.fault {
+                Some(Fault::BeginSharesCopyInFlightThenFails) => return Err(MockError),
+                Some(Fault::BeginKeepsCopyThenFails) => {
+                    *locked(&self.copy) = Some(row.refresh);
+                    return Err(MockError);
+                }
+                Some(Fault::BeginRestoresTokensThenFails) => {
+                    self.lock.set_refresh(key, row.refresh);
+                    self.lock.set_access(key, row.access);
+                    return Err(MockError);
+                }
+                Some(
+                    Fault::BeginRewindsGenerationThenFails
+                    | Fault::BeginRewindsGenerationBesideSlowStoreThenFails,
+                ) if self.is(Fault::BeginRewindsGenerationThenFails)
+                    || self.overlap.answering_late.load(Ordering::SeqCst) =>
+                {
+                    let now = self.lock.peek(key);
+                    let generation = row.generation;
+                    self.lock.poke(key, Peek { generation, ..now });
+                    return Err(MockError);
+                }
+                Some(Fault::BeginRestoresAccessThenFails) => {
+                    self.lock.set_access(key, row.access);
+                    return Err(MockError);
+                }
+                Some(
+                    Fault::BeginRestoresErasedTokensThenFails
+                    | Fault::BeginRestoresErasedTokensBesideSlowRevokeThenFails,
+                ) if !self.lock.is_present(key) => {
+                    self.lock.set_refresh(key, row.refresh);
+                    self.lock.set_access(key, row.access);
+                    return Err(MockError);
+                }
+                _ => {}
+            }
+        }
         if self.is_absent(key) {
             return Ok(StoredRefresh::Missing);
+        }
+        if conditioned && self.lock.read(key) == early && !self.lock.is_marked(key) {
+            let number = self.lock.mark_count(key) + 1;
+            self.lock.put_mark(key, number);
+            locked(&self.placed).insert(key, (observed, SendMark::new(number)));
+            return Ok(StoredRefresh::Current {
+                refresh: early.to_secret(),
+                mark: SendMark::new(number),
+            });
         }
         if let Some(refresh) = read_early
             && !self.matches(key, observed)
@@ -765,7 +963,15 @@ impl SessionTokenStore<u32> for Subject {
                 self.lock.read(key).to_secret()
             }
             Some(Fault::BeginReadsRefreshBeforeChecking) => early.to_secret(),
-            _ => refresh,
+            Some(Fault::BeginKeepsCopyThenFails) => {
+                let copy = locked(&self.copy).take();
+                copy.map_or(refresh, |copy| copy.to_secret())
+            }
+            Some(Fault::BeginReturnsReplacedRefreshAfterStoreFails) if earlier > 0 => {
+                let copy = locked(&self.copy).take();
+                copy.map_or(refresh, |copy| copy.to_secret())
+            }
+            _ => shared.map_or(refresh, |copy| copy.to_secret()),
         };
         if self.is(Fault::WinningBeginReturnsError) && contended {
             return Err(MockError);
@@ -789,17 +995,51 @@ impl SessionTokenStore<u32> for Subject {
                 && self.lock.generation_of(key) == observed
                 && self.placed(key) == Some((observed, mark))
         };
-        if self.is(Fault::SplitReleaseAfterWaiting) {
+        let waits = match self.fault {
+            Some(Fault::SplitReleaseAfterWaiting) => 1,
+            Some(Fault::SplitReleaseAfterThreeWaits) => 3,
+            _ => 0,
+        };
+        for _ in 0..waits {
             yield_once().await;
         }
         let matched = is_current();
         let same_generation = self.lock.generation_of(key) == observed;
         // 正しい向きでも 1 回譲り、途中で止まった解放をケースが作れるようにする。
+        self.overlap.releasing.fetch_add(1, Ordering::SeqCst);
         yield_once().await;
+        self.overlap.releasing.fetch_sub(1, Ordering::SeqCst);
         let latest = self.placed(key).map_or(mark, |(_, latest)| latest);
+        if self.is(Fault::ReleaseFailsWhenRecordMoved)
+            && same_generation
+            && self.lock.generation_of(key) != observed
+        {
+            return Err(MockError);
+        }
+        if self.is(Fault::ReleaseAppliesThenFails) {
+            self.lock.release_mark(key, observed, mark);
+            let before = (self.lock.generation_of(key), self.lock.mark_count(key));
+            yield_once().await;
+            if (self.lock.generation_of(key), self.lock.mark_count(key)) != before {
+                return Err(MockError);
+            }
+            return Ok(());
+        }
+        if self.is(Fault::ReleaseClearsAnyMarkThenFails)
+            && matched
+            && self.lock.generation_of(key) == observed
+        {
+            let other = self.lock.is_marked(key) && self.placed(key) != Some((observed, mark));
+            clear_mark(&self.lock, &self.placed, key);
+            return if other { Err(MockError) } else { Ok(()) };
+        }
         match self.fault {
             Some(Fault::ReleaseDoesNothing) => {}
-            Some(Fault::SplitRelease | Fault::SplitReleaseAfterWaiting) => {
+            Some(
+                Fault::SplitRelease
+                | Fault::SplitReleaseAfterWaiting
+                | Fault::SplitReleaseAfterThreeWaits,
+            ) => {
                 if matched {
                     clear_mark(&self.lock, &self.placed, key);
                 }
@@ -866,6 +1106,66 @@ impl SessionTokenStore<u32> for Subject {
         observed: u64,
         tokens: &RenewedTokens,
     ) -> Result<StoreRenewed, MockError> {
+        if self.is(Fault::FailedStoresCommitBeforeReadBack)
+            && self.overlap.releasing.load(Ordering::SeqCst) > 0
+        {
+            let next = RefreshId::from_secret(tokens.refresh_token());
+            *locked(&self.overlap.late) = Some((*key, observed, next));
+            return Err(MockError);
+        }
+        if self.is(Fault::SecondPortKeepsOldGenerationAfterFailedStore)
+            && self.second
+            && self.overlap.releasing.load(Ordering::SeqCst) > 0
+        {
+            let before = self.lock.generation_of(*key);
+            if matches!(
+                self.apply_store(key, observed, tokens).await,
+                Ok(StoreRenewed::Stored)
+            ) {
+                *locked(&self.overlap.kept_generation) = Some(before);
+                return Err(MockError);
+            }
+            return Ok(StoreRenewed::Superseded);
+        }
+        let replaced = self.lock.read(*key);
+        let stored = self.apply_store(key, observed, tokens).await;
+        let wrote = matches!(stored, Ok(StoreRenewed::Stored));
+        if wrote
+            && self.is(Fault::BeginReturnsReplacedRefreshAfterStoreFails)
+            && self.overlap.beginning.load(Ordering::SeqCst) > 0
+            && self.lock.mark_count(*key) == 0
+        {
+            *locked(&self.copy) = Some(replaced);
+            return Err(MockError);
+        }
+        if wrote && self.is(Fault::BeginMarksMovedRowBesideSlowStore) {
+            let marks = self.lock.mark_count(*key);
+            self.overlap.answering_late.store(true, Ordering::SeqCst);
+            answer_late().await;
+            self.overlap.answering_late.store(false, Ordering::SeqCst);
+            if self.lock.mark_count(*key) != marks {
+                return Err(MockError);
+            }
+        }
+        if self.slow {
+            answer_late().await;
+        }
+        if self.is(Fault::BeginRewindsGenerationBesideSlowStoreThenFails) {
+            self.overlap.answering_late.store(true, Ordering::SeqCst);
+            answer_late().await;
+        }
+        stored
+    }
+}
+
+impl Subject {
+    /// 保存の本体。
+    async fn apply_store(
+        &self,
+        key: &u32,
+        observed: u64,
+        tokens: &RenewedTokens,
+    ) -> Result<StoreRenewed, MockError> {
         let key = *key;
         let mut next = RefreshId::from_secret(tokens.refresh_token());
         let mut expected = observed;
@@ -927,6 +1227,84 @@ impl SessionTokenStore<u32> for Subject {
             return Ok(StoreRenewed::Superseded);
         }
         match self.fault {
+            Some(Fault::StoreAdvancesBeforeWritingThenFails) if matched => {
+                self.lock.advance(key);
+                let after = (self.lock.generation_of(key), self.lock.mark_count(key));
+                yield_once().await;
+                if (self.lock.generation_of(key), self.lock.mark_count(key)) != after {
+                    return Err(MockError);
+                }
+                self.lock.set_tokens(key, next);
+                return Ok(StoreRenewed::Stored);
+            }
+            Some(Fault::StoreAppliesThenFails) if matched => {
+                self.lock.store(key, next);
+                let after = (self.lock.generation_of(key), self.lock.mark_count(key));
+                yield_once().await;
+                if (self.lock.generation_of(key), self.lock.mark_count(key)) != after {
+                    return Err(MockError);
+                }
+                return Ok(StoreRenewed::Stored);
+            }
+            Some(Fault::StoreRevivesThenFails) if matched => {
+                let read = self.lock.read(key);
+                yield_once().await;
+                if self.lock.read(key) != read {
+                    return Ok(StoreRenewed::Superseded);
+                }
+                let moved = self.lock.generation_of(key) != observed;
+                self.lock.store(key, next);
+                return if moved {
+                    Err(MockError)
+                } else {
+                    Ok(StoreRenewed::Stored)
+                };
+            }
+            Some(Fault::StoreRestoresMarkCounter) if matched => {
+                let row = self.lock.peek(key);
+                yield_once().await;
+                if !self.matches(key, observed) {
+                    return Ok(StoreRenewed::Superseded);
+                }
+                self.lock.store(key, next);
+                let written = self.lock.peek(key);
+                self.lock.poke(
+                    key,
+                    Peek {
+                        marks: row.marks,
+                        ..written
+                    },
+                );
+                return Ok(StoreRenewed::Stored);
+            }
+            Some(Fault::StoreFailsWhenRecordMoved) if matched => {
+                yield_once().await;
+                if self.lock.generation_of(key) != observed {
+                    return Err(MockError);
+                }
+            }
+            Some(Fault::StoreConditionedOnRefresh) if matched => {
+                let read = self.lock.read(key);
+                yield_once().await;
+                if self.lock.read(key) != read {
+                    return Ok(StoreRenewed::Superseded);
+                }
+                self.lock.store(key, next);
+                return Ok(StoreRenewed::Stored);
+            }
+            Some(Fault::StoreClearsMarkThenFails) if matched => {
+                let marks = self.lock.mark_count(key);
+                clear_mark(&self.lock, &self.placed, key);
+                yield_once().await;
+                if self.lock.mark_count(key) != marks {
+                    return Err(MockError);
+                }
+                return Ok(if self.lock.store_if(key, observed, next) {
+                    StoreRenewed::Stored
+                } else {
+                    StoreRenewed::Superseded
+                });
+            }
             Some(Fault::StoreBumpsAfterRefresh) if matched => {
                 self.lock.set_tokens(key, next);
                 yield_once().await;

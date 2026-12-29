@@ -50,6 +50,10 @@ fn contract_rows() -> Vec<Row> {
         row!("token::rotation_cases", token::rotation_cases),
         row!("token::reuse_cases", token::reuse_cases),
         row!(
+            "token::client_binding::client_binding_cases",
+            token::client_binding::client_binding_cases
+        ),
+        row!(
             "token::lineage_revocation_cases",
             token::lineage_revocation_cases
         ),

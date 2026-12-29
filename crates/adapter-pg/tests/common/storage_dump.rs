@@ -4,6 +4,7 @@
 //! `now_ms` を期限より後にして起こす（AUDB-16。sleep しない）。回転・交換で生まれる値も登録する。
 //! 登録簿とダンプを走査にかける `scan_dump` もここに置く（#693。変異の試験は `storage_dump_m25_1_pg.rs`）。参照実装・〔仮想〕での合格で、確定に数えない（ACPT-7・CG-2）。
 
+use super::client;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::storage_dump_recovery::{RecoveryOutcomes, recovery_codes};
@@ -131,8 +132,13 @@ fn presented(plain: &str) -> PresentedRefresh {
 }
 
 fn rotation(i: usize, from: &str, to: &str, now: i64) -> Recorded<RefreshRotation> {
-    let r = RefreshRotation::new(presented(from), new_refresh(0xB0, i, to, 200_000), now)
-        .expect("rotation");
+    let r = RefreshRotation::new(
+        presented(from),
+        client(),
+        new_refresh(0xB0, i, to, 200_000),
+        now,
+    )
+    .expect("rotation");
     Recorded::new(r, ChangeKind::Issuance).with_kind(ChangeKind::Revocation)
 }
 
@@ -142,7 +148,7 @@ pub async fn refreshes<S: TokenStore + RefreshSeed>(store: &S) -> (Issued, Outco
     for i in 0..PER_KIND {
         let first = rand_secret();
         store
-            .seed_refresh(&new_refresh(0xA0, i, &first, EXPIRY))
+            .seed_refresh(&new_refresh(0xA0, i, &first, EXPIRY), &client())
             .await
             .expect("seed refresh");
         issued.push((RegistryKind::RefreshToken, SecretString::new(first.clone())));
@@ -168,7 +174,7 @@ pub async fn refreshes<S: TokenStore + RefreshSeed>(store: &S) -> (Issued, Outco
             }
             1 => {
                 let r = Recorded::new(
-                    RefreshLineageRevocation::new(presented(&first), 600),
+                    RefreshLineageRevocation::new(presented(&first), client(), 600),
                     ChangeKind::Revocation,
                 );
                 assert_eq!(store.revoke_refresh_lineage(r).await, Ok(()));

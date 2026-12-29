@@ -20,7 +20,7 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::{RenewedTokens, Sessi
 use fandhe_auth_secret::SecretString;
 
 pub(crate) use cases::{interleaved_cases, store_cases};
-pub(crate) use harness::{Case, Cx, Drive, POLL_BOUND, poll_advance, run};
+pub(crate) use harness::{Case, Cx, Drive, POLL_BOUND, Unpaused, poll_advance, run};
 
 /// 進める対象の future。進める関数は、完了するか上限の時間が過ぎたら戻る。完了したかは戻り値で
 /// 受けず、本体が結果を見て決める。`Send` を求めない。
@@ -98,6 +98,8 @@ impl std::fmt::Debug for StoredRecord {
 /// - 口の [`SessionLock::acquire`](fandhe_auth_client::refresh_coalesce::shared::SessionLock::acquire)・開始・保存・`generation` と、環境の失効・読み戻しに待ちの時間切れが
 ///   あるなら、応答の上限の 4 倍より長くする（短いと、排他のケースや保持中に別の口から呼ぶケースが、
 ///   待ちが誤りで終わって落ちる）。待たずにすぐ `Err` を返す取得は対象外。
+/// - [`revoke`](Self::revoke) と [`login_again`](Self::login_again) は、口の操作と重ねて呼ばれる。
+///   重なった操作との競合（直列化の失敗など）は、環境の側で送り直してから返す（`Err` は不合格）。
 /// - ケースは、開始と、印が合う解放がアクセストークンを変えないこと、失効した記録の値を変えられるのが
 ///   失効の操作（[`revoke`](Self::revoke)）と再ログイン（[`login_again`](Self::login_again)）だけで
 ///   あることも見る。

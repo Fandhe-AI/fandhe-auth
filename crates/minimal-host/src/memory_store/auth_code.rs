@@ -196,7 +196,10 @@ impl MemoryStore {
             let grant = row.grant.clone();
             let owner = row.session;
             // 値・jti の重複は拒否にせず、消費も残さない（AUDB-28）。
-            let lineage = start_lineage(s, LineageOwner::Session(owner), issued.refresh())
+            // 発行先は保存済みのコードのクライアント。提示の値は使わない。
+            let client = grant.client().clone();
+            let session = LineageOwner::Session(owner);
+            let lineage = start_lineage(s, session, client, issued.refresh())
                 .map_err(|_| StoreError::Unknown)?;
             fail_at(stop, ExchangeInjection::AfterLineageStart)?;
             s.auth_codes

@@ -5,6 +5,7 @@
 
 mod common;
 
+use common::client;
 use std::num::NonZeroUsize;
 
 use common::issuance_same_tx::{auth_code_same_tx_triples, refresh_rows_and_issuance_records};
@@ -113,7 +114,7 @@ async fn rotate_many(pool: &PgPool) {
         EXPIRES_MS,
     )
     .expect("first");
-    store.seed_refresh(&first).await.expect("seed");
+    store.seed_refresh(&first, &client()).await.expect("seed");
     for n in 1..=TRIALS {
         let next_value = rand_secret();
         let next = NewRefresh::new(
@@ -123,7 +124,7 @@ async fn rotate_many(pool: &PgPool) {
         )
         .expect("next");
         let presented = PresentedRefresh::new(SecretString::new(current.clone())).expect("p");
-        let rotation = RefreshRotation::new(presented, next, NOW_MS).expect("rotation");
+        let rotation = RefreshRotation::new(presented, client(), next, NOW_MS).expect("rotation");
         let recorded =
             Recorded::new(rotation, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
         let out = store.rotate_refresh(recorded).await;
@@ -206,11 +207,13 @@ async fn issuance_records_written_with_issuance_are_transferred() {
     assert_eq!(i64::try_from(sink.count().unwrap()).unwrap(), expected);
 
     // 陰性対照: 記録を伴わない発行物（revocation の記録だけ）では増えず、issuance を 1 件足すと 1 件だけ増える。
-    let lineage: i64 =
-        sqlx::query_scalar("INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id")
-            .fetch_one(&pool)
-            .await
-            .expect("lineage");
+    let lineage: i64 = sqlx::query_scalar(
+        "INSERT INTO refresh_lineages (client_id) VALUES ($1) RETURNING lineage_id",
+    )
+    .bind(common::CLIENT_ID)
+    .fetch_one(&pool)
+    .await
+    .expect("lineage");
     let (sink, st) = pump(&pool, sink).await;
     assert_eq!(st.appended, 0);
     sqlx::query(
@@ -236,11 +239,13 @@ async fn open_transaction_holds_back_later_commits_without_loss() {
     let (running, pool) = start().await;
 
     async fn write_record(tx: &mut sqlx::PgConnection) {
-        let lineage: i64 =
-            sqlx::query_scalar("INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id")
-                .fetch_one(&mut *tx)
-                .await
-                .expect("lineage");
+        let lineage: i64 = sqlx::query_scalar(
+            "INSERT INTO refresh_lineages (client_id) VALUES ($1) RETURNING lineage_id",
+        )
+        .bind(common::CLIENT_ID)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("lineage");
         sqlx::query(
             "INSERT INTO refresh_change_records (lineage_id, kind, at_ms) VALUES ($1, 'issuance', $2)",
         )

@@ -257,8 +257,13 @@ pub fn new_refresh(plain: &str) -> NewRefresh {
     NewRefresh::new(refresh_jti(plain), secret(plain), FAR).unwrap()
 }
 
+/// 試験の系列の発行先。
+pub fn client() -> AuthCodeClientId {
+    AuthCodeClientId::new(b"host-client".to_vec()).unwrap()
+}
+
 pub fn rotation(presented: &str, next: &str, now_ms: i64) -> Recorded<RefreshRotation> {
     let presented = PresentedRefresh::new(secret(presented)).unwrap();
-    let change = RefreshRotation::new(presented, new_refresh(next), now_ms).unwrap();
+    let change = RefreshRotation::new(presented, client(), new_refresh(next), now_ms).unwrap();
     Recorded::new(change, ChangeKind::Issuance).with_kind(ChangeKind::Revocation)
 }

@@ -10,8 +10,9 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, NewRefresh, PresentedRefresh, Recorded, RefreshJti, RefreshLineageRevocation,
-    RefreshRotation, RefreshRotationOutcome, Rejection, StoreError, TokenStore,
+    AuthCodeClientId, ChangeKind, NewRefresh, PresentedRefresh, Recorded, RefreshJti,
+    RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, Rejection, StoreError,
+    TokenStore,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -33,6 +34,7 @@ fn block_on<F: Future>(f: F) -> F::Output {
 
 /// SECR-10: 試験の入れ物も秘密値を `SecretString` で持つ。`Debug` は実装しない。
 struct Row {
+    client: AuthCodeClientId,
     secret: SecretString,
     expires_at_ms: i64,
     consumed: bool,
@@ -49,9 +51,17 @@ struct State {
 #[derive(Default)]
 struct Model(Mutex<State>);
 
+/// 試験の発行先。
+fn client(name: &str) -> AuthCodeClientId {
+    AuthCodeClientId::new(name.as_bytes().to_vec()).unwrap()
+}
+
+const OWNER: &str = "owner-client";
+
 impl Model {
     fn seed(&self, value: &str, expires_at_ms: i64) {
         self.0.lock().unwrap().rows.push(Row {
+            client: client(OWNER),
             secret: SecretString::new(value.to_owned()),
             expires_at_ms,
             consumed: false,
@@ -79,7 +89,11 @@ impl TokenStore for Model {
         let mut st = self.0.lock().unwrap();
         let key = rot.presented().secret().expose();
         let now = rot.now_ms();
-        let pos = st.rows.iter().position(|r| r.secret.expose() == key);
+        // 発行先でないクライアントには行が無いのと同じに扱う。
+        let pos = st
+            .rows
+            .iter()
+            .position(|r| r.secret.expose() == key && r.client == *rot.client());
         let r = match pos.map(|i| (i, &st.rows[i])) {
             Some((_, row)) if row.consumed => {
                 for row in st.rows.iter_mut() {
@@ -97,6 +111,7 @@ impl TokenStore for Model {
                 st.rows[i].consumed = true;
                 let n = rot.next();
                 st.rows.push(Row {
+                    client: rot.client().clone(),
                     secret: SecretString::new(n.secret().expose().to_owned()),
                     expires_at_ms: n.expires_at_ms(),
                     consumed: false,
@@ -125,7 +140,7 @@ impl TokenStore for Model {
         let hit = st
             .rows
             .iter()
-            .position(|r| r.secret.expose() == key && !r.revoked);
+            .position(|r| r.secret.expose() == key && r.client == *rev.client() && !r.revoked);
         let has_kind = recs.iter().any(|r| r.kind() == ChangeKind::Revocation);
         let r = match hit {
             _ if !has_kind => Err(StoreError::Unknown),
@@ -144,7 +159,8 @@ impl TokenStore for Model {
 
 fn revocation(v: &str, at: i64) -> Recorded<RefreshLineageRevocation> {
     let p = PresentedRefresh::new(SecretString::new(v.to_owned())).unwrap();
-    Recorded::new(RefreshLineageRevocation::new(p, at), ChangeKind::Revocation)
+    let rev = RefreshLineageRevocation::new(p, client(OWNER), at);
+    Recorded::new(rev, ChangeKind::Revocation)
 }
 
 #[test]
@@ -178,8 +194,9 @@ fn lineage_revocation_needs_revocation_kind_and_hides_value() {
     let m = Model::default();
     m.seed(&a, 1000);
     let p = PresentedRefresh::new(SecretString::new(a.clone())).unwrap();
-    let rev = RefreshLineageRevocation::new(p, 5);
+    let rev = RefreshLineageRevocation::new(p, client(OWNER), 5);
     assert_eq!(rev.at_ms(), 5);
+    assert_eq!(rev.client(), &client(OWNER));
     assert!(!format!("{rev:?}").contains(&a));
     let bad = Recorded::new(rev, ChangeKind::Issuance);
     assert_eq!(
@@ -190,8 +207,13 @@ fn lineage_revocation_needs_revocation_kind_and_hides_value() {
 }
 
 fn rotation(old: &str, new: &str, now: i64, exp: i64) -> Recorded<RefreshRotation> {
+    rotation_as(OWNER, old, new, now, exp)
+}
+
+fn rotation_as(by: &str, old: &str, new: &str, now: i64, exp: i64) -> Recorded<RefreshRotation> {
     let rot = RefreshRotation::new(
         PresentedRefresh::new(SecretString::new(old.to_owned())).unwrap(),
+        client(by),
         NewRefresh::new(
             RefreshJti::new(b"n".to_vec()).unwrap(),
             SecretString::new(new.to_owned()),
@@ -236,6 +258,27 @@ fn presenting_consumed_value_revokes_lineage() {
 }
 
 #[test]
+fn other_client_is_rejected_and_changes_nothing() {
+    let (a, b, c) = (gen_secret("a"), gen_secret("b"), gen_secret("c"));
+    let m = Model::default();
+    m.seed(&a, 1000);
+    let rej = Err(StoreError::Rejected(Rejection::Expired));
+    let other = |old: &str, new: &str| rotation_as("other-client", old, new, 10, 2000);
+    assert_eq!(block_on(m.rotate_refresh(other(&a, &b))), rej);
+    block_on(m.rotate_refresh(rotation(&a, &b, 20, 2000))).unwrap();
+    // 消費済みの値でも再利用にしない。
+    assert_eq!(block_on(m.rotate_refresh(other(&a, &c))), rej);
+    let p = PresentedRefresh::new(SecretString::new(b.clone())).unwrap();
+    let rev = RefreshLineageRevocation::new(p, client("other-client"), 30);
+    assert_eq!(
+        block_on(m.revoke_refresh_lineage(Recorded::new(rev, ChangeKind::Revocation))),
+        Err(StoreError::Rejected(Rejection::Expired))
+    );
+    assert_eq!(m.live(), 1);
+    assert_eq!(m.0.lock().unwrap().records, vec![ChangeKind::Issuance]);
+}
+
+#[test]
 fn unknown_and_expiry_boundary_reject_uniformly() {
     let (a, b) = (gen_secret("a"), gen_secret("b"));
     let m = Model::default();
@@ -261,7 +304,7 @@ fn constructors_reject_empty_and_expired_issuance() {
     assert!(NewRefresh::new(jti(), SecretString::new(String::new()), 10).is_none());
     let p = PresentedRefresh::new(s()).unwrap();
     let n = NewRefresh::new(jti(), s(), 100).unwrap();
-    assert!(RefreshRotation::new(p, n, 100).is_none());
+    assert!(RefreshRotation::new(p, client(OWNER), n, 100).is_none());
 }
 
 #[test]
@@ -275,10 +318,12 @@ fn debug_output_hides_values() {
     )
     .unwrap();
     let j = format!("{:?}", n.jti());
-    let rot = RefreshRotation::new(p, n, 1).unwrap();
+    let rot = RefreshRotation::new(p, client("client-id-bytes"), n, 1).unwrap();
+    assert_eq!(format!("{:?}", rot.client()), "AuthCodeClientId(..)");
     let out = format!("{rot:?}{:?}{:?}{j}", rot.presented(), rot.next());
     assert!(!out.contains(&v));
     assert!(!out.contains("jti-bytes"));
+    assert!(!out.contains("client-id-bytes"));
     // jti は Vec<u8> なので、漏れれば数値の配列で出る。固定の文字列との一致で確かめる。
     assert_eq!(j, "RefreshJti(..)");
 }

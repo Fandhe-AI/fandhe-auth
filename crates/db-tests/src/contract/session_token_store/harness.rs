@@ -2,7 +2,9 @@
 //! refresh とアクセストークンは、欄ごとの合成値の表で番号に照らす。読み戻しは「なし・番号・不明
 //! （欄の表に無い値）」を分け、不明はどの期待とも比べずに不合格にする（「なし」と取り違えない）。
 
+use std::cell::RefCell;
 use std::future::Future;
+use std::io::Write;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
@@ -248,6 +250,30 @@ fn synthetic(base: u64, number: u64) -> SecretString {
 pub(crate) struct Cx<'a, E> {
     pub(crate) env: &'a E,
     pub(crate) drive: Drive<'a>,
+    /// ケースを始める前に名前を出す。
+    pub(crate) announce: bool,
+    /// 重ねるケースが残す数え（合否に使わない）。
+    pub(crate) unpaused: RefCell<Vec<Unpaused>>,
+}
+
+/// 重ねるケース 1 件の組の数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unpaused {
+    pub(crate) case: &'static str,
+    /// 1 回目の poll で終わり、何も挟めなかった組の数。
+    pub(crate) never: usize,
+    pub(crate) total: usize,
+}
+
+impl<'a, E> Cx<'a, E> {
+    pub(crate) fn new(env: &'a E, drive: Drive<'a>) -> Self {
+        Cx {
+            env,
+            drive,
+            announce: false,
+            unpaused: RefCell::default(),
+        }
+    }
 }
 
 impl<E: SessionTokenStoreEnvironment> Cx<'_, E> {
@@ -491,6 +517,10 @@ pub(crate) fn run<E: SessionTokenStoreEnvironment>(
     cases
         .iter()
         .map(|&(name, case)| {
+            if cx.announce {
+                // 固まったときの手がかり。試験の出力の取り込みに隠れないように直接書く。
+                let _ = writeln!(std::io::stderr().lock(), "session token store case: {name}");
+            }
             let verdict = match case(cx) {
                 Ok(()) => Verdict::Passed,
                 Err(Stop::Failed(reason)) => Verdict::Failed(reason),

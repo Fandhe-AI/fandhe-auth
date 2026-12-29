@@ -123,6 +123,7 @@ impl RefreshSeed for Fake {
     fn seed_refresh(
         &self,
         first: &NewRefresh,
+        _: &fandhe_auth_core::db_contract::AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let r = if matches!(self.mode, Mode::SeedFails) {
             Err(StoreError::Retryable)
@@ -484,9 +485,10 @@ impl RefreshSeed for Slow {
     fn seed_refresh(
         &self,
         first: &NewRefresh,
+        client: &fandhe_auth_core::db_contract::AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         std::thread::sleep(self.seed_delay);
-        self.inner.seed_refresh(first)
+        self.inner.seed_refresh(first, client)
     }
 }
 

@@ -51,8 +51,9 @@ impl RefreshSeed for Store {
     fn seed_refresh(
         &self,
         first: &NewRefresh,
+        client: &fandhe_auth_core::db_contract::AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.inner.seed_refresh(first)
+        self.inner.seed_refresh(first, client)
     }
 }
 
@@ -247,8 +248,9 @@ impl RefreshSeed for PreFixShareLockStore {
     fn seed_refresh(
         &self,
         first: &NewRefresh,
+        client: &fandhe_auth_core::db_contract::AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.seeder.seed_refresh(first)
+        self.seeder.seed_refresh(first, client)
     }
 }
 

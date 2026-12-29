@@ -154,13 +154,11 @@ fn exclusion_verdicts(
         .into_iter()
         .filter(|(name, _)| matches!(*name, "exclusion" | "shared exclusion"))
         .collect();
-    let cx = Cx {
-        env: &mock,
-        drive: Drive {
-            advance: &poll_advance,
-            limit: Duration::from_millis(BOUND as u64),
-        },
+    let drive = Drive {
+        advance: &poll_advance,
+        limit: Duration::from_millis(BOUND as u64),
     };
+    let cx = Cx::new(&mock, drive);
     let verdicts: Vec<_> = run(&cases, &cx).into_iter().map(|(_, v)| v).collect();
     assert_eq!(verdicts.len(), 2);
     verdicts
@@ -236,13 +234,11 @@ fn control_a_release_that_never_responds_fails_the_sequential_cases() {
         .into_iter()
         .filter(|(name, _)| matches!(*name, "sequential calls" | "calls across instances"))
         .collect();
-    let cx = Cx {
-        env: &mock,
-        drive: Drive {
-            advance: &poll_advance,
-            limit: Duration::from_millis(BOUND as u64),
-        },
+    let drive = Drive {
+        advance: &poll_advance,
+        limit: Duration::from_millis(BOUND as u64),
     };
+    let cx = Cx::new(&mock, drive);
     let verdicts: Vec<_> = run(&cases, &cx).into_iter().map(|(_, v)| v).collect();
     assert_eq!(verdicts, [Verdict::Failed(SLOW); 2]);
 }

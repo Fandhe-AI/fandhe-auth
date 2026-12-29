@@ -1,6 +1,7 @@
 //! 個別失効の試験の準備と読み返し（試験専用。TASK-231。`SESS-29`）。
 //! `Login` は提示値と識別子を持つので `Debug` を実装しない（`SECR-11`・`SECR-23`）。
 
+use super::client;
 use super::{rand_secret, sha256};
 use fandhe_auth_adapter_pg::{PgRevocationStore, PgSessionStore};
 use fandhe_auth_core::db_contract::{
@@ -106,7 +107,7 @@ pub async fn login_as(pool: &PgPool, owner: PrincipalId, lineage: u8) -> Login {
     let jti = RefreshJti::new(rand_secret().into_bytes()).expect("jti");
     let first = NewRefresh::new(jti, SecretString::new(rand_secret()), EXPIRES).expect("refresh");
     revocations
-        .seed_session_lineage(&id, &first)
+        .seed_session_lineage(&id, &first, &client())
         .await
         .expect("lineage");
     Login {

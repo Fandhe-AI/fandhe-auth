@@ -23,6 +23,11 @@ use super::session::{SessionRow, add_row};
 use super::session_failure::{SessionOperation, SessionStoreFailure};
 use super::{MemoryStore, rejected};
 
+/// 試験の系列の発行先。
+fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
+    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"host-client".to_vec()).unwrap()
+}
+
 /// 記録のうち操作の記録（`jti` の記録・コードの記録を除く）か。
 pub(super) fn is_operation(target: &Target) -> bool {
     matches!(
@@ -78,7 +83,7 @@ impl session::SessionLineageSeed for MemoryStore {
                     NewRefresh::new(jti, secret, i64::MAX)
                 })
                 .ok_or(StoreError::Unknown)?;
-            add_lineage(s, owner, &first)
+            add_lineage(s, owner, client(), &first)
         })
     }
 
