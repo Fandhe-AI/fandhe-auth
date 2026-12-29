@@ -2,9 +2,10 @@
 //! （`AUDB-14`・`AUDB-53`・`IDLK-21`・`IDLK-26`・`LIFE-10`）。
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Contact, CredentialId, InvitationHandle, InvitationIssuance, InvitationRedemption,
-    InvitationRevocation, OpenInvitation, PresentedInvitation, PrincipalId, PrincipalRole,
-    Recorded, Rejection, StoreError,
+    ChangeKind, Contact, CredentialId, InvitationHandle, InvitationIssuance, InvitationListLimit,
+    InvitationListPosition, InvitationRedemption, InvitationRevocation, OpenInvitation,
+    OpenInvitationList, PresentedInvitation, PrincipalId, PrincipalRole, Recorded, Rejection,
+    StoreError,
 };
 use fandhe_auth_core::invitation::{InviteRecord, InviteRecordView, InviteUseState};
 
@@ -302,9 +303,15 @@ impl MemoryStore {
         })
     }
 
-    /// 未消費・未取り消し・期限内の招待の一覧。
-    pub(super) fn open_invitations(&self, now_ms: i64) -> Result<Vec<OpenInvitation>, StoreError> {
-        Ok(self
+    /// 未消費・未取り消し・期限内の招待の一覧の 1 ページ。識別子の昇順。
+    pub(super) fn open_invitations(
+        &self,
+        limit: InvitationListLimit,
+        position: &InvitationListPosition,
+        now_ms: i64,
+    ) -> Result<OpenInvitationList, StoreError> {
+        let after = position.handle().map_or("", InvitationHandle::as_str);
+        let mut rows: Vec<OpenInvitation> = self
             .lock()?
             .invitations
             .values()
@@ -317,7 +324,12 @@ impl MemoryStore {
                     r.expires_at_ms,
                 ))
             })
-            .collect())
+            .filter(|r| r.handle().as_str() > after)
+            .collect();
+        rows.sort_by(|a, b| a.handle().as_str().cmp(b.handle().as_str()));
+        let has_more = rows.len() > limit.get();
+        rows.truncate(limit.get());
+        OpenInvitationList::new(rows, has_more).ok_or(StoreError::Unknown)
     }
 
     /// 招待の照会（読み取りだけ）。連絡先の無い招待は無いと同じ（`IDLK-26`）。

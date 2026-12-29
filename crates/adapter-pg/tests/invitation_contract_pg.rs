@@ -11,13 +11,13 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, Contact, ContactRegistration, CredentialId,
-    InvitationIssuance, InvitationRedemption, InvitationRevocation, InvitationStore,
-    OpenInvitation, PresentedInvitation, PresentedSession, PrincipalId, PrincipalRole,
-    PrincipalSessionSummary, PrincipalStore, Recorded, RegistrationBinding, Rejection,
-    RoleAssignment, SessionAuthentication, SessionId, SessionOriginRevocation,
-    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation,
-    SessionScopeAssignment, SessionStore, SessionTouchInterval, SessionTouchOutcome,
-    SessionValueHash, StoreError, WebauthnStateId,
+    InvitationIssuance, InvitationListLimit, InvitationListPosition, InvitationRedemption,
+    InvitationRevocation, InvitationStore, OpenInvitationList, PresentedInvitation,
+    PresentedSession, PrincipalId, PrincipalRole, PrincipalSessionSummary, PrincipalStore,
+    Recorded, RegistrationBinding, Rejection, RoleAssignment, SessionAuthentication, SessionId,
+    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
+    SessionRevocation, SessionScopeAssignment, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, SessionValueHash, StoreError, WebauthnStateId,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -167,9 +167,11 @@ impl InvitationStore for Store {
     }
     fn list_open_invitations(
         &self,
+        limit: InvitationListLimit,
+        position: &InvitationListPosition,
         now_ms: i64,
-    ) -> impl Future<Output = Result<Vec<OpenInvitation>, StoreError>> + Send {
-        self.inner.list_open_invitations(now_ms)
+    ) -> impl Future<Output = Result<OpenInvitationList, StoreError>> + Send {
+        self.inner.list_open_invitations(limit, position, now_ms)
     }
     fn record_registration_attempt(
         &self,
@@ -1359,7 +1361,7 @@ async fn issuer_and_revoke_cases_pass_on_reference_impl() {
     }
 
     let report = run_cases("adapter-pg", || Store::new(&pool), &revoke_cases()).await;
-    assert_eq!(report.executed(), 11);
+    assert_eq!(report.executed(), 13);
     let failed: Vec<_> = report
         .outcomes()
         .iter()
