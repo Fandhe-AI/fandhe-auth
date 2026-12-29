@@ -200,3 +200,5 @@ refresh の再利用の検知（`TokenStore::rotate_refresh` の再利用の分�
 
 - 未充足: `AGCR-31` の登録の失効の理由 `refresh_reuse`。理由の欄が無く、値の決定は人。
 - 未検証: 窓の中の交換が系列の失効を確かめれば窓が閉じるか（交換は `TASK-701`）、commit 時刻による窓の測定、組込み先の実装での確認、`make it-db` の CI への搭載（`TASK-6`）、`make it-db` 全体（TASK-622 の外の既存の失敗の有無）、このタスクでの変異の再確認（4/6 で実施済み）。
+
+2026-12-29 追記（#5236。上の文は記録した時点のもの）: `agent_reuse` の 2 表の変異は `crates/db-tests/tests/mutation/agent_reuse_audb55.rs` に置いた（検知の結果は `t718-detect-storage.md`。〔モック〕）。

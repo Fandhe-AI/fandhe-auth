@@ -1,6 +1,6 @@
 //! 変異（仮称 m74u-*）: 連結の解除を壊した実装（TASK-794 5/6。AUDB-74・IDLK-8・IDLK-10・THRT-25・AUDB-4）。
 //!
-//! 11 種を足す。読んでから書く 2 往復、同時の解除の再判定の欠け、残る認証手段の判定の欠け、無効な接続・未確認の接続・失効した passkey・
+//! 11 種と、変更の記録を別の単位で書く 2 種（TASK-718 6/10。連結・解除の `record-same-unit`）。読んでから書く 2 往復、同時の解除の再判定の欠け、残る認証手段の判定の欠け、無効な接続・未確認の接続・失効した passkey・
 //! 別の本人の手段を数える、鍵だけで消す、行の削除だけ先に確定する、無効な本人への連結。
 //! 重複を許す変異（鍵・（本人, 接続 ID）の一意・再連結の重なり）は `identity_link_m74`（TASK-751 7/8）が持つ。
 //! 模擬の保存は往復ごとに順を譲り、結果は毎回同じになる（AUDB-15）。
@@ -17,7 +17,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_core::external_assertion::ConnectionId;
 use fandhe_auth_db_tests::contract::identity_link::boundary::{
     IdentityLinkInjection, IdentityLinkInterrupted, IdentityLinkReadBack, IdentityLinkRecordCounts,
-    unlink_boundary_cases,
+    boundary_cases, unlink_boundary_cases,
 };
 use fandhe_auth_db_tests::contract::identity_link::unlink::{
     IdentityLinkConditionSeed, IdentityLinkPasskeyRevocationSeed, unlink_cases,
@@ -40,6 +40,10 @@ enum Mode {
     LinksInactivePrincipal,
     RecheckCountsInactive,
     RejectsOnConflict,
+    LinkRecordBeforeDecision,
+    UnlinkRecordBeforeDecision,
+    /// 変異の一覧に数えない確かめ用。行を確定してから、記録を別の単位で書く。
+    RecordsAfterCommit,
 }
 
 #[derive(Default)]
@@ -186,8 +190,12 @@ impl IdentityLinkStore for Links {
         unlink: Recorded<ExternalIdentityUnlink>,
     ) -> Result<IdentityUnlinkOutcome, StoreError> {
         let (u, records) = unlink.into_parts();
-        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
+        let mut kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
         yield_once().await;
+        if self.mode == Mode::UnlinkRecordBeforeDecision {
+            // 変異: 成否を決める前に記録を確定し、成立のときは重ねて書かない。
+            self.state.lock().unwrap().records.append(&mut kinds);
+        }
         if self.mode == Mode::SplitUnlink {
             // 変異: 往復 1 で判定し、往復 2 で再確認せずに消す。
             let d = self.decide(&self.state.lock().unwrap(), &u);
@@ -213,9 +221,13 @@ impl IdentityLinkStore for Links {
         link: Recorded<ExternalIdentityLink>,
     ) -> Result<IdentityLinkOutcome, StoreError> {
         let (link, records) = link.into_parts();
-        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
+        let mut kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
         yield_once().await;
         let mut g = self.state.lock().unwrap();
+        if self.mode == Mode::LinkRecordBeforeDecision {
+            // 変異: 成否を決める前に記録を確定し、成立のときは重ねて書かない。
+            g.records.append(&mut kinds);
+        }
         if self.mode != Mode::LinksInactivePrincipal
             && g.inactive_principals.contains(link.principal())
         {
@@ -321,10 +333,21 @@ impl IdentityLinkReadBack for Links {
 impl IdentityLinkInterrupted for Links {
     async fn link_interrupted(
         &self,
-        _link: Recorded<ExternalIdentityLink>,
+        link: Recorded<ExternalIdentityLink>,
         _at: IdentityLinkInjection,
     ) -> Result<(), StoreError> {
+        let (link, records) = link.into_parts();
         yield_once().await;
+        let mut g = self.state.lock().unwrap();
+        match self.mode {
+            Mode::LinkRecordBeforeDecision => {
+                g.records.extend(records.iter().map(|r| r.kind()));
+            }
+            Mode::RecordsAfterCommit => {
+                g.rows.push((link.principal().clone(), link.key().clone()));
+            }
+            _ => {}
+        }
         Err(StoreError::Unknown)
     }
     async fn unlink_interrupted(
@@ -332,9 +355,16 @@ impl IdentityLinkInterrupted for Links {
         unlink: Recorded<ExternalIdentityUnlink>,
         _at: IdentityLinkInjection,
     ) -> Result<(), StoreError> {
-        let (u, _records) = unlink.into_parts();
+        let (u, records) = unlink.into_parts();
         yield_once().await;
-        if self.mode == Mode::SeparateUnlinkCommit {
+        if self.mode == Mode::UnlinkRecordBeforeDecision {
+            let mut g = self.state.lock().unwrap();
+            g.records.extend(records.iter().map(|r| r.kind()));
+        }
+        if matches!(
+            self.mode,
+            Mode::SeparateUnlinkCommit | Mode::RecordsAfterCommit
+        ) {
             // 変異: 行の削除を別の commit で先に確定し、あとの失敗で巻き戻さない。
             let mut g = self.state.lock().unwrap();
             if matches!(self.decide(&g, &u), Decision::Remove) {
@@ -416,6 +446,17 @@ const REJECTS_ON_CONFLICT: Mutant = Mutant {
     targets: &["AUDB-74/unlink-concurrent-with-passkey"],
 };
 
+const LINK_RECORD_FIRST: Mutant = Mutant {
+    id: "m74u-link-record-before-decision",
+    shape: Shape::RecordsOutsideUnit,
+    targets: &["AUDB-74/link-record-same-unit"],
+};
+const UNLINK_RECORD_FIRST: Mutant = Mutant {
+    id: "m74u-unlink-record-before-decision",
+    shape: Shape::RecordsOutsideUnit,
+    targets: &["AUDB-74/unlink-record-same-unit"],
+};
+
 fn mode_of(m: &Mutant) -> Mode {
     match m.id {
         "m74u-split-unlink" => Mode::SplitUnlink,
@@ -429,13 +470,15 @@ fn mode_of(m: &Mutant) -> Mode {
         "m74u-links-inactive-principal" => Mode::LinksInactivePrincipal,
         "m74u-recheck-counts-inactive" => Mode::RecheckCountsInactive,
         "m74u-rejects-on-conflict" => Mode::RejectsOnConflict,
+        "m74u-link-record-before-decision" => Mode::LinkRecordBeforeDecision,
+        "m74u-unlink-record-before-decision" => Mode::UnlinkRecordBeforeDecision,
         other => unreachable!("未知の変異 ID: {other}"),
     }
 }
 
-/// 境界の表で捕まえる変異。
+/// 解除の境界の表で捕まえる変異。
 fn on_boundary(m: &Mutant) -> bool {
-    m.id == SEPARATE_COMMIT.id
+    m.id == SEPARATE_COMMIT.id || m.id == UNLINK_RECORD_FIRST.id
 }
 
 /// 失効した passkey の表で捕まえる変異。
@@ -445,6 +488,12 @@ fn on_revoked_table(m: &Mutant) -> bool {
 
 fn detect(m: &Mutant) -> Detection {
     let mode = mode_of(m);
+    if m.id == LINK_RECORD_FIRST.id {
+        return block_on(run_mutant(
+            ("control", control, &boundary_cases()),
+            (m, move || store(mode), &boundary_cases()),
+        ));
+    }
     if on_boundary(m) {
         return block_on(run_mutant(
             ("control", control, &unlink_boundary_cases()),
@@ -463,7 +512,7 @@ fn detect(m: &Mutant) -> Detection {
     ))
 }
 
-const ALL: [&Mutant; 11] = [
+const ALL: [&Mutant; 13] = [
     &SPLIT_UNLINK,
     &SKIPS_LAST,
     &COUNTS_INACTIVE,
@@ -475,6 +524,8 @@ const ALL: [&Mutant; 11] = [
     &COUNTS_UNCONFIRMED,
     &RECHECK_COUNTS_INACTIVE,
     &REJECTS_ON_CONFLICT,
+    &LINK_RECORD_FIRST,
+    &UNLINK_RECORD_FIRST,
 ];
 
 #[test]
@@ -496,6 +547,12 @@ fn control_passes_unlink_revoked_passkey_table() {
 #[test]
 fn control_passes_unlink_boundary_table() {
     let r = block_on(run_cases("control", control, &unlink_boundary_cases()));
+    assert_eq!((r.executed(), r.failed()), (2, 0), "{:?}", r.outcomes());
+}
+
+#[test]
+fn control_passes_link_boundary_table() {
+    let r = block_on(run_cases("control", control, &boundary_cases()));
     assert_eq!((r.executed(), r.failed()), (2, 0), "{:?}", r.outcomes());
 }
 
@@ -589,12 +646,44 @@ fn links_inactive_principal_is_detected() {
     assert_detected(&LINKS_INACTIVE);
 }
 
+/// 狙いのケースと、注入の表の両方が落ちる。
+#[test]
+fn record_before_decision_is_detected() {
+    for (m, injection) in [
+        (&LINK_RECORD_FIRST, "AUDB-74/link-injection-no-partial"),
+        (&UNLINK_RECORD_FIRST, "AUDB-74/unlink-injection-no-partial"),
+    ] {
+        let failed = vec![injection, m.targets[0]];
+        assert_eq!(detect(m), Detection::Detected { failed }, "{}", m.id);
+    }
+}
+
+/// 行を確定してから記録を書く形は、直列の件数を見る `record-same-unit` では落ちず、注入の表で落ちる。
+#[test]
+fn record_after_commit_passes_record_same_unit_cases() {
+    let after = || store(Mode::RecordsAfterCommit);
+    let link = block_on(run_cases("after-commit", after, &boundary_cases()));
+    let unlink = block_on(run_cases("after-commit", after, &unlink_boundary_cases()));
+    for (run, injection) in [
+        (&link, "AUDB-74/link-injection-no-partial"),
+        (&unlink, "AUDB-74/unlink-injection-no-partial"),
+    ] {
+        let failed: Vec<_> = run
+            .outcomes()
+            .iter()
+            .filter(|o| o.failure().is_some())
+            .map(|o| o.id())
+            .collect();
+        assert_eq!((run.executed(), failed), (2, vec![injection]));
+    }
+}
+
 #[test]
 fn summary_records_identity_link_unlink_m74() {
     let mut summary = MutationSummary::default();
     for m in ALL {
         summary.push(m, detect(m));
     }
-    assert_eq!(summary.executed(), 11);
+    assert_eq!(summary.executed(), 13);
     assert_eq!(summary.undetected(), 0);
 }

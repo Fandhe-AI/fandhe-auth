@@ -143,3 +143,23 @@ Docker が要る試験を含む（`--ignored`）。参照実装での結果は�
 | 登録の完了の入口（招待の消費） | `ForgetsConsumption`（番号なし。陰性対照） | 招待を未消費に戻してから確定する（連絡先の一意も外した DB） | 試験の中の判定（競合の成功の数。`LIFE-10`・`LIFE-11`） | `A/registration_finish_pg.rs` | 実装あり | #5236 |
 | 登録の完了の入口（再送の照合） | `ReturnsFirstPrincipal`（番号なし。陰性対照） | 鍵を照らさず最初の記録の本人を返す | 試験の中の判定（同じ本人の件数） | `A/registration_finish_pg.rs` | 実装あり | #5236 |
 | pairwise_id（2 プロセス） | `Split`・`DropUnique` | 上の行の `A/common/pairwise_mutant.rs` の 2 形を 2 プロセスから当てる | 試験の中の判定（`AUDB-72` の (b)） | `A/pairwise_id_multiprocess_pg.rs` | 実装あり | #5236 |
+
+## 2026-12-29 の追記（#5236。上の文は記録した時点のもの）
+
+「計画の行」の実装先（ID は仮称で人の確認待ち）:
+
+- `token::agent_reuse_cases`・`agent_reuse_injection_cases`: `M/agent_reuse_audb55.rs`（`audb55-` の 6 件）。`audb55-separate-autocommit` は注入の表だけで落ちる。
+- `AUDB-74/link-record-same-unit`・`unlink-record-same-unit`: `M/identity_link_unlink_m74.rs`（`m74u-link-record-before-decision`・`m74u-unlink-record-before-decision`）。
+
+base の後に入った表と口の変異（新しい変異は書いていない。数え方は「偽の実装の切り替え」と同じ）:
+
+| 契約（表） | 変異の ID（代表） | 壊し方 | 不合格になるべきケース id | 置き場 | 数 | 状態 | 受ける段 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| auth_code（`session_scope_cases`） | `IgnoresScope` | 交換がスコープを見ない | `LIFE-29/exchange-recovery-scope`・`LIFE-29/exchange-unsaved-scope` | `T/auth_code_session_scope_fake.rs` | 17 | 実装あり | #5236 |
+| invitation（`issuer_cases`） | `IgnoresIssuer` | 発行者を見ない | `LIFE-10/redeem-issuer-disqualified` ほか | `T/invitation_issuer_fake.rs` | 22 | 実装あり | #5236 |
+| invitation（`revoke_cases`） | `RevokesConsumed` | 消費済みを取り消す | `HOST-11/revoke-consumed-or-unknown` | `T/invitation_issuer_fake.rs` | 上の行と共通 | 実装あり | #5236 |
+| session（`session_touch_cases`） | `IgnoresIdle` | 無操作の期限を見ない | `SESS-19/touch-idle-boundary` ほか | `T/session_touch_fake.rs` | 10 | 実装あり | #5236 |
+| `ledger_application`・`ledger_backed`・`tombstone_ledger` の増分 | 上の表の 3 行 | 欠番の記録・印・再適用の壊れ方を追加 | 置き場のファイルが正 | `T/ledger_fake.rs` | 61 から 97 | 実装あり | #5236 |
+| `client` の保存の口（`suite::session_token_store`。別の形の入口） | `NoExclusion` | 保持中でも取得が完了する | ケース名 `exclusion`・`shared exclusion` | `crates/db-tests/src/contract/session_token_store/mocks/`（`subject.rs` の `Fault`、対照表は `table.rs`） | 118 | 実装あり | #5236 |
+
+`A/invitation_contract_pg.rs` には、発行者を確かめない消費の陰性対照（`consume_as_m6`）が増えた。
