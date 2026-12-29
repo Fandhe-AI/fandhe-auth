@@ -235,13 +235,19 @@ fn plg_32_plg_38_begin_rejections_are_uniform_and_clean() {
             // MethodNotSupported も出ない。SAML の記述子は今は登録できない（D-2026-12-02-4）ので、
             // 開始の入口ではこの拒否に届かない。
             // SecretUnavailable は入口の後の確かめで出る（connection_secrets_tests.rs）。
+            // 登録値の不一致・接続の状態・Plugin・URL の拒否も入口の後で出る（start_url_tests.rs）。
             BeginRejectReason::BindingMissing
             | BeginRejectReason::BindingUnavailable
             | BeginRejectReason::MethodNotSupported
             | BeginRejectReason::VerifierSealUnavailable
             | BeginRejectReason::NonceProtectUnavailable
             | BeginRejectReason::StateStoreUnavailable
-            | BeginRejectReason::SecretUnavailable => {
+            | BeginRejectReason::SecretUnavailable
+            | BeginRejectReason::RegistrationMismatch
+            | BeginRejectReason::ConnectionDisabled
+            | BeginRejectReason::ConnectionStatusUnavailable
+            | BeginRejectReason::PluginRejected
+            | BeginRejectReason::AuthorizationUrlRejected => {
                 panic!("unexpected binding, method, store or secret rejection")
             }
         }
