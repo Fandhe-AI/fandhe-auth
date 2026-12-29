@@ -4,6 +4,7 @@ mod check;
 mod mock;
 #[path = "../s256/mod.rs"]
 mod s256;
+mod spec_mutants;
 mod table;
 
 use std::cell::Cell;
@@ -310,18 +311,31 @@ fn failures(method: ExternalAuthMethod, mode: Mode, shape: Shape) -> Vec<(&'stat
         .collect()
 }
 
-/// 1 ケースだけを流したときの理由。
+/// 1 ケースだけを流したときの理由。変異ごとの結果を 1 行で出す（`--nocapture` で読む）。
 fn failure_of(method: ExternalAuthMethod, mode: Mode, shape: Shape, id: &str) -> Option<String> {
     let mut cases = common_cases::<Mock>();
     cases.extend(match method {
         ExternalAuthMethod::Oidc => oidc_cases::<Mock>(),
-        _ => oauth_cases::<Mock>(),
+        ExternalAuthMethod::OAuth => oauth_cases::<Mock>(),
+        // SAML の方式の組は 0 件で、共通の組だけを流す。
+        ExternalAuthMethod::Saml => Vec::new(),
+        other => panic!("unknown method: {other:?}"),
     });
     cases.retain(|case| case.id == id);
     assert_eq!(cases.len(), 1, "no case {id}");
     let make = || Mock::new(method, mode, shape);
     let run = block_on(run_cases("lax", make, &cases));
-    run.outcomes()[0].failure().map(str::to_string)
+    let failure = run.outcomes()[0].failure().map(str::to_string);
+    let result = if failure.is_some() {
+        "Detected"
+    } else {
+        "Survived"
+    };
+    let reason = failure.as_deref().unwrap_or("-");
+    println!(
+        "mutant={method:?}/{mode:?} shape={shape:?} case={id} result={result} reason={reason}"
+    );
+    failure
 }
 
 #[test]
