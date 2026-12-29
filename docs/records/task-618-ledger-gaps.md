@@ -50,6 +50,14 @@
 
 #8145 の受け入れ条件のうち、「適用しない」記録は #8184 に、再適用の経路の「確定していない番号は済みにならない」は #8190 に残る。この PR では #8145 を閉じない。
 
+2026-12-29 の追記（#8190。上の文は記録した時点のもので、書き換えない。書いたのは Claude）:
+
+- issue の「決定事項（2026-12-29）」（利用者の一括の答え。個々の問いへの答えではない）に従い、再適用の並びを台帳の読み取り（`LedgerReapplyBatch::from_ledger`・`rest_from_ledger`）からだけ作れる形にし、`new` を削除した。この決定の spec への記録は確認できていない。
+- 正しく読んだ並びの欠番は、今までどおり越える（`D-2026-10-30-3` は変えない）。越えた番号は欠番と記録しないので、後から来た記録は適用できる。
+- 残る限界: 台帳の実装が記録を落とせば分からない。別の台帳から作った並びを渡しても分からない。`TombstoneLedger` を自作して並びを作ることは型で防げない。
+- core から再適用を呼ぶ経路は無い（`ledger_write_paths_scan` の `UNWIRED`。この扱いと名前は Claude の案で、人の確認待ち）。
+- 版を上げる前の `cargo semver-checks --baseline-rev 5ed796c675a48dc6d722eed7cfde5b8328b57806 --release-type minor`（head はこの基準にこの変更を載せた作業ツリー）は、`fandhe-auth-core` の `inherent_method_missing`（`LedgerReapplyBatch::new`）の 1 件だけで、`secret`・`db-tests`・`client`・`plugin-oidc` は 0 件。版は 0.0.17 から 0.0.18 に上げた。`make api-diff` は `cargo-public-api` が無い環境のため流していない。
+
 ## 人の確認待ち
 
 - 型・操作・ケース・偽の実装の名前。

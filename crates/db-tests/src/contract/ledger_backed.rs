@@ -21,8 +21,8 @@ use super::recovery_flow::{RecoveryFlowFixture, RecoveryFlowSeed};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialId, CredentialRevocation, LedgerApplicationStore, LedgerChange,
-    LedgerReapplyBatch, LedgerRecord, LedgerSeq, LedgerSeqMatch, Recorded, RecoveryFlowStore,
-    RevocationStore, SessionId, StoreError, TombstoneLedger,
+    LedgerRecord, LedgerSeq, LedgerSeqMatch, Recorded, RecoveryFlowStore, RevocationStore,
+    SessionId, StoreError, TombstoneLedger,
 };
 
 /// `Retryable` をやり直す回数の上限（試験の値）。
@@ -610,7 +610,9 @@ async fn reapplied<S: Backed>(
     after: Option<LedgerSeq>,
     records: Vec<LedgerRecord>,
 ) -> Result<Result<(), StoreError>, String> {
-    let batch = LedgerReapplyBatch::new(after, records).ok_or("batch")?;
+    let batch = super::ledger_application::rows::batch_of(after, &records)
+        .await
+        .ok_or("batch")?;
     let mut result = Err(StoreError::Retryable);
     for _ in 0..RETRIES {
         result = store.reapply_ledger_records(&batch).await.map(|_| ());

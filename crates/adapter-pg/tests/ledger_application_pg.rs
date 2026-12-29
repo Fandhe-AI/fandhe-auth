@@ -2,6 +2,7 @@
 //! 台帳用と業務用は同じインスタンスの別のデータベースで、保存先の分離の証明にならない。
 //! 合格は組込み先の合格に数えず、AUDB-68 の確定にならない（ACPT-7）。出力は件数・番号・SQLSTATE と固定の名前だけで、ID・DB の誤りの文を出さない（SECR-23）。
 
+mod ledger_rows;
 mod raw_ledger;
 
 use std::collections::BTreeSet;
@@ -19,6 +20,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
+use ledger_rows::{Rows, batch_of};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
@@ -166,7 +168,7 @@ fn record(seq: i64, change: LedgerChange) -> LedgerRecord {
 }
 
 fn batch(after: i64, records: Vec<LedgerRecord>) -> LedgerReapplyBatch {
-    LedgerReapplyBatch::new(LedgerSeq::new(after), records).expect("batch")
+    batch_of(LedgerSeq::new(after), records)
 }
 
 fn seq_of(report: &LedgerReapplyReport) -> i64 {
@@ -204,14 +206,12 @@ async fn replay(ledger: &PgTombstoneLedger, store: &PgLedgerApplicationStore, li
     let limit = NonZeroU32::new(limit).expect("limit");
     loop {
         let after = store.applied_ledger_seq().await.expect("applied");
-        let records = ledger
-            .read_ledger_records_after(after, limit)
+        let batch = LedgerReapplyBatch::from_ledger(ledger, after, limit)
             .await
             .expect("read");
-        if records.is_empty() {
+        if batch.records().is_empty() {
             return;
         }
-        let batch = LedgerReapplyBatch::new(after, records).expect("batch");
         let report = reapply(store, &batch).await;
         assert!(report.applied_seq() > after, "no progress");
     }
@@ -236,15 +236,11 @@ async fn replaying_the_ledger_rebuilds_the_same_state() {
 
     let full = PgLedgerApplicationStore::new(env.admin.clone());
     let partial = PgLedgerApplicationStore::new(partial_db.clone());
-    let first = ledger
-        .read_ledger_records_after(None, NonZeroU32::new(4).expect("limit"))
+    let four = NonZeroU32::new(4).expect("limit");
+    let first = LedgerReapplyBatch::from_ledger(&ledger, None, four)
         .await
         .expect("read");
-    let report = reapply(
-        &partial,
-        &LedgerReapplyBatch::new(None, first).expect("batch"),
-    )
-    .await;
+    let report = reapply(&partial, &first).await;
     assert_eq!(seq_of(&report), 4);
     replay(&ledger, &full, 3).await;
     replay(&ledger, &partial, 100).await;
@@ -274,11 +270,11 @@ async fn replaying_the_ledger_rebuilds_the_same_state() {
     );
 
     // 2 回目は何も変えず、番号も減らない。
-    let all = ledger
-        .read_ledger_records_after(None, NonZeroU32::new(100).expect("limit"))
+    let limit = NonZeroU32::new(100).expect("limit");
+    let all = LedgerReapplyBatch::from_ledger(&ledger, None, limit)
         .await
         .expect("read");
-    let again = reapply(&full, &LedgerReapplyBatch::new(None, all).expect("batch")).await;
+    let again = reapply(&full, &all).await;
     assert_eq!(seq_of(&again), 10);
     assert!(
         again.connections_to_disable() == [connection("c1")],
@@ -563,11 +559,10 @@ async fn records_without_a_human_actor_are_reported_and_hold_the_number() {
     ] {
         exec(&env.admin, sql).await;
     }
-    let records = ledger
-        .read_ledger_records_after(None, NonZeroU32::new(10).expect("limit"))
+    let limit = NonZeroU32::new(10).expect("limit");
+    let all = LedgerReapplyBatch::from_ledger(&ledger, None, limit)
         .await
         .expect("read");
-    let all = LedgerReapplyBatch::new(None, records).expect("batch");
     let store = PgLedgerApplicationStore::new(env.admin.clone());
     for _ in 0..2 {
         let report = reapply(&store, &all).await;
@@ -631,9 +626,11 @@ async fn orst13_raw_records_change_no_state() {
         }
     }
     let after = LedgerSeq::new(3);
-    let records = read_after(&ledger, after).await;
-    assert_eq!((records.len(), added.len()), (30, 30));
-    let all = LedgerReapplyBatch::new(after, records).expect("batch");
+    let limit = NonZeroU32::new(100).expect("limit");
+    let all = LedgerReapplyBatch::from_ledger(&ledger, after, limit)
+        .await
+        .expect("read");
+    assert_eq!((all.records().len(), added.len()), (30, 30));
     for _ in 0..2 {
         let report = reapply(&store, &all).await;
         assert_eq!(report.skipped_without_actor(), added);
@@ -685,8 +682,7 @@ async fn a_skipped_record_is_reported_as_halted_until_all_the_rest_is_passed() {
     let store = PgLedgerApplicationStore::new(env.admin.clone());
     let limit = NonZeroU32::new(2).expect("limit");
     let read = async |after| {
-        ledger
-            .read_ledger_records_after(after, limit)
+        LedgerReapplyBatch::from_ledger(&ledger, after, limit)
             .await
             .expect("read")
     };
@@ -695,31 +691,25 @@ async fn a_skipped_record_is_reported_as_halted_until_all_the_rest_is_passed() {
     // (1) 適用済みの番号から読み直すページ送りは、同じ結果を返して進まない。
     for _ in 0..3 {
         let after = store.applied_ledger_seq().await.expect("applied");
-        let page = LedgerReapplyBatch::new(after, read(after).await).expect("batch");
+        let page = read(after).await;
         let report = reapply(&store, &page).await;
         assert_eq!(seq_of(&report), 1);
         assert_eq!(report.halted_at_skipped().map(LedgerSeq::get), Some(2));
     }
     // 次のページの位置を `after` にすると拒まれる。
     let after = LedgerSeq::new(3);
-    let next = LedgerReapplyBatch::new(after, read(after).await).expect("batch");
+    let next = read(after).await;
     let result = store.reapply_ledger_records(&next).await;
     assert_eq!(result, Err(StoreError::Unknown));
     assert_eq!(text(&env.admin, PRINCIPAL_STATE).await, "-");
     assert_eq!(number(&env.admin, revoked).await, 0);
     assert_eq!(applied(&store).await, 1);
 
-    // (2) 台帳は分けて読み、つないだ残り全部を 1 回で渡すと、後ろの削除・失効が適用される。
+    // (2) 台帳を分けて読んだ残り全部を 1 回で渡すと、後ろの削除・失効が適用される。
     let start = store.applied_ledger_seq().await.expect("applied");
-    let mut rest: Vec<LedgerRecord> = Vec::new();
-    loop {
-        let page = read(rest.last().map(LedgerRecord::seq).or(start)).await;
-        if page.is_empty() {
-            break;
-        }
-        rest.extend(page);
-    }
-    let all = LedgerReapplyBatch::new(start, rest).expect("batch");
+    let all = LedgerReapplyBatch::rest_from_ledger(&ledger, start, limit)
+        .await
+        .expect("read");
     for _ in 0..2 {
         let report = reapply(&store, &all).await;
         // (3) 番号は飛ばした記録を越えず、止まったままと返る。
@@ -1011,11 +1001,10 @@ async fn ids_the_ledger_accepts_are_all_reapplied() {
         let entry = NewLedgerEntry::new(change, actor, n, writer).expect("entry");
         ledger.append_ledger_entry(&entry).await.expect("append");
     }
-    let records = ledger
-        .read_ledger_records_after(None, NonZeroU32::new(100).expect("limit"))
+    let limit = NonZeroU32::new(100).expect("limit");
+    let all = LedgerReapplyBatch::from_ledger(&ledger, None, limit)
         .await
         .expect("read");
-    let all = LedgerReapplyBatch::new(None, records).expect("batch");
 
     let mut snapshots = Vec::new();
     for _ in 0..2 {
@@ -1259,7 +1248,7 @@ async fn audb70_reapplying_marks_changes_no_target() {
         (after, &marks[..1]),
         (None, &history[..]),
     ] {
-        let batch = LedgerReapplyBatch::new(from, records.to_vec()).expect("batch");
+        let batch = batch_of(from, records.to_vec());
         apply_all(&store, &batch).await;
         let now = applied(&store).await;
         assert!(now >= reached, "applied seq went back");
@@ -1403,27 +1392,6 @@ async fn audb70_marks_and_confirmations_in_parallel_keep_the_bound() {
     );
 }
 
-/// 渡した並びの `after` より後を返す台帳（手で作る飛び番）。追記はしない。
-struct Rows(Vec<LedgerRecord>);
-
-impl TombstoneLedger for Rows {
-    async fn append_ledger_entry(&self, _: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
-        Err(StoreError::Unknown)
-    }
-    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
-        Ok(self.0.last().map(LedgerRecord::seq))
-    }
-    async fn read_ledger_records_after(
-        &self,
-        after: Option<LedgerSeq>,
-        limit: NonZeroU32,
-    ) -> Result<Vec<LedgerRecord>, StoreError> {
-        let limit = usize::try_from(limit.get()).map_err(|_| StoreError::Unknown)?;
-        let after_it = self.0.iter().filter(|r| Some(r.seq()) > after);
-        Ok(after_it.take(limit).cloned().collect())
-    }
-}
-
 async fn gaps_of(ledger: &Rows, after: i64) -> LedgerGaps {
     let limit = NonZeroU32::new(100).expect("limit");
     LedgerGaps::from_ledger(ledger, LedgerSeq::new(after), limit)
@@ -1470,6 +1438,24 @@ async fn audb70_settled_gaps_advance_the_number_and_refuse_late_records() {
     let result = store.settle_ledger_gaps(&overlapping).await;
     assert_eq!(result, Err(StoreError::Unknown));
     assert_eq!(number(&env.admin, APPLIED_COUNT).await, 4);
+}
+
+/// 台帳を正しく読んだ並びの中の飛び番は越えて進むが、欠番とは記録しない（`D-2026-10-30-3`）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_a_gap_inside_a_batch_is_not_settled() {
+    const GAP_ROWS: &str = "SELECT count(*) FROM ledger_applied_records WHERE disposition = 'gap'";
+    let env = env().await;
+    prepare(&env.admin).await;
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    apply_all(&store, &batch(0, vec![mark(1), mark(3)])).await;
+    assert_eq!(applied(&store).await, 3);
+    assert_eq!(number(&env.admin, GAP_ROWS).await, 0);
+    // 後から来た番号 2 の失効は適用される。
+    apply_all(&store, &batch(0, vec![removal(2, None)])).await;
+    let revoked = "SELECT count(*) FROM credential_revocations";
+    assert_eq!(number(&env.admin, revoked).await, 1);
+    assert_eq!(applied(&store).await, 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]

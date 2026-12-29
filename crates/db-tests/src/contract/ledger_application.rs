@@ -11,9 +11,12 @@ mod ahead;
 pub(super) mod confirm;
 pub(super) mod mark;
 mod repeat;
+pub(super) mod rows;
 pub(super) mod settle;
 
-use super::tombstone_ledger::{all_changes, append, entry, principal_actor, read_rest, same, tag};
+use super::tombstone_ledger::{
+    LARGE_PAGE, all_changes, append, entry, principal_actor, read_rest, same, tag,
+};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     CredentialId, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerEntryKind,
@@ -132,6 +135,17 @@ pub(super) async fn applied<S: LedgerApplicationStore>(
     Err("applied seq: read retries exhausted".to_owned())
 }
 
+/// 台帳の `after` より後の残り全部を読んだ並び。
+async fn rest_batch<S: TombstoneLedger>(
+    store: &S,
+    after: Option<LedgerSeq>,
+    ctx: &str,
+) -> Result<LedgerReapplyBatch, String> {
+    LedgerReapplyBatch::rest_from_ledger(store, after, LARGE_PAGE)
+        .await
+        .map_err(|_| format!("{ctx}: the ledger read was not confirmed"))
+}
+
 /// `after` と記録の並びで再適用する。`Retryable` だけ上限つきでやり直し、間で順番を譲る。
 pub(super) async fn reapply<S: LedgerApplicationStore>(
     store: &S,
@@ -139,10 +153,20 @@ pub(super) async fn reapply<S: LedgerApplicationStore>(
     records: &[LedgerRecord],
     ctx: &str,
 ) -> Result<LedgerReapplyReport, String> {
-    let batch = LedgerReapplyBatch::new(after, records.to_vec())
+    let batch = rows::batch_of(after, records)
+        .await
         .ok_or_else(|| format!("{ctx}: records are not after the read position"))?;
+    reapply_batch(store, &batch, ctx).await
+}
+
+/// 作った並びで再適用する（やり直しは [`reapply`] と同じ）。
+pub(super) async fn reapply_batch<S: LedgerApplicationStore>(
+    store: &S,
+    batch: &LedgerReapplyBatch,
+    ctx: &str,
+) -> Result<LedgerReapplyReport, String> {
     for _ in 0..RETRIES {
-        match store.reapply_ledger_records(&batch).await {
+        match store.reapply_ledger_records(batch).await {
             Ok(report) => return Ok(report),
             Err(StoreError::Retryable) => crate::contract::yield_once().await,
             Err(_) => return Err(format!("{ctx}: reapply failed")),

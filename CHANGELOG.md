@@ -7,6 +7,11 @@
 
 ## [Unreleased]
 
+### Removed
+
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerReapplyBatch::new` を削除した。再適用の並びは台帳を読む `LedgerReapplyBatch::from_ledger`（1 回の読み）か `rest_from_ledger`（`after` より後の残り全部）からだけ作れる。呼び出し元が記録を抜いた並びは作れない。正しく読んだ欠番は今までどおり入る（`TASK-618`・`AUDB-68`・`AUDB-70`・`ORST-5`・`D-2026-10-30-3`。#8190。名前は仮称で人の確認待ち）。台帳の実装が記録を落とす場合は分からない。
+  移行: `new` の呼び出しを、DB と組の台帳と適用済みの番号（かそれより前）を渡す `from_ledger` に替える。番号が止まったときに残り全部を渡す所は `rest_from_ledger` にする（追記を止めてから呼ぶ）。戻り値は `Option` から `Result<_, LedgerEvidenceError>` になる。`Err` のときは再適用せず、発行も再開しない。
+
 ### Added
 
 - **破壊的変更**: `fandhe-auth-db-tests` に、追記の操作を通さずに台帳の保存先へ足された記録を適用しないことを見る表 `contract::ledger_raw_records::cases`（3 件）と入口 `suite::ledger_raw_records`・`ledger_raw_records_report`、試験専用の trait `contract::ledger_raw_records::LedgerRawAppend` を足した（`TASK-617` 7/8・`AUDB-68`・`AUDB-70`・`ORST-4`・`ORST-13`・`LIB-12`。名前は仮称で人の確認待ち）。
