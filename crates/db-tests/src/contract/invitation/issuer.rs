@@ -65,8 +65,9 @@ pub trait InvitationInterleavedIssuerChange: Send + Sync {
     /// 消費を呼び、確認の後・確定の前に `change` を確定させる。
     ///
     /// 確認で状態の行をロックする保存先では、変化を先に始め、消費が待ちに入ったことを確かめてから確定する
-    /// （[`super::issue::InvitationInterleavedRevocation`] と同じ）。変化が消費の後に並んだときは
-    /// `revocation_committed_first` を `false` にする。準備の失敗は外側の `Err`。
+    /// （[`super::issue::InvitationInterleavedRevocation`] と同じ）。変化を先に始めれば、確認でロックする保存先でも
+    /// 変化が先の順を作れる。変化が消費の後に並んだときは `revocation_committed_first` を `false` にし、ケースは
+    /// 割り込みが効かなかったものとして不合格にする（空振りを合格にしない）。準備の失敗は外側の `Err`。
     fn redeem_invitation_with_interleaved_issuer_change(
         &self,
         redemption: Recorded<InvitationRedemption>,

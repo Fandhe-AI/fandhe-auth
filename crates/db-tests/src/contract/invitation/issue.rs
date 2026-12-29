@@ -146,7 +146,8 @@ pub trait InvitationInterruptedIssue: Send + Sync {
 /// 割り込ませた失効と書き込みの順と、書き込みの結果（仮称）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterleavedWrite {
-    /// 失効が書き込みの確定より前に確定した。`false` は割り込ませられなかったことで、ケースは不合格にする。
+    /// 失効が書き込みの確定より前に確定した。`false` は割り込ませられなかったことで、ケースは不合格にする
+    /// （発行者の変化を割り込ませる発行だけは、書いた招待が使えないことを見て判定する）。
     pub revocation_committed_first: bool,
     /// 書き込みの操作の結果。
     pub outcome: Result<(), StoreError>,
