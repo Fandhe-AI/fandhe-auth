@@ -6,13 +6,14 @@
 //! 連絡先つきの招待の同時消費（64 本 × 100 回）は `AUDB-53/concurrent`（TASK-620 4/4）が見る。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-14` の確定にも数えない（ACPT-7）。
 //! 登録の再送の照合は [`replay::replay_cases`]、照会は [`lookup::lookup_cases`]。
-//! 発行した本人の失格は [`issuer::issuer_cases`]、取り消しと一覧は [`revoke::revoke_cases`]。
+//! 発行した本人の失格は [`issuer::issuer_cases`]、取り消しと一覧は [`revoke::revoke_cases`]（一覧の続き読みを含む）。
 
 pub mod lookup;
 pub mod replay;
 
 pub mod issue;
 pub mod issuer;
+mod list_pages;
 pub mod revoke;
 
 use super::{StoreFuture, join_all};

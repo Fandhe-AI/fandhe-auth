@@ -12,8 +12,9 @@ use crate::auth_config::MAX_INVITATION_TTL;
 use crate::invitation::InviteRecord;
 
 use super::{
-    ActingSessionCondition, Contact, CredentialId, InvitationHandle, NewCredential, PrincipalId,
-    PrincipalRole, Recorded, StoreError, WebauthnStateId,
+    ActingSessionCondition, Contact, CredentialId, InvitationHandle, InvitationListLimit,
+    InvitationListPosition, NewCredential, OpenInvitationList, PrincipalId, PrincipalRole,
+    Recorded, StoreError, WebauthnStateId,
 };
 
 /// 提示された招待の値（仮称）。平文を [`SecretString`] で受ける。
@@ -1018,23 +1019,31 @@ pub trait InvitationStore: Send + Sync {
         }
     }
 
-    /// 未使用の招待の一覧を返す。
+    /// 未使用の招待の一覧を 1 ページ返す。
     ///
-    /// 前提: 呼び出し側が、管理者の操作として組込み先の認可に問うている（`HOST-14`）。
+    /// 前提: 呼び出し側が、管理者の操作として組込み先の認可に毎ページ問うている（`HOST-14`）。
     ///
     /// 契約:
-    /// - 読み取りだけで、何も書かない。未消費かつ未取り消しで `now_ms < expires_at` の行を返す。並びは決めない。
+    /// - 読み取りだけで、何も書かない。1 ページは 1 文の読み取り。対象は未消費かつ未取り消しで `now_ms < expires_at` の行。
     /// - 停止・削除・降格で使えなくした行（[`Self::redeem_invitation`]）を含めるかは問わない（参照実装は含めない）。
     /// - 識別子・連絡先の無い行（この列ができる前の行）は含めない。
-    /// - 照会の失敗は空の一覧に倒さず `Err`。行の値が規則から外れるときは [`StoreError::Unknown`]。
-    /// - 件数の上限は置かない（未決。決める人は利用者）。
+    /// - 並びは識別子の文字列のバイト順の昇順。DB の照合順序に任せない。
+    /// - 返すのは `position` より後の行だけで、`limit` 件以下。後ろに対象の行がまだあるときは、ちょうど `limit` 件と
+    ///   続きありを返す。無ければ続きなし。
+    /// - `position` の識別子の行が対象から外れていても存在しなくても、誤りにせず値の比較で続ける。件数で飛ばさない。
+    /// - 増減の保証: 最初のページから最後のページまで対象であり続けた行は、ちょうど 1 回出る。途中で発行された行は
+    ///   出ても出なくてもよい。途中で対象から外れた行は、まだ読んでいなければ出ない。返した行は再び出ない。
+    ///   続きありの後のページが 0 件になることはある。
+    /// - 照会の失敗は、空のページや続きなしに倒さず `Err`。行の値が規則から外れるときは [`StoreError::Unknown`]。
     /// - 既定の実装は未対応の誤り（`StoreError::unsupported()`）を返す（`HOST-23`）。
     fn list_open_invitations(
         &self,
+        limit: InvitationListLimit,
+        position: &InvitationListPosition,
         now_ms: i64,
-    ) -> impl Future<Output = Result<Vec<OpenInvitation>, StoreError>> + Send {
+    ) -> impl Future<Output = Result<OpenInvitationList, StoreError>> + Send {
         async move {
-            let _ = now_ms;
+            let _ = (limit, position, now_ms);
             Err(StoreError::unsupported())
         }
     }

@@ -10,12 +10,13 @@ use std::collections::HashMap;
 use fandhe_auth_core::db_contract::{
     ChangeKind, ContactRegistration, CredentialEnrollment, EnrollmentStore, ExternalIdentityKey,
     ExternalIdentityLink, ExternalIdentityUnlink, FirstPasskeyGrantRedemption, IdentityLinkOutcome,
-    IdentityLinkStore, IdentityUnlinkOutcome, InvitationIssuance, InvitationRedemption,
-    InvitationRevocation, InvitationStore, NewFirstPasskeyGrant, ObtainOutcome, ObtainedSid,
-    ObtainedSub, OpenInvitation, PairwiseIdStore, PairwiseSector, PairwiseSid, PairwiseSidKey,
-    PairwiseSub, PairwiseSubKey, PendingFirstPasskeyGrant, PresentedInvitation, PrincipalId,
-    PrincipalStore, Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption,
-    Rejection, RoleAssignment, SessionId, SidClientId, SidLineageKind, StoreError,
+    IdentityLinkStore, IdentityUnlinkOutcome, InvitationIssuance, InvitationListLimit,
+    InvitationListPosition, InvitationRedemption, InvitationRevocation, InvitationStore,
+    NewFirstPasskeyGrant, ObtainOutcome, ObtainedSid, ObtainedSub, OpenInvitationList,
+    PairwiseIdStore, PairwiseSector, PairwiseSid, PairwiseSidKey, PairwiseSub, PairwiseSubKey,
+    PendingFirstPasskeyGrant, PresentedInvitation, PrincipalId, PrincipalStore, Recorded,
+    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection, RoleAssignment,
+    SessionId, SidClientId, SidLineageKind, StoreError,
 };
 use fandhe_auth_core::invitation::InviteRecord;
 
@@ -399,8 +400,13 @@ impl InvitationStore for MemoryStore {
         self.revoke_open_invitation(revocation, false)
     }
 
-    async fn list_open_invitations(&self, now_ms: i64) -> Result<Vec<OpenInvitation>, StoreError> {
-        self.open_invitations(now_ms)
+    async fn list_open_invitations(
+        &self,
+        limit: InvitationListLimit,
+        position: &InvitationListPosition,
+        now_ms: i64,
+    ) -> Result<OpenInvitationList, StoreError> {
+        self.open_invitations(limit, position, now_ms)
     }
 
     async fn redeem_reinvitation(
