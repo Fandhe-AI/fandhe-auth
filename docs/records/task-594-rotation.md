@@ -106,3 +106,26 @@
 - 残り: 失効の通知の件数は読まない。セッションの行の変化は、認証の読み出しで見える範囲（有効であることとスコープ）だけを読む。スコープの 2 ケースでは、不一致の提示の変え方を試行ごとに回し、期限切れのセッションへの不一致の提示が消費しないことも読む（通常のスコープのセッションだけ。通常でないスコープの期限切れは流さない）。失効させたセッションへの不一致の提示は流さない（拒否の種類が未決で、種類を見ずに消費の有無を読む手段が無い）。判定の途中でスコープが保存されたときは、拒否はどちら（`Expired`・`AlreadyConsumed`）でもよい（参照実装では、消費の文が 0 行の後、分類の前に保存されると `Expired` になる。コードは未消費で、成功はしない）。この競合を流すケースは無い。
 
 復旧の開始の入口を公開・結線しない条件（`D-2026-12-28-4` の (3)(c)）が解けたかは、この記録では判定しない。
+
+## 追記: 発行先のクライアントの照合（#8117・TASK-286）
+
+上の「残り」の「提示したクライアントが refresh の発行先かは、この契約では確かめない」は、記録した時点の文で、書き換えない。#8117 の変更で次のようにした。合格は組込み先の合格にも `OPRV-53` の確定にも数えない（ACPT-7）。
+
+- 契約: 系列は作成の時に発行先のクライアントを持ち、後から変えない。認可コードの交換では保存したコードのクライアントになる。回転と系列の失効は、認証したクライアントが発行先のときだけ成立する。
+- 発行先でないクライアントの提示は、再利用の判定より先に、保存されていない値と同じ拒否にして何も変えない。
+- 契約テスト: `token::client_binding` の 2 表と `token::exchange_lineage::client_binding_exchange_cases`。偽の実装の陰性対照は `token_fake.rs` と `session_renewal_tokens_fake.rs`。
+- 人の確認待ち（仮置き。Claude の案で、決定ではない）:
+  - 消費済みの値を発行先でないクライアントが出しても再利用として扱わないので、この経路では盗まれた値の利用を検知しない（`AUDB-18` との関係）。
+  - `OPRV-53`・`OPRV-67` は `/revoke` で別のクライアントの token（400 `unauthorized_client`）と未知の値（200）を分ける。系列の失効の一様な拒否ではこの区別を作れない。扱いは #3631（`TASK-290` 3/8）で決める。
+- 残り（この PR では直していない）:
+  - 交換したクライアントを失効の通知の宛先に残すのは、メモリの保存先だけである。PostgreSQL の参照実装が `session_token_clients` に行を足すのは準備の文だけ（追跡の候補は #2410・#4446）。
+  - `SessionStore::revoke_session` の後にコードを再提示した場合、系列の失効の記録と通知を書くのは参照実装だけである。どちらを契約にするかは決めていない。
+  - 発行先の分からない既存の系列の移し方は、`CHANGELOG.md` の案（失効させて再ログイン）で、決定ではない。
+  - 交換と回転の本番の経路への結線は、#1134・#1135・#2954・#8096 が残る。
+
+版（2026-12-29。`task-717-version-bump.md`）: 意図した破壊的変更で、版を 0.0.17 から 0.0.18 へ上げた。版を上げる前（base と同じ 0.0.17）の `cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor` の結果は次のとおり。base・その時点の head は `5bfa7f787ad1a5a557aa919827b9d6086da61fd8`（変更は未コミットの作業ツリー）。
+
+- `fandhe-auth-core`: `RefreshRotation::new`・`RefreshLineageRevocation::new` の引数の数の変更（`method_parameter_count_changed`）だけ。
+- `fandhe-auth-db-tests`: `RefreshSeed::seed_refresh`・`SessionOwnedRefreshSeed::seed_session_refresh`・`AgentLineageSeed::seed_agent_lineage` の引数の数の変更（`trait_method_parameter_count_changed`）だけ。
+- `fandhe-auth-secret`・`fandhe-auth-client`・`fandhe-auth-plugin-oidc`: 0 件。
+- `cargo-public-api` が手元に無いので、`make api-diff` と署名の変化の確認は流していない。

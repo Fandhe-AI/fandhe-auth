@@ -3,11 +3,11 @@
 //! 判定は戻り値と、試験専用の読み返し（件数だけ。jti・ID・値を持たない。SECR-23）で行う。
 //! 不合格の理由は段の名前だけ。AUDB-55 は検討中のままで、参照実装の合格は組込み先の合格に数えない（ACPT-7）。
 
-use super::{Refresh, RefreshSeed, T};
+use super::{Refresh, RefreshSeed, T, client_of};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, ChangeKind, PrincipalId, Recorded, RefreshJti, RefreshRotation,
-    RefreshRotationOutcome, StoreError, TokenStore,
+    AgentRegistrationId, AuthCodeClientId, ChangeKind, PrincipalId, Recorded, RefreshJti,
+    RefreshRotation, RefreshRotationOutcome, StoreError, TokenStore,
 };
 use std::future::Future;
 
@@ -27,11 +27,12 @@ pub trait AgentLineageSeed: Send + Sync {
         client_id: &[u8],
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
-    /// 登録に属する新しい系列と、未消費の refresh を 1 件入れる。
+    /// 登録に属し `client` を発行先とする新しい系列と、未消費の refresh を 1 件入れる。
     fn seed_agent_lineage(
         &self,
         registration: &AgentRegistrationId,
         first: &fandhe_auth_core::db_contract::NewRefresh,
+        client: &AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
     /// `jti` の系列だけを失効させる（登録は触れない）。系列だけ失効して登録が生きている状態を作る。
@@ -124,7 +125,7 @@ where
         return Err("seed registration failed".to_owned());
     }
     if store
-        .seed_agent_lineage(&reg, &r0.issue(EXP)?)
+        .seed_agent_lineage(&reg, &r0.issue(EXP)?, &client_of(CLIENT)?)
         .await
         .is_err()
     {
@@ -144,6 +145,7 @@ fn rotate_outcome<'a, S: TokenStore>(
 ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send + 'a {
     let rec = RefreshRotation::new(
         from.present().expect("presented"),
+        client_of(CLIENT).expect("client"),
         to.issue(EXP).expect("next"),
         now_ms,
     )
@@ -156,7 +158,7 @@ fn rotate_outcome<'a, S: TokenStore>(
     }
 }
 
-async fn expect<S: AgentReuseReadBack>(
+pub(super) async fn expect<S: AgentReuseReadBack>(
     store: &S,
     ctx: &str,
     reg: &AgentRegistrationId,
@@ -185,7 +187,7 @@ async fn expect<S: AgentReuseReadBack>(
     }
 }
 
-fn eff(revoked: bool, active: usize, reg_n: usize, lin_n: usize) -> AgentReuseEffects {
+pub(super) fn eff(revoked: bool, active: usize, reg_n: usize, lin_n: usize) -> AgentReuseEffects {
     AgentReuseEffects {
         registration_revoked: revoked,
         active,
@@ -243,7 +245,7 @@ where
         let f = fixture(store, 2).await?;
         let s0 = Refresh::numbered(TAG_AGENT, 2, 2);
         if store
-            .seed_agent_lineage(&f.reg, &s0.issue(EXP)?)
+            .seed_agent_lineage(&f.reg, &s0.issue(EXP)?, &client_of(CLIENT)?)
             .await
             .is_err()
         {
@@ -309,10 +311,13 @@ where
         );
         if store.seed_agent(&reg, &principal, CLIENT).await.is_err()
             || store
-                .seed_agent_lineage(&reg, &own.issue(EXP)?)
+                .seed_agent_lineage(&reg, &own.issue(EXP)?, &client_of(CLIENT)?)
                 .await
                 .is_err()
-            || store.seed_refresh(&u0.issue(EXP)?).await.is_err()
+            || store
+                .seed_refresh(&u0.issue(EXP)?, &client_of(CLIENT)?)
+                .await
+                .is_err()
         {
             return Err("seed failed".to_owned());
         }

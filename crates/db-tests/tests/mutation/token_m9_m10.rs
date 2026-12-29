@@ -186,6 +186,7 @@ impl RefreshSeed for Refreshes {
     fn seed_refresh(
         &self,
         first: &NewRefresh,
+        _: &fandhe_auth_core::db_contract::AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let mut st = self.state.lock().expect("lock");
         st.next_lineage += 1;
@@ -374,9 +375,15 @@ impl Pair {
     }
 }
 
+fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
+    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"mutation-client".to_vec())
+        .expect("client id")
+}
+
 fn rotate(s: &Refreshes, from: &Pair, to: &Pair, now: i64) -> Outcome {
     let presented = PresentedRefresh::new(from.plain.clone()).expect("presented");
-    let rotation = RefreshRotation::new(presented, to.issue(1_000_000), now).expect("rotation");
+    let rotation =
+        RefreshRotation::new(presented, client(), to.issue(1_000_000), now).expect("rotation");
     let rec = Recorded::new(rotation, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
     block_on(s.rotate_refresh(rec))
 }
@@ -384,7 +391,7 @@ fn rotate(s: &Refreshes, from: &Pair, to: &Pair, now: i64) -> Outcome {
 fn seeded(build: fn() -> Refreshes) -> (Refreshes, [Pair; 4]) {
     let s = build();
     let p = [Pair::new(1), Pair::new(2), Pair::new(3), Pair::new(4)];
-    block_on(s.seed_refresh(&p[0].issue(1_000_000))).expect("seed");
+    block_on(s.seed_refresh(&p[0].issue(1_000_000), &client())).expect("seed");
     (s, p)
 }
 

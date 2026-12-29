@@ -478,6 +478,7 @@ fn rebuild_rotation(
     let next = r.next();
     let change = RefreshRotation::new(
         PresentedRefresh::new(r.presented().secret().clone())?,
+        r.client().clone(),
         NewRefresh::new(
             next.jti().clone(),
             next.secret().clone(),
@@ -511,8 +512,12 @@ impl TokenStore for TokenWrap {
 }
 
 impl RefreshSeed for TokenWrap {
-    async fn seed_refresh(&self, first: &NewRefresh) -> Result<(), StoreError> {
-        self.inner.seed_refresh(first).await
+    async fn seed_refresh(
+        &self,
+        first: &NewRefresh,
+        client: &fandhe_auth_core::db_contract::AuthCodeClientId,
+    ) -> Result<(), StoreError> {
+        self.inner.seed_refresh(first, client).await
     }
 }
 

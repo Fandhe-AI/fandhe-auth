@@ -26,6 +26,12 @@ use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
+/// 試験の系列の発行先。
+fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
+    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
+        .expect("client id")
+}
+
 const TRIALS: u32 = 100;
 const NOW_MS: i64 = 1_700_000_000_000;
 const EXPIRES_MS: i64 = NOW_MS + 86_400_000;
@@ -138,7 +144,7 @@ async fn exchange_writes_tokens_and_record_in_one_transaction() {
     // 陰性対照: 記録を伴わない別のトランザクションで発行物だけを足すと、数えに出る。
     let (value, _, _) = issue_code(&pool, TRIALS).await;
     sqlx::query(concat!(
-        "WITH l AS (INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id) ",
+        "WITH l AS (INSERT INTO refresh_lineages (client_id) VALUES (convert_to('pg-test-client', 'UTF8')) RETURNING lineage_id) ",
         "INSERT INTO auth_code_issued_tokens (code_sha256, refresh_sha256, access_jti, ",
         "refresh_expires_at_ms, access_expires_at_ms, lineage_id) ",
         "SELECT $1, $2, $3, $4, $4, l.lineage_id FROM l",
@@ -171,7 +177,7 @@ async fn rotation_writes_refresh_and_record_in_one_transaction() {
         EXPIRES_MS,
     )
     .expect("first");
-    store.seed_refresh(&first).await.expect("seed");
+    store.seed_refresh(&first, &client()).await.expect("seed");
     for n in 1..=TRIALS {
         let next_value = rand_secret();
         let next = NewRefresh::new(
@@ -181,7 +187,7 @@ async fn rotation_writes_refresh_and_record_in_one_transaction() {
         )
         .expect("next");
         let presented = PresentedRefresh::new(SecretString::new(current.clone())).expect("p");
-        let rotation = RefreshRotation::new(presented, next, NOW_MS).expect("rotation");
+        let rotation = RefreshRotation::new(presented, client(), next, NOW_MS).expect("rotation");
         let recorded =
             Recorded::new(rotation, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
         let out = store.rotate_refresh(recorded).await;
@@ -196,7 +202,7 @@ async fn rotation_writes_refresh_and_record_in_one_transaction() {
 
     // 陰性対照: 記録を伴わない別のトランザクションの先頭の行は、同じトランザクションの記録を持たない。
     let lineage: i64 =
-        sqlx::query_scalar("INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id")
+        sqlx::query_scalar("INSERT INTO refresh_lineages (client_id) VALUES (convert_to('pg-test-client', 'UTF8')) RETURNING lineage_id")
             .fetch_one(&pool)
             .await
             .expect("lineage");

@@ -5,13 +5,13 @@
 //! 時刻は引数で渡す（AUDB-16）。理由は段の名前・試行・件数だけ（SECR-23〜27）。AUDB-48 は検討中で、参照実装の合格は組込み先の合格に数えない（ACPT-7）。
 
 use super::{
-    ATTEMPTS, Refresh, RefreshReuseEffects, RefreshReuseReadBack, T, rotate, runtime_secret,
+    ATTEMPTS, Refresh, RefreshReuseEffects, RefreshReuseReadBack, T, client, rotate, runtime_secret,
 };
 use crate::contract::session::SessionExpirySeed;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, NewRefresh, Recorded, RefreshJti, RefreshRotationOutcome, SessionId,
-    SessionRevocation, SessionStore, StoreError, TokenStore,
+    AuthCodeClientId, ChangeKind, NewRefresh, Recorded, RefreshJti, RefreshRotationOutcome,
+    SessionId, SessionRevocation, SessionStore, StoreError, TokenStore,
 };
 use std::future::Future;
 
@@ -26,11 +26,12 @@ const SHORT: i64 = T + 100;
 /// 試験の準備専用（仮称・人の確認待ち）。既存のセッションを持ち主とする新しい系列と、未消費の refresh を 1 件置く。
 /// 契約の操作ではない。既定の実装は置かない（HOST-23）。
 pub trait SessionOwnedRefreshSeed: Send + Sync {
-    /// `session` に属する新しい系列を始め、`first` を保存する。
+    /// `session` に属し `client` を発行先とする新しい系列を始め、`first` を保存する。
     fn seed_session_refresh(
         &self,
         session: &SessionId,
         first: &NewRefresh,
+        client: &AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
@@ -104,7 +105,7 @@ async fn seed<S: SessionExpirySeed + SessionOwnedRefreshSeed>(
         .await
         .map_err(|_| "setup: seed session failed".to_owned())?;
     store
-        .seed_session_refresh(session, &first.issue(REFRESH_EXP)?)
+        .seed_session_refresh(session, &first.issue(REFRESH_EXP)?, &client()?)
         .await
         .map_err(|_| "setup: seed refresh failed".to_owned())
 }

@@ -26,6 +26,12 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+/// 試験の系列の発行先。
+fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
+    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
+        .expect("client id")
+}
+
 const MAX_ATTEMPTS: NonZeroU32 = NonZeroU32::new(3).unwrap();
 const RETRY_INTERVAL: Duration = Duration::from_millis(1);
 const WAIT_LIMIT: Duration = Duration::from_secs(60);
@@ -101,8 +107,8 @@ async fn rotate(
     seq: u8,
 ) -> Result<RefreshRotationOutcome, StoreError> {
     let presented = PresentedRefresh::new(presented.clone()).expect("p");
-    let rotation =
-        RefreshRotation::new(presented, new_refresh(next, case, seq), NOW_MS).expect("rotation");
+    let rotation = RefreshRotation::new(presented, client(), new_refresh(next, case, seq), NOW_MS)
+        .expect("rotation");
     store
         .rotate_refresh(
             Recorded::new(rotation, ChangeKind::Issuance).with_kind(ChangeKind::Revocation),
@@ -175,7 +181,7 @@ async fn prepare(
     clear_plan(pool).await;
     let (presented, next) = (secret_value(), secret_value());
     store
-        .seed_refresh(&new_refresh(&presented, case, 0))
+        .seed_refresh(&new_refresh(&presented, case, 0), &client())
         .await
         .expect("seed");
     let winner = if point == Point::Revoke {

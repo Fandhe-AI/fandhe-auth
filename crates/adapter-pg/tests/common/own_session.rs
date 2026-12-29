@@ -11,6 +11,12 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 
+/// 試験の系列の発行先。
+fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
+    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
+        .expect("client id")
+}
+
 pub const CREATED: i64 = 1_000;
 pub const AT: i64 = 2_000;
 pub const EXPIRES: i64 = 100_000;
@@ -106,7 +112,7 @@ pub async fn login_as(pool: &PgPool, owner: PrincipalId, lineage: u8) -> Login {
     let jti = RefreshJti::new(rand_secret().into_bytes()).expect("jti");
     let first = NewRefresh::new(jti, SecretString::new(rand_secret()), EXPIRES).expect("refresh");
     revocations
-        .seed_session_lineage(&id, &first)
+        .seed_session_lineage(&id, &first, &client())
         .await
         .expect("lineage");
     Login {

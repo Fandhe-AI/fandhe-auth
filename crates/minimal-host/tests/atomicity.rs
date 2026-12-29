@@ -300,7 +300,7 @@ fn audb_17_interrupted_rotation_leaves_the_old_value() {
     for at in [P::AfterConsume, P::AfterIssue, P::BeforeCommit] {
         let store = MemoryStore::new();
         let (first, next) = (plain(), plain());
-        run(store.seed_refresh(&new_refresh(&first))).unwrap();
+        run(store.seed_refresh(&new_refresh(&first), &client())).unwrap();
         assert_eq!(
             run(store.rotate_refresh_interrupted(rotation(&first, &next, NOW), at)),
             Err(StoreError::Unknown),
@@ -327,7 +327,7 @@ fn audb_17_interrupted_rotation_leaves_the_old_value() {
 fn audb_18_reuse_revokes_the_whole_lineage() {
     let store = MemoryStore::new();
     let (first, second, third) = (plain(), plain(), plain());
-    run(store.seed_refresh(&new_refresh(&first))).unwrap();
+    run(store.seed_refresh(&new_refresh(&first), &client())).unwrap();
     run(store.rotate_refresh(rotation(&first, &second, NOW))).unwrap();
     let all = [first.as_str(), second.as_str()];
     assert_eq!(refresh_effects(&store, &all), tally(2, 1, 0, 1, 0));
@@ -356,7 +356,7 @@ fn audb_18_interrupted_reuse_leaves_nothing() {
     ] {
         let store = MemoryStore::new();
         let (first, second, third) = (plain(), plain(), plain());
-        run(store.seed_refresh(&new_refresh(&first))).unwrap();
+        run(store.seed_refresh(&new_refresh(&first), &client())).unwrap();
         run(store.rotate_refresh(rotation(&first, &second, NOW))).unwrap();
         let all = [first.as_str(), second.as_str()];
         assert_eq!(
@@ -431,7 +431,7 @@ fn host_11_missing_kinds_change_nothing() {
     exchange(&store, &code, 1, NOW).expect("still unused");
 
     let (first, next) = (plain(), plain());
-    run(store.seed_refresh(&new_refresh(&first))).unwrap();
+    run(store.seed_refresh(&new_refresh(&first), &client())).unwrap();
     let (change, _) = rotation(&first, &next, NOW).into_parts();
     assert_eq!(
         run(store.rotate_refresh(Recorded::new(change, ChangeKind::Issuance))),

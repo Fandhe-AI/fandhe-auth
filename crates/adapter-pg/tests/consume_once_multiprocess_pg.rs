@@ -48,6 +48,12 @@ use fandhe_auth_secret::SecretString;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{PgPool, Row};
 
+/// 試験の系列の発行先。
+fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
+    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
+        .expect("client id")
+}
+
 /// 子の試験名。argv にこの名前があるときだけ子として動く。
 const CHILD_NAME: &str = "consume_once_child";
 /// 子の出力の行の印。libtest の出力が混ざっても読めるようにする。
@@ -343,7 +349,7 @@ impl Ctx {
                     .map_err(fail)
             }
             ConsumeOnceTarget::Refresh => PgTokenStore::new(pool)
-                .seed_refresh(&new_refresh(sd, "first", 0).ok_or("refresh")?)
+                .seed_refresh(&new_refresh(sd, "first", 0).ok_or("refresh")?, &client())
                 .await
                 .map_err(fail),
         }
@@ -423,7 +429,7 @@ impl Ctx {
                 ) else {
                     return ConsumeAttempt::Failed;
                 };
-                let Some(rot) = RefreshRotation::new(from, next, NOW) else {
+                let Some(rot) = RefreshRotation::new(from, client(), next, NOW) else {
                     return ConsumeAttempt::Failed;
                 };
                 let rec =

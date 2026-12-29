@@ -7,7 +7,7 @@ use super::{
     AgentLineageSeed, AgentReuseEffects, AgentReuseReadBack, CLIENT, EXP, eff, rotate_outcome,
 };
 use crate::contract::token::Refresh;
-use crate::contract::token::{RefreshSeed, T};
+use crate::contract::token::{RefreshSeed, T, client_of};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     AgentRegistrationId, ChangeKind, PrincipalId, Recorded, RefreshJti, RefreshRotation,
@@ -116,7 +116,9 @@ fn rotation(
     to: &Refresh,
     now_ms: i64,
 ) -> Result<Recorded<RefreshRotation>, String> {
-    let r = RefreshRotation::new(from.present()?, to.issue(EXP)?, now_ms).ok_or("rotation")?;
+    let client = client_of(CLIENT)?;
+    let r =
+        RefreshRotation::new(from.present()?, client, to.issue(EXP)?, now_ms).ok_or("rotation")?;
     Ok(Recorded::new(r, ChangeKind::Issuance).with_kind(ChangeKind::Revocation))
 }
 
@@ -171,11 +173,11 @@ where
                 );
                 if store.seed_agent(&reg, &principal, CLIENT).await.is_err()
                     || store
-                        .seed_agent_lineage(&reg, &r0.issue(EXP)?)
+                        .seed_agent_lineage(&reg, &r0.issue(EXP)?, &client_of(CLIENT)?)
                         .await
                         .is_err()
                     || store
-                        .seed_agent_lineage(&reg, &s0.issue(EXP)?)
+                        .seed_agent_lineage(&reg, &s0.issue(EXP)?, &client_of(CLIENT)?)
                         .await
                         .is_err()
                 {

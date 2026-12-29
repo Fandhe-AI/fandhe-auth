@@ -74,8 +74,9 @@ impl SessionOwnedRefreshSeed for Store {
         &self,
         session: &SessionId,
         first: &NewRefresh,
+        client: &fandhe_auth_core::db_contract::AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.revocation.seed_session_lineage(session, first)
+        self.revocation.seed_session_lineage(session, first, client)
     }
 }
 
@@ -168,8 +169,10 @@ impl AgentLineageSeed for Store {
         &self,
         registration: &AgentRegistrationId,
         first: &NewRefresh,
+        client: &fandhe_auth_core::db_contract::AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.revocation.seed_agent_lineage(registration, first)
+        self.revocation
+            .seed_agent_lineage(registration, first, client)
     }
 
     async fn revoke_lineage_only(&self, jti: &RefreshJti, at_ms: i64) -> Result<(), StoreError> {
@@ -355,8 +358,9 @@ impl RefreshSeed for Store {
     fn seed_refresh(
         &self,
         first: &NewRefresh,
+        client: &fandhe_auth_core::db_contract::AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.inner.seed_refresh(first)
+        self.inner.seed_refresh(first, client)
     }
 }
 
@@ -407,6 +411,32 @@ async fn rotation_contract_cases_pass() {
     )
     .await;
     assert_eq!((report.executed(), report.failed()), (1, 0));
+
+    // 発行先のクライアントだけが回転・失効できる（TASK-286。OPRV-53）。
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::token::client_binding::client_binding_cases(),
+    )
+    .await;
+    assert_eq!(
+        (report.executed(), report.failed()),
+        (4, 0),
+        "{:?}",
+        report.outcomes()
+    );
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::token::client_binding::client_binding_agent_cases(),
+    )
+    .await;
+    assert_eq!(
+        (report.executed(), report.failed()),
+        (1, 0),
+        "{:?}",
+        report.outcomes()
+    );
 
     // 再利用で登録も同じ単位で失効する（TASK-622 2/6。AUDB-55）。
     let report = run_cases(

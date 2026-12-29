@@ -30,6 +30,12 @@ use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
+/// 試験の系列の発行先。
+fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
+    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
+        .expect("client id")
+}
+
 const TRIALS: u32 = 20;
 const NOW_MS: i64 = 1_700_000_000_000;
 const EXPIRES_MS: i64 = NOW_MS + 86_400_000;
@@ -113,7 +119,7 @@ async fn rotate_many(pool: &PgPool) {
         EXPIRES_MS,
     )
     .expect("first");
-    store.seed_refresh(&first).await.expect("seed");
+    store.seed_refresh(&first, &client()).await.expect("seed");
     for n in 1..=TRIALS {
         let next_value = rand_secret();
         let next = NewRefresh::new(
@@ -123,7 +129,7 @@ async fn rotate_many(pool: &PgPool) {
         )
         .expect("next");
         let presented = PresentedRefresh::new(SecretString::new(current.clone())).expect("p");
-        let rotation = RefreshRotation::new(presented, next, NOW_MS).expect("rotation");
+        let rotation = RefreshRotation::new(presented, client(), next, NOW_MS).expect("rotation");
         let recorded =
             Recorded::new(rotation, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
         let out = store.rotate_refresh(recorded).await;
@@ -207,7 +213,7 @@ async fn issuance_records_written_with_issuance_are_transferred() {
 
     // 陰性対照: 記録を伴わない発行物（revocation の記録だけ）では増えず、issuance を 1 件足すと 1 件だけ増える。
     let lineage: i64 =
-        sqlx::query_scalar("INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id")
+        sqlx::query_scalar("INSERT INTO refresh_lineages (client_id) VALUES (convert_to('pg-test-client', 'UTF8')) RETURNING lineage_id")
             .fetch_one(&pool)
             .await
             .expect("lineage");
@@ -237,7 +243,7 @@ async fn open_transaction_holds_back_later_commits_without_loss() {
 
     async fn write_record(tx: &mut sqlx::PgConnection) {
         let lineage: i64 =
-            sqlx::query_scalar("INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id")
+            sqlx::query_scalar("INSERT INTO refresh_lineages (client_id) VALUES (convert_to('pg-test-client', 'UTF8')) RETURNING lineage_id")
                 .fetch_one(&mut *tx)
                 .await
                 .expect("lineage");

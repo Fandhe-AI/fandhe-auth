@@ -18,6 +18,12 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{PgPool, Row};
 use std::time::Duration;
 
+/// 試験の系列の発行先。
+fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
+    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
+        .expect("client id")
+}
+
 const LIMIT: Duration = Duration::from_secs(120);
 const TRIALS: u8 = 8;
 
@@ -32,6 +38,7 @@ fn new_refresh(plain: &str) -> NewRefresh {
 fn both(from: &str, to: &str, now: i64) -> Recorded<RefreshRotation> {
     let r = RefreshRotation::new(
         PresentedRefresh::new(SecretString::new(from.to_owned())).expect("presented"),
+        client(),
         new_refresh(to),
         now,
     )
@@ -86,7 +93,7 @@ async fn seed(pool: &PgPool, tag: u8) -> Fixture {
         .expect("agent");
     let (fresh, consumed, third) = (rand_secret(), rand_secret(), rand_secret());
     for p in [&fresh, &consumed, &third] {
-        rev.seed_agent_lineage(&reg, &new_refresh(p))
+        rev.seed_agent_lineage(&reg, &new_refresh(p), &client())
             .await
             .expect("lineage");
     }
@@ -358,7 +365,7 @@ async fn mixed_rotate_reuse_revoke_never_deadlocks() {
             let third = fx.third.clone();
             tasks.push(tokio::spawn(async move {
                 let p = PresentedRefresh::new(SecretString::new(third)).expect("presented");
-                let g = RefreshLineageRevocation::new(p, 700);
+                let g = RefreshLineageRevocation::new(p, client(), 700);
                 s.revoke_refresh_lineage(Recorded::new(g, ChangeKind::Revocation))
                     .await
             }));

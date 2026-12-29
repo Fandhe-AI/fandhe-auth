@@ -23,7 +23,7 @@ use fandhe_auth_db_tests::contract::{
         injection::{AuthCodeInterruptedExchange, ExchangeInjection},
     },
     session::SessionValueHashSource,
-    token::exchange_lineage::code_lineage_cases,
+    token::exchange_lineage::{client_binding_exchange_cases, code_lineage_cases},
     token::session_renewal::session_renewal_token_cases,
     token::session_revoked_tokens::session_revoked_token_cases,
     token::session_scope::session_scope_cases,
@@ -68,8 +68,9 @@ impl SessionOwnedRefreshSeed for Store {
         &self,
         session: &SessionId,
         first: &NewRefresh,
+        client: &fandhe_auth_core::db_contract::AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.revocation.seed_session_lineage(session, first)
+        self.revocation.seed_session_lineage(session, first, client)
     }
 }
 
@@ -367,4 +368,10 @@ async fn session_scope_cases_pass_on_reference_impl() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn code_lineage_cases_pass_on_reference_impl() {
     run_on_reference_impl(code_lineage_cases(), 6).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn client_binding_exchange_cases_pass_on_reference_impl() {
+    run_on_reference_impl(client_binding_exchange_cases(), 1).await;
 }

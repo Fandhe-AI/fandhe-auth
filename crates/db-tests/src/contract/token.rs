@@ -8,16 +8,19 @@
 //! セッションの失効の前後で発行物を比べる表は [`session_revoked_tokens`]（SESS-30。TASK-232 1/4・2/4・3/4）。
 //! 持ち主が通常のスコープでない系列の回転の拒否は [`session_scope`]（LIFE-29。TASK-232 残り）。
 //! 認可コードの交換で始まる系列の表は [`exchange_lineage`]（AUDB-10・AUDB-18。TASK-594）。
+//! 発行先のクライアントだけが回転・失効できる表は [`client_binding`]（OPRV-53。TASK-286）。
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, NewRefresh, PresentedRefresh, Recorded, RefreshJti, RefreshLineageRevocation,
-    RefreshRotation, RefreshRotationOutcome, Rejection, StoreError, TokenStore,
+    AuthCodeClientId, ChangeKind, NewRefresh, PresentedRefresh, Recorded, RefreshJti,
+    RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, Rejection, StoreError,
+    TokenStore,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
 
 pub mod agent_reuse;
+pub mod client_binding;
 pub mod concurrent;
 pub mod exchange_lineage;
 pub mod session_renewal;
@@ -38,6 +41,18 @@ const TAG_LINEAGE: u8 = 0xC8;
 const ATTEMPTS: u32 = 100;
 /// 連鎖の回数（AUDB-17）。
 const CHAIN_LEN: u8 = 5;
+
+/// 表の共通の系列の発行先（秘密でない固定の値）。
+const CLIENT: &[u8] = b"token-contract-client";
+
+fn client_of(bytes: &[u8]) -> Result<AuthCodeClientId, String> {
+    AuthCodeClientId::new(bytes.to_vec()).ok_or_else(|| "client id".to_owned())
+}
+
+/// [`CLIENT`] の ID。
+pub(crate) fn client() -> Result<AuthCodeClientId, String> {
+    client_of(CLIENT)
+}
 
 /// 失敗を注入する位置（仮称・人の確認待ち）。位置は文の番号でなく契約の意味で決める。
 ///
@@ -75,10 +90,11 @@ pub trait RefreshInterruptedRotate: Send + Sync {
 /// 新しい系列を始め、未消費の refresh を 1 件置く。契約の操作ではない（最初の発行は TASK-589）。既定の実装は置かない（HOST-23）。
 /// 置く系列は回転できること（持ち主がセッションなら未失効・期限内・通常のスコープ）。
 pub trait RefreshSeed: Send + Sync {
-    /// 新しい系列を始め、未消費の refresh を 1 件保存する。
+    /// `client` を発行先とする新しい系列を始め、未消費の refresh を 1 件保存する。
     fn seed_refresh(
         &self,
         first: &NewRefresh,
+        client: &AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
@@ -218,15 +234,27 @@ impl Refresh {
     }
 }
 
-/// 回転 1 件を、発行と失効の両方の種別を付けて渡す（`TokenStore::rotate_refresh` の記録の規約）。
+/// 回転 1 件を、発行と失効の両方の種別を付けて渡す（`TokenStore::rotate_refresh` の記録の規約）。発行先は [`CLIENT`]。
 fn recorded(
     from: &Refresh,
     to: &Refresh,
     to_expires_at_ms: i64,
     now_ms: i64,
 ) -> Result<Recorded<RefreshRotation>, String> {
-    let rotation = RefreshRotation::new(from.present()?, to.issue(to_expires_at_ms)?, now_ms)
-        .ok_or("rotation")?;
+    recorded_as(&client()?, from, to, to_expires_at_ms, now_ms)
+}
+
+/// [`recorded`] と同じで、提示するクライアントを指定する。
+fn recorded_as(
+    client: &AuthCodeClientId,
+    from: &Refresh,
+    to: &Refresh,
+    to_expires_at_ms: i64,
+    now_ms: i64,
+) -> Result<Recorded<RefreshRotation>, String> {
+    let next = to.issue(to_expires_at_ms)?;
+    let rotation =
+        RefreshRotation::new(from.present()?, client.clone(), next, now_ms).ok_or("rotation")?;
     Ok(Recorded::new(rotation, ChangeKind::Issuance).with_kind(ChangeKind::Revocation))
 }
 
@@ -236,8 +264,39 @@ fn rotate<'a, S: TokenStore>(
     to: &Refresh,
     to_expires_at_ms: i64,
     now_ms: i64,
-) -> Result<impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send + 'a, String> {
+) -> Result<
+    impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send + use<'a, S>,
+    String,
+> {
     Ok(store.rotate_refresh(recorded(from, to, to_expires_at_ms, now_ms)?))
+}
+
+/// [`rotate`] と同じで、提示するクライアントを指定する。
+fn rotate_as<'a, S: TokenStore>(
+    store: &'a S,
+    client: &AuthCodeClientId,
+    from: &Refresh,
+    to: &Refresh,
+    to_expires_at_ms: i64,
+    now_ms: i64,
+) -> Result<
+    impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send + use<'a, S>,
+    String,
+> {
+    let rec = recorded_as(client, from, to, to_expires_at_ms, now_ms)?;
+    Ok(store.rotate_refresh(rec))
+}
+
+/// `r` の提示で系列を失効させる。記録の種別は `kind`。
+fn revoke_as<'a, S: TokenStore>(
+    store: &'a S,
+    client: &AuthCodeClientId,
+    r: &Refresh,
+    kind: ChangeKind,
+    at_ms: i64,
+) -> Result<impl Future<Output = Result<(), StoreError>> + Send + use<'a, S>, String> {
+    let revocation = RefreshLineageRevocation::new(r.present()?, client.clone(), at_ms);
+    Ok(store.revoke_refresh_lineage(Recorded::new(revocation, kind)))
 }
 
 const T: i64 = 1_000_000;
@@ -252,7 +311,11 @@ fn rotate_twice<S: TokenStore + RefreshSeed>(store: &S) -> CaseFuture<'_> {
             Refresh::new(TAG_ROTATE, 2),
             Refresh::new(TAG_ROTATE, 3),
         );
-        if store.seed_refresh(&r0.issue(T + 10_000)?).await.is_err() {
+        if store
+            .seed_refresh(&r0.issue(T + 10_000)?, &client()?)
+            .await
+            .is_err()
+        {
             return Err("seed failed".to_owned());
         }
         let first = rotate(store, &r0, &r1, T + 10_000, T)?.await;
@@ -285,7 +348,11 @@ fn reject_uniform<S: TokenStore + RefreshSeed>(store: &S) -> CaseFuture<'_> {
             Refresh::new(TAG_REJECT, 5),
         );
         let expiry = T + 100;
-        if store.seed_refresh(&r.issue(expiry)?).await.is_err() {
+        if store
+            .seed_refresh(&r.issue(expiry)?, &client()?)
+            .await
+            .is_err()
+        {
             return Err("seed failed".to_owned());
         }
         let rejected = |x: Result<RefreshRotationOutcome, StoreError>| match x {
@@ -339,7 +406,11 @@ fn failure_injection<S: TokenStore + RefreshSeed + RefreshInterruptedRotate>(
                     Refresh::numbered(tag, 3, n),
                 );
                 let ctx = |what: &str| format!("{at:?} attempt {n}: {what}");
-                if store.seed_refresh(&o.issue(T + 10_000)?).await.is_err() {
+                if store
+                    .seed_refresh(&o.issue(T + 10_000)?, &client()?)
+                    .await
+                    .is_err()
+                {
                     return Err(ctx("seed failed"));
                 }
                 let cut = store
@@ -375,7 +446,7 @@ fn chain_five<S: TokenStore + RefreshSeed + RefreshInterruptedRotate>(store: &S)
             .map(|i| Refresh::numbered(TAG_CHAIN, i, 0))
             .collect();
         if store
-            .seed_refresh(&chain[0].issue(T + 10_000)?)
+            .seed_refresh(&chain[0].issue(T + 10_000)?, &client()?)
             .await
             .is_err()
         {
@@ -450,7 +521,11 @@ fn reuse_detected<S: TokenStore + RefreshSeed + RefreshReuseReadBack>(store: &S)
                 Refresh::numbered(TAG_REUSE, 4, n),
             );
             let ctx = |what: &str| format!("attempt {n}: {what}");
-            if store.seed_refresh(&r0.issue(exp)?).await.is_err() {
+            if store
+                .seed_refresh(&r0.issue(exp)?, &client()?)
+                .await
+                .is_err()
+            {
                 return Err(ctx("seed failed"));
             }
             if rotate(store, &r0, &r1, exp, T)?.await != Ok(RefreshRotationOutcome::Rotated) {
@@ -510,10 +585,8 @@ fn lineage_revoked<S: TokenStore + RefreshSeed + RefreshReuseReadBack>(
             active,
             revoked_records,
         };
-        let revoke = |r: &Refresh, kind: ChangeKind, at: i64| -> Result<_, String> {
-            let rev = RefreshLineageRevocation::new(r.present()?, at);
-            Ok(store.revoke_refresh_lineage(Recorded::new(rev, kind)))
-        };
+        let own = client()?;
+        let revoke = |r: &Refresh, kind, at| revoke_as(store, &own, r, kind, at);
         let (u, un) = (
             Refresh::numbered(TAG_LINEAGE, 0xF0, 0),
             Refresh::numbered(TAG_LINEAGE, 0xF1, 0),
@@ -529,7 +602,11 @@ fn lineage_revoked<S: TokenStore + RefreshSeed + RefreshReuseReadBack>(
                 Refresh::numbered(TAG_LINEAGE, 3, n),
             );
             let ctx = |what: &str| format!("attempt {n}: {what}");
-            if store.seed_refresh(&r0.issue(exp)?).await.is_err() {
+            if store
+                .seed_refresh(&r0.issue(exp)?, &client()?)
+                .await
+                .is_err()
+            {
                 return Err(ctx("seed failed"));
             }
             if rotate(store, &r0, &r1, exp, T)?.await != Ok(RefreshRotationOutcome::Rotated) {

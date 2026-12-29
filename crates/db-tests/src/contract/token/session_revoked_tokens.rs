@@ -8,7 +8,9 @@
 //! 失敗の理由は段の名前と件数だけ（SECR-23〜27）。合格は `SESS-30` の確定にも組込み先の合格にも数えない（ACPT-7）。
 
 use super::session_validity::{SessionOwnedRefreshSeed, baseline, count};
-use super::{Refresh, RefreshReuseReadBack, T, rotate, runtime_secret};
+use super::{
+    Refresh, RefreshReuseReadBack, T, client, client_of, rotate, rotate_as, runtime_secret,
+};
 use crate::contract::auth_code::{
     AuthCodeIssuedReadBack, binding_for, recorded_issued, test_grant,
 };
@@ -71,6 +73,8 @@ struct Issued {
     refresh: Vec<Refresh>,
     /// jti を世代ごとに分ける役の番号。回転のたびに 2 進める。
     next_role: u8,
+    /// 交換で始めた系列の発行先（[`test_grant`] の番号）。
+    client: u8,
 }
 
 /// アクセストークンの側の材料。introspection の答えではない。
@@ -181,6 +185,7 @@ where
         codes,
         refresh,
         next_role: refresh_role + 2,
+        client,
     })
 }
 
@@ -224,9 +229,11 @@ async fn refresh_state<S: TokenStore>(
         rotated: 0,
         rejected: 0,
     };
+    // 交換で始めた系列の発行先は、コードに結び付いたクライアント。
+    let owner = client_of(&[issued.client; 8])?;
     for (n, current) in (0..).zip(issued.refresh.iter_mut()) {
         let next = Refresh::numbered(TAG, role, n);
-        match rotate(store, current, &next, REFRESH_EXP, now_ms)?.await {
+        match rotate_as(store, &owner, current, &next, REFRESH_EXP, now_ms)?.await {
             Ok(RefreshRotationOutcome::Rotated) => {
                 *current = next;
                 state.rotated += 1;
@@ -480,7 +487,7 @@ where
         for (session, firsts) in [(&a, &a0), (&b, &b0)] {
             for first in firsts {
                 store
-                    .seed_session_refresh(session, &first.issue(REFRESH_EXP)?)
+                    .seed_session_refresh(session, &first.issue(REFRESH_EXP)?, &client()?)
                     .await
                     .map_err(|_| "setup seed refresh failed".to_owned())?;
             }

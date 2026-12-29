@@ -37,6 +37,12 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::future::Future;
 use std::num::NonZeroU32;
 
+/// 試験の系列の発行先。
+fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
+    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
+        .expect("client id")
+}
+
 /// 孤児規則のための包み。準備と延長・失効は参照実装へ委譲する。
 /// 止められる延長は「判定の SELECT、合図、参照実装と同じ条件付き UPDATE」を別々の文で行う（トランザクションで包まない）。
 struct Store {
@@ -410,7 +416,9 @@ impl SessionLineageSeed for Store {
             let jti = RefreshJti::new(rand_secret().into_bytes()).ok_or(StoreError::Unknown)?;
             let first = NewRefresh::new(jti, SecretString::new(rand_secret()), 1_000_000_000)
                 .ok_or(StoreError::Unknown)?;
-            owners.seed_session_lineage(&session, &first).await
+            owners
+                .seed_session_lineage(&session, &first, &client())
+                .await
         }
     }
 

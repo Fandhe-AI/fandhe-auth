@@ -16,7 +16,9 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_db_tests::contract::session::{self, SessionStateSnapshot};
-use fandhe_auth_db_tests::contract::token::exchange_lineage::code_lineage_cases;
+use fandhe_auth_db_tests::contract::token::exchange_lineage::{
+    client_binding_exchange_cases, code_lineage_cases,
+};
 use fandhe_auth_db_tests::contract::token::session_renewal::session_renewal_token_cases;
 use fandhe_auth_db_tests::contract::token::session_revoked_tokens::session_revoked_token_cases;
 use fandhe_auth_db_tests::contract::token::session_scope::session_scope_cases;
@@ -391,7 +393,7 @@ fn sess_12_revocation_after_renewal_reaches_issued_tokens_lineage_and_notice() {
     .unwrap();
     let owner = LineageOwner::Session(sha256_session(&id));
     store
-        .atomically(|s| super::refresh::add_lineage(s, owner, &first))
+        .atomically(|s| super::refresh::add_lineage(s, owner, lineage_client(), &first))
         .unwrap();
 
     let new = plain();
@@ -547,4 +549,14 @@ fn rotation_without_live_match_still_fails_at_the_injected_point() {
         );
         assert!(store.lock().unwrap().sessions.is_empty(), "{at:?}");
     }
+}
+
+#[test]
+fn oprv_53_exchange_client_binding() {
+    run_table(client_binding_exchange_cases());
+}
+
+/// 試験の系列の発行先。
+fn lineage_client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
+    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"host-client".to_vec()).unwrap()
 }

@@ -33,6 +33,12 @@ use fandhe_auth_it_harness::secret_scan::{
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 
+/// 試験の系列の発行先。
+fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
+    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
+        .expect("client id")
+}
+
 /// 種類ごとに最初に発行する値の件数。
 pub const PER_KIND: usize = 1_000;
 /// 群の大きさ。4 群（使用・消費・失効・期限切れ）で `PER_KIND` を割り、余りは手つかず。
@@ -131,8 +137,13 @@ fn presented(plain: &str) -> PresentedRefresh {
 }
 
 fn rotation(i: usize, from: &str, to: &str, now: i64) -> Recorded<RefreshRotation> {
-    let r = RefreshRotation::new(presented(from), new_refresh(0xB0, i, to, 200_000), now)
-        .expect("rotation");
+    let r = RefreshRotation::new(
+        presented(from),
+        client(),
+        new_refresh(0xB0, i, to, 200_000),
+        now,
+    )
+    .expect("rotation");
     Recorded::new(r, ChangeKind::Issuance).with_kind(ChangeKind::Revocation)
 }
 
@@ -142,7 +153,7 @@ pub async fn refreshes<S: TokenStore + RefreshSeed>(store: &S) -> (Issued, Outco
     for i in 0..PER_KIND {
         let first = rand_secret();
         store
-            .seed_refresh(&new_refresh(0xA0, i, &first, EXPIRY))
+            .seed_refresh(&new_refresh(0xA0, i, &first, EXPIRY), &client())
             .await
             .expect("seed refresh");
         issued.push((RegistryKind::RefreshToken, SecretString::new(first.clone())));
@@ -168,7 +179,7 @@ pub async fn refreshes<S: TokenStore + RefreshSeed>(store: &S) -> (Issued, Outco
             }
             1 => {
                 let r = Recorded::new(
-                    RefreshLineageRevocation::new(presented(&first), 600),
+                    RefreshLineageRevocation::new(presented(&first), client(), 600),
                     ChangeKind::Revocation,
                 );
                 assert_eq!(store.revoke_refresh_lineage(r).await, Ok(()));

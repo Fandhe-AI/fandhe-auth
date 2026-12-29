@@ -17,6 +17,11 @@ use super::session::SessionRow;
 use super::session_failure::{SessionOperation, SessionStoreFailure};
 use super::{MemoryStore, rejected};
 
+/// 試験の系列の発行先。
+fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
+    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"host-client".to_vec()).unwrap()
+}
+
 const AT: i64 = 100;
 const REVOKE_AT: i64 = 200;
 const EXPIRES: i64 = 10_000;
@@ -107,7 +112,7 @@ fn login(store: &MemoryStore, lineage: u8, owner: u8) -> Login {
                 .unwrap()
                 .clients
                 .push(vec![lineage]);
-            add_lineage(s, LineageOwner::Session(key), &first)
+            add_lineage(s, LineageOwner::Session(key), client(), &first)
         })
         .unwrap();
     l

@@ -42,6 +42,12 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::future::Future;
 use std::num::NonZeroU32;
 
+/// 試験の系列の発行先。
+fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
+    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
+        .expect("client id")
+}
+
 /// 孤児規則のための包み。契約の操作は参照実装へ、準備と読み返しは固有の口・表へ委譲する。
 struct Store {
     inner: PgRevocationStore,
@@ -178,13 +184,17 @@ impl PrincipalScopeSeed for Store {
                         .seed_session_principal(id, fx.principal(who))
                         .await?;
                     let first = fx.new_refresh(who, slot).ok_or(StoreError::Unknown)?;
-                    self.inner.seed_session_lineage(id, &first).await?;
+                    self.inner
+                        .seed_session_lineage(id, &first, &client())
+                        .await?;
                 }
                 self.inner
                     .seed_agent_registration(fx.agent(who), fx.principal(who), fx.client_id(who))
                     .await?;
                 let first = fx.new_refresh(who, 2).ok_or(StoreError::Unknown)?;
-                self.inner.seed_agent_lineage(fx.agent(who), &first).await?;
+                self.inner
+                    .seed_agent_lineage(fx.agent(who), &first, &client())
+                    .await?;
             }
             Ok(())
         }
@@ -519,6 +529,7 @@ async fn lineages_are_unusable_recorded_and_notified_on_postgres() {
         };
         let rot = RefreshRotation::new(
             PresentedRefresh::new(fx.refresh_secret(who, slot)).expect("presented"),
+            client(),
             next,
             fx.at_ms() + 10,
         )

@@ -25,6 +25,12 @@ use fandhe_auth_secret::SecretString;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{PgConnection, PgPool};
 
+/// 試験の系列の発行先。
+fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
+    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
+        .expect("client id")
+}
+
 /// 子の接続の application_name。trigger はこの名前の接続だけを止める。
 pub const CHILD_APP: &str = "it-issuance-stop";
 /// 止める位置の trigger の点（発行物の行の前・行の後記録の前・記録の後・commit の処理の中）。
@@ -135,7 +141,7 @@ fn rotation_input(seed: &str) -> Recorded<RefreshRotation> {
     .expect("next");
     let presented =
         PresentedRefresh::new(SecretString::new(derive(seed, "cur"))).expect("presented");
-    let rotation = RefreshRotation::new(presented, next, NOW_MS).expect("rotation");
+    let rotation = RefreshRotation::new(presented, client(), next, NOW_MS).expect("rotation");
     Recorded::new(rotation, ChangeKind::Issuance).with_kind(ChangeKind::Revocation)
 }
 
@@ -179,7 +185,7 @@ pub async fn prepare(pool: &PgPool, route: Route, seed: &str) {
             )
             .expect("first");
             PgTokenStore::new(pool.clone())
-                .seed_refresh(&first)
+                .seed_refresh(&first, &client())
                 .await
                 .expect("seed refresh");
         }

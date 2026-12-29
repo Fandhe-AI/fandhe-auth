@@ -269,6 +269,7 @@ impl RefreshSeed for Unit {
     fn seed_refresh(
         &self,
         _first: &fandhe_auth_core::db_contract::NewRefresh,
+        _: &fandhe_auth_core::db_contract::AuthCodeClientId,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
@@ -278,6 +279,7 @@ impl SessionOwnedRefreshSeed for Unit {
         &self,
         _: &SessionId,
         _: &fandhe_auth_core::db_contract::NewRefresh,
+        _: &fandhe_auth_core::db_contract::AuthCodeClientId,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
@@ -304,6 +306,7 @@ impl AgentLineageSeed for Unit {
         &self,
         _: &fandhe_auth_core::db_contract::AgentRegistrationId,
         _: &fandhe_auth_core::db_contract::NewRefresh,
+        _: &fandhe_auth_core::db_contract::AuthCodeClientId,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
@@ -1408,6 +1411,17 @@ fn token_lineage_revocation_table_has_one_case_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::token::lineage_revocation_cases());
     assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
+fn token_client_binding_tables_are_complete_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）も未知の値の回転の成否不明も、成功に数えない（AUDB-28）。
+    let (report, _) = run(contract::token::client_binding::client_binding_cases());
+    assert_eq!((report.executed(), report.failed()), (4, 4));
+    let (report, _) = run(contract::token::exchange_lineage::client_binding_exchange_cases());
+    assert_eq!((report.executed(), report.failed()), (1, 1));
+    let (report, _) = run(contract::token::client_binding::client_binding_agent_cases());
+    assert_eq!((report.executed(), report.failed()), (1, 1));
 }
 
 #[test]

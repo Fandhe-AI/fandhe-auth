@@ -11,7 +11,7 @@ use std::future::Future;
 
 use fandhe_auth_secret::SecretString;
 
-use super::{Recorded, StoreError};
+use super::{AuthCodeClientId, Recorded, StoreError};
 
 /// アクセストークンの `jti`（不透明なバイト列。仮称）。比較はバイト列の完全一致。空は作れない。
 ///
@@ -186,21 +186,29 @@ impl fmt::Debug for NewRefresh {
 
 /// refresh の回転 1 件（仮称）。欄は private。時刻は呼び出し側が渡す（AUDB-16）。
 ///
-/// 提示された値・新しく発行する値・判定の時刻の組。`Debug` は固定の文字列。
+/// 提示された値・提示したクライアント・新しく発行する値・判定の時刻の組。`Debug` は固定の文字列。
+/// クライアントは呼び出し側が認証した内部 ID を渡し、要求の値をそのまま使わない。
 pub struct RefreshRotation {
     presented: PresentedRefresh,
+    client: AuthCodeClientId,
     next: NewRefresh,
     now_ms: i64,
 }
 
 impl RefreshRotation {
     /// 発行する値の期限が `now_ms` 以下なら `None`（期限切れの発行は作れない）。
-    pub fn new(presented: PresentedRefresh, next: NewRefresh, now_ms: i64) -> Option<Self> {
+    pub fn new(
+        presented: PresentedRefresh,
+        client: AuthCodeClientId,
+        next: NewRefresh,
+        now_ms: i64,
+    ) -> Option<Self> {
         if next.expires_at_ms() <= now_ms {
             None
         } else {
             Some(Self {
                 presented,
+                client,
                 next,
                 now_ms,
             })
@@ -210,6 +218,11 @@ impl RefreshRotation {
     /// 提示された値。
     pub fn presented(&self) -> &PresentedRefresh {
         &self.presented
+    }
+
+    /// 提示したクライアントの内部 ID。
+    pub fn client(&self) -> &AuthCodeClientId {
+        &self.client
     }
 
     /// 新しく発行する値。
@@ -270,18 +283,28 @@ pub enum RefreshRotationOutcome {
 /// `Debug` は固定の文字列で、`Clone`・`PartialEq` は実装しない（SECR-11・SECR-30）。
 pub struct RefreshLineageRevocation {
     presented: PresentedRefresh,
+    client: AuthCodeClientId,
     at_ms: i64,
 }
 
 impl RefreshLineageRevocation {
-    /// 提示された値と失効の時刻（UTC ミリ秒）から作る。
-    pub fn new(presented: PresentedRefresh, at_ms: i64) -> Self {
-        Self { presented, at_ms }
+    /// 提示された値・認証済みのクライアント・失効の時刻（UTC ミリ秒）から作る。
+    pub fn new(presented: PresentedRefresh, client: AuthCodeClientId, at_ms: i64) -> Self {
+        Self {
+            presented,
+            client,
+            at_ms,
+        }
     }
 
     /// 提示された値。
     pub fn presented(&self) -> &PresentedRefresh {
         &self.presented
+    }
+
+    /// 提示したクライアントの内部 ID。
+    pub fn client(&self) -> &AuthCodeClientId {
+        &self.client
     }
 
     /// 失効の時刻（UTC ミリ秒）。
@@ -307,6 +330,11 @@ impl fmt::Debug for RefreshLineageRevocation {
 ///
 /// 破壊的変更（TASK-232 残り）: 持ち主が認証セッションの回転は、保存済みのスコープが通常のときだけ成立させる義務が足された（LIFE-29）。
 /// 署名は不変で、条件を足さない実装は新しい契約テストに落ちる（LIB-12）。
+///
+/// 破壊的変更（TASK-286）: [`RefreshRotation`]・[`RefreshLineageRevocation`] がクライアントを受け、実装は系列に発行先を持って照合する義務が足された
+/// （RFC 6749 の 6 章・10.4、OPRV-53）。条件を足さない実装は新しい契約テストに落ちる（LIB-12）。
+///
+/// 系列の発行先: 系列の作成時に決まり、後から変えない。認可コードの交換で始まる系列は、コードに結び付いたクライアントにする。
 ///
 /// 原子的な単位: 回転は旧いものの消費と新しいものの発行を 1 操作にする。再利用の検知は系列の失効と失効の記録を、回転と同じ操作の中で行う（AUDB-17〜AUDB-19）。
 ///
@@ -343,10 +371,10 @@ impl fmt::Debug for RefreshLineageRevocation {
 pub trait TokenStore: Send + Sync {
     /// refresh を回転する（旧いものの消費と新しいものの発行。AUDB-17・AUDB-2）。
     ///
-    /// - 成立: 提示の値のハッシュが一致し、未消費で、系列が未失効で、`now_ms < expires_at` のときだけ、
+    /// - 成立: 提示の値のハッシュが一致し、依頼のクライアントが系列の発行先とバイト列で一致し、未消費で、系列が未失効で、`now_ms < expires_at` のときだけ、
     ///   旧いものの消費と新しいものの発行を 1 つのトランザクションで行い `Ok(Rotated)` を返す。
     ///   「旧いものが消費済みで新しいものが無い」状態を残さない（途中で失敗したら、どちらも無かったことにする）。
-    /// - 再利用: 消費済みの値の提示は、系列が失効済みかどうかによらず `Ok(ReuseDetected)`。系列の全ての refresh の失効と、失効した jti の全件の記録と失効の通知の記録を同じ単位で書く。持ち主が未失効の登録の系列なら、その登録の失効と、登録に属する他の未失効の系列の失効・jti の記録・通知の記録も同じ単位で書く（AUDB-55。系列が失効済みでも登録が未失効なら失効させ、登録が失効済みなら変えない。持ち主が登録でない系列は登録に触れない。契約の義務の追加で署名は不変。既存の実装は新しい契約テストに落ちうる。LIB-12）
+    /// - 再利用: 系列の発行先のクライアントによる消費済みの値の提示は、系列が失効済みかどうかによらず `Ok(ReuseDetected)`。系列の全ての refresh の失効と、失効した jti の全件の記録と失効の通知の記録を同じ単位で書く。持ち主が未失効の登録の系列なら、その登録の失効と、登録に属する他の未失効の系列の失効・jti の記録・通知の記録も同じ単位で書く（AUDB-55。系列が失効済みでも登録が未失効なら失効させ、登録が失効済みなら変えない。持ち主が登録でない系列は登録に触れない。契約の義務の追加で署名は不変。既存の実装は新しい契約テストに落ちうる。LIB-12）
     ///   （AUDB-18）。その後、系列からの新規の発行は 0 件になる。
     ///   系列が既に失効していても同じで、失効は冪等で最初の時刻を保つ（仮置き）。
     /// - セッション: 系列の持ち主が認証セッションなら、そのセッションが未失効で `now_ms < expires_at` のときだけ成立する（AUDB-48。仮置き）。
@@ -354,7 +382,8 @@ pub trait TokenStore: Send + Sync {
     ///   復旧スコープと未保存は成立させない（未保存を制限なしと読まない）。判定は未失効・期限と同じ原子的な操作の中で行う（AUDB-2）。
     ///   持ち主が無い系列は成立させない（安全側）。エージェントの登録が持ち主の系列は今のまま（登録の失効は `RevocationStore` が系列も失効させる）。
     ///   消費済みの提示の再利用の判定はセッションの状態によらない。
-    /// - 一様の拒否: 未消費の提示のうち、未知・ハッシュの不一致・期限切れ・系列が失効済み・持ち主のセッションが無効（通常のスコープでない場合を含む）のものは区別せず同じ
+    /// - 一様の拒否: 発行先でないクライアントの提示（消費済みの値を含む。再利用の判定より先に見る。仮置き・人の確認待ち）と、
+    ///   未消費の提示のうち未知・ハッシュの不一致・期限切れ・系列が失効済み・持ち主のセッションが無効（通常のスコープでない場合を含む）のものは区別せず同じ
     ///   [`StoreError::Rejected`]（[`Rejection::Expired`](super::Rejection::Expired)）を返し、どの行も変えない（THRT-25）。
     ///   種別は仮置きで必須要件にしない。再試行しない（AUDB-30）。成否不明は `Unknown`（AUDB-28）。
     /// - 時刻: 引数の `now_ms` だけで判定し、`now_ms == expires_at` は期限切れ（AUDB-16）。
@@ -366,7 +395,6 @@ pub trait TokenStore: Send + Sync {
     ///   誤り・`Debug` に値・jti を出さない（SECR-23・SECR-24）。保存は値のハッシュだけ（SECR-4）。
     ///
     /// この契約がまだ確かめないもの（認可コードの交換で始まる系列にも当たる）:
-    /// - 提示したクライアントが refresh の発行先か。`rotate_refresh` を本番の経路へつなぐ前に塞ぐ（#8117）。
     /// - 持ち主のセッションの無操作の期限（SESS-19）。回転の拒否と更新は入れていない（#1135・#2954・#8096）。
     ///
     /// 同時の提示で成功がちょうど 1 件になること（AUDB-15・AUDB-19）は実装の義務で、TASK-595 で確かめる。
@@ -378,9 +406,9 @@ pub trait TokenStore: Send + Sync {
 
     /// 系列 1 本を失効させる（AUDB-48・OPRV-53。仮置き）。
     ///
-    /// - 前提: 提示の値のハッシュが保存された refresh のどれかと一致し、その系列が未失効。消費済み・期限切れの値でも失効させる（失効を広くとる側）。
+    /// - 前提: 提示の値のハッシュが保存された refresh のどれかと一致し、依頼のクライアントが系列の発行先と一致し、その系列が未失効。消費済み・期限切れの値でも失効させる（失効を広くとる側）。
     /// - 成立: 系列の失効・系列の全 jti の失効の記録・失効の通知の記録を同じ原子的な単位で書き `Ok(())` を返す（AUDB-18 と同じ単位）。
-    /// - 一様の拒否: 未知・不一致・系列が失効済みは区別せず [`StoreError::Rejected`]（[`Rejection::Expired`](super::Rejection::Expired)。仮置き）
+    /// - 一様の拒否: 未知・不一致・発行先でないクライアント（OPRV-53）・系列が失効済みは区別せず [`StoreError::Rejected`]（[`Rejection::Expired`](super::Rejection::Expired)。仮置き）
     ///   で、どの行・記録・通知も変えない（THRT-25）。失効は冪等で最初の時刻を保つ。再試行しない（AUDB-30）。
     /// - 記録: 失効にあたり、`Recorded` に `ChangeKind::Revocation` が無ければ状態を変える前に `Unknown`（HOST-11・HOST-12）。
     /// - 時刻: `at_ms` だけを使う（AUDB-16）。成否不明は `Unknown`（AUDB-28）。誤り・`Debug` に値・jti を出さない（SECR-23・SECR-24）。

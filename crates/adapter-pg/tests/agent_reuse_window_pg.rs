@@ -23,6 +23,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+/// 試験の系列の発行先。
+fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
+    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
+        .expect("client id")
+}
+
 const LIMIT: Duration = Duration::from_secs(60);
 const TRIALS: u8 = 100;
 const PROBES: usize = 2;
@@ -38,6 +44,7 @@ fn new_refresh(plain: &str) -> NewRefresh {
 fn both(from: &str, to: &str, now: i64) -> Recorded<RefreshRotation> {
     let r = RefreshRotation::new(
         PresentedRefresh::new(SecretString::new(from.to_owned())).expect("presented"),
+        client(),
         new_refresh(to),
         now,
     )
@@ -85,7 +92,7 @@ async fn seed(pool: &PgPool, tag: u8) -> Fixture {
         .expect("agent");
     let (fresh, consumed, third) = (rand_secret(), rand_secret(), rand_secret());
     for p in [&fresh, &consumed, &third] {
-        rev.seed_agent_lineage(&reg, &new_refresh(p))
+        rev.seed_agent_lineage(&reg, &new_refresh(p), &client())
             .await
             .expect("lineage");
     }
@@ -218,7 +225,7 @@ async fn run(pool: &PgPool, two_step: bool) -> Totals {
             let rev = PgRevocationStore::new(pool.clone());
             let p = PresentedRefresh::new(SecretString::new(fx.third.clone())).expect("presented");
             let t0 = Instant::now();
-            let g = RefreshLineageRevocation::new(p, 300);
+            let g = RefreshLineageRevocation::new(p, client(), 300);
             tokens
                 .revoke_refresh_lineage(Recorded::new(g, ChangeKind::Revocation))
                 .await

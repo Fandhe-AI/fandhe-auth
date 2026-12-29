@@ -113,7 +113,8 @@ fn handle(store: &MemoryStore, r: &mut R) -> Option<W> {
         "token.revoke" => {
             let kinds = codec::get_kinds(r)?;
             let presented = PresentedRefresh::new(r.secret()?)?;
-            let change = RefreshLineageRevocation::new(presented, r.num()?);
+            let client = codec::get_client(r)?;
+            let change = RefreshLineageRevocation::new(presented, client, r.num()?);
             unit(block_on(
                 store.revoke_refresh_lineage(codec::recorded(change, &kinds)?),
             ))
@@ -251,7 +252,11 @@ fn handle(store: &MemoryStore, r: &mut R) -> Option<W> {
                 Some(w.num(a).num(b).num(c))
             })
         }
-        "prep.seed_refresh" => unit(block_on(store.seed_first_refresh(&codec::get_refresh(r)?))),
+        "prep.seed_refresh" => {
+            let first = codec::get_refresh(r)?;
+            let client = codec::get_client(r)?;
+            unit(block_on(store.seed_first_refresh(&first, &client)))
+        }
         "prep.count_refresh" => {
             let jtis = r.list(|r| RefreshJti::new(r.bytes()?))?;
             let result = block_on(store.refresh_counts(&jtis, r.num()?));
