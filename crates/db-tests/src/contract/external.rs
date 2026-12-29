@@ -1303,7 +1303,8 @@ fn concurrent_distinct<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
                     .iter()
                     .map(|reg| -> StoreFuture<'_> { Box::pin(put_contended(store, reg)) })
                     .collect();
-                let failed = join_all(futs).await.iter().filter(|r| !accepted(r)).count();
+                // 同じ内容の `put` は混じらないので、「登録済み」は受けない。
+                let failed = join_all(futs).await.iter().filter(|r| r.is_err()).count();
                 if failed != 0 {
                     return Err(format!("round {round} {phase}: failed calls = {failed}"));
                 }
