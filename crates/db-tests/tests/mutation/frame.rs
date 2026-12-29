@@ -127,6 +127,8 @@ pub enum Shape {
     HidesLedgerAhead,
     /// 再適用が一部の種類を適用せず、飛ばしたとも返さない（AUDB-68）。
     OmitsRecordSilently,
+    /// 削除・復旧の完了が別の本人の状態も変える（AUDB-68）。
+    ChangesOtherPrincipals,
     /// 再適用が対象の ID を切り詰める（AUDB-68）。
     TruncatesTargetId,
     /// 適用済みの記録を番号を比べずに適用し直す（AUDB-68）。

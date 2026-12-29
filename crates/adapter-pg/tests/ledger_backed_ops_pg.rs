@@ -1,12 +1,13 @@
 //! 台帳の記録を伴う passkey の削除と復旧の完了の PostgreSQL 参照実装（TASK-616 6/8。AUDB-68）。
 //! Docker が要るので `#[ignore]`。参照実装の合格は組込み先の合格に数えず、AUDB-68・ORST-12 の確定にならない（ACPT-7）。
 //! 出力は件数と番号だけで、ID・秘密部・DB の誤りの文を出さない（SECR-23）。
-//! 契約テストの表 `ledger_backed::cases` も、参照実装の各 store をまとめた包みで流す。
+//! 契約テストの表 `ledger_backed::cases`・`effects::effect_cases` も、参照実装の各 store をまとめた包みで流す。
 
 mod common;
 mod ledger_rows;
 
 use common::rand_secret;
+use common::recovery_observe::{observe_recovery, recovery_fault, revocation_fault};
 use fandhe_auth_adapter_pg::{
     PgCredentialStore, PgLedgerApplicationStore, PgRecoveryCodeStore, PgRecoveryFlowStore,
     PgRevocationStore, PgSessionStore, PgTombstoneLedger, RecoveryFault, RevocationFault,
@@ -20,9 +21,16 @@ use fandhe_auth_core::db_contract::{
     LedgerWriterId, NewCredential, NewLedgerEntry, NewRecoveryCode, OutboxEntryId, OutboxSenderId,
     PresentedRecoveryCode, PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
     RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection,
-    RevocationStore, SessionId, SessionRevocation, StoreError, TombstoneLedger,
+    RevocationStore, SessionId, SessionRevocation, SessionScopeAssignment, SessionStore,
+    StoreError, TombstoneLedger,
 };
-use fandhe_auth_db_tests::contract::recovery_flow::{RecoveryFlowSeed, RecoverySeedPlan};
+use fandhe_auth_db_tests::contract::recovery_flow::{
+    CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack, RecoveryFlowSeed,
+    RecoveryObservation, RecoverySeedPlan,
+};
+use fandhe_auth_db_tests::contract::revocation::principal_injection::{
+    PrincipalInterruptedRevoke, PrincipalRevokeInjection,
+};
 use fandhe_auth_db_tests::suite;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
@@ -760,6 +768,11 @@ impl RecoveryFlowSeed for Backed {
             PgSessionStore::new(pool.clone())
                 .seed_session(&plan.other_session, 1, 1, EXPIRES)
                 .await?;
+            // 通常のスコープの有効なセッションにする。
+            let scope = SessionScopeAssignment::standard(plan.other_session.clone(), 1);
+            PgSessionStore::new(pool.clone())
+                .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
+                .await?;
             let revocation = PgRevocationStore::new(pool);
             revocation
                 .seed_session_principal(&plan.other_session, &plan.principal)
@@ -771,11 +784,58 @@ impl RecoveryFlowSeed for Backed {
     }
 }
 
+impl RecoveryFlowReadBack for Backed {
+    fn observe_recovery(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<RecoveryObservation, StoreError>> + Send {
+        observe_recovery(&self.pool, principal)
+    }
+}
+
+impl RecoveryFlowInterruptedComplete for Backed {
+    fn complete_recovery_interrupted(
+        &self,
+        completion: Recorded<RecoveryCompletion>,
+        at: CompleteInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.recovery
+            .complete_recovery_interrupted(completion, recovery_fault(at))
+    }
+}
+
+impl PrincipalInterruptedRevoke for Backed {
+    fn revoke_principal_interrupted(
+        &self,
+        revocation: Recorded<PrincipalRevocation>,
+        at: PrincipalRevokeInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation
+            .revoke_principal_with_notice_interrupted(revocation, revocation_fault(at))
+    }
+    fn revoke_principal_sessions_interrupted(
+        &self,
+        revocation: Recorded<PrincipalSessionsRevocation>,
+        at: PrincipalRevokeInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation
+            .revoke_principal_sessions_with_notice_interrupted(revocation, revocation_fault(at))
+    }
+    fn revoke_credential_interrupted(
+        &self,
+        revocation: Recorded<CredentialRevocation>,
+        at: PrincipalRevokeInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation
+            .revoke_credential_with_notice_interrupted(revocation, revocation_fault(at))
+    }
+}
+
 /// ケースごとに新しいデータベースを使い、確かめた番号の未確認の出発点も流す。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn ledger_backed_contract_table_runs() {
-    const DATABASES: [&str; 12] = [
+    const DATABASES: [&str; 17] = [
         "CREATE DATABASE ledger_backed_0",
         "CREATE DATABASE ledger_backed_1",
         "CREATE DATABASE ledger_backed_2",
@@ -788,6 +848,11 @@ async fn ledger_backed_contract_table_runs() {
         "CREATE DATABASE ledger_backed_9",
         "CREATE DATABASE ledger_backed_10",
         "CREATE DATABASE ledger_backed_11",
+        "CREATE DATABASE ledger_backed_12",
+        "CREATE DATABASE ledger_backed_13",
+        "CREATE DATABASE ledger_backed_14",
+        "CREATE DATABASE ledger_backed_15",
+        "CREATE DATABASE ledger_backed_16",
     ];
     let (running, admin) = setup().await;
     let mut pools = Vec::new();
