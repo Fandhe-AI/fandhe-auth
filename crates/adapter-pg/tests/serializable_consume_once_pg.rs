@@ -193,7 +193,7 @@ async fn prepare(pool: &PgPool, target: ConsumeOnceTarget, sd: &str) -> Result<(
         ConsumeOnceTarget::AuthCode => {
             let sid = session_id(sd).ok_or("session")?;
             PgSessionStore::new(pool.clone())
-                .seed_session(&sid, NOW - 1_000, NOW - 1_000, SESSION_EXPIRES)
+                .seed_standard_session(&sid, NOW - 1_000, NOW - 1_000, SESSION_EXPIRES)
                 .await
                 .map_err(fail)?;
             let new = NewAuthCode::new(

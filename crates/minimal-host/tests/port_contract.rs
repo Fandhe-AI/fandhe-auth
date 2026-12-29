@@ -22,7 +22,7 @@ use fandhe_auth_db_tests::contract::port::ProbeFailed;
 use fandhe_auth_db_tests::contract::rng::RngProbe;
 use fandhe_auth_db_tests::contract::secret_provider::{SecretFault, SecretProviderProbe};
 use fandhe_auth_db_tests::suite;
-use fandhe_auth_minimal_host::{FixedAuthorizer, FixedClock, FixedRng, StubSecrets};
+use fandhe_auth_minimal_host::{FixedAuthorizer, FixedClock, FixedRng, SourceClock, StubSecrets};
 use fandhe_auth_secret::SecretString;
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -172,6 +172,10 @@ impl HostAuthorizerProbe for Authorizer {
 #[test]
 fn lib7_host24_substitutes_pass_the_port_contracts() {
     block_on(suite::clock("minimal-host", || FixedClock::new(1_000)));
+    // ずれない源だけを流す。ずらした時計は非減少を破るので合格例にしない（`HOST-1`）。
+    block_on(suite::clock("minimal-host-source", || {
+        SourceClock::new(|| Some(1_000))
+    }));
     block_on(suite::rng("minimal-host", || HostRng::seeded(1)));
     block_on(suite::secret_provider("minimal-host", || {
         Secrets(StubSecrets::new(Vec::new()))

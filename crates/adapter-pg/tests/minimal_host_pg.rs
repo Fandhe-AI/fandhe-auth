@@ -154,7 +154,11 @@ fn host_on_postgres_keeps_state_in_the_database() {
     }
 
     handle
-        .with(|h| rt.block_on(h.store().close()))
+        .with(|h| {
+            // 進行中は自分の流れだけ（`PgHostStores::close` の前提）。
+            assert_eq!(h.in_flight(), 1);
+            rt.block_on(h.store().close());
+        })
         .expect("close");
     rt.block_on(other.close());
     running.stop().expect("stops");

@@ -189,12 +189,12 @@ fn life_29_recovery_session_cannot_exchange_a_code() {
     let (refused, accepted) = (issue(&recovery), issue(&normal));
     assert_eq!(
         exchange(&store, &refused, 1, NOW).map(|_| ()),
-        rejected(Rejection::Expired)
+        rejected(Rejection::AlreadyConsumed)
     );
     exchange(&store, &accepted, 1, NOW).expect("positive control");
 }
 
-// SESS-40・LIFE-29: スコープ未保存は制限なしと読まない。拒否は認可コードを消費しない。
+// SESS-40・LIFE-29: スコープ未保存は制限なしと読まない。拒否は未知のコードと同じで、認可コードを消費しない。
 #[test]
 fn life_29_unscoped_session_cannot_exchange_a_code_until_assigned() {
     let store = MemoryStore::new();
@@ -210,7 +210,7 @@ fn life_29_unscoped_session_cannot_exchange_a_code_until_assigned() {
     run(store.issue_auth_code(&new)).unwrap();
     assert_eq!(
         exchange(&store, &code, 1, NOW).map(|_| ()),
-        rejected(Rejection::Expired)
+        rejected(Rejection::AlreadyConsumed)
     );
     run(store.assign_session_scope(standard(&id))).unwrap();
     exchange(&store, &code, 1, NOW).expect("positive control");
