@@ -9,18 +9,11 @@
 //! I/O・時刻・乱数・ログは持たない（`DPOL-1`）。
 //! 状態: 名前は仮称で〔提案〕、人の確認待ち。この module があることは `PLG-42` を満たしたことを意味しない（`ACPT-7`）。
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no public registration entry exists yet (TASK-743); only tests call these"
-    )
-)]
-
 use core::fmt;
 
 use super::connection_check::{
-    ConnectionConfigError, ConnectionConfigErrorKind, check_common_registration,
+    ConnectionConfigError, ConnectionConfigErrorKind, attribute_destination,
+    check_common_registration,
 };
 use super::method_check::CheckId;
 #[cfg(test)]
@@ -44,6 +37,13 @@ pub(crate) enum MethodConfig {
         allowlist: OutboundAllowlist,
     },
     /// 本体から送る宛先が無いので、許可リストを要求しない（`PLG-42`）。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "SAML cannot be registered and has no public constructor (D-2026-12-19-12)"
+        )
+    )]
     Saml(SamlConnectionConfig),
 }
 
@@ -63,11 +63,51 @@ impl fmt::Debug for MethodConfig {
     }
 }
 
-/// 未検査の接続の設定。
-pub(crate) struct ConnectionConfig {
+/// 未検査の接続の設定（仮称）。欄は非公開で、方式ごとの関数で作る。
+///
+/// 検査は [`ConnectionRegistry`](super::ConnectionRegistry) が行う。SAML の接続を作る口は無い
+/// （SAML は登録できない。`D-2026-12-19-12`）。client secret の値は持たない（送り方だけを設定に持つ）。
+///
+/// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
+pub struct ConnectionConfig {
     pub(crate) connection_id: ConnectionId,
     pub(crate) plugin_id: PluginId,
     pub(crate) method: MethodConfig,
+}
+
+impl ConnectionConfig {
+    /// OIDC の接続の設定。`allowlist` はその接続の宛先の許可リストで、提供元の応答から作らない（`HOST-8`）。
+    /// 同じ接続 ID で作り、`issuer` の discovery の URL（`/.well-known/openid-configuration`）・`jwks_uri`・
+    /// `token_endpoint` を含める。
+    #[must_use]
+    pub fn oidc(
+        connection_id: ConnectionId,
+        plugin_id: PluginId,
+        config: OidcConnectionConfig,
+        allowlist: OutboundAllowlist,
+    ) -> Self {
+        Self {
+            connection_id,
+            plugin_id,
+            method: MethodConfig::Oidc { config, allowlist },
+        }
+    }
+
+    /// OAuth 2.0 の接続の設定。`allowlist` の前提は [`Self::oidc`] と同じで、含めるのは
+    /// `authorization_endpoint`・`token_endpoint`・`userinfo_endpoint`。
+    #[must_use]
+    pub fn oauth(
+        connection_id: ConnectionId,
+        plugin_id: PluginId,
+        config: OAuthConnectionConfig,
+        allowlist: OutboundAllowlist,
+    ) -> Self {
+        Self {
+            connection_id,
+            plugin_id,
+            method: MethodConfig::OAuth { config, allowlist },
+        }
+    }
 }
 
 impl fmt::Debug for ConnectionConfig {
@@ -76,18 +116,50 @@ impl fmt::Debug for ConnectionConfig {
     }
 }
 
-/// 登録の検査を通った接続。検査に使った許可リストを持ち、差し替えられない（`HOST-8`）。
-pub(crate) struct ValidConnection {
+/// 登録の検査を通った接続（仮称）。作る公開の口は無く、[`ConnectionRegistry::connection`] で読む。
+///
+/// 検査に使った許可リストを持ち、差し替えられない（`HOST-8`）。
+///
+/// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
+///
+/// [`ConnectionRegistry::connection`]: super::ConnectionRegistry::connection
+///
+/// `compile_fail` は別の誤りでも合格になるため、同じ形で型を名指しする合格の例を先に置く。
+///
+/// ```
+/// use fandhe_auth_core::external_login::{ConnectionConfig, ValidConnection};
+/// fn _make(_config: ConnectionConfig) -> Option<ValidConnection> {
+///     None
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use fandhe_auth_core::external_login::{ConnectionConfig, ValidConnection};
+/// fn _make(config: ConnectionConfig) -> Option<ValidConnection> {
+///     Some(ValidConnection { config })
+/// }
+/// ```
+pub struct ValidConnection {
     config: ConnectionConfig,
 }
 
 impl ValidConnection {
-    pub(crate) fn connection_id(&self) -> &ConnectionId {
+    /// 接続 ID。
+    #[must_use]
+    pub fn connection_id(&self) -> &ConnectionId {
         &self.config.connection_id
     }
 
-    pub(crate) fn plugin_id(&self) -> &PluginId {
+    /// Plugin の識別子。
+    #[must_use]
+    pub fn plugin_id(&self) -> &PluginId {
         &self.config.plugin_id
+    }
+
+    /// 認証の方式。
+    #[must_use]
+    pub fn method(&self) -> ExternalAuthMethod {
+        self.config.method.method()
     }
 
     pub(crate) fn method_config(&self) -> &MethodConfig {
@@ -232,10 +304,30 @@ fn check_method_config(
 ) -> Result<(), ConnectionConfigError> {
     match method {
         MethodConfig::Oidc { config, allowlist } => {
-            validate_oidc_connection(connection_id, config, allowlist)
+            validate_oidc_connection(connection_id, config, allowlist).map_err(|error| {
+                attribute_destination(
+                    error,
+                    &[
+                        (CheckId::JwksUri, &config.jwks_uri),
+                        (CheckId::TokenEndpoint, &config.token_endpoint),
+                    ],
+                )
+            })
         }
         MethodConfig::OAuth { config, allowlist } => {
-            validate_oauth_connection(connection_id, config, allowlist)
+            validate_oauth_connection(connection_id, config, allowlist).map_err(|error| {
+                attribute_destination(
+                    error,
+                    &[
+                        (
+                            CheckId::AuthorizationEndpoint,
+                            &config.authorization_endpoint,
+                        ),
+                        (CheckId::TokenEndpoint, &config.token_endpoint),
+                        (CheckId::UserinfoEndpoint, &config.userinfo_endpoint),
+                    ],
+                )
+            })
         }
         MethodConfig::Saml(config) => refuse_saml(validate_saml_connection(config)),
     }

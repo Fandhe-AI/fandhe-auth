@@ -235,7 +235,7 @@ fn plg42_one_rejected_connection_rejects_the_whole_load() {
     assert_eq!(load(Vec::new()).map(|r| r.len()).ok(), Some(0));
     let mut bad = at(oauth("b"), SECOND);
     bad.plugin_id = super::PluginId::new("unknown").unwrap();
-    let rejected = load(vec![good(), bad]).err().expect("rejected");
+    let rejected = load(vec![good(), bad]).expect_err("rejected");
     assert_eq!(rejected.index, 1);
     assert_eq!(rejected.error.item, CheckId::PluginId);
     let again = load(vec![good(), at(oidc("a"), SECOND)]).err();

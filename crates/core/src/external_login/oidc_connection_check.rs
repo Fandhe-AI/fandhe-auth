@@ -8,14 +8,6 @@
 //!
 //! 状態: 名前は仮称で〔提案〕、人の確認待ち。この module があることは `PLG-42` を満たしたことを意味しない（`ACPT-7`）。
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no public registration entry exists yet (TASK-743); only tests call these"
-    )
-)]
-
 use core::fmt;
 
 use super::connection_check::{
@@ -32,8 +24,13 @@ use crate::plugin_registry::ExternalAuthMethod;
 /// ID トークンの署名方式の候補（`PLG-42`・`D-2026-12-19-6`）。完全一致だけを受ける。自社の発行用の型は使わない（`PLG-28`）。
 const ID_TOKEN_ALGS: [&str; 2] = ["RS256", "ES256"];
 
-/// 未検査の OIDC の接続の設定。欠けを表せる形で受け、既定値で埋めない（`HOST-17`）。`Default` は実装しない。
-pub(crate) struct OidcConnectionConfig {
+/// 未検査の OIDC の接続の設定（仮称）。`new` で作り、`with_*` で項目を入れる。欄は非公開で、`Default` は実装しない。
+///
+/// 全ての項目が必須で、欠け・許されない値は [`ConnectionRegistry`](super::ConnectionRegistry) が拒否する。
+/// URL はクエリ・フラグメント・userinfo の無い `https` を使い、ほかの接続の秘密を入れない。`Debug` は値を出さない。
+///
+/// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
+pub struct OidcConnectionConfig {
     pub(crate) issuer: Option<String>,
     pub(crate) client_id: Option<String>,
     /// 接続ごとに 1 つ。
@@ -49,6 +46,101 @@ pub(crate) struct OidcConnectionConfig {
     pub(crate) redirect_uri: Option<String>,
     /// この接続で要求してよい scope。1 要素に 1 つ。`openid` を含める。
     pub(crate) allowed_scopes: Vec<String>,
+}
+
+impl OidcConnectionConfig {
+    /// 全ての項目が未設定の設定。欠けは登録簿の検査が拒否し、既定値で埋めない（`HOST-17`）。
+    #[must_use]
+    #[expect(
+        clippy::new_without_default,
+        reason = "an unset config has no meaningful default (HOST-17)"
+    )]
+    pub fn new() -> Self {
+        Self {
+            issuer: None,
+            client_id: None,
+            id_token_signing_alg: None,
+            jwks_uri: None,
+            token_endpoint: None,
+            code_challenge_methods: Vec::new(),
+            client_secret_method: None,
+            authorization_endpoint: None,
+            redirect_uri: None,
+            allowed_scopes: Vec::new(),
+        }
+    }
+
+    /// 提供元の `issuer`。登録の後に変えられない。
+    #[must_use]
+    pub fn with_issuer(mut self, value: impl Into<String>) -> Self {
+        self.issuer = Some(value.into());
+        self
+    }
+
+    /// 提供元に登録した client ID。利用者ごとに別の識別子を返す提供元（pairwise の `sub`）では、変えると同じ人が
+    /// 別人になりうる。
+    #[must_use]
+    pub fn with_client_id(mut self, value: impl Into<String>) -> Self {
+        self.client_id = Some(value.into());
+        self
+    }
+
+    /// ID トークンの署名方式（`RS256` か `ES256`）。
+    #[must_use]
+    pub fn with_id_token_signing_alg(mut self, value: impl Into<String>) -> Self {
+        self.id_token_signing_alg = Some(value.into());
+        self
+    }
+
+    /// 提供元の公開鍵の宛先。許可リスト内であること。
+    #[must_use]
+    pub fn with_jwks_uri(mut self, value: impl Into<String>) -> Self {
+        self.jwks_uri = Some(value.into());
+        self
+    }
+
+    /// コードの交換の宛先。許可リスト内であること。
+    #[must_use]
+    pub fn with_token_endpoint(mut self, value: impl Into<String>) -> Self {
+        self.token_endpoint = Some(value.into());
+        self
+    }
+
+    /// 提供元が使える PKCE の方式の宣言。`S256` を含める。
+    #[must_use]
+    pub fn with_code_challenge_methods(mut self, value: Vec<String>) -> Self {
+        self.code_challenge_methods = value;
+        self
+    }
+
+    /// client secret の送り方。秘密の値は持たない。
+    #[must_use]
+    pub fn with_client_secret_method(mut self, value: ClientSecretMethod) -> Self {
+        self.client_secret_method = Some(value);
+        self
+    }
+
+    /// 利用者を送り出す先。
+    #[must_use]
+    pub fn with_authorization_endpoint(mut self, value: impl Into<String>) -> Self {
+        self.authorization_endpoint = Some(value.into());
+        self
+    }
+
+    /// 戻り先。接続どうしで重ねられない。
+    #[must_use]
+    pub fn with_redirect_uri(mut self, value: impl Into<String>) -> Self {
+        self.redirect_uri = Some(value.into());
+        self
+    }
+
+    /// この接続で要求してよい scope。1 要素に 1 つ。`openid` を含める。
+    /// 今は登録の検査だけで、開始のときに要求する scope とは照らしていない（#8216）。
+    #[must_use]
+    pub fn with_allowed_scopes(mut self, value: Vec<String>) -> Self {
+        self.allowed_scopes = value;
+        self
+    }
 }
 
 // 設定の値をログへ出さない（`SECR-23`）。

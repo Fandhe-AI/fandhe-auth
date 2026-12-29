@@ -97,7 +97,7 @@ impl fmt::Debug for RedirectUri {
 }
 
 /// 接続ごとの、認可要求とコード交換の設定。値は接続の登録済みの設定からだけ渡す。
-// TODO(TASK-743): 検査済みの接続の型から作る形に置き換える。
+// TODO(TASK-743): #8202。検査済みの接続の型から作る形に置き換える。
 #[derive(Clone, PartialEq, Eq)]
 pub struct ConnectionTokenClient {
     client_id: ConnectionClientId,
