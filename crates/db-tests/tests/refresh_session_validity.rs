@@ -5,7 +5,7 @@
 use fandhe_auth_core::db_contract::{
     NewRefresh, Recorded, RefreshJti, RefreshLineageRevocation, RefreshRotation,
     RefreshRotationOutcome, Rejection, SessionId, SessionOriginRevocation, SessionRevocation,
-    SessionStore, StoreError, TokenStore,
+    SessionStore, SessionTouchInterval, SessionTouchOutcome, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::session::SessionExpirySeed;
@@ -163,7 +163,8 @@ impl SessionStore for Fake {
         &self,
         _: &SessionId,
         _: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 

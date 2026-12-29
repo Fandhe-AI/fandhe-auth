@@ -14,7 +14,8 @@ use fandhe_auth_core::db_contract::{
     PrincipalSessionSummary, Recorded, RefreshJti, RefreshLineageRevocation, RefreshRotation,
     RefreshRotationOutcome, SessionAuthentication, SessionId, SessionOriginRevocation,
     SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation,
-    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError, TokenStore,
+    SessionScopeAssignment, SessionStore, SessionTouchInterval, SessionTouchOutcome,
+    SessionValueHash, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::{
     auth_code::{
@@ -126,8 +127,9 @@ impl SessionStore for Store {
         &self,
         id: &SessionId,
         now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.inner.touch_session(id, now_ms)
+        interval: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
+        self.inner.touch_session(id, now_ms, interval)
     }
 
     fn revoke_sessions_by_connection(

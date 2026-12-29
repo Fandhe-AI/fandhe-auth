@@ -61,7 +61,7 @@ fn assert_ended(store: &MemoryStore, value: &str, id: &SessionId) {
             .is_none()
     );
     assert_eq!(
-        run(store.touch_session(id, NOW)),
+        run(store.touch_session(id, NOW, touch_interval())),
         rejected(Rejection::Expired)
     );
 }
@@ -77,7 +77,12 @@ fn sess_9_the_next_read_sees_the_revocation() {
     for notify in [false, true] {
         let store = MemoryStore::new();
         let (value, id) = login(&store, 1);
-        run(store.touch_session(&id, NOW)).expect("positive control");
+        let control = run(store.touch_session(&id, NOW, touch_interval()));
+        assert_eq!(
+            control,
+            Ok(SessionTouchOutcome::Thinned),
+            "positive control"
+        );
         assert_eq!(listed(&store, 1), 1);
         if notify {
             run(store.revoke_session_with_notice(revocation(&id))).unwrap();
@@ -350,7 +355,7 @@ fn audb_21_concurrent_touch_does_not_revive_the_session() {
             for _ in 0..4 {
                 s.spawn(|| {
                     // 失効の前後どちらでもよいので、結果は見ない。
-                    let _ = run(store.touch_session(&id, NOW + 1));
+                    let _ = run(store.touch_session(&id, NOW + 1, touch_interval()));
                     let _ = authenticated(&store, &value);
                 });
             }
@@ -405,9 +410,15 @@ fn audb_21_touch_only_advances_last_activity() {
         run(store.list_principal_sessions(&principal(1), None, NOW)).unwrap()[0].last_active_at_ms()
     };
     assert_eq!(last_active(), NOW);
-    run(store.touch_session(&id, NOW + 10)).unwrap();
+    assert_eq!(
+        run(store.touch_session(&id, NOW + 10, touch_interval())),
+        Ok(SessionTouchOutcome::Recorded)
+    );
     assert_eq!(last_active(), NOW + 10);
-    run(store.touch_session(&id, NOW + 5)).unwrap();
+    assert_eq!(
+        run(store.touch_session(&id, NOW + 5, touch_interval())),
+        Ok(SessionTouchOutcome::Thinned)
+    );
     assert_eq!(last_active(), NOW + 10);
 }
 
@@ -417,7 +428,10 @@ fn sess_28_only_the_current_session_is_marked() {
     let (_, id) = login(&store, 1);
     login(&store, 1);
     // 一覧の行は識別子を持たないので、操作の時刻で対象の行を見分ける。
-    run(store.touch_session(&id, NOW + 10)).unwrap();
+    assert_eq!(
+        run(store.touch_session(&id, NOW + 10, touch_interval())),
+        Ok(SessionTouchOutcome::Recorded)
+    );
     let rows = |current: Option<&SessionId>| {
         let mut rows: Vec<_> = run(store.list_principal_sessions(&principal(1), current, NOW))
             .unwrap()
@@ -429,4 +443,11 @@ fn sess_28_only_the_current_session_is_marked() {
     };
     assert_eq!(rows(None), [(NOW, false), (NOW + 10, false)]);
     assert_eq!(rows(Some(&id)), [(NOW, false), (NOW + 10, true)]);
+}
+
+/// 時刻の差が小さいので、最小の間引きを渡す。
+fn touch_interval() -> fandhe_auth_core::db_contract::SessionTouchInterval {
+    let config = fandhe_auth_core::auth_config::AuthConfig::new()
+        .with_session_touch_interval(std::time::Duration::from_millis(1));
+    fandhe_auth_core::db_contract::SessionTouchInterval::from_config(&config).expect("interval")
 }

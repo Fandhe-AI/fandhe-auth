@@ -4,7 +4,7 @@
 
 use fandhe_auth_core::db_contract::{
     Recorded, Rejection, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore,
-    StoreError,
+    SessionTouchInterval, SessionTouchOutcome, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -140,8 +140,12 @@ impl SessionStore for Fake {
         &self,
         id: &SessionId,
         now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        std::future::ready(self.touch(id, now_ms))
+        _: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
+        std::future::ready(
+            self.touch(id, now_ms)
+                .map(|()| SessionTouchOutcome::Recorded),
+        )
     }
 
     fn revoke_session(
@@ -202,8 +206,9 @@ impl SessionPausedTouch for Fake {
         &self,
         id: &SessionId,
         now_ms: i64,
+        _: SessionTouchInterval,
         pause: &TouchPause,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         // 判定の読み（1 回目のロック）。
         let live = {
             let rows = self.rows.lock().expect("lock");
@@ -227,10 +232,11 @@ impl SessionPausedTouch for Fake {
                 if let Some(r) = rows.iter_mut().find(|r| r.id.expose() == id.expose()) {
                     r.revoked = None;
                 }
-                return Ok(());
+                return Ok(SessionTouchOutcome::Recorded);
             }
             // 更新（2 回目のロック）。正しい実装は条件を付けて更新する。
             self.touch(&id, now_ms)
+                .map(|()| SessionTouchOutcome::Recorded)
         }
     }
 }

@@ -9,8 +9,8 @@ use super::{block_on, yield_once};
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
     Rejection, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
-    SessionRecord, SessionRevocation, SessionScopeAssignment, SessionStore, SessionValueHash,
-    StoreError,
+    SessionRecord, SessionRevocation, SessionScopeAssignment, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract::session::{
     SessionInterruptedRotate, SessionIssuanceReadBack, SessionLineageSeed, SessionNoticeTargetSeed,
@@ -364,7 +364,8 @@ impl SessionStore for Rotations {
         &self,
         _: &SessionId,
         _: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }
 

@@ -15,8 +15,8 @@ use fandhe_auth_core::db_contract::{
     NewCredential, PresentedSession, PrincipalHandle, PrincipalId, PrincipalSessionSummary,
     Recorded, Rejection, SessionAuthentication, SessionId, SessionLineageId,
     SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
-    SessionRevocation, SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
-    StoredCredential,
+    SessionRevocation, SessionScopeAssignment, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, SessionValueHash, StoreError, StoredCredential,
 };
 use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
 use fandhe_auth_db_tests::contract::credential::additional::{
@@ -196,8 +196,9 @@ impl SessionStore for Store {
         &self,
         id: &SessionId,
         now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.sessions.touch_session(id, now_ms)
+        interval: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
+        self.sessions.touch_session(id, now_ms, interval)
     }
     fn revoke_session(
         &self,

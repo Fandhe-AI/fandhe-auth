@@ -10,7 +10,8 @@ use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
     Recorded, Rejection, SessionAuthentication, SessionHandle, SessionId, SessionOriginRevocation,
     SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
-    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
+    SessionScopeAssignment, SessionStore, SessionTouchInterval, SessionTouchOutcome,
+    SessionValueHash, StoreError,
 };
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
@@ -118,10 +119,24 @@ const INSERT_SESSION: &str = "WITH s AS (\
     INSERT INTO session_change_records (session_row_id, kind, at_ms) \
     SELECT p.session_row_id, k, $3 FROM p CROSS JOIN unnest($9::text[]) AS k";
 
-/// 1 文の条件付き更新。先に読まず、`last_active_at_ms` だけを書く（AUDB-2・AUDB-3・SESS-18）。
-/// 値を小さくしないのは `GREATEST` で表す。
-const TOUCH: &str = "UPDATE auth_sessions SET last_active_at_ms = GREATEST(last_active_at_ms, $2) \
-    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms";
+/// 有効と間引きの判定を含む 1 文。`last_active_at_ms` だけを書く（`SESS-19`・`SESS-20`・`AUDB-21`・`SESS-18`）。
+/// 返すのは（書いた, 有効）の組。間隔の内なら行をロックも書き換えもしない（`thin`）。
+/// `cur` が先にロックするのは、更新 0 行の後に読み直す形だと、失効の commit を待った後に成功を返すため。
+/// 和の桁あふれは DB の誤りになり、成功にしない。
+const TOUCH: &str = "WITH thin AS MATERIALIZED (\
+    SELECT 1 FROM auth_sessions \
+    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms \
+    AND $2 < last_active_at_ms + idle_timeout_ms AND $2 < last_active_at_ms + $3), \
+    cur AS MATERIALIZED (\
+    SELECT row_id, last_active_at_ms FROM auth_sessions \
+    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms \
+    AND $2 < last_active_at_ms + idle_timeout_ms \
+    AND NOT EXISTS (SELECT 1 FROM thin) FOR NO KEY UPDATE), \
+    upd AS (\
+    UPDATE auth_sessions s SET last_active_at_ms = $2 FROM cur \
+    WHERE s.row_id = cur.row_id AND $2 >= cur.last_active_at_ms + $3 RETURNING 1) \
+    SELECT EXISTS (SELECT 1 FROM upd), \
+    EXISTS (SELECT 1 FROM thin) OR EXISTS (SELECT 1 FROM cur)";
 
 /// 1 文で状態と記録を書く。記録の挿入が失敗すれば更新も戻る（HOST-11・HOST-12）。
 const REVOKE: &str = "WITH rev AS (\
@@ -381,12 +396,12 @@ fn renewal_kind_names(kinds: &[ChangeKind]) -> Option<Vec<String>> {
         .collect()
 }
 
-/// 延長の行数から契約の結果へ。失効済み・期限切れ・未知は区別しない（THRT-25・SESS-21）。
-fn touched_from_rows(rows: u64) -> Result<(), StoreError> {
-    match rows {
-        1 => Ok(()),
-        0 => Err(StoreError::Rejected(Rejection::Expired)),
-        _ => Err(StoreError::Unknown),
+/// 延長の 1 文の結果から契約の結果へ。失効済み・期限切れ・未知は区別しない（THRT-25・SESS-21）。
+fn touched_from_flags(written: bool, live: bool) -> Result<SessionTouchOutcome, StoreError> {
+    match (written, live) {
+        (true, _) => Ok(SessionTouchOutcome::Recorded),
+        (false, true) => Ok(SessionTouchOutcome::Thinned),
+        (false, false) => Err(StoreError::Rejected(Rejection::Expired)),
     }
 }
 
@@ -674,17 +689,22 @@ impl SessionStore for PgSessionStore {
         &self,
         id: &SessionId,
         now_ms: i64,
-    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        interval: SessionTouchInterval,
+    ) -> impl std::future::Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         let pool = self.pool.clone();
         let hash = session_id_sha256(id);
+        let interval_ms = interval.as_millis();
         async move {
-            sqlx::query(TOUCH)
+            let row = sqlx::query(TOUCH)
                 .bind(hash)
                 .bind(now_ms)
-                .execute(&pool)
+                .bind(interval_ms)
+                .fetch_one(&pool)
                 .await
-                .map_err(|e| classify_sqlx(&e))
-                .and_then(|r| touched_from_rows(r.rows_affected()))
+                .map_err(|e| classify_sqlx(&e))?;
+            let written: bool = row.try_get(0).map_err(|e| classify_sqlx(&e))?;
+            let live: bool = row.try_get(1).map_err(|e| classify_sqlx(&e))?;
+            touched_from_flags(written, live)
         }
     }
 
@@ -1104,12 +1124,13 @@ mod tests {
 
     #[test]
     fn row_count_mapping() {
-        assert_eq!(touched_from_rows(1), Ok(()));
+        use SessionTouchOutcome::{Recorded, Thinned};
+        assert_eq!(touched_from_flags(true, true), Ok(Recorded));
+        assert_eq!(touched_from_flags(false, true), Ok(Thinned));
         assert_eq!(
-            touched_from_rows(0),
+            touched_from_flags(false, false),
             Err(StoreError::Rejected(Rejection::Expired))
         );
-        assert_eq!(touched_from_rows(2), Err(StoreError::Unknown));
         assert_eq!(revoked_from_rows(2, 2), Ok(()));
         assert_eq!(
             revoked_from_rows(0, 1),
@@ -1140,16 +1161,19 @@ mod tests {
 
     #[test]
     fn sql_shape_keeps_absolute_expiry_and_single_statement() {
-        assert!(TOUCH.starts_with("UPDATE"));
-        assert!(!TOUCH.contains("SELECT"));
-        let set = TOUCH
-            .split("SET ")
-            .nth(1)
-            .unwrap()
-            .split(" WHERE")
-            .next()
-            .unwrap();
-        assert!(set.starts_with("last_active_at_ms ="));
+        assert!(!TOUCH.contains(';'));
+        assert_eq!(TOUCH.matches("UPDATE auth_sessions").count(), 1);
+        let set = TOUCH.split("SET ").nth(1).unwrap();
+        assert_eq!(set.split(" FROM").next().unwrap(), "last_active_at_ms = $2");
+        for cond in [
+            "revoked_at_ms IS NULL",
+            "$2 < expires_at_ms",
+            "$2 < last_active_at_ms + idle_timeout_ms",
+            "$2 >= cur.last_active_at_ms + $3",
+            "FOR NO KEY UPDATE",
+        ] {
+            assert!(TOUCH.contains(cond), "{cond}");
+        }
         for sql in [TOUCH, REVOKE] {
             for col in ["expires_at_ms =", "created_at_ms =", "auth_time_ms ="] {
                 assert!(!sql.contains(col), "{col}");

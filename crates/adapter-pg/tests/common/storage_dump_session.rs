@@ -112,7 +112,13 @@ pub async fn run_sessions(pool: &PgPool) -> SessionRun {
 
         match i / GROUP {
             0 => {
-                assert_eq!(store.touch_session(&id, CREATED + 2).await, Ok(()));
+                let touched = store
+                    .touch_session(&id, CREATED + 2, touch_interval())
+                    .await;
+                assert_eq!(
+                    touched,
+                    Ok(fandhe_auth_core::db_contract::SessionTouchOutcome::Recorded)
+                );
                 // LIFE-29: 再認証は通常のスコープの行だけを書く。
                 let scope = SessionScopeAssignment::standard(id.clone(), CREATED + 2);
                 let r = store
@@ -140,7 +146,7 @@ pub async fn run_sessions(pool: &PgPool) -> SessionRun {
                 let after = store.authenticate_session(&presented, AFTER).await;
                 assert!(matches!(after, Ok(None)), "expired value authenticates");
                 assert_eq!(
-                    store.touch_session(&id, AFTER).await,
+                    store.touch_session(&id, AFTER, touch_interval()).await,
                     Err(StoreError::Rejected(Rejection::Expired))
                 );
                 counts.expired += 1;
@@ -172,4 +178,11 @@ pub async fn run_sessions(pool: &PgPool) -> SessionRun {
         probe,
         probe_raw_hex,
     }
+}
+
+/// 時刻の差が小さいので、最小の間引きを渡す。
+fn touch_interval() -> fandhe_auth_core::db_contract::SessionTouchInterval {
+    let config = fandhe_auth_core::auth_config::AuthConfig::new()
+        .with_session_touch_interval(std::time::Duration::from_millis(1));
+    fandhe_auth_core::db_contract::SessionTouchInterval::from_config(&config).expect("interval")
 }

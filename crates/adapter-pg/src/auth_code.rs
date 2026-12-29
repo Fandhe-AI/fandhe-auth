@@ -113,7 +113,7 @@ const INSERT: &str = "INSERT INTO auth_codes (code_sha256, grant_id, client_id, 
 /// 交換: 未消費・期限内・セッション有効・通常のスコープを 1 文で判定して消費する（AUDB-10・AUDB-11・AUDB-2）。
 /// 一致する提示は通常のスコープだけを通し、復旧（LIFE-29）と未保存（NULL）は不成立で何も変えない。
 /// 不一致の提示はスコープによらず消費だけを確定し、そのコードを無効にする（OPRV-32）。
-/// セッションの判定は `session.rs` の `TOUCH` と同じ形で、`FOR SHARE` により評価から書き込みまでの失効を待たせる。
+/// セッションは未失効・絶対期限の内を見る（無操作の期限はまだ見ない）。`FOR SHARE` により評価から書き込みまでの失効を待たせる。
 /// 提示（`$3` クライアント・`$4` `redirect_uri`・`$5` PKCE。省略は NULL）との照合も同じ文の中で行い、不一致でも消費は確定させる（AUDB-48・OPRV-32）。
 /// NULL との比較は NULL なので、`COALESCE` で不一致に倒す。時刻は `$2` だけで判定し DB の時計は使わない（AUDB-16）。
 const EXCHANGE: &str = "UPDATE auth_codes c SET consumed = TRUE, \

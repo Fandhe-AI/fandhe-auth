@@ -4,7 +4,8 @@
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
     Rejection, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
-    SessionRecord, SessionRevocation, SessionScopeAssignment, SessionStore, StoreError,
+    SessionRecord, SessionRevocation, SessionScopeAssignment, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, StoreError,
 };
 use fandhe_auth_db_tests::contract::session::{SessionPresentedSeed, session_lifetime_cases};
 use fandhe_auth_db_tests::runner::run_cases;
@@ -176,7 +177,8 @@ impl SessionStore for Fake {
         &self,
         _: &SessionId,
         _: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }
     fn revoke_session(

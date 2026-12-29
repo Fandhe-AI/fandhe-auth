@@ -5,7 +5,7 @@ use fandhe_auth_core::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
     Rejection, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
     SessionRecord, SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment,
-    SessionStore, SessionValueHash, StoreError,
+    SessionStore, SessionTouchInterval, SessionTouchOutcome, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract::session::{
     DEFAULT_TAB_TRIALS, MAX_TAB_JITTER_MS, ReauthTab, SessionStateReadBack, SessionStateSnapshot,
@@ -444,7 +444,8 @@ impl SessionStore for Fake {
         &self,
         _: &SessionId,
         _: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }
 

@@ -11,7 +11,8 @@ use fandhe_auth_core::db_contract::{
     PrincipalId, PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation,
     Recorded, RevocationStore, SessionAuthentication, SessionId, SessionOrigin,
     SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
-    SessionRevocation, SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
+    SessionRevocation, SessionScopeAssignment, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract::session;
 use fandhe_auth_db_tests::suite;
@@ -76,8 +77,13 @@ impl SessionStore for Unscoped {
         self.0.authenticate_session(presented, now_ms).await
     }
 
-    async fn touch_session(&self, id: &SessionId, now_ms: i64) -> Result<(), StoreError> {
-        self.0.touch_session(id, now_ms).await
+    async fn touch_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+        interval: SessionTouchInterval,
+    ) -> Result<SessionTouchOutcome, StoreError> {
+        self.0.touch_session(id, now_ms, interval).await
     }
 
     async fn revoke_session(
@@ -250,9 +256,11 @@ impl session::SessionPausedTouch for Unscoped {
         &self,
         id: &SessionId,
         now_ms: i64,
+        interval: SessionTouchInterval,
         pause: &session::TouchPause,
-    ) -> Result<(), StoreError> {
-        session::SessionPausedTouch::touch_session_paused(&self.0, id, now_ms, pause).await
+    ) -> Result<SessionTouchOutcome, StoreError> {
+        session::SessionPausedTouch::touch_session_paused(&self.0, id, now_ms, interval, pause)
+            .await
     }
 }
 

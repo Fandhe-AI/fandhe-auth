@@ -145,3 +145,51 @@ PostgreSQL の参照実装は「最終操作の時刻 + 行の長さ」が `bigi
 
 - 操作でないものの試験は、本番の入口の 2 つ（再認証の記録と値の入れ替え）だけに絞った。模擬を直接呼ぶだけの確認は外した。模擬は `touch_session` の呼び出しを記録し、時刻の値と呼び出し列の両方を見る。陰性対照は 2 つの入口の両方に置いた〔モック〕。
 - 検知力: 2 つの入口のそれぞれに、結果を捨てる `touch_session` の呼び出しを一時的に足すと試験が落ちることを確かめ、元に戻した。
+
+## 3/8（#1134）: 延長の条件に無操作の期限と間引きを入れた（2026-12-28）
+
+根拠は spec の `D-2026-12-22-10` の (3)(b) と `D-2026-12-28-1` の (3)(d)（後者は固定先の submodule に無い。ID で引く）。
+
+### 範囲
+
+- `SessionStore::touch_session` の 1 操作で、有効の判定・間引き・書き込みを行う。型は `SessionTouchInterval`・`SessionTouchOutcome`（名前は仮称）。
+- 参照実装（PostgreSQL）とメモリの代替に入れ、契約テストの表 `session_touch_cases`（6 件）を足した。
+- 変えていないもの: refresh の回転（#1135・#2954）、ほかの操作と一覧（#8096）、入口から設定の値を渡す結線（#1136）、件数の多い書き込みの試験（#1137）。
+
+### 参照実装の 1 文の形の理由
+
+- 更新が 0 行のときに同じ文で行を読み直す形は、行ロック待ちの間の失効を見ないので、失効の commit の後に成功を返す。そのため、間隔の外では先に行をロックしてから判定する。
+- 間隔の内は読み取りだけで返し、行を書き換えもロックもしない。
+- ロックは `FOR NO KEY UPDATE` にする（記録の表の外部キーが取るロックと衝突させない）。
+
+### 流した確かめ
+
+監査の低を直した後に流し直したもの（2026-12-28）。
+
+- `cargo fmt --all --check`、`core`・`db-tests`・`adapter-pg`・`minimal-host` の clippy（`--all-targets --locked -D warnings`）、`make check`・`make secret-scan`: 終了コード 0。
+- `29103fff` で `cargo test --locked --workspace`: 合格 7792・不合格 0。`make check`・`make lint`・`make secret-scan`・`make secret-expose`: 指摘 0。
+- Docker を使う `adapter-pg` の `session_touch_pg`・`session_contract_pg`・`session_pg`・`session_insert_pg`・`session_principal_pg`・`session_clock_skew_pg`・`session_renewal_tokens_pg`: 合格 31・不合格 0。
+- 検知力: 偽の実装の変異は 10 種で、`tests/session_touch_fake.rs` が持つ。拒否して時刻を書く形は、絶対期限切れ（表の位置 2・5 が落ちる）・無操作の期限切れ（0・1 が落ちる）・失効済み（落ちない）に分けて流す。足した確かめを外す、または足した変異を外すと、この試験は落ちる（確かめた後に元へ戻した）。
+
+前の版で流したもの（ランの担当の記録で、直した後は流し直していない）。
+
+- 参照実装から無操作の期限・行のロック・間引きを外すと試験が落ちる。メモリの代替から無操作の期限・間引きを外すと試験が落ちる（確かめた後に元へ戻した）。
+
+### 版の上げ（0.0.16 から 0.0.17）
+
+- 版が基準と同じ状態で `cargo semver-checks -p <crate> --baseline-rev b1c561ac3ce28d029b4678443d03c40d92f6a6aa --release-type minor` を流した。対象のコードは `b6e512620b828055b25eea13e084aa6c2a2cff27`。
+- 落ちたのは `trait_method_parameter_count_changed` の 2 件だけ（`core` の `SessionStore::touch_session` と `db-tests` の `SessionPausedTouch::touch_session_paused`）。意図した変更で、`CHANGELOG.md` の「破壊的変更」「移行」に対応する。`secret`・`client`・`plugin-oidc` は 0 件。
+- この項を足したコミットは、版の数字・版の対応表・この記録だけを変える。版を上げた後の `api-diff` は走る検査が 0 件で、その合格は互換を示さない。
+
+### `main` の取り込み（2026-12-29）
+
+- `main` に新しく入った試験用の保存先 2 つ（`invitation_issuer_fake.rs`・`auth_code_session_scope_fake.rs`）を、新しい引数の形に合わせた。
+- 契約テストの入れ物 `Placed` を `PlacedSession` に改名した。`session_token_store/interleave.rs` の別の型と名前が重なり、`check-principal-exits.sh` が取り違えて落ちるため（検査は変えていない）。
+
+### 確かめていないこと・未決
+
+- `make api-diff` は `cargo-public-api` が無く流せていない。`make it-db` の全体も流していない。
+- AI の独立の監査を 2 回流した（2026-12-28）。1 回目はこの PR の分が高 0・中 1（版上げの差分検査の記録の欠け）・低 4、2 回目は記録の低 2 で、直した。以前からの中 2（#1135・#2954、#8096）は残る。この PR は悪化させていない。
+- `Recorded` は実装の自己申告で、組込み先の書き込み回数は契約テストでは証明できない。
+- 失効済みの行を拒否しつつ時刻を書く実装は、契約テストで落とせない（失効済みの行は本人の一覧に出ず、時刻を読む口が無い）。
+- 名前と型の形は人の確認待ち。この段で `SESS-19`・`SESS-20`・`AUDB-21` を確定にしない（`ACPT-7`）。

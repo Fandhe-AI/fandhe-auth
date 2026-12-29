@@ -6,7 +6,8 @@ use std::hash::{BuildHasher, Hasher};
 use fandhe_auth_core::db_contract::{
     AuthCodeBinding, AuthCodeGrant, AuthCodeValue, ChangeKind, IssuedTokenSet, NewRefresh,
     PresentedSession, PrincipalId, Recorded, RefreshJti, Rejection, SessionId, SessionOrigin,
-    SessionOriginRevocation, SessionScope, SessionStore, SessionValueHash, StoreError,
+    SessionOriginRevocation, SessionScope, SessionStore, SessionTouchInterval, SessionTouchOutcome,
+    SessionValueHash, StoreError,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_db_tests::contract::auth_code::{self, ExchangePause};
@@ -153,11 +154,12 @@ impl session::SessionPausedTouch for MemoryStore {
         &self,
         id: &SessionId,
         now_ms: i64,
+        interval: SessionTouchInterval,
         pause: &TouchPause,
-    ) -> Result<(), StoreError> {
+    ) -> Result<SessionTouchOutcome, StoreError> {
         pause.arrive();
         pause.released().await;
-        self.touch_session(id, now_ms).await
+        self.touch_session(id, now_ms, interval).await
     }
 }
 

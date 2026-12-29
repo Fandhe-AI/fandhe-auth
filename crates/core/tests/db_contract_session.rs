@@ -8,10 +8,13 @@ use std::future::Future;
 use std::pin::pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
+
+use fandhe_auth_core::auth_config::AuthConfig;
 
 use fandhe_auth_core::db_contract::{
     ChangeKind, Recorded, Rejection, SessionId, SessionOriginRevocation, SessionRevocation,
-    SessionStore, StoreError,
+    SessionStore, SessionTouchInterval, SessionTouchOutcome, StoreError,
 };
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -27,6 +30,7 @@ fn block_on<F: Future>(f: F) -> F::Output {
 struct Row {
     expires_at_ms: i64,
     last_active_at_ms: i64,
+    idle_timeout_ms: i64,
     revoked_at_ms: Option<i64>,
 }
 
@@ -75,12 +79,21 @@ impl SessionStore for Model {
         &self,
         id: &SessionId,
         now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        interval: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         let mut rows = self.rows.lock().unwrap();
         let r = match rows.get_mut(id.expose()) {
-            Some(row) if row.revoked_at_ms.is_none() && now_ms < row.expires_at_ms => {
-                row.last_active_at_ms = row.last_active_at_ms.max(now_ms);
-                Ok(())
+            Some(row)
+                if row.revoked_at_ms.is_none()
+                    && now_ms < row.expires_at_ms
+                    && now_ms < row.last_active_at_ms + row.idle_timeout_ms =>
+            {
+                if now_ms < row.last_active_at_ms + interval.as_millis() {
+                    Ok(SessionTouchOutcome::Thinned)
+                } else {
+                    row.last_active_at_ms = now_ms;
+                    Ok(SessionTouchOutcome::Recorded)
+                }
             }
             _ => Err(StoreError::Rejected(Rejection::Expired)),
         };
@@ -151,10 +164,20 @@ fn setup() -> Model {
         Row {
             expires_at_ms: 1_000,
             last_active_at_ms: 100,
+            idle_timeout_ms: 10_000,
             revoked_at_ms: None,
         },
     );
     m
+}
+
+fn interval() -> SessionTouchInterval {
+    let config = AuthConfig::new().with_session_touch_interval(Duration::from_millis(1));
+    SessionTouchInterval::from_config(&config).unwrap()
+}
+
+fn touch(m: &Model, id: u8, now: i64) -> Result<SessionTouchOutcome, StoreError> {
+    block_on(m.touch_session(&sid(id), now, interval()))
 }
 
 fn revoke(m: &Model, id: SessionId, at: i64) -> Result<(), StoreError> {
@@ -171,7 +194,7 @@ fn row(m: &Model) -> Row {
 #[test]
 fn touch_moves_only_last_active() {
     let m = setup();
-    assert_eq!(block_on(m.touch_session(&sid(1), 500)), Ok(()));
+    assert_eq!(touch(&m, 1, 500), Ok(SessionTouchOutcome::Recorded));
     let r = row(&m);
     assert_eq!((r.last_active_at_ms, r.expires_at_ms), (500, 1_000));
 }
@@ -179,7 +202,7 @@ fn touch_moves_only_last_active() {
 #[test]
 fn touch_never_moves_backwards() {
     let m = setup();
-    assert_eq!(block_on(m.touch_session(&sid(1), 50)), Ok(()));
+    assert_eq!(touch(&m, 1, 50), Ok(SessionTouchOutcome::Thinned));
     assert_eq!(row(&m).last_active_at_ms, 100);
 }
 
@@ -187,9 +210,16 @@ fn touch_never_moves_backwards() {
 fn touch_rejects_uniformly_without_change() {
     let m = setup();
     let expired = Err(StoreError::Rejected(Rejection::Expired));
-    assert_eq!(block_on(m.touch_session(&sid(1), 1_000)), expired);
-    assert_eq!(block_on(m.touch_session(&sid(1), 1_001)), expired);
-    assert_eq!(block_on(m.touch_session(&sid(9), 500)), expired);
+    assert_eq!(touch(&m, 1, 1_000), expired);
+    assert_eq!(touch(&m, 1, 1_001), expired);
+    assert_eq!(touch(&m, 9, 500), expired);
+    m.rows
+        .lock()
+        .unwrap()
+        .get_mut("s1")
+        .unwrap()
+        .idle_timeout_ms = 200;
+    assert_eq!(touch(&m, 1, 300), expired);
     assert_eq!(row(&m).last_active_at_ms, 100);
 }
 
@@ -211,7 +241,7 @@ fn touch_after_revoke_is_rejected() {
     let m = setup();
     revoke(&m, sid(1), 300).unwrap();
     assert_eq!(
-        block_on(m.touch_session(&sid(1), 400)),
+        touch(&m, 1, 400),
         Err(StoreError::Rejected(Rejection::Expired))
     );
     assert_eq!(row(&m).last_active_at_ms, 100);

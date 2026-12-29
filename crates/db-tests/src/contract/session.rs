@@ -25,6 +25,7 @@ mod renew_tabs;
 mod revocation_records;
 mod rotate;
 mod times;
+mod touch;
 mod write_record;
 
 pub use authenticate::{SessionPresentedSeed, revoked_authentication_cases};
@@ -55,16 +56,20 @@ pub use rotate::{
     SessionRotateInjection, SessionRotationFixture, session_rotation_cases,
 };
 pub use times::{SessionValueHashSource, session_times_cases};
+pub use touch::session_touch_cases;
 pub use write_record::{SessionRecordFailure, session_write_record_cases};
 
 use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
+use fandhe_auth_core::auth_config::AuthConfig;
+use fandhe_auth_core::db_contract::SessionTouchInterval;
 use fandhe_auth_core::db_contract::{
     ChangeKind, PrincipalId, Recorded, SessionId, SessionOrigin, SessionOriginRevocation,
     SessionRevocation, SessionStore, StoreError,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use std::future::Future;
+use std::time::Duration;
 
 /// 同じ失効を同時に出す本数（試験の値で、要件の値ではない。AUDB-23）。
 const PARALLEL: usize = 64;
@@ -72,6 +77,17 @@ const PARALLEL: usize = 64;
 const AT_MS: i64 = 1_000;
 /// 1 つの接続・手段ごとに置くセッションの件数。
 const PER_GROUP: usize = 3;
+
+/// ケースが延長に渡す間引きの間隔を、設定の値から作る。
+pub(crate) fn touch_interval(value: Duration) -> Result<SessionTouchInterval, String> {
+    let config = AuthConfig::new().with_session_touch_interval(value);
+    SessionTouchInterval::from_config(&config).ok_or_else(|| "touch interval".to_owned())
+}
+
+/// 時刻の差が小さいケースが使う最小の間隔。
+pub(crate) const SHORTEST_INTERVAL: Duration = Duration::from_millis(1);
+/// 前回の記録から 1 分以上離して延長するケースが使う間隔（上限と同じ）。
+pub(crate) const ONE_MINUTE_INTERVAL: Duration = Duration::from_secs(60);
 
 // TODO(TASK-598): ケースを足す。
 /// 認証セッションの契約のケース表。0 件の間は実測なしで、契約の充足の根拠にならない（AUDB-6）。

@@ -11,7 +11,7 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{
     ChangeKind, PresentedSession, PrincipalId, PrincipalSessionsRevocation, Recorded, Rejection,
     RevocationStore, SessionLineageId, SessionReauthentication, SessionRecord, SessionRevocation,
-    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
+    SessionScopeAssignment, SessionStore, SessionTouchOutcome, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::runner::run_cases;
@@ -102,8 +102,10 @@ async fn insert_session_is_reachable_by_existing_operations() {
         .expect("created row is found");
     assert_eq!(auth.principal().as_bytes(), who.as_bytes());
     assert_eq!(
-        store.touch_session(auth.session(), CREATED + 2).await,
-        Ok(())
+        store
+            .touch_session(auth.session(), CREATED + 2, touch_interval())
+            .await,
+        Ok(SessionTouchOutcome::Recorded)
     );
     let revoke = Recorded::new(
         SessionRevocation::new(auth.session().clone(), CREATED + 3),
@@ -344,4 +346,11 @@ async fn schema_rejects_an_idle_timeout_over_one_hour() {
         }
     }
     running.stop().expect("stops");
+}
+
+/// 時刻の差が小さいので、最小の間引きを渡す。
+fn touch_interval() -> fandhe_auth_core::db_contract::SessionTouchInterval {
+    let config = fandhe_auth_core::auth_config::AuthConfig::new()
+        .with_session_touch_interval(std::time::Duration::from_millis(1));
+    fandhe_auth_core::db_contract::SessionTouchInterval::from_config(&config).expect("interval")
 }

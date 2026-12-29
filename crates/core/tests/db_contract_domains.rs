@@ -158,7 +158,8 @@ impl SessionStore for Unit {
         &self,
         _id: &SessionId,
         _now_ms: i64,
-    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        _interval: SessionTouchInterval,
+    ) -> impl std::future::Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
     fn revoke_session(

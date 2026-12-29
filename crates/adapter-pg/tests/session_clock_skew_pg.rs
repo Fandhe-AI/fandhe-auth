@@ -9,7 +9,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use fandhe_auth_adapter_pg::{
     PgRevocationStore, PgSessionStore, install_revocation_schema, install_session_schema,
 };
-use fandhe_auth_core::db_contract::{PresentedSession, PrincipalId, SessionStore};
+use fandhe_auth_core::auth_config::AuthConfig;
+use fandhe_auth_core::db_contract::{
+    PresentedSession, PrincipalId, SessionStore, SessionTouchInterval, SessionTouchOutcome,
+};
 use fandhe_auth_it_harness::fault::{ClockSkewInjector, SkewedClock};
 use fandhe_auth_it_harness::record::UtcTimestamp;
 use fandhe_auth_it_harness::{
@@ -94,7 +97,10 @@ impl Setup {
         let mut at = created;
         while at < last {
             at = (at + TOUCH_STEP_MS).min(last);
-            self.stores[0].touch_session(&id, at).await.expect("touch");
+            let interval =
+                SessionTouchInterval::from_config(&AuthConfig::new()).expect("default interval");
+            let touched = self.stores[0].touch_session(&id, at, interval).await;
+            assert_eq!(touched.expect("touch"), SessionTouchOutcome::Recorded);
         }
         value
     }

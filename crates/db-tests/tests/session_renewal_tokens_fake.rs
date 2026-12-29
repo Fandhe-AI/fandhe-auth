@@ -10,7 +10,8 @@ use fandhe_auth_core::db_contract::{
     PrincipalSessionSummary, Recorded, RefreshJti, RefreshLineageRevocation, RefreshRotation,
     RefreshRotationOutcome, Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
     SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
-    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError, TokenStore,
+    SessionScopeAssignment, SessionStore, SessionTouchInterval, SessionTouchOutcome,
+    SessionValueHash, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::auth_code::injection::{
     AuthCodeInterruptedExchange, ExchangeInjection,
@@ -693,7 +694,8 @@ impl SessionStore for Fake {
         &self,
         _: &SessionId,
         _: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }
 

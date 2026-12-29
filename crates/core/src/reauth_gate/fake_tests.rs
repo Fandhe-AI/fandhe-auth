@@ -7,7 +7,8 @@ use fandhe_auth_secret::SecretString;
 use crate::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
     SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
-    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
+    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, StoreError,
 };
 
 pub(crate) fn principal(n: u8) -> PrincipalId {
@@ -64,8 +65,13 @@ impl SessionStore for FakeSessions {
             .map(|p| p.map(|p| AuthenticatedSession::new(SessionId::new("tst-id").unwrap(), p)))
     }
 
-    async fn touch_session(&self, _: &SessionId, _: i64) -> Result<(), StoreError> {
-        self.unused()
+    async fn touch_session(
+        &self,
+        _: &SessionId,
+        _: i64,
+        _: SessionTouchInterval,
+    ) -> Result<SessionTouchOutcome, StoreError> {
+        self.unused().map(|()| SessionTouchOutcome::Thinned)
     }
 
     async fn revoke_session(&self, _: Recorded<SessionRevocation>) -> Result<(), StoreError> {

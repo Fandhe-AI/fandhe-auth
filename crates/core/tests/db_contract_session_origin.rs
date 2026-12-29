@@ -2,7 +2,7 @@
 
 use fandhe_auth_core::db_contract::{
     PrincipalId, Recorded, SessionId, SessionOrigin, SessionOriginRevocation, SessionRevocation,
-    SessionStore, StoreError,
+    SessionStore, SessionTouchInterval, SessionTouchOutcome, StoreError,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 
@@ -85,7 +85,9 @@ fn session_store_with_connection_revocation_is_implementable() {
             &self,
             _: &SessionId,
             _: i64,
-        ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+            _: SessionTouchInterval,
+        ) -> impl std::future::Future<Output = Result<SessionTouchOutcome, StoreError>> + Send
+        {
             std::future::ready(Err(StoreError::Unknown))
         }
         fn revoke_session(

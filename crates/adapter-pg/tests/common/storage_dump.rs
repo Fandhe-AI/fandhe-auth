@@ -93,7 +93,11 @@ async fn sessions(pool: &PgPool) -> (Issued, Outcomes) {
         issued.push((RegistryKind::SessionValue, SecretString::new(s)));
         match i / GROUP {
             0 => {
-                assert_eq!(store.touch_session(&id, 500).await, Ok(()));
+                let touched = store.touch_session(&id, 500, touch_interval()).await;
+                assert_eq!(
+                    touched,
+                    Ok(fandhe_auth_core::db_contract::SessionTouchOutcome::Recorded)
+                );
                 o.used += 1;
             }
             1 => {
@@ -102,7 +106,9 @@ async fn sessions(pool: &PgPool) -> (Issued, Outcomes) {
                 o.revoked += 1;
             }
             2 => {
-                assert!(is_expired(&store.touch_session(&id, AFTER).await));
+                assert!(is_expired(
+                    &store.touch_session(&id, AFTER, touch_interval()).await
+                ));
                 o.expired += 1;
             }
             _ => {}
@@ -618,4 +624,11 @@ pub fn read_only_kind(c: &CheckedScan, kind: RegistryKind) -> KindReading {
         kind_matches: sum(true),
         other_matches: sum(false),
     }
+}
+
+/// 時刻の差が小さいので、最小の間引きを渡す。
+fn touch_interval() -> fandhe_auth_core::db_contract::SessionTouchInterval {
+    let config = fandhe_auth_core::auth_config::AuthConfig::new()
+        .with_session_touch_interval(std::time::Duration::from_millis(1));
+    fandhe_auth_core::db_contract::SessionTouchInterval::from_config(&config).expect("interval")
 }

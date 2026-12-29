@@ -10,10 +10,11 @@
 //! - 名前・定数は仮称で人の確認待ち。この合格で AUDB-59・AUDB-21 を確定にしない（ACPT-7）。
 
 use crate::contract::join_all;
+use crate::contract::session::{SHORTEST_INTERVAL, touch_interval};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, PresentedSession, PrincipalId, Recorded, SessionId, SessionRevocation,
-    SessionStore, StoreError,
+    SessionStore, SessionTouchOutcome, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
@@ -124,9 +125,9 @@ enum Touch {
     Other,
 }
 
-fn touch_of(r: &Result<(), StoreError>) -> Touch {
+fn touch_of<T>(r: &Result<T, StoreError>) -> Touch {
     match r {
-        Ok(()) => Touch::Ok,
+        Ok(_) => Touch::Ok,
         Err(StoreError::Rejected(_)) => Touch::Rejected,
         Err(_) => Touch::Other,
     }
@@ -174,9 +175,11 @@ async fn seed_and_control<S: SessionStore + SessionPresentedSeed>(
             "attempt {attempt}: control auth principal mismatch"
         ));
     }
-    if touch_of(&store.touch_session(a.session(), control).await) != Touch::Ok {
+    let interval = touch_interval(SHORTEST_INTERVAL)?;
+    let touched = store.touch_session(a.session(), control, interval).await;
+    if touched != Ok(SessionTouchOutcome::Recorded) {
         return Err(format!(
-            "attempt {attempt}: control touch before revoke not ok"
+            "attempt {attempt}: control touch before revoke not recorded"
         ));
     }
     Ok((p, a.session().clone()))
@@ -186,6 +189,7 @@ async fn seed_and_control<S: SessionStore + SessionPresentedSeed>(
 /// 続く延長も拒否。失効の前の認証・延長は全試行で成功する（陽性対照）。
 fn after_commit<S: SessionStore + SessionPresentedSeed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
+        let interval = touch_interval(SHORTEST_INTERVAL)?;
         for attempt in 0..ATTEMPTS {
             let (p, id) = seed_and_control(store, TAG_AFTER, attempt, 0, EXPIRES).await?;
             if touch_of(&store.revoke_session(revocation(&id)).await) != Touch::Ok {
@@ -205,7 +209,7 @@ fn after_commit<S: SessionStore + SessionPresentedSeed>(store: &S) -> CaseFuture
                     "attempt {attempt}: granted={granted} denied={denied} of {PARALLEL} after revoke commit"
                 ));
             }
-            if touch_of(&store.touch_session(&id, NOW).await) != Touch::Rejected {
+            if touch_of(&store.touch_session(&id, NOW, interval).await) != Touch::Rejected {
                 return Err(format!(
                     "attempt {attempt}: touch not rejected after revoke"
                 ));
@@ -219,6 +223,7 @@ fn after_commit<S: SessionStore + SessionPresentedSeed>(store: &S) -> CaseFuture
 /// 終わった後の認証と延長は拒否（有効なまま残る件数 0）。
 fn concurrent<S: SessionStore + SessionPresentedSeed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
+        let interval = touch_interval(SHORTEST_INTERVAL)?;
         for attempt in 0..ATTEMPTS {
             let (p, id) = seed_and_control(store, TAG_RACE, attempt, 0, EXPIRES).await?;
 
@@ -236,9 +241,9 @@ fn concurrent<S: SessionStore + SessionPresentedSeed>(store: &S) -> CaseFuture<'
                 })
             };
             let touch = || -> DoneFuture<'_> {
-                Box::pin(
-                    async move { Done::Touch(touch_of(&store.touch_session(id_ref, NOW).await)) },
-                )
+                Box::pin(async move {
+                    Done::Touch(touch_of(&store.touch_session(id_ref, NOW, interval).await))
+                })
             };
             let mut futs: Vec<DoneFuture<'_>> = Vec::with_capacity(RACE_EACH * 2 + 1);
             if revoke_first {
@@ -265,7 +270,7 @@ fn concurrent<S: SessionStore + SessionPresentedSeed>(store: &S) -> CaseFuture<'
             if auth_of(&store.authenticate_session(&p, NOW).await) != Auth::Denied {
                 return Err(format!("attempt {attempt}: auth succeeds after revoke"));
             }
-            if touch_of(&store.touch_session(&id, NOW).await) != Touch::Rejected {
+            if touch_of(&store.touch_session(&id, NOW, interval).await) != Touch::Rejected {
                 return Err(format!("attempt {attempt}: touch live after revoke"));
             }
         }
@@ -276,9 +281,10 @@ fn concurrent<S: SessionStore + SessionPresentedSeed>(store: &S) -> CaseFuture<'
 /// AUDB-59（AUDB-21）: 認証の `Some`・`None` と延長の `Ok`・`Rejected` が、同じ状態で食い違わないこと。
 /// 未失効（`Some` と `Ok`）、期限の境界 `now == expires`（`None` と `Rejected`。SESS-21・AUDB-16）、失効の後（同）、未知の値（`None`）。
 /// 延長は最終の活動時刻だけを変え、失効と絶対期限の判定を変えない。無操作の期限の中では、認証の後に延長を呼んでも結果は
-/// 変わらない。無操作の期限が切れた行と延長の関係は、このケースで見ない（#1134）。
+/// 変わらない。無操作の期限が切れた行と延長の関係は `session_touch_cases` が見る。
 fn agrees_with_touch<S: SessionStore + SessionPresentedSeed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
+        let interval = touch_interval(SHORTEST_INTERVAL)?;
         for attempt in 0..ATTEMPTS {
             let (live_p, live_id) = seed_and_control(store, TAG_AGREE, attempt, 0, EXPIRES).await?;
             let (edge_p, edge_id) = seed_and_control(store, TAG_AGREE, attempt, 1, NOW).await?;
@@ -292,7 +298,7 @@ fn agrees_with_touch<S: SessionStore + SessionPresentedSeed>(store: &S) -> CaseF
                 ("revoked", &gone_p, &gone_id, false),
             ] {
                 let a = auth_of(&store.authenticate_session(p, NOW).await);
-                let t = touch_of(&store.touch_session(id, NOW).await);
+                let t = touch_of(&store.touch_session(id, NOW, interval).await);
                 let (want_a, want_t) = if want_live {
                     (Auth::Granted, Touch::Ok)
                 } else {

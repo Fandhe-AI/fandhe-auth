@@ -8,10 +8,12 @@ use std::pin::pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
+use fandhe_auth_core::auth_config::AuthConfig;
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
     Recorded, Rejection, SecretString, SessionAuthentication, SessionId, SessionOriginRevocation,
-    SessionReauthentication, SessionRevocation, SessionScopeAssignment, SessionStore, StoreError,
+    SessionReauthentication, SessionRevocation, SessionScopeAssignment, SessionStore,
+    SessionTouchInterval, SessionTouchOutcome, StoreError,
 };
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -76,15 +78,21 @@ impl SessionStore for Model {
         &self,
         id: &SessionId,
         now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        let g = self.rows.lock().unwrap();
-        let ok = g.iter().any(|r| {
+        interval: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
+        let mut g = self.rows.lock().unwrap();
+        let row = g.iter_mut().find(|r| {
             r.id.expose() == id.expose() && r.revoked_at_ms.is_none() && now_ms < r.expires_at_ms
         });
-        std::future::ready(if ok {
-            Ok(())
-        } else {
-            Err(StoreError::Rejected(Rejection::Expired))
+        std::future::ready(match row {
+            Some(r) if now_ms < r.last_active_at_ms + interval.as_millis() => {
+                Ok(SessionTouchOutcome::Thinned)
+            }
+            Some(r) => {
+                r.last_active_at_ms = now_ms;
+                Ok(SessionTouchOutcome::Recorded)
+            }
+            None => Err(StoreError::Rejected(Rejection::Expired)),
         })
     }
 
@@ -173,6 +181,11 @@ fn auth(m: &Model, tag: &str, now: i64) -> Option<AuthenticatedSession> {
     block_on(m.authenticate_session(&presented(tag), now)).unwrap()
 }
 
+fn interval() -> SessionTouchInterval {
+    let config = AuthConfig::new().with_session_touch_interval(std::time::Duration::from_millis(1));
+    SessionTouchInterval::from_config(&config).unwrap()
+}
+
 fn revoke(m: &Model, tag: &str, at: i64) {
     let id = SessionId::new(format!("sid-{tag}")).unwrap();
     block_on(m.revoke_session(Recorded::new(
@@ -187,7 +200,10 @@ fn live_session_returns_session_and_principal_audb59() {
     let m = setup();
     let a = auth(&m, "live", 200).unwrap();
     assert_eq!(a.principal().as_bytes(), PRINCIPAL);
-    assert_eq!(block_on(m.touch_session(a.session(), 200)), Ok(()));
+    assert_eq!(
+        block_on(m.touch_session(a.session(), 200, interval())),
+        Ok(SessionTouchOutcome::Recorded)
+    );
 }
 
 #[test]
@@ -206,7 +222,7 @@ fn revoke_after_authentication_makes_next_call_none() {
     let a = auth(&m, "live", 200).unwrap();
     revoke(&m, "live", 300);
     assert!(auth(&m, "live", 301).is_none());
-    assert!(block_on(m.touch_session(a.session(), 301)).is_err());
+    assert!(block_on(m.touch_session(a.session(), 301, interval())).is_err());
 }
 
 #[test]

@@ -615,6 +615,12 @@ const STRUCTS: &[(&str, &str, &[&str], Class)] = &[
     ),
     (
         "core",
+        "SessionTouchInterval",
+        &["millis"],
+        Class::NotConfig("設定の T_touch を検査して写した値で、項目は `AuthConfig` が持つ"),
+    ),
+    (
+        "core",
         "AuditCopyReport",
         &["compared", "uncopied"],
         Class::NotConfig("照合の結果の件数"),

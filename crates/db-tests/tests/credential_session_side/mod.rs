@@ -6,7 +6,8 @@ use fandhe_auth_core::db_contract::{
     AuthenticatedSession, CredentialEnrollment, EnrollmentStore, PresentedSession, PrincipalId,
     PrincipalSessionSummary, Recorded, SessionAuthentication, SessionId, SessionOriginRevocation,
     SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
-    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
+    SessionScopeAssignment, SessionStore, SessionTouchInterval, SessionTouchOutcome,
+    SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract::enrollment::EnrollmentSeed;
 use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
@@ -183,7 +184,8 @@ impl SessionStore for Fake {
         &self,
         _: &SessionId,
         _: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         unknown()
     }
 

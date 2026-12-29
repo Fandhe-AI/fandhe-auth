@@ -24,7 +24,7 @@ use crate::db_contract::{
     RecoveryStart, Rejection, SessionAuthentication, SessionHandle, SessionId, SessionLineageId,
     SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRecordError,
     SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
-    StoreError,
+    SessionTouchInterval, SessionTouchOutcome, StoreError,
 };
 use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::fixed::FixedRng;
@@ -748,7 +748,8 @@ impl SessionStore for Model {
         &self,
         _: &SessionId,
         _: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        _: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         self.record(Call::Touch);
         ready(Err(StoreError::Unknown))
     }
@@ -1320,8 +1321,9 @@ impl SessionStore for Unsupported {
         &self,
         id: &SessionId,
         now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.0.touch_session(id, now_ms)
+        interval: SessionTouchInterval,
+    ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
+        self.0.touch_session(id, now_ms, interval)
     }
 
     fn revoke_session(

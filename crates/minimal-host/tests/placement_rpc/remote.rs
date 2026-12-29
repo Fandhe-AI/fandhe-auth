@@ -206,7 +206,12 @@ impl SessionStore for Remote {
         })
     }
 
-    async fn touch_session(&self, _: &SessionId, _: i64) -> Result<(), StoreError> {
+    async fn touch_session(
+        &self,
+        _: &SessionId,
+        _: i64,
+        _: SessionTouchInterval,
+    ) -> Result<SessionTouchOutcome, StoreError> {
         self.log.mark_incomparable();
         Err(StoreError::Unknown)
     }
