@@ -191,7 +191,7 @@ fn lookup_failures() -> Vec<StoreError> {
         | Rejection::Collision
         | Rejection::ActorNotAccepted => StoreError::Rejected(r),
     };
-    let rejections = [
+    let variants = [
         Rejection::AlreadyRegistered,
         Rejection::AlreadyConsumed,
         Rejection::Expired,
@@ -203,7 +203,7 @@ fn lookup_failures() -> Vec<StoreError> {
         Rejection::ActorNotAccepted,
     ];
     let mut failures = vec![StoreError::Retryable, StoreError::Unknown];
-    failures.extend(rejections.map(rejected));
+    failures.extend(variants.map(rejected));
     failures
 }
 
@@ -299,7 +299,7 @@ fn plg19_unanswered_lookup_is_not_no_linked_user() {
 }
 
 // PLG-19・IDLK-1・IDLK-2: 完了の側は鍵を加工せず、表記だけ違う行の本人に引き当てない。
-// 保存先は、`crates/db-tests` が大文字小文字の違いだけを見る。前後の空白の違いは未確認。
+// 保存先は、`crates/db-tests` が大文字小文字の違いだけを見る。前後の空白と Unicode の表記の違いは未確認。
 #[test]
 fn plg19_identity_differing_only_in_form_is_not_the_linked_user() {
     // （場合の名前、届く subject、連結の行の subject）
@@ -308,6 +308,22 @@ fn plg19_identity_differing_only_in_form_is_not_the_linked_user() {
         ("upper in the row", "subject-a", "SUBJECT-A"),
         ("trailing space in the assertion", "subject-a ", "subject-a"),
         ("leading space in the assertion", " subject-a", "subject-a"),
+        (
+            "composed in the assertion",
+            "subject-\u{00e9}",
+            "subject-e\u{0301}",
+        ),
+        (
+            "decomposed in the assertion",
+            "subject-e\u{0301}",
+            "subject-\u{00e9}",
+        ),
+        (
+            "fullwidth in the assertion",
+            "subject-\u{ff41}",
+            "subject-a",
+        ),
+        ("fullwidth in the row", "subject-a", "subject-\u{ff41}"),
     ];
     for (name, arrived, row) in cases {
         for (row_subject, linked) in [(row, false), (arrived, true)] {

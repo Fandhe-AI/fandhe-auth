@@ -295,7 +295,7 @@ Plugin が返す `ExternalAssertion`（`crates/core/src/external_assertion.rs`�
 | --- | --- |
 | `plg19_unlinked_oauth_identity_yields_no_linked_user` | OAuth 2.0 でも引き当てを 1 回通す。連結なしは本人なし、`Retryable`・`Unknown` は拒否、連結ありは本人 |
 | `plg19_unanswered_lookup_is_not_no_linked_user` | 引き当てが答えるまで結果を出さない。遅れて届いた答えに従う |
-| `plg19_identity_differing_only_in_form_is_not_the_linked_user` | 大文字小文字・前後の空白を加工せずに引き、表記だけ違う行の本人にしない（`IDLK-1`） |
+| `plg19_identity_differing_only_in_form_is_not_the_linked_user` | 大文字小文字・前後の空白・合成と分解（NFC／NFD）・全角と半角を加工せずに引き、表記だけ違う行の本人にしない（`IDLK-1`） |
 
 `plg19_lookup_failure_is_not_no_linked_user` は、失敗の表を `Retryable`・`Unknown` と拒否の全 9 種へ広げた。
 補助として、代替 `Links` に「特定の鍵にだけ答える」「答えを遅らせる」を足し、`complete_tests.rs` の `Env` に subject の差し替えを足した。
@@ -314,6 +314,7 @@ OIDC の連結なし・書き込み 0 回、本人なしで保護された操作
 | subject を小文字化 | 0 | 101 | `…differing_only_in_form…` |
 | subject を大文字化 | 101 | 101 | 既存の 3 件に加え `…differing_only_in_form…`・`…unlinked_oauth…` |
 | subject を `trim`・`trim_start`・`trim_end` | 0 | 101 | `…differing_only_in_form…` |
+| subject を NFC・NFD・NFKC に正規化 | 0 | 101 | `…differing_only_in_form…` |
 | `Rejected(Expired)`・`Rejected(Collision)` を本人なし | 0 | 101 | `…lookup_failure…` |
 
 大文字化は、前からある試験でも落ちる。
@@ -332,7 +333,8 @@ OIDC の連結なし・書き込み 0 回、本人なしで保護された操作
 
 ### 残り（限界）
 
-- 〔モック〕で、保存先は代替。`crates/db-tests` の完全一致のケースは大文字小文字の違いだけを見る。前後の空白の違いは保存先の側では未確認。
+- 〔モック〕で、保存先は代替。`crates/db-tests` の完全一致のケースは大文字小文字の違いだけを見る。前後の空白と Unicode の表記（合成と分解・全角と半角）の違いは保存先の側では未確認。
+  この項目の追跡先（`TASK-N`・Issue）は未定で、起票するかは利用者の判断が要る。
 - 停止・無効な本人の拒否は未実装（#2327・#2328）で、`IDLK-11` は満たしていない。
 - 本人なしに渡す外部の識別情報の形は #5546 の着手の前に決める。使い方の文書は 6/6（#5481）。
 
