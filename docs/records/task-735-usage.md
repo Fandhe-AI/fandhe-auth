@@ -152,7 +152,7 @@
 
 - 契約ケース `AUDB-74/exact-match`: 接続 ID・issuer・subject の 1 要素だけを、末尾の空白、先頭の空白、合成（U+00E9）、分解（e と U+0301）、アクセント無し、全角の 1 文字に変えた鍵を足した（大文字小文字の 4 鍵と合わせて 22 鍵）。鍵ごとに、連結の前の引き当てが `None`、連結が `Linked`、全部の連結の後の引き当てが自分の本人。
 - 偽の実装（`crates/db-tests/tests/mutation/identity_link_form_m74.rs`）: 末尾の空白・先頭の空白・合成と分解・アクセントの有無（U+00E9 を e にする）・全角半角のどれかで 1 要素を畳んで比べる 15 種と、完全一致の行が無いと畳んで引く 1 種。
-- core の試験: 行の側の issuer・接続 ID の表記の違い、届く issuer の経路の大文字、`identity_key()` が 3 要素の表記を保つこと。
+- core の試験: 行の側の issuer・接続 ID の表記の違い、届く接続 ID の表記（大文字・末尾の空白・先頭の空白・合成・分解・全角）と届く issuer の表記（経路とホストの大文字・既定のポート・% 符号化）を完了まで流して引き当ての鍵が保つこと、`identity_key()` が 3 要素の表記を保つこと。
 - 型が作成の時点で拒否する値は空文字だけで、上の形は 3 要素とも作れた（足せなかった鍵は無い）。
 
 ### 結果
@@ -167,7 +167,9 @@
 | `make test`（workspace 全体。`CARGO_BUILD_JOBS=3`） | 合格 8032・不合格 0・`ignored` 429（流していない） |
 | `make lint`・`make db-contract`・`make audit-ids`・`make check`・`make secret-scan` | 終了コード 0 |
 
-core の検出力は、`linked_login.rs` を一時的に壊して見た（毎回戻した）。OAuth 2.0 の `Expired` を本人なしにする、別の本人を返す、issuer を小文字化・大文字化する、接続 ID を大文字化する、はどれも試験が落ちた。`lookup_failures` の並びから 1 種を抜くと、コンパイルが失敗した。
+core の検出力は、`linked_login.rs` を一時的に壊して見た（毎回戻した）。OAuth 2.0 の `Expired` を本人なしにする、別の本人を返す、issuer を小文字化・大文字化する、接続 ID を大文字化する、はどれも試験が落ちた。`lookup_failures` の並びから 1 種を抜くと、コンパイルが失敗した。`find_user` で接続 ID だけを小文字化・`trim`・`trim_end`・`trim_start` すると `plg19_arrived_connection_id_keeps_its_form` が落ち、issuer のホストを小文字にする・`:443` を除く・`%74` を復号すると `plg19_arrived_issuer_keeps_its_form` が落ちた。
+
+レビューの指摘の直し（`93f5f91f` に直しを足した作業ツリー。上の表の数はその前のもの）の後は、`cargo fmt --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`make check`、`make secret-scan` が終了コード 0、`cargo test --locked -p fandhe-auth-core -p fandhe-auth-db-tests` が終了コード 0（合格 5609・不合格 0・`ignored` 1）。
 
 ### 限界
 
@@ -175,6 +177,7 @@ core の検出力は、`linked_login.rs` を一時的に壊して見た（毎回
 - 合格の根拠はメモリの保存先だけ（〔モック〕）。`IDLK-1`・`AUDB-74` の確定にも組込み先の合格にも数えない。
 - Unicode は例の文字だけで、正規化の全ての違いは見ない。全角は各要素の `i` の 1 文字だけ。
 - 解除の `AUDB-74/unlink-exact-match` は大文字小文字の違いだけのまま。追跡先は未定で、起票は利用者の判断。
-- core の完了の流れで届く接続 ID は固定なので、`find_user` が接続 ID だけを小文字化・`trim` する加工は core の試験では見えない（小文字化を入れても試験は通った）。
-- core の完了の流れで届く issuer は `ISSUER` と経路の大文字だけで、`find_user` が issuer だけを `trim`・合成（NFC）・全角半角で畳む加工は core の試験では見えない。前後の空白（パス内の空白を含む）・アクセント（合成と分解）・全角を含む issuer は、試した形の全部が、OIDC の試験の接続の準備で issuer から作る discovery の宛先を `OutboundAllowlist::new` が `InvalidDestination` で拒否した。OAuth 2.0 の `identity_namespace` は英小文字・数字と一部の記号だけを受け付ける。鍵が 3 要素の表記を保つことは `idlk_1_identity_key_keeps_the_form_of_every_element` が見る。
+- core の接続 ID と issuer の試験は OIDC の流れだけで、OAuth 2.0 の流れでは表記を変えて流していない。
+- core の完了の流れで届く issuer の表記は、`ISSUER`・経路とホストの大文字・既定のポート・% 符号化だけで、`find_user` が issuer だけを `trim`・合成（NFC）・全角半角で畳む、末尾の `/` を除く加工は core の試験では見えない。前後の空白（パス内の空白を含む）・アクセント（合成と分解）・全角を含む issuer は、試した形の全部が、OIDC の試験の接続の準備で issuer から作る discovery の宛先を `OutboundAllowlist::new` が `InvalidDestination` で拒否した。末尾の `/` の issuer は、接続の登録の検査が `DestinationAllowlist`（`NotAllowed`）で拒否した。OAuth 2.0 の `identity_namespace` は英小文字・数字と一部の記号だけを受け付ける。鍵が 3 要素の表記を保つことは `idlk_1_identity_key_keeps_the_form_of_every_element` が見る。
+- core の試験が見るのは上に挙げた表記だけで、それらを変えない加工（長さの切り詰めなど）は見えない。
 - `security-auditor` の監査と人のレビュー（`TASK-83`）は未実施。実装担当の自己確認だけ。

@@ -40,7 +40,7 @@ use super::flow_store::{
     ConsumeOutcome, FlowStateStore, FlowStoreError, PutOutcome, StateKey, store_flow_state,
 };
 use super::flow_store::{StateKeyPort, StateKeyPortFailed};
-use super::flow_store_tests::{EXP, KeyMap, One, presented, run};
+use super::flow_store_tests::{EXP, KeyMap, presented, run};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::nonce::{NonceDigest, NonceDigestPort, NonceMatch, NoncePortFailed};
 use super::nonce_tests::{BINDING, MapNoncePort};
@@ -49,8 +49,9 @@ use super::pkce_exchange::CodeExchangeAccepted;
 use super::pkce_tests::{MapCipher, NullDigest};
 use super::state_tests::Seq;
 use super::{
-    BeginOutcome, BeginPorts, BeginRequest, BrowserBinding, CompleteError, ConnectionId, FlowId,
-    FlowPurpose, FlowState, PluginError, PluginId, begin_external_login,
+    BeginOutcome, BeginPorts, BeginRequest, BrowserBinding, CompleteError, ConnectionId,
+    ConnectionLookup, FlowId, FlowPurpose, FlowState, PluginError, PluginId, RegisteredConnection,
+    begin_external_login,
 };
 use crate::external_assertion::{EvidenceKind, ExternalAssertion, VerificationScope};
 use crate::outbound_http::{ConnectionOutbound, OutboundMethod};
@@ -203,9 +204,11 @@ pub(super) struct Env {
     binding_value: Mutex<String>,
     /// Plugin が返す結果の subject と、`OtherConnection` の接続 ID。
     subject: Mutex<String>,
+    other_connection: Mutex<String>,
     /// OIDC の接続の登録と、Plugin が返す結果の issuer。
     issuer: &'static str,
-    other_connection: Mutex<String>,
+    /// 登録・開始・秘密の供給・Plugin の結果に使う接続 ID。
+    connection: &'static str,
     /// 口の確かめを通さず `Ok` で返す秘密（接続 ID と値）。
     raw_secret: Mutex<Option<(&'static str, &'static str)>>,
     received: Mutex<Vec<SecretString>>,
@@ -249,8 +252,9 @@ impl Env {
             broken: Mutex::new(None),
             binding_value: Mutex::new(BINDING.to_string()),
             subject: Mutex::new("subject".to_string()),
-            issuer: ISSUER,
             other_connection: Mutex::new("other-idp".to_string()),
+            issuer: ISSUER,
+            connection: CONN,
             raw_secret: Mutex::new(None),
             received: Mutex::new(Vec::new()),
             received_credentials: Mutex::new(Vec::new()),
@@ -269,7 +273,7 @@ impl Env {
     /// 開始する。保存はしない。
     fn begin(&self, flow: &str) -> BeginOutcome {
         let req = BeginRequest::new(
-            conn(CONN),
+            conn(self.connection),
             FlowPurpose::Login,
             BrowserBinding::new(SecretString::new(
                 self.binding_value.lock().unwrap().clone(),
@@ -277,7 +281,7 @@ impl Env {
         );
         begin_external_login(
             &req,
-            &One,
+            self,
             &self.plugins,
             FlowId::new(flow).unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),
@@ -293,7 +297,7 @@ impl Env {
     }
 
     fn save(&self, out: &BeginOutcome) {
-        let secrets = FakeSecretProvider::new([(conn(CONN), SecretString::new("s".to_string()))]);
+        let secrets = FakeSecretProvider::new([(conn(self.connection), dummy_value())]);
         let verified = run(require_secrets_for_begin(out, &secrets)).unwrap();
         run(store_flow_state(&verified, &self.keys, &self.store)).unwrap();
         // OAuth 2.0 の流れは `nonce` を持たない。
@@ -330,8 +334,15 @@ impl Env {
 
     /// OIDC の接続の issuer を差し替える。開始の前に呼ぶ。
     pub(super) fn set_issuer(&mut self, issuer: &'static str) {
-        (self.connections, self.plugins) = oidc_setup_at(issuer);
+        (self.connections, self.plugins) = oidc_setup_at(self.connection, issuer);
         self.issuer = issuer;
+    }
+
+    /// OIDC の接続 ID を差し替える。開始の前に呼び、コールバックも同じ ID で流す。
+    pub(super) fn set_connection(&mut self, id: &'static str) {
+        (self.connections, self.plugins) = oidc_setup_at(id, self.issuer);
+        self.secrets = FakeSecretProvider::new([(conn(id), dummy_value())]);
+        self.connection = id;
     }
 
     pub(super) fn set_other_connection(&self, id: &str) {
@@ -350,7 +361,8 @@ impl Env {
     /// コールバックの認可コードと接続の秘密を差し替える。
     pub(super) fn set_code_and_secret(&mut self, code: &SecretString, secret: &SecretString) {
         self.code = code.clone();
-        self.secrets.replace_secret(&conn(CONN), secret.clone());
+        self.secrets
+            .replace_secret(&conn(self.connection), secret.clone());
     }
 
     /// 直前に開始した流れの `code_verifier`。
@@ -453,6 +465,18 @@ impl Future for YieldOnce {
         self.0 = true;
         cx.waker().wake_by_ref();
         Poll::Pending
+    }
+}
+
+/// 接続の秘密の代わりに渡す、意味の無い値。
+fn dummy_value() -> SecretString {
+    SecretString::new((6 * 7).to_string())
+}
+
+impl ConnectionLookup for Env {
+    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
+        (id.as_str() == self.connection)
+            .then(|| RegisteredConnection::new(id.clone(), PluginId::new(PLUGIN).unwrap()))
     }
 }
 
@@ -599,8 +623,8 @@ impl PluginCompletePort for Env {
         input: CompleteInput<'_, H, J>,
     ) -> Result<ExternalAssertion, PluginError> {
         self.log.push("plugin");
-        assert_eq!(input.connection().connection_id().as_str(), CONN);
-        assert_eq!(input.secrets().connection_id().as_str(), CONN);
+        assert_eq!(input.connection().connection_id().as_str(), self.connection);
+        assert_eq!(input.secrets().connection_id().as_str(), self.connection);
         assert_eq!(input.flow().purpose(), FlowPurpose::Login);
         assert!(input.flow().flow_id().as_str().starts_with("flow-"));
         // OIDC の流れだけが照合の口を持つ。OAuth 2.0 は持たない。
@@ -615,8 +639,8 @@ impl PluginCompletePort for Env {
             let other = SecretString::new("another-nonce".to_owned());
             assert_eq!(check.matches(&other).unwrap(), NonceMatch::Mismatched);
         }
-        assert_eq!(input.http().connection_id().as_str(), CONN);
-        assert_eq!(input.key_http().connection_id().as_str(), CONN);
+        assert_eq!(input.http().connection_id().as_str(), self.connection);
+        assert_eq!(input.key_http().connection_id().as_str(), self.connection);
         assert_eq!(input.clock().now(), EXP - 2);
         assert!(input.code().expose() == self.code.expose());
         self.received
@@ -678,7 +702,7 @@ impl PluginCompletePort for Env {
         let made = |a: ExternalAssertion| {
             ExternalAssertion::new(
                 input.scope(),
-                a.connection_id().clone(),
+                conn(self.connection),
                 a.issuer().clone(),
                 a.subject().clone(),
                 a.evidence().clone(),

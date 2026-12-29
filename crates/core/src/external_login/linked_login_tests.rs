@@ -369,15 +369,22 @@ fn row_key(connection: &str, issuer: &str) -> ExternalIdentityKey {
     )
 }
 
-/// 行を `row` だけにして完了まで流し、期待の本人に引き当たったかを返す。鍵は `issuer` の表記のまま。
-fn linked_by_row(env: &Env, row: ExternalIdentityKey, issuer: &str, name: &str) -> bool {
+/// 行を `row` だけにして完了まで流し、期待の本人に引き当たったかを返す。
+/// 引き当ての鍵は、届いた値の `arrived` のまま。
+fn linked_by_row(
+    env: &Env,
+    row: ExternalIdentityKey,
+    arrived: &ExternalIdentityKey,
+    name: &str,
+) -> bool {
     let out = env.start();
     let state = presented(&out);
     let mut links = Links::new(env, Ok(Some(principal())));
     links.only_for = Some(row);
-    let accepted = login(env, &links, &Call::good(&state)).expect(name);
+    let call = Call::good(&state).with_connection(arrived.connection_id().as_str());
+    let accepted = login(env, &links, &call).expect(name);
     let looked_up = links.looked_up.lock().unwrap();
-    assert!(*looked_up == [row_key(CONN, issuer)], "{name}");
+    assert!(looked_up.len() == 1 && looked_up[0] == *arrived, "{name}");
     assert!(links.writes() == 0, "{name}");
     match accepted.user() {
         AcceptedUser::Linked(id) => {
@@ -388,10 +395,7 @@ fn linked_by_row(env: &Env, row: ExternalIdentityKey, issuer: &str, name: &str) 
     }
 }
 
-// PLG-19・IDLK-1・IDLK-2: issuer か接続 ID の表記だけ違う行の本人に引き当てない。
-// 限界: 完了の流れで届く接続 ID は `CONN` に固定なので、接続 ID だけを小文字化・`trim` する加工は見えない。
-// 届く issuer も `ISSUER` と経路の大文字だけで、issuer だけを `trim`・合成（NFC）・全角半角で畳む加工は見えない
-// （空白・アクセント・全角を含む issuer は、試験の接続の準備で宛先の許可リストが拒否した）。
+// PLG-19・IDLK-1・IDLK-2: issuer か接続 ID の表記だけ違う行の本人に引き当てない（行の側の違い）。
 #[test]
 fn plg19_issuer_or_connection_differing_only_in_form_is_not_the_linked_user() {
     let issuers = [
@@ -423,22 +427,57 @@ fn plg19_issuer_or_connection_differing_only_in_form_is_not_the_linked_user() {
         rows.push((name, row_key(connection, ISSUER), false));
     }
     for (name, row, linked) in rows {
+        let arrived = row_key(CONN, ISSUER);
         assert!(
-            linked_by_row(&Env::new(), row, ISSUER, name) == linked,
+            linked_by_row(&Env::new(), row, &arrived, name) == linked,
             "{name}"
         );
     }
 }
 
-// PLG-19・IDLK-1: 届く issuer の経路の大文字は、引き当ての鍵でも保つ。
+// PLG-19・IDLK-1・IDLK-2: 届く接続 ID の表記を、引き当ての鍵でも保つ。
 #[test]
-fn plg19_arrived_issuer_keeps_the_case_of_its_path() {
-    const UPPER: &str = "https://idp.example/Tenant";
-    for (name, row_issuer, linked) in [("lower row", ISSUER, false), ("same row", UPPER, true)] {
-        let mut env = Env::new();
-        env.set_issuer(UPPER);
-        let got = linked_by_row(&env, row_key(CONN, row_issuer), UPPER, name);
-        assert!(got == linked, "{name}");
+fn plg19_arrived_connection_id_keeps_its_form() {
+    // （場合の名前、届く接続 ID、表記だけ違う連結の行の接続 ID）
+    let cases = [
+        ("upper", "Corp-IdP", CONN),
+        ("trailing space", "corp-idp ", CONN),
+        ("leading space", " corp-idp", CONN),
+        ("composed accent", "c\u{f3}rp-idp", "co\u{301}rp-idp"),
+        ("decomposed accent", "co\u{301}rp-idp", "c\u{f3}rp-idp"),
+        ("fullwidth", "\u{ff43}orp-idp", CONN),
+    ];
+    for (name, id, other) in cases {
+        for (row_id, linked) in [(other, false), (id, true)] {
+            let mut env = Env::new();
+            env.set_connection(id);
+            let arrived = row_key(id, ISSUER);
+            let got = linked_by_row(&env, row_key(row_id, ISSUER), &arrived, name);
+            assert!(got == linked, "{name}");
+        }
+    }
+}
+
+// PLG-19・IDLK-1・IDLK-2: 届く issuer の表記（経路とホストの大文字・既定のポート・% 符号化）を、
+// 引き当ての鍵でも保つ。末尾の `/` は、この準備では接続の登録が拒否するので流せない。
+// 限界: 空白・アクセント・全角を含む issuer と末尾の `/` は流せず、issuer のそれらだけを畳む加工は見えない。
+#[test]
+fn plg19_arrived_issuer_keeps_its_form() {
+    // （場合の名前、届く issuer、表記だけ違う連結の行の issuer）
+    let cases = [
+        ("path upper", "https://idp.example/Tenant", ISSUER),
+        ("host upper", "https://IDP.example/tenant", ISSUER),
+        ("default port", "https://idp.example:443/tenant", ISSUER),
+        ("percent encoded", "https://idp.example/%74enant", ISSUER),
+    ];
+    for (name, issuer, other) in cases {
+        for (row_issuer, linked) in [(other, false), (issuer, true)] {
+            let mut env = Env::new();
+            env.set_issuer(issuer);
+            let arrived = row_key(CONN, issuer);
+            let got = linked_by_row(&env, row_key(CONN, row_issuer), &arrived, name);
+            assert!(got == linked, "{name}");
+        }
     }
 }
 

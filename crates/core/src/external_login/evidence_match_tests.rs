@@ -100,6 +100,16 @@ fn oidc_connection(conn: &str, plugin: &str) -> ValidConnection {
 }
 
 fn oidc_connection_with(conn: &str, plugin: &str, issuer: &str, client: &str) -> ValidConnection {
+    oidc_connection_to(conn, plugin, issuer, client, redirect_of(conn))
+}
+
+fn oidc_connection_to(
+    conn: &str,
+    plugin: &str,
+    issuer: &str,
+    client: &str,
+    redirect: String,
+) -> ValidConnection {
     let discovery = format!("{issuer}/.well-known/openid-configuration");
     let jwks = "https://keys.example/jwks";
     let token = "https://idp.example/token";
@@ -113,7 +123,7 @@ fn oidc_connection_with(conn: &str, plugin: &str, issuer: &str, client: &str) ->
             code_challenge_methods: vec!["S256".to_owned()],
             client_secret_method: Some(ClientSecretMethod::ClientSecretBasic),
             authorization_endpoint: Some("https://idp.example/authorize".to_owned()),
-            redirect_uri: Some(redirect_of(conn)),
+            redirect_uri: Some(redirect),
             allowed_scopes: vec!["openid".to_owned()],
         },
         allowlist: OutboundAllowlist::new(cid(conn), [discovery.as_str(), jwks, token]).unwrap(),
@@ -345,9 +355,10 @@ pub(super) fn oidc_setup() -> (ConnectionRegistry, PluginRegistry) {
     (connections, plugins)
 }
 
-/// [`oidc_setup`] の issuer を差し替える版。
-pub(super) fn oidc_setup_at(issuer: &str) -> (ConnectionRegistry, PluginRegistry) {
-    let connection = oidc_connection_with(CONN, PLUGIN, issuer, CLIENT);
+/// [`oidc_setup`] の接続 ID と issuer を差し替える版。接続は 1 つなので、戻り先は ID に依らない。
+pub(super) fn oidc_setup_at(conn: &str, issuer: &str) -> (ConnectionRegistry, PluginRegistry) {
+    let redirect = redirect_of(CONN);
+    let connection = oidc_connection_to(conn, PLUGIN, issuer, CLIENT, redirect);
     (registry(connection), oidc_plugins())
 }
 
