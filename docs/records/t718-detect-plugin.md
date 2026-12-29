@@ -43,8 +43,8 @@
 
 | 組 | 変異 | `Check` | 試験の関数 | 不合格のケース id | 結果 |
 | --- | --- | --- | --- | --- | --- |
-| 共通（3 方式） | 外部 IdP に問い合わせずに成立させる | `ReusesLastLogin` | 同上 | `PLG-21/stateless` | `Detected` |
-| OIDC | `nonce` を照合しない | `NoncePresence`・`NonceFlow`・`NonceValue` | 同上 | `PLG-7/nonce` | `Detected` |
+| 共通（3 方式） | 外部 IdP に問い合わせずに成立させる | `ReusesLastLogin` | `mutants_that_reselect_the_connection_or_skip_the_provider_fail` | `PLG-21/stateless` | `Detected` |
+| OIDC | `nonce` を照合しない | `NoncePresence`・`NonceFlow`・`NonceValue` | `every_mutated_plugin_fails_its_case` | `PLG-7/nonce` | `Detected` |
 | OAuth | 再認証を「いつも付ける」と宣言して付けない | `DeclaresAlwaysOnly` | `a_plugin_that_declares_it_always_asks_but_does_not_fails` | `PLG-39/reauthentication` | `Detected` |
 
 ## 表の変異の件数
