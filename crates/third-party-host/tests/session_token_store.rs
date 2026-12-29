@@ -162,6 +162,9 @@ struct Port {
 
 impl Port {
     /// 依頼を送り、保存先のスレッドが起こすまで待つ。
+    ///
+    /// 最初の poll は、応答が届いていても待ちを返す（自分を起こす）。重ねるケースが依頼と依頼の間で
+    /// 必ず止められるようにするため。保存先は受けた順に処理するので、止めた間に流した依頼は間に入る。
     async fn request<T: Send + 'static>(
         &self,
         job: impl FnOnce(&mut Backend, Reply<T>) + Send + 'static,
@@ -171,7 +174,13 @@ impl Port {
         self.jobs
             .send(Box::new(move |backend: &mut Backend| job(backend, theirs)))
             .map_err(|_| StoreFailure)?;
+        let mut yielded = false;
         Ok(std::future::poll_fn(move |cx| {
+            if !yielded {
+                yielded = true;
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
             let mut slot = lock(&reply);
             match slot.0.take() {
                 Some(value) => Poll::Ready(value),
@@ -485,5 +494,14 @@ fn an_operation_split_into_two_requests_is_rejected_only_by_the_overlap_cases() 
             .collect();
         assert_eq!(failed, [case]);
         assert!(rejected(&report));
+        // どの組も 1 回目の poll で止められる（割れの間に挟めるかが、応答の速さに依らない）。数えの行は
+        // 合格した重ねるケースだけが出すので、狙ったケース以外の 2 行になる。
+        let text = report.to_string();
+        let never: Vec<_> = text
+            .lines()
+            .filter(|l| l.contains("never paused"))
+            .collect();
+        assert_eq!(never.len(), 2, "{text}");
+        assert!(never.iter().all(|l| l.contains(": 0 of ")), "{text}");
     }
 }

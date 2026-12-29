@@ -14,9 +14,9 @@
 
 ### Added
 
-- **破壊的変更**: `fandhe-auth-db-tests` の入口 `suite::session_token_store`・`session_token_store_report` に、違う操作（開始・保存・解放・失効・再ログイン）を別の口と同じ口で重ねるケース `overlap begin`・`overlap store`・`overlap release` を足して 29 件にした（`TASK-325`・`OCL-56`・`AUDB-20`・`LIB-12`・#8224。名前は仮称で人の確認待ち）。同じ操作どうしのケースを通っていた、操作を内部で分ける実装が不合格になる。重ならなかった回は何も確かめず、合格は確定の根拠にしない（`docs/records/t325-store-overlap.md`）。
+- **破壊的変更**: `fandhe-auth-db-tests` の入口 `suite::session_token_store`・`session_token_store_report` に、違う操作（開始・保存・解放・失効・再ログイン）を別の口と同じ口で重ねるケース `overlap begin`・`overlap store`・`overlap release` を足して 29 件にした（`TASK-325`・`OCL-56`・`AUDB-20`・`LIB-12`・`D-2026-12-29-2` の (3)(f)・#8224）。同じ操作どうしのケースを通っていた、操作を内部で分ける実装が不合格になる。重ならなかった回は何も確かめず、合格は確定の根拠にしない（`docs/records/t325-store-overlap.md`）。
   移行: 開始・解放・保存を、それぞれ 1 つの原子的な操作にする。環境の `revoke`・`login_again` は、重なった操作との競合を環境の側で送り直す。失効した記録を有効として扱わないよう、開始は有無・世代・印を、保存は有無・世代を（保存は印があっても成立する）、書き込みと同じ原子的な操作で確かめる。`Err` を返すときも、書き込みが済まないうちに印だけを解かず、前に読んだ値を書き戻さない。口の future は応答が来たら `Waker` を起こし、同期の lock を保ったまま譲らない。待ちの時間切れは、今までどおり応答の上限の 4 倍より長くする。件数を固定して照らしている試験は 26 を 29 にする。
-- **破壊的変更**: `fandhe-auth-client` の `SessionLock` の「満たす条件」に「世代は減らない（開始・保存・解放・失効・再ログインのどの呼び出しでも、`Err` を返すときを含む）」を足した（`OCL-56`・`AUDB-20`・#8224。仮置き・人の確認待ち）。型と署名は変わらない。
+- **破壊的変更**: `fandhe-auth-client` の `SessionLock` の「満たす条件」に「世代は減らない（開始・保存・解放・失効・再ログインのどの呼び出しでも、`Err` を返すときを含む）」を足した（`OCL-56`・`AUDB-20`・`D-2026-12-29-2` の (3)(g)・#8224）。型と署名は変わらない。
   移行: どれかの呼び出しで世代を前の値へ戻す実装は、戻さないように直す。
 - **破壊的変更**: `fandhe-auth-db-tests` に、記録を添えた passkey の削除と復旧の完了の、失効の効果と途中の失敗を見る表 `contract::ledger_backed::effects::effect_cases`（5 件）を足し、入口 `suite::ledger_backed` / `ledger_backed_report` で流すようにした（`TASK-617`・`AUDB-68`・`ORST-16`・`LIB-12`。名前は仮称で人の確認待ち）。入口の型の境界に `RecoveryFlowReadBack`・`RecoveryFlowInterruptedComplete`・`PrincipalInterruptedRevoke` が増えた。
   移行: 上の 3 つの trait を試験の包みの型に実装する（`suite::recovery_flow`・`suite::revocation` を流していれば同じ実装を使える）。本番の型には実装しない。`RecoveryFlowSeed` の義務（同じ本人への 2 回目の呼び出しは追加、`other_session` は有効な通常のスコープのセッション）は前から trait の説明にあり、変わらない。`ledger_backed` だけを流す組込み先にも効くようになった。成功した削除・復旧の後にセッションが残る、成功した削除が通知か変更の記録を残さない、成功した復旧が通知を残さない・旧いコードを残す・新しいコードを保存しない、削除・復旧が別の本人を変える、途中の失敗で状態か台帳の番号の一部が残る、失効済みの passkey の記録つきの削除が拒否される・セッションを残す・通知を重ねる実装は不合格になる。
