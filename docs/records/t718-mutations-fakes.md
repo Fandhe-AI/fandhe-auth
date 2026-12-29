@@ -90,7 +90,7 @@
 | `T/invitation_*`・`T/reinvitation_fake.rs` | `invitation`（`issue_cases`・`issue_contact_cases`・`issue_role_cases`・`reinvitation_cases`・`replay_cases`・`lookup_cases`） |
 | `T/identity_link_memory/contract.rs` | `identity_link::boundary_cases` |
 | `T/issuance_stop_race_fake.rs` | `issuance::stop_race_cases` |
-| `T/ledger_fake.rs` | `ledger_application`・`ledger_backed`・`tombstone_ledger` |
+| `T/ledger_fake.rs` | `ledger_application`・`ledger_backed`・`ledger_raw_records`・`tombstone_ledger` |
 | `T/pairwise_id_fake.rs`・`M/pairwise_id_audb72.rs` | `pairwise_id`（`cases`・`tamper_cases`・`use_order_cases`） |
 | `T/pending_authz_fake.rs` | `pending_authz` |
 | `T/principal_*` | `principal`（`cases`・`profile_cases`）、`revocation`（`credential_delete_cases`・`principal_injection_cases`・`principal_notice_cases`・`principal_notice_only_cases`・`principal_scope_cases`） |

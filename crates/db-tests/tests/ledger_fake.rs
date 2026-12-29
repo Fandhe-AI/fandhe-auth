@@ -6,12 +6,13 @@ use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice, LedgerActor,
     LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerGaps, LedgerReapplyBatch,
     LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget, LedgerWriterId,
-    NewLedgerEntry, OutboxEntryId, OutboxSenderId, PrincipalRevocation,
+    NewLedgerEntry, OutboxEntryId, OutboxSenderId, PrincipalId, PrincipalRevocation,
     PrincipalSessionsRevocation, Recorded, RecoveryCompletion, RecoveryFlowStore, RecoveryStart,
     Rejection, RevocationStore, SessionRevocation, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
+use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
 use fandhe_auth_db_tests::contract::recovery_flow::{RecoveryFlowSeed, RecoverySeedPlan};
 use fandhe_auth_db_tests::suite::{self, LedgerCandidateReport, Report};
 use std::collections::{BTreeMap, BTreeSet};
@@ -243,6 +244,12 @@ enum Mode {
     ReappliesAppliedRecords,
     /// 並びの全部が適用済みなら、適用済みの番号を並びの最後の番号に置き換える。
     RepeatMovesNumberBack,
+    /// 読むときに actor の欠けを人の actor に写す。
+    ReadFillsMissingActor,
+    /// 再適用が受けない actor の記録を、読み取りから黙って落とす。
+    ReadDropsRefusedRecords,
+    /// 自動の actor の記録は適用しないが、番号を返さない（actor なしだけ返す）。
+    HidesSkippedAutomatic,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -405,10 +412,28 @@ fn unusual(target: &LedgerTarget) -> bool {
     bytes.len() > 200 || bytes.contains(&0)
 }
 
+/// 欠けた actor を人の actor にした記録。
+fn filled(record: &LedgerRecord) -> Result<LedgerRecord, StoreError> {
+    let id = PrincipalId::new(b"filled".to_vec()).ok_or(StoreError::Unknown)?;
+    let change = change_from(record.kind(), record.target().clone())?;
+    let actor = Some(LedgerActor::Principal(id));
+    Ok(LedgerRecord::new(
+        record.seq(),
+        change,
+        actor,
+        record.at_ms(),
+        record.writer(),
+    ))
+}
+
 fn change_of(entry: &NewLedgerEntry) -> Result<LedgerChange, StoreError> {
+    change_from(entry.kind(), entry.target().clone())
+}
+
+fn change_from(kind: LedgerEntryKind, target: LedgerTarget) -> Result<LedgerChange, StoreError> {
     use LedgerEntryKind as K;
     use LedgerTarget as T;
-    Ok(match (entry.kind(), entry.target().clone()) {
+    Ok(match (kind, target) {
         (K::CredentialRemoval, T::Credential(id)) => LedgerChange::credential_removal(id),
         (K::RecoveryCredentialRemoval, T::Credential(id)) => {
             LedgerChange::recovery_credential_removal(id)
@@ -504,7 +529,33 @@ impl TombstoneLedger for Fake {
         if self.0 == Mode::PageSkips && page.len() > 1 {
             page.remove(1);
         }
+        if self.0 == Mode::ReadDropsRefusedRecords {
+            page.retain(|r| r.kind().accepts_actor(r.actor()));
+        }
+        if self.0 == Mode::ReadFillsMissingActor {
+            for r in page.iter_mut().filter(|r| r.actor().is_none()) {
+                *r = filled(r)?;
+            }
+        }
         Ok(page)
+    }
+}
+
+impl LedgerRawAppend for Fake {
+    async fn append_raw_ledger_record(
+        &self,
+        change: &LedgerChange,
+        actor: Option<&LedgerActor>,
+        at_ms: i64,
+        writer: Option<LedgerWriterId>,
+    ) -> Result<LedgerSeq, StoreError> {
+        YieldOnce(false).await;
+        let mut state = self.state();
+        state.counter += if self.0 == Mode::Gaps { 3 } else { 1 };
+        let seq = LedgerSeq::new(state.counter).ok_or(StoreError::Unknown)?;
+        let record = LedgerRecord::new(seq, change.clone(), actor.cloned(), at_ms, writer);
+        state.records.push(record);
+        Ok(seq)
     }
 }
 
@@ -797,7 +848,9 @@ impl LedgerApplicationStore for Fake {
                 || (self.0 == Mode::MarkAcceptsAnyAutomatic && automatic_mark_record(record))
                 || record.kind().accepts_actor(record.actor());
             if !accepted {
-                skipped.push(record.seq());
+                if !(self.0 == Mode::HidesSkippedAutomatic && record.actor().is_some()) {
+                    skipped.push(record.seq());
+                }
                 if self.0 == Mode::AppliesSkippedDisable
                     && record.kind() == LedgerEntryKind::ConnectionDisable
                     && let LedgerTarget::Connection(id) = record.target()
@@ -1460,6 +1513,24 @@ impl TombstoneLedger for KeyedLedger {
     }
 }
 
+impl LedgerRawAppend for KeyedLedger {
+    async fn append_raw_ledger_record(
+        &self,
+        change: &LedgerChange,
+        actor: Option<&LedgerActor>,
+        at_ms: i64,
+        writer: Option<LedgerWriterId>,
+    ) -> Result<LedgerSeq, StoreError> {
+        YieldOnce(false).await;
+        let mut records = self.0.lock().expect("lock");
+        let seq = records.keys().next_back().map_or(101, |last| last + 2);
+        let number = LedgerSeq::new(seq).ok_or(StoreError::Unknown)?;
+        let record = LedgerRecord::new(number, change.clone(), actor.cloned(), at_ms, writer);
+        records.insert(seq, record);
+        Ok(number)
+    }
+}
+
 fn fake_pair(ledger: Mode, application: Mode) -> LedgerPair<Fake, Fake> {
     LedgerPair::new(Fake::new(ledger), Fake::new(application))
 }
@@ -1723,6 +1794,73 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
     ] {
         assert_eq!(failed_ids(&backed_report(mode)), ids, "{mode:?}");
         // 台帳の適用の表は、これらの形を見ない。
+        application_report(mode).assert_clean();
+    }
+}
+
+fn raw_report(mode: Mode) -> Report {
+    block_on(suite::ledger_raw_records_report("fake", || Fake::new(mode)))
+}
+
+const RAW_READ: &str = "AUDB-68/raw-record-read-as-stored";
+const RAW_APPLY: &str = "ORST-13/raw-record-not-applied";
+const RAW_CONFIRM: &str = "AUDB-70/raw-record-keeps-difference";
+
+#[test]
+fn audb68_raw_record_cases_pass_correct_forms_and_candidates() {
+    for mode in [Mode::Correct, Mode::Gaps, Mode::RefusesUnusualAppend] {
+        let report = raw_report(mode);
+        report.assert_clean();
+        assert_eq!(report.executed(), 3);
+    }
+    let keyed = block_on(suite::ledger_raw_records_report("keyed", keyed_pair));
+    keyed.assert_clean();
+    assert_eq!(case_ids(&keyed), [RAW_READ, RAW_APPLY, RAW_CONFIRM]);
+}
+
+// 共有の保存先に前の表と前の回の記録が残っていても成り立つ。
+#[test]
+fn audb68_raw_record_cases_pass_repeatedly_on_one_store() {
+    for mode in [Mode::Correct, Mode::Gaps] {
+        let shared = Arc::new(Mutex::new(State::default()));
+        let factory = || Fake(mode, Arc::clone(&shared));
+        block_on(suite::tombstone_ledger("fake", factory));
+        block_on(suite::ledger_application("fake", factory));
+        for _ in 0..2 {
+            block_on(suite::ledger_raw_records("fake", factory));
+        }
+    }
+}
+
+#[test]
+fn audb68_broken_forms_fail_the_aimed_raw_record_cases() {
+    for (mode, ids) in [
+        (
+            Mode::ReadFillsMissingActor,
+            vec![RAW_READ, RAW_APPLY, RAW_CONFIRM],
+        ),
+        (
+            Mode::ReadDropsRefusedRecords,
+            vec![RAW_READ, RAW_APPLY, RAW_CONFIRM],
+        ),
+        (Mode::HidesSkippedAutomatic, vec![RAW_APPLY]),
+        (Mode::AppliesAutomatic, vec![RAW_APPLY, RAW_CONFIRM]),
+        (Mode::HidesSkipped, vec![RAW_APPLY, RAW_CONFIRM]),
+        (Mode::AdvancesPastSkipped, vec![RAW_APPLY, RAW_CONFIRM]),
+        // 3 件目は足した記録が末尾なので、後続を進める形は落ちない。
+        (Mode::ContinuesAfterSkipped, vec![RAW_APPLY]),
+        (Mode::AppliesSkippedDisable, vec![RAW_APPLY]),
+        (Mode::ConfirmTakesAnyNumber, vec![RAW_CONFIRM]),
+    ] {
+        assert_eq!(failed_ids(&raw_report(mode)), ids, "{mode:?}");
+    }
+}
+
+// 読み取りを壊す形は、追記の操作だけを使う 2 つの表では落ちない。
+#[test]
+fn audb68_broken_reads_pass_the_tables_that_only_append() {
+    for mode in [Mode::ReadFillsMissingActor, Mode::ReadDropsRefusedRecords] {
+        ledger_report(mode).assert_clean();
         application_report(mode).assert_clean();
     }
 }
