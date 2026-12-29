@@ -6,3 +6,4 @@
 - `fandhe-auth-third-party-host` の `HostFlow`（`src/plugin.rs`。公開。`ConnectionSecrets` と流れの試験の値の参照を持ち、`Debug` は固定の文字列）。TASK-718 3/10・SECR-10・SECR-29・SECR-32。試験専用の入れ物
 - `fandhe-auth-third-party-host` の `Capture`（`tests/plugin_contract.rs`。試験の非公開の入れ物。送った要求の本文を `SecretString` で持ち、`Debug` は実装しない）。TASK-718 3/10・SECR-10・SECR-29・SECR-30・SECR-32。
 - `fandhe-auth-third-party-host` の `HostSecrets`（`tests/port_contract.rs`。試験の非公開の模擬。接続ごとの秘密を `SecretString` で持ち、`Debug` は実装しない）。TASK-718 4/10・SECR-10・SECR-29・SECR-32。
+- `fandhe-auth-third-party-host` の `Row`・`Backend`（`tests/session_token_store.rs`。試験の非公開の保存先の役。合成の refresh とアクセストークンを `SecretString` で持ち、`Debug` は実装しない）。TASK-325・SECR-10・SECR-29・SECR-32。

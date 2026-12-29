@@ -24,12 +24,14 @@
 //! auth_code の M3-1〜M3-3 は `auth_code_m3`（TASK-589 7/8）。
 //! signing_key の M17-1・M17-2 は `signing_key_m17`（TASK-600 6/6）。
 //! refresh の M9-1・M10-1 は `token_m9_m10`（TASK-594 6/6）。
+//! 登録つきの系列の再利用の変異は `agent_reuse_audb55`（TASK-718 6/10。spec の変異 ID は無い）。
 //! consume_once の M7-1 のモデルは `consume_once_m7_1`（TASK-593 3/8。本命は adapter-pg の複数プロセスの試験）。
 //! 期限判定の M8-1 のモデルは `expiry_m8_1`（TASK-593 6/8。本命は adapter-pg の `expiry_boundary_pg`）。
 //! refresh の同時提示の M11-1 のモデルは `refresh_concurrent_m11_1`（TASK-595 6/8。本命は adapter-pg の `refresh_concurrent_m11_1_pg`）。
 //! pairwise の `sub`・`sid` の保存の変異は `pairwise_id_audb72`（TASK-707 7/8。spec の変異 ID は無い。本命は adapter-pg の試験）。
 //! 型の往復の M21-2 のモデルは `type_roundtrip_m21_2`（TASK-593 8/8。本命は adapter-pg の `type_roundtrip_pg`）。
 
+mod agent_reuse_audb55;
 mod audit_failure_m23_1;
 mod auth_code_m3;
 mod consume_once_m7_1;

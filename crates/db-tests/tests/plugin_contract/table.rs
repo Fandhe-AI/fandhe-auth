@@ -3,8 +3,10 @@
 
 use fandhe_auth_core::plugin_registry::ExternalAuthMethod;
 use fandhe_auth_db_tests::contract::plugin::IdpClaim;
+use fandhe_auth_db_tests::contract::plugin::common::common_cases;
 
 use crate::check::{Check, Claimed, Edit, Extra, Field, Loose, Outlet, Param, Value};
+use crate::mock::Mock;
 
 pub const CONNECTION: &str = "PLG-20/connection";
 pub const IDENTITY: &str = "PLG-15/identity";
@@ -341,6 +343,15 @@ fn id_token() -> Vec<Row> {
         rows.push(accepted(C::Duplicate(claim), CLAIMS, &duplicated));
         rows.push(accepted(C::WrongType(claim), CLAIMS, &typed));
     }
+    rows
+}
+
+/// SAML 型に当てる共通の組の行。版の行は、SAML の登録が版より先に方式で拒否されるので持たない。
+pub fn saml_rows(calls: usize) -> Vec<Row> {
+    let common: Vec<_> = common_cases::<Mock>().iter().map(|c| c.id).collect();
+    let mut rows = shared(false, calls);
+    rows.extend(subject(true));
+    rows.retain(|row| common.contains(&row.case) && row.check != Check::UnsupportedVersion);
     rows
 }
 

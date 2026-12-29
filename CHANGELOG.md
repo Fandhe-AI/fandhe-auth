@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に、追記の操作を通さずに台帳の保存先へ足された記録を適用しないことを見る表 `contract::ledger_raw_records::cases`（3 件）と入口 `suite::ledger_raw_records`・`ledger_raw_records_report`、試験専用の trait `contract::ledger_raw_records::LedgerRawAppend` を足した（`TASK-617` 7/8・`AUDB-68`・`AUDB-70`・`ORST-4`・`ORST-13`・`LIB-12`。名前は仮称で人の確認待ち）。
+  移行: 台帳の保存先を実装する組込み先は、試験の包みの型に `LedgerRawAppend`（actor と書き手の欠けもそのまま保存する）を実装し、`suite::ledger_raw_records` を候補に最後に流す。本番の型には実装しない。`suite::ledger_candidate` はこの表を流さない。
 - **破壊的変更**: `fandhe-auth-core` の `IdentityLinkStore::find_linked_principal` の実装の義務を足した。本人の状態で絞らず、停止・無効な本人でも連結があればその本人を返し、`Ok(None)` にしない（`TASK-735` 4/6・`IDLK-11`。Claude の案で人の確認待ち）。署名は変わらない。
   移行: この口を直接呼ぶ側は、停止・無効な本人を拒否する判定を先に入れてから、引き当ての条件を外す。本体の拒否は未実装（`TASK-267`）で、本体は代わりに拒否しない。削除された本人の連結の扱いは未定。
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::identity_link::unlink::unlink_cases` に、無効な本人の連結も引き当てが返し、引き当てが何も変えず、解除の結果と食い違わないことを見るケース `IDLK-11/find-inactive-principal-linked` を足して 16 件にした（`TASK-735` 4/6・`IDLK-11`・`LIB-12`。名前は仮称で人の確認待ち）。
@@ -309,6 +311,10 @@
 - `fandhe-auth-db-tests` に `contract::identity_link::boundary`（`boundary_cases`・`IdentityLinkInjection`・`IdentityLinkInterrupted`・`IdentityLinkReadBack`・`IdentityLinkRecordCounts`）を追加した（`TASK-794` 3/6・`AUDB-74`・`IDLK-7`）。
   既存の `cases` は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。
 - `fandhe-auth-client` の更新の入口に、型 `session_refresh::ReloginNeed`（`#[non_exhaustive]`）とメソッド `SessionRefreshError::relogin_need` を追加した（`TASK-325`・`OCL-56`・`AUDB-20`。名前と対応は人の確認待ち）。更新の誤りから、再ログインが要るかを種類で返す。利用者向けの文言・画面は持たない。
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::InvitationStore::list_open_invitations` は、件数の上限 `InvitationListLimit`（1〜100）と続きの位置 `InvitationListPosition` を受け、`OpenInvitationList`（100 件以下の行と続きの有無）を返す（`TASK-245`・#8212。名前と形は仮称で人の確認待ち）。並びは識別子の文字列のバイト順の昇順で、発行順にはならない。
+  移行: `position` より後の行だけを識別子の昇順で `limit` + 1 件まで読み、余分の 1 行があれば捨てて続きありにする。並びはバイト順にする（DB の照合順序に任せない）。件数で飛ばさない。`position` の行が残っていることを前提にしない。呼び出し側は `next` が無くなるまで `InvitationListPosition::after` で読み進め、発行順・期限順が要るときは読んだ後に並べる。
+- **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::invitation::revoke::revoke_cases` に、`HOST-14/list-open-invitations-pages` と `HOST-14/list-open-invitations-changes` を足して 13 件にした（`TASK-245`・#8212・`LIB-12`。ケース名は仮称で人の確認待ち）。
+  移行: 上の `list_open_invitations` の形に合わせる。件数を無視する・100 件で切って続きを返さない・位置の行を含める・件数で飛ばす・位置の行が無いと続きを返さない・件数で切ってから対象外の行を除く・続きのページで期限切れや消費済みを除かない実装は不合格になる。
 
 ### Changed
 

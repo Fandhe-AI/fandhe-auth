@@ -5,9 +5,11 @@
 //! - 1 つの候補の台帳と業務の DB は常に同じ組で使う。適用済みの番号は台帳ごとの値なので、業務の DB を候補の間で共有しない。
 //! - ケースの間にほかの書き手を入れない。
 
+use super::ledger_raw_records::LedgerRawAppend;
 use fandhe_auth_core::db_contract::{
-    LedgerApplicationStore, LedgerGaps, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord,
-    LedgerSeq, LedgerSeqMatch, NewLedgerEntry, StoreError, TombstoneLedger,
+    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerGaps, LedgerReapplyBatch,
+    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerWriterId, NewLedgerEntry,
+    StoreError, TombstoneLedger,
 };
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -55,6 +57,20 @@ impl<L: TombstoneLedger, A: Send + Sync> TombstoneLedger for LedgerPair<L, A> {
         limit: NonZeroU32,
     ) -> impl Future<Output = Result<Vec<LedgerRecord>, StoreError>> + Send {
         self.ledger.read_ledger_records_after(after, limit)
+    }
+}
+
+// 試験専用の口。台帳の側へ渡す。
+impl<L: LedgerRawAppend, A: Send + Sync> LedgerRawAppend for LedgerPair<L, A> {
+    fn append_raw_ledger_record(
+        &self,
+        change: &LedgerChange,
+        actor: Option<&LedgerActor>,
+        at_ms: i64,
+        writer: Option<LedgerWriterId>,
+    ) -> impl Future<Output = Result<LedgerSeq, StoreError>> + Send {
+        self.ledger
+            .append_raw_ledger_record(change, actor, at_ms, writer)
     }
 }
 

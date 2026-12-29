@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use fandhe_auth_core::external_assertion::{
     AssertionIssuer, AuthEvidence, EvidenceKind, ExternalIdentityKey, ExternalSubject,
 };
-use fandhe_auth_core::external_login::{PluginError, PluginId};
+use fandhe_auth_core::external_login::{ConnectionId, PluginError, PluginId};
 use fandhe_auth_core::outbound_http::{
     ConnectionOutbound, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
 };
@@ -41,7 +41,7 @@ fn kid_of(connection: &str) -> String {
 }
 const MAX_BYTES: usize = 4096;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Honest,
     /// 正常系も含めて常に失敗する。
@@ -296,6 +296,13 @@ impl Mock {
     pub fn named(mut self, id: &'static str) -> Self {
         self.id = id;
         self
+    }
+
+    /// `check` の壊れ方で `key` に覚えた値。
+    fn kept_value(&self, check: Check, key: &str) -> Option<String> {
+        let kept = self.kept.lock().expect("lock");
+        let value = kept.get(&format!("{check:?} {key}")).cloned();
+        value.filter(|_| self.skips(check))
     }
 
     /// `check` の壊れ方では、`key` ごとに最初の値を使い続ける。
@@ -659,14 +666,27 @@ impl Mock {
 
     fn outcome(&self, flow: &PluginFlow, subject: String) -> Result<PluginOutcome, PluginError> {
         let kind = match self.method {
+            ExternalAuthMethod::Saml if self.skips(Check::WrongEvidence) => EvidenceKind::Oidc,
             _ if self.skips(Check::WrongEvidence) => EvidenceKind::Saml,
             ExternalAuthMethod::OAuth => EvidenceKind::OAuth,
             ExternalAuthMethod::Saml => EvidenceKind::Saml,
             _ => EvidenceKind::Oidc,
         };
+        let own = flow.connection().connection_id();
+        let issuer = flow.issuer().to_string();
+        let id = own.as_str().to_string();
+        let id = self.keeps(Check::ConnectionByIssuer, issuer.clone(), id);
+        let id = self.keeps(Check::FirstConnection, String::new(), id);
+        let connection = if id == own.as_str() {
+            own.clone()
+        } else {
+            ConnectionId::new(id).map_err(|_| PluginError::InvalidResponse)?
+        };
+        let issuer = self.keeps(Check::FirstIssuer, String::new(), issuer);
+        let subject = self.keeps(Check::ReusesLastLogin, own.as_str().to_string(), subject);
         let identity = ExternalIdentityKey::new(
-            flow.connection().connection_id().clone(),
-            AssertionIssuer::new(flow.issuer()).map_err(|_| PluginError::InvalidResponse)?,
+            connection,
+            AssertionIssuer::new(issuer).map_err(|_| PluginError::InvalidResponse)?,
             ExternalSubject::new(subject).map_err(|_| PluginError::InvalidResponse)?,
         );
         Ok(PluginOutcome::new(identity, AuthEvidence::new(kind)))
@@ -956,6 +976,10 @@ impl Mock {
         http: &ConnectionOutbound<'_, H>,
     ) -> Result<PluginOutcome, PluginError> {
         let unverified = || self.outcome(flow, "unverified".to_string());
+        let own = flow.connection().connection_id().as_str();
+        if let Some(subject) = self.kept_value(Check::ReusesLastLogin, own) {
+            return self.outcome(flow, subject);
+        }
         let oauth = self.method == ExternalAuthMethod::OAuth;
         let id = flow.connection().connection_id().as_str().to_string();
         let fetched = self.keyed.lock().expect("lock").get(&id).copied();
@@ -1349,7 +1373,8 @@ impl PluginUnderTest for Mock {
         if self.skips(Check::ReauthUndeclaredAlways) {
             return Some(ReauthenticationParameter::new("x", "login", false));
         }
-        let always = matches!(self.shape.ask, Ask::Fixed | Ask::AlwaysOwnName);
+        let always = matches!(self.shape.ask, Ask::Fixed | Ask::AlwaysOwnName)
+            || self.skips(Check::DeclaresAlwaysOnly);
         Some(ReauthenticationParameter::new(name, value, always))
     }
 

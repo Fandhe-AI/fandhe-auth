@@ -109,3 +109,18 @@
 | `make secret-scan` | 0 件（終了コード 0） |
 | `git diff --check` | 終了コード 0 |
 | 変異の試験の実行（`cargo test`） | 未実施（検知の記録は #5236〜#5238） |
+
+## 2026-12-29 の追記（7/10。#5237）
+
+検知の出力は [`t718-detect-plugin.md`](./t718-detect-plugin.md)。上の記録は書き換えない。
+
+- `Check` の列挙子は 132 から 137 になった（足した名前は仮称で人の確認待ち）。
+
+| 組 | 変異の ID | 壊し方 | 不合格になるべきケース id | 置き場 |
+| --- | --- | --- | --- | --- |
+| 共通 | `ConnectionByIssuer`・`FirstConnection`・`FirstIssuer` | 結果の接続 ID・issuer を取り違える | `PLG-21/stateless`・`PLG-20/connection` | `T/plugin_contract/spec_mutants.rs` |
+| 共通 | `ReusesLastLogin` | 問い合わせずに前回の識別子で成立させる | `PLG-21/stateless` | 同上 |
+| OAuth | `DeclaresAlwaysOnly` | 再認証の引数をいつも付けると宣言して付けない | `PLG-39/reauthentication` | 同上 |
+
+- 「`state` を消費しない」の行の追跡先 #7788 は閉じている。公開の口は #8216 が受ける。
+- SAML 型の模擬にも共通の組の変異を当てる（版の変異は落ちない）。`WrongEvidence` は SAML 型では OIDC の根拠を返す。
