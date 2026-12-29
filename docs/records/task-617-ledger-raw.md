@@ -27,6 +27,10 @@
 
 変異の枠（`tests/mutation/`）への登録は #1554。
 
+## 変更を加えていない参照実装で流した結果
+
+2026-12-29 に HEAD `c42e23059` で `cargo test -p fandhe-auth-adapter-pg --locked --test ledger_application_pg --test ledger_contract_pg -- --ignored --test-threads=2` を手元の Docker で流し、25 件（`orst13_raw_records_change_no_state` を含む）と 1 件が通った（失敗 0）。
+
 ## 参照実装で壊して確かめたこと（コミットしていない。手元の Docker）
 
 | 一時の変更 | 落ちた試験 |
