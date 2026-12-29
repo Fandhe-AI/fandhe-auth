@@ -2,8 +2,9 @@
 
 use super::connection_check::{ConnectionConfigError, ConnectionConfigErrorKind as Kind};
 use super::connection_validate::{
-    ConnectionConfig, MethodConfig, ValidConnection, check_connection_for_test,
-    check_rows_with_config_for_test, refuse_saml, validate_connection,
+    ConnectionChangeRejected, ConnectionConfig, MethodConfig, ValidConnection,
+    check_connection_change, check_connection_for_test, check_rows_with_config_for_test,
+    refuse_saml, validate_connection,
 };
 use super::method_check::{CheckId, CheckItem, CheckStage, ContractSuite, method_check_table};
 use super::oauth_connection_check::OAuthConnectionConfig;
@@ -803,4 +804,48 @@ mod negative_tests {
         assert_unchanged(&registry);
         assert!(run(oidc("conn-ok")).is_ok() && run(oauth("conn-ok")).is_ok());
     }
+}
+
+// IDLK-1: 登録した後の `identity_namespace` の変更は拒否する（2026-12-29 の利用者の答え。#7788）。
+#[test]
+fn idlk1_namespace_cannot_change_after_registration() {
+    let renamed = |value: Option<&str>| {
+        let mut config = oauth("c");
+        if let MethodConfig::OAuth { config, .. } = &mut config.method {
+            config.identity_namespace = value.map(str::to_owned);
+        }
+        config
+    };
+    let kept = oauth("c");
+    assert_eq!(check_connection_change(&kept, &oauth("c")), Ok(()));
+    assert_eq!(check_connection_change(&oidc("c"), &oidc("c")), Ok(()));
+    // 名前のほかの項目の変更は、この検査では拒否しない。
+    let mut moved = oauth("c");
+    if let MethodConfig::OAuth { config, .. } = &mut moved.method {
+        config.client_id = Some("another-client".to_owned());
+    }
+    assert_eq!(check_connection_change(&kept, &moved), Ok(()));
+
+    let name = match &kept.method {
+        MethodConfig::OAuth { config, .. } => config.identity_namespace.clone().unwrap(),
+        _ => unreachable!("an OAuth connection"),
+    };
+    let cases = [
+        renamed(Some("another")),
+        renamed(Some(&name.to_uppercase())),
+        renamed(Some(&format!("{name} "))),
+        renamed(None),
+        oidc("c"),
+        oauth("d"),
+    ];
+    for after in &cases {
+        assert_eq!(
+            check_connection_change(&kept, after),
+            Err(ConnectionChangeRejected)
+        );
+    }
+    assert_eq!(
+        check_connection_change(&oidc("c"), &kept),
+        Err(ConnectionChangeRejected)
+    );
 }

@@ -14,7 +14,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "publication is undecided (TODO(TASK-726): #7917) and the store contract is crate-private; only tests call these"
+        reason = "crate-private until publication (TODO(TASK-726): #8216, #8217) and the store contract is crate-private; only tests call these"
     )
 )]
 

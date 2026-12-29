@@ -33,6 +33,7 @@ core の契約の doc で、足した操作が本人の有効性を条件にす�
 `find_linked_principal`・`list_external_identities` の doc に有効性の条件は無く、変えていない。
 「本人が有効」を条件にするもう 1 つの契約は、まだ足していない許可の消費（#7903）。
 2026-12-25 追記: 許可の消費は #7903 で足した（下の節）。
+2026-12-29 追記: #5479 で、`find_linked_principal` の doc に本人の状態で絞らない義務を足した（Claude の案で人の確認待ち。上の文は記録した時点のもので、書き換えない）。
 
 復旧の開始と完了（`start_recovery`・`complete_recovery`）と、この変更より前からある復旧コード単独の消費（`consume_recovery_code`）・再招待の消費（`redeem_reinvitation`）も無効な本人を拒否する。
 この条件は契約の doc には無く、spec の `LIFE-52`・`LIFE-54` による。

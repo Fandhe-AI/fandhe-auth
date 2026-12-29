@@ -81,6 +81,10 @@ pub enum Shape {
     UnlinksByKeyOnly,
     /// 連結が本人の有効を見ない（AUDB-74）。
     SkipsPrincipalCheck,
+    /// 引き当てが無効な本人の連結を隠し、連結なしと答える（IDLK-11）。
+    HidesInactivePrincipalLink,
+    /// 引き当てが、答えた後に無効な本人の連結の行を消す（IDLK-2・IDLK-11）。
+    DropsLinkAfterLookup,
     /// 連結済みの一覧（要約）にほかの本人の行を混ぜる（IDLK-18）。
     ListsOtherPrincipals,
     /// 連結済みの一覧（要約）の接続 ID の欄に外部の subject を載せる（IDLK-18）。
