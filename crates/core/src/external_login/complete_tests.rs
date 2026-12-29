@@ -207,6 +207,8 @@ pub(super) struct Env {
     /// 口の確かめを通さず `Ok` で返す秘密（接続 ID と値）。
     raw_secret: Mutex<Option<(&'static str, &'static str)>>,
     received: Mutex<Vec<SecretString>>,
+    /// Plugin が受けた認可コードと client secret。
+    received_credentials: Mutex<Vec<(SecretString, SecretString)>>,
     /// コールバックで受けた認可コードの役。
     code: SecretString,
     http: TagHttp,
@@ -248,6 +250,7 @@ impl Env {
             other_connection: Mutex::new("other-idp".to_string()),
             raw_secret: Mutex::new(None),
             received: Mutex::new(Vec::new()),
+            received_credentials: Mutex::new(Vec::new()),
             code: SecretString::new("code-".to_owned() + &(6 * 7).to_string()),
             http: TagHttp::default(),
             key_http: TagHttp::default(),
@@ -344,6 +347,13 @@ impl Env {
     /// 直前に開始した流れの `code_verifier`。
     pub(super) fn last_verifier(&self) -> Option<SecretString> {
         self.cipher.sealed_plaintexts().pop()
+    }
+
+    /// Plugin が直前に受けた認可コード・client secret・`code_verifier`。呼ばれていなければ `None`。
+    pub(super) fn take_plugin_inputs(&self) -> Option<(SecretString, SecretString, SecretString)> {
+        let verifier = self.received.lock().unwrap().pop()?;
+        let (code, secret) = self.received_credentials.lock().unwrap().pop()?;
+        Some((code, secret, verifier))
     }
 
     pub(super) fn secret_requests(&self) -> usize {
@@ -604,6 +614,10 @@ impl PluginCompletePort for Env {
             .lock()
             .unwrap()
             .push(SecretString::new(input.verifier().expose().to_string()));
+        self.received_credentials.lock().unwrap().push((
+            input.code().clone(),
+            input.secrets().client_secret().clone(),
+        ));
         if self.probe_hosts.load(Ordering::SeqCst) {
             let request = |url: &str| OutboundRequest::new(OutboundMethod::Post, url.to_owned());
             for url in [

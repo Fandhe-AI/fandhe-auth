@@ -154,28 +154,36 @@ fn plg41_2_2_state_with_another_flows_binding_is_never_accepted() {
 }
 
 // (2) 先に受理された流れの結果を、次の流れの完了に返す。OAuth 2.0 は `nonce` が無く、呼び出しの印が守る。
+// 方式ごとに分けて、片方の失敗がもう片方を隠さないようにする。
 #[test]
-fn plg41_2_2_result_of_an_earlier_flow_is_never_accepted() {
-    for method in METHODS {
-        let mut count = 0;
-        for n in 0..CASES {
-            let env = env_of(method, n);
-            env.set_subject(&format!("subject-{n}"));
-            let first = presented(&start(&env, &format!("flow-{n}-a")));
-            accepted(&env, &Call::good(&first), n);
+fn plg41_2_2_oidc_result_of_an_earlier_flow_is_never_accepted() {
+    result_of_an_earlier_flow_is_rejected(Method::Oidc);
+}
 
-            let second = presented(&start(&env, &format!("flow-{n}-b")));
-            env.set_answer(PluginAnswer::Previous);
-            rejected(&env, &Call::good(&second), R::FlowMismatch, PLUGIN, n);
+#[test]
+fn plg41_2_2_oauth_result_of_an_earlier_flow_is_never_accepted() {
+    result_of_an_earlier_flow_is_rejected(Method::OAuth);
+}
 
-            // 陽性対照: この呼び出しで作った結果なら通る。
-            env.set_answer(answer_of(method));
-            let third = presented(&start(&env, &format!("flow-{n}-c")));
-            accepted(&env, &Call::good(&third), n);
-            count += 1;
-        }
-        assert!(count >= CASES, "{method:?} {count}");
+fn result_of_an_earlier_flow_is_rejected(method: Method) {
+    let mut count = 0;
+    for n in 0..CASES {
+        let env = env_of(method, n);
+        env.set_subject(&format!("subject-{n}"));
+        let first = presented(&start(&env, &format!("flow-{n}-a")));
+        accepted(&env, &Call::good(&first), n);
+
+        let second = presented(&start(&env, &format!("flow-{n}-b")));
+        env.set_answer(PluginAnswer::Previous);
+        rejected(&env, &Call::good(&second), R::FlowMismatch, PLUGIN, n);
+
+        // 陽性対照: この呼び出しで作った結果なら通る。
+        env.set_answer(answer_of(method));
+        let third = presented(&start(&env, &format!("flow-{n}-c")));
+        accepted(&env, &Call::good(&third), n);
+        count += 1;
     }
+    assert!(count >= CASES, "{method:?} {count}");
 }
 
 // (2) 実際に始めた別の流れの `nonce` を持つ結果。`nonce` は OIDC だけ。
@@ -279,8 +287,27 @@ fn surfaces(method: Method, n: usize) -> (Vec<String>, Registry) {
             good()
         }
     };
+    let result = env.complete(&call);
+    // Plugin まで進むのは受理と Plugin の失敗だけ。走査に登録した値が、実際に渡った値と同じことを確かめる。
+    let inputs = env.take_plugin_inputs();
+    assert_eq!(inputs.is_some(), matches!(n % 5, 0 | 4), "case {n}");
+    if let Some((code, secret, verifier)) = inputs {
+        let passed = [
+            (Kind::Code, code),
+            (Kind::ClientSecret, secret),
+            (Kind::Verifier, verifier),
+        ];
+        for (kind, value) in passed {
+            // `assert_eq!` は失敗の表示に値を出すので使わない。
+            assert!(
+                value.expose() == get(&reg, kind).expose(),
+                "case {n} {kind:?}"
+            );
+        }
+    }
+
     let mut outs = Vec::new();
-    match env.complete(&call) {
+    match result {
         Ok(accepted) => {
             assert_eq!(n % 5, 0, "case {n}");
             outs.extend(dumps(&accepted));
@@ -306,10 +333,29 @@ fn plg41_2_5_results_never_show_flow_secrets() {
         }
         assert!(count >= CASES, "{method:?} {count}");
 
-        // 陽性対照: 値を出す面を 1 つ混ぜると検出する。
-        let (mut outs, reg) = surfaces(method, 0);
-        outs.extend(dumps(&get(&reg, Kind::State).expose()));
-        assert!(!scan(&outs, &reg).is_empty(), "{method:?}");
+        // 陽性対照: 登録した種類ごとに、その値を出す面を混ぜると検出する。
+        let (outs, reg) = surfaces(method, 0);
+        let kinds: Vec<Kind> = reg.iter().map(|(kind, _)| *kind).collect();
+        let mut want = vec![
+            Kind::Code,
+            Kind::ClientSecret,
+            Kind::Binding,
+            Kind::State,
+            Kind::Verifier,
+        ];
+        if method == Method::Oidc {
+            want.push(Kind::Nonce);
+        }
+        assert_eq!(kinds, want, "{method:?}");
+        for (kind, value) in &reg {
+            let mut mixed = outs.clone();
+            mixed.extend(dumps(&value.expose()));
+            let found = scan(&mixed, &reg);
+            assert!(
+                found.iter().any(|f| f.kind == Some(*kind)),
+                "{method:?} {kind:?}"
+            );
+        }
     }
 }
 
@@ -328,9 +374,13 @@ fn plg41_2_6_disabled_connection_is_never_accepted() {
         }
         assert!(count >= CASES, "{method:?} {count}");
 
+        // 陽性対照: 無効で拒否した環境を有効に戻すと、新しい流れは通る。
         let env = env_of(method, 0);
         let state = presented(&start(&env, "flow-1"));
+        env.set_status(Answer::Status(ConnectionStatus::Disabled));
+        rejected(&env, &Call::good(&state), R::ConnectionDisabled, STATUS, 0);
         env.set_status(Answer::Status(ConnectionStatus::Enabled));
+        let state = presented(&start(&env, "flow-2"));
         accepted(&env, &Call::good(&state), 0);
     }
 }
