@@ -2,6 +2,7 @@
 //!
 //! 13 種を足す。読んでから書く 2 往復、同時の解除の再判定の欠け、残る認証手段の判定の欠け、無効な接続・未確認の接続・失効した passkey・
 //! 別の本人の手段を数える、鍵だけで消す、行の削除だけ先に確定する、無効な本人への連結、無効な本人の連結を引き当てで隠す・引いた後に消す。
+//! TASK-735 で、解除だけが鍵の表記を畳む 8 種と、表記だけ違う行も一緒に消す 1 種を足す。
 //! TASK-718 6/10 で、変更の記録を別の単位で書く 2 種（連結・解除の `record-same-unit`）も足す。
 //! 重複を許す変異（鍵・（本人, 接続 ID）の一意・再連結の重なり）は `identity_link_m74`（TASK-751 7/8）が持つ。
 //! 模擬の保存は往復ごとに順を譲り、結果は毎回同じになる（AUDB-15）。
@@ -9,6 +10,7 @@
 
 use super::block_on;
 use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
+use super::identity_link_form_m74::{Form, fold, fold_all, parts};
 use super::yield_once;
 use fandhe_auth_core::db_contract::{
     ChangeKind, ExternalIdentityKey, ExternalIdentityLink, ExternalIdentityUnlink,
@@ -45,6 +47,8 @@ enum Mode {
     RejectsOnConflict,
     LinkRecordBeforeDecision,
     UnlinkRecordBeforeDecision,
+    UnlinkFolds(Form),
+    RemovesFoldedSiblings,
     /// 変異の一覧に数えない確かめ用。行を確定してから、記録を別の単位で書く。
     RecordsAfterCommit,
 }
@@ -79,13 +83,23 @@ enum Decision {
 }
 
 impl Links {
+    /// 解除する行の鍵の照合。
+    fn unlinks(&self, row: &ExternalIdentityKey, asked: &ExternalIdentityKey) -> bool {
+        match self.mode {
+            Mode::UnlinkFolds(form) => {
+                parts(row).map(|v| fold(form, &v)) == parts(asked).map(|v| fold(form, &v))
+            }
+            _ => row == asked,
+        }
+    }
+
     /// 状態を変えずに解除の結果を決める。
     fn decide(&self, g: &State, u: &ExternalIdentityUnlink) -> Decision {
         let by_key = self.mode == Mode::UnlinksByKeyOnly;
         let Some((owner, _)) = g
             .rows
             .iter()
-            .find(|(p, k)| k == u.key() && (by_key || p == u.principal()))
+            .find(|(p, k)| self.unlinks(k, u.key()) && (by_key || p == u.principal()))
         else {
             return Decision::NotLinked;
         };
@@ -121,11 +135,16 @@ impl Links {
         let Some(i) = g
             .rows
             .iter()
-            .position(|(p, k)| k == u.key() && (by_key || p == u.principal()))
+            .position(|(p, k)| self.unlinks(k, u.key()) && (by_key || p == u.principal()))
         else {
             return false;
         };
         g.rows.remove(i);
+        if self.mode == Mode::RemovesFoldedSiblings {
+            // 変異: 表記を畳むと同じになる、同じ本人の別の行も消す。
+            g.rows
+                .retain(|(p, k)| p != u.principal() || fold_all(k) != fold_all(u.key()));
+        }
         true
     }
 
@@ -482,8 +501,44 @@ const UNLINK_RECORD_FIRST: Mutant = Mutant {
     targets: &["AUDB-74/unlink-record-same-unit"],
 };
 
+const fn unlink_folding(id: &'static str) -> Mutant {
+    Mutant {
+        id,
+        shape: Shape::FoldsUnlinkKey,
+        targets: &["AUDB-74/unlink-exact-match"],
+    }
+}
+const UNLINK_FOLDS: [(Mutant, Form); 8] = [
+    (
+        unlink_folding("m74u-fold-trailing-space"),
+        Form::TrailingSpace,
+    ),
+    (
+        unlink_folding("m74u-fold-leading-space"),
+        Form::LeadingSpace,
+    ),
+    (unlink_folding("m74u-fold-composition"), Form::Composition),
+    (
+        unlink_folding("m74u-fold-precomposed-accent"),
+        Form::PrecomposedAccent,
+    ),
+    (unlink_folding("m74u-fold-fullwidth"), Form::Fullwidth),
+    (unlink_folding("m74u-fold-zero-width"), Form::ZeroWidth),
+    (unlink_folding("m74u-fold-control"), Form::Control),
+    (unlink_folding("m74u-fold-truncation"), Form::Truncation),
+];
+const REMOVES_SIBLINGS: Mutant = Mutant {
+    id: "m74u-removes-folded-siblings",
+    shape: Shape::UnlinkRemovesFoldedSiblings,
+    targets: &["AUDB-74/unlink-exact-match"],
+};
+
 fn mode_of(m: &Mutant) -> Mode {
+    if let Some((_, form)) = UNLINK_FOLDS.iter().find(|(f, _)| f.id == m.id) {
+        return Mode::UnlinkFolds(*form);
+    }
     match m.id {
+        "m74u-removes-folded-siblings" => Mode::RemovesFoldedSiblings,
         "m74u-split-unlink" => Mode::SplitUnlink,
         "m74u-skips-last-method" => Mode::SkipsLastMethod,
         "m74u-counts-inactive-connection" => Mode::CountsInactiveConnection,
@@ -720,9 +775,18 @@ fn drops_link_after_lookup_is_detected() {
 #[test]
 fn summary_records_identity_link_unlink_m74() {
     let mut summary = MutationSummary::default();
-    for m in ALL {
+    let folds = UNLINK_FOLDS.iter().map(|(m, _)| m);
+    for m in ALL.iter().copied().chain(folds).chain([&REMOVES_SIBLINGS]) {
         summary.push(m, detect(m));
     }
-    assert_eq!(summary.executed(), 15);
+    assert_eq!(summary.executed(), 24);
     assert_eq!(summary.undetected(), 0);
+}
+
+#[test]
+fn unlink_form_mutants_are_detected() {
+    let folds = UNLINK_FOLDS.iter().map(|(m, _)| m);
+    for m in folds.chain([&REMOVES_SIBLINGS]) {
+        assert_detected_only_by_target(m);
+    }
 }

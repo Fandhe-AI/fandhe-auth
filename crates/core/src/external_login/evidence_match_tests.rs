@@ -100,6 +100,16 @@ fn oidc_connection(conn: &str, plugin: &str) -> ValidConnection {
 }
 
 fn oidc_connection_with(conn: &str, plugin: &str, issuer: &str, client: &str) -> ValidConnection {
+    oidc_connection_to(conn, plugin, issuer, client, redirect_of(conn))
+}
+
+fn oidc_connection_to(
+    conn: &str,
+    plugin: &str,
+    issuer: &str,
+    client: &str,
+    redirect: String,
+) -> ValidConnection {
     let discovery = format!("{issuer}/.well-known/openid-configuration");
     let jwks = "https://keys.example/jwks";
     let token = "https://idp.example/token";
@@ -113,7 +123,7 @@ fn oidc_connection_with(conn: &str, plugin: &str, issuer: &str, client: &str) ->
             code_challenge_methods: vec!["S256".to_owned()],
             client_secret_method: Some(ClientSecretMethod::ClientSecretBasic),
             authorization_endpoint: Some("https://idp.example/authorize".to_owned()),
-            redirect_uri: Some(redirect_of(conn)),
+            redirect_uri: Some(redirect),
             allowed_scopes: vec!["openid".to_owned()],
         },
         allowlist: OutboundAllowlist::new(cid(conn), [discovery.as_str(), jwks, token]).unwrap(),
@@ -343,6 +353,32 @@ pub(super) fn oidc_setup() -> (ConnectionRegistry, PluginRegistry) {
         plugins,
     } = oidc_registered();
     (connections, plugins)
+}
+
+/// [`oidc_setup`] の接続 ID と issuer を差し替える版。接続は 1 つなので、戻り先は ID に依らない。
+pub(super) fn oidc_setup_at(conn: &str, issuer: &str) -> (ConnectionRegistry, PluginRegistry) {
+    let redirect = redirect_of(CONN);
+    let connection = oidc_connection_to(conn, PLUGIN, issuer, CLIENT, redirect);
+    (registry(connection), oidc_plugins())
+}
+
+/// [`matching_assertion_of`] の issuer（根拠の `iss` と同じ値）を差し替える版。
+pub(super) fn matching_assertion_at(
+    issuer: &'static str,
+    subject: &str,
+    nonce: &str,
+) -> ExternalAssertion {
+    let observed = Observed {
+        iss: Some(issuer),
+        ..MATCHING
+    };
+    ExternalAssertion::new(
+        &VerificationScope::new(),
+        cid(CONN),
+        AssertionIssuer::new(issuer).unwrap(),
+        ExternalSubject::new(subject).unwrap(),
+        oidc_evidence(&observed, Some(nonce)),
+    )
 }
 
 /// 他の module の試験向け: `CONN` の OAuth 2.0 の接続の登録簿と Plugin の登録簿。

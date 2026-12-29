@@ -73,6 +73,18 @@ fn plg_11_items_are_kept_without_normalization() {
     );
 }
 
+// IDLK-1: 識別の組は、3 要素とも空白・大文字・合成と分解・全角を変えない。
+#[test]
+fn idlk_1_identity_key_keeps_the_form_of_every_element() {
+    for mark in [" ", "A", "\u{e9}", "e\u{301}", "\u{ff41}"] {
+        let [c, i, s] = ["c", "i", "s"].map(|e| format!("{mark}{e}{mark}"));
+        let key = assemble(&c, &i, &s, EvidenceKind::Oidc).identity_key();
+        assert_eq!(key.connection_id().as_str().as_bytes(), c.as_bytes());
+        assert_eq!(key.issuer().as_str().as_bytes(), i.as_bytes());
+        assert_eq!(key.subject().as_str().as_bytes(), s.as_bytes());
+    }
+}
+
 #[test]
 fn plg_11_clone_and_same_inputs_are_equal() {
     for kind in ALL_KINDS {
