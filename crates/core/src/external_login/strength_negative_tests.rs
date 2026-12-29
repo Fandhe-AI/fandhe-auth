@@ -7,6 +7,7 @@
 //! 強度の判定とセッションの判定は本番では結ばれていない。`plg_17_…` は 2 つを並べて確かめるだけである。
 
 use super::ConnectionId;
+use super::evidence_match_tests::{with_matched, with_oauth_matched};
 use super::oidc_strength::{
     ClaimReading as R, ExternalStrength, MappedStrength, OidcStrengthTable, OidcStrengthTrust,
     SignedOidcClaims, decide_oidc_strength,
@@ -262,6 +263,42 @@ fn plg_13_method_swap_does_not_raise() {
     // 陽性対照: 正しい種別なら写る。
     assert_eq!(by_oidc(EvidenceKind::Oidc), mapped_strong());
     assert_eq!(by_saml(EvidenceKind::Saml), mapped_strong());
+}
+
+// PLG-43 の操作 (3): OAuth 2.0 の根拠を OIDC の強度の主張の経路へ渡しても、強度は付かない。
+// 件数は行の操作に合わせた試験の量で、要件の値ではない。種別は照合を通した結果から取る。
+#[test]
+fn plg_43_3_oauth_evidence_never_gets_an_oidc_strength() {
+    const CASES: usize = 100;
+    let values: Vec<String> = (0..CASES).map(|n| format!("x{n}")).collect();
+    let mapped: Vec<_> = values
+        .iter()
+        .map(|v| (v.as_str(), oidc::strong()))
+        .collect();
+    let trust = OidcStrengthTrust::Trusted(
+        OidcStrengthTable::new(oidc::pairs(&mapped), oidc::pairs(&mapped)).unwrap(),
+    );
+    let oauth = with_oauth_matched("subject", |m| m.assertion().evidence().kind());
+    let signed = with_matched("subject", |m| m.assertion().evidence().kind());
+    let mut count = 0;
+    for (i, value) in values.iter().enumerate() {
+        let claims = [
+            (oidc::amr(&[value.as_str()]), R::Absent),
+            (R::Absent, oidc::acr(value)),
+        ];
+        for (amr, acr) in claims {
+            let got = run_oidc(oauth, &trust, amr.clone(), acr.clone());
+            assert_eq!(got, ExternalStrength::Unknown, "case {i}");
+            // 陽性対照: 同じ表と値で、OIDC の種別なら写る。
+            assert_eq!(
+                run_oidc(signed, &trust, amr, acr),
+                mapped_strong(),
+                "case {i}"
+            );
+        }
+        count += 1;
+    }
+    assert_eq!(count, CASES);
 }
 
 #[test]

@@ -214,6 +214,16 @@ fn assertion(conn: &str, issuer: &str, evidence: AuthEvidence) -> ExternalAssert
     )
 }
 
+fn assertion_with(subject: &str, evidence: AuthEvidence) -> ExternalAssertion {
+    ExternalAssertion::new(
+        &VerificationScope::new(),
+        cid(CONN),
+        AssertionIssuer::new(ISSUER).unwrap(),
+        ExternalSubject::new(subject).unwrap(),
+        evidence,
+    )
+}
+
 /// 開始した流れの `nonce`（試験では認可の要求へ載った値の代わり）。
 fn nonce_of(out: &BeginOutcome) -> String {
     out.nonce().unwrap().expose().to_owned()
@@ -345,13 +355,19 @@ pub(super) fn oauth_setup() -> (ConnectionRegistry, PluginRegistry) {
 }
 
 /// 他の module の試験向け: 交換の印があれば照合に通る OAuth 2.0 の結果。
-pub(super) fn matching_oauth_assertion() -> ExternalAssertion {
-    assertion(CONN, ISSUER, oauth_evidence())
+pub(super) fn matching_oauth_assertion_of(subject: &str) -> ExternalAssertion {
+    let evidence = oauth_observed(Some(CLIENT), Some(subject));
+    assertion_with(subject, evidence)
 }
 
 /// 他の module の試験向け: `nonce` が合えば照合に通る OIDC の結果。
 pub(super) fn matching_assertion(nonce: &str) -> ExternalAssertion {
-    assertion(CONN, ISSUER, oidc_evidence(&MATCHING, Some(nonce)))
+    matching_assertion_of("subject", nonce)
+}
+
+/// [`matching_assertion`] の subject を指定する版。
+pub(super) fn matching_assertion_of(subject: &str, nonce: &str) -> ExternalAssertion {
+    assertion_with(subject, oidc_evidence(&MATCHING, Some(nonce)))
 }
 
 /// 本番の照合を通した印を貸す（他の module の試験の準備用）。
@@ -1124,6 +1140,38 @@ fn secr_23_auth_time_debug_has_no_value() {
     }
 }
 
+// PLG-43 の操作 (3)・PLG-13・PLG-39: OAuth 2.0 の根拠は、step-up の充足の経路で受理されない。
+// 件数は行の操作に合わせた試験の量で、要件の値ではない。
+#[test]
+fn plg43_3_oauth_evidence_never_satisfies_step_up() {
+    const CASES: i64 = 100;
+    // 合成の現在時刻。全ての `at` より後で、窓の内。
+    const NOW_MS: i64 = 1_000;
+    const WINDOW: Duration = Duration::from_secs(300);
+    let check = |kind, at| {
+        let time = Some(VerifiedAuthTime::for_test(at));
+        check_step_up_result(FlowPurpose::StepUp, kind, time, 0, NOW_MS, Some(WINDOW))
+    };
+    let oidc = with_matched("subject", |m| m.assertion().evidence().kind());
+    let mut count = 0;
+    for at in 0..CASES {
+        let subject = format!("subject-{at}");
+        let kind = with_oauth_matched(&subject, |matched| {
+            assert!(
+                VerifiedAuthTime::from_matched(matched).is_none(),
+                "case {at}"
+            );
+            matched.assertion().evidence().kind()
+        });
+        let rejected = Err(StepUpNotSatisfied::MethodWithoutSignedTime);
+        assert_eq!(check(kind, at), rejected, "case {at}");
+        // 陽性対照: 同じ時刻と窓で、OIDC の種別なら満たす。
+        assert!(check(oidc, at).is_ok(), "case {at}");
+        count += 1;
+    }
+    assert_eq!(count, CASES);
+}
+
 mod negative_tests {
     //! 根拠の照合の負の試験（`PLG-43` の操作 (1)〜(5)）。印が出る入力が 0 件であることを、分類の完全一致で見る。
     //! `CASES` は spec の操作の件数に合わせた試験の量で、要件の値ではない。値は合成で、合格は〔モック〕の範囲（`ACPT-7`）。
@@ -1434,7 +1482,7 @@ mod negative_tests {
                         (Oidc, Sent::Declared(EvidenceKind::Oidc)) => R::EvidenceMissing,
                         _ => R::MethodConfused,
                     };
-                    for n in 0..6 {
+                    for n in 0..CASES {
                         let subject = format!("subject-{n}");
                         let evidence = evidence_of(sent, &nonce, &subject);
                         let got = judge(&rig, &out, &registered, &assertion_of(&subject, evidence));
@@ -1446,7 +1494,7 @@ mod negative_tests {
             }
         }
         assert_eq!(combos, 20);
-        assert!(count >= CASES, "{count}");
+        assert_eq!(count, combos * CASES);
         assert_matching_passes();
     }
 
