@@ -11,6 +11,10 @@
 
 - **破壊的変更**: `fandhe-auth-db-tests` に、追記の操作を通さずに台帳の保存先へ足された記録を適用しないことを見る表 `contract::ledger_raw_records::cases`（3 件）と入口 `suite::ledger_raw_records`・`ledger_raw_records_report`、試験専用の trait `contract::ledger_raw_records::LedgerRawAppend` を足した（`TASK-617` 7/8・`AUDB-68`・`AUDB-70`・`ORST-4`・`ORST-13`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 台帳の保存先を実装する組込み先は、試験の包みの型に `LedgerRawAppend`（actor と書き手の欠けもそのまま保存する）を実装し、`suite::ledger_raw_records` を候補に最後に流す。本番の型には実装しない。`suite::ledger_candidate` はこの表を流さない。
+- **破壊的変更**: `fandhe-auth-core` の `IdentityLinkStore::find_linked_principal` の実装の義務を足した。本人の状態で絞らず、停止・無効な本人でも連結があればその本人を返し、`Ok(None)` にしない（`TASK-735` 4/6・`IDLK-11`。Claude の案で人の確認待ち）。署名は変わらない。
+  移行: この口を直接呼ぶ側は、停止・無効な本人を拒否する判定を先に入れてから、引き当ての条件を外す。本体の拒否は未実装（`TASK-267`）で、本体は代わりに拒否しない。削除された本人の連結の扱いは未定。
+- **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::identity_link::unlink::unlink_cases` に、無効な本人の連結も引き当てが返し、引き当てが何も変えず、解除の結果と食い違わないことを見るケース `IDLK-11/find-inactive-principal-linked` を足して 16 件にした（`TASK-735` 4/6・`IDLK-11`・`LIB-12`。名前は仮称で人の確認待ち）。
+  移行: 上の義務を満たす。
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::ledger_application::cases` に、再適用を 2 回続けて出すケース `AUDB-68/reapply-twice-changes-nothing` と、同時に出すケース `AUDB-68/concurrent-reapply-once` を足して 21 件にした（`TASK-617` 6/8・`AUDB-68`・`ORST-5`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 適用したかの判定と、効果・番号の書き込みを 1 つのトランザクションで行う。適用済みの番号は大きくなるときだけ進め、適用済みの記録を渡されても、二重に適用せず、より大きい番号で決まった状態を戻さない。
 - **破壊的変更**: `fandhe-auth-db-tests` に、`client` の保存の口 `SessionTokenStore`・`SessionLock` の契約ケースを流す入口 `suite::session_token_store`・`session_token_store_report`（26 件）と、割り込みの総当たりを流す模擬専用の `suite::session_token_store_interleaved`・`session_token_store_interleaved_report`（3 件）、環境の trait `contract::session_token_store::SessionTokenStoreEnvironment` と型を足した（`TASK-325`・`OCL-56`・`AUDB-20`・`LIB-11`・`LIB-12`）。`fandhe-auth-db-tests` は `fandhe-auth-client` に依存する（通常の依存）。合格は確定の根拠にしない。ケースは refresh とアクセストークンの両方の欄を見る（保持中の保存と同時の保存を含む）。失効した記録の値を変えられるのは失効の操作と再ログインだけとして照らす。名前は仮称で人の確認待ち。

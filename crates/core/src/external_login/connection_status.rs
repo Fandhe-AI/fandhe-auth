@@ -15,7 +15,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "called by `start` and `complete`, which have no production caller until #7788"
+        reason = "called by `start` and `complete`, which have no production caller until #8217"
     )
 )]
 

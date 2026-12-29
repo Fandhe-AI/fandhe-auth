@@ -3,18 +3,18 @@
 //! 役割: Plugin の観測値（`VerifiedEvidence`）を、検査表の本体の実行時の行に沿って接続の値と照らす。
 //! 契約:
 //! - 結び付けの印と、接続が有効だと確かめた印（[`ConnectionActiveVerified`]）の両方を、同じ流れのものに限って受ける（`PLG-40`）。
-//! - OAuth 2.0 は流れごとに変わる値が根拠に無いので、同じ流れのコード交換の印（[`CodeExchangeAccepted`]）も求める。
-//!   OIDC は `nonce` が流れを照らすので求めないが、渡すなら同じ流れのものに限る。
+//! - コード交換の印（[`CodeExchangeAccepted`]）も、OIDC・OAuth 2.0 とも同じ流れのものを求める。OAuth 2.0 は流れごとに
+//!   変わる値が根拠に無く、OIDC は `nonce` の照合に加えて求める。
 //! - 空白だけの subject は欠落として拒む。
 //! - 外部 Identity の鍵の issuer も照らす。OAuth 2.0 は `assertion.issuer()` を接続の `identity_namespace` と完全一致で照らす。
 //! - 期待値は、流れが固定した接続 ID で [`ConnectionRegistry`] から引いた接続（`PLG-42`）だけから取る。
 //!   接続・期待値・行の一覧・検査を省く旗を引数に置かない（`DPOL-30`）。
 //! - [`EvidenceMatched`] を作るのは照合の成功だけで、複製できない。
 //! - 比較はバイト単位の完全一致（`PLG-9`）。欠けた値同士を一致にしない。照合の無い行は拒否する。
-//! - 限界: 開始と別の登録簿を渡すことは、ここでも完了の入口でも防げない（呼び出し元の責務。#7788）。
+//! - 限界: 開始と別の登録簿を渡すことは、ここでも完了の入口でも防げない（呼び出し元の責務。#8217）。
 //!   同じプロセスの Plugin が偽の観測値を作ることも防げない（`PLG-22`）。
-//!   交換の印と Plugin が返した結果は結び付いていない。Plugin が並行の処理やキャッシュの中で別の流れの結果を
-//!   返す場合は見分けられない（完了の口を公開するときに扱う。#7788）。
+//!   交換の印と結果は、呼び出しの印（`CallMark`）で同じ 1 回の呼び出しのものに限る。Plugin が 1 回の呼び出しの中で
+//!   外部から受けた別の流れの値を載せる場合は見分けられない。
 //!
 //! I/O・時刻・乱数・ログは持たない（`DPOL-1`）。SAML の照合は無く、その根拠は通らない（`D-2026-12-19-12`）。
 //! 状態: 名前は仮称で〔提案〕、人の確認待ち。この module があることは `PLG-43` を満たしたことを意味しない（`ACPT-7`）。
@@ -23,7 +23,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "called by `start` and `complete`, which have no production caller until #7788"
+        reason = "called by `start` and `complete`, which have no production caller until #8217"
     )
 )]
 
@@ -72,14 +72,14 @@ impl fmt::Debug for EvidenceMatched<'_, '_> {
 ///
 /// - 前提: `connections` は開始と同じ登録簿。接続は流れが固定した ID だけで引く。
 ///   `active` は `bound` と同じ流れの印（`nonce` の照合に `bound` が要るので、両方を受ける）。違えば `FlowMismatch`。
-///   `exchanged` も同じ流れに限る。OAuth 2.0 で無ければ `EvidenceMissing`。
+///   `exchanged` は OIDC・OAuth 2.0 とも必須で、同じ流れで、`assertion` を返したのと同じ呼び出しのものに限る。
 /// - 戻り値: 接続・記述子の方式・根拠の種別と、方式の検査表の行が全て合い、外部 Identity の鍵の issuer も
 ///   照らせたときだけ印。
 /// - エラー: 最初の失敗の分類だけ。どの項目が違ったかと値は運ばない。
 pub(crate) fn verify_evidence<'a, 'e>(
     bound: &BrowserBindingVerified<'a>,
     active: &ConnectionActiveVerified<'a>,
-    exchanged: Option<&CodeExchangeAccepted<'a>>,
+    exchanged: &CodeExchangeAccepted<'a>,
     nonce_port: &dyn NonceDigestPort,
     connections: &ConnectionRegistry,
     plugins: &PluginRegistry,
@@ -91,8 +91,10 @@ pub(crate) fn verify_evidence<'a, 'e>(
     if !core::ptr::eq(active.flow_state(), state) {
         return reject(Reason::FlowMismatch);
     }
-    // 別の流れの交換の結果も流用させない。
-    if exchanged.is_some_and(|e| !core::ptr::eq(e.flow_state(), state)) {
+    // 別の流れの交換の結果も、別の呼び出しの結果と組にした印も流用させない。
+    if !core::ptr::eq(exchanged.flow_state(), state)
+        || !exchanged.call_mark().same(assertion.call_mark())
+    {
         return reject(Reason::FlowMismatch);
     }
     let connection = registered_connection(state, connections, plugins)?;
@@ -101,9 +103,6 @@ pub(crate) fn verify_evidence<'a, 'e>(
         return reject(Reason::ConnectionMismatch);
     }
     let pair = pair(bound, connection.method_config(), assertion)?;
-    if matches!(pair, Pair::OAuth { .. }) && exchanged.is_none() {
-        return reject(Reason::EvidenceMissing);
-    }
     // 鍵の一部になる subject。型は空文字だけを拒むので、空白だけはここで拒む。
     if assertion.subject().as_str().trim().is_empty() {
         return reject(Reason::EvidenceMissing);
@@ -259,8 +258,8 @@ pub(super) const fn row_owner(id: CheckId) -> RowOwner {
         | I::SecretRedaction
         | I::DisabledConnectionRejection
         | I::UniformOutwardRejection
-        // `pkce_exchange`（復号は完了の入口が流す。交換は #7788）、`oidc_strength`（#8018）、`reauth_check`（#7171）。
-        // OAuth 2.0 は `verify_evidence` が同じ流れの交換の印を求める。
+        // `pkce_exchange`（復号は完了の入口が流す。交換は Plugin が行い、完了の入口が成功の応答を確かめる）、
+        // `oidc_strength`（#8018）、`reauth_check`（#7171）。`verify_evidence` は同じ流れの交換の印を求める。
         | I::PkceS256
         | I::UnsignedStrengthRejection
         | I::StepUpSatisfaction => RowOwner::OtherStage,

@@ -16,19 +16,21 @@
 //!
 //! 限界:
 //! - 口の記述子は Plugin の申告で、渡された口の実体が固定した `plugin_id` の Plugin であることは確かめられない。
-//! - 口が返らない・遅いときの打ち切りは持たない。口の呼び出しは同期で、止まると呼び出した実行スレッドも塞ぐ（#7788）。
-//! - `scope` は照合しない（#7788）。
-//! - 接続の状態は呼んだ時点で 1 回だけ読む。秘密の取得を待つ間に無効にした接続でも、保存と送り出しまで進みうる。
+//! - 口が返らない・遅いときの打ち切りは持たない。呼び出し側が future を捨てれば待ちは終わるが、制御を返さずに
+//!   実行スレッドを塞ぐ実装は打ち切れない（#8216）。
+//! - `scope` は照合しない（#8216）。
+//! - 接続の状態は呼んだ時点で 1 回だけ読む。秘密の取得と Plugin の応答を待つ間に無効にした接続でも、保存と
+//!   送り出しまで進みうる。
 //!   止めるのは完了の側である（`PLG-40`）。
 //!
-//! 境界: I/O は渡された口だけで行い、時刻・再試行・ログを持たない（`DPOL-1`）。`pub(crate)`。期限の上限は決まって検査に入ったが（#7894）、公開するかは決まっていない（TODO(TASK-726): 公開する形の案は #7917）。
+//! 境界: I/O は渡された口だけで行い、時刻・再試行・ログを持たない（`DPOL-1`）。`pub(crate)`。期限の上限は決まって検査に入ったが（#7894）、公開の形は 2026-12-29 に答えが出た。公開は #8216 が受ける（TODO(TASK-726): #8216）。
 //! 名前・形は仮称で人の確認待ち。この module があることは `HOST-5`・`PLG-6` を満たしたことを意味しない（`ACPT-7`）。
 
 #![cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "crate-private while publication is undecided (TODO(TASK-726): #7917); only tests call this"
+        reason = "crate-private until publication (TODO(TASK-726): #8216); only tests call this"
     )
 )]
 
@@ -90,7 +92,7 @@ impl<'a> BeginInput<'a> {
     }
 }
 
-/// Plugin の開始を呼ぶ口（仮称）。Plugin の trait ができたら置き換える（#7788）。
+/// Plugin の開始を呼ぶ口（仮称）。Plugin の trait の公開は #8216。
 ///
 /// - 戻り値: 認可要求の URL。本体が照合し、合わなければ開始を拒否する。失敗は [`PluginError`] で返す。
 /// - `state`・`nonce` と URL はログ・誤りに出さない（`SECR-11`・`D-2026-12-24-7` の (3)(d)）。
@@ -99,7 +101,10 @@ pub(crate) trait PluginBeginPort: Sync {
     /// 通信せず、同じ値を返す。
     fn descriptor(&self) -> &PluginDescriptor;
 
-    fn authorization_url(&self, input: &BeginInput<'_>) -> Result<SecretString, PluginError>;
+    fn begin(
+        &self,
+        input: &BeginInput<'_>,
+    ) -> impl Future<Output = Result<SecretString, PluginError>> + Send;
 }
 
 /// 開始の全体が使う口の束ね。
@@ -167,7 +172,7 @@ where
     async move {
         let (outcome, connection) = begun?;
         let verified = require_secrets_for_begin(&outcome, secrets).await?;
-        let authorization_url = verified_authorization_url(connection, &outcome, plugin)?;
+        let authorization_url = verified_authorization_url(connection, &outcome, plugin).await?;
         store_flow_state(&verified, keys, store).await?;
         Ok(StartedExternalLogin {
             outcome,
@@ -203,7 +208,7 @@ fn usable_connection<'c>(
 }
 
 /// Plugin に URL を作らせ、照合を通ったものだけを返す。
-fn verified_authorization_url(
+async fn verified_authorization_url(
     connection: &ValidConnection,
     outcome: &BeginOutcome,
     plugin: &impl PluginBeginPort,
@@ -218,7 +223,8 @@ fn verified_authorization_url(
         code_challenge: outcome.code_challenge(),
     };
     let url = plugin
-        .authorization_url(&input)
+        .begin(&input)
+        .await
         .map_err(|_| rejected(BeginRejectReason::PluginRejected))?;
     check_authorization_url(&url, &expected)
         .map_err(|_| rejected(BeginRejectReason::AuthorizationUrlRejected))

@@ -93,6 +93,62 @@ impl ValidConnection {
     pub(crate) fn method_config(&self) -> &MethodConfig {
         &self.config.method
     }
+
+    /// 登録の検査に使った `token_endpoint`。SAML は持たない。
+    pub(super) fn token_endpoint(&self) -> Option<&str> {
+        match &self.config.method {
+            MethodConfig::Oidc { config, .. } => config.token_endpoint.as_deref(),
+            MethodConfig::OAuth { config, .. } => config.token_endpoint.as_deref(),
+            MethodConfig::Saml(_) => None,
+        }
+    }
+
+    /// 登録の検査に使った許可リスト。SAML は持たない。
+    pub(super) fn allowlist(&self) -> Option<&OutboundAllowlist> {
+        match &self.config.method {
+            MethodConfig::Oidc { allowlist, .. } | MethodConfig::OAuth { allowlist, .. } => {
+                Some(allowlist)
+            }
+            MethodConfig::Saml(_) => None,
+        }
+    }
+}
+
+/// 同じ接続の設定を変えることを拒否した。値は持たない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ConnectionChangeRejected;
+
+/// 登録した接続の設定を変える前に呼ぶ。`identity_namespace` は登録の後に変えられない（`IDLK-1`。2026-12-29 の利用者の
+/// 答え。#7788）。名前は仮称で Claude の案。
+///
+/// - 拒否する: 名前の値の違い（バイトの完全一致）、名前の有無の違い（OIDC と OAuth 2.0 の間の方式の変更）、
+///   接続 ID の違う 2 つを渡すこと（別の接続は新しい登録として検査する）。後の 2 つは Claude の案。
+/// - 限界: 本体は変更前の設定を持たない。組込み先がこれを呼ばなければ変更は見つからない。ほかの項目の検査は
+///   しない（変更後の設定は [`validate_connection`] にも通す）。名前を変えずに `token_endpoint`・
+///   `userinfo_endpoint` などを別の提供元へ変えても通り、別の提供元の同じ識別子が元の利用者に当たりうる。
+///   提供元を変えるときは新しい接続にする。変更前の設定は未検査の型で受けるので、呼ぶ側が実際と違う値を渡しても
+///   分からない（`&ValidConnection` で受ける形は #8201 で検討する）。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until registration is published (#8201)"
+    )
+)]
+pub(crate) fn check_connection_change(
+    before: &ConnectionConfig,
+    after: &ConnectionConfig,
+) -> Result<(), ConnectionChangeRejected> {
+    fn namespace(config: &ConnectionConfig) -> Option<&str> {
+        match &config.method {
+            MethodConfig::OAuth { config, .. } => config.identity_namespace.as_deref(),
+            MethodConfig::Oidc { .. } | MethodConfig::Saml(_) => None,
+        }
+    }
+    if before.connection_id != after.connection_id || namespace(before) != namespace(after) {
+        return Err(ConnectionChangeRejected);
+    }
+    Ok(())
 }
 
 impl fmt::Debug for ValidConnection {

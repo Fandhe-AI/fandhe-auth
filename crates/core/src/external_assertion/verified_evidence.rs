@@ -12,12 +12,12 @@
 //! 状態: 名前・置き場は仮称で〔提案〕。照合済みの印と型を分けるのは spec の文を両立させる読みで、人の確認待ち。
 //! この型があることは `PLG-43` を満たしたことを意味しない（`ACPT-7`）。
 
-// 作る側の Plugin の trait がまだ無い（#7788）。照合は OIDC と OAuth 2.0 で、SAML は無い。
+// 作る側の Plugin の trait は公開していない（#8216）。照合は OIDC と OAuth 2.0 で、SAML は無い。
 #![cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "no Plugin entry yet (#7788); only tests build these"
+        reason = "no published Plugin entry yet (#8216); only tests build these"
     )
 )]
 

@@ -90,6 +90,8 @@ Plugin が返す `ExternalAssertion`（`crates/core/src/external_assertion.rs`�
 | 無効・停止中の本人が引き当たったときの扱い。`IDLK-11` は無効な本人の外部ログインの成功を 0 件とするが、`find_linked_principal` の doc に記述が無い。本人なしに畳まず拒否する案 | #5478 の着手前 |
 | 本人なしを利用者にどう見せるか（`PLG-32` は誤りの側の規則） | 画面は組込み先。本体の契約に要るかは利用者 |
 
+2026-12-29 追記（上の表は記録した時点のもので、書き換えない）: #5479 で、`find_linked_principal` の doc に本人の状態で絞らない義務を足した（下の節。Claude の案で人の確認待ち）。
+
 公開の範囲の注: `make pid-exits`（`docs/rules/makefile/pid-exits-contract.md`）は、`PrincipalId` を欄に持つ型を、欄が非公開でも
 本人 ID を含む型に数え、`db_contract` の境界の外の公開の戻り値・欄を違反にする。候補は次の 3 つ。
 
@@ -222,3 +224,62 @@ Plugin が返す `ExternalAssertion`（`crates/core/src/external_assertion.rs`�
 | 結果が本人なしを示す | `plg19_unlinked_identity_yields_no_linked_user_and_writes_nothing` | 未記入 |
 | `PLG-19` に沿う | 上の表の試験 | 未記入 |
 | 完了の入口を通っていない値から引き当てを呼べない（`PLG-40`） | `find_user` は module 内限定で `&EvidenceMatched` が要る。`plg40_rejected_completion_never_looks_up`・`plg40_lookup_has_one_production_call_site` | 未記入 |
+
+## 4/6 判定の分離の契約テスト（#5479）
+
+3 章の規則 1・3 の試験の記録。名前・置き場はすべて仮称で〔提案〕、判定は人が行う（`ACPT-7`・`CG-2`）。
+この節があることは `PLG-18`・`IDLK-11` を満たしたことを意味しない。
+
+### 置いたもの
+
+- `crates/core/src/external_login/permission_split_contract_tests.rs`（試験専用）。`complete_linked_login` を流した結果から、
+  保護された操作の代替を `authorize_admin_action` を通して試みる。本番コードと公開 API は足していない。
+- ここでの「メモリ実装」は、この試験の連結の行（`MemoryLinks`）・完了の試験の保存先と口・`FakeHostAuthorizer` を指す。
+- `find_linked_principal` の doc に、本人の状態で絞らない義務を足した（Claude の案で人の確認待ち）。
+- `unlink_cases` にケース `IDLK-11/find-inactive-principal-linked`、変異 `m74u-hides-inactive-principal`・`m74u-drops-link-after-lookup` を足した。
+
+### 試験と検出力の確認
+
+| 試験 | 固定すること |
+| --- | --- |
+| `plg_18_protected_operation_needs_host_authorization` | `Allow` のときだけ実行。拒否・誤り・応答なし・本人なし・ログインの失敗は実行 0 回。前の許可を覚えない。本番と独立の参照が違反 0 |
+| `plg_18_mutants_deriving_permission_from_login_are_detected` | 変異 11 種（成功から許可を導く形、結果が無くても実行する、何もしない、別の対象・操作で問う等）が、決まった違反を出す |
+| `plg_18_login_sources_name_no_permission_or_affiliation` | 完了の側の本番部に、許可の型と所属・権限の名前が無い（陽性対照つき） |
+| `IDLK-11/find-inactive-principal-linked` | 2 つの接続を持つ無効な本人を 2 回引き、どちらも返し、引く前後で一覧と記録の件数が変わらない（無効な本人の一覧の中身は定めない）。解除の結果と引き当てが食い違わない。変異は「隠す」「引いた後に消す」の 2 種 |
+
+### 流した確かめ
+
+2026-12-29 に、この節の直しを入れたコミットの Rust のソースで流した（`CARGO_BUILD_JOBS=3`）。後でソースを変えたら流し直す。
+`fandhe-auth-minimal-host` も同じ解除の表を流す。行の 2 と 3 は、行の 1 の実行に含まれるものを個別に流した前の版の件数。CI の結果と人のレビューの代わりにならない。
+
+| コマンド | 終了コード | 件数 |
+| --- | --- | --- |
+| `cargo test --locked --no-fail-fast -p fandhe-auth-core -p fandhe-auth-db-tests -p fandhe-auth-minimal-host` | 0 | 合格 5912・不合格 0・`ignored` 6 |
+| `cargo test --locked -p fandhe-auth-db-tests --test identity_link_memory --test mutation` | 0 | 60 件と 214 件が合格（解除の表は 16 件） |
+| `cargo test --locked -p fandhe-auth-core --lib plg_18` | 0 | 8 件が合格 |
+| `cargo clippy --locked -p fandhe-auth-core -p fandhe-auth-db-tests -p fandhe-auth-minimal-host --all-targets -- -D warnings` | 0 | 警告 0 |
+| `cargo fmt --all --check` | 0 | 差分 0 |
+| `make check`・`make secret-scan` | 0 | 検出 0 件 |
+
+検出力の確かめ（確かめた後に変更を戻し、`git diff` に残っていないことを見た）。
+
+- `linked_login.rs` に欄 `tenant_id` を持つ型を足すと、`cargo test --locked -p fandhe-auth-core --lib plg_18_login_sources` が終了コード 101（違反は `external_login/linked_login.rs` の `tenant_id` 1 件）。
+- 参照実装 `tests/identity_link_memory/store.rs` の引き当てで無効な本人を除くと、`cargo test --locked -p fandhe-auth-db-tests --test identity_link_memory` が終了コード 101（合格 58・不合格 2。落ちたケースは `IDLK-11/find-inactive-principal-linked`）。
+
+### 残り（限界）
+
+- 判定の分離の契約テストは core の crate 内だけで、組込み先は流せない（型が未公開。公開の範囲は利用者の未決）。
+- 試験の口が表すのは「無効」だけで、「停止」を分けて置けない（core に本人の状態の型が無い）。
+- `IDLK-11` の「無効な本人の外部ログインは成功しない」は満たしていない（`TASK-266`・`TASK-267`）。
+- 走査は字句の照合で、別名・マクロ・一覧に無い語・複合語の一部は見ない。
+- 削除された本人の連結の扱いは未定（決める人は利用者）。試験は削除の状態を置かない。
+- 無効な本人の解除が成り立つかは定めない。引き当てのケースは、解除の結果（成立か拒否）と引き当てが食い違わないことだけを見る。
+- 負の試験の網羅は 5/6（#5480）、使い方の文書は 6/6（#5481）。
+
+### 受け入れ条件との対応
+
+| 条件（#5479） | 該当 | 人の判定 |
+| --- | --- | --- |
+| 判定の分離の契約テストがある | 上の表の core の 3 件 | 未記入 |
+| メモリ実装で通る | 上の「流した確かめ」 | 未記入 |
+| 許可を成功から導く変異を検知する | `plg_18_mutants_deriving_permission_from_login_are_detected` | 未記入 |
