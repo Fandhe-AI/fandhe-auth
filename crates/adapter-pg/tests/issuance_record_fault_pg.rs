@@ -6,6 +6,7 @@
 
 mod common;
 
+use common::client;
 use common::issuance_same_tx::{
     auth_code_records_without_issue, auth_code_same_tx_triples, auth_code_unrecorded_issues,
     refresh_rows_and_issuance_records, refresh_tip_count, refresh_tip_same_tx_records,
@@ -25,12 +26,6 @@ use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-
-/// 試験の系列の発行先。
-fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
-    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
-        .expect("client id")
-}
 
 /// 注入点ごとの試行回数。
 const TRIALS: u32 = 50;
@@ -336,7 +331,7 @@ async fn exchange_record_write_failure_cancels_issuance() {
     // 陰性対照: 記録を伴わない別のトランザクションで発行物だけを足すと、数えに出る。
     let (bare, _) = issue_code(&pool, n + 1).await;
     sqlx::query(concat!(
-        "WITH l AS (INSERT INTO refresh_lineages (client_id) VALUES (convert_to('pg-test-client', 'UTF8')) RETURNING lineage_id) ",
+        "WITH l AS (INSERT INTO refresh_lineages (client_id) VALUES ($5) RETURNING lineage_id) ",
         "INSERT INTO auth_code_issued_tokens (code_sha256, refresh_sha256, access_jti, ",
         "refresh_expires_at_ms, access_expires_at_ms, lineage_id) ",
         "SELECT $1, $2, $3, $4, $4, l.lineage_id FROM l",
@@ -345,6 +340,7 @@ async fn exchange_record_write_failure_cancels_issuance() {
     .bind(sha256(&rand_secret()))
     .bind(id_bytes(24, 0xC5, 0))
     .bind(EXPIRES_MS)
+    .bind(common::CLIENT_ID)
     .execute(&pool)
     .await
     .expect("bare insert");

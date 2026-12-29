@@ -81,6 +81,10 @@ pub enum Shape {
     UnlinksByKeyOnly,
     /// 連結が本人の有効を見ない（AUDB-74）。
     SkipsPrincipalCheck,
+    /// 引き当てが無効な本人の連結を隠し、連結なしと答える（IDLK-11）。
+    HidesInactivePrincipalLink,
+    /// 引き当てが、答えた後に無効な本人の連結の行を消す（IDLK-2・IDLK-11）。
+    DropsLinkAfterLookup,
     /// 連結済みの一覧（要約）にほかの本人の行を混ぜる（IDLK-18）。
     ListsOtherPrincipals,
     /// 連結済みの一覧（要約）の接続 ID の欄に外部の subject を載せる（IDLK-18）。
@@ -103,6 +107,18 @@ pub enum Shape {
     ReturnsOwnCandidate,
     /// 保存済みの組の値を呼び出し元の候補で上書きする（AUDB-72）。
     OverwritesFirstValue,
+    /// 再利用の検知で、持ち主の登録を失効させない（AUDB-55）。
+    SkipsRegistrationRevocation,
+    /// 再利用の検知で、同じ登録の別の系列を失効させない（AUDB-55）。
+    SkipsSiblingLineages,
+    /// 失効済みの再提示で、通知を重ねて書く（AUDB-55）。
+    RepeatsNotice,
+    /// 持ち主の無い系列の再利用で、ほかの登録まで失効させる（AUDB-55）。
+    RevokesOtherRegistrations,
+    /// 系列が失効済みなら、登録を見ずに返す（AUDB-55）。
+    SkipsRegistrationWhenLineageRevoked,
+    /// 変更の記録を、操作の成否を決める前に別の単位で確定する（AUDB-74）。
+    RecordsOutsideUnit,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。
@@ -179,6 +195,14 @@ pub async fn run_mutant<B, M>(
     assess(&base, &mutated, mutant.0.targets)
 }
 
+/// 検知の結果を 1 行で出す（`--nocapture` で読む）。出すのは変異の ID・形・ケース id だけ（SECR-23〜27）。
+pub fn report_line(mutant: &Mutant, detection: &Detection) {
+    println!(
+        "mutant={} shape={:?} result={detection:?}",
+        mutant.id, mutant.shape
+    );
+}
+
 /// 変異ごとの結果の一覧。流した件数と未検知の件数を別々に返し、0 件は実測なしとして読む。
 #[derive(Debug, Default)]
 pub struct MutationSummary {
@@ -187,6 +211,7 @@ pub struct MutationSummary {
 
 impl MutationSummary {
     pub fn push(&mut self, mutant: &Mutant, detection: Detection) {
+        report_line(mutant, &detection);
         self.results.push((mutant.id, mutant.shape, detection));
     }
 

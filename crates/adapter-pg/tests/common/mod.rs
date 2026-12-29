@@ -43,8 +43,17 @@ pub mod storage_dump_session;
 pub mod transfer_source;
 pub mod two_instances;
 
+use fandhe_auth_core::db_contract::AuthCodeClientId;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
+
+/// 試験の系列の発行先の ID。
+pub const CLIENT_ID: &[u8] = b"pg-test-client";
+
+/// 試験の系列の発行先。
+pub fn client() -> AuthCodeClientId {
+    AuthCodeClientId::new(CLIENT_ID.to_vec()).expect("client id")
+}
 
 /// 試験用のランダムな秘密値（固定の値を試験に書かない。SECR-23）。
 pub fn rand_secret() -> String {

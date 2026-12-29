@@ -12,9 +12,9 @@
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AuthCodeClientId, ChangeKind, NewRefresh, PresentedRefresh, Recorded, RefreshJti,
-    RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, Rejection, StoreError,
-    TokenStore,
+    AuthCodeClientId, AuthCodeGrantId, ChangeKind, NewRefresh, PresentedRefresh, Recorded,
+    RefreshJti, RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, Rejection,
+    StoreError, TokenStore,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
@@ -52,6 +52,13 @@ fn client_of(bytes: &[u8]) -> Result<AuthCodeClientId, String> {
 /// [`CLIENT`] の ID。
 pub(crate) fn client() -> Result<AuthCodeClientId, String> {
     client_of(CLIENT)
+}
+
+/// [`test_grant`](crate::contract::auth_code::test_grant) の番号 `client` のコードに結び付くクライアント。
+fn grant_client(client: u8) -> Result<AuthCodeClientId, String> {
+    let id = AuthCodeGrantId::new(vec![client; 16]).ok_or("grant id")?;
+    let grant = crate::contract::auth_code::test_grant(id, client).ok_or("grant")?;
+    Ok(grant.client().clone())
 }
 
 /// 失敗を注入する位置（仮称・人の確認待ち）。位置は文の番号でなく契約の意味で決める。

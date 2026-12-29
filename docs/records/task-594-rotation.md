@@ -113,7 +113,7 @@
 
 - 契約: 系列は作成の時に発行先のクライアントを持ち、後から変えない。認可コードの交換では保存したコードのクライアントになる。回転と系列の失効は、認証したクライアントが発行先のときだけ成立する。
 - 発行先でないクライアントの提示は、再利用の判定より先に、保存されていない値と同じ拒否にして何も変えない。
-- 契約テスト: `token::client_binding` の 2 表と `token::exchange_lineage::client_binding_exchange_cases`。偽の実装の陰性対照は `token_fake.rs` と `session_renewal_tokens_fake.rs`。
+- 契約テスト: `token::client_binding` の 2 表と `token::exchange_lineage::client_binding_exchange_cases`。偽の実装の陰性対照は `token_fake.rs`・`session_renewal_tokens_fake.rs`・`mutation/agent_reuse_audb55.rs`（登録が持ち主の系列の表。回転と失効の照合をそれぞれ外す）。
 - 人の確認待ち（仮置き。Claude の案で、決定ではない）:
   - 消費済みの値を発行先でないクライアントが出しても再利用として扱わないので、この経路では盗まれた値の利用を検知しない（`AUDB-18` との関係）。
   - `OPRV-53`・`OPRV-67` は `/revoke` で別のクライアントの token（400 `unauthorized_client`）と未知の値（200）を分ける。系列の失効の一様な拒否ではこの区別を作れない。扱いは #3631（`TASK-290` 3/8）で決める。

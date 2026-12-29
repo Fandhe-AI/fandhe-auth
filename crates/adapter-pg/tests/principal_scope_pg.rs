@@ -4,6 +4,7 @@
 //! 試験の数値は要件の値ではない（AUDB-23）。失敗の文に ID・セッション値・`jti` を出さない（SECR-23〜27）。
 
 mod common;
+use common::client;
 use common::sha256;
 
 use fandhe_auth_adapter_pg::{
@@ -41,12 +42,6 @@ use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::future::Future;
 use std::num::NonZeroU32;
-
-/// 試験の系列の発行先。
-fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
-    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
-        .expect("client id")
-}
 
 /// 孤児規則のための包み。契約の操作は参照実装へ、準備と読み返しは固有の口・表へ委譲する。
 struct Store {

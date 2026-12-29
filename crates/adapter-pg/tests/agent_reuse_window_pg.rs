@@ -8,6 +8,7 @@
 
 mod common;
 
+use common::client;
 use common::rand_secret;
 use fandhe_auth_adapter_pg::{PgRevocationStore, PgTokenStore, install_token_schema};
 use fandhe_auth_core::db_contract::{
@@ -22,12 +23,6 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-
-/// 試験の系列の発行先。
-fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
-    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
-        .expect("client id")
-}
 
 const LIMIT: Duration = Duration::from_secs(60);
 const TRIALS: u8 = 100;

@@ -14,6 +14,7 @@
 
 mod common;
 
+use common::client;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{ChildStdin, Command, Stdio};
@@ -47,12 +48,6 @@ use fandhe_auth_it_harness::{Database, DatabaseConfig, DatabaseEndpoint, Harness
 use fandhe_auth_secret::SecretString;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{PgPool, Row};
-
-/// 試験の系列の発行先。
-fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
-    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
-        .expect("client id")
-}
 
 /// 子の試験名。argv にこの名前があるときだけ子として動く。
 const CHILD_NAME: &str = "consume_once_child";

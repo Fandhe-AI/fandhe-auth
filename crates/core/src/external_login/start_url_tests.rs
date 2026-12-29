@@ -1,6 +1,7 @@
 //! 開始の Plugin の段と認可要求の URL の照合の試験（`D-2026-12-27-1` の (3)(g)(c)・`PLG-6`・`PLG-20`・`THRT-25`）。
 //! 値は合成で、代替の口は試験ビルドだけに置く（`DPOL-28`〜`DPOL-32`）。〔モック〕の範囲で、行の確定に数えない（`ACPT-7`）。
 
+use std::future::Future;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -9,7 +10,7 @@ use fandhe_auth_secret::SecretString;
 
 use super::binding_tests::MapPort;
 use super::connection_registry::ConnectionRegistry;
-use super::connection_secrets_tests::{A, B, CountingStore, shared_fake};
+use super::connection_secrets_tests::{A, B, CountingStore, poll_once, shared_fake};
 use super::connection_status::ConnectionStatus;
 use super::connection_status_tests::{Answer, SwitchLookup, bind, conn};
 use super::connection_validate::{MethodConfig, validate_connection};
@@ -136,7 +137,7 @@ impl PluginBeginPort for UrlPlugin {
         &self.declared
     }
 
-    fn authorization_url(&self, input: &BeginInput<'_>) -> Result<SecretString, PluginError> {
+    async fn begin(&self, input: &BeginInput<'_>) -> Result<SecretString, PluginError> {
         let (mut endpoint, mut params) = correct(input);
         (self.change)(&mut endpoint, &mut params);
         let url = join(&endpoint, &params);
@@ -185,8 +186,16 @@ impl StartEnv {
         connection: &str,
         plugin: &impl PluginBeginPort,
     ) -> Result<StartedExternalLogin, BeginError> {
+        run(self.begin_future(connection, plugin))
+    }
+
+    fn begin_future<'a, B: PluginBeginPort>(
+        &'a self,
+        connection: &str,
+        plugin: &'a B,
+    ) -> impl Future<Output = Result<StartedExternalLogin, BeginError>> + 'a {
         let req = BeginRequest::new(conn(connection), FlowPurpose::Login, bind("b-1"));
-        run(start_external_login(
+        start_external_login(
             &req,
             &self.connections,
             &self.plugins,
@@ -206,7 +215,7 @@ impl StartEnv {
                 keys: &self.keys,
                 store: &self.store,
             },
-        ))
+        )
     }
 
     fn puts(&self) -> usize {
@@ -314,7 +323,7 @@ impl PluginBeginPort for Replay {
         oidc_a()
     }
 
-    fn authorization_url(&self, input: &BeginInput<'_>) -> Result<SecretString, PluginError> {
+    async fn begin(&self, input: &BeginInput<'_>) -> Result<SecretString, PluginError> {
         let (endpoint, params) = correct(input);
         let mut kept = self.0.lock().unwrap();
         let url = kept.get_or_insert_with(|| SecretString::new(join(&endpoint, &params)));
@@ -340,7 +349,7 @@ impl PluginBeginPort for Failing {
         oidc_a()
     }
 
-    fn authorization_url(&self, _: &BeginInput<'_>) -> Result<SecretString, PluginError> {
+    async fn begin(&self, _: &BeginInput<'_>) -> Result<SecretString, PluginError> {
         Err(PluginError::InvalidResponse)
     }
 }
@@ -463,7 +472,7 @@ impl PluginBeginPort for RecordingPlugin<'_> {
         oidc_a()
     }
 
-    fn authorization_url(&self, input: &BeginInput<'_>) -> Result<SecretString, PluginError> {
+    async fn begin(&self, input: &BeginInput<'_>) -> Result<SecretString, PluginError> {
         let seen = (self.env.secrets.requests().len(), self.env.puts());
         self.seen.lock().unwrap().push(seen);
         let (endpoint, params) = correct(input);
@@ -510,4 +519,29 @@ fn thrt25_refusals_look_alike_and_debug_holds_no_value() {
             assert!(!shown.contains(value.as_str()));
         }
     }
+}
+
+/// 応答しない Plugin。
+struct Silent;
+
+impl PluginBeginPort for Silent {
+    fn descriptor(&self) -> &PluginDescriptor {
+        oidc_a()
+    }
+
+    async fn begin(&self, _: &BeginInput<'_>) -> Result<SecretString, PluginError> {
+        std::future::pending().await
+    }
+}
+
+// HOST-5: Plugin が応答しない間は結果が出ず、future を捨てても状態は保存されない。
+#[test]
+fn host5_a_pending_plugin_stores_nothing() {
+    let env = StartEnv::new();
+    {
+        let mut future = std::pin::pin!(env.begin_future(A, &Silent));
+        assert!(poll_once(future.as_mut()).is_pending());
+        assert!(poll_once(future.as_mut()).is_pending());
+    }
+    assert_eq!(env.puts(), 0);
 }

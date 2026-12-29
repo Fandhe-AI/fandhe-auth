@@ -967,7 +967,11 @@ fn audb68_principal_state_changes_use_the_same_order() {
 
 #[test]
 fn audb68_refused_actor_never_reaches_the_update() {
-    for actor in [None, Some(LedgerActor::AutomaticMark)] {
+    for actor in [
+        None,
+        Some(LedgerActor::AutomaticMark),
+        Some(LedgerActor::AutomaticRecord),
+    ] {
         for change in changes() {
             let ledger = CountingLedger::default();
             let updates = Cell::new(0);
@@ -986,6 +990,26 @@ fn audb68_refused_actor_never_reaches_the_update() {
             assert_eq!((ledger.calls(), updates.get()), (0, 0));
         }
     }
+}
+
+/// 後ろの 1 件だけが拒否になる複数件の変更は、前の 1 件も追記しない（`AUDB-68` の (e)）。
+#[test]
+fn audb68_one_refused_change_appends_none_of_the_batch() {
+    let ledger = CountingLedger::default();
+    let updates = Cell::new(0);
+    let changes = vec![
+        LedgerChange::automatic_mark(),
+        LedgerChange::principal_suspension(principal()),
+    ];
+    let judge = ready(Ok::<_, ()>(changes));
+    let actor = Some(LedgerActor::AutomaticMark);
+    let result = block_on(write_ledger_first(write(&ledger), actor, judge, |_| {
+        updates.set(updates.get() + 1);
+        ready(Ok(()))
+    }));
+    let refused = StoreError::Rejected(Rejection::ActorNotAccepted);
+    assert_eq!(result, Err(LedgerWriteError::Ledger(refused)));
+    assert_eq!((ledger.calls(), updates.get()), (0, 0));
 }
 
 /// 列挙子が増えたら、この `match` がコンパイルで止まる。

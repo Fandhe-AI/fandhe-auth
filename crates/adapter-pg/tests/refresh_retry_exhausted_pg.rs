@@ -10,6 +10,7 @@
 
 mod common;
 
+use common::client;
 use common::deadlock_absorb::AbsorbingPreFixStore;
 use common::{rand_secret, sha256};
 use fandhe_auth_adapter_pg::{RetryPolicy, install_token_schema};
@@ -25,12 +26,6 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::time::Duration;
-
-/// 試験の系列の発行先。
-fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
-    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
-        .expect("client id")
-}
 
 const MAX_ATTEMPTS: NonZeroU32 = NonZeroU32::new(3).unwrap();
 const RETRY_INTERVAL: Duration = Duration::from_millis(1);

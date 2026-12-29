@@ -4,6 +4,7 @@
 //! DB のパスワードと試行の seed は stdin の 1 行で子へ渡し、argv・環境変数に置かない（SECR-6・SECR-10）。
 //! 子の出力は印だけで、値・jti・ハッシュを出さない（SECR-23・AAUD-30）。参照実装の確認で、`AAUD-9` の確定に数えない（ACPT-7）。
 
+use super::client;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{ChildStdin, Command, Stdio};
@@ -24,12 +25,6 @@ use fandhe_auth_it_harness::scan_registry::RegistryKind;
 use fandhe_auth_secret::SecretString;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{PgConnection, PgPool};
-
-/// 試験の系列の発行先。
-fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
-    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
-        .expect("client id")
-}
 
 /// 子の接続の application_name。trigger はこの名前の接続だけを止める。
 pub const CHILD_APP: &str = "it-issuance-stop";

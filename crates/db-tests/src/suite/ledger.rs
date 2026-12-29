@@ -1,6 +1,7 @@
 //! 台帳の保存先の候補 1 つに、台帳の 2 つの入口をまとめて流す（TASK-617 1/8。AUDB-68。名前は仮称）。
 //!
 //! 候補は型が違うので、候補ごとに 1 回呼ぶ。
+//! [`super::ledger_raw_records`]（試験専用の口が要る）はここでは流さないので、候補ごとに最後に別に流す。
 
 use super::{Report, ledger_application_report, tombstone_ledger_report};
 use crate::contract::ledger_pair::LedgerPair;

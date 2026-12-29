@@ -14,7 +14,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "no production caller derives the expiry time while the entry points are unpublished (TODO(TASK-726): #7917); only tests call these"
+        reason = "no production caller derives the expiry time until the entry points are published (TODO(TASK-726): #8216, #8217); only tests call these"
     )
 )]
 

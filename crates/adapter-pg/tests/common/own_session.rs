@@ -1,6 +1,7 @@
 //! 個別失効の試験の準備と読み返し（試験専用。TASK-231。`SESS-29`）。
 //! `Login` は提示値と識別子を持つので `Debug` を実装しない（`SECR-11`・`SECR-23`）。
 
+use super::client;
 use super::{rand_secret, sha256};
 use fandhe_auth_adapter_pg::{PgRevocationStore, PgSessionStore};
 use fandhe_auth_core::db_contract::{
@@ -10,12 +11,6 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
-
-/// 試験の系列の発行先。
-fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
-    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
-        .expect("client id")
-}
 
 pub const CREATED: i64 = 1_000;
 pub const AT: i64 = 2_000;

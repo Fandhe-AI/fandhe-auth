@@ -1092,9 +1092,9 @@ const EXTERNAL: [(&str, bool, &str); 62] = [
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
     ),
     (
-        "PluginVerifyPort",
+        "PluginCompletePort",
         false,
-        "crate の中だけの port の trait。秘密と CodeVerifier は引数で受ける口で、値を欄に持たない。公開した後は Plugin の側が実装を持つ",
+        "crate の中だけの port の trait。秘密・認可コード・CodeVerifier は完了の入力で受ける口で、値を欄に持たない。公開した後は Plugin の側が実装を持つ",
     ),
     (
         "PluginBeginPort",

@@ -3,6 +3,7 @@
 
 mod common;
 
+use common::client;
 use common::rand_secret;
 use fandhe_auth_adapter_pg::{
     PgRevocationStore, PgSessionStore, PgTokenStore, ReuseFault, install_revocation_schema,
@@ -17,12 +18,6 @@ use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-
-/// 試験の系列の発行先。
-fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
-    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
-        .expect("client id")
-}
 
 const REJECTED: StoreError = StoreError::Rejected(Rejection::Expired);
 

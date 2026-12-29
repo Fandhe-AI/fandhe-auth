@@ -4,6 +4,7 @@
 //! `now_ms` を期限より後にして起こす（AUDB-16。sleep しない）。回転・交換で生まれる値も登録する。
 //! 登録簿とダンプを走査にかける `scan_dump` もここに置く（#693。変異の試験は `storage_dump_m25_1_pg.rs`）。参照実装・〔仮想〕での合格で、確定に数えない（ACPT-7・CG-2）。
 
+use super::client;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::storage_dump_recovery::{RecoveryOutcomes, recovery_codes};
@@ -32,12 +33,6 @@ use fandhe_auth_it_harness::secret_scan::{
 };
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
-
-/// 試験の系列の発行先。
-fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
-    fandhe_auth_core::db_contract::AuthCodeClientId::new(b"pg-test-client".to_vec())
-        .expect("client id")
-}
 
 /// 種類ごとに最初に発行する値の件数。
 pub const PER_KIND: usize = 1_000;

@@ -4,7 +4,7 @@
 //! 保存の模擬は値もハッシュも持たず、値から作った整数の印だけで引く（SECR-23〜27）。
 //! 模擬での検知は `AUDB-2` の確定にも組込み先の合格にも数えない（ACPT-7）。
 
-use super::frame::{Detection, Mutant, Shape, assess};
+use super::frame::{Detection, Mutant, Shape, assess, report_line};
 use super::{block_on, yield_once};
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
@@ -641,8 +641,10 @@ fn rotation_mutants_are_detected() {
             spec.make,
             &session_rotation_cases(),
         ));
+        let detection = assess(control_run(), &mutated, spec.mutant.targets);
+        report_line(&spec.mutant, &detection);
         assert_eq!(
-            assess(control_run(), &mutated, spec.mutant.targets),
+            detection,
             Detection::Detected {
                 failed: spec.failed.to_vec()
             },

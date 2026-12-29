@@ -9,7 +9,7 @@
 
 use super::session_validity::{SessionOwnedRefreshSeed, baseline, count};
 use super::{
-    Refresh, RefreshReuseReadBack, T, client, client_of, rotate, rotate_as, runtime_secret,
+    Refresh, RefreshReuseReadBack, T, client, grant_client, rotate, rotate_as, runtime_secret,
 };
 use crate::contract::auth_code::{
     AuthCodeIssuedReadBack, binding_for, recorded_issued, test_grant,
@@ -230,7 +230,7 @@ async fn refresh_state<S: TokenStore>(
         rejected: 0,
     };
     // 交換で始めた系列の発行先は、コードに結び付いたクライアント。
-    let owner = client_of(&[issued.client; 8])?;
+    let owner = grant_client(issued.client)?;
     for (n, current) in (0..).zip(issued.refresh.iter_mut()) {
         let next = Refresh::numbered(TAG, role, n);
         match rotate_as(store, &owner, current, &next, REFRESH_EXP, now_ms)?.await {

@@ -7,7 +7,7 @@
 use super::client_binding::{baseline, eff, others};
 use super::session_renewal::insert_session_row;
 use super::{
-    Refresh, RefreshReuseEffects, RefreshReuseReadBack, T, client_of, revoke_as, rotate_as,
+    Refresh, RefreshReuseEffects, RefreshReuseReadBack, T, grant_client, revoke_as, rotate_as,
     runtime_secret,
 };
 use crate::contract::auth_code::injection::{AuthCodeInterruptedExchange, ExchangeInjection};
@@ -204,7 +204,7 @@ fn rotate<'a, S: TokenStore>(
     impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send + use<'a, S>,
     String,
 > {
-    let owner = client_of(&[1; 8])?;
+    let owner = grant_client(1)?;
     rotate_as(store, &owner, from, to, to_expires_at_ms, now_ms)
 }
 
