@@ -38,7 +38,7 @@ const NOT_WINNING: &str = "concurrent stores did not keep only the winning token
 const WAIT_FAILED: &str = "a waiting acquire failed while the exclusion was held";
 
 /// 実際の保存先に流すケース。
-pub(crate) fn store_cases<E: SessionTokenStoreEnvironment>() -> [(&'static str, Case<E>); 26] {
+pub(crate) fn store_cases<E: SessionTokenStoreEnvironment>() -> [(&'static str, Case<E>); 29] {
     [
         ("exclusion", exclusion_is_held_until_the_drop),
         ("begin is unique", only_one_begin_wins),
@@ -78,6 +78,9 @@ pub(crate) fn store_cases<E: SessionTokenStoreEnvironment>() -> [(&'static str, 
             "calls across instances",
             interleave::calls_across_instances_match_the_model,
         ),
+        ("overlap begin", interleave::overlapping_begin),
+        ("overlap store", interleave::overlapping_store),
+        ("overlap release", interleave::overlapping_release),
     ]
 }
 

@@ -34,6 +34,10 @@ enum Flaw {
     ExclusionPerPort,
     /// 保存が世代を見ない。
     StoreIgnoringGeneration,
+    /// 解放が、確認と印の消去を別の依頼にする。
+    SplitRelease,
+    /// 保存が、書き込みと印の消去を別の依頼にする。
+    SplitStore,
 }
 
 #[derive(Default)]
@@ -158,6 +162,9 @@ struct Port {
 
 impl Port {
     /// 依頼を送り、保存先のスレッドが起こすまで待つ。
+    ///
+    /// 最初の poll は、応答が届いていても待ちを返す（自分を起こす）。重ねるケースが依頼と依頼の間で
+    /// 必ず止められるようにするため。保存先は受けた順に処理するので、止めた間に流した依頼は間に入る。
     async fn request<T: Send + 'static>(
         &self,
         job: impl FnOnce(&mut Backend, Reply<T>) + Send + 'static,
@@ -167,7 +174,13 @@ impl Port {
         self.jobs
             .send(Box::new(move |backend: &mut Backend| job(backend, theirs)))
             .map_err(|_| StoreFailure)?;
+        let mut yielded = false;
         Ok(std::future::poll_fn(move |cx| {
+            if !yielded {
+                yielded = true;
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
             let mut slot = lock(&reply);
             match slot.0.take() {
                 Some(value) => Poll::Ready(value),
@@ -241,12 +254,20 @@ impl SessionTokenStore<u64> for Port {
         observed: u64,
         mark: SendMark,
     ) -> Result<(), StoreFailure> {
-        self.with(*key, move |row| {
-            if row.generation == observed && row.mark == Some(mark) {
-                row.mark = None;
-            }
-        })
-        .await
+        let split = self.flaw == Flaw::SplitRelease;
+        let matched = self
+            .with(*key, move |row| {
+                let matched = row.generation == observed && row.mark == Some(mark);
+                if matched && !split {
+                    row.mark = None;
+                }
+                matched
+            })
+            .await?;
+        if split && matched {
+            self.with(*key, |row| row.mark = None).await?;
+        }
+        Ok(())
     }
 
     async fn store_renewed(
@@ -257,14 +278,24 @@ impl SessionTokenStore<u64> for Port {
     ) -> Result<StoreRenewed, StoreFailure> {
         let tokens = owned(tokens);
         let any_generation = self.flaw == Flaw::StoreIgnoringGeneration;
-        self.with(*key, move |row| {
-            if !row.present || (!any_generation && row.generation != observed) {
-                return StoreRenewed::Superseded;
-            }
-            row.write(&tokens);
-            StoreRenewed::Stored
-        })
-        .await
+        let split = self.flaw == Flaw::SplitStore;
+        let stored = self
+            .with(*key, move |row| {
+                if !row.present || (!any_generation && row.generation != observed) {
+                    return StoreRenewed::Superseded;
+                }
+                let kept = row.mark;
+                row.write(&tokens);
+                if split {
+                    row.mark = kept;
+                }
+                StoreRenewed::Stored
+            })
+            .await?;
+        if split && stored == StoreRenewed::Stored {
+            self.with(*key, |row| row.mark = None).await?;
+        }
+        Ok(stored)
     }
 }
 
@@ -325,7 +356,7 @@ impl SessionTokenStoreEnvironment for Environment {
     async fn open(&self, _: &u64) -> Result<Port, EnvironmentFailed> {
         let scope = match self.flaw {
             Flaw::ExclusionPerPort => self.next_port.fetch_add(1, Ordering::Relaxed),
-            Flaw::None | Flaw::StoreIgnoringGeneration => 0,
+            Flaw::None | Flaw::StoreIgnoringGeneration | Flaw::SplitRelease | Flaw::SplitStore => 0,
         };
         Ok(Port {
             jobs: self.jobs.clone(),
@@ -406,7 +437,7 @@ fn advance(mut task: Task<'_>, limit: Duration) {
     }
 }
 
-/// 宣言なしで 26 件を流す。
+/// 宣言なしで 29 件を流す。
 fn report(name: &'static str, flaw: Flaw) -> SessionTokenStoreReport {
     session_token_store_report(name, &environment(flaw), advance, LIMIT, &[])
 }
@@ -444,4 +475,33 @@ fn a_store_ignoring_the_generation_is_rejected() {
         Verdict::Failed("another generation was accepted")
     )));
     assert!(rejected(&report));
+}
+
+/// 操作が 2 つの依頼に割れる実装は、別のスレッドが応答する保存先でも、違う操作を重ねるケースだけで
+/// 落ちる。
+#[test]
+fn an_operation_split_into_two_requests_is_rejected_only_by_the_overlap_cases() {
+    for (name, flaw, case) in [
+        ("split-release", Flaw::SplitRelease, "overlap release"),
+        ("split-store", Flaw::SplitStore, "overlap store"),
+    ] {
+        let report = report(name, flaw);
+        let failed: Vec<_> = report
+            .outcomes()
+            .iter()
+            .filter(|(_, v)| matches!(v, Verdict::Failed(_)))
+            .map(|&(name, _)| name)
+            .collect();
+        assert_eq!(failed, [case]);
+        assert!(rejected(&report));
+        // どの組も 1 回目の poll で止められる（割れの間に挟めるかが、応答の速さに依らない）。数えの行は
+        // 合格した重ねるケースだけが出すので、狙ったケース以外の 2 行になる。
+        let text = report.to_string();
+        let never: Vec<_> = text
+            .lines()
+            .filter(|l| l.contains("never paused"))
+            .collect();
+        assert_eq!(never.len(), 2, "{text}");
+        assert!(never.iter().all(|l| l.contains(": 0 of ")), "{text}");
+    }
 }

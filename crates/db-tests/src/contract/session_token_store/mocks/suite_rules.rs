@@ -14,7 +14,7 @@ use super::record::RefreshId;
 use super::subject::{Fault, Subject};
 use super::{
     ContractMockEnv, HELD_CASES, Probe, TimePassage, UnconfirmedReason, Verdict, all_outcomes,
-    failed_cases, flag, in_parallel, main_report, run_cases,
+    failed_cases, failed_without_overlap, flag, in_parallel, main_report, run_cases,
 };
 
 fn subject(fault: Option<Fault>) -> impl Fn(RefreshId, RefreshId) -> Subject {
@@ -25,13 +25,11 @@ fn with_cx<M: Probe, T>(
     mock: &ContractMockEnv<M>,
     f: impl FnOnce(&Cx<'_, ContractMockEnv<M>>) -> T,
 ) -> T {
-    f(&Cx {
-        env: mock,
-        drive: Drive {
-            advance: &poll_advance,
-            limit: POLL_BOUND,
-        },
-    })
+    let drive = Drive {
+        advance: &poll_advance,
+        limit: POLL_BOUND,
+    };
+    f(&Cx::new(mock, drive))
 }
 
 fn sequence<M: Probe>(
@@ -110,7 +108,7 @@ fn correct_forms_meet_the_contract() {
     }
 }
 
-/// `Err` の保存が遅れて確定する形は、公開の 26 件を通る。割り込みの総当たりは、後の呼び出しで
+/// `Err` の保存が遅れて確定する形は、公開の 29 件を通る。割り込みの総当たりは、後の呼び出しで
 /// 確定する形を 1 点の実行と一致させないので流さない。
 #[test]
 fn failed_stores_may_commit_late() {
@@ -283,7 +281,7 @@ fn control_a_process_local_lock_does_not_hide_a_split() {
         (Fault::SplitReleaseRechecksGeneration, RELEASE),
     ];
     let got = in_parallel(&splits, |&(fault, _)| {
-        failed_cases(move |a, b| Gated::new(Some(fault), false, a, b))
+        failed_without_overlap(move |a, b| Gated::new(Some(fault), false, a, b))
     });
     for (&(fault, expected), failed) in splits.iter().zip(got) {
         let names: Vec<_> = failed.iter().map(|(name, _)| *name).collect();
@@ -291,11 +289,12 @@ fn control_a_process_local_lock_does_not_hide_a_split() {
     }
 }
 
-/// 口をまたぐと直列でも、同じ口の中で割れる形は、同じ口から重ねて呼ぶ公開のケースが落とす。
+/// 口をまたぐと直列でも、同じ口の中で割れる形は、同じ口から重ねて呼ぶ公開のケースと、列を元の口でも
+/// 流す `overlap` のケースが落とす。
 #[test]
 fn control_a_lock_reentrant_within_an_instance_does_not_hide_a_split() {
-    const START: &[&str] = &["begin is unique", "interleaved begin"];
-    const STORE: &[&str] = &["store is unique", "interleaved store"];
+    const START: &[&str] = &["begin is unique", "interleaved begin", "overlap begin"];
+    const STORE: &[&str] = &["store is unique", "interleaved store", "overlap store"];
     let splits: [(Fault, &[&str]); 6] = [
         (Fault::SplitBegin, START),
         (Fault::BeginMarksAfterCheck, START),
@@ -333,7 +332,7 @@ fn a_store_that_blocks_others_while_held_is_unconfirmed_not_failed() {
 
 #[test]
 fn control_a_begin_reading_before_a_shared_lock_is_caught() {
-    let failed = failed_cases(Gated::reading_before_the_lock);
+    let failed = failed_without_overlap(Gated::reading_before_the_lock);
     let names: Vec<_> = failed.iter().map(|(name, _)| *name).collect();
     assert_eq!(names, ["interleaved store"]);
 }
@@ -347,7 +346,7 @@ fn declared_unconfirmed_cases_are_counted_and_named() {
     report.assert_clean();
     assert_eq!(
         (report.executed(), report.failed(), report.unconfirmed()),
-        (26, 0, 4)
+        (29, 0, 4)
     );
     let text = report.to_string();
     for name in HELD_CASES {
@@ -437,7 +436,7 @@ fn a_declaration_does_not_hide_a_failure() {
 fn a_store_that_drops_the_refresh_on_revocation_meets_the_contract() {
     let mock = ContractMockEnv::new(subject(Some(Fault::RevokeErasesRefresh)));
     let outcomes = all_outcomes(&mock);
-    assert_eq!(outcomes.len(), 29);
+    assert_eq!(outcomes.len(), 32);
     assert!(
         outcomes.iter().all(|(_, v)| *v == Verdict::Passed),
         "{outcomes:?}"
@@ -485,13 +484,13 @@ fn the_public_interleaved_entries_run_the_3_cases() {
 }
 
 #[test]
-fn the_entries_split_the_29_cases_without_duplicates() {
+fn the_entries_split_the_32_cases_without_duplicates() {
     let outcomes = all_outcomes(&ContractMockEnv::new(subject(None)));
     let mut names: Vec<_> = outcomes.iter().map(|(name, _)| *name).collect();
     assert!(outcomes.iter().all(|(_, v)| *v == Verdict::Passed));
     names.sort_unstable();
     names.dedup();
-    assert_eq!((outcomes.len(), names.len()), (29, 29));
+    assert_eq!((outcomes.len(), names.len()), (32, 32));
     let report = main_report(&ContractMockEnv::new(subject(None)), &[]);
     assert_eq!(
         report.not_run(),
