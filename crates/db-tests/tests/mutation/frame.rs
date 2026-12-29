@@ -165,6 +165,8 @@ pub enum Shape {
     KeepsStaleField,
     /// 置き換えを欄ごとの別々の書き込みにする（AUDB-83）。
     SplitFieldWrites,
+    /// 違う ID を同じ接続とみなす（AUDB-83）。
+    ConfusesIds,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。

@@ -9,9 +9,14 @@
 //! こと（`D-2026-12-29-2` の (3)(c)）を `replace`（ID の先頭の印 `8f`）と `concurrent-replace`（同 `9f`）で見る。
 //! `concurrent-replace` は置き換えの途中の `list` も見る。混ざりを見つけるのは実行の順に左右される発見的な確かめで、
 //! 合格は混ざらないことの保証ではない。SAML の行は `from_stored` で作る（SAML は登録できない）。
+//! `replace-field`（印 `f7`）は、方式ごとに 1 欄だけが違う組を全欄で作り、A→B→A と戻す保存まで見る。
+//! `similar-ids`（印 `f8`）は、大文字小文字・前後の空白・合成と分解・長い共通の先頭の後だけが違う ID が別の接続のままで
+//! あることを見る（`ConnectionId` は空以外を全部受け付けるので、外した形は無い）。`concurrent-distinct`（印 `f9`）は、
+//! 違う ID の同時の `put` が互いを消さないことを見る。
+//! 同時に流すケースは、`put` の `Ok` と「登録済み」を受け、`put` と `list` の `Retryable` は上限つきでやり直す。
 //! 0 件の表や偽の実装の合格を充足の根拠にしない（AUDB-6）。
 
-use super::{StoreFuture, join_all, save_retrying};
+use super::{SAVE_RETRIES, StoreFuture, join_all, save_retrying, yield_once};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{ExternalRegistration, ExternalStore, Rejection, StoreError};
 use fandhe_auth_core::external_login::{
@@ -62,6 +67,18 @@ pub fn cases<S: ExternalStore>() -> Vec<Case<S>> {
         Case {
             id: "AUDB-83/concurrent-replace",
             run: concurrent_replace::<S>,
+        },
+        Case {
+            id: "AUDB-83/replace-field",
+            run: replace_field::<S>,
+        },
+        Case {
+            id: "AUDB-83/similar-ids",
+            run: similar_ids::<S>,
+        },
+        Case {
+            id: "AUDB-83/concurrent-distinct",
+            run: concurrent_distinct::<S>,
         },
     ]
 }
@@ -654,8 +671,30 @@ fn replace<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
     })
 }
 
-/// 同じ ID への違う内容の `put` を同時に出す。`Retryable` はやり直し、最後は全部 `Ok` で、残るのは出した内容のどれか 1 つの全体。置き換えの間に
-/// 読めるのも、前の全体か新しい全体だけ（`D-2026-12-29-2` の (3)(c)）。
+/// `put` の結果として受けるもの。同じ内容が続けて確定する順では、後の `put` が「登録済み」でよい（`reput-idempotent` と
+/// 同じ）。置き換えを拒否する保存先は、残った内容の確かめで落ちる。
+fn accepted(result: &Result<(), StoreError>) -> bool {
+    matches!(
+        result,
+        Ok(()) | Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+    )
+}
+
+/// `list` の `Retryable` だけを上限つきでやり直す（保存の [`save_retrying`] と同じ考え方）。
+async fn list_retrying<S: ExternalStore>(
+    store: &S,
+) -> Result<Vec<ExternalRegistration>, StoreError> {
+    for _ in 0..SAVE_RETRIES {
+        match store.list_connection_registrations().await {
+            Err(StoreError::Retryable) => yield_once().await,
+            other => return other,
+        }
+    }
+    store.list_connection_registrations().await
+}
+
+/// 同じ ID への違う内容の `put` を同時に出す。残るのは出した新しい内容のどちらか 1 つの全体。置き換えの間に読めるのも、
+/// 前の全体か新しい全体だけ（`D-2026-12-29-2` の (3)(c)）。出す順は 2 つの内容を 2 本ずつ交互にする。
 fn concurrent_replace<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         for attempt in 0..ATTEMPTS {
@@ -672,13 +711,13 @@ fn concurrent_replace<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
             let whole = [&old, &first, &second];
             let mut futs: Vec<StoreFuture<'_>> = Vec::with_capacity(PARALLEL * 2);
             for i in 0..PARALLEL {
-                let next = if i % 2 == 0 { &first } else { &second };
+                let next = if (i / 2) % 2 == 0 { &first } else { &second };
                 futs.push(Box::pin(save_retrying(move || {
                     store.put_connection_registration(next)
                 })));
                 let (torn, target) = (&torn, &old);
                 futs.push(Box::pin(async move {
-                    let listed = store.list_connection_registrations().await?;
+                    let listed = list_retrying(store).await?;
                     let mut same_id = listed
                         .iter()
                         .filter(|r| r.connection_id() == target.connection_id());
@@ -692,7 +731,7 @@ fn concurrent_replace<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
                     Ok(())
                 }));
             }
-            let failed = join_all(futs).await.iter().filter(|r| r.is_err()).count();
+            let failed = join_all(futs).await.iter().filter(|r| !accepted(r)).count();
             if failed != 0 {
                 return Err(format!("attempt {attempt}: failed calls = {failed}"));
             }
@@ -702,8 +741,7 @@ fn concurrent_replace<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
                     "attempt {attempt}: reads that saw neither whole content = {torn}"
                 ));
             }
-            let listed = store
-                .list_connection_registrations()
+            let listed = list_retrying(store)
                 .await
                 .map_err(|_| format!("attempt {attempt}: list failed"))?;
             let kept = listed
@@ -726,9 +764,446 @@ fn concurrent_replace<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
     })
 }
 
+/// 1 欄の値の選び。`Base` が元の値で、ほかは `Base` と違う。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Pick {
+    Base,
+    /// 文字列・列挙は別の値、並び・対応表・宛先は 1 件増やす。
+    Other,
+    /// 並び・対応表・宛先を 1 件減らす。
+    Shrunk,
+    /// 対応表の値か宛先の 1 件を、件数を変えずに変える。
+    Changed,
+    /// 省ける欄を省く（並びと対応表は空）。
+    Omitted,
+}
+
+/// 欄の形。作る組の集合を決める。
+#[derive(Clone, Copy)]
+enum Kind {
+    Scalar,
+    List,
+    Map,
+    Plugin,
+    Allowlist,
+}
+
+impl Kind {
+    /// （前の値, 後の値）の組。
+    fn changes(self) -> &'static [(Pick, Pick)] {
+        use Pick::{Base, Changed, Omitted, Other, Shrunk};
+        match self {
+            Self::Scalar => &[(Base, Other), (Base, Omitted), (Omitted, Base)],
+            Self::List => &[
+                (Base, Other),
+                (Base, Shrunk),
+                (Base, Omitted),
+                (Omitted, Base),
+            ],
+            Self::Map => &[
+                (Base, Other),
+                (Base, Shrunk),
+                (Base, Changed),
+                (Base, Omitted),
+                (Omitted, Base),
+            ],
+            Self::Plugin => &[(Base, Other)],
+            Self::Allowlist => &[(Base, Other), (Base, Shrunk), (Base, Changed)],
+        }
+    }
+}
+
+// 欄の一覧は core の構造体の欄と 1 対 1（この module の試験が名前を照らす）。接続 ID は組の鍵なので変えない。
+const OIDC_FIELDS: &[(&str, Kind)] = &[
+    ("issuer", Kind::Scalar),
+    ("client_id", Kind::Scalar),
+    ("id_token_signing_alg", Kind::Scalar),
+    ("jwks_uri", Kind::Scalar),
+    ("token_endpoint", Kind::Scalar),
+    ("code_challenge_methods", Kind::List),
+    ("client_secret_method", Kind::Scalar),
+    ("authorization_endpoint", Kind::Scalar),
+    ("redirect_uri", Kind::Scalar),
+    ("allowed_scopes", Kind::List),
+];
+const OAUTH_FIELDS: &[(&str, Kind)] = &[
+    ("client_id", Kind::Scalar),
+    ("authorization_endpoint", Kind::Scalar),
+    ("token_endpoint", Kind::Scalar),
+    ("userinfo_endpoint", Kind::Scalar),
+    ("code_challenge_methods", Kind::List),
+    ("subject_source", Kind::Scalar),
+    ("client_secret_method", Kind::Scalar),
+    ("redirect_uri", Kind::Scalar),
+    ("identity_namespace", Kind::Scalar),
+    ("allowed_scopes", Kind::List),
+];
+const SAML_FIELDS: &[(&str, Kind)] = &[
+    ("idp_entity_id", Kind::Scalar),
+    ("idp_verification_key", Kind::Scalar),
+    ("signing_alg", Kind::Scalar),
+    ("sp_audience", Kind::Scalar),
+    ("acs_url", Kind::Scalar),
+    ("authn_context_map", Kind::Map),
+];
+
+/// その方式の 1 欄ずつの組（欄の名前, 前の値, 後の値）。
+fn field_changes(method: ExternalAuthMethod) -> Vec<(&'static str, Pick, Pick)> {
+    let (fields, allowlist) = match method {
+        ExternalAuthMethod::Oidc => (OIDC_FIELDS, true),
+        ExternalAuthMethod::OAuth => (OAUTH_FIELDS, true),
+        _ => (SAML_FIELDS, false),
+    };
+    let common = [("plugin_id", Kind::Plugin)];
+    let list = allowlist.then_some(("allowlist", Kind::Allowlist));
+    common
+        .iter()
+        .chain(fields)
+        .chain(list.iter())
+        .flat_map(|(name, kind)| {
+            kind.changes()
+                .iter()
+                .map(move |(from, to)| (*name, *from, *to))
+        })
+        .collect()
+}
+
+/// `field` だけを `pick` にし、ほかの欄は元の値にした設定。
+fn varied(
+    id: &str,
+    method: ExternalAuthMethod,
+    field: &str,
+    pick: Pick,
+) -> Result<ExternalRegistration, &'static str> {
+    let of = |name: &str| if name == field { pick } else { Pick::Base };
+    let text = |name: &str| {
+        let value = match of(name) {
+            Pick::Base => "base",
+            Pick::Omitted => return None,
+            _ => "other",
+        };
+        Some(format!("audb83-{value}-{name}"))
+    };
+    let list = |name: &str| {
+        let item = |n: u8| format!("audb83-{name}-{n}");
+        match of(name) {
+            Pick::Omitted => Vec::new(),
+            Pick::Shrunk => vec![item(2)],
+            Pick::Other => vec![item(2), item(1), item(3)],
+            _ => vec![item(2), item(1)],
+        }
+    };
+    let send = match of("client_secret_method") {
+        Pick::Base => Some(ClientSecretMethod::ClientSecretBasic),
+        Pick::Omitted => None,
+        _ => Some(ClientSecretMethod::ClientSecretPost),
+    };
+    let source = match of("subject_source") {
+        Pick::Base => Some(SubjectSource::OidcSub),
+        Pick::Omitted => None,
+        _ => Some(SubjectSource::OauthStableId),
+    };
+    // 未設定の欄は設定しない。
+    fn set<C>(config: C, value: Option<String>, with: fn(C, String) -> C) -> C {
+        match value {
+            Some(v) => with(config, v),
+            None => config,
+        }
+    }
+    let connection = ConnectionId::new(id.to_owned()).map_err(|_| "connection id")?;
+    let plugin = PluginId::new(text("plugin_id").ok_or("plugin id")?).map_err(|_| "plugin id")?;
+    let url = |path: &str| format!("https://audb83-f7.example/{path}");
+    let destinations = match of("allowlist") {
+        Pick::Other => vec![url("one"), url("two"), url("three")],
+        Pick::Shrunk => vec![url("one")],
+        Pick::Changed => vec![url("one"), url("three")],
+        _ => vec![url("one"), url("two")],
+    };
+    let allowlist =
+        OutboundAllowlist::new(connection.clone(), destinations).map_err(|_| "allowlist")?;
+    let config = match method {
+        ExternalAuthMethod::Oidc => {
+            let mut c = OidcConnectionConfig::new()
+                .with_code_challenge_methods(list("code_challenge_methods"))
+                .with_allowed_scopes(list("allowed_scopes"));
+            c = set(c, text("issuer"), |c, v| c.with_issuer(v));
+            c = set(c, text("client_id"), |c, v| c.with_client_id(v));
+            c = set(c, text("id_token_signing_alg"), |c, v| {
+                c.with_id_token_signing_alg(v)
+            });
+            c = set(c, text("jwks_uri"), |c, v| c.with_jwks_uri(v));
+            c = set(c, text("token_endpoint"), |c, v| c.with_token_endpoint(v));
+            c = set(c, text("authorization_endpoint"), |c, v| {
+                c.with_authorization_endpoint(v)
+            });
+            c = set(c, text("redirect_uri"), |c, v| c.with_redirect_uri(v));
+            if let Some(send) = send {
+                c = c.with_client_secret_method(send);
+            }
+            ConnectionConfig::oidc(connection, plugin, c, allowlist)
+        }
+        ExternalAuthMethod::OAuth => {
+            let mut c = OAuthConnectionConfig::new()
+                .with_code_challenge_methods(list("code_challenge_methods"))
+                .with_allowed_scopes(list("allowed_scopes"));
+            c = set(c, text("client_id"), |c, v| c.with_client_id(v));
+            c = set(c, text("authorization_endpoint"), |c, v| {
+                c.with_authorization_endpoint(v)
+            });
+            c = set(c, text("token_endpoint"), |c, v| c.with_token_endpoint(v));
+            c = set(c, text("userinfo_endpoint"), |c, v| {
+                c.with_userinfo_endpoint(v)
+            });
+            c = set(c, text("redirect_uri"), |c, v| c.with_redirect_uri(v));
+            c = set(c, text("identity_namespace"), |c, v| {
+                c.with_identity_namespace(v)
+            });
+            if let Some(send) = send {
+                c = c.with_client_secret_method(send);
+            }
+            if let Some(source) = source {
+                c = c.with_subject_source(source);
+            }
+            ConnectionConfig::oauth(connection, plugin, c, allowlist)
+        }
+        ExternalAuthMethod::Saml => {
+            let mut c = SamlConnectionConfig::new();
+            c = set(c, text("idp_entity_id"), |c, v| c.with_idp_entity_id(v));
+            c = set(c, text("idp_verification_key"), |c, v| {
+                c.with_idp_verification_key(v)
+            });
+            c = set(c, text("signing_alg"), |c, v| c.with_signing_alg(v));
+            c = set(c, text("sp_audience"), |c, v| c.with_sp_audience(v));
+            c = set(c, text("acs_url"), |c, v| c.with_acs_url(v));
+            let entry = |n: u8, level: &str| (format!("audb83-ctx-{n}"), format!("audb83-{level}"));
+            let map = match of("authn_context_map") {
+                Pick::Omitted => vec![],
+                Pick::Shrunk => vec![entry(1, "level-1")],
+                Pick::Other => vec![
+                    entry(1, "level-1"),
+                    entry(2, "level-2"),
+                    entry(3, "level-3"),
+                ],
+                Pick::Changed => vec![entry(1, "level-1"), entry(2, "level-9")],
+                Pick::Base => vec![entry(1, "level-1"), entry(2, "level-2")],
+            };
+            ConnectionConfig::saml(
+                connection,
+                plugin,
+                c.with_authn_context_map(map.into_iter().collect()),
+            )
+        }
+        _ => return Err("unknown method"),
+    };
+    Ok(ExternalRegistration::from_stored(config))
+}
+
+/// 同じ ID で 1 欄だけが違う内容の `put` も、全体を置き換える。続けて元の内容へ戻す `put` も置き換える
+/// （`D-2026-12-29-2` の (3)(c)。一部の欄だけの比較や、前に見た内容の除去で捨てない）。
+fn replace_field<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let mut want: Vec<ExternalRegistration> = Vec::new();
+        for method in METHODS {
+            for (field, from, to) in field_changes(method) {
+                let n = want.len();
+                let ctx = format!("pair {n} ({field} {from:?} to {to:?})");
+                let id = format!("audb83-f7-{n}");
+                let old = varied(&id, method, field, from)?;
+                let new = varied(&id, method, field, to)?;
+                for (step, next) in [("first", &old), ("change", &new), ("revert", &old)] {
+                    store
+                        .put_connection_registration(next)
+                        .await
+                        .map_err(|_| format!("{ctx}: {step} put failed"))?;
+                    expect_single(store, next, n + 1, &format!("{ctx}: {step}")).await?;
+                }
+                want.push(old);
+            }
+        }
+        let listed = store
+            .list_connection_registrations()
+            .await
+            .map_err(|_| "final: list failed".to_owned())?;
+        check_same_set(&listed, &want, "final")
+    })
+}
+
+/// 見た目の近い ID は別の接続（ID は完全一致。`IDLK-1` の鍵の 1 つ）。片方の置き換えで、他方は変わらない。
+fn similar_ids<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let long = format!("audb83-f8-{}", "x".repeat(200));
+        let pairs = [
+            ["audb83-f8-case".to_owned(), "audb83-f8-CASE".to_owned()],
+            ["audb83-f8-tail".to_owned(), "audb83-f8-tail ".to_owned()],
+            ["audb83-f8-head".to_owned(), " audb83-f8-head".to_owned()],
+            [
+                "audb83-f8-\u{e9}".to_owned(),
+                "audb83-f8-e\u{301}".to_owned(),
+            ],
+            [format!("{long}1"), format!("{long}2")],
+        ];
+        let ids: Vec<String> = pairs.into_iter().flatten().collect();
+        let mut want = Vec::with_capacity(ids.len());
+        for (i, id) in ids.iter().enumerate() {
+            let old = stored(id, METHODS[i % METHODS.len()], Values::A, Fill::Full)?;
+            store
+                .put_connection_registration(&old)
+                .await
+                .map_err(|_| format!("entry {i}: put failed"))?;
+            want.push(old);
+            let listed = store
+                .list_connection_registrations()
+                .await
+                .map_err(|_| format!("entry {i}: list failed"))?;
+            check_same_set(&listed, &want, &format!("entry {i}"))?;
+        }
+        for (i, id) in ids.iter().enumerate() {
+            let new = stored(id, METHODS[i % METHODS.len()], Values::B, Fill::Full)?;
+            store
+                .put_connection_registration(&new)
+                .await
+                .map_err(|_| format!("entry {i}: replacing put failed"))?;
+            want[i] = new;
+            let listed = store
+                .list_connection_registrations()
+                .await
+                .map_err(|_| format!("entry {i}: list failed"))?;
+            check_same_set(&listed, &want, &format!("replaced {i}"))?;
+        }
+        Ok(())
+    })
+}
+
+/// 違う ID を同時に出す回数と、1 回の本数。
+const DISTINCT_ROUNDS: usize = 20;
+const DISTINCT_IDS: usize = 8;
+
+/// 違う ID の `put` を同時に出す（新規の追加と、既存の置き換え）。どれも消えず、古い内容へ戻らない。
+fn concurrent_distinct<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let mut want: Vec<ExternalRegistration> = Vec::new();
+        for round in 0..DISTINCT_ROUNDS {
+            let start = want.len();
+            for (phase, values) in [("insert", Values::A), ("replace", Values::B)] {
+                let mut next = Vec::with_capacity(DISTINCT_IDS);
+                for i in 0..DISTINCT_IDS {
+                    next.push(stored(
+                        &format!("audb83-f9-{round}-{i}"),
+                        METHODS[i % METHODS.len()],
+                        values,
+                        Fill::Full,
+                    )?);
+                }
+                let futs: Vec<StoreFuture<'_>> = next
+                    .iter()
+                    .map(|reg| -> StoreFuture<'_> {
+                        Box::pin(save_retrying(move || {
+                            store.put_connection_registration(reg)
+                        }))
+                    })
+                    .collect();
+                let failed = join_all(futs).await.iter().filter(|r| !accepted(r)).count();
+                if failed != 0 {
+                    return Err(format!("round {round} {phase}: failed calls = {failed}"));
+                }
+                want.truncate(start);
+                want.extend(next);
+                let listed = list_retrying(store)
+                    .await
+                    .map_err(|_| format!("round {round} {phase}: list failed"))?;
+                check_same_set(&listed, &want, &format!("round {round} {phase}"))?;
+            }
+        }
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::secret_form;
+    use super::{
+        Kind, METHODS, OAUTH_FIELDS, OIDC_FIELDS, SAML_FIELDS, field_changes, secret_form, varied,
+    };
+
+    /// core の構造体の欄の名前。
+    fn declared(source: &str, head: &str) -> Vec<String> {
+        let body = &source[source.find(head).expect("struct") + head.len()..];
+        body[..body.find("\n}").expect("end")]
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with("//") && !l.starts_with("#["))
+            .map(|l| {
+                let name = l.split_once(':').expect("field").0;
+                name.trim_start_matches("pub(crate) ").to_owned()
+            })
+            .collect()
+    }
+
+    fn names(fields: &[(&str, Kind)]) -> Vec<String> {
+        fields.iter().map(|(n, _)| (*n).to_owned()).collect()
+    }
+
+    /// core に欄を足したら、`replace-field` の欄の一覧に足すまで落ちる。
+    #[test]
+    fn field_lists_cover_every_declared_field() {
+        macro_rules! source {
+            ($file:literal) => {
+                include_str!(concat!("../../../core/src/", $file))
+            };
+        }
+        assert_eq!(
+            declared(
+                source!("external_login/oidc_connection_check.rs"),
+                "pub struct OidcConnectionConfig {"
+            ),
+            names(OIDC_FIELDS)
+        );
+        assert_eq!(
+            declared(
+                source!("external_login/oauth_connection_check.rs"),
+                "pub struct OAuthConnectionConfig {"
+            ),
+            names(OAUTH_FIELDS)
+        );
+        assert_eq!(
+            declared(
+                source!("external_login/saml_connection_check.rs"),
+                "pub struct SamlConnectionConfig {"
+            ),
+            names(SAML_FIELDS)
+        );
+        // 接続 ID は組の鍵、`method` は方式の違う組（`replace`）、許可リストは `allowlist` の組で見る。
+        assert_eq!(
+            declared(
+                source!("external_login/connection_validate.rs"),
+                "pub struct ConnectionConfig {"
+            ),
+            ["connection_id", "plugin_id", "method"]
+        );
+        // 許可リストの接続 ID は、検査を通る設定では設定の接続 ID と同じなので変えない。
+        assert_eq!(
+            declared(
+                source!("outbound_http/allowlist.rs"),
+                "pub struct OutboundAllowlist {"
+            ),
+            ["connection_id", "destinations"]
+        );
+    }
+
+    #[test]
+    fn every_change_differs_in_exactly_the_named_field() {
+        for method in METHODS {
+            for (field, from, to) in field_changes(method) {
+                let old = varied("c", method, field, from).expect("old");
+                let new = varied("c", method, field, to).expect("new");
+                assert!(old != new, "{field} {from:?} {to:?}");
+                assert_eq!(
+                    super::first_difference(&old, &new),
+                    Some(field),
+                    "{field} {from:?} {to:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn marker_strings_pass() {

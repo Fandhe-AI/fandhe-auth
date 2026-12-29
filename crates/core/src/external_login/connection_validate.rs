@@ -61,7 +61,7 @@ impl fmt::Debug for MethodConfig {
 ///
 /// 検査は [`ConnectionRegistry`](super::ConnectionRegistry) が行う。作れたことは検査を通ったことを意味しない。
 /// SAML の設定は作れるが、登録簿は常に拒否する（`D-2026-12-19-12`）。client secret の値は持たない（送り方だけを
-/// 設定に持つ。`HOST-4`）。
+/// 設定に持つ。`HOST-3`・`HOST-4`）。
 ///
 /// `==` は全ての欄を比べる（許可リストの宛先は順序と重複を見ない）。
 ///
@@ -107,7 +107,10 @@ impl ConnectionConfig {
         }
     }
 
-    /// SAML の接続の設定。SAML の接続は登録できない（`D-2026-12-19-12`）。保存の形を組み立てるためだけにある。
+    /// SAML の接続の設定。保存の形を組み立てるためだけにある。
+    ///
+    /// **今は登録できない（`D-2026-12-19-12`）。1 件でも保存すると `load`・`load_next` が全件を拒否する（起動時なら
+    /// 外部ログインが全部止まる）。本番の保存先に入れない。**
     #[must_use]
     pub fn saml(
         connection_id: ConnectionId,

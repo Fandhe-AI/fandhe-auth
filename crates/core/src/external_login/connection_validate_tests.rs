@@ -812,7 +812,7 @@ mod negative_tests {
     }
 }
 
-// IDLK-1: 登録の後に変えてはならない値（方式・OIDC の `issuer`・OAuth 2.0 の名前空間）と、別の接続 ID は拒否する。
+// `D-2026-12-29-2` の (3)(b): Plugin の ID は変えられず、宛先と `client_id` は変えられる。
 #[test]
 fn idlk1_plugin_id_cannot_change_but_destinations_and_client_id_can() {
     let changed = Err(ConnectionConfigError {
@@ -840,6 +840,7 @@ fn idlk1_plugin_id_cannot_change_but_destinations_and_client_id_can() {
     }
 }
 
+// IDLK-1: 登録の後に変えてはならない値（方式・OIDC の `issuer`・OAuth 2.0 の名前空間）と、別の接続 ID は拒否する。
 #[test]
 fn idlk1_identity_values_cannot_change_after_registration() {
     let renamed = |value: Option<&str>| {

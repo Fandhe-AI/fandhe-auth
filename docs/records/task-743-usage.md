@@ -28,7 +28,7 @@
 
 ## 3. 今使えるもの
 
-**検査表・`validate_connection`・`ConnectionRegistry`・`verify_evidence`・完了の入口は全て crate 内で、本番の呼び出し元が無い。組込み先は、接続の登録の検査も照合もまだ呼べない。** 公開の `RegisteredConnection::new`・`ExternalRegistration::new` は検査を通らないので、これらで作った値は登録済みの保証にならない。
+**検査表・`validate_connection`・`ConnectionRegistry`・`verify_evidence`・完了の入口は全て crate 内で、本番の呼び出し元が無い。組込み先は、接続の登録の検査も照合もまだ呼べない。** 公開の `RegisteredConnection::new`・`ExternalRegistration::new` は検査を通らないので、これらで作った値は登録済みの保証にならない。（→ 2026-12-29: `ExternalRegistration::new` は削除した。`from_stored` で作る値は今も未検査で、接続の登録の検査は `ConnectionRegistry` が公開の口になった。#8201）
 
 Plugin の作者と組込み先が使える公開のもの:
 
@@ -155,7 +155,7 @@ Plugin の作者と組込み先が使える公開のもの:
 | `external_assertion/untrusted.rs`・`minimal-host/src/mock_plugin.rs`（2） | Plugin の口と検証済みの印の受け渡し | #7788 |
 | `external_login/oidc_strength.rs`・`saml_strength.rs`（2） | 強度の判定に渡す欄 | #8018（値と結線） |
 | `external_assertion.rs`（1） | 確かめられないものを「不明」と表す欄 | #8203 |
-| `external_login.rs`・`external_login/registration.rs`（2） | `RegisteredConnection::new`・`ExternalRegistration::new` の置き換え | #8201 |
+| `external_login.rs`・`external_login/registration.rs`（2） | `RegisteredConnection::new`・`ExternalRegistration::new` の置き換え（→ 2026-12-29: `ExternalRegistration` は置き換え済み。`RegisteredConnection` は残る） | #8201 |
 | `plugin-oidc` の `id_token.rs`（4）・`jwks.rs`（3）・`token_exchange.rs`（1） | 設定の型を検査済みの接続から作る形（候補の絞り込み・本文の長さの上限を含む） | #8202 |
 | `plugin-oidc` の `lib.rs`（1） | 署名方式の候補（G10）の `plugin-oidc` の側 | #8202 |
 | `plugin-oidc` の `signature.rs`（1） | JWKS の鍵の件数の上限 | #8202 |

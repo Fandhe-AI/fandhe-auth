@@ -23,6 +23,7 @@ use crate::external_login::ExternalRegistration;
 pub trait ExternalStore: Send + Sync {
     /// 登録を 1 件保存する。同じ ID・同じ内容の再保存は状態を変えない。同じ ID で内容が違えば、1 回の操作で全体を
     /// 置き換える（module の説明）。
+    /// 接続 ID は完全一致で比べる（大文字小文字・空白・Unicode の正規化をそろえない。先頭だけで比べない）。
     fn put_connection_registration(
         &self,
         registration: &ExternalRegistration,

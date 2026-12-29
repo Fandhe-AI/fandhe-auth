@@ -7,7 +7,7 @@
 //! [`ConnectionRegistry::load`](super::ConnectionRegistry::load)・
 //! [`load_next`](super::ConnectionRegistry::load_next) に全件の [`ConnectionConfig`] を渡して検査し直す。
 //!
-//! 秘密値（client secret・鍵素材）の欄は持たない（`HOST-4`・`PLG-38`）。`Debug` は値を出さない（`SECR-23`）。
+//! 秘密値（client secret・鍵素材）の欄は持たない（`HOST-3`・`HOST-4`・`PLG-38`）。`Debug` は値を出さない（`SECR-23`）。
 //!
 //! 名前に `Connection` を含めないのは、`tests/db_contract_write_ops.rs` の R2 の走査が署名の部分文字列を見るため。走査は緩めず名前を直した。
 //!

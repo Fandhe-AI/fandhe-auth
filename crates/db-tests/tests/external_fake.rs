@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
 fn block_on<F: Future>(fut: F) -> F::Output {
@@ -84,6 +85,10 @@ enum Mode {
     Correct,
     /// 同じ ID・同じ内容があれば「登録済み」を返す（内容が違えば置き換える）。
     CorrectRejectsDup,
+    /// 正しい実装で、`list` の並びが保存の順と逆。
+    CorrectListsReversed,
+    /// 正しい実装で、保存の途中の `list` は 1 回おきに `Retryable` を返す。
+    CorrectRetryableDuringPut,
     /// 確かめずに足す。
     AppendsOnReput,
     /// ロックを外して読み、yield の後に足す（読んでから書く 2 操作）。
@@ -114,10 +119,21 @@ enum Mode {
     ListLeaksJwtShape,
 }
 
-struct Fake(Mode, Mutex<Vec<ExternalRegistration>>);
+struct Fake(
+    Mode,
+    Mutex<Vec<ExternalRegistration>>,
+    /// 途中の `put` の数と、途中の `list` の回数。
+    AtomicUsize,
+    AtomicUsize,
+);
 impl Fake {
     fn new(m: Mode) -> Self {
-        Self(m, Mutex::new(Vec::new()))
+        Self(
+            m,
+            Mutex::new(Vec::new()),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        )
     }
 }
 
@@ -130,7 +146,9 @@ impl ExternalStore for Fake {
         &self,
         reg: &ExternalRegistration,
     ) -> Result<(), StoreError> {
+        self.2.fetch_add(1, Ordering::SeqCst);
         YieldOnce(false).await;
+        self.2.fetch_sub(1, Ordering::SeqCst);
         match self.0 {
             Mode::AppendsOnReput | Mode::ListFails => {
                 self.1.lock().expect("lock").push(reg.clone());
@@ -153,6 +171,8 @@ impl ExternalStore for Fake {
                 Ok(())
             }
             Mode::Correct
+            | Mode::CorrectListsReversed
+            | Mode::CorrectRetryableDuringPut
             | Mode::CorrectRejectsDup
             | Mode::RetryableOnReput
             | Mode::DropsMapOnReput
@@ -209,7 +229,11 @@ impl ExternalStore for Fake {
         &self,
     ) -> impl Future<Output = Result<Vec<ExternalRegistration>, StoreError>> + Send {
         let stored = self.1.lock().expect("lock").clone();
+        let busy = self.2.load(Ordering::SeqCst) > 0;
+        let retry = busy && self.3.fetch_add(1, Ordering::SeqCst).is_multiple_of(2);
         std::future::ready(match self.0 {
+            Mode::CorrectListsReversed => Ok(stored.iter().rev().cloned().collect()),
+            Mode::CorrectRetryableDuringPut if retry => Err(StoreError::Retryable),
             Mode::ListFails => Err(StoreError::Unknown),
             Mode::EmptyListErrs if stored.is_empty() => Err(StoreError::Unknown),
             Mode::PhantomWhenEmpty if stored.is_empty() => ConnectionId::new("audb83-phantom")
@@ -305,17 +329,29 @@ const ROUNDTRIP: &str = "AUDB-83/roundtrip";
 const NO_SECRET: &str = "AUDB-83/no-secret-form";
 const REPLACE: &str = "AUDB-83/replace";
 const CONCURRENT_REPLACE: &str = "AUDB-83/concurrent-replace";
+const CONCURRENT_DISTINCT: &str = "AUDB-83/concurrent-distinct";
+const REPLACE_FIELD: &str = "AUDB-83/replace-field";
+const SIMILAR_IDS: &str = "AUDB-83/similar-ids";
 
 #[test]
 fn correct_store_passes() {
     let r = run(Mode::Correct);
-    assert_eq!((r.executed(), r.failed()), (8, 0));
+    assert_eq!((r.executed(), r.failed()), (11, 0));
 }
 
 #[test]
 fn store_rejecting_duplicates_passes() {
     let r = run(Mode::CorrectRejectsDup);
-    assert_eq!((r.executed(), r.failed()), (8, 0));
+    assert_eq!((r.executed(), r.failed()), (11, 0));
+}
+
+/// 並びの順と、保存の途中の `Retryable` は、正しい実装の振る舞いとして落とさない。
+#[test]
+fn stores_with_other_order_or_retryable_reads_pass() {
+    for mode in [Mode::CorrectListsReversed, Mode::CorrectRetryableDuringPut] {
+        let r = run(mode);
+        assert_eq!((r.executed(), r.failed()), (11, 0), "{:?}", r.outcomes());
+    }
 }
 
 #[test]
@@ -323,7 +359,15 @@ fn store_appending_on_reput_fails_both_cases() {
     let r = run(Mode::AppendsOnReput);
     assert_eq!(
         failed_ids(&r),
-        [CONCURRENT, CONCURRENT_REPLACE, REPLACE, REPUT]
+        [
+            CONCURRENT_DISTINCT,
+            CONCURRENT,
+            CONCURRENT_REPLACE,
+            REPLACE,
+            REPLACE_FIELD,
+            REPUT,
+            SIMILAR_IDS
+        ]
     );
 }
 
@@ -351,14 +395,17 @@ fn store_failing_list_fails_all_cases() {
     assert_eq!(
         failed_ids(&r),
         [
+            CONCURRENT_DISTINCT,
             CONCURRENT,
             CONCURRENT_REPLACE,
             LIST_ALL,
             LIST_EMPTY,
             NO_SECRET,
             REPLACE,
+            REPLACE_FIELD,
             REPUT,
-            ROUNDTRIP
+            ROUNDTRIP,
+            SIMILAR_IDS
         ]
     );
 }
@@ -405,7 +452,16 @@ fn store_replacing_an_entry_with_an_unsaved_id_fails_the_list_all_case_on_ids() 
 #[test]
 fn store_clearing_other_maps_on_put_fails_the_roundtrip_and_replace_cases() {
     let r = run(Mode::PutClearsOtherMaps);
-    assert_eq!(failed_ids(&r), [REPLACE, ROUNDTRIP]);
+    assert_eq!(
+        failed_ids(&r),
+        [
+            CONCURRENT_DISTINCT,
+            REPLACE,
+            REPLACE_FIELD,
+            ROUNDTRIP,
+            SIMILAR_IDS
+        ]
+    );
     assert!(failure_of(&r, ROUNDTRIP).contains("authn_context_map"));
 }
 
@@ -414,7 +470,16 @@ fn store_resetting_the_plugin_id_on_list_fails_the_content_cases() {
     let r = run(Mode::ListResetsPluginId);
     assert_eq!(
         failed_ids(&r),
-        [CONCURRENT, CONCURRENT_REPLACE, REPLACE, REPUT, ROUNDTRIP]
+        [
+            CONCURRENT_DISTINCT,
+            CONCURRENT,
+            CONCURRENT_REPLACE,
+            REPLACE,
+            REPLACE_FIELD,
+            REPUT,
+            ROUNDTRIP,
+            SIMILAR_IDS
+        ]
     );
     assert!(failure_of(&r, ROUNDTRIP).contains("plugin_id"));
 }

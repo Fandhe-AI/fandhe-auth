@@ -33,6 +33,14 @@ enum Mode {
     KeepsStaleRedirect,
     KeepsValuesWhenUnset,
     SplitFields,
+    SkipsSamePlugin,
+    SkipsSomeFieldsEqual,
+    SkipsSeenContent,
+    FoldsCase,
+    TrimsTrailingSpace,
+    NormalizesAccent,
+    ComparesPrefix,
+    RewritesWholeSet,
     ListDropsLast,
     ListDropsSaml,
     SplitReadThenWrite,
@@ -42,6 +50,8 @@ enum Mode {
 struct Registrations {
     rows: Mutex<Vec<ExternalRegistration>>,
     mode: Mode,
+    /// 「一度見た内容は書かない」の変異が覚える内容。
+    seen: Mutex<Vec<ExternalRegistration>>,
 }
 
 impl std::fmt::Debug for Registrations {
@@ -170,6 +180,36 @@ fn replaced(
     }
 }
 
+/// 先頭だけを比べる変異が見る長さ。
+const PREFIX: usize = 64;
+
+/// ID の照合。対照は完全一致で、変異だけがそろえる。
+fn same_id(mode: Mode, a: &ExternalRegistration, b: &ExternalRegistration) -> bool {
+    let (a, b) = (a.connection_id().as_str(), b.connection_id().as_str());
+    match mode {
+        Mode::FoldsCase => a.eq_ignore_ascii_case(b),
+        Mode::TrimsTrailingSpace => a.trim_end() == b.trim_end(),
+        // 試験の ID が使う 1 文字だけを合成する。
+        Mode::NormalizesAccent => {
+            a.replace("e\u{301}", "\u{e9}") == b.replace("e\u{301}", "\u{e9}")
+        }
+        Mode::ComparesPrefix => a.chars().take(PREFIX).eq(b.chars().take(PREFIX)),
+        _ => a == b,
+    }
+}
+
+/// 「同じ内容」と取り違えて書かない変異。
+fn skips(mode: Mode, old: &ExternalRegistration, new: &ExternalRegistration) -> bool {
+    match mode {
+        Mode::SkipsSamePlugin => old.plugin_id() == new.plugin_id(),
+        Mode::SkipsSomeFieldsEqual => {
+            old.plugin_id() == new.plugin_id()
+                && old.config().allowlist() == new.config().allowlist()
+        }
+        _ => false,
+    }
+}
+
 impl Registrations {
     fn has(&self, reg: &ExternalRegistration) -> bool {
         let g = self.rows.lock().unwrap();
@@ -205,6 +245,27 @@ impl ExternalStore for Registrations {
             return Ok(());
         }
         let new = dropped(registration, self.mode);
+        if self.mode == Mode::SkipsSeenContent {
+            let mut seen = self.seen.lock().unwrap();
+            if seen.contains(&new) {
+                return Ok(());
+            }
+            seen.push(new.clone());
+        }
+        if self.mode == Mode::RewritesWholeSet {
+            // 変異: 全件を 1 つの塊で読み、順を譲ってから直した塊を書き戻す。
+            let mut all = self.rows.lock().unwrap().clone();
+            yield_once().await;
+            match all
+                .iter_mut()
+                .find(|r| r.connection_id() == new.connection_id())
+            {
+                Some(r) => *r = new,
+                None => all.push(new),
+            }
+            *self.rows.lock().unwrap() = all;
+            return Ok(());
+        }
         if self.mode == Mode::SplitFields {
             // 変異: Plugin の ID を先に書き、順を譲ってから残りを書く。
             let torn = {
@@ -226,10 +287,8 @@ impl ExternalStore for Registrations {
         }
         // 対照と項目の変異: 1 往復で「無ければ足し、あれば全体を置き換える」を原子的に行う。
         let mut g = self.rows.lock().unwrap();
-        match g
-            .iter_mut()
-            .find(|r| r.connection_id() == new.connection_id())
-        {
+        match g.iter_mut().find(|r| same_id(self.mode, r, &new)) {
+            Some(r) if skips(self.mode, r, &new) => {}
             Some(r) if self.mode == Mode::RejectsReplacement && *r != new => {
                 return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
             }
@@ -257,6 +316,7 @@ fn store(mode: Mode) -> Registrations {
     Registrations {
         rows: Mutex::new(Vec::new()),
         mode,
+        seen: Mutex::new(Vec::new()),
     }
 }
 
@@ -373,7 +433,7 @@ const ALL: [&Mutant; 12] = [
 #[test]
 fn control_passes_contract_table() {
     let r = block_on(run_cases("control", control, &cases()));
-    assert_eq!((r.executed(), r.failed()), (8, 0), "{:?}", r.outcomes());
+    assert_eq!((r.executed(), r.failed()), (11, 0), "{:?}", r.outcomes());
 }
 
 #[test]
@@ -395,7 +455,10 @@ fn drop_map_is_detected() {
                 "AUDB-83/concurrent-put",
                 "AUDB-83/roundtrip",
                 "AUDB-83/replace",
-                "AUDB-83/concurrent-replace"
+                "AUDB-83/concurrent-replace",
+                "AUDB-83/replace-field",
+                "AUDB-83/similar-ids",
+                "AUDB-83/concurrent-distinct"
             ]
         }
     );
@@ -411,7 +474,10 @@ fn drop_plugin_is_detected() {
                 "AUDB-83/concurrent-put",
                 "AUDB-83/roundtrip",
                 "AUDB-83/replace",
-                "AUDB-83/concurrent-replace"
+                "AUDB-83/concurrent-replace",
+                "AUDB-83/replace-field",
+                "AUDB-83/similar-ids",
+                "AUDB-83/concurrent-distinct"
             ]
         }
     );
@@ -427,7 +493,10 @@ fn drop_method_is_detected() {
                 "AUDB-83/concurrent-put",
                 "AUDB-83/roundtrip",
                 "AUDB-83/replace",
-                "AUDB-83/concurrent-replace"
+                "AUDB-83/concurrent-replace",
+                "AUDB-83/replace-field",
+                "AUDB-83/similar-ids",
+                "AUDB-83/concurrent-distinct"
             ]
         }
     );
@@ -445,7 +514,10 @@ fn list_drop_last_is_detected() {
                 "AUDB-83/roundtrip",
                 "AUDB-83/no-secret-form",
                 "AUDB-83/replace",
-                "AUDB-83/concurrent-replace"
+                "AUDB-83/concurrent-replace",
+                "AUDB-83/replace-field",
+                "AUDB-83/similar-ids",
+                "AUDB-83/concurrent-distinct"
             ]
         }
     );
@@ -463,7 +535,10 @@ fn list_drop_saml_is_detected() {
                 "AUDB-83/roundtrip",
                 "AUDB-83/no-secret-form",
                 "AUDB-83/replace",
-                "AUDB-83/concurrent-replace"
+                "AUDB-83/concurrent-replace",
+                "AUDB-83/replace-field",
+                "AUDB-83/similar-ids",
+                "AUDB-83/concurrent-distinct"
             ]
         }
     );
@@ -494,7 +569,10 @@ fn field_and_replacement_mutants_are_detected() {
                 "AUDB-83/reput-idempotent",
                 "AUDB-83/roundtrip",
                 "AUDB-83/replace",
-                "AUDB-83/concurrent-replace"
+                "AUDB-83/concurrent-replace",
+                "AUDB-83/replace-field",
+                "AUDB-83/similar-ids",
+                "AUDB-83/concurrent-distinct"
             ],
             "{}",
             m.id
@@ -502,15 +580,31 @@ fn field_and_replacement_mutants_are_detected() {
     }
     assert_eq!(
         failed(&REJECTS_REPLACEMENT),
-        ["AUDB-83/replace", "AUDB-83/concurrent-replace"]
+        [
+            "AUDB-83/replace",
+            "AUDB-83/concurrent-replace",
+            "AUDB-83/replace-field",
+            "AUDB-83/similar-ids",
+            "AUDB-83/concurrent-distinct"
+        ]
     );
     assert_eq!(
         failed(&STALE_REDIRECT),
-        ["AUDB-83/replace", "AUDB-83/concurrent-replace"]
+        [
+            "AUDB-83/replace",
+            "AUDB-83/concurrent-replace",
+            "AUDB-83/replace-field",
+            "AUDB-83/similar-ids",
+            "AUDB-83/concurrent-distinct"
+        ]
     );
     assert_eq!(
         failed(&STALE_UNSET),
-        ["AUDB-83/replace", "AUDB-83/concurrent-replace"]
+        [
+            "AUDB-83/replace",
+            "AUDB-83/concurrent-replace",
+            "AUDB-83/replace-field"
+        ]
     );
     assert_eq!(failed(&SPLIT_FIELDS), ["AUDB-83/concurrent-replace"]);
 }
@@ -558,4 +652,70 @@ fn summary_records_external_m83() {
     }
     assert_eq!(summary.executed(), 12);
     assert_eq!(summary.undetected(), 0);
+}
+
+const FIELD: &[&str] = &["AUDB-83/replace-field"];
+const SIMILAR: &[&str] = &["AUDB-83/similar-ids"];
+const DISTINCT: &[&str] = &["AUDB-83/concurrent-distinct"];
+
+/// 一部だけを比べて書かない・別の接続に当たる形。どれも欄を足す前の表（8 件）には合格した。落ちるケースの全部を固定する。
+#[test]
+fn skipping_and_confusing_mutants_are_detected() {
+    let mutant = |id, shape, targets| Mutant { id, shape, targets };
+    let table: [(Mode, Mutant, &[&str]); 8] = [
+        (
+            Mode::SkipsSamePlugin,
+            mutant("m83-skip-same-plugin", Shape::KeepsStaleField, FIELD),
+            FIELD,
+        ),
+        (
+            Mode::SkipsSomeFieldsEqual,
+            mutant("m83-skip-some-fields", Shape::KeepsStaleField, FIELD),
+            FIELD,
+        ),
+        (
+            Mode::SkipsSeenContent,
+            mutant("m83-skip-seen", Shape::KeepsStaleField, FIELD),
+            FIELD,
+        ),
+        (
+            Mode::FoldsCase,
+            mutant("m83-fold-case", Shape::ConfusesIds, SIMILAR),
+            SIMILAR,
+        ),
+        (
+            Mode::TrimsTrailingSpace,
+            mutant("m83-trim-space", Shape::ConfusesIds, SIMILAR),
+            SIMILAR,
+        ),
+        (
+            Mode::NormalizesAccent,
+            mutant("m83-normalize", Shape::ConfusesIds, SIMILAR),
+            SIMILAR,
+        ),
+        (
+            Mode::ComparesPrefix,
+            mutant("m83-prefix", Shape::ConfusesIds, SIMILAR),
+            SIMILAR,
+        ),
+        (
+            Mode::RewritesWholeSet,
+            mutant("m83-rewrite-set", Shape::RewritesWholeRow, DISTINCT),
+            DISTINCT,
+        ),
+    ];
+    for (mode, m, want) in table {
+        let detection = block_on(run_mutant(
+            ("control", control, &cases()),
+            (&m, move || store(mode), &cases()),
+        ));
+        assert_eq!(
+            detection,
+            Detection::Detected {
+                failed: want.to_vec()
+            },
+            "{}",
+            m.id
+        );
+    }
 }

@@ -87,7 +87,7 @@ pub(crate) type StoreFuture<'a> = Pin<Box<dyn Future<Output = Result<(), StoreEr
 type Slot<'a, T> = (Pin<Box<dyn Future<Output = T> + Send + 'a>>, Option<T>);
 
 /// 同時の保存の競争者 1 本分で `Retryable` をやり直す回数の上限（試験の値で、要件の値ではない）。
-const SAVE_RETRIES: usize = 20;
+pub(crate) const SAVE_RETRIES: usize = 20;
 
 /// 保存を 1 回分出し、`Retryable` だけを上限つきでやり直す。間で順番を譲る。
 ///
