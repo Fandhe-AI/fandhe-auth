@@ -95,3 +95,8 @@ PR 本文には「していないこと」と「結線のときに要ること�
 - 段 5 で、渡された検証の口が申告する記述子（`PluginVerifyPort::descriptor`）も照らす。流れの固定した `plugin_id` の登録した記述子と、どれか 1 欄（`plugin_id`・方式・契約の版・能力・subject の出所）でも違えば、秘密の取得・`code_verifier` の復号・検証の呼び出しより前に拒否する（`PLG-1`）。
 - 限界: 記述子は Plugin の申告で、口の実体は確かめられない。上の「結線のときに要ること」の、実装を固定した `plugin_id` から引くことは引き続き要る。
 - 開始の側の同じ照合と監査は `t739-start-wiring.md`。
+
+## 追記（2026-12-29・#7788。上の文は記録した時点のもので、書き換えない）
+
+段 8 の `PluginVerifyPort` は `PluginCompletePort::complete` に置き換わった。完了の呼び出しの中で、登録した
+`token_endpoint` への POST の成功の応答が無いものは拒否する。詳細は `./7788-complete-port.md`。

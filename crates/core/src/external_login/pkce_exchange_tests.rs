@@ -3,19 +3,27 @@
 //! 模擬の IdP と代替の口は試験ファイルの中だけに置く（DPOL-28〜32）。SHA-256 も暗号も計算しない。
 //! 〔モック〕の合格で〔実機〕の項目を確定にしない（ACPT-7）。
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex};
 
 use fandhe_auth_secret::SecretString;
 
-use super::binding::verify_browser_binding;
+use super::binding::{BrowserBindingVerified, verify_browser_binding};
 use super::binding_tests::MapPort;
+use super::complete::{CompleteInput, CompletePorts, PluginCompletePort, complete_with_plugin};
 use super::complete_error::CompleteRejectReason as R;
+use super::complete_tests::{CLOCK, TagHttp, token_post};
+use super::completion_target::verify_completion_target;
+use super::connection_status::{ConnectionStatus, verify_connection_active};
+use super::connection_status_tests::{Answer, SwitchLookup, conn};
+use super::connection_validate_tests::descriptor;
+use super::evidence_match_tests::{CONN, PLUGIN, matching_assertion, oidc_setup};
 use super::flow_store::consume_flow_state;
 use super::flow_store_tests::{EXP, KeyMap, One, presented, run, store_checked};
 use super::memory_flow_store::MemoryFlowStateStore;
+use super::nonce_tests::MapNoncePort;
 use super::pkce::{CodeVerifier, SealedCodeVerifier, VerifierCipherFailed};
-use super::pkce_exchange::{CodeExchangePort, ExchangeAcknowledged, exchange_authorization_code};
+use super::pkce_exchange::CodeExchangeAccepted;
 use super::pkce_tests::MapCipher;
 use super::secrecy_scan::{B64, B64URL, base64_with, dumps, error_surface, hex};
 use super::state_tests::Seq;
@@ -25,7 +33,11 @@ use super::{
 };
 use crate::dpop::base64url;
 use crate::dpop::thumbprint::Sha256Port;
+use crate::external_assertion::ExternalAssertion;
+use crate::outbound_http::OutboundHttp;
+use crate::plugin_registry::{ExternalAuthMethod, PluginDescriptor};
 use crate::ports::{Rng, RngError};
+use crate::secret_provider::fake::FakeSecretProvider;
 
 /// 入力ごとに番号を割り当てて 32 バイトに入れる代替。SHA-256 を計算しない（DPOL-47）。
 pub(super) struct MapDigest(pub(super) Mutex<Vec<SecretString>>);
@@ -70,8 +82,9 @@ impl<'a> MockIdp<'a> {
     }
 }
 
-impl CodeExchangePort for MockIdp<'_> {
-    async fn exchange(&self, verifier: &CodeVerifier) -> Result<ExchangeAcknowledged, PluginError> {
+impl MockIdp<'_> {
+    /// 交換の役。外部 IdP が拒否したら `Err`。
+    fn exchange(&self, verifier: &CodeVerifier) -> Result<(), PluginError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         self.received
             .lock()
@@ -83,12 +96,77 @@ impl CodeExchangePort for MockIdp<'_> {
         let got = base64url::encode(&self.digest.digest(verifier.expose().as_bytes()));
         let expected = self.expected.lock().unwrap().clone().unwrap_or_default();
         if got.as_bytes() == expected.as_bytes() {
-            Ok(ExchangeAcknowledged)
+            Ok(())
         } else {
             // invalid_grant 相当。
             Err(PluginError::InvalidResponse)
         }
     }
+}
+
+impl PluginCompletePort for MockIdp<'_> {
+    fn descriptor(&self) -> &PluginDescriptor {
+        static DECLARED: LazyLock<PluginDescriptor> =
+            LazyLock::new(|| descriptor(PLUGIN, ExternalAuthMethod::Oidc));
+        &DECLARED
+    }
+
+    async fn complete<H: OutboundHttp + ?Sized, J: OutboundHttp + ?Sized>(
+        &self,
+        input: CompleteInput<'_, H, J>,
+    ) -> Result<ExternalAssertion, PluginError> {
+        self.exchange(input.verifier())?;
+        input
+            .http()
+            .send(token_post())
+            .await
+            .map_err(|_| PluginError::InvalidResponse)?;
+        let a = matching_assertion("unused");
+        Ok(ExternalAssertion::new(
+            input.scope(),
+            a.connection_id().clone(),
+            a.issuer().clone(),
+            a.subject().clone(),
+            a.evidence().clone(),
+        ))
+    }
+}
+
+/// 結び付けを通った流れを、本番の完了の段（秘密・復号・Plugin）に 1 回流して、交換の印を返す。
+pub(super) fn exchange_once<'a>(
+    bound: &BrowserBindingVerified<'a>,
+    cipher: &MapCipher,
+    idp: &MockIdp<'_>,
+) -> Result<CodeExchangeAccepted<'a>, CompleteError> {
+    let (connections, plugins) = oidc_setup();
+    let status = SwitchLookup::new(Answer::Status(ConnectionStatus::Enabled));
+    let secrets = FakeSecretProvider::new([(conn(CONN), SecretString::new((6 * 7).to_string()))]);
+    let target = verify_completion_target(bound, &conn(CONN), FlowPurpose::Login)?;
+    let active = verify_connection_active(&target, &status)?;
+    let (keys, store) = (KeyMap::default(), MemoryFlowStateStore::default());
+    let (binding, nonce) = (MapPort::new(), MapNoncePort::new());
+    let (http, key_http) = (TagHttp::default(), TagHttp::default());
+    let ports = CompletePorts {
+        keys: &keys,
+        store: &store,
+        binding: &binding,
+        status: &status,
+        secrets: &secrets,
+        cipher,
+        plugin: idp,
+        http: &http,
+        key_http: &key_http,
+        clock: &CLOCK,
+        nonce: &nonce,
+        connections: &connections,
+        plugins: &plugins,
+    };
+    let connection = connections.connection(&conn(CONN)).unwrap();
+    let code = SecretString::new("code".to_owned());
+    run(complete_with_plugin(
+        bound, &active, connection, &code, &ports,
+    ))
+    .map(|(_, exchanged)| exchanged)
 }
 
 struct Rig {
@@ -168,7 +246,7 @@ impl Rig {
         ))?;
         let b = bind(binding);
         let verified = verify_browser_binding(&flow, Some(&b), &self.port)?;
-        let accepted = run(exchange_authorization_code(&verified, &self.cipher, idp))?;
+        let accepted = exchange_once(&verified, &self.cipher, idp)?;
         assert!(core::ptr::eq(accepted.flow_state(), &flow));
         Ok(dumps(&accepted).into())
     }
@@ -256,7 +334,7 @@ fn plg6_decrypt_only_at_exchange() {
     let b = bind("b-1");
     let verified = verify_browser_binding(&flow, Some(&b), &rig.port).unwrap();
     assert_eq!(rig.cipher.open_calls.load(Ordering::Relaxed), 0);
-    run(exchange_authorization_code(&verified, &rig.cipher, &idp)).unwrap();
+    exchange_once(&verified, &rig.cipher, &idp).unwrap();
     assert_eq!(rig.cipher.open_calls.load(Ordering::Relaxed), 1);
 
     // 拒否の経路では暗号化もしない。

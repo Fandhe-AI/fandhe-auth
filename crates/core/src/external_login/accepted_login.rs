@@ -9,7 +9,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the Plugin trait calls it (#7788); only tests use this yet"
+        reason = "crate-private until publication (#8217); only tests use this yet"
     )
 )]
 
@@ -30,6 +30,9 @@ pub(crate) enum AcceptedUser {
 /// 外部ログインの結果。
 ///
 /// `Debug` は認証根拠の種別だけを出し、本人 ID と本人の有無は出さない（`IDLK-18`・`SECR-23`）。
+///
+/// この値（引き当てた本人を含む）は、crate の中でもセッションの確立につなげない。停止した本人の拒否が
+/// まだ無い（#2327・#2328 が入るまで）。
 #[must_use]
 pub(crate) struct AcceptedLogin {
     user: AcceptedUser,
