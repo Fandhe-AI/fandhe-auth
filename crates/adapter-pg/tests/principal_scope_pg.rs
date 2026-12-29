@@ -4,11 +4,11 @@
 //! 試験の数値は要件の値ではない（AUDB-23）。失敗の文に ID・セッション値・`jti` を出さない（SECR-23〜27）。
 
 mod common;
+use common::recovery_observe::revocation_fault;
 use common::sha256;
 
 use fandhe_auth_adapter_pg::{
-    PgCredentialStore, PgRevocationStore, PgSessionStore, PgTokenStore, RevocationFault,
-    install_revocation_schema,
+    PgCredentialStore, PgRevocationStore, PgSessionStore, PgTokenStore, install_revocation_schema,
 };
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, ChangeKind, CredentialRevocation, CredentialStore,
@@ -109,19 +109,6 @@ impl RevocationStore for Store {
     }
 }
 
-fn fault(at: PrincipalRevokeInjection) -> RevocationFault {
-    match at {
-        PrincipalRevokeInjection::AfterCredentialMark => RevocationFault::AfterCredentialMark,
-        PrincipalRevokeInjection::AfterSessions => RevocationFault::AfterSessions,
-        PrincipalRevokeInjection::AfterAgents => RevocationFault::AfterAgents,
-        PrincipalRevokeInjection::AfterLineages => RevocationFault::AfterLineages,
-        PrincipalRevokeInjection::AfterLineageRecords => RevocationFault::AfterRevoke,
-        PrincipalRevokeInjection::AfterRecord => RevocationFault::AfterRecord,
-        PrincipalRevokeInjection::AfterNotice => RevocationFault::AfterNotice,
-        PrincipalRevokeInjection::BeforeCommit => RevocationFault::BeforeCommit,
-    }
-}
-
 impl PrincipalInterruptedRevoke for Store {
     fn revoke_principal_interrupted(
         &self,
@@ -129,7 +116,7 @@ impl PrincipalInterruptedRevoke for Store {
         at: PrincipalRevokeInjection,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.inner
-            .revoke_principal_with_notice_interrupted(r, fault(at))
+            .revoke_principal_with_notice_interrupted(r, revocation_fault(at))
     }
     fn revoke_principal_sessions_interrupted(
         &self,
@@ -137,7 +124,7 @@ impl PrincipalInterruptedRevoke for Store {
         at: PrincipalRevokeInjection,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.inner
-            .revoke_principal_sessions_with_notice_interrupted(r, fault(at))
+            .revoke_principal_sessions_with_notice_interrupted(r, revocation_fault(at))
     }
     fn revoke_credential_interrupted(
         &self,
@@ -145,7 +132,7 @@ impl PrincipalInterruptedRevoke for Store {
         at: PrincipalRevokeInjection,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.inner
-            .revoke_credential_with_notice_interrupted(r, fault(at))
+            .revoke_credential_with_notice_interrupted(r, revocation_fault(at))
     }
 }
 

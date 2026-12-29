@@ -7,12 +7,13 @@ mod consume_gate;
 
 use common::acting_change::install_code_gate;
 use common::recovery_acting::delegate_session_store;
+use common::recovery_observe::{observe_recovery, recovery_fault};
 use consume_gate::{
     drive_before_commit, drive_before_consume, install_commit_gate, install_consume_gate,
 };
 use fandhe_auth_adapter_pg::{
     PgCredentialStore, PgRecoveryCodeStore, PgRecoveryFlowStore, PgRevocationStore, PgSessionStore,
-    RecoveryFault, RecoveryStartFault, ReissueFault, install_recovery_flow_schema,
+    RecoveryStartFault, ReissueFault, install_recovery_flow_schema,
 };
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialStore, NewCredential, PresentedRecoveryCode, PrincipalId, Recorded,
@@ -51,18 +52,6 @@ impl Store {
             inner: PgRecoveryFlowStore::new(pool.clone()),
             pool: pool.clone(),
         }
-    }
-}
-
-fn fault(at: CompleteInjection) -> RecoveryFault {
-    match at {
-        CompleteInjection::AfterMarkUsed => RecoveryFault::AfterMarkUsed,
-        CompleteInjection::AfterRevokeCredentials => RecoveryFault::AfterRevokeCredentials,
-        CompleteInjection::AfterRegisterCredential => RecoveryFault::AfterRegisterCredential,
-        CompleteInjection::AfterRevokeCodes => RecoveryFault::AfterRevokeCodes,
-        CompleteInjection::AfterReissueCodes => RecoveryFault::AfterReissueCodes,
-        CompleteInjection::AfterRevocation => RecoveryFault::AfterRevocation,
-        CompleteInjection::BeforeCommit => RecoveryFault::BeforeCommit,
     }
 }
 
@@ -158,7 +147,7 @@ impl RecoveryFlowInterruptedComplete for Store {
         at: CompleteInjection,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.inner
-            .complete_recovery_interrupted(completion, fault(at))
+            .complete_recovery_interrupted(completion, recovery_fault(at))
     }
 }
 
@@ -287,17 +276,6 @@ impl RecoveryFlowReissueControl for Store {
     }
 }
 
-const VALID: &str = "SELECT count(*) FROM credentials c WHERE c.principal_id = $1 AND NOT EXISTS (SELECT 1 FROM credential_revocations r WHERE r.credential_id = c.credential_id)";
-const ROWS: &str = "SELECT count(*) FROM credentials WHERE principal_id = $1";
-const UNUSED: &str =
-    "SELECT count(*) FROM recovery_codes WHERE principal_id = $1 AND NOT revoked AND NOT consumed";
-const CONSUMED: &str = "SELECT count(*) FROM recovery_codes WHERE principal_id = $1 AND consumed";
-const REVOKED: &str = "SELECT count(*) FROM recovery_codes WHERE principal_id = $1 AND revoked";
-const OTHER: &str = "SELECT count(*) FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id WHERE p.principal_id = $1 AND s.revoked_at_ms IS NULL AND (s.scope IS NULL OR s.scope <> 'recovery_passkey_registration')";
-const RECOVERY: &str = "SELECT count(*) FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id WHERE p.principal_id = $1 AND s.revoked_at_ms IS NULL AND s.scope = 'recovery_passkey_registration'";
-/// 通知と記録は表全体の数で、直列の前後比較でだけ意味を持つ。
-const NOTICES: &str = "SELECT count(*) FROM outbox_notices";
-const RECORDS: &str = "SELECT (SELECT count(*) FROM session_change_records) + (SELECT count(*) FROM recovery_code_change_records) + (SELECT count(*) FROM revocation_change_records)";
 /// 失効の通知の宛先に結び付かない通知（通知だけが孤児で残った状態）。
 const ORPHAN_NOTICES: &str = "SELECT count(*) FROM outbox_notices n WHERE NOT EXISTS (SELECT 1 FROM revocation_notice_targets t WHERE t.entry_id = n.entry_id)";
 /// 旧い passkey が全部失効しているのに、有効な passkey が 1 件も無い本人。
@@ -308,30 +286,7 @@ impl RecoveryFlowReadBack for Store {
         &self,
         principal: &PrincipalId,
     ) -> impl Future<Output = Result<RecoveryObservation, StoreError>> + Send {
-        let pool = self.pool.clone();
-        let id = principal.as_bytes().to_vec();
-        async move {
-            let mut n = [0usize; 9];
-            for (slot, sql) in n.iter_mut().zip([
-                VALID, ROWS, UNUSED, CONSUMED, REVOKED, OTHER, RECOVERY, NOTICES, RECORDS,
-            ]) {
-                let q = sqlx::query_scalar::<_, i64>(sql);
-                let q = if sql.contains("$1") { q.bind(&id) } else { q };
-                let c = q.fetch_one(&pool).await.map_err(|_| StoreError::Unknown)?;
-                *slot = usize::try_from(c).map_err(|_| StoreError::Unknown)?;
-            }
-            Ok(RecoveryObservation {
-                valid_credentials: n[0],
-                credential_rows: n[1],
-                unused_codes: n[2],
-                consumed_codes: n[3],
-                revoked_codes: n[4],
-                active_other_sessions: n[5],
-                active_recovery_sessions: n[6],
-                notices: n[7],
-                records: n[8],
-            })
-        }
+        observe_recovery(&self.pool, principal)
     }
 }
 
