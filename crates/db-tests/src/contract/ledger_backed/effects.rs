@@ -1,6 +1,6 @@
 //! 記録を添えた passkey の削除・復旧の完了の、失効の効果と途中の失敗（`AUDB-68`・`ORST-16`。仮称）。
 //!
-//! - 成功した削除・復旧の後は、対象の passkey と本人のセッションの失効を読み返しで見る。
+//! - 成功した削除・復旧の後は、対象の passkey と本人のセッション（通常と復旧のスコープ）の失効を読み返しで見る。
 //! - 途中の失敗では、本人の状態と 2 つの番号が変わらず、記録は未適用に残り、同じ記録でやり直せる。
 //! - 失効済みの passkey の削除は、残るセッションの失効・番号の済み・通知の非二重を見る
 //!   （[`RevocationStore::revoke_credential_with_notice`] の契約の doc の義務）。
@@ -13,10 +13,10 @@
 
 use super::super::ledger_application::applied;
 use super::super::ledger_application::confirm::expect_confirm;
-use super::super::ledger_application::mark::appended;
+use super::super::ledger_application::mark::{appended, drain};
 use super::super::recovery_flow::{
-    POINTS, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack, RecoveryFlowSeed,
-    RecoveryObservation,
+    CompleteInjection, POINTS, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack,
+    RecoveryFlowSeed, RecoveryObservation,
 };
 use super::super::revocation::principal_injection::{
     CREDENTIAL_POINTS, PrincipalInterruptedRevoke,
@@ -24,7 +24,7 @@ use super::super::revocation::principal_injection::{
 use super::super::tombstone_ledger::read_rest;
 use super::{
     Backed, REMOVE_AT, Seeded, at_tail, complete, complete_recorded, expect_reached, lag_confirmed,
-    ledger_last, numbers, remove, remove_recorded, seeded, started,
+    ledger_last, numbers, reapply, remove, remove_recorded, seeded, started,
 };
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -110,6 +110,19 @@ async fn expect_seeded<S: Effects>(
     Ok(seen)
 }
 
+/// 削除の前に復旧セッションも開く。通常と復旧の両方が有効でないと、片方を残す実装が合格する（AUDB-6）。
+async fn expect_seeded_with_recovery<S: Effects>(
+    store: &S,
+    owner: &Seeded,
+) -> Result<RecoveryObservation, String> {
+    started(store, owner).await?;
+    let seen = expect_seeded(store, owner).await?;
+    if seen.active_recovery_sessions == 0 {
+        return Err("precondition: no live recovery session".to_owned());
+    }
+    Ok(seen)
+}
+
 /// 削除の後は、残る passkey が 1 件で、本人のセッションが無い。
 async fn expect_removed<S: Effects>(store: &S, owner: &Seeded) -> Result<(), String> {
     let seen = observe(store, owner).await?;
@@ -143,7 +156,7 @@ fn removal_revokes_sessions<S: Effects>(store: &S) -> CaseFuture<'_> {
         at_tail(store).await?;
         let base = applied(store).await?;
         let fx = seeded(store, CASE_REMOVAL_SESSIONS, 0, base).await?;
-        expect_seeded(store, &fx).await?;
+        expect_seeded_with_recovery(store, &fx).await?;
         let (result, records) = remove(store, &fx, &fx, base).await?;
         result.map_err(|_| "removal failed".to_owned())?;
         expect_removed(store, &fx).await?;
@@ -180,7 +193,7 @@ fn expect_interrupted(result: Result<(), StoreError>, at: &str) -> Result<(), St
 /// 途中の失敗の後は、状態と 2 つの番号が操作の前のままで、記録は未適用に残る。
 /// `read_rest` は適用済みの番号より後の記録が台帳から読めることを見るだけで、番号の行の有無は見ない。
 /// 番号の行だけが残る形は、台帳の末尾の番号での確かめ（[`expect_confirm`]）と、その後の番号の読み直しで落とす。
-/// ただし記録が 2 件の復旧で 2 件目の行だけが残る形は、落ちない見込み（実行では未確認）。
+/// 記録が 2 件の復旧で 2 件目の行だけが残る形はここでは落ちないので、[`expect_no_later_row`] で見る。
 async fn expect_unchanged<S: Effects>(
     store: &S,
     owner: &Seeded,
@@ -229,7 +242,7 @@ fn interrupted_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
             let change = LedgerChange::credential_removal(id.clone());
             let records = appended(store, base, [change]).await?;
             let [record] = &records;
-            let before = expect_seeded(store, &fx).await?;
+            let before = expect_seeded_with_recovery(store, &fx).await?;
             let numbers_before = numbers(store).await?;
             let principal = fx.flow.principal().ok_or("principal")?;
             let change = CredentialRevocation::new(principal, id.clone(), None, REMOVE_AT)
@@ -277,9 +290,44 @@ fn interrupted_recovery<S: Effects>(store: &S) -> CaseFuture<'_> {
                 .map_err(|_| format!("{label}: the retried operation failed"))?;
             expect_recovered(store, &fx, &before).await?;
             expect_reached(store, base, &records).await?;
+            expect_no_later_row(store, at, sub).await?;
         }
         Ok(())
     })
+}
+
+/// 別の入れ物で途中の失敗を起こし、1 件目の記録だけを再適用して、適用済みの番号が 1 件目で止まることを見る。
+/// 2 件目の番号の行だけが残ると、番号が 2 件目まで進む。最後に残りを適用して末尾へ戻す。
+async fn expect_no_later_row<S: Effects>(
+    store: &S,
+    at: CompleteInjection,
+    sub: u8,
+) -> Result<(), String> {
+    let label = format!("{at:?}");
+    lag_confirmed(store).await?;
+    let base = applied(store).await?;
+    let fx = seeded(store, CASE_RECOVERY_INTERRUPTED, sub, base).await?;
+    let session = started(store, &fx).await?;
+    let changes = fx
+        .passkeys
+        .clone()
+        .map(LedgerChange::recovery_credential_removal);
+    let records = appended(store, base, changes).await?;
+    let input = fx
+        .flow
+        .input_with_records(&session, records.to_vec())
+        .ok_or("finish input")?;
+    let result = store.complete_recovery_interrupted(input, at).await;
+    expect_interrupted(result, &label)?;
+    let [first, _] = &records;
+    let report = reapply(store, base, std::slice::from_ref(first), &label).await?;
+    if report.applied_seq() != Some(first.seq()) || applied(store).await? != Some(first.seq()) {
+        return Err(format!(
+            "{label}: the interrupted operation left a later record's number"
+        ));
+    }
+    drain(store).await?;
+    Ok(())
 }
 
 /// 台帳の末尾の後ろに削除の記録を追記し、同じ passkey をその記録つきで削除して番号の到達を見る。
@@ -304,7 +352,7 @@ fn revoked_passkey_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
         let fx = seeded(store, CASE_REVOKED_REMOVAL, 0, base).await?;
         let (result, _) = remove(store, &fx, &fx, base).await?;
         result.map_err(|_| "removal failed".to_owned())?;
-        // 資格情報とコードを空にして、通常のセッションだけを足す。
+        // 資格情報とコードを空にして通常のセッションを足し、残るコードで復旧セッションも開く。
         let mut plan = fx.flow.plan().ok_or("plan")?;
         plan.credentials = Vec::new();
         plan.codes = Vec::new();
@@ -312,8 +360,9 @@ fn revoked_passkey_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
             .seed_recovery_flow(plan)
             .await
             .map_err(|_| "seed failed".to_owned())?;
+        started(store, &fx).await?;
         let before = observe(store, &fx).await?;
-        if before.active_other_sessions == 0 {
+        if before.active_other_sessions == 0 || before.active_recovery_sessions == 0 {
             return Err("precondition: no live session before the operation".to_owned());
         }
         remove_again(store, &fx).await?;

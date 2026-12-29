@@ -231,6 +231,8 @@ pub(crate) enum Mode {
     RemovalKeepsSessions,
     /// 復旧の完了が passkey と番号は扱うが、セッションを失効させない。
     RecoveryKeepsSessions,
+    /// 削除が通常のスコープのセッションだけを失効させ、復旧のスコープを残す。
+    RemovalKeepsRecoverySessions,
     /// 途中で失敗した削除が、番号の行だけを残す。
     InterruptedRemovalLeavesRow,
     /// 途中で失敗した削除が、適用済みの番号だけを動かす。
@@ -243,6 +245,8 @@ pub(crate) enum Mode {
     InterruptedRecoveryMovesApplied,
     /// 途中で失敗した復旧の完了が、状態の更新だけを残す。
     InterruptedRecoveryKeepsState,
+    /// 途中で失敗した復旧の完了が、2 件目の番号の行だけを残す。
+    InterruptedRecoveryLeavesLaterRow,
     /// 失効済みの passkey の削除が、番号だけ進めてセッションを残す。
     RevokedRemovalKeepsSessions,
     /// 失効済みの passkey の記録つきの削除を拒否する。
@@ -411,6 +415,13 @@ impl State {
         self.sessions
             .remove(principal)
             .is_some_and(|(normal, recovery)| normal + recovery > 0)
+    }
+
+    /// 本人の通常のセッションだけを失効させ、あったかを返す。
+    fn end_normal_sessions(&mut self, principal: &[u8]) -> bool {
+        self.sessions
+            .get_mut(principal)
+            .is_some_and(|(normal, _)| std::mem::take(normal) > 0)
     }
 
     /// 失効の通知と変更の記録を 1 件ずつ足す。
@@ -1106,7 +1117,13 @@ impl RevocationStore for Fake {
         *revoked = self.0 != Mode::RemovalKeepsPasskey;
         let keeps = self.0 == Mode::RemovalKeepsSessions
             || (again && self.0 == Mode::RevokedRemovalKeepsSessions);
-        let ended = !keeps && state.end_sessions(change.principal().as_bytes());
+        let principal = change.principal().as_bytes();
+        let ended = !keeps
+            && if self.0 == Mode::RemovalKeepsRecoverySessions {
+                state.end_normal_sessions(principal)
+            } else {
+                state.end_sessions(principal)
+            };
         if !again || ended || self.0 == Mode::RevokedRemovalRepeatsNotice {
             state.notify();
         }
@@ -1266,6 +1283,9 @@ impl RecoveryFlowInterruptedComplete for Fake {
         let mut state = self.state();
         match self.0 {
             Mode::InterruptedRecoveryLeavesRow => state.leave_rows(records),
+            Mode::InterruptedRecoveryLeavesLaterRow => {
+                state.leave_rows(records.get(1..).unwrap_or_default());
+            }
             Mode::InterruptedRecoveryMovesApplied => state.move_applied(records),
             Mode::InterruptedRecoveryKeepsState => {
                 if let Some(own) = state.credentials.get_mut(principal) {

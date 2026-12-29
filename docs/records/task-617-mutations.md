@@ -115,23 +115,23 @@
 
 表 `contract::ledger_backed::effects::effect_cases`（5 件。名前は全て仮称で人の確認待ち）を足し、`suite::ledger_backed` で `ledger_backed::cases`（12 件）の後に流す。上の「今のケースで検知できない形」の #8176 の行はこの追記で扱う。合格は行の確定にも組込み先の合格にも数えない（`ACPT-7`）。
 
-### ケースと変異（枠の登録は 49 件）
+### ケースと変異（枠の登録は 51 件）
 
-全て `AUDB-68/` の下のケース。追加の 11 件の表は `ledger_backed::effects`。
+全て `AUDB-68/` の下のケース。追加の 13 件の表は `ledger_backed::effects`。
 
 | 狙いのケース | 見ること | 変異の ID（`audb68-`） |
 |---|---|---|
-| `removal-revokes-sessions` | 削除の後に有効な passkey 1・セッション 0・番号の到達 | `removal-keeps-sessions` |
+| `removal-revokes-sessions` | 削除の後に有効な passkey 1・通常と復旧のセッション 0・番号の到達 | `removal-keeps-sessions`・`-keeps-recovery-sessions` |
 | `recovery-revokes-sessions` | 復旧の後に有効な passkey は新しい 1 件・通常と復旧のセッション 0 | `recovery-keeps-sessions` |
 | `interrupted-removal-changes-nothing` | `CREDENTIAL_POINTS` の各点で状態と 2 つの番号が不変・記録が未適用・同じ記録でやり直せる | `interrupted-removal-leaves-row`・`-moves-applied`・`-keeps-state` |
-| `interrupted-recovery-changes-nothing` | 復旧の完了の各注入点で同じ | `interrupted-recovery-leaves-row`・`-moves-applied`・`-keeps-state` |
+| `interrupted-recovery-changes-nothing` | 復旧の完了の各注入点で同じ。別の入れ物で 1 件目だけを再適用すると、適用済みの番号が 1 件目で止まる | `interrupted-recovery-leaves-row`・`-moves-applied`・`-keeps-state`・`-leaves-later-row` |
 | `revoked-passkey-removal-revokes-sessions` | 失効済みの passkey の記録つきの削除が `Ok`・残るセッションを失効・通知を重ねない | `revoked-removal-keeps-sessions`・`-refused`・`-repeats-notice` |
 
 失効済みの passkey の削除の期待は、`RevocationStore::revoke_credential_with_notice` の契約の doc（`ledger_entry` があるときの義務）による。
 
 ### PostgreSQL の参照実装
 
-`ledger_backed_ops_pg`（16 件）・`principal_scope_pg`（12 件）・`recovery_flow_contract_pg`（1 件）を `-- --ignored` で流して失敗 0。表は 2 つで 17 件。
+`ledger_backed_ops_pg`（16 件）・`principal_scope_pg`（12 件）・`recovery_flow_contract_pg`（1 件）を `-- --ignored` で流して失敗 0。表は 2 つで 17 件。削除の 3 ケースは、削除の前に復旧セッションも開く。
 
 参照実装を一時的に壊して流し、戻した（コミットしていない）。
 
@@ -142,6 +142,9 @@
 | 削除の番号の行を先に確定する | `refused-removal-keeps-numbers`・`interrupted-removal-changes-nothing` |
 | 復旧の完了がセッションを失効させない | `recovery-revokes-sessions`・`interrupted-recovery-changes-nothing` |
 | 復旧の番号の行を先に確定する | `refused-recovery-keeps-numbers`・`interrupted-recovery-changes-nothing` |
+| 失効の文が復旧のスコープのセッションを残す | `removal-revokes-sessions`・`interrupted-removal-changes-nothing`・`revoked-passkey-removal-revokes-sessions` |
+
+最後の行は `ledger_backed_ops_pg` だけを流した。復旧の 2 件目の番号の行だけが残る形は、偽の実装だけで確かめた（参照実装では壊して流していない）。
 
 ### 見ない範囲と未決（決める人は利用者）
 
@@ -151,4 +154,4 @@
 - 再適用そのものがセッションを失効させるかは期待に入れない（#7896）。
 - 通知の件数の厳密値（契約の doc で仮置き）と、`keep_session` を付けた失効済みの passkey の削除は期待に入れない。
 - 系列の失効は見ない。契約の doc は `ledger_entry` があるとき残るセッションと系列の失効を義務にしているが、読み戻し（`RecoveryObservation`）に系列の件数が無い。記録つきの経路で系列を残す実装は合格し、番号が済みになるので再適用の対象からも外れる（`TASK-617` の残り。Issue は未起票で、起票は利用者の判断）。
-- 途中の失敗で番号の行だけが残る形は `expect_confirm` とその後の番号の読み直しで落とすが、復旧の 2 件の記録のうち 2 件目の行だけが残る形は落ちない見込み（コードを読んだ判断で、実行では未確認）。
+- 途中の失敗で番号の行だけが残る形は `expect_confirm` とその後の番号の読み直しで落とし、復旧の 2 件の記録のうち 2 件目の行だけが残る形は 1 件目だけの再適用で落とす。番号を飛ばして採る台帳では、後者は落ちない（コードを読んだ判断で、実行では未確認）。

@@ -693,6 +693,10 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
             Mode::RecoveryKeepsSessions,
             vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
         ),
+        (
+            Mode::RemovalKeepsRecoverySessions,
+            vec![REMOVAL_SESSIONS, REMOVAL_INTERRUPTED, REVOKED_REMOVAL],
+        ),
         (Mode::InterruptedRemovalLeavesRow, vec![REMOVAL_INTERRUPTED]),
         (
             Mode::InterruptedRemovalMovesApplied,
@@ -712,6 +716,10 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::InterruptedRecoveryKeepsState,
+            vec![RECOVERY_INTERRUPTED],
+        ),
+        (
+            Mode::InterruptedRecoveryLeavesLaterRow,
             vec![RECOVERY_INTERRUPTED],
         ),
         (Mode::RevokedRemovalKeepsSessions, vec![REVOKED_REMOVAL]),

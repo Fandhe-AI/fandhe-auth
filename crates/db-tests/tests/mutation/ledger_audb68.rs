@@ -153,8 +153,9 @@ const LIVE_AFTER_RECOVERY: &str = "sessions are still live after the recovery";
 const ROW_LEFT: &str = "unexpected confirm result";
 const NUMBER_MOVED: &str = "the interrupted operation moved a ledger number";
 const STATE_CHANGED: &str = "the interrupted operation changed the state";
+const LATER_ROW_LEFT: &str = "the interrupted operation left a later record's number";
 
-const ROWS: [Row; 49] = [
+const ROWS: [Row; 51] = [
     row(
         Part::A,
         Table::Tombstone,
@@ -647,6 +648,21 @@ const ROWS: [Row; 49] = [
     row(
         Part::Applied,
         Table::Effects,
+        Mode::RemovalKeepsRecoverySessions,
+        (
+            "audb68-removal-keeps-recovery-sessions",
+            Shape::SkipsOperationEffect,
+            &[REMOVAL_SESSIONS],
+        ),
+        &[
+            (REMOVAL_SESSIONS, LIVE_AFTER_REMOVAL),
+            (REMOVAL_INTERRUPTED, LIVE_AFTER_REMOVAL),
+            (REVOKED_REMOVAL, LIVE_AFTER_REMOVAL),
+        ],
+    ),
+    row(
+        Part::Applied,
+        Table::Effects,
         Mode::InterruptedRemovalLeavesRow,
         (
             "audb68-interrupted-removal-leaves-row",
@@ -709,6 +725,17 @@ const ROWS: [Row; 49] = [
             &[RECOVERY_INTERRUPTED],
         ),
         &[(RECOVERY_INTERRUPTED, STATE_CHANGED)],
+    ),
+    row(
+        Part::Applied,
+        Table::Effects,
+        Mode::InterruptedRecoveryLeavesLaterRow,
+        (
+            "audb68-interrupted-recovery-leaves-later-row",
+            Shape::SeparateAutocommit,
+            &[RECOVERY_INTERRUPTED],
+        ),
+        &[(RECOVERY_INTERRUPTED, LATER_ROW_LEFT)],
     ),
     row(
         Part::Applied,
