@@ -8,7 +8,7 @@ use super::LedgerStopReason::{
 };
 use super::*;
 use crate::db_contract::{
-    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, NewLedgerEntry, StoreError,
+    LedgerGaps, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, NewLedgerEntry, StoreError,
 };
 use std::future::{Future, ready};
 use std::num::NonZeroU32;
@@ -189,6 +189,13 @@ impl LedgerApplicationStore for World {
     fn apply_ledger_mark(
         &self,
         _: &LedgerRecord,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+
+    fn settle_ledger_gaps(
+        &self,
+        _: &LedgerGaps,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }

@@ -14,12 +14,12 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, ChangeKind, CredentialId, CredentialRevocation, CredentialStore,
-    LeasedOutboxNotice, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerWriterId, NewCredential,
-    NewLedgerEntry, NewRecoveryCode, OutboxEntryId, OutboxSenderId, PresentedRecoveryCode,
-    PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RecoveryCodeId,
-    RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection, RevocationStore, SessionId,
-    SessionRevocation, StoreError, TombstoneLedger,
+    LeasedOutboxNotice, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerGaps,
+    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
+    LedgerWriterId, NewCredential, NewLedgerEntry, NewRecoveryCode, OutboxEntryId, OutboxSenderId,
+    PresentedRecoveryCode, PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
+    RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection,
+    RevocationStore, SessionId, SessionRevocation, StoreError, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::recovery_flow::{RecoveryFlowSeed, RecoverySeedPlan};
 use fandhe_auth_db_tests::suite;
@@ -543,6 +543,56 @@ async fn limit_7965_a_removal_from_a_just_revoked_session_still_succeeds() {
     drop(running);
 }
 
+/// 記録 1 件だけを返す台帳（欠番の証拠を手で作る）。追記はしない。
+struct OneRecord(LedgerRecord);
+
+impl TombstoneLedger for OneRecord {
+    async fn append_ledger_entry(&self, _: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+        Ok(Some(self.0.seq()))
+    }
+    async fn read_ledger_records_after(
+        &self,
+        after: Option<LedgerSeq>,
+        _: NonZeroU32,
+    ) -> Result<Vec<LedgerRecord>, StoreError> {
+        let after_it = Some(self.0.seq()) > after;
+        Ok(after_it.then(|| self.0.clone()).into_iter().collect())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_a_settlement_and_a_removal_of_one_number_never_both_succeed() {
+    let (running, pool) = setup().await;
+    let application = PgLedgerApplicationStore::new(pool.clone());
+    let revocation = PgRevocationStore::new(pool.clone());
+    for n in 1..=10u8 {
+        seed(&pool, n).await;
+        // 番号 `seq` を削除の記録と欠番の両方が取り合う。前の番号は前の回で済んでいる。
+        let seq = i64::from(n);
+        let after_it = OneRecord(removal_record(seq + 1, n, 11));
+        let gaps = LedgerGaps::from_ledger(
+            &after_it,
+            LedgerSeq::new(seq - 1),
+            NonZeroU32::new(10).expect("limit"),
+        )
+        .await
+        .expect("gaps");
+        let target = removal(n, cid(n, 10), removal_record(seq, n, 10));
+        let (settled, removed) = tokio::join!(
+            application.settle_ledger_gaps(&gaps),
+            revocation.revoke_credential_with_notice(target),
+        );
+        assert_ne!(settled.is_ok(), removed.is_ok(), "seq {seq}");
+        let applied = application.applied_ledger_seq().await.expect("applied");
+        assert_eq!(applied, LedgerSeq::new(seq), "seq {seq}");
+    }
+    drop(running);
+}
+
 /// 参照実装の各 store をまとめる包み（孤児規則のため）。契約の操作と固有の準備へ委譲するだけ。
 struct Backed {
     ledger: PgTombstoneLedger,
@@ -602,6 +652,12 @@ impl LedgerApplicationStore for Backed {
         mark: &LedgerRecord,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.application.apply_ledger_mark(mark)
+    }
+    fn settle_ledger_gaps(
+        &self,
+        gaps: &LedgerGaps,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.application.settle_ledger_gaps(gaps)
     }
     fn confirmed_ledger_seq(
         &self,
@@ -717,7 +773,7 @@ impl RecoveryFlowSeed for Backed {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn ledger_backed_contract_table_runs() {
-    const DATABASES: [&str; 8] = [
+    const DATABASES: [&str; 12] = [
         "CREATE DATABASE ledger_backed_0",
         "CREATE DATABASE ledger_backed_1",
         "CREATE DATABASE ledger_backed_2",
@@ -726,6 +782,10 @@ async fn ledger_backed_contract_table_runs() {
         "CREATE DATABASE ledger_backed_5",
         "CREATE DATABASE ledger_backed_6",
         "CREATE DATABASE ledger_backed_7",
+        "CREATE DATABASE ledger_backed_8",
+        "CREATE DATABASE ledger_backed_9",
+        "CREATE DATABASE ledger_backed_10",
+        "CREATE DATABASE ledger_backed_11",
     ];
     let (running, admin) = setup().await;
     let mut pools = Vec::new();
@@ -756,6 +816,25 @@ async fn ledger_backed_contract_table_runs() {
     .await;
     report.assert_clean();
     assert_eq!(report.executed(), DATABASES.len());
+    drop(running);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_a_removal_recorded_at_a_settled_gap_is_refused() {
+    let (running, pool) = setup().await;
+    seed(&pool, 1).await;
+    // 欠番の行は書き手なしで、書き手なしの記録と区分でだけ見分ける。
+    sqlx::query("INSERT INTO ledger_applied_records (seq, disposition) VALUES (1, 'gap')")
+        .execute(&pool)
+        .await
+        .expect("gap row");
+    let before = snapshot(&pool).await;
+    let result = PgRevocationStore::new(pool.clone())
+        .revoke_credential_with_notice(removal(1, cid(1, 10), removal_record(1, 1, 10)))
+        .await;
+    assert_eq!(result, Err(StoreError::Unknown));
+    assert_eq!(snapshot(&pool).await, before);
     drop(running);
 }
 

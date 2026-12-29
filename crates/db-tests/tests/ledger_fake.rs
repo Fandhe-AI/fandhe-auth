@@ -4,11 +4,11 @@
 
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice, LedgerActor,
-    LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerReapplyBatch, LedgerReapplyReport,
-    LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget, LedgerWriterId, NewLedgerEntry,
-    OutboxEntryId, OutboxSenderId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
-    RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection, RevocationStore,
-    SessionRevocation, StoreError, TombstoneLedger,
+    LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerGaps, LedgerReapplyBatch,
+    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget, LedgerWriterId,
+    NewLedgerEntry, OutboxEntryId, OutboxSenderId, PrincipalRevocation,
+    PrincipalSessionsRevocation, Recorded, RecoveryCompletion, RecoveryFlowStore, RecoveryStart,
+    Rejection, RevocationStore, SessionRevocation, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
@@ -87,6 +87,70 @@ enum Mode {
     ChecksConnectionActorOnly,
     /// 飛ばした接続の無効化を適用して一覧に入れる（番号は止める）。
     AppliesSkippedDisable,
+    /// 欠番の操作が、証拠の範囲の次の番号まで済みにする。
+    SettlesPastProof,
+    /// 欠番の操作が、証拠の最後まで一気に進める。
+    SettleJumpsToLast,
+    /// 欠番の操作が何もせず `Ok` を返す。
+    SettleNoop,
+    /// 後から来た記録を、区分を見ずに適用済みとして飛ばす。
+    LateRecordPasses,
+    /// 再適用が、適用済みの番号以下の記録を区分を見ずに飛ばす。
+    LateRecordPassesBelowApplied,
+    /// 印の操作が、適用済みの番号以下の印を区分を見ずに成功にする。
+    MarkPassesBelowApplied,
+    /// 欠番の操作が、適用済みの番号以下の番号の区分を見ずに成功にする。
+    SettlePassesBelowApplied,
+    /// 記録を添えた削除が、適用済みの番号より後ろの欠番を見ずに成功にする。
+    RemovalPassesGapAboveApplied,
+    /// 再適用が、欠番でぶつかると並びの passkey を失効させて拒む。
+    ReapplyRevokesThenRefuses,
+    /// 再適用が、欠番でぶつかると接続の状態だけを変えて拒む。
+    ReapplyChangesConnectionsThenRefuses,
+    /// 再適用が、欠番でぶつかると確かめた番号だけを動かして拒む。
+    ReapplyRefusalConfirms,
+    /// 印の操作が、欠番でぶつかると確かめた番号だけを動かして拒む。
+    MarkRefusalConfirms,
+    /// 欠番の操作が、食い違うと確かめた番号だけを動かして拒む。
+    SettleRefusalConfirms,
+    /// 欠番の操作が、適用済みの番号を欠番で上書きして進める。
+    SettleOverwritesApplied,
+    /// 欠番の操作が、食い違いのない番号を書いてから拒む。
+    SettleWritesBeforeRefusing,
+    /// 欠番の操作が確かめた番号も進める。
+    SettleConfirms,
+    /// 通常の操作が、欠番の番号の記録を黙って通す。
+    LateOperationPasses,
+    /// 通常の操作が、欠番の番号の記録を拒む前に passkey を失効させる。
+    LateOperationWritesThenRefuses,
+    /// 通常の操作が、欠番の番号の記録を拒むが、残りの記録の番号の行を残す。
+    LateOperationLeavesRow,
+    /// 再適用が区分を先に読んでから譲り、後で書く。重なった番号の効果は書かない。
+    ReapplyReadsBeforeWriting,
+    /// 欠番の操作が区分を先に読んでから譲り、後で書く。重なった番号は何もしない。
+    SettleReadsBeforeWriting,
+    /// 印の操作が区分を先に読んでから譲り、後で書く。重なった番号は何もしない。
+    MarkReadsBeforeWriting,
+    /// 記録を添えた削除が区分を先に読んでから譲り、後で書く。
+    RemovalReadsBeforeWriting,
+    /// 記録を添えた復旧の完了が区分を先に読んでから譲り、後で書く。
+    RecoveryReadsBeforeWriting,
+    /// 再適用が区分を先に調べて譲り、手前から書いて欠番でぶつかると、手前を残して拒む。
+    ReapplyKeepsFrontAfterReading,
+    /// 再適用が調べずに手前から書き、欠番でぶつかると、手前を残して拒む。
+    ReapplyKeepsFront,
+    /// 復旧の完了が区分を先に調べて譲り、欠番でぶつかると、手前の番号の行を残して拒む。
+    RecoveryKeepsFrontAfterReading,
+    /// 再適用が後ろの番号から書き、欠番でぶつかると、後ろを残して拒む。
+    ReapplyKeepsBack,
+    /// 復旧の完了が調べて譲らずに、欠番でぶつかると、手前の番号の行を残して拒む。
+    RecoveryKeepsFront,
+    /// 復旧の完了が、欠番でぶつかると、後ろの番号の行を残して拒む。
+    RecoveryKeepsBack,
+    /// 欠番の操作が手前の番号から書き、ぶつかると、手前の行を残して拒む。
+    SettleKeepsFront,
+    /// 欠番の番号の記録を添えた操作を拒むが、確かめた番号を進める。
+    LateOperationConfirms,
     /// 印の番号まで一気に進める。
     MarkAdvancesToMax,
     /// 印の操作が種類と actor を見ない。
@@ -173,14 +237,20 @@ enum Mode {
     ReapplySilentlyOmitsKind,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Disposition {
+    Applied,
+    Gap,
+}
+
 #[derive(Default)]
 struct State {
     records: Vec<LedgerRecord>,
     counter: i64,
     applied: i64,
     confirmed: i64,
-    /// 適用した番号と書き手の ID。
-    done: BTreeMap<i64, Option<LedgerWriterId>>,
+    /// 済みの番号の区分と書き手の ID。
+    done: BTreeMap<i64, (Disposition, Option<LedgerWriterId>)>,
     connections: BTreeMap<String, (bool, i64)>,
     /// 本人ごとの passkey（`true` は失効）。
     credentials: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, bool>>,
@@ -214,8 +284,44 @@ impl State {
         for record in records {
             self.done
                 .entry(record.seq().get())
-                .or_insert(record.writer());
+                .or_insert((Disposition::Applied, record.writer()));
         }
+    }
+
+    /// 欠番でない区分で記録済みの番号があるか。
+    fn other_than_gap(&self, seqs: &[i64]) -> bool {
+        seqs.iter()
+            .any(|seq| self.done.get(seq).is_some_and(|d| d.0 != Disposition::Gap))
+    }
+
+    /// 欠番と記録済みの番号か。
+    fn other_than_applied(&self, seq: i64) -> bool {
+        self.done
+            .get(&seq)
+            .is_some_and(|d| d.0 != Disposition::Applied)
+    }
+
+    /// 欠番と記録した番号の適用すべき記録が並びにあるか。
+    fn late(&self, batch: &LedgerReapplyBatch) -> bool {
+        self.late_after(batch, 0)
+    }
+
+    /// `floor` より後の番号に限った [`Self::late`]。
+    fn late_after(&self, batch: &LedgerReapplyBatch, floor: i64) -> bool {
+        batch.records().iter().any(|r| {
+            let stored = self.done.get(&r.seq().get());
+            r.seq().get() > floor
+                && r.kind().accepts_actor(r.actor())
+                && stored.is_some_and(|(d, _)| *d != Disposition::Applied)
+        })
+    }
+
+    /// 欠番と記録した番号の記録が混じるか。通常の操作は書く前に拒む。
+    fn settled(&self, records: &[LedgerRecord]) -> bool {
+        records.iter().any(|r| {
+            let stored = self.done.get(&r.seq().get());
+            stored.is_some_and(|d| d.0 == Disposition::Gap)
+        })
     }
 
     /// 成功した通常の操作の後の番号。`removal` は削除か復旧の完了か。
@@ -416,10 +522,28 @@ impl LedgerApplicationStore for Fake {
             return Err(StoreError::Unknown);
         }
         let seq = mark.seq().get();
+        let reads_first = self.0 == Mode::MarkReadsBeforeWriting;
+        if reads_first {
+            if self.state().other_than_applied(seq) {
+                return Err(StoreError::Unknown);
+            }
+            YieldOnce(false).await;
+        }
         let mut state = self.state();
+        if self.0 == Mode::MarkPassesBelowApplied && seq <= state.applied {
+            return Ok(());
+        }
         let fresh = !state.done.contains_key(&seq);
-        let stored = *state.done.entry(seq).or_insert(mark.writer());
-        if stored != mark.writer() && self.0 != Mode::MarkIgnoresWriter {
+        let entry = (Disposition::Applied, mark.writer());
+        let (stored_as, stored) = *state.done.entry(seq).or_insert(entry);
+        if stored_as == Disposition::Applied {
+            if stored != mark.writer() && self.0 != Mode::MarkIgnoresWriter {
+                return Err(StoreError::Unknown);
+            }
+        } else if self.0 != Mode::LateRecordPasses && !reads_first {
+            if self.0 == Mode::MarkRefusalConfirms {
+                state.confirmed = state.applied;
+            }
             return Err(StoreError::Unknown);
         }
         if self.0 == Mode::MarkAdvancesToMax {
@@ -483,6 +607,63 @@ impl LedgerApplicationStore for Fake {
         })
     }
 
+    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), StoreError> {
+        YieldOnce(false).await;
+        if self.0 == Mode::SettleNoop {
+            return Ok(());
+        }
+        let mut seqs: Vec<i64> = gaps.numbers().iter().map(|s| s.get()).collect();
+        if self.0 == Mode::SettlesPastProof {
+            seqs.push(gaps.through().map_or(0, LedgerSeq::get) + 1);
+        }
+        if self.0 == Mode::SettleReadsBeforeWriting {
+            if self.state().other_than_gap(&seqs) {
+                return Err(StoreError::Unknown);
+            }
+            YieldOnce(false).await;
+        }
+        let mut state = self.state();
+        if self.0 == Mode::SettleReadsBeforeWriting {
+            seqs.retain(|seq| !state.done.contains_key(seq));
+        }
+        if self.0 == Mode::SettleKeepsFront {
+            for &seq in &seqs {
+                if state.other_than_gap(&[seq]) {
+                    return Err(StoreError::Unknown);
+                }
+                state.done.insert(seq, (Disposition::Gap, None));
+            }
+        }
+        if self.0 == Mode::SettlePassesBelowApplied {
+            let applied = state.applied;
+            seqs.retain(|&seq| seq > applied);
+        }
+        let other = state.other_than_gap(&seqs);
+        if other && self.0 != Mode::SettleOverwritesApplied {
+            if self.0 == Mode::SettleWritesBeforeRefusing {
+                for &seq in &seqs {
+                    state.done.entry(seq).or_insert((Disposition::Gap, None));
+                }
+            }
+            if self.0 == Mode::SettleRefusalConfirms {
+                state.confirmed = state.applied;
+            }
+            return Err(StoreError::Unknown);
+        }
+        for &seq in &seqs {
+            state.done.insert(seq, (Disposition::Gap, None));
+        }
+        if self.0 == Mode::SettleJumpsToLast {
+            let last = seqs.last().copied().unwrap_or(0);
+            state.applied = state.applied.max(last);
+        }
+        state.follow();
+        if self.0 == Mode::SettleConfirms {
+            state.confirmed = state.applied;
+        }
+        Ok(())
+    }
+
     async fn reapply_ledger_records(
         &self,
         batch: &LedgerReapplyBatch,
@@ -501,7 +682,66 @@ impl LedgerApplicationStore for Fake {
         {
             return Err(StoreError::Unknown);
         }
+        if matches!(
+            self.0,
+            Mode::ReapplyReadsBeforeWriting | Mode::ReapplyKeepsFrontAfterReading
+        ) {
+            if self.state().late(batch) {
+                return Err(StoreError::Unknown);
+            }
+            YieldOnce(false).await;
+        }
         let mut state = self.state();
+        let checks = !matches!(
+            self.0,
+            Mode::LateRecordPasses
+                | Mode::ReapplyReadsBeforeWriting
+                | Mode::ReapplyKeepsFrontAfterReading
+                | Mode::ReapplyKeepsFront
+        );
+        if self.0 == Mode::ReapplyKeepsBack && state.late(batch) {
+            let back = batch
+                .records()
+                .iter()
+                .rev()
+                .take_while(|r| !state.other_than_applied(r.seq().get()));
+            let back: Vec<LedgerRecord> = back.cloned().collect();
+            state.leave_rows(&back);
+            return Err(StoreError::Unknown);
+        }
+        let below = if self.0 == Mode::LateRecordPassesBelowApplied {
+            state.applied
+        } else {
+            0
+        };
+        if checks && state.late_after(batch, below) {
+            if self.0 == Mode::ReapplyRefusalConfirms {
+                state.confirmed = state.applied;
+            }
+            if self.0 == Mode::ReapplyChangesConnectionsThenRefuses {
+                for record in batch.records() {
+                    let LedgerTarget::Connection(id) = record.target() else {
+                        continue;
+                    };
+                    let disabled = record.kind() == LedgerEntryKind::ConnectionDisable;
+                    let next = (disabled, record.seq().get());
+                    state.connections.insert(id.as_str().to_owned(), next);
+                }
+            }
+            if self.0 == Mode::ReapplyRevokesThenRefuses {
+                for record in batch.records() {
+                    let LedgerTarget::Credential(id) = record.target() else {
+                        continue;
+                    };
+                    for own in state.credentials.values_mut() {
+                        if let Some(revoked) = own.get_mut(id.as_bytes()) {
+                            *revoked = true;
+                        }
+                    }
+                }
+            }
+            return Err(StoreError::Unknown);
+        }
         if batch.after().map_or(0, LedgerSeq::get) > state.applied {
             return Err(StoreError::Unknown);
         }
@@ -510,6 +750,22 @@ impl LedgerApplicationStore for Fake {
         let mut halted = false;
         for record in batch.records() {
             let seq = record.seq().get();
+            if seq <= below {
+                if let LedgerTarget::Connection(id) = record.target()
+                    && state.connections.contains_key(id.as_str())
+                {
+                    listed.insert((id.as_str().to_owned(), 0), false);
+                }
+                continue;
+            }
+            // 書き込みは状態へ直接入るので、ここで抜けると手前の分が残る。
+            if matches!(
+                self.0,
+                Mode::ReapplyKeepsFrontAfterReading | Mode::ReapplyKeepsFront
+            ) && state.other_than_applied(seq)
+            {
+                return Err(StoreError::Unknown);
+            }
             if self.0 == Mode::ReapplySilentlyOmitsKind
                 && record.kind() == LedgerEntryKind::ContactChange
             {
@@ -539,9 +795,16 @@ impl LedgerApplicationStore for Fake {
                 continue;
             }
             let fresh = !state.done.contains_key(&seq);
-            state.done.entry(seq).or_insert(record.writer());
+            let entry = (Disposition::Applied, record.writer());
+            state.done.entry(seq).or_insert(entry);
             if !halted {
                 state.applied = state.applied.max(seq);
+            }
+            if self.0 == Mode::ReapplyReadsBeforeWriting && !fresh {
+                if let LedgerTarget::Connection(id) = record.target() {
+                    listed.insert((id.as_str().to_owned(), 0), false);
+                }
+                continue;
             }
             if self.0 == Mode::ReapplyDropsEffect {
                 continue;
@@ -663,7 +926,29 @@ impl RevocationStore for Fake {
         YieldOnce(false).await;
         let (change, _) = revocation.into_parts();
         let records: Vec<LedgerRecord> = change.ledger_entry().into_iter().cloned().collect();
+        let reads_first = self.0 == Mode::RemovalReadsBeforeWriting;
+        if reads_first {
+            if self.state().settled(&records) {
+                return Err(StoreError::Unknown);
+            }
+            YieldOnce(false).await;
+        }
         let mut state = self.state();
+        let above = self.0 == Mode::RemovalPassesGapAboveApplied
+            && records.iter().all(|r| r.seq().get() > state.applied);
+        if state.settled(&records) && self.0 != Mode::LateOperationPasses && !reads_first && !above
+        {
+            if self.0 == Mode::LateOperationWritesThenRefuses
+                && let Some(own) = state.credentials.get_mut(change.principal().as_bytes())
+                && let Some(revoked) = own.get_mut(change.credential_id().as_bytes())
+            {
+                *revoked = true;
+            }
+            if self.0 == Mode::LateOperationConfirms {
+                state.confirmed = state.applied;
+            }
+            return Err(StoreError::Unknown);
+        }
         let owned = state
             .credentials
             .get_mut(change.principal().as_bytes())
@@ -699,11 +984,58 @@ impl RecoveryFlowStore for Fake {
         YieldOnce(false).await;
         let (completion, _) = completion.into_parts();
         let records = completion.ledger_records().unwrap_or_default().to_vec();
+        let reads_first = matches!(
+            self.0,
+            Mode::RecoveryReadsBeforeWriting | Mode::RecoveryKeepsFrontAfterReading
+        );
+        if reads_first {
+            if self.state().settled(&records) {
+                return Err(StoreError::Unknown);
+            }
+            YieldOnce(false).await;
+        }
         let mut state = self.state();
+        let late = state.settled(&records) && self.0 != Mode::LateOperationPasses && !reads_first;
+        let writes_late = self.0 == Mode::LateOperationWritesThenRefuses;
+        if matches!(
+            self.0,
+            Mode::RecoveryKeepsFrontAfterReading | Mode::RecoveryKeepsFront
+        ) && state.settled(&records)
+        {
+            let front = records
+                .iter()
+                .take_while(|r| !state.other_than_applied(r.seq().get()))
+                .count();
+            state.leave_rows(&records[..front]);
+            return Err(StoreError::Unknown);
+        }
+        if self.0 == Mode::RecoveryKeepsBack && state.settled(&records) {
+            let back: Vec<LedgerRecord> = records
+                .iter()
+                .rev()
+                .take_while(|r| !state.other_than_applied(r.seq().get()))
+                .cloned()
+                .collect();
+            state.leave_rows(&back);
+            return Err(StoreError::Unknown);
+        }
+        if late && self.0 == Mode::LateOperationConfirms {
+            state.confirmed = state.applied;
+        }
+        if late && self.0 == Mode::LateOperationLeavesRow {
+            state.leave_rows(&records);
+        }
+        if late && !writes_late {
+            return Err(StoreError::Unknown);
+        }
         let own = state
             .credentials
             .entry(completion.credential().principal().as_bytes().to_vec())
             .or_default();
+        if late {
+            own.values_mut().for_each(|revoked| *revoked = true);
+            return Err(StoreError::Unknown);
+        }
         let covered = own.iter().filter(|(_, revoked)| !**revoked).all(|(id, _)| {
             records.iter().any(|r| {
                 matches!(r.target(), LedgerTarget::Credential(t) if t.as_bytes() == id.as_slice())
@@ -851,6 +1183,71 @@ fn broken_appends_fail_the_aimed_case() {
 }
 
 #[test]
+fn reading_the_disposition_before_writing_fails_only_the_race_cases() {
+    const REAPPLY: &str = "AUDB-70/settle-races-reapply";
+    const MARK: &str = "AUDB-70/settle-races-mark";
+    const REMOVAL: &str = "AUDB-70/removal-races-settle";
+    const RECOVERY: &str = "AUDB-70/recovery-races-settle";
+    for (mode, application, backed) in [
+        (Mode::ReapplyReadsBeforeWriting, vec![REAPPLY], vec![]),
+        (Mode::MarkReadsBeforeWriting, vec![MARK], vec![]),
+        (Mode::RemovalReadsBeforeWriting, vec![], vec![REMOVAL]),
+        (Mode::RecoveryReadsBeforeWriting, vec![], vec![RECOVERY]),
+        (
+            Mode::SettleReadsBeforeWriting,
+            vec![REAPPLY, MARK],
+            vec![REMOVAL, RECOVERY],
+        ),
+    ] {
+        let failed = failed_ids(&application_report(mode));
+        assert_eq!(failed, application, "{mode:?}");
+        assert_eq!(failed_ids(&backed_report(mode)), backed, "{mode:?}");
+    }
+}
+
+#[test]
+fn refusals_that_leave_a_part_behind_fail_the_aimed_cases() {
+    const CONFLICT: &str = "AUDB-70/gaps-settled-after-confirmation";
+    const LATE: &str = "AUDB-70/gap-refuses-late-record";
+    const REAPPLY: &str = "AUDB-70/settle-races-reapply";
+    const MARK: &str = "AUDB-70/settle-races-mark";
+    const REMOVAL: &str = "AUDB-70/removal-refused-at-settled-gap";
+    const RECOVERY: &str = "AUDB-70/recovery-refused-at-settled-gap";
+    const REMOVAL_RACE: &str = "AUDB-70/removal-races-settle";
+    const RECOVERY_RACE: &str = "AUDB-70/recovery-races-settle";
+    for (mode, application, backed) in [
+        (Mode::ReapplyKeepsFrontAfterReading, vec![REAPPLY], vec![]),
+        (Mode::ReapplyKeepsFront, vec![LATE, REAPPLY], vec![REMOVAL]),
+        (Mode::ReapplyKeepsBack, vec![LATE, REAPPLY], vec![]),
+        (
+            Mode::RecoveryKeepsFront,
+            vec![],
+            vec![RECOVERY, RECOVERY_RACE],
+        ),
+        (
+            Mode::RecoveryKeepsBack,
+            vec![],
+            vec![RECOVERY, RECOVERY_RACE],
+        ),
+        (
+            Mode::RecoveryKeepsFrontAfterReading,
+            vec![],
+            vec![RECOVERY_RACE],
+        ),
+        (Mode::SettleKeepsFront, vec![CONFLICT, MARK], vec![]),
+        (
+            Mode::LateOperationConfirms,
+            vec![],
+            vec![REMOVAL, RECOVERY, REMOVAL_RACE, RECOVERY_RACE],
+        ),
+    ] {
+        let failed = failed_ids(&application_report(mode));
+        assert_eq!(failed, application, "{mode:?}");
+        assert_eq!(failed_ids(&backed_report(mode)), backed, "{mode:?}");
+    }
+}
+
+#[test]
 fn broken_reapplications_fail_the_aimed_case() {
     for (mode, id) in [
         (Mode::ReapplyFailsOnUnusual, "AUDB-68/accepted-ids-reapply"),
@@ -879,6 +1276,25 @@ fn broken_reapplications_fail_the_aimed_case() {
             Mode::AppliesSkippedDisable,
             "ORST-13/automatic-actor-not-applied",
         ),
+        (
+            Mode::SettlesPastProof,
+            "AUDB-70/gaps-settled-after-confirmation",
+        ),
+        (Mode::SettleNoop, "AUDB-70/gaps-settled-after-confirmation"),
+        (
+            Mode::SettleJumpsToLast,
+            "AUDB-70/gaps-never-cross-unapplied",
+        ),
+        (Mode::LateRecordPasses, "AUDB-70/gap-refuses-late-record"),
+        (
+            Mode::SettleOverwritesApplied,
+            "AUDB-70/gaps-settled-after-confirmation",
+        ),
+        (
+            Mode::SettleWritesBeforeRefusing,
+            "AUDB-70/gaps-settled-after-confirmation",
+        ),
+        (Mode::SettleConfirms, "AUDB-70/settling-keeps-confirmed"),
         (Mode::MarkAdvancesToMax, "AUDB-70/mark-waits-for-unapplied"),
         (Mode::MarkIgnoresKind, "AUDB-70/mark-refuses-others"),
         (Mode::MarkNoop, "AUDB-70/mark-advances"),
@@ -998,12 +1414,12 @@ fn case_ids(report: &Report) -> Vec<&'static str> {
         .collect()
 }
 
-/// 正しい候補の形（不合格 0・台帳 5 件・再適用 13 件）。戻り値はケースの id の並び。
+/// 正しい候補の形（不合格 0・台帳 5 件・再適用 19 件）。戻り値はケースの id の並び。
 fn assert_correct(report: &LedgerCandidateReport) -> (Vec<&'static str>, Vec<&'static str>) {
     report.assert_clean();
     assert_eq!(report.ledger().executed(), 5);
-    assert_eq!(report.application().executed(), 13);
-    assert_eq!((report.executed(), report.failed()), (18, 0));
+    assert_eq!(report.application().executed(), 19);
+    assert_eq!((report.executed(), report.failed()), (24, 0));
     (case_ids(report.ledger()), case_ids(report.application()))
 }
 
@@ -1056,13 +1472,114 @@ fn the_candidate_entry_panics_on_a_broken_application() {
     }));
 }
 
+/// 落ちたケースの ID と理由。
+fn failures(report: &Report) -> Vec<(&'static str, String)> {
+    report
+        .tables()
+        .iter()
+        .flat_map(|(_, run)| run.outcomes())
+        .filter_map(|o| o.failure().map(|why| (o.id(), why.to_owned())))
+        .collect()
+}
+
+#[test]
+fn breaking_below_the_number_or_when_refusing_fails_the_aimed_checks() {
+    const CONFLICT: &str = "AUDB-70/gaps-settled-after-confirmation";
+    const LATE: &str = "AUDB-70/gap-refuses-late-record";
+    const REAPPLY: &str = "AUDB-70/settle-races-reapply";
+    const MARK: &str = "AUDB-70/settle-races-mark";
+    const REPEAT: &str = "AUDB-70/mark-repeat-keeps-number";
+    const REMOVAL: &str = "AUDB-70/removal-refused-at-settled-gap";
+    const REMOVAL_RACE: &str = "AUDB-70/removal-races-settle";
+    const RECOVERY_RACE: &str = "AUDB-70/recovery-races-settle";
+    const CONFIRMED: &str = "a refused record moved the confirmed seq";
+    const RACE_CONFIRMED: &str = "race: the confirmed seq moved";
+    const BOTH: &str = "race: both succeeded";
+    const NUMBERS: &str = "race: the ledger numbers are not the expected ones";
+    type Aimed<'a> = &'a [(&'a str, &'a str)];
+    let table: [(Mode, Aimed, Aimed); 9] = [
+        (
+            Mode::LateRecordPassesBelowApplied,
+            &[(LATE, "late record below the number: accepted")],
+            &[],
+        ),
+        (
+            Mode::MarkPassesBelowApplied,
+            &[
+                (REPEAT, "a different writer for a recorded seq was accepted"),
+                (LATE, "a late mark below the number was accepted"),
+                (MARK, BOTH),
+            ],
+            &[],
+        ),
+        (
+            Mode::SettlePassesBelowApplied,
+            &[
+                (
+                    CONFLICT,
+                    "a gap over applied numbers below the number: accepted",
+                ),
+                (REAPPLY, BOTH),
+            ],
+            &[(REMOVAL_RACE, BOTH), (RECOVERY_RACE, BOTH)],
+        ),
+        (
+            Mode::ReapplyChangesConnectionsThenRefuses,
+            &[
+                (LATE, "a refused batch changed the state"),
+                (REAPPLY, "race: a refused batch changed the state"),
+            ],
+            &[],
+        ),
+        (
+            Mode::ReapplyRefusalConfirms,
+            &[(LATE, CONFIRMED), (REAPPLY, RACE_CONFIRMED)],
+            &[(REMOVAL, "a refused operation moved a ledger number")],
+        ),
+        (
+            Mode::MarkRefusalConfirms,
+            &[(LATE, CONFIRMED), (MARK, RACE_CONFIRMED)],
+            &[],
+        ),
+        (
+            Mode::SettleRefusalConfirms,
+            &[
+                (CONFLICT, "refused gaps moved the confirmed seq"),
+                (REAPPLY, RACE_CONFIRMED),
+                (MARK, RACE_CONFIRMED),
+            ],
+            &[(REMOVAL_RACE, NUMBERS), (RECOVERY_RACE, NUMBERS)],
+        ),
+        (
+            Mode::RemovalPassesGapAboveApplied,
+            &[],
+            &[(REMOVAL, "an operation at a settled number succeeded")],
+        ),
+        (
+            Mode::ReapplyRevokesThenRefuses,
+            &[],
+            &[(REMOVAL, "a refused operation revoked the passkey")],
+        ),
+    ];
+    for (mode, application, backed) in table {
+        for (report, aimed) in [
+            (application_report(mode), application),
+            (backed_report(mode), backed),
+        ] {
+            let got = failures(&report);
+            let got: Vec<(&str, &str)> = got.iter().map(|(id, why)| (*id, why.as_str())).collect();
+            assert_eq!(got, aimed, "{mode:?}");
+        }
+    }
+}
+
 // 欠番のある台帳（`Gaps`）は、番号を続く所で止める正しい形。
 #[test]
 fn backed_operations_pass_correct_forms() {
     for mode in [Mode::Correct, Mode::Gaps, Mode::RefusesUnusualAppend] {
         let report = backed_report(mode);
         report.assert_clean();
-        assert_eq!(report.executed(), 8);
+        assert_eq!(report.executed(), 12);
     }
     let shared = Arc::new(Mutex::new(State::default()));
     for _ in 0..2 {
@@ -1073,55 +1590,72 @@ fn backed_operations_pass_correct_forms() {
 }
 
 #[test]
+fn broken_backed_operations_at_a_settled_gap_fail_the_aimed_cases() {
+    const REMOVAL: &str = "AUDB-70/removal-refused-at-settled-gap";
+    const RECOVERY: &str = "AUDB-70/recovery-refused-at-settled-gap";
+    const REMOVAL_RACE: &str = "AUDB-70/removal-races-settle";
+    const RECOVERY_RACE: &str = "AUDB-70/recovery-races-settle";
+    let all = vec![REMOVAL, RECOVERY, REMOVAL_RACE, RECOVERY_RACE];
+    for (mode, ids) in [
+        (Mode::LateOperationPasses, all.clone()),
+        (Mode::LateOperationWritesThenRefuses, all),
+        (Mode::LateOperationLeavesRow, vec![RECOVERY, RECOVERY_RACE]),
+    ] {
+        assert_eq!(failed_ids(&backed_report(mode)), ids, "{mode:?}");
+    }
+}
+
+#[test]
 fn broken_backed_operations_fail_only_the_aimed_cases() {
     const REMOVAL_KEEPS: &str = "AUDB-70/removal-keeps-confirmed";
     const RECOVERY_KEEPS: &str = "AUDB-70/recovery-keeps-confirmed";
+    const REMOVAL_APPLIED: &str = "AUDB-68/removal-advances-applied";
+    const RECOVERY_APPLIED: &str = "AUDB-68/recovery-advances-applied";
+    const REMOVAL_REFUSED: &str = "AUDB-68/refused-removal-keeps-numbers";
+    const RECOVERY_REFUSED: &str = "AUDB-68/refused-recovery-keeps-numbers";
+    const REMOVAL_RACE: &str = "AUDB-70/removal-races-settle";
+    const RECOVERY_RACE: &str = "AUDB-70/recovery-races-settle";
+    // 同時に出すケースは、成功した側の効果と番号も見るので、一緒に落ちる形がある。
     for (mode, ids) in [
-        (Mode::RemovalConfirms, [REMOVAL_KEEPS]),
-        (Mode::RecoveryConfirms, [RECOVERY_KEEPS]),
-        (Mode::RemovalConfirmsFromNone, [REMOVAL_KEEPS]),
-        (Mode::RemovalConfirmsFromSome, [REMOVAL_KEEPS]),
-        (Mode::RecoveryConfirmsFromNone, [RECOVERY_KEEPS]),
-        (Mode::RecoveryConfirmsFromSome, [RECOVERY_KEEPS]),
+        (Mode::RemovalConfirms, vec![REMOVAL_KEEPS, REMOVAL_RACE]),
+        (Mode::RecoveryConfirms, vec![RECOVERY_KEEPS, RECOVERY_RACE]),
+        (Mode::RemovalConfirmsFromNone, vec![REMOVAL_KEEPS]),
+        (
+            Mode::RemovalConfirmsFromSome,
+            vec![REMOVAL_KEEPS, REMOVAL_RACE],
+        ),
+        (Mode::RecoveryConfirmsFromNone, vec![RECOVERY_KEEPS]),
+        (
+            Mode::RecoveryConfirmsFromSome,
+            vec![RECOVERY_KEEPS, RECOVERY_RACE],
+        ),
         (
             Mode::RemovalSkipsApplied,
-            ["AUDB-68/removal-advances-applied"],
+            vec![REMOVAL_APPLIED, REMOVAL_RACE],
         ),
         (
             Mode::RecoverySkipsApplied,
-            ["AUDB-68/recovery-advances-applied"],
+            vec![RECOVERY_APPLIED, RECOVERY_RACE],
         ),
-        (
-            Mode::RefusedRemovalMoves,
-            ["AUDB-68/refused-removal-keeps-numbers"],
-        ),
-        (
-            Mode::RefusedRecoveryMoves,
-            ["AUDB-68/refused-recovery-keeps-numbers"],
-        ),
-        (
-            Mode::RefusedRemovalLeavesRow,
-            ["AUDB-68/refused-removal-keeps-numbers"],
-        ),
-        (
-            Mode::RefusedRecoveryLeavesRow,
-            ["AUDB-68/refused-recovery-keeps-numbers"],
-        ),
+        (Mode::RefusedRemovalMoves, vec![REMOVAL_REFUSED]),
+        (Mode::RefusedRecoveryMoves, vec![RECOVERY_REFUSED]),
+        (Mode::RefusedRemovalLeavesRow, vec![REMOVAL_REFUSED]),
+        (Mode::RefusedRecoveryLeavesRow, vec![RECOVERY_REFUSED]),
         (
             Mode::RemovalJumps,
-            ["AUDB-68/removal-stops-before-unapplied"],
+            vec!["AUDB-68/removal-stops-before-unapplied"],
         ),
         (
             Mode::RecoveryJumps,
-            ["AUDB-68/recovery-stops-before-unapplied"],
+            vec!["AUDB-68/recovery-stops-before-unapplied", RECOVERY_RACE],
         ),
         (
             Mode::RemovalKeepsPasskey,
-            ["AUDB-68/removal-advances-applied"],
+            vec![REMOVAL_APPLIED, REMOVAL_RACE],
         ),
         (
             Mode::RecoveryKeepsPasskey,
-            ["AUDB-68/recovery-advances-applied"],
+            vec![RECOVERY_APPLIED, RECOVERY_RACE],
         ),
     ] {
         assert_eq!(failed_ids(&backed_report(mode)), ids, "{mode:?}");

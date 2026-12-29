@@ -211,6 +211,9 @@ impl CredentialRevocation {
     ///
     /// 種類が passkey の削除でない・対象が [`Self::credential_id`] でない・
     /// [`LedgerEntryKind::accepts_actor`] を満たさない記録は `None`。
+    ///
+    /// 欠番と記録した番号の記録を添えた操作は、実装が `Err` にし、何も変えない
+    /// （[`LedgerApplicationStore::settle_ledger_gaps`](super::LedgerApplicationStore::settle_ledger_gaps)）。
     pub fn with_ledger_entry(mut self, record: LedgerRecord) -> Option<Self> {
         let matches = record.kind() == LedgerEntryKind::CredentialRemoval
             && matches!(record.target(), LedgerTarget::Credential(id) if *id == self.credential_id)

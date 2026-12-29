@@ -10,6 +10,7 @@
 mod ahead;
 pub(super) mod confirm;
 pub(super) mod mark;
+pub(super) mod settle;
 
 use super::tombstone_ledger::{all_changes, append, entry, principal_actor, read_rest, same, tag};
 use crate::runner::{Case, CaseFuture};
@@ -77,6 +78,30 @@ pub fn cases<S: TombstoneLedger + LedgerApplicationStore>() -> Vec<Case<S>> {
             id: "AUDB-68/ledger-ahead-resolves",
             run: ahead::ledger_ahead_resolves::<S>,
         },
+        Case {
+            id: "AUDB-70/gaps-settled-after-confirmation",
+            run: settle::gaps_after_confirmation::<S>,
+        },
+        Case {
+            id: "AUDB-70/gaps-never-cross-unapplied",
+            run: settle::gaps_never_cross::<S>,
+        },
+        Case {
+            id: "AUDB-70/gap-refuses-late-record",
+            run: settle::gap_refuses_late_record::<S>,
+        },
+        Case {
+            id: "AUDB-70/settle-races-reapply",
+            run: settle::races_reapply::<S>,
+        },
+        Case {
+            id: "AUDB-70/settle-races-mark",
+            run: settle::races_mark::<S>,
+        },
+        Case {
+            id: "AUDB-70/settling-keeps-confirmed",
+            run: settle::keeps_confirmed::<S>,
+        },
         // 番号が止まった状態で終わるので、表の最後に置く。
         Case {
             id: "ORST-13/automatic-actor-not-applied",
@@ -95,7 +120,7 @@ pub(super) async fn applied<S: LedgerApplicationStore>(
 }
 
 /// `after` と記録の並びで再適用する。`Retryable` だけ上限つきでやり直す。
-async fn reapply<S: LedgerApplicationStore>(
+pub(super) async fn reapply<S: LedgerApplicationStore>(
     store: &S,
     after: Option<LedgerSeq>,
     records: &[LedgerRecord],
