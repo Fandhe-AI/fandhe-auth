@@ -157,6 +157,8 @@ fn broken_appends_fail_the_aimed_case() {
         (Mode::DropsActor, "AUDB-68/append-read-back"),
         (Mode::PageSkips, "AUDB-68/append-read-back"),
         (Mode::LostAppend, "AUDB-68/append-read-back"),
+        (Mode::StaleLastSeq, "AUDB-68/append-read-back"),
+        (Mode::CounterLastSeq, "AUDB-68/append-read-back"),
         // 拒否そのものは core の型が行うので、陽性対照の追記を捨てる形だけを確かめる。
         (Mode::LostAppend, "AUDB-68/automatic-actor-refused"),
         (Mode::MarkReusesSeq, "AUDB-70/mark-seq-increases"),
@@ -342,6 +344,8 @@ fn broken_reapplications_fail_the_aimed_case() {
             "AUDB-70/confirm-refuses-difference",
         ),
         (Mode::AppliedIsLast, "AUDB-68/ledger-ahead-resolves"),
+        (Mode::StaleLastSeq, "AUDB-68/ledger-ahead-resolves"),
+        (Mode::CounterLastSeq, "AUDB-68/ledger-ahead-resolves"),
         (
             Mode::ReapplySilentlyOmitsKind,
             "AUDB-68/ledger-ahead-resolves",

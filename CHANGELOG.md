@@ -9,8 +9,8 @@
 
 ### Removed
 
-- **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerReapplyBatch::new` を削除した。再適用の並びは台帳を読む `LedgerReapplyBatch::from_ledger`（1 回の読み）か `rest_from_ledger`（`after` より後の残り全部）からだけ作れる。抜いた並びを直接は作れない。`TombstoneLedger` を自作するか本物を包んで落とす形は型では防げない。正しく読んだ欠番は今までどおり入る（`TASK-618`・`AUDB-68`・`AUDB-70`・`ORST-5`・`D-2026-10-30-3`。#8190。名前は仮称で人の確認待ち）。台帳の実装が記録を落とす場合は分からない。`from_ledger` は `limit` で切れると後ろの記録が残り、その並びを適用しても台帳の最後まで済んだことにはならない。別の台帳を渡さないのは呼び出し元の義務で、照らす仕組みは今は無く、`rest_from_ledger` には終わりの上限も無い（#8234）。
-  移行: `new` の呼び出しを、DB と組の台帳と適用済みの番号（かそれより前）を渡す `from_ledger` に替える。番号が止まったときに残り全部を渡す所は `rest_from_ledger` にする（追記を止めてから呼ぶ）。戻り値は `Option` から `Result<_, LedgerEvidenceError>` になる。`Err` のときは再適用せず、発行も再開しない。
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerReapplyBatch::new` を削除した。再適用の並びは台帳を読む `LedgerReapplyBatch::from_ledger`（1 回の読み）か `rest_from_ledger`（`after` より後の残り全部）からだけ作れる。抜いた並びを直接は作れない。`TombstoneLedger` を自作するか本物を包んで落とす形は型では防げない。正しく読んだ欠番は今までどおり入る（`TASK-618`・`AUDB-68`・`AUDB-70`・`ORST-5`・`D-2026-10-30-3`。#8190。名前は仮称で人の確認待ち）。台帳の実装が記録を落とす場合は分からない。`from_ledger` は `limit` で切れると後ろの記録が残り、その並びを適用しても台帳の最後まで済んだことにはならない。別の台帳を渡さないのは呼び出し元の義務で、照らす仕組みは今は無い（#8234）。`rest_from_ledger` は初めに読んだ最後の番号で終える（下の `Changed`）。
+  移行: `new` の呼び出しを、DB と組の台帳と適用済みの番号（かそれより前）を渡す `from_ledger` に替える。番号が止まったときに残り全部を渡す所は `rest_from_ledger` にする（読み始めた後の追記は入らない）。戻り値は `Option` から `Result<_, LedgerEvidenceError>` になる。`Err` のときは再適用せず、発行も再開しない。
 
 ### Added
 
@@ -359,6 +359,8 @@
 
 - `fandhe-auth-core` の登録の読み込み（この変更の時点では crate 内。公開の入口は Added の `load_registrations` で、同じ検査が掛かる）で、「自社 RP 向け」の印も「ステートレス検証のみ」の印も無い登録にも寿命の上限 L を掛けるようにした（`TASK-726`・`OCL-10`）。L を超える登録が 1 件でもあると、これまで受理していた設定でも読み込み全体が拒否に変わる。L ちょうどは受理する。
   移行: 該当する登録の寿命を L 以内にする。例外の対象の登録は「ステートレス検証のみ」の印を付け、例外の上限以内にする（印は検査を避ける目的で付けるものではない）。
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerReapplyBatch::rest_from_ledger` が、初めに `TombstoneLedger::last_ledger_seq` を読み、その番号の記録で読み終えるようになった（`TASK-618`・`AUDB-68`・`D-2026-12-30-1` の (3)(g)。#8234）。署名は変えていない。追記が続いていても読み終わる。最後の番号の記録に届く前に記録が尽きる、その番号の記録が無い、その番号が `after` より前（台帳が空で `after` がある場合を含む）の場合は `LedgerEvidenceError::InconsistentRead`。最後の番号を読めなければ `LedgerEvidenceError::Read`。
+  移行: `TombstoneLedger` を実装する側は、`last_ledger_seq` に、`read_ledger_records_after` で読める最後の記録の番号を返させる。採番だけ進んで記録の無い番号や、記録より先に進んだ値を返すと再適用の並びを作れない。古い値を返す（遅れた読み取り先など）と、後ろの記録が並びに入らない。呼び出し側は、`after` が最後の番号より後のとき（空の台帳で `after` がある場合を含む）は空の並びでなく誤りになるので、`Err` として扱う。読み始めた後の追記は入らないので、発行を再開する前に最後の番号を読み直し、進んでいれば続きを読む。読めない・適用済みの番号より小さいときは再開しない。
 - **破壊的変更**: `fandhe-auth-core` の `SessionRecord::at_login`・`at_login_without_active_auth` が、末尾に現在の時刻 `now_ms` を受け取り、`Result<SessionRecord, SessionRecordError>` を返すようになった（`TASK-223`・`SESS-18`・`HOST-17`）。作成時刻が現在より後の行、絶対期限が作成時刻以前の行、作成時刻から 24 時間を超える行は作れない（ちょうど 24 時間は通す）。型 `db_contract::SessionRecordError` を追加した。名前は仮称で人の確認待ち。
   移行: 呼び出しの末尾に、行を作る直前に時計の口から取った現在の時刻を足し、`Result` を処理する。24 時間を超える期限、作成時刻以前の期限、未来の作成時刻を渡している箇所は直す。
 - `fandhe-auth-client` の薄い検証部は、許容幅を越えて未来の `iat` を持つ ID トークンを拒否する（`TASK-320`・`CLM-20`）。内部の ID トークンの検証部の組み立てに、許容幅（5〜300 秒。既定値なし）が必須の引数として加わった。変更は crate の外へ出さない型だけで、今の公開 API は変わらず、利用側の移行は要らない。
