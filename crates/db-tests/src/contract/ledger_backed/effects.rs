@@ -458,7 +458,7 @@ fn revoked_passkey_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
             return Err("precondition: no live session before the operation".to_owned());
         }
         remove_again(store, &fx).await?;
-        // 失効済みへの削除で通知を足すかは契約の doc に無いので、増加は見ない。
+        // 新しく失効させたセッションの通知と記録の増加は、まだ見ない（追跡 #8261）。
         expect_removed(store, &fx, None).await?;
         let notices = observe(store, &fx).await?.notices;
         remove_again(store, &fx).await?;

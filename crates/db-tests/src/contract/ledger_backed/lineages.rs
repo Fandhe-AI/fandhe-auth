@@ -15,7 +15,8 @@
 //!   再利用と判定されることを最後に見る（`TokenStore::rotate_refresh` の doc）。未消費の行を消すかは契約に無いので問わない。
 //! - 見ないもの: 通知の件数、`keep_session` でない失効済みのセッションの系列の削除での扱い、確定の後に系列だけを
 //!   別に失効させる形、回転と記録つきの削除・復旧の同時実行、残したセッションの作成時刻と絶対期限（`SESS-34`。読む口が
-//!   この表の境界に無い）（追跡 #8256）。セッションの失効・ログアウト・本人の無効化・登録の失効・記録なしの削除・認可コードの
+//!   この表の境界に無い）（追跡 #8256）。失効したのが指定した passkey であること、失効済みの passkey の
+//!   削除と復旧の完了の変更の記録、残す対象にならない `keep_session` の途中の失敗（追跡 #8261）。セッションの失効・ログアウト・本人の無効化・登録の失効・記録なしの削除・認可コードの
 //!   再提示・`SessionStore::rotate_session_with_notice` による失効の後の、消費済みの値の再利用の判定（追跡 #8259）。
 //! - 前提はケースの間にほかの書き手がいないこと。不合格の理由は固定の文言と件数だけで、値・ID を出さない（SECR-23）。
 //!
@@ -698,7 +699,7 @@ async fn expect_state<S: Lineages>(
         if seen.valid_credentials + gone != done.state.valid_credentials {
             return Err(at(format!("valid passkeys {}", seen.valid_credentials)));
         }
-        // 失効済みへの削除で通知と記録を足すかは契約の doc に無い。
+        // 失効済みへの削除で新しく失効させた分の通知と記録は、まだ見ない（追跡 #8261）。
         let noticed = seen.notices > done.state.notices;
         let recorded = seen.records > done.state.records;
         if !world.removed && !(noticed && recorded) {
