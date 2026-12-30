@@ -124,6 +124,8 @@ enum Design {
     ReturnsInstanceCopyAfterExpiry,
     HidesButKeepsPastExpiry,
     ForgetsAsideOnRelogin,
+    ErasesExpiredAtSecondLogout,
+    NothingOnFirstRetryAfterFailure,
 }
 
 #[derive(Default)]
@@ -156,6 +158,10 @@ struct Shared {
     repeats: BTreeMap<u32, u32>,
     /// key ごとの、最初のログアウトが返した refresh。
     earliest: BTreeMap<u32, RefreshId>,
+    /// 開いた口の数。
+    opened: u32,
+    /// 元の口が `Err` を返した後、まだどの口も呼んでいない key。
+    pending_retry: BTreeSet<u32>,
     /// 再ログインの回数。
     logins: u32,
     /// [`KEY`] の開始が進行中。
@@ -182,6 +188,8 @@ struct LogoutMock {
     failed_here: Mutex<BTreeSet<u32>>,
     /// この口がログアウトで取り出した値。
     taken_here: Mutex<BTreeMap<u32, RefreshId>>,
+    /// この記録で最初に開いた口（ケースが操作を止める口）。
+    original: bool,
 }
 
 /// 行を消す形で、無い行の世代として返す値。
@@ -217,6 +225,7 @@ impl LogoutMock {
             revoked_here: Mutex::default(),
             failed_here: Mutex::default(),
             taken_here: Mutex::default(),
+            original: false,
         }
     }
 
@@ -866,14 +875,42 @@ impl SessionLogoutStore<u32> for LogoutMock {
                 }
                 Ok(some(taken))
             }
-            Design::ErasesExpiredAtLogout | Design::HidesButKeepsPastExpiry => {
+            Design::ErasesExpiredAtLogout
+            | Design::HidesButKeepsPastExpiry
+            | Design::ErasesExpiredAtSecondLogout => {
                 if self.shared().expired.contains(&key) && !self.record.is_present(key) {
-                    if self.design == Design::ErasesExpiredAtLogout {
+                    let calls = {
+                        let mut shared = self.shared();
+                        let calls = shared.repeats.entry(key).or_default();
+                        *calls += 1;
+                        *calls
+                    };
+                    let erases = match self.design {
+                        Design::ErasesExpiredAtLogout => true,
+                        Design::ErasesExpiredAtSecondLogout => calls > 1,
+                        _ => false,
+                    };
+                    if erases {
                         erase(&self.record, key);
                     }
                     return Ok(None);
                 }
                 Ok(some(self.revoke_and_take(key)))
+            }
+            Design::NothingOnFirstRetryAfterFailure => {
+                let pending = self.shared().pending_retry.remove(&key);
+                if self.failed_here.lock().expect("failed here").remove(&key) && pending {
+                    return Ok(None);
+                }
+                yield_once().await;
+                let moved = self.record.peek(key) != before;
+                let taken = self.revoke_and_take(key);
+                if moved && self.original {
+                    self.failed_here.lock().expect("failed here").insert(key);
+                    self.shared().pending_retry.insert(key);
+                    return Err(MockError);
+                }
+                Ok(some(taken))
             }
             Design::KeepsAside | Design::ForgetsAsideOnRelogin => {
                 let taken = self.revoke_and_take(key);
@@ -1183,7 +1220,9 @@ impl Probe for LogoutMock {
         // 失効した記録の元の期限が過ぎる。
         if matches!(
             self.design,
-            Design::ErasesExpiredAtLogout | Design::HidesButKeepsPastExpiry
+            Design::ErasesExpiredAtLogout
+                | Design::HidesButKeepsPastExpiry
+                | Design::ErasesExpiredAtSecondLogout
         ) {
             for key in [KEY, SECOND_KEY] {
                 if !self.record.is_present(key) {
@@ -1202,7 +1241,13 @@ impl Probe for LogoutMock {
     }
 
     fn second_instance(&self) -> Self {
+        let original = {
+            let mut shared = self.shared();
+            shared.opened += 1;
+            shared.opened == 1
+        };
         LogoutMock {
+            original,
             record: self.record.clone(),
             design: self.design,
             shared: Arc::clone(&self.shared),
@@ -1507,6 +1552,8 @@ fn expected() -> Vec<Expected> {
         (ReturnsInstanceCopyAfterExpiry, vec![(PLAIN, EXPIRED)]),
         (HidesButKeepsPastExpiry, vec![(PLAIN, NOT_ERASED)]),
         (ForgetsAsideOnRelogin, vec![(REPEAT, PREVIOUS)]),
+        (ErasesExpiredAtSecondLogout, vec![(PLAIN, NOT_ERASED)]),
+        (NothingOnFirstRetryAfterFailure, vec![(AT_LOGOUT, RETRY)]),
         (
             NothingWhenRevoked,
             [

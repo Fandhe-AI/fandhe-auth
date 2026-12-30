@@ -197,11 +197,12 @@ where
         !later.present && later.generation >= record.generation,
         UNDONE,
     )?;
-    // 記録の元の期限を過ぎた後は、どの口にも返さない。
-    ensure(logout(&other, First)?.is_none(), EXPIRED)?;
-    ensure(logout(&store, First)?.is_none(), EXPIRED)?;
-    // 返さないだけでなく、ログアウトの後の記録に残さない。
-    ensure(store.snapshot(First)?.refresh.is_none(), NOT_ERASED)?;
+    // 記録の元の期限を過ぎた後は、どの口にも返さない。返さないだけでなく、最初の呼び出しの直後から
+    // 記録に残さない。
+    for port in [&other, &store] {
+        ensure(logout(port, First)?.is_none(), EXPIRED)?;
+        ensure(store.snapshot(First)?.refresh.is_none(), NOT_ERASED)?;
+    }
     stays_revoked(&other, First, base, false)
 }
 
@@ -816,6 +817,7 @@ fn revoked_by_env(started_revoked: bool, calls: &[(Call, Res)]) -> bool {
 /// `floor` は実行の間に読んだ最大の世代。
 fn after_a_failure<E>(
     ports: [&Port<'_, E>; 2],
+    port: usize,
     start: Start,
     (base, first): (u64, Option<u64>),
     calls: &[(Call, Res)],
@@ -875,7 +877,7 @@ where
         }
     }
     let by_env = revoked_by_env(matches!(start, Start::Revoked), calls);
-    retries(ports, First, (base, by_env), calls, record)
+    retries(ports, port, First, (base, by_env), calls, record)
 }
 
 /// 印ありから始まり、記録が有効で、世代が始まりのままか、再ログインが無く refresh が始まりの値 `first` の
@@ -919,9 +921,11 @@ where
 }
 
 /// 記録を呼び直しで失効させ、返る値を確かめる。`record` は呼び直しの前の記録。`by_env` でなければ、
-/// 最初の呼び出しが失効させていても何も変えていなくても、呼び直しは refresh を返す。
+/// 最初の呼び出しが失効させていても何も変えていなくても、呼び直しは refresh を返す。列を流した口
+/// （`port`）から先に呼び、止めた呼び出しの口（元の口）が最初に呼び直す組も作る。
 fn retries<E>(
     ports: [&Port<'_, E>; 2],
+    port: usize,
     slot: KeySlot,
     (base, by_env): (u64, bool),
     calls: &[(Call, Res)],
@@ -935,7 +939,12 @@ where
     if !record.present {
         refuses_the_revoked(store, slot, base, logout_failed(calls))?;
     }
-    let retried = logout(other, slot)?;
+    let (near, far) = if port == 0 {
+        (store, other)
+    } else {
+        (other, store)
+    };
+    let retried = logout(near, slot)?;
     let after = store.snapshot(slot)?;
     if after.present {
         return Err(if retried == record.refresh {
@@ -967,8 +976,8 @@ where
     if !fits {
         return Err(RETRY);
     }
-    // `Err` を返した口（元の口）の呼び直しも、同じ値を返す。
-    if !by_env && logout(store, slot)? != after.refresh {
+    // もう一方の口の呼び直しも、同じ値を返す。
+    if !by_env && logout(far, slot)? != after.refresh {
         return Err(RETRY);
     }
     refuses_the_revoked(store, slot, base, logout_failed(calls))
@@ -1331,7 +1340,7 @@ where
     }
     if failed {
         let began = (run.base, got.observed[0].start);
-        after_a_failure(ports, start, began, &all, first.seen)?;
+        after_a_failure(ports, port, start, began, &all, first.seen)?;
         return Ok(reach);
     }
     let seen = history(ports, &mut run, got.x, got.results)?;
@@ -1430,7 +1439,14 @@ where
         // `Err` があると順の結果と照らさないので、key ごとに呼び直して失効を確かめる。
         if failed {
             let by_env = revoked_by_env(revoked, calls);
-            retries(ports, slot, (run.base_of(slot), by_env), calls, record)?;
+            retries(
+                ports,
+                port,
+                slot,
+                (run.base_of(slot), by_env),
+                calls,
+                record,
+            )?;
         }
     }
     if failed {
