@@ -406,3 +406,16 @@ fn plg2_issued_binding_verifies_the_value_carried_by_the_browser() {
         .is_err()
     );
 }
+
+// AUDB-73: 暗号文の中の目的の綴りは固定する（変えると途中の流れが読めなくなる）。
+#[test]
+fn audb73_purpose_labels_are_fixed() {
+    for (purpose, label) in [
+        (FlowPurpose::Login, "login"),
+        (FlowPurpose::Link, "link"),
+        (FlowPurpose::StepUp, "step_up"),
+    ] {
+        assert_eq!(super::flow_seal::purpose_label(purpose), label);
+        assert_eq!(super::flow_seal::purpose_of(label), Some(purpose));
+    }
+}

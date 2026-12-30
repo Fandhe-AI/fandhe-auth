@@ -902,6 +902,8 @@ mod connection_status_tests;
 #[cfg(test)]
 mod deprovision_path_tests;
 #[cfg(test)]
+mod flow_cipher_contract_tests;
+#[cfg(test)]
 mod flow_expiry_tests;
 #[cfg(test)]
 mod flow_seal_tests;

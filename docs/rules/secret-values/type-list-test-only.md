@@ -31,6 +31,7 @@
 - `crates/core/src/external_login/binding_tests.rs` の `MapPort`（`SecretString` で提示された値を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
 - `crates/core/src/external_login/nonce_tests.rs` の `MapNoncePort`（`SecretString` で nonce の平文を `seen` に保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
 - `crates/core/src/external_login/pkce_tests.rs` の `MapCipher`（`SecretString` で渡された平文を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
+- `crates/core/src/external_login/flow_cipher_contract_tests.rs` の `TableCipher`（`SecretString` で関連データと平文を保持する偽の暗号の口。`Debug` は実装しない。SECR-10・SECR-29）
 - `crates/core/src/external_login/pkce_tests.rs` の `Recording`（`SecretString` で受けた入力を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
 - `crates/core/src/external_login/pkce_exchange_tests.rs` の `MapDigest`（`SecretString` で受けた入力を保持する試験専用の代替の口。SHA-256 を計算しない。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
 - `crates/core/src/external_login/pkce_exchange_tests.rs` の `MockIdp`（`SecretString` で受けた verifier を `received` に保持する試験専用の模擬の IdP。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）

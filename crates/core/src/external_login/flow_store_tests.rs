@@ -112,12 +112,12 @@ fn provider_for(out: &BeginOutcome) -> FakeSecretProvider {
     FakeSecretProvider::new([(conn, SecretString::new(format!("val-{}", 6 * 7)))])
 }
 
-/// 本物の秘密の確かめを通してから保存する（印を偽造する道は作らない）。
-/// 保存先へ直接渡す形（本番の順序は `store_flow_state`）。
+/// 保存先へ直接渡す暗号文を作る（本番の順序は `store_flow_state`）。
 fn sealed(key: &StateKey, state: &FlowState) -> StoredFlow {
     seal_flow_state(key, state, &super::pkce_tests::MapCipher::new()).unwrap()
 }
 
+/// 本物の秘密の確かめを通してから、暗号化して保存する（印を偽造する道は作らない）。
 pub(super) async fn store_checked(
     out: &BeginOutcome,
     keys: &dyn StateKeyPort,

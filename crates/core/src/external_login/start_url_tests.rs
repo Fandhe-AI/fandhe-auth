@@ -303,6 +303,31 @@ fn plg6_wrong_urls_are_refused_before_the_store() {
     }
 }
 
+// D-2026-12-29-1 の (3)(k)・D-2026-12-30-7 の (3)(f): scope が無い・登録の範囲の外なら、OIDC も OAuth 2.0 も保存の前に拒否する。
+#[test]
+fn plg6_missing_or_unregistered_scope_is_refused_before_the_store() {
+    let cases: [(&str, Change); 2] = [
+        ("no scope", |_, p| p.retain(|(n, _)| *n != "scope")),
+        ("unregistered scope", |_, p| {
+            let found = p.iter_mut().filter(|(n, _)| *n == "scope");
+            found.for_each(|(_, v)| v.push_str("+admin"));
+        }),
+    ];
+    for (name, change) in cases {
+        let mut oauth =
+            UrlPlugin::declaring(fixtures::descriptor("p-oauth", ExternalAuthMethod::OAuth));
+        oauth.change = change;
+        for (env, plugin) in [
+            (StartEnv::new(), UrlPlugin::changed(change)),
+            (oauth_env(), oauth),
+        ] {
+            let err = env.refused(A, &plugin);
+            assert_eq!(err.reason(), R::AuthorizationUrlRejected, "{name}");
+            assert_eq!(plugin.calls(), 1, "{name}");
+        }
+    }
+}
+
 #[test]
 fn plg6_oauth_url_with_a_nonce_is_refused() {
     let env = oauth_env();

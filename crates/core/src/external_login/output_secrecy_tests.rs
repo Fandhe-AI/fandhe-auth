@@ -82,14 +82,16 @@ fn begin(
 /// 開始の成功の面（結び付けの値は登録簿から取る）と、作られた `state`。
 fn begin_success_surface(reg: &Registry) -> (Vec<String>, String) {
     let req = request("corp-idp", FlowPurpose::Login, get(reg, Kind::Binding));
-    // 処理 ID は `Debug` に出る乱数なので、2 回の描画を比べるこの面だけは決まった列を使う。
-    let out = begin(&req, &lookup("corp-idp"), &super::state_tests::Seq::new()).unwrap();
+    let out = begin(&req, &lookup("corp-idp"), &RandRng).unwrap();
     let mut outs = Vec::new();
     outs.extend(dumps(&req));
     outs.extend(dumps(&out));
     outs.extend(dumps(out.flow_state()));
     outs.extend(dumps(out.pinned()));
     outs.extend(dumps(out.state()));
+    // 処理 ID は秘密でない乱数で `Debug` に出る。2 回の描画を比べるので、その値だけ伏せる。
+    let id = out.flow_state().flow_id().as_str();
+    let outs = outs.iter().map(|o| o.replace(id, "<flow>")).collect();
     (outs, out.state().expose().to_owned())
 }
 
