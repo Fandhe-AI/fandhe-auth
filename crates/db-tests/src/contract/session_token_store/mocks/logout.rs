@@ -50,6 +50,8 @@ enum Design {
     CommitsAtMarkRead,
     /// ログアウト以外の失効は値を消し、ログアウトは残す。
     ErasesOnOtherRevocation,
+    /// 期限が過ぎた値を、次のログアウトで返さずに消す。
+    ErasesExpiredAtLogout,
     // ここから壊した形。
     NothingWhenRevoked,
     AppliesThenFailsNothingWhenRevoked,
@@ -118,6 +120,10 @@ enum Design {
     RevokesWithoutFlagOnConflict,
     ReturnsReloginValueAfterStore,
     FailsWithReloginValueAfterStore,
+    NothingFromFailedInstance,
+    ReturnsInstanceCopyAfterExpiry,
+    HidesButKeepsPastExpiry,
+    ForgetsAsideOnRelogin,
 }
 
 #[derive(Default)]
@@ -144,6 +150,8 @@ struct Shared {
     unflagged: BTreeSet<u32>,
     /// 何も変えずに `Err` を返した key。
     failed_logout: BTreeSet<u32>,
+    /// 失効した記録の元の期限が過ぎた key（値をその場で消さない形が使う）。
+    expired: BTreeSet<u32>,
     /// 失効した記録への呼び出しの回数。
     repeats: BTreeMap<u32, u32>,
     /// key ごとの、最初のログアウトが返した refresh。
@@ -170,6 +178,10 @@ struct LogoutMock {
     txn: Mutex<Option<(u32, bool)>>,
     /// この口がログアウトした key。
     revoked_here: Mutex<BTreeSet<u32>>,
+    /// この口が `Err` を返した key。
+    failed_here: Mutex<BTreeSet<u32>>,
+    /// この口がログアウトで取り出した値。
+    taken_here: Mutex<BTreeMap<u32, RefreshId>>,
 }
 
 /// 行を消す形で、無い行の世代として返す値。
@@ -203,6 +215,8 @@ impl LogoutMock {
             register: Mutex::new((0, 0)),
             txn: Mutex::new(None),
             revoked_here: Mutex::default(),
+            failed_here: Mutex::default(),
+            taken_here: Mutex::default(),
         }
     }
 
@@ -602,6 +616,32 @@ impl SessionLogoutStore<u32> for LogoutMock {
                 let earliest = *self.shared().earliest.entry(key).or_insert(taken);
                 Ok(some(if before.present { taken } else { earliest }))
             }
+            Design::NothingFromFailedInstance => {
+                if self.failed_here.lock().expect("failed here").contains(&key) {
+                    return Ok(None);
+                }
+                yield_once().await;
+                let moved = self.record.peek(key) != before;
+                let taken = self.revoke_and_take(key);
+                if moved {
+                    self.failed_here.lock().expect("failed here").insert(key);
+                    return Err(MockError);
+                }
+                Ok(some(taken))
+            }
+            Design::ReturnsInstanceCopyAfterExpiry => {
+                let taken = self.revoke_and_take(key);
+                let mut copies = self.taken_here.lock().expect("taken here");
+                if before.present {
+                    copies.insert(key, taken);
+                }
+                let copy = copies.get(&key).copied().unwrap_or(taken);
+                Ok(some(if taken == RefreshId::ERASED {
+                    copy
+                } else {
+                    taken
+                }))
+            }
             Design::MarksThenFailsOnConflict => {
                 yield_once().await;
                 if self.record.peek(key) != before {
@@ -826,7 +866,16 @@ impl SessionLogoutStore<u32> for LogoutMock {
                 }
                 Ok(some(taken))
             }
-            Design::KeepsAside => {
+            Design::ErasesExpiredAtLogout | Design::HidesButKeepsPastExpiry => {
+                if self.shared().expired.contains(&key) && !self.record.is_present(key) {
+                    if self.design == Design::ErasesExpiredAtLogout {
+                        erase(&self.record, key);
+                    }
+                    return Ok(None);
+                }
+                Ok(some(self.revoke_and_take(key)))
+            }
+            Design::KeepsAside | Design::ForgetsAsideOnRelogin => {
                 let taken = self.revoke_and_take(key);
                 erase(&self.record, key);
                 let mut shared = self.shared();
@@ -1104,7 +1153,7 @@ impl Probe for LogoutMock {
         self.record.revoke(key);
         if matches!(
             self.design,
-            Design::Erases | Design::ErasesOnOtherRevocation
+            Design::Erases | Design::ErasesOnOtherRevocation | Design::ForgetsAsideOnRelogin
         ) {
             erase(&self.record, key);
         }
@@ -1114,7 +1163,10 @@ impl Probe for LogoutMock {
         self.shared().logins += 1;
         self.shared().unflagged.remove(&key);
         self.shared().logged_out.remove(&key);
-        self.shared().aside.remove(&key);
+        if self.design != Design::ForgetsAsideOnRelogin {
+            self.shared().aside.remove(&key);
+        }
+        self.shared().expired.remove(&key);
         self.shared().repeats.remove(&key);
         let mut now = self.record.peek(key);
         if self.design == Design::RemovesRow && now.generation >= REMOVED {
@@ -1129,7 +1181,16 @@ impl Probe for LogoutMock {
             self.shared().logged_out.clear();
         }
         // 失効した記録の元の期限が過ぎる。
-        if self.design != Design::KeepsPastExpiry {
+        if matches!(
+            self.design,
+            Design::ErasesExpiredAtLogout | Design::HidesButKeepsPastExpiry
+        ) {
+            for key in [KEY, SECOND_KEY] {
+                if !self.record.is_present(key) {
+                    self.shared().expired.insert(key);
+                }
+            }
+        } else if self.design != Design::KeepsPastExpiry {
             for key in [KEY, SECOND_KEY] {
                 if !self.record.is_present(key) {
                     erase(&self.record, key);
@@ -1152,6 +1213,8 @@ impl Probe for LogoutMock {
             register: Mutex::new((0, 0)),
             txn: Mutex::new(None),
             revoked_here: Mutex::default(),
+            failed_here: Mutex::default(),
+            taken_here: Mutex::default(),
         }
     }
 
@@ -1217,8 +1280,8 @@ fn the_asserting_entry_returns_for_a_correct_store() {
 fn logout_stores_that_meet_the_contract_pass() {
     use Design::{
         AppliesThenFailsOnConflict, CasRetry, CommitsAtMarkRead, CommitsFailedStoreAtNextLogout,
-        DuplicatesFailedLogout, ErasesOnOtherRevocation, FailsOnConflict, FailsWhileBusy, Keeps,
-        KeepsAside, RowLock,
+        DuplicatesFailedLogout, ErasesExpiredAtLogout, ErasesOnOtherRevocation, FailsOnConflict,
+        FailsWhileBusy, Keeps, KeepsAside, RowLock,
     };
     let designs = [
         Keeps,
@@ -1232,6 +1295,7 @@ fn logout_stores_that_meet_the_contract_pass() {
         DuplicatesFailedLogout,
         KeepsAside,
         CommitsAtMarkRead,
+        ErasesExpiredAtLogout,
     ];
     let got = in_parallel(&designs, |&design| {
         let waits = Arc::default();
@@ -1385,6 +1449,8 @@ const MARK_DROPPED: &str = "a send mark was cleared without any successful call"
 const NOT_KEPT: &str = "a revoked record did not keep the refresh of a logout";
 const NOT_AGAIN: &str = "a logout of a logged out record did not return the kept refresh";
 const EXPIRED: &str = "a logout returned a refresh after its expiry";
+const NOT_ERASED: &str = "an expired refresh remained in the record after a logout";
+const PREVIOUS: &str = "a refresh of the previous session remained after a new login";
 
 type Expected = (Design, Vec<(&'static str, &'static str)>);
 
@@ -1437,6 +1503,10 @@ fn expected() -> Vec<Expected> {
             .to_vec(),
         ),
         (KeepsPastExpiry, vec![(PLAIN, EXPIRED)]),
+        (NothingFromFailedInstance, vec![(AT_LOGOUT, RETRY)]),
+        (ReturnsInstanceCopyAfterExpiry, vec![(PLAIN, EXPIRED)]),
+        (HidesButKeepsPastExpiry, vec![(PLAIN, NOT_ERASED)]),
+        (ForgetsAsideOnRelogin, vec![(REPEAT, PREVIOUS)]),
         (
             NothingWhenRevoked,
             [
@@ -1483,7 +1553,11 @@ fn expected() -> Vec<Expected> {
         ),
         (
             ReturnsEarlierGenerationAgain,
-            vec![(NEWEST, NOT_HELD), (AT_LOGOUT, NOT_AGAIN)],
+            vec![
+                (NEWEST, NOT_HELD),
+                (REPEAT, PREVIOUS),
+                (AT_LOGOUT, NOT_AGAIN),
+            ],
         ),
         (RevokesThenReads, vec![(AT_LOGOUT, NOT_ATOMIC)]),
         (ReadsThenRevokes, vec![(AT_LOGOUT, STALE_VALUE)]),
