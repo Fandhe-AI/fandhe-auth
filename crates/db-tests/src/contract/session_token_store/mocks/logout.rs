@@ -127,6 +127,8 @@ enum Design {
     ForgetsAsideOnRelogin,
     ErasesExpiredAtSecondLogout,
     NothingOnFirstRetryAfterFailure,
+    RevivesAfterExpiry,
+    ErasesRowAfterExpiry,
 }
 
 #[derive(Default)]
@@ -511,6 +513,7 @@ impl SessionLogoutStore<u32> for LogoutMock {
                 _ => Ok(None),
             };
         }
+        self.erase_expired(key);
         let before = self.record.peek(key);
         if self.design == Design::DisturbsOtherKey && key == SECOND_KEY && self.shared().beginning {
             self.record.advance(KEY);
@@ -913,6 +916,18 @@ impl SessionLogoutStore<u32> for LogoutMock {
                 }
                 Ok(some(taken))
             }
+            Design::RevivesAfterExpiry | Design::ErasesRowAfterExpiry => {
+                if !self.shared().expired.contains(&key) {
+                    return Ok(some(self.revoke_and_take(key)));
+                }
+                if self.design == Design::ErasesRowAfterExpiry {
+                    self.record.poke(key, fresh_row(false, RefreshId::ERASED));
+                } else {
+                    self.revoke_and_take(key);
+                    erase(&self.record, key);
+                }
+                Ok(None)
+            }
             Design::KeepsAside | Design::ForgetsAsideOnRelogin => {
                 let taken = self.revoke_and_take(key);
                 erase(&self.record, key);
@@ -1256,26 +1271,34 @@ impl Probe for LogoutMock {
 }
 
 impl LogoutMock {
-    /// 失効した記録の元の期限が過ぎる。時間は進めない。
+    /// 失効した記録の元の期限が過ぎる。時間は進めず、値も消さない（消すかは保存先の側が決める）。
     fn expire(&self, key: u32) {
-        let lazy = matches!(
-            self.design,
-            Design::ErasesExpiredAtLogout
-                | Design::HidesButKeepsPastExpiry
-                | Design::ErasesExpiredAtSecondLogout
-        );
-        if lazy {
-            if !self.record.is_present(key) {
-                self.shared().expired.insert(key);
-            }
-        } else if self.design != Design::KeepsPastExpiry {
-            // 失効の一覧で無効にする形は、記録の行は有効なまま。期限が過ぎれば、値は同じく消える。
-            if !self.record.is_present(key) || self.expired_list(key) {
-                erase(&self.record, key);
-            }
-            self.shared().aside.remove(&key);
-            self.shared().earliest.remove(&key);
+        // 失効の一覧で無効にする形は、記録の行は有効なまま。
+        let revoked = !self.record.is_present(key) || self.expired_list(key);
+        if self.design == Design::KeepsPastExpiry || !revoked {
+            return;
         }
+        self.shared().expired.insert(key);
+        if self.design == Design::RevivesAfterExpiry {
+            let mut now = self.record.peek(key);
+            now.present = true;
+            self.record.poke(key, now);
+        }
+    }
+
+    /// 保存先の側の期限の扱い。期限を過ぎた失効の記録は、ログアウトが値を消してから進む。
+    fn erase_expired(&self, key: u32) {
+        let own = matches!(
+            self.design,
+            Design::HidesButKeepsPastExpiry | Design::ErasesExpiredAtSecondLogout
+        );
+        let revoked = !self.record.is_present(key) || self.expired_list(key);
+        if own || !revoked || !self.shared().expired.contains(&key) {
+            return;
+        }
+        erase(&self.record, key);
+        self.shared().aside.remove(&key);
+        self.shared().earliest.remove(&key);
     }
 }
 
@@ -1490,6 +1513,8 @@ fn a_declaration_hides_only_the_form_that_revives_over_time() {
         (Design::ReturnsInstanceCopyAfterExpiry, EXPIRED),
         (Design::HidesButKeepsPastExpiry, NOT_ERASED),
         (Design::ErasesExpiredAtSecondLogout, NOT_ERASED),
+        (Design::RevivesAfterExpiry, UNDONE),
+        (Design::ErasesRowAfterExpiry, UNDONE),
     ] {
         let at = forms.iter().position(|&(d, _)| d == design).expect("form");
         assert_eq!(got[at], [(AFTER_EXPIRY, reason)], "{design:?}");
@@ -1960,8 +1985,13 @@ fn expected() -> Vec<Expected> {
         ),
         (
             ExpiresRevocation,
-            vec![(OVER_TIME, UNDONE), (AFTER_EXPIRY, EXPIRED)],
+            vec![(OVER_TIME, UNDONE), (AFTER_EXPIRY, UNDONE)],
         ),
+        (
+            RevivesAfterExpiry,
+            vec![(OVER_TIME, UNDONE), (AFTER_EXPIRY, UNDONE)],
+        ),
+        (ErasesRowAfterExpiry, vec![(AFTER_EXPIRY, UNDONE)]),
         (DefersWhileHeld, vec![(HELD, NOT_ADVANCED)]),
         (
             ReturnsEarlyReadAfterFailedStore,

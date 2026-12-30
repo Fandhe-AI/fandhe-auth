@@ -29,7 +29,7 @@ use super::harness::{
     Unpaused, ensure,
 };
 use super::interleave::{beside, pause, report_first};
-use super::{EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment};
+use super::{EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment, TimePassage};
 
 use KeySlot::{Absent, First, Second};
 
@@ -55,10 +55,13 @@ pub trait SessionLogoutStoreEnvironment: SessionTokenStoreEnvironment {
     /// `key` の記録の元の期限が過ぎた状態にする（名前は仮称。期限だけを過ぎさせる形は Claude の案で、
     /// 人の確認待ち）。戻った後のログアウトは、残した refresh を返さず、残さないことを見る。
     ///
-    /// 時間を進められる環境は時間を進めて実装する。進められない環境は、記録の期限の欄を過去に
-    /// 書き換えて実装してよい。できないときは [`EnvironmentFailed`] を返す（不合格になる。
+    /// 上書きしなければ [`SessionTokenStoreEnvironment::pass_time`] で時間を進める。時間を進められない
+    /// 環境は上書きしないと不合格になる（[`TimePassage::Unsupported`] は [`EnvironmentFailed`] になり、
     /// 「確かめられない」にはならず、宣言もできない）。
     ///
+    /// - 上書きするときは、記録の期限の欄を過去に書き換えて実装してよい。
+    /// - 変えるのは期限だけ。残した refresh を消さず、失効・世代・印も変えず、定期の片付けも流さない。
+    ///   環境が値を消すと、期限の後も返す・持ち続ける保存先が合格し、このケースは何も確かめない。
     /// - ケースは、呼ぶ前に開いた口を呼んだ後も使う。期限の写しを口の中に持つ保存先は、記録の
     ///   書き換えだけでは写しに届かないので、時間を進めるか、写しにも届く形で実装する。
     /// - 何もせずに `Ok` を返すと、正しい保存先は期限の内の値を返すので、「期限の後に返した」として
@@ -67,7 +70,16 @@ pub trait SessionLogoutStoreEnvironment: SessionTokenStoreEnvironment {
         &self,
         store: &Self::Store,
         key: &Self::Key,
-    ) -> impl Future<Output = Result<(), EnvironmentFailed>>;
+    ) -> impl Future<Output = Result<(), EnvironmentFailed>> {
+        // 時間を進める形は、key を使わない。
+        let _ = key;
+        async move {
+            match self.pass_time(store).await? {
+                TimePassage::Passed => Ok(()),
+                TimePassage::Unsupported => Err(EnvironmentFailed),
+            }
+        }
+    }
 }
 
 const LOGOUT_FAILED: &str = "a logout failed";
@@ -250,11 +262,18 @@ where
     E: SessionLogoutStoreEnvironment,
     E::Store: SessionLogoutStore<E::Key>,
 {
-    after_a_logout(cx, |store, other, base, _| {
+    after_a_logout(cx, |store, other, base, record| {
+        // 期限が過ぎても、ログアウトしても、失効のままで世代は戻らない。
+        let still_revoked = || {
+            let now = store.snapshot(First)?;
+            ensure(!now.present && now.generation >= record.generation, UNDONE)
+        };
         pass_expiry(other, First)?;
+        still_revoked()?;
         for port in [other, store] {
             ensure(logout(port, First)?.is_none(), EXPIRED)?;
             ensure(store.snapshot(First)?.refresh.is_none(), NOT_ERASED)?;
+            still_revoked()?;
         }
         stays_revoked(other, First, base, false)
     })
