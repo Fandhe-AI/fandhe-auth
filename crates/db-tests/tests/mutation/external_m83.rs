@@ -10,7 +10,9 @@
 //! 〔モック〕の検知で、AUDB-83 の充足・確定の根拠にしない（ACPT-7）。不合格の理由に ID・値を入れない（SECR-23〜27）。
 
 use super::block_on;
-use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
+use super::frame::{
+    Detection, Mutant, MutationSummary, Shape, SharedDetections, assess, run_mutant,
+};
 use super::yield_once;
 use fandhe_auth_core::db_contract::{ExternalRegistration, ExternalStore, Rejection, StoreError};
 use fandhe_auth_core::external_login::{
@@ -19,9 +21,9 @@ use fandhe_auth_core::external_login::{
 use fandhe_auth_core::outbound_http::OutboundAllowlist;
 use fandhe_auth_core::plugin_registry::ExternalAuthMethod;
 use fandhe_auth_db_tests::contract::external::cases;
-use fandhe_auth_db_tests::runner::run_cases;
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -574,12 +576,20 @@ fn mode_of(m: &Mutant) -> Mode {
     }
 }
 
+/// 対照の表は変異によらず同じなので、1 回流して全ての変異の判定に使う（#8260）。
+fn baseline() -> &'static TableRun {
+    static RUN: OnceLock<TableRun> = OnceLock::new();
+    RUN.get_or_init(|| block_on(run_cases("control", control, &cases())))
+}
+
+/// 一覧の試験と個別の試験が同じ結果を見るので、変異ごとに 1 回だけ全表を流す。
 fn detect(m: &Mutant) -> Detection {
-    let mode = mode_of(m);
-    block_on(run_mutant(
-        ("control", control, &cases()),
-        (m, move || store(mode), &cases()),
-    ))
+    static RUNS: SharedDetections = SharedDetections::new();
+    RUNS.get(m, || {
+        let mode = mode_of(m);
+        let run = block_on(run_cases(m.id, move || store(mode), &cases()));
+        assess(baseline(), &run, m.targets)
+    })
 }
 
 const ALL: [&Mutant; 30] = [
