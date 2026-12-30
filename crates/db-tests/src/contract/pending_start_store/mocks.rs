@@ -35,6 +35,11 @@ enum Flaw {
     PutWritesThenExists,
     CheckThenInsert,
     ReadThenWrite,
+    SamePortCheckThenInsert,
+    SamePortReadThenWrite,
+    PutReplacesExpired,
+    FoldsValueCase,
+    FoldsKeyCase,
     MarksPerPort,
     ConsumeReplacesAll,
     KeepsLastFive,
@@ -78,6 +83,13 @@ impl PendingMockRows {
     fn find(&mut self, key: &SecretString) -> Option<&mut PendingMockRow> {
         self.rows.iter_mut().find(|row| same(&row.key, key))
     }
+
+    /// 鍵の英字の大文字と小文字を同一視して探す（欠陥の模擬）。
+    fn find_folded(&mut self, key: &SecretString) -> Option<&mut PendingMockRow> {
+        self.rows
+            .iter_mut()
+            .find(|row| row.key.expose().eq_ignore_ascii_case(key.expose()))
+    }
 }
 
 /// 模擬の作り。`store_ahead` は保存先の時計の進み、`margin` は自動で消す模擬の見込みの秒数。
@@ -116,7 +128,7 @@ impl PendingMock {
 struct PendingMockStore {
     mock: PendingMock,
     records: Arc<Mutex<PendingMockRows>>,
-    /// [`Flaw::MarksPerPort`] の、この口だけの消費の記録。
+    /// この口だけが持つ鍵の記録（口ごとの欠陥の模擬が使う）。
     used: Mutex<Vec<SecretString>>,
 }
 
@@ -153,14 +165,27 @@ impl PendingMockStore {
 
     fn put_now(&self, key: SecretString, value: SecretString, expires_at: i64) -> PendingPut {
         let flaw = self.mock.flaw;
-        let value = if flaw == Flaw::Truncates {
-            SecretString::new(value.expose().chars().take(255).collect::<String>())
-        } else {
-            value
+        let value = match flaw {
+            Flaw::Truncates => {
+                SecretString::new(value.expose().chars().take(255).collect::<String>())
+            }
+            Flaw::FoldsValueCase => SecretString::new(value.expose().to_ascii_lowercase()),
+            _ => value,
         };
+        let store_now = self.mock.store_now();
         let mut records = self.rows();
-        if let Some(row) = records.find(&key) {
+        let existing = if flaw == Flaw::FoldsKeyCase {
+            records.find_folded(&key)
+        } else {
+            records.find(&key)
+        };
+        if let Some(row) = existing {
             match flaw {
+                Flaw::PutReplacesExpired if store_now >= row.expires_at => {
+                    row.value = Some(value);
+                    row.expires_at = expires_at;
+                    return PendingPut::Stored;
+                }
                 Flaw::Overwrites => {
                     row.value = Some(value);
                     row.expires_at = expires_at;
@@ -350,6 +375,21 @@ impl PendingStartStore for PendingMockStore {
             });
             return Ok(PendingPut::Stored);
         }
+        if self.mock.flaw == Flaw::SamePortCheckThenInsert {
+            // 同じ口の中で重なった 2 つ目は、確認の結果を古いまま使う。
+            let absent = self.rows().find(&key).is_none();
+            let reentered = {
+                let mut running = lock(&self.used);
+                let reentered = running.iter().any(|one| same(one, &key));
+                running.push(key.clone());
+                reentered
+            };
+            yields(1).await;
+            lock(&self.used).retain(|one| !same(one, &key));
+            if reentered && absent {
+                return Ok(PendingPut::Stored);
+            }
+        }
         let result = self.put_now(key, value, expires_at_unix_secs);
         yields(self.mock.yields.1).await;
         Ok(result)
@@ -381,6 +421,33 @@ impl PendingStartStore for PendingMockStore {
                     row.value = None;
                 }
                 return Ok(PendingConsume::Consumed(SealedPending::new(value)));
+            }
+        }
+        if self.mock.flaw == Flaw::SamePortReadThenWrite {
+            // 同じ口の中で重なった 2 つ目は、読んだ値をそのまま使う。別の口とは 1 回だけになる。
+            let read = self
+                .rows()
+                .find(key.as_secret())
+                .map(|row| (row.value.clone(), row.expires_at));
+            if let Some((Some(value), expires_at)) = read
+                && !self.expired(expires_at, now_unix_secs)
+            {
+                let reentered = {
+                    let mut used = lock(&self.used);
+                    let reentered = used.iter().any(|one| same(one, key.as_secret()));
+                    used.push(key.as_secret().clone());
+                    reentered
+                };
+                yields(1).await;
+                let took = self
+                    .rows()
+                    .find(key.as_secret())
+                    .and_then(|row| row.value.take());
+                return Ok(if took.is_some() || reentered {
+                    PendingConsume::Consumed(SealedPending::new(value))
+                } else {
+                    PendingConsume::AlreadyConsumed
+                });
             }
         }
         let result = self.consume_now(key.as_secret(), now_unix_secs);
@@ -487,6 +554,13 @@ fn only_a_margin_shorter_than_ten_seconds_is_unconfirmed() {
     }
 }
 
+/// 見込む分 10 秒以上を宣言した保存先が期限の直後に行を消すと、`passed time only` の `NotFound` は不合格。
+#[test]
+fn not_found_at_a_passed_time_before_the_expiry_is_not_excused() {
+    let dropped = report(PendingMock::automatic(1, 1), margin(600));
+    assert_eq!(failing(&dropped), [PASSED_TIME_ONLY]);
+}
+
 /// 緩める扱いは、宣言していない保存先にも、期限内の行にも漏れない。
 #[test]
 fn the_declaration_does_not_excuse_other_shapes() {
@@ -571,19 +645,49 @@ const BROKEN: &[(Flaw, &[&str])] = &[
     (Flaw::UnknownKeyUsed, &["put and consume"]),
     (
         Flaw::Overwrites,
-        &["no overwrite", "concurrent put", "purge range"],
+        &[
+            "no overwrite",
+            "concurrent put",
+            "expired peek",
+            "purge range",
+        ],
     ),
     (Flaw::PutErasesMark, &["no overwrite"]),
     (
         Flaw::PutWritesThenExists,
-        &["no overwrite", "concurrent put"],
+        &["no overwrite", "concurrent put", "expired peek"],
     ),
     (Flaw::CheckThenInsert, &["concurrent put"]),
     (Flaw::ReadThenWrite, &["concurrent consume"]),
+    (Flaw::SamePortCheckThenInsert, &["concurrent put"]),
+    (Flaw::SamePortReadThenWrite, &["concurrent consume"]),
+    (Flaw::PutReplacesExpired, &["expired peek"]),
+    (
+        Flaw::FoldsValueCase,
+        &[
+            "put and consume",
+            "no overwrite",
+            "concurrent put",
+            "concurrent consume",
+            "other rows",
+            "peek is read only",
+            "expiry boundary",
+            "passed time only",
+            "expired peek",
+            "unknown time",
+            "purge range",
+        ],
+    ),
+    (Flaw::FoldsKeyCase, &["put and consume"]),
     (Flaw::MarksPerPort, &["concurrent consume"]),
     (
         Flaw::ConsumeReplacesAll,
-        &["no overwrite", "other rows", "purge range"],
+        &[
+            "put and consume",
+            "no overwrite",
+            "other rows",
+            "purge range",
+        ],
     ),
     (
         Flaw::KeepsLastFive,

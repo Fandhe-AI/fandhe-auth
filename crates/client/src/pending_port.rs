@@ -137,6 +137,8 @@ pub struct PendingStoreFailed;
 /// 限界: 保存先に書ける者や復元が、行や使用済みの印を巻き戻すと、同じ値がもう一度通る。
 pub trait PendingStartStore: Send + Sync {
     /// `expires_at_unix_secs` は期限。既存の鍵を上書きしない（消費済みの印がある鍵も同じ）。
+    /// 値の長さは暗号の実装で決まる。少なくとも 4,096 文字を切り詰めずに保存する（契約テストが見る長さ。
+    /// 仮の値で、Claude の案）。
     fn put(
         &self,
         key: PendingStartKey,

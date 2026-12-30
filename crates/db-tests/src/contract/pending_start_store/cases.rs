@@ -24,7 +24,7 @@ fn later<E: PendingStartStoreEnvironment>(cx: &PendingCx<'_, E>) -> i64 {
     cx.env.now_unix_secs().saturating_add(HOUR)
 }
 
-/// 今より 1 秒以上前で、自動で消す時刻にはまだ届かない期限。
+/// 今より 1 秒以上前の期限。見込む分が 2 秒以上なら、自動で消す時刻にはまだ届かない（1 秒なら、ちょうど今になる）。
 fn recently<E: PendingStartStoreEnvironment>(cx: &PendingCx<'_, E>) -> i64 {
     let back = match cx.expired_rows {
         ExpiredRowDeletion::PurgeOnly => HOUR,
@@ -43,8 +43,22 @@ fn put_and_consume<E: PendingStartStoreEnvironment>(cx: &PendingCx<'_, E>) -> Pe
             && port.consume(&unknown, t - 1)? == PendingSeen::NotFound,
         "a key that was never stored was not NotFound",
     )?;
-    for entry in [SyntheticRow::new(), SyntheticRow::sized(LARGE_VALUE)] {
-        port.stored(&entry, t)?;
+    let [upper, lower] = SyntheticRow::case_twins();
+    port.stored(&upper, t)?;
+    ensure(
+        port.put(&lower, t)? == PendingPut::Stored,
+        "keys that differ only in letter case were treated as one",
+    )?;
+    let rows = [
+        (upper, true),
+        (lower, true),
+        (SyntheticRow::new(), false),
+        (SyntheticRow::sized(LARGE_VALUE), false),
+    ];
+    for (entry, saved) in rows {
+        if !saved {
+            port.stored(&entry, t)?;
+        }
         ensure(
             port.peek(&entry)? == PendingSeen::Pending,
             "peek did not return the stored value",
@@ -108,13 +122,15 @@ fn no_overwrite<E: PendingStartStoreEnvironment>(cx: &PendingCx<'_, E>) -> Pendi
 fn concurrent_put<E: PendingStartStoreEnvironment>(cx: &PendingCx<'_, E>) -> PendingOutcome {
     let [one, two] = cx.open_two()?;
     let t = later(cx);
-    for _ in 0..ROUNDS {
+    for round in 0..ROUNDS {
+        // 別の口どうしと、同じ口の中の両方で重ねる。
+        let other = if round % 2 == 0 { &two } else { &one };
         let first = SyntheticRow::new();
         let second = SyntheticRow {
             key: first.key.clone(),
             value: SyntheticRow::new().value,
         };
-        let winner = match one.put_both(&two, [&first, &second], t)? {
+        let winner = match one.put_both(other, [&first, &second], t)? {
             [PendingPut::Stored, PendingPut::AlreadyExists] => &first,
             [PendingPut::AlreadyExists, PendingPut::Stored] => &second,
             _ => {
@@ -134,12 +150,14 @@ fn concurrent_put<E: PendingStartStoreEnvironment>(cx: &PendingCx<'_, E>) -> Pen
 fn concurrent_consume<E: PendingStartStoreEnvironment>(cx: &PendingCx<'_, E>) -> PendingOutcome {
     let [one, two] = cx.open_two()?;
     let t = later(cx);
-    for _ in 0..ROUNDS {
+    for round in 0..ROUNDS {
+        // 別の口どうしと、同じ口の中の両方で重ねる。
+        let other = if round % 2 == 0 { &two } else { &one };
         let entry = SyntheticRow::new();
         one.stored(&entry, t)?;
         ensure(
             matches!(
-                one.consume_both(&two, &entry, t - 1)?,
+                one.consume_both(other, &entry, t - 1)?,
                 [PendingSeen::Consumed, PendingSeen::Used]
                     | [PendingSeen::Used, PendingSeen::Consumed]
             ),
@@ -254,11 +272,23 @@ fn expired_peek<E: PendingStartStoreEnvironment>(cx: &PendingCx<'_, E>) -> Pendi
         seen == PendingSeen::Pending || gone(cx, seen),
         "peek did not return the value of an expired row that was not purged",
     )?;
+    // 自動で消す保存先は行が無いことがあるので、片付けだけの宣言でだけ見る。
+    if cx.expired_rows == ExpiredRowDeletion::PurgeOnly {
+        let other = SyntheticRow {
+            key: entry.key.clone(),
+            value: SyntheticRow::new().value,
+        };
+        ensure(
+            port.put(&other, later(cx))? == PendingPut::AlreadyExists,
+            "put replaced an expired row that was not purged",
+        )?;
+    }
     let seen = port.consume(&entry, cx.env.now_unix_secs())?;
     ensure(
         seen == PendingSeen::Expired || gone(cx, seen),
         "consume_once on an expired row was not Expired",
-    )
+    )?;
+    Ok(())
 }
 
 fn expired_is_used<E: PendingStartStoreEnvironment>(cx: &PendingCx<'_, E>) -> PendingOutcome {

@@ -50,7 +50,8 @@ impl ExpiredRowDeletion {
 ///   ほかの行があってはならない）。
 /// - [`open`](Self::open) の 2 つの口は、接続の束・プロセス内の写し・lock の表を共有しない。`clone` を
 ///   返さない。共有するのは保存先だけ。
-/// - 直列化の失敗などの一時的な競合は、口か環境の側で送り直す。同時の消費の `Err` は不合格。
+/// - 直列化の失敗などの一時的な競合は、本番と同じ口の中で送り直す。環境だけで送り直すと、本番の口を確かめたことに
+///   ならない。同時の `put`・`consume_once` の `Err` は不合格。
 pub trait PendingStartStoreEnvironment {
     /// 1 つの保存先を指すもの。
     type Records;

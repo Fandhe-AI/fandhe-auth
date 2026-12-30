@@ -95,6 +95,14 @@ pub(super) async fn both<T>(
 
 /// 実行ごと・呼び出しごとに違う、長さ `len` の合成値。
 fn synthetic(len: usize) -> SecretString {
+    // 大文字・小文字・記号の扱いで値が変わる保存先を見つける（全て base64url の文字）。
+    let mut text = String::from("-_Az");
+    text.push_str(&synthetic_text(len.saturating_sub(text.len())));
+    SecretString::new(text)
+}
+
+/// 実行ごと・呼び出しごとに違う、長さ `len` の 16 進の文字列。
+fn synthetic_text(len: usize) -> String {
     static SERIAL: AtomicU64 = AtomicU64::new(0);
     let mut text = String::with_capacity(len + 16);
     while text.len() < len {
@@ -102,7 +110,7 @@ fn synthetic(len: usize) -> SecretString {
         text.push_str(&format!("{:016x}", RandomState::new().hash_one(serial)));
     }
     text.truncate(len);
-    SecretString::new(text)
+    text
 }
 
 /// 1 行分の鍵と値。鍵の長さは、本体が作る鍵（SHA-256 の base64url）に合わせる。
@@ -114,6 +122,15 @@ pub(super) struct SyntheticRow {
 impl SyntheticRow {
     pub(super) fn new() -> Self {
         Self::sized(64)
+    }
+
+    /// 鍵が英字の大文字と小文字だけで違う 2 行。
+    pub(super) fn case_twins() -> [Self; 2] {
+        let body = synthetic_text(39);
+        ["-_Az", "-_aZ"].map(|head| SyntheticRow {
+            key: SecretString::new(format!("{head}{body}")),
+            value: synthetic(64),
+        })
     }
 
     pub(super) fn sized(value_len: usize) -> Self {
