@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use super::flow_ttl::{FlowExpiry, FlowTtl, FlowTtlError};
-use super::{BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose};
+use super::{BeginRequest, BrowserBinding, ConnectionId, FlowPurpose};
 use crate::auth_config::AuthConfig;
 use fandhe_auth_secret::SecretString;
 
@@ -87,11 +87,10 @@ fn plg_4_begin_expiry_comes_from_the_config_not_a_literal() {
             FlowPurpose::Login,
             BrowserBinding::new(SecretString::new("v".to_owned())),
         );
-        let out = super::begin_external_login(
+        let out = super::pin_begin_flow(
             &req,
             &super::plugin_check_tests::connections_of(&[("corp-idp", "plugin-a")]),
             &super::plugin_check_tests::registry_of(&["plugin-a"]),
-            FlowId::new("flow-1").unwrap(),
             expiry,
             super::BeginPorts {
                 rng: &super::state_tests::Seq::new(),
@@ -99,7 +98,7 @@ fn plg_4_begin_expiry_comes_from_the_config_not_a_literal() {
                 binding: &super::binding_tests::MapPort::new(),
 
                 digest: &super::pkce_tests::NullDigest,
-                verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                cipher: &super::pkce_tests::MapCipher::new(),
                 nonce: &super::nonce_tests::MapNoncePort::new(),
             },
         )

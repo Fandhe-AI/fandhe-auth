@@ -23,6 +23,8 @@ use super::connection_status::{
     ConnectionActiveVerified, ConnectionStatus, verify_connection_active,
 };
 use super::connection_status_tests::{Answer, SwitchLookup, bind, conn, enabled};
+use super::connection_validate::ValidConnection;
+use super::flow_seal::StoredFlow;
 use super::flow_store::{
     ConsumeOutcome, FlowStateStore, FlowStoreError, PutOutcome, StateKey, consume_flow_state,
 };
@@ -33,9 +35,10 @@ use super::start::{StartPorts, start_external_login};
 use super::start_url_tests::{UrlPlugin, active_status, registry};
 use super::state_tests::Seq;
 use super::{
-    BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, CompleteError,
-    ConnectionId, FlowId, FlowPurpose, FlowState, begin_external_login,
+    BeginError, BeginOutcome, BeginPorts, BeginRejectReason, CompleteError, ConnectionId,
+    FlowPurpose, pin_begin_flow,
 };
+use crate::external_login::BeginRequest;
 use crate::secret_provider::fake::{ALL_FAILURES, FakeSecretProvider, Injected};
 use crate::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
 
@@ -132,7 +135,7 @@ pub(super) struct CountingStore {
 }
 
 impl FlowStateStore for CountingStore {
-    async fn put(&self, key: &StateKey, state: FlowState) -> Result<PutOutcome, FlowStoreError> {
+    async fn put(&self, key: &StateKey, state: StoredFlow) -> Result<PutOutcome, FlowStoreError> {
         self.puts.fetch_add(1, Ordering::SeqCst);
         self.inner.put(key, state).await
     }
@@ -165,17 +168,16 @@ impl Rig {
 
     fn begin(&self, connection: &str) -> Result<BeginOutcome, BeginError> {
         let req = BeginRequest::new(conn(connection), FlowPurpose::Login, bind("b-1"));
-        begin_external_login(
+        pin_begin_flow(
             &req,
             &super::plugin_check_tests::connections_of(&[(A, "plugin-a"), (B, "plugin-a")]),
             &super::plugin_check_tests::registry_of(&["plugin-a"]),
-            FlowId::new("flow-1").unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),
             BeginPorts {
                 rng: &self.seq,
                 binding: &self.port,
                 digest: &super::pkce_tests::NullDigest,
-                verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                cipher: &super::pkce_tests::MapCipher::new(),
                 nonce: &super::nonce_tests::MapNoncePort::new(),
             },
         )
@@ -192,14 +194,13 @@ impl Rig {
             &req,
             &registry(&[A, B]),
             &super::plugin_check_tests::registry_of(&["plugin-a"]),
-            FlowId::new("flow-1").unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),
             StartPorts {
                 begin: BeginPorts {
                     rng: &self.seq,
                     binding: &self.port,
                     digest: &super::pkce_tests::NullDigest,
-                    verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                    cipher: &super::pkce_tests::MapCipher::new(),
                     nonce: &super::nonce_tests::MapNoncePort::new(),
                 },
                 status: &status,
@@ -224,18 +225,21 @@ impl Rig {
         out: &BeginOutcome,
         connection: &str,
         lookup: &SwitchLookup,
-        f: impl FnOnce(&ConnectionActiveVerified<'_>) -> Result<T, CompleteError>,
+        f: impl FnOnce(&ConnectionActiveVerified<'_>, &ValidConnection) -> Result<T, CompleteError>,
     ) -> Result<T, CompleteError> {
         let flow = run(consume_flow_state(
             &presented(out),
             EXP - 1,
             &self.keys,
+            &super::pkce_tests::MapCipher::new(),
             &self.store,
         ))?;
         let verified = verify_browser_binding(&flow, Some(&bind("b-1")), &self.port)?;
         let target = verify_completion_target(&verified, &conn(connection), FlowPurpose::Login)?;
         let active = verify_connection_active(&target, lookup)?;
-        f(&active)
+        let registry = registry(&[A, B]);
+        let checked = registry.connection(&conn(connection)).expect("registered");
+        f(&active, checked)
     }
 
     pub(super) fn complete(
@@ -244,8 +248,8 @@ impl Rig {
         connection: &str,
         secrets: &impl SecretProvider,
     ) -> Result<ConnectionSecrets, CompleteError> {
-        self.with_active(out, connection, &enabled(), |active| {
-            run(secrets_for_complete(active, secrets))
+        self.with_active(out, connection, &enabled(), |active, checked| {
+            run(secrets_for_complete(active, checked, secrets))
         })
     }
 }
@@ -337,8 +341,8 @@ fn host5_provider_is_not_called_when_an_earlier_check_fails() {
     assert!(rig.start("unregistered", &secrets).is_err());
     let out = rig.stored(A);
     let disabled = SwitchLookup::new(Answer::Status(ConnectionStatus::Disabled));
-    let r = rig.with_active(&out, A, &disabled, |active| {
-        run(secrets_for_complete(active, &secrets))
+    let r = rig.with_active(&out, A, &disabled, |active, checked| {
+        run(secrets_for_complete(active, checked, &secrets))
     });
     assert!(r.is_err());
     assert!(secrets.asked().is_empty());
@@ -351,7 +355,9 @@ fn host5_thrt25_rejections_look_the_same_outside() {
     let rig = Rig::new();
     let out = rig.stored(A);
     let disabled = SwitchLookup::new(Answer::Status(ConnectionStatus::Disabled));
-    let unrelated_complete = rig.with_active(&out, A, &disabled, |_| Ok(())).unwrap_err();
+    let unrelated_complete = rig
+        .with_active(&out, A, &disabled, |_, _| Ok(()))
+        .unwrap_err();
     let want_complete = error_surface(&unrelated_complete);
 
     for (behave, reason) in failures() {
@@ -394,6 +400,23 @@ fn host5_other_connection_continues_and_failure_is_not_remembered() {
     }
 }
 
+// PLG-1: 有効だと確かめた流れと違う接続の値では、秘密を引かない。
+#[test]
+fn plg1_secrets_are_not_fetched_for_another_connection() {
+    let rig = Rig::new();
+    let secrets = Secrets::new(Behave::Ok);
+    let out = rig.stored(A);
+    let others = registry(&[A, B]);
+    let other = others.connection(&conn(B)).expect("registered");
+    let error = rig
+        .with_active(&out, A, &enabled(), |active, _| {
+            run(secrets_for_complete(active, other, &secrets)).map(|_| ())
+        })
+        .unwrap_err();
+    assert_eq!(error.reason(), CompleteRejectReason::ConnectionMismatch);
+    assert!(secrets.asked().is_empty());
+}
+
 #[test]
 fn host5_unresolved_provider_never_succeeds() {
     let rig = Rig::new();
@@ -403,8 +426,8 @@ fn host5_unresolved_provider_never_succeeds() {
     assert!(poll_once(begin.as_mut()).is_pending());
 
     let out = rig.stored(A);
-    let r = rig.with_active(&out, A, &enabled(), |active| {
-        let mut complete = std::pin::pin!(secrets_for_complete(active, &secrets));
+    let r = rig.with_active(&out, A, &enabled(), |active, checked| {
+        let mut complete = std::pin::pin!(secrets_for_complete(active, checked, &secrets));
         assert!(poll_once(complete.as_mut()).is_pending());
         Ok(())
     });
@@ -418,8 +441,8 @@ fn host25_futures_are_send() {
     let secrets = Secrets::new(Behave::Ok);
     let out = rig.stored(A);
     assert_send(&require_secrets_for_begin(&out, &secrets));
-    rig.with_active(&out, A, &enabled(), |active| {
-        assert_send(&secrets_for_complete(active, &secrets));
+    rig.with_active(&out, A, &enabled(), |active, checked| {
+        assert_send(&secrets_for_complete(active, checked, &secrets));
         Ok(())
     })
     .unwrap();

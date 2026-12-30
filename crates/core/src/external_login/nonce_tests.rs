@@ -20,7 +20,7 @@ use super::secrecy_scan::{B64, B64URL, base64_with, dumps, hex};
 use super::state_tests::Seq;
 use super::{
     BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, CompleteError,
-    ConnectionId, FlowId, FlowPurpose, PluginId, begin_external_login,
+    ConnectionId, FlowPurpose, PluginId, pin_begin_flow,
 };
 use crate::external_assertion::{ExternalAssertion, VerificationScope};
 use crate::plugin_registry::{
@@ -132,17 +132,16 @@ fn begin(
         FlowPurpose::Login,
         BrowserBinding::new(SecretString::new(value)),
     );
-    begin_external_login(
+    pin_begin_flow(
         &req,
         &one(),
         plugins,
-        FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(EXP),
         BeginPorts {
             rng,
             binding: &super::binding_tests::MapPort::new(),
             digest: &super::pkce_tests::NullDigest,
-            verifier_cipher: cipher,
+            cipher,
             nonce: port,
         },
     )
@@ -180,7 +179,8 @@ fn plg42_oauth_begin_has_no_nonce() {
     let out = begin(&rng, &oauth_registry(), &cipher, &port).unwrap();
     assert!(out.nonce().is_none());
     assert!(out.flow_state().nonce_digest().is_none());
-    assert_eq!(rng.1.lock().unwrap().len(), 2);
+    // state・`code_verifier`・処理 ID の 3 回。
+    assert_eq!(rng.1.lock().unwrap().len(), 3);
     assert_eq!(port.protect_calls.load(Ordering::Relaxed), 0);
 }
 
@@ -213,7 +213,14 @@ fn audb73_stored_digest_compares_but_never_yields_plaintext() {
     let out = begin(&Seq::new(), &registry_of(&["plugin-a"]), &cipher, &port).unwrap();
     run(store_checked(&out, &keys, &store)).unwrap();
     let key_src = SecretString::new(out.state().expose().to_string());
-    let got = run(consume_flow_state(&key_src, EXP - 1, &keys, &store)).unwrap();
+    let got = run(consume_flow_state(
+        &key_src,
+        EXP - 1,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ))
+    .unwrap();
     let stored = got.nonce_digest().expect("digest survives the store");
     let issued = out.nonce().unwrap();
     assert_eq!(
@@ -232,7 +239,14 @@ fn plg5_audb73_secr_no_plaintext_nonce_in_stored_forms() {
     let s = out.nonce().unwrap().expose().to_string();
     run(store_checked(&out, &keys, &store)).unwrap();
     let key_src = SecretString::new(out.state().expose().to_string());
-    let got = run(consume_flow_state(&key_src, EXP - 1, &keys, &store)).unwrap();
+    let got = run(consume_flow_state(
+        &key_src,
+        EXP - 1,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ))
+    .unwrap();
     let bytes: Vec<u8> = (0..s.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
@@ -305,8 +319,8 @@ impl Rig {
         }
     }
 
-    pub(super) fn start(&self, flow: &str, plugins: &PluginRegistry) -> BeginOutcome {
-        self.start_on(&one(), "corp-idp", flow, plugins)
+    pub(super) fn start(&self, plugins: &PluginRegistry) -> BeginOutcome {
+        self.start_on(&one(), "corp-idp", plugins)
     }
 
     /// この流れで、`result` を返した呼び出しの交換の印を作る。
@@ -323,7 +337,6 @@ impl Rig {
         &self,
         connections: &ConnectionRegistry,
         connection: &str,
-        flow: &str,
         plugins: &PluginRegistry,
     ) -> BeginOutcome {
         let req = BeginRequest::new(
@@ -331,17 +344,16 @@ impl Rig {
             FlowPurpose::Login,
             BrowserBinding::new(SecretString::new(BINDING.to_string())),
         );
-        begin_external_login(
+        pin_begin_flow(
             &req,
             connections,
             plugins,
-            FlowId::new(flow).unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),
             BeginPorts {
                 rng: &self.seq,
                 binding: &self.bind,
                 digest: &super::pkce_tests::NullDigest,
-                verifier_cipher: &self.cipher,
+                cipher: &self.cipher,
                 nonce: &self.nonce,
             },
         )
@@ -355,10 +367,15 @@ impl Rig {
         presented: Option<&SecretString>,
     ) -> Result<(), CompleteError> {
         let b = BrowserBinding::new(SecretString::new(BINDING.to_string()));
-        let verified = verify_browser_binding(out.flow_state(), Some(&b), &self.bind).unwrap();
+        let verified = verify_browser_binding(
+            super::pkce_tests::restored(out.flow_state()),
+            Some(&b),
+            &self.bind,
+        )
+        .unwrap();
         let ok: IdTokenNonceVerified<'_> =
             verify_id_token_nonce(&verified, presented, &self.nonce)?;
-        assert!(core::ptr::eq(ok.flow_state(), out.flow_state()));
+        assert!(core::ptr::eq(ok.flow_state(), verified.flow_state()));
         Ok(())
     }
 }
@@ -375,7 +392,7 @@ fn calls(rig: &Rig) -> usize {
 #[test]
 fn plg7_matching_nonce_passes() {
     let rig = Rig::new();
-    let out = rig.start("flow-1", &registry_of(&["plugin-a"]));
+    let out = rig.start(&registry_of(&["plugin-a"]));
     let n = SecretString::new(out.nonce().unwrap().expose().to_string());
     assert!(rig.check(&out, Some(&n)).is_ok());
     assert_eq!(calls(&rig), 1);
@@ -384,7 +401,7 @@ fn plg7_matching_nonce_passes() {
 #[test]
 fn plg7_mismatched_nonce_is_rejected() {
     let rig = Rig::new();
-    let out = rig.start("flow-1", &registry_of(&["plugin-a"]));
+    let out = rig.start(&registry_of(&["plugin-a"]));
     let other = SecretString::new("0".repeat(2 * NONCE_ENTROPY_BYTES));
     assert_eq!(reason_of(rig.check(&out, Some(&other))), R::PluginRejected);
 }
@@ -392,7 +409,7 @@ fn plg7_mismatched_nonce_is_rejected() {
 #[test]
 fn plg7_missing_nonce_is_rejected_without_port_call() {
     let rig = Rig::new();
-    let out = rig.start("flow-1", &registry_of(&["plugin-a"]));
+    let out = rig.start(&registry_of(&["plugin-a"]));
     assert_eq!(reason_of(rig.check(&out, None)), R::PluginRejected);
     let empty = SecretString::new(String::new());
     assert_eq!(reason_of(rig.check(&out, Some(&empty))), R::PluginRejected);
@@ -403,8 +420,8 @@ fn plg7_missing_nonce_is_rejected_without_port_call() {
 fn plg7_other_flow_nonce_is_rejected() {
     let rig = Rig::new();
     let plugins = registry_of(&["plugin-a"]);
-    let a = rig.start("flow-a", &plugins);
-    let b = rig.start("flow-b", &plugins);
+    let a = rig.start(&plugins);
+    let b = rig.start(&plugins);
     let na = SecretString::new(a.nonce().unwrap().expose().to_string());
     let nb = SecretString::new(b.nonce().unwrap().expose().to_string());
     assert_eq!(reason_of(rig.check(&a, Some(&nb))), R::PluginRejected);
@@ -416,13 +433,18 @@ fn plg7_other_flow_nonce_is_rejected() {
 #[test]
 fn dpol47_decision_follows_port_only() {
     let rig = Rig::new();
-    let out = rig.start("flow-1", &registry_of(&["plugin-a"]));
+    let out = rig.start(&registry_of(&["plugin-a"]));
     let n = SecretString::new(out.nonce().unwrap().expose().to_string());
     let (b, port) = (
         BrowserBinding::new(SecretString::new(BINDING.to_string())),
         AlwaysMismatch(AtomicUsize::new(0)),
     );
-    let verified = verify_browser_binding(out.flow_state(), Some(&b), &rig.bind).unwrap();
+    let verified = verify_browser_binding(
+        super::pkce_tests::restored(out.flow_state()),
+        Some(&b),
+        &rig.bind,
+    )
+    .unwrap();
     let r = verify_id_token_nonce(&verified, Some(&n), &port);
     assert_eq!(r.err().unwrap().reason(), R::PluginRejected);
     assert_eq!(port.0.load(Ordering::Relaxed), 1);
@@ -444,7 +466,7 @@ impl NonceDigestPort for AlwaysMismatch {
 #[test]
 fn nonce_port_failure_is_dependency_unavailable() {
     let rig = Rig::new();
-    let out = rig.start("flow-1", &registry_of(&["plugin-a"]));
+    let out = rig.start(&registry_of(&["plugin-a"]));
     let n = SecretString::new(out.nonce().unwrap().expose().to_string());
     rig.nonce.fail_matches.store(true, Ordering::Relaxed);
     assert_eq!(
@@ -456,7 +478,7 @@ fn nonce_port_failure_is_dependency_unavailable() {
 #[test]
 fn plg42_oauth_flow_never_passes_nonce_check() {
     let rig = Rig::new();
-    let out = rig.start("flow-1", &oauth_registry());
+    let out = rig.start(&oauth_registry());
     let any = SecretString::new("x".repeat(2 * NONCE_ENTROPY_BYTES));
     assert_eq!(reason_of(rig.check(&out, Some(&any))), R::MethodConfused);
     assert_eq!(reason_of(rig.check(&out, None)), R::MethodConfused);
@@ -466,10 +488,15 @@ fn plg42_oauth_flow_never_passes_nonce_check() {
 #[test]
 fn secr11_nonce_check_outputs_are_fixed() {
     let rig = Rig::new();
-    let out = rig.start("flow-1", &registry_of(&["plugin-a"]));
+    let out = rig.start(&registry_of(&["plugin-a"]));
     let n = SecretString::new(out.nonce().unwrap().expose().to_string());
     let b = BrowserBinding::new(SecretString::new(BINDING.to_string()));
-    let verified = verify_browser_binding(out.flow_state(), Some(&b), &rig.bind).unwrap();
+    let verified = verify_browser_binding(
+        super::pkce_tests::restored(out.flow_state()),
+        Some(&b),
+        &rig.bind,
+    )
+    .unwrap();
     let ok = verify_id_token_nonce(&verified, Some(&n), &rig.nonce).unwrap();
     assert_eq!(format!("{ok:?}"), "IdTokenNonceVerified");
     assert_eq!(format!("{ok:#?}"), "IdTokenNonceVerified");

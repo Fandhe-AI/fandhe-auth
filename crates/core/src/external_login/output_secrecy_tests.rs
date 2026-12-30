@@ -15,7 +15,7 @@ use super::secrecy_scan::{
 };
 use super::{
     BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding,
-    CompleteError, ConnectionId, FlowId, FlowPurpose, begin_external_login,
+    CompleteError, ConnectionId, FlowPurpose, pin_begin_flow,
 };
 use crate::outbound_http::{OutboundError, OutboundMethod, OutboundRequest, OutboundResponse};
 use crate::ports::{Rng, RngError};
@@ -62,11 +62,10 @@ fn begin(
     lookup: &ConnectionRegistry,
     rng: &dyn Rng,
 ) -> Result<BeginOutcome, BeginError> {
-    begin_external_login(
+    pin_begin_flow(
         req,
         lookup,
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
-        FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1_000),
         BeginPorts {
             rng,
@@ -74,7 +73,7 @@ fn begin(
             binding: &super::binding_tests::MapPort::new(),
 
             digest: &super::pkce_tests::NullDigest,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            cipher: &super::pkce_tests::MapCipher::new(),
             nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
@@ -83,7 +82,8 @@ fn begin(
 /// 開始の成功の面（結び付けの値は登録簿から取る）と、作られた `state`。
 fn begin_success_surface(reg: &Registry) -> (Vec<String>, String) {
     let req = request("corp-idp", FlowPurpose::Login, get(reg, Kind::Binding));
-    let out = begin(&req, &lookup("corp-idp"), &RandRng).unwrap();
+    // 処理 ID は `Debug` に出る乱数なので、2 回の描画を比べるこの面だけは決まった列を使う。
+    let out = begin(&req, &lookup("corp-idp"), &super::state_tests::Seq::new()).unwrap();
     let mut outs = Vec::new();
     outs.extend(dumps(&req));
     outs.extend(dumps(&out));
@@ -117,11 +117,10 @@ fn begin_rejections(reg: &Registry) -> Vec<BeginError> {
             &RandRng,
         ),
         begin(&login("corp-idp"), &lookup("corp-idp"), &DownRng),
-        begin_external_login(
+        pin_begin_flow(
             &login("corp-idp"),
             &lookup("corp-idp"),
             &super::plugin_check_tests::registry_of(&[]),
-            FlowId::new("flow-1").unwrap(),
             super::flow_ttl_tests::expiry_at(1_000),
             BeginPorts {
                 rng: &RandRng,
@@ -129,7 +128,7 @@ fn begin_rejections(reg: &Registry) -> Vec<BeginError> {
                 binding: &super::binding_tests::MapPort::new(),
 
                 digest: &super::pkce_tests::NullDigest,
-                verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                cipher: &super::pkce_tests::MapCipher::new(),
                 nonce: &super::nonce_tests::MapNoncePort::new(),
             },
         ),
@@ -312,6 +311,7 @@ fn plg_32_plg_38_complete_error_is_uniform_and_clean() {
         R::MethodConfused,
         R::DescriptorMethodMismatch,
         R::DependencyUnavailable,
+        R::StateUnreadable,
     ];
     // wildcard なし: 分類を足すとここがコンパイルで落ち、`all` の見直しを強いる。
     for r in all {
@@ -330,7 +330,8 @@ fn plg_32_plg_38_complete_error_is_uniform_and_clean() {
             | R::EvidenceMismatch
             | R::MethodConfused
             | R::DescriptorMethodMismatch
-            | R::DependencyUnavailable => {}
+            | R::DependencyUnavailable
+            | R::StateUnreadable => {}
         }
     }
     let first = CompleteError::new(all[0]);

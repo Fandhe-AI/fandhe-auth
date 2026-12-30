@@ -1,4 +1,4 @@
-//! 外部ログインの開始の入口（仮称 `begin_external_login`）。
+//! 外部ログインの型と、開始・完了の流れ（開始の入口は仮称 `start_external_login`。crate 内）。
 //!
 //! 役割: 外部ログインを始めるとき、選べる接続を組込み先が登録した接続だけに限る。要求の側は接続 ID を名指すだけで、
 //! 接続の設定・Plugin の識別子・方式は受けない。引けない ID は拒否し（fail-closed）、成功すると引いた結果から作った
@@ -12,7 +12,7 @@
 //! 境界: I/O・時刻・乱数・ログを持たない（`DPOL-1`）。接続の登録簿は組込み先が [`ConnectionRegistry`] に全件を渡して
 //! 作る（検査を通らない接続は載らない）。呼び出し元は組込み先の開始のハンドラで、本体は判定だけを返す。
 //!
-//! 入口 `begin_external_login` は `pub(crate)` で crate の外から呼べない（利用者の決定 2026-12-01。M1）。期限は設定の項目の検査を
+//! 開始の入口と固定の段 `pin_begin_flow` は `pub(crate)` で crate の外から呼べない（利用者の決定 2026-12-01。M1）。期限は設定の項目の検査を
 //! 通した `FlowExpiry` で受ける。期限の上限（15 分）は決まって検査に入ったが（`D-2026-12-25-4` の (3)(b)。#7894）、下限は置かず（`D-2026-12-25-5` の (3)(d)）、保存の契約も crate 内にある。
 //! 公開の形は 2026-12-29 に答えが出た。公開は #8216・#8217 が受ける（TODO(TASK-726): #8216・#8217）。入口が外に出ないので [`BeginRequest`]・[`BeginOutcome`]・
 //! [`FlowState`] などは今は外から作れないが、公開し直すときの型の名前・欄の形を変えないため公開のまま残し、下の `compile_fail` で確かめ続ける。
@@ -34,8 +34,11 @@
 //! 開始の順序（固定 → 登録値 → 接続の状態 → 秘密の確かめ → Plugin の URL → URL の照合 → 状態の保存）は `start` module が
 //! 持つ（`HOST-5`。crate 内だけ）。
 //!
-//! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
-//! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の判定も同 module（`PLG-4`）／
+//! 処理 ID は開始で本体が `Rng` から作り、外から受けない。
+//! 保存の実装へ渡すのは、状態を丸ごと暗号化した暗号文と期限だけで、`flow_seal` module が暗号化と組み直しを持つ
+//! （`D-2026-12-29-1` の (3)(m)(p)。crate 内）。
+//!
+//! やらないこと（受け先）: 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の判定も同 module（`PLG-4`）／
 //! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`（`code_challenge` の付与は 3/8、暗号化した保存と交換での利用は 4/8、`nonce` の比較用の形での保管は 5/8 で crate 内に置いた。ID トークンとの照合は 6/8 で `nonce::verify_id_token_nonce` に置いた。公開は #8216・#8217）／
 //! 接続の有効化と無効化の対 → `TASK-743`／完了の時点の無効化された接続の拒否（`PLG-40`）は `connection_status` module（`TASK-746` 4/6）、開始の側の早い拒否は `start` module。
 //!
@@ -231,7 +234,7 @@ impl PluginId {
 }
 
 /// 処理 ID。名前は〔提案〕で、人の確認待ち。作り方は [`ConnectionId`] と同じ（空文字だけを拒否し、正規化しない）。
-/// 生成は呼び出し元の担当で、本体は乱数を持たない（`DPOL-3`。生成は #5388）。
+/// 外部ログインの開始では、本体が `Rng` から作る（`HOST-2`）。呼び出し元の値は受けない。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FlowId(String);
 
@@ -316,6 +319,11 @@ impl fmt::Debug for StateToken {
 
 /// `Rng` から `bytes` バイトを取り、小文字の 16 進にして返す。失敗したら何も作らず `Err`（部分的な値・0 埋めで始めない）。
 pub(crate) fn random_hex(rng: &dyn Rng, bytes: usize) -> Result<SecretString, RngError> {
+    random_hex_text(rng, bytes).map(SecretString::new)
+}
+
+/// [`random_hex`] の、秘密でない値（処理 ID）に使う形。
+fn random_hex_text(rng: &dyn Rng, bytes: usize) -> Result<String, RngError> {
     use fmt::Write as _;
     let mut buf = vec![0u8; bytes];
     rng.fill(&mut buf)?;
@@ -324,8 +332,12 @@ pub(crate) fn random_hex(rng: &dyn Rng, bytes: usize) -> Result<SecretString, Rn
         // String への書き込みは失敗しない。
         let _ = write!(hex, "{b:02x}");
     }
-    Ok(SecretString::new(hex))
+    Ok(hex)
 }
+
+/// 処理 ID の乱数の量（バイト）。仮の値。
+pub(crate) const FLOW_ID_ENTROPY_BYTES: usize = 16;
+const _: () = assert!(FLOW_ID_ENTROPY_BYTES * 8 >= 128);
 
 /// `Rng` から [`STATE_ENTROPY_BYTES`] を取り、小文字の 16 進の `state` にして返す（HOST-2・PLG-5）。
 pub(crate) fn generate_state(rng: &dyn Rng) -> Result<StateToken, RngError> {
@@ -368,7 +380,7 @@ impl BeginRequest {
     }
 }
 
-/// 開始で固定した接続。`begin_external_login` だけが作れる（欄は非公開で、`Default`・`From` も無い）。
+/// 開始で固定した接続。`pin_begin_flow` だけが作れる（欄は非公開で、`Default`・`From` も無い）。
 ///
 /// 値は [`ConnectionRegistry`] の検査を通った接続から取り、要求の値からは作れない。開始の後に登録簿を
 /// 読み直しても、この値は変わらない（完了の側で引き直して照らす）。
@@ -399,14 +411,14 @@ impl PinnedConnection {
 /// 結び付けの値と `nonce` は比較用の形だけを持ち、平文を返す口は置かない（照合は `verify_browser_binding` と `nonce::verify_id_token_nonce`。`PLG-5`・`PLG-7`・`AUDB-73`）。
 ///
 /// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
-// TODO(TASK-793): 保存先から組み立て直す公開の口の形を人に確かめる（組込み先の保存の実装が返す必要がある）。
+// 保存の実装へは暗号文だけを渡す。完了が受けるのは別の型 `flow_seal` の `RestoredFlow`（`D-2026-12-29-1` の (3)(m)）。
 #[derive(Debug, Clone)]
 pub struct FlowState {
     pinned: PinnedConnection,
     flow_id: FlowId,
     purpose: FlowPurpose,
     binding: BindingDigest,
-    code_verifier: SealedCodeVerifier,
+    code_verifier: SealedValue,
     nonce: Option<NonceDigest>,
     expires_at_ms: i64,
 }
@@ -418,7 +430,7 @@ impl FlowState {
         flow_id: FlowId,
         purpose: FlowPurpose,
         binding: BindingDigest,
-        code_verifier: SealedCodeVerifier,
+        code_verifier: SealedValue,
         nonce: Option<NonceDigest>,
         expiry: FlowExpiry,
     ) -> Self {
@@ -467,7 +479,7 @@ impl FlowState {
             reason = "crate-private until publication (#8217); only tests read this yet"
         )
     )]
-    pub(crate) fn sealed_code_verifier(&self) -> &SealedCodeVerifier {
+    pub(crate) fn sealed_code_verifier(&self) -> &SealedValue {
         &self.code_verifier
     }
 
@@ -590,7 +602,7 @@ pub(crate) enum BeginRejectReason {
     VerifierSealUnavailable,
     /// `nonce` を比較用の形にできなかった（`PLG-7`・`AUDB-73`）。種別は残さない。
     NonceProtectUnavailable,
-    /// 状態を保存できなかった（鍵の口の失敗・保存の失敗・鍵の重複。`PLG-3`）。種別は残さない。
+    /// 状態を保存できなかった（鍵の口の失敗・暗号化の失敗・保存の失敗・鍵の重複。`PLG-3`）。種別は残さない。
     StateStoreUnavailable,
     /// 接続の秘密を使えなかった（`HOST-5`。`connection_secrets`）。種別は残さない。
     SecretUnavailable,
@@ -651,7 +663,7 @@ pub(crate) struct BeginPorts<'a> {
     pub(crate) rng: &'a dyn Rng,
     pub(crate) binding: &'a dyn BrowserBindingPort,
     pub(crate) digest: &'a dyn Sha256Port,
-    pub(crate) verifier_cipher: &'a dyn CodeVerifierCipherPort,
+    pub(crate) cipher: &'a dyn FlowCipherPort,
     pub(crate) nonce: &'a dyn NonceDigestPort,
 }
 
@@ -666,7 +678,7 @@ fn require_exact_id(found: &ValidConnection, requested: &ConnectionId) -> Result
     Ok(())
 }
 
-/// 外部ログインを開始する。登録済みの接続だけを選べる（`PLG-1`）。
+/// 開始の固定の段。登録済みの接続だけを選べる（`PLG-1`）。入口の順序は `start`。
 ///
 /// `pub(crate)`: 期限の数値の境界が決まるまで crate の外に出さない（利用者の決定 2026-12-01。`PLG-4`・`HOST-17`）。その後、上限は
 /// 15 分と決まり検査に入った（#7894）。公開の形は 2026-12-29 に答えが出た。公開は #8216 が受ける（TODO(TASK-726): #8216）。
@@ -679,13 +691,13 @@ fn require_exact_id(found: &ValidConnection, requested: &ConnectionId) -> Result
 /// （登録簿は完全一致で引く。重ねた確かめは `require_exact_id`）。
 /// 接続が指す Plugin が `plugins` に無ければ拒否する（`PLG-23`。空の登録簿では全て拒否）。
 /// Plugin の識別子は登録簿の結果から取り、要求からは取らない。
-/// 処理 ID は呼び出し元が渡し（`DPOL-3`）、期限は設定の検査を通した `FlowExpiry` で渡す（`PLG-4`）。
+/// 期限は設定の検査を通した `FlowExpiry` で渡す（`PLG-4`）。処理 ID は本体が `rng` から作り、呼び出し元の値は受けない。
 /// `state` は `rng` から作る。乱数が使えなければ拒否する（`PLG-5`・`HOST-2`）。
 /// 結び付けの値は `ports.binding` で比較用の形にして持ち、空・口の失敗は拒否する（`PLG-2`・`AUDB-73`）。
 ///
 /// OIDC・OAuth では S256 の `code_challenge` を必ず作って結果に載せる（`PLG-6`）。SAML は開始しない（`PLG-43`）。
 /// OIDC では `nonce` も発行し、比較用の形だけを `FlowState` に持たせる（`PLG-7`。OAuth は持たない。`PLG-42`）。
-/// 乱数は state、`code_verifier`、`nonce` の順に取り、どれかが失敗したら何も返さない。`code_verifier` は `ports.verifier_cipher` で
+/// 乱数は state、`code_verifier`、`nonce`、処理 ID の順に取り、どれかが失敗したら何も返さない。`code_verifier` は `ports.cipher` で
 /// 暗号化して `FlowState` に持たせ、平文は持たない。暗号化に失敗したら何も返さない（`PLG-6`・`AUDB-73`）。
 #[cfg_attr(
     not(test),
@@ -694,11 +706,10 @@ fn require_exact_id(found: &ValidConnection, requested: &ConnectionId) -> Result
         reason = "crate-private until publication (TODO(TASK-726): #8216) and the store contract is crate-private; only `start` and tests call this"
     )
 )]
-pub(crate) fn begin_external_login(
+pub(crate) fn pin_begin_flow(
     request: &BeginRequest,
     connections: &ConnectionRegistry,
     plugins: &PluginRegistry,
-    flow_id: FlowId,
     expiry: FlowExpiry,
     ports: BeginPorts<'_>,
 ) -> Result<BeginOutcome, BeginError> {
@@ -765,8 +776,14 @@ pub(crate) fn begin_external_login(
     } else {
         (None, None)
     };
+    let Ok(flow_id) = random_hex_text(ports.rng, FLOW_ID_ENTROPY_BYTES).map(FlowId) else {
+        return Err(BeginError {
+            reason: BeginRejectReason::RandomUnavailable,
+        });
+    };
     // PLG-6・AUDB-73: 平文は暗号化の口へ渡すだけで、暗号化できなければ始めない（fail-closed）。
-    let Ok(sealed) = ports.verifier_cipher.seal(&flow_id, verifier.as_secret()) else {
+    let context = SealContext::code_verifier(&flow_id, found.connection_id(), found.plugin_id());
+    let Ok(sealed) = ports.cipher.seal(&context, verifier.as_secret()) else {
         return Err(BeginError {
             reason: BeginRejectReason::VerifierSealUnavailable,
         });
@@ -809,6 +826,7 @@ mod connection_validate_tests;
 mod evidence_match;
 #[cfg(test)]
 mod evidence_match_tests;
+mod flow_seal;
 mod flow_store;
 pub(crate) mod flow_ttl;
 mod linked_login;
@@ -829,8 +847,9 @@ mod saml_connection_check;
 pub use saml_connection_check::SamlConnectionConfig;
 #[cfg(test)]
 mod saml_connection_check_tests;
+use flow_seal::{FlowCipherPort, RestoredFlow, SealContext, SealedValue};
 use flow_ttl::FlowExpiry;
-use pkce::{CodeChallenge, CodeVerifierCipherPort, SealedCodeVerifier};
+use pkce::CodeChallenge;
 #[cfg(test)]
 mod memory_flow_store;
 use binding::{BindingDigest, BrowserBindingPort};
@@ -884,6 +903,8 @@ mod connection_status_tests;
 mod deprovision_path_tests;
 #[cfg(test)]
 mod flow_expiry_tests;
+#[cfg(test)]
+mod flow_seal_tests;
 #[cfg(test)]
 mod flow_state_tests;
 #[cfg(test)]
@@ -964,11 +985,10 @@ mod tests {
     }
 
     fn begin(request: &BeginRequest, reg: &ConnectionRegistry) -> Result<BeginOutcome, BeginError> {
-        begin_external_login(
+        pin_begin_flow(
             request,
             reg,
             &super::plugin_check_tests::registry_of(&["plugin-a", "p"]),
-            FlowId::new("flow-1").unwrap(),
             super::flow_ttl_tests::expiry_at(1_000),
             BeginPorts {
                 rng: &super::state_tests::Seq::new(),
@@ -977,7 +997,7 @@ mod tests {
 
                 digest: &super::pkce_tests::NullDigest,
 
-                verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                cipher: &super::pkce_tests::MapCipher::new(),
 
                 nonce: &super::nonce_tests::MapNoncePort::new(),
             },

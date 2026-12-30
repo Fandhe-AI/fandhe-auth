@@ -6,7 +6,7 @@ use super::connection_registry::ConnectionRegistry;
 use super::plugin_check_tests::connections_of;
 use super::{
     BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding,
-    ConnectionId, FlowId, FlowPurpose, PluginId, begin_external_login,
+    ConnectionId, FlowPurpose, PluginId, pin_begin_flow,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -21,11 +21,10 @@ fn request(id: &str) -> BeginRequest {
 }
 
 fn begin(req: &BeginRequest, reg: &ConnectionRegistry) -> Result<BeginOutcome, BeginError> {
-    begin_external_login(
+    pin_begin_flow(
         req,
         reg,
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
-        FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1_000),
         BeginPorts {
             rng: &super::state_tests::Seq::new(),
@@ -33,7 +32,7 @@ fn begin(req: &BeginRequest, reg: &ConnectionRegistry) -> Result<BeginOutcome, B
             binding: &super::binding_tests::MapPort::new(),
 
             digest: &super::pkce_tests::NullDigest,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            cipher: &super::pkce_tests::MapCipher::new(),
             nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )

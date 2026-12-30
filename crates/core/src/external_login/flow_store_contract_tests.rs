@@ -8,24 +8,19 @@
 //! 参照実装に流す（trait が crate 内のため。ID の一致は手で揃えており機械では縛っていない）。
 //! 時計は読まないので、期限の置き方の向きの確認（`TimePlacement::check_against`）は core の側に無い（DPOL-1）。
 //! 参照実装の側にもまだ足しておらず、両方とも流していない（TASK-793 の記録）。
+//! 期限切れの消費は、core の契約では中身を消して消費済みにする（`AUDB-73/expired-erases-content`）。参照実装の側は
+//! 行を残す前の形のままで、まだ揃えていない（TODO(TASK-793): 揃える）。
 
 use std::sync::{Barrier, Mutex};
 
 use fandhe_auth_secret::SecretString;
 
-use super::binding_tests::MapPort;
+use super::flow_seal::{SealedValue, StoredFlow};
 use super::flow_store::{
     ConsumeOutcome, FlowStateStore, FlowStoreError, PutOutcome, StateKey, StateKeyPort,
 };
-use super::flow_store_tests::{EXP, KeyMap, begin, one, run};
-use super::flow_ttl_tests::expiry_at;
+use super::flow_store_tests::{EXP, KeyMap, run};
 use super::memory_flow_store::MemoryFlowStateStore;
-use super::plugin_check_tests::registry_of;
-use super::state_tests::Seq;
-use super::{
-    BeginPorts, BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose, FlowState,
-    begin_external_login,
-};
 
 /// 同時に消費する件数と繰り返しの回数（PoC の値）。
 const CONCURRENT: usize = 100;
@@ -40,7 +35,7 @@ enum Violation {
     ReplayAccepted,
     ContentChanged,
     ExpiredBoundary,
-    ExpiryMutatedState,
+    ExpiredContentKept,
     ResurrectedByClockRewind,
     Overwritten,
     MissingNotReported,
@@ -48,8 +43,14 @@ enum Violation {
     KeysNotIndependent,
 }
 
-fn sample() -> FlowState {
-    begin(&Seq::new(), "b-1").into_flow_state()
+/// 保存先が受け取って返すのは、暗号文と期限だけである（中身は読まない）。
+fn flow(sealed: &str, exp: i64) -> StoredFlow {
+    let sealed = SealedValue::new(SecretString::new(sealed.to_string())).unwrap();
+    StoredFlow::new(sealed, exp)
+}
+
+fn sample() -> StoredFlow {
+    flow("sealed-a", EXP)
 }
 
 /// 契約のケース ID（`AUDB-73/<名前>`。参照実装の試験と同じ表。0 件を合格と読まない。AUDB-6）。
@@ -59,7 +60,7 @@ const CASES: [&str; 9] = [
     "AUDB-73/replay",
     "AUDB-73/boundary",
     "AUDB-73/time-placement",
-    "AUDB-73/expired-leaves-pending",
+    "AUDB-73/expired-erases-content",
     "AUDB-73/consumed-any-time",
     "AUDB-73/no-overwrite",
     "AUDB-73/keys-independent",
@@ -68,35 +69,13 @@ const CASES: [&str; 9] = [
 /// 期限の置き方（過去側・近傍・未来側）。値は `fandhe-auth-db-tests` の `TimePlacement::expires_at_ms` に揃える（core は依存できない）。
 const PLACEMENTS: [i64; 3] = [1_000_000_000, 1_700_000_000_000, 4_102_444_800_000];
 
-/// `sample()` と内容が異なる状態（上書きの検知用）。
-fn other_sample() -> FlowState {
-    expiring(EXP)
+/// `sample()` と内容が異なる行（上書きの検知用）。
+fn other_sample() -> StoredFlow {
+    flow("sealed-b", EXP)
 }
 
-fn expiring(exp: i64) -> FlowState {
-    let req = BeginRequest::new(
-        ConnectionId::new("corp-idp").unwrap(),
-        FlowPurpose::Login,
-        BrowserBinding::new(SecretString::new("b-1".to_string())),
-    );
-    begin_external_login(
-        &req,
-        &one(),
-        &registry_of(&["plugin-a"]),
-        FlowId::new("flow-2").unwrap(),
-        expiry_at(exp),
-        BeginPorts {
-            rng: &Seq::new(),
-
-            binding: &MapPort::new(),
-
-            digest: &super::pkce_tests::NullDigest,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
-            nonce: &super::nonce_tests::MapNoncePort::new(),
-        },
-    )
-    .unwrap()
-    .into_flow_state()
+fn expiring(exp: i64) -> StoredFlow {
+    flow("sealed-a", exp)
 }
 
 fn key(keys: &KeyMap, name: &str) -> StateKey {
@@ -119,15 +98,8 @@ fn consume<S: FlowStateStore>(s: &S, k: &StateKey, now: i64) -> Result<ConsumeOu
     run(s.consume_once(k, now)).map_err(|_: FlowStoreError| Violation::StoreFailed)
 }
 
-fn same_content(a: &FlowState) -> bool {
-    let b = sample();
-    a.flow_id().as_str() == b.flow_id().as_str()
-        && a.connection_id().as_str() == b.connection_id().as_str()
-        && a.plugin_id().as_str() == b.plugin_id().as_str()
-        && a.purpose() == FlowPurpose::Login
-        && a.expires_at_ms() == b.expires_at_ms()
-        && a.nonce_digest().map(|d| d.expose()) == b.nonce_digest().map(|d| d.expose())
-        && a.nonce_digest().is_some()
+fn same_content(got: &StoredFlow) -> bool {
+    got.sealed().as_secret().expose() == "sealed-a" && got.expires_at_ms() == EXP
 }
 
 /// 逐次の契約（PLG-3・PLG-4・AUDB-16）。
@@ -185,16 +157,23 @@ fn check_sequential_ids<S: FlowStateStore>(
     }
     ran.push("AUDB-73/time-placement");
 
-    // 期限切れの試みは何も変えず、消費済みは時刻によらず消費済み。
+    // 期限切れの消費は中身を消して消費済みにし、時刻を戻しても取り出せない。
     let s = make();
     put_new(&s, &k)?;
     if !matches!(consume(&s, &k, EXP + 5)?, ConsumeOutcome::Expired) {
         return Err(Violation::ExpiredBoundary);
     }
-    if !matches!(consume(&s, &k, EXP - 1)?, ConsumeOutcome::Consumed(_)) {
-        return Err(Violation::ExpiryMutatedState);
+    if !matches!(consume(&s, &k, EXP - 1)?, ConsumeOutcome::AlreadyConsumed) {
+        return Err(Violation::ExpiredContentKept);
     }
-    ran.push("AUDB-73/expired-leaves-pending");
+    ran.push("AUDB-73/expired-erases-content");
+
+    // 消費済みは時刻によらず消費済み。
+    let s = make();
+    put_new(&s, &k)?;
+    if !matches!(consume(&s, &k, 1)?, ConsumeOutcome::Consumed(_)) {
+        return Err(Violation::UnexpectedOutcome);
+    }
     for now in [EXP + 5, i64::MAX - 1] {
         if !matches!(consume(&s, &k, now)?, ConsumeOutcome::AlreadyConsumed) {
             return Err(Violation::ReplayAccepted);
@@ -288,10 +267,12 @@ enum Mutation {
     DeleteOnConsume,
     OverwritingPut,
     ExpiryInclusive,
+    /// 期限切れの試みで行を消費済みにしない。
+    ExpiryLeavesPending,
 }
 
 enum Row {
-    Pending(FlowState),
+    Pending(StoredFlow),
     Consumed,
 }
 
@@ -317,10 +298,17 @@ impl Mutant {
             ..Self::new(Mutation::SplitConsume)
         }
     }
+
+    fn mark_consumed(&self, key: &StateKey) {
+        let mut rows = self.rows.lock().unwrap();
+        if let Some(row) = rows.iter_mut().find(|(k, _)| k.expose() == key.expose()) {
+            row.1 = Row::Consumed;
+        }
+    }
 }
 
 impl FlowStateStore for Mutant {
-    async fn put(&self, key: &StateKey, state: FlowState) -> Result<PutOutcome, FlowStoreError> {
+    async fn put(&self, key: &StateKey, state: StoredFlow) -> Result<PutOutcome, FlowStoreError> {
         let mut rows = self.rows.lock().unwrap();
         if let Some(row) = rows.iter_mut().find(|(k, _)| k.expose() == key.expose()) {
             if matches!(self.kind, Mutation::OverwritingPut) {
@@ -349,10 +337,15 @@ impl FlowStateStore for Mutant {
                     } else {
                         now_ms >= s.expires_at_ms()
                     };
+                    let read = s.clone();
                     if expired {
+                        drop(rows);
+                        if !matches!(self.kind, Mutation::ExpiryLeavesPending) {
+                            self.mark_consumed(key);
+                        }
                         return Ok(ConsumeOutcome::Expired);
                     }
-                    s.clone()
+                    read
                 }
             }
         };
@@ -365,9 +358,8 @@ impl FlowStateStore for Mutant {
             Mutation::NoConsumedMark => {}
             Mutation::DeleteOnConsume => rows.retain(|(k, _)| k.expose() != key.expose()),
             _ => {
-                if let Some(row) = rows.iter_mut().find(|(k, _)| k.expose() == key.expose()) {
-                    row.1 = Row::Consumed;
-                }
+                drop(rows);
+                self.mark_consumed(key);
             }
         }
         Ok(ConsumeOutcome::Consumed(read))
@@ -400,12 +392,13 @@ fn plg3_split_consume_is_found_only_by_the_concurrent_check() {
 
 #[test]
 fn plg3_plg4_other_mutants_are_found_by_the_sequential_check() {
-    // 変異の件数は 4 件から減らさない（AUDB-6）。
+    // 変異の件数は 5 件から減らさない（AUDB-6）。
     let cases = [
         (Mutation::NoConsumedMark, Violation::ReplayAccepted),
         (Mutation::DeleteOnConsume, Violation::ReplayAccepted),
         (Mutation::OverwritingPut, Violation::Overwritten),
         (Mutation::ExpiryInclusive, Violation::ExpiredBoundary),
+        (Mutation::ExpiryLeavesPending, Violation::ExpiredContentKept),
     ];
     for (kind, want) in cases {
         assert_eq!(check_sequential(&|| Mutant::new(kind)), Err(want));

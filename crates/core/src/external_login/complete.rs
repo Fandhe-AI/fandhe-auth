@@ -63,9 +63,10 @@ use super::connection_validate::ValidConnection;
 use super::evidence_match::{
     EvidenceMatched, declared_port, registered_connection, verify_evidence,
 };
+use super::flow_seal::FlowCipherPort;
 use super::flow_store::{FlowStateStore, StateKeyPort, consume_flow_state};
 use super::nonce::{NonceCheck, NonceDigestPort};
-use super::pkce::{CodeVerifier, CodeVerifierCipherPort};
+use super::pkce::CodeVerifier;
 use super::pkce_exchange::{CodeExchangeAccepted, open_code_verifier};
 use super::{BrowserBinding, CompleteError, ConnectionId, FlowId, FlowPurpose, PluginError};
 use crate::external_assertion::{ExternalAssertion, VerificationScope};
@@ -225,7 +226,7 @@ pub(crate) struct CompletePorts<'a, S, P, V, H: ?Sized, J: ?Sized> {
     pub(crate) binding: &'a dyn BrowserBindingPort,
     pub(crate) status: &'a dyn ConnectionStatusLookup,
     pub(crate) secrets: &'a P,
-    pub(crate) cipher: &'a dyn CodeVerifierCipherPort,
+    pub(crate) cipher: &'a dyn FlowCipherPort,
     pub(crate) plugin: &'a V,
     /// コード交換などに使う通信の口。本体が接続の許可リストで絞ってから渡す。
     pub(crate) http: &'a H,
@@ -258,7 +259,14 @@ where
     // `AsyncFnOnce` は戻りの future の `Send` を境界に書けない。`Send` は呼び出し側の具体の型で推論される。
     F: AsyncFnOnce(&EvidenceMatched<'_, '_>) -> Result<T, CompleteError>,
 {
-    let flow = consume_flow_state(request.state, request.now_ms, ports.keys, ports.store).await?;
+    let flow = consume_flow_state(
+        request.state,
+        request.now_ms,
+        ports.keys,
+        ports.cipher,
+        ports.store,
+    )
+    .await?;
     let bound = verify_browser_binding(&flow, request.binding, ports.binding)?;
     let target = verify_completion_target(&bound, request.callback_connection, request.purpose)?;
     // 許可の一覧。目的が増えても拒否に倒れる。連結は #5522、step-up は #7171 で開ける。
@@ -267,9 +275,18 @@ where
     }
     let active = verify_connection_active(&target, ports.status)?;
     // 登録簿と記述子が合わない流れには、秘密を引かず Plugin も呼ばない。
-    let connection = registered_connection(bound.flow_state(), ports.connections, ports.plugins)?;
+    let connection = registered_connection(
+        bound.flow_state().connection_id(),
+        bound.flow_state().plugin_id(),
+        ports.connections,
+        ports.plugins,
+    )?;
     // 渡された口の申告が登録した記述子と違えば、秘密の取得・復号・検証の前に拒否する（`PLG-1`）。
-    declared_port(ports.plugin.descriptor(), bound.flow_state(), ports.plugins)?;
+    declared_port(
+        ports.plugin.descriptor(),
+        connection.plugin_id(),
+        ports.plugins,
+    )?;
     let (assertion, exchanged) =
         complete_with_plugin(&bound, &active, connection, request.code, &ports).await?;
     let matched = verify_evidence(
@@ -307,12 +324,19 @@ where
         return Err(CompleteError::new(CompleteRejectReason::FlowMismatch));
     }
     let state = bound.flow_state();
+    // 流れが固定した接続でない登録値で、秘密の取得・Plugin の呼び出しをしない（`PLG-1`）。
+    // 以後の秘密の取得と復号は、この検査済みの接続の値を使う。
+    if connection.connection_id() != state.connection_id()
+        || connection.plugin_id() != state.plugin_id()
+    {
+        return Err(CompleteError::new(CompleteRejectReason::ConnectionMismatch));
+    }
     // 許可リストを持たない方式（SAML）は、この完了の口を持たない。
     let allowlist = connection
         .allowlist()
         .ok_or_else(|| CompleteError::new(CompleteRejectReason::DescriptorMethodMismatch))?;
-    let secrets = secrets_for_complete(active, ports.secrets).await?;
-    let verifier = open_code_verifier(bound, ports.cipher)?;
+    let secrets = secrets_for_complete(active, connection, ports.secrets).await?;
+    let verifier = open_code_verifier(bound, connection, ports.cipher)?;
     let scope = VerificationScope::for_active(active);
     // 呼び出しごとに作るので、前の呼び出しの記録は残らない。
     let recorder = TokenExchangeRecorder {

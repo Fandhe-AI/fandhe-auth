@@ -23,8 +23,10 @@ use core::fmt;
 
 use super::binding::BrowserBindingVerified;
 use super::complete_error::CompleteRejectReason;
-use super::pkce::{CodeVerifier, CodeVerifierCipherPort};
-use super::{CompleteError, FlowState};
+use super::connection_validate::ValidConnection;
+use super::flow_seal::{FlowCipherPort, SealContext};
+use super::pkce::CodeVerifier;
+use super::{CompleteError, RestoredFlow};
 use crate::external_assertion::{CallMark, VerificationScope};
 
 /// ある流れの交換が受け入れられた印。どの呼び出しの交換かも持ち、複製できない。
@@ -32,7 +34,7 @@ use crate::external_assertion::{CallMark, VerificationScope};
 /// 作るのは完了の入口（`complete`）で、呼び出しの中で登録した `token_endpoint` への POST が成功の応答を得て、
 /// 同じ呼び出しが結果を返したときだけ。本体は送った中身が正しいかは見ない（`PLG-22`）。
 pub(crate) struct CodeExchangeAccepted<'a> {
-    flow_state: &'a FlowState,
+    flow_state: &'a RestoredFlow,
     call: CallMark,
 }
 
@@ -49,7 +51,7 @@ impl<'a> CodeExchangeAccepted<'a> {
     }
 
     /// 交換した流れ。
-    pub(crate) fn flow_state(&self) -> &'a FlowState {
+    pub(crate) fn flow_state(&self) -> &'a RestoredFlow {
         self.flow_state
     }
 
@@ -67,15 +69,21 @@ impl fmt::Debug for CodeExchangeAccepted<'_> {
 
 /// 結び付けの照合を通った流れの `code_verifier` を復号する。交換の直前にだけ呼び、交換の後は持たない（`PLG-6`）。
 ///
-/// 復号の失敗・形の不正は `DependencyUnavailable`。
+/// 関連データの接続と Plugin は検査済みの接続から取る。復号の失敗・形の不正は `DependencyUnavailable`。
 pub(crate) fn open_code_verifier(
     verified: &BrowserBindingVerified<'_>,
-    cipher: &dyn CodeVerifierCipherPort,
+    connection: &ValidConnection,
+    cipher: &dyn FlowCipherPort,
 ) -> Result<CodeVerifier, CompleteError> {
     let state = verified.flow_state();
     let unavailable = || CompleteError::new(CompleteRejectReason::DependencyUnavailable);
+    let context = SealContext::code_verifier(
+        state.flow_id(),
+        connection.connection_id(),
+        connection.plugin_id(),
+    );
     let opened = cipher
-        .open(state.flow_id(), state.sealed_code_verifier())
+        .open(&context, state.sealed_code_verifier())
         .map_err(|_| unavailable())?;
     CodeVerifier::from_opened(opened).ok_or_else(unavailable)
 }

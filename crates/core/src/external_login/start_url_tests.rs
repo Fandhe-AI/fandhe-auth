@@ -23,10 +23,8 @@ use super::start::{
     BeginInput, PluginBeginPort, StartPorts, StartedExternalLogin, start_external_login,
 };
 use super::state_tests::Seq;
-use super::{
-    BeginError, BeginPorts, BeginRejectReason as R, BeginRequest, FlowId, FlowPurpose, PluginError,
-    PluginId,
-};
+use super::{BeginError, BeginPorts, BeginRejectReason as R, FlowPurpose, PluginError, PluginId};
+use crate::external_login::BeginRequest;
 use crate::plugin_registry::{ExternalAuthMethod, PluginDescriptor, PluginRegistry};
 use crate::secret_provider::SecretError;
 use crate::secret_provider::fake::{FakeSecretProvider, Injected};
@@ -55,16 +53,18 @@ type Params = Vec<(&'static str, String)>;
 
 /// 受け取った値だけから、照合に合う引数を作る。
 fn correct(input: &BeginInput<'_>) -> (String, Params) {
-    let (endpoint, client_id, redirect_uri) = match input.connection().method_config() {
+    let (endpoint, client_id, redirect_uri, scopes) = match input.connection().method_config() {
         MethodConfig::Oidc { config, .. } => (
             config.authorization_endpoint.clone(),
             config.client_id.clone(),
             config.redirect_uri.clone(),
+            config.allowed_scopes.clone(),
         ),
         MethodConfig::OAuth { config, .. } => (
             config.authorization_endpoint.clone(),
             config.client_id.clone(),
             config.redirect_uri.clone(),
+            config.allowed_scopes.clone(),
         ),
         MethodConfig::Saml(_) => unreachable!("SAML is not registrable"),
     };
@@ -73,6 +73,8 @@ fn correct(input: &BeginInput<'_>) -> (String, Params) {
         ("client_id", client_id.unwrap()),
         ("redirect_uri", redirect_uri.unwrap()),
         ("state", input.state().expose().to_owned()),
+        // `+` は空白に復号される。
+        ("scope", scopes.join("+")),
         ("code_challenge", input.code_challenge().as_str().to_owned()),
         ("code_challenge_method", "S256".to_owned()),
     ];
@@ -199,14 +201,13 @@ impl StartEnv {
             &req,
             &self.connections,
             &self.plugins,
-            FlowId::new("flow-1").unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),
             StartPorts {
                 begin: BeginPorts {
                     rng: &self.seq,
                     binding: &self.binding,
                     digest: &NullDigest,
-                    verifier_cipher: &self.cipher,
+                    cipher: &self.cipher,
                     nonce: &self.nonce,
                 },
                 status: &self.status,

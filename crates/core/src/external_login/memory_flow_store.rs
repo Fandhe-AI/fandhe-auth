@@ -7,11 +7,11 @@
 
 use std::sync::Mutex;
 
-use super::FlowState;
+use super::flow_seal::StoredFlow;
 use super::flow_store::{ConsumeOutcome, FlowStateStore, FlowStoreError, PutOutcome, StateKey};
 
 enum Entry {
-    Pending(FlowState),
+    Pending(StoredFlow),
     Consumed,
 }
 
@@ -22,13 +22,13 @@ pub(super) struct MemoryFlowStateStore {
 }
 
 impl FlowStateStore for MemoryFlowStateStore {
-    async fn put(&self, key: &StateKey, state: FlowState) -> Result<PutOutcome, FlowStoreError> {
+    async fn put(&self, key: &StateKey, flow: StoredFlow) -> Result<PutOutcome, FlowStoreError> {
         let mut rows = self.rows.lock().map_err(|_| FlowStoreError::Unknown)?;
         // SECR-10: 鍵は `StateKey` のまま持ち、照合の瞬間だけ `expose()` を借りる。
         if rows.iter().any(|(k, _)| k.expose() == key.expose()) {
             return Ok(PutOutcome::AlreadyExists);
         }
-        rows.push((key.clone(), Entry::Pending(state)));
+        rows.push((key.clone(), Entry::Pending(flow)));
         Ok(PutOutcome::Stored)
     }
 
@@ -41,13 +41,13 @@ impl FlowStateStore for MemoryFlowStateStore {
         let Some((_, entry)) = rows.iter_mut().find(|(k, _)| k.expose() == key.expose()) else {
             return Ok(ConsumeOutcome::NotFound);
         };
-        match entry {
+        // 期限の内外によらず、同じロックの中で中身を消して印だけにする。
+        match std::mem::replace(entry, Entry::Consumed) {
             Entry::Consumed => Ok(ConsumeOutcome::AlreadyConsumed),
-            Entry::Pending(state) if now_ms >= state.expires_at_ms() => Ok(ConsumeOutcome::Expired),
-            Entry::Pending(_) => match std::mem::replace(entry, Entry::Consumed) {
-                Entry::Pending(state) => Ok(ConsumeOutcome::Consumed(state)),
-                Entry::Consumed => Ok(ConsumeOutcome::AlreadyConsumed),
-            },
+            Entry::Pending(flow) if now_ms < flow.expires_at_ms() => {
+                Ok(ConsumeOutcome::Consumed(flow))
+            }
+            Entry::Pending(_) => Ok(ConsumeOutcome::Expired),
         }
     }
 }
@@ -58,16 +58,17 @@ mod tests {
 
     use fandhe_auth_secret::SecretString;
 
-    use super::super::flow_store_tests::{EXP, begin, run};
-    use super::super::state_tests::Seq;
+    use super::super::flow_seal::SealedValue;
+    use super::super::flow_store_tests::{EXP, run};
     use super::*;
 
     fn key(name: &str) -> StateKey {
         StateKey::new(SecretString::new(name.to_string())).unwrap()
     }
 
-    fn state() -> FlowState {
-        begin(&Seq::new(), "b-1").flow_state().clone()
+    fn state() -> StoredFlow {
+        let sealed = SealedValue::new(SecretString::new("sealed".to_string())).unwrap();
+        StoredFlow::new(sealed, EXP)
     }
 
     fn kind_of(store: &MemoryFlowStateStore, name: &str) -> Option<bool> {
@@ -117,16 +118,21 @@ mod tests {
     }
 
     #[test]
-    fn plg4_expired_attempt_leaves_row_pending() {
-        let store = MemoryFlowStateStore::default();
-        let k = key("k0");
-        run(store.put(&k, state())).unwrap();
+    fn plg4_expired_attempt_keeps_only_the_mark() {
         for now in [EXP, EXP + 1] {
+            let store = MemoryFlowStateStore::default();
+            let k = key("k0");
+            run(store.put(&k, state())).unwrap();
             assert!(matches!(
                 run(store.consume_once(&k, now)),
                 Ok(ConsumeOutcome::Expired)
             ));
-            assert_eq!(kind_of(&store, "k0"), Some(true));
+            assert_eq!(kind_of(&store, "k0"), Some(false));
+            // 時刻を戻しても未消費に戻らない。
+            assert!(matches!(
+                run(store.consume_once(&k, EXP - 1)),
+                Ok(ConsumeOutcome::AlreadyConsumed)
+            ));
         }
     }
 

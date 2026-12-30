@@ -91,6 +91,8 @@ pub(crate) enum CompleteRejectReason {
     DescriptorMethodMismatch,
     /// 保存・秘密の取得・乱数・時間切れの失敗。種別は残さず、外向きは拒否と同じ（`AUDB-5`・`HOST-10`）。
     DependencyUnavailable,
+    /// 保存した状態を復号した中身が、形・版・保存の鍵・期限のどれかで合わない（`AUDB-73`。`flow_seal`）。
+    StateUnreadable,
 }
 
 /// 完了の誤り。`Display`・`Debug` とも分類によらず同じで、接続 ID・`state`・外部の応答を含まない（`PLG-32`・`PLG-38`・`THRT-25`）。
@@ -151,7 +153,7 @@ mod tests {
     use super::*;
     use CompleteRejectReason as R;
 
-    const ALL: [R; 15] = [
+    const ALL: [R; 16] = [
         R::StateMissing,
         R::StateConsumed,
         R::StateExpired,
@@ -167,6 +169,7 @@ mod tests {
         R::MethodConfused,
         R::DescriptorMethodMismatch,
         R::DependencyUnavailable,
+        R::StateUnreadable,
     ];
 
     // wildcard なしの match。列挙子を足すとここがコンパイルで落ち、ALL と試験の見直しを強いる。
@@ -187,6 +190,7 @@ mod tests {
             R::MethodConfused => 12,
             R::DescriptorMethodMismatch => 13,
             R::DependencyUnavailable => 14,
+            R::StateUnreadable => 15,
         }
     }
 

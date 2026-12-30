@@ -28,7 +28,7 @@
 //! - Plugin の実体の保持・`begin`・`complete` の型: `TASK-714` の選定待ち（`D-2026-11-21-8` の D7）
 //! - 登録を凍結する型（起動後に追加を型で止める形）が要るかの判断: #5421（`TASK-738`）で人が決める（未決）
 //! - 接続の重複の検査: `external_login::ConnectionRegistry`
-//! - 未登録の Plugin の接続での開始の拒否（`PLG-23`）は開始の入口 `begin_external_login` が `contains` で引く。有効化の側の拒否は `connection_validate`（crate 内）
+//! - 未登録の Plugin の接続での開始の拒否（`PLG-23`）は開始の入口 `pin_begin_flow` が `contains` で引く。有効化の側の拒否は `connection_validate`（crate 内）
 //!
 //! 状態: 名前・置き場は提案で、人の確認待ち（`D-2026-11-21-9` の (4)(n)・ACPT-7）。
 //! この module があることは `PLG-23`・`PLG-24` を満たしたことを意味しない。

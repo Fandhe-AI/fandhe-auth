@@ -27,7 +27,8 @@ use fandhe_auth_secret::SecretString;
 
 use super::complete_error::CompleteRejectReason;
 use super::connection_secrets::BeginSecretsVerified;
-use super::{BeginError, BeginRejectReason, CompleteError, FlowState};
+use super::flow_seal::{FlowCipherPort, StoredFlow, open_flow_state, seal_flow_state};
+use super::{BeginError, BeginRejectReason, CompleteError, RestoredFlow};
 
 /// 保存の鍵。組込み先の口だけが作る。空は作れない。`Debug` は固定の文字列（`SECR-11`）。
 /// `Display`・`PartialEq`・`Hash`・`Default` は実装しない（`SECR-12`・`SECR-16`）。
@@ -90,10 +91,10 @@ impl fmt::Debug for PutOutcome {
 /// 消費の結果（`PLG-3`）。
 pub(crate) enum ConsumeOutcome {
     /// この呼び出しが消費した。期限内。
-    Consumed(FlowState),
+    Consumed(StoredFlow),
     /// 既に消費されている。
     AlreadyConsumed,
-    /// 期限切れ。状態は変えない。
+    /// 期限切れ。値は返さず、中身を消して消費済みにする（消すのは Claude の案。利用者に伺ってからマージする）。
     Expired,
     /// 保存されていない。
     NotFound,
@@ -123,18 +124,20 @@ impl fmt::Debug for FlowStoreError {
 /// 進行中の状態の保存先（組込み先が実装する。仮称。形の確定は `TASK-793`。`AUDB-73`）。
 /// - 操作は `put` と `consume_once` の 2 つ。消費の結果は 4 区分（`PLG-3`）。
 /// - `put`: 既存の鍵を上書きしない。値をログに出さない。
+/// - 受けるのは暗号文と期限だけ。中身を読まず、そのまま出し入れする（`D-2026-12-29-1` の (3)(m)）。
 /// - `consume_once`: 期限と未消費の判定を含む 1 つの条件付きの更新で行う（`AUDB-2`）。消費後は中身を残さず、
-///   消費済みの印だけを残す。期限は引数の `now_ms` だけで判定し、時計を読まない（`AUDB-16`）。
+///   消費済みの印だけを残す。期限切れも同じ更新で中身を消して消費済みにし、値は返さず `Expired` を返す。
+///   期限は引数の `now_ms` だけで判定し、時計を読まない（`AUDB-16`）。
 /// - 限界: 原子性は型では縛れず、契約テストに頼る。失敗（`Unknown` を含む）を成功と読まない（`AUDB-28`）。
 pub(crate) trait FlowStateStore: Send + Sync {
-    /// 開始で作った状態を保存する。
+    /// 開始で作った状態の暗号文を保存する。
     fn put(
         &self,
         key: &StateKey,
-        state: FlowState,
+        flow: StoredFlow,
     ) -> impl Future<Output = Result<PutOutcome, FlowStoreError>> + Send;
 
-    /// 未消費で `now_ms < expires_at_ms` のときだけ取り出し、同時に消費済みにする。
+    /// 未消費なら消費済みにし、`now_ms < expires_at_ms` のときだけ中身を返す。
     fn consume_once(
         &self,
         key: &StateKey,
@@ -143,10 +146,12 @@ pub(crate) trait FlowStateStore: Send + Sync {
 }
 
 /// 秘密を確かめた開始の結果の状態を保存する。`Ok` を得るまで IdP へリダイレクトしない（保存できない流れを始めない）。
-/// 既存の鍵・口の失敗・保存の失敗は全て `StateStoreUnavailable`（fail-closed）。
+/// 状態は丸ごと暗号化して渡す。
+/// 既存の鍵・口の失敗・暗号化の失敗・保存の失敗は全て `StateStoreUnavailable`（fail-closed）。
 pub(crate) async fn store_flow_state(
     verified: &BeginSecretsVerified<'_>,
     keys: &dyn StateKeyPort,
+    cipher: &dyn FlowCipherPort,
     store: &impl FlowStateStore,
 ) -> Result<(), BeginError> {
     let outcome = verified.outcome();
@@ -154,21 +159,23 @@ pub(crate) async fn store_flow_state(
         reason: BeginRejectReason::StateStoreUnavailable,
     };
     let key = keys.derive(&outcome.state.value).map_err(|_| fail())?;
-    match store.put(&key, outcome.flow_state.clone()).await {
+    let flow = seal_flow_state(&key, &outcome.flow_state, cipher).map_err(|_| fail())?;
+    match store.put(&key, flow).await {
         Ok(PutOutcome::Stored) => Ok(()),
         Ok(PutOutcome::AlreadyExists) | Err(_) => Err(fail()),
     }
 }
 
-/// 提示された `state` で保存済みの状態を 1 回だけ取り出す（`PLG-3`）。
+/// 提示された `state` で保存済みの状態を 1 回だけ取り出し、復号して照らす（`PLG-3`・`AUDB-73`）。
 /// 消費が先で、結び付けの照合と Plugin の検証は後。後段で失敗しても消費は戻らない。
 /// 未登録・消費済み・期限切れ・失敗は `CompleteError`（外向きは 1 種類。`PLG-32`）。失敗は再試行しない（`AUDB-28`）。
 pub(crate) async fn consume_flow_state(
     presented: &SecretString,
     now_ms: i64,
     keys: &dyn StateKeyPort,
+    cipher: &dyn FlowCipherPort,
     store: &impl FlowStateStore,
-) -> Result<FlowState, CompleteError> {
+) -> Result<RestoredFlow, CompleteError> {
     let reject = |r| CompleteError::new(r);
     if presented.expose().is_empty() {
         return Err(reject(CompleteRejectReason::StateMissing));
@@ -177,7 +184,10 @@ pub(crate) async fn consume_flow_state(
     let key = keys.derive(presented).map_err(|_| unavailable())?;
     match store.consume_once(&key, now_ms).await {
         // 期限を見ない実装に備え、本体でも確かめ直す（PLG-4）。
-        Ok(ConsumeOutcome::Consumed(state)) if now_ms < state.expires_at_ms() => Ok(state),
+        // 消費は戻さないので、復号や照合に失敗した流れは再試行できない。
+        Ok(ConsumeOutcome::Consumed(flow)) if now_ms < flow.expires_at_ms() => {
+            open_flow_state(&key, &flow, cipher)
+        }
         Ok(ConsumeOutcome::Consumed(_) | ConsumeOutcome::Expired) => {
             Err(reject(CompleteRejectReason::StateExpired))
         }
