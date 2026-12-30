@@ -143,9 +143,19 @@ const REVOKE_SESSION: &str = "UPDATE auth_sessions SET revoked_at_ms = $2 \
 /// 互いを指す 2 つの操作がロックを逆順に取らない。
 const LOCK_OWN_SESSIONS: &str = "SELECT s.row_id, s.session_id_sha256 = $3::bytea, \
     COALESCE(s.session_handle = $2::text, false), s.revoked_at_ms IS NULL, $4 < s.expires_at_ms, \
-    COALESCE(s.scope = 'standard', false) \
+    COALESCE(s.scope = 'standard', false), \
+    CASE WHEN s.last_active_at_ms <= 9223372036854775807 - s.idle_timeout_ms \
+    THEN $4 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END \
     FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id \
     WHERE p.principal_id = $1 AND (s.session_handle = $2::text OR s.session_id_sha256 = $3::bytea) \
+    ORDER BY s.row_id FOR UPDATE OF s";
+/// 他の端末の失効の前に、本人（`$1`）の未失効の全行を `row_id` の順でロックし、残す行（`$2`）の無操作の期限を
+/// `$3` で見る。順を個別失効と揃える。無操作の期限は操作している側だけに求める（`SESS-19`）。
+const LOCK_PRINCIPAL_SESSIONS: &str = "SELECT COALESCE(s.session_id_sha256 = $2::bytea, false), \
+    CASE WHEN s.last_active_at_ms <= 9223372036854775807 - s.idle_timeout_ms \
+    THEN $3 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END \
+    FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id \
+    WHERE p.principal_id = $1 AND s.revoked_at_ms IS NULL \
     ORDER BY s.row_id FOR UPDATE OF s";
 const REVOKE_SESSION_ROW: &str = "UPDATE auth_sessions SET revoked_at_ms = $2 \
     WHERE row_id = $1 AND revoked_at_ms IS NULL";
@@ -1059,8 +1069,8 @@ async fn revoke_own_session_statements(
     stop: Stop,
 ) -> Result<OwnSessionRevoked, StoreError> {
     let at_ms = change.at_ms();
-    // (行, 操作中か, 対象か, 未失効か, 期限内か, 通常のスコープか)
-    let rows: Vec<(i64, bool, bool, bool, bool, bool)> = sqlx::query_as(LOCK_OWN_SESSIONS)
+    // (行, 操作中か, 対象か, 未失効か, 絶対期限内か, 通常のスコープか, 無操作の期限内か)
+    let rows: Vec<(i64, bool, bool, bool, bool, bool, bool)> = sqlx::query_as(LOCK_OWN_SESSIONS)
         .bind(change.principal().as_bytes().to_vec())
         .bind(change.handle().as_str().to_owned())
         .bind(session::session_id_sha256(change.current()))
@@ -1068,7 +1078,7 @@ async fn revoke_own_session_statements(
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| classify_revoke_sqlx(&e))?;
-    let current_holds = rows.iter().any(|r| r.1 && r.3 && r.4 && r.5);
+    let current_holds = rows.iter().any(|r| r.1 && r.3 && r.4 && r.5 && r.6);
     let Some(&(row_id, is_current, ..)) = rows.iter().find(|r| r.2 && r.3) else {
         return Err(rejected());
     };
@@ -1222,6 +1232,19 @@ async fn revoke_principal_sessions_statements(
     tx: &mut Tx,
     a: &PrincipalSessionsArgs<'_>,
 ) -> Result<(), StoreError> {
+    if a.keep.is_some() {
+        // (残す行か, 無操作の期限内か)
+        let rows: Vec<(bool, bool)> = sqlx::query_as(LOCK_PRINCIPAL_SESSIONS)
+            .bind(a.principal)
+            .bind(a.keep)
+            .bind(a.at_ms)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|e| classify_revoke_sqlx(&e))?;
+        if rows.iter().any(|&(keep, within)| keep && !within) {
+            return Err(rejected());
+        }
+    }
     let sessions: Vec<i64> = sqlx::query_scalar(REVOKE_OTHER_SESSIONS)
         .bind(a.principal)
         .bind(a.at_ms)
@@ -1431,6 +1454,18 @@ mod tests {
         assert_eq!(names(Issuance, None), None);
         assert_eq!(names(Issuance, Some(Link)), None);
         assert_eq!(revocation_kinds_of(&[]), None);
+    }
+
+    #[test]
+    fn operator_locks_check_the_idle_timeout() {
+        let idle = |at: &str| {
+            format!(
+                "CASE WHEN s.last_active_at_ms <= 9223372036854775807 - s.idle_timeout_ms \
+                THEN {at} < s.last_active_at_ms + s.idle_timeout_ms ELSE false END"
+            )
+        };
+        assert!(LOCK_OWN_SESSIONS.contains(&idle("$4")));
+        assert!(LOCK_PRINCIPAL_SESSIONS.contains(&idle("$3")));
     }
 
     #[test]

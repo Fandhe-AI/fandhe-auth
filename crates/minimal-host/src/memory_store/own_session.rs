@@ -27,6 +27,7 @@ fn require_acting_row(
             r.principal.as_ref() == Some(principal)
                 && r.valid(at_ms)
                 && r.scope == Some(SessionScope::Standard)
+                && r.within_idle_timeout(at_ms)
         })
         .map(|_| ())
         .ok_or_else(|| rejected(Rejection::AlreadyConsumed))
@@ -37,13 +38,7 @@ pub(super) fn require_acting(
     state: &State,
     acting: &ActingSessionCondition,
 ) -> Result<(), StoreError> {
-    require_acting_row(state, acting.session(), acting.principal(), acting.at_ms())?;
-    state
-        .sessions
-        .get(&sha256_session(acting.session()))
-        .filter(|r| r.within_idle_timeout(acting.at_ms()))
-        .map(|_| ())
-        .ok_or_else(|| rejected(Rejection::AlreadyConsumed))
+    require_acting_row(state, acting.session(), acting.principal(), acting.at_ms())
 }
 
 impl MemoryStore {

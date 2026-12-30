@@ -250,7 +250,7 @@ impl MemoryStore {
             let row = SessionRow {
                 auth_time_ms: Some(auth_time_ms),
                 scope: Some(SessionScope::Standard),
-                ..SessionRow::new(None, created_at_ms, expires_at_ms)
+                ..SessionRow::seeded(None, created_at_ms, expires_at_ms)
             };
             s.sessions.insert(key, row);
             Ok(())

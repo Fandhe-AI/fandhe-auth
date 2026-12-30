@@ -112,6 +112,9 @@ pub struct PrincipalScopeState {
 /// 試験の準備専用（仮称）。束と系列を置く。契約の操作ではない。既定の実装は置かない（HOST-23）。
 pub trait PrincipalScopeSeed: Send + Sync {
     /// 束の本人・セッション・登録・認証手段・系列を保存する。系列の持ち主の結び付けは実装が持つ（未決）。
+    ///
+    /// セッションは `at_ms` とその直後の時刻に、絶対期限と無操作の期限の内に置く。他の端末の失効は残すセッションの
+    /// 無操作の期限を見る（`SESS-19`）。
     fn seed_principal_scope(
         &self,
         fixture: &PrincipalScopeFixture,

@@ -302,6 +302,17 @@ impl MemoryStore {
             if !known_principal(s, principal) {
                 return Err(rejected(Rejection::AlreadyConsumed));
             }
+            // 残す行（操作している側）の無操作の期限だけを見る（`SESS-19`）。失効済みの行は残す対象にならない。
+            let idle_keep = change.keep_session().is_some_and(|keep| {
+                s.sessions.get(&sha256_session(keep)).is_some_and(|r| {
+                    r.principal.as_ref() == Some(principal)
+                        && r.revoked_at_ms.is_none()
+                        && !r.within_idle_timeout(change.at_ms())
+                })
+            });
+            if idle_keep {
+                return Err(rejected(Rejection::AlreadyConsumed));
+            }
             let plan = plan_of_principal(s, principal, change.keep_session());
             let target = Target::Principal(principal.clone());
             apply(s, &plan, &target, &kinds, change.at_ms(), true, stop)

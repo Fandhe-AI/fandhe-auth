@@ -29,17 +29,24 @@ pub(crate) struct IdleScene {
     /// 行の作成時刻。準備の書き込みはこの時刻に行う。
     pub(crate) created: i64,
     idle: Duration,
-    expires: i64,
+    pub(crate) expires: i64,
     /// 拒否しなければならない時刻。順に呼ぶ。
     pub(crate) refused_at: [i64; 2],
     /// 成立しなければならない時刻（期限の直前）。`None` は成立する時刻を置かない。
     pub(crate) accepted_at: Option<i64>,
-    /// 行を置いた後、期限の和を表せなくするまで延長する。
-    far: bool,
+    /// 行を置いた後に延長する時刻。順に呼び、全て記録されなければ準備の失敗。
+    touches: &'static [i64],
 }
 
-/// 長さ 30 分・10 分の行と、期限の和を表せない行。
-pub(crate) fn idle_scenes() -> [IdleScene; 3] {
+/// 期限の和を表せなくする延長の時刻。
+const FAR_TOUCHES: &[i64] = &[FAR + 29 * MINUTE_MS, i64::MAX - 2 * MINUTE_MS];
+/// 長さ 10 分の行を、元の期限の 1 分前に延長する時刻。
+const EXTEND_TOUCHES: &[i64] = &[CREATED + 9 * MINUTE_MS];
+
+/// 長さ 30 分・10 分の行、期限の和を表せない行、延長した行。
+///
+/// 延長した行は、作成時刻や認証時刻を起点にする実装を、元の期限の後の成立で落とす。
+pub(crate) fn idle_scenes() -> [IdleScene; 4] {
     let bounded = |name, n, minutes: u32| {
         let deadline = CREATED + i64::from(minutes) * MINUTE_MS;
         IdleScene {
@@ -50,7 +57,7 @@ pub(crate) fn idle_scenes() -> [IdleScene; 3] {
             expires: CREATED + 24 * 60 * MINUTE_MS,
             refused_at: [deadline, deadline + 1],
             accepted_at: Some(deadline - 1),
-            far: false,
+            touches: &[],
         }
     };
     [
@@ -64,7 +71,17 @@ pub(crate) fn idle_scenes() -> [IdleScene; 3] {
             expires: i64::MAX,
             refused_at: [i64::MAX - MINUTE_MS, i64::MAX - MINUTE_MS + 1],
             accepted_at: None,
-            far: true,
+            touches: FAR_TOUCHES,
+        },
+        IdleScene {
+            name: "extended deadline",
+            n: 4,
+            created: CREATED,
+            idle: Duration::from_secs(10 * 60),
+            expires: CREATED + 24 * 60 * MINUTE_MS,
+            refused_at: [CREATED + 19 * MINUTE_MS, CREATED + 19 * MINUTE_MS + 1],
+            accepted_at: Some(CREATED + 19 * MINUTE_MS - 1),
+            touches: EXTEND_TOUCHES,
         },
     ]
 }
@@ -95,13 +112,11 @@ pub(crate) async fn acting_in_scene<S: SessionStore + SessionValueHashSource>(
         return Err("setup: session not accepted".to_owned());
     };
     assign_standard_scope(store, value, scene.created).await?;
-    if scene.far {
-        let interval = touch_interval(ONE_MINUTE_INTERVAL)?;
-        for at in [scene.created + 29 * MINUTE_MS, i64::MAX - 2 * MINUTE_MS] {
-            let got = store.touch_session(found.session(), at, interval).await;
-            if got != Ok(SessionTouchOutcome::Recorded) {
-                return Err("setup: touch not recorded".to_owned());
-            }
+    let interval = touch_interval(ONE_MINUTE_INTERVAL)?;
+    for &at in scene.touches {
+        let got = store.touch_session(found.session(), at, interval).await;
+        if got != Ok(SessionTouchOutcome::Recorded) {
+            return Err("setup: touch not recorded".to_owned());
         }
     }
     Ok(found)

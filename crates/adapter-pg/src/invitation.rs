@@ -1168,6 +1168,23 @@ mod tests {
     }
 
     #[test]
+    fn revoke_is_one_statement_with_the_acting_idle_condition() {
+        for part in [
+            "s.session_id_sha256 = $1",
+            "p.principal_id = $2",
+            "s.revoked_at_ms IS NULL",
+            "$3 < s.expires_at_ms",
+            "s.scope = 'standard'",
+            "CASE WHEN s.last_active_at_ms <= 9223372036854775807 - s.idle_timeout_ms",
+            "THEN $3 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END",
+            "FOR SHARE OF s, r, t",
+        ] {
+            assert!(REVOKE.contains(part), "{part}");
+        }
+        assert!(!REVOKE.contains(';'));
+    }
+
+    #[test]
     fn issue_is_one_statement_with_every_condition_and_no_plaintext_column() {
         for part in [
             "s.session_id_sha256 = $1",

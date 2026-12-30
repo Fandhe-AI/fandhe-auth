@@ -142,6 +142,8 @@ enum Mode {
     SplitsTablesByRole,
     /// 発行の無操作の期限の条件を壊す。
     Idle(Idle),
+    /// 無操作の期限より先に招待の値の重複を見る。
+    DuplicateBeforeIdle,
 }
 
 struct Session {
@@ -267,6 +269,10 @@ impl Fake {
             Mode::Idle(idle) => idle,
             _ => Idle::Checked,
         };
+        let idle_expired = t
+            .sessions
+            .iter_mut()
+            .any(|s| id_matches(s) && !s.idle.admits(Idle::Checked, acting.at_ms()));
         let holds = holds
             && t.sessions
                 .iter_mut()
@@ -280,6 +286,9 @@ impl Fake {
             .iter()
             .position(|i| i.secret.expose() == secret.expose())
             .filter(|_| read_before != Some(false));
+        if self.mode == Mode::DuplicateBeforeIdle && idle_expired && found.is_some() {
+            return Err(rejected(Rejection::AlreadyRegistered));
+        }
         if self.mode == Mode::ChecksDuplicateFirst && found.is_some() {
             return Err(rejected(Rejection::AlreadyRegistered));
         }
@@ -1067,7 +1076,10 @@ fn ignoring_the_condition_is_detected() {
 fn checking_the_duplicate_first_is_detected() {
     assert_eq!(
         failed(Mode::ChecksDuplicateFirst),
-        ["SESS-38/issue-condition-before-duplicate"]
+        [
+            "SESS-38/issue-condition-before-duplicate",
+            "SESS-19/issue-acting-idle"
+        ]
     );
 }
 
@@ -1556,4 +1568,13 @@ fn breaking_the_idle_condition_of_the_issue_is_detected() {
         println!("{idle:?}: {got:?}");
         assert_eq!(got, vec!["SESS-19/issue-acting-idle"], "{idle:?}");
     }
+}
+
+// THRT-25: 切れたセッションの重複は、条件の不成立より先に見ない。
+#[test]
+fn checking_the_duplicate_before_the_idle_condition_is_detected() {
+    assert_eq!(
+        failed(Mode::DuplicateBeforeIdle),
+        vec!["SESS-19/issue-acting-idle"]
+    );
 }

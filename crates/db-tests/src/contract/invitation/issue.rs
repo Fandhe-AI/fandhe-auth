@@ -1862,6 +1862,22 @@ where
                 {
                     return Err(format!("{stage}: not refused"));
                 }
+                // 保存済みの招待の値と重複しても、条件の不成立が先（`THRT-25`）。
+                let duplicate = issuance(
+                    current.session(),
+                    &who,
+                    at,
+                    &other_value,
+                    &contact()?,
+                    i64::saturating_add(at, 60_000),
+                )?;
+                if store
+                    .issue_invitation(Recorded::new(duplicate, ChangeKind::Issuance))
+                    .await
+                    != Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+                {
+                    return Err(format!("{stage}: duplicate seen before the condition"));
+                }
                 if counts(store, &who, &value).await? != before {
                     return Err(format!("{stage}: refusal wrote something"));
                 }

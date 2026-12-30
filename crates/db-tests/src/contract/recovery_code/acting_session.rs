@@ -587,6 +587,10 @@ where
         if scene_reissue(store, &current, at, n, 1).await? != Err(REFUSED) {
             return Err(format!("{stage}: not refused"));
         }
+        // 保存済みのコードと重複しても、条件の不成立が先（`THRT-25`）。
+        if scene_reissue(store, &current, at, n, 0).await? != Err(REFUSED) {
+            return Err(format!("{stage}: duplicate seen before the condition"));
+        }
         if !scene_unchanged(store, n).await? {
             return Err(format!("{stage}: refusal changed codes"));
         }

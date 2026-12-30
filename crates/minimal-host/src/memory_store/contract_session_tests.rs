@@ -141,7 +141,7 @@ impl session::SessionPresentedSeed for MemoryStore {
         let row = SessionRow {
             auth_time_ms: Some(auth_time_ms),
             scope: Some(SessionScope::Standard),
-            ..SessionRow::new(Some(principal.clone()), created_at_ms, expires_at_ms)
+            ..SessionRow::seeded(Some(principal.clone()), created_at_ms, expires_at_ms)
         };
         // 保存の操作と同じ `add_row` を通し、期限の検査を掛ける。
         let key = sha256_session(&id);

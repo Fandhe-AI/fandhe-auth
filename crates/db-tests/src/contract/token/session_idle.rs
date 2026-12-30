@@ -147,6 +147,10 @@ where
             id: "SESS-19/exchange-idle-precedes-binding-and-scope",
             run: exchange_precedence::<S>,
         },
+        Case {
+            id: "SESS-19/exchange-idle-after-extension",
+            run: exchange_extended::<S>,
+        },
     ]
 }
 
@@ -1494,6 +1498,41 @@ where
         let p = pending(store, 0x32, shape).await?;
         if exchange(store, &p, DEADLINE).await != REFUSED_EXCHANGE {
             return Err("unscoped after the deadline: not the session refusal".to_owned());
+        }
+        Ok(())
+    })
+}
+
+/// 延長した行は、元の期限の後でも成立し、延びた期限ちょうどとその後は何も変えずに拒否する。
+/// 作成時刻や認証時刻を起点にする実装は、直前の成立で落ちる。
+fn exchange_extended<S>(store: &S) -> CaseFuture<'_>
+where
+    S: TokenStore + SessionStore + SessionValueHashSource + AuthCodeStore + RefreshReuseReadBack,
+{
+    Box::pin(async move {
+        let shape = Shape {
+            idle: Duration::from_secs(10 * 60),
+            ..Shape::of(TAG_EXCHANGE, 0x41, DAY_EXPIRES)
+        };
+        let p = pending(store, 0x41, shape).await?;
+        let interval = touch_interval(ONE_MINUTE_INTERVAL)?;
+        let touched = CREATED + 9 * MINUTE_MS;
+        if store.touch_session(&p.id, touched, interval).await != Ok(SessionTouchOutcome::Recorded)
+        {
+            return Err("setup: touch not recorded".to_owned());
+        }
+        let deadline = touched + 10 * MINUTE_MS;
+        let held = count(store, &[&p.first], CREATED).await?;
+        for at in [deadline, deadline + 1] {
+            if exchange(store, &p, at).await != REFUSED_EXCHANGE {
+                return Err("extended: not refused at the extended deadline".to_owned());
+            }
+            if count(store, &[&p.first], CREATED).await? != held {
+                return Err("extended: refusal started a lineage".to_owned());
+            }
+        }
+        if exchange(store, &p, deadline - 1).await != Ok(()) {
+            return Err("extended: not ok after the original deadline".to_owned());
         }
         Ok(())
     })

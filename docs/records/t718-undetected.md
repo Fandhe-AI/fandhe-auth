@@ -102,7 +102,7 @@ AI が書いた作業の記録で、判定ではない。根拠は `LIB-13`・`A
 | `principal` の連絡先の変種 | #1734 |
 | `invitation` の照会の失敗を `Err` で返すこと（`LIFE-11`）、記録の同時の呼び出しと途中の失敗での原子性 | #5230（`suite.rs` でなく `t718-replay.md` が挙げる） |
 | `invitation` の応答時間の差 | `TASK-473`（#1345。`hold:boundary`） |
-| `session` のほかの操作が無操作の期限の切れた行を拒むか | #8096（`suite.rs` でなく `task-224-idle-timeout.md` が挙げる）。交換と `ActingSessionCondition` の操作は足した（`t224-idle-other-ops.md`） |
+| `session` のほかの操作が無操作の期限の切れた行を拒むか | #8096（`suite.rs` でなく `task-224-idle-timeout.md` が挙げる）。交換・`ActingSessionCondition` の操作・端末の失効の 2 操作は足した（`t224-idle-other-ops.md`） |
 | `auth_code` の 3 項目（期限の後・セッション無効の後の再提示の失効、セッション無効のコードへの不一致の提示、不一致で消費した後の再度の不一致） | 追跡先なし（元の `suite.rs` は、契約の doc で未決と書く） |
 | `token` の交換で始まる系列の、再提示の失効の通知の件数と、セッションの失効での `jti` の記録。再提示と回転の同時 | 追跡先なし |
 | `token` の交換で始まる系列の、セッションの失効での通知 | #8239（交換したクライアントに通知が出ることを見る） |

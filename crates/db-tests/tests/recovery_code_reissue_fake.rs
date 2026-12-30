@@ -101,6 +101,8 @@ enum Mode {
     DropsWriteAfterRenewal,
     /// 再発行の無操作の期限の条件を壊す。
     Idle(Idle),
+    /// 無操作の期限より先にコードの衝突を見る。
+    CollisionBeforeIdle,
 }
 
 struct Session {
@@ -284,6 +286,13 @@ impl Fake {
         };
         if self.mode == Mode::PartialOnCollision {
             self.revoke(Some(&who));
+        }
+        let idle_expired = self.sessions.lock().unwrap().iter_mut().any(|s| {
+            s.id.expose() == r.acting_session().session().expose()
+                && !s.idle.admits(Idle::Checked, r.acting_session().at_ms())
+        });
+        if self.mode == Mode::CollisionBeforeIdle && idle_expired && clash(self) {
+            return Err(StoreError::Rejected(reject));
         }
         if self.mode == Mode::CollisionFirst && clash(self) {
             return Err(StoreError::Rejected(reject));
@@ -668,7 +677,7 @@ fn changes_on_refusal_are_detected() {
 
 #[test]
 fn judging_the_collision_first_is_detected() {
-    assert_eq!(condition_failed_at(Mode::CollisionFirst), vec![1]);
+    assert_eq!(condition_failed_at(Mode::CollisionFirst), vec![1, 5]);
 }
 
 // 挟んだ発行の `Retryable` は、何も反映しなければ、呼び直した普通の発行の結果で判定する。
@@ -710,4 +719,10 @@ fn breaking_the_idle_condition_is_detected() {
         println!("{idle:?}: {got:?}");
         assert_eq!(got, vec![5], "{idle:?}");
     }
+}
+
+// THRT-25: 切れたセッションの重複は、条件の不成立より先に見ない。
+#[test]
+fn judging_the_collision_before_the_idle_condition_is_detected() {
+    assert_eq!(condition_failed_at(Mode::CollisionBeforeIdle), vec![5]);
 }

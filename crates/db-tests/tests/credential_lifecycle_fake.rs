@@ -95,6 +95,8 @@ enum Fault {
     DropsWriteAfterRenewal,
     /// 追加の無操作の期限の条件を壊す。
     Idle(Idle),
+    /// 無操作の期限だけより先に重複を見る。
+    AddChecksDuplicateBeforeIdle,
 }
 
 struct Row {
@@ -188,6 +190,15 @@ impl Fake {
         });
         let enrolled = fault == Fault::AddIgnoresEnrollment
             || g.enrollments.get(&principal) == Some(&CredentialEnrollment::Enrolled);
+        if fault == Fault::AddChecksDuplicateBeforeIdle && duplicate {
+            let idle_only = g.sessions.iter_mut().any(|s| {
+                s.id.expose() == acting.session().expose()
+                    && !s.idle.admits(Idle::Checked, acting.at_ms())
+            });
+            if idle_only {
+                return Err(rejected(Rejection::AlreadyRegistered));
+            }
+        }
         let session_holds = held.unwrap_or_else(|| self.session_holds(&mut g, a));
         let holds = session_holds && enrolled;
         if fault == Fault::AddChecksDuplicateFirst && duplicate {
@@ -656,7 +667,12 @@ fn an_addition_without_the_condition_is_caught() {
             vec![INVALID, NOT_ENROLLED],
         ),
         (Fault::AddIgnoresEnrollment, vec![NOT_ENROLLED]),
-        (Fault::AddChecksDuplicateFirst, vec![HIDES, NOT_ENROLLED]),
+        (
+            Fault::AddChecksDuplicateFirst,
+            vec![HIDES, NOT_ENROLLED, IDLE],
+        ),
+        // THRT-25: 切れたセッションの重複は、条件の不成立より先に見ない。
+        (Fault::AddChecksDuplicateBeforeIdle, vec![IDLE]),
         (Fault::AddUniquePerPrincipal, vec![UNIQUE]),
         // AUDB-2: 分けた実装は、挟むケースだけで落ちる。
         (Fault::AddSplitsCheckAndWrite, vec![CUT_REVOKE, CUT_RENEW]),

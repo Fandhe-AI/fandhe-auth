@@ -623,7 +623,7 @@ where
 {
     const CASE: u8 = 0x2E;
     Box::pin(async move {
-        enrolled(store, CASE, 0x80).await?;
+        let taken = enrolled(store, CASE, 0x80).await?;
         for scene in idle_scenes() {
             let n = scene.n;
             let stage = scene.name;
@@ -643,6 +643,14 @@ where
                     != Err(StoreError::Rejected(Rejection::AlreadyConsumed))
                 {
                     return Err(format!("{stage}: not refused"));
+                }
+                // 重複する ID でも、条件の不成立が先（`THRT-25`）。
+                let acting = ActingSessionCondition::new(current.clone(), at);
+                let duplicate = CredentialAddition::new(acting, taken.clone());
+                if store.register_additional_credential(&duplicate).await
+                    != Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+                {
+                    return Err(format!("{stage}: duplicate seen before the condition"));
                 }
                 if owned(store, &who).await? != 1 || owned(store, &bystander).await? != 1 {
                     return Err(format!("{stage}: refusal changed credentials"));

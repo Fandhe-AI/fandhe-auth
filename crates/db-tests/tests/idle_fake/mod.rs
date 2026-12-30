@@ -14,15 +14,21 @@ pub enum Idle {
     Saturating,
     /// 拒否しつつ最後の操作の時刻を進める。
     AdvancesOnReject,
+    /// 作成時刻を起点にする。延長を見ない。
+    FromCreation,
+    /// 認証時刻を起点にする。延長を見ない。
+    FromAuthentication,
 }
 
 /// 壊し方の全部。
-pub const IDLE_FAULTS: [Idle; 5] = [
+pub const IDLE_FAULTS: [Idle; 7] = [
     Idle::Ignored,
     Idle::Inclusive,
     Idle::Fixed,
     Idle::Saturating,
     Idle::AdvancesOnReject,
+    Idle::FromCreation,
+    Idle::FromAuthentication,
 ];
 
 /// 行の無操作の期限の長さと、最後の操作の時刻。
@@ -30,6 +36,9 @@ pub const IDLE_FAULTS: [Idle; 5] = [
 pub struct IdleClock {
     pub idle_ms: i64,
     pub last_active_at_ms: i64,
+    /// ログイン直後の行では、作成時刻と認証時刻は最後の操作の時刻と同じ。壊し方だけが読む。
+    created_at_ms: i64,
+    authenticated_at_ms: i64,
 }
 
 impl IdleClock {
@@ -37,6 +46,8 @@ impl IdleClock {
         Self {
             idle_ms,
             last_active_at_ms,
+            created_at_ms: last_active_at_ms,
+            authenticated_at_ms: last_active_at_ms,
         }
     }
 
@@ -46,9 +57,14 @@ impl IdleClock {
             Idle::Fixed => 30 * 60_000,
             _ => self.idle_ms,
         };
+        let origin = match fault {
+            Idle::FromCreation => self.created_at_ms,
+            Idle::FromAuthentication => self.authenticated_at_ms,
+            _ => self.last_active_at_ms,
+        };
         let deadline = match fault {
-            Idle::Saturating => Some(self.last_active_at_ms.saturating_add(idle_ms)),
-            _ => self.last_active_at_ms.checked_add(idle_ms),
+            Idle::Saturating => Some(origin.saturating_add(idle_ms)),
+            _ => origin.checked_add(idle_ms),
         };
         match fault {
             Idle::Ignored => true,

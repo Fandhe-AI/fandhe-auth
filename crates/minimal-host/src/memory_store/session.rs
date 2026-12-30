@@ -88,6 +88,14 @@ impl SessionRow {
         }
     }
 
+    /// 試験の準備の行。無操作の期限は上限にする。絶対期限までで丸めると、絶対期限の確かめが無操作の期限で通る。
+    pub(super) fn seeded(principal: Option<PrincipalId>, at_ms: i64, expires_at_ms: i64) -> Self {
+        Self {
+            idle_timeout_ms: idle_timeout_limit_ms(),
+            ..Self::new(principal, at_ms, expires_at_ms)
+        }
+    }
+
     /// 未失効かつ期限内（`now_ms == expires_at` は期限切れ。`AUDB-16`）。
     pub(super) fn valid(&self, now_ms: i64) -> bool {
         self.revoked_at_ms.is_none() && now_ms < self.expires_at_ms
