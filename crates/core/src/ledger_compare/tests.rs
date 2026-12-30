@@ -1539,6 +1539,39 @@ fn audb70_a_rollback_behind_an_unregistered_confirmation_is_not_missed() {
     assert_eq!(reason(c.run(&w)), Some(LedgerBehind));
 }
 
+/// 確かめる操作が遅れて未登録と返しても、この比較で見た差は固定しない。起点は先に読んだ時刻で残す。
+#[test]
+fn audb70_a_slow_unregistered_confirmation_does_not_expire_a_gap() {
+    let w = World::new(Some(11), Some(10));
+    {
+        let mut s = w.state.lock().unwrap();
+        s.in_advance_id = Some(None);
+        s.during = Some((Op::Advance, GRACE_MS + 1, Some(11)));
+    }
+    let mut c = LedgerComparator::new();
+    assert_eq!(reason(c.run(&w)), Some(UnregisteredLedger));
+    w.state.lock().unwrap().registered = Some(OURS);
+    assert_eq!(reason(c.run(&w)), Some(LedgerAhead));
+}
+
+/// DB の全部を読めない間に差が猶予を超えても、回復した時にそろっていれば固定しない
+/// （`D-2026-12-30-6` の (3)(g)・`ORST-17`）。
+#[test]
+fn audb70_a_database_outage_longer_than_the_grace_recovers() {
+    let w = World::new(Some(10), Some(10));
+    let mut c = LedgerComparator::new();
+    assert!(c.run(&w).permits_issuance());
+    w.db_down(true);
+    w.set(Some(11), Some(10));
+    for now in [0, GRACE_MS + 1, GRACE_MS * 3] {
+        w.at(now);
+        assert_eq!(reason(c.run(&w)), Some(Unreadable), "{now}");
+    }
+    w.db_down(false);
+    w.set(Some(11), Some(11));
+    assert_eq!(c.run(&w), LedgerVerdict::Matched(seq(11)));
+}
+
 /// 照らす前に台帳が入れ替わって戻っても、同じ台帳で見た番号と巻き戻りを忘れない。
 #[test]
 fn audb70_swapping_ledgers_before_the_check_does_not_forget_a_rollback() {

@@ -217,13 +217,13 @@ impl LedgerComparator {
             Ok(None) => {
                 let reason = LedgerStopReason::UnregisteredLedger;
                 return Err(self
-                    .watch_unchecked(ledger, application, clock, reason)
+                    .watch_unchecked(ledger, application, clock, reason, None)
                     .await);
             }
             Err(_) => {
                 let reason = LedgerStopReason::Unreadable;
                 return Err(self
-                    .watch_unchecked(ledger, application, clock, reason)
+                    .watch_unchecked(ledger, application, clock, reason, None)
                     .await);
             }
         };
@@ -272,10 +272,10 @@ impl LedgerComparator {
                     return Err(self.stop(LedgerStopReason::OtherLedger));
                 }
                 Ok(LedgerSeqMatch::UnregisteredLedger) => {
-                    self.note_gap(last, last_at);
                     let reason = LedgerStopReason::UnregisteredLedger;
+                    let seen = Some((last, last_at));
                     return Err(self
-                        .watch_unchecked(ledger, application, clock, reason)
+                        .watch_unchecked(ledger, application, clock, reason, seen)
                         .await);
                 }
                 Ok(LedgerSeqMatch::Matched) => {
@@ -385,12 +385,14 @@ impl LedgerComparator {
     /// - 適用済みの番号を台帳より先に読む。台帳がそれより小さければ巻き戻り。読めなければ前に見た値で比べる。
     /// - 固定すべき停止（DB の番号の戻り・巻き戻り・猶予を超えた差）は、DB の番号の戻りと照らし終えた台帳の
     ///   ものはその場で返し、照らす前の台帳のものは覚えて `reason` を返す。
+    /// - `seen`: この比較で先に台帳から読んだ番号と時刻。判定の後で起点に足し、この呼び出しでは判定しない。
     async fn watch_unchecked<L, A, C>(
         &mut self,
         ledger: &L,
         application: &A,
         clock: &C,
         reason: LedgerStopReason,
+        seen: Option<(LedgerSeq, i64)>,
     ) -> LedgerStop
     where
         L: TombstoneLedger,
@@ -403,6 +405,9 @@ impl LedgerComparator {
             applied => applied.ok(),
         };
         let Ok(head) = ledger.ledger_head().await else {
+            if let Some((seq, at)) = seen {
+                self.note_gap(seq, at);
+            }
             return self.stop(reason);
         };
         let seen_at = clock.now();
@@ -434,8 +439,8 @@ impl LedgerComparator {
                 Some(applied) if last > applied => Some(self.ledger_is_ahead(applied, judged_at)),
                 _ => None,
             };
-            if let Some(last) = last {
-                self.note_gap(last, seen_at);
+            for (seq, at) in seen.into_iter().chain(last.map(|seq| (seq, seen_at))) {
+                self.note_gap(seq, at);
             }
             ahead.filter(|stop| stop.reason == LedgerStopReason::LedgerAhead)
         };
