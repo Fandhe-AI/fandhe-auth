@@ -181,6 +181,17 @@ Plugin の作者と組込み先が使える公開のもの:
 
 限界: 同じプロセスの Plugin が偽の観測値を作ることは防げない（`PLG-22`）。開始と別の登録簿を完了に渡すことは、呼び出し元の責務。交換の印が示すのは「同じ流れでコードの交換が受け付けられたこと」だけで、同じ接続の別の流れの Plugin の結果を渡しても、OAuth 2.0 では照合を通りうる。入口を公開する前と、OAuth 2.0 の完了を開ける前に塞ぐ（#7788）。
 
+2026-12-30 の追記（#8271 の後。上の文と表は記録した時点のもので、書き換えない）: `git grep -n "TODO(TASK-743)" -- crates` は 7 件。対応づけは印の文を読んだもので、人は確認していない。
+
+| 印（件数） | 内容 | 追跡先 |
+|---|---|---|
+| `core` の `external_assertion/untrusted.rs`・`minimal-host` の `mock_plugin.rs`（2） | 完了の入口と検証済みの印の受け渡し | #8217 |
+| `core` の `external_login/oidc_strength.rs`・`saml_strength.rs`・`external_assertion.rs`（3） | 強度の判定に渡す欄と、確かめられないものを「不明」と表す欄 | #8018 |
+| `plugin-oidc` の `id_token.rs`（1） | `OidcPlugin::new` が受ける形 | #8216 |
+| `plugin-oidc` の `lib.rs`（1） | 検証で観測した `alg`・`azp` を本体の根拠の照合へ渡す結線 | #8217 |
+
+上の表の `external_login.rs`・`external_login/registration.rs`、`jwks.rs`・`token_exchange.rs`・`signature.rs` の印は、今は無い。
+
 ## 10. 結果（新規に実行）
 
 base に、`method_check.rs` の module の doc の 1 行の変更を加えた木で流した。絞り込みの実行は、件数が 0 でないことを確かめた。ignored は実行していない。
