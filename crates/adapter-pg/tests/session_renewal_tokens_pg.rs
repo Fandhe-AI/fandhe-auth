@@ -378,7 +378,7 @@ async fn client_binding_exchange_cases_pass_on_reference_impl() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires Docker"]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn session_idle_exchange_cases_pass_on_reference_impl() {
-    run_on_reference_impl(session_idle_exchange_cases(), 1).await;
+    run_on_reference_impl(session_idle_exchange_cases(), 6).await;
 }

@@ -63,7 +63,8 @@ pub(crate) async fn revoke_current_session<S: RevocationStore>(
 pub(crate) enum RevokeOthersError {
     /// 操作中のセッションが有効でない、または通常のスコープでない（区別しない）。何も失効させていない。
     Invalid,
-    /// 保存先の失敗。失効済みと扱わない。
+    /// 保存先の失敗。失効済みと扱わない。`Store(StoreError::Rejected(_))` は、操作中のセッションの無操作の期限切れ
+    /// （`SESS-19`）か未知の本人で、何も失効させていない。呼び出し側はログインし直させる。
     Store(StoreError),
 }
 

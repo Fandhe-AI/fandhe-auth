@@ -1,6 +1,7 @@
 //! `credential_lifecycle_fake.rs` の偽の実装の、認証セッションと登録状態の側（TASK-236。SESS-38・AUDB-2）。
 //! 試験専用で、メモリ実装でも DB の実装でもない。使わない操作は成否不明の誤りを返す。
 
+use super::idle_fake::IdleClock;
 use super::{Fake, Fault};
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, CredentialEnrollment, EnrollmentStore, PresentedSession, PrincipalId,
@@ -23,6 +24,7 @@ pub struct SessionRow {
     pub expires: i64,
     pub revoked: bool,
     pub scope: Option<SessionScope>,
+    pub idle: IdleClock,
 }
 
 /// 試験専用のハッシュの代わりで、暗号用ではない。
@@ -75,6 +77,7 @@ impl SessionStore for Fake {
             expires: r.expires_at_ms(),
             revoked: false,
             scope: None,
+            idle: IdleClock::new(r.idle_timeout_ms(), r.last_active_at_ms()),
         });
         ready(Ok(()))
     }
@@ -149,6 +152,7 @@ impl SessionStore for Fake {
             expires: r.expires_at_ms(),
             revoked: false,
             scope: None,
+            idle: IdleClock::new(r.idle_timeout_ms(), r.last_active_at_ms()),
         });
         ready(Ok(()))
     }
@@ -182,11 +186,24 @@ impl SessionStore for Fake {
 
     fn touch_session(
         &self,
-        _: &SessionId,
-        _: i64,
-        _: SessionTouchInterval,
+        id: &SessionId,
+        now_ms: i64,
+        interval: SessionTouchInterval,
     ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
-        unknown()
+        let mut g = self.lock();
+        let row = g
+            .sessions
+            .iter_mut()
+            .find(|s| s.id.expose() == id.expose() && !s.revoked);
+        let got = match row {
+            Some(s) => Ok(if s.idle.touch(now_ms, interval.as_millis()) {
+                SessionTouchOutcome::Recorded
+            } else {
+                SessionTouchOutcome::Thinned
+            }),
+            None => Err(StoreError::Unknown),
+        };
+        ready(got)
     }
 
     fn revoke_sessions_by_connection(

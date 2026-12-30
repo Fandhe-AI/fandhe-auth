@@ -3,12 +3,14 @@
 //! ID の有無と本人のセッションを別々に見る（2 形）・置き換わった ID を受ける・2 件目の記録を捨てる・重複の確認と書き込みを分ける・
 //! 記録の失敗で招待の行を残す・
 //! 条件の確認の後に失効が確定しても書く実装。入れ替えで ID が変わらない実装は合格する。
-//! 無操作の期限（`SESS-19`）は持たない。流す表は期限の中だけを照会し、期限の検知は `session_idle_fake.rs` が見る。
+//! 操作中のセッションの無操作の期限（`SESS-19`）も見る。その条件を壊した実装（`Mode::Idle` ほか）は `SESS-19/issue-acting-idle` で落ちる。
 //! 連絡先の表（`issue_contact_cases`）は、登録済みを見ない・元の値で比べる・保存した元の値を比較用キーと比べる・
 //! 消費済みの招待の連絡先だけを見る・条件より先に重複を見る・拒否でも記録や招待の行を残す実装を落とす。
 //! 管理者の招待にだけ欠けを持つ実装（条件・期限・消費・登録済みの連絡先・割り込みの失効・消費の重複・作成の記録・途中の失敗の残り）は、
 //! 理由の先頭が `administrator: ` で落ちる。役割で表を分ける正しい実装は合格する。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
+
+mod idle_fake;
 
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, ChangeRecord, ContactRegistration, InvitationIssuance,
@@ -35,6 +37,7 @@ use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use fandhe_auth_db_tests::runner::run_cases;
 use fandhe_auth_secret::SecretString;
+use idle_fake::{IDLE_FAULTS, Idle, IdleClock};
 use std::future::{Future, ready};
 use std::hash::{BuildHasher, DefaultHasher, Hasher, RandomState};
 use std::sync::Mutex;
@@ -137,6 +140,12 @@ enum Mode {
     AdminLeavesPrincipalOnFailure,
     /// 正しい別の実装: 役割で招待の表を分ける（条件は同じで、値の重複は両方の表で見る）。
     SplitsTablesByRole,
+    /// 発行の無操作の期限の条件を壊す。
+    Idle(Idle),
+    /// 無操作の期限より先に招待の値の重複を見る。
+    DuplicateBeforeIdle,
+    /// 無操作の期限より先に、別の本人に登録済みの連絡先を見る。
+    RegisteredContactBeforeIdle,
 }
 
 struct Session {
@@ -147,6 +156,7 @@ struct Session {
     expires_at_ms: i64,
     revoked: bool,
     scope: Option<SessionScope>,
+    idle: IdleClock,
 }
 
 struct Invitation {
@@ -257,6 +267,19 @@ impl Fake {
                 .iter()
                 .any(|s| id_matches(s) && owned(s) && valid(s)),
         };
+        let idle = match self.mode {
+            Mode::Idle(idle) => idle,
+            _ => Idle::Checked,
+        };
+        let idle_expired = t
+            .sessions
+            .iter_mut()
+            .any(|s| id_matches(s) && !s.idle.admits(Idle::Checked, acting.at_ms()));
+        let holds = holds
+            && t.sessions
+                .iter_mut()
+                .find(|s| id_matches(s) && owned(s))
+                .is_none_or(|s| s.idle.admits(idle, acting.at_ms()));
         between(&mut t);
         let secret = issuance.invitation().secret();
         // 先に読んだ結果が「無い」なら、その後に書かれた行を見ない。
@@ -265,6 +288,9 @@ impl Fake {
             .iter()
             .position(|i| i.secret.expose() == secret.expose())
             .filter(|_| read_before != Some(false));
+        if self.mode == Mode::DuplicateBeforeIdle && idle_expired && found.is_some() {
+            return Err(rejected(Rejection::AlreadyRegistered));
+        }
         if self.mode == Mode::ChecksDuplicateFirst && found.is_some() {
             return Err(rejected(Rejection::AlreadyRegistered));
         }
@@ -283,6 +309,9 @@ impl Fake {
             _ => t.principals.iter().any(|(_, known)| same(known)),
         };
         if self.mode == Mode::ChecksContactFirst && registered {
+            return Err(rejected(Rejection::AlreadyRegistered));
+        }
+        if self.mode == Mode::RegisteredContactBeforeIdle && idle_expired && registered {
             return Err(rejected(Rejection::AlreadyRegistered));
         }
         let ignored = self.mode == Mode::IgnoresCondition
@@ -795,6 +824,7 @@ impl SessionStore for Fake {
             expires_at_ms: r.expires_at_ms(),
             revoked: false,
             scope: None,
+            idle: IdleClock::new(r.idle_timeout_ms(), r.last_active_at_ms()),
         });
         ready(Ok(()))
     }
@@ -870,11 +900,24 @@ impl SessionStore for Fake {
     }
     fn touch_session(
         &self,
-        _: &SessionId,
-        _: i64,
-        _: SessionTouchInterval,
+        id: &SessionId,
+        now_ms: i64,
+        interval: SessionTouchInterval,
     ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
-        unknown()
+        let mut t = self.tables.lock().unwrap();
+        let row = t
+            .sessions
+            .iter_mut()
+            .find(|s| s.id.expose() == id.expose() && !s.revoked);
+        let got = match row {
+            Some(s) => Ok(if s.idle.touch(now_ms, interval.as_millis()) {
+                SessionTouchOutcome::Recorded
+            } else {
+                SessionTouchOutcome::Thinned
+            }),
+            None => Err(StoreError::Unknown),
+        };
+        ready(got)
     }
     fn revoke_sessions_by_connection(
         &self,
@@ -922,7 +965,7 @@ fn failed(mode: Mode) -> Vec<&'static str> {
         },
         &table,
     ));
-    assert_eq!(run.executed(), 11);
+    assert_eq!(run.executed(), 12);
     run.outcomes()
         .iter()
         .filter(|o| o.failure().is_some())
@@ -941,7 +984,7 @@ fn reasons(mode: Mode) -> Vec<(&'static str, String)> {
         },
         &table,
     ));
-    assert_eq!(run.executed(), 11);
+    assert_eq!(run.executed(), 12);
     run.outcomes()
         .iter()
         .filter_map(|o| o.failure().map(|f| (o.id(), f.to_owned())))
@@ -1029,6 +1072,7 @@ fn ignoring_the_condition_is_detected() {
             "SESS-38/issue-condition-before-duplicate",
             "SESS-38/issue-after-session-renewal",
             "SESS-38/issue-interleaved-revocation",
+            "SESS-19/issue-acting-idle",
         ]
     );
 }
@@ -1037,7 +1081,10 @@ fn ignoring_the_condition_is_detected() {
 fn checking_the_duplicate_first_is_detected() {
     assert_eq!(
         failed(Mode::ChecksDuplicateFirst),
-        ["SESS-38/issue-condition-before-duplicate"]
+        [
+            "SESS-38/issue-condition-before-duplicate",
+            "SESS-19/issue-acting-idle"
+        ]
     );
 }
 
@@ -1051,6 +1098,7 @@ fn dropping_the_record_is_detected() {
             "HOST-11/issue-two-records",
             "AUDB-2/issue-injection",
             "AUDB-2/issue-concurrent",
+            "SESS-19/issue-acting-idle",
         ]
     );
 }
@@ -1514,5 +1562,32 @@ fn leaving_an_administrator_principal_on_failure_is_detected() {
             "administrator: AfterConsume: partial: principals=1 credentials=1 records=0 \
                 contacts=1 roles=1 attempts=1"
         )])
+    );
+}
+
+// SESS-19: 無操作の期限の条件だけを壊した実装は、そのケースだけで落ちる。
+#[test]
+fn breaking_the_idle_condition_of_the_issue_is_detected() {
+    for idle in IDLE_FAULTS {
+        let got = failed(Mode::Idle(idle));
+        assert_eq!(got, vec!["SESS-19/issue-acting-idle"], "{idle:?}");
+    }
+}
+
+// THRT-25: 切れたセッションでは、登録済みの連絡先も条件の不成立より先に見ない。
+#[test]
+fn checking_the_registered_contact_before_the_idle_condition_is_detected() {
+    assert_eq!(
+        failed(Mode::RegisteredContactBeforeIdle),
+        vec!["SESS-19/issue-acting-idle"]
+    );
+}
+
+// THRT-25: 切れたセッションの重複は、条件の不成立より先に見ない。
+#[test]
+fn checking_the_duplicate_before_the_idle_condition_is_detected() {
+    assert_eq!(
+        failed(Mode::DuplicateBeforeIdle),
+        vec!["SESS-19/issue-acting-idle"]
     );
 }

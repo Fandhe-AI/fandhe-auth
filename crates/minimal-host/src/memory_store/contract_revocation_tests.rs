@@ -189,7 +189,8 @@ impl principal_scope::PrincipalScopeSeed for MemoryStore {
                     let key = sha256_session(session);
                     let row = SessionRow {
                         scope: Some(SessionScope::Standard),
-                        ..SessionRow::new(Some(principal.clone()), 0, i64::MAX)
+                        // 他の端末の失効は残す行の無操作の期限を見るので、操作の時刻の直前に作る。
+                        ..SessionRow::new(Some(principal.clone()), fx.at_ms() - 60_000, i64::MAX)
                     };
                     s.sessions.insert(key, row);
                     owners.push(LineageOwner::Session(key));

@@ -22,14 +22,17 @@ use super::{
     SessionRevocationReadBack, SessionValueHashSource, assign_standard_scope, seed_recovery_scope,
 };
 use crate::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
+use crate::contract::acting_idle::{IdleScene, acting_in_scene, idle_scenes};
 use crate::contract::join_all;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, OwnSessionRevocation, OwnSessionRevoked, PresentedSession, PrincipalId, Recorded,
-    Rejection, RevocationStore, SessionHandle, SessionId, SessionLineageId, SessionRecord,
-    SessionRenewal, SessionRevocation, SessionStore, StoreError,
+    AuthenticatedSession, ChangeKind, OwnSessionRevocation, OwnSessionRevoked, PresentedSession,
+    PrincipalId, PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore, SessionHandle,
+    SessionId, SessionLineageId, SessionRecord, SessionRenewal, SessionRevocation, SessionStore,
+    StoreError,
 };
 use std::future::Future;
+use std::time::Duration;
 
 // 時刻は試験の値で、要件の値ではない。時計は読まない（AUDB-16）。
 const CREATED: i64 = 1_000;
@@ -40,6 +43,11 @@ const EXPIRES: i64 = 3_600_000;
 /// 互いを指す失効を繰り返す回数（試験の値で、要件の値ではない）。
 const MUTUAL_TRIALS: u8 = 20;
 const TAG: u8 = 0xEA;
+/// 失効させられる側の無操作の期限の長さ。操作する時刻の前に切れる。
+const TARGET_IDLE: Duration = Duration::from_secs(60);
+const IDLE_OWN: u8 = 0x2D;
+const IDLE_OTHERS: u8 = 0x2E;
+const REFUSED_IDLE: StoreError = StoreError::Rejected(Rejection::AlreadyConsumed);
 const P: u8 = 1;
 const Q: u8 = 2;
 
@@ -60,7 +68,9 @@ pub trait OwnRevocationInterleavedChange: Send + Sync {
 /// [4] 操作中のセッションが条件を満たさなければ同じ拒否、[5] 値の入れ替えの前の操作中では取り違えない、
 /// [6] 互いを指す 2 件を同時に出すと、ちょうど 1 件だけが成立する、
 /// [7] 確認の後の操作中の失効を挟んでも失効させない、
-/// [8] 確認の後の操作中の値の入れ替えを挟んでも取り違えない（`AUDB-2`）。
+/// [8] 確認の後の操作中の値の入れ替えを挟んでも取り違えない（`AUDB-2`）、
+/// [9] 1 件の失効は、操作中の無操作の期限が切れていれば拒否し、対象の期限切れは問わない（`SESS-19`）、
+/// [10] 他の端末の失効（`revoke_principal_sessions_with_notice`）も同じ。
 pub fn own_session_revocation_cases<S>() -> Vec<Case<S>>
 where
     S: SessionStore
@@ -107,6 +117,14 @@ where
         Case {
             id: "SESS-29/interleaved-current-renewal",
             run: interleaved_current_renewal::<S>,
+        },
+        Case {
+            id: "SESS-19/revoke-own-acting-idle",
+            run: acting_idle_own::<S>,
+        },
+        Case {
+            id: "SESS-19/revoke-others-acting-idle",
+            run: acting_idle_others::<S>,
         },
     ]
 }
@@ -616,5 +634,212 @@ where
             return Err("control: not revoked".to_owned());
         }
         expect_live(store, &target, false, "control").await
+    })
+}
+
+/// 無操作の期限の場面の行。
+struct IdleRows {
+    acting: AuthenticatedSession,
+    target: Login,
+    /// 別の本人の行。`CREATED` の時点で読む。
+    bystander: Login,
+}
+
+/// 操作中の行を `scene` の形で、対象を 1 分で切れる形で置く。
+async fn idle_rows<S>(store: &S, case: u8, scene: &IdleScene) -> Result<IdleRows, String>
+where
+    S: SessionStore + SessionValueHashSource + SessionNoticeTargetSeed,
+{
+    let n = scene.n;
+    let current = value(case, n)?;
+    let lineage = vec![TAG, case, 0x80, n];
+    let acting = acting_in_scene(store, &current, lineage, principal(case, n)?, scene).await?;
+    let target_value = value(case, 0x10 + n)?;
+    let record = SessionRecord::at_login(
+        SessionLineageId::new(vec![TAG, case, n]).ok_or("lineage")?,
+        principal(case, n)?,
+        store.session_value_hash(&target_value),
+        scene.created,
+        scene.expires,
+        TARGET_IDLE,
+        scene.created,
+    )
+    .map_err(|_| "setup: record".to_owned())?
+    .with_handle(handle(case, n)?);
+    store
+        .insert_session(Recorded::new(record, ChangeKind::Issuance))
+        .await
+        .map_err(|_| "setup: insert not ok".to_owned())?;
+    let Ok(Some(found)) = store
+        .authenticate_session(&target_value, scene.created)
+        .await
+    else {
+        return Err("setup: target not accepted".to_owned());
+    };
+    let target = Login {
+        value: target_value,
+        id: found.session().clone(),
+    };
+    store
+        .seed_notice_target(&target.id)
+        .await
+        .map_err(|_| "setup: notice target not ok".to_owned())?;
+    let bystander = insert(store, case, 0x40 + n, 0x20 + n, EXPIRES).await?;
+    Ok(IdleRows {
+        acting,
+        target,
+        bystander,
+    })
+}
+
+/// 拒否した後: 対象・操作中の行は失効せず、記録も通知も無く、別の本人は変わらない。
+async fn expect_untouched<S>(
+    store: &S,
+    rows: &IdleRows,
+    created: i64,
+    at_ms: i64,
+    stage: &str,
+) -> Result<(), String>
+where
+    S: SessionStore + SessionRevocationReadBack,
+{
+    let ids = [rows.target.id.clone(), rows.acting.session().clone()];
+    let got = store
+        .revocation_effects(&ids, at_ms)
+        .await
+        .map_err(|_| "read back failed".to_owned())?;
+    let nothing = SessionRevocationEffects {
+        records: 0,
+        notices: 0,
+        revoked_at: vec![None, None],
+    };
+    if got != nothing {
+        return Err(format!("{stage}: refusal wrote"));
+    }
+    match store
+        .authenticate_session(&rows.target.value, created)
+        .await
+    {
+        Ok(Some(_)) => {}
+        _ => return Err(format!("{stage}: refusal revoked the target")),
+    }
+    match store
+        .authenticate_session(&rows.bystander.value, CREATED)
+        .await
+    {
+        Ok(Some(_)) => Ok(()),
+        _ => Err(format!("{stage}: bystander changed")),
+    }
+}
+
+/// 成立した後: 対象だけがその時刻で失効し、操作中の行は失効していない。
+async fn expect_target_revoked<S>(
+    store: &S,
+    rows: &IdleRows,
+    at_ms: i64,
+    stage: &str,
+) -> Result<(), String>
+where
+    S: SessionStore + SessionRevocationReadBack,
+{
+    let ids = [rows.target.id.clone(), rows.acting.session().clone()];
+    let got = store
+        .revocation_effects(&ids, at_ms)
+        .await
+        .map_err(|_| "read back failed".to_owned())?;
+    if got.revoked_at != [Some(at_ms), None] {
+        return Err(format!("{stage}: success without revoking only the target"));
+    }
+    match store
+        .authenticate_session(&rows.bystander.value, CREATED)
+        .await
+    {
+        Ok(Some(_)) => Ok(()),
+        _ => Err(format!("{stage}: bystander changed")),
+    }
+}
+
+/// `SESS-19`: 1 件の失効は操作している側だけに無操作の期限を求める。ちょうどは期限切れ。
+fn acting_idle_own<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore
+        + RevocationStore
+        + SessionValueHashSource
+        + SessionRevocationReadBack
+        + SessionNoticeTargetSeed,
+{
+    Box::pin(async move {
+        for scene in idle_scenes() {
+            let stage = scene.name;
+            let rows = idle_rows(store, IDLE_OWN, &scene).await?;
+            let revocation = |at_ms| -> Result<_, String> {
+                let target = OwnSessionRevocation::new(
+                    principal(IDLE_OWN, scene.n)?,
+                    handle(IDLE_OWN, scene.n)?,
+                    rows.acting.session().clone(),
+                    at_ms,
+                );
+                Ok(Recorded::new(target, ChangeKind::Revocation))
+            };
+            for at in scene.refused_at {
+                let got = store.revoke_own_session_with_notice(revocation(at)?).await;
+                if got != Err(REFUSED_IDLE) {
+                    return Err(format!("{stage}: not refused"));
+                }
+                expect_untouched(store, &rows, scene.created, at, stage).await?;
+            }
+            if let Some(at) = scene.accepted_at {
+                let got = store.revoke_own_session_with_notice(revocation(at)?).await;
+                if got != Ok(OwnSessionRevoked::Other) {
+                    return Err(format!("{stage}: not ok before the deadline"));
+                }
+                expect_target_revoked(store, &rows, at, stage).await?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// `SESS-19`: 他の端末の失効も、残す（操作している）行だけに無操作の期限を求める。
+fn acting_idle_others<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore
+        + RevocationStore
+        + SessionValueHashSource
+        + SessionRevocationReadBack
+        + SessionNoticeTargetSeed,
+{
+    Box::pin(async move {
+        for scene in idle_scenes() {
+            let stage = scene.name;
+            let rows = idle_rows(store, IDLE_OTHERS, &scene).await?;
+            let revocation = |at_ms| -> Result<_, String> {
+                let target = PrincipalSessionsRevocation::new(
+                    principal(IDLE_OTHERS, scene.n)?,
+                    Some(rows.acting.session().clone()),
+                    at_ms,
+                );
+                Ok(Recorded::new(target, ChangeKind::Revocation))
+            };
+            for at in scene.refused_at {
+                let got = store
+                    .revoke_principal_sessions_with_notice(revocation(at)?)
+                    .await;
+                if got != Err(REFUSED_IDLE) {
+                    return Err(format!("{stage}: not refused"));
+                }
+                expect_untouched(store, &rows, scene.created, at, stage).await?;
+            }
+            if let Some(at) = scene.accepted_at {
+                let got = store
+                    .revoke_principal_sessions_with_notice(revocation(at)?)
+                    .await;
+                if got != Ok(()) {
+                    return Err(format!("{stage}: not ok before the deadline"));
+                }
+                expect_target_revoked(store, &rows, at, stage).await?;
+            }
+        }
+        Ok(())
     })
 }

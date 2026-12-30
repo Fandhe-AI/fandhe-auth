@@ -218,6 +218,7 @@ impl MemoryStore {
                 .filter(|r| {
                     r.principal.as_ref() == Some(acting.principal())
                         && r.serves_tokens(acting.at_ms())
+                        && r.within_idle_timeout(acting.at_ms())
                 })
                 .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
             // 停止・降格の間に出した招待が、復帰の後に使えないようにする。
@@ -279,6 +280,7 @@ impl MemoryStore {
                 .filter(|r| {
                     r.principal.as_ref() == Some(acting.principal())
                         && r.serves_tokens(acting.at_ms())
+                        && r.within_idle_timeout(acting.at_ms())
                 })
                 .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
             if !issuer_holds(s, Some(acting.principal())) {

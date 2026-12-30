@@ -110,6 +110,28 @@ enum Mode {
     AgentReuseTouchesPrincipalSessions,
     /// 拒否で期限の長さを縮める。
     RejectShortensIdle,
+    /// 交換が持ち主の無操作の期限を見ない。
+    ExchangeNoIdle,
+    /// 交換が期限ちょうどを通す。
+    ExchangeAcceptsDeadline,
+    /// 交換が期限の長さを 30 分に固定する。
+    ExchangeFixedThirtyMinutes,
+    /// 交換が期限の和を飽和加算で取る。
+    ExchangeSaturatingDeadline,
+    /// 期限切れの拒否で、持ち主の時刻を進める。
+    ExchangeAdvancesOnReject,
+    /// 交換が作成時刻を起点にする。
+    ExchangeFromCreation,
+    /// 交換が認証時刻を起点にする。
+    ExchangeFromAuthentication,
+    /// 期限切れでも提示の不一致はコードを消費する（拒否の値は同じ）。
+    ExchangeMismatchBeforeIdle,
+    /// 期限より先にスコープを見て、消費済みと返す。
+    ExchangeScopeBeforeIdle,
+    /// 期限の後の再提示を拒むが、系列を失効させない。
+    ExchangeLateReplayKeepsLineage,
+    /// 消費済みの再提示より先に期限を見て、再利用の失効を落とす。
+    ExchangeIdleBeforeConsumed,
     TouchesOnRecoveryScope,
     RevokedRejectTouchesPrincipalSessions,
     /// 正しい実装だが、同時の試行の行では 2 回まで `Retryable` を返す。
@@ -161,6 +183,8 @@ struct Code {
     session: u64,
     grant: AuthCodeGrant,
     consumed: bool,
+    /// 交換で始めた系列。
+    lineage: u64,
 }
 
 #[derive(Default)]
@@ -200,7 +224,7 @@ impl State {
             expires,
             active: created,
             rotated: created,
-            idle: expires.saturating_sub(created).clamp(1, IDLE_LIMIT_MS),
+            idle: IDLE_LIMIT_MS,
             scope: Some(SessionScope::Standard),
             handle: None,
             revoked: false,
@@ -340,6 +364,22 @@ fn idle_ok(mode: Mode, s: &Session, now: i64) -> bool {
             .checked_add(30 * 60_000)
             .is_some_and(|end| now < end),
         Mode::JudgesByLastRotation if s.inserted => within(s.rotated, s, now),
+        _ => within(s.active, s, now),
+    }
+}
+
+/// 交換が見る、持ち主のセッションの無操作の期限。
+fn exchange_idle_ok(mode: Mode, s: &Session, now: i64) -> bool {
+    match mode {
+        Mode::ExchangeNoIdle => true,
+        Mode::ExchangeAcceptsDeadline => s.active.checked_add(s.idle).is_some_and(|end| now <= end),
+        Mode::ExchangeFixedThirtyMinutes => s
+            .active
+            .checked_add(30 * 60_000)
+            .is_some_and(|end| now < end),
+        Mode::ExchangeSaturatingDeadline => now < s.active.saturating_add(s.idle),
+        Mode::ExchangeFromCreation => within(s.created, s, now),
+        Mode::ExchangeFromAuthentication => s.auth_time.is_some_and(|t| within(t, s, now)),
         _ => within(s.active, s, now),
     }
 }
@@ -742,6 +782,7 @@ impl AuthCodeStore for Fake {
             session: digest(code.session().expose()),
             grant: code.grant().clone(),
             consumed: false,
+            lineage: 0,
         };
         let key = digest(code.value().secret().expose());
         self.state.lock().expect("lock").codes.insert(key, stored);
@@ -751,27 +792,65 @@ impl AuthCodeStore for Fake {
     fn exchange_auth_code(
         &self,
         code: &AuthCodeValue,
-        _: &AuthCodeBinding,
-        _: i64,
+        binding: &AuthCodeBinding,
+        now_ms: i64,
         issued: Recorded<&IssuedTokenSet>,
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         let (set, _) = issued.into_parts();
         let key = digest(code.secret().expose());
         let mut guard = self.state.lock().expect("lock");
         let st = &mut *guard;
-        let found = st.codes.get_mut(&key).filter(|c| !c.consumed);
-        let out = match found {
-            Some(c) => {
-                c.consumed = true;
-                let (session, grant) = (c.session, c.grant.clone());
-                st.add(Owner::Session(session), set.refresh(), grant.client());
-                let row = st.rows.get_mut(&digest(set.refresh().secret().expose()));
-                row.expect("row").exchanged = true;
-                Ok(grant)
-            }
-            None => Err(uniform()),
+        let Some(c) = st.codes.get(&key) else {
+            return ready(Err(uniform()));
         };
-        ready(out)
+        let (session, grant) = (c.session, c.grant.clone());
+        let (consumed, lineage) = (c.consumed, c.lineage);
+        let owner = st.session_index(session);
+        let live = owner.is_some_and(|i| {
+            let s = &st.sessions[i];
+            !s.revoked && now_ms < s.expires && exchange_idle_ok(self.mode, s, now_ms)
+        });
+        let scoped = owner.is_some_and(|i| st.sessions[i].scope == Some(SessionScope::Standard));
+        let matches = grant.matches(binding);
+        if self.mode == Mode::ExchangeScopeBeforeIdle && !scoped {
+            return ready(Err(StoreError::Rejected(Rejection::AlreadyConsumed)));
+        }
+        if consumed && (live || self.mode != Mode::ExchangeIdleBeforeConsumed) {
+            if live || self.mode != Mode::ExchangeLateReplayKeepsLineage {
+                st.revoked.insert(lineage);
+            }
+            return ready(Err(StoreError::Rejected(Rejection::AlreadyConsumed)));
+        }
+        if !live {
+            if self.mode == Mode::ExchangeAdvancesOnReject {
+                st.touch(owner, now_ms);
+            }
+            if self.mode == Mode::ExchangeMismatchBeforeIdle
+                && !matches
+                && let Some(c) = st.codes.get_mut(&key)
+            {
+                c.consumed = true;
+            }
+            return ready(Err(uniform()));
+        }
+        if !scoped {
+            return ready(Err(uniform()));
+        }
+        if !matches {
+            if let Some(c) = st.codes.get_mut(&key) {
+                c.consumed = true;
+            }
+            return ready(Err(StoreError::Rejected(Rejection::AlreadyConsumed)));
+        }
+        st.add(Owner::Session(session), set.refresh(), grant.client());
+        let started = st.lineages;
+        if let Some(c) = st.codes.get_mut(&key) {
+            c.consumed = true;
+            c.lineage = started;
+        }
+        let row = st.rows.get_mut(&digest(set.refresh().secret().expose()));
+        row.expect("row").exchanged = true;
+        ready(Ok(grant))
     }
 }
 
@@ -1007,6 +1086,11 @@ const CHANGES: &str = "SESS-18/rotate-changes-only-activity";
 const REJECTS: &str = "SESS-19/rotate-rejections-keep-rows";
 const UNREPRESENTABLE: &str = "SESS-19/rotate-unrepresentable-deadline";
 const EXCHANGED: &str = "SESS-19/rotate-exchanged-lineage-idle";
+const EX_BOUNDARY: &str = "SESS-19/exchange-idle-boundary";
+const EX_UNREPRESENTABLE: &str = "SESS-19/exchange-idle-unrepresentable";
+const EX_REPLAY: &str = "SESS-19/exchange-idle-keeps-replay-revocation";
+const EX_PRECEDES: &str = "SESS-19/exchange-idle-precedes-binding-and-scope";
+const EX_EXTENDED: &str = "SESS-19/exchange-idle-after-extension";
 /// 行の欄を回転で崩すと、行の全欄を比べるケースがそろって落ちる。
 const ANY_ROW: &[&str] = &[
     BOUNDARY, EVERY_TIME, EXTENDS, ABSOLUTE, REWIND, CHANGES, FAILURE, CONCURRENT,
@@ -1051,7 +1135,7 @@ fn correct_stores_pass_the_earlier_and_idle_tables() {
         assert_eq!(r.executed(), 13);
         assert_eq!(failed(&r), Vec::<(&str, &str)>::new(), "{mode:?}");
         let r = exchange_table(mode);
-        assert_eq!(r.executed(), 1);
+        assert_eq!(r.executed(), 6);
         assert_eq!(failed(&r), Vec::<(&str, &str)>::new(), "{mode:?}");
     }
 }
@@ -1150,6 +1234,42 @@ fn broken_stores_pass_the_earlier_tables_and_fail_exactly_the_targeted_cases() {
         } else {
             &[]
         };
+        let got: Vec<&str> = failed(&r).iter().map(|(id, _)| *id).collect();
+        assert_eq!(got, want, "{mode:?}: {:?}", failed(&r));
+    }
+}
+
+// SESS-19・AUDB-2: 交換の無操作の期限だけを壊した形は、前からある表と回転の表に合格し、交換のケースで落ちる。
+#[test]
+fn stores_that_break_the_idle_condition_of_the_exchange_are_caught() {
+    let table: [(Mode, &[&str]); 11] = [
+        (
+            Mode::ExchangeNoIdle,
+            &[EX_BOUNDARY, EX_UNREPRESENTABLE, EX_PRECEDES, EX_EXTENDED],
+        ),
+        (
+            Mode::ExchangeAcceptsDeadline,
+            &[EX_BOUNDARY, EX_PRECEDES, EX_EXTENDED],
+        ),
+        (
+            Mode::ExchangeFixedThirtyMinutes,
+            &[EX_BOUNDARY, EX_EXTENDED],
+        ),
+        (Mode::ExchangeSaturatingDeadline, &[EX_UNREPRESENTABLE]),
+        (Mode::ExchangeAdvancesOnReject, &[EX_BOUNDARY, EX_EXTENDED]),
+        (Mode::ExchangeIdleBeforeConsumed, &[EX_REPLAY]),
+        (Mode::ExchangeFromCreation, &[EX_EXTENDED]),
+        (Mode::ExchangeFromAuthentication, &[EX_EXTENDED]),
+        (Mode::ExchangeMismatchBeforeIdle, &[EX_PRECEDES]),
+        (Mode::ExchangeScopeBeforeIdle, &[EX_PRECEDES]),
+        (Mode::ExchangeLateReplayKeepsLineage, &[EX_REPLAY]),
+    ];
+    for (mode, want) in table {
+        for r in earlier_tables(mode) {
+            assert_eq!(failed(&r), Vec::<(&str, &str)>::new(), "{mode:?}");
+        }
+        assert_eq!(failed(&idle_table(mode)), Vec::<(&str, &str)>::new());
+        let r = exchange_table(mode);
         let got: Vec<&str> = failed(&r).iter().map(|(id, _)| *id).collect();
         assert_eq!(got, want, "{mode:?}: {:?}", failed(&r));
     }

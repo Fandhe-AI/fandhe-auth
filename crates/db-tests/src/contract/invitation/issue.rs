@@ -22,6 +22,7 @@ use super::issuer::InvitationIssuerSeed;
 use super::{
     InvitationInterruptedRedeem, InvitationReadBack, NONE, ONE, POINTS_ALL, RedemptionEffects,
 };
+use crate::contract::acting_idle::{acting_in_scene, idle_scenes};
 use crate::contract::principal::PrincipalSeed;
 use crate::contract::principal::profile::PrincipalProfileReadBack;
 use crate::contract::session::{
@@ -225,6 +226,10 @@ pub fn issue_cases<
         Case {
             id: "SESS-38/issue-interleaved-revocation",
             run: interleaved_revocation::<S>,
+        },
+        Case {
+            id: "SESS-19/issue-acting-idle",
+            run: acting_idle::<S>,
         },
     ]
 }
@@ -1795,4 +1800,135 @@ where
     let phone = Contact::new(format!("+1{:010}", digits % 10_000_000_000)).ok_or("contact")?;
     register(store, role, 13, &admin, &phone).await?;
     refused_as_registered(store, role, &admin, &phone, "phone").await
+}
+
+/// 無操作の期限が切れた操作中のセッションでは、招待の行も記録も残さない（`SESS-19`。ちょうどは期限切れ）。
+fn acting_idle<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore
+        + InvitationIssueReadBack
+        + SessionStore
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
+{
+    Box::pin(async move {
+        // 別の本人の招待は、拒否でも成立でも変わらない。
+        let other = principal(0xFD, 0x80)?;
+        store
+            .seed_issuer(&other)
+            .await
+            .map_err(|_| "setup: seed bystander".to_owned())?;
+        let other_session = PresentedSession::new(secret()).ok_or("presented")?;
+        let [scene, ..] = idle_scenes();
+        let lineage = random_hex().into_bytes();
+        let current =
+            acting_in_scene(store, &other_session, lineage, other.clone(), &scene).await?;
+        let other_value = secret();
+        let one = issuance(
+            current.session(),
+            &other,
+            scene.created,
+            &other_value,
+            &contact()?,
+            scene.created + 60_000,
+        )?;
+        store
+            .issue_invitation(Recorded::new(one, ChangeKind::Issuance))
+            .await
+            .map_err(|_| "setup: bystander issue not ok".to_owned())?;
+        // 別の本人に登録済みの連絡先を作る（発行した招待を消費する）。
+        let registered = contact()?;
+        let consumed_value = secret();
+        let consumed = issuance(
+            current.session(),
+            &other,
+            scene.created,
+            &consumed_value,
+            &registered,
+            scene.created + 60_000,
+        )?;
+        store
+            .issue_invitation(Recorded::new(consumed, ChangeKind::Issuance))
+            .await
+            .map_err(|_| "setup: registered contact issue not ok".to_owned())?;
+        redeem(store, 0xFD, 0x81, &consumed_value, scene.created)
+            .await?
+            .map_err(|_| "setup: registered contact redeem not ok".to_owned())?;
+        let untouched = counts(store, &other, &other_value).await?;
+        for scene in idle_scenes() {
+            let stage = scene.name;
+            let who = principal(0xFD, scene.n)?;
+            store
+                .seed_issuer(&who)
+                .await
+                .map_err(|_| "setup: seed issuer".to_owned())?;
+            let session = PresentedSession::new(secret()).ok_or("presented")?;
+            let lineage = random_hex().into_bytes();
+            let current = acting_in_scene(store, &session, lineage, who.clone(), &scene).await?;
+            let value = secret();
+            let address = contact()?;
+            let issue = |at_ms| {
+                // 招待の期限は発行の時刻から短く取る（`i64` の端では上限で止める）。
+                let expires = i64::saturating_add(at_ms, 60_000);
+                let one = issuance(current.session(), &who, at_ms, &value, &address, expires)?;
+                Ok::<_, String>(Recorded::new(one, ChangeKind::Issuance))
+            };
+            let before = counts(store, &who, &value).await?;
+            for at in scene.refused_at {
+                if store.issue_invitation(issue(at)?).await
+                    != Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+                {
+                    return Err(format!("{stage}: not refused"));
+                }
+                // 保存済みの招待の値と重複しても、条件の不成立が先（`THRT-25`）。
+                let duplicate = issuance(
+                    current.session(),
+                    &who,
+                    at,
+                    &other_value,
+                    &contact()?,
+                    i64::saturating_add(at, 60_000),
+                )?;
+                if store
+                    .issue_invitation(Recorded::new(duplicate, ChangeKind::Issuance))
+                    .await
+                    != Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+                {
+                    return Err(format!("{stage}: duplicate seen before the condition"));
+                }
+                // 別の本人に登録済みの連絡先でも、条件の不成立が先（`THRT-25`）。
+                let fresh = secret();
+                let taken = issuance(
+                    current.session(),
+                    &who,
+                    at,
+                    &fresh,
+                    &registered,
+                    i64::saturating_add(at, 60_000),
+                )?;
+                if store
+                    .issue_invitation(Recorded::new(taken, ChangeKind::Issuance))
+                    .await
+                    != Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+                {
+                    return Err(format!("{stage}: contact seen before the condition"));
+                }
+                if counts(store, &who, &value).await? != before {
+                    return Err(format!("{stage}: refusal wrote something"));
+                }
+            }
+            if let Some(at) = scene.accepted_at {
+                if store.issue_invitation(issue(at)?).await != Ok(()) {
+                    return Err(format!("{stage}: not ok before the deadline"));
+                }
+                if counts(store, &who, &value).await? != (before.0 + 1, 1) {
+                    return Err(format!("{stage}: success without a write"));
+                }
+            }
+            if counts(store, &other, &other_value).await? != untouched {
+                return Err(format!("{stage}: another principal changed"));
+            }
+        }
+        Ok(())
+    })
 }

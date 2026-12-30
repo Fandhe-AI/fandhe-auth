@@ -9,10 +9,9 @@ use super::{AuthenticatedSession, PrincipalId, SessionId};
 /// 有効の条件（定義はここだけ）。書き込みの時に次を全部満たす。
 /// - [`Self::session`] が指す行が、[`Self::principal`] と同じ本人の行である。
 /// - 未失効で、期限内（`at_ms < 絶対期限`）である。
+/// - 無操作の期限の内（`at_ms < last_active_at + 行の無操作の期限`。`SESS-19`）である。ちょうどは期限切れで、和を `i64` で表せない行は満たさない。
 /// - スコープが [`SessionScope::Standard`](super::SessionScope::Standard) である。未保存と復旧は満たさない（`LIFE-29`）。
 /// - 値の入れ替えで行を指さなくなった場合は満たさない。
-///
-/// 無操作の期限（`SESS-19`）は照会（`authenticate_session`）と延長（`touch_session`）が見て、この条件にはまだ無い。追跡は #8096。
 ///
 /// 実装の義務: 条件は書き込みと同じ 1 つの原子的な操作の中で確かめ、先に読んでから書く 2 往復にしない（`AUDB-2`）。
 /// 時刻は [`Self::at_ms`] だけを使う（`AUDB-16`）。不成立は理由を区別しない拒否で、行・記録・通知を変えない（`THRT-25`）。
