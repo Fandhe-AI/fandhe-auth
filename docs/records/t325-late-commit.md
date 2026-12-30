@@ -22,7 +22,7 @@
 | `late store alone` | なし | 失敗の前の組なら印が残る。保存しようとした組なら世代が進み（数は見ない）、その組の refresh で印を置ける | HalfWritten、CommitOnlyUnmarks、CommitOnlyAdvances、CommitKeepsGeneration、CommitKeepsMark、WrittenRetryAccepted |
 | `late store after retry` | 同じ組の呼び直し（成立）と次の印 | 値と印が変わらない | WritesSameValueAgain |
 | `late store after newer store` | 別の口の後の保存と次の印 | 同上 | OverwritesLaterStore |
-| `late store after revoke` | 失効 | 有効に戻らず、値は失効の直後のままか「なし」。失敗の時点の世代と今の世代で、開始は `Missing`、保存は成立しない。保存のたびに有効でなく値が変わらず、最後の開始も `Missing` | RevivesRevoked、WritesIntoRevoked、RevokedBeginWorksAgain、RevokedStoreWorksAgain、RevokedRefusedSaveWrites、RevokedSecondSaveRevives、RevokedSaveReopensBegin |
+| `late store after revoke` | 失効 | 有効に戻らず、値は失効の直後のままか「なし」。失敗の時点の世代と今の世代で、開始は `Missing`、保存は `Superseded`（別の組の保存なので `Err` は不合格）。保存のたびに有効でなく値と世代が変わらず、最後の開始も `Missing` | RevivesRevoked、WritesIntoRevoked、RevokedBeginWorksAgain、RevokedStoreWorksAgain、RevokedRefusedSaveWrites、RevokedSecondSaveRevives、RevokedSaveReopensBegin |
 | `late store after login` | 再ログインと次の印 | 値と印が変わらない | OverwritesLogin |
 
 世代を確かめない形（Unchecked）は後ろの 4 件で、条件に合わない書き込みが印だけを解く形（RefusedClearsMark）は呼び直し・後の保存・再ログインの 3 件で落ちる。拒んだ後に古い世代の開始か保存が通る形（StaleBeginWorksAgain、StaleStoreWorksAgain、StaleStoreWritesButRefuses）は呼び直し・後の保存・再ログインの 3 件で落ちる。失敗の時点で印が消える形（FailureClearsMark）と、別の key か記録の無い key に触る形（TouchesOtherKey、FailureClearsOtherMark、CommitClearsOtherMark、CommitCreatesAbsent）は 5 件とも落ちる。29 件は失敗を仕掛けず壊した所が動かないので、29 件を通ることは代表の 1 形（Unchecked）だけを流して確かめる。通る対照は、世代を確かめて遅れて確定する、失効で値を消してから同じく確かめる、後から何も書かない、同じ値は書かないの 4 形と、下の「見ない」の 2 形。模擬〔モック〕は `contract/session_token_store/mocks/late.rs`。

@@ -269,7 +269,7 @@ fn after_revoke<E: SessionLateCommitEnvironment>(cx: &Cx<'_, E>) -> Outcome {
         REVIVED,
     )?;
     // 読み戻しに出ない形で戻っていないか。失敗の時点の世代と、今の世代で見る。拒んだ後の保存が
-    // 値だけを書くことや記録を戻すことがあるので、保存のたびに読み戻す。
+    // 値だけを書くことや記録・世代を戻すことがあるので、保存のたびに世代まで比べる。
     for generation in [setup.before.generation, port.generation(SLOT)?] {
         let start = port.begin(SLOT, generation)?;
         ensure(matches!(start, StoredRefresh::Missing), REVIVED)?;
@@ -279,7 +279,7 @@ fn after_revoke<E: SessionLateCommitEnvironment>(cx: &Cx<'_, E>) -> Outcome {
             REVIVED,
         )?;
         let saved = port.snapshot(SLOT)?;
-        ensure(!saved.present && same_record(saved, record), REVIVED)?;
+        ensure(!saved.present && saved == record, REVIVED)?;
     }
     let last = port.begin(SLOT, port.generation(SLOT)?)?;
     ensure(matches!(last, StoredRefresh::Missing), REVIVED)
