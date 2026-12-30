@@ -111,7 +111,16 @@ enum Mode {
     KeptCreatedChanged,
     /// (n30) 認証手段の失効が、残したセッションの絶対期限を変える。
     KeptExpiryChanged,
+    /// (n31) 残す行の無操作の期限切れを拒否する前に、系列の失効だけを確定する。
+    RefusedAfterLineages,
+    /// (n32) 残す行の無操作の期限を識別子だけで引き、他の本人や失効済みの行でも拒否する。
+    KeepIdleByIdOnly,
+    /// (n33) 残す行が無い呼び出しでも、本人の行が期限切れなら拒否する。
+    RefusesWithoutKeep,
 }
+
+/// 準備で置くセッションの、操作の時刻から無操作の期限までの残り（試験の値。1 時間の 1 分前）。
+const SEEDED_IDLE_LEFT_MS: i64 = 3_540_000;
 
 /// 準備で置く時刻（試験の値）。
 const SEEDED_TIMES: CredentialDeleteSessionTimes = CredentialDeleteSessionTimes {
@@ -157,6 +166,8 @@ struct State {
     notices: Vec<Notice>,
     /// 失効の記録の時刻。
     records: Vec<i64>,
+    /// (印, 無操作の期限が切れる時刻)。
+    idle_until: Vec<(u64, i64)>,
 }
 
 struct Fake {
@@ -176,6 +187,50 @@ impl Fake {
             state: Mutex::default(),
             mode,
         }
+    }
+
+    /// 他の端末の失効の、操作している側の無操作の期限（`SESS-19`）。
+    fn check_keep_idle(
+        &self,
+        principal: &[u8],
+        keep: Option<u64>,
+        at_ms: i64,
+    ) -> Result<(), StoreError> {
+        let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+        let expired: Vec<u64> = s
+            .idle_until
+            .iter()
+            .filter(|e| at_ms >= e.1)
+            .map(|e| e.0)
+            .collect();
+        let refused = match keep {
+            Some(k) => {
+                expired.contains(&k)
+                    && (self.mode == Mode::KeepIdleByIdOnly
+                        || s.sessions
+                            .iter()
+                            .any(|e| e.0 == principal && e.1 == k && !e.2))
+            }
+            None => {
+                self.mode == Mode::RefusesWithoutKeep
+                    && s.sessions
+                        .iter()
+                        .any(|e| e.0 == principal && expired.contains(&e.1))
+            }
+        };
+        if !refused {
+            return Ok(());
+        }
+        if self.mode == Mode::RefusedAfterLineages {
+            for l in s.lineages.iter_mut() {
+                if l.principal == principal
+                    && matches!(l.owner, Owner::Session(k) if Some(k) != keep)
+                {
+                    l.revoked = true;
+                }
+            }
+        }
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
     }
 
     fn revoke(
@@ -380,7 +435,11 @@ impl RevocationStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (c, _) = r.into_parts();
         let keep = c.keep_session().map(key);
-        ready(self.revoke(c.principal().as_bytes(), keep, false, true, c.at_ms(), None))
+        let p = c.principal().as_bytes();
+        ready(
+            self.check_keep_idle(p, keep, c.at_ms())
+                .and_then(|()| self.revoke(p, keep, false, true, c.at_ms(), None)),
+        )
     }
     fn revoke_credential_with_notice(
         &self,
@@ -541,7 +600,9 @@ impl PrincipalInterruptedRevoke for Fake {
         let (c, _) = r.into_parts();
         let keep = c.keep_session().map(key);
         ready(self.interrupted(at, |stop| {
-            self.revoke(c.principal().as_bytes(), keep, false, true, c.at_ms(), stop)
+            let p = c.principal().as_bytes();
+            self.check_keep_idle(p, keep, c.at_ms())?;
+            self.revoke(p, keep, false, true, c.at_ms(), stop)
         }))
     }
     fn revoke_credential_interrupted(
@@ -567,6 +628,7 @@ impl PrincipalScopeSeed for Fake {
                     let k = key(sid);
                     s.sessions.push((p.clone(), k, false));
                     s.times.push((k, SEEDED_TIMES));
+                    s.idle_until.push((k, fx.at_ms() + SEEDED_IDLE_LEFT_MS));
                     s.lineages.push(Lineage {
                         principal: p.clone(),
                         owner: Owner::Session(k),
@@ -738,13 +800,13 @@ fn failed_ids(r: &TableRun) -> Vec<&'static str> {
 #[test]
 fn correct_fake_passes_every_case() {
     let r = run(Mode::Correct);
-    assert_eq!((r.executed(), r.failed()), (7, 0));
+    assert_eq!((r.executed(), r.failed()), (8, 0));
 }
 
 #[test]
 fn no_lineages_is_caught() {
     let r = run(Mode::NoLineages);
-    assert_eq!(r.failed(), 7);
+    assert_eq!(r.failed(), 8);
 }
 
 #[test]
@@ -790,6 +852,20 @@ fn agent_registration_lineage_left_alone_is_caught() {
 fn session_revocation_leaving_lineage_is_caught() {
     let r = run(Mode::SessionKeepsLineage);
     assert_eq!(failed_ids(&r), vec!["AUDB-47/session-lineage"]);
+}
+
+#[test]
+fn keep_idle_negative_controls_are_caught() {
+    for mode in [
+        Mode::RefusedAfterLineages,
+        Mode::KeepIdleByIdOnly,
+        Mode::RefusesWithoutKeep,
+    ] {
+        assert_eq!(
+            failed_ids(&run(mode)),
+            vec!["SESS-19/expired-keep-lineages"]
+        );
+    }
 }
 
 #[test]
@@ -1058,7 +1134,7 @@ fn partial_revoke_is_not_misread_as_notice_only() {
 }
 
 // 8/8: 5 つの表を一式で流す。
-const SUITE_IDS: [&str; 23] = [
+const SUITE_IDS: [&str; 24] = [
     "AUDB-47/principal-lineages",
     "AUDB-47/principal-sessions-lineages",
     "AUDB-47/revoked-owner-lineage",
@@ -1066,6 +1142,7 @@ const SUITE_IDS: [&str; 23] = [
     "AUDB-47/agent-lineage",
     "AUDB-47/session-lineage",
     "AUDB-47/credential-lineages",
+    "SESS-19/expired-keep-lineages",
     "AUDB-47/principal-notices",
     "AUDB-47/principal-sessions-notices",
     "AUDB-47/revoked-owner-notices",

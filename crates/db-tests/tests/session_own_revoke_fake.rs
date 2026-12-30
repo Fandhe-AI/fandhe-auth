@@ -7,6 +7,8 @@
 //! 陽性対照として全ケースを通る。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
+mod idle_fake;
+
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, AuthenticatedSession, CredentialRevocation, LeasedOutboxNotice,
     OutboxEntryId, OutboxSenderId, OwnSessionRevocation, OwnSessionRevoked, PresentedSession,
@@ -25,6 +27,7 @@ use fandhe_auth_db_tests::contract::session::{
 };
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use fandhe_auth_secret::SecretString;
+use idle_fake::{IDLE_FAULTS, Idle, IdleClock};
 use std::future::{Future, ready};
 use std::hash::{DefaultHasher, Hasher};
 use std::num::NonZeroU32;
@@ -43,7 +46,7 @@ fn block_on<F: Future>(fut: F) -> F::Output {
     panic!("future did not finish");
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
     Correct,
     IgnoresOwner,
@@ -81,6 +84,22 @@ enum Mode {
     NoticesRefusal,
     /// 対象が失効済みで負けた呼び出しも、記録と通知を書く。
     LoserWrites,
+    /// 1 件の失効の、操作中のセッションの無操作の期限だけを壊す。
+    Idle(Idle),
+    /// 1 件の失効で、失効させられる側にも無操作の期限を求める。
+    TargetIdle,
+    /// 1 件の失効が、無操作の期限の拒否をしつつ対象を失効させる。
+    RevokesOnIdleRefusal,
+    /// 他の端末の失効の、操作中のセッションの無操作の期限だけを壊す。
+    OthersIdle(Idle),
+    /// 他の端末の失効が、無操作の期限が切れた対象を残す。
+    OthersTargetIdle,
+    /// 他の端末の失効が、拒否しつつ 1 件を失効させる。
+    OthersRevokesOnRefusal,
+    /// 他の端末の失効が、拒否しつつ記録を書く。
+    OthersRecordsRefusal,
+    /// 他の端末の失効が、拒否しつつ通知を積む。
+    OthersNoticesRefusal,
 }
 
 struct Row {
@@ -92,6 +111,7 @@ struct Row {
     scope: Option<SessionScope>,
     handle: Option<SecretString>,
     revoked_at: Option<i64>,
+    idle: IdleClock,
     /// 通知の宛先の件数と、書いた通知の件数。
     targets: usize,
     notices: usize,
@@ -163,6 +183,7 @@ impl Fake {
             scope: None,
             handle,
             revoked_at: None,
+            idle: IdleClock::new(r.idle_timeout_ms(), r.last_active_at_ms()),
             targets: 0,
             notices: 0,
             lineage: None,
@@ -178,7 +199,69 @@ impl Fake {
                 && !x.revoked
                 && change.at_ms() < x.expires
                 && x.scope == Some(SessionScope::Standard)
+                && x.idle.clone().admits(self.acting_fault(), change.at_ms())
         })
+    }
+
+    fn acting_fault(&self) -> Idle {
+        match self.mode {
+            Mode::Idle(idle) => idle,
+            _ => Idle::Checked,
+        }
+    }
+
+    /// 本人の他の全行の失効。残す行が未失効で無操作の期限切れなら拒否する。
+    fn revoke_others(&self, change: &PrincipalSessionsRevocation) -> Result<(), StoreError> {
+        let principal = change.principal().as_bytes();
+        let at_ms = change.at_ms();
+        let keep = change.keep_session().map(SessionId::expose);
+        let fault = match self.mode {
+            Mode::OthersIdle(idle) => idle,
+            _ => Idle::Checked,
+        };
+        let mut rows = self.rows.lock().unwrap();
+        if !rows.iter().any(|x| x.principal == principal) {
+            return Err(refused());
+        }
+        let expired = rows
+            .iter_mut()
+            .find(|x| Some(x.id.expose()) == keep && x.principal == principal && !x.revoked)
+            .is_some_and(|x| !x.idle.admits(fault, at_ms));
+        let others: Vec<usize> = (0..rows.len())
+            .filter(|&i| {
+                let x = &rows[i];
+                x.principal == principal && !x.revoked && Some(x.id.expose()) != keep
+            })
+            .collect();
+        if expired {
+            match self.mode {
+                Mode::OthersRevokesOnRefusal => {
+                    if let Some(&i) = others.first() {
+                        rows[i].revoked = true;
+                        rows[i].revoked_at = Some(at_ms);
+                    }
+                }
+                Mode::OthersRecordsRefusal => self.records.lock().unwrap().push(at_ms),
+                Mode::OthersNoticesRefusal => {
+                    for &i in &others {
+                        rows[i].notices += rows[i].targets;
+                    }
+                }
+                _ => {}
+            }
+            return Err(refused());
+        }
+        for i in others {
+            if self.mode == Mode::OthersTargetIdle
+                && !rows[i].idle.clone().admits(Idle::Checked, at_ms)
+            {
+                continue;
+            }
+            rows[i].revoked = true;
+            rows[i].revoked_at = Some(at_ms);
+            self.write_effects(&mut rows, i, at_ms);
+        }
+        Ok(())
     }
 
     /// 失効した行の記録・通知・系列の失効を書く。
@@ -233,6 +316,14 @@ impl Fake {
                     && same(x.handle.as_ref(), change.handle().as_str())
             })
             .ok_or_else(refused)?;
+        if self.mode == Mode::TargetIdle
+            && !rows[index]
+                .idle
+                .clone()
+                .admits(Idle::Checked, change.at_ms())
+        {
+            return Err(refused());
+        }
         rows[index].revoked = true;
         rows[index].revoked_at = Some(change.at_ms());
         self.write_effects(rows, index, change.at_ms());
@@ -255,6 +346,14 @@ impl Fake {
             self.revoke_target(&mut rows, change)
         };
         if out.is_err() {
+            let current = change.current().expose();
+            let mut idle_refusal = false;
+            if let Some(x) = rows.iter_mut().find(|x| x.id.expose() == current) {
+                idle_refusal = !x.idle.admits(self.acting_fault(), change.at_ms());
+            }
+            if idle_refusal && self.mode == Mode::RevokesOnIdleRefusal {
+                let _ = self.revoke_target(&mut rows, change);
+            }
             self.write_on_refusal(&mut rows, change);
         }
         out
@@ -485,12 +584,20 @@ impl SessionStore for Fake {
 
     fn touch_session(
         &self,
-        _: &SessionId,
-        _: i64,
-        _: SessionTouchInterval,
+        id: &SessionId,
+        now_ms: i64,
+        interval: SessionTouchInterval,
     ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
-        unknown()
+        let got = self.with_row(id, |x| {
+            if x.idle.touch(now_ms, interval.as_millis()) {
+                SessionTouchOutcome::Recorded
+            } else {
+                SessionTouchOutcome::Thinned
+            }
+        });
+        ready(got)
     }
+
     fn revoke_sessions_by_connection(
         &self,
         _: Recorded<SessionOriginRevocation>,
@@ -572,9 +679,15 @@ impl RevocationStore for Fake {
     }
     fn revoke_principal_sessions_with_notice(
         &self,
-        _: Recorded<PrincipalSessionsRevocation>,
+        revocation: Recorded<PrincipalSessionsRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        unknown()
+        let (change, _) = revocation.into_parts();
+        let out = if self.mode == Mode::Unsupported {
+            Err(StoreError::Unknown)
+        } else {
+            self.revoke_others(&change)
+        };
+        ready(out)
     }
     fn revoke_credential_with_notice(
         &self,
@@ -696,7 +809,7 @@ fn effects_failed_at(mode: Mode) -> Vec<usize> {
 /// 不合格になったケースの位置（表の順）。
 fn failed_at(mode: Mode) -> Vec<usize> {
     let r = run(mode);
-    assert_eq!(r.executed(), 9, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 11, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes()
         .iter()
         .enumerate()
@@ -717,12 +830,12 @@ fn ignoring_the_owner_is_detected() {
 
 #[test]
 fn ignoring_the_current_session_is_detected() {
-    assert_eq!(failed_at(Mode::IgnoresCurrent), vec![4, 5, 6, 7, 8]);
+    assert_eq!(failed_at(Mode::IgnoresCurrent), vec![4, 5, 6, 7, 8, 9]);
 }
 
 #[test]
 fn dropping_the_handle_is_detected() {
-    assert_eq!(failed_at(Mode::DropsHandle), vec![0, 1, 2, 4, 6, 7, 8]);
+    assert_eq!(failed_at(Mode::DropsHandle), vec![0, 1, 2, 4, 6, 7, 8, 9]);
 }
 
 #[test]
@@ -740,7 +853,10 @@ fn a_refusal_that_leaves_records_or_notices_is_detected() {
 
 #[test]
 fn an_unsupported_store_fails() {
-    assert_eq!(failed_at(Mode::Unsupported), vec![0, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(
+        failed_at(Mode::Unsupported),
+        vec![0, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    );
 }
 
 // AUDB-2: 確認と失効を分けた実装は、順に呼ぶケースを通り、同時と割り込みのケースで落ちる。
@@ -792,6 +908,29 @@ fn missing_or_extra_effects_are_detected() {
         (Mode::NoticesRefusal, vec![1, 2]),
         (Mode::LoserWrites, vec![1, 2]),
     ] {
-        assert_eq!(effects_failed_at(mode), want, "mode {}", mode as u8);
+        assert_eq!(effects_failed_at(mode), want, "mode {mode:?}");
+    }
+}
+
+const OWN_IDLE: usize = 9;
+const OTHERS_IDLE: usize = 10;
+
+// SESS-19: 操作している側の無操作の期限の条件を壊した実装は、その操作のケースだけで落ちる。
+#[test]
+fn breaking_the_idle_condition_of_the_revocations_is_detected() {
+    for idle in IDLE_FAULTS {
+        assert_eq!(failed_at(Mode::Idle(idle)), vec![OWN_IDLE], "{idle:?}");
+        let got = failed_at(Mode::OthersIdle(idle));
+        assert_eq!(got, vec![OTHERS_IDLE], "{idle:?}");
+    }
+    for (mode, want) in [
+        (Mode::TargetIdle, OWN_IDLE),
+        (Mode::RevokesOnIdleRefusal, OWN_IDLE),
+        (Mode::OthersTargetIdle, OTHERS_IDLE),
+        (Mode::OthersRevokesOnRefusal, OTHERS_IDLE),
+        (Mode::OthersRecordsRefusal, OTHERS_IDLE),
+        (Mode::OthersNoticesRefusal, OTHERS_IDLE),
+    ] {
+        assert_eq!(failed_at(mode), vec![want], "{mode:?}");
     }
 }

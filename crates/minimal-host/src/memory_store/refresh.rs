@@ -306,7 +306,7 @@ impl MemoryStore {
             }
             let mut owner = SessionRow {
                 scope: Some(SessionScope::Standard),
-                ..SessionRow::new(None, 0, owner_expires_at_ms)
+                ..SessionRow::seeded(None, 0, owner_expires_at_ms)
             };
             // 回転の時刻は準備では渡らないので、refresh の期限までを無操作の期限の内にする（SESS-19）。
             owner.last_active_at_ms = first.expires_at_ms();

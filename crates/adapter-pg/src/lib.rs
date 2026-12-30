@@ -172,6 +172,7 @@ mod ddl_time_columns {
         tombstone_ledger::COUNTER_SCHEMA,
         tombstone_ledger::RECORDS_SCHEMA,
         tombstone_ledger::APPEND_SCHEMA,
+        tombstone_ledger::IDENTITY_SCHEMA,
         webauthn_state::SCHEMA,
     ];
 

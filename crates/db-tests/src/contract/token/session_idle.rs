@@ -3,7 +3,8 @@
 //! 判定は、戻り値・refresh の件数の読み返し・本人の一覧の行の全欄・認証時刻とスコープの読み取り・提示値の照会だけで行う。
 //! 無操作の期限の長さは読み返せないので、照会の境界で見る。失効した行は一覧に出ず、失効後の時刻は読めない。
 //! 拒否の時刻は、絶対期限・失効・refresh の期限では拒否にならない所を選ぶ。
-//! 認可コードの交換で始まる系列は、環境が要るので別の表（[`session_idle_exchange_cases`]）。交換そのものが期限を見るかは見ない（#8096）。
+//! 認可コードの交換と、交換で始まる系列は、環境が要るので別の表（[`session_idle_exchange_cases`]）。
+//! 成立した交換が最後の操作の時刻を進めるかは見ない（契約が定めていない）。
 //! 発行の記録と失効の通知の件数は共通の読み返しに無いので、この表では見ない（各実装の試験で確かめる）。
 //! 失敗の理由は段の名前と試行の番号だけで、値・ID・本人を出さない（SECR-23〜27）。
 //! 名前・定数は仮称で人の確認待ち。この合格で行を確定にしない（ACPT-7）。
@@ -24,7 +25,7 @@ use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AgentRegistrationId, AuthCodeClientId, AuthCodeGrantId, AuthCodeStore,
     AuthCodeValue, ChangeKind, IssuedTokenSet, NewAuthCode, PresentedSession, PrincipalId,
-    PrincipalSessionSummary, Recorded, RefreshRotationOutcome, SessionAuthentication,
+    PrincipalSessionSummary, Recorded, RefreshRotationOutcome, Rejection, SessionAuthentication,
     SessionHandle, SessionId, SessionLineageId, SessionRecord, SessionRevocation, SessionStore,
     SessionTouchInterval, SessionTouchOutcome, StoreError, TokenStore,
 };
@@ -49,6 +50,7 @@ const TAG_BOUNDARY: u8 = 0x4F;
 const TAG_ACTIVITY: u8 = 0xFA;
 const TAG_REUSE: u8 = 0xFB;
 const TAG_CONCURRENT: u8 = 0xFC;
+const TAG_EXCHANGE: u8 = 0x2D;
 
 /// 回転と無操作の期限の契約のケース表。0 件を合格と読まない（AUDB-6）。
 pub fn session_idle_rotation_cases<S>() -> Vec<Case<S>>
@@ -118,15 +120,38 @@ where
     ]
 }
 
-/// 認可コードの交換で始まる系列の、回転と無操作の期限の表（`SESS-19`）。0 件を合格と読まない（AUDB-6）。
+/// 認可コードの交換と持ち主のセッションの無操作の期限の表（`SESS-19`）。交換で始まる系列の回転も見る。
+/// 0 件を合格と読まない（AUDB-6）。
 pub fn session_idle_exchange_cases<S>() -> Vec<Case<S>>
 where
     S: TokenStore + SessionStore + SessionValueHashSource + AuthCodeStore + RefreshReuseReadBack,
 {
-    vec![Case {
-        id: "SESS-19/rotate-exchanged-lineage-idle",
-        run: exchanged_lineage::<S>,
-    }]
+    vec![
+        Case {
+            id: "SESS-19/rotate-exchanged-lineage-idle",
+            run: exchanged_lineage::<S>,
+        },
+        Case {
+            id: "SESS-19/exchange-idle-boundary",
+            run: exchange_boundary::<S>,
+        },
+        Case {
+            id: "SESS-19/exchange-idle-unrepresentable",
+            run: exchange_unrepresentable::<S>,
+        },
+        Case {
+            id: "SESS-19/exchange-idle-keeps-replay-revocation",
+            run: exchange_replay::<S>,
+        },
+        Case {
+            id: "SESS-19/exchange-idle-precedes-binding-and-scope",
+            run: exchange_precedence::<S>,
+        },
+        Case {
+            id: "SESS-19/exchange-idle-after-extension",
+            run: exchange_extended::<S>,
+        },
+    ]
 }
 
 /// 置いたセッションと、その持ち主の系列の最初の refresh。
@@ -1286,6 +1311,228 @@ where
             != Ok(RefreshRotationOutcome::ReuseDetected)
         {
             return Err("exchanged 20 minutes, after deadline: reuse was not detected".to_owned());
+        }
+        Ok(())
+    })
+}
+
+/// 交換の場面の行と、未消費のコード。
+struct Pending {
+    id: SessionId,
+    code: NewAuthCode,
+    set: IssuedTokenSet,
+    first: Refresh,
+}
+
+/// 行を置き、期限の長いコードを発行する。
+async fn pending<S: SessionStore + SessionValueHashSource + AuthCodeStore>(
+    store: &S,
+    role: u8,
+    shape: Shape,
+) -> Result<Pending, String> {
+    let (_, id) = place_session(store, TAG_EXCHANGE, role, shape).await?;
+    let mut grant_id = vec![TAG_EXCHANGE, role];
+    grant_id.resize(32, TAG_EXCHANGE);
+    let grant = test_grant(AuthCodeGrantId::new(grant_id).ok_or("grant id")?, 1).ok_or("grant")?;
+    let value = super::runtime_secret(TAG_EXCHANGE, role, 0);
+    let value = AuthCodeValue::new(value).ok_or("code value")?;
+    let code = NewAuthCode::new(value, grant, id.clone(), shape.expires);
+    store
+        .issue_auth_code(&code)
+        .await
+        .map_err(|_| "setup: issue code failed".to_owned())?;
+    let first = Refresh::numbered(TAG_EXCHANGE, role, 0);
+    let mut jti = vec![0xA9];
+    jti.extend_from_slice(&first.jti);
+    let set = IssuedTokenSet::new(
+        first.issue(shape.expires)?,
+        AccessTokenJti::new(jti).ok_or("access jti")?,
+        shape.expires,
+    );
+    Ok(Pending {
+        id,
+        code,
+        set,
+        first,
+    })
+}
+
+async fn exchange<S: AuthCodeStore>(store: &S, p: &Pending, at_ms: i64) -> Result<(), StoreError> {
+    let binding = binding_for(p.code.grant());
+    store
+        .exchange_auth_code(p.code.value(), &binding, at_ms, recorded_issued(&p.set))
+        .await
+        .map(|_| ())
+}
+
+const REFUSED_EXCHANGE: Result<(), StoreError> = Err(StoreError::Rejected(Rejection::Expired));
+
+/// 30 分と 10 分の行。期限ちょうどとその後は何も変えずに拒否し、直前は成立する（コードは消費されていない）。
+fn exchange_boundary<S>(store: &S) -> CaseFuture<'_>
+where
+    S: TokenStore + SessionStore + SessionValueHashSource + AuthCodeStore + RefreshReuseReadBack,
+{
+    Box::pin(async move {
+        // 別の本人の行は、交換の拒否と成立で変わらない。
+        let bystander = Shape::of(TAG_EXCHANGE, 0x09, DAY_EXPIRES);
+        place_session(store, TAG_EXCHANGE, 0x09, bystander).await?;
+        let other = row_of(store, bystander.principal, CREATED, "setup").await?;
+        for (role, minutes) in [(0x01u8, 30u32), (0x02, 10)] {
+            let idle = Duration::from_secs(u64::from(minutes) * 60);
+            let shape = Shape {
+                idle,
+                ..Shape::of(TAG_EXCHANGE, role, DAY_EXPIRES)
+            };
+            let p = pending(store, role, shape).await?;
+            let deadline = CREATED + i64::from(minutes) * MINUTE_MS;
+            let row = row_of(store, shape.principal, CREATED, "setup").await?;
+            let held = count(store, &[&p.first], CREATED).await?;
+            for at in [deadline, deadline + 1] {
+                if exchange(store, &p, at).await != REFUSED_EXCHANGE {
+                    return Err(format!("{minutes} minutes: not refused at the deadline"));
+                }
+                if row_of(store, shape.principal, CREATED, "refused").await? != row {
+                    return Err(format!("{minutes} minutes: refusal changed the row"));
+                }
+                if count(store, &[&p.first], CREATED).await? != held {
+                    return Err(format!("{minutes} minutes: refusal started a lineage"));
+                }
+            }
+            if exchange(store, &p, deadline - 1).await != Ok(()) {
+                return Err(format!("{minutes} minutes: not ok before the deadline"));
+            }
+        }
+        if row_of(store, bystander.principal, CREATED, "bystander").await? != other {
+            return Err("bystander row changed".to_owned());
+        }
+        Ok(())
+    })
+}
+
+/// 期限の和を表せない行は成立させない。
+fn exchange_unrepresentable<S>(store: &S) -> CaseFuture<'_>
+where
+    S: TokenStore + SessionStore + SessionValueHashSource + AuthCodeStore + RefreshReuseReadBack,
+{
+    Box::pin(async move {
+        let created = i64::MAX - 60 * MINUTE_MS;
+        let shape = Shape {
+            created,
+            ..Shape::of(TAG_EXCHANGE, 0x11, i64::MAX)
+        };
+        let p = pending(store, 0x11, shape).await?;
+        let interval = touch_interval(ONE_MINUTE_INTERVAL)?;
+        for at in [created + 29 * MINUTE_MS, i64::MAX - 2 * MINUTE_MS] {
+            if store.touch_session(&p.id, at, interval).await != Ok(SessionTouchOutcome::Recorded) {
+                return Err("setup: touch not recorded".to_owned());
+            }
+        }
+        let held = count(store, &[&p.first], created).await?;
+        if exchange(store, &p, i64::MAX - MINUTE_MS).await != REFUSED_EXCHANGE {
+            return Err("unrepresentable deadline: not refused".to_owned());
+        }
+        if count(store, &[&p.first], created).await? != held {
+            return Err("unrepresentable deadline: refusal started a lineage".to_owned());
+        }
+        Ok(())
+    })
+}
+
+/// 消費済みのコードの再提示は、持ち主の無操作の期限が切れた後でも再利用として系列を失効させる。
+fn exchange_replay<S>(store: &S) -> CaseFuture<'_>
+where
+    S: TokenStore + SessionStore + SessionValueHashSource + AuthCodeStore + RefreshReuseReadBack,
+{
+    Box::pin(async move {
+        let shape = Shape::of(TAG_EXCHANGE, 0x21, DAY_EXPIRES);
+        let p = pending(store, 0x21, shape).await?;
+        if exchange(store, &p, CREATED + 1).await != Ok(()) {
+            return Err("setup: exchange failed".to_owned());
+        }
+        if exchange(store, &p, DEADLINE + 60 * MINUTE_MS).await
+            != Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+        {
+            return Err("replay after the deadline: not treated as consumed".to_owned());
+        }
+        let client = p.code.grant().client().clone();
+        let next = next(TAG_EXCHANGE, 0x21, 1);
+        if rotate_as(store, &client, &p.first, &next, REFRESH_EXP, CREATED + 2)?.await
+            == Ok(RefreshRotationOutcome::Rotated)
+        {
+            return Err("replay after the deadline: lineage still rotates".to_owned());
+        }
+        Ok(())
+    })
+}
+
+/// 期限切れのセッションの未消費のコードは、提示の不一致でもスコープ未保存でも、セッションが無効なときの拒否で
+/// 消費しない。
+fn exchange_precedence<S>(store: &S) -> CaseFuture<'_>
+where
+    S: TokenStore + SessionStore + SessionValueHashSource + AuthCodeStore + RefreshReuseReadBack,
+{
+    Box::pin(async move {
+        let p = pending(store, 0x31, Shape::of(TAG_EXCHANGE, 0x31, DAY_EXPIRES)).await?;
+        let grant_id = vec![TAG_EXCHANGE; 32];
+        let other =
+            test_grant(AuthCodeGrantId::new(grant_id).ok_or("grant id")?, 2).ok_or("grant")?;
+        let got = store
+            .exchange_auth_code(
+                p.code.value(),
+                &binding_for(&other),
+                DEADLINE,
+                recorded_issued(&p.set),
+            )
+            .await
+            .map(|_| ());
+        if got != REFUSED_EXCHANGE {
+            return Err("mismatch after the deadline: not the session refusal".to_owned());
+        }
+        if exchange(store, &p, DEADLINE - 1).await != Ok(()) {
+            return Err("mismatch after the deadline: code was consumed".to_owned());
+        }
+        let shape = Shape {
+            scoped: false,
+            ..Shape::of(TAG_EXCHANGE, 0x32, DAY_EXPIRES)
+        };
+        let p = pending(store, 0x32, shape).await?;
+        if exchange(store, &p, DEADLINE).await != REFUSED_EXCHANGE {
+            return Err("unscoped after the deadline: not the session refusal".to_owned());
+        }
+        Ok(())
+    })
+}
+
+/// 延長した行は、元の期限の後でも成立し、延びた期限ちょうどとその後は何も変えずに拒否する。
+/// 作成時刻や認証時刻を起点にする実装は、直前の成立で落ちる。
+fn exchange_extended<S>(store: &S) -> CaseFuture<'_>
+where
+    S: TokenStore + SessionStore + SessionValueHashSource + AuthCodeStore + RefreshReuseReadBack,
+{
+    Box::pin(async move {
+        let shape = Shape {
+            idle: Duration::from_secs(10 * 60),
+            ..Shape::of(TAG_EXCHANGE, 0x41, DAY_EXPIRES)
+        };
+        let p = pending(store, 0x41, shape).await?;
+        let interval = touch_interval(ONE_MINUTE_INTERVAL)?;
+        let touched = CREATED + 9 * MINUTE_MS;
+        if store.touch_session(&p.id, touched, interval).await != Ok(SessionTouchOutcome::Recorded)
+        {
+            return Err("setup: touch not recorded".to_owned());
+        }
+        let deadline = touched + 10 * MINUTE_MS;
+        let held = count(store, &[&p.first], CREATED).await?;
+        for at in [deadline, deadline + 1] {
+            if exchange(store, &p, at).await != REFUSED_EXCHANGE {
+                return Err("extended: not refused at the extended deadline".to_owned());
+            }
+            if count(store, &[&p.first], CREATED).await? != held {
+                return Err("extended: refusal started a lineage".to_owned());
+            }
+        }
+        if exchange(store, &p, deadline - 1).await != Ok(()) {
+            return Err("extended: not ok after the original deadline".to_owned());
         }
         Ok(())
     })

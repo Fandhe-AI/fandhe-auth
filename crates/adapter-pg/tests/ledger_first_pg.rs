@@ -21,10 +21,10 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, CredentialId, CredentialStore, LedgerActor,
-    LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerRecord, LedgerSeq, LedgerWriterId,
-    NewCredential, NewLedgerEntry, NewRecoveryCode, PresentedRecoveryCode, PrincipalId, Recorded,
-    RecoveryCodeId, RecoveryFlowStore, RecoveryStart, SessionId, SessionScopeAssignment,
-    SessionStore, StoreError, TombstoneLedger,
+    LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerHead, LedgerPage, LedgerSeq,
+    LedgerWriterId, NewCredential, NewLedgerEntry, NewRecoveryCode, PresentedRecoveryCode,
+    PrincipalId, Recorded, RecoveryCodeId, RecoveryFlowStore, RecoveryStart, SessionId,
+    SessionScopeAssignment, SessionStore, StoreError, TombstoneLedger,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
@@ -207,17 +207,15 @@ impl TombstoneLedger for LostReply<'_> {
         }
     }
 
-    fn last_ledger_seq(
-        &self,
-    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
-        self.inner.last_ledger_seq()
+    fn ledger_head(&self) -> impl Future<Output = Result<LedgerHead, StoreError>> + Send {
+        self.inner.ledger_head()
     }
 
     fn read_ledger_records_after(
         &self,
         after: Option<LedgerSeq>,
         limit: NonZeroU32,
-    ) -> impl Future<Output = Result<Vec<LedgerRecord>, StoreError>> + Send {
+    ) -> impl Future<Output = Result<LedgerPage, StoreError>> + Send {
         self.inner.read_ledger_records_after(after, limit)
     }
 }
@@ -301,7 +299,7 @@ async fn applied(pool: &PgPool) -> Option<LedgerSeq> {
 }
 
 async fn last(ledger: &PgTombstoneLedger) -> Option<LedgerSeq> {
-    ledger.last_ledger_seq().await.expect("last")
+    ledger.ledger_head().await.map(|h| h.last()).expect("last")
 }
 
 /// `after` より後に残った記録が `count` 件で、種類・actor が合い、対象が `targets` の別々の passkey である。
@@ -316,7 +314,8 @@ async fn expect_kept(
     let records = ledger
         .read_ledger_records_after(after, limit)
         .await
-        .expect("read");
+        .expect("read")
+        .into_records();
     assert_eq!(records.len(), count);
     let actor = LedgerActor::Principal(principal());
     let mut unused: Vec<_> = targets.iter().map(LedgerChange::target).collect();

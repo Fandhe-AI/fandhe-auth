@@ -113,7 +113,7 @@ const INSERT: &str = "INSERT INTO auth_codes (code_sha256, grant_id, client_id, 
 /// 交換: 未消費・期限内・セッション有効・通常のスコープを 1 文で判定して消費する（AUDB-10・AUDB-11・AUDB-2）。
 /// 一致する提示は通常のスコープだけを通し、復旧（LIFE-29）と未保存（NULL）は不成立で何も変えない。
 /// 不一致の提示はスコープによらず消費だけを確定し、そのコードを無効にする（OPRV-32）。
-/// セッションは未失効・絶対期限の内を見る（無操作の期限はまだ見ない）。`FOR SHARE` により評価から書き込みまでの失効を待たせる。
+/// セッションは未失効・絶対期限の内・無操作の期限の内（ちょうどは期限切れ。`SESS-19`）を見る。`FOR SHARE` により評価から書き込みまでの失効を待たせる。
 /// 提示（`$3` クライアント・`$4` `redirect_uri`・`$5` PKCE。省略は NULL）との照合も同じ文の中で行い、不一致でも消費は確定させる（AUDB-48・OPRV-32）。
 /// NULL との比較は NULL なので、`COALESCE` で不一致に倒す。時刻は `$2` だけで判定し DB の時計は使わない（AUDB-16）。
 const EXCHANGE: &str = "UPDATE auth_codes c SET consumed = TRUE, \
@@ -121,7 +121,10 @@ const EXCHANGE: &str = "UPDATE auth_codes c SET consumed = TRUE, \
     WHERE c.code_sha256 = $1 AND c.consumed = FALSE AND $2 < c.expires_at_ms \
     AND EXISTS (SELECT 1 FROM auth_sessions s \
     WHERE s.session_id_sha256 = c.session_id_sha256 \
-    AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms AND (s.scope = 'standard' \
+    AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms \
+    AND CASE WHEN s.last_active_at_ms <= 9223372036854775807 - s.idle_timeout_ms \
+    THEN $2 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END \
+    AND (s.scope = 'standard' \
     OR NOT COALESCE(c.client_id = $3 AND c.redirect_uri = $4 AND c.pkce_s256 = $5, FALSE)) \
     FOR SHARE OF s) \
     RETURNING c.grant_id, c.client_id, c.redirect_uri, c.pkce_s256, c.scope, c.auth_time_ms, \
@@ -132,7 +135,10 @@ const EXCHANGE: &str = "UPDATE auth_codes c SET consumed = TRUE, \
 const CLASSIFY: &str = "SELECT c.consumed, c.binding_mismatch, \
     ($2 < c.expires_at_ms AND EXISTS (SELECT 1 FROM auth_sessions s \
     WHERE s.session_id_sha256 = c.session_id_sha256 AND s.revoked_at_ms IS NULL \
-    AND $2 < s.expires_at_ms AND s.scope IS DISTINCT FROM 'standard')) \
+    AND $2 < s.expires_at_ms \
+    AND CASE WHEN s.last_active_at_ms <= 9223372036854775807 - s.idle_timeout_ms \
+    THEN $2 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END \
+    AND s.scope IS DISTINCT FROM 'standard')) \
     FROM auth_codes c WHERE c.code_sha256 = $1";
 
 /// 最初の交換の発行物。refresh は SHA-256 だけを持つ（SECR-1）。`revoked_at_ms` は refresh と `jti` の失効の時刻（`now_ms`）。
@@ -626,6 +632,7 @@ mod tests {
             "$2 < c.expires_at_ms",
             "s.revoked_at_ms IS NULL",
             "$2 < s.expires_at_ms",
+            "THEN $2 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END",
             "s.scope = 'standard' OR NOT COALESCE(c.client_id = $3",
             "FOR SHARE",
             "binding_mismatch = NOT COALESCE(",

@@ -12,7 +12,7 @@
 - `crates/db-tests/tests/session_list_fake.rs` の `Row`・`Fake`（`Row` は値の代わりの印〔試験用のハッシュ〕と本人を持ち、値は持たない。`Fake` は `Row` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-231 1/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/db-tests/src/contract/session/list.rs` の `Ids`（非公開。`SecretString` を包む `SessionId` を 5 件持つ試験専用の入れ物。`Debug` は実装しない。TASK-231 1/8・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/token/session_revoked_tokens.rs` の `Issued`（非公開。`SecretString` を包む `SessionId`・`NewAuthCode` と、refresh の値を `SecretString` で持つ `Refresh` を持つ試験専用の入れ物。`Debug` は実装しない。値は実行時に作る。TASK-232 1/4・SECR-10・SECR-29・SECR-32）
-- `crates/db-tests/src/contract/session/own_revoke.rs` の `Login`（非公開。`PresentedSession` と `SessionId`（どちらも `SecretString` を包む）を持つ試験専用の入れ物。`Debug` は実装しない。TASK-231 5/8・SECR-10・SECR-29・SECR-32）
+- `crates/db-tests/src/contract/session/own_revoke.rs` の `Login`・`IdleRows`（非公開。`Login` は `PresentedSession` と `SessionId`（どちらも `SecretString` を包む）を、`IdleRows` は `AuthenticatedSession` と `Login` を持つ試験専用の入れ物。`Debug` は実装しない。TASK-231 5/8・TASK-224・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/session/own_revoke_effects.rs` の `Login`・`Seen`（非公開。`Login` は `SessionId`（`SecretString` を包む）と識別子を作った番号を持つ。`Seen` は件数と失効時刻・系列の印だけ。`Debug` は実装しない。TASK-231・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/tests/session_own_revoke_fake.rs` の `Row`・`Fake`（`Row` は値の代わりの印〔試験用のハッシュ〕と、識別子を `SecretString` で、`SecretString` を包む `SessionId` を持つ。`Fake` は `Row` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-231 5/8・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/tests/credential_session_side/mod.rs` の `SessionRow`（試験バイナリ内の `pub`。値の代わりの印〔試験用のハッシュ〕と本人を持ち、値は持たない。`SecretString` を包む `SessionId` を `id` に持つ。`credential_lifecycle_fake.rs` の模擬の保存先が持つ。`Debug` は実装しない。TASK-236・SECR-10・SECR-29・SECR-30・SECR-32。試験専用の入れ物）
@@ -48,3 +48,4 @@
 - `crates/db-tests/tests/ledger_store/invitations.rs` の `Invitation`・`Book`・`WithInvitations`（`Invitation` は招待の値を `SecretString` で持ち、`expose` は置くときと比較のときだけ。`Book` は `Invitation` を、`WithInvitations` は `Book` を持つ模擬の保存先。`Debug` は実装しない。TASK-617・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/db-tests/tests/ledger_store/lineages.rs` の `Row`・`Owner`・`Lineage`・`Lineages`（台帳の偽の実装の refresh の系列。`Row` は値を `SecretString` で持ち、`Owner` はセッションの `SessionId` を持つ。`Lineage`・`Lineages` はそれらを入れる。非公開か試験専用で `Debug` は実装しない。#8243・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/ledger_backed/lineages.rs` の `Lineage`・`World`（非公開。`Lineage` は refresh の今の値と消費済みの値を `SecretString` で持ち、`World` は `SessionId` と `Lineage` を持つ試験専用の入れ物。`Debug` は実装しない。#8243・SECR-10・SECR-29・SECR-32）
+- `crates/db-tests/src/contract/token/session_idle.rs` の `Pending`（非公開。`NewAuthCode`・`IssuedTokenSet`・`Refresh`・`SessionId` を持つ試験専用の入れ物。`Debug` は実装しない。#8096・SECR-10・SECR-29・SECR-32）

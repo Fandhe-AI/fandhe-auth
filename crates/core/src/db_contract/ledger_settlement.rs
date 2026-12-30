@@ -2,8 +2,9 @@
 //!
 //! 台帳を読んで作る型だけを受け渡し、番号を直接渡しては作れない。渡された台帳の実装が本物かは確かめられない。
 //! その実装が [`TombstoneLedger::read_ledger_records_after`] の契約に反する並びを返すことも、型では防げない。
+//! 読んだ台帳の ID は持つが、DB はまだ照らさないので、別の台帳の値を防ぐものは増えていない（#8234）。
 
-use super::{LedgerRecord, LedgerSeq, StoreError, TombstoneLedger};
+use super::{LedgerId, LedgerPage, LedgerSeq, StoreError, TombstoneLedger};
 use std::num::NonZeroU32;
 
 /// 台帳を読んで値（欠番の証拠・再適用の並び）を作れなかった理由。どちらでも値は無く、番号を進めない。
@@ -32,11 +33,12 @@ pub(super) async fn read_page(
     ledger: &impl TombstoneLedger,
     after: Option<LedgerSeq>,
     limit: NonZeroU32,
-) -> Result<Vec<LedgerRecord>, LedgerEvidenceError> {
-    let records = ledger
+) -> Result<LedgerPage, LedgerEvidenceError> {
+    let read = ledger
         .read_ledger_records_after(after, limit)
         .await
         .map_err(LedgerEvidenceError::Read)?;
+    let records = read.records();
     let start = after.map_or(0, LedgerSeq::get);
     let ascending = records.iter().try_fold(start, |last, r| {
         (r.seq().get() > last).then_some(r.seq().get())
@@ -45,24 +47,26 @@ pub(super) async fn read_page(
     if ascending.is_none() || too_many {
         return Err(LedgerEvidenceError::InconsistentRead);
     }
-    Ok(records)
+    Ok(read)
 }
 
 /// 台帳を読んで確定した欠番（記録が無く、後ろに記録がある番号）。
 ///
 /// 限界:
 /// - 使われなかった番号と、記録が失われた番号は区別できない。
-/// - どの台帳から読んだかを持たない。別の台帳から作った値を渡さないのは呼び出し元の義務。
+/// - 読んだ台帳の ID は持つ（[`Self::ledger`]）が、DB はまだ照らさない。別の台帳から作った値を渡さないのは、
+///   引き続き呼び出し元の義務（#8234）。
 ///
 /// 呼び出し元の義務（Claude の案）: [`Self::numbers`] を運用担当の人に見せてから
 /// [`super::LedgerApplicationStore::settle_ledger_gaps`] を呼ぶ。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::*;
-/// let _ = LedgerGaps { numbers: Vec::new(), through: None };
+/// let _ = LedgerGaps { ledger: LedgerId::new([0; 16]), numbers: Vec::new(), through: None };
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerGaps {
+    ledger: LedgerId,
     numbers: Vec<LedgerSeq>,
     through: Option<LedgerSeq>,
 }
@@ -78,10 +82,12 @@ impl LedgerGaps {
         after: Option<LedgerSeq>,
         limit: NonZeroU32,
     ) -> Result<Self, LedgerEvidenceError> {
-        let records = read_page(ledger, after, limit).await?;
+        let read = read_page(ledger, after, limit).await?;
+        let (id, records) = (read.ledger(), read.records());
         let start = after.map_or(0, LedgerSeq::get);
         let Some(last) = records.last().map(|r| r.seq().get()) else {
             return Ok(Self {
+                ledger: id,
                 numbers: Vec::new(),
                 through: after,
             });
@@ -96,9 +102,15 @@ impl LedgerGaps {
             }
         }
         Ok(Self {
+            ledger: id,
             numbers,
             through: LedgerSeq::new(end),
         })
+    }
+
+    /// 読んだ台帳の ID。
+    pub fn ledger(&self) -> LedgerId {
+        self.ledger
     }
 
     /// 欠番（昇順）。
@@ -115,7 +127,7 @@ impl LedgerGaps {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db_contract::{LedgerChange, NewLedgerEntry, PrincipalId};
+    use crate::db_contract::{LedgerChange, LedgerHead, LedgerRecord, NewLedgerEntry, PrincipalId};
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
@@ -136,15 +148,16 @@ mod tests {
         async fn append_ledger_entry(&self, _: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
             Err(StoreError::Unknown)
         }
-        async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+        async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
             Err(StoreError::Unknown)
         }
         async fn read_ledger_records_after(
             &self,
             _: Option<LedgerSeq>,
             _: NonZeroU32,
-        ) -> Result<Vec<LedgerRecord>, StoreError> {
-            self.0.clone().ok_or(StoreError::Retryable)
+        ) -> Result<LedgerPage, StoreError> {
+            let records = self.0.clone().ok_or(StoreError::Retryable)?;
+            Ok(LedgerPage::new(LedgerId::new([1; 16]), records))
         }
     }
 
