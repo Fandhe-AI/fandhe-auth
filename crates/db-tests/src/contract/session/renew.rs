@@ -5,9 +5,9 @@
 //! 失敗の理由は段の名前と件数だけで、提示値・ハッシュ・セッション ID・系譜 ID を出さない（SECR-23〜27）。
 //! 参照実装・偽の実装の合格は、組込み先の合格にも `SESS-12` の確定にも数えない（ACPT-7）。
 
-use super::SessionValueHashSource;
 use super::authenticate::presented;
 use super::{SessionRecoveryScopeSeed, assign_standard_scope, seed_recovery_scope};
+use super::{SessionValueHashSource, idle_rest};
 use crate::contract::session::{ONE_MINUTE_INTERVAL, touch_interval};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -97,7 +97,8 @@ pub trait SessionStateReadBack: Send + Sync {
 /// 引き継ぐ再認証の値の入れ替えの契約のケース表（SESS-12）。
 /// [0] 値と `auth_time` だけが変わる、[1] 古い時刻でも `auth_time` が戻らない、
 /// [2] 対象にならない場合は何も変えない、[3] 新しいハッシュの重複は何も変えない、
-/// [4] `auth_time` の無い行は入れ替えでその時刻になる（`IDLK-24`）。
+/// [4] `auth_time` の無い行は入れ替えでその時刻になる（`IDLK-24`）、
+/// [5] 無操作の期限が切れた行は入れ替えない（`SESS-19`）。
 pub fn session_renewal_cases<S>() -> Vec<Case<S>>
 where
     S: SessionStore + SessionValueHashSource + SessionRecoveryScopeSeed + SessionStateReadBack,
@@ -122,6 +123,10 @@ where
         Case {
             id: "SESS-12/renew-sets-absent-auth-time",
             run: sets_absent::<S>,
+        },
+        Case {
+            id: "SESS-19/renew-idle",
+            run: idle_rest::renew_idle::<S>,
         },
     ]
 }

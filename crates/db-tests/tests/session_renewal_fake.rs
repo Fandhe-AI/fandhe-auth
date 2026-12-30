@@ -1,6 +1,8 @@
 //! 引き継ぐ再認証のケース（`session_renewal_cases`）の検知力を、試験専用の偽の実装で確かめる（TASK-219 2/8。SESS-12）。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は組込み先の合格にも `SESS-12` の確定にも数えない（ACPT-7）。
 
+mod idle_fake;
+
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
     Rejection, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
@@ -13,6 +15,7 @@ use fandhe_auth_db_tests::contract::session::{
     SessionStateReadBack, SessionStateSnapshot, SessionValueHashSource,
 };
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
+use idle_fake::{IDLE_FAULTS, Idle, IdleClock};
 use std::future::{Future, ready};
 use std::hash::{DefaultHasher, Hasher};
 use std::sync::Mutex;
@@ -33,6 +36,8 @@ fn block_on<F: Future>(fut: F) -> F::Output {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mode {
     Correct,
+    /// 値の入れ替えで、無操作の期限の条件を壊す。
+    Idle(Idle),
     /// 何も替えずに成功を返す。
     Noop,
     /// 旧い値も通るままにする。
@@ -78,6 +83,7 @@ struct Row {
     expires: i64,
     revoked: Option<i64>,
     scope: Option<SessionScope>,
+    clock: IdleClock,
 }
 
 impl Row {
@@ -142,6 +148,11 @@ impl Fake {
         let rejection = match target {
             None => Some(expired()),
             Some(i) => {
+                let fault = match mode {
+                    Mode::Idle(fault) => fault,
+                    _ => Idle::Checked,
+                };
+                let idle_ok = rows[i].clock.admits(fault, at);
                 let x = &rows[i];
                 let in_time = at < x.expires || (mode == Mode::AcceptsAtExpiry && at == x.expires);
                 let usable = x.revoked.is_none() || mode == Mode::AcceptsRevoked;
@@ -150,7 +161,7 @@ impl Fake {
                     .enumerate()
                     .any(|(j, y)| j != i && y.hash == new);
                 let standard = x.scope == Some(SessionScope::Standard);
-                if !in_time || !usable || (!standard && mode != Mode::IgnoresScope) {
+                if !in_time || !idle_ok || !usable || (!standard && mode != Mode::IgnoresScope) {
                     Some(expired())
                 } else if (taken && mode != Mode::SkipsDuplicateCheck)
                     || (new == old && mode != Mode::AcceptsSameHash)
@@ -277,6 +288,7 @@ impl SessionStore for Fake {
             expires: r.expires_at_ms(),
             revoked: None,
             scope: None,
+            clock: IdleClock::new(r.idle_timeout_ms(), r.last_active_at_ms()),
         });
         ready(Ok(()))
     }
@@ -320,7 +332,10 @@ impl SessionStore for Fake {
     ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
         let mut rows = self.rows.lock().unwrap();
         let out = find(&mut rows, id, now_ms)
-            .map(|x| x.active = x.active.max(now_ms))
+            .map(|x| {
+                x.active = x.active.max(now_ms);
+                x.clock.last_active_at_ms = x.active;
+            })
             .ok_or_else(expired);
         ready(out.map(|()| SessionTouchOutcome::Recorded))
     }
@@ -399,7 +414,7 @@ fn run(mode: Mode) -> TableRun {
 
 /// 不合格になったケースの位置（表の順）。
 fn failed_at(r: &TableRun) -> Vec<usize> {
-    assert_eq!(r.executed(), 5, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 6, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes()
         .iter()
         .enumerate()
@@ -410,8 +425,8 @@ fn failed_at(r: &TableRun) -> Vec<usize> {
 
 const EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::Correct, &[]),
-    (Mode::Noop, &[0, 1, 2, 3, 4]),
-    (Mode::OldStillValid, &[0, 1, 4]),
+    (Mode::Noop, &[0, 1, 2, 3, 4, 5]),
+    (Mode::OldStillValid, &[0, 1, 4, 5]),
     (Mode::RevokeAndCopy, &[0, 1, 2, 4]),
     (Mode::Recreate, &[0, 1, 2, 4]),
     (Mode::ChangesLineage, &[0, 1, 2, 4]),
@@ -427,7 +442,7 @@ const EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::AcceptsSameHash, &[3]),
     (Mode::IgnoresScope, &[2]),
     (Mode::RejectedRenewWrites, &[2, 3]),
-    (Mode::Unknown, &[0, 1, 2, 3, 4]),
+    (Mode::Unknown, &[0, 1, 2, 3, 4, 5]),
     (Mode::FillsAbsentAuthTime, &[4]),
 ];
 
@@ -455,4 +470,19 @@ fn failure_reasons_carry_no_values() {
         }
     }
     assert!(seen > 0, "no failure reason was checked");
+}
+
+/// 無操作の期限の条件（`SESS-19`）を壊すと、足したケースだけが落ちる。
+#[test]
+fn breaking_the_idle_condition_is_detected() {
+    let got: Vec<_> = IDLE_FAULTS
+        .into_iter()
+        .map(|fault| (fault, failed_at(&run(Mode::Idle(fault)))))
+        .collect();
+    let want = IDLE_FAULTS.map(|fault| match fault {
+        // 前からある表は、30 分より後の入れ替えで固定の長さを落とす。
+        Idle::Fixed => (fault, vec![2, 4, 5]),
+        _ => (fault, vec![5]),
+    });
+    assert_eq!(got, want);
 }
