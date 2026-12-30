@@ -1430,6 +1430,115 @@ fn audb70_a_low_number_before_the_check_is_judged_by_its_ledger() {
     }
 }
 
+/// 照らす前に見た適用済みの番号との差を、DB の ID だけが読めない形でも見る。
+fn id_missing(w: &World, unreadable: bool) {
+    if unreadable {
+        w.fail(Some((Op::Registered, StoreError::Unknown)));
+    } else {
+        w.state.lock().unwrap().registered = None;
+    }
+}
+
+fn id_back(w: &World) {
+    w.fail(None);
+    w.state.lock().unwrap().registered = Some(OURS);
+}
+
+/// 未登録か ID を読めない間は、適用済みの番号とも比べる。台帳が追い付いた後に照らしても、巻き戻りを忘れない。
+#[test]
+fn audb70_a_ledger_below_the_applied_number_while_unchecked_is_not_missed() {
+    for unreadable in [false, true] {
+        for behind in [Some(3), None] {
+            let w = World::new(behind, Some(5));
+            w.state.lock().unwrap().confirmed = behind;
+            id_missing(&w, unreadable);
+            let mut c = LedgerComparator::new();
+            assert!(!c.run(&w).permits_issuance(), "{behind:?}");
+            w.set(Some(6), Some(6));
+            id_back(&w);
+            assert_eq!(reason(c.run(&w)), Some(LedgerBehind), "{behind:?}");
+        }
+        // 適用済みは台帳より先に読むので、間に追記と適用が進んでも固定しない。
+        let w = World::new(Some(5), Some(5));
+        w.state.lock().unwrap().after_last = Some((6, 6));
+        id_missing(&w, unreadable);
+        let mut c = LedgerComparator::new();
+        assert!(!c.run(&w).permits_issuance());
+        id_back(&w);
+        assert_eq!(c.run(&w), LedgerVerdict::Matched(seq(6)), "{unreadable}");
+    }
+}
+
+/// 照らせない間でも、適用済みの番号の巻き戻りは固定する。
+#[test]
+fn audb70_an_applied_number_going_back_while_unchecked_latches() {
+    for unreadable in [false, true] {
+        let w = World::new(Some(10), Some(10));
+        w.state.lock().unwrap().confirmed = Some(5);
+        let mut c = LedgerComparator::new();
+        assert!(c.run(&w).permits_issuance());
+        w.state.lock().unwrap().confirmed = Some(10);
+        id_missing(&w, unreadable);
+        assert!(!c.run(&w).permits_issuance());
+        w.set(Some(10), Some(10));
+        w.state.lock().unwrap().applied = Some(7);
+        w.state.lock().unwrap().confirmed = Some(10);
+        assert_eq!(reason(c.run(&w)), Some(DbBehind), "{unreadable}");
+        w.set(Some(10), Some(10));
+        id_back(&w);
+        assert_eq!(reason(c.run(&w)), Some(DbBehind), "{unreadable}");
+    }
+}
+
+/// 照らせない間に猶予を超えた差は、照らす前にそろっても忘れない（`ORST-13`）。
+#[test]
+fn audb70_a_gap_expiring_while_unchecked_is_not_forgotten() {
+    for unreadable in [false, true] {
+        for matched_before in [false, true] {
+            let w = World::new(Some(10), Some(10));
+            let mut c = LedgerComparator::new();
+            if matched_before {
+                assert!(c.run(&w).permits_issuance());
+            }
+            id_missing(&w, unreadable);
+            w.set(Some(11), Some(10));
+            assert!(!c.run(&w).permits_issuance());
+            w.at(GRACE_MS + 1);
+            assert!(!c.run(&w).permits_issuance());
+            w.set(Some(11), Some(11));
+            id_back(&w);
+            let got = reason(c.run(&w));
+            assert_eq!(got, Some(LedgerAhead), "{unreadable} {matched_before}");
+        }
+        // 猶予を超える前にそろった差は固定しない。
+        let w = World::new(Some(11), Some(10));
+        id_missing(&w, unreadable);
+        let mut c = LedgerComparator::new();
+        assert!(!c.run(&w).permits_issuance());
+        w.set(Some(11), Some(11));
+        w.at(GRACE_MS + 1);
+        assert!(!c.run(&w).permits_issuance());
+        id_back(&w);
+        assert_eq!(c.run(&w), LedgerVerdict::Matched(seq(11)), "{unreadable}");
+    }
+}
+
+/// 確かめる操作が未登録と返した比較でも、その場で台帳を読み直して巻き戻りを残す。
+#[test]
+fn audb70_a_rollback_behind_an_unregistered_confirmation_is_not_missed() {
+    let w = World::new(Some(11), Some(10));
+    {
+        let mut s = w.state.lock().unwrap();
+        s.in_advance_id = Some(None);
+        s.during = Some((Op::Advance, 0, Some(9)));
+    }
+    let mut c = LedgerComparator::new();
+    assert!(!c.run(&w).permits_issuance());
+    w.set(Some(11), Some(11));
+    w.state.lock().unwrap().registered = Some(OURS);
+    assert_eq!(reason(c.run(&w)), Some(LedgerBehind));
+}
+
 /// 照らす前に台帳が入れ替わって戻っても、同じ台帳で見た番号と巻き戻りを忘れない。
 #[test]
 fn audb70_swapping_ledgers_before_the_check_does_not_forget_a_rollback() {
