@@ -436,7 +436,7 @@ pub trait SessionStore: Send + Sync {
     /// - 戻り値: 未失効で `now_ms < expires_at` かつ `now_ms < last_active_at + idle_timeout`（行の値。`SESS-19`）の
     ///   行に一致したときだけ `Some`。未知の値・失効済み・期限切れ（どちらの期限もちょうどを含む）は区別せず `None`
     ///   （THRT-25・SESS-21・AUDB-21）。本人を引けない行も `None`（fail-closed。本人の扱いは仮置き）。
-    ///   和を表せないときは `None` か保存先の誤りで、`Some` にしない（PostgreSQL の参照実装は、`bigint` で表せない行を `None` にする）。
+    ///   和を `i64` のミリ秒で表せないときは `None` か保存先の誤りで、`Some` にしない（PostgreSQL の参照実装は、`bigint` で表せない行を `None` にする）。
     ///   今の設定は参照しない（`SESS-24`）。
     /// - 時刻: 引数の `now_ms` だけで判定し、DB・プロセスの時計を読まない（AUDB-16）。
     /// - 1 回: セッションと本人は 1 つの操作（1 文）で引き、行を読んでから本人を読む 2 往復に割らない（AUDB-2・AUDB-59）。
@@ -468,7 +468,7 @@ pub trait SessionStore: Send + Sync {
     /// 3. それ以外は `last_active_at = now_ms` だけを書いて [`SessionTouchOutcome::Recorded`]。
     ///
     /// - 不変: 絶対期限・作成時刻・`auth_time` は変えない（`SESS-18`）。
-    /// - 時刻: 引数の `now_ms` だけで判定し、DB・プロセスの時計を読まない（`AUDB-16`）。和を表せなければ成功にしない。
+    /// - 時刻: 引数の `now_ms` だけで判定し、DB・プロセスの時計を読まない（`AUDB-16`）。和を `i64` のミリ秒で表せなければ成功にしない。
     /// - 拒否: 未知の ID・失効済み・絶対期限切れ・無操作の期限切れは区別せず同じ
     ///   [`StoreError::Rejected`]（[`Rejection::Expired`](super::Rejection::Expired)）で、どの行も変えない
     ///   （`SESS-21`・`THRT-25`・`D-2026-12-28-1`）。再試行しない（`AUDB-30`）。成否不明は `Unknown`（`AUDB-28`）。

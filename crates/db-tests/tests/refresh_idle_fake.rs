@@ -99,6 +99,11 @@ enum Mode {
     /// 回転がセッションの失効を見ない。
     RotateIgnoresRevocation,
     ReuseTouchesPrincipalSessions,
+    /// 交換で始めた系列だけ、期限の長さを 30 分に固定する。
+    ExchangedFixedThirtyMinutes,
+    /// 交換で始めた系列だけ、期限切れを再利用の判定より先に見る。
+    ExchangedIdleBeforeReuse,
+    /// 正しい実装で、より厳しい: 再利用で、持ち主のセッションの系列を全部失効させる。
     ReuseRevokesSiblingLineages,
     InterruptedTouchesPrincipalSessions,
     AgentRejectTouchesPrincipalSessions,
@@ -395,8 +400,19 @@ impl Fake {
         if mode == Mode::Contended && st.contended(0, key, session) {
             return Err(StoreError::Retryable);
         }
-        let idle_fresh = session.is_some_and(|i| idle_ok(mode, &st.sessions[i], now));
-        if mode == Mode::IdleBeforeReuse && session.is_some() && !idle_fresh {
+        let idle_fresh = session.is_some_and(|i| {
+            let s = &st.sessions[i];
+            if mode == Mode::ExchangedFixedThirtyMinutes && exchanged {
+                s.active
+                    .checked_add(30 * 60_000)
+                    .is_some_and(|end| now < end)
+            } else {
+                idle_ok(mode, s, now)
+            }
+        });
+        let idle_first = mode == Mode::IdleBeforeReuse
+            || (mode == Mode::ExchangedIdleBeforeReuse && exchanged && consumed);
+        if idle_first && session.is_some() && !idle_fresh {
             return Err(uniform());
         }
         if consumed {
@@ -1012,13 +1028,21 @@ const EXCHANGE_FAILS: &[Mode] = &[
     Mode::DropsHandle,
     Mode::ExchangedNoIdle,
     Mode::ExchangedNeverTouches,
+    Mode::FixedThirtyMinutes,
+    Mode::IdleBeforeReuse,
+    Mode::ExchangedFixedThirtyMinutes,
+    Mode::ExchangedIdleBeforeReuse,
     Mode::RejectShortensIdle,
 ];
 
 #[test]
 fn correct_stores_pass_the_earlier_and_idle_tables() {
     // `Contended` は、同時の操作に `Retryable` を返す正しい保存先（`AUDB-29`・`AUDB-30`）。
-    for mode in [Mode::Correct, Mode::Contended] {
+    for mode in [
+        Mode::Correct,
+        Mode::Contended,
+        Mode::ReuseRevokesSiblingLineages,
+    ] {
         for r in earlier_tables(mode) {
             assert!(r.executed() > 0);
             assert_eq!(failed(&r), Vec::<(&str, &str)>::new(), "{mode:?}");
@@ -1034,7 +1058,7 @@ fn correct_stores_pass_the_earlier_and_idle_tables() {
 
 #[test]
 fn broken_stores_pass_the_earlier_tables_and_fail_exactly_the_targeted_cases() {
-    let table: [(Mode, &[&str]); 50] = [
+    let table: [(Mode, &[&str]); 51] = [
         (
             Mode::NoIdleCondition,
             &[BOUNDARY, STAYS_DEAD, REJECTS, UNREPRESENTABLE, REUSE],
@@ -1103,7 +1127,8 @@ fn broken_stores_pass_the_earlier_tables_and_fail_exactly_the_targeted_cases() {
         (Mode::SaturatingTouchInterval, &[UNREPRESENTABLE]),
         (Mode::RotateIgnoresRevocation, &[REJECTS, CONCURRENT]),
         (Mode::ReuseTouchesPrincipalSessions, &[REUSE]),
-        (Mode::ReuseRevokesSiblingLineages, &[REUSE]),
+        (Mode::ExchangedFixedThirtyMinutes, &[]),
+        (Mode::ExchangedIdleBeforeReuse, &[]),
         (Mode::InterruptedTouchesPrincipalSessions, &[FAILURE]),
         (Mode::AgentRejectTouchesPrincipalSessions, &[AGENT]),
         (Mode::AgentReuseTouchesPrincipalSessions, &[AGENT]),

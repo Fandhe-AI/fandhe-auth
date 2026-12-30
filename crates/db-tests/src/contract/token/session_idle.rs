@@ -237,8 +237,12 @@ async fn place_shaped<S: SessionStore + SessionValueHashSource + SessionOwnedRef
 async fn place_exchanged<S: SessionStore + SessionValueHashSource + AuthCodeStore>(
     store: &S,
     role: u8,
+    idle: Duration,
 ) -> Result<(Owned, AuthCodeClientId), String> {
-    let shape = Shape::of(TAG_ACTIVITY, role, DAY_EXPIRES);
+    let shape = Shape {
+        idle,
+        ..Shape::of(TAG_ACTIVITY, role, DAY_EXPIRES)
+    };
     let (p, id) = place_session(store, TAG_ACTIVITY, role, shape).await?;
     let mut grant_id = vec![TAG_ACTIVITY, role];
     grant_id.resize(32, TAG_ACTIVITY);
@@ -807,11 +811,8 @@ where
         if view(store, principal, &sessions, &lineages, "colliding value").await? != want {
             return Err("colliding value: rejection changed something".to_owned());
         }
-        for (owned, stage) in [
-            (&main, "main"),
-            (&unscoped, "unscoped"),
-            (&recovery, "recovery"),
-        ] {
+        // 復旧の行は、準備の口が期限の長さを決めうるので見ない。
+        for (owned, stage) in [(&main, "main"), (&unscoped, "unscoped")] {
             let deadline = owned.row.last_active_at_ms() + 30 * MINUTE_MS;
             expect_deadline(store, owned, deadline, stage).await?;
         }
@@ -879,7 +880,8 @@ where
 }
 
 /// 発行先の消費済みの提示は無操作の期限が切れていても再利用として扱い、発行先でない提示は何も変えない。
-/// 未消費の提示は一様の拒否。どれも時刻を進めず、再利用で変わるのはその系列の失効だけ。
+/// 未消費の提示は一様の拒否。どれも時刻を進めず、再利用は別のセッションの行と系列を変えない。
+/// 同じセッションの別の系列を再利用が失効させるかは、契約の文が決めていないので見ない。
 fn reuse_under_idle_expiry<S>(store: &S) -> CaseFuture<'_>
 where
     S: TokenStore
@@ -899,7 +901,7 @@ where
             (3, used + 1, "while valid"),
         ] {
             let owned = place(store, TAG_REUSE, role, DAY_EXPIRES).await?;
-            // 同じ本人の別のセッションと、持ち主のセッションの別の系列。
+            // 同じ本人の別のセッションと、持ち主のセッションの別の系列（後者は拒否でだけ見る）。
             let sibling_shape = Shape {
                 principal: owned.principal,
                 created: CREATED + 1,
@@ -914,8 +916,8 @@ where
             let (r1, r2) = (next(TAG_REUSE, role, 1), next(TAG_REUSE, role, 2));
             expect_rotated(store, &owned.first, &r1, used, stage).await?;
             let sessions = [&owned, &sibling];
-            let rest = [(&second, REFRESH_EXP), (&sibling.first, REFRESH_EXP)];
-            let lineages = [(&r1, REFRESH_EXP), rest[0], rest[1]];
+            let rest = [(&sibling.first, REFRESH_EXP)];
+            let lineages = [(&r1, REFRESH_EXP), (&second, REFRESH_EXP), rest[0]];
             let principal = owned.principal;
             let want = view(store, principal, &sessions, &lineages, stage).await?;
             let want_rest = view(store, principal, &sessions, &rest, stage).await?;
@@ -1232,7 +1234,7 @@ where
         let base = baseline(store, TAG_ACTIVITY, 11).await?;
         let idle = 30 * MINUTE_MS;
 
-        let (early, client) = place_exchanged(store, 0x50).await?;
+        let (early, client) = place_exchanged(store, 0x50, IDLE).await?;
         let (r1, r2) = (next(TAG_ACTIVITY, 0x50, 1), next(TAG_ACTIVITY, 0x50, 2));
         let at = early.row.last_active_at_ms() + idle - 1;
         if rotate_as(store, &client, &early.first, &r1, REFRESH_EXP, at)?.await
@@ -1254,7 +1256,7 @@ where
         }
         expect_deadline(store, &early, deadline, "exchanged, after rotation").await?;
 
-        let (late, client) = place_exchanged(store, 0x51).await?;
+        let (late, client) = place_exchanged(store, 0x51, IDLE).await?;
         let r1 = next(TAG_ACTIVITY, 0x51, 1);
         let deadline = late.row.last_active_at_ms() + idle;
         let lineages = [(&late.first, REFRESH_EXP)];
@@ -1265,6 +1267,26 @@ where
         if view(store, late.principal, &[&late], &lineages, "rejected").await? != want {
             return Err("exchanged, at deadline: rejection changed something".to_owned());
         }
-        expect_deadline(store, &late, deadline, "exchanged, at deadline").await
+        expect_deadline(store, &late, deadline, "exchanged, at deadline").await?;
+
+        // 行の長さが 30 分でない系列。期限が切れた後の消費済みの値の再提示は再利用のまま。
+        let (short, client) = place_exchanged(store, 0x52, Duration::from_secs(20 * 60)).await?;
+        let (r1, r2) = (next(TAG_ACTIVITY, 0x52, 1), next(TAG_ACTIVITY, 0x52, 2));
+        let at = short.row.last_active_at_ms() + 20 * MINUTE_MS - 1;
+        if rotate_as(store, &client, &short.first, &r1, REFRESH_EXP, at)?.await
+            != Ok(RefreshRotationOutcome::Rotated)
+        {
+            return Err("exchanged 20 minutes: not Rotated".to_owned());
+        }
+        let deadline = at + 20 * MINUTE_MS;
+        if rotate_as(store, &client, &r1, &r2, REFRESH_EXP, deadline)?.await != Err(base) {
+            return Err("exchanged 20 minutes, at deadline: not the uniform rejection".to_owned());
+        }
+        if rotate_as(store, &client, &short.first, &r2, REFRESH_EXP, deadline)?.await
+            != Ok(RefreshRotationOutcome::ReuseDetected)
+        {
+            return Err("exchanged 20 minutes, after deadline: reuse was not detected".to_owned());
+        }
+        Ok(())
     })
 }
