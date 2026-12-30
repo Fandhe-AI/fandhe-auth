@@ -10,12 +10,12 @@ use std::future::Future;
 
 use fandhe_auth_secret::SecretString;
 
-use super::pending_store::{
-    ConsumeOutcome, PeekOutcome, PendingAuthorizationStore, PendingKey, PendingSealPort,
-};
 use super::request_values::{CodeVerifier, Sha256Port, at_hash};
 use super::state_cookie::{StateCookieName, StateSetCookieValue};
 use super::{AuthorizationSettings, CallbackGuard, PendingAuthorization, PendingStorage};
+use crate::pending_port::{
+    PendingConsume, PendingPeek, PendingSealPort, PendingStartKey, PendingStartStore,
+};
 use crate::thin_verifier::id_token::VerificationClock;
 use crate::thin_verifier::{AcceptedClaims, ClaimValue, ExpectedIssuer, PresentedToken, Rejection};
 
@@ -300,7 +300,7 @@ impl CallbackGuard {
 /// - 交換と ID トークンの検証は、期限内の消費に成功するまで呼ばない。
 /// - 消費の後の失敗でも値は戻さない（開始からやり直す）。
 pub(crate) async fn complete_callback<
-    S: PendingAuthorizationStore,
+    S: PendingStartStore,
     C: PendingSealPort,
     E: CodeExchangePort,
     V: IdTokenVerifyPort,
@@ -317,14 +317,14 @@ pub(crate) async fn complete_callback<
     let Some(presented) = params.state.as_ref() else {
         return CallbackOutcome::refused(R::StateMismatch, None);
     };
-    let key = PendingKey::derive(presented, sha256);
+    let key = PendingStartKey::derive(presented, sha256);
     let context = settings.pending_context(&key);
     let peeked = match storage.store.peek(&key).await {
-        Ok(PeekOutcome::Pending(sealed)) => sealed,
-        Ok(PeekOutcome::Consumed) => {
+        Ok(PendingPeek::Pending(sealed)) => sealed,
+        Ok(PendingPeek::Consumed) => {
             return CallbackOutcome::refused(R::StateAlreadyUsed, None);
         }
-        Ok(PeekOutcome::NotFound) => return CallbackOutcome::refused(R::StateNotFound, None),
+        Ok(PendingPeek::NotFound) => return CallbackOutcome::refused(R::StateNotFound, None),
         Err(_) => return CallbackOutcome::refused(R::StateStoreUnavailable, None),
     };
     let Some(guard) = PendingAuthorization::open(storage.cipher, &context, &peeked, settings)
@@ -353,7 +353,7 @@ pub(crate) async fn complete_callback<
         return CallbackOutcome::refused(rejected, Some(clear));
     }
     match consumed {
-        Ok(ConsumeOutcome::Consumed(sealed)) => {
+        Ok(PendingConsume::Consumed(sealed)) => {
             match PendingAuthorization::open(storage.cipher, &context, &sealed, settings) {
                 Some(pending) => {
                     pending
@@ -363,11 +363,11 @@ pub(crate) async fn complete_callback<
                 None => CallbackOutcome::refused(R::StateValueRejected, Some(clear)),
             }
         }
-        Ok(ConsumeOutcome::Expired) => CallbackOutcome::refused(R::RequestExpired, Some(clear)),
-        Ok(ConsumeOutcome::AlreadyConsumed) => {
+        Ok(PendingConsume::Expired) => CallbackOutcome::refused(R::RequestExpired, Some(clear)),
+        Ok(PendingConsume::AlreadyConsumed) => {
             CallbackOutcome::refused(R::StateAlreadyUsed, Some(clear))
         }
-        Ok(ConsumeOutcome::NotFound) => CallbackOutcome::refused(R::StateNotFound, Some(clear)),
+        Ok(PendingConsume::NotFound) => CallbackOutcome::refused(R::StateNotFound, Some(clear)),
         Err(_) => CallbackOutcome::refused(R::StateStoreUnavailable, Some(clear)),
     }
 }

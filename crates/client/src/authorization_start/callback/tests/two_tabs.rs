@@ -6,11 +6,11 @@ use std::collections::HashMap;
 use std::sync::Barrier;
 use std::thread;
 
-use super::super::super::pending_store::PendingAuthorizationStore;
 use super::super::super::pending_store::tests::MemoryPendingStore;
 use super::super::super::state_cookie::{MAX_CLEARED_STATE_COOKIES, MAX_STATE_COOKIES};
 use super::state_reuse::{Gated, storage};
 use super::*;
+use crate::pending_port::PendingStartStore;
 
 const ATTEMPTS: usize = 100;
 
@@ -65,7 +65,7 @@ struct Tab {
 
 impl Tab {
     /// 開始する。Cookie は届く順を呼び出し側が決められるように返す。
-    fn begin<S: PendingAuthorizationStore>(
+    fn begin<S: PendingStartStore>(
         starter: &AuthorizationStarter,
         store: &S,
         random: &CountingRandom,
@@ -77,7 +77,7 @@ impl Tab {
     }
 
     /// 要求の `Cookie` ヘッダを渡して開始し、応答の `Set-Cookie` の値の列を返す。
-    fn begin_with<S: PendingAuthorizationStore>(
+    fn begin_with<S: PendingStartStore>(
         starter: &AuthorizationStarter,
         store: &S,
         random: &CountingRandom,
@@ -117,7 +117,7 @@ impl Tab {
         )
     }
 
-    fn call<S: PendingAuthorizationStore>(
+    fn call<S: PendingStartStore>(
         &self,
         store: &S,
         params: CallbackParams,

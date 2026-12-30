@@ -1104,12 +1104,12 @@ const EXTERNAL: [(&str, bool, &str); 62] = [
     (
         "PendingSealPort",
         false,
-        "crate の中だけの port の trait。平文と暗号文は引数で受ける口で、値を欄に持たない。公開した後は組込み先が実装を持つ",
+        "公開の port の trait。平文と暗号文は引数で受ける口で、値を欄に持たない。実装は組込み先が持つ",
     ),
     (
-        "PendingAuthorizationStore",
+        "PendingStartStore",
         false,
-        "crate の中だけの port の trait。データを運ばず、公開した後は組込み先が実装を持つ",
+        "公開の port の trait。データを運ばず、実装は組込み先が持つ",
     ),
     (
         "FlowCipherPort",
