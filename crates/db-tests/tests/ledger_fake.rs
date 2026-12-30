@@ -5,14 +5,15 @@
 mod ledger_store;
 
 use fandhe_auth_core::db_contract::{
-    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerRecord, LedgerSeq, LedgerSeqMatch,
-    LedgerWriterId, NewLedgerEntry, StoreError, TombstoneLedger,
+    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerHead, LedgerPage, LedgerRecord,
+    LedgerSeq, LedgerSeqMatch, LedgerWriterId, NewLedgerEntry, StoreError, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
 use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
+use fandhe_auth_db_tests::contract::tombstone_ledger::distinct::DistinctLedgers;
 use fandhe_auth_db_tests::suite::{self, LedgerCandidateReport, Report};
 use ledger_store::invitations::{Broken, WithInvitations};
-use ledger_store::{Fake, Mode, State, YieldOnce, change_of};
+use ledger_store::{Fake, Identity, Mode, State, YieldOnce, change_of};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -57,6 +58,23 @@ fn correct_forms_pass_both_entries() {
         ledger_report(mode).assert_clean();
         application_report(mode).assert_clean();
     }
+}
+
+#[test]
+fn distinct_ledger_ids_fail_only_ledgers_sharing_one_id() {
+    let report = |mode| {
+        block_on(suite::distinct_ledgers_report("fake", || DistinctLedgers {
+            first: Fake::new(mode),
+            second: Fake::new(mode),
+        }))
+    };
+    for mode in [Mode::Correct, Mode::Gaps] {
+        report(mode).assert_clean();
+    }
+    assert_eq!(
+        failed_ids(&report(Mode::SharedId)),
+        ["AUDB-68/distinct-ledger-ids"]
+    );
 }
 
 #[test]
@@ -125,7 +143,7 @@ fn audb70_mark_is_stored_and_read_back() {
         1,
         Some(LedgerWriterId::new([1; 16])),
     );
-    assert_eq!(read, vec![want]);
+    assert_eq!(read.records(), [want]);
 }
 
 // 組が印の適用を適用側へ渡し、適用済みの番号が適用側で進むことを確かめる。
@@ -159,6 +177,9 @@ fn broken_appends_fail_the_aimed_case() {
         (Mode::LostAppend, "AUDB-68/append-read-back"),
         (Mode::StaleLastSeq, "AUDB-68/append-read-back"),
         (Mode::CounterLastSeq, "AUDB-68/append-read-back"),
+        (Mode::IdPerRead, "AUDB-68/append-read-back"),
+        (Mode::PageOtherId, "AUDB-68/append-read-back"),
+        (Mode::IdChangesAfterAppend, "AUDB-68/append-read-back"),
         // 拒否そのものは core の型が行うので、陽性対照の追記を捨てる形だけを確かめる。
         (Mode::LostAppend, "AUDB-68/automatic-actor-refused"),
         (Mode::MarkReusesSeq, "AUDB-70/mark-seq-increases"),
@@ -389,7 +410,7 @@ fn audb68_read_then_write_races_fail_only_the_concurrent_case() {
 
 /// [`Fake`] と別の型の台帳の候補。番号を鍵にして持ち、101 から 2 つ飛びで採る（欠番は許す）。
 #[derive(Default)]
-struct KeyedLedger(Mutex<BTreeMap<i64, LedgerRecord>>);
+struct KeyedLedger(Mutex<BTreeMap<i64, LedgerRecord>>, Identity);
 
 impl TombstoneLedger for KeyedLedger {
     async fn append_ledger_entry(&self, entry: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
@@ -405,26 +426,28 @@ impl TombstoneLedger for KeyedLedger {
         Ok(number)
     }
 
-    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+    async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
         YieldOnce(false).await;
         let records = self.0.lock().expect("lock");
-        Ok(records.values().next_back().map(LedgerRecord::seq))
+        let last = records.values().next_back().map(LedgerRecord::seq);
+        Ok(LedgerHead::new(self.1.0, last))
     }
 
     async fn read_ledger_records_after(
         &self,
         after: Option<LedgerSeq>,
         limit: NonZeroU32,
-    ) -> Result<Vec<LedgerRecord>, StoreError> {
+    ) -> Result<LedgerPage, StoreError> {
         YieldOnce(false).await;
         let limit = usize::try_from(limit.get()).map_err(|_| StoreError::Unknown)?;
         let records = self.0.lock().expect("lock");
-        Ok(records
+        let page = records
             .values()
             .filter(|r| Some(r.seq()) > after)
             .take(limit)
             .cloned()
-            .collect())
+            .collect();
+        Ok(LedgerPage::new(self.1.0, page))
     }
 }
 

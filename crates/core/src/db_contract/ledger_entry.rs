@@ -66,6 +66,33 @@ impl LedgerWriterId {
     }
 }
 
+/// 台帳の ID（16 バイトの乱数。名前は仮称で Claude の案）。台帳を作るときに 1 回だけ作り、台帳に保存して変えない。
+///
+/// - 乱数は作る側（組込み先）が出す（HOST-1）。本体は作らない。
+/// - 今は台帳を読んで作る値が持つだけで、**DB はまだ照らさないので、別の台帳を防ぐものは増えない**（#8234）。
+/// - 同じ台帳の写し・複製は同じ ID になる。
+/// - `Debug` は値を出さない。
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LedgerId([u8; 16]);
+
+impl LedgerId {
+    /// バイト列から作る（台帳を作る側と、台帳を読む実装が使う）。
+    pub const fn new(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    /// 元のバイト列（保存する側が使う）。
+    pub fn to_bytes(self) -> [u8; 16] {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for LedgerId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LedgerId(..)")
+    }
+}
+
 /// 台帳の記録の対象の ID。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]

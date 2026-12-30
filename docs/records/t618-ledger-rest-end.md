@@ -53,3 +53,44 @@ PostgreSQL の参照実装の 7 対象（`ledger_application_pg`・`ledger_backe
 - 残り全部をメモリに持つことは変わらない。
 - 台帳の実装が途中の記録を落とす形は、今までどおり分からない。
 - 別の台帳を照らす仕組みは無い（2・3 段目。#8234）。
+
+## 追記: 2a 台帳の側の ID（#8234 の 2 段目の前半）
+
+**この段だけでは防ぐものは増えない。適用の DB は台帳の ID を登録も照合もしないので、別の台帳の並び・欠番の証拠・番号の比較は今までどおり受け付けられる。** 照らすのは 2b（DB への登録・照合・比較の理由）と 3 段目（記録を添えた操作と印の適用）。
+
+利用者の決定は `D-2026-12-30-1` の (3)(g) と、`D-2026-12-30-6` の (3)(f)（2026-12-30 の答え 157）。下の型と関数の名前・読み直し・ID の照らし方の細部は Claude の案で、人の確認待ち。
+
+### したこと
+
+- `LedgerId`（16 バイト。`Debug` は値を出さない）・`LedgerHead`・`LedgerPage` を足した。
+- `TombstoneLedger` の `last_ledger_seq` を `ledger_head` に替え、`read_ledger_records_after` は `LedgerPage` を返す。
+- 台帳の実装の義務（説明の文）: ID と番号、ID と記録を、同じ保存先の 1 回の読みで返す。控えを返さない。ID は台帳を作るときに 1 回だけ作り、変えない。ID の無い台帳は `Err`。
+- `LedgerReapplyBatch`・`LedgerGaps` が、読んだ台帳の ID を非公開の欄に持ち、読み取り口だけを出す。ページと最後の番号の読みで ID が違えば `InconsistentRead`。
+- `rest_from_ledger` は、後ろの記録が見えたときだけ最後の番号を 1 回読み直し、ID が違うか見えた番号より小さければ `InconsistentRead`。終わりの番号は初めに読んだまま。
+- `ledger_compare` は番号だけを使い、ID は照らさない。
+- PostgreSQL の参照実装は `tombstone_ledger_identity` の表（1 行）に、適用のときの乱数の ID を入れる。適用し直しても変えない。
+
+### 契約テストと、壊した形の前後
+
+`AUDB-68/append-read-back` が追記の前後の ID を、共通の読みがページと先頭の ID の一致を見る。別々の台帳の ID は、台帳を 2 つ渡す `suite::distinct_ledgers`（`AUDB-68/distinct-ledger-ids`）で見る。1 つの台帳を返す factory では確かめられないので入口を分けた（Claude の案）。実装する側が `distinct_ledgers` を呼ばなければ、どの台帳も同じ ID の形は見つからない。
+
+「前」は ID の確かめを `if false` にして外した状態、「後」は戻した状態。「前」「後」とも、偽の台帳の各形の不合格のケースを一時の試験（`tmp_id_forms`。確かめの後で消した）で表示した。
+
+`cargo test --locked -p fandhe-auth-db-tests --test ledger_fake tmp_id -- --nocapture`
+
+| 壊した形 | 前の不合格（台帳 5 件・別々の台帳 1 件） | 後の不合格 |
+|---|---|---|
+| 読むたびに違う ID | 0・0 | 5・0 |
+| ページと最後の番号の読みで違う ID | 0・0 | 5・0 |
+| 追記の後で ID が変わる | 0・0 | 1・0 |
+| どの台帳も同じ ID | 0・0 | 0・1 |
+
+正しい形と番号が飛ぶ形は `distinct_ledger_ids_fail_only_ledgers_sharing_one_id` で合格する。
+
+core の型は `cargo test --locked -p fandhe-auth-core --lib db_contract::tombstone_ledger::tests` で、ページの ID の確かめと読み直しを外すと 17 件中 3 件が不合格（`batch_rest_ends_at_the_first_read_last_seq`・`batch_rest_refuses_a_page_of_another_ledger`・`batch_rest_rereads_the_head_only_when_later_records_are_seen`）、戻すと 17 件が合格。
+
+### 限界と残り（2a）
+
+- DB は ID を照らさない（上の太字）。
+- ID の行を消して参照実装の適用をやり直すと、別の ID になる。2b の照合が入れば、その台帳は拒まれる側になる。
+- 台帳の保存先を ID ごと写した複製は、ID では分けられない。

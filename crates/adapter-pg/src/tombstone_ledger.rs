@@ -14,11 +14,12 @@ use std::fmt;
 use std::num::NonZeroU32;
 
 use fandhe_auth_core::db_contract::{
-    CredentialId, LedgerActor, LedgerChange, LedgerEntryKind, LedgerOperatorId, LedgerRecord,
-    LedgerSeq, LedgerTarget, LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError,
-    TombstoneLedger,
+    CredentialId, LedgerActor, LedgerChange, LedgerEntryKind, LedgerHead, LedgerId,
+    LedgerOperatorId, LedgerPage, LedgerRecord, LedgerSeq, LedgerTarget, LedgerWriterId,
+    NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
+use ring::rand::{SecureRandom, SystemRandom};
 use sqlx::PgPool;
 
 /// 採番の行（1 行だけ）。初期値の投入は適用し直しても番号を戻さない。
@@ -45,6 +46,15 @@ pub(crate) const RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.tombs
     CONSTRAINT tombstone_ledger_records_mark_check \
     CHECK ((kind = 'mark') = (target_kind = 'none')))";
 
+/// 台帳の ID の 1 行（#8234。名前は仮称）。台帳を作るときに 1 回だけ入れ、書き換えない。
+pub(crate) const IDENTITY_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.tombstone_ledger_identity (\
+    identity_row smallint PRIMARY KEY CHECK (identity_row = 1), \
+    id bytea NOT NULL CHECK (octet_length(id) = 16))";
+
+/// 適用し直しても、入っている ID を変えない。
+const INSERT_IDENTITY: &str = "INSERT INTO public.tombstone_ledger_identity (identity_row, id) \
+    VALUES (1, $1) ON CONFLICT (identity_row) DO NOTHING";
+
 /// 採番と追記の 1 文を持つ専用の関数。定義した主体の権限で動くので、呼ぶ側は表を直接書けなくてよい。
 /// 採番の行のロックは commit まで続くため、commit の順と番号の順がそろう。
 /// 作成と `PUBLIC` からの取り消しは同じ定数で流し、実行できる隙間を作らない（AUDB-80）。
@@ -64,30 +74,49 @@ pub(crate) const APPEND_SCHEMA: &str = "CREATE OR REPLACE FUNCTION public.append
 
 const APPEND: &str = "SELECT public.append_tombstone_ledger($1, $2, $3, $4, $5, $6, $7)";
 
-const LAST_SEQ: &str = "SELECT max(seq) FROM public.tombstone_ledger_records";
+/// ID と最後の番号を 1 文で読む。ID の行が無ければ行が返らない。
+const HEAD: &str = "SELECT i.id, (SELECT max(seq) FROM public.tombstone_ledger_records) \
+    FROM public.tombstone_ledger_identity i WHERE i.identity_row = 1";
 
-const READ_AFTER: &str = "SELECT seq, kind, target_kind, target_id, actor_kind, actor_id, at_ms, writer \
-    FROM public.tombstone_ledger_records WHERE seq > $1 ORDER BY seq LIMIT $2";
+/// ID と記録を 1 文で読む。記録が無くても ID の 1 行（記録の列は NULL）が返る。
+const READ_AFTER: &str = "SELECT i.id, r.seq, r.kind, r.target_kind, r.target_id, r.actor_kind, \
+    r.actor_id, r.at_ms, r.writer FROM public.tombstone_ledger_identity i LEFT JOIN (\
+    SELECT seq, kind, target_kind, target_id, actor_kind, actor_id, at_ms, writer \
+    FROM public.tombstone_ledger_records WHERE seq > $1 ORDER BY seq LIMIT $2) r ON true \
+    WHERE i.identity_row = 1 ORDER BY r.seq";
 
 /// 表と専用の関数を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_tombstone_ledger_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     // 複数の文を持つ定数があるので `raw_sql` で流す。
     sqlx::raw_sql(COUNTER_SCHEMA).execute(pool).await?;
     sqlx::raw_sql(RECORDS_SCHEMA).execute(pool).await?;
-    sqlx::raw_sql(APPEND_SCHEMA).execute(pool).await.map(|_| ())
+    sqlx::raw_sql(APPEND_SCHEMA).execute(pool).await?;
+    sqlx::raw_sql(IDENTITY_SCHEMA).execute(pool).await?;
+    let mut id = [0; 16];
+    SystemRandom::new()
+        .fill(&mut id)
+        .map_err(|_| sqlx::Error::Protocol("random source failed".to_owned()))?;
+    let insert = sqlx::query(INSERT_IDENTITY).bind(id.to_vec());
+    insert.execute(pool).await.map(|_| ())
 }
 
-/// `READ_AFTER` の列の順の組。
+/// `READ_AFTER` の列の順の組。先頭が台帳の ID で、記録の列は記録が無ければ全部 NULL。
 type Columns = (
-    i64,
-    String,
-    String,
+    Vec<u8>,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
     Option<Vec<u8>>,
     Option<String>,
     Option<Vec<u8>>,
-    i64,
+    Option<i64>,
     Option<Vec<u8>>,
 );
+
+fn ledger_id(bytes: Vec<u8>) -> Result<LedgerId, StoreError> {
+    let bytes = <[u8; 16]>::try_from(bytes).map_err(|_| StoreError::Unknown)?;
+    Ok(LedgerId::new(bytes))
+}
 
 /// 1 行分の値。
 struct Row {
@@ -101,18 +130,23 @@ struct Row {
     writer: Option<Vec<u8>>,
 }
 
-impl From<Columns> for Row {
-    fn from(c: Columns) -> Self {
-        let (seq, kind, target_kind, target_id, actor_kind, actor_id, at_ms, writer) = c;
-        Self {
-            seq,
-            kind,
-            target_kind,
-            target_id,
-            actor_kind,
-            actor_id,
-            at_ms,
-            writer,
+impl Row {
+    /// 記録の列が全部 NULL なら `None`。一部だけ欠けた行は誤り。
+    fn from_columns(c: Columns) -> Result<Option<Self>, StoreError> {
+        let (_, seq, kind, target_kind, target_id, actor_kind, actor_id, at_ms, writer) = c;
+        match (seq, kind, target_kind, at_ms) {
+            (None, None, None, None) => Ok(None),
+            (Some(seq), Some(kind), Some(target_kind), Some(at_ms)) => Ok(Some(Self {
+                seq,
+                kind,
+                target_kind,
+                target_id,
+                actor_kind,
+                actor_id,
+                at_ms,
+                writer,
+            })),
+            _ => Err(StoreError::Unknown),
         }
     }
 }
@@ -277,27 +311,35 @@ impl TombstoneLedger for PgTombstoneLedger {
         appended_seq(seq)
     }
 
-    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
-        let max: Option<i64> = sqlx::query_scalar(LAST_SEQ)
+    async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
+        let (id, max): (Vec<u8>, Option<i64>) = sqlx::query_as(HEAD)
             .fetch_one(&self.pool)
             .await
             .map_err(|e| classify_sqlx(&e))?;
-        max.map(|v| LedgerSeq::new(v).ok_or(StoreError::Unknown))
-            .transpose()
+        let max = max.map(|v| LedgerSeq::new(v).ok_or(StoreError::Unknown));
+        Ok(LedgerHead::new(ledger_id(id)?, max.transpose()?))
     }
 
     async fn read_ledger_records_after(
         &self,
         after: Option<LedgerSeq>,
         limit: NonZeroU32,
-    ) -> Result<Vec<LedgerRecord>, StoreError> {
+    ) -> Result<LedgerPage, StoreError> {
         let rows: Vec<Columns> = sqlx::query_as(READ_AFTER)
             .bind(after.map_or(0, LedgerSeq::get))
             .bind(i64::from(limit.get()))
             .fetch_all(&self.pool)
             .await
             .map_err(|e| classify_sqlx(&e))?;
-        rows.into_iter().map(|c| record_from(c.into())).collect()
+        // 行が無いのは ID の行の欠け。空の台帳と読まない。
+        let id = rows.first().ok_or(StoreError::Unknown)?.0.clone();
+        let mut records = Vec::with_capacity(rows.len());
+        for columns in rows {
+            if let Some(row) = Row::from_columns(columns)? {
+                records.push(record_from(row)?);
+            }
+        }
+        Ok(LedgerPage::new(ledger_id(id)?, records))
     }
 }
 
@@ -535,11 +577,15 @@ mod tests {
             RECORDS_SCHEMA,
             APPEND_SCHEMA,
             APPEND,
-            LAST_SEQ,
+            HEAD,
             READ_AFTER,
+            IDENTITY_SCHEMA,
+            INSERT_IDENTITY,
         ] {
             assert!(!sql.contains("DELETE"));
             assert!(!sql.contains("UPDATE public.tombstone_ledger_records"));
+            assert!(!sql.contains("UPDATE public.tombstone_ledger_identity"));
+            assert!(!sql.contains("DO UPDATE"));
         }
     }
 

@@ -296,6 +296,9 @@ macro_rules! contracts {
     };
 }
 
+mod distinct_ledgers;
+pub use distinct_ledgers::{distinct_ledgers, distinct_ledgers_report};
+
 mod ledger;
 pub use ledger::{LedgerCandidateReport, ledger_candidate, ledger_candidate_report};
 
@@ -320,6 +323,7 @@ pub(crate) use session_token_store::{
 
 contracts! {
     listed [
+        ("tombstone_ledger", "tombstone_ledger::distinct::cases"),
         ("pairwise_id", "pairwise_id::cases"),
         ("pairwise_id", "pairwise_id::tamper::tamper_cases"),
         ("pairwise_id", "pairwise_id::use_order::use_order_cases"),

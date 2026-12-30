@@ -592,16 +592,16 @@ impl TombstoneLedger for Unit {
     ) -> impl std::future::Future<Output = Result<LedgerSeq, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
-    fn last_ledger_seq(
+    fn ledger_head(
         &self,
-    ) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+    ) -> impl std::future::Future<Output = Result<LedgerHead, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
     fn read_ledger_records_after(
         &self,
         _: Option<LedgerSeq>,
         _: std::num::NonZeroU32,
-    ) -> impl std::future::Future<Output = Result<Vec<LedgerRecord>, StoreError>> + Send {
+    ) -> impl std::future::Future<Output = Result<LedgerPage, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }

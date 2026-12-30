@@ -269,9 +269,11 @@ impl LedgerComparator {
         &mut self,
         ledger: &L,
     ) -> Result<Option<LedgerSeq>, LedgerStop> {
-        let Ok(last) = ledger.last_ledger_seq().await else {
+        // 台帳の ID はまだ照らさない（DB に登録する口が無い。#8234）。
+        let Ok(head) = ledger.ledger_head().await else {
             return Err(self.stop(LedgerStopReason::Unreadable));
         };
+        let last = head.last();
         if last < self.seen_ledger {
             return Err(LedgerStop {
                 ledger: last,

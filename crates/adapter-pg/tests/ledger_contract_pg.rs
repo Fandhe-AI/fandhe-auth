@@ -13,8 +13,8 @@ use fandhe_auth_adapter_pg::{
     install_revocation_schema, install_signing_key_schema, install_tombstone_ledger_schema,
 };
 use fandhe_auth_core::db_contract::{
-    CredentialId, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerGaps,
-    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
+    CredentialId, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerGaps, LedgerHead,
+    LedgerPage, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
     LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::ledger_effects::{
@@ -22,6 +22,7 @@ use fandhe_auth_db_tests::contract::ledger_effects::{
 };
 use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
 use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
+use fandhe_auth_db_tests::contract::tombstone_ledger::distinct::DistinctLedgers;
 use fandhe_auth_db_tests::suite;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::PgPool;
@@ -39,15 +40,15 @@ impl TombstoneLedger for RawAppendLedger {
         self.inner.append_ledger_entry(entry).await
     }
 
-    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
-        self.inner.last_ledger_seq().await
+    async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
+        self.inner.ledger_head().await
     }
 
     async fn read_ledger_records_after(
         &self,
         after: Option<LedgerSeq>,
         limit: NonZeroU32,
-    ) -> Result<Vec<LedgerRecord>, StoreError> {
+    ) -> Result<LedgerPage, StoreError> {
         self.inner.read_ledger_records_after(after, limit).await
     }
 }
@@ -298,8 +299,18 @@ async fn ledger_contract_tables_run_against_each_ledger_candidate() {
     .await;
     run_candidate(
         "adapter-pg/separate-instance",
-        other.database("ledger_contract_ledger"),
-        opts.database("ledger_contract_business_2"),
+        other.clone().database("ledger_contract_ledger"),
+        opts.clone().database("ledger_contract_business_2"),
     )
     .await;
+    // 別々に作った 2 つの台帳は、別の ID を持つ。
+    let first = pool(&opts.database("ledger_contract_ledger"), 2).await;
+    let second = pool(&other.database("ledger_contract_ledger"), 2).await;
+    suite::distinct_ledgers("adapter-pg", || DistinctLedgers {
+        first: PgTombstoneLedger::new(first.clone()),
+        second: PgTombstoneLedger::new(second.clone()),
+    })
+    .await;
+    first.close().await;
+    second.close().await;
 }

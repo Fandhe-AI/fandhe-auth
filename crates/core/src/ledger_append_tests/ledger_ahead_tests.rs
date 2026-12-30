@@ -4,6 +4,7 @@
 //! 再適用の成立は見ない（`ACPT-7`・`CG-2`）。失敗の表示には種類の名前と件数だけを出す（`SECR-23`）。
 
 use super::*;
+use crate::db_contract::LedgerId;
 
 const FAILURES: [StoreError; 3] = [
     StoreError::Retryable,
@@ -55,15 +56,15 @@ impl TombstoneLedger for Rows<'_> {
     async fn append_ledger_entry(&self, _: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
         Err(StoreError::Unknown)
     }
-    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+    async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
         Err(StoreError::Unknown)
     }
     async fn read_ledger_records_after(
         &self,
         _: Option<LedgerSeq>,
         _: NonZeroU32,
-    ) -> Result<Vec<LedgerRecord>, StoreError> {
-        Ok(self.0.to_vec())
+    ) -> Result<LedgerPage, StoreError> {
+        Ok(LedgerPage::new(LedgerId::new([1; 16]), self.0.to_vec()))
     }
 }
 
