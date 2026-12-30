@@ -294,3 +294,5 @@
 - 要件の一覧の扱い: 未記入
 - `PLG-6` との対応の扱い: 未記入
 - 7 章の決まっていないことの扱い: 未記入
+
+追記（2026-12-30。上の文は記録した時点のもの）: `CodeVerifierCipherPort` は `FlowCipherPort` に、`SealedCodeVerifier` は `SealedValue` に替わった（`t743-sealed-flow.md`）。

@@ -239,14 +239,19 @@ fn nonce_of(out: &BeginOutcome) -> String {
     out.nonce().unwrap().expose().to_owned()
 }
 
-fn start(rig: &Rig, flow: &str) -> BeginOutcome {
-    rig.start(flow, &registry_of(&[PLUGIN]))
+fn start(rig: &Rig) -> BeginOutcome {
+    rig.start(&registry_of(&[PLUGIN]))
 }
 
 /// 本番の結び付けの照合。
 fn bind<'a>(rig: &Rig, out: &'a BeginOutcome) -> BrowserBindingVerified<'a> {
     let binding = BrowserBinding::new(SecretString::new(BINDING.to_string()));
-    verify_browser_binding(out.flow_state(), Some(&binding), &rig.bind).unwrap()
+    verify_browser_binding(
+        super::pkce_tests::restored(out.flow_state()),
+        Some(&binding),
+        &rig.bind,
+    )
+    .unwrap()
 }
 
 /// 本番の順（接続・目的 → 接続の状態）で、接続が有効な印を作る。
@@ -254,6 +259,11 @@ fn activate<'a>(bound: &BrowserBindingVerified<'a>) -> ConnectionActiveVerified<
     let id = bound.flow_state().connection_id();
     let target = verify_completion_target(bound, id, FlowPurpose::Login).unwrap();
     verify_connection_active(&target, &enabled()).unwrap()
+}
+
+/// [`oidc_setup`] の Plugin の識別子を差し替えた版（接続 ID は同じ）。
+pub(super) fn oidc_connections_of_plugin(plugin: &str) -> ConnectionRegistry {
+    registry(oidc_connection(CONN, plugin))
 }
 
 fn registry(connection: ValidConnection) -> ConnectionRegistry {
@@ -309,7 +319,7 @@ fn judge(
         assertion,
     ) {
         Ok(matched) => {
-            assert!(core::ptr::eq(matched.flow_state(), out.flow_state()));
+            assert!(core::ptr::eq(matched.flow_state(), bound.flow_state()));
             assert!(core::ptr::eq(matched.assertion(), assertion));
             assert_eq!(format!("{matched:?}"), "EvidenceMatched");
             Ok(())
@@ -327,7 +337,7 @@ fn judge(
 /// 流れを 1 つ始め、その流れの `nonce` から結果を作って照らす。
 fn check(registered: &Registered, build: impl FnOnce(&str) -> ExternalAssertion) -> Result<(), R> {
     let rig = Rig::new();
-    let out = start(&rig, "flow-1");
+    let out = start(&rig);
     let assertion = build(&nonce_of(&out));
     judge(&rig, &out, registered, &assertion)
 }
@@ -335,7 +345,7 @@ fn check(registered: &Registered, build: impl FnOnce(&str) -> ExternalAssertion)
 /// OAuth 2.0 の Plugin で流れを始めて照らす（`nonce` を持たない）。
 fn check_oauth(registered: &Registered, assertion: &ExternalAssertion) -> Result<(), R> {
     let rig = Rig::new();
-    let out = rig.start("flow-1", &oauth_registry());
+    let out = rig.start(&oauth_registry());
     assert!(out.nonce().is_none());
     judge(&rig, &out, registered, assertion)
 }
@@ -409,7 +419,7 @@ pub(super) fn matching_assertion_of(subject: &str, nonce: &str) -> ExternalAsser
 /// 本番の照合を通した印を貸す（他の module の試験の準備用）。
 pub(super) fn with_matched<T>(subject: &str, f: impl FnOnce(&EvidenceMatched<'_, '_>) -> T) -> T {
     let rig = Rig::new();
-    let out = start(&rig, "flow-1");
+    let out = start(&rig);
     let evidence = oidc_evidence(&MATCHING, Some(&nonce_of(&out)));
     lend_mark(&rig, &out, &oidc_registered(), subject, evidence, f)
 }
@@ -420,7 +430,7 @@ pub(super) fn with_oauth_matched<T>(
     f: impl FnOnce(&EvidenceMatched<'_, '_>) -> T,
 ) -> T {
     let rig = Rig::new();
-    let out = rig.start("flow-1", &oauth_registry());
+    let out = rig.start(&oauth_registry());
     let evidence = oauth_observed(Some(CLIENT), Some(subject));
     lend_mark(&rig, &out, &oauth_registered(), subject, evidence, f)
 }
@@ -464,8 +474,8 @@ fn with_nonce(nonce: Option<&str>) -> ExternalAssertion {
 fn plg43_nonce_must_come_from_the_same_evidence() {
     let rig = Rig::new();
     let oidc = oidc_registered();
-    let first = start(&rig, "flow-1");
-    let second = start(&rig, "flow-2");
+    let first = start(&rig);
+    let second = start(&rig);
     let (mine, other) = (nonce_of(&first), nonce_of(&second));
     assert!(mine != other);
 
@@ -612,8 +622,8 @@ fn plg43_method_confusion_is_rejected() {
 #[test]
 fn plg43_oauth_flow_cannot_complete_as_oidc() {
     let rig = Rig::new();
-    let out = rig.start("flow-1", &oauth_registry());
-    let other = nonce_of(&start(&rig, "flow-2"));
+    let out = rig.start(&oauth_registry());
+    let other = nonce_of(&start(&rig));
     for nonce in [None, Some(other.as_str())] {
         let got = judge(&rig, &out, &oidc_registered(), &with_nonce(nonce));
         assert_eq!(got, Err(R::MethodConfused));
@@ -696,7 +706,7 @@ fn plg42_two_registered_connections_are_not_mixed_up() {
         };
         for (own, other) in [(PAIRS[0], PAIRS[1]), (PAIRS[1], PAIRS[0])] {
             let rig = Rig::new();
-            let out = rig.start_on(&registered.connections, own.0, "flow-1", &oidc_plugins());
+            let out = rig.start_on(&registered.connections, own.0, &oidc_plugins());
             let nonce = nonce_of(&out);
             let run = |issuer: &'static str, client: &'static str| {
                 let o = Observed {
@@ -730,7 +740,7 @@ fn plg42_two_oauth_connections_are_not_mixed_up() {
         };
         for (own, other) in [(PAIRS[0], PAIRS[1]), (PAIRS[1], PAIRS[0])] {
             let rig = Rig::new();
-            let out = rig.start_on(&registered.connections, own.0, "flow-1", &oauth_registry());
+            let out = rig.start_on(&registered.connections, own.0, &oauth_registry());
             let run = |conn: &str, namespace: &str, client: &str| {
                 let evidence = oauth_observed(Some(client), Some("subject"));
                 judge(
@@ -757,8 +767,8 @@ fn plg42_two_oauth_connections_are_not_mixed_up() {
 fn plg40_active_mark_of_another_flow_is_rejected() {
     let registered = oidc_registered();
     let rig = Rig::new();
-    let first = start(&rig, "flow-1");
-    let second = start(&rig, "flow-2");
+    let first = start(&rig);
+    let second = start(&rig);
     let good = with_nonce(Some(&nonce_of(&first)));
     let bound = bind(&rig, &first);
     let other = bind(&rig, &second);
@@ -785,8 +795,8 @@ fn plg40_active_mark_of_another_flow_is_rejected() {
 fn plg6_oauth_needs_the_exchange_mark_of_the_same_flow() {
     let oauth = oauth_registered();
     let rig = Rig::new();
-    let first = rig.start("flow-a", &oauth_registry());
-    let second = rig.start("flow-b", &oauth_registry());
+    let first = rig.start(&oauth_registry());
+    let second = rig.start(&oauth_registry());
     let good = assertion(CONN, ISSUER, oauth_evidence());
     let bound_a = bind(&rig, &first);
     let bound_b = bind(&rig, &second);
@@ -818,8 +828,8 @@ fn plg6_oauth_needs_the_exchange_mark_of_the_same_flow() {
 fn plg6_oidc_rejects_the_exchange_mark_of_another_flow() {
     let oidc = oidc_registered();
     let rig = Rig::new();
-    let first = start(&rig, "flow-a");
-    let second = start(&rig, "flow-b");
+    let first = start(&rig);
+    let second = start(&rig);
     let good = with_nonce(Some(&nonce_of(&second)));
     let bound_a = bind(&rig, &first);
     let bound_b = bind(&rig, &second);
@@ -986,7 +996,7 @@ fn plg41_every_runtime_row_has_the_expected_owner() {
 #[test]
 fn plg43_unhandled_or_foreign_rows_are_rejected() {
     let rig = Rig::new();
-    let out = start(&rig, "flow-1");
+    let out = start(&rig);
     let bound = bind(&rig, &out);
     let registered = oidc_registered();
     let assertion = with_nonce(Some(&nonce_of(&out)));
@@ -1077,7 +1087,7 @@ fn plg43_kind_follows_the_variant() {
 /// 本番の照合を通した印から、認証の時刻を取り出す。
 fn matched_auth_time(secs: Option<i64>) -> Option<VerifiedAuthTime> {
     let rig = Rig::new();
-    let out = start(&rig, "flow-1");
+    let out = start(&rig);
     let evidence = oidc_evidence_at(&MATCHING, Some(&nonce_of(&out)), secs);
     lend_mark(
         &rig,
@@ -1302,10 +1312,10 @@ mod negative_tests {
 
     /// 指定の方式で始めた流れと、結果に載せる `nonce`（`nonce` の無い流れには別の流れの値）。
     fn flow_of(rig: &Rig, method: ExternalAuthMethod) -> (BeginOutcome, String) {
-        let out = rig.start("flow-1", &plugins_of(method));
+        let out = rig.start(&plugins_of(method));
         let nonce = match method {
             ExternalAuthMethod::Oidc => nonce_of(&out),
-            _ => nonce_of(&start(rig, "flow-2")),
+            _ => nonce_of(&start(rig)),
         };
         (out, nonce)
     }
@@ -1343,7 +1353,7 @@ mod negative_tests {
         let mut seen = BTreeSet::new();
         for (conn, issuer, client) in PAIRS {
             let rig = Rig::new();
-            let out = rig.start_on(&registered.connections, conn, "flow-1", &oidc_plugins());
+            let out = rig.start_on(&registered.connections, conn, &oidc_plugins());
             let nonce = nonce_of(&out);
             // `aud` が複数で `azp` が無い形は、欠けではなく不一致になるので入れない。
             let shapes: [(Vec<&str>, Option<&str>); 7] = [
@@ -1400,7 +1410,7 @@ mod negative_tests {
     fn plg43_2_each_oidc_item_mismatch_is_never_accepted() {
         let oidc = oidc_registered();
         let rig = Rig::new();
-        let out = start(&rig, "flow-1");
+        let out = start(&rig);
         let nonce = nonce_of(&out);
         let run = |issuer: &str, evidence: AuthEvidence| {
             judge(&rig, &out, &oidc, &assertion(CONN, issuer, evidence))
@@ -1443,12 +1453,12 @@ mod negative_tests {
     fn plg43_2_nonce_of_another_flow_is_never_accepted() {
         let oidc = oidc_registered();
         let rig = Rig::new();
-        let out = start(&rig, "flow-1");
+        let out = start(&rig);
         let mine = nonce_of(&out);
         let mut others = near(&mine);
         // 代替の乱数は周期を持つので、別の流れは値が重ならない範囲で作る。
         for n in 2..5 {
-            let other = nonce_of(&start(&rig, &format!("flow-{n}")));
+            let other = nonce_of(&start(&rig));
             assert!(other != mine, "flow {n}");
             others.insert(other);
         }
@@ -1466,7 +1476,7 @@ mod negative_tests {
     fn plg43_2_each_oauth_item_mismatch_is_never_accepted() {
         let oauth = oauth_registered();
         let rig = Rig::new();
-        let out = rig.start("flow-1", &oauth_registry());
+        let out = rig.start(&oauth_registry());
         let good = assertion(CONN, ISSUER, oauth_evidence());
         assert_eq!(judge(&rig, &out, &oauth, &good), Ok(()));
         let mut namespaces = near(ISSUER);

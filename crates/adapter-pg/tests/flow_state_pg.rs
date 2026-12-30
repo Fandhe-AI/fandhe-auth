@@ -113,13 +113,18 @@ async fn flow_state_put_and_consume_on_postgres() {
         .expect("exp");
     assert_eq!(exp, 2000);
 
-    // 期限: exp と exp+1 は期限切れで状態を変えない。時刻は渡した値だけで決まる。
-    for now in [2000, 2001, i64::MAX - 1] {
+    // 期限: exp 以後は期限切れで、本体を消して消費済みにする。時刻を戻しても取り出せない。
+    for (n, now) in [(4u8, 2000), (5, 2001), (6, i64::MAX - 1)] {
+        store.put(&key(n), 2000, &payload(n)).await.expect("put");
         assert!(matches!(
-            store.consume_once(&key(2), now).await,
+            store.consume_once(&key(n), now).await,
             Ok(PgConsumeOutcome::Expired)
         ));
-        assert_eq!(state_of(&pool, 2).await, (false, false));
+        assert_eq!(state_of(&pool, n).await, (true, true));
+        assert!(matches!(
+            store.consume_once(&key(n), 1999).await,
+            Ok(PgConsumeOutcome::AlreadyConsumed)
+        ));
     }
     assert!(matches!(
         store.consume_once(&key(2), 1999).await,

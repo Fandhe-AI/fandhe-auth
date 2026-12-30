@@ -34,8 +34,9 @@ use super::connection_validate::ValidConnection;
 use super::connection_validate_tests::{descriptor, drifted};
 use super::evidence_match_tests::{
     CONN, ISSUER, PLUGIN, matching_assertion, matching_assertion_at, matching_oauth_assertion_of,
-    oauth_setup, oidc_setup, oidc_setup_at,
+    oauth_setup, oidc_connections_of_plugin, oidc_setup, oidc_setup_at,
 };
+use super::flow_seal::{FlowCipherFailed, FlowCipherPort, SealContext, SealedValue, StoredFlow};
 use super::flow_store::{
     ConsumeOutcome, FlowStateStore, FlowStoreError, PutOutcome, StateKey, store_flow_state,
 };
@@ -44,15 +45,15 @@ use super::flow_store_tests::{EXP, KeyMap, presented, run};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::nonce::{NonceDigest, NonceDigestPort, NonceMatch, NoncePortFailed};
 use super::nonce_tests::{BINDING, MapNoncePort};
-use super::pkce::{CodeVerifierCipherPort, SealedCodeVerifier, VerifierCipherFailed};
 use super::pkce_exchange::CodeExchangeAccepted;
 use super::pkce_tests::{MapCipher, NullDigest};
 use super::state_tests::Seq;
 use super::{
-    BeginOutcome, BeginPorts, BeginRequest, BrowserBinding, CompleteError, ConnectionId, FlowId,
-    FlowPurpose, FlowState, PluginError, PluginId, begin_external_login,
+    BeginOutcome, BeginPorts, BrowserBinding, CompleteError, ConnectionId, FlowPurpose,
+    PluginError, PluginId, pin_begin_flow,
 };
 use crate::external_assertion::{EvidenceKind, ExternalAssertion, VerificationScope};
+use crate::external_login::BeginRequest;
 use crate::outbound_http::{ConnectionOutbound, OutboundMethod};
 use crate::outbound_http::{OutboundError, OutboundHttp, OutboundRequest, OutboundResponse};
 use crate::plugin_registry::{ExternalAuthMethod, PluginDescriptor, PluginRegistry};
@@ -188,6 +189,8 @@ pub(super) struct Env {
     nonces: MapNoncePort,
     cipher: MapCipher,
     seq: Seq,
+    /// 開始で作られた処理 ID。
+    flows: Mutex<Vec<String>>,
     keys: KeyMap,
     store: MemoryFlowStateStore,
     status: SwitchLookup,
@@ -239,6 +242,7 @@ impl Env {
             nonces: MapNoncePort::new(),
             cipher: MapCipher::new(),
             seq: Seq::new(),
+            flows: Mutex::default(),
             keys: KeyMap::default(),
             store: MemoryFlowStateStore::default(),
             status: SwitchLookup::new(Answer::Status(ConnectionStatus::Enabled)),
@@ -270,7 +274,7 @@ impl Env {
     }
 
     /// 開始する。保存はしない。
-    fn begin(&self, flow: &str) -> BeginOutcome {
+    fn begin(&self) -> BeginOutcome {
         let req = BeginRequest::new(
             conn(self.connection),
             FlowPurpose::Login,
@@ -278,17 +282,16 @@ impl Env {
                 self.binding_value.lock().unwrap().clone(),
             )),
         );
-        begin_external_login(
+        pin_begin_flow(
             &req,
             &self.connections,
             &self.plugins,
-            FlowId::new(flow).unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),
             BeginPorts {
                 rng: &self.seq,
                 binding: &self.bind,
                 digest: &NullDigest,
-                verifier_cipher: &self.cipher,
+                cipher: &self.cipher,
                 nonce: &self.nonces,
             },
         )
@@ -296,9 +299,17 @@ impl Env {
     }
 
     fn save(&self, out: &BeginOutcome) {
+        let flow = out.flow_state.flow_id().as_str().to_owned();
+        self.flows.lock().unwrap().push(flow);
         let secrets = FakeSecretProvider::new([(conn(self.connection), dummy_value())]);
         let verified = run(require_secrets_for_begin(out, &secrets)).unwrap();
-        run(store_flow_state(&verified, &self.keys, &self.store)).unwrap();
+        run(store_flow_state(
+            &verified,
+            &self.keys,
+            &self.cipher,
+            &self.store,
+        ))
+        .unwrap();
         // OAuth 2.0 の流れは `nonce` を持たない。
         if let Some(nonce) = out.nonce() {
             *self.nonce.lock().unwrap() = nonce.expose().to_owned();
@@ -306,8 +317,8 @@ impl Env {
     }
 
     /// 開始して保存する。開始の口はログイン以外を拒否するので、目的は保存の前に差し替える〔仮想〕。
-    pub(super) fn start_for(&self, flow: &str, purpose: FlowPurpose) -> BeginOutcome {
-        let mut out = self.begin(flow);
+    pub(super) fn start_for(&self, purpose: FlowPurpose) -> BeginOutcome {
+        let mut out = self.begin();
         out.flow_state.purpose = purpose;
         self.save(&out);
         out
@@ -385,7 +396,7 @@ impl Env {
     }
 
     pub(super) fn start(&self) -> BeginOutcome {
-        self.start_for("flow-1", FlowPurpose::Login)
+        self.start_for(FlowPurpose::Login)
     }
 
     /// 入口へ渡す要求と口の束ね。
@@ -481,22 +492,25 @@ impl StateKeyPort for Env {
     }
 }
 
-impl CodeVerifierCipherPort for Env {
+impl FlowCipherPort for Env {
     fn seal(
         &self,
-        flow: &FlowId,
-        verifier: &SecretString,
-    ) -> Result<SealedCodeVerifier, VerifierCipherFailed> {
-        self.cipher.seal(flow, verifier)
+        context: &SealContext,
+        plaintext: &SecretString,
+    ) -> Result<SealedValue, FlowCipherFailed> {
+        self.cipher.seal(context, plaintext)
     }
 
     fn open(
         &self,
-        flow: &FlowId,
-        sealed: &SealedCodeVerifier,
-    ) -> Result<SecretString, VerifierCipherFailed> {
-        self.log.push("open");
-        self.cipher.open(flow, sealed)
+        context: &SealContext,
+        sealed: &SealedValue,
+    ) -> Result<SecretString, FlowCipherFailed> {
+        // 段の記録の "open" は交換の直前の `code_verifier` の復号。状態の全体の復号は記録しない。
+        if super::pkce_tests::for_verifier(context) {
+            self.log.push("open");
+        }
+        self.cipher.open(context, sealed)
     }
 }
 
@@ -534,7 +548,7 @@ impl FlowStateStore for Env {
     fn put(
         &self,
         key: &StateKey,
-        state: FlowState,
+        state: StoredFlow,
     ) -> impl Future<Output = Result<PutOutcome, FlowStoreError>> + Send {
         self.store.put(key, state)
     }
@@ -618,7 +632,8 @@ impl PluginCompletePort for Env {
         assert_eq!(input.connection().connection_id().as_str(), self.connection);
         assert_eq!(input.secrets().connection_id().as_str(), self.connection);
         assert_eq!(input.flow().purpose(), FlowPurpose::Login);
-        assert!(input.flow().flow_id().as_str().starts_with("flow-"));
+        let flow = input.flow().flow_id().as_str();
+        assert!(self.flows.lock().unwrap().iter().any(|f| f == flow));
         // OIDC の流れだけが照合の口を持つ。OAuth 2.0 は持たない。
         let oauth = input.connection().method_config().method() == ExternalAuthMethod::OAuth;
         assert_eq!(input.flow().nonce_check().is_none(), oauth);
@@ -928,7 +943,7 @@ fn rejected(env: &Env, c: &Case, state: &SecretString) -> CompleteError {
 fn plg40_rejection_stops_later_steps_and_consumes_the_state() {
     for c in rejections() {
         let env = Env::new();
-        let out = env.start_for("flow-1", c.purpose);
+        let out = env.start_for(c.purpose);
         let state = presented(&out);
         (c.setup)(&env);
         rejected(&env, &c, &state);
@@ -991,7 +1006,7 @@ fn plg32_every_rejection_looks_the_same_outside() {
     let want = super::secrecy_scan::error_surface(&CompleteError::new(R::StateMissing));
     for c in rejections() {
         let env = Env::new();
-        let out = env.start_for("flow-1", c.purpose);
+        let out = env.start_for(c.purpose);
         let state = presented(&out);
         (c.setup)(&env);
         let surface = super::secrecy_scan::error_surface(&rejected(&env, &c, &state));
@@ -1061,7 +1076,7 @@ fn plg3_a_failure_after_the_match_keeps_the_state_consumed() {
 fn plg6_plugin_receives_the_verifier_of_this_flow() {
     let env = Env::new();
     let first = env.start();
-    let second = env.start_for("flow-2", FlowPurpose::Login);
+    let second = env.start_for(FlowPurpose::Login);
     let made = env.cipher.sealed_plaintexts();
     assert!(
         made[0].expose() != made[1].expose(),
@@ -1081,8 +1096,8 @@ fn plg6_plugin_receives_the_verifier_of_this_flow() {
 #[test]
 fn plg6_sealed_verifier_of_another_flow_is_rejected() {
     let env = Env::new();
-    let other = env.begin("flow-2");
-    let mut out = env.begin("flow-1");
+    let other = env.begin();
+    let mut out = env.begin();
     out.flow_state.code_verifier = other.flow_state.code_verifier.clone();
     env.save(&out);
     let state = presented(&out);
@@ -1094,7 +1109,7 @@ fn plg6_sealed_verifier_of_another_flow_is_rejected() {
 #[test]
 fn plg7_nonce_of_another_live_flow_is_rejected() {
     let env = Env::new();
-    let other = env.start_for("flow-2", FlowPurpose::Login);
+    let other = env.start_for(FlowPurpose::Login);
     let out = env.start();
     *env.nonce.lock().unwrap() = other.nonce().unwrap().expose().to_owned();
     let state = presented(&out);
@@ -1131,7 +1146,7 @@ fn plg6_result_of_an_earlier_call_is_not_paired_with_this_exchange() {
         .complete(&Call::good(&presented(&first)))
         .expect("accepted");
     *env.answer.lock().unwrap() = PluginAnswer::Previous;
-    let second = env.start_for("flow-2", FlowPurpose::Login);
+    let second = env.start_for(FlowPurpose::Login);
     let error = env.complete(&Call::good(&presented(&second))).unwrap_err();
     assert_eq!(error.reason(), R::FlowMismatch);
     assert_eq!(env.finished(), 1);
@@ -1150,7 +1165,7 @@ fn plg43_registry_mismatch_stops_before_the_secret() {
     ];
     for (change, repin, want) in cases {
         let mut env = Env::new();
-        let mut out = env.begin("flow-1");
+        let mut out = env.begin();
         if repin {
             // 開始で固定した Plugin と、完了の時点の接続の Plugin が違う形。
             out.flow_state.pinned.plugin_id = PluginId::new("plugin-b").unwrap();
@@ -1195,11 +1210,17 @@ fn plg1_port_declaring_another_plugin_stops_before_the_secret() {
 #[test]
 fn plg40_marks_of_two_flows_stop_before_the_secret() {
     let env = Env::new();
-    let first = env.start_for("flow-1", FlowPurpose::Login);
-    let second = env.start_for("flow-2", FlowPurpose::Login);
+    let first = env.start_for(FlowPurpose::Login);
+    let second = env.start_for(FlowPurpose::Login);
     let binding = BrowserBinding::new(SecretString::new(BINDING.to_string()));
-    let bound =
-        |out| verify_browser_binding(BeginOutcome::flow_state(out), Some(&binding), &env).unwrap();
+    let bound = |out| {
+        verify_browser_binding(
+            super::pkce_tests::restored(BeginOutcome::flow_state(out)),
+            Some(&binding),
+            &env,
+        )
+        .unwrap()
+    };
     let (mine, other) = (bound(&first), bound(&second));
     let target = verify_completion_target(&other, &conn(CONN), FlowPurpose::Login).unwrap();
     let active = verify_connection_active(&target, &env).unwrap();
@@ -1222,6 +1243,64 @@ fn plg40_marks_of_two_flows_stop_before_the_secret() {
     ))
     .unwrap();
     assert_eq!(env.log.take(), ["secret", "open", "plugin"]);
+}
+
+// PLG-1: 流れが固定した接続と違う登録値を渡すと、秘密を引かず、復号も Plugin の呼び出しもしない。
+#[test]
+fn plg1_values_of_another_connection_stop_before_the_secret() {
+    let env = Env::new();
+    let out = env.start();
+    let binding = BrowserBinding::new(SecretString::new(BINDING.to_string()));
+    let bound = verify_browser_binding(
+        super::pkce_tests::restored(out.flow_state()),
+        Some(&binding),
+        &env,
+    )
+    .unwrap();
+    let target = verify_completion_target(&bound, &conn(CONN), FlowPurpose::Login).unwrap();
+    let active = verify_connection_active(&target, &env).unwrap();
+    env.log.take();
+
+    let (connections, _) = oidc_setup_at("other-idp", ISSUER);
+    let other = connections.connection(&conn("other-idp")).unwrap();
+    let ports = env.ports();
+    let error = run(complete_with_plugin(
+        &bound, &active, other, &env.code, &ports,
+    ))
+    .unwrap_err();
+    assert_eq!(error.reason(), R::ConnectionMismatch);
+    assert!(env.log.take().is_empty());
+    assert!(env.secrets.requests().is_empty());
+    assert_eq!(env.cipher.open_calls.load(Ordering::SeqCst), 0);
+}
+
+// PLG-1: 接続 ID が同じでも Plugin の識別子が流れの固定した値と違う登録値は、秘密を引かず拒否する。
+#[test]
+fn plg1_values_of_another_plugin_stop_before_the_secret() {
+    let env = Env::new();
+    let out = env.start();
+    let binding = BrowserBinding::new(SecretString::new(BINDING.to_string()));
+    let bound = verify_browser_binding(
+        super::pkce_tests::restored(out.flow_state()),
+        Some(&binding),
+        &env,
+    )
+    .unwrap();
+    let target = verify_completion_target(&bound, &conn(CONN), FlowPurpose::Login).unwrap();
+    let active = verify_connection_active(&target, &env).unwrap();
+    env.log.take();
+
+    let connections = oidc_connections_of_plugin("plugin-b");
+    let other = connections.connection(&conn(CONN)).unwrap();
+    let ports = env.ports();
+    let error = run(complete_with_plugin(
+        &bound, &active, other, &env.code, &ports,
+    ))
+    .unwrap_err();
+    assert_eq!(error.reason(), R::ConnectionMismatch);
+    assert!(env.log.take().is_empty());
+    assert!(env.secrets.requests().is_empty());
+    assert_eq!(env.cipher.open_calls.load(Ordering::SeqCst), 0);
 }
 
 // PLG-3: 鍵・保存の口の失敗は通らず、ほかの口を呼ばない。
@@ -1354,7 +1433,7 @@ fn plg6_rewrapped_earlier_result_without_an_exchange_is_rejected() {
         .expect("accepted");
     *env.answer.lock().unwrap() = PluginAnswer::Rewrapped;
     *env.exchange.lock().unwrap() = Exchange::Nothing;
-    let second = env.start_for("flow-2", FlowPurpose::Login);
+    let second = env.start_for(FlowPurpose::Login);
     let error = env.complete(&Call::good(&presented(&second))).unwrap_err();
     assert_eq!(error.reason(), R::EvidenceMissing);
     assert_eq!(env.finished(), 1);

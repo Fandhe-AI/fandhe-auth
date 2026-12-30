@@ -4,6 +4,7 @@
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
+use std::sync::LazyLock;
 
 use std::collections::BTreeSet;
 
@@ -14,8 +15,8 @@ use super::authorization_url::{
     MAX_QUERY_PARAMS, MAX_URL_BYTES, VerifiedAuthorizationUrl, check_authorization_url,
 };
 use super::{
-    BeginOutcome, BeginPorts, BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose,
-    PluginId, StateToken, begin_external_login,
+    BeginOutcome, BeginPorts, BeginRequest, BrowserBinding, ConnectionId, FlowPurpose, PluginId,
+    StateToken, pin_begin_flow,
 };
 use crate::dpop::thumbprint::Sha256Port;
 use crate::plugin_registry::{
@@ -26,6 +27,10 @@ use crate::ports::{Rng, RngError};
 const ENDPOINT: &str = "https://idp.example.com/authorize";
 const CLIENT_ID: &str = "client-1";
 const REDIRECT_URI: &str = "https://app.example.net/cb?tenant=a b";
+
+/// 接続に許す scope。
+static SCOPES: LazyLock<Vec<String>> =
+    LazyLock::new(|| vec!["openid".to_owned(), "profile".to_owned()]);
 
 fn random_u64() -> u64 {
     RandomState::new().build_hasher().finish()
@@ -74,17 +79,16 @@ fn begin(method: ExternalAuthMethod) -> BeginOutcome {
         FlowPurpose::Login,
         BrowserBinding::new(SecretString::new(format!("{:016x}", random_u64()))),
     );
-    begin_external_login(
+    pin_begin_flow(
         &request,
         &super::plugin_check_tests::connections_of(&[("c", "p")]),
         &plugins,
-        FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1_000),
         BeginPorts {
             rng: &RuntimeRng,
             binding: &super::binding_tests::MapPort::new(),
             digest: &Sha,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            cipher: &super::pkce_tests::MapCipher::new(),
             nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
@@ -111,7 +115,7 @@ impl Flow {
     }
 
     fn expected(&self) -> ExpectedAuthorizationRequest<'_> {
-        ExpectedAuthorizationRequest::new(ENDPOINT, CLIENT_ID, REDIRECT_URI, &self.0)
+        ExpectedAuthorizationRequest::new(ENDPOINT, CLIENT_ID, REDIRECT_URI, &SCOPES, &self.0)
     }
 
     fn state(&self) -> String {
@@ -120,6 +124,15 @@ impl Flow {
 
     fn nonce(&self) -> String {
         self.0.nonce().unwrap().expose().to_owned()
+    }
+
+    /// 方式に合う正しい `scope`（OAuth 2.0 は `openid` を使わない）。
+    fn scope(&self) -> &'static str {
+        if self.0.nonce().is_some() {
+            "openid profile"
+        } else {
+            "profile"
+        }
     }
 
     fn challenge(&self) -> String {
@@ -133,6 +146,7 @@ impl Flow {
             ("client_id", CLIENT_ID.to_owned()),
             ("redirect_uri", REDIRECT_URI.to_owned()),
             ("state", self.state()),
+            ("scope", self.scope().to_owned()),
         ]
         .into_iter()
         .chain(self.0.nonce().map(|_| ("nonce", self.nonce())))
@@ -208,6 +222,8 @@ fn plg6_each_required_parameter_missing_changed_or_duplicated_is_rejected() {
         let pkce = name.starts_with("code_challenge");
         let want = if pkce {
             Reason::Pkce
+        } else if name == "scope" {
+            Reason::Scope
         } else {
             Reason::ParameterMismatch
         };
@@ -320,7 +336,7 @@ fn a_badly_shaped_registered_endpoint_or_empty_expectation_is_rejected() {
         // URL の宛先を登録値と同じにして、形の検査だけを見る。
         let url = format!("{endpoint}?{}", flow.query());
         let expected =
-            ExpectedAuthorizationRequest::new(endpoint, CLIENT_ID, REDIRECT_URI, &flow.0);
+            ExpectedAuthorizationRequest::new(endpoint, CLIENT_ID, REDIRECT_URI, &SCOPES, &flow.0);
         check(&url, &expected).err().map(|e| e.reason())
     };
     for endpoint in [
@@ -344,8 +360,8 @@ fn a_badly_shaped_registered_endpoint_or_empty_expectation_is_rejected() {
         );
     }
     for empty in [
-        ExpectedAuthorizationRequest::new(ENDPOINT, "", REDIRECT_URI, &flow.0),
-        ExpectedAuthorizationRequest::new(ENDPOINT, CLIENT_ID, "", &flow.0),
+        ExpectedAuthorizationRequest::new(ENDPOINT, "", REDIRECT_URI, &SCOPES, &flow.0),
+        ExpectedAuthorizationRequest::new(ENDPOINT, CLIENT_ID, "", &SCOPES, &flow.0),
     ] {
         let error = check(&flow.url(), &empty).unwrap_err();
         assert_eq!(error.reason(), Reason::ExpectationInvalid);
@@ -367,7 +383,7 @@ fn the_registered_host_and_port_must_be_well_formed() {
     let got = |endpoint: &str| {
         let url = format!("{endpoint}?{}", flow.query());
         let expected =
-            ExpectedAuthorizationRequest::new(endpoint, CLIENT_ID, REDIRECT_URI, &flow.0);
+            ExpectedAuthorizationRequest::new(endpoint, CLIENT_ID, REDIRECT_URI, &SCOPES, &flow.0);
         check(&url, &expected).err().map(|e| e.reason())
     };
     for good in [
@@ -575,10 +591,7 @@ fn response_mode_allows_only_query_and_form_post() {
 #[test]
 fn unknown_parameters_pass_once_but_not_twice() {
     let flow = Flow::new();
-    let once = format!(
-        "{}&scope=openid+profile&prompt=login&hd=example.com&flag&x.y-Z_1=a",
-        flow.url()
-    );
+    let once = format!("{}&prompt=login&hd=example.com&flag&x.y-Z_1=a", flow.url());
     assert_eq!(flow.reason(&once), None);
     let twice = format!("{}&prompt=login&prompt=none", flow.url());
     assert_eq!(flow.reason(&twice), Some(Reason::DuplicatedName));
@@ -647,4 +660,58 @@ fn secr11_debug_and_errors_carry_no_value() {
         assert_eq!(format!("{error:#?}"), "AuthorizationUrlRejected");
         assert!(std::error::Error::source(&error).is_none());
     }
+}
+
+// `scope` は必須で、全部の値が接続の登録の範囲の中。OIDC は `openid` を含む。
+#[test]
+fn scope_must_stay_within_the_registered_scopes() {
+    let check_scope = |flow: &Flow, scope: Option<&str>| {
+        let mut params = flow.params();
+        params.retain(|(n, _)| *n != "scope");
+        if let Some(scope) = scope {
+            params.push(("scope", scope.to_owned()));
+        }
+        flow.reason(&format!("{ENDPOINT}?{}", join(&params)))
+    };
+    let (oidc, oauth) = (Flow::new(), Flow::oauth());
+    for good in [
+        "openid",
+        "openid profile",
+        "profile openid",
+        "openid openid",
+    ] {
+        assert_eq!(check_scope(&oidc, Some(good)), None, "{good:?}");
+    }
+    for good in ["profile", "openid profile"] {
+        assert_eq!(check_scope(&oauth, Some(good)), None, "{good:?}");
+    }
+    for flow in [&oidc, &oauth] {
+        for bad in [
+            None,
+            Some(""),
+            Some(" "),
+            Some("openid "),
+            Some(" openid"),
+            Some("openid  profile"),
+            Some("openid address"),
+            Some("openid offline_access"),
+            Some("Openid"),
+            Some("openid,profile"),
+            Some("openid\u{3000}profile"),
+        ] {
+            assert_eq!(check_scope(flow, bad), Some(Reason::Scope), "{bad:?}");
+        }
+    }
+    // 範囲の中でも、`openid` の無い要求は OIDC にならない。
+    assert_eq!(check_scope(&oidc, Some("profile")), Some(Reason::Scope));
+    // 復号してから比べ、紛らわしい名前と 2 回目は拒否する。
+    let flow = Flow::new();
+    assert_eq!(
+        flow.reason(&format!("{}&scope=openid", flow.url())),
+        Some(Reason::DuplicatedName)
+    );
+    assert_eq!(
+        flow.reason(&format!("{}&Scope=address", flow.url())),
+        Some(Reason::LookalikeName)
+    );
 }

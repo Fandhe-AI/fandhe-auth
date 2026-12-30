@@ -24,9 +24,10 @@ use super::pkce_tests::{MapCipher, NullDigest};
 use super::plugin_check_tests::registry_of;
 use super::secrecy_scan::error_surface;
 use super::{
-    BeginOutcome, BeginPorts, BeginRequest, BrowserBinding, CompleteError, ConnectionId, FlowId,
-    FlowPurpose, begin_external_login,
+    BeginOutcome, BeginPorts, BrowserBinding, CompleteError, ConnectionId, FlowPurpose,
+    pin_begin_flow,
 };
+use crate::external_login::BeginRequest;
 use crate::plugin_registry::PluginRegistry;
 use crate::ports::{Rng, RngError};
 
@@ -69,17 +70,16 @@ fn bind() -> BrowserBinding {
 
 fn begin_flows(ports: BeginPorts<'_>, plugins: &PluginRegistry, n: usize) -> Vec<BeginOutcome> {
     (0..n)
-        .map(|i| {
+        .map(|_| {
             let req = BeginRequest::new(
                 ConnectionId::new("corp-idp").unwrap(),
                 FlowPurpose::Login,
                 bind(),
             );
-            begin_external_login(
+            pin_begin_flow(
                 &req,
                 &one(),
                 plugins,
-                FlowId::new(format!("flow-{i}")).unwrap(),
                 super::flow_ttl_tests::expiry_at(EXP),
                 ports,
             )
@@ -121,7 +121,12 @@ fn check_nonce(
     nonce_port: &dyn NonceDigestPort,
 ) -> Result<(), CompleteError> {
     let b = bind();
-    let verified = verify_browser_binding(out.flow_state(), Some(&b), bind_port).unwrap();
+    let verified = verify_browser_binding(
+        super::pkce_tests::restored(out.flow_state()),
+        Some(&b),
+        bind_port,
+    )
+    .unwrap();
     verify_id_token_nonce(&verified, presented, nonce_port).map(|_| ())
 }
 
@@ -136,7 +141,7 @@ fn run_nonce(
         rng: &rng,
         binding: &bind_port,
         digest: &digest,
-        verifier_cipher: &cipher,
+        cipher: &cipher,
         nonce: &nonce_port,
     };
     let outs = begin_flows(ports, plugins, ROUNDS);
@@ -173,7 +178,7 @@ fn plg7_flows_have_distinct_nonces_and_challenges() {
         rng: &rng,
         binding: &bind_port,
         digest: &digest,
-        verifier_cipher: &cipher,
+        cipher: &cipher,
         nonce: &nonce_port,
     };
     let outs = begin_flows(ports, &registry_of(&["plugin-a"]), ROUNDS);
@@ -255,7 +260,7 @@ fn run_exchanges(mode: &Mode) -> (usize, Vec<CompleteError>, usize) {
         rng: &rng,
         binding: &bind_port,
         digest: &digest,
-        verifier_cipher: &cipher,
+        cipher: &cipher,
         nonce: &nonce_port,
     };
     let outs = begin_flows(ports, &registry_of(&["plugin-a"]), ROUNDS);
@@ -282,7 +287,14 @@ fn run_exchanges(mode: &Mode) -> (usize, Vec<CompleteError>, usize) {
             Mode::FailOpen => cipher.fail_open.store(true, Ordering::Relaxed),
             _ => {}
         }
-        let flow = run(consume_flow_state(&presented(out), EXP - 1, &keys, &store)).unwrap();
+        let flow = run(consume_flow_state(
+            &presented(out),
+            EXP - 1,
+            &keys,
+            &super::pkce_tests::MapCipher::new(),
+            &store,
+        ))
+        .unwrap();
         let b = bind();
         let verified = verify_browser_binding(&flow, Some(&b), &bind_port).unwrap();
         match exchange_once(&verified, &cipher, &idp) {
@@ -348,7 +360,7 @@ fn plg6_authorization_request_without_valid_s256_rejected_100() {
         rng: &rng,
         binding: &bind_port,
         digest: &digest,
-        verifier_cipher: &cipher,
+        cipher: &cipher,
         nonce: &nonce_port,
     };
     let outs = begin_flows(ports, &registry_of(&["plugin-a"]), ROUNDS);

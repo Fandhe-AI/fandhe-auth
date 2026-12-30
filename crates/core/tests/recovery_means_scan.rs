@@ -37,7 +37,13 @@ const RECOVERY_WORDS: [&str; 20] = [
 ];
 
 // このほかに `External` で始まる識別子と、`EXTERNAL_PARTS` を含む識別子も外部ログインの側とする。
-const EXTERNAL_WORDS: [&str; 3] = ["SessionOrigin", "ConnectionId", "AcceptedLogin"];
+const EXTERNAL_WORDS: [&str; 4] = [
+    "SessionOrigin",
+    "ConnectionId",
+    "AcceptedLogin",
+    // 開始の固定の段。名前に外部ログインの語が無いので、名指しする。
+    "pin_begin_flow",
+];
 
 /// メソッド名（snake_case）や型名の一部に現れる外部ログインの側の語。
 const EXTERNAL_PARTS: [&str; 7] = [
@@ -421,6 +427,7 @@ fn scanner_detects_snake_case_and_issue_side_violations() {
         ),
         ("db_contract/recovery_flow.rs", "begin_external_login"),
         ("db_contract/recovery_flow.rs", "start_external_login"),
+        ("db_contract/recovery_flow.rs", "pin_begin_flow"),
         ("db_contract/recovery_flow.rs", "link_external_identity"),
         ("db_contract/recovery_flow.rs", "list_external_identities"),
         ("db_contract/recovery_flow.rs", "StoredIdentityLink"),

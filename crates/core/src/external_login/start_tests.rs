@@ -21,8 +21,9 @@ use super::source_scan_tests::{calls_by_file, external_login_sources};
 use super::start::{StartPorts, StartedExternalLogin, start_external_login};
 use super::start_url_tests::{UrlPlugin, active_status, registry};
 use super::state_tests::Seq;
-use super::{BeginError, BeginPorts, BeginRejectReason, BeginRequest, FlowId, FlowPurpose};
+use super::{BeginError, BeginPorts, BeginRejectReason, FlowPurpose};
 use crate::dpop::thumbprint::Sha256Port;
+use crate::external_login::BeginRequest;
 use crate::secret_provider::fake::{FakeSecretProvider, Injected};
 
 fn assert_send<T: Send>(_: &T) {}
@@ -38,7 +39,7 @@ fn ports<'a>(
         rng: seq,
         binding,
         digest: &NullDigest,
-        verifier_cipher: cipher,
+        cipher,
         nonce,
     }
 }
@@ -57,7 +58,6 @@ fn start<S: FlowStateStore>(
         &req,
         connections,
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
-        FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(EXP),
         ports,
     )
@@ -89,7 +89,14 @@ fn plg3_start_stores_once_after_asking_the_pinned_connection() {
     assert_eq!(store.puts.load(Ordering::SeqCst), 1);
     assert_eq!(secrets.requests(), [conn(A)]);
     let presented = presented(out.outcome());
-    let flow = run(consume_flow_state(&presented, EXP - 1, &keys, &store)).unwrap();
+    let flow = run(consume_flow_state(
+        &presented,
+        EXP - 1,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ))
+    .unwrap();
     assert_eq!(flow.connection_id().as_str(), A);
 }
 
@@ -267,7 +274,6 @@ fn host25_start_future_is_send_with_non_sync_pin_ports() {
         &req,
         &connections,
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
-        FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(EXP),
         StartPorts {
             begin: BeginPorts {

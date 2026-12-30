@@ -53,7 +53,7 @@ const REJECTED_NAMES: [&str; 14] = [
 ];
 
 /// 値を照合する名前。[`REJECTED_NAMES`] と合わせて、紛らわしい名前（[`looks_like`]）を拒否する。
-const CHECKED_NAMES: [&str; 8] = [
+const CHECKED_NAMES: [&str; 9] = [
     "response_type",
     "client_id",
     "redirect_uri",
@@ -62,6 +62,7 @@ const CHECKED_NAMES: [&str; 8] = [
     "code_challenge",
     "code_challenge_method",
     "response_mode",
+    "scope",
 ];
 
 /// 照合の期待値。欄は非公開で、作るのは [`Self::new`] だけ。秘密値を借りるので `Debug` は持たない。
@@ -73,17 +74,20 @@ pub(crate) struct ExpectedAuthorizationRequest<'a> {
     /// `Some` は必須で完全一致（OIDC）。`None` は URL にあれば拒否する（OAuth 2.0）。
     nonce: Option<&'a IssuedNonce>,
     code_challenge: &'a CodeChallenge,
+    /// 接続の登録の `allowed_scopes`。`scope` の全部の値がこの中に無ければ拒否する。
+    allowed_scopes: &'a [String],
 }
 
 impl<'a> ExpectedAuthorizationRequest<'a> {
     /// `state`・`nonce`・`code_challenge` は、同じ開始の結果から取る。方式による `nonce` の有無も開始の結果に従う。
     ///
-    /// - 前提: 宛先・`client_id`・`redirect_uri` は、`outcome` が固定した接続の登録値。3 つは同じ型で、取り違えは型で止まらない。
+    /// - 前提: 宛先・`client_id`・`redirect_uri`・`allowed_scopes` は、`outcome` が固定した接続の登録値。前の 3 つは同じ型で、取り違えは型で止まらない。
     /// - 本番の呼び出し元は、`ValidConnection` と `BeginOutcome` から組む `start` の 1 箇所に限る（試験で固定する）。
     pub(crate) fn new(
         authorization_endpoint: &'a str,
         client_id: &'a str,
         redirect_uri: &'a str,
+        allowed_scopes: &'a [String],
         outcome: &'a BeginOutcome,
     ) -> Self {
         Self {
@@ -93,6 +97,7 @@ impl<'a> ExpectedAuthorizationRequest<'a> {
             state: outcome.state(),
             nonce: outcome.nonce(),
             code_challenge: outcome.code_challenge(),
+            allowed_scopes,
         }
     }
 }
@@ -137,6 +142,8 @@ pub(crate) enum AuthorizationUrlRejectReason {
     ParameterMismatch,
     ResponseModeNotAllowed,
     UnexpectedNonce,
+    /// `scope` が無い・空の値がある・登録の範囲を超える・OIDC なのに `openid` が無い。
+    Scope,
     /// `code_challenge`・`code_challenge_method` の拒否。
     Pkce,
 }
@@ -284,11 +291,22 @@ fn expose_value<'p>(params: &'p Params<'_>, name: &str) -> Option<&'p str> {
         .map(|(_, v)| v.expose())
 }
 
+/// `scope` の値が、登録の範囲の中か。省略は提供元の既定の範囲になるので通さない。空の値（連続・前後の空白）も通さない。
+fn scope_ok(scope: Option<&str>, allowed: &[String], openid_required: bool) -> bool {
+    scope.is_some_and(|scope| {
+        scope
+            .split(' ')
+            .all(|token| !token.is_empty() && allowed.iter().any(|a| a == token))
+            && (!openid_required || scope.split(' ').any(|token| token == "openid"))
+    })
+}
+
 /// Plugin が作った認可要求の URL を照合する。通ったときだけ、照合した文字列そのものを包んで返す。
 ///
 /// - 前提: `expected` は、この要求の開始の結果から作ったもの。
 /// - 宛先はクエリより前の部分が登録値とバイト列で完全一致。登録値の形も確かめる。
-/// - 名前は復号してから比べ、同じ名前は知らない引数でも 2 回目で拒否する。それ以外の知らない引数は通す。`scope` は見ない。
+/// - 名前は復号してから比べ、同じ名前は知らない引数でも 2 回目で拒否する。それ以外の知らない引数は通す。
+/// - `scope` は必須。空白 1 つ区切りの全部の値が `allowed_scopes` とバイト列で一致し、OIDC は `openid` を含む（OAuth 2.0 も省略は拒否）。
 /// - エラー: 理由は crate 内の分類だけで、値を運ばない。
 pub(crate) fn check_authorization_url(
     url: &SecretString,
@@ -343,6 +361,13 @@ pub(crate) fn check_authorization_url(
     }
     if expose_value(&params, "response_mode").is_some_and(|m| m != "query" && m != "form_post") {
         return Err(rejected(Reason::ResponseModeNotAllowed));
+    }
+    if !scope_ok(
+        expose_value(&params, "scope"),
+        expected.allowed_scopes,
+        nonce.is_some(),
+    ) {
+        return Err(rejected(Reason::Scope));
     }
     // PKCE の照合へは、要る 2 つの名前の組だけを渡す。
     let pairs: Vec<(&str, &str)> = params

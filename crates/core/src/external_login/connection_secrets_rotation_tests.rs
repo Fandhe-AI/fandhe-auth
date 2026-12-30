@@ -158,8 +158,8 @@ fn host6_rotation_during_a_pending_call_keeps_that_call_on_its_value() {
     let asked = secrets.requests().len();
     let slow = YieldOnce(&secrets);
 
-    rig.with_active(&first, A, &enabled(), |active| {
-        let mut call = std::pin::pin!(secrets_for_complete(active, &slow));
+    rig.with_active(&first, A, &enabled(), |active, checked| {
+        let mut call = std::pin::pin!(secrets_for_complete(active, checked, &slow));
         assert!(poll_once(call.as_mut()).is_pending());
         secrets.replace_secret(&conn(A), rotated(1));
         let Poll::Ready(got) = poll_once(call.as_mut()) else {
