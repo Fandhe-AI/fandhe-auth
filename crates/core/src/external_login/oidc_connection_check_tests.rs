@@ -6,7 +6,7 @@ use super::oidc_connection_check::{
     OidcConnectionConfig, validate_oidc_connection, validate_rows_for_test,
 };
 use super::{ClientSecretMethod, ConnectionId};
-use crate::outbound_http::OutboundAllowlist;
+use crate::outbound_http::{OutboundAllowlist, OutboundAllowlistError};
 use crate::plugin_registry::ExternalAuthMethod;
 
 const ISSUER: &str = "https://idp.example/tenant";
@@ -325,6 +325,40 @@ fn plg42_badly_shaped_browser_urls_are_rejected_as_that_item() {
             let mut c = config();
             set(&mut c, url.to_owned());
             assert_eq!(run(&c), rejected(item, Kind::NotAllowed), "{url:?}");
+        }
+    }
+}
+
+// Plugin が値にできない形（クエリ・`#`・userinfo・空白）は、登録の検査が先に拒む。
+#[test]
+fn plg42_urls_a_plugin_cannot_hold_are_rejected_at_registration() {
+    let urls = [
+        "https://idp.example/x?k=v",
+        "https://idp.example/x#f",
+        "https://u@idp.example/x",
+        "https://idp.exa mple/x",
+        "https://idp.example/x y",
+        "https://idp.example/x\u{3000}y",
+        "https://idp.example\\x",
+    ];
+    let cases: [(CheckId, SetUrl); 3] = [
+        (CheckId::DestinationAllowlist, |c, u| c.jwks_uri = Some(u)),
+        (CheckId::DestinationAllowlist, |c, u| {
+            c.token_endpoint = Some(u)
+        }),
+        (CheckId::RedirectUri, |c, u| c.redirect_uri = Some(u)),
+    ];
+    for url in urls {
+        // 一覧に無いことでなく、形で拒む。登録の検査は同じ解釈で宛先を読む。
+        assert_eq!(
+            OutboundAllowlist::new(ConnectionId::new("a").unwrap(), [url]).err(),
+            Some(OutboundAllowlistError::InvalidDestination),
+            "{url:?}"
+        );
+        for (n, (item, set)) in cases.into_iter().enumerate() {
+            let mut c = config();
+            set(&mut c, url.to_owned());
+            assert_eq!(run(&c), rejected(item, Kind::NotAllowed), "{n} {url:?}");
         }
     }
 }

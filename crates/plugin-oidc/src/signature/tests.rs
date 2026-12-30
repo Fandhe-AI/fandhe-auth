@@ -115,10 +115,10 @@ pub(crate) fn verified_for_test(connection_id: &str, payload: &str) -> super::Ve
     let p = Pair::new();
     let token = p.sign(HEADER, payload);
     let id = conn(connection_id);
-    let alg = ConnectionAlg::new("ES256").unwrap();
+    let alg = ConnectionAlg::new(id.clone(), "ES256").unwrap();
     let t = IdToken::new(SecretString::new(token)).unwrap();
     let jwks = ConnectionJwks::for_test(id.clone(), &jwks_of(&[p.jwk("k1", "")]));
-    verify_id_token_signature(&SignatureInput::new(&id, &alg, &t), &jwks, &RingEs256).unwrap()
+    verify_id_token_signature(&SignatureInput::new(&alg, &t), &jwks, &RingEs256).unwrap()
 }
 
 const HEADER: &str = "{\"alg\":\"ES256\",\"kid\":\"k1\"}";
@@ -143,10 +143,10 @@ fn run_with_alg<P: JwsVerifyPort>(
     port: &P,
 ) -> Result<super::VerifiedSignature, PluginError> {
     let id = conn("conn-a");
-    let alg = ConnectionAlg::new(alg).unwrap();
+    let alg = ConnectionAlg::new(id.clone(), alg).unwrap();
     let t = IdToken::new(SecretString::new(token)).unwrap();
-    let jwks = ConnectionJwks::for_test(id.clone(), jwks_body);
-    verify_id_token_signature(&SignatureInput::new(&id, &alg, &t), &jwks, port)
+    let jwks = ConnectionJwks::for_test(id, jwks_body);
+    verify_id_token_signature(&SignatureInput::new(&alg, &t), &jwks, port)
 }
 
 pub(crate) fn jwks_of(keys: &[String]) -> String {
@@ -292,9 +292,8 @@ fn plg_8_connection_mismatch_is_rejected_without_calling_the_port() {
     let p = Pair::new();
     let t = IdToken::new(SecretString::new(p.sign(HEADER, PAYLOAD))).unwrap();
     let jwks = ConnectionJwks::for_test(conn("conn-b"), &jwks_of(&[p.jwk("k1", "")]));
-    let id = conn("conn-a");
-    let alg = ConnectionAlg::new("ES256").unwrap();
-    let r = verify_id_token_signature(&SignatureInput::new(&id, &alg, &t), &jwks, &MustNotBeCalled);
+    let alg = ConnectionAlg::new(conn("conn-a"), "ES256").unwrap();
+    let r = verify_id_token_signature(&SignatureInput::new(&alg, &t), &jwks, &MustNotBeCalled);
     assert_eq!(r.unwrap_err(), PluginError::Signature);
 }
 
@@ -413,23 +412,23 @@ fn plg_8_sign_6_jwk_alg_only_rejects() {
 #[test]
 fn plg_8_sign_6_connection_alg_rejects_unsafe_values() {
     for v in ["", "none", "NONE", "None", "HS256", "hs512", "H", "é"] {
-        let got = ConnectionAlg::new(v);
+        let got = ConnectionAlg::new(conn("conn-a"), v);
         if v == "H" || v == "é" {
             assert!(got.is_some(), "{v}");
         } else {
             assert!(got.is_none(), "{v}");
         }
     }
-    assert_eq!(ConnectionAlg::new("ES256").unwrap().as_str(), "ES256");
-    assert!(ConnectionAlg::new("RS256").is_some());
-    assert!(ConnectionAlg::new("éé").is_some());
+    let alg = |v| ConnectionAlg::new(conn("conn-a"), v);
+    assert_eq!(alg("ES256").unwrap().as_str(), "ES256");
+    assert!(alg("RS256").is_some());
+    assert!(alg("éé").is_some());
 }
 
 fn kid_of<P: JwsVerifyPort>(alg: &str, token: &str, port: &P) -> Result<String, PluginError> {
-    let id = conn("conn-a");
-    let alg = ConnectionAlg::new(alg).unwrap();
+    let alg = ConnectionAlg::new(conn("conn-a"), alg).unwrap();
     let t = IdToken::new(SecretString::new(token)).unwrap();
-    requested_kid(&SignatureInput::new(&id, &alg, &t), port)
+    requested_kid(&SignatureInput::new(&alg, &t), port)
 }
 
 #[test]
@@ -471,4 +470,29 @@ fn plg_8_key_ids_lists_every_kid_including_unusable_keys() {
         key_ids(r#"{"keys":[]}"#).unwrap_err(),
         PluginError::InvalidResponse
     );
+}
+
+/// 署名に使う `k1` を含めて `total` 件の一覧。残りは使えない鍵。
+fn jwks_with(p: &Pair, total: usize) -> String {
+    let mut keys = vec![p.jwk("k1", "")];
+    keys.extend((1..total).map(|i| format!("{{\"kid\":\"other-{i}\",\"use\":\"enc\"}}")));
+    jwks_of(&keys)
+}
+
+// `D-2026-12-29-1` の (3)(x): 100 件は受け、101 件は一覧ごと拒否する（目当ての鍵が先頭にあっても使わない）。
+#[test]
+fn plg_8_key_list_over_100_is_rejected_whole() {
+    let p = Pair::new();
+    let token = p.sign(HEADER, PAYLOAD);
+    assert!(run(&token, &jwks_with(&p, 100), &RingEs256).is_ok());
+    let over = jwks_with(&p, 101);
+    assert_eq!(
+        run(&token, &over, &MustNotBeCalled).unwrap_err(),
+        PluginError::InvalidResponse
+    );
+    assert_eq!(
+        super::key_ids(&over).unwrap_err(),
+        PluginError::InvalidResponse
+    );
+    assert_eq!(super::key_ids(&jwks_with(&p, 100)).unwrap().len(), 100);
 }

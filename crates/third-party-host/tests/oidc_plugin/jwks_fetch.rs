@@ -1,4 +1,4 @@
-//! 外向き通信の口を使う JWKS の取得の試験（`PLG-8`・`PLG-30`・`PLG-31`・`PLG-38`。TASK-739 4/10）。公開 API だけを使う。
+//! 外向き通信の口を使う JWKS の取得の試験（`PLG-8`・`PLG-30`・`PLG-31`・`PLG-38`。TASK-739 4/10）。接続の値は登録簿の検査を通して作る。
 
 use core::future::Future;
 use core::pin::pin;
@@ -11,10 +11,11 @@ use fandhe_auth_core::outbound_http::{
     OutboundRequest, OutboundResponse,
 };
 use fandhe_auth_plugin_oidc::jwks::{
-    ConnectionJwks, ConnectionKeySource, JwksFetchLimits, JwksUri, JwksUriLimits,
-    OutboundJwksFetch, fetch_connection_jwks,
+    ConnectionJwks, ConnectionKeySource, JwksFetchLimits, OutboundJwksFetch, fetch_connection_jwks,
 };
 use fandhe_auth_secret::SecretString;
+
+use crate::support::{Settings, key_source_of};
 
 const JWKS: &str = "https://idp.example/jwks";
 const OTHER: &str = "https://other.example/jwks";
@@ -87,10 +88,11 @@ impl OutboundHttp for Fake {
 }
 
 fn source(uri: &str) -> ConnectionKeySource {
-    ConnectionKeySource::new(
-        ConnectionId::new("a").unwrap(),
-        JwksUri::new(uri, &JwksUriLimits::new(2048)).unwrap(),
-    )
+    let settings = Settings {
+        jwks_uri: uri.to_owned(),
+        ..Settings::idp()
+    };
+    key_source_of("a", &settings)
 }
 
 fn allowlist(id: &str, url: &str) -> OutboundAllowlist {
@@ -265,4 +267,17 @@ fn host_9_refuses_to_send_outside_the_allowlist_or_for_another_connection() {
             assert!(fake.urls().is_empty(), "{case}");
         }
     }
+}
+
+#[test]
+fn plg_8_key_list_over_100_is_not_fetched() {
+    let body = |total: usize| {
+        let keys: Vec<String> = (0..total)
+            .map(|i| format!(r#"{{"kty":"RSA","kid":"k{i}"}}"#))
+            .collect();
+        format!(r#"{{"keys":[{}]}}"#, keys.join(","))
+    };
+    assert!(run_with(1 << 20, &Fake::reply(200, body(100))).is_ok());
+    let over = run_with(1 << 20, &Fake::reply(200, body(101)));
+    assert_eq!(over.unwrap_err(), PluginError::InvalidResponse);
 }

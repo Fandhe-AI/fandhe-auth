@@ -262,6 +262,20 @@ fandhe-auth-secret = { path = "../secret" }'
     cd_third "${cd_target}"
     cd_run "NG: third-party-host -> client as ${cd_target}" 1 "forbidden dependency: fandhe-auth-third-party-host -> fandhe-auth-client"
   done
+  # third-party-host -> plugin-oidc も dev の辺だけ通る（#8202）。
+  # 利用者の決定 D-2026-12-30-3 の (3)(b)（2026-12-30）。本番のビルドに現れたら検査で落とす。
+  cm_table "${cd_fx}" "段階 1|crates/secret" "段階 1|crates/core" "段階 1|crates/db-tests" "段階 1|crates/client" "段階 1|crates/plugin-oidc" "試験専用|crates/third-party-host"
+  cd_write plugin-oidc '[dependencies]
+fandhe-auth-core = { path = "../core" }'
+  cd_third_oidc() {
+    printf '[package]\nname = "fandhe-auth-third-party-host"\nversion = "0.0.0"\nedition = "2021"\npublish = false\n[%s]\nfandhe-auth-plugin-oidc = { path = "../plugin-oidc" }\n' "$1" > "${cd_fx}/crates/third-party-host/Cargo.toml"
+  }
+  cd_third_oidc dev-dependencies
+  cd_run "OK: third-party-host -> plugin-oidc as dev-dependency" 0
+  for cd_target in dependencies build-dependencies; do
+    cd_third_oidc "${cd_target}"
+    cd_run "NG: third-party-host -> plugin-oidc as ${cd_target}" 1 "forbidden dependency: fandhe-auth-third-party-host -> fandhe-auth-plugin-oidc"
+  done
   # 対応表の検査（#6356。D-2026-11-21-7・D-2026-11-21-8）。表と members の食い違い・読めない表・区分による拒否。
   cm_fx="${work_dir}/crate-deps-map-fx"
   mkdir -p "${cm_fx}/scripts"

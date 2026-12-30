@@ -113,6 +113,17 @@ fn plg42_correct_settings_are_loaded_and_readable() {
     assert!(registry.connection(&cid("c")).is_none());
 }
 
+// Plugin は検査済みの接続から設定を読む。ほかの方式からは OIDC の設定が出ない。
+#[test]
+fn plg42_a_loaded_oidc_connection_shows_its_checked_settings() {
+    let configs = [oidc("a", oidc_settings("a", ISSUER)), oauth("b", "example")];
+    let registry = ConnectionRegistry::load(configs, &plugins(), OWN).unwrap();
+    let oidc_connection = registry.connection(&cid("a")).unwrap();
+    assert!(oidc_connection.oidc_config() == Some(&oidc_settings("a", ISSUER)));
+    let oauth_connection = registry.connection(&cid("b")).unwrap();
+    assert!(oauth_connection.oidc_config().is_none());
+}
+
 #[test]
 fn plg42_missing_duplicate_and_changed_settings_are_rejected() {
     let good = || oidc("a", oidc_settings("a", ISSUER));
