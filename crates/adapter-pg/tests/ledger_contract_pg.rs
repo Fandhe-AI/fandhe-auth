@@ -303,14 +303,18 @@ async fn ledger_contract_tables_run_against_each_ledger_candidate() {
         opts.clone().database("ledger_contract_business_2"),
     )
     .await;
-    // 別々に作った 2 つの台帳は、別の ID を持つ。
-    let first = pool(&opts.database("ledger_contract_ledger"), 2).await;
+    // 別々に作った 2 つの台帳は別の ID を持ち、開き直した台帳（同じ DB への別の接続）は同じ ID を持つ。
+    let first_db = opts.database("ledger_contract_ledger");
+    let first = pool(&first_db, 2).await;
+    let reopened = pool(&first_db, 2).await;
     let second = pool(&other.database("ledger_contract_ledger"), 2).await;
     suite::distinct_ledgers("adapter-pg", || DistinctLedgers {
         first: PgTombstoneLedger::new(first.clone()),
         second: PgTombstoneLedger::new(second.clone()),
+        reopened: PgTombstoneLedger::new(reopened.clone()),
     })
     .await;
     first.close().await;
     second.close().await;
+    reopened.close().await;
 }

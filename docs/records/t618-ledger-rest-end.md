@@ -70,6 +70,13 @@ PostgreSQL の参照実装の 7 対象（`ledger_application_pg`・`ledger_backe
 - `ledger_compare` は番号だけを使い、ID は照らさない。
 - PostgreSQL の参照実装は `tombstone_ledger_identity` の表（1 行）に、適用のときの乱数の ID を入れる。適用し直しても変えない。
 
+Claude の案（人の確認待ち）:
+
+- 型・関数・表・列の名前。
+- ID の保存場所の形を、台帳の側の 1 行の表にする（`D-2026-12-30-6` の (5)(b) で未決）。
+- 後ろの記録が見えたときの読み直しと、ID の照らし方の細部。
+- 別々の台帳と開き直しの表を、別の入口にする。
+
 ### 契約テストと、壊した形の前後
 
 `AUDB-68/append-read-back` が追記の前後の ID を、共通の読みがページと先頭の ID の一致を見る。別々の台帳の ID は、台帳を 2 つ渡す `suite::distinct_ledgers`（`AUDB-68/distinct-ledger-ids`）で見る。1 つの台帳を返す factory では確かめられないので入口を分けた（Claude の案）。実装する側が `distinct_ledgers` を呼ばなければ、どの台帳も同じ ID の形は見つからない。
@@ -94,3 +101,26 @@ core の型は `cargo test --locked -p fandhe-auth-core --lib db_contract::tombs
 - DB は ID を照らさない（上の太字）。
 - ID の行を消して参照実装の適用をやり直すと、別の ID になる。2b の照合が入れば、その台帳は拒まれる側になる。
 - 台帳の保存先を ID ごと写した複製は、ID では分けられない。
+
+### 監査の指摘の直し（低 1〜4）
+
+`suite::distinct_ledgers` の factory に、1 つ目の台帳を開き直したハンドル（`reopened`）を足し、ケース `AUDB-68/reopened-ledger-keeps-id` で同じ ID であることを見る。2 つの台帳は、保存先のほかは同じ設定で作る（factory の説明）。この節の表の「別々の台帳 1 件」は直しの前の件数で、直しの後は 2 件。
+
+`cargo test --locked -p fandhe-auth-db-tests --test ledger_fake tmp_handle -- --nocapture`（一時の試験で、確かめの後で消した）。「前」は開き直しの比較を `if false` にして外した状態。
+
+| 壊した形 | 前の不合格 | 後の不合格 |
+|---|---|---|
+| ハンドルごとに乱数で決める | なし | `reopened-ledger-keeps-id` |
+| 接続の設定から返す（2 つの台帳は同じ設定） | `distinct-ledger-ids` | `distinct-ledger-ids` |
+| どの台帳も同じ ID | `distinct-ledger-ids` | `distinct-ledger-ids` |
+| 正しい形 | なし | なし |
+
+設定から返す形は、直しの前から別々の台帳の比較で落ちる。直しで変わったのは、設定を揃えるという factory の条件を説明に書いた点。
+
+次の形は契約テストでは見つけられない。コードで確かめる。
+
+- ID を起動時に控える。
+- ID と記録（または番号）を別々の 2 回の読みで取る。
+- 設定から返し、factory が 2 つの台帳に別の設定を渡す。
+
+PostgreSQL の参照実装の 7 対象（`ledger_application_pg`・`ledger_backed_ops_pg`・`ledger_contract_pg`・`ledger_first_pg`・`ledger_multiprocess_pg`・`tombstone_ledger_pg`・`invitation_contract_pg`。`--ignored --test-threads=2`）は手元で 67 件が合格、不合格 0（対象はコミット `90841c12b` に監査の指摘の直しを加えた内容。流した時点では未コミット）。

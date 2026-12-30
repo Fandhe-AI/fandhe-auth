@@ -5,8 +5,9 @@
 mod ledger_store;
 
 use fandhe_auth_core::db_contract::{
-    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerHead, LedgerPage, LedgerRecord,
-    LedgerSeq, LedgerSeqMatch, LedgerWriterId, NewLedgerEntry, StoreError, TombstoneLedger,
+    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerHead, LedgerId, LedgerPage,
+    LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerWriterId, NewLedgerEntry, StoreError,
+    TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
 use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
@@ -60,21 +61,84 @@ fn correct_forms_pass_both_entries() {
     }
 }
 
-#[test]
-fn distinct_ledger_ids_fail_only_ledgers_sharing_one_id() {
-    let report = |mode| {
-        block_on(suite::distinct_ledgers_report("fake", || DistinctLedgers {
-            first: Fake::new(mode),
-            second: Fake::new(mode),
-        }))
-    };
-    for mode in [Mode::Correct, Mode::Gaps] {
-        report(mode).assert_clean();
+/// ID の出し方だけを差し替えるハンドル。
+struct Handle {
+    ledger: Fake,
+    /// `None` は保存先の ID をそのまま返す。
+    id: Option<LedgerId>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum IdSource {
+    /// 保存先に置いた ID。
+    Store,
+    /// ハンドルを開くたびに決める。
+    Handle,
+    /// 接続の設定から返す（全部のハンドルが同じ設定）。
+    Config,
+}
+
+impl Handle {
+    fn open(ledger: Fake, source: IdSource) -> Self {
+        let id = match source {
+            IdSource::Store => None,
+            IdSource::Handle => Some(Identity::default().0),
+            IdSource::Config => Some(LedgerId::new([5; 16])),
+        };
+        Self { ledger, id }
     }
-    assert_eq!(
-        failed_ids(&report(Mode::SharedId)),
-        ["AUDB-68/distinct-ledger-ids"]
-    );
+}
+
+impl TombstoneLedger for Handle {
+    async fn append_ledger_entry(&self, entry: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+        self.ledger.append_ledger_entry(entry).await
+    }
+
+    async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
+        let head = self.ledger.ledger_head().await?;
+        let id = self.id.unwrap_or(head.ledger());
+        Ok(LedgerHead::new(id, head.last()))
+    }
+
+    async fn read_ledger_records_after(
+        &self,
+        after: Option<LedgerSeq>,
+        limit: NonZeroU32,
+    ) -> Result<LedgerPage, StoreError> {
+        let page = self.ledger.read_ledger_records_after(after, limit).await?;
+        let id = self.id.unwrap_or(page.ledger());
+        Ok(LedgerPage::new(id, page.into_records()))
+    }
+}
+
+/// 別々の台帳 2 つと、1 つ目の開き直し。
+fn distinct_report(mode: Mode, source: IdSource) -> Report {
+    block_on(suite::distinct_ledgers_report("fake", || {
+        let first = Fake::new(mode);
+        let reopened = Fake(mode, Arc::clone(&first.1));
+        DistinctLedgers {
+            first: Handle::open(first, source),
+            second: Handle::open(Fake::new(mode), source),
+            reopened: Handle::open(reopened, source),
+        }
+    }))
+}
+
+#[test]
+fn distinct_ledger_ids_fail_ids_not_kept_in_the_store() {
+    const DISTINCT: &str = "AUDB-68/distinct-ledger-ids";
+    const REOPENED: &str = "AUDB-68/reopened-ledger-keeps-id";
+    for mode in [Mode::Correct, Mode::Gaps] {
+        distinct_report(mode, IdSource::Store).assert_clean();
+    }
+    for (mode, source, id) in [
+        (Mode::SharedId, IdSource::Store, DISTINCT),
+        (Mode::Correct, IdSource::Config, DISTINCT),
+        (Mode::Correct, IdSource::Handle, REOPENED),
+    ] {
+        let report = distinct_report(mode, source);
+        assert_eq!(failed_ids(&report), [id], "{mode:?} {source:?}");
+    }
 }
 
 #[test]

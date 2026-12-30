@@ -6,7 +6,8 @@
 //! - 台帳のプールは業務の DB と別に渡す。別インスタンスにし、1 台止まっても書き込みが続く同期の複製にする。
 //! - 追記の接続で `synchronous_commit` を下げない（下げると commit が同期の複製を待たないことがある）。
 //! - 表と関数の所有者は、ログインできない非 superuser のロールにする。
-//! - 追記の主体には、関数の実行と記録の表の読み取りだけを許す。表の更新・挿入・削除は許さない。
+//! - 追記の主体には、関数の実行と、記録の表と ID の表（`tombstone_ledger_identity`）の読み取りだけを許す。
+//!   表の更新・挿入・削除は許さない。
 //!
 //! 合格は組込み先の合格に数えず、AUDB-68・ORST-3 の確定にならない（ACPT-7）。名前は仮称で人の確認待ち。
 
@@ -86,6 +87,7 @@ const READ_AFTER: &str = "SELECT i.id, r.seq, r.kind, r.target_kind, r.target_id
     WHERE i.identity_row = 1 ORDER BY r.seq";
 
 /// 表と専用の関数を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
+/// ID の行が無ければ新しい ID を入れる。ID の行を失った台帳に流すと、別の台帳になる。
 pub async fn install_tombstone_ledger_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     // 複数の文を持つ定数があるので `raw_sql` で流す。
     sqlx::raw_sql(COUNTER_SCHEMA).execute(pool).await?;

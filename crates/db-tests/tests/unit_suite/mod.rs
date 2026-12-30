@@ -582,6 +582,7 @@ fn all_reports() -> Vec<Report> {
         block_on(suite::distinct_ledgers_report("unit", || DistinctLedgers {
             first: Unit,
             second: Unit,
+            reopened: Unit,
         })),
         block_on(suite::enrollment_report("unit", || Unit)),
         block_on(suite::external_report("unit", || Unit)),
