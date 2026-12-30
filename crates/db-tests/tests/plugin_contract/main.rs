@@ -1276,7 +1276,7 @@ fn mutants_that_confuse_connections_values_or_order_fail() {
     }
 }
 
-/// 利用者情報と照会にアクセストークンを送る作り、数値の識別子の作りも通る。
+/// 利用者情報にアクセストークンを送る作りも通る。
 #[test]
 fn honest_plugins_that_send_the_access_token_pass() {
     passes(ExternalAuthMethod::Oidc, &[three_calls()]);

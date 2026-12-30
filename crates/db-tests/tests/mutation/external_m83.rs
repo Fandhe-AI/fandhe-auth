@@ -585,7 +585,7 @@ fn baseline() -> &'static TableRun {
 /// 一覧の試験と個別の試験が同じ結果を見るので、変異ごとに 1 回だけ全表を流す。
 fn detect(m: &Mutant) -> Detection {
     static RUNS: SharedDetections = SharedDetections::new();
-    RUNS.get(m.id, || {
+    RUNS.get(m, || {
         let mode = mode_of(m);
         let run = block_on(run_cases(m.id, move || store(mode), &cases()));
         assess(baseline(), &run, m.targets)

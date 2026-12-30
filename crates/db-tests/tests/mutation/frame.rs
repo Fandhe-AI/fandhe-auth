@@ -255,19 +255,36 @@ pub async fn run_mutant<B, M>(
 
 /// 同じ変異の検知を見る複数の試験で実行を分け合う（#8260）。変異の ID ごとに 1 回だけ流す。
 /// 同じ ID には同じ壊した実装と同じ表を渡すこと。対照を変異の側に差す試験には使わない。
-pub struct SharedDetections(Mutex<BTreeMap<&'static str, Arc<OnceLock<Detection>>>>);
+pub struct SharedDetections(Mutex<BTreeMap<&'static str, Shared>>);
+
+/// 分け合う 1 件。形と狙いは、同じ ID の別の変異を取り違えないための照合に使う。
+struct Shared {
+    shape: Shape,
+    targets: &'static [&'static str],
+    result: Arc<OnceLock<Detection>>,
+}
 
 impl SharedDetections {
     pub const fn new() -> Self {
         Self(Mutex::new(BTreeMap::new()))
     }
 
-    /// `id` の結果を返す。初めての `id` は `run` を呼ぶ。別の `id` の実行は待たせない。
-    pub fn get(&self, id: &'static str, run: impl FnOnce() -> Detection) -> Detection {
-        let cell = {
+    /// `m` の結果を返す。初めての ID は `run` を呼ぶ。別の ID の実行は待たせない。
+    ///
+    /// # Panics
+    /// 同じ ID で、形か狙いの違う変異を渡したとき。
+    pub fn get(&self, m: &Mutant, run: impl FnOnce() -> Detection) -> Detection {
+        let (same, cell) = {
             let mut runs = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            Arc::clone(runs.entry(id).or_default())
+            let shared = runs.entry(m.id).or_insert_with(|| Shared {
+                shape: m.shape,
+                targets: m.targets,
+                result: Arc::default(),
+            });
+            let same = shared.shape == m.shape && shared.targets == m.targets;
+            (same, Arc::clone(&shared.result))
         };
+        assert!(same, "{}: one ID is used for two mutants", m.id);
         cell.get_or_init(run).clone()
     }
 }

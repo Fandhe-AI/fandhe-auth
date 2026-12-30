@@ -571,7 +571,7 @@ fn on_revoked_table(m: &Mutant) -> bool {
 /// 一覧の試験と個別の試験が同じ結果を見るので、変異ごとに 1 回だけ流す（#8260）。
 fn detect(m: &Mutant) -> Detection {
     static RUNS: SharedDetections = SharedDetections::new();
-    RUNS.get(m.id, || run_detect(m))
+    RUNS.get(m, || run_detect(m))
 }
 
 /// 変異ごとに、当てる表を選んで対照と流す。

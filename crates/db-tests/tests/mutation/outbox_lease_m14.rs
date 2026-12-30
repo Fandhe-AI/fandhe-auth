@@ -59,7 +59,8 @@ impl OutboxNoticeSeed for Outbox {
         let mut p = self.pending.lock().unwrap();
         let n = p.next;
         p.next += 1;
-        p.by_id.insert(entry_id.clone(), n);
+        let earlier = p.by_id.insert(entry_id.clone(), n);
+        assert!(earlier.is_none(), "an outbox entry ID was seeded twice");
         p.rows.insert(
             n,
             Row {
