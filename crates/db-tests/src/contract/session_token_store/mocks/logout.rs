@@ -1,5 +1,5 @@
-//! ログアウトの 13 件の対照と模擬（TASK-325。#8248）。29 件は `revoke_session` を呼ばないので、壊した形が
-//! 29 件を通ることと 13 件で落ちることを見る。模擬の合格は確定の根拠にしない（ACPT-7）。
+//! ログアウトの 15 件の対照と模擬（TASK-325。#8248）。29 件は `revoke_session` を呼ばないので、壊した形が
+//! 29 件を通ることと 15 件で落ちることを見る。模擬の合格は確定の根拠にしない（ACPT-7）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,9 +14,10 @@ use fandhe_auth_secret::SecretString;
 
 use super::record::{MemGuard, MemLock, MockError, Peek, RefreshId};
 use super::{
-    ABSENT_KEY, ContractMockEnv, EnvironmentFailed, KEY, Probe, SECOND_KEY,
+    ABSENT_KEY, ContractMockEnv, EnvironmentFailed, Expiry, KEY, Probe, SECOND_KEY,
     SessionTokenStoreReport, TimePassage, Verdict, in_parallel, main_report, yield_once,
 };
+use crate::contract::session_token_store::harness::ENVIRONMENT;
 use crate::contract::session_token_store::{
     POLL_BOUND, SessionLogoutStoreEnvironment, UnconfirmedReason, poll_advance,
 };
@@ -126,6 +127,8 @@ enum Design {
     ForgetsAsideOnRelogin,
     ErasesExpiredAtSecondLogout,
     NothingOnFirstRetryAfterFailure,
+    RevivesAfterExpiry,
+    ErasesRowAfterExpiry,
 }
 
 #[derive(Default)]
@@ -510,6 +513,7 @@ impl SessionLogoutStore<u32> for LogoutMock {
                 _ => Ok(None),
             };
         }
+        self.erase_expired(key);
         let before = self.record.peek(key);
         if self.design == Design::DisturbsOtherKey && key == SECOND_KEY && self.shared().beginning {
             self.record.advance(KEY);
@@ -912,6 +916,18 @@ impl SessionLogoutStore<u32> for LogoutMock {
                 }
                 Ok(some(taken))
             }
+            Design::RevivesAfterExpiry | Design::ErasesRowAfterExpiry => {
+                if !self.shared().expired.contains(&key) {
+                    return Ok(some(self.revoke_and_take(key)));
+                }
+                if self.design == Design::ErasesRowAfterExpiry {
+                    self.record.poke(key, fresh_row(false, RefreshId::ERASED));
+                } else {
+                    self.revoke_and_take(key);
+                    erase(&self.record, key);
+                }
+                Ok(None)
+            }
             Design::KeepsAside | Design::ForgetsAsideOnRelogin => {
                 let taken = self.revoke_and_take(key);
                 erase(&self.record, key);
@@ -1217,26 +1233,8 @@ impl Probe for LogoutMock {
         if self.design == Design::ExpiresRevocation {
             self.shared().logged_out.clear();
         }
-        // 失効した記録の元の期限が過ぎる。
-        if matches!(
-            self.design,
-            Design::ErasesExpiredAtLogout
-                | Design::HidesButKeepsPastExpiry
-                | Design::ErasesExpiredAtSecondLogout
-        ) {
-            for key in [KEY, SECOND_KEY] {
-                if !self.record.is_present(key) {
-                    self.shared().expired.insert(key);
-                }
-            }
-        } else if self.design != Design::KeepsPastExpiry {
-            for key in [KEY, SECOND_KEY] {
-                if !self.record.is_present(key) {
-                    erase(&self.record, key);
-                }
-            }
-            self.shared().aside.clear();
-            self.shared().earliest.clear();
+        for key in [KEY, SECOND_KEY] {
+            self.expire(key);
         }
     }
 
@@ -1272,7 +1270,49 @@ impl Probe for LogoutMock {
     }
 }
 
+impl LogoutMock {
+    /// 失効した記録の元の期限が過ぎる。時間は進めず、値も消さない（消すかは保存先の側が決める）。
+    fn expire(&self, key: u32) {
+        // 失効の一覧で無効にする形は、記録の行は有効なまま。
+        let revoked = !self.record.is_present(key) || self.expired_list(key);
+        if self.design == Design::KeepsPastExpiry || !revoked {
+            return;
+        }
+        self.shared().expired.insert(key);
+        if self.design == Design::RevivesAfterExpiry {
+            let mut now = self.record.peek(key);
+            now.present = true;
+            self.record.poke(key, now);
+        }
+    }
+
+    /// 保存先の側の期限の扱い。期限を過ぎた失効の記録は、ログアウトが値を消してから進む。
+    fn erase_expired(&self, key: u32) {
+        let own = matches!(
+            self.design,
+            Design::HidesButKeepsPastExpiry | Design::ErasesExpiredAtSecondLogout
+        );
+        let revoked = !self.record.is_present(key) || self.expired_list(key);
+        if own || !revoked || !self.shared().expired.contains(&key) {
+            return;
+        }
+        erase(&self.record, key);
+        self.shared().aside.remove(&key);
+        self.shared().earliest.remove(&key);
+    }
+}
+
 impl SessionLogoutStoreEnvironment for ContractMockEnv<LogoutMock> {
+    async fn pass_expiry(&self, store: &LogoutMock, key: &u32) -> Result<(), EnvironmentFailed> {
+        match self.expiry {
+            Expiry::Works if self.time == TimePassage::Passed => store.pass_time(),
+            Expiry::Works => store.expire(*key),
+            Expiry::DoesNothing => {}
+            Expiry::Fails => return Err(EnvironmentFailed),
+        }
+        Ok(())
+    }
+
     async fn mark_remains(&self, store: &LogoutMock, key: &u32) -> Result<bool, EnvironmentFailed> {
         if store.shared().late_revoke.take_if(|k| *k == *key).is_some() {
             store.record.revoke(*key);
@@ -1355,7 +1395,7 @@ fn logout_stores_that_meet_the_contract_pass() {
     });
     for (design, (failed, executed, unconfirmed, text, waits)) in designs.iter().zip(got) {
         assert_eq!(failed, [], "{design:?}");
-        assert_eq!((executed, unconfirmed), (13, 0), "{design:?}");
+        assert_eq!((executed, unconfirmed), (15, 0), "{design:?}");
         // 重ねる 5 件は、どの組も 1 回目の poll で止められている（重ならずに合格したのではない）。
         let never: Vec<_> = text
             .lines()
@@ -1406,37 +1446,129 @@ fn control_broken_logouts_pass_the_store_cases() {
     }
 }
 
-/// 時間を進められない環境は「確かめられない」になり、宣言できる組の無いこの入口では不合格（#8262）。
+/// 時間を進められない環境は「確かめられない」になり、宣言が無ければ不合格。
 #[test]
-fn an_environment_that_cannot_pass_time_does_not_pass() {
+fn an_environment_that_cannot_pass_time_needs_a_declaration() {
     let waits = Arc::default();
     let mut mock = environment(Design::Keeps, &waits);
     mock.time = TimePassage::Unsupported;
     let report = logout_report("mock", &mock, &poll_advance, POLL_BOUND, &[], false);
-    assert_eq!((report.failed(), report.unconfirmed()), (0, 1));
-    let entry = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::suite::session_logout_store("mock", &mock, poll_advance, POLL_BOUND, &[]);
-    }));
-    assert!(entry.is_err());
+    let got = (report.executed(), report.failed(), report.unconfirmed());
+    assert_eq!(got, (15, 0, 1));
+    let message = rejected(&mock, &[]);
+    assert!(message.contains("unconfirmed and not declared: logout holds over time"));
 }
 
-/// 宣言できる組は今は無いので、何を渡しても「宣言できない」で不合格。
+/// 宣言すれば正しい保存先は合格し、宣言した件の名前と数は報告に出る。
 #[test]
-fn any_declaration_is_rejected_by_the_logout_entry() {
-    let waits = Arc::default();
-    let declared = [(PLAIN, UnconfirmedReason::TimeNotPassed)];
-    for time in [TimePassage::Passed, TimePassage::Unsupported] {
-        let mut mock = environment(Design::Keeps, &waits);
-        mock.time = time;
-        let entry = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::suite::session_logout_store("mock", &mock, poll_advance, POLL_BOUND, &declared);
-        }));
-        let panic = entry.expect_err("a declaration was accepted");
-        let message = panic.downcast_ref::<String>().expect("message");
-        assert!(message.contains("cannot be declared: logout returns refresh"));
+fn a_declared_environment_that_cannot_pass_time_passes() {
+    for design in [Design::Keeps, Design::ErasesExpiredAtLogout] {
+        let waits = Arc::default();
+        let mut mock = environment(design, &waits);
+        mock.time = TimePassage::Unsupported;
+        let report = logout_report("mock", &mock, &poll_advance, POLL_BOUND, &DECLARED, false);
+        report.assert_clean();
+        let text = report.to_string();
+        assert!(
+            text.contains("executed=15, failed=0, unconfirmed=1"),
+            "{text}"
+        );
+        let line = "unconfirmed (not counted as passed): logout holds over time: ";
+        assert!(text.contains(&format!("{line}TimeNotPassed, declared=true")));
     }
 }
 
+/// 時間を進められる環境で宣言しても、確かめた件は合格のままで、宣言が余ったことが報告に出る。
+#[test]
+fn a_declaration_that_was_not_needed_is_shown() {
+    let waits = Arc::default();
+    let mock = environment(Design::Keeps, &waits);
+    let report = logout_report("mock", &mock, &poll_advance, POLL_BOUND, &DECLARED, false);
+    report.assert_clean();
+    assert_eq!(report.unconfirmed(), 0);
+    let text = report.to_string();
+    let line = "declared but confirmed: logout holds over time: TimeNotPassed";
+    assert!(text.contains(line), "{text}");
+}
+
+/// 時間を進められない環境で宣言すると、合格してしまう壊した形は、時間で失効が解けるものだけ。
+#[test]
+fn a_declaration_hides_only_the_form_that_revives_over_time() {
+    let forms = expected();
+    let got = in_parallel(&forms, |&(design, _)| {
+        let mut mock = environment(design, &Arc::default());
+        mock.time = TimePassage::Unsupported;
+        let report = logout_report("mock", &mock, &poll_advance, POLL_BOUND, &DECLARED, false);
+        failures(&report)
+    });
+    let mut passed = Vec::new();
+    for (&(design, _), failed) in forms.iter().zip(&got) {
+        if failed.is_empty() {
+            passed.push(design);
+        }
+    }
+    assert_eq!(passed, [Design::ExpiresRevocation]);
+    for (design, reason) in [
+        (Design::KeepsPastExpiry, EXPIRED),
+        (Design::ReturnsInstanceCopyAfterExpiry, EXPIRED),
+        (Design::HidesButKeepsPastExpiry, NOT_ERASED),
+        (Design::ErasesExpiredAtSecondLogout, NOT_ERASED),
+        (Design::RevivesAfterExpiry, UNDONE),
+        (Design::ErasesRowAfterExpiry, UNDONE),
+    ] {
+        let at = forms.iter().position(|&(d, _)| d == design).expect("form");
+        assert_eq!(got[at], [(AFTER_EXPIRY, reason)], "{design:?}");
+    }
+}
+
+/// 期限を過ぎさせる環境の口が何もしないか失敗すれば、正しい保存先でも不合格。宣言では通らない。
+#[test]
+fn an_environment_that_cannot_expire_does_not_pass() {
+    for (expiry, reason) in [(Expiry::DoesNothing, EXPIRED), (Expiry::Fails, ENVIRONMENT)] {
+        for time in [TimePassage::Passed, TimePassage::Unsupported] {
+            let waits = Arc::default();
+            let mut mock = environment(Design::Keeps, &waits);
+            (mock.time, mock.expiry) = (time, expiry);
+            let report = logout_report("mock", &mock, &poll_advance, POLL_BOUND, &DECLARED, false);
+            assert_eq!(failures(&report), [(AFTER_EXPIRY, reason)], "{expiry:?}");
+        }
+    }
+}
+
+/// ほかのケースとほかの理由の宣言は「宣言できない」で不合格。
+#[test]
+fn other_declarations_are_rejected_by_the_logout_entry() {
+    let waits = Arc::default();
+    for pair in [
+        (PLAIN, UnconfirmedReason::TimeNotPassed),
+        (AFTER_EXPIRY, UnconfirmedReason::TimeNotPassed),
+        (OVER_TIME, UnconfirmedReason::HolderWaited),
+    ] {
+        for time in [TimePassage::Passed, TimePassage::Unsupported] {
+            let mut mock = environment(Design::Keeps, &waits);
+            mock.time = time;
+            let message = rejected(&mock, &[pair]);
+            assert!(message.contains(&format!("cannot be declared: {}", pair.0)));
+        }
+    }
+}
+
+const DECLARED: [(&str, UnconfirmedReason); 1] = [(OVER_TIME, UnconfirmedReason::TimeNotPassed)];
+
+/// 失敗させる入口が落ちることを確かめ、その文を返す。
+fn rejected(
+    mock: &ContractMockEnv<LogoutMock>,
+    declared: &[(&'static str, UnconfirmedReason)],
+) -> String {
+    let entry = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::suite::session_logout_store("mock", mock, poll_advance, POLL_BOUND, declared);
+    }));
+    let panic = entry.expect_err("the entry accepted the store");
+    panic.downcast_ref::<String>().expect("message").clone()
+}
+
+const OVER_TIME: &str = "logout holds over time";
+const AFTER_EXPIRY: &str = "logout after expiry";
 const PLAIN: &str = "logout returns refresh";
 const MARK: &str = "logout with mark";
 const NEWEST: &str = "logout sees the newest refresh";
@@ -1507,6 +1639,8 @@ fn expected() -> Vec<Expected> {
             Erases,
             vec![
                 (PLAIN, NOT_KEPT),
+                (OVER_TIME, NOT_KEPT),
+                (AFTER_EXPIRY, NOT_KEPT),
                 (MARK, NOT_KEPT),
                 (NEWEST, NOT_KEPT),
                 (REPEAT, NOT_AGAIN),
@@ -1523,6 +1657,8 @@ fn expected() -> Vec<Expected> {
             AppliesThenFailsNothingWhenRevoked,
             [
                 PLAIN,
+                OVER_TIME,
+                AFTER_EXPIRY,
                 MARK,
                 NEWEST,
                 REPEAT,
@@ -1542,22 +1678,41 @@ fn expected() -> Vec<Expected> {
         (
             ErasesOnRepeat,
             [
-                PLAIN, MARK, NEWEST, REPEAT, PER_KEY, HELD, AT_LOGOUT, AT_START, AT_SAVE, AT_FREE,
+                PLAIN,
+                OVER_TIME,
+                AFTER_EXPIRY,
+                MARK,
+                NEWEST,
+                REPEAT,
+                PER_KEY,
+                HELD,
+                AT_LOGOUT,
+                AT_START,
+                AT_SAVE,
+                AT_FREE,
             ]
             .map(|case| (case, NOT_KEPT))
             .to_vec(),
         ),
-        (KeepsPastExpiry, vec![(PLAIN, EXPIRED)]),
+        (KeepsPastExpiry, vec![(AFTER_EXPIRY, EXPIRED)]),
         (NothingFromFailedInstance, vec![(AT_LOGOUT, RETRY)]),
-        (ReturnsInstanceCopyAfterExpiry, vec![(PLAIN, EXPIRED)]),
-        (HidesButKeepsPastExpiry, vec![(PLAIN, NOT_ERASED)]),
+        (
+            ReturnsInstanceCopyAfterExpiry,
+            vec![(AFTER_EXPIRY, EXPIRED)],
+        ),
+        (HidesButKeepsPastExpiry, vec![(AFTER_EXPIRY, NOT_ERASED)]),
         (ForgetsAsideOnRelogin, vec![(REPEAT, PREVIOUS)]),
-        (ErasesExpiredAtSecondLogout, vec![(PLAIN, NOT_ERASED)]),
+        (
+            ErasesExpiredAtSecondLogout,
+            vec![(AFTER_EXPIRY, NOT_ERASED)],
+        ),
         (NothingOnFirstRetryAfterFailure, vec![(AT_LOGOUT, RETRY)]),
         (
             NothingWhenRevoked,
             [
                 PLAIN,
+                OVER_TIME,
+                AFTER_EXPIRY,
                 MARK,
                 NEWEST,
                 REPEAT,
@@ -1575,7 +1730,18 @@ fn expected() -> Vec<Expected> {
         (
             ReturnsOnlyOnceAgain,
             [
-                PLAIN, MARK, NEWEST, REPEAT, PER_KEY, HELD, AT_LOGOUT, AT_START, AT_SAVE, AT_FREE,
+                PLAIN,
+                OVER_TIME,
+                AFTER_EXPIRY,
+                MARK,
+                NEWEST,
+                REPEAT,
+                PER_KEY,
+                HELD,
+                AT_LOGOUT,
+                AT_START,
+                AT_SAVE,
+                AT_FREE,
             ]
             .map(|case| (case, NOT_AGAIN))
             .to_vec(),
@@ -1584,6 +1750,8 @@ fn expected() -> Vec<Expected> {
             NothingFromOtherInstance,
             [
                 PLAIN,
+                OVER_TIME,
+                AFTER_EXPIRY,
                 MARK,
                 NEWEST,
                 REPEAT,
@@ -1612,6 +1780,8 @@ fn expected() -> Vec<Expected> {
             KeepsGeneration,
             vec![
                 (PLAIN, NOT_ADVANCED),
+                (OVER_TIME, NOT_ADVANCED),
+                (AFTER_EXPIRY, NOT_ADVANCED),
                 (MARK, MARK_LEFT),
                 (NEWEST, NOT_ADVANCED),
                 (HELD, NOT_ADVANCED),
@@ -1663,6 +1833,8 @@ fn expected() -> Vec<Expected> {
             NothingWhenMoved,
             vec![
                 (PLAIN, NOT_AGAIN),
+                (OVER_TIME, NOT_AGAIN),
+                (AFTER_EXPIRY, NOT_AGAIN),
                 (MARK, NOT_AGAIN),
                 (NEWEST, NOT_NEWEST),
                 (PER_KEY, NOT_OWN),
@@ -1677,7 +1849,7 @@ fn expected() -> Vec<Expected> {
         (
             ReturnsOwnCopy,
             vec![
-                (PLAIN, EXPIRED),
+                (AFTER_EXPIRY, EXPIRED),
                 (NEWEST, NOT_NEWEST),
                 (PER_KEY, NOT_OWN),
                 (HELD, HELD_VALUE),
@@ -1694,6 +1866,8 @@ fn expected() -> Vec<Expected> {
             AlwaysNothing,
             vec![
                 (PLAIN, NOT_STORED),
+                (OVER_TIME, NOT_STORED),
+                (AFTER_EXPIRY, NOT_STORED),
                 (MARK, NOT_MARKED),
                 (NEWEST, NOT_NEWEST),
                 (REPEAT, NOT_STORED),
@@ -1710,6 +1884,8 @@ fn expected() -> Vec<Expected> {
             DoesNotRevoke,
             vec![
                 (PLAIN, NOT_REVOKED),
+                (OVER_TIME, NOT_REVOKED),
+                (AFTER_EXPIRY, NOT_REVOKED),
                 (MARK, MARK_LEFT),
                 (NEWEST, NOT_REVOKED),
                 (REPEAT, MADE_VALID),
@@ -1734,6 +1910,8 @@ fn expected() -> Vec<Expected> {
             ErasesAgainWithoutAdvancing,
             vec![
                 (PLAIN, NOT_AGAIN),
+                (OVER_TIME, NOT_AGAIN),
+                (AFTER_EXPIRY, NOT_AGAIN),
                 (MARK, NOT_AGAIN),
                 (NEWEST, NOT_AGAIN),
                 (REPEAT, NOT_AGAIN),
@@ -1751,6 +1929,8 @@ fn expected() -> Vec<Expected> {
             ReturnsOtherWhenRevoked,
             vec![
                 (PLAIN, NOT_HELD),
+                (OVER_TIME, NOT_HELD),
+                (AFTER_EXPIRY, NOT_HELD),
                 (MARK, NOT_HELD),
                 (NEWEST, NOT_HELD),
                 (REPEAT, NOT_HELD),
@@ -1771,6 +1951,8 @@ fn expected() -> Vec<Expected> {
             OwnFlagIgnored,
             vec![
                 (PLAIN, NOT_REVOKED),
+                (OVER_TIME, NOT_REVOKED),
+                (AFTER_EXPIRY, NOT_REVOKED),
                 (MARK, NOT_REVOKED),
                 (NEWEST, NOT_REVOKED),
                 (REPEAT, MADE_VALID),
@@ -1801,7 +1983,15 @@ fn expected() -> Vec<Expected> {
                 (AT_FREE, WENT_BACK),
             ],
         ),
-        (ExpiresRevocation, vec![(PLAIN, UNDONE)]),
+        (
+            ExpiresRevocation,
+            vec![(OVER_TIME, UNDONE), (AFTER_EXPIRY, UNDONE)],
+        ),
+        (
+            RevivesAfterExpiry,
+            vec![(OVER_TIME, UNDONE), (AFTER_EXPIRY, UNDONE)],
+        ),
+        (ErasesRowAfterExpiry, vec![(AFTER_EXPIRY, UNDONE)]),
         (DefersWhileHeld, vec![(HELD, NOT_ADVANCED)]),
         (
             ReturnsEarlyReadAfterFailedStore,
@@ -1814,6 +2004,8 @@ fn expected() -> Vec<Expected> {
             DiscardsWhenRevoked,
             [
                 PLAIN,
+                OVER_TIME,
+                AFTER_EXPIRY,
                 MARK,
                 NEWEST,
                 REPEAT,
