@@ -186,6 +186,7 @@
 
 上の件数は記録した時点のもので、書き換えない。`client` の公開の型のうち秘密値の型を持つ 3 つを G7 の固定の表に足した。表は 22 行から 25 行（`D-2026-12-30-10` の (3)(c)。緩める向き）。
 
-- `client/src/pending_port.rs` の `PendingStartKey`・`SealedPending`・`PendingContext`。理由は「発行した値か、受け取って保存する値」（Claude の案で、人の確認待ち）。
+- `client/src/pending_port.rs` の `PendingStartKey`・`SealedPending`。理由は「発行した値か、受け取って保存する値」（Claude の案で、人の確認待ち）。
+- 同じファイルの `PendingContext`。理由は「本体が公開の設定と保存の鍵から組み立て、暗号の口に渡す値（保存しない）」（Claude の案で、人の確認待ち）。
 
 G1 の固定の表の 7 行は [attempt-gate-scan-task-815.md](attempt-gate-scan-task-815.md) の同じ日の追記。

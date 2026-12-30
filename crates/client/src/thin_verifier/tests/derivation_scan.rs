@@ -499,17 +499,39 @@ const PORT_TYPES: [&str; 10] = [
     "PendingSealPort",
 ];
 
-/// 口の型の `impl` の見出しの行。
-fn port_impls(lines: &[(usize, String)]) -> Vec<&str> {
-    lines
-        .iter()
-        .map(|(_, l)| l.trim())
-        .filter(|l| l.starts_with("impl") && PORT_TYPES.iter().any(|t| l.contains(t)))
-        .collect()
+/// 口の型の `impl` の見出し。複数行の見出しは `{` のある行までつなげる。
+fn port_impls(lines: &[(usize, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, (_, first)) in lines.iter().enumerate() {
+        if !first.trim().starts_with("impl") {
+            continue;
+        }
+        let mut head = String::new();
+        for (_, l) in &lines[i..] {
+            if !head.is_empty() {
+                head.push(' ');
+            }
+            head.push_str(l.trim());
+            if l.contains('{') {
+                break;
+            }
+        }
+        if PORT_TYPES.iter().any(|t| head.contains(t)) {
+            out.push(head);
+        }
+    }
+    out
 }
 
 #[test]
 fn ocl59_d7_pending_port_surface_is_pinned() {
+    // `production_lines` は `#[cfg(test)]` の後ろを読み飛ばすので、口のファイルに `cfg` を置かせない。
+    let raw = include_str!("../../pending_port.rs");
+    assert!(
+        !raw.lines()
+            .any(|l| !l.trim_start().starts_with("//") && l.contains("cfg")),
+        "D7 cfg in the port module"
+    );
     let all = scan_all();
     let port: Vec<&[(usize, String)]> = all
         .iter()
@@ -519,8 +541,8 @@ fn ocl59_d7_pending_port_surface_is_pinned() {
     assert_eq!(port.len(), 1, "D7 surface file");
     let expected: Vec<&str> = PENDING_PORT_SURFACE.lines().collect();
     assert_eq!(surface(port[0]), expected, "D7 surface");
-    // 公開のモジュールの外で、口の型に `impl` を足せるのは、下の 2 つと偽物でない crate 内の利用だけ。
-    let outside: Vec<(String, &str)> = all
+    // 公開のモジュールの外で口の型に `impl` を足せるのは、下の 2 つだけ（試験のファイルは対象外）。
+    let outside: Vec<(String, String)> = all
         .iter()
         .filter(|(rel, _)| rel != Path::new("pending_port.rs"))
         .flat_map(|(rel, lines)| {
@@ -534,11 +556,11 @@ fn ocl59_d7_pending_port_surface_is_pinned() {
         [
             (
                 "authorization_start/pending_store/sealed.rs".to_owned(),
-                "impl PendingContext {"
+                "impl PendingContext {".to_owned()
             ),
             (
                 "authorization_start/pending_store.rs".to_owned(),
-                "impl PendingStartKey {"
+                "impl PendingStartKey {".to_owned()
             ),
         ],
         "D7 impls outside the public module"
@@ -568,6 +590,11 @@ fn ocl59_d7_surface_positive_controls() {
     let impls = numbered("impl fmt::Display for SealedPending {\nimpl Other {");
     assert_eq!(
         port_impls(&impls),
+        ["impl fmt::Display for SealedPending {"]
+    );
+    let split = numbered("impl\n    fmt::Display for SealedPending\n{");
+    assert_eq!(
+        port_impls(&split),
         ["impl fmt::Display for SealedPending {"]
     );
 }
