@@ -82,7 +82,8 @@
 版を上げない決まりのため（`AGENTS.md` の 2026-12-25 の追記の条件 2・`D-2026-12-25-5` の (3)(c)）。
 `cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor` の結果は次のとおり。base
 `0680a5fda194796bb5d5ddf93e30a6f7924a1246`・head `df3cf99c45ba20c1d4a1d46bcbc2a5b1099fce16`。この後のコミットは
-記録とコメントだけを変える（一度上げた版は、レビューの指摘で戻した）。
+記録とコメントだけを変える（一度上げた版は、レビューの指摘で戻した）。版を戻した後の head
+`5224dfc67371b294bcc59c66c62481ac6793c002` でも同じ結果になった。
 
 - `plugin-oidc`: 10 件。どれも意図した変更で、`CHANGELOG.md` に移行を書いた
   - `inherent_method_missing` 6 件: `ConnectionAlg`・`ConnectionIssuer`・`ConnectionClientId`・`ConnectionKeySource`・
