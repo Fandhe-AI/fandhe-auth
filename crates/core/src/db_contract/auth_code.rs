@@ -413,9 +413,10 @@ pub trait AuthCodeStore: Send + Sync {
     ///   [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) で拒否し、`issued` は保存しない。その後の正しい提示も拒否で、`Unknown` にしない。
     ///   クライアント認証の失敗は呼び出し側が先に拒否し、この操作を呼ばない（OPRV-33）。前に読んで確かめる口は足さない（AUDB-11・AUDB-15・DPOL-37）。
     /// - 成功の条件は、コードが未消費で `now_ms < expires_at_ms`、かつ結び付いた認証セッションが同じ文
-    ///   （1 つの条件付き更新か 1 つのトランザクション）の中で有効（未失効で期限内）で、スコープが通常
+    ///   （1 つの条件付き更新か 1 つのトランザクション）の中で有効（未失効で、絶対期限と無操作の期限の内）で、スコープが通常
     ///   （[`SessionScope::Standard`](super::SessionScope::Standard)）であること（LIFE-29・AUDB-48）。
-    ///   交換は、持ち主のセッションの無操作の期限（`SESS-19`）をまだ見ない（#8096）。
+    ///   無操作の期限（`SESS-19`）は `now_ms < last_active_at + 行の無操作の期限` で、ちょうどは期限切れ。和を `i64` で表せない行は有効にしない。
+    ///   切れたセッションは、下の項の「結び付いたセッションが無効なとき」に当たる（コードは消費しない）。
     ///   このときだけ消費済みにし、同じ単位で `issued` を「このコードの最初の交換の発行物」として保存し、`Ok(grant)` を返す。
     ///   同じ単位で、`issued.refresh()` を最初の refresh とする新しい系列を始める。持ち主はコードに結び付いたセッションで、
     ///   以後は [`TokenStore::rotate_refresh`](super::TokenStore::rotate_refresh) の対象になる。

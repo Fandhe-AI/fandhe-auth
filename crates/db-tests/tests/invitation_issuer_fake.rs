@@ -7,6 +7,8 @@
 //! 件数で切ってから対象外を除く・続きのページで期限と消費を見ない）。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（`ACPT-7`）。
 
+mod idle_fake;
+
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, Contact, InvitationHandle, InvitationIssuance,
     InvitationListLimit, InvitationListPosition, InvitationRedemption, InvitationRevocation,
@@ -33,6 +35,7 @@ use fandhe_auth_db_tests::contract::invitation::{InvitationReadBack, RedemptionE
 use fandhe_auth_db_tests::contract::session::{SessionRecoveryScopeSeed, SessionValueHashSource};
 use fandhe_auth_db_tests::runner::run_cases;
 use fandhe_auth_secret::SecretString;
+use idle_fake::{IDLE_FAULTS, Idle, IdleClock};
 use std::future::{Future, ready};
 use std::hash::{BuildHasher, DefaultHasher, Hasher, RandomState};
 use std::sync::Mutex;
@@ -106,6 +109,8 @@ enum Mode {
     CutsBeforeFiltering,
     /// 続きのページでは、期限切れと消費済みを除かない。
     LaterPagesSkipState,
+    /// 取り消しの無操作の期限の条件を壊す。
+    Idle(Idle),
 }
 
 struct Session {
@@ -115,6 +120,7 @@ struct Session {
     expires_at_ms: i64,
     revoked: bool,
     scope: Option<SessionScope>,
+    idle: IdleClock,
 }
 
 struct Issuer {
@@ -172,13 +178,20 @@ fn fake_hash(presented: &PresentedSession) -> SessionValueHash {
     SessionValueHash::new(out)
 }
 
-fn session_holds(t: &Tables, id: &SessionId, who: &PrincipalId, at_ms: i64) -> bool {
-    t.sessions.iter().any(|s| {
+fn session_holds(
+    t: &mut Tables,
+    id: &SessionId,
+    who: &PrincipalId,
+    at_ms: i64,
+    idle: Idle,
+) -> bool {
+    t.sessions.iter_mut().any(|s| {
         s.id.expose() == id.expose()
             && s.principal == who.as_bytes()
             && !s.revoked
             && at_ms < s.expires_at_ms
             && s.scope == Some(SessionScope::Standard)
+            && s.idle.admits(idle, at_ms)
     })
 }
 
@@ -238,7 +251,8 @@ impl Fake {
     ) -> Result<(), StoreError> {
         let acting = issuance.acting_session();
         let mut t = self.tables.lock().unwrap();
-        if !session_holds(&t, acting.session(), acting.principal(), acting.at_ms()) {
+        let (id, who) = (acting.session(), acting.principal());
+        if !session_holds(&mut t, id, who, acting.at_ms(), Idle::Checked) {
             return Err(rejected(Rejection::AlreadyConsumed));
         }
         if self.mode != Mode::IssuesWhileDisqualified
@@ -291,16 +305,25 @@ impl Fake {
             return Err(StoreError::Unknown);
         }
         let mut t = self.tables.lock().unwrap();
-        if !self.revoke_allowed(&t, revocation) {
+        if !self.revoke_allowed(&mut t, revocation) {
             return Err(rejected(Rejection::AlreadyConsumed));
         }
         self.write_revoke(&mut t, revocation)
     }
 
-    fn revoke_allowed(&self, t: &Tables, revocation: &InvitationRevocation) -> bool {
+    fn revoke_allowed(&self, t: &mut Tables, revocation: &InvitationRevocation) -> bool {
         let acting = revocation.acting_session();
         let session = self.mode == Mode::RevokesWithoutCondition
-            || session_holds(t, acting.session(), acting.principal(), acting.at_ms());
+            || session_holds(
+                t,
+                acting.session(),
+                acting.principal(),
+                acting.at_ms(),
+                match self.mode {
+                    Mode::Idle(idle) => idle,
+                    _ => Idle::Checked,
+                },
+            );
         let operator = self.mode == Mode::RevokeIgnoresOperator
             || t.issuers.iter().any(|i| {
                 i.id == acting.principal().as_bytes()
@@ -696,7 +719,7 @@ impl Fake {
         };
         match self.mode {
             Mode::SplitsRevokeCheck => {
-                let allowed = self.revoke_allowed(&self.tables.lock().unwrap(), revocation);
+                let allowed = self.revoke_allowed(&mut self.tables.lock().unwrap(), revocation);
                 change()?;
                 let outcome = if allowed {
                     self.write_revoke(&mut self.tables.lock().unwrap(), revocation)
@@ -870,6 +893,7 @@ impl SessionStore for Fake {
             expires_at_ms: r.expires_at_ms(),
             revoked: false,
             scope: None,
+            idle: IdleClock::new(r.idle_timeout_ms(), r.last_active_at_ms()),
         });
         ready(Ok(()))
     }
@@ -920,11 +944,24 @@ impl SessionStore for Fake {
     }
     fn touch_session(
         &self,
-        _: &SessionId,
-        _: i64,
-        _: SessionTouchInterval,
+        id: &SessionId,
+        now_ms: i64,
+        interval: SessionTouchInterval,
     ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
-        unknown()
+        let mut t = self.tables.lock().unwrap();
+        let row = t
+            .sessions
+            .iter_mut()
+            .find(|s| s.id.expose() == id.expose() && !s.revoked);
+        let got = match row {
+            Some(s) => Ok(if s.idle.touch(now_ms, interval.as_millis()) {
+                SessionTouchOutcome::Recorded
+            } else {
+                SessionTouchOutcome::Thinned
+            }),
+            None => Err(StoreError::Unknown),
+        };
+        ready(got)
     }
     fn revoke_sessions_by_connection(
         &self,
@@ -1084,7 +1121,11 @@ fn revoking_a_consumed_invitation_is_detected() {
 fn revoking_only_own_invitations_is_detected() {
     assert_eq!(
         failed(Mode::RevokesOnlyOwn),
-        ["HOST-11/revoke-by-another-admin", REVOKE_OPERATOR_CUT]
+        [
+            "HOST-11/revoke-by-another-admin",
+            "SESS-19/revoke-acting-idle",
+            REVOKE_OPERATOR_CUT
+        ]
     );
 }
 
@@ -1106,7 +1147,11 @@ fn dropping_the_revocation_record_is_detected() {
 fn revoking_without_the_condition_is_detected() {
     assert_eq!(
         failed(Mode::RevokesWithoutCondition),
-        [REVOKE_CONDITION, REVOKE_SESSION_CUT]
+        [
+            REVOKE_CONDITION,
+            "SESS-19/revoke-acting-idle",
+            REVOKE_SESSION_CUT
+        ]
     );
 }
 
@@ -1156,5 +1201,15 @@ fn breaking_the_page_contract_is_detected() {
         (Mode::LaterPagesSkipState, &[CHANGES]),
     ] {
         assert_eq!(failed(mode), want);
+    }
+}
+
+// SESS-19: 無操作の期限の条件だけを壊した実装は、取り消しのそのケースだけで落ちる。
+#[test]
+fn breaking_the_idle_condition_of_the_revocation_is_detected() {
+    for idle in IDLE_FAULTS {
+        let got = failed(Mode::Idle(idle));
+        println!("{idle:?}: {got:?}");
+        assert_eq!(got, vec!["SESS-19/revoke-acting-idle"], "{idle:?}");
     }
 }

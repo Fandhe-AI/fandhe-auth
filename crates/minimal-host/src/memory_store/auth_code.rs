@@ -179,7 +179,9 @@ impl MemoryStore {
                 return Ok(None);
             }
             let session = s.sessions.get(&row.session);
-            if now_ms >= row.expires_at_ms || !session.is_some_and(|x| x.valid(now_ms)) {
+            if now_ms >= row.expires_at_ms
+                || !session.is_some_and(|x| x.valid(now_ms) && x.within_idle_timeout(now_ms))
+            {
                 return Err(rejected(Rejection::Expired));
             }
             // 一致する提示でも、復旧のスコープと未保存は保存していない値と同じ拒否で何も変えない（LIFE-29・AUDB-48）。

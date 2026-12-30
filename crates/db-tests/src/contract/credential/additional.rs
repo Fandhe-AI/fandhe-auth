@@ -14,6 +14,7 @@
 use crate::contract::acting_change::{
     InterleavedOperation, InterleavedOutcome, expect_not_accepted,
 };
+use crate::contract::acting_idle::{acting_in_scene, idle_scenes};
 use crate::contract::enrollment::EnrollmentSeed;
 use crate::contract::save_retrying;
 use crate::contract::session::{
@@ -57,7 +58,8 @@ pub trait CredentialInterleavedAddition: Send + Sync {
 /// [2] 拒否は credential ID が登録済みかどうかで変わらない、
 /// [3] credential ID は全ての本人をまたいで一意（AUDB-8）、
 /// [4] 未登録の本人の追加は、有効なセッションでも同じ拒否で何も変えない（IDLK-17・IDLK-21）、
-/// [5] 確認の後の失効を挟んでも追加しない、[6] 確認の後の値の入れ替えを挟んでも取り違えない（AUDB-2）。
+/// [5] 確認の後の失効を挟んでも追加しない、[6] 確認の後の値の入れ替えを挟んでも取り違えない（AUDB-2）、
+/// [7] 無操作の期限が切れた操作中のセッションでは何も変えない（SESS-19。ちょうどは期限切れ）。
 pub fn additional_cases<S>() -> Vec<Case<S>>
 where
     S: CredentialStore
@@ -96,6 +98,10 @@ where
         Case {
             id: "SESS-38/addition-interleaved-renewal",
             run: interleaved_renewal::<S>,
+        },
+        Case {
+            id: "SESS-19/addition-acting-idle",
+            run: acting_idle::<S>,
         },
     ]
 }
@@ -602,5 +608,55 @@ where
             return Err("control: not added".to_owned());
         }
         expect_listed(store, 6, P, &[&first, &id], "control").await
+    })
+}
+
+/// 本人の credential の件数。
+async fn owned<S: CredentialStore>(store: &S, who: &PrincipalId) -> Result<usize, String> {
+    let rows = store.list_credentials(who).await;
+    Ok(rows.map_err(|_| "list not ok".to_owned())?.len())
+}
+
+fn acting_idle<S>(store: &S) -> CaseFuture<'_>
+where
+    S: CredentialStore + SessionStore + SessionValueHashSource + EnrollmentStore + EnrollmentSeed,
+{
+    const CASE: u8 = 0x2E;
+    Box::pin(async move {
+        enrolled(store, CASE, 0x80).await?;
+        for scene in idle_scenes() {
+            let n = scene.n;
+            let stage = scene.name;
+            enrolled(store, CASE, n).await?;
+            let value = presented(TAG, usize::from(CASE), n).ok_or("presented")?;
+            let who = principal(CASE, n)?;
+            let lineage = vec![TAG, CASE, n];
+            let current = acting_in_scene(store, &value, lineage, who.clone(), &scene).await?;
+            let new = credential(CASE, n)?;
+            let add = |at_ms| {
+                let acting = ActingSessionCondition::new(current.clone(), at_ms);
+                CredentialAddition::new(acting, new.clone())
+            };
+            let bystander = principal(CASE, 0x80)?;
+            for at in scene.refused_at {
+                if store.register_additional_credential(&add(at)).await
+                    != Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+                {
+                    return Err(format!("{stage}: not refused"));
+                }
+                if owned(store, &who).await? != 1 || owned(store, &bystander).await? != 1 {
+                    return Err(format!("{stage}: refusal changed credentials"));
+                }
+            }
+            if let Some(at) = scene.accepted_at {
+                if store.register_additional_credential(&add(at)).await != Ok(()) {
+                    return Err(format!("{stage}: not ok before the deadline"));
+                }
+                if owned(store, &who).await? != 2 {
+                    return Err(format!("{stage}: success without a write"));
+                }
+            }
+        }
+        Ok(())
     })
 }

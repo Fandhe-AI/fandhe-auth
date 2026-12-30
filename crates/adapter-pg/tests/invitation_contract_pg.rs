@@ -1292,7 +1292,7 @@ async fn issue_cases_pass_on_reference_impl() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (11, 0));
+    assert_eq!((report.executed(), report.failed()), (12, 0));
 
     let report = run_cases(
         "adapter-pg",
@@ -1362,7 +1362,7 @@ async fn issuer_and_revoke_cases_pass_on_reference_impl() {
     }
 
     let report = run_cases("adapter-pg", || Store::new(&pool), &revoke_cases()).await;
-    assert_eq!(report.executed(), 13);
+    assert_eq!(report.executed(), 14);
     let failed: Vec<_> = report
         .outcomes()
         .iter()

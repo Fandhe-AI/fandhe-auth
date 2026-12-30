@@ -480,7 +480,8 @@ pub trait SessionStore: Send + Sync {
     /// 無操作の期限 > T_touch を求めるが、`SessionTouchInterval::from_config` はこの関係を見ず、設定を変えた後の古い行でも起こりうる。
     ///
     /// refresh の回転は、無操作の期限を見て、成立と同じ単位で `last_active_at` を進める（[`TokenStore::rotate_refresh`](super::TokenStore::rotate_refresh)）。
-    /// ほかの操作（#8096）は、まだ無操作の期限を見ない。失効には期限の条件を足さない。
+    /// 認可コードの交換と [`ActingSessionCondition`](super::ActingSessionCondition) を使う書き込みも、無操作の期限を見る。
+    /// 残りの操作（#8096）は、まだ見ない。失効される側には期限の条件を足さない。
     fn touch_session(
         &self,
         id: &SessionId,

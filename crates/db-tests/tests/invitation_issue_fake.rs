@@ -10,6 +10,8 @@
 //! 理由の先頭が `administrator: ` で落ちる。役割で表を分ける正しい実装は合格する。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
+mod idle_fake;
+
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, ChangeRecord, ContactRegistration, InvitationIssuance,
     InvitationRedemption, InvitationStore, PresentedInvitation, PresentedSession, PrincipalId,
@@ -35,6 +37,7 @@ use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use fandhe_auth_db_tests::runner::run_cases;
 use fandhe_auth_secret::SecretString;
+use idle_fake::{IDLE_FAULTS, Idle, IdleClock};
 use std::future::{Future, ready};
 use std::hash::{BuildHasher, DefaultHasher, Hasher, RandomState};
 use std::sync::Mutex;
@@ -137,6 +140,8 @@ enum Mode {
     AdminLeavesPrincipalOnFailure,
     /// 正しい別の実装: 役割で招待の表を分ける（条件は同じで、値の重複は両方の表で見る）。
     SplitsTablesByRole,
+    /// 発行の無操作の期限の条件を壊す。
+    Idle(Idle),
 }
 
 struct Session {
@@ -147,6 +152,7 @@ struct Session {
     expires_at_ms: i64,
     revoked: bool,
     scope: Option<SessionScope>,
+    idle: IdleClock,
 }
 
 struct Invitation {
@@ -257,6 +263,15 @@ impl Fake {
                 .iter()
                 .any(|s| id_matches(s) && owned(s) && valid(s)),
         };
+        let idle = match self.mode {
+            Mode::Idle(idle) => idle,
+            _ => Idle::Checked,
+        };
+        let holds = holds
+            && t.sessions
+                .iter_mut()
+                .find(|s| id_matches(s) && owned(s))
+                .is_none_or(|s| s.idle.admits(idle, acting.at_ms()));
         between(&mut t);
         let secret = issuance.invitation().secret();
         // 先に読んだ結果が「無い」なら、その後に書かれた行を見ない。
@@ -795,6 +810,7 @@ impl SessionStore for Fake {
             expires_at_ms: r.expires_at_ms(),
             revoked: false,
             scope: None,
+            idle: IdleClock::new(r.idle_timeout_ms(), r.last_active_at_ms()),
         });
         ready(Ok(()))
     }
@@ -870,11 +886,24 @@ impl SessionStore for Fake {
     }
     fn touch_session(
         &self,
-        _: &SessionId,
-        _: i64,
-        _: SessionTouchInterval,
+        id: &SessionId,
+        now_ms: i64,
+        interval: SessionTouchInterval,
     ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
-        unknown()
+        let mut t = self.tables.lock().unwrap();
+        let row = t
+            .sessions
+            .iter_mut()
+            .find(|s| s.id.expose() == id.expose() && !s.revoked);
+        let got = match row {
+            Some(s) => Ok(if s.idle.touch(now_ms, interval.as_millis()) {
+                SessionTouchOutcome::Recorded
+            } else {
+                SessionTouchOutcome::Thinned
+            }),
+            None => Err(StoreError::Unknown),
+        };
+        ready(got)
     }
     fn revoke_sessions_by_connection(
         &self,
@@ -922,7 +951,7 @@ fn failed(mode: Mode) -> Vec<&'static str> {
         },
         &table,
     ));
-    assert_eq!(run.executed(), 11);
+    assert_eq!(run.executed(), 12);
     run.outcomes()
         .iter()
         .filter(|o| o.failure().is_some())
@@ -941,7 +970,7 @@ fn reasons(mode: Mode) -> Vec<(&'static str, String)> {
         },
         &table,
     ));
-    assert_eq!(run.executed(), 11);
+    assert_eq!(run.executed(), 12);
     run.outcomes()
         .iter()
         .filter_map(|o| o.failure().map(|f| (o.id(), f.to_owned())))
@@ -1029,6 +1058,7 @@ fn ignoring_the_condition_is_detected() {
             "SESS-38/issue-condition-before-duplicate",
             "SESS-38/issue-after-session-renewal",
             "SESS-38/issue-interleaved-revocation",
+            "SESS-19/issue-acting-idle",
         ]
     );
 }
@@ -1051,6 +1081,7 @@ fn dropping_the_record_is_detected() {
             "HOST-11/issue-two-records",
             "AUDB-2/issue-injection",
             "AUDB-2/issue-concurrent",
+            "SESS-19/issue-acting-idle",
         ]
     );
 }
@@ -1515,4 +1546,14 @@ fn leaving_an_administrator_principal_on_failure_is_detected() {
                 contacts=1 roles=1 attempts=1"
         )])
     );
+}
+
+// SESS-19: 無操作の期限の条件だけを壊した実装は、そのケースだけで落ちる。
+#[test]
+fn breaking_the_idle_condition_of_the_issue_is_detected() {
+    for idle in IDLE_FAULTS {
+        let got = failed(Mode::Idle(idle));
+        println!("{idle:?}: {got:?}");
+        assert_eq!(got, vec!["SESS-19/issue-acting-idle"], "{idle:?}");
+    }
 }

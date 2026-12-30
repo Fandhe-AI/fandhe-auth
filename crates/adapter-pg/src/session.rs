@@ -198,6 +198,8 @@ const LOCK_ACTING: &str = "SELECT s.row_id FROM auth_sessions s \
     JOIN session_principals p ON p.session_row_id = s.row_id \
     WHERE s.session_id_sha256 = $1 AND p.principal_id = $2 \
     AND s.revoked_at_ms IS NULL AND $3 < s.expires_at_ms AND s.scope = 'standard' \
+    AND CASE WHEN s.last_active_at_ms <= 9223372036854775807 - s.idle_timeout_ms \
+    THEN $3 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END \
     FOR SHARE OF s";
 
 /// 書き込みの条件（`ActingSessionCondition` の doc）を確かめる。
@@ -917,6 +919,7 @@ mod tests {
             "p.principal_id = $2",
             "s.revoked_at_ms IS NULL",
             "$3 < s.expires_at_ms",
+            "THEN $3 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END",
             "s.scope = 'standard'",
             "FOR SHARE OF s",
         ] {

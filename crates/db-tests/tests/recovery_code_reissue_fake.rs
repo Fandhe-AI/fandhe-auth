@@ -1,6 +1,8 @@
 //! AUDB-49 の再発行・失効・書き込みの条件のケースを、試験専用の偽の実装で確かめる（TASK-610 6/8・TASK-236）。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は組込み先の合格にも `AUDB-49` の確定にも数えない（ACPT-7）。
 
+mod idle_fake;
+
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, PresentedRecoveryCode, PresentedSession,
     PrincipalId, PrincipalSessionSummary, Recorded, RecoveryCodeId, RecoveryCodeReissue,
@@ -18,6 +20,7 @@ use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use fandhe_auth_secret::SecretString;
+use idle_fake::{IDLE_FAULTS, Idle, IdleClock};
 use std::future::{Future, ready};
 use std::hash::{DefaultHasher, Hasher};
 use std::sync::Mutex;
@@ -96,6 +99,8 @@ enum Mode {
     StaysRetryable,
     /// `SessionId` を変えず、値の入れ替えの後の発行は書かずに成功を返す。
     DropsWriteAfterRenewal,
+    /// 再発行の無操作の期限の条件を壊す。
+    Idle(Idle),
 }
 
 struct Session {
@@ -105,6 +110,7 @@ struct Session {
     expires: i64,
     revoked: bool,
     scope: Option<SessionScope>,
+    idle: IdleClock,
 }
 
 /// 試験専用のハッシュの代わりで、暗号用ではない。
@@ -173,12 +179,17 @@ impl Fake {
             return true;
         }
         let mode = self.mode;
-        self.sessions.lock().unwrap().iter().any(|s| {
+        let idle = match mode {
+            Mode::Idle(idle) => idle,
+            _ => Idle::Checked,
+        };
+        self.sessions.lock().unwrap().iter_mut().any(|s| {
             s.id.expose() == acting.session().expose()
                 && (mode == Mode::IgnoresOwner || s.principal == acting.principal().as_bytes())
                 && (mode == Mode::IgnoresRevoked || !s.revoked)
                 && (mode == Mode::IgnoresExpiry || acting.at_ms() < s.expires)
                 && (mode == Mode::IgnoresScope || s.scope == Some(SessionScope::Standard))
+                && s.idle.admits(idle, acting.at_ms())
         })
     }
 
@@ -407,6 +418,7 @@ impl SessionStore for Fake {
             expires: r.expires_at_ms(),
             revoked: false,
             scope: None,
+            idle: IdleClock::new(r.idle_timeout_ms(), r.last_active_at_ms()),
         });
         Ok(())
     }
@@ -457,11 +469,23 @@ impl SessionStore for Fake {
 
     fn touch_session(
         &self,
-        _: &SessionId,
-        _: i64,
-        _: SessionTouchInterval,
+        id: &SessionId,
+        now_ms: i64,
+        interval: SessionTouchInterval,
     ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
-        unused()
+        let mut sessions = self.sessions.lock().unwrap();
+        let row = sessions
+            .iter_mut()
+            .find(|s| s.id.expose() == id.expose() && !s.revoked);
+        let got = match row {
+            Some(s) => Ok(if s.idle.touch(now_ms, interval.as_millis()) {
+                SessionTouchOutcome::Recorded
+            } else {
+                SessionTouchOutcome::Thinned
+            }),
+            None => Err(StoreError::Unknown),
+        };
+        ready(got)
     }
 
     async fn revoke_session(
@@ -595,7 +619,7 @@ fn condition_failed_at(mode: Mode) -> Vec<usize> {
         || Fake::new(mode),
         &contract::recovery_code::reissue_condition_cases(),
     ));
-    assert_eq!(r.executed(), 5, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 6, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes()
         .iter()
         .enumerate()
@@ -622,7 +646,7 @@ fn condition_cases_pass_with_a_stable_session_id() {
 fn ignoring_the_acting_session_is_detected() {
     assert_eq!(
         condition_failed_at(Mode::IgnoresCondition),
-        vec![0, 1, 2, 3, 4]
+        vec![0, 1, 2, 3, 4, 5]
     );
     assert_eq!(condition_failed_at(Mode::IgnoresRevoked), vec![0, 1, 3]);
     assert_eq!(condition_failed_at(Mode::IgnoresExpiry), vec![0]);
@@ -634,11 +658,11 @@ fn ignoring_the_acting_session_is_detected() {
 fn changes_on_refusal_are_detected() {
     assert_eq!(
         condition_failed_at(Mode::RevokesOnRefusal),
-        vec![0, 1, 2, 3, 4]
+        vec![0, 1, 2, 3, 4, 5]
     );
     assert_eq!(
         condition_failed_at(Mode::RecordsOnRefusal),
-        vec![0, 1, 2, 3, 4]
+        vec![0, 1, 2, 3, 4, 5]
     );
 }
 
@@ -676,4 +700,14 @@ fn a_success_without_a_write_is_detected() {
 #[test]
 fn splitting_the_check_from_the_reissue_is_detected() {
     assert_eq!(condition_failed_at(Mode::SplitsCheckAndWrite), vec![3, 4]);
+}
+
+// SESS-19: 無操作の期限の条件だけを壊した実装は、そのケースだけで落ちる。
+#[test]
+fn breaking_the_idle_condition_is_detected() {
+    for idle in IDLE_FAULTS {
+        let got = condition_failed_at(Mode::Idle(idle));
+        println!("{idle:?}: {got:?}");
+        assert_eq!(got, vec![5], "{idle:?}");
+    }
 }

@@ -9,6 +9,7 @@ use fandhe_auth_core::db_contract::{
     WebauthnState, WebauthnStateId, WebauthnStateStore,
 };
 mod credential_session_side;
+mod idle_fake;
 
 use credential_session_side::SessionRow;
 use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
@@ -20,6 +21,7 @@ use fandhe_auth_db_tests::contract::credential::lifecycle::{
     CredentialLifecycleSeed, CredentialLifecycleWriteWatch, WatchWindow, lifecycle_cases,
 };
 use fandhe_auth_db_tests::runner::run_cases;
+use idle_fake::{IDLE_FAULTS, Idle};
 use std::collections::{HashMap, HashSet};
 use std::future::{Future, ready};
 use std::num::NonZeroU32;
@@ -91,6 +93,8 @@ enum Fault {
     StaysRetryable,
     /// `SessionId` を変えず、値の入れ替えの後の追加は書かずに成功を返す。
     DropsWriteAfterRenewal,
+    /// 追加の無操作の期限の条件を壊す。
+    Idle(Idle),
 }
 
 struct Row {
@@ -153,17 +157,22 @@ fn rejected(r: Rejection) -> StoreError {
 
 impl Fake {
     /// 操作中のセッションの条件（本人・未失効・期限内・通常のスコープ。`fault` で外せる）。
-    fn session_holds(&self, g: &Inner, a: &CredentialAddition) -> bool {
+    fn session_holds(&self, g: &mut Inner, a: &CredentialAddition) -> bool {
         let fault = self.fault;
         let principal = a.principal().as_bytes();
         let acting = a.acting();
+        let idle = match fault {
+            Fault::Idle(idle) => idle,
+            _ => Idle::Checked,
+        };
         fault == Fault::AddIgnoresSession
-            || g.sessions.iter().any(|s| {
+            || g.sessions.iter_mut().any(|s| {
                 s.id.expose() == acting.session().expose()
                     && (fault == Fault::AddIgnoresOwner || s.principal == principal)
                     && (fault == Fault::AddIgnoresRevoked || !s.revoked)
                     && (fault == Fault::AddIgnoresExpiry || acting.at_ms() < s.expires)
                     && (fault == Fault::AddIgnoresScope || s.scope == Some(SessionScope::Standard))
+                    && s.idle.admits(idle, acting.at_ms())
             })
     }
 
@@ -179,7 +188,7 @@ impl Fake {
         });
         let enrolled = fault == Fault::AddIgnoresEnrollment
             || g.enrollments.get(&principal) == Some(&CredentialEnrollment::Enrolled);
-        let session_holds = held.unwrap_or_else(|| self.session_holds(&g, a));
+        let session_holds = held.unwrap_or_else(|| self.session_holds(&mut g, a));
         let holds = session_holds && enrolled;
         if fault == Fault::AddChecksDuplicateFirst && duplicate {
             Err(rejected(Rejection::AlreadyRegistered))
@@ -222,7 +231,7 @@ impl CredentialInterleavedAddition for Fake {
         change: InterleavedOperation<'a>,
     ) -> Result<InterleavedOutcome<()>, StoreError> {
         let held = (self.fault == Fault::AddSplitsCheckAndWrite)
-            .then(|| self.session_holds(&self.lock(), addition));
+            .then(|| self.session_holds(&mut self.lock(), addition));
         change.await?;
         let outcome = match self.fault {
             Fault::RetryableAfterChange | Fault::StableIdRetryableAfterChange => {
@@ -567,7 +576,7 @@ fn write_in_a_read_only_window_is_caught() {
 /// 追加の表を 1 件ずつ流し、不合格になったケースの ID を返す。
 fn failed_additions(fault: Fault) -> Vec<&'static str> {
     let cases = additional_cases::<Fake>();
-    assert_eq!(cases.len(), 7);
+    assert_eq!(cases.len(), 8);
     let mut failed = Vec::new();
     for case in cases {
         let id = case.id;
@@ -586,6 +595,7 @@ const UNIQUE: &str = "AUDB-8/id-of-other-principal-is-refused";
 const NOT_ENROLLED: &str = "IDLK-17/not-enrolled-is-refused";
 const CUT_REVOKE: &str = "SESS-38/addition-interleaved-revocation";
 const CUT_RENEW: &str = "SESS-38/addition-interleaved-renewal";
+const IDLE: &str = "SESS-19/addition-acting-idle";
 
 #[test]
 fn a_conditional_addition_passes() {
@@ -629,7 +639,7 @@ fn an_addition_without_the_condition_is_caught() {
     for (fault, want) in [
         (
             Fault::AddIgnoresSession,
-            vec![INVALID, HIDES, CUT_REVOKE, CUT_RENEW],
+            vec![INVALID, HIDES, CUT_REVOKE, CUT_RENEW, IDLE],
         ),
         (Fault::AddIgnoresRevoked, vec![INVALID, CUT_REVOKE]),
         (Fault::AddIgnoresExpiry, vec![INVALID]),
@@ -637,7 +647,7 @@ fn an_addition_without_the_condition_is_caught() {
         (Fault::AddIgnoresOwner, vec![INVALID]),
         (
             Fault::AddWritesThenRefuses,
-            vec![INVALID, HIDES, NOT_ENROLLED, CUT_REVOKE, CUT_RENEW],
+            vec![INVALID, HIDES, NOT_ENROLLED, CUT_REVOKE, CUT_RENEW, IDLE],
         ),
         // 登録状態を進める誤りは、未登録の本人（名乗る側・セッションの持ち主）で見える。
         (Fault::AddEnrollsThenRefuses, vec![INVALID, NOT_ENROLLED]),
@@ -652,6 +662,16 @@ fn an_addition_without_the_condition_is_caught() {
         (Fault::AddSplitsCheckAndWrite, vec![CUT_REVOKE, CUT_RENEW]),
     ] {
         assert_eq!(failed_additions(fault), want);
+    }
+}
+
+// SESS-19: 無操作の期限の条件だけを壊した実装は、そのケースだけで落ちる。
+#[test]
+fn an_addition_that_breaks_the_idle_condition_is_caught() {
+    for idle in IDLE_FAULTS {
+        let got = failed_additions(Fault::Idle(idle));
+        println!("{idle:?}: {got:?}");
+        assert_eq!(got, vec![IDLE], "{idle:?}");
     }
 }
 

@@ -95,8 +95,8 @@ impl SessionRow {
 
     /// 無操作の期限内か（ちょうどは期限切れ。`SESS-19`）。和を表せなければ拒否する。
     ///
-    /// 認証・延長・refresh の回転が使う。ほかの操作と一覧（#8096）にも足すと決まっていて、
-    /// 失効には足さないので、[`Self::valid`] に混ぜない。
+    /// 認証・延長・refresh の回転・認可コードの交換・重要な操作が使う。残りの操作と一覧（#8096）にも足すと決まっていて、
+    /// 失効される側には足さないので、[`Self::valid`] に混ぜない。
     pub(super) fn within_idle_timeout(&self, now_ms: i64) -> bool {
         self.last_active_at_ms
             .checked_add(self.idle_timeout_ms)

@@ -37,7 +37,13 @@ pub(super) fn require_acting(
     state: &State,
     acting: &ActingSessionCondition,
 ) -> Result<(), StoreError> {
-    require_acting_row(state, acting.session(), acting.principal(), acting.at_ms())
+    require_acting_row(state, acting.session(), acting.principal(), acting.at_ms())?;
+    state
+        .sessions
+        .get(&sha256_session(acting.session()))
+        .filter(|r| r.within_idle_timeout(acting.at_ms()))
+        .map(|_| ())
+        .ok_or_else(|| rejected(Rejection::AlreadyConsumed))
 }
 
 impl MemoryStore {

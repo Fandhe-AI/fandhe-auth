@@ -254,12 +254,12 @@ async fn additional_table_runs_on_pg() {
     let (running, pool) = start_database().await;
     common::acting_change::install_gate(&pool).await;
     let table = additional_cases();
-    assert_eq!(table.len(), 7);
+    assert_eq!(table.len(), 8);
     let report = run_cases("adapter-pg", || Store::new(&pool), &table).await;
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!(
         (report.executed(), report.failed()),
-        (7, 0),
+        (8, 0),
         "{:?}",
         report.outcomes()
     );
