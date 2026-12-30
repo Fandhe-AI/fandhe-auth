@@ -21,6 +21,7 @@
 //! - `suite`: 契約ごとに全部の表を流す入口と、その報告（組込み先が使う。仮称）。
 //!
 //! `client` の保存の口の契約ケースは [`contract::session_token_store`] と [`suite::session_token_store`]。
+//! ログアウトの保存の口は、別の入口 [`suite::session_logout_store`] も流す。
 
 #![forbid(unsafe_code)]
 

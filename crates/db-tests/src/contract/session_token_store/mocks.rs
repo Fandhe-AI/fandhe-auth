@@ -5,6 +5,7 @@ mod branch;
 mod delayed;
 mod holding;
 mod local;
+mod logout;
 mod overlapping;
 mod paced;
 mod record;
