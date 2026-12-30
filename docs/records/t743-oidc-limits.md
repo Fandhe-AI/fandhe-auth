@@ -31,7 +31,7 @@
 - 模擬が状態を持つ 5 本は、`third-party-host` の `tests/oidc_plugin/`（試験の実行ファイルは 1 つ）へ移した。
   値は公開の `ConnectionRegistry` の検査を通した接続から `from_valid` で作る。
 - そのために `third-party-host` の開発依存に `plugin-oidc` を足し、`scripts/check-crate-deps.sh` の開発依存の表に
-  加えた（緩める向き）。利用者の決定 `D-2026-12-30-2` の (3)(d)（2026-12-30。一括の答え）で、試験（dev）だけの辺として許可された。
+  加えた（緩める向き）。利用者の決定 `D-2026-12-30-3` の (3)(b)（2026-12-30。一括の答え。以前の決定 `D-2026-12-24-9` の (3)(a) を改めた）で、試験（dev）だけの辺として許可された。
   通常の依存にすると表の検査が失敗にする。`Cargo.lock` の差は workspace 内の辺 1 行。
 - 登録の検査を通らない値で締めを見る試験と、項目の対応の単体試験は、`plugin-oidc` の
   `src/connection_values_tests.rs`（模擬は状態を持たない）に置いた。
@@ -80,8 +80,8 @@
 
 意図した破壊的変更で、版を 0.0.22 から 0.0.23 へ上げた。版を上げる前（base と同じ 0.0.22）の
 `cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor` の結果は次のとおり。base
-`0680a5fda194796bb5d5ddf93e30a6f7924a1246`・head `df3cf99c45ba20c1d4a1d46bcbc2a5b1099fce16`。この後のコミットは版の数字と
-記録だけを変える。
+`0680a5fda194796bb5d5ddf93e30a6f7924a1246`・head `df3cf99c45ba20c1d4a1d46bcbc2a5b1099fce16`。この後のコミットは版の数字・
+記録・コメントだけを変える。
 
 - `plugin-oidc`: 10 件。どれも意図した変更で、`CHANGELOG.md` に移行を書いた
   - `inherent_method_missing` 6 件: `ConnectionAlg`・`ConnectionIssuer`・`ConnectionClientId`・`ConnectionKeySource`・

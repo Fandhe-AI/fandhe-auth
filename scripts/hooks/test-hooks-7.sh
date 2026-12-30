@@ -263,7 +263,7 @@ fandhe-auth-secret = { path = "../secret" }'
     cd_run "NG: third-party-host -> client as ${cd_target}" 1 "forbidden dependency: fandhe-auth-third-party-host -> fandhe-auth-client"
   done
   # third-party-host -> plugin-oidc も dev の辺だけ通る（#8202）。
-  # 利用者の決定 D-2026-12-30-2 の (3)(d)（2026-12-30）。本番のビルドに現れたら検査で落とす。
+  # 利用者の決定 D-2026-12-30-3 の (3)(b)（2026-12-30）。本番のビルドに現れたら検査で落とす。
   cm_table "${cd_fx}" "段階 1|crates/secret" "段階 1|crates/core" "段階 1|crates/db-tests" "段階 1|crates/client" "段階 1|crates/plugin-oidc" "試験専用|crates/third-party-host"
   cd_write plugin-oidc '[dependencies]
 fandhe-auth-core = { path = "../core" }'
