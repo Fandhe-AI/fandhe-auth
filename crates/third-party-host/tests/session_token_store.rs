@@ -3,7 +3,7 @@
 //! - 本体の公開 API と std だけで書く。`client` は試験だけの依存なので、実装は `src/` に置かない。
 //! - 保存先の役は 1 本のスレッドで、依頼 1 件が 1 つの原子的な操作に当たる。口は自分の接続だけを持つ。
 //! - 割り込みの総当たり 3 件は poll の回数で進む模擬専用なので、流さない。
-//! - `SessionLogoutStore` も実装するので、ログアウトの 13 件も流す（別の入口。#8248）。
+//! - `SessionLogoutStore` も実装するので、ログアウトの 15 件も流す（別の入口。#8248）。
 //! - 接続に失敗と遅れを仕掛けて、遅れた確定の 5 件も流す（任意の入口。#8240）。
 //! - 模擬の合格は確定の根拠にしない（ACPT-7）。手順は `docs/records/t325-store-usage.md`。
 
@@ -23,6 +23,7 @@ use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 use fandhe_auth_db_tests::contract::session_token_store::{
     EnvironmentFailed, KeySlot, LateCommit, LateOperation, SessionLateCommitEnvironment,
     SessionLogoutStoreEnvironment, SessionTokenStoreEnvironment, StoredRecord, Task, TimePassage,
+    UnconfirmedReason,
 };
 use fandhe_auth_db_tests::suite::{
     SessionTokenStoreReport, Verdict, session_late_commit_store_report,
@@ -49,6 +50,8 @@ enum Flaw {
     SplitLogout,
     /// 失敗を返した保存が、後で送られるときだけ世代を見ない。
     LateWriteIgnoringGeneration,
+    /// ログアウトが、残した refresh の期限を見ない。
+    IgnoresExpiry,
 }
 
 #[derive(Default)]
@@ -62,6 +65,8 @@ struct Row {
     mark: Option<SendMark>,
     /// 振った印の番号の数。解けた番号も使い直さない。
     marks: u64,
+    /// 失効した行の元の期限が過ぎた。
+    expired: bool,
 }
 
 impl Row {
@@ -70,6 +75,7 @@ impl Row {
         self.refresh = Some(tokens.1.clone());
         self.generation += 1;
         self.mark = None;
+        self.expired = false;
     }
 }
 
@@ -334,13 +340,20 @@ impl SessionTokenStore<u64> for Port {
 impl SessionLogoutStore<u64> for Port {
     async fn revoke_session(&self, key: &u64) -> Result<Option<SecretString>, StoreFailure> {
         let split = self.flaw == Flaw::SplitLogout;
+        let ignores_expiry = self.flaw == Flaw::IgnoresExpiry;
         let read = if split {
-            self.with(*key, |row| row.refresh.clone()).await?
+            // 割る欠陥だけを持たせる。先の読みも期限を見る。
+            self.with(*key, |row| row.refresh.clone().filter(|_| !row.expired))
+                .await?
         } else {
             None
         };
         let taken = self
-            .with(*key, |row| {
+            .with(*key, move |row| {
+                // 元の期限の後は、返さずに消す。
+                if row.expired && !ignores_expiry {
+                    row.refresh = None;
+                }
                 // 一度も書いていない行は、失効させても何も返さない。
                 row.present = false;
                 row.generation += 1;
@@ -360,6 +373,7 @@ struct Environment {
     flaw: Flaw,
     next_key: AtomicU64,
     next_port: AtomicU64,
+    time: TimePassage,
 }
 
 fn environment(flaw: Flaw) -> Environment {
@@ -368,6 +382,7 @@ fn environment(flaw: Flaw) -> Environment {
         flaw,
         next_key: AtomicU64::new(0),
         next_port: AtomicU64::new(1),
+        time: TimePassage::Passed,
     }
 }
 
@@ -416,7 +431,8 @@ impl SessionTokenStoreEnvironment for Environment {
             | Flaw::SplitRelease
             | Flaw::SplitStore
             | Flaw::SplitLogout
-            | Flaw::LateWriteIgnoringGeneration => 0,
+            | Flaw::LateWriteIgnoringGeneration
+            | Flaw::IgnoresExpiry => 0,
         };
         Ok(Port {
             jobs: self.jobs.clone(),
@@ -471,11 +487,15 @@ impl SessionTokenStoreEnvironment for Environment {
     }
 
     async fn pass_time(&self, store: &Port) -> Result<TimePassage, EnvironmentFailed> {
-        // この保存先が持つ期限は、失効した記録の元の期限だけに見立てる。過ぎた後は refresh を持たない。
+        // この保存先が持つ期限は、失効した記録の元の期限だけに見立てる。過ぎた印だけを立て、値を消すのは
+        // 保存先の `revoke_session`。
+        if self.time == TimePassage::Unsupported {
+            return Ok(self.time);
+        }
         store
             .request(|backend, reply| {
                 for row in backend.rows.values_mut().filter(|row| !row.present) {
-                    row.refresh = None;
+                    row.expired = true;
                 }
                 deliver(&reply, ());
             })
@@ -544,7 +564,7 @@ fn report(name: &'static str, flaw: Flaw) -> SessionTokenStoreReport {
     session_token_store_report(name, &environment(flaw), advance, LIMIT, &[])
 }
 
-/// ログアウトの 13 件を流す。
+/// ログアウトの 15 件を流す。
 fn logout_report(name: &'static str, flaw: Flaw) -> SessionTokenStoreReport {
     session_logout_store_report(name, &environment(flaw), advance, LIMIT, &[])
 }
@@ -625,7 +645,7 @@ fn an_operation_split_into_two_requests_is_rejected_only_by_the_overlap_cases() 
 fn a_third_party_store_passes_the_logout_cases() {
     let report = logout_report("third-party", Flaw::None);
     report.assert_clean();
-    assert_eq!((report.executed(), report.unconfirmed()), (13, 0));
+    assert_eq!((report.executed(), report.unconfirmed()), (15, 0));
     let text = report.to_string();
     let never: Vec<_> = text
         .lines()
@@ -635,6 +655,44 @@ fn a_third_party_store_passes_the_logout_cases() {
     assert!(never.iter().all(|l| l.contains(": 0 of ")), "{text}");
     let note = "(logout cases count runs ended during the first read-back)";
     assert!(never.iter().all(|l| l.ends_with(note)), "{text}");
+}
+
+/// 残した refresh の期限を見ないログアウトは、期限の後のケースだけで落ちる。
+#[test]
+fn a_logout_ignoring_the_expiry_is_rejected_only_after_expiry() {
+    let report = logout_report("ignores-expiry", Flaw::IgnoresExpiry);
+    let failed: Vec<_> = report
+        .outcomes()
+        .iter()
+        .filter(|(_, v)| matches!(v, Verdict::Failed(_)))
+        .map(|&(name, _)| name)
+        .collect();
+    assert_eq!(failed, ["logout after expiry"]);
+    assert!(rejected(&report));
+}
+
+/// `pass_expiry` を上書きしない環境は、時間を進められなければ期限の後のケースで不合格になる。宣言も
+/// できない。
+#[test]
+fn an_environment_that_cannot_pass_time_fails_the_expiry_case() {
+    let mut mock = environment(Flaw::None);
+    mock.time = TimePassage::Unsupported;
+    let declared = [
+        ("logout holds over time", UnconfirmedReason::TimeNotPassed),
+        ("logout after expiry", UnconfirmedReason::TimeNotPassed),
+    ];
+    let report = session_logout_store_report("no-time", &mock, advance, LIMIT, &declared);
+    assert_eq!((report.failed(), report.unconfirmed()), (1, 1));
+    assert!(report.outcomes().contains(&(
+        "logout after expiry",
+        Verdict::Failed("the test environment failed")
+    )));
+    let text = report.to_string();
+    assert!(
+        text.contains("logout holds over time: TimeNotPassed, declared=true"),
+        "{text}"
+    );
+    assert!(rejected(&report));
 }
 
 /// 取り出しと失効が 2 つの依頼に割れるログアウトは、ログアウトの重ねるケースで落ちる。
