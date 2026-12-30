@@ -261,3 +261,10 @@ AI の一次監査（中 1・低 2）を受けて直した。安全の確定で�
 
 再確認の監査（高 0・中 0・低 3）の直し: 確かめる操作が遅れて未登録と返したときに、その比較で見たばかりの差を固定しないようにした（足した試験は直す前のコードで落ちた）。DB の全部が猶予を超えて止まってから回復する形の試験を足した（直す前のコードでも合格）。上の限界の文と変更履歴を今の動きに合わせた。
 直した後（`ebedd6946` の上の作業ツリー。版を上げる前）の結果は、5 つの crate の試験が 6538 件合格・不合格 0・除外 382、PostgreSQL の 7 対象が 69 件合格・不合格 0、整形・`clippy`・`make check`・`make lint`・`make secret-scan`・`make secret-expose`・`git diff --check` が終了コード 0。
+
+### 版の上げと差分検査（2b）
+
+- 上げる前（`cargo semver-checks --release-type minor`）: base `581b65268cfb03e34c75fbe1812b15f2f609f394`、head `408687836b2c1140e5b8398a2b264e9b7b592e6f`。`core` は 4 件（`LedgerSeqMatch` の列挙子 2 つと、`LedgerApplicationStore` のメソッド 2 つ）で、どれも意図した追加。ほか 4 crate は 0 件。
+- 検査に出ない破壊的変更: 再適用と欠番の記録の誤りの型が `LedgerApplyError`、`advance_confirmed_ledger_seq` の引数が `LedgerTip` になった。
+- 0.0.23 から 0.0.24 に上げた（番号 177）。
+- 上げる前の `a3f9d94aa` で、全体の試験は 8256 件、PostgreSQL の全 125 対象は 375 件が合格、不合格 0。
