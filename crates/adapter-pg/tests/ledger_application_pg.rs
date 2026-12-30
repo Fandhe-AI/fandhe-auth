@@ -14,13 +14,14 @@ use fandhe_auth_adapter_pg::{
     install_revocation_schema, install_signing_key_schema, install_tombstone_ledger_schema,
 };
 use fandhe_auth_core::db_contract::{
-    CredentialId, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerGaps,
-    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
-    LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
+    CredentialId, LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGaps,
+    LedgerHead, LedgerId, LedgerIdRegistration, LedgerReapplyBatch, LedgerReapplyReport,
+    LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTip, LedgerWriterId, NewLedgerEntry,
+    PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
-use ledger_rows::{Rows, batch_of};
+use ledger_rows::{ROWS_LEDGER, Rows, batch_of, batch_of_with};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
@@ -122,6 +123,25 @@ async fn prepare(pool: &PgPool) {
     .await;
 }
 
+/// [`prepare`] に加えて、[`Rows`] の台帳の ID を登録する（運用担当の役）。
+async fn prepare_rows(pool: &PgPool) {
+    prepare(pool).await;
+    register(&PgLedgerApplicationStore::new(pool.clone()), ROWS_LEDGER).await;
+}
+
+async fn register(store: &PgLedgerApplicationStore, id: LedgerId) {
+    let got = store.register_ledger_id(id).await.expect("register");
+    assert_eq!(got, LedgerIdRegistration::Registered);
+}
+
+async fn register_from(ledger: &PgTombstoneLedger, store: &PgLedgerApplicationStore) {
+    register(store, ledger.ledger_head().await.expect("head").ledger()).await;
+}
+
+fn tip(last: LedgerSeq) -> LedgerTip {
+    LedgerHead::new(ROWS_LEDGER, Some(last)).tip().expect("tip")
+}
+
 async fn text(pool: &PgPool, sql: &'static str) -> String {
     sql_ok("text", sqlx::query_scalar(sql).fetch_one(pool).await)
 }
@@ -188,7 +208,7 @@ async fn reapply(
     for _ in 0..20 {
         match store.reapply_ledger_records(batch).await {
             Ok(report) => return report,
-            Err(StoreError::Retryable) => {}
+            Err(LedgerApplyError::Store(StoreError::Retryable)) => {}
             Err(_) => panic!("reapply failed"),
         }
     }
@@ -235,7 +255,9 @@ async fn replaying_the_ledger_rebuilds_the_same_state() {
     }
 
     let full = PgLedgerApplicationStore::new(env.admin.clone());
+    register_from(&ledger, &full).await;
     let partial = PgLedgerApplicationStore::new(partial_db.clone());
+    register_from(&ledger, &partial).await;
     let four = NonZeroU32::new(4).expect("limit");
     let first = LedgerReapplyBatch::from_ledger(&ledger, None, four)
         .await
@@ -294,7 +316,7 @@ async fn replaying_the_ledger_rebuilds_the_same_state() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn principal_state_follows_the_latest_record_and_deletion_stays() {
     let env = env().await;
-    prepare(&env.admin).await;
+    prepare_rows(&env.admin).await;
     let store = PgLedgerApplicationStore::new(env.admin.clone());
     let suspend = || LedgerChange::principal_suspension(principal());
     let reactivate = || LedgerChange::principal_reactivation(principal());
@@ -371,7 +393,7 @@ async fn concurrent_reapply_records_each_number_once() {
     let whole = batch(0, all.clone());
     let head = batch(0, all[..6].to_vec());
     // 比較の基準は、競合なしで適用した状態。
-    prepare(&env.admin).await;
+    prepare_rows(&env.admin).await;
     apply_all(&PgLedgerApplicationStore::new(env.admin.clone()), &whole).await;
     let expected = text(&env.admin, SNAPSHOT).await;
 
@@ -383,7 +405,7 @@ async fn concurrent_reapply_records_each_number_once() {
     ];
     for (create, name, first, second) in cases {
         let (opts, db) = database(&env, create, name).await;
-        prepare(&db).await;
+        prepare_rows(&db).await;
         reapply_overlapped(&env.admin, name, &opts, &db, first, second).await;
         let a = PgLedgerApplicationStore::new(db.clone());
         assert_eq!(number(&db, APPLIED_COUNT).await, 10, "{name}");
@@ -432,7 +454,7 @@ const LOWER_NUMBER: &str =
 
 /// [`prepare`] した業務の DB に、書き込みの回数を数える仕掛けを足す。
 async fn prepare_counted(pool: &PgPool) {
-    prepare(pool).await;
+    prepare_rows(pool).await;
     for sql in COUNT_WRITES {
         exec(pool, sql).await;
     }
@@ -514,14 +536,14 @@ async fn audb68_repeated_and_concurrent_reapply_writes_each_effect_once() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn a_batch_ahead_of_the_database_or_failing_midway_leaves_nothing() {
     let env = env().await;
-    prepare(&env.admin).await;
+    prepare_rows(&env.admin).await;
     let store = PgLedgerApplicationStore::new(env.admin.clone());
     let suspend = LedgerChange::principal_suspension(principal());
     let empty = text(&env.admin, SNAPSHOT).await;
 
     let ahead = batch(5, vec![record(6, suspend.clone())]);
     let result = store.reapply_ledger_records(&ahead).await;
-    assert_eq!(result, Err(StoreError::Unknown));
+    assert_eq!(result, Err(LedgerApplyError::Store(StoreError::Unknown)));
     assert!(empty == text(&env.admin, SNAPSHOT).await, "state changed");
     assert_eq!(applied(&store).await, 0);
 
@@ -530,7 +552,7 @@ async fn a_batch_ahead_of_the_database_or_failing_midway_leaves_nothing() {
     let disable = LedgerChange::connection_disable(connection("c1"));
     let midway = batch(0, vec![record(1, suspend), record(2, disable)]);
     let result = store.reapply_ledger_records(&midway).await;
-    assert_eq!(result, Err(StoreError::Unknown));
+    assert_eq!(result, Err(LedgerApplyError::Store(StoreError::Unknown)));
     assert_eq!(number(&env.admin, APPLIED_COUNT).await, 0);
     assert_eq!(
         number(&env.admin, "SELECT count(*) FROM principal_ledger_states").await,
@@ -564,6 +586,7 @@ async fn records_without_a_human_actor_are_reported_and_hold_the_number() {
         .await
         .expect("read");
     let store = PgLedgerApplicationStore::new(env.admin.clone());
+    register_from(&ledger, &store).await;
     for _ in 0..2 {
         let report = reapply(&store, &all).await;
         assert_eq!(seq_of(&report), 1);
@@ -595,6 +618,7 @@ async fn orst13_raw_records_change_no_state() {
     prepare(&control_db).await;
     let ledger = PgTombstoneLedger::new(ledger_db.clone());
     let store = PgLedgerApplicationStore::new(env.admin.clone());
+    register_from(&ledger, &store).await;
     // 適用されれば変化が見える前の状態（停止中の本人・無効と有効の接続・有効な鍵）。
     let prior = || {
         [
@@ -645,6 +669,7 @@ async fn orst13_raw_records_change_no_state() {
 
     // 陽性対照: 同じ前の状態に人の actor で 1 種類ずつ適用すると、毎回この比較で見える。
     let control = PgLedgerApplicationStore::new(control_db.clone());
+    register(&control, ROWS_LEDGER).await;
     let records = prior().into_iter().zip(1_i64..).map(|(c, n)| record(n, c));
     apply_all(&control, &batch(0, records.collect())).await;
     for (change, seq) in ten_changes().into_iter().zip(4_i64..) {
@@ -680,6 +705,7 @@ async fn a_skipped_record_is_reported_as_halted_until_all_the_rest_is_passed() {
         exec(&env.admin, sql).await;
     }
     let store = PgLedgerApplicationStore::new(env.admin.clone());
+    register_from(&ledger, &store).await;
     let limit = NonZeroU32::new(2).expect("limit");
     let read = async |after| {
         LedgerReapplyBatch::from_ledger(&ledger, after, limit)
@@ -700,7 +726,7 @@ async fn a_skipped_record_is_reported_as_halted_until_all_the_rest_is_passed() {
     let after = LedgerSeq::new(3);
     let next = read(after).await;
     let result = store.reapply_ledger_records(&next).await;
-    assert_eq!(result, Err(StoreError::Unknown));
+    assert_eq!(result, Err(LedgerApplyError::Store(StoreError::Unknown)));
     assert_eq!(text(&env.admin, PRINCIPAL_STATE).await, "-");
     assert_eq!(number(&env.admin, revoked).await, 0);
     assert_eq!(applied(&store).await, 1);
@@ -725,7 +751,7 @@ async fn a_skipped_record_is_reported_as_halted_until_all_the_rest_is_passed() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn gaps_connections_and_a_missing_counter_row() {
     let env = env().await;
-    prepare(&env.admin).await;
+    prepare_rows(&env.admin).await;
     let store = PgLedgerApplicationStore::new(env.admin.clone());
     assert_eq!(store.applied_ledger_seq().await, Ok(None));
     let contact = || LedgerChange::contact_change(principal());
@@ -781,7 +807,7 @@ async fn gaps_connections_and_a_missing_counter_row() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn connection_lists_are_rebuilt_by_reading_again() {
     let env = env().await;
-    prepare(&env.admin).await;
+    prepare_rows(&env.admin).await;
     let store = PgLedgerApplicationStore::new(env.admin.clone());
     let records = vec![
         record(1, LedgerChange::connection_disable(connection("c1"))),
@@ -819,7 +845,7 @@ async fn connection_lists_are_rebuilt_by_reading_again() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn retirement_is_kept_when_the_key_row_is_missing() {
     let env = env().await;
-    prepare(&env.admin).await;
+    prepare_rows(&env.admin).await;
     let store = PgLedgerApplicationStore::new(env.admin.clone());
     // バックアップより後に登録した鍵は、復元後の `signing_keys` に行が無い。
     let kid = SigningKeyId::new("k2".to_owned()).expect("key");
@@ -857,7 +883,7 @@ async fn retirement_is_kept_when_the_key_row_is_missing() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn each_kind_writes_its_own_column_and_the_writer() {
     let env = env().await;
-    prepare(&env.admin).await;
+    prepare_rows(&env.admin).await;
     let store = PgLedgerApplicationStore::new(env.admin.clone());
     let mut records: Vec<LedgerRecord> = ten_changes()
         .into_iter()
@@ -967,6 +993,7 @@ async fn ids_the_ledger_accepts_are_all_reapplied() {
     sql_ok("ledger", install_tombstone_ledger_schema(&env.admin).await);
     let ledger = PgTombstoneLedger::new(env.admin.clone());
     let store = PgLedgerApplicationStore::new(env.admin.clone());
+    register_from(&ledger, &store).await;
 
     // この長さは btree の主キーに入らない（SQLSTATE 54000）。
     exec(&env.admin, "CREATE TABLE probe (v bytea PRIMARY KEY)").await;
@@ -1063,6 +1090,7 @@ async fn audb70_marks_advance_the_number_up_to_the_ledger() {
     prepare(&env.admin).await;
     let ledger = PgTombstoneLedger::new(ledger_db);
     let store = PgLedgerApplicationStore::new(env.admin.clone());
+    register_from(&ledger, &store).await;
     let entry = NewLedgerEntry::new(
         LedgerChange::automatic_mark(),
         LedgerActor::AutomaticMark,
@@ -1093,7 +1121,7 @@ async fn audb70_marks_advance_the_number_up_to_the_ledger() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn audb70_a_mark_never_crosses_an_unapplied_record() {
     let env = env().await;
-    prepare(&env.admin).await;
+    prepare_rows(&env.admin).await;
     let store = PgLedgerApplicationStore::new(env.admin.clone());
     store.apply_ledger_mark(&mark(1)).await.expect("mark");
     // 2 番（失効）は未適用のまま、3 番の印を適用する。
@@ -1139,7 +1167,7 @@ async fn audb70_only_an_automatic_mark_is_accepted() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn audb70_reapply_takes_marks_between_revocations() {
     let env = env().await;
-    prepare(&env.admin).await;
+    prepare_rows(&env.admin).await;
     let store = PgLedgerApplicationStore::new(env.admin.clone());
     let revocation = |seq: i64, id: u8| {
         record(
@@ -1162,7 +1190,7 @@ async fn audb70_reapply_takes_marks_between_revocations() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn audb70_reapply_never_counts_an_invalid_mark() {
     let env = env().await;
-    prepare(&env.admin).await;
+    prepare_rows(&env.admin).await;
     let store = PgLedgerApplicationStore::new(env.admin.clone());
     let seq = |n| LedgerSeq::new(n).expect("seq");
     for actor in [None, Some(LedgerActor::Principal(principal()))] {
@@ -1223,6 +1251,7 @@ async fn audb70_reapplying_marks_changes_no_target() {
     prepare(&env.admin).await;
     let ledger = PgTombstoneLedger::new(ledger_db);
     let store = PgLedgerApplicationStore::new(env.admin.clone());
+    register_from(&ledger, &store).await;
     for change in ten_changes() {
         append_by(&ledger, change, LedgerActor::Principal(principal())).await;
     }
@@ -1252,7 +1281,8 @@ async fn audb70_reapplying_marks_changes_no_target() {
         (after, &marks[..1]),
         (None, &history[..]),
     ] {
-        let batch = batch_of(from, records.to_vec());
+        let id = ledger.ledger_head().await.expect("head").ledger();
+        let batch = batch_of_with(id, from, records.to_vec());
         apply_all(&store, &batch).await;
         let now = applied(&store).await;
         assert!(now >= reached, "applied seq went back");
@@ -1289,6 +1319,9 @@ fn column_after(got: LedgerSeqMatch, last: LedgerSeq) -> i64 {
     match got {
         LedgerSeqMatch::Matched => last.get(),
         LedgerSeqMatch::Unmatched { confirmed } => confirmed.map_or(0, LedgerSeq::get),
+        LedgerSeqMatch::DifferentLedger | LedgerSeqMatch::UnregisteredLedger => {
+            panic!("the ledger id was refused")
+        }
     }
 }
 
@@ -1301,15 +1334,15 @@ async fn confirm_last(
     let last = ledger
         .ledger_head()
         .await
-        .map(|h| h.last())
-        .expect("last")
-        .expect("seq");
+        .expect("head")
+        .tip()
+        .expect("tip");
     let got = store
         .advance_confirmed_ledger_seq(last)
         .await
         .expect("confirm");
     let column = number(&env.admin, CONFIRMED).await;
-    assert_eq!(column_after(got, last), column);
+    assert_eq!(column_after(got, last.last()), column);
     let read = store.confirmed_ledger_seq().await.expect("read");
     assert_eq!(read.map_or(0, LedgerSeq::get), column);
     (got == LedgerSeqMatch::Matched, column)
@@ -1324,6 +1357,7 @@ async fn audb70_the_number_is_confirmed_only_when_it_matches_the_ledger() {
     prepare(&env.admin).await;
     let ledger = PgTombstoneLedger::new(ledger_db);
     let store = PgLedgerApplicationStore::new(env.admin.clone());
+    register_from(&ledger, &store).await;
 
     assert_eq!(store.confirmed_ledger_seq().await.expect("read"), None);
     let change = LedgerChange::automatic_mark();
@@ -1351,7 +1385,7 @@ async fn audb70_the_number_is_confirmed_only_when_it_matches_the_ledger() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn audb70_the_confirmed_number_fails_closed_and_is_bounded() {
     let env = env().await;
-    prepare(&env.admin).await;
+    prepare_rows(&env.admin).await;
     let store = PgLedgerApplicationStore::new(env.admin.clone());
     let refused = sqlx::query("UPDATE ledger_application_state SET confirmed_seq = 1")
         .execute(&env.admin)
@@ -1364,9 +1398,15 @@ async fn audb70_the_confirmed_number_fails_closed_and_is_bounded() {
 
     exec(&env.admin, "DELETE FROM ledger_application_state").await;
     assert_eq!(store.confirmed_ledger_seq().await, Err(StoreError::Unknown));
+    // 台帳の ID の行が無い形は、未登録と読まない。
+    assert_eq!(store.registered_ledger_id().await, Err(StoreError::Unknown));
+    assert_eq!(
+        store.register_ledger_id(ROWS_LEDGER).await,
+        Err(StoreError::Unknown)
+    );
     let one = LedgerSeq::new(1).expect("seq");
     assert_eq!(
-        store.advance_confirmed_ledger_seq(one).await,
+        store.advance_confirmed_ledger_seq(tip(one)).await,
         Err(StoreError::Unknown)
     );
 }
@@ -1375,7 +1415,7 @@ async fn audb70_the_confirmed_number_fails_closed_and_is_bounded() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn audb70_marks_and_confirmations_in_parallel_keep_the_bound() {
     let env = env().await;
-    prepare(&env.admin).await;
+    prepare_rows(&env.admin).await;
     let store = PgLedgerApplicationStore::new(env.admin.clone());
     let mut confirmed = 0;
     for seq in 1..=20 {
@@ -1383,7 +1423,7 @@ async fn audb70_marks_and_confirmations_in_parallel_keep_the_bound() {
         let last = LedgerSeq::new(seq).expect("seq");
         let (applied_result, confirm_result) = tokio::join!(
             store.apply_ledger_mark(&next),
-            store.advance_confirmed_ledger_seq(last)
+            store.advance_confirmed_ledger_seq(tip(last))
         );
         applied_result.expect("mark");
         let got = column_after(confirm_result.expect("confirm"), last);
@@ -1394,7 +1434,7 @@ async fn audb70_marks_and_confirmations_in_parallel_keep_the_bound() {
     let last = LedgerSeq::new(20).expect("seq");
     assert_eq!(
         store
-            .advance_confirmed_ledger_seq(last)
+            .advance_confirmed_ledger_seq(tip(last))
             .await
             .expect("confirm"),
         LedgerSeqMatch::Matched
@@ -1418,7 +1458,7 @@ fn removal(seq: i64, writer: Option<LedgerWriterId>) -> LedgerRecord {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn audb70_settled_gaps_advance_the_number_and_refuse_late_records() {
     let env = env().await;
-    prepare(&env.admin).await;
+    prepare_rows(&env.admin).await;
     let store = PgLedgerApplicationStore::new(env.admin.clone());
     let before = state_rows(&env.admin).await;
     store.apply_ledger_mark(&mark(4)).await.expect("mark");
@@ -1434,7 +1474,7 @@ async fn audb70_settled_gaps_advance_the_number_and_refuse_late_records() {
     for writer in [None, writer] {
         let late = batch(0, vec![removal(2, writer)]);
         let result = store.reapply_ledger_records(&late).await;
-        assert_eq!(result, Err(StoreError::Unknown));
+        assert_eq!(result, Err(LedgerApplyError::Store(StoreError::Unknown)));
     }
     assert_eq!(
         store.apply_ledger_mark(&mark(2)).await,
@@ -1445,7 +1485,7 @@ async fn audb70_settled_gaps_advance_the_number_and_refuse_late_records() {
     // 適用済みの番号を欠番と渡すと、ほかの番号も書かない。
     let overlapping = gaps_of(&Rows(vec![mark(7)]), 3).await;
     let result = store.settle_ledger_gaps(&overlapping).await;
-    assert_eq!(result, Err(StoreError::Unknown));
+    assert_eq!(result, Err(LedgerApplyError::Store(StoreError::Unknown)));
     assert_eq!(number(&env.admin, APPLIED_COUNT).await, 4);
 }
 
@@ -1455,7 +1495,7 @@ async fn audb70_settled_gaps_advance_the_number_and_refuse_late_records() {
 async fn audb70_a_gap_inside_a_batch_is_not_settled() {
     const GAP_ROWS: &str = "SELECT count(*) FROM ledger_applied_records WHERE disposition = 'gap'";
     let env = env().await;
-    prepare(&env.admin).await;
+    prepare_rows(&env.admin).await;
     let store = PgLedgerApplicationStore::new(env.admin.clone());
     apply_all(&store, &batch(0, vec![mark(1), mark(3)])).await;
     assert_eq!(applied(&store).await, 3);
@@ -1471,7 +1511,7 @@ async fn audb70_a_gap_inside_a_batch_is_not_settled() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn audb70_a_gap_and_an_application_of_one_number_never_both_succeed() {
     let env = env().await;
-    prepare(&env.admin).await;
+    prepare_rows(&env.admin).await;
     let store = PgLedgerApplicationStore::new(env.admin.clone());
     for seq in 1..=20 {
         let gaps = gaps_of(&Rows(vec![mark(seq + 1)]), seq - 1).await;
@@ -1489,7 +1529,7 @@ async fn audb70_a_gap_and_an_application_of_one_number_never_both_succeed() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn audb70_parallel_settlements_of_the_same_gaps_both_succeed() {
     let env = env().await;
-    prepare(&env.admin).await;
+    prepare_rows(&env.admin).await;
     let store = PgLedgerApplicationStore::new(env.admin.clone());
     for round in 0..10 {
         let after = round * 5;
@@ -1501,7 +1541,7 @@ async fn audb70_parallel_settlements_of_the_same_gaps_both_succeed() {
         // 競合で取り下げられた側は呼び直す。
         for result in [a, b] {
             match result {
-                Err(StoreError::Retryable) => {
+                Err(LedgerApplyError::Store(StoreError::Retryable)) => {
                     store.settle_ledger_gaps(&gaps).await.expect("retry");
                 }
                 other => other.expect("settle"),

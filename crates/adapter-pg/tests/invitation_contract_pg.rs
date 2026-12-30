@@ -1683,10 +1683,10 @@ mod ledger_reapply {
         install_tombstone_ledger_schema,
     };
     use fandhe_auth_core::db_contract::{
-        LedgerActor, LedgerApplicationStore, LedgerChange, LedgerGaps, LedgerReapplyBatch,
-        LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerWriterId,
-        NewLedgerEntry, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption,
-        TombstoneLedger,
+        LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGaps, LedgerId,
+        LedgerIdRegistration, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq,
+        LedgerSeqMatch, LedgerTip, LedgerWriterId, NewLedgerEntry, RegistrationAttempt,
+        RegistrationReplay, ReinvitationRedemption, TombstoneLedger,
     };
     use fandhe_auth_core::invitation::InviteRecord;
     use fandhe_auth_db_tests::contract::ledger_invitations::LedgerInvitationSeed;
@@ -1723,6 +1723,17 @@ mod ledger_reapply {
     }
 
     impl LedgerApplicationStore for LedgerInvitations {
+        async fn register_ledger_id(
+            &self,
+            id: LedgerId,
+        ) -> Result<LedgerIdRegistration, StoreError> {
+            self.application.register_ledger_id(id).await
+        }
+
+        async fn registered_ledger_id(&self) -> Result<Option<LedgerId>, StoreError> {
+            self.application.registered_ledger_id().await
+        }
+
         async fn applied_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
             self.application.applied_ledger_seq().await
         }
@@ -1730,7 +1741,7 @@ mod ledger_reapply {
         async fn reapply_ledger_records(
             &self,
             batch: &LedgerReapplyBatch,
-        ) -> Result<LedgerReapplyReport, StoreError> {
+        ) -> Result<LedgerReapplyReport, LedgerApplyError> {
             self.application.reapply_ledger_records(batch).await
         }
 
@@ -1738,7 +1749,7 @@ mod ledger_reapply {
             self.application.apply_ledger_mark(mark).await
         }
 
-        async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), StoreError> {
+        async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), LedgerApplyError> {
             self.application.settle_ledger_gaps(gaps).await
         }
 
@@ -1748,9 +1759,9 @@ mod ledger_reapply {
 
         async fn advance_confirmed_ledger_seq(
             &self,
-            last: LedgerSeq,
+            tip: LedgerTip,
         ) -> Result<LedgerSeqMatch, StoreError> {
-            self.application.advance_confirmed_ledger_seq(last).await
+            self.application.advance_confirmed_ledger_seq(tip).await
         }
     }
 
@@ -1858,6 +1869,11 @@ mod ledger_reapply {
 
     async fn reapply(pool: &PgPool, records: Vec<LedgerRecord>) {
         let batch = crate::ledger_rows::batch_of(None, records);
+        let registered = PgLedgerApplicationStore::new(pool.clone())
+            .register_ledger_id(crate::ledger_rows::ROWS_LEDGER)
+            .await
+            .expect("register");
+        assert_eq!(registered, LedgerIdRegistration::Registered);
         let report = PgLedgerApplicationStore::new(pool.clone())
             .reapply_ledger_records(&batch)
             .await

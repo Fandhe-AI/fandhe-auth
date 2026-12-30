@@ -13,9 +13,9 @@ use super::ledger_application::{applied, expect_lists, reapply};
 use super::tombstone_ledger::{all_changes, append, entry, last, principal_actor, read_rest, tag};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerReapplyReport,
-    LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerWriterId, PrincipalId, StoreError,
-    TombstoneLedger,
+    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerHead,
+    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerWriterId, PrincipalId,
+    StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use std::future::Future;
@@ -281,9 +281,13 @@ fn keeps_difference<S: TombstoneLedger + LedgerApplicationStore + LedgerRawAppen
         };
         let before = read().await?;
         let end = last(store).await?.ok_or("last seq: empty")?;
+        let id = super::ledger_application::rows::prepare_ledger_id(store, store).await?;
+        let tip = LedgerHead::new(id, Some(end))
+            .tip()
+            .ok_or("last seq: no tip")?;
         let mut result = Err(StoreError::Retryable);
         for _ in 0..RETRIES {
-            result = store.advance_confirmed_ledger_seq(end).await;
+            result = store.advance_confirmed_ledger_seq(tip).await;
             if result != Err(StoreError::Retryable) {
                 break;
             }

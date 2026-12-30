@@ -593,6 +593,7 @@ fn all_reports() -> Vec<Report> {
         block_on(suite::ledger_application_report("unit", || Unit)),
         block_on(suite::ledger_backed_report("unit", || Unit)),
         block_on(suite::ledger_effects_report("unit", || Unit)),
+        block_on(suite::ledger_identity_report("unit", || Unit)),
         block_on(suite::ledger_invitations_report("unit", || Unit)),
         block_on(suite::ledger_raw_records_report("unit", || Unit)),
         block_on(suite::outbound_http_report("unit", || Unit)),
@@ -786,11 +787,28 @@ impl fandhe_auth_db_tests::contract::ledger_invitations::LedgerInvitationSeed fo
 }
 
 impl fandhe_auth_core::db_contract::LedgerApplicationStore for Unit {
+    fn register_ledger_id(
+        &self,
+        _: fandhe_auth_core::db_contract::LedgerId,
+    ) -> impl Future<
+        Output = Result<fandhe_auth_core::db_contract::LedgerIdRegistration, StoreError>,
+    > + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn registered_ledger_id(
+        &self,
+    ) -> impl Future<Output = Result<Option<fandhe_auth_core::db_contract::LedgerId>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn settle_ledger_gaps(
         &self,
         _: &fandhe_auth_core::db_contract::LedgerGaps,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        std::future::ready(Err(StoreError::Unknown))
+    ) -> impl Future<Output = Result<(), fandhe_auth_core::db_contract::LedgerApplyError>> + Send
+    {
+        std::future::ready(Err(fandhe_auth_core::db_contract::LedgerApplyError::Store(
+            StoreError::Unknown,
+        )))
     }
     fn confirmed_ledger_seq(
         &self,
@@ -800,7 +818,7 @@ impl fandhe_auth_core::db_contract::LedgerApplicationStore for Unit {
     }
     fn advance_confirmed_ledger_seq(
         &self,
-        _: fandhe_auth_core::db_contract::LedgerSeq,
+        _: fandhe_auth_core::db_contract::LedgerTip,
     ) -> impl Future<Output = Result<fandhe_auth_core::db_contract::LedgerSeqMatch, StoreError>> + Send
     {
         std::future::ready(Err(StoreError::Unknown))
@@ -820,9 +838,15 @@ impl fandhe_auth_core::db_contract::LedgerApplicationStore for Unit {
     fn reapply_ledger_records(
         &self,
         _: &fandhe_auth_core::db_contract::LedgerReapplyBatch,
-    ) -> impl Future<Output = Result<fandhe_auth_core::db_contract::LedgerReapplyReport, StoreError>>
-    + Send {
-        std::future::ready(Err(StoreError::Unknown))
+    ) -> impl Future<
+        Output = Result<
+            fandhe_auth_core::db_contract::LedgerReapplyReport,
+            fandhe_auth_core::db_contract::LedgerApplyError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::LedgerApplyError::Store(
+            StoreError::Unknown,
+        )))
     }
 }
 
