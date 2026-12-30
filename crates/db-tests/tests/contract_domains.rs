@@ -1432,6 +1432,15 @@ fn token_lineage_revocation_table_has_one_case_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn token_revoked_reuse_tables_are_complete_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, _) = run(contract::token::revoked_reuse::revoked_reuse_cases());
+    assert_eq!((report.executed(), report.failed()), (7, 7));
+    let (report, _) = run(contract::token::revoked_reuse::revoked_reuse_connection_cases());
+    assert_eq!((report.executed(), report.failed()), (1, 1));
+}
+
+#[test]
 fn token_client_binding_tables_are_complete_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）も未知の値の回転の成否不明も、成功に数えない（AUDB-28）。
     let (report, _) = run(contract::token::client_binding::client_binding_cases());

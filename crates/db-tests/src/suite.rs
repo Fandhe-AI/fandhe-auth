@@ -581,7 +581,7 @@ contracts! {
             + AgentLineageSeed + AgentReuseReadBack + AgentReuseInterrupted + SessionStore
             + SessionValueHashSource + SessionExpirySeed + SessionOwnedRefreshSeed
             + AuthCodeStore + AuthCodeIssuedReadBack + AuthCodeInterruptedExchange
-            + SessionRecoveryScopeSeed
+            + SessionRecoveryScopeSeed + RevocationStore + CredentialStore + SessionSeed
     ] {
         token::rotation_cases,
         token::reuse_cases,
@@ -599,6 +599,8 @@ contracts! {
         token::client_binding::client_binding_cases,
         token::exchange_lineage::client_binding_exchange_cases,
         token::client_binding::client_binding_agent_cases,
+        token::revoked_reuse::revoked_reuse_cases,
+        token::revoked_reuse::revoked_reuse_connection_cases,
     }
 
     fn tombstone_ledger / tombstone_ledger_report where [TombstoneLedger] {
