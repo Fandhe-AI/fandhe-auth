@@ -49,10 +49,11 @@
 //! `Ok(None)`）は、残す義務にするかが未決なので不合格にしない。組込み先がコードで確かめる。`Err` の後の
 //! 遅れた確定は見ない（#8240 で扱う。ログアウトの分は 2026-12-30 に足した案）。
 //!
-//! 宣言できる「確かめられない」は無い。時間を進められない環境では、ログアウトの後の時間の経過は合否に
-//! 使わず、見ていないことを報告に出す。排他（`SessionLock`）の解放を待つログアウトは不合格にする。口の
-//! 文が、排他を取らず進行中の更新を待たないとすることからの Claude の読みで、改めるかは人が決める
-//! （利用者に伺う予定）。
+//! 宣言できる「確かめられない」は無い。時間を進められない環境は「確かめられない」になり、この入口では
+//! 合格できない（29 件の側と同じ扱い。宣言を認めるかは人が決める。#8262）。排他（`SessionLock`）の解放を
+//! 待つログアウトは不合格にする。口の文が、排他を取らず進行中の更新を待たないとすることからの Claude の
+//! 読みで、改めるかは人が決める（#8262）。重ならなかった組の数には、止められなかった組と、最初の
+//! 読み戻しの間に操作が終わった組を数える。
 //!
 //! 重ねる組は 332 で、待つ実装で全ての組が待つと最大 2,656 回（組の数 × 止める回数の 8）になり、上限
 //! 5 秒なら 22 分を超えうる。
@@ -92,7 +93,7 @@ const TOKEN_STORE: &str = "session token store";
 ///
 /// ```compile_fail
 /// use fandhe_auth_db_tests::suite::SessionTokenStoreReport;
-/// let r = SessionTokenStoreReport { contract: "a", implementation: "a", outcomes: Vec::new(), declared: Vec::new(), not_run: &[], unpaused: Vec::new(), not_checked: Vec::new() };
+/// let r = SessionTokenStoreReport { contract: "a", implementation: "a", outcomes: Vec::new(), declared: Vec::new(), not_run: &[], unpaused: Vec::new() };
 /// ```
 ///
 /// 型の参照だけなら通る（上の失敗が欄の非公開によることの対照）。
@@ -111,7 +112,6 @@ pub struct SessionTokenStoreReport {
     declared: Vec<(&'static str, UnconfirmedReason)>,
     not_run: &'static [&'static str],
     unpaused: Vec<Unpaused>,
-    not_checked: Vec<&'static str>,
 }
 
 impl SessionTokenStoreReport {
@@ -224,9 +224,6 @@ impl fmt::Display for SessionTokenStoreReport {
                 "  never paused (information only, not a verdict): {case}: {never} of {total}"
             )?;
         }
-        for what in &self.not_checked {
-            writeln!(f, "  not checked (information only, not a verdict): {what}")?;
-        }
         for name in self.not_run {
             writeln!(f, "  not run by this entry: {name}")?;
         }
@@ -250,7 +247,6 @@ fn collect<E: SessionTokenStoreEnvironment>(
         declared: declared.to_vec(),
         not_run,
         unpaused: cx.unpaused.take(),
-        not_checked: cx.not_checked.take(),
     }
 }
 
@@ -270,7 +266,6 @@ pub(crate) fn empty_report() -> SessionTokenStoreReport {
         declared: Vec::new(),
         not_run: &[],
         unpaused: Vec::new(),
-        not_checked: Vec::new(),
     }
 }
 
@@ -431,7 +426,8 @@ where
 /// **`SessionLogoutStore` を実装する組込み先は、[`session_token_store`] に加えてこの入口を流す義務がある。**
 /// 別の入口なので、流し忘れても機械では気付けない（29 件の合格は、ログアウトの口を何も確かめない）。
 ///
-/// 引数は [`session_token_store`] と同じ。宣言できる「確かめられない」は無い。合格しても、重ならなかった
+/// 引数は [`session_token_store`] と同じ。宣言できる「確かめられない」は無く、時間を進められない環境は
+/// 今は合格できない（宣言を認めるかは人が決める。#8262）。合格しても、重ならなかった
 /// 組と、`Err` の後の refresh の扱いと遅れた確定は確かめていない。排他の解放を待つログアウトを不合格に
 /// するのは Claude の読み（この module の説明の「ログアウトの入口」）。
 /// 合格は確定の根拠にしない（ACPT-7）。

@@ -6,6 +6,7 @@
 //! 順の結果との一致で決める。`Err` を返した呼び出しを含む組は順の結果と照らさず、後の記録だけを見る。
 //! `Err` の後に refresh を失う形は、残す義務にするかが未決で期待に入れない（組込み先がコードで確かめる）。
 //! `Err` の後の遅れた確定は見ない（#8240 で扱う。ログアウトの分は 2026-12-30 に足した案）。
+//! 時間を進められない環境は合格できない（宣言を認めるかは人が決める。#8262）。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -22,7 +23,7 @@ use super::harness::{
     Unpaused, ensure,
 };
 use super::interleave::{beside, pause, report_first};
-use super::{EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment, TimePassage};
+use super::{EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment};
 
 use KeySlot::{Absent, First, Second};
 
@@ -66,10 +67,7 @@ const STALE_VALUE: &str = "a logout returned a refresh older than the record hel
 const NONE_RETURNED: &str = "no logout returned the stored refresh";
 const OTHER_KEY: &str = "a logout or a record held the refresh of another key";
 const ACROSS: &str = "calls on another key changed the result of a call";
-
-/// 時間を進められない環境で、合否に使わず報告に出す文。
-const TIME_NOT_CHECKED: &str =
-    "that a logout stays in effect as time passes (the environment cannot pass time)";
+const UNCONFIRMED_REVOKED: &str = "a revoked record could not be confirmed after a failed call";
 
 /// ログアウトの口の契約ケース。
 pub(crate) fn logout_cases<E>() -> [(&'static str, Case<E>); 13]
@@ -119,7 +117,11 @@ fn mark_remains<E: SessionLogoutStoreEnvironment>(
 }
 
 /// 失効した記録は、どの世代でも開始も保存も受けず、呼んでも変わらない。
-fn stays_revoked<E: SessionTokenStoreEnvironment>(port: &Port<'_, E>, old: u64) -> Outcome {
+fn stays_revoked<E: SessionTokenStoreEnvironment>(
+    port: &Port<'_, E>,
+    old: u64,
+    late_commits: bool,
+) -> Outcome {
     let revoked = port.snapshot(First)?;
     for observed in [old, revoked.generation] {
         ensure(
@@ -131,8 +133,13 @@ fn stays_revoked<E: SessionTokenStoreEnvironment>(port: &Port<'_, E>, old: u64) 
             "a store after a logout was accepted",
         )?;
     }
+    let after = port.snapshot(First)?;
+    let late = late_commits
+        && !after.present
+        && after.generation >= revoked.generation
+        && after.kept_or_erased(&revoked);
     ensure(
-        port.snapshot(First)? == revoked,
+        after == revoked || late,
         "a call after a logout changed the record",
     )
 }
@@ -155,17 +162,15 @@ where
         "another instance did not see the generation of a logout",
     )?;
     acquires_at(&other, record.generation)?;
-    stays_revoked(&other, base)?;
-    if cx.call(cx.env.pass_time(&other.store))? == TimePassage::Unsupported {
-        cx.not_checked.borrow_mut().push(TIME_NOT_CHECKED);
-        return Ok(());
-    }
+    stays_revoked(&other, base, false)?;
+    // 時間を進められない環境は「確かめられない」になる。この入口は宣言を受けないので不合格（#8262）。
+    other.pass_time()?;
     let later = store.snapshot(First)?;
     ensure(
         !later.present && later.generation >= record.generation,
         UNDONE,
     )?;
-    stays_revoked(&other, base)
+    stays_revoked(&other, base, false)
 }
 
 /// 排他を取ったときに返る世代も、読み戻しの世代と同じ。
@@ -196,7 +201,7 @@ where
     let record = store.snapshot(First)?;
     ensure(!record.present, NOT_REVOKED)?;
     ensure(record.generation > base, NOT_ADVANCED)?;
-    stays_revoked(&store, base)
+    stays_revoked(&store, base, false)
 }
 
 /// 別の口が保存・解放・再ログインした後のログアウトは、その時点の refresh を返す。
@@ -275,7 +280,7 @@ where
             && (after.refresh == before.refresh || after.generation > before.generation),
         "a logout of a revoked record rewrote its values",
     )?;
-    stays_revoked(store, before.generation)
+    stays_revoked(store, before.generation, false)
 }
 
 fn repeated_logout<E>(cx: &Cx<'_, E>) -> Outcome
@@ -389,7 +394,7 @@ where
             store.save(First, held, 10)? == StoreRenewed::Superseded,
             "the holder stored after a logout",
         )?;
-        stays_revoked(&store, held)?;
+        stays_revoked(&store, held, false)?;
         drop(guard);
         let after = store.snapshot(First)?;
         ensure(
@@ -656,6 +661,22 @@ where
     })
 }
 
+/// 始まりの記録を作る。別の key の組は、2 つの key の世代に差が付くように、[`KeySlot::First`] を
+/// 失効と再ログインで 2 回進めてから始める（値は再ログインの組になる）。
+fn prepare<E: SessionTokenStoreEnvironment>(
+    port: &Port<'_, E>,
+    start: Start,
+    across: bool,
+) -> Result<Run, &'static str> {
+    if across {
+        for _ in 0..2 {
+            port.revoke(First)?;
+            port.login_again(First)?;
+        }
+    }
+    Run::prepare(port, start)
+}
+
 /// X を元の口で `point` 番目の手順の直前（`point` が列の長さなら後）に、止めずに実行する。
 fn in_order<E>(
     root: &Cx<'_, E>,
@@ -664,6 +685,7 @@ fn in_order<E>(
     y: &[Call],
     point: usize,
     port: usize,
+    across: bool,
 ) -> Result<(History, Seen), &'static str>
 where
     E: SessionLogoutStoreEnvironment,
@@ -673,7 +695,7 @@ where
     let store = records.open()?;
     let other = records.open()?;
     let ports = [&store, &other];
-    let mut run = Run::prepare(&store, start)?;
+    let mut run = prepare(&store, start, across)?;
     let mut x_result = Res::Failed;
     let mut results = Vec::with_capacity(y.len());
     for step in 0..=y.len() {
@@ -702,6 +724,7 @@ fn second_record<E: SessionTokenStoreEnvironment>(
 /// `floor` は実行の間に読んだ最大の世代。
 fn after_a_failure<E>(
     ports: [&Port<'_, E>; 2],
+    start: Start,
     base: u64,
     calls: &[(Call, Res)],
     floor: u64,
@@ -722,9 +745,10 @@ where
     }
     let record = store.snapshot(First)?;
     let logged_in = calls.iter().any(|(call, _)| call.op == Op::Login);
-    let revoked = calls.iter().any(|(call, result)| {
-        matches!(result, Res::LoggedOut(_)) || call.op == Op::Revoke && *result == Res::Done
-    });
+    let revoked = matches!(start, Start::Revoked)
+        || calls.iter().any(|(call, result)| {
+            matches!(result, Res::LoggedOut(_)) || call.op == Op::Revoke && *result == Res::Done
+        });
     if revoked && !logged_in && record.present {
         return Err(CAME_BACK);
     }
@@ -757,7 +781,7 @@ where
         }
     }
     if !record.present {
-        refuses_the_revoked(store, base)?;
+        refuses_the_revoked(store, base, logout_failed(calls))?;
     }
     let retried = logout(other, First)?;
     let after = store.snapshot(First)?;
@@ -769,9 +793,13 @@ where
         });
     }
     // 読み戻しと呼び直しの間に、`Err` の呼び出しが確定することがある。食い違ったら読み直して比べる。
+    // 確定できたのは、読み戻した世代以上を渡した保存だけ（保存は世代が一致するときだけ書く）。
     let late = retried.is_some_and(|number| {
         calls.iter().any(|(call, result)| {
-            call.op == Op::Store && *result == Res::Failed && call.number == number
+            call.op == Op::Store
+                && *result == Res::Failed
+                && call.number == number
+                && base + call.observed >= record.generation
         })
     });
     let fits = retried == record.refresh
@@ -794,43 +822,46 @@ fn logout_failed(calls: &[(Call, Res)]) -> bool {
 fn refuses_the_revoked<E: SessionTokenStoreEnvironment>(
     port: &Port<'_, E>,
     old: u64,
+    late_commits: bool,
 ) -> Result<(), &'static str> {
-    match stays_revoked(port, old) {
+    match stays_revoked(port, old, late_commits) {
+        Ok(()) => Ok(()),
         Err(Stop::Failed(reason)) => Err(reason),
-        _ => Ok(()),
+        Err(Stop::Unconfirmed(_)) => Err(UNCONFIRMED_REVOKED),
     }
 }
 
-/// `Err` の有無によらず見る条件。`calls` は先頭が止めた X、続きが列。`seen` は実行の間に読んだ最大の
-/// 世代、`valid` は最後に読めた有効な記録と読んだ時点で終えていた列の手の数、`record` は終わった後の
-/// 記録（世代は読んだ値のまま）。
+/// `Err` の有無によらず、key ごとに見る条件。`calls` はその key の呼び出し（別の key の組でなければ、
+/// 先頭が止めた X、続きが列）、`base` はその key の始まりの世代、`record` は終わった後の記録
+/// （世代は読んだ値のまま）。
 fn check_observed(
     calls: &[(Call, Res)],
-    seen: u64,
-    valid: Option<(usize, Seen)>,
+    base: u64,
+    observed: KeyReads,
     record: Seen,
 ) -> Result<(), &'static str> {
-    if record.generation < seen {
+    if record.generation < observed.seen {
         return Err(WENT_BACK);
     }
-    // 再ログインがあると、有効な記録を読んだ時点より前にログアウトが効きうる。
-    let Some((done, valid)) = valid.filter(|_| !calls.iter().any(|(c, _)| c.op == Op::Login))
-    else {
+    let Some(valid) = observed.valid else {
         return Ok(());
     };
     if !record.present && record.generation <= valid.generation {
         return Err(NOT_PAST);
     }
-    // 読んだ後に確定しうる保存の番号（X、読んだ後の手、後で確定しうる `Err` の保存）。
+    // 読んだ後に確定しうる保存の番号。保存は世代が一致するときだけ書いて世代を進めるので、読んだ
+    // 世代より前を渡した保存は、読んだ後には書けない。
     let later: Vec<u64> = calls
         .iter()
-        .enumerate()
-        .filter(|(at, (call, result))| {
-            let after_read = *at == 0 || *at > done;
-            call.op == Op::Store && (*result == Res::Failed || after_read && *result == Res::Stored)
+        .filter(|(call, result)| {
+            call.op == Op::Store
+                && matches!(result, Res::Stored | Res::Failed)
+                && base + call.observed >= valid.generation
         })
-        .map(|(_, (call, _))| call.number)
+        .map(|(call, _)| call.number)
         .collect();
+    // 再ログインがあると、有効な記録を読んだ時点より前にログアウトが効きうるので、返る値は見ない。
+    let logged_in = calls.iter().any(|(c, _)| c.op == Op::Login);
     let mut succeeded = false;
     let mut returned = false;
     for (_, result) in calls {
@@ -840,12 +871,18 @@ fn check_observed(
         succeeded = true;
         let Some(number) = value else { continue };
         returned = true;
-        if valid.refresh != Some(number) && !later.contains(&number) {
+        if !logged_in && valid.refresh != Some(number) && !later.contains(&number) {
             return Err(STALE_VALUE);
         }
     }
     let revoked_elsewhere = calls.iter().any(|(c, _)| c.op == Op::Revoke);
-    if succeeded && !returned && !logout_failed(calls) && !revoked_elsewhere {
+    // 再ログインがあっても、終わりに失効していれば、有効な記録をどれかのログアウトが失効させている。
+    if succeeded
+        && !returned
+        && !logout_failed(calls)
+        && !revoked_elsewhere
+        && !(logged_in && record.present)
+    {
         return Err(NONE_RETURNED);
     }
     Ok(())
@@ -868,34 +905,48 @@ struct Overlapped {
     results: Vec<Res>,
     /// X を先に終えた手の位置。
     waited: Option<usize>,
-    /// 実行の間に読んだ [`KeySlot::First`] の最大の世代。
-    seen: u64,
-    /// 最後に読めた、有効な [`KeySlot::First`] の記録と、読んだ時点で終えていた列の手の数。
-    valid: Option<(usize, Seen)>,
+    /// X が、止めた直後の読み戻しの間に終わった（重なっていない）。
+    early: bool,
+    /// [`KeySlot::First`] と [`KeySlot::Second`] の読み戻し。
+    observed: [KeyReads; 2],
 }
 
-/// 止めた X を置いたまま、[`KeySlot::First`] の記録を `at` の口の後で読む。
-fn read_first<E>(
+/// 1 つの key の、始まりと実行の間に読んだ記録。
+#[derive(Clone, Copy)]
+struct KeyReads {
+    /// 読んだ最大の世代。
+    seen: u64,
+    /// 最後に読めた有効な記録。
+    valid: Option<Seen>,
+}
+
+impl KeyReads {
+    fn note(&mut self, record: Seen) {
+        self.seen = self.seen.max(record.generation);
+        if record.present {
+            self.valid = Some(record);
+        }
+    }
+}
+
+/// 止めた X を置いたまま、`slot` の記録を `at` の口の後で読んで数える。
+fn read_record<E>(
     root: &Cx<'_, E>,
     at: &Port<'_, E>,
+    slot: KeySlot,
     paused: Pin<&mut dyn Future<Output = Sent>>,
     x_sent: &mut Option<Sent>,
-) -> Result<Seen, &'static str>
+    observed: &mut [KeyReads; 2],
+) -> Result<(), &'static str>
 where
     E: SessionLogoutStoreEnvironment,
     E::Store: SessionLogoutStore<E::Key>,
 {
-    let read = root.env.read_back(&at.store, at.key(First));
+    let read = root.env.read_back(&at.store, at.key(slot));
     let read = beside(root.drive, paused, x_sent, read)?;
-    at.seen(read.map_err(|EnvironmentFailed| ENVIRONMENT)?)
-}
-
-/// 読んだ記録を、最大の世代と最後の有効な記録に数える。
-fn note(record: Seen, done: usize, seen: &mut u64, valid: &mut Option<(usize, Seen)>) {
-    *seen = (*seen).max(record.generation);
-    if record.present {
-        *valid = Some((done, record));
-    }
+    let record = at.seen(read.map_err(|EnvironmentFailed| ENVIRONMENT)?)?;
+    observed[usize::from(slot == Second)].note(record);
+    Ok(())
 }
 
 /// X を元の口で `polls` 回 poll して止め、`steps` を `port` の口で流してから X を終える。X が先に
@@ -918,6 +969,16 @@ where
     let at = ports[port];
     let base = run.base;
     let held = run.marks.last().copied();
+    // 始まりの記録も数える（X が、最初の読み戻しより前に失効させることがある）。
+    let mut reads = [First, Second].map(|slot| KeyReads {
+        seen: run.base_of(slot),
+        valid: None,
+    });
+    let second = steps.iter().any(|&(_, slot)| slot == Second);
+    reads[0].note(store.snapshot(First)?);
+    if second {
+        reads[1].note(store.snapshot(Second)?);
+    }
     let mut paused: Pin<Box<dyn Future<Output = Sent> + '_>> =
         Box::pin(perform(store, base, x, held));
     if pause(drive, paused.as_mut(), polls).is_some() {
@@ -927,19 +988,16 @@ where
     let mut waited = None;
     let mut calls = Vec::with_capacity(steps.len());
     let mut results = Vec::with_capacity(steps.len());
-    let mut seen = base;
-    let mut valid = None;
-    let first = read_first(root, at, paused.as_mut(), &mut x_sent)?;
-    note(first, 0, &mut seen, &mut valid);
+    read_record(root, at, First, paused.as_mut(), &mut x_sent, &mut reads)?;
+    let early = x_sent.is_some();
     for (step, &(op, slot)) in steps.iter().enumerate() {
         let finished = x_sent.is_some();
         let observed = if matches!(op, Op::Begin | Op::Store) {
             let read = at.store.generation(at.key(slot));
             let read = beside(drive, paused.as_mut(), &mut x_sent, read)?;
             let read = read.map_err(|_| "generation failed")?;
-            if slot == First {
-                seen = seen.max(read);
-            }
+            let key = &mut reads[usize::from(slot == Second)];
+            key.seen = key.seen.max(read);
             at.since(read, run.base_of(slot))?
         } else {
             0
@@ -957,8 +1015,10 @@ where
         calls.push(call);
         // 書き込みうる操作の後は、止めた X を終える前に記録を読んでおく。
         if !matches!(op, Op::Begin | Op::Release) {
-            let record = read_first(root, at, paused.as_mut(), &mut x_sent)?;
-            note(record, step + 1, &mut seen, &mut valid);
+            read_record(root, at, First, paused.as_mut(), &mut x_sent, &mut reads)?;
+            if second {
+                read_record(root, at, Second, paused.as_mut(), &mut x_sent, &mut reads)?;
+            }
         }
         if !finished && x_sent.is_some() {
             waited = Some(step);
@@ -973,12 +1033,22 @@ where
         calls,
         results,
         waited,
-        seen,
-        valid,
+        early,
+        observed: reads,
     }))
 }
 
-/// 1 組を流す。X が `polls` 回より前に終われば偽。`port` は列 Y の口。
+/// X を止めた 1 回の実行が、列と重なったか。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PauseReach {
+    /// X が `polls` 回より前に終わった。
+    Ended,
+    /// X が、止めた直後の読み戻しの間に終わった。
+    Early,
+    Overlapped,
+}
+
+/// 1 組を流す。`port` は列 Y の口。
 fn one_overlap<E>(
     root: &Cx<'_, E>,
     start: Start,
@@ -986,7 +1056,7 @@ fn one_overlap<E>(
     polls: usize,
     ops: &[Op],
     port: usize,
-) -> Result<bool, &'static str>
+) -> Result<PauseReach, &'static str>
 where
     E: SessionLogoutStoreEnvironment,
     E::Store: SessionLogoutStore<E::Key>,
@@ -995,11 +1065,16 @@ where
     let store = records.open()?;
     let other = records.open()?;
     let ports = [&store, &other];
-    let mut run = Run::prepare(&store, start)?;
+    let mut run = prepare(&store, start, false)?;
     let x = paused_call(x);
     let steps: Vec<_> = ops.iter().map(|&op| (op, First)).collect();
     let Some(got) = drive_overlap(root, ports, &mut run, x, polls, &steps, port)? else {
-        return Ok(false);
+        return Ok(PauseReach::Ended);
+    };
+    let reach = if got.early {
+        PauseReach::Early
+    } else {
+        PauseReach::Overlapped
     };
     if run.reused() {
         return Err(REUSED);
@@ -1008,25 +1083,31 @@ where
     let all: Vec<_> = std::iter::once((x, got.x.clone()))
         .chain(got.calls.iter().copied().zip(got.results.iter().cloned()))
         .collect();
+    let [first, _] = got.observed;
     let record = store.snapshot(First)?;
-    check_observed(&all, got.seen, got.valid, record)?;
+    check_observed(&all, run.base, first, record)?;
     for port in ports {
         if port.generation(First)? < record.generation {
             return Err(WENT_BACK);
         }
     }
     if failed {
-        after_a_failure(ports, run.base, &all, got.seen)?;
-        return Ok(true);
+        after_a_failure(ports, start, run.base, &all, first.seen)?;
+        return Ok(reach);
     }
     let seen = history(ports, &mut run, got.x, got.results)?;
     if run.reused() {
         return Err(REUSED);
     }
-    let points = got.waited.map_or(got.calls.len(), |step| step + 1);
+    // 重なっていなければ、X が先の順だけ。
+    let points = match got.waited {
+        _ if got.early => 0,
+        Some(step) => step + 1,
+        None => got.calls.len(),
+    };
     for point in 0..=points {
-        if in_order(root, start, x, &got.calls, point, port)?.0 == seen {
-            return Ok(true);
+        if in_order(root, start, x, &got.calls, point, port, false)?.0 == seen {
+            return Ok(reach);
         }
     }
     Err(NOT_ATOMIC)
@@ -1040,7 +1121,7 @@ fn one_across<E>(
     polls: usize,
     ops: &[Op],
     port: usize,
-) -> Result<bool, &'static str>
+) -> Result<PauseReach, &'static str>
 where
     E: SessionLogoutStoreEnvironment,
     E::Store: SessionLogoutStore<E::Key>,
@@ -1049,14 +1130,19 @@ where
     let store = records.open()?;
     let other = records.open()?;
     let ports = [&store, &other];
-    let mut run = Run::prepare(&store, start)?;
+    let mut run = prepare(&store, start, true)?;
     let x = paused_call(x);
     let steps: Vec<_> = ops.iter().map(|&op| (op, Second)).collect();
     let Some(got) = drive_overlap(root, ports, &mut run, x, polls, &steps, port)? else {
-        return Ok(false);
+        return Ok(PauseReach::Ended);
+    };
+    let reach = if got.early {
+        PauseReach::Early
+    } else {
+        PauseReach::Overlapped
     };
     let second = second_record(&store, &run)?;
-    let own_first = |number: Option<u64>| number.is_none_or(|n| n == FIRST || n == x.number);
+    let own_first = |number: Option<u64>| number.is_none_or(|n| n == OTHER || n == x.number);
     let own_second = |number: Option<u64>| {
         number
             .is_none_or(|n| n == super::harness::SECOND || got.calls.iter().any(|c| c.number == n))
@@ -1076,13 +1162,30 @@ where
     {
         return Err(OTHER_KEY);
     }
+    let calls_of = [
+        vec![(x, got.x.clone())],
+        got.calls
+            .iter()
+            .copied()
+            .zip(got.results.iter().cloned())
+            .collect(),
+    ];
+    for ((slot, calls), observed) in [First, Second].into_iter().zip(&calls_of).zip(got.observed) {
+        let record = store.snapshot(slot)?;
+        check_observed(calls, run.base_of(slot), observed, record)?;
+        for port in ports {
+            if port.generation(slot)? < record.generation {
+                return Err(WENT_BACK);
+            }
+        }
+    }
     if got.x == Res::Failed || got.results.contains(&Res::Failed) {
-        return Ok(true);
+        return Ok(reach);
     }
     let seen = history(ports, &mut run, got.x, got.results)?;
-    let expected = in_order(root, start, x, &got.calls, 0, port)?;
+    let expected = in_order(root, start, x, &got.calls, 0, port, true)?;
     ensure_eq(&expected, &(seen, second))?;
-    Ok(true)
+    Ok(reach)
 }
 
 fn ensure_eq(expected: &(History, Seen), got: &(History, Seen)) -> Result<(), &'static str> {
@@ -1103,7 +1206,8 @@ fn sequences(x: Op) -> Vec<Vec<Op>> {
     all
 }
 
-type OneOverlap<E> = fn(&Cx<'_, E>, Start, Op, usize, &[Op], usize) -> Result<bool, &'static str>;
+type OneOverlap<E> =
+    fn(&Cx<'_, E>, Start, Op, usize, &[Op], usize) -> Result<PauseReach, &'static str>;
 
 /// `lists` の列と `starts` の始まりと 2 つの口の全部の組を、X を止める回数を変えて流す。
 fn every_overlap<E: SessionTokenStoreEnvironment>(
@@ -1119,17 +1223,20 @@ fn every_overlap<E: SessionTokenStoreEnvironment>(
             // 別の口と元の口。
             for port in [1, 0] {
                 unpaused.total += 1;
+                let mut overlapped = false;
                 for polls in 1..=PAUSE_POLLS {
-                    let paused = one(cx, start, x, polls, ops, port).inspect_err(|_| {
+                    let reach = one(cx, start, x, polls, ops, port).inspect_err(|_| {
                         report_first(format_args!(
                             "{x:?} from {start:?}, {polls} polls, {ops:?} on {port}"
                         ));
                     })?;
-                    if !paused {
-                        unpaused.never += usize::from(polls == 1);
-                        break;
+                    match reach {
+                        PauseReach::Ended => break,
+                        PauseReach::Early => {}
+                        PauseReach::Overlapped => overlapped = true,
                     }
                 }
+                unpaused.never += usize::from(!overlapped);
             }
         }
     }
