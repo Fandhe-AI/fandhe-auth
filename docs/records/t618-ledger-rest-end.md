@@ -126,3 +126,9 @@ core の型は `cargo test --locked -p fandhe-auth-core --lib db_contract::tombs
 - 同じプロセスの中だけで ID を覚えておく。起動し直すと ID が変わり、2b の照合が入れば止まる側になる。
 
 PostgreSQL の参照実装の 7 対象（`ledger_application_pg`・`ledger_backed_ops_pg`・`ledger_contract_pg`・`ledger_first_pg`・`ledger_multiprocess_pg`・`tombstone_ledger_pg`・`invitation_contract_pg`。`--ignored --test-threads=2`）は手元で 67 件が合格、不合格 0（対象はコミット `90841c12b` に監査の指摘の直しを加えた内容。流した時点では未コミット）。
+
+### 版の上げと差分検査（2026-12-30）
+
+- 上げる前の差分検査（`cargo semver-checks --release-type minor`）: base `aff878530785b67db634f24db62675c752944cf1`、head `8f0cb7967ff8cfb5eb6adf25668eaaa32ce8f070`。`core` は 2 件（`trait_method_added` の `TombstoneLedger::ledger_head`、`trait_method_missing` の `last_ledger_seq`）で、どちらも意図した置き換え。`secret`・`client`・`plugin-oidc`・`db-tests` は 0 件。
+- 検査に出ない破壊的変更: `read_ledger_records_after` の返り値が `LedgerPage` になった。`suite::distinct_ledgers` を足し、台帳の表の合格の条件を厳しくした。どれも `CHANGELOG.md` に書いた。
+- 版を 0.0.22 から 0.0.23 に上げた（`D-2026-12-25-4` の (3)(j)。利用者の答えは番号 177）。
