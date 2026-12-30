@@ -213,3 +213,154 @@ fn secr11_debug_shows_no_cookie_value() {
         assert_eq!(format!("{header:#?}"), "StateSetCookieValue(<redacted>)");
     }
 }
+
+/// 本体が作る形の名前。番号で区別する。
+fn state_name(i: usize) -> String {
+    format!("__Host-fandhe-state-{i:012}")
+}
+
+/// `range` の番号の Cookie を 1 本のヘッダの値にする。
+fn header_of(range: std::ops::Range<usize>) -> Vec<u8> {
+    let pairs: Vec<String> = range.map(|i| format!("{}=v", state_name(i))).collect();
+    pairs.join("; ").into_bytes()
+}
+
+fn cleared(headers: &[&[u8]]) -> Vec<String> {
+    state_cookies_to_clear(headers)
+        .iter()
+        .map(|name| name.as_str().to_owned())
+        .collect()
+}
+
+fn names(range: std::ops::Range<usize>) -> Vec<String> {
+    range.map(state_name).collect()
+}
+
+#[test]
+fn csrf49_nothing_is_cleared_below_seven_and_all_from_seven() {
+    assert!(cleared(&[]).is_empty());
+    for count in 0..=6 {
+        assert!(cleared(&[&header_of(0..count)]).is_empty(), "count={count}");
+    }
+    let cap = MAX_CLEARED_STATE_COOKIES;
+    for count in [MAX_STATE_COOKIES, cap.min(MAX_STATE_COOKIES + 1), cap] {
+        assert_eq!(cleared(&[&header_of(0..count)]), names(0..count));
+    }
+}
+
+#[test]
+fn csrf49_duplicate_names_count_once() {
+    let six = header_of(0..6);
+    assert!(cleared(&[&six, &six, &header_of(3..4)]).is_empty());
+    let seven = header_of(0..7);
+    assert_eq!(cleared(&[&seven, &six]), names(0..7));
+}
+
+#[test]
+fn csrf49_all_cookie_headers_are_read() {
+    let (first, second) = (header_of(0..4), header_of(4..7));
+    assert_eq!(cleared(&[&first, &second]), names(0..7));
+    assert!(cleared(&[&first]).is_empty());
+    assert!(cleared(&[&second]).is_empty());
+}
+
+#[test]
+fn csrf49_only_the_exact_name_form_counts() {
+    let others = [
+        "__Host-fandhe-state-00000000006=v",
+        "__Host-fandhe-state-0000000000066=v",
+        "__Host-fandhe-state-00000000000.=v",
+        "__Host-fandhe-state-00000000000%=v",
+        "__Host-fandhe-state-00000 000006=v",
+        "__Host-fandhe-state-000000000006 =v",
+        "__HOST-FANDHE-STATE-000000000006=v",
+        "__Host-fandhe-statf-000000000006=v",
+        "__Host-fandhe-state000000000006=v",
+        "__Host-reg-000000000006=v",
+        "fandhe-state-000000000006=v",
+        "x__Host-fandhe-state-000000000006=v",
+        "__Host-fandhe-state-000000000006",
+        "other=__Host-fandhe-state-000000000006=v",
+    ];
+    let six = header_of(0..6);
+    for other in others {
+        assert!(cleared(&[&six, other.as_bytes()]).is_empty(), "{other}");
+    }
+    // 7 個あるときも、形の違う名前は消去の対象に入らない。
+    let joined = others.join("; ");
+    let seven = header_of(0..7);
+    assert_eq!(cleared(&[joined.as_bytes(), &seven]), names(0..7));
+}
+
+// CSRF-49: 値は見ない。壊れた値・空の値でも数え、区切りの空白の有無によらない。
+#[test]
+fn csrf49_the_value_does_not_matter_and_broken_headers_do_not_hide_cookies() {
+    let mut header = b";;; =; =x;novalue;a=\xff\xfe;\xff=1;".to_vec();
+    for i in 0..7 {
+        let value: &[u8] = [&b""[..], b"\xff", b"a=b", b"\"q", b" ", b"\r\n", b"v"][i];
+        header.extend_from_slice(b"\t");
+        header.extend_from_slice(state_name(i).as_bytes());
+        header.push(b'=');
+        header.extend_from_slice(value);
+        header.push(b';');
+    }
+    assert_eq!(cleared(&[b"", b";", &header]), names(0..7));
+}
+
+// CSRF-49: 名前の 12 文字は base64url なので、`-` と `_` も数える。
+#[test]
+fn csrf49_names_with_hyphen_and_underscore_count() {
+    let five = header_of(0..5);
+    let hyphen = "__Host-fandhe-state-abcde-fghijk";
+    let underscore = "__Host-fandhe-state-abcde_fghijk";
+    let extra = format!("{hyphen}=v; {underscore}=v");
+    let mut want = names(0..5);
+    want.extend([hyphen.to_owned(), underscore.to_owned()]);
+    want.sort();
+    assert_eq!(cleared(&[&five, extra.as_bytes()]), want);
+}
+
+// CSRF-49: 打ち切るのは形の合う名前の数で、要求の Cookie の組の数ではない。
+#[test]
+fn csrf49_unrelated_cookies_do_not_hide_state_cookies() {
+    let unrelated: String = (0..100).map(|i| format!("other{i}=v; ")).collect();
+    let header = [unrelated.as_bytes(), &header_of(0..7)].concat();
+    assert_eq!(cleared(&[&header]), names(0..7));
+}
+
+// CSRF-49: 消去値に戻る名前は形の検査を通ったものだけで、区切りや改行は入らない。
+#[test]
+fn csrf49_a_presented_name_cannot_inject_into_set_cookie() {
+    let hostile = [
+        "__Host-fandhe-state-abc\r\nabcdefg=v",
+        "__Host-fandhe-state-abcdefghij\r\n=v",
+        "__Host-fandhe-state-abc\0abcdefgh=v",
+        "__Host-fandhe-state-abc,abcdefgh=v",
+        "__Host-fandhe-state-abc; Domain=x=v",
+    ];
+    let joined = hostile.join("; ");
+    let seven = header_of(0..7);
+    let got = state_cookies_to_clear(&[joined.as_bytes(), &seven]);
+    assert_eq!(got.len(), 7);
+    for name in &got {
+        assert!(well_formed(name.as_str()));
+        let header = StateSetCookieValue::clear(name).into_secret();
+        let expected = format!(
+            "{}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0",
+            name.as_str()
+        );
+        assert!(header.expose() == expected, "unexpected clear value");
+    }
+}
+
+// CSRF-49: 大きい要求ヘッダでも、返す数は頭打ちになる。
+#[test]
+fn csrf49_the_cleared_names_are_bounded() {
+    let cap = MAX_CLEARED_STATE_COOKIES;
+    assert_eq!(cleared(&[&header_of(0..cap)]), names(0..cap));
+    assert_eq!(cleared(&[&header_of(0..10_000)]), names(0..cap));
+    let repeated = header_of(0..7).repeat(1_000);
+    assert_eq!(cleared(&[&repeated]), names(0..7));
+    let noise = vec![b'a'; 1 << 20];
+    assert!(cleared(&[&noise]).is_empty());
+}

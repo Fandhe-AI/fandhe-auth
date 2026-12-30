@@ -139,3 +139,45 @@ CI の後の値は、PR #8155 の 1 回（コミット `b1ab10000`。2026-12-28�
 - 単体の `contract::session_token_store::mocks::*`: ほかの作業が触る範囲なので、手を付けていない。
 - `identity_link_form_m74` の模擬の比較は、比べるたびに 3 要素の文字列を作る。畳む要素だけを作る形にすれば減る見込みがある（測っていない）。
 - `plugin_contract`: 秘密値の型や検索の処理に試験用のビルドで最適化を掛ける案（`[profile.dev.package.*]`）。ビルド設定の変更なので利用者に確かめる。効果は測っていない。
+
+## 2026-12-30 追記: CI の `make build + make test` のビルドを軽くした
+
+### 許可の決定
+
+利用者の許可（2026-12-30 10:58 UTC「推奨で」。伺い 145。緩める向き。仕様の `D-2026-12-30-4` の (3)(a)）。範囲は次の 3 点だけ。
+
+1. `ci.yml` の `build-test` の `make build`・`make test`・`make scan-report` の step の `env:` に `CARGO_PROFILE_DEV_DEBUG: line-tables-only`・`CARGO_PROFILE_TEST_DEBUG: line-tables-only`・`CARGO_INCREMENTAL: "0"` を足す。
+2. `scripts/check-ci-complete.sh` の step の `env:` の許可にこの 3 つを足す。`build-test` のジョブに限り、値もこの 3 つに固定した。
+3. 同じジョブのキャッシュの版を `v3` から `v4` に上げる。
+
+伺いで示したのは「試験のジョブの環境変数 3 つ」までで、変数の名前と値、step の特定、値とジョブの固定は Claude の具体化（`D-2026-12-30-4` の (4)(b)）。検査・試験の中身、制限時間、ほかのジョブ、ruleset は変えていない。
+
+### 計測（手元。各 1 回。CPU は秒、出力先は試験までビルドした後の大きさ）
+
+| 形 | build の CPU | 試験のビルドの CPU | 合計 | 出力先 |
+| --- | --- | --- | --- | --- |
+| 前の形（指定なし） | 40 | 1207 | 1247 | 33.0 GB |
+| `line-tables-only` | 44 | 835 | 879 | 17.7 GB |
+| `line-tables-only` + `CARGO_INCREMENTAL=0`（採った形） | 19 | 575 | 593 | 9.8 GB |
+| さらに全体を `opt-level=1` | 74 | 2781 | 2855 | 11.0 GB |
+
+- 合計は丸める前の値の和なので、内訳の和と 1 違うことがある。
+- 測ったときの load は 5〜18 で揃っていない。593 は負荷が軽いときの値で、良く出ている可能性がある。
+- CI の直近の実行 `52719387576` は、`make build` 15 秒・試験のビルド 3 分 45 秒・試験の実行 約 623 秒。短くなる見込みは 1.5〜2.5 分（推測。CI では測っていない）。
+
+### 採らなかった形
+
+- `opt-level=1`: 試験の実行の CPU は約 60% 減るが、ビルドの増加がそれを上回る。
+
+### 失敗の出力
+
+panic の位置・backtrace の行番号・assert の左右の値は変わらず、std の 2 フレームの関数名が短くなるだけだった（作業ツリーの外の小さな crate で確かめた）。
+
+### 代償
+
+- キャッシュの版を上げるので、`main` が新しい版を保存するまでは、この PR を含む PR の実行と、入れた直後の `main` の 1 回が、依存も作り直す。
+
+### 先行の例
+
+- Cargo 自身の CI（<https://github.com/rust-lang/cargo/blob/master/.github/workflows/main.yml>）は `CARGO_PROFILE_DEV_DEBUG: 1`・`CARGO_PROFILE_TEST_DEBUG: 1`・`CARGO_INCREMENTAL: 0` を置く。
+- `Swatinem/rust-cache` の README は `CARGO_INCREMENTAL=0` を自動で設定すると書く。
