@@ -506,6 +506,7 @@ pub(super) fn without_spaces(lines: &[(usize, String)]) -> String {
 
 /// D9（`TASK-320`）: `RequestState`・`Nonce` の `expose` の呼び出しは、認可要求の URL の引数の 2 箇所と、
 /// 保存の値を暗号の口に渡す平文を作る 2 箇所（`pending_store/sealed.rs`。`D-2026-12-30-2` の (3)(a)）だけ。
+/// 平文を作る 2 箇所は URL の例外ではなく、根拠は `docs/records/t538-sealed-pending.md`。
 /// 比較用の `digest_eq` が内側の値を取り出す箇所は、D9 の対象外。
 /// Cookie の名前を導く `state_tag` と保存の鍵を導く `state_store_key` の取り出しも対象外で、`make secret-expose` が受け持つ。
 /// 例外の範囲は `docs/records/authz-request-url-state-nonce-exception.md`。増やすなら範囲の見直しが要る。
@@ -546,6 +547,16 @@ fn ocl47_d9_state_and_nonce_are_exposed_only_for_the_url_parameters() {
         .map(|(_, lines)| d9_arguments(lines))
         .collect();
     assert_eq!(arguments, [[1, 1]], "D9 arguments");
+    let plaintext: Vec<usize> = all
+        .iter()
+        .filter(|(rel, _)| rel == Path::new("authorization_start/pending_store/sealed.rs"))
+        .map(|(_, lines)| {
+            without_spaces(lines)
+                .matches("encode(&[FORMAT_VERSION,state.expose(),nonce.expose(),")
+                .count()
+        })
+        .collect();
+    assert_eq!(plaintext, [1], "D9 sealed plaintext");
 }
 
 #[test]

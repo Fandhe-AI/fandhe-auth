@@ -8,6 +8,7 @@ use super::super::super::request_values::{RandomFailed, RandomSource};
 use super::super::super::tests::{FakeSha, FixedClock, starter};
 use super::super::tests::{FakeSeal, seal};
 use super::*;
+use crate::thin_verifier::IatFutureTolerance;
 
 #[derive(Default)]
 struct Counting(AtomicUsize);
@@ -32,7 +33,18 @@ fn pending() -> PendingAuthorization {
         .pending
 }
 
-/// 読み戻しに渡す、設定の側の許容幅。開始の側（5 秒）と違う値にする。
+/// 読み戻しに渡す設定。許容幅と `redirect_uri` は開始の側と違う値にする。
+fn settings() -> AuthorizationSettings {
+    AuthorizationSettings::new(
+        ExpectedIssuer::new("https://issuer.example").unwrap(),
+        "client-a",
+        "https://rp.example/changed",
+        vec!["openid".to_owned()],
+        tolerance(),
+    )
+    .unwrap()
+}
+
 fn tolerance() -> IatFutureTolerance {
     IatFutureTolerance::new(Duration::from_secs(7)).unwrap()
 }
@@ -47,13 +59,13 @@ fn plaintext(fields: &[String]) -> SecretString {
 }
 
 fn accepted(value: &SecretString) -> bool {
-    PendingAuthorization::from_plaintext(value, tolerance()).is_some()
+    PendingAuthorization::from_plaintext(value, &settings()).is_some()
 }
 
 #[test]
 fn every_field_survives_the_round_trip() {
     let before = pending();
-    let after = PendingAuthorization::from_plaintext(&before.to_plaintext(), tolerance()).unwrap();
+    let after = PendingAuthorization::from_plaintext(&before.to_plaintext(), &settings()).unwrap();
     assert!(after.state.expose() == before.state.expose());
     assert!(after.nonce.expose() == before.nonce.expose());
     assert!(after.code_verifier.expose() == before.code_verifier.expose());
@@ -99,6 +111,44 @@ fn truncated_extended_and_unknown_plaintexts_are_rejected() {
     assert!(!accepted(&plaintext(&more)));
 }
 
+// 読めない長さは、panic せずに拒む。
+#[test]
+fn unreadable_lengths_are_rejected() {
+    let good = pending().to_plaintext();
+    let rest = good.expose().strip_prefix("1:1").unwrap();
+    for head in [
+        format!("{}:1", i64::MAX),
+        "-1:1".to_owned(),
+        // 長さが多バイト文字の途中を指す。
+        "1:é".to_owned(),
+    ] {
+        let changed = SecretString::new(format!("{head}{rest}"));
+        assert!(!accepted(&changed), "{head}");
+    }
+}
+
+// 中の発行者・`client_id` は今の設定と同じで、交換の宛先は開始と同じ条件を満たす。
+#[test]
+fn another_issuer_client_or_token_endpoint_is_rejected() {
+    let good = fields(&pending().to_plaintext());
+    for (i, value) in [
+        (4, "https://other.example"),
+        (5, "client-b"),
+        (5, ""),
+        (7, "http://issuer.example/token"),
+        (7, "https://issuer.example/token?a=1"),
+        (7, "https://issuer.example/token#a"),
+        (7, ""),
+    ] {
+        let mut changed = good.clone();
+        changed[i] = value.to_owned();
+        assert!(!accepted(&plaintext(&changed)), "field {i} {value:?}");
+    }
+    // `redirect_uri` は今の設定と違っても、開始時の値を読み戻す。
+    let opened = PendingAuthorization::from_plaintext(&plaintext(&good), &settings()).unwrap();
+    assert_eq!(opened.redirect_uri, good[6]);
+}
+
 #[test]
 fn values_in_another_shape_are_rejected() {
     let good = fields(&pending().to_plaintext());
@@ -131,6 +181,21 @@ fn context(issuer: &str, client_id: &str, state: &str) -> PendingContext {
     PendingContext::new(&ExpectedIssuer::new(issuer).unwrap(), client_id, &key)
 }
 
+// 関連データの全体。どの部分を変えても、復号できる値が変わる。
+#[test]
+fn the_context_is_the_length_prefixed_list_of_its_four_parts() {
+    let state = SecretString::new("0".repeat(32));
+    let key = PendingKey::derive(&state, &FakeSha::default());
+    let issuer = "https://a.example";
+    let got = PendingContext::new(&ExpectedIssuer::new(issuer).unwrap(), "client", &key);
+    let key = key.0.expose();
+    let expected = format!(
+        "43:fandhe-auth/client/pending-authorization/v117:{issuer}6:client{}:{key}",
+        key.len()
+    );
+    assert!(got.as_secret().expose() == expected);
+}
+
 // 用途の語・発行者・`client_id`・保存の鍵のどれが違っても、関連データが違う。
 #[test]
 fn the_context_binds_the_issuer_the_client_and_the_key() {
@@ -138,7 +203,6 @@ fn the_context_binds_the_issuer_the_client_and_the_key() {
     let base = context("https://a.example", "client", &a);
     let text = |c: &PendingContext| c.as_secret().expose().to_owned();
     assert!(text(&base) == text(&context("https://a.example", "client", &a)));
-    assert!(text(&base).starts_with("43:fandhe-auth/client/pending-authorization/v1"));
     let others = [
         context("https://b.example", "client", &a),
         context("https://a.example", "other", &a),
@@ -149,8 +213,8 @@ fn the_context_binds_the_issuer_the_client_and_the_key() {
     for (i, other) in others.iter().enumerate() {
         assert!(text(&base) != text(other), "i={i}");
         let sealed = pending().seal(seal(), &base).unwrap();
-        assert!(PendingAuthorization::open(seal(), &base, &sealed, tolerance()).is_some());
-        let opened = PendingAuthorization::open(seal(), other, &sealed, tolerance());
+        assert!(PendingAuthorization::open(seal(), &base, &sealed, &settings()).is_some());
+        let opened = PendingAuthorization::open(seal(), other, &sealed, &settings());
         assert!(opened.is_none(), "i={i}");
     }
 }
@@ -166,12 +230,12 @@ fn the_fake_cipher_rejects_changes_and_other_keys() {
         changed[i] = if changed[i] == b'0' { b'1' } else { b'0' };
         let changed = SealedPending::new(SecretString::new(String::from_utf8(changed).unwrap()));
         assert!(
-            PendingAuthorization::open(seal(), &context, &changed, tolerance()).is_none(),
+            PendingAuthorization::open(seal(), &context, &changed, &settings()).is_none(),
             "i={i}"
         );
     }
     let other = FakeSeal::default();
-    assert!(PendingAuthorization::open(&other, &context, &sealed, tolerance()).is_none());
+    assert!(PendingAuthorization::open(&other, &context, &sealed, &settings()).is_none());
 }
 
 #[test]

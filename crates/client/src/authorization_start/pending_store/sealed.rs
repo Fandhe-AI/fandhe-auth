@@ -2,17 +2,22 @@
 //! （`D-2026-12-30-2` の (3)(a)）。暗号の処理と鍵は利用側が持ち、ここには置かない（`DPOL-4`）。
 //!
 //! 平文は、長さを前置した欄（`<バイト長>:<値>`）の並びで、先頭の欄が形式の版。欄の欠け・余り・
-//! 知らない版・正規でない数の綴り・生成する形と違う値は拒む。名前は仮称。
+//! 知らない版・正規でない数の綴りは拒む。値は、秘密の値と数の形、`issuer`・`client_id` が今の設定と
+//! 同じこと、`token_endpoint` が開始と同じ `https` の条件を満たすことを見る。名前は仮称。
+//!
+//! `redirect_uri` は今の設定と比べない（設定を替えた直後の途中のログインを落とさないため。交換には
+//! 開始時の値を使う）。`redirect_uri` だけが違う設定は、関連データでも分かれない。
 
 use std::fmt;
 
 use fandhe_auth_secret::SecretString;
 
+use super::super::provider_metadata::is_https_url;
 use super::super::request_values::{CodeVerifier, Nonce, RequestState};
 use super::super::state_cookie::BrowserBindingValue;
-use super::super::{CallbackGuard, PendingAuthorization};
+use super::super::{AuthorizationSettings, CallbackGuard, PendingAuthorization};
 use super::PendingKey;
-use crate::thin_verifier::{ExpectedIssuer, IatFutureTolerance};
+use crate::thin_verifier::ExpectedIssuer;
 
 #[cfg(test)]
 mod tests;
@@ -83,9 +88,14 @@ pub(crate) struct PendingSealFailed;
 /// 開始した値の暗号の口。既定の実装は置かない（`HOST-23`）。実装の義務（型では保証できない）:
 /// - 認証つきの暗号を使い、`context` を関連データにする。暗号文か `context` の変更・切り詰め・追加と、
 ///   別の鍵で作った値は、必ず `open` の失敗にする（改ざんを見逃さない。`D-2026-12-30-3` の (3)(c)）。
+/// - 同じ鍵で nonce（IV）を 2 度使わない。`seal` のたびに、暗号の方式が求める形で新しく作り、複数の台でも
+///   重ねない。使い回すと、中身が読め、改ざんも見つけられなくなる。
+/// - 鍵は暗号論的な乱数から作った 128 ビット以上の値にし、この用途だけに使う。保存先と同じ DB・
+///   同じバックアップには置かない。
 /// - 暗号文から、鍵なしに平文を読めないようにする。
 /// - 鍵を替えるときは、古い鍵でも復号できる期間を、10 分と台の時計のずれの分より長く残す。残さないと、
 ///   途中のログインは開始からやり直しになる。複数の台に配るときは、復号の鍵を先に配る。
+/// - 古い鍵は復号だけに使い、上の期間が過ぎたら捨てる。漏れた疑いのある鍵は、期間を待たずに外す。
 /// - 平文・関連データ・鍵を保持も記録もしない。
 ///
 /// 呼び出しは同期で、鍵を手元に持つ実装を想定する。
@@ -113,16 +123,16 @@ impl PendingAuthorization {
         cipher.seal(context, &self.to_plaintext())
     }
 
-    /// 復号して読み戻す。復号の失敗と形の違いは区別せず `None`。
-    /// 時計のずれの許容幅は保存せず、今の設定の値を受ける。
+    /// 復号して読み戻す。復号の失敗と値の違いは区別せず `None`。
+    /// 時計のずれの許容幅は保存せず、今の設定の値を使う。
     pub(in super::super) fn open<C: PendingSealPort>(
         cipher: &C,
         context: &PendingContext,
         sealed: &SealedPending,
-        clock_tolerance: IatFutureTolerance,
+        settings: &AuthorizationSettings,
     ) -> Option<Self> {
         let plaintext = cipher.open(context, sealed).ok()?;
-        Self::from_plaintext(&plaintext, clock_tolerance)
+        Self::from_plaintext(&plaintext, settings)
     }
 
     fn to_plaintext(&self) -> SecretString {
@@ -158,10 +168,7 @@ impl PendingAuthorization {
         ])
     }
 
-    fn from_plaintext(
-        plaintext: &SecretString,
-        clock_tolerance: IatFutureTolerance,
-    ) -> Option<Self> {
+    fn from_plaintext(plaintext: &SecretString, settings: &AuthorizationSettings) -> Option<Self> {
         let [
             version,
             state,
@@ -178,18 +185,27 @@ impl PendingAuthorization {
         if version != FORMAT_VERSION {
             return None;
         }
+        let issuer = ExpectedIssuer::new(issuer).ok()?;
+        // 暗号の口が関連データを照らさない場合の 2 段目。宛先は開始と同じ条件で確かめる。
+        if issuer != settings.issuer
+            || client_id != settings.client_id
+            || !is_https_url(token_endpoint)
+            || token_endpoint.contains(['?', '#'])
+        {
+            return None;
+        }
         Some(Self {
             state: RequestState::from_opened(state)?,
             nonce: Nonce::from_opened(nonce)?,
             code_verifier: CodeVerifier::from_opened(code_verifier)?,
-            issuer: ExpectedIssuer::new(issuer).ok()?,
+            issuer,
             client_id: client_id.to_owned(),
             redirect_uri: redirect_uri.to_owned(),
             token_endpoint: token_endpoint.to_owned(),
             guard: CallbackGuard {
                 browser_binding: BrowserBindingValue::from_opened(browser_binding)?,
                 started_at: number(started_at)?,
-                clock_tolerance,
+                clock_tolerance: settings.clock_tolerance,
                 expires_at: number(expires_at)?,
             },
         })

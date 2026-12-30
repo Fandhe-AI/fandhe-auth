@@ -84,6 +84,96 @@ fn assert_untouched(
     assert_eq!((store.consume_calls(), flow.ports()), (0, (0, 0)));
 }
 
+/// 呼ぶたびに次の時刻を返す時計。最後の値は繰り返す。
+struct SteppingClock {
+    times: [i64; 2],
+    calls: AtomicUsize,
+}
+
+impl VerificationClock for SteppingClock {
+    fn instant(&self) -> std::time::Instant {
+        std::time::Instant::now()
+    }
+
+    fn unix_seconds(&self) -> Option<i64> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        Some(self.times[call.min(1)])
+    }
+}
+
+// 消費の後の照合でも、時刻を読み直して期限を見る。
+#[test]
+fn a_request_that_expires_between_the_two_checks_is_refused() {
+    let store = MemoryPendingStore::default();
+    let flow = flow(&store, &CountingRandom::default());
+    let clock = SteppingClock {
+        times: [NOW + 599, NOW + 600],
+        calls: AtomicUsize::new(0),
+    };
+    let outcome = ready(complete_callback(
+        &settings_for(CLIENT, REDIRECT),
+        storage(&store),
+        flow.params(),
+        &FakeSha,
+        &clock,
+        &flow.exchange,
+        &flow.verifier,
+    ));
+    let got = (outcome.result.err(), outcome.clear_state_cookie.is_some());
+    assert_eq!(got, EXPIRED);
+    assert_eq!(store.consume_times(), [NOW + 599]);
+    assert_eq!(flow.ports(), (0, 0));
+}
+
+// 暗号の口が関連データを照らさなくても、中の値の確かめで拒む。
+#[test]
+fn inner_values_are_checked_when_the_cipher_ignores_the_context() {
+    let changes: [fn(&mut PendingAuthorization); 3] = [
+        |p| p.token_endpoint = "http://issuer.example/token".to_owned(),
+        |p| p.client_id = "client-b".to_owned(),
+        |p| p.issuer = ExpectedIssuer::new("https://other.example").unwrap(),
+    ];
+    for (i, change) in changes.into_iter().enumerate() {
+        let store = MemoryPendingStore::default();
+        let cipher = FakeSeal::ignoring_context();
+        let storage = || PendingStorage {
+            store: &store,
+            cipher: &cipher,
+        };
+        let settings = settings_for(CLIENT, REDIRECT);
+        let begun = ready(starter_for(CLIENT, REDIRECT).begin(
+            storage(),
+            &CountingRandom::default(),
+            &FakeSha,
+            &CLOCK,
+            &[],
+        ))
+        .unwrap();
+        let state = redirect_param(&begun.redirect, "state");
+        let binding = binding_of(begun.set_cookies.into_iter().next_back().unwrap());
+        let key = PendingKey::derive(&SecretString::new(state.clone()), &FakeSha);
+        let context = PendingContext::new(&settings.issuer, &settings.client_id, &key);
+        let mut pending =
+            PendingAuthorization::open(&cipher, &context, &store.values()[0], &settings).unwrap();
+        change(&mut pending);
+        store.overwrite(0, pending.seal(&cipher, &context).unwrap());
+        let exchange = Exchange::with_challenge(String::new());
+        let verifier = Verifier::with(TestClaim::Str(SecretString::new(String::new())));
+        let outcome = ready(complete_callback(
+            &settings,
+            storage(),
+            params(Some(&state), Some("code"), &binding),
+            &FakeSha,
+            &CLOCK,
+            &exchange,
+            &verifier,
+        ));
+        let got = (outcome.result.err(), outcome.clear_state_cookie.is_some());
+        assert_eq!(got, REJECTED, "case {i}");
+        assert_eq!(store.consume_calls(), 0, "case {i}");
+    }
+}
+
 #[test]
 fn a_changed_stored_value_is_rejected_without_consuming() {
     let store = MemoryPendingStore::default();

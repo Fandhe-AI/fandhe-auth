@@ -102,7 +102,7 @@ pub(crate) trait PendingAuthorizationStore: Send + Sync {
     ) -> impl Future<Output = Result<PeekOutcome, PendingStoreFailed>> + Send;
 
     /// 未消費の判定と消費済みへの変更を、1 つの条件付きの更新で行う（`AUDB-2`）。消費後は中身を残さず印だけにする。
-    /// `now_unix_secs >= expires_at` なら値を返さず、同じ更新で消費済みにして `Expired` を返す
+    /// `now_unix_secs >= expires_at` なら値を返さず、同じ更新で中身を消して消費済みにし、`Expired` を返す
     /// （`D-2026-12-30-2` の (3)(b)）。本体は時刻が分からないとき `i64::MAX` を渡す。
     /// `Consumed` は変更が確定した後だけ返す。成否が分からなければ `Err` にする（`AUDB-28`）。
     fn consume_once(

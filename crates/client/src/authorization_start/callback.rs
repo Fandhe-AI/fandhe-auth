@@ -327,8 +327,7 @@ pub(crate) async fn complete_callback<
         Ok(PeekOutcome::NotFound) => return CallbackOutcome::refused(R::StateNotFound, None),
         Err(_) => return CallbackOutcome::refused(R::StateStoreUnavailable, None),
     };
-    let tolerance = settings.clock_tolerance;
-    let Some(guard) = PendingAuthorization::open(storage.cipher, &context, &peeked, tolerance)
+    let Some(guard) = PendingAuthorization::open(storage.cipher, &context, &peeked, settings)
         .map(|pending| pending.guard)
     else {
         return CallbackOutcome::refused(R::StateValueRejected, None);
@@ -355,7 +354,7 @@ pub(crate) async fn complete_callback<
     }
     match consumed {
         Ok(ConsumeOutcome::Consumed(sealed)) => {
-            match PendingAuthorization::open(storage.cipher, &context, &sealed, tolerance) {
+            match PendingAuthorization::open(storage.cipher, &context, &sealed, settings) {
                 Some(pending) => {
                     pending
                         .complete(params, sha256, clock, exchange, verifier)
