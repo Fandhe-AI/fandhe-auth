@@ -55,9 +55,10 @@ pub(crate) async fn expect_confirm<S: LedgerApplicationStore>(
 
 async fn ledger_last<S: TombstoneLedger>(store: &S) -> Result<LedgerSeq, String> {
     store
-        .last_ledger_seq()
+        .ledger_head()
         .await
         .map_err(|_| "last seq: read failed".to_owned())?
+        .last()
         .ok_or_else(|| "last seq: the ledger is empty".to_owned())
 }
 

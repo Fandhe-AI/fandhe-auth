@@ -6,8 +6,8 @@
 //! （AUDB-3・AUDB-5・DPOL-37）。
 
 use super::{
-    LedgerActor, LedgerChange, LedgerEntryError, LedgerEvidenceError, LedgerGaps, LedgerTarget,
-    LedgerWriterId, StoreError, ledger_settlement::read_page,
+    LedgerActor, LedgerChange, LedgerEntryError, LedgerEvidenceError, LedgerGaps, LedgerId,
+    LedgerTarget, LedgerWriterId, StoreError, ledger_settlement::read_page,
 };
 use crate::external_login::ConnectionId;
 use std::future::Future;
@@ -327,8 +327,8 @@ impl LedgerRecord {
 /// [`TombstoneLedger`] の読み取りからだけ作れる。呼び出し元は記録を抜いた並びを直接は作れず、正しく読んだ
 /// 欠番（`D-2026-10-30-3`）はそのまま入る。限界:
 /// - `TombstoneLedger` を自作するか本物を包んで記録を落とす形は、型では防げない。
-/// - どの台帳から読んだかを持たず、照らす仕組みも無い。呼び出し元は、適用先の DB と組の台帳から読み、
-///   別の台帳を渡さない。TODO(#8234)
+/// - 読んだ台帳の ID（[`Self::ledger`]）は持つが、適用の DB はまだ照らさない。呼び出し元は、適用先の DB と
+///   組の台帳から読み、別の台帳を渡さない。TODO(#8234)
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::*;
@@ -337,10 +337,11 @@ impl LedgerRecord {
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::*;
-/// let _ = LedgerReapplyBatch { after: None, records: Vec::new() };
+/// let _ = LedgerReapplyBatch { ledger: LedgerId::new([0; 16]), after: None, records: Vec::new() };
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerReapplyBatch {
+    ledger: LedgerId,
     after: Option<LedgerSeq>,
     records: Vec<LedgerRecord>,
 }
@@ -357,11 +358,15 @@ impl LedgerReapplyBatch {
         after: Option<LedgerSeq>,
         limit: NonZeroU32,
     ) -> Result<Self, LedgerEvidenceError> {
-        let records = read_page(ledger, after, limit).await?;
-        Ok(Self { after, records })
+        let read = read_page(ledger, after, limit).await?;
+        Ok(Self {
+            ledger: read.ledger(),
+            after,
+            records: read.into_records(),
+        })
     }
 
-    /// 初めに [`TombstoneLedger::last_ledger_seq`] を 1 回読み、`after` の後をその番号まで `page` 件ずつ読んで
+    /// 初めに [`TombstoneLedger::ledger_head`] を 1 回読み、`after` の後をその番号まで `page` 件ずつ読んで
     /// 1 つの並びにする（並びの `after` は渡した値のまま。`D-2026-12-30-1` の (3)(g)）。
     ///
     /// - 読み始めた後の追記は入らないので、追記が続いていても読み終わる。残り全部はメモリに持つ。
@@ -376,42 +381,71 @@ impl LedgerReapplyBatch {
     ///   記録が無く後ろに記録がある・最後の番号が `after` より前（空の台帳で `after` がある場合を含む）は
     ///   [`LedgerEvidenceError::InconsistentRead`]（`after` より前を拒むのは Claude の読み）。
     ///   途中の誤りでは部分の並びを返さない。
-    /// - 限界: 最後の番号を実際より小さく返す台帳（遅れた読み取り先など）では、その番号で終わり、
-    ///   後ろの記録を落としたまま `Ok` を返す（`after` と同じなら空の並び）。同じ番号を使う比較も
+    /// - 読んだページに初めの番号より後の記録があれば、先頭をもう 1 回だけ読み、見えた番号より小さければ
+    ///   [`LedgerEvidenceError::InconsistentRead`]。終わりの番号は初めに読んだまま（Claude の案）。
+    /// - 全ページの台帳の ID が先頭の読みと違えば [`LedgerEvidenceError::InconsistentRead`]（Claude の案）。
+    /// - 限界: 最後の番号を実際より小さく返す台帳（遅れた読み取り先など）で、後ろの記録がページに入らなければ
+    ///   （`after` が同じ番号の場合を含む）、その番号で終わり `Ok` を返す。同じ番号を使う比較も
     ///   [`LedgerSeqMatch::Matched`] になりうる。
+    /// - 限界: 並びは台帳の ID を持つが、DB はまだ照らさない（#8234）。
     pub async fn rest_from_ledger(
         ledger: &impl TombstoneLedger,
         after: Option<LedgerSeq>,
         page: NonZeroU32,
     ) -> Result<Self, LedgerEvidenceError> {
-        let last = ledger
-            .last_ledger_seq()
+        let head = ledger
+            .ledger_head()
             .await
             .map_err(LedgerEvidenceError::Read)?;
+        let (id, last) = (head.ledger(), head.last());
         let mut records: Vec<LedgerRecord> = Vec::new();
         if last == after {
-            return Ok(Self { after, records });
+            return Ok(Self {
+                ledger: id,
+                after,
+                records,
+            });
         }
         // `None` はどの番号よりも小さいので、空の台帳と `after` の組もここで拒む。
         let Some(last) = last.filter(|_| last > after) else {
             return Err(LedgerEvidenceError::InconsistentRead);
         };
         let mut from = after;
-        loop {
+        let seen = loop {
             let read = read_page(ledger, from, page).await?;
-            let Some(end) = read.last().map(LedgerRecord::seq) else {
+            let end = read.records().last().map(LedgerRecord::seq);
+            let Some(end) = end.filter(|_| read.ledger() == id) else {
                 return Err(LedgerEvidenceError::InconsistentRead);
             };
-            records.extend(read.into_iter().take_while(|r| r.seq() <= last));
+            let read = read.into_records().into_iter();
+            records.extend(read.take_while(|r| r.seq() <= last));
             if end >= last {
-                break;
+                break end;
             }
             from = Some(end);
-        }
+        };
         if records.last().map(LedgerRecord::seq) != Some(last) {
             return Err(LedgerEvidenceError::InconsistentRead);
         }
-        Ok(Self { after, records })
+        if seen > last {
+            let again = ledger
+                .ledger_head()
+                .await
+                .map_err(LedgerEvidenceError::Read)?;
+            if again.ledger() != id || again.last() < Some(seen) {
+                return Err(LedgerEvidenceError::InconsistentRead);
+            }
+        }
+        Ok(Self {
+            ledger: id,
+            after,
+            records,
+        })
+    }
+
+    /// 読んだ台帳の ID。
+    pub fn ledger(&self) -> LedgerId {
+        self.ledger
     }
 
     /// 読み始めの位置。
@@ -440,7 +474,7 @@ impl LedgerReapplyBatch {
 ///   未処理の接続の記録より前の `after`（分からなければ `None`）から読み直して適用し直す。
 /// - この結果は、渡した並びの適用を表し、台帳の最後まで済んだことを示さない（並びを読み始めた後の追記は
 ///   入らない）。
-/// - 呼び出し元の義務: 発行を再開する前に、台帳の主の保存先から [`TombstoneLedger::last_ledger_seq`] を
+/// - 呼び出し元の義務: 発行を再開する前に、台帳の主の保存先から [`TombstoneLedger::ledger_head`] を
 ///   読み直して適用済みの番号と比べ、進んでいれば続きを読んで適用する（続きの適用にも、再適用の前提が
 ///   同じく掛かる）。読めない・適用済みより小さいときは再開しない。
 ///
@@ -520,10 +554,70 @@ impl LedgerReapplyReport {
     }
 }
 
+/// 台帳の先頭の 1 回の読み（台帳の ID と最後に追記した番号。名前は仮称で Claude の案）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedgerHead {
+    ledger: LedgerId,
+    last: Option<LedgerSeq>,
+}
+
+impl LedgerHead {
+    /// 同じ 1 回の読みで得た ID と番号から作る（台帳を実装する側が使う）。空の台帳は `last` が `None`。
+    pub fn new(ledger: LedgerId, last: Option<LedgerSeq>) -> Self {
+        Self { ledger, last }
+    }
+
+    /// 台帳の ID。
+    pub fn ledger(&self) -> LedgerId {
+        self.ledger
+    }
+
+    /// 最後に追記した番号。空なら `None`。
+    pub fn last(&self) -> Option<LedgerSeq> {
+        self.last
+    }
+}
+
+/// 記録の 1 回の読み（台帳の ID と記録。名前は仮称で Claude の案）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedgerPage {
+    ledger: LedgerId,
+    records: Vec<LedgerRecord>,
+}
+
+impl LedgerPage {
+    /// 同じ 1 回の読みで得た ID と記録から作る（台帳を実装する側が使う）。
+    pub fn new(ledger: LedgerId, records: Vec<LedgerRecord>) -> Self {
+        Self { ledger, records }
+    }
+
+    /// 台帳の ID。
+    pub fn ledger(&self) -> LedgerId {
+        self.ledger
+    }
+
+    /// 記録の並び。
+    pub fn records(&self) -> &[LedgerRecord] {
+        &self.records
+    }
+
+    /// 記録の並びを取り出す。
+    pub fn into_records(self) -> Vec<LedgerRecord> {
+        self.records
+    }
+}
+
 /// 業務の DB の外の、追記だけの台帳（仮称。AUDB-68）。
 ///
 /// 台帳へ書く口は [`TombstoneLedger::append_ledger_entry`] の 1 つだけで、更新・削除は置かない。
 /// 型は原子性と順序を縛れない。実装（組込み先）と呼び出し元の義務で、契約テストで確かめる。
+///
+/// 台帳の ID（[`LedgerId`]。Claude の案。#8234）の実装の義務:
+///
+/// - ID は台帳を作るときに 1 回だけ作り、台帳に保存して変えない。ID の無い台帳の読みは `Err`。
+/// - [`Self::ledger_head`] と [`Self::read_ledger_records_after`] は、ID と番号・記録を同じ保存先の
+///   1 回の読みで返す。起動時などに控えた値を返さない。
+/// - ID を返しても、DB はまだ照らさないので、別の台帳をつなぐ形を防ぐものは増えない。
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::*;
@@ -534,10 +628,10 @@ impl LedgerReapplyReport {
 ///     fn append_ledger_entry(&self, _: &NewLedgerEntry) -> impl Future<Output = Result<LedgerSeq, StoreError>> + Send {
 ///         ready(Err(StoreError::Unknown))
 ///     }
-///     fn last_ledger_seq(&self) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+///     fn ledger_head(&self) -> impl Future<Output = Result<LedgerHead, StoreError>> + Send {
 ///         ready(Err(StoreError::Unknown))
 ///     }
-///     fn read_ledger_records_after(&self, _: Option<LedgerSeq>, _: NonZeroU32) -> impl Future<Output = Result<Vec<LedgerRecord>, StoreError>> + Send {
+///     fn read_ledger_records_after(&self, _: Option<LedgerSeq>, _: NonZeroU32) -> impl Future<Output = Result<LedgerPage, StoreError>> + Send {
 ///         ready(Err(StoreError::Unknown))
 ///     }
 /// }
@@ -565,18 +659,18 @@ pub trait TombstoneLedger: Send + Sync {
         entry: &NewLedgerEntry,
     ) -> impl Future<Output = Result<LedgerSeq, StoreError>> + Send;
 
-    /// 最後に追記した番号（読み取りだけ）。空なら `Ok(None)`。失敗を `None` に倒さない。
+    /// 台帳の ID と最後に追記した番号（読み取りだけ）。空なら番号は `None`。失敗を `None` に倒さない。
     ///
     /// 返す番号は、[`Self::read_ledger_records_after`] で読める記録の番号にする
     /// （[`LedgerReapplyBatch::rest_from_ledger`] はこの番号の記録まで読み、届かなければ誤りにする）。
+    /// 記録の読みが返した番号より小さい番号を、後の [`Self::ledger_head`] が返さない。
     ///
     /// - 実装の義務: この読みより前に `Ok` を返した追記の番号より小さい値を返さない。守らない台帳では、
     ///   [`LedgerReapplyBatch::rest_from_ledger`] が後ろの記録を落とし、番号の比較も一致になりうる。
     ///
     /// 限界: この番号を渡して得る [`LedgerSeqMatch::Matched`] は番号の一致だけで、中身の一致を示さない。
     /// 台帳が巻き戻った後に別の記録で同じ番号まで追い付いた場合と、別の台帳をつないだ場合は区別できない。
-    fn last_ledger_seq(&self)
-    -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send;
+    fn ledger_head(&self) -> impl Future<Output = Result<LedgerHead, StoreError>> + Send;
 
     /// `after` より後の記録を番号の昇順で最大 `limit` 件返す（読み取りだけ。`None` は先頭から）。
     ///
@@ -588,7 +682,7 @@ pub trait TombstoneLedger: Send + Sync {
         &self,
         after: Option<LedgerSeq>,
         limit: NonZeroU32,
-    ) -> impl Future<Output = Result<Vec<LedgerRecord>, StoreError>> + Send;
+    ) -> impl Future<Output = Result<LedgerPage, StoreError>> + Send;
 }
 
 /// 業務の DB の側の、台帳の適用の契約（仮称。AUDB-68・AUDB-70）。
@@ -755,7 +849,7 @@ pub trait LedgerApplicationStore: Send + Sync {
 
     /// 適用済みの番号が `last` と等しいときだけ、確かめた番号を `last` へ進める（`AUDB-70`。名前は仮称）。
     ///
-    /// - 前提: `last` は呼び出し元が [`TombstoneLedger::last_ledger_seq`] で読んだ値。呼ぶたびに台帳の主の
+    /// - 前提: `last` は呼び出し元が [`TombstoneLedger::ledger_head`] で読んだ値。呼ぶたびに台帳の主の
     ///   保存先から読み直し、`Err` の後も前の値を使わない。DB から読んだ適用済みの番号を渡さない
     ///   （常に一致し、比較にならない）。
     /// - 台帳が空（`None`）で DB に番号があれば、差として扱う（この操作を飛ばして一致とみなさない）。
@@ -780,6 +874,7 @@ pub trait LedgerApplicationStore: Send + Sync {
 mod tests {
     use super::*;
     use crate::db_contract::{CredentialId, LedgerOperatorId, PrincipalId};
+    use std::sync::atomic::{AtomicU8, Ordering};
 
     fn principal() -> PrincipalId {
         PrincipalId::new(vec![211, 212]).unwrap()
@@ -812,8 +907,16 @@ mod tests {
         failing_after: i64,
         /// 1 回に返す件数の上限。`limit` より少なく返す台帳を作る。
         per_read: usize,
-        /// `last_ledger_seq` の返し方。`None` は並びの最大を返す。
+        /// `ledger_head` の番号の返し方。`None` は並びの最大を返す。
         last: Option<Result<i64, StoreError>>,
+        /// 2 回目以降の `ledger_head` の番号。`None` は 1 回目と同じ。
+        later: Option<Result<i64, StoreError>>,
+        /// `ledger_head` を呼んだ回数。
+        heads: AtomicU8,
+        /// 2 回目以降の `ledger_head` の ID。
+        head_id: u8,
+        /// 読みのページの ID。`after` の番号ごとに選ぶ。
+        page_id: fn(i64) -> u8,
         /// 読むたびに `after` の後の番号を作り続ける（追記が止まらない台帳）。
         endless: bool,
     }
@@ -822,25 +925,29 @@ mod tests {
         async fn append_ledger_entry(&self, _: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
             Err(StoreError::Unknown)
         }
-        async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
-            match self.last {
-                Some(last) => last.map(LedgerSeq::new),
-                None => Ok(self.seqs.iter().max().copied().and_then(LedgerSeq::new)),
-            }
+        async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
+            let first = self.heads.fetch_add(1, Ordering::Relaxed) == 0;
+            let last = match self.later.filter(|_| !first).or(self.last) {
+                Some(last) => last.map(LedgerSeq::new)?,
+                None => self.seqs.iter().max().copied().and_then(LedgerSeq::new),
+            };
+            let id = if first { 1 } else { self.head_id };
+            Ok(LedgerHead::new(ledger_id(id), last))
         }
         async fn read_ledger_records_after(
             &self,
             after: Option<LedgerSeq>,
             limit: NonZeroU32,
-        ) -> Result<Vec<LedgerRecord>, StoreError> {
+        ) -> Result<LedgerPage, StoreError> {
             let after = after.map_or(0, LedgerSeq::get);
+            let id = ledger_id((self.page_id)(after));
+            let page = |records| Ok(LedgerPage::new(id, records));
             if after >= self.failing_after {
                 return Err(StoreError::Retryable);
             }
             if self.endless {
-                return Ok((after + 1..=after + i64::from(limit.get()))
-                    .map(record)
-                    .collect());
+                let seqs = after + 1..=after + i64::from(limit.get());
+                return page(seqs.map(record).collect());
             }
             let seqs = self.seqs.iter().copied();
             let seqs = seqs.filter(|&s| !self.honest || s > after);
@@ -849,7 +956,7 @@ mod tests {
             } else {
                 usize::MAX
             };
-            Ok(seqs.take(take).map(record).collect())
+            page(seqs.take(take).map(record).collect())
         }
     }
 
@@ -860,8 +967,16 @@ mod tests {
             failing_after: i64::MAX,
             per_read: usize::MAX,
             last: None,
+            later: None,
+            heads: AtomicU8::new(0),
+            head_id: 1,
+            page_id: |_| 1,
             endless: false,
         }
+    }
+
+    fn ledger_id(n: u8) -> LedgerId {
+        LedgerId::new([n; 16])
     }
 
     fn seqs(batch: &LedgerReapplyBatch) -> Vec<i64> {
@@ -963,20 +1078,86 @@ mod tests {
     }
 
     #[test]
+    fn batch_and_gaps_keep_the_ledger_id_of_the_read() {
+        let mut ledger = rows(&[1, 3], true);
+        ledger.page_id = |_| 7;
+        let once = read_once(&ledger, 0, 9).unwrap();
+        assert_eq!(once.ledger(), ledger_id(7));
+        let gaps = block_on(LedgerGaps::from_ledger(&ledger, None, page(9))).unwrap();
+        assert_eq!(gaps.ledger(), ledger_id(7));
+        // 全ページと先頭が同じ ID なら通し、`after` が末尾の空の並びは先頭の ID を持つ。
+        let ledger = rows(&[1, 3], true);
+        assert_eq!(read_rest(&ledger, 0, 1).unwrap().ledger(), ledger_id(1));
+        let ledger = rows(&[1, 3], true);
+        assert_eq!(read_rest(&ledger, 3, 1).unwrap().ledger(), ledger_id(1));
+    }
+
+    #[test]
+    fn batch_rest_refuses_a_page_of_another_ledger() {
+        let inconsistent = Err(LedgerEvidenceError::InconsistentRead);
+        for (page_id, limit) in [
+            // 全ページが先頭と違う。
+            ((|_| 2) as fn(i64) -> u8, 9),
+            // 2 ページ目だけ違う。
+            (|after| if after == 0 { 1 } else { 2 }, 1),
+        ] {
+            let mut ledger = rows(&[1, 2], true);
+            ledger.page_id = page_id;
+            assert_eq!(read_rest(&ledger, 0, limit), inconsistent, "{limit}");
+        }
+    }
+
+    #[test]
+    fn batch_rest_rereads_the_head_only_when_later_records_are_seen() {
+        // 追記が重なる台帳: 読み直しが見えた番号に追い付くので通り、終わりは初めの番号のまま。
+        let mut appending = rows(&[1, 2, 3], true);
+        (appending.last, appending.later) = (Some(Ok(2)), Some(Ok(3)));
+        assert_eq!(seqs(&read_rest(&appending, 0, 9).unwrap()), vec![1, 2]);
+        assert_eq!(appending.heads.load(Ordering::Relaxed), 2);
+        // 後ろの記録が見えなければ読み直さない。
+        let ledger = rows(&[1, 2], true);
+        read_rest(&ledger, 0, 1).unwrap();
+        assert_eq!(ledger.heads.load(Ordering::Relaxed), 1);
+        // 読み直しても見えた番号より小さい・空・違う台帳・読めない形は通さない。
+        for (later, head_id, expected) in [
+            (Some(Ok(2)), 1, LedgerEvidenceError::InconsistentRead),
+            (Some(Ok(0)), 1, LedgerEvidenceError::InconsistentRead),
+            (Some(Ok(3)), 2, LedgerEvidenceError::InconsistentRead),
+            (
+                Some(Err(StoreError::Retryable)),
+                1,
+                LedgerEvidenceError::Read(StoreError::Retryable),
+            ),
+        ] {
+            let mut ledger = rows(&[1, 2, 3], true);
+            (ledger.last, ledger.later, ledger.head_id) = (Some(Ok(2)), later, head_id);
+            assert_eq!(read_rest(&ledger, 0, 9), Err(expected), "{later:?}");
+        }
+    }
+
+    #[test]
     fn batch_rest_ends_at_the_first_read_last_seq() {
         // 追記が続いていても、初めに読んだ最後の番号で終わる。上限の無い読みは `failing_after` で止まる。
-        let mut ledger = rows(&[], true);
-        ledger.endless = true;
-        ledger.failing_after = 100;
-        ledger.last = Some(Ok(5));
         for limit in [1, 2, 9] {
+            // head を読んだ回数を数えるので、毎回作り直す。
+            let mut ledger = rows(&[], true);
+            ledger.endless = true;
+            ledger.failing_after = 100;
+            (ledger.last, ledger.later) = (Some(Ok(5)), Some(Ok(100)));
             let batch = read_rest(&ledger, 0, limit).unwrap();
             assert_eq!(seqs(&batch), vec![1, 2, 3, 4, 5], "{limit}");
         }
-        // 最後の番号を古く返す台帳では、その番号で終える（後ろの記録は入らない）。
+        // 後ろの記録がページに入らなければ、古い番号を返す台帳は見つけられない。
+        let mut unseen = rows(&[1, 2, 4], true);
+        unseen.last = Some(Ok(2));
+        assert_eq!(seqs(&read_rest(&unseen, 0, 2).unwrap()), vec![1, 2]);
+        // ページに入れば、読み直しても小さいので拒む。
         let mut stale = rows(&[1, 2, 4], true);
         stale.last = Some(Ok(2));
-        assert_eq!(seqs(&read_rest(&stale, 0, 9).unwrap()), vec![1, 2]);
+        assert_eq!(
+            read_rest(&stale, 0, 9),
+            Err(LedgerEvidenceError::InconsistentRead)
+        );
     }
 
     #[test]

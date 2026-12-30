@@ -17,13 +17,14 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{
     AgentRegistrationId, AgentRegistrationRevocation, AuthCodeClientId, ChangeKind, CredentialId,
     CredentialRevocation, CredentialStore, LeasedOutboxNotice, LedgerActor, LedgerApplicationStore,
-    LedgerChange, LedgerGaps, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq,
-    LedgerSeqMatch, LedgerWriterId, NewCredential, NewLedgerEntry, NewRecoveryCode, NewRefresh,
-    OutboxEntryId, OutboxSenderId, PresentedRecoveryCode, PrincipalId, PrincipalRevocation,
-    PrincipalSessionsRevocation, Recorded, RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore,
-    RecoveryStart, RefreshJti, RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome,
-    Rejection, RevocationStore, SessionId, SessionRevocation, SessionScopeAssignment, SessionStore,
-    StoreError, TokenStore, TombstoneLedger,
+    LedgerChange, LedgerGaps, LedgerHead, LedgerId, LedgerPage, LedgerReapplyBatch,
+    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerWriterId, NewCredential,
+    NewLedgerEntry, NewRecoveryCode, NewRefresh, OutboxEntryId, OutboxSenderId,
+    PresentedRecoveryCode, PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
+    RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, RefreshJti,
+    RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, Rejection, RevocationStore,
+    SessionId, SessionRevocation, SessionScopeAssignment, SessionStore, StoreError, TokenStore,
+    TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::ledger_backed::lineages::{
     AgentRevocationMarkSeed, SessionRevocationMarkSeed,
@@ -560,6 +561,9 @@ async fn limit_7965_a_removal_from_a_just_revoked_session_still_succeeds() {
     drop(running);
 }
 
+/// [`OneRecord`] の台帳の ID。適用の DB は ID をまだ照らさない（#8234）。
+const ONE_RECORD_LEDGER: LedgerId = LedgerId::new([8; 16]);
+
 /// 記録 1 件だけを返す台帳（欠番の証拠を手で作る）。追記はしない。
 struct OneRecord(LedgerRecord);
 
@@ -567,16 +571,17 @@ impl TombstoneLedger for OneRecord {
     async fn append_ledger_entry(&self, _: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
         Err(StoreError::Unknown)
     }
-    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
-        Ok(Some(self.0.seq()))
+    async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
+        Ok(LedgerHead::new(ONE_RECORD_LEDGER, Some(self.0.seq())))
     }
     async fn read_ledger_records_after(
         &self,
         after: Option<LedgerSeq>,
         _: NonZeroU32,
-    ) -> Result<Vec<LedgerRecord>, StoreError> {
+    ) -> Result<LedgerPage, StoreError> {
         let after_it = Some(self.0.seq()) > after;
-        Ok(after_it.then(|| self.0.clone()).into_iter().collect())
+        let records = after_it.then(|| self.0.clone()).into_iter().collect();
+        Ok(LedgerPage::new(ONE_RECORD_LEDGER, records))
     }
 }
 
@@ -640,16 +645,14 @@ impl TombstoneLedger for Backed {
     ) -> impl Future<Output = Result<LedgerSeq, StoreError>> + Send {
         self.ledger.append_ledger_entry(entry)
     }
-    fn last_ledger_seq(
-        &self,
-    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
-        self.ledger.last_ledger_seq()
+    fn ledger_head(&self) -> impl Future<Output = Result<LedgerHead, StoreError>> + Send {
+        self.ledger.ledger_head()
     }
     fn read_ledger_records_after(
         &self,
         after: Option<LedgerSeq>,
         limit: NonZeroU32,
-    ) -> impl Future<Output = Result<Vec<LedgerRecord>, StoreError>> + Send {
+    ) -> impl Future<Output = Result<LedgerPage, StoreError>> + Send {
         self.ledger.read_ledger_records_after(after, limit)
     }
 }
@@ -1106,11 +1109,12 @@ async fn unapplied(ledger: &PgTombstoneLedger, pool: &PgPool) -> Vec<LedgerRecor
         .read_ledger_records_after(after, limit)
         .await
         .expect("read")
+        .into_records()
 }
 
 /// 台帳の最後の番号と、業務の DB の適用済みの番号。
 async fn numbers(ledger: &PgTombstoneLedger, pool: &PgPool) -> (Option<i64>, Option<i64>) {
-    let last = ledger.last_ledger_seq().await.expect("last");
+    let last = ledger.ledger_head().await.map(|h| h.last()).expect("last");
     (last.map(LedgerSeq::get), applied(pool).await)
 }
 

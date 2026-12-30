@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use fandhe_auth_adapter_pg::{PgTombstoneLedger, install_tombstone_ledger_schema};
 use fandhe_auth_core::db_contract::{
-    LedgerActor, LedgerChange, LedgerEntryKind, LedgerSeq, LedgerWriterId, NewLedgerEntry,
-    PrincipalId, StoreError, TombstoneLedger,
+    LedgerActor, LedgerChange, LedgerEntryKind, LedgerHead, LedgerPage, LedgerSeq, LedgerWriterId,
+    NewLedgerEntry, PrincipalId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use sqlx::PgPool;
@@ -105,21 +105,24 @@ async fn append_many(store: PgTombstoneLedger, n: u8) -> Vec<(i64, u8)> {
 async fn appends_are_numbered_once_and_read_back_in_order() {
     let (running, opts, admin) = connect().await;
     let store = PgTombstoneLedger::new(admin.clone());
-    assert_eq!(store.last_ledger_seq().await, Ok(None));
-    assert_eq!(
-        store.read_ledger_records_after(None, limit(10)).await,
-        Ok(Vec::new())
-    );
+    assert_eq!(store.ledger_head().await.map(|h| h.last()), Ok(None));
+    let id = store.ledger_head().await.expect("head").ledger();
+    let empty = store.read_ledger_records_after(None, limit(10)).await;
+    assert_eq!(empty, Ok(LedgerPage::new(id, Vec::new())));
 
     for n in 1..=3u8 {
         let seq = store.append_ledger_entry(&entry(n)).await.expect("append");
         assert_eq!(seq.get(), i64::from(n));
     }
-    assert_eq!(store.last_ledger_seq().await, Ok(LedgerSeq::new(3)));
+    assert_eq!(
+        store.ledger_head().await.map(|h| h.last()),
+        Ok(LedgerSeq::new(3))
+    );
     let all = store
         .read_ledger_records_after(None, limit(10))
         .await
-        .expect("read");
+        .expect("read")
+        .into_records();
     assert_eq!(all.len(), 3);
     for (record, n) in all.iter().zip(1..=3u8) {
         let sent = entry(n);
@@ -134,20 +137,22 @@ async fn appends_are_numbered_once_and_read_back_in_order() {
         .read_ledger_records_after(LedgerSeq::new(1), limit(1))
         .await
         .expect("read");
-    assert_eq!(middle, all[1..2]);
-    assert_eq!(
-        store
-            .read_ledger_records_after(LedgerSeq::new(3), limit(10))
-            .await,
-        Ok(Vec::new())
-    );
+    assert_eq!(middle.ledger(), id);
+    assert_eq!(middle.records(), &all[1..2]);
+    let end = store
+        .read_ledger_records_after(LedgerSeq::new(3), limit(10))
+        .await;
+    assert_eq!(end, Ok(LedgerPage::new(id, Vec::new())));
 
     // DDL を適用し直しても番号は戻らない。
     install_tombstone_ledger_schema(&admin)
         .await
         .expect("schema again");
-    assert_eq!(store.last_ledger_seq().await, Ok(LedgerSeq::new(3)));
-    // `last_ledger_seq` は記録の表を読むので、採番の行も直接確かめる。
+    assert_eq!(
+        store.ledger_head().await,
+        Ok(LedgerHead::new(id, LedgerSeq::new(3)))
+    );
+    // `ledger_head` は記録の表を読むので、採番の行も直接確かめる。
     let counter: i64 = sqlx::query_scalar(COUNTER)
         .fetch_one(&admin)
         .await
@@ -164,7 +169,8 @@ async fn appends_are_numbered_once_and_read_back_in_order() {
     let records = store
         .read_ledger_records_after(LedgerSeq::new(3), limit(1000))
         .await
-        .expect("read");
+        .expect("read")
+        .into_records();
     let stored: Vec<(i64, u8)> = records
         .iter()
         .map(|r| (r.seq().get(), u8::try_from(r.at_ms()).expect("at")))
@@ -219,7 +225,8 @@ async fn broken_counter_and_foreign_rows_fail_closed() {
     let before = store
         .read_ledger_records_after(None, limit(10))
         .await
-        .expect("read");
+        .expect("read")
+        .into_records();
 
     // 管理の主体が番号を巻き戻すと一意制約が止め、既存の行は変わらない。
     exec(
@@ -231,10 +238,8 @@ async fn broken_counter_and_foreign_rows_fail_closed() {
         store.append_ledger_entry(&entry(3)).await,
         Err(StoreError::Unknown)
     );
-    assert_eq!(
-        store.read_ledger_records_after(None, limit(10)).await,
-        Ok(before)
-    );
+    let kept = store.read_ledger_records_after(None, limit(10)).await;
+    assert_eq!(kept.map(LedgerPage::into_records), Ok(before));
     let duplicate = "INSERT INTO public.tombstone_ledger_records \
         (seq, kind, target_kind, target_id, at_ms) VALUES (1, 'x', 'y', '\\x01', 0)";
     let (code, constraint) = denial(&admin, duplicate).await;
@@ -274,7 +279,8 @@ async fn broken_counter_and_foreign_rows_fail_closed() {
     let records = store
         .read_ledger_records_after(LedgerSeq::new(2), limit(10))
         .await
-        .expect("read");
+        .expect("read")
+        .into_records();
     assert_eq!(records.len(), 1);
     assert_eq!((records[0].actor(), records[0].writer()), (None, None));
     exec(
@@ -287,6 +293,20 @@ async fn broken_counter_and_foreign_rows_fail_closed() {
         store.read_ledger_records_after(None, limit(10)).await,
         Err(StoreError::Unknown)
     );
+
+    // ID の行が無い台帳は、番号も記録も返さない。入れ直すと別の ID になる。
+    let id = store.ledger_head().await.expect("head").ledger();
+    exec(&admin, "DELETE FROM public.tombstone_ledger_identity").await;
+    assert_eq!(store.ledger_head().await, Err(StoreError::Unknown));
+    for after in [None, LedgerSeq::new(4)] {
+        let read = store.read_ledger_records_after(after, limit(10)).await;
+        assert_eq!(read, Err(StoreError::Unknown));
+    }
+    install_tombstone_ledger_schema(&admin)
+        .await
+        .expect("schema again");
+    let again = store.ledger_head().await.expect("head").ledger();
+    assert!(again != id, "ledger id");
     admin.close().await;
     running.stop().expect("stops");
 }
@@ -306,6 +326,8 @@ async fn appender_can_only_call_the_function_and_read() {
         "GRANT EXECUTE ON FUNCTION public.append_tombstone_ledger(\
         text, text, bytea, text, bytea, bigint, bytea) TO fa_ledger_appender",
         "GRANT SELECT ON public.tombstone_ledger_records TO fa_ledger_appender",
+        "ALTER TABLE public.tombstone_ledger_identity OWNER TO fa_ledger_owner",
+        "GRANT SELECT ON public.tombstone_ledger_identity TO fa_ledger_appender",
     ] {
         exec(&admin, sql).await;
     }
@@ -318,11 +340,16 @@ async fn appender_can_only_call_the_function_and_read() {
             .map(LedgerSeq::get),
         Ok(1)
     );
-    assert_eq!(store.last_ledger_seq().await, Ok(LedgerSeq::new(1)));
+    assert_eq!(
+        store.ledger_head().await.map(|h| h.last()),
+        Ok(LedgerSeq::new(1))
+    );
     let read = store.read_ledger_records_after(None, limit(10)).await;
-    assert_eq!(read.map(|r| r.len()), Ok(1));
+    assert_eq!(read.map(|r| r.records().len()), Ok(1));
     for sql in [
         "UPDATE public.tombstone_ledger_counter SET last_seq = 0",
+        "UPDATE public.tombstone_ledger_identity SET id = id",
+        "DELETE FROM public.tombstone_ledger_identity",
         "INSERT INTO public.tombstone_ledger_records (seq, kind, target_kind, target_id, at_ms) \
         VALUES (9, 'x', 'y', '\\x01', 0)",
         "UPDATE public.tombstone_ledger_records SET at_ms = 1",
@@ -379,7 +406,8 @@ async fn audb70_marks_consume_numbers_and_read_back_without_a_target() {
     let read = store
         .read_ledger_records_after(None, limit(10))
         .await
-        .expect("read");
+        .expect("read")
+        .into_records();
     assert_eq!(read.len(), 2);
     for record in &read {
         assert_eq!(record.kind(), LedgerEntryKind::Mark);

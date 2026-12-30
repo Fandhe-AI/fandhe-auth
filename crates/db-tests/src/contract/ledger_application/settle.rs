@@ -13,8 +13,8 @@ use crate::contract::tombstone_ledger::{principal_actor, tag};
 use crate::contract::{join_all, yield_once};
 use crate::runner::CaseFuture;
 use fandhe_auth_core::db_contract::{
-    LedgerApplicationStore, LedgerChange, LedgerGaps, LedgerReapplyReport, LedgerRecord, LedgerSeq,
-    NewLedgerEntry, StoreError, TombstoneLedger,
+    LedgerApplicationStore, LedgerChange, LedgerGaps, LedgerHead, LedgerPage, LedgerReapplyReport,
+    LedgerRecord, LedgerSeq, NewLedgerEntry, StoreError, TombstoneLedger,
 };
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -36,18 +36,20 @@ impl<S: TombstoneLedger> TombstoneLedger for Hidden<'_, S> {
         self.inner.append_ledger_entry(entry).await
     }
 
-    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
-        self.inner.last_ledger_seq().await
+    async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
+        self.inner.ledger_head().await
     }
 
     async fn read_ledger_records_after(
         &self,
         after: Option<LedgerSeq>,
         limit: NonZeroU32,
-    ) -> Result<Vec<LedgerRecord>, StoreError> {
-        let mut records = self.inner.read_ledger_records_after(after, limit).await?;
+    ) -> Result<LedgerPage, StoreError> {
+        let read = self.inner.read_ledger_records_after(after, limit).await?;
+        let id = read.ledger();
+        let mut records = read.into_records();
         records.retain(|r| !self.hidden.contains(&r.seq()));
-        Ok(records)
+        Ok(LedgerPage::new(id, records))
     }
 }
 

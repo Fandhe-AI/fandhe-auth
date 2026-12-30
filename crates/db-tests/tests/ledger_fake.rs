@@ -5,14 +5,16 @@
 mod ledger_store;
 
 use fandhe_auth_core::db_contract::{
-    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerRecord, LedgerSeq, LedgerSeqMatch,
-    LedgerWriterId, NewLedgerEntry, StoreError, TombstoneLedger,
+    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerHead, LedgerId, LedgerPage,
+    LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerWriterId, NewLedgerEntry, StoreError,
+    TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
 use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
+use fandhe_auth_db_tests::contract::tombstone_ledger::distinct::DistinctLedgers;
 use fandhe_auth_db_tests::suite::{self, LedgerCandidateReport, Report};
 use ledger_store::invitations::{Broken, WithInvitations};
-use ledger_store::{Fake, Mode, State, YieldOnce, change_of};
+use ledger_store::{Fake, Identity, Mode, State, YieldOnce, change_of};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -56,6 +58,86 @@ fn correct_forms_pass_both_entries() {
     for mode in [Mode::Correct, Mode::Gaps, Mode::RefusesUnusualAppend] {
         ledger_report(mode).assert_clean();
         application_report(mode).assert_clean();
+    }
+}
+
+/// ID の出し方だけを差し替えるハンドル。
+struct Handle {
+    ledger: Fake,
+    /// `None` は保存先の ID をそのまま返す。
+    id: Option<LedgerId>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum IdSource {
+    /// 保存先に置いた ID。
+    Store,
+    /// ハンドルを開くたびに決める。
+    Handle,
+    /// 接続の設定から返す（全部のハンドルが同じ設定）。
+    Config,
+}
+
+impl Handle {
+    fn open(ledger: Fake, source: IdSource) -> Self {
+        let id = match source {
+            IdSource::Store => None,
+            IdSource::Handle => Some(Identity::default().0),
+            IdSource::Config => Some(LedgerId::new([5; 16])),
+        };
+        Self { ledger, id }
+    }
+}
+
+impl TombstoneLedger for Handle {
+    async fn append_ledger_entry(&self, entry: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+        self.ledger.append_ledger_entry(entry).await
+    }
+
+    async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
+        let head = self.ledger.ledger_head().await?;
+        let id = self.id.unwrap_or(head.ledger());
+        Ok(LedgerHead::new(id, head.last()))
+    }
+
+    async fn read_ledger_records_after(
+        &self,
+        after: Option<LedgerSeq>,
+        limit: NonZeroU32,
+    ) -> Result<LedgerPage, StoreError> {
+        let page = self.ledger.read_ledger_records_after(after, limit).await?;
+        let id = self.id.unwrap_or(page.ledger());
+        Ok(LedgerPage::new(id, page.into_records()))
+    }
+}
+
+/// 別々の台帳 2 つと、1 つ目の開き直し。
+fn distinct_report(mode: Mode, source: IdSource) -> Report {
+    block_on(suite::distinct_ledgers_report("fake", || {
+        let first = Fake::new(mode);
+        let reopened = Fake(mode, Arc::clone(&first.1));
+        DistinctLedgers {
+            first: Handle::open(first, source),
+            second: Handle::open(Fake::new(mode), source),
+            reopened: Handle::open(reopened, source),
+        }
+    }))
+}
+
+#[test]
+fn distinct_ledger_ids_fail_ids_not_kept_in_the_store() {
+    const DISTINCT: &str = "AUDB-68/distinct-ledger-ids";
+    const REOPENED: &str = "AUDB-68/reopened-ledger-keeps-id";
+    for mode in [Mode::Correct, Mode::Gaps] {
+        distinct_report(mode, IdSource::Store).assert_clean();
+    }
+    for (mode, source, id) in [
+        (Mode::SharedId, IdSource::Store, DISTINCT),
+        (Mode::Correct, IdSource::Config, DISTINCT),
+        (Mode::Correct, IdSource::Handle, REOPENED),
+    ] {
+        let report = distinct_report(mode, source);
+        assert_eq!(failed_ids(&report), [id], "{mode:?} {source:?}");
     }
 }
 
@@ -125,7 +207,7 @@ fn audb70_mark_is_stored_and_read_back() {
         1,
         Some(LedgerWriterId::new([1; 16])),
     );
-    assert_eq!(read, vec![want]);
+    assert_eq!(read.records(), [want]);
 }
 
 // 組が印の適用を適用側へ渡し、適用済みの番号が適用側で進むことを確かめる。
@@ -159,6 +241,9 @@ fn broken_appends_fail_the_aimed_case() {
         (Mode::LostAppend, "AUDB-68/append-read-back"),
         (Mode::StaleLastSeq, "AUDB-68/append-read-back"),
         (Mode::CounterLastSeq, "AUDB-68/append-read-back"),
+        (Mode::IdPerRead, "AUDB-68/append-read-back"),
+        (Mode::PageOtherId, "AUDB-68/append-read-back"),
+        (Mode::IdChangesAfterAppend, "AUDB-68/append-read-back"),
         // 拒否そのものは core の型が行うので、陽性対照の追記を捨てる形だけを確かめる。
         (Mode::LostAppend, "AUDB-68/automatic-actor-refused"),
         (Mode::MarkReusesSeq, "AUDB-70/mark-seq-increases"),
@@ -389,7 +474,7 @@ fn audb68_read_then_write_races_fail_only_the_concurrent_case() {
 
 /// [`Fake`] と別の型の台帳の候補。番号を鍵にして持ち、101 から 2 つ飛びで採る（欠番は許す）。
 #[derive(Default)]
-struct KeyedLedger(Mutex<BTreeMap<i64, LedgerRecord>>);
+struct KeyedLedger(Mutex<BTreeMap<i64, LedgerRecord>>, Identity);
 
 impl TombstoneLedger for KeyedLedger {
     async fn append_ledger_entry(&self, entry: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
@@ -405,26 +490,28 @@ impl TombstoneLedger for KeyedLedger {
         Ok(number)
     }
 
-    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+    async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
         YieldOnce(false).await;
         let records = self.0.lock().expect("lock");
-        Ok(records.values().next_back().map(LedgerRecord::seq))
+        let last = records.values().next_back().map(LedgerRecord::seq);
+        Ok(LedgerHead::new(self.1.0, last))
     }
 
     async fn read_ledger_records_after(
         &self,
         after: Option<LedgerSeq>,
         limit: NonZeroU32,
-    ) -> Result<Vec<LedgerRecord>, StoreError> {
+    ) -> Result<LedgerPage, StoreError> {
         YieldOnce(false).await;
         let limit = usize::try_from(limit.get()).map_err(|_| StoreError::Unknown)?;
         let records = self.0.lock().expect("lock");
-        Ok(records
+        let page = records
             .values()
             .filter(|r| Some(r.seq()) > after)
             .take(limit)
             .cloned()
-            .collect())
+            .collect();
+        Ok(LedgerPage::new(self.1.0, page))
     }
 }
 

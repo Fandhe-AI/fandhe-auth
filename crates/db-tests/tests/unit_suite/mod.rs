@@ -92,6 +92,7 @@ use fandhe_auth_db_tests::contract::revocation::principal_scope::PrincipalScopeR
 use fandhe_auth_db_tests::contract::revocation::principal_scope::PrincipalScopeSeed;
 use fandhe_auth_db_tests::contract::revocation::principal_scope::PrincipalScopeState;
 use fandhe_auth_db_tests::contract::session::OwnRevocationInterleavedChange;
+use fandhe_auth_db_tests::contract::tombstone_ledger::distinct::DistinctLedgers;
 use fandhe_auth_db_tests::contract::type_roundtrip::TypeRoundTrip;
 use fandhe_auth_db_tests::suite::{self, Report};
 use fandhe_auth_secret::SecretString;
@@ -578,6 +579,11 @@ fn all_reports() -> Vec<Report> {
         block_on(suite::clock_report("unit", || Unit)),
         block_on(suite::credential_report("unit", || Unit)),
         block_on(suite::device_request_report("unit", || Unit)),
+        block_on(suite::distinct_ledgers_report("unit", || DistinctLedgers {
+            first: Unit,
+            second: Unit,
+            reopened: Unit,
+        })),
         block_on(suite::enrollment_report("unit", || Unit)),
         block_on(suite::external_report("unit", || Unit)),
         block_on(suite::host_authorizer_report("unit", || Unit)),
@@ -691,9 +697,9 @@ impl fandhe_auth_core::db_contract::TombstoneLedger for Unit {
     {
         std::future::ready(Err(StoreError::Unknown))
     }
-    fn last_ledger_seq(
+    fn ledger_head(
         &self,
-    ) -> impl Future<Output = Result<Option<fandhe_auth_core::db_contract::LedgerSeq>, StoreError>> + Send
+    ) -> impl Future<Output = Result<fandhe_auth_core::db_contract::LedgerHead, StoreError>> + Send
     {
         std::future::ready(Err(StoreError::Unknown))
     }
@@ -701,7 +707,7 @@ impl fandhe_auth_core::db_contract::TombstoneLedger for Unit {
         &self,
         _: Option<fandhe_auth_core::db_contract::LedgerSeq>,
         _: std::num::NonZeroU32,
-    ) -> impl Future<Output = Result<Vec<fandhe_auth_core::db_contract::LedgerRecord>, StoreError>> + Send
+    ) -> impl Future<Output = Result<fandhe_auth_core::db_contract::LedgerPage, StoreError>> + Send
     {
         std::future::ready(Err(StoreError::Unknown))
     }
