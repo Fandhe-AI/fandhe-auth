@@ -170,7 +170,7 @@ where
     )?;
     acquires_at(&other, record.generation)?;
     stays_revoked(&other, First, base, false)?;
-    // 時間を進められない環境は「確かめられない」になる。この入口は宣言を受けないので不合格（#8262）。
+    // 時間を進められない環境は「確かめられない」になる。この入口で宣言できる組は今は無いので不合格（#8262）。
     other.pass_time()?;
     let later = store.snapshot(First)?;
     ensure(

@@ -1212,7 +1212,7 @@ fn control_broken_logouts_pass_the_store_cases() {
     }
 }
 
-/// 時間を進められない環境は「確かめられない」になり、宣言を受けないこの入口では不合格（#8262）。
+/// 時間を進められない環境は「確かめられない」になり、宣言できる組の無いこの入口では不合格（#8262）。
 #[test]
 fn an_environment_that_cannot_pass_time_does_not_pass() {
     let waits = Arc::default();
