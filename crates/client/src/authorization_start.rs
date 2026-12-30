@@ -3,7 +3,7 @@
 //! `state`・`nonce`・PKCE の `code_verifier` は認可要求ごとにここで作り、呼び出し側から受ける口は置かない
 //! （`OCL-59` の (a) の開始側）。HTTP・乱数・SHA-256 は trait で受け、依存は足さない（`LIB-16`・`DPOL-4`）。
 //! 本番の `https` だけを扱う。名前は仮称で、満たしたとは言わない（`ACPT-7`）。
-// TODO(TASK-538): 本番の保存と暗号の口の公開・契約テスト、Cookie の `SameSite` の 2 構成の比較（CSRF-49）。
+// TODO(TASK-538): 保存と暗号の口の契約テスト、Cookie の `SameSite` の 2 構成の比較（CSRF-49）。
 
 mod callback;
 mod pending_store;
@@ -19,11 +19,11 @@ use std::fmt;
 use fandhe_auth_secret::SecretString;
 
 pub(crate) use callback::IdTokenVerifyPort;
-use pending_store::{
-    PendingAuthorizationStore, PendingContext, PendingKey, PendingSealPort, PutOutcome,
-};
 pub(crate) use provider_metadata::VerifiedIssuer;
 
+use crate::pending_port::{
+    PendingContext, PendingPut, PendingSealPort, PendingStartKey, PendingStartStore,
+};
 use crate::thin_verifier::id_token::VerificationClock;
 use crate::thin_verifier::{ExpectedIssuer, IatFutureTolerance};
 use provider_metadata::{ProviderMetadataSource, VerifiedMetadata, is_https_url};
@@ -108,7 +108,7 @@ impl AuthorizationSettings {
     }
 
     /// この設定の認可要求の値を暗号にするときの関連データ。開始と戻りで同じになる。
-    fn pending_context(&self, key: &PendingKey) -> PendingContext {
+    fn pending_context(&self, key: &PendingStartKey) -> PendingContext {
         PendingContext::new(&self.issuer, &self.client_id, key)
     }
 
@@ -271,7 +271,7 @@ impl AuthorizationStarter {
     /// - たまった Cookie で要求ヘッダが前段の上限を超えると、消去まで届かず、Cookie の有効時間（最大 10 分）が
     ///   切れるまで開始できない。`Cookie` は 1 個およそ 67 バイトで、1 行 8 KB の上限なら約 120 個（計算の値で、
     ///   ほかの Cookie があれば減る。前段では確かめていない）。防ぐのは、開始の入口の条件と前段の回数の制限。
-    pub(crate) async fn begin<S: PendingAuthorizationStore, C: PendingSealPort>(
+    pub(crate) async fn begin<S: PendingStartStore, C: PendingSealPort>(
         &self,
         storage: PendingStorage<'_, S, C>,
         random: &dyn RandomSource,
@@ -299,11 +299,11 @@ impl AuthorizationStarter {
             .seal(storage.cipher, &context)
             .map_err(|_| StartRejected::StateSealFailed)?;
         match storage.store.put(key, sealed, expires_at).await {
-            Ok(PutOutcome::Stored) => Ok(BegunAuthorization {
+            Ok(PendingPut::Stored) => Ok(BegunAuthorization {
                 redirect,
                 set_cookies,
             }),
-            Ok(PutOutcome::AlreadyExists) | Err(_) => Err(StartRejected::StateStoreUnavailable),
+            Ok(PendingPut::AlreadyExists) | Err(_) => Err(StartRejected::StateStoreUnavailable),
         }
     }
 

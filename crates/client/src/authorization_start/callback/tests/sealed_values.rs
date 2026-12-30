@@ -5,11 +5,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::super::super::PendingStorage;
 use super::super::super::pending_store::tests::{FakeSeal, MemoryPendingStore, seal};
-use super::super::super::pending_store::{
-    PendingContext, PendingSealFailed, PendingSealPort, SealedPending,
-};
 use super::state_reuse::storage;
 use super::*;
+use crate::pending_port::{PendingContext, PendingSealFailed, PendingSealPort, SealedPending};
 
 const REJECTED: (Option<CallbackRejected>, bool) =
     (Some(CallbackRejected::StateValueRejected), false);
@@ -161,7 +159,7 @@ fn inner_values_are_checked_when_the_cipher_ignores_the_context() {
         let state = SecretString::new(redirect_param(&begun.redirect, "state"));
         let cookie = begun.set_cookies.into_iter().next_back().unwrap();
         let binding = SecretString::new(binding_of(cookie));
-        let key = PendingKey::derive(&state, &FakeSha);
+        let key = PendingStartKey::derive(&state, &FakeSha);
         let context = PendingContext::new(&settings.issuer, &settings.client_id, &key);
         let mut pending =
             PendingAuthorization::open(&cipher, &context, &store.values()[0], &settings).unwrap();

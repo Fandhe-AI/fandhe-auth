@@ -11,14 +11,14 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use super::pending_store::tests::{FakeSeal, MemoryPendingStore, seal};
-use super::pending_store::{
-    ConsumeOutcome, PeekOutcome, PendingAuthorizationStore, PendingContext, PendingKey,
-    PendingSealFailed, PendingSealPort, PendingStoreFailed, PutOutcome, SealedPending,
-};
 use super::provider_metadata::{MetadataFetchFailed, ProviderMetadata};
 use super::request_values::{RandomFailed, base64url};
 use super::state_cookie::{MAX_CLEARED_STATE_COOKIES, MAX_STATE_COOKIES};
 use super::*;
+use crate::pending_port::{
+    PendingConsume, PendingContext, PendingPeek, PendingPut, PendingSealFailed, PendingSealPort,
+    PendingStartKey, PendingStartStore, PendingStoreFailed, SealedPending,
+};
 use crate::policy_values::{PolicyValues, RegisteredAlgs};
 use crate::thin_verifier::id_token::VerificationClock;
 use crate::thin_verifier::{AllowedAlg, ExpectedAudience};
@@ -852,28 +852,28 @@ fn ocl49_unknown_clock_starts_nothing() {
 
 struct FailingPut;
 
-impl PendingAuthorizationStore for FailingPut {
+impl PendingStartStore for FailingPut {
     fn put(
         &self,
-        _: PendingKey,
+        _: PendingStartKey,
         _: SealedPending,
         _: i64,
-    ) -> impl Future<Output = Result<PutOutcome, PendingStoreFailed>> + Send {
+    ) -> impl Future<Output = Result<PendingPut, PendingStoreFailed>> + Send {
         std::future::ready(Err(PendingStoreFailed))
     }
 
     fn peek(
         &self,
-        _: &PendingKey,
-    ) -> impl Future<Output = Result<PeekOutcome, PendingStoreFailed>> + Send {
+        _: &PendingStartKey,
+    ) -> impl Future<Output = Result<PendingPeek, PendingStoreFailed>> + Send {
         std::future::ready(Err(PendingStoreFailed))
     }
 
     fn consume_once(
         &self,
-        _: &PendingKey,
+        _: &PendingStartKey,
         _: i64,
-    ) -> impl Future<Output = Result<ConsumeOutcome, PendingStoreFailed>> + Send {
+    ) -> impl Future<Output = Result<PendingConsume, PendingStoreFailed>> + Send {
         std::future::ready(Err(PendingStoreFailed))
     }
 
@@ -987,9 +987,9 @@ fn ocl49_begin_returns_only_after_the_values_are_stored() {
     assert_eq!(begun.set_cookies.len(), 1);
     let params = query(begun.redirect.expose());
     let (_, state) = params.iter().find(|(k, _)| k == "state").unwrap();
-    let key = PendingKey::derive(&SecretString::new(state.as_str()), &sha);
+    let key = PendingStartKey::derive(&SecretString::new(state.as_str()), &sha);
     let stored = ready(store.peek(&key)).unwrap();
-    assert!(matches!(stored, PeekOutcome::Pending(_)));
+    assert!(matches!(stored, PendingPeek::Pending(_)));
 }
 
 // SECR-11: 保存できた認可要求の表示に値を出さない。

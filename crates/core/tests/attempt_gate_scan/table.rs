@@ -15,7 +15,7 @@ pub enum Kind {
 }
 
 /// 判定待ちの行の数。
-pub const PENDING: usize = 38;
+pub const PENDING: usize = 41;
 
 const VERIFIED: &str =
     "検証の結果が、検証した値を読み出させるだけ（#7982・`D-2026-12-27-1` の (3)(f)）";
@@ -39,10 +39,12 @@ const RULE: &str = "`HOST-26` が引く行の検証に当たるかの読みが�
 const ACCESSOR: &str = "持っている値を読み出すだけで、照合しない（本体を読んだ Claude の読み）";
 const OUTBOX: &str = "失効の通知の送出の完了の記録。3/8 の記録に読みが無いので判定待ち";
 const CONTRACT: &str = "契約テストの部品（試験の準備・読み戻し・結果の判定）";
+const PENDING_START: &str = "開始した値の保存の消費と暗号の口。`HOST-26` が引く行の検証に当たるかは判定待ち（Claude の読み）";
+const WRAP: &str = "値を型に入れるだけで、照合しない（Claude の読み）";
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 208] = [
+pub const TABLE: [(&str, &str, &str, Kind, &str); 215] = [
     ("core/src/invitation.rs", "VerifiedInvitation", "invitation", Kind::Accessor, VERIFIED),
     ("core/src/db_contract/invitation.rs", "InvitationStore", "find_invitation", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
@@ -64,6 +66,13 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 208] = [
     ("client/src/refresh_coalesce/session_refresh.rs", "RefreshRequestPort", "request_refresh", Kind::Pending, REFRESHER),
     ("client/src/refresh_coalesce/session_refresh/revocation.rs", "RefreshRevocationPort", "revoke_refresh", Kind::Pending, DISCARDED_REVOKE),
     ("client/src/refresh_coalesce/session_logout.rs", "SessionLogoutStore", "revoke_session", Kind::Pending, LOGOUT),
+    ("client/src/pending_port.rs", "PendingStartKey", "as_secret", Kind::Accessor, ACCESSOR),
+    ("client/src/pending_port.rs", "SealedPending", "as_secret", Kind::Accessor, ACCESSOR),
+    ("client/src/pending_port.rs", "PendingContext", "as_secret", Kind::Accessor, ACCESSOR),
+    ("client/src/pending_port.rs", "PendingContext", "from_secret", Kind::Constructor, WRAP),
+    ("client/src/pending_port.rs", "PendingStartStore", "consume_once", Kind::Pending, PENDING_START),
+    ("client/src/pending_port.rs", "PendingSealPort", "seal", Kind::Pending, PENDING_START),
+    ("client/src/pending_port.rs", "PendingSealPort", "open", Kind::Pending, PENDING_START),
     ("core/src/db_contract/revocation.rs", "RevocationStore", "complete_outbox_notice", Kind::Pending, OUTBOX),
     ("core/src/db_contract/auth_code.rs", "AuthCodeStore", "issue_auth_code", Kind::Pending, WRITE),
     ("core/src/db_contract/invitation.rs", "InvitationStore", "issue_invitation", Kind::Pending, WRITE),

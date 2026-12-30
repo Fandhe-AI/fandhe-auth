@@ -227,7 +227,7 @@ fn values_in_another_shape_are_rejected() {
 }
 
 fn context(issuer: &str, client_id: &str, state: &SecretString) -> PendingContext {
-    let key = PendingKey::derive(state, &FakeSha::default());
+    let key = PendingStartKey::derive(state, &FakeSha::default());
     PendingContext::new(&ExpectedIssuer::new(issuer).unwrap(), client_id, &key)
 }
 
@@ -235,10 +235,10 @@ fn context(issuer: &str, client_id: &str, state: &SecretString) -> PendingContex
 #[test]
 fn the_context_is_the_length_prefixed_list_of_its_four_parts() {
     let state = runtime_state(0);
-    let key = PendingKey::derive(&state, &FakeSha::default());
+    let key = PendingStartKey::derive(&state, &FakeSha::default());
     let issuer = "https://a.example";
     let got = PendingContext::new(&ExpectedIssuer::new(issuer).unwrap(), "client", &key);
-    let key = key.0.expose();
+    let key = key.as_secret().expose();
     let expected = format!(
         "43:fandhe-auth/client/pending-authorization/v117:{issuer}6:client{}:{key}",
         key.len()
