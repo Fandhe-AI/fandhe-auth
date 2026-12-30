@@ -65,3 +65,11 @@ SQL は `crates/adapter-pg/src/`、メモリは `crates/minimal-host/src/memory_
 - `adapter-pg` の `--ignored --test-threads=2`。`refresh_concurrent_ratio_pg` を除く 124 対象を流し、122 対象が合格、2 対象が不合格（終了コード 101）。
 - `session_renewal_tokens_pg`: 交換のケースの件数の期待が古かった（5 を 6 に直した）。流し直して 6 件合格（終了コード 0）。
 - `principal_scope_pg`: 不合格は 7 件。土台の準備がセッションを操作の 1 時間前（無操作の期限ちょうど）に作る。変更前（e07fcbccb）でも 1 件（回転が `Expired`）が落ち、残り 6 件は他の端末の失効に足した条件が残す行を期限切れとするため。準備を直した #8270 の版のファイルを当てた複製では 12 件合格（終了コード 0）。
+
+## main を取り込んだ後の PostgreSQL の結果（2026-12-30）
+
+`14953e99a` で、`adapter-pg` の `--ignored --test-threads=2` を 125 対象（`fault-injection` つき）すべて流した。
+
+- 124 対象が合格（372 件）。上の 2 対象も合格した。
+- `refresh_concurrent_ratio_pg` の 1 件が不合格（終了コード 101）。10 回の実行時間の最大が 40.0 秒、最小が 10.5 秒で、比の上限 3 倍を超えた。デッドロックは 0 件。同じ計算機で別のビルドと試験が並行していた。原因は確かめていない。
+- 回転の実装（`rotate_refresh` の SQL）は、この PR で変えていない。
