@@ -65,6 +65,10 @@ pub(crate) enum Mode {
     PageSkips,
     /// 一部の追記を保存せずに `Ok` で返す。
     LostAppend,
+    /// 最後の番号を 1 件古く返す。
+    StaleLastSeq,
+    /// 最後の番号に、記録の無い次の採番の値を返す。
+    CounterLastSeq,
     /// 長い ID・NUL を含む ID の再適用を失敗にする。
     ReapplyFailsOnUnusual,
     /// 接続の ID を切り詰めて適用する。
@@ -910,7 +914,13 @@ impl TombstoneLedger for Fake {
 
     async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
         YieldOnce(false).await;
-        Ok(self.state().records.last().map(LedgerRecord::seq))
+        let state = self.state();
+        let last = state.records.last().map(LedgerRecord::seq);
+        Ok(match self.0 {
+            Mode::StaleLastSeq => state.records.iter().rev().nth(1).map(LedgerRecord::seq),
+            Mode::CounterLastSeq => last.and_then(|_| LedgerSeq::new(state.counter + 1)),
+            _ => last,
+        })
     }
 
     async fn read_ledger_records_after(

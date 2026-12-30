@@ -188,3 +188,7 @@ AI が書いた作業の記録で、判定ではない。根拠は `LIB-13`・`A
 | `cargo test -p fandhe-auth-minimal-host --locked --test outbound_contract --test outbound_stalled_contract` | 0 | 22 件・15 件合格 |
 
 未検証: PostgreSQL の試験（`crates/adapter-pg/tests/`。Docker が要る）。前の結果は `t718-detect-storage.md` の `b38a0e6ad` の時点。
+
+## 追記（2026-12-30。D8 の遅れて確定する形）
+
+D8 の「遅れて確定する形は #8240」は、次のように読む。保存（`store_renewed`）の遅れた確定は #8240 で任意の入口を足した（`t325-late-commit.md`）。ログアウト・開始・解放の遅れた確定は #8262 で追う。任意の入口なので、流さない組込み先の欠けは見つからない。
