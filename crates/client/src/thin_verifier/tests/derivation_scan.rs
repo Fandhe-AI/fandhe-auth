@@ -505,8 +505,8 @@ pub(super) fn without_spaces(lines: &[(usize, String)]) -> String {
 }
 
 /// D9（`TASK-320`）: `RequestState`・`Nonce` の `expose` の呼び出しは、認可要求の URL の引数の 2 箇所と、
-/// 保存の値を暗号の口に渡す平文を作る 2 箇所（`pending_store/sealed.rs`。`D-2026-12-30-2` の (3)(a)）だけ。
-/// 平文を作る 2 箇所は URL の例外ではなく、根拠は `docs/records/t538-sealed-pending.md`。
+/// 保存の値を暗号の口に渡す平文を作る 2 箇所（`pending_store/sealed.rs`。`D-2026-12-30-8` の (3)(a)）だけ。
+/// 平文を作る 2 箇所は URL の例外とは別の範囲で、同じ記録の 2026-12-30 の追記にある。
 /// 比較用の `digest_eq` が内側の値を取り出す箇所は、D9 の対象外。
 /// Cookie の名前を導く `state_tag` と保存の鍵を導く `state_store_key` の取り出しも対象外で、`make secret-expose` が受け持つ。
 /// 例外の範囲は `docs/records/authz-request-url-state-nonce-exception.md`。増やすなら範囲の見直しが要る。

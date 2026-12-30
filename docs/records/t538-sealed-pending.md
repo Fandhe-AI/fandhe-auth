@@ -32,14 +32,14 @@
 - `peek` は時刻を受けず、期限が過ぎた未消費の行でも暗号文を返す。開始したブラウザかを照合してから、消費と消去をするため。
 - 緩める向きの決定で、代償は、期限切れの暗号文が片付けまで読めること。期限切れの値を返さないのは `consume_once` だけである。
 
-## 走査の期待を変えた点（利用者の確認が要る）
+## 走査の期待を変えた点（D9 と取り出しの一覧は利用者の答えあり。ほかは Claude の案）
 
 - D9（`state`・`nonce` の取り出しの場所）に `pending_store/sealed.rs` の 2 件を足した。平文を暗号の口に渡すための取り出しで、URL には載せない。
   `authz-request-url-state-nonce-exception.md` の例外（URL の query）の範囲は広げていない。
-  この期待の変更は番号 178 で伺い中。答えの前にマージしない。
+  この期待の変更は、利用者が 2026-12-30 に認めた（番号 178。`D-2026-12-30-8` の (3)(a)。緩める向き）。例外の範囲と代償は `authz-request-url-state-nonce-exception.md`。
 - D6・D10 の対象ファイルの数は、ファイルが 1 つ増えて 7 から 8。
 - core の走査 `free_text_judgement_scan` の表に、port の trait `PendingSealPort` と、戻りの処理の引数になった `AuthorizationSettings`（PUBLIC）を足した。分類は Claude の案。
-- `scripts/secret-expose-list.txt` に 5 行を足した。承認は利用者が PR でする。
+- `scripts/secret-expose-list.txt` に 5 行を足した。承認は PR #8278 の issuecomment-8224528102（利用者本人の投稿。対象は `d7c7fda8abd4cb2dd701c5daa1a4a5b7f9c50c8d`）。
 
 ## 壊した形の確かめ（2026-12-30。`cargo test -p fandhe-auth-client --lib`）
 
