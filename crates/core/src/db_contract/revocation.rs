@@ -538,6 +538,8 @@ pub trait RevocationStore: Send + Sync {
     ///   全体を拒否し、1 件も失効させず、行も記録も通知も変えない。判定は失効と同じ原子的な操作の中で行う。
     ///   `keep_session` が `None`・本人の未失効のセッションでない呼び出しと、失効させられる側には、この条件を足さない。
     ///   呼び出し側は、拒否されたらログインし直させる。
+    ///   全体を拒否する点は同 (4)(j) の記録者の読み、未割り当ても拒否する点は `LIFE-29` に合わせた Claude の読みで、
+    ///   どちらも決定の文には無い。
     /// - 結果: 対象が 0 件（2 回目の呼び出しを含む）でも `Ok(())` で通知を二重にしない。
     ///   未知の本人は [`StoreError::Rejected`]（仮置き）で、行も記録も通知も変えない。
     /// - 系列（TASK-608 3/8）: `keep_session` 以外の本人のセッションに属する系列も同じ操作で失効させる（`jti` の記録も同じ単位）。
@@ -547,7 +549,7 @@ pub trait RevocationStore: Send + Sync {
     /// - 一覧（`SessionStore::list_principal_sessions`）の結果をこの操作の入力にしない（AUDB-2）。
     /// - 原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ。
     ///
-    /// 未決（決める人は利用者）: 置き場・名前、未知の本人と `keep_session` の扱い。AUDB-47 は検討中で、この宣言だけで充足にしない（ACPT-7）。
+    /// 未決（決める人は利用者）: 置き場・名前、未知の本人の扱い、`keep_session` が失効済みか他の本人のときの扱い。AUDB-47 は検討中で、この宣言だけで充足にしない（ACPT-7）。
     fn revoke_principal_sessions_with_notice(
         &self,
         revocation: Recorded<PrincipalSessionsRevocation>,
