@@ -10,9 +10,9 @@
 //! 残した値は、期限の後のログアウトと、同じ key の再ログインで消す（`D-2026-12-30-7` の (3)(i)）。
 //! `Err` の後の遅れた確定は、保存の分を遅れた確定の入口（#8240）が見る。ログアウトの遅れた確定は限界
 //! （`D-2026-12-30-7` の (3)(k)）、開始・解放の遅れた確定も限界（`D-2026-12-30-7` の (3)(l)）。組込み先がコードで確かめる。
-//! 時間を使うのは「時間がたっても、ログアウトした記録が有効に戻らない」の 1 件だけで、時間を進められない
-//! 環境はこの 1 件を「確かめられない」と宣言できる（`D-2026-12-30-2` の (3)(h)。#8262）。期限の後を見る
-//! 1 件は [`SessionLogoutStoreEnvironment::pass_expiry`] を使い、宣言できない。
+//! 時間を進められない環境は、「時間がたっても、ログアウトした記録が有効に戻らない」の 1 件だけを
+//! 「確かめられない」と宣言できる（`D-2026-12-30-2` の (3)(h)。#8262）。期限の後を見る 1 件は
+//! [`SessionLogoutStoreEnvironment::pass_expiry`]（既定は `pass_time`）を使い、宣言できない。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -40,6 +40,7 @@ use KeySlot::{Absent, First, Second};
 /// その残した値も refresh として返す（返さないと、失効した記録に残していないと読んで落ちる）。期限が
 /// 過ぎていても、消していなければ返す。`login_again` は、本番の再ログインと同じ消去をする。
 /// [`SessionTokenStoreEnvironment::pass_time`] は、失効した記録の元の期限も過ぎさせる。
+/// 進めるのは時間だけで、環境が残した refresh を消さない（消すのは保存先の側）。
 pub trait SessionLogoutStoreEnvironment: SessionTokenStoreEnvironment {
     /// `key` の記録に、今の記録に効く送信前の印が残っているかを読む。排他を取らずに読む。
     ///
@@ -256,7 +257,7 @@ where
 }
 
 /// 記録の元の期限を過ぎた後は、どの口にも返さない。返さないだけでなく、最初の呼び出しの直後から記録に
-/// 残さない。`pass_time` には頼らない。
+/// 残さない。期限は [`SessionLogoutStoreEnvironment::pass_expiry`] で過ぎさせる（既定は `pass_time`）。
 fn returns_nothing_after_expiry<E>(cx: &Cx<'_, E>) -> Outcome
 where
     E: SessionLogoutStoreEnvironment,
