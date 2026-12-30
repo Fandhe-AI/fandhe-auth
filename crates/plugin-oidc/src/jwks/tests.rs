@@ -71,9 +71,9 @@ fn fetched(connection_id: &str, http: &Serve) -> ConnectionJwks {
 
 fn check(connection_id: &str, token: String, jwks: &ConnectionJwks) -> Result<(), PluginError> {
     let id = ConnectionId::new(connection_id).unwrap();
-    let alg = ConnectionAlg::new("ES256").unwrap();
+    let alg = ConnectionAlg::new(id, "ES256").unwrap();
     let token = IdToken::new(SecretString::new(token)).unwrap();
-    verify_id_token_signature(&SignatureInput::new(&id, &alg, &token), jwks, &RingEs256).map(drop)
+    verify_id_token_signature(&SignatureInput::new(&alg, &token), jwks, &RingEs256).map(drop)
 }
 
 #[test]

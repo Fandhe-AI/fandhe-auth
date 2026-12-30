@@ -272,6 +272,43 @@ fn plg_31_failed_refetch_keeps_keys_without_extending_them() {
     }
 }
 
+/// 本文の上限に当たらないように広く取る（件数の検査だけを見る）。
+struct Wide<'a>(&'a Idp);
+
+impl JwksFetch for Wide<'_> {
+    async fn fetch(&self, source: &ConnectionKeySource) -> Result<JwksDocument, PluginError> {
+        let id = source.connection_id().clone();
+        let allowlist = OutboundAllowlist::new(id, [source.jwks_uri().as_str()]).unwrap();
+        let scoped = ConnectionOutbound::new(&allowlist, self.0);
+        let limits = JwksFetchLimits::new(1 << 20);
+        OutboundJwksFetch::new(&scoped, limits).fetch(source).await
+    }
+}
+
+// 100 件を超える一覧は取り直しでも受けず、保持中の一覧は期限を延ばさずに期限の内だけ使う（`PLG-31`）。
+#[test]
+fn plg_31_an_oversized_refetch_keeps_only_the_unexpired_keys() {
+    let pair = Pair::new();
+    let listed = |count: usize| {
+        let names: Vec<String> = (0..count).map(|i| format!("k{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        keys(&pair, &names)
+    };
+    let idp = Idp::new(listed(100));
+    let cache = cache();
+    let at =
+        |kid: &str, now_ms: i64| run(cache.keys_for(kid, &Wide(&idp), &move || now_ms)).map(drop);
+    at("k0", 0).unwrap();
+    idp.set(listed(101));
+    // `k100` は 101 件の一覧にだけある。
+    assert_eq!(at("k100", 30_000), Err(PluginError::InvalidResponse));
+    assert_eq!(at("k100", 59_999), Err(PluginError::Signature));
+    assert_eq!(at("k0", 599_999), Ok(()));
+    assert_eq!(idp.sends(), 2);
+    assert_eq!(at("k0", 600_000), Err(PluginError::InvalidResponse));
+    assert_eq!(idp.sends(), 3);
+}
+
 #[test]
 fn plg_31_expired_keys_are_refetched_without_waiting() {
     let pair = Pair::new();
@@ -681,12 +718,12 @@ fn plg_8_same_kid_of_another_connection_does_not_verify() {
     let b = ConnectionJwksCache::new(source("b", URI));
     let jwks_b = get(&b, &idp_b, "k1", 0).unwrap();
     let jwks_a = get(&a, &idp_a, "k1", 0).unwrap();
-    let alg = ConnectionAlg::new("ES256").unwrap();
     let token_b = pb.sign(r#"{"alg":"ES256","kid":"k1"}"#, PAYLOAD);
     let token_b = IdToken::new(SecretString::new(token_b)).unwrap();
     let check = |connection_id: &str, jwks: &ConnectionJwks| {
         let id = ConnectionId::new(connection_id).unwrap();
-        let input = SignatureInput::new(&id, &alg, &token_b);
+        let alg = ConnectionAlg::new(id, "ES256").unwrap();
+        let input = SignatureInput::new(&alg, &token_b);
         verify_id_token_signature(&input, jwks, &RingEs256).map(drop)
     };
     check("b", &jwks_b).unwrap();
@@ -819,11 +856,11 @@ fn plg_8_requested_kid_cache_and_signature_work_end_to_end() {
     let idp = Idp::new(keys(&pair, &["k1"]));
     let cache = cache();
     let id = ConnectionId::new("a").unwrap();
-    let alg = ConnectionAlg::new("ES256").unwrap();
+    let alg = ConnectionAlg::new(id, "ES256").unwrap();
     let header = r#"{"alg":"ES256","kid":"k1"}"#;
     let check = |token: String| {
         let token = IdToken::new(SecretString::new(token)).unwrap();
-        let input = SignatureInput::new(&id, &alg, &token);
+        let input = SignatureInput::new(&alg, &token);
         let kid = requested_kid(&input, &RingEs256)?;
         let jwks = get(&cache, &idp, &kid, 0)?;
         verify_id_token_signature(&input, &jwks, &RingEs256).map(drop)
@@ -871,7 +908,7 @@ fn verify_entry<F: JwksFetch>(
     now_unix_ms: &(impl Fn() -> i64 + Sync),
 ) -> Result<(), PluginError> {
     let id = ConnectionId::new("a").unwrap();
-    let alg = ConnectionAlg::new("ES256").unwrap();
+    let alg = ConnectionAlg::new(id.clone(), "ES256").unwrap();
     let issuer = ConnectionIssuer::new(id.clone(), AssertionIssuer::new(ISS).unwrap());
     let client_id = ConnectionClientId::new(id, "client-a").unwrap();
     let tolerance = ClockSkewTolerance::default();

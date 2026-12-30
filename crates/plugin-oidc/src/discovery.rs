@@ -115,7 +115,7 @@ pub async fn verify_connection_discovery<H: OutboundHttp + ?Sized>(
     })
 }
 
-// OpenID Connect Discovery 1.0 の 4.1。登録の検査（TASK-743）の代わりではなく、送信前の締め。
+// OpenID Connect Discovery 1.0 の 4.1。登録の検査の代わりではなく、送信前の締め。
 fn discovery_url(issuer: &str) -> Option<String> {
     if !is_plain_https_url(issuer) {
         return None;

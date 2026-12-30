@@ -3,7 +3,8 @@
 //! - client secret の送り方は接続ごとに [`ClientSecretMethod`] の 1 つを必ず指定する。既定値と自動の選択は無い
 //!   （`D-2026-12-24-6` の (3)(a)。この決定は、この repo の submodule の pin より後の spec にある）。
 //!   ID トークンを使わない OAuth の接続にも同じ決まりを当てる。型の定義は本体にあり、ここは再公開（再公開で
-//!   今のパスを残すのは Claude の案）。接続の登録時の検査は `TASK-743`。
+//!   今のパスを残すのは Claude の案）。接続の登録時の検査は本体の
+//!   `ConnectionRegistry` が持つ（`PLG-42`）。
 //! - 送信は接続に絞った口 [`ConnectionOutbound`] だけを通る（`HOST-8`・`HOST-9`・`PLG-22`）。秘密は URL に載せない。
 //! - 応答の ID トークンは crate 内の検証の入口にだけ渡す。アクセストークンと refresh トークンは取り出さない。
 //! - 交換の成功はログインの受理ではない（ID トークンの検証と `nonce` の照合は別の段。`ACPT-7`）。
@@ -128,7 +129,8 @@ pub struct ConnectionTokenClient {
 }
 
 impl ConnectionTokenClient {
-    /// 接続に登録した値から作る。OIDC でないか、宛先・戻り先が素の `https` の URL でなければ `None`。
+    /// 接続に登録した値から作る。OIDC でなければ `None`。
+    /// 素の `https` の URL でない宛先・戻り先は登録の検査が先に拒否する。ここは二重の締め。
     pub fn from_valid(connection: &ValidConnection) -> Option<Self> {
         Self::from_oidc(connection.connection_id(), connection.oidc_config()?)
     }

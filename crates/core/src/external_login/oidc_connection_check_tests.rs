@@ -329,6 +329,34 @@ fn plg42_badly_shaped_browser_urls_are_rejected_as_that_item() {
     }
 }
 
+// Plugin が値にできない形（クエリ・`#`・userinfo・空白）は、登録の検査が先に拒む。
+#[test]
+fn plg42_urls_a_plugin_cannot_hold_are_rejected_at_registration() {
+    let urls = [
+        "https://idp.example/x?k=v",
+        "https://idp.example/x#f",
+        "https://u@idp.example/x",
+        "https://idp.exa mple/x",
+        "https://idp.example/x y",
+        "https://idp.example/x\u{3000}y",
+        "https://idp.example\\x",
+    ];
+    let cases: [(CheckId, SetUrl); 3] = [
+        (CheckId::DestinationAllowlist, |c, u| c.jwks_uri = Some(u)),
+        (CheckId::DestinationAllowlist, |c, u| {
+            c.token_endpoint = Some(u)
+        }),
+        (CheckId::RedirectUri, |c, u| c.redirect_uri = Some(u)),
+    ];
+    for url in urls {
+        for (n, (item, set)) in cases.into_iter().enumerate() {
+            let mut c = config();
+            set(&mut c, url.to_owned());
+            assert_eq!(run(&c), rejected(item, Kind::NotAllowed), "{n} {url:?}");
+        }
+    }
+}
+
 // 認可要求の URL の照合で必ず落ちる値は、登録で拒む。
 #[test]
 fn plg42_values_that_cannot_appear_in_the_authorization_url_are_rejected() {

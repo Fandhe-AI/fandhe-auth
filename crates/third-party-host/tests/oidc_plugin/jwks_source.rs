@@ -132,7 +132,7 @@ fn plg_8_signature_input_keeps_pinned_connection() {
     let id = ConnectionId::new("pinned").unwrap();
     let t = IdToken::new(SecretString::new(three_parts())).unwrap();
     let alg = alg_of("pinned", &Settings::idp());
-    let input = SignatureInput::new(&id, &alg, &t);
+    let input = SignatureInput::new(&alg, &t);
     assert_eq!(input.connection_id(), &id);
     assert_eq!(input.alg().as_str(), "ES256");
 }

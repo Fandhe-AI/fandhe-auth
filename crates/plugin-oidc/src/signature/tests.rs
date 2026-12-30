@@ -115,10 +115,10 @@ pub(crate) fn verified_for_test(connection_id: &str, payload: &str) -> super::Ve
     let p = Pair::new();
     let token = p.sign(HEADER, payload);
     let id = conn(connection_id);
-    let alg = ConnectionAlg::new("ES256").unwrap();
+    let alg = ConnectionAlg::new(id.clone(), "ES256").unwrap();
     let t = IdToken::new(SecretString::new(token)).unwrap();
     let jwks = ConnectionJwks::for_test(id.clone(), &jwks_of(&[p.jwk("k1", "")]));
-    verify_id_token_signature(&SignatureInput::new(&id, &alg, &t), &jwks, &RingEs256).unwrap()
+    verify_id_token_signature(&SignatureInput::new(&alg, &t), &jwks, &RingEs256).unwrap()
 }
 
 const HEADER: &str = "{\"alg\":\"ES256\",\"kid\":\"k1\"}";
@@ -143,10 +143,10 @@ fn run_with_alg<P: JwsVerifyPort>(
     port: &P,
 ) -> Result<super::VerifiedSignature, PluginError> {
     let id = conn("conn-a");
-    let alg = ConnectionAlg::new(alg).unwrap();
+    let alg = ConnectionAlg::new(id.clone(), alg).unwrap();
     let t = IdToken::new(SecretString::new(token)).unwrap();
-    let jwks = ConnectionJwks::for_test(id.clone(), jwks_body);
-    verify_id_token_signature(&SignatureInput::new(&id, &alg, &t), &jwks, port)
+    let jwks = ConnectionJwks::for_test(id, jwks_body);
+    verify_id_token_signature(&SignatureInput::new(&alg, &t), &jwks, port)
 }
 
 pub(crate) fn jwks_of(keys: &[String]) -> String {
@@ -292,9 +292,8 @@ fn plg_8_connection_mismatch_is_rejected_without_calling_the_port() {
     let p = Pair::new();
     let t = IdToken::new(SecretString::new(p.sign(HEADER, PAYLOAD))).unwrap();
     let jwks = ConnectionJwks::for_test(conn("conn-b"), &jwks_of(&[p.jwk("k1", "")]));
-    let id = conn("conn-a");
-    let alg = ConnectionAlg::new("ES256").unwrap();
-    let r = verify_id_token_signature(&SignatureInput::new(&id, &alg, &t), &jwks, &MustNotBeCalled);
+    let alg = ConnectionAlg::new(conn("conn-a"), "ES256").unwrap();
+    let r = verify_id_token_signature(&SignatureInput::new(&alg, &t), &jwks, &MustNotBeCalled);
     assert_eq!(r.unwrap_err(), PluginError::Signature);
 }
 
@@ -413,23 +412,23 @@ fn plg_8_sign_6_jwk_alg_only_rejects() {
 #[test]
 fn plg_8_sign_6_connection_alg_rejects_unsafe_values() {
     for v in ["", "none", "NONE", "None", "HS256", "hs512", "H", "é"] {
-        let got = ConnectionAlg::new(v);
+        let got = ConnectionAlg::new(conn("conn-a"), v);
         if v == "H" || v == "é" {
             assert!(got.is_some(), "{v}");
         } else {
             assert!(got.is_none(), "{v}");
         }
     }
-    assert_eq!(ConnectionAlg::new("ES256").unwrap().as_str(), "ES256");
-    assert!(ConnectionAlg::new("RS256").is_some());
-    assert!(ConnectionAlg::new("éé").is_some());
+    let alg = |v| ConnectionAlg::new(conn("conn-a"), v);
+    assert_eq!(alg("ES256").unwrap().as_str(), "ES256");
+    assert!(alg("RS256").is_some());
+    assert!(alg("éé").is_some());
 }
 
 fn kid_of<P: JwsVerifyPort>(alg: &str, token: &str, port: &P) -> Result<String, PluginError> {
-    let id = conn("conn-a");
-    let alg = ConnectionAlg::new(alg).unwrap();
+    let alg = ConnectionAlg::new(conn("conn-a"), alg).unwrap();
     let t = IdToken::new(SecretString::new(token)).unwrap();
-    requested_kid(&SignatureInput::new(&id, &alg, &t), port)
+    requested_kid(&SignatureInput::new(&alg, &t), port)
 }
 
 #[test]

@@ -3,8 +3,8 @@
 //! 根拠: `PLG-8`・`PLG-28`・`PLG-30`・`SECR-11`・`SECR-12`。ID トークンは秘密値の型のまま持つ。
 //! 検証する接続は登録簿から固定した接続の ID で渡し、トークンの中身から取らない（`PLG-1`・`PLG-8` の (6)）。
 //! 型があることは `PLG-8` を満たしたことを意味しない（`ACPT-7`）。署名の検証は `signature`（2/10）、`alg` の照合は
-//! `signature`（3/10）の接続の固定値との完全一致まで。本体の照合と候補の集合（G10）は `TASK-743`。自社の発行用の
-//! `SigningAlg` は使わない（`PLG-28`）。
+//! `signature`（3/10）の接続の固定値との完全一致まで。候補の集合（G10）は本体の接続の登録の検査が持つ（`PLG-42`）。
+//! 本体の根拠の照合への結線は残り（`TASK-743`。#8217）。自社の発行用の `SigningAlg` は使わない（`PLG-28`）。
 //!
 //! 接続の固定値（`ConnectionAlg`・`ConnectionIssuer`・`ConnectionClientId`）は、登録の検査を通った接続
 //! （[`ValidConnection`]）からだけ作る。
@@ -20,7 +20,7 @@
 //!     let _ = ConnectionIssuer::from_valid(connection);
 //!     let _ = ConnectionClientId::from_valid(connection);
 //!     if let Some(alg) = ConnectionAlg::from_valid(connection) {
-//!         let _ = SignatureInput::new(connection.connection_id(), &alg, token);
+//!         let _ = SignatureInput::new(&alg, token);
 //!     }
 //! }
 //! let token = IdToken::new(SecretString::new("a.b.c")).unwrap();
@@ -169,38 +169,53 @@ impl fmt::Debug for IdToken {
     }
 }
 
-/// 接続の設定で固定した署名方式の名前 1 つ（`SIGN-6`・`PLG-8` の (3)(4)）。
+/// 接続の設定で固定した署名方式の名前 1 つ（`SIGN-6`・`PLG-8` の (3)(4)）。接続 ID と組で持ち、
+/// 別の接続の値の取り違えを照合側で拒否する。
 ///
 /// 作る公開の口は [`Self::from_valid`] だけ。候補の集合は登録の検査が持ち、接続に登録した 1 つに絞る。
-/// 空・`none`・`HS` 始まり（対称鍵。JWKS の鍵は公開）はここでも拒否する（拒否を足す締め）。
+/// 空・`none`・`HS` 始まり（対称鍵。JWKS の鍵は公開）は登録の検査が先に拒否する。ここは二重の締め。
 /// `FromStr`・`Default`・`Deserialize` は実装しない。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConnectionAlg(String);
+pub struct ConnectionAlg {
+    connection_id: ConnectionId,
+    name: String,
+}
 
 impl ConnectionAlg {
-    /// 接続に登録した署名方式。OIDC でなければ `None`。
+    /// 接続 ID と、接続に登録した署名方式。OIDC でなければ `None`。
     pub fn from_valid(connection: &ValidConnection) -> Option<Self> {
-        Self::from_oidc(connection.oidc_config()?)
+        Self::from_oidc(connection.connection_id(), connection.oidc_config()?)
     }
 
     // 未検査の設定を受けるので crate の外へ出さない。
-    pub(crate) fn from_oidc(config: &OidcConnectionConfig) -> Option<Self> {
-        Self::new(config.id_token_signing_alg()?)
+    pub(crate) fn from_oidc(
+        connection_id: &ConnectionId,
+        config: &OidcConnectionConfig,
+    ) -> Option<Self> {
+        Self::new(connection_id.clone(), config.id_token_signing_alg()?)
     }
 
     /// 空・`none`・`HS` で始まる値（大文字小文字を区別しない）は `None`。
-    pub(crate) fn new(value: impl Into<String>) -> Option<Self> {
-        let value = value.into();
-        let hs = value.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("HS"));
-        if value.is_empty() || value.eq_ignore_ascii_case("none") || hs {
+    pub(crate) fn new(connection_id: ConnectionId, value: impl Into<String>) -> Option<Self> {
+        let name = value.into();
+        let hs = name.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("HS"));
+        if name.is_empty() || name.eq_ignore_ascii_case("none") || hs {
             return None;
         }
-        Some(Self(value))
+        Some(Self {
+            connection_id,
+            name,
+        })
+    }
+
+    /// 固定した接続の ID。
+    pub(crate) fn connection_id(&self) -> &ConnectionId {
+        &self.connection_id
     }
 
     /// 方式の名前。
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.name
     }
 }
 
@@ -216,7 +231,8 @@ pub struct ConnectionIssuer {
 }
 
 impl ConnectionIssuer {
-    /// 接続 ID と、接続に登録した issuer。OIDC でないか、issuer の型にできなければ `None`。
+    /// 接続 ID と、接続に登録した issuer。OIDC でなければ `None`。
+    /// issuer の型にできない値は登録の検査が先に拒否する。ここは二重の締め。
     pub fn from_valid(connection: &ValidConnection) -> Option<Self> {
         Self::from_oidc(connection.connection_id(), connection.oidc_config()?)
     }
@@ -279,7 +295,7 @@ impl ConnectionClientId {
         Self::new(connection_id.clone(), config.client_id()?)
     }
 
-    /// `client_id` が空なら `None`。
+    /// `client_id` が空なら `None`。空は登録の検査が先に拒否する。ここは二重の締め。
     pub(crate) fn new(connection_id: ConnectionId, client_id: impl Into<String>) -> Option<Self> {
         let client_id = client_id.into();
         if client_id.is_empty() {
@@ -308,27 +324,18 @@ impl fmt::Debug for ConnectionClientId {
     }
 }
 
-/// 署名の検証の入力。`connection_id` は登録簿から固定した接続の ID（トークンから取らない。`PLG-8` の (6)）。
-/// `alg` は接続の設定で固定した方式で、ヘッダの `alg` と完全一致するものだけ受ける。
+/// 署名の検証の入力。`alg` は接続の設定で固定した方式で、ヘッダの `alg` と完全一致するものだけ受ける。
+/// 接続の ID は `alg` が持つ値で、別に渡せない（トークンから取らない。`PLG-8` の (6)・`PLG-21`）。
 #[derive(Debug, Clone, Copy)]
 pub struct SignatureInput<'a> {
-    connection_id: &'a ConnectionId,
     alg: &'a ConnectionAlg,
     token: &'a IdToken,
 }
 
 impl<'a> SignatureInput<'a> {
-    /// 固定した接続の ID・接続で固定した `alg`・トークンから作る。
-    pub fn new(
-        connection_id: &'a ConnectionId,
-        alg: &'a ConnectionAlg,
-        token: &'a IdToken,
-    ) -> Self {
-        Self {
-            connection_id,
-            alg,
-            token,
-        }
+    /// 接続で固定した `alg`・トークンから作る。
+    pub fn new(alg: &'a ConnectionAlg, token: &'a IdToken) -> Self {
+        Self { alg, token }
     }
 
     /// 接続の設定で固定した `alg`。
@@ -336,9 +343,9 @@ impl<'a> SignatureInput<'a> {
         self.alg
     }
 
-    /// 固定した接続の ID。
+    /// 固定した接続の ID（`alg` が持つ値）。
     pub fn connection_id(&self) -> &'a ConnectionId {
-        self.connection_id
+        &self.alg.connection_id
     }
 
     // 署名の検証（`signature`）が使う。

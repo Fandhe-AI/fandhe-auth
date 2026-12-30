@@ -11,6 +11,8 @@
 
 - **破壊的変更**: `fandhe-auth-plugin-oidc` の接続ごとの値（`ConnectionAlg`・`ConnectionIssuer`・`ConnectionClientId`・`ConnectionKeySource`・`ConnectionTokenClient`）は、登録の検査を通った接続（`ValidConnection`）からだけ作る。各型の `new` と `JwksUri` の `new` は公開から外し、型 `TokenEndpoint`・`RedirectUri`・`JwksUriLimits` は公開の名前から外した（`PLG-42`・#8202）。URL と ID の長さの上限は登録の検査が持つ値になる。署名方式は接続に登録した 1 つになる。
   移行: 接続を `ConnectionRegistry` の `load` か `load_next` で登録し、`connection` で引いた値を各型の `from_valid` に渡す。`JwksUriLimits` で渡していた長さの上限は無くなり、置き換えは無い。
+- **破壊的変更**: `fandhe-auth-plugin-oidc` の `ConnectionAlg` は接続 ID も持つようになり、`SignatureInput` の `new` から接続 ID の引数を外した（`alg` が持つ接続 ID を使う）。同じ名前の方式でも、接続が違えば等しくない（`PLG-8`・`PLG-21`・#8202）。
+  移行: `SignatureInput` の `new` には、その接続の `ConnectionAlg` とトークンだけを渡す。接続ごとに `ConnectionAlg` を作り、使い回さない。
 - **破壊的変更**: `fandhe-auth-plugin-oidc` の `JwksDocument` の `new` は、取得の設定 `JwksFetchLimits` も引数に取り、本文が上限（バイト）を超えれば `None` を返す（戻り値が `Option` になる。`PLG-42`・#8202）。
   移行: `JwksFetch` を実装する側は、Plugin の設定の `JwksFetchLimits` を渡し、`None` を `PluginError` の `InvalidResponse` にする。
 - **破壊的変更**: `fandhe-auth-plugin-oidc` は、公開鍵の一覧が 100 件を超えれば一覧ごと `InvalidResponse` で拒否する（使えない鍵も数える。`D-2026-12-29-1` の (3)(x)・#8202）。

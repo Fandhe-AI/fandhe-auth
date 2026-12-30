@@ -23,7 +23,8 @@ fandhe-auth-secret = { path = "../secret", version = "=0.0.22" }
 fandhe-auth-client = { path = "../client", version = "=0.0.22" }
 fandhe-auth-db-tests = { path = "../db-tests", version = "=0.0.22" }
 # 試験専用: 登録の検査を通った接続から Plugin の値を作る試験を流す（P3 で plugin の crate には置けない。#8202）。
-# workspace にある crate の dev の辺で、本番の依存の木に入れない。D-2026-12-14-1 の (3)(c) の範囲と読む（Claude の読み）。
+# workspace にある crate の dev の辺で、本番の依存の木に入れない。
+# この依存は利用者に伺っている途中（個別の答え待ち）。それまでは D-2026-12-14-1 の (3)(c) の範囲とする Claude の読み（常設の承認の期限は 2027-06-14）。
 fandhe-auth-plugin-oidc = { path = "../plugin-oidc", version = "=0.0.22" }
 # 試験専用: 外部ログイン Plugin の契約テストに渡す S256 の計算（`CodeChallengeSource`。SHA-256 は自作しない。DPOL-47）。
 # 既に Cargo.lock にある版（core と plugin-oidc の dev 依存と同じ）。本番の依存の木に入れない。

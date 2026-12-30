@@ -133,7 +133,8 @@ pub struct ConnectionKeySource {
 }
 
 impl ConnectionKeySource {
-    /// 接続 ID と、接続に登録した `jwks_uri`。OIDC でないか、[`JwksUri`] の条件を満たさなければ `None`。
+    /// 接続 ID と、接続に登録した `jwks_uri`。OIDC でなければ `None`。
+    /// [`JwksUri`] の条件に当たる形は登録の検査が先に拒否する。ここは二重の締め。
     pub fn from_valid(connection: &ValidConnection) -> Option<Self> {
         Self::from_oidc(connection.connection_id(), connection.oidc_config()?)
     }
@@ -298,7 +299,8 @@ impl JwksFetchLimits {
 /// - 前提: `http` は取得する接続に絞った口で、内側の実装が打ち切り時間と受信中の上限を持つ。
 ///   打ち切り時間は `outbound_http::NOTICE_AND_JWKS_TIMEOUT`。口を分けられないときは `OutboundHttp` の義務 3 による。
 /// - 戻り値: 200 で上限内の、鍵が 1 件以上ある JWKS の形の本文。
-/// - エラー: 通信の失敗と 5xx は `IdpUnavailable`。ほかの状態・大きさの超過・形の誤り・`kid` の重複は `InvalidResponse`。
+/// - エラー: 通信の失敗と 5xx は `IdpUnavailable`。ほかの状態・大きさの超過・形の誤り・`kid` の重複・鍵が
+///   100 件を超える一覧は `InvalidResponse`。
 ///   別の接続の口と許可リスト外の取得先は、送らずに `IdpUnavailable`。
 pub struct OutboundJwksFetch<'a, H: ?Sized> {
     http: &'a ConnectionOutbound<'a, H>,

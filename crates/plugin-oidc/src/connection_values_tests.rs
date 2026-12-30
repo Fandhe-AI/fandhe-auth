@@ -45,7 +45,9 @@ fn config() -> OidcConnectionConfig {
 #[test]
 fn plg42_values_come_from_the_matching_items() {
     let config = config();
-    assert_eq!(ConnectionAlg::from_oidc(&config).unwrap().as_str(), "ES256");
+    let alg = ConnectionAlg::from_oidc(&id(), &config).unwrap();
+    assert_eq!(alg.connection_id(), &id());
+    assert_eq!(alg.as_str(), "ES256");
 
     let issuer = ConnectionIssuer::from_oidc(&id(), &config).unwrap();
     assert_eq!(issuer.connection_id(), &id());
@@ -74,7 +76,7 @@ fn plg42_values_come_from_the_matching_items() {
 #[test]
 fn plg42_an_unset_item_makes_no_value() {
     let empty = OidcConnectionConfig::new();
-    assert!(ConnectionAlg::from_oidc(&empty).is_none());
+    assert!(ConnectionAlg::from_oidc(&id(), &empty).is_none());
     assert!(ConnectionIssuer::from_oidc(&id(), &empty).is_none());
     assert!(ConnectionClientId::from_oidc(&id(), &empty).is_none());
     assert!(ConnectionKeySource::from_oidc(&id(), &empty).is_none());
@@ -82,7 +84,7 @@ fn plg42_an_unset_item_makes_no_value() {
     assert!(ConnectionClientId::new(id(), "").is_none());
 }
 
-// 登録の検査より厳しい側の締め（クエリ付きの宛先は受けない。`SECR-25`）。
+// クエリ付きの宛先は登録の検査が先に拒否する。ここは二重の締め（`SECR-25`）。
 #[test]
 fn secr_25_urls_with_a_query_make_no_value() {
     let with_query = "https://idp.example/x?k=v";

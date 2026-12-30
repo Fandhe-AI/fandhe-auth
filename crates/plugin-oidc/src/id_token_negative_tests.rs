@@ -49,13 +49,13 @@ fn verify_all_with_alg(
     tol_secs: i64,
 ) -> Result<IssuedAtVerified, PluginError> {
     let id = conn("conn-a");
-    let alg = ConnectionAlg::new(alg).unwrap();
+    let alg = ConnectionAlg::new(id.clone(), alg).unwrap();
     let t = IdToken::new(SecretString::new(token)).unwrap();
     let jwks = ConnectionJwks::for_test(conn(jwks_conn), jwks_body);
     let issuer = ConnectionIssuer::new(id.clone(), AssertionIssuer::new(ISS).unwrap());
     let client = ConnectionClientId::new(id.clone(), "client-a").unwrap();
     let tol = ClockSkewTolerance::from_secs(tol_secs).unwrap();
-    let v = verify_id_token_signature(&SignatureInput::new(&id, &alg, &t), &jwks, &RingEs256)?;
+    let v = verify_id_token_signature(&SignatureInput::new(&alg, &t), &jwks, &RingEs256)?;
     let v = verify_id_token_issuer(v, &issuer)?;
     let v = verify_id_token_audience(v, &client)?;
     let v = verify_id_token_authorized_party(v, &client)?;
