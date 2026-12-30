@@ -8,6 +8,7 @@ use std::thread;
 
 use super::super::super::pending_store::PendingAuthorizationStore;
 use super::super::super::pending_store::tests::MemoryPendingStore;
+use super::super::super::state_cookie::{MAX_CLEARED_STATE_COOKIES, MAX_STATE_COOKIES};
 use super::state_reuse::Gated;
 use super::*;
 
@@ -70,18 +71,19 @@ impl Tab {
         random: &CountingRandom,
         label: &str,
     ) -> (Self, StateSetCookieValue) {
-        let (tab, cookie, _) = Self::begin_with(starter, store, random, label, &[]);
-        (tab, cookie)
+        let (tab, mut cookies) = Self::begin_with(starter, store, random, label, &[]);
+        assert_eq!(cookies.len(), 1);
+        (tab, cookies.remove(0))
     }
 
-    /// 要求の `Cookie` ヘッダを渡して開始し、消去の値も返す。
+    /// 要求の `Cookie` ヘッダを渡して開始し、応答の `Set-Cookie` の値の列を返す。
     fn begin_with<S: PendingAuthorizationStore>(
         starter: &AuthorizationStarter,
         store: &S,
         random: &CountingRandom,
         label: &str,
         cookie_headers: &[&[u8]],
-    ) -> (Self, StateSetCookieValue, Vec<StateSetCookieValue>) {
+    ) -> (Self, Vec<StateSetCookieValue>) {
         let begun = ready(starter.begin(store, random, &FakeSha, &CLOCK, cookie_headers)).unwrap();
         let value = |name| redirect_param(&begun.redirect, name);
         let state = SecretString::new(value("state"));
@@ -100,7 +102,7 @@ impl Tab {
             exchange,
             verifier,
         };
-        (tab, begun.state_cookie, begun.clear_state_cookies)
+        (tab, begun.set_cookies)
     }
 
     /// 利用側と同じく、応答の `state` から名前を求めた Cookie の値を載せる。
@@ -343,8 +345,10 @@ fn ocl49_two_tabs_on_parallel_threads_both_complete() {
     }
 }
 
-// OCL-49・CSRF-49: 残っている Cookie が 5 個以下なら 2 つのタブは両方成立する。6 個では後の開始が
-// 全部を消すので、先のタブは開始からやり直しになる。
+// OCL-49・CSRF-49: 残っている `state` の Cookie が 5 個以下なら 2 つのタブは両方成立する
+// （`CSRF-49` の (c) の前提は `D-2026-12-30-5` の (3)(c)。`OCL-49` の (d) にも利用者の答え〔152。記録は
+// #1982 のコメント。仕様への記録は次の回〕で当てる。どちらの行も検討中）。
+// 6 個では後の開始が全部を消すので、先のタブは開始からやり直し。
 #[test]
 fn csrf49_two_tabs_and_the_cookie_limit() {
     let starter = starter_for(CLIENT, REDIRECT);
@@ -358,12 +362,10 @@ fn csrf49_two_tabs_and_the_cookie_limit() {
         }
         let mut open = |label| {
             let header = browser.cookie_header();
-            let (tab, cookie, clears) =
-                Tab::begin_with(&starter, &store, &random, label, &[&header]);
-            for clear in clears {
-                browser.receive(clear);
+            let (tab, cookies) = Tab::begin_with(&starter, &store, &random, label, &[&header]);
+            for cookie in cookies {
+                browser.receive(cookie);
             }
-            browser.receive(cookie);
             tab
         };
         let (a, b) = (open("access-a"), open("access-b"));
@@ -381,4 +383,72 @@ fn csrf49_two_tabs_and_the_cookie_limit() {
             assert!(browser.0.is_empty(), "leftover={leftover}");
         }
     }
+}
+
+/// ブラウザの今の Cookie を載せて開始し、応答を順に反映する。
+fn visit(
+    browser: &mut Browser,
+    starter: &AuthorizationStarter,
+    store: &MemoryPendingStore,
+    random: &CountingRandom,
+) {
+    let header = browser.cookie_header();
+    let (_, cookies) = Tab::begin_with(starter, store, random, "access", &[&header]);
+    for cookie in cookies {
+        browser.receive(cookie);
+    }
+}
+
+// CSRF-49: 戻らない開始を何度続けても、ブラウザに残るのは 7 個以下。
+#[test]
+fn csrf49_repeated_starts_keep_the_cookie_count_bounded() {
+    let starter = starter_for(CLIENT, REDIRECT);
+    let random = CountingRandom::default();
+    let store = MemoryPendingStore::default();
+    let mut browser = Browser::default();
+    for i in 0..ATTEMPTS * 2 {
+        visit(&mut browser, &starter, &store, &random);
+        assert!((1..=MAX_STATE_COOKIES).contains(&browser.0.len()), "i={i}");
+    }
+}
+
+// CSRF-49: 1 回で消し切れない数が残っていても、数回の開始で 7 個以下に収まる。
+#[test]
+fn csrf49_more_cookies_than_one_response_clears_converge() {
+    let starter = starter_for(CLIENT, REDIRECT);
+    let random = CountingRandom::default();
+    let store = MemoryPendingStore::default();
+    let mut browser = Browser::default();
+    let cap = MAX_CLEARED_STATE_COOKIES;
+    let seeded = cap + cap / 2;
+    for i in 0..seeded {
+        let name = format!("__Host-fandhe-state-{i:012}");
+        browser.0.insert(name, SecretString::new("left"));
+    }
+    visit(&mut browser, &starter, &store, &random);
+    assert_eq!(browser.0.len(), seeded - cap + 1);
+    for _ in 0..seeded.div_ceil(cap) {
+        visit(&mut browser, &starter, &store, &random);
+    }
+    assert!(browser.0.len() <= MAX_STATE_COOKIES);
+}
+
+// CSRF-49・`D-2026-12-30-5` の (3)(a): 1 回で消すのは 20 個までで、180 個からでも 10 回の開始で 1 個になる。
+#[test]
+fn csrf49_180_cookies_come_down_to_one_in_ten_starts() {
+    let starter = starter_for(CLIENT, REDIRECT);
+    let random = CountingRandom::default();
+    let store = MemoryPendingStore::default();
+    let mut browser = Browser::default();
+    for i in 0..180 {
+        let name = format!("__Host-fandhe-state-{i:012}");
+        browser.0.insert(name, SecretString::new("left"));
+    }
+    for start in 1..=9 {
+        visit(&mut browser, &starter, &store, &random);
+        // 20 個を消して 1 個を足す。
+        assert_eq!(browser.0.len(), 180 - 19 * start, "start={start}");
+    }
+    visit(&mut browser, &starter, &store, &random);
+    assert_eq!(browser.0.len(), 1);
 }

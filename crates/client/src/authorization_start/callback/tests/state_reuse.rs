@@ -48,7 +48,9 @@ impl Flow {
             state: SecretString::new(value("state")),
             exchange: Exchange::with_challenge(value("code_challenge").to_owned()),
             verifier: Verifier::with(TestClaim::Str(SecretString::new(value("nonce")))),
-            binding: SecretString::new(binding_of(begun.state_cookie)),
+            binding: SecretString::new(binding_of(
+                begun.set_cookies.into_iter().next_back().unwrap(),
+            )),
         }
     }
 

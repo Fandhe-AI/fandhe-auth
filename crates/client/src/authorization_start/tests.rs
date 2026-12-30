@@ -17,6 +17,7 @@ use super::pending_store::{
 };
 use super::provider_metadata::{MetadataFetchFailed, ProviderMetadata};
 use super::request_values::{RandomFailed, base64url};
+use super::state_cookie::{MAX_CLEARED_STATE_COOKIES, MAX_STATE_COOKIES};
 use super::*;
 use crate::policy_values::{PolicyValues, RegisteredAlgs};
 use crate::thin_verifier::id_token::VerificationClock;
@@ -891,7 +892,7 @@ fn ocl49_begin_returns_only_after_the_values_are_stored() {
     let store = MemoryPendingStore::default();
     let sha = FakeSha::default();
     let begun = ready(starter().begin(&store, &RepeatingRandom, &sha, &CLOCK, &[])).unwrap();
-    assert!(begun.clear_state_cookies.is_empty());
+    assert_eq!(begun.set_cookies.len(), 1);
     let params = query(begun.redirect.expose());
     let (_, state) = params.iter().find(|(k, _)| k == "state").unwrap();
     let key = PendingKey::derive(&SecretString::new(state.as_str()), &sha);
@@ -904,13 +905,13 @@ fn ocl49_begin_returns_only_after_the_values_are_stored() {
 fn secr11_begun_authorization_debug_has_no_values() {
     let store = MemoryPendingStore::default();
     let sha = FakeSha::default();
-    let begun =
+    let mut begun =
         ready(starter().begin(&store, &CountingRandom::default(), &sha, &CLOCK, &[])).unwrap();
     let shown = format!("{begun:?}");
     assert!(
         shown
             == "BegunAuthorization { redirect: AuthorizationRedirect(<redacted>), \
-                state_cookie: StateSetCookieValue(<redacted>), clear_state_cookies: [] }",
+                set_cookies: [StateSetCookieValue(<redacted>)] }",
         "unexpected Debug"
     );
     let shown = format!("{shown}{begun:#?}");
@@ -919,7 +920,7 @@ fn secr11_begun_authorization_debug_has_no_values() {
         let (_, value) = params.iter().find(|(k, _)| k == name).unwrap();
         assert!(!shown.contains(value.as_str()), "{name} in Debug");
     }
-    let binding = cookie_value(begun.state_cookie);
+    let binding = cookie_value(begun.set_cookies.pop().unwrap());
     assert!(!shown.contains(&binding), "binding in Debug");
 }
 
@@ -939,13 +940,16 @@ fn presented_cookie(i: usize) -> String {
     format!("__Host-fandhe-state-{i:012}=v")
 }
 
-/// `headers` を持つ要求で開始し、返った消去値の名前を整列して返す。消去値の形も確かめる。
+/// `headers` を持つ要求で開始し、返った消去値の名前を整列して返す。
+/// 列は消去が先で発行が最後であることと、消去値の形も確かめる。
 fn cleared_by_begin(headers: &[&[u8]], random: &dyn RandomSource) -> Vec<String> {
     let store = MemoryPendingStore::default();
     let sha = FakeSha::default();
-    let begun = ready(starter().begin(&store, random, &sha, &CLOCK, headers)).unwrap();
+    let mut begun = ready(starter().begin(&store, random, &sha, &CLOCK, headers)).unwrap();
+    let issued = begun.set_cookies.pop().unwrap().into_secret();
+    assert!(issued.expose().ends_with("; SameSite=Lax; Max-Age=600"));
     let mut names: Vec<String> = begun
-        .clear_state_cookies
+        .set_cookies
         .into_iter()
         .map(|cookie| {
             let header = cookie.into_secret();
@@ -961,13 +965,15 @@ fn cleared_by_begin(headers: &[&[u8]], random: &dyn RandomSource) -> Vec<String>
 // CSRF-49: 要求に 7 個以上あれば全部の消去値と 1 個の発行値を返し、6 個以下なら消さない。
 #[test]
 fn csrf49_begin_clears_every_state_cookie_from_seven() {
-    for count in [0, 6, 7, 8] {
+    let cap = MAX_CLEARED_STATE_COOKIES;
+    let max = MAX_STATE_COOKIES;
+    for count in [0, max - 1, max, cap.min(max + 1)] {
         let pairs: Vec<String> = (0..count).map(presented_cookie).collect();
         let (first, second) = pairs.split_at(count / 2);
         let (first, second) = (first.join("; "), second.join("; "));
         let headers = [first.as_bytes(), second.as_bytes()];
         let got = cleared_by_begin(&headers, &CountingRandom::default());
-        let want: Vec<String> = if count >= 7 {
+        let want: Vec<String> = if count >= max {
             (0..count)
                 .map(|i| format!("__Host-fandhe-state-{i:012}"))
                 .collect()
@@ -1005,6 +1011,6 @@ fn secr11_begun_authorization_debug_hides_the_cleared_names() {
         &[header.as_bytes()],
     ))
     .unwrap();
-    assert_eq!(begun.clear_state_cookies.len(), 7);
+    assert_eq!(begun.set_cookies.len(), 8);
     assert!(!format!("{begun:?}{begun:#?}").contains("__Host-"));
 }

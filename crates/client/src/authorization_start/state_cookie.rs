@@ -24,10 +24,10 @@ const BROWSER_BINDING_BYTES: usize = 16;
 const _: () = assert!(BROWSER_BINDING_BYTES >= 16);
 
 /// 同時に持つ `state` の Cookie の上限（`CSRF-49`・`D-2026-12-30-2` の (3)(c)）。固定で、設定は置かない。
-const MAX_STATE_COOKIES: usize = 7;
-/// 1 回の開始で消す名前の上限（仮の値）。大きい要求ヘッダでも、記憶域と応答のヘッダを有限にする。
-/// 超えた分は、次の開始で数え直して消す。
-const MAX_CLEARED_STATE_COOKIES: usize = 64;
+pub(super) const MAX_STATE_COOKIES: usize = 7;
+/// 1 回の開始で消す名前の上限（`D-2026-12-30-5` の (3)(a)）。要求ヘッダが大きくても、記憶域と応答の
+/// ヘッダを有限にする。超える数があるときは、数回の開始に分けて消す。
+pub(super) const MAX_CLEARED_STATE_COOKIES: usize = 20;
 
 const _: () = assert!(MAX_CLEARED_STATE_COOKIES >= MAX_STATE_COOKIES);
 

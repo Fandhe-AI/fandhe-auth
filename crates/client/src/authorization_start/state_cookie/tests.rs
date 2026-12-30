@@ -242,7 +242,8 @@ fn csrf49_nothing_is_cleared_below_seven_and_all_from_seven() {
     for count in 0..=6 {
         assert!(cleared(&[&header_of(0..count)]).is_empty(), "count={count}");
     }
-    for count in [7, 8, 20] {
+    let cap = MAX_CLEARED_STATE_COOKIES;
+    for count in [MAX_STATE_COOKIES, cap.min(MAX_STATE_COOKIES + 1), cap] {
         assert_eq!(cleared(&[&header_of(0..count)]), names(0..count));
     }
 }
@@ -306,6 +307,27 @@ fn csrf49_the_value_does_not_matter_and_broken_headers_do_not_hide_cookies() {
     assert_eq!(cleared(&[b"", b";", &header]), names(0..7));
 }
 
+// CSRF-49: 名前の 12 文字は base64url なので、`-` と `_` も数える。
+#[test]
+fn csrf49_names_with_hyphen_and_underscore_count() {
+    let five = header_of(0..5);
+    let hyphen = "__Host-fandhe-state-abcde-fghijk";
+    let underscore = "__Host-fandhe-state-abcde_fghijk";
+    let extra = format!("{hyphen}=v; {underscore}=v");
+    let mut want = names(0..5);
+    want.extend([hyphen.to_owned(), underscore.to_owned()]);
+    want.sort();
+    assert_eq!(cleared(&[&five, extra.as_bytes()]), want);
+}
+
+// CSRF-49: 打ち切るのは形の合う名前の数で、要求の Cookie の組の数ではない。
+#[test]
+fn csrf49_unrelated_cookies_do_not_hide_state_cookies() {
+    let unrelated: String = (0..100).map(|i| format!("other{i}=v; ")).collect();
+    let header = [unrelated.as_bytes(), &header_of(0..7)].concat();
+    assert_eq!(cleared(&[&header]), names(0..7));
+}
+
 // CSRF-49: 消去値に戻る名前は形の検査を通ったものだけで、区切りや改行は入らない。
 #[test]
 fn csrf49_a_presented_name_cannot_inject_into_set_cookie() {
@@ -331,13 +353,14 @@ fn csrf49_a_presented_name_cannot_inject_into_set_cookie() {
     }
 }
 
-// CSRF-49: 大きい要求ヘッダでも、返す数は 64 で頭打ちになる。
+// CSRF-49: 大きい要求ヘッダでも、返す数は頭打ちになる。
 #[test]
 fn csrf49_the_cleared_names_are_bounded() {
-    assert_eq!(cleared(&[&header_of(0..64)]), names(0..64));
-    assert_eq!(cleared(&[&header_of(0..10_000)]), names(0..64));
+    let cap = MAX_CLEARED_STATE_COOKIES;
+    assert_eq!(cleared(&[&header_of(0..cap)]), names(0..cap));
+    assert_eq!(cleared(&[&header_of(0..10_000)]), names(0..cap));
     let repeated = header_of(0..7).repeat(1_000);
-    assert!(cleared(&[&repeated]).len() <= 64);
+    assert_eq!(cleared(&[&repeated]), names(0..7));
     let noise = vec![b'a'; 1 << 20];
     assert!(cleared(&[&noise]).is_empty());
 }
