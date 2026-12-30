@@ -46,7 +46,9 @@
 //! - `ledger_backed`: passkey の削除と復旧の完了だけを流す。並行は欠番の記録と同時に出す組だけを見る。
 //!   ほかの並行・成否不明（確定したかもしれない `Unknown`）・再適用で済んだ番号でのやり直し・
 //!   再適用によるセッションの失効と、番号を 2 つ以上飛ばして採る台帳で番号を進めない実装は見ない。
-//!   記録を添えた削除・復旧の完了の、系列の失効も見ない（`TASK-617` の残り。追跡: #8243）。
+//!   記録を添えた削除・復旧の完了のセッション・系列・`jti` の失効は見るが、通知の件数、`keep_session` でない失効済みの
+//!   セッションの系列の削除での扱い、確定の後に系列だけを別に失効させる形、失効と記録の時刻の値と記録の二重、
+//!   削除・復旧と回転の同時実行（追跡 #8256）、アクセストークンの `jti`、ログアウトなどの後の再利用の判定（追跡 #8259）は見ない。
 //!
 //! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code` と `token` の
 //! 表は通常のスコープの行を置くこと（交換と回転はスコープを条件にする）を前提にする。
@@ -87,6 +89,9 @@ use crate::contract::invitation::{
     ReinvitationSeed,
 };
 use crate::contract::issuance::IssuanceStopSeed;
+use crate::contract::ledger_backed::lineages::{
+    AgentRevocationMarkSeed, SessionRevocationMarkSeed,
+};
 use crate::contract::ledger_effects::{LedgerEffectReadBack, LedgerEffectSeed};
 use crate::contract::ledger_invitations::LedgerInvitationSeed;
 use crate::contract::ledger_raw_records::LedgerRawAppend;
@@ -428,10 +433,12 @@ contracts! {
     fn ledger_backed / ledger_backed_report where [
         TombstoneLedger + LedgerApplicationStore + RevocationStore + RecoveryFlowStore
             + RecoveryFlowSeed + RecoveryFlowReadBack + RecoveryFlowInterruptedComplete
-            + PrincipalInterruptedRevoke
+            + PrincipalInterruptedRevoke + TokenStore + SessionOwnedRefreshSeed
+            + AgentLineageSeed + RefreshReuseReadBack + SessionRevocationMarkSeed + AgentRevocationMarkSeed
     ] {
         ledger_backed::cases,
         ledger_backed::effects::effect_cases,
+        ledger_backed::lineages::lineage_cases,
     }
 
     fn ledger_effects / ledger_effects_report where [
