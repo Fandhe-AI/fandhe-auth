@@ -40,6 +40,14 @@ enum Design {
     FailsOnConflict,
     /// 変わっていれば、書いてから `Err`。
     AppliesThenFailsOnConflict,
+    /// `Err` の保存が、次のログアウトの中で確定する。
+    CommitsFailedStoreAtNextLogout,
+    /// 進行中なら、何もせず `Err`。
+    FailsWhileBusy,
+    /// `Err` のログアウトが、後でもう 1 回確定する。
+    DuplicatesFailedLogout,
+    /// 失効した refresh を別の欄に残し、読み戻しで返す。
+    KeepsAside,
     // ここから壊した形。
     RevokesThenReads,
     ReadsThenRevokes,
@@ -79,15 +87,20 @@ enum Design {
     SharesOneSlot,
     SharesOneSlotUnderKeyLock,
     DiscardsWhenRevoked,
-    CommitsFailedStoreAtNextLogout,
-    FailsWhileBusy,
     ClearsBusySlot,
     SharesGenerationRegister,
     SkipsWhenRelogged,
     ReturnsFirstFailedStore,
     DisturbsOtherKey,
-    DuplicatesFailedLogout,
-    KeepsAside,
+    RolledBackByOtherKey,
+    KeepsMarkAfterContention,
+    LogoutRollsBackStore,
+    RestoresEarlyValue,
+    RevokesAndRestoresEarlyValue,
+    RevivesRevokedWhenBusy,
+    ReturnsUncommittedStore,
+    AdvancesWithoutWritingStore,
+    ClearsMarkWhenBusy,
 }
 
 #[derive(Default)]
@@ -124,6 +137,8 @@ struct LogoutMock {
     /// 口ごとに 1 つの、key を持つ置き場と、世代を読み込む変数。
     keyed: Mutex<Option<(u32, RefreshId)>>,
     register: Mutex<(u32, u64)>,
+    /// 口（接続）ごとに 1 つの、開いているトランザクションの key と、巻き戻されたか。
+    txn: Mutex<Option<(u32, bool)>>,
 }
 
 /// 行を消す形で、無い行の世代として返す値。
@@ -155,6 +170,7 @@ impl LogoutMock {
             slot: Mutex::new(None),
             keyed: Mutex::new(None),
             register: Mutex::new((0, 0)),
+            txn: Mutex::new(None),
         }
     }
 
@@ -264,6 +280,12 @@ impl SessionTokenStore<u32> for LogoutMock {
         let early = self.design == Design::BeginChecksLogoutEarly && self.logged_out(*key);
         self.shared().beginning = *key == KEY;
         let _row = self.request(*key).await;
+        if self.design == Design::ClearsMarkWhenBusy {
+            // 読み戻しの間も開始が進行中になるように、長く待つ。
+            for _ in 0..3 {
+                yield_once().await;
+            }
+        }
         self.shared().beginning = false;
         if self.shared().duplicate.take_if(|k| *k == *key).is_some() {
             self.record.revoke(*key);
@@ -324,7 +346,24 @@ impl SessionTokenStore<u32> for LogoutMock {
             Design::StoreChecksLogoutEarly | Design::StoreRevivesThenFails
         ) && self.record.is_present(*key)
             && self.record.generation_of(*key) == observed;
+        if self.design == Design::LogoutRollsBackStore {
+            *self.txn.lock().expect("txn") = Some((*key, false));
+        }
         let _row = self.request(*key).await;
+        if self.design == Design::LogoutRollsBackStore
+            && self.txn.lock().expect("txn").take().is_some_and(|(_, r)| r)
+        {
+            // 巻き戻されたのに、成立を返す。
+            return Ok(StoreRenewed::Stored);
+        }
+        if self.design == Design::AdvancesWithoutWritingStore
+            && self.shared().in_flight.contains(key)
+        {
+            // 世代は進めるが値を書かず、成立を返す。
+            self.record.advance(*key);
+            self.shared().store_failed = true;
+            return Ok(StoreRenewed::Stored);
+        }
         if checked {
             // 先に確かめた条件で書くので、間のログアウトの後でも有効に戻す。
             yield_once().await;
@@ -347,6 +386,13 @@ impl SessionTokenStore<u32> for LogoutMock {
             let mut shared = self.shared();
             if shared.in_flight.contains(key) {
                 shared.pending = Some((*key, observed, next));
+                return Err(MockError);
+            }
+        }
+        if self.design == Design::ReturnsUncommittedStore {
+            let mut shared = self.shared();
+            if shared.in_flight.contains(key) {
+                shared.first_failed = Some(next);
                 return Err(MockError);
             }
         }
@@ -690,6 +736,111 @@ impl SessionLogoutStore<u32> for LogoutMock {
                 }
                 Ok(shared.aside.get(&key).copied().and_then(some))
             }
+            Design::RolledBackByOtherKey | Design::KeepsMarkAfterContention => {
+                while !self.shared().in_flight.insert(key) {
+                    yield_once().await;
+                }
+                let other = self
+                    .txn
+                    .lock()
+                    .expect("txn")
+                    .as_mut()
+                    .filter(|(k, _)| *k != key)
+                    .map(|open| open.1 = true);
+                if other.is_some() {
+                    self.shared().in_flight.remove(&key);
+                    return Err(MockError);
+                }
+                *self.txn.lock().expect("txn") = Some((key, false));
+                yield_once().await;
+                let rolled = self.txn.lock().expect("txn").take().is_some_and(|(_, r)| r);
+                self.shared().in_flight.remove(&key);
+                let now = self.record.peek(key);
+                if rolled && self.design == Design::RolledBackByOtherKey {
+                    // 確定していないのに、読んだ refresh を成功として返す。
+                    return Ok(some(now.refresh));
+                }
+                let taken = self.revoke_and_take(key);
+                if rolled {
+                    let mut after = self.record.peek(key);
+                    after.mark = now.mark;
+                    self.record.poke(key, after);
+                }
+                Ok(some(taken))
+            }
+            Design::LogoutRollsBackStore => {
+                let open = self
+                    .txn
+                    .lock()
+                    .expect("txn")
+                    .as_mut()
+                    .map(|open| open.1 = true);
+                if open.is_some() {
+                    return Err(MockError);
+                }
+                Ok(some(self.revoke_and_take(key)))
+            }
+            Design::RestoresEarlyValue | Design::RevokesAndRestoresEarlyValue => {
+                yield_once().await;
+                let now = self.record.peek(key);
+                if now != before && now.present {
+                    if self.design == Design::RevokesAndRestoresEarlyValue {
+                        self.record.revoke(key);
+                    }
+                    self.record.set_tokens(key, before.refresh);
+                    self.record.set_access(key, before.access);
+                    return Err(MockError);
+                }
+                Ok(some(self.revoke_and_take(key)))
+            }
+            Design::RevivesRevokedWhenBusy => {
+                if !self.shared().in_flight.insert(key) {
+                    if before.present {
+                        return Ok(some(self.revoke_and_take(key)));
+                    }
+                    self.shared().store_failed = true;
+                    return Err(MockError);
+                }
+                yield_once().await;
+                self.shared().in_flight.remove(&key);
+                if std::mem::take(&mut self.shared().store_failed) {
+                    let mut now = self.record.peek(key);
+                    now.present = true;
+                    self.record.poke(key, now);
+                    return Err(MockError);
+                }
+                Ok(some(self.revoke_and_take(key)))
+            }
+            Design::ReturnsUncommittedStore => {
+                self.shared().in_flight.insert(key);
+                yield_once().await;
+                // 保存の依頼も 1 回待つので、もう 1 回待って保存の後まで進行中にする。
+                yield_once().await;
+                let taken = self.revoke_and_take(key);
+                let mut shared = self.shared();
+                shared.in_flight.remove(&key);
+                Ok(some(shared.first_failed.take().unwrap_or(taken)))
+            }
+            Design::AdvancesWithoutWritingStore => {
+                self.shared().in_flight.insert(key);
+                yield_once().await;
+                yield_once().await;
+                self.shared().in_flight.remove(&key);
+                if std::mem::take(&mut self.shared().store_failed) {
+                    return Err(MockError);
+                }
+                Ok(some(self.revoke_and_take(key)))
+            }
+            Design::ClearsMarkWhenBusy => {
+                if self.shared().beginning {
+                    // 開始が進行中なら、失効せずに印だけ落として `Err`。
+                    let mut now = self.record.peek(key);
+                    now.mark = None;
+                    self.record.poke(key, now);
+                    return Err(MockError);
+                }
+                Ok(some(self.revoke_and_take(key)))
+            }
             Design::RevokesThenReads => {
                 self.record.revoke(key);
                 yield_once().await;
@@ -810,6 +961,7 @@ impl Probe for LogoutMock {
             slot: Mutex::new(None),
             keyed: Mutex::new(None),
             register: Mutex::new((0, 0)),
+            txn: Mutex::new(None),
         }
     }
 
@@ -995,9 +1147,7 @@ const ABSENT_VALUE: &str = "a logout of a key never written returned a refresh";
 const REWROTE: &str = "a logout of a revoked record rewrote its values";
 const NOT_HELD: &str = "a logout of a revoked record returned a refresh it did not hold";
 const HALF_MARK: &str = "a revoked record kept the send mark after a failed call";
-const IMPOSSIBLE: &str = "a logout or the record held a refresh it could not hold";
 const RETRY: &str = "a logout after a failed call did not return the stored refresh";
-const CAME_BACK: &str = "a logged out record came back after a failed call";
 const STALE_VALUE: &str = "a logout returned a refresh older than the record held before it";
 const NOT_PAST: &str = "a revocation did not advance past a generation seen before it";
 const NONE_RETURNED: &str = "no logout returned the stored refresh";
@@ -1008,6 +1158,17 @@ const WENT_BACK: &str = "a generation went backwards around overlapping calls";
 const LOGIN_BACK: &str = "a login after a logout did not advance the generation";
 const UNDONE: &str = "a logout was undone as time passed";
 const NOT_MISSING: &str = "a begin after a logout was not missing";
+
+const STILL_VALID: &str = "a record stayed valid after a successful logout or revocation";
+const LOST_STORE: &str = "a successful store did not advance the generation";
+const STALE_RECORD: &str = "the record held a refresh older than the one read before";
+
+const CAME_BACK: &str = "a logged out record came back after a failed call";
+const IMPOSSIBLE: &str = "a logout or the record held a refresh it could not hold";
+
+const LOST_VALUE: &str = "the record did not keep the refresh of a successful store";
+
+const MARK_DROPPED: &str = "a send mark was cleared without any successful call";
 
 type Expected = (Design, Vec<(&'static str, &'static str)>);
 
@@ -1031,7 +1192,14 @@ fn expected() -> Vec<Expected> {
                 (ACROSS_KEYS, NOT_PAST),
             ],
         ),
-        (KeepsMark, vec![(MARK, MARK_LEFT), (HELD, MARK_LEFT)]),
+        (
+            KeepsMark,
+            vec![
+                (MARK, MARK_LEFT),
+                (HELD, MARK_LEFT),
+                (ACROSS_KEYS, MARK_LEFT),
+            ],
+        ),
         (
             NothingWhenMarked,
             vec![
@@ -1039,11 +1207,11 @@ fn expected() -> Vec<Expected> {
                 (NEWEST, NOT_NEWEST),
                 (PER_KEY, TOOK_OTHER),
                 (HELD, HELD_VALUE),
-                (AT_LOGOUT, NONE_RETURNED),
-                (AT_START, NONE_RETURNED),
-                (AT_SAVE, NONE_RETURNED),
-                (AT_FREE, NONE_RETURNED),
-                (ACROSS_KEYS, NONE_RETURNED),
+                (AT_LOGOUT, STILL_VALID),
+                (AT_START, STILL_VALID),
+                (AT_SAVE, STILL_VALID),
+                (AT_FREE, STILL_VALID),
+                (ACROSS_KEYS, STILL_VALID),
             ],
         ),
         (
@@ -1070,7 +1238,7 @@ fn expected() -> Vec<Expected> {
                 (AT_START, NOT_ATOMIC),
                 (AT_SAVE, NOT_ATOMIC),
                 (AT_FREE, NOT_ATOMIC),
-                (ACROSS_KEYS, NONE_RETURNED),
+                (ACROSS_KEYS, STILL_VALID),
             ],
         ),
         (
@@ -1113,11 +1281,11 @@ fn expected() -> Vec<Expected> {
                 (REPEAT, MADE_VALID),
                 (PER_KEY, NOT_REVOKED),
                 (HELD, NOT_REVOKED),
-                (AT_LOGOUT, STALE_VALUE),
-                (AT_START, STALE_VALUE),
-                (AT_SAVE, STALE_VALUE),
-                (AT_FREE, STALE_VALUE),
-                (ACROSS_KEYS, STALE_VALUE),
+                (AT_LOGOUT, STILL_VALID),
+                (AT_START, STILL_VALID),
+                (AT_SAVE, STILL_VALID),
+                (AT_FREE, STILL_VALID),
+                (ACROSS_KEYS, STILL_VALID),
             ],
         ),
         (
@@ -1155,21 +1323,21 @@ fn expected() -> Vec<Expected> {
                 (REPEAT, MADE_VALID),
                 (PER_KEY, NOT_REVOKED),
                 (HELD, NOT_REVOKED),
-                (AT_LOGOUT, STALE_VALUE),
-                (AT_START, STALE_VALUE),
-                (AT_SAVE, STALE_VALUE),
-                (AT_FREE, STALE_VALUE),
-                (ACROSS_KEYS, STALE_VALUE),
+                (AT_LOGOUT, STILL_VALID),
+                (AT_START, STILL_VALID),
+                (AT_SAVE, STILL_VALID),
+                (AT_FREE, STILL_VALID),
+                (ACROSS_KEYS, STILL_VALID),
             ],
         ),
         (BeginChecksLogoutEarly, vec![(AT_START, NOT_ATOMIC)]),
-        (StoreChecksLogoutEarly, vec![(AT_SAVE, NOT_ATOMIC)]),
-        (NothingOnConflict, vec![(AT_LOGOUT, NONE_RETURNED)]),
+        (StoreChecksLogoutEarly, vec![(AT_SAVE, STILL_VALID)]),
+        (NothingOnConflict, vec![(AT_LOGOUT, STILL_VALID)]),
         (RewindsThenFailsOnConflict, vec![(AT_LOGOUT, WENT_BACK)]),
         (KeepsMarkThenFailsOnConflict, vec![(AT_LOGOUT, HALF_MARK)]),
-        (WritesThenFailsOnConflict, vec![(AT_LOGOUT, IMPOSSIBLE)]),
+        (WritesThenFailsOnConflict, vec![(AT_LOGOUT, STALE_RECORD)]),
         (PoisonsThenFailsOnConflict, vec![(AT_LOGOUT, RETRY)]),
-        (StoreRevivesThenFails, vec![(AT_SAVE, CAME_BACK)]),
+        (StoreRevivesThenFails, vec![(AT_SAVE, STILL_VALID)]),
         (WritesStaleGeneration, vec![(AT_LOGOUT, NOT_PAST)]),
         (
             RemovesRow,
@@ -1195,5 +1363,20 @@ fn expected() -> Vec<Expected> {
         (SkipsWhenRelogged, vec![(AT_LOGOUT, NOT_PAST)]),
         (ReturnsFirstFailedStore, vec![(AT_LOGOUT, STALE_VALUE)]),
         (DisturbsOtherKey, vec![(ACROSS_KEYS, ACROSS)]),
+        (RolledBackByOtherKey, vec![(ACROSS_KEYS, STILL_VALID)]),
+        (KeepsMarkAfterContention, vec![(ACROSS_KEYS, MARK_LEFT)]),
+        (
+            LogoutRollsBackStore,
+            vec![(AT_SAVE, LOST_STORE), (ACROSS_KEYS, LOST_STORE)],
+        ),
+        (RestoresEarlyValue, vec![(AT_LOGOUT, LOST_VALUE)]),
+        (AdvancesWithoutWritingStore, vec![(AT_LOGOUT, LOST_VALUE)]),
+        (ClearsMarkWhenBusy, vec![(AT_START, MARK_DROPPED)]),
+        (RevivesRevokedWhenBusy, vec![(AT_LOGOUT, CAME_BACK)]),
+        (ReturnsUncommittedStore, vec![(AT_LOGOUT, IMPOSSIBLE)]),
+        (
+            RevokesAndRestoresEarlyValue,
+            vec![(AT_LOGOUT, STALE_RECORD)],
+        ),
     ]
 }

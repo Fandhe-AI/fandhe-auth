@@ -219,9 +219,11 @@ impl fmt::Display for SessionTokenStoreReport {
             }
         }
         for &Unpaused { case, never, total } in &self.unpaused {
+            write!(f, "  never paused (information only, not a verdict): ")?;
+            write!(f, "{case}: {never} of {total} ")?;
             writeln!(
                 f,
-                "  never paused (information only, not a verdict): {case}: {never} of {total}"
+                "(logout cases count runs ended during the first read-back)"
             )?;
         }
         for name in self.not_run {

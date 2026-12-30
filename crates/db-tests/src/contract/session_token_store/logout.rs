@@ -67,6 +67,11 @@ const STALE_VALUE: &str = "a logout returned a refresh older than the record hel
 const NONE_RETURNED: &str = "no logout returned the stored refresh";
 const OTHER_KEY: &str = "a logout or a record held the refresh of another key";
 const ACROSS: &str = "calls on another key changed the result of a call";
+const STILL_VALID: &str = "a record stayed valid after a successful logout or revocation";
+const LOST_STORE: &str = "a successful store did not advance the generation";
+const STALE_RECORD: &str = "the record held a refresh older than the one read before";
+const MARK_DROPPED: &str = "a send mark was cleared without any successful call";
+const LOST_VALUE: &str = "the record did not keep the refresh of a successful store";
 const UNCONFIRMED_REVOKED: &str = "a revoked record could not be confirmed after a failed call";
 
 /// ログアウトの口の契約ケース。
@@ -722,6 +727,34 @@ fn second_record<E: SessionTokenStoreEnvironment>(
 
 /// `Err` を返した呼び出しを含む組の後の記録。効いたかどうかは問わず、半端な効きと値の食い違いを見る。
 /// `floor` は実行の間に読んだ最大の世代。
+/// 印ありから始まり、記録が始まりの世代のまま有効なら、印を消す呼び出しは確定していないので、印は残り、
+/// どの開始も refresh を返さない。
+fn keeps_the_mark<E>(
+    store: &Port<'_, E>,
+    marked: bool,
+    base: u64,
+    calls: &[(Call, Res)],
+    record: Seen,
+) -> Result<(), &'static str>
+where
+    E: SessionLogoutStoreEnvironment,
+    E::Store: SessionLogoutStore<E::Key>,
+{
+    // `Err` の解放は確定したかが分からないので、解いたかもしれないと扱う。
+    let released = calls
+        .iter()
+        .any(|(call, result)| call.op == Op::Release && matches!(result, Res::Done | Res::Failed));
+    if marked && !released && record.present && record.generation == base {
+        let sent = calls
+            .iter()
+            .any(|(_, result)| matches!(result, Res::Current(_)));
+        if sent || !mark_remains(store, First)? {
+            return Err(MARK_DROPPED);
+        }
+    }
+    Ok(())
+}
+
 fn after_a_failure<E>(
     ports: [&Port<'_, E>; 2],
     start: Start,
@@ -744,6 +777,7 @@ where
         floor = record.generation;
     }
     let record = store.snapshot(First)?;
+    keeps_the_mark(store, matches!(start, Start::Marked), base, calls, record)?;
     let logged_in = calls.iter().any(|(call, _)| call.op == Op::Login);
     let revoked = matches!(start, Start::Revoked)
         || calls.iter().any(|(call, result)| {
@@ -843,7 +877,41 @@ fn check_observed(
     if record.generation < observed.seen {
         return Err(WENT_BACK);
     }
+    // 成功を返した呼び出しの効果は、`Err` の呼び出しがあっても残る。
+    let logged_in = calls.iter().any(|(c, _)| c.op == Op::Login);
+    let revoked = calls.iter().any(|(call, result)| {
+        matches!(result, Res::LoggedOut(_)) || call.op == Op::Revoke && *result == Res::Done
+    });
+    if revoked && !logged_in && record.present {
+        return Err(STILL_VALID);
+    }
+    // 成立した保存は、世代を 1 進める。
+    let stored = calls
+        .iter()
+        .filter(|(call, result)| call.op == Op::Store && *result == Res::Stored);
+    if record.generation < stored.fold(base, |generation, _| generation.saturating_add(1)) {
+        return Err(LOST_STORE);
+    }
+    // 有効なままで、成否の分からない保存が無ければ、残るのは最後に成立した保存の値。
+    let unknown = calls
+        .iter()
+        .any(|(call, result)| call.op == Op::Store && *result == Res::Failed);
+    let last = calls
+        .iter()
+        .filter(|(call, result)| call.op == Op::Store && *result == Res::Stored)
+        .max_by_key(|(call, _)| call.observed);
+    if record.present
+        && !logged_in
+        && !unknown
+        && last.is_some_and(|(call, _)| record.refresh != Some(call.number))
+    {
+        return Err(LOST_VALUE);
+    }
     let Some(valid) = observed.valid else {
+        // 始まりから失効している記録に残る値は、始まりの値か「なし」。
+        if !logged_in && record.refresh.is_some() && record.refresh != observed.start {
+            return Err(STALE_RECORD);
+        }
         return Ok(());
     };
     if !record.present && record.generation <= valid.generation {
@@ -860,8 +928,17 @@ fn check_observed(
         })
         .map(|(call, _)| call.number)
         .collect();
+    // 記録に残る値は、読んだ値か、読んだ後に確定しうる保存の値。失効した記録は「なし」でもよい。
+    let kept = record.refresh;
+    let possible = kept == valid.refresh
+        || kept.is_some_and(|number| later.contains(&number))
+        || !record.present && kept.is_none();
+    // 有効なまま世代が同じなら、何も書かれていない。
+    let untouched = record.present && record.generation == valid.generation;
+    if !logged_in && !possible || untouched && kept != valid.refresh {
+        return Err(STALE_RECORD);
+    }
     // 再ログインがあると、有効な記録を読んだ時点より前にログアウトが効きうるので、返る値は見ない。
-    let logged_in = calls.iter().any(|(c, _)| c.op == Op::Login);
     let mut succeeded = false;
     let mut returned = false;
     for (_, result) in calls {
@@ -918,6 +995,8 @@ struct KeyReads {
     seen: u64,
     /// 最後に読めた有効な記録。
     valid: Option<Seen>,
+    /// 始まりの記録の refresh。
+    start: Option<u64>,
 }
 
 impl KeyReads {
@@ -973,11 +1052,15 @@ where
     let mut reads = [First, Second].map(|slot| KeyReads {
         seen: run.base_of(slot),
         valid: None,
+        start: None,
     });
     let second = steps.iter().any(|&(_, slot)| slot == Second);
-    reads[0].note(store.snapshot(First)?);
-    if second {
-        reads[1].note(store.snapshot(Second)?);
+    for (read, slot) in reads.iter_mut().zip([First, Second]) {
+        if slot == First || second {
+            let record = store.snapshot(slot)?;
+            read.start = record.refresh;
+            read.note(record);
+        }
     }
     let mut paused: Pin<Box<dyn Future<Output = Sent> + '_>> =
         Box::pin(perform(store, base, x, held));
@@ -1173,6 +1256,12 @@ where
     for ((slot, calls), observed) in [First, Second].into_iter().zip(&calls_of).zip(got.observed) {
         let record = store.snapshot(slot)?;
         check_observed(calls, run.base_of(slot), observed, record)?;
+        if !record.present && mark_remains(&store, slot)? {
+            return Err(MARK_LEFT);
+        }
+        // 始まりの印は First だけに立てる。
+        let marked = matches!(start, Start::Marked) && slot == First;
+        keeps_the_mark(&store, marked, run.base_of(slot), calls, record)?;
         for port in ports {
             if port.generation(slot)? < record.generation {
                 return Err(WENT_BACK);
