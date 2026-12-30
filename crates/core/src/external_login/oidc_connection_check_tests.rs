@@ -6,7 +6,7 @@ use super::oidc_connection_check::{
     OidcConnectionConfig, validate_oidc_connection, validate_rows_for_test,
 };
 use super::{ClientSecretMethod, ConnectionId};
-use crate::outbound_http::OutboundAllowlist;
+use crate::outbound_http::{OutboundAllowlist, OutboundAllowlistError};
 use crate::plugin_registry::ExternalAuthMethod;
 
 const ISSUER: &str = "https://idp.example/tenant";
@@ -349,6 +349,12 @@ fn plg42_urls_a_plugin_cannot_hold_are_rejected_at_registration() {
         (CheckId::RedirectUri, |c, u| c.redirect_uri = Some(u)),
     ];
     for url in urls {
+        // 一覧に無いことでなく、形で拒む。登録の検査は同じ解釈で宛先を読む。
+        assert_eq!(
+            OutboundAllowlist::new(ConnectionId::new("a").unwrap(), [url]).err(),
+            Some(OutboundAllowlistError::InvalidDestination),
+            "{url:?}"
+        );
         for (n, (item, set)) in cases.into_iter().enumerate() {
             let mut c = config();
             set(&mut c, url.to_owned());

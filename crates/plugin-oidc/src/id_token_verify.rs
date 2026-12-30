@@ -87,7 +87,8 @@ where
 
 /// コード交換で得た ID トークンを検証へ渡す唯一の口。戻り値と前提は [`verify_id_token`] と同じ。
 ///
-/// 交換した接続が `keys` の接続と違えば、鍵を取得せずに `Claim` で拒否する（`PLG-21`）。
+/// 交換した接続だけが `keys` の接続と違えば、鍵を取得せずに `Claim` で拒否する（`PLG-21`）。
+/// `alg`・issuer も違えば、先にその種別（`Signature`・`Issuer`）で拒否する。
 pub(crate) async fn verify_exchanged_id_token<P, F, N>(
     exchanged: ExchangedIdToken,
     expected: &IdTokenExpectation<'_>,
