@@ -115,6 +115,8 @@ pub trait PrincipalScopeSeed: Send + Sync {
     ///
     /// セッションは `at_ms` とその直後の時刻に、絶対期限と無操作の期限の内に置く。他の端末の失効は残すセッションの
     /// 無操作の期限を見る（`SESS-19`）。
+    /// 最後の操作の時刻は `at_ms` 以前に置く。先の時刻に置くと、`SESS-19/expired-keep-lineages` が使う
+    /// `at_ms` の 2 時間後でも期限が切れず、正しい実装が不合格になる。
     fn seed_principal_scope(
         &self,
         fixture: &PrincipalScopeFixture,
@@ -188,7 +190,8 @@ fn expired_keep_lineages<S: RevocationStore + PrincipalScopeSeed + PrincipalScop
     Box::pin(async move {
         for (n, stage) in ["live", "none", "revoked", "other"].into_iter().enumerate() {
             let label = format!("expired-keep-lineages {stage}");
-            let fx = setup(store, 7001 + n, &label).await?;
+            // 番号は、同じ DB に流す他の表（`principal_notice` の 7001〜 など）と重ねない。
+            let fx = setup(store, 11001 + n, &label).await?;
             let late = fx.at_ms() + LATE_MS;
             if stage == "revoked" {
                 store
