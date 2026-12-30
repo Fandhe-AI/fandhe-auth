@@ -26,6 +26,8 @@
   移行: 実装する型は、未失効・絶対期限を見ているのと同じ 1 つの操作の条件に無操作の期限を足す（先に読んでから書かない。期限の和を表せない行は成立させない）。呼び出し側は、拒否されたらログインし直させる。
 - **破壊的変更**: `fandhe-auth-db-tests` の `reauthentication_cases` に 3 件（計 7 件）、`session_renewal_cases` と `session_list_cases` に各 1 件（各 6 件）の無操作の期限のケースを足した。`reauthentication_cases` は型の条件に `SessionValueHashSource` を足した。
   移行: 上の義務を満たす。`reauthentication_cases` を直接流す型は `SessionValueHashSource` も実装する。
+- **破壊的変更**: `fandhe-auth-db-tests` の `session_renewal_record_cases` の `AAUD-36/rejected-renew-leaves-no-record` は、無操作の期限だけが切れた行への値の入れ替え・再認証の記録・スコープの保存が、拒否して記録を残さないことも見る（件数は変えていない）。行の寿命は 55 分にした。
+  移行: 拒否のときに変更の記録だけを書かない（状態と記録を同じ単位で書く。`HOST-11`）。
 - **破壊的変更**: `fandhe-auth-db-tests` の `session_lifetime_cases` の `SESS-18/lifetime-within-limit-accepted` は、期限の直前まで `touch_session` で行を保ってから一覧を見る（件数と期待する値は変えていない）。型の条件に `SessionValueHashSource` を足した。
   移行: `SessionValueHashSource` を実装し、`touch_session` を実装する。`SessionPresentedSeed` が置く行の無操作の期限の長さは、10 分より長く 1 時間以下にする。
 - **破壊的変更**: `fandhe-auth-db-tests` の `session_logout_store` を 13 件から 15 件にし、試験専用の trait `SessionLogoutStoreEnvironment` に、既定の実装を持つ操作 `pass_expiry`（その記録の元の期限が過ぎた状態にする。既定は `pass_time`）を足した（`TASK-325`・`OCL-56`・`AUDB-20`・`LIB-12`・#8262。`D-2026-12-30-2` の (3)(h)）。時間を進められない環境は、（`logout holds over time`, `TimeNotPassed`）の 1 組だけを宣言できる（緩める向き。宣言した件は合格に数えず、名前と数は報告に出る。代償は、宣言した組込み先では失効が時間で解ける不具合を見つけられないこと。時間だけで世代が戻る不具合も見つけられない（番号 138 の伺いでは示していない。Claude の読み））。ほかの確かめと理由は宣言できない。名前と、期限だけを過ぎさせる形は Claude の案で人の確認待ち。移行: 時間を進められる環境は、`pass_time` が残した refresh を消さず、時間（または期限）だけを動かしていれば変更不要。消しているなら、消さない形に直す（消すと、期限を見ない保存先が合格する）。期限の後のログアウトで世代が戻る保存先（行ごと消す形など）は不合格になるので、値だけを消し、世代を残す。時間を進められない環境は `pass_expiry` を上書きし（記録の期限の欄を過去に書き換えてよい。値は消さない）、`logout holds over time` を宣言する。

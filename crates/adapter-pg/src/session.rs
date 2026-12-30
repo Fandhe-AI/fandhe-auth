@@ -948,6 +948,26 @@ mod tests {
         assert_eq!(acting_from_rows(2), Err(StoreError::Unknown));
     }
 
+    // SESS-19: 重要な操作でない読み書きの文も、無操作の期限の条件をちょうど 1 回、決まった時刻の引数で持つ。
+    #[test]
+    fn each_statement_has_the_idle_condition_once() {
+        for (name, sql, table, param) in [
+            ("list", LIST_PRINCIPAL, "s.", "$2"),
+            ("reauth", REAUTH, "", "$2"),
+            ("renew", RENEW, "", "$3"),
+            ("read auth", READ_AUTH, "", "$2"),
+            ("assign scope", ASSIGN_SCOPE, "", "$3"),
+            ("classify scope", CLASSIFY_SCOPE, "", "$2"),
+        ] {
+            let condition = format!(
+                "AND CASE WHEN {table}last_active_at_ms <= 9223372036854775807 - {table}idle_timeout_ms \
+                THEN {param} < {table}last_active_at_ms + {table}idle_timeout_ms ELSE false END"
+            );
+            assert_eq!(sql.matches(&condition).count(), 1, "{name}");
+            assert_eq!(sql.matches("idle_timeout_ms").count(), 2, "{name}");
+        }
+    }
+
     // SESS-19: 表の CHECK の上限は core の上限と同じ値。
     #[test]
     fn the_schema_idle_limit_matches_the_core_limit() {
