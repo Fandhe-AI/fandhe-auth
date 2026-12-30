@@ -42,6 +42,7 @@ const TAG_AGREE: u8 = 0xD3;
 /// 既定の実装は置かない（HOST-23）。
 ///
 /// 置く行の無操作の期限の長さは上限（1 時間）以下にし、ケースが認証の通りを期待する時刻で切れないようにする（`SESS-19`）。
+/// [`super::session_lifetime_cases`] は 10 分おきに延長して行を保つので、長さは 10 分より長くする。
 pub trait SessionPresentedSeed: Send + Sync {
     /// 未失効のセッションを 1 件保存する。
     fn seed_presented_session(

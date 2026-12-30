@@ -9,6 +9,7 @@
 mod authenticate;
 pub(crate) use authenticate::presented;
 mod idle;
+mod idle_rest;
 mod insert;
 mod lifetime;
 mod list;

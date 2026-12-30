@@ -23,7 +23,7 @@ fn principal(tag: u8) -> PrincipalId {
     PrincipalId::new(vec![tag; 8]).expect("principal")
 }
 
-/// 既存の 2 文の経路: 有効判定（READ_AUTH と同じ条件）→ 本人の引き当て。
+/// 以前の 2 文の経路: 未失効と絶対期限だけの有効判定 → 本人の引き当て。無操作の期限は見ない（準備の行では絶対期限が先に来る）。
 async fn two_statement(pool: &PgPool, id: &SessionId, now: i64) -> Option<Vec<u8>> {
     let hash = common::sha256(id.expose());
     let row: Option<(i64,)> = sqlx::query_as(concat!(
