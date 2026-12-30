@@ -98,11 +98,13 @@ pub(crate) const SCHEMA_SESSION_PRINCIPALS: &str = "CREATE TABLE IF NOT EXISTS s
     session_row_id bigint PRIMARY KEY REFERENCES auth_sessions (row_id), \
     principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0))";
 
-/// 本人の有効なセッション。`is_current` は DB の条件の中で照合する（`$3` が NULL なら常に false）。
+/// 本人の有効なセッション（無操作の期限が切れた行は出さない。`SESS-19`）。`is_current` は DB の条件の中で照合する（`$3` が NULL なら常に false）。
 const LIST_PRINCIPAL: &str = "SELECT s.created_at_ms, s.auth_time_ms, s.last_active_at_ms, s.expires_at_ms, \
     COALESCE(s.session_id_sha256 = $3::bytea, false) AS is_current, s.session_handle \
     FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id \
-    WHERE p.principal_id = $1 AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms";
+    WHERE p.principal_id = $1 AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms \
+    AND CASE WHEN s.last_active_at_ms <= 9223372036854775807 - s.idle_timeout_ms \
+    THEN $2 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END";
 
 // 無操作の期限の長さは、絶対期限までで丸めず上限にする。丸めると絶対期限の確かめが無操作の期限で通る。
 const SEED: &str = "INSERT INTO auth_sessions \
@@ -155,6 +157,8 @@ const REVOKE: &str = "WITH rev AS (\
 const REAUTH: &str = "WITH upd AS (\
     UPDATE auth_sessions SET auth_time_ms = GREATEST(auth_time_ms, $2) \
     WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms \
+    AND CASE WHEN last_active_at_ms <= 9223372036854775807 - idle_timeout_ms \
+    THEN $2 < last_active_at_ms + idle_timeout_ms ELSE false END \
     AND scope = 'standard' RETURNING row_id) \
     INSERT INTO session_change_records (session_row_id, kind, at_ms) \
     SELECT upd.row_id, k, $2 FROM upd CROSS JOIN unnest($3::text[]) AS k";
@@ -165,13 +169,18 @@ const REAUTH: &str = "WITH upd AS (\
 const RENEW: &str = "WITH upd AS (\
     UPDATE auth_sessions SET session_id_sha256 = $2, auth_time_ms = GREATEST(auth_time_ms, $3) \
     WHERE session_id_sha256 = $1 AND $2::bytea <> $1::bytea \
-    AND revoked_at_ms IS NULL AND $3 < expires_at_ms AND scope = 'standard' RETURNING row_id) \
+    AND revoked_at_ms IS NULL AND $3 < expires_at_ms \
+    AND CASE WHEN last_active_at_ms <= 9223372036854775807 - idle_timeout_ms \
+    THEN $3 < last_active_at_ms + idle_timeout_ms ELSE false END \
+    AND scope = 'standard' RETURNING row_id) \
     INSERT INTO session_change_records (session_row_id, kind, at_ms) \
     SELECT upd.row_id, k, $3 FROM upd CROSS JOIN unnest($4::text[]) AS k";
 
-/// 読み取り専用。未失効かつ期限内の行だけ（AUDB-16）。
+/// 読み取り専用。未失効かつ絶対期限・無操作の期限の内の行だけ（`AUDB-16`・`SESS-19`）。
 const READ_AUTH: &str = "SELECT auth_time_ms, scope FROM auth_sessions \
-    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms";
+    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms \
+    AND CASE WHEN last_active_at_ms <= 9223372036854775807 - idle_timeout_ms \
+    THEN $2 < last_active_at_ms + idle_timeout_ms ELSE false END";
 
 /// 提示された値の 1 文の引き当て（読み取り専用。延長しない。時刻は引数だけ。AUDB-16・AUDB-59）。
 /// `$1` は [`presented_session_id`] の `SessionId` の SHA-256。
@@ -186,12 +195,16 @@ const AUTHENTICATE: &str = "SELECT p.principal_id FROM auth_sessions s \
 const ASSIGN_SCOPE: &str = "WITH upd AS (\
     UPDATE auth_sessions SET scope = $2 \
     WHERE session_id_sha256 = $1 AND scope IS NULL AND revoked_at_ms IS NULL AND $3 < expires_at_ms \
+    AND CASE WHEN last_active_at_ms <= 9223372036854775807 - idle_timeout_ms \
+    THEN $3 < last_active_at_ms + idle_timeout_ms ELSE false END \
     RETURNING row_id) \
     INSERT INTO session_change_records (session_row_id, kind, at_ms) \
     SELECT upd.row_id, k, $3 FROM upd CROSS JOIN unnest($4::text[]) AS k";
 
 /// スコープの保存が 0 行だったときの分類専用の読み取り（何も書かない）。
-const CLASSIFY_SCOPE: &str = "SELECT (revoked_at_ms IS NULL AND $2 < expires_at_ms), \
+const CLASSIFY_SCOPE: &str = "SELECT (revoked_at_ms IS NULL AND $2 < expires_at_ms \
+    AND CASE WHEN last_active_at_ms <= 9223372036854775807 - idle_timeout_ms \
+    THEN $2 < last_active_at_ms + idle_timeout_ms ELSE false END), \
     (scope IS NOT NULL) FROM auth_sessions WHERE session_id_sha256 = $1";
 
 /// 操作中の行を共有ロックして読む。並行する失効・値の入れ替えの UPDATE を待ち、待った後の行で条件を見直す。

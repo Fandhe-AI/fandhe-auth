@@ -90,3 +90,27 @@ SQL は `crates/adapter-pg/src/`、メモリは `crates/minimal-host/src/memory_
 - PostgreSQL では、`LOCK_PRINCIPAL_SESSIONS` の条件を 1 つずつ崩した（絶対期限を外す、ちょうどを通す、スコープを外す、復旧用を通す、未割り当てを通す）。どれもこのケースだけが不合格になり、戻した形は合格した（`session_contract_pg` の個別失効の表）。
 - PostgreSQL の表は同じ保存先を使い、記録の件数を時刻で数えるので、このケースの操作の時刻はほかのケースと重ねない。
 - `revocation_notice_pg` の準備は、残すセッションに通常のスコープを持たせた（期待は変えていない）。
+
+## 再認証・値の入れ替え・スコープ・認証時刻・一覧（2026-12-30。3 つ目の PR）
+
+根拠: `SESS-19`・`D-2026-12-27-2` の (3)(a)。結果は参照実装と偽の実装の範囲で、行の確定にも組込み先の合格にも数えない（`ACPT-7`）。
+
+| 操作 | 参照実装の SQL | メモリ | 拒否の返し方 | ケース |
+| --- | --- | --- | --- | --- |
+| `record_session_reauthentication` | `REAUTH` | `session_value.rs` の `reauthenticable` | `Expired` | `SESS-19/reauth-idle` |
+| `assign_session_scope` | `ASSIGN_SCOPE`・`CLASSIFY_SCOPE` | `put_session_scope` | `Expired`（保存済みの行でも） | `SESS-19/scope-assign-idle` |
+| `session_authentication` | `READ_AUTH` | `session.rs` | `Ok(None)` | `SESS-19/auth-read-idle` |
+| `renew_session_value` | `RENEW` | `reauthenticable` | `Expired` | `SESS-19/renew-idle` |
+| `list_principal_sessions` | `LIST_PRINCIPAL` | `session.rs` | 行を出さない | `SESS-19/list-idle` |
+
+- 条件は、未失効・絶対期限と同じ 1 つの文（メモリは同じロック）の中で見る。
+- `rotate_session_with_notice` には足していない。旧い行への操作は失効で、決定は失効に条件を足さない。足すと、無操作の期限が切れた旧い行が失効せず、記録・通知・系列の失効が出なくなる。この形（条件を足した実装）を落とすケースは無い。
+- 一覧から外れた行は 1 件を選ぶ失効の画面に出ない。本人単位の失効と他の端末の失効は今までどおり対象にする。
+- `keep_session` を含む失効の操作、復旧の開始と完了、成立した書き込みが最後の操作の時刻を進めるか、復旧セッションの長さは変えていない（#8096）。
+- ケースは前からある 3 つの表に足し、表を流す回数は増やしていない。`reauthentication_cases` の型の条件に `SessionValueHashSource` が増えた。
+- ケースの本人と系譜の先頭の番号は 0xFD。
+- 足す前の表に、各操作の条件を壊した偽の実装（条件なし・ちょうどを通す・長さ 30 分固定・飽和の和・拒否で時刻を進める・作成時刻起点・認証時刻起点）は合格した。例外は、値の入れ替えの 30 分固定だけで、前からある 2 件も落とした。足した後は、その操作のケースが落ちる。認証時刻の読み取りを作成時刻か認証時刻の起点にした形は、延長した行を読み返す再認証とスコープのケースも落ちる。
+- 前からある壊し方の期待の番号は、足したケースの分を増やした。合格に変わった番号は無い。
+- 前からあるケースの準備を 1 つ変えた。`SESS-18/lifetime-within-limit-accepted` は、延長せずに絶対期限（24 時間）の直前の一覧を見ていた。一覧が切れた行を出さなくなるので、直前まで 10 分おきに延長して保つ形にした。期待（直前は 1 件、期限ちょうどは 0 件、時刻は渡した値）は変えていない。そのために `session_lifetime_cases` の型の条件に `SessionValueHashSource` が増え、`touch_session` も呼ぶ。準備の口 `SessionPresentedSeed` が置く行の無操作の期限の長さは 10 分より長くする。
+- 静的な走査（`HAPR-9`）は、`pub(super)` の関数の名前に判定の語があると型の条件まで解こうとする。再認証のケースは、ほかの再認証のケースと同じく `reauth.rs` の非公開の関数に置いた。走査は変えていない。
+- 参照実装では、6 つの文（`LIST_PRINCIPAL`・`REAUTH`・`RENEW`・`READ_AUTH`・`ASSIGN_SCOPE`・`CLASSIFY_SCOPE`）の条件を 1 つずつ外した形と、ちょうどを通す形の 12 通りで、その操作のケースだけが落ちた（`session_contract_pg`。手で 1 回流した結果で、常設の変異ではない）。

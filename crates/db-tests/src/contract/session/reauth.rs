@@ -7,6 +7,8 @@
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-49` の確定にも数えない（ACPT-7）。
 
 use super::{SessionExpirySeed, SessionRecoveryScopeSeed, seed_recovery_scope};
+use super::{SessionValueHashSource, idle_rest};
+use crate::contract::acting_idle::idle_scenes;
 use crate::contract::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -27,10 +29,11 @@ const TAG_SCOPE: u8 = 0xD3;
 const TAG_CONCURRENT: u8 = 0xD4;
 
 /// 再認証・スコープの契約のケース表（AUDB-49）。
-/// [0] 再認証の流れ、[1] 無効なセッションの拒否、[2] スコープは一度だけ、[3] 同時の再認証とスコープの保存。
+/// [0] 再認証の流れ、[1] 無効なセッションの拒否、[2] スコープは一度だけ、[3] 同時の再認証とスコープの保存、
+/// [4]〜[6] 無操作の期限が切れた行の再認証・スコープの保存・認証時刻の読み取り（`SESS-19`）。
 pub fn reauthentication_cases<S>() -> Vec<Case<S>>
 where
-    S: SessionStore + SessionExpirySeed + SessionRecoveryScopeSeed,
+    S: SessionStore + SessionExpirySeed + SessionRecoveryScopeSeed + SessionValueHashSource,
 {
     vec![
         Case {
@@ -49,7 +52,56 @@ where
             id: "AUDB-49/reauth-concurrent",
             run: reauth_concurrent::<S>,
         },
+        Case {
+            id: "SESS-19/reauth-idle",
+            run: reauth_idle::<S>,
+        },
+        Case {
+            id: "SESS-19/scope-assign-idle",
+            run: idle_rest::scope_idle::<S>,
+        },
+        Case {
+            id: "SESS-19/auth-read-idle",
+            run: idle_rest::read_idle::<S>,
+        },
     ]
+}
+
+/// 無操作の期限が切れた行には再認証の時刻を書かない（`SESS-19`）。場面は [`idle_scenes`]。
+fn reauth_idle<S: SessionStore + SessionValueHashSource>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for scene in idle_scenes() {
+            let name = scene.name;
+            let who = idle_rest::principal(idle_rest::REAUTH, scene.n, 0)?;
+            let row = idle_rest::place(store, idle_rest::REAUTH, 0, who, &scene, true).await?;
+            for at in scene.refused_at {
+                let got = store
+                    .record_session_reauthentication(reauth(row.id(), at))
+                    .await;
+                let refused = idle_rest::expired(&got);
+                idle_rest::check(name, refused, "expired reauthentication not rejected")?;
+            }
+            let Some(at) = scene.accepted_at else {
+                continue;
+            };
+            let before = idle_rest::read(store, row.id(), at).await?;
+            let kept = before.and_then(|a| a.auth_time_ms()) == Some(scene.created);
+            idle_rest::check(name, kept, "refusal changed auth_time")?;
+            let got = store
+                .record_session_reauthentication(reauth(row.id(), at))
+                .await;
+            let ok = got.is_ok();
+            idle_rest::check(
+                name,
+                ok,
+                "reauthentication within the idle timeout rejected",
+            )?;
+            let after = idle_rest::read(store, row.id(), at).await?;
+            let recorded = after.and_then(|a| a.auth_time_ms()) == Some(at);
+            idle_rest::check(name, recorded, "auth_time not recorded")?;
+        }
+        Ok(())
+    })
 }
 
 /// 実行時に作るセッション値（SECR-26・SECR-27）。試験専用の疑似乱数で、暗号用ではない。

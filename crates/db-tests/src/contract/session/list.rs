@@ -14,11 +14,12 @@
 //!
 //! このため、この表は値の入れ替えと回転にも対応する保存先を前提にする（未対応は不合格）。
 //! 並び順は契約に無いため、作成時刻で行を見分けて整列して比べる。
-//! 無操作の期限（SESS-19）の除外（未実装。#8096）と復旧セッションの除外（未決）は見ない。
+//! 無操作の期限（SESS-19）が切れた行の除外は最後のケースで見る。復旧セッションの除外（未決）は見ない。
 //! 失敗の理由は段の名前と件数だけで、提示値・ハッシュ・識別子・セッション ID・本人を出さない（SECR-23〜27）。
 //! 名前は仮称で人の確認待ち。合格は組込み先の合格にも `SESS-36`・`SESS-37` の確定にも数えない（ACPT-7）。
 
 use super::authenticate::presented;
+use super::idle_rest;
 use super::{SessionValueHashSource, assign_standard_scope};
 use crate::contract::session::{ONE_MINUTE_INTERVAL, touch_interval};
 use crate::runner::{Case, CaseFuture};
@@ -65,7 +66,8 @@ const TAG: u8 = 0xE9;
 /// 一覧の契約のケース表（SESS-37・SESS-36）。
 /// [0] 本人の有効な行だけが出る、[1] 操作中の印は本人の有効な行だけに付く、[2] 他のセッションの失効の後は 1 件だけ残る、
 /// [3] 各項目の作成時刻・最後の操作の時刻・操作中の印、
-/// [4] 識別子を保存した行はその値が返り（値の入れ替え・回転の後も）、返った識別子はその行だけを失効させる（`SESS-29`）。
+/// [4] 識別子を保存した行はその値が返り（値の入れ替え・回転の後も）、返った識別子はその行だけを失効させる（`SESS-29`）、
+/// [5] 無操作の期限が切れた行は一覧に出さない（`SESS-19`）。
 pub fn session_list_cases<S>() -> Vec<Case<S>>
 where
     S: SessionStore + RevocationStore + SessionValueHashSource,
@@ -90,6 +92,10 @@ where
         Case {
             id: "SESS-37/listed-handle-is-the-stored-one",
             run: listed_handles::<S>,
+        },
+        Case {
+            id: "SESS-19/list-idle",
+            run: idle_rest::list_idle::<S>,
         },
     ]
 }
