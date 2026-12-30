@@ -3,7 +3,7 @@
 //! - 本体の公開 API と std だけで書く。`client` は試験だけの依存なので、実装は `src/` に置かない。
 //! - 保存先の役は 1 本のスレッドで、依頼 1 件が 1 つの原子的な操作に当たる。口は自分の接続だけを持つ。
 //! - 割り込みの総当たり 3 件は poll の回数で進む模擬専用なので、流さない。
-//! - `SessionLogoutStore` も実装するので、ログアウトの 12 件も流す（別の入口。#8248）。
+//! - `SessionLogoutStore` も実装するので、ログアウトの 13 件も流す（別の入口。#8248）。
 //! - 模擬の合格は確定の根拠にしない（ACPT-7）。手順は `docs/records/t325-store-usage.md`。
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -484,7 +484,7 @@ fn report(name: &'static str, flaw: Flaw) -> SessionTokenStoreReport {
     session_token_store_report(name, &environment(flaw), advance, LIMIT, &[])
 }
 
-/// ログアウトの 12 件を流す。
+/// ログアウトの 13 件を流す。
 fn logout_report(name: &'static str, flaw: Flaw) -> SessionTokenStoreReport {
     session_logout_store_report(name, &environment(flaw), advance, LIMIT)
 }
@@ -557,20 +557,19 @@ fn an_operation_split_into_two_requests_is_rejected_only_by_the_overlap_cases() 
 fn a_third_party_store_passes_the_logout_cases() {
     let report = logout_report("third-party", Flaw::None);
     report.assert_clean();
-    assert_eq!((report.executed(), report.unconfirmed()), (12, 0));
+    assert_eq!((report.executed(), report.unconfirmed()), (13, 0));
     let text = report.to_string();
     let never: Vec<_> = text
         .lines()
         .filter(|l| l.contains("never paused"))
         .collect();
-    assert_eq!(never.len(), 4, "{text}");
+    assert_eq!(never.len(), 5, "{text}");
     assert!(never.iter().all(|l| l.contains(": 0 of ")), "{text}");
 }
 
-/// 取り出しと失効が 2 つの依頼に割れるログアウトは、29 件を通り、ログアウトの重ねるケースで落ちる。
+/// 取り出しと失効が 2 つの依頼に割れるログアウトは、ログアウトの重ねるケースで落ちる。
 #[test]
-fn a_split_logout_passes_the_store_cases_and_is_rejected_by_the_logout_cases() {
-    report("split-logout", Flaw::SplitLogout).assert_clean();
+fn a_split_logout_is_rejected_by_the_logout_cases() {
     let report = logout_report("split-logout", Flaw::SplitLogout);
     let failed: Vec<_> = report
         .outcomes()

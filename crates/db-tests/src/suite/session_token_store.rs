@@ -1,6 +1,6 @@
 //! `client` の保存の口の契約ケースを流す入口と報告（TASK-325。OCL-56・AUDB-20・LIB-11。名前は仮称）。
 //!
-//! ログアウトの保存の口（`SessionLogoutStore`）は、別の入口 [`session_logout_store`] の 12 件で流す。
+//! ログアウトの保存の口（`SessionLogoutStore`）は、別の入口 [`session_logout_store`] の 13 件で流す。
 //! この口を実装する組込み先は、29 件に加えて流す義務がある。別の入口なので、流し忘れても
 //! 機械では気付けない（下の「ログアウトの入口」）。
 //!
@@ -29,22 +29,33 @@
 //! 数 + 1 まで）、開始が返す refresh がありうる番号で、渡した世代や記録と食い違わないこと、失効した記録が戻らず値も
 //! 変わらないこと、世代が下がらないこと、記録の組が効きうる書き込みの組であることだけを見る。`Err` の
 //! 後に世代を確かめずに遅れて書く形と、呼び出しの途中で契約に反する状態を作り後の確かめより前に戻す形は
-//! 見ない。組込み先がコードで確かめる（#8240）。ログアウトは重ねない。重ねずに失効した記録とも比べるので、
+//! 見ない。組込み先がコードで確かめる（#8240）。29 件はログアウトを重ねない。重ねずに失効した記録とも比べるので、
 //! 失効が値を消すかどうかは毎回同じであることと、`Err` を返した口を続けて使えることを前提にする。
-//!
-//! # ログアウトの入口
-//!
-//! 12 件は、返る refresh が失効の直前の値であること（印の付いた更新の途中・別の口の保存の後・再ログインの
-//! 後を含む）、世代の加算と印の消去、呼び直し、記録の無い key、key ごと、排他を持つ口を待たないこと、
-//! 開始・保存・解放・再ログイン・ログアウトとの重なり（失効は 1 手）を見る。重なりの合否と限界は上の
-//! 3 件と同じで、重ならなかった組は何も確かめていない。`Err` の後の遅れた書き込みは見ない。
-//! 宣言できる「確かめられない」は無い。排他（`SessionLock`）の解放を待つログアウトは不合格になる
-//! （口の契約が、排他を条件にせず進行中の更新を待たないとするため）。
 //!
 //! 同期の lock を保ったまま譲り、別の呼び出しが poll の中でその lock を待つ口は、試験が止まる（始めた
 //! ケースの名前を標準エラーに出す）。待つ実装は、待った組ごとに応答の上限の 1/10 以上が掛かる。全ての
 //! 組で待つと最大 1,120 回になり、上限 5 秒なら 9 分を超えうる。1 回も止められなかった組の数は、
 //! 報告に出す（合否に使わない）。
+//!
+//! # ログアウトの入口
+//!
+//! 13 件は、返る refresh が失効の直前の値であること（印の付いた更新の途中・別の口の保存の後・再ログインの
+//! 後を含む）、世代の加算と印の消去（排他の保持中を含む）、ログアウトの後の再ログインと時間の経過、
+//! 呼び直し、記録の無い key、key ごと、排他を持つ口を待たないこと、開始・保存・解放・再ログイン・
+//! ログアウトとの重なり（失効は 1 手）、別の key の操作との重なりを見る。重なりの合否と限界は上の
+//! 3 件と同じで、重ならなかった組は何も確かめていない。
+//!
+//! `Err` を返した組は順の結果と照らさず、後の記録だけを見る。`Err` の後に refresh を失う形（呼び直しが
+//! `Ok(None)`）は、残す義務にするかが未決なので不合格にしない。組込み先がコードで確かめる。`Err` の後の
+//! 遅れた確定は見ない（#8240 で扱う。ログアウトの分は 2026-12-30 に足した案）。
+//!
+//! 宣言できる「確かめられない」は無い。時間を進められない環境では、ログアウトの後の時間の経過は合否に
+//! 使わず、見ていないことを報告に出す。排他（`SessionLock`）の解放を待つログアウトは不合格にする。口の
+//! 文が、排他を取らず進行中の更新を待たないとすることからの Claude の読みで、改めるかは人が決める
+//! （利用者に伺う予定）。
+//!
+//! 重ねる組は 332 で、待つ実装で全ての組が待つと最大 2,656 回（組の数 × 止める回数の 8）になり、上限
+//! 5 秒なら 22 分を超えうる。
 
 use std::fmt;
 use std::io::Write;
@@ -81,7 +92,7 @@ const TOKEN_STORE: &str = "session token store";
 ///
 /// ```compile_fail
 /// use fandhe_auth_db_tests::suite::SessionTokenStoreReport;
-/// let r = SessionTokenStoreReport { contract: "a", implementation: "a", outcomes: Vec::new(), declared: Vec::new(), not_run: &[], unpaused: Vec::new() };
+/// let r = SessionTokenStoreReport { contract: "a", implementation: "a", outcomes: Vec::new(), declared: Vec::new(), not_run: &[], unpaused: Vec::new(), not_checked: Vec::new() };
 /// ```
 ///
 /// 型の参照だけなら通る（上の失敗が欄の非公開によることの対照）。
@@ -100,6 +111,7 @@ pub struct SessionTokenStoreReport {
     declared: Vec<(&'static str, UnconfirmedReason)>,
     not_run: &'static [&'static str],
     unpaused: Vec<Unpaused>,
+    not_checked: Vec<&'static str>,
 }
 
 impl SessionTokenStoreReport {
@@ -212,6 +224,9 @@ impl fmt::Display for SessionTokenStoreReport {
                 "  never paused (information only, not a verdict): {case}: {never} of {total}"
             )?;
         }
+        for what in &self.not_checked {
+            writeln!(f, "  not checked (information only, not a verdict): {what}")?;
+        }
         for name in self.not_run {
             writeln!(f, "  not run by this entry: {name}")?;
         }
@@ -235,6 +250,7 @@ fn collect<E: SessionTokenStoreEnvironment>(
         declared: declared.to_vec(),
         not_run,
         unpaused: cx.unpaused.take(),
+        not_checked: cx.not_checked.take(),
     }
 }
 
@@ -254,6 +270,7 @@ pub(crate) fn empty_report() -> SessionTokenStoreReport {
         declared: Vec::new(),
         not_run: &[],
         unpaused: Vec::new(),
+        not_checked: Vec::new(),
     }
 }
 
@@ -366,7 +383,7 @@ pub fn session_token_store_interleaved<E: SessionTokenStoreEnvironment>(
     session_token_store_interleaved_report(implementation, environment).assert_clean();
 }
 
-/// ログアウトの 12 件の報告を、表示せずに作る。
+/// ログアウトの 13 件の報告を、表示せずに作る。
 pub(crate) fn logout_report<E>(
     implementation: &'static str,
     environment: &E,
@@ -389,7 +406,7 @@ where
     report
 }
 
-/// ログアウトの 12 件を流して報告を返す。引数は [`session_logout_store`] と同じ。
+/// ログアウトの 13 件を流して報告を返す。引数は [`session_logout_store`] と同じ。
 pub fn session_logout_store_report<E>(
     implementation: &'static str,
     environment: &E,
@@ -409,13 +426,14 @@ where
     ))
 }
 
-/// 組込み先のログアウトの保存の口に契約ケース 12 件を流し、問題があれば試験を失敗させる。
+/// 組込み先のログアウトの保存の口に契約ケース 13 件を流し、問題があれば試験を失敗させる。
 ///
 /// **`SessionLogoutStore` を実装する組込み先は、[`session_token_store`] に加えてこの入口を流す義務がある。**
 /// 別の入口なので、流し忘れても機械では気付けない（29 件の合格は、ログアウトの口を何も確かめない）。
 ///
 /// 引数は [`session_token_store`] と同じ。宣言できる「確かめられない」は無い。合格しても、重ならなかった
-/// 組と `Err` の後の遅れた書き込みは確かめていない（この module の説明の「ログアウトの入口」）。
+/// 組と、`Err` の後の refresh の扱いと遅れた確定は確かめていない。排他の解放を待つログアウトを不合格に
+/// するのは Claude の読み（この module の説明の「ログアウトの入口」）。
 /// 合格は確定の根拠にしない（ACPT-7）。
 ///
 /// # Panics

@@ -254,6 +254,8 @@ pub(crate) struct Cx<'a, E> {
     pub(crate) announce: bool,
     /// 重ねるケースが残す数え（合否に使わない）。
     pub(crate) unpaused: RefCell<Vec<Unpaused>>,
+    /// ケースが確かめられなかったことのうち、合否に使わず報告に出すもの。
+    pub(crate) not_checked: RefCell<Vec<&'static str>>,
 }
 
 /// 重ねるケース 1 件の組の数。
@@ -272,6 +274,7 @@ impl<'a, E> Cx<'a, E> {
             drive,
             announce: false,
             unpaused: RefCell::default(),
+            not_checked: RefCell::default(),
         }
     }
 }

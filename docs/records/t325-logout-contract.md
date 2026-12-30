@@ -2,56 +2,67 @@
 
 2026-12-30。対象は `SessionLogoutStore`（`OCL-56`・`AUDB-20`・`LIB-11`・`LIB-12`）。**合格は「確定」にも行の充足の根拠にもしない**（`ACPT-7`・`CG-2`）。型・関数・ケースの名前は仮称。
 
-別の入口にすること、この口を実装する組込み先に流す義務があると説明に書くこと、29 件と宣言できる 6 組を変えないことは、利用者の決定（#8248 の 2026-12-30 の記録。一括の答えで、範囲は示した案の文まで。spec への記録は未了）。ケースの中身と確かめ方は Claude の案。代償として、別の入口なので流し忘れても機械では気付けない。
+別の入口にすること、この口を実装する組込み先に流す義務があると説明に書くこと、29 件と宣言できる 6 組を変えないことは、利用者の決定（`D-2026-12-30-1` の (3)(e)。`Err` の後の遅れた確定を扱う #8240 の分は (3)(f)）。ケースの中身と確かめ方は Claude の案。代償として、別の入口なので流し忘れても機械では気付けない。
 
 ## 流し方
 
-`SessionTokenStoreEnvironment`（29 件と同じもの）に加えて `SessionLogoutStoreEnvironment` を試験の型に実装し、`suite::session_logout_store`（または報告を返す `session_logout_store_report`）に、同じ環境・進める関数・応答の上限を渡す。足すのは `mark_remains`（送信前の印が、今の記録に効く形で残っているか）の 1 つで、失効した記録の印は口の戻り値から見えないため。例は `crates/third-party-host/tests/session_token_store.rs`。宣言できる「確かめられない」は無い。本番の型には実装しない。
+`SessionTokenStoreEnvironment`（29 件と同じもの）に加えて `SessionLogoutStoreEnvironment` を試験の型に実装し、`suite` の入口 `session_logout_store`（または報告を返す `session_logout_store_report`）に、同じ環境・進める関数・応答の上限を渡す。足すのは `mark_remains`（送信前の印が、今の記録に効く形で残っているか）の 1 つで、失効した記録の印は口の戻り値から見えないため。呼び直しのために refresh を別の欄に残す作りは、残した値も読み戻しで返す。例は `crates/third-party-host/tests/session_token_store.rs`。宣言できる「確かめられない」は無い。本番の型には実装しない。
 
-## 契約の文とケース
+## 件数と時間
 
-| 契約の文（`session_logout.rs` と、継ぐ型の doc） | ケース |
-|---|---|
-| 失効の直前に保存していた refresh を返す | `logout returns refresh`・`logout sees the newest refresh`（別の口の保存と解放の後、印の付いた更新の途中、再ログインの後）・`logout per key` |
-| 失効・世代の加算・印の消去・取り出しを 1 つの原子的な操作で行う | `overlap logout`・`overlap begin with logout`・`overlap store with logout`・`overlap release with logout`。加算と印の消去の有無は `logout returns refresh`・`logout with mark` |
-| 排他も世代の一致も条件にしない。印があっても成立する | `logout while held`（別の口と保持者の口）・`logout with mark`・`logout sees the newest refresh` |
-| 記録が無ければ `Ok(None)` | `logout absent key` |
-| 失効済みで refresh が残っていれば返してよい。世代は戻さない | `repeated logout`・`logout after revocation`（残っていた値か無しを通す。値を消すなら世代が進むことは `SessionLock` の文） |
-| `Err` は確定したかが分からない。呼び直す | 重ねる 4 件のうち `Err` を含む組 |
-| 失効した記録は開始が `Missing`、保存が `Superseded`（`SessionTokenStore`） | `logout returns refresh`・`logout with mark`・`repeated logout` |
+13 件。重ねる 5 件の組は 332（`overlap logout` 186、`overlap begin with logout` 40、`overlap store with logout` 40、`overlap release with logout` 20、`overlap logout across keys` 46）。別の呼び出しを待つ保存先では、待った呼び出しごとに応答の上限の 1/10 以上が掛かり、全ての組で待つと最大 2,656 回（組の数 × 止める回数の 8）になる。29 件の側の最大は 1,120 回で、別に数える。`logout while held` が落ちるときは、上限の 4 倍を待つ。
 
-## 重ねる 4 件
+## 重ね方と合否
 
-止める操作 X を元の口で 1〜8 回の poll で止め、列 Y を別の口と元の口で流してから X を終える。Y は開始・保存・解放・ログアウト・再ログインを 2 手までつないだ列で、X がログアウトなら失効の 1 手も流し、ほかの X はログアウトを含む列だけにする。合否は「X を列のどこか 1 点で止めずに実行する」順の結果（返り値・記録・印・呼び直しのログアウト）との一致で決める。世代は進んだかだけを比べる。
+止める操作 X を元の口で 1〜8 回の poll で止め、列 Y を別の口と元の口で流してから X を終える。Y は開始・保存・解放・ログアウト・再ログインを 2 手までつないだ列で、X がログアウトなら失効の 1 手も流し、ほかの X はログアウトを含む列だけにする。始まりは印なし・印あり（`overlap logout` は失効済みも）。合否は「X を列のどこか 1 点で止めずに実行する」順の結果（返り値・記録・印・呼び直しのログアウト）との一致で決める。順の結果との照らし合わせでは、世代は進んだかだけを比べる。
 
-`Err` を返した呼び出しを含む組は順の結果と照らさない。後の記録で、世代が下がらないこと、ログアウトか失効が成功した列（再ログインなし）で記録が戻らないこと、失効した記録が世代を進めていて印が無いこと、返った値と記録の値がありうる番号であること、呼び直しが記録に残る refresh を返すことを見る。
+それとは別に、`Err` の有無によらず、重なりの間に読んだ値と比べる。世代は、読んだ最大より下がらない。有効な記録を読んだ後に失効したなら、その世代より大きい。ログアウトが返す refresh は、最後に読めた有効な記録の値か、読んだ後に確定しうる保存の値。ログアウトが成功して 1 つも refresh を返さないのは不合格（失効・再ログイン・`Err` のログアウトを含む列を除く）。再ログインを含む列では、世代が下がらないことだけを見る。
 
-時間: 重ねる組は 224。別の呼び出しを待つ保存先では、待った呼び出しごとに応答の上限の 1/10 以上が掛かるので、試験の時間の制限はこの分を見込む。`logout while held` が落ちるときは、上限の 4 倍を待つ。
+`Err` を返した呼び出しを含む組は順の結果と照らさない。後の記録で、ログアウトか失効が成功した列（再ログインなし）で記録が戻らないこと、失効した記録が世代を進めていて印が無く、開始が `Missing`・保存が `Superseded` であること、返った値と記録の値がありうる番号であること、呼び直しが記録に残る refresh を返すことを見る。呼び直しが食い違うときは読み直し、間に確定しうる `Err` の呼び出しで説明できれば通す。
+
+別の key の組は、First の X を止めて Second のログアウト・保存を流す。返る値と記録の値がその key のものであること、`Err` が無ければ「X の後に列」の順の結果と同じであることを見る。
+
+## 契約の文ごとの、見ること・見ないこと
+
+| 契約の文（`session_logout.rs` と、継ぐ型の doc） | 見る | 見ない（理由・追跡） |
+|---|---|---|
+| 失効の直前に保存していた refresh を返す | `logout returns refresh`・`logout sees the newest refresh`・`logout per key`・重ねる 5 件 | 再ログインを含む列で `Err` があるとき、返る値がありうる番号かだけ（順が決まらない） |
+| 失効・世代の加算・印の消去・取り出しを 1 つの原子的な操作で行う | 重ねる 5 件。加算と印の消去は `logout returns refresh`・`logout with mark`・`logout while held` | 重ならなかった組。8 回より後の poll の境目、列が 3 手以上、ログアウト 3 つの重なり（組の数と時間のため） |
+| 排他も世代の一致も条件にしない。印があっても成立する | `logout while held`・`logout with mark`・`logout sees the newest refresh` | ログアウトが保持者の排他を解いてしまう形（`SessionLock` の実装の形で、ここでは確かめていない） |
+| 排他の解放を待たない（module の説明「進行中の更新を待たない」） | `logout while held`（不合格にするのは Claude の読み。利用者に伺う予定） | 保持中に別の口の開始・読み戻しが待つ形（保持者の口から見る） |
+| 記録が無ければ `Ok(None)` | `logout absent key` | 記録の無い key への重なり（順の 1 件だけ） |
+| 失効済みで refresh が残っていれば返してよい | `repeated logout`・`logout after revocation`・`overlap logout`（失効済みの始まり） | 返さない形は通す |
+| 世代は戻さない | 全ケース。再ログインの後は `logout sees the newest refresh`、重ねる 5 件 | 別の key の組の世代は、順の結果と進んだかだけを比べる |
+| 失効した記録は開始が `Missing`、保存が `Superseded` | `logout returns refresh`・`logout with mark`・`repeated logout`・`logout while held`・`Err` を含む組 | — |
+| 失効は時間の経過で解けない（印が解けるのは書き換えと解放だけ、という `SessionTokenStore` の文と、世代を戻さない文） | `logout returns refresh`（`pass_time` の後） | 時間を進められない環境（報告に出す。宣言の組を足すかは利用者に伺う）。重なりの途中の時間の経過 |
+| 古い世代の保存と、古い印の解放は効かない | `logout sees the newest refresh`（再ログインの後） | — |
+| 排他を取ったときの世代も同じ記録を読む | `logout returns refresh`・`logout while held` | — |
+| `Err` は確定したかが分からない。呼び出し側は呼び直す | 重ねる 5 件のうち `Err` を含む組 | `Err` の後に refresh を失う形（呼び直しが `Ok(None)`）。残す義務にするかが未決なので期待に入れない。**組込み先がコードで確かめる** |
+| `Err` の後の遅れた確定 | 呼び直しの前に確定する保存は落とさない | #8240 で扱う（ログアウトの分は 2026-12-30 に足した案） |
+| 別の key の記録に触れない | `logout per key`・`overlap logout across keys` | 別の key の組で `Err` があるときは、値が自分の key のものかだけ |
+| 別のインスタンスが同じ記録を見る | 全ケース（2 つの口） | 別のプロセス（手順は `t325-store-usage.md`。この repo では流していない） |
+
+ほかに見ないもの: 保存先で実際に重なったか（1 回の poll で終わる口では何も重ならない。一度も止められなかった組の数は報告に出すが、合否に使わない）、本番の失効と再ログイン、Provider の側の失効、順の結果が毎回同じでない保存先。
 
 ## 模擬の対照（`mocks/logout.rs`）
 
-下の形は、どれも 29 件を通り、12 件の入口で落ちる（落ちるケースと理由の文は試験に固定した）。
+壊した形は 38 で、どれも 13 件の入口で落ちる（落ちるケースと理由の文は試験に固定した）。29 件は `revoke_session` を呼ばないので、29 件を通ることは、ほかの操作や環境の操作も変える形と代表の 1 つの 8 形で確かめる（最初の 29 形は全部を流して通ることを見た。後で足した 9 形も、直す前の 12 件と 29 件を全部通ることを流して確かめた）。
 
-| 形 | 落ちるケース |
+| 形 | 主に落ちるケース |
 |---|---|
-| 失効してから読む、読んでから失効する、加算を後の依頼にする、印の消去を後の依頼にする、変わっていれば `Ok(None)` | `overlap logout` |
+| 失効と読み取り・加算・印の消去を分ける、変わっていれば `Ok(None)`、開始・保存がログアウトの欄を前の依頼で読む | 重ねるケース |
+| 世代を先に読んで後で書く | `overlap logout` |
 | 世代を進めない、印を残す、失効しない、ログアウトだけの欄を立てる | 順のケース |
-| 印があれば無し・`Err`、排他を待つ、保持中は `Err`、前に読んだ世代が条件、口の写しを返す | `logout with mark`・`logout while held`・`logout sees the newest refresh` ほか |
+| 印があれば無し・`Err`、排他を待つ、保持中は `Err`、保持中は有効の印だけ落とす、前に読んだ世代が条件、口の写しを返す | `logout with mark`・`logout while held`・`logout sees the newest refresh` ほか |
+| 行を消して再ログインで世代を数え直す | `logout sees the newest refresh`・重ねるケース |
+| 失効を期限つきの一覧だけで持つ | `logout returns refresh` |
 | 無い key で `Err`・記録を作る、key を無視する | `logout absent key`・`logout per key` |
-| 失効済みに別の値を返す、世代を進めずに消す | `repeated logout`・`logout after revocation` |
-| 開始・保存が、ログアウトの欄を前の依頼で読む | `overlap begin with logout`・`overlap store with logout` |
+| 取り出した値を口の 1 つの変数に置いて別の依頼で読む（key ごとの lock があっても） | `overlap logout across keys` |
+| 失効済みに別の値を返す、世代を進めずに消す、失効済みの経路が後で失効する | `repeated logout`・`logout after revocation`・`overlap logout` |
+| 成立した保存が `Err` のとき古い refresh を返す、`Err` の後に失効した記録が開始を受ける | `overlap logout` |
 | `Err` の前に、半端に失効する・世代を戻す・印を残す・別の値を書く・呼び直しで返さなくする・失効した記録を書き戻す | `overlap logout`・`overlap store with logout` |
 
-通る対照は、値を残す形、消す形、失効済みには返さない形、読んでから条件つきで書いてやり直す形、依頼の間だけ行の lock を持つ形（待ったことを数える）、変わっていれば何もせず `Err`、書いてから `Err`、別のスレッドが応答する第三者役。重ねる 4 件は、どの組も 1 回目の poll で止められたことを見る。
-
-## 見ないもの
-
-- `Err` の後の遅れた書き込み（#8240 が別の入口で扱う）。
-- 保存先で実際に重なったか。重ならなかった組は何も確かめていない。1 回の poll で終わる口では何も重ならない。一度も止められなかった組の数は報告に出すが、合否に使わない。
-- 8 回より後の poll の境目、列が 3 手以上の形、別のプロセス、本番の失効と再ログイン、Provider の側の失効。
-- `Err` を含まないのに重なりで結果が変わりうる保存先（順の結果が毎回同じでないもの）。
-
-排他（`SessionLock`）の実装を行の lock にして、ログアウトが解放を待つ保存先は `logout while held` で不合格になる。29 件では同じ保存先を「確かめられない」と宣言できるが、ログアウトの口の文は排他を条件にせず、進行中の更新を待たないとするため（Claude の読み。改めるかは人が決める）。
+通る対照は、値を残す形、消す形、失効済みには返さない形、読んでから条件つきで書いてやり直す形、依頼の間だけ行の lock を持つ形（待ったことを数える）、変わっていれば何もせず `Err`、書いてから `Err`、進行中なら `Err`、`Err` の保存が呼び直しの前に確定する形、別のスレッドが応答する第三者役。重ねる 5 件は、どの組も 1 回目の poll で止められたことを見る。
 
 | 判定者 | 判定日 | 結果 |
 |---|---|---|
