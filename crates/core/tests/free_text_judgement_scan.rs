@@ -1015,7 +1015,7 @@ const STRUCTURAL: [&str; 63] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 61] = [
+const EXTERNAL: [(&str, bool, &str); 62] = [
     (
         "IdentityLinkStore",
         false,
@@ -1100,6 +1100,11 @@ const EXTERNAL: [(&str, bool, &str); 61] = [
         "PluginBeginPort",
         false,
         "crate の中だけの port の trait。開始の値は引数で受ける口で、値を欄に持たない。公開した後は Plugin の側が実装を持つ",
+    ),
+    (
+        "PendingSealPort",
+        false,
+        "crate の中だけの port の trait。平文と暗号文は引数で受ける口で、値を欄に持たない。公開した後は組込み先が実装を持つ",
     ),
     (
         "PendingAuthorizationStore",
@@ -1842,8 +1847,13 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 87] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 88] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
+    (
+        "AuthorizationSettings",
+        "PUBLIC",
+        "認可の登録の設定（issuer・client ID・redirect URI・scope・`state` の Cookie の有効時間・時計のずれの許容幅）。戻りの処理では、暗号の関連データと読み戻した値の確かめに使う。利用者が自由に書く文や秘密値を受けない",
+    ),
     (
         "ActorId",
         "ID",

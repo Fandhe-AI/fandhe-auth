@@ -3,7 +3,7 @@
 //! `state`・`nonce`・PKCE の `code_verifier` は認可要求ごとにここで作り、呼び出し側から受ける口は置かない
 //! （`OCL-59` の (a) の開始側）。HTTP・乱数・SHA-256 は trait で受け、依存は足さない（`LIB-16`・`DPOL-4`）。
 //! 本番の `https` だけを扱う。名前は仮称で、満たしたとは言わない（`ACPT-7`）。
-// TODO(TASK-538): 開始した値の永続化の形と本番の保存、Cookie の `SameSite` の 2 構成の比較（CSRF-49）。
+// TODO(TASK-538): 本番の保存と暗号の口の公開・契約テスト、Cookie の `SameSite` の 2 構成の比較（CSRF-49）。
 
 mod callback;
 mod pending_store;
@@ -19,7 +19,9 @@ use std::fmt;
 use fandhe_auth_secret::SecretString;
 
 pub(crate) use callback::IdTokenVerifyPort;
-use pending_store::{PendingAuthorizationStore, PutOutcome};
+use pending_store::{
+    PendingAuthorizationStore, PendingContext, PendingKey, PendingSealPort, PutOutcome,
+};
 pub(crate) use provider_metadata::VerifiedIssuer;
 
 use crate::thin_verifier::id_token::VerificationClock;
@@ -54,6 +56,11 @@ pub(crate) struct AuthorizationSettings {
     clock_tolerance: IatFutureTolerance,
 }
 
+/// `redirect_uri` の条件。設定を作るときと、保存した値の読み戻しで同じものを使う。
+fn is_redirect_uri(uri: &str) -> bool {
+    is_https_url(uri) && !uri.contains('#')
+}
+
 impl AuthorizationSettings {
     /// - `issuer`: [`is_https_url`] を満たし、query・fragment なし（取得の宛先になる）
     /// - `client_id`: 非空で制御文字なし
@@ -75,7 +82,7 @@ impl AuthorizationSettings {
             return Err(SettingsRejected::ClientId);
         }
         let redirect_uri = redirect_uri.into();
-        if !is_https_url(&redirect_uri) || redirect_uri.contains('#') {
+        if !is_redirect_uri(&redirect_uri) {
             return Err(SettingsRejected::RedirectUri);
         }
         let token = |s: &String| {
@@ -98,6 +105,11 @@ impl AuthorizationSettings {
             state_cookie_max_age: StateCookieMaxAge::default(),
             clock_tolerance,
         })
+    }
+
+    /// この設定の認可要求の値を暗号にするときの関連データ。開始と戻りで同じになる。
+    fn pending_context(&self, key: &PendingKey) -> PendingContext {
+        PendingContext::new(&self.issuer, &self.client_id, key)
     }
 
     /// `state` の Cookie の有効時間（秒）を短くする。1〜600 だけを受ける（既定は 600。`CSRF-49`）。
@@ -125,6 +137,8 @@ pub(crate) enum StartRejected {
     ClockUnavailable,
     /// 開始した値を保存できない（鍵の重なりを含む）。
     StateStoreUnavailable,
+    /// 開始した値を、暗号の口で中身の見えない値にできない。
+    StateSealFailed,
 }
 
 /// 認可要求の URL。`state`・`nonce` を含むので秘密値の型で持つ。
@@ -156,7 +170,6 @@ pub(crate) struct PendingAuthorization {
 }
 
 /// 開始した値を消費する前に確かめる値。`state`・`nonce`・`code_verifier` は持たない。
-#[derive(Clone)]
 pub(crate) struct CallbackGuard {
     /// 開始時の Cookie の値。コールバックで受けた値と比べる（`OCL-49`）。
     browser_binding: BrowserBindingValue,
@@ -180,7 +193,7 @@ impl fmt::Debug for PendingAuthorization {
 }
 
 impl PendingAuthorization {
-    /// 期限（UNIX 秒）。この時刻ちょうどから無効。保存の実装が、期限の過ぎた行を消すために読む。
+    /// 期限（UNIX 秒）。この時刻ちょうどから無効。保存の口に、値とは別に渡す。
     pub(crate) fn expires_at_unix_secs(&self) -> i64 {
         self.guard.expires_at
     }
@@ -205,6 +218,12 @@ pub(crate) struct BegunAuthorization {
     pub(crate) set_cookies: Vec<StateSetCookieValue>,
 }
 
+/// 開始した値を置く先。保存の口と、値を中身の見えない形にする暗号の口の組。
+pub(crate) struct PendingStorage<'a, S, C> {
+    pub(crate) store: &'a S,
+    pub(crate) cipher: &'a C,
+}
+
 /// 検査を通ったメタデータを持つ開始の口。[`Self::from_metadata_source`] だけで作る。
 #[derive(Debug)]
 pub(crate) struct AuthorizationStarter {
@@ -226,7 +245,7 @@ impl AuthorizationStarter {
         Ok(Self { settings, metadata })
     }
 
-    /// 認可要求を 1 つ作り、照合に使う値を `store` に保存する。
+    /// 認可要求を 1 つ作り、照合に使う値を 1 つの暗号文にして `storage` に保存する。
     /// 保存できたときだけ URL と Cookie を返す。
     ///
     /// `cookie_headers` は、この要求の `Cookie` ヘッダの値の全部（複数あれば 1 本ずつ。`,` でつながない）。
@@ -252,9 +271,9 @@ impl AuthorizationStarter {
     /// - たまった Cookie で要求ヘッダが前段の上限を超えると、消去まで届かず、Cookie の有効時間（最大 10 分）が
     ///   切れるまで開始できない。`Cookie` は 1 個およそ 67 バイトで、1 行 8 KB の上限なら約 120 個（計算の値で、
     ///   ほかの Cookie があれば減る。前段では確かめていない）。防ぐのは、開始の入口の条件と前段の回数の制限。
-    pub(crate) async fn begin<S: PendingAuthorizationStore>(
+    pub(crate) async fn begin<S: PendingAuthorizationStore, C: PendingSealPort>(
         &self,
-        store: &S,
+        storage: PendingStorage<'_, S, C>,
         random: &dyn RandomSource,
         sha256: &(dyn Sha256Port + Sync),
         clock: &(dyn VerificationClock + Sync),
@@ -274,7 +293,12 @@ impl AuthorizationStarter {
             .map(StateSetCookieValue::clear)
             .collect();
         set_cookies.push(state_cookie);
-        match store.put(key, pending).await {
+        let context = self.settings.pending_context(&key);
+        let expires_at = pending.expires_at_unix_secs();
+        let sealed = pending
+            .seal(storage.cipher, &context)
+            .map_err(|_| StartRejected::StateSealFailed)?;
+        match storage.store.put(key, sealed, expires_at).await {
             Ok(PutOutcome::Stored) => Ok(BegunAuthorization {
                 redirect,
                 set_cookies,
