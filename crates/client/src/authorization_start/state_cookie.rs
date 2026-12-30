@@ -9,7 +9,8 @@ use std::fmt;
 use fandhe_auth_secret::SecretString;
 
 use super::request_values::{
-    RandomFailed, RandomSource, STATE_TAG_CHARS, Sha256Port, digest_eq, random_hex, state_tag,
+    RandomFailed, RandomSource, STATE_TAG_CHARS, Sha256Port, digest_eq, opened_hex, random_hex,
+    state_tag,
 };
 
 mod set_cookie;
@@ -125,13 +126,22 @@ impl fmt::Debug for StateCookieName {
 }
 
 /// Cookie の値。ブラウザへの結び付けの乱数（小文字の 16 進）で、`state` から導かない。
-#[derive(Clone)]
 pub(crate) struct BrowserBindingValue(SecretString);
 
 impl BrowserBindingValue {
     /// 乱数が失敗したら値を作らない。
     pub(super) fn generate(random: &dyn RandomSource) -> Result<Self, RandomFailed> {
         random_hex::<BROWSER_BINDING_BYTES>(random).map(Self)
+    }
+
+    /// 復号した値から作る。形が違えば作らない。
+    pub(super) fn from_opened(value: &str) -> Option<Self> {
+        opened_hex::<BROWSER_BINDING_BYTES>(value).map(Self)
+    }
+
+    /// 開始した値を暗号の口に渡す平文を作るときだけ呼ぶ。
+    pub(super) fn expose(&self) -> &str {
+        self.0.expose()
     }
 
     /// 提示された Cookie の値がこの要求の値と同じか。

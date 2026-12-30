@@ -54,7 +54,8 @@ enum Flaw {
 #[derive(Default)]
 struct Row {
     generation: u64,
-    /// 一度も書いていない行と、失効した行は値を持たない。
+    /// 一度も書いていない行は値を持たない。失効した行の `access` は持たない。`refresh` は、ログアウトが
+    /// 失効させた行だけが期限まで持つ（`D-2026-12-30-3` の (3)(a)）。
     refresh: Option<SecretString>,
     access: Option<SecretString>,
     present: bool,
@@ -345,7 +346,8 @@ impl SessionLogoutStore<u64> for Port {
                 row.generation += 1;
                 row.mark = None;
                 row.access = None;
-                row.refresh.take()
+                // `Err` の後の呼び直しで返せるように、値は期限まで残す。
+                row.refresh.clone()
             })
             .await?;
         Ok(if split { read } else { taken })
@@ -468,8 +470,17 @@ impl SessionTokenStoreEnvironment for Environment {
             .map_err(failed)
     }
 
-    async fn pass_time(&self, _: &Port) -> Result<TimePassage, EnvironmentFailed> {
-        // この保存先は時刻も期限も持たないので、どれだけ時間が過ぎても記録は同じ。
+    async fn pass_time(&self, store: &Port) -> Result<TimePassage, EnvironmentFailed> {
+        // この保存先が持つ期限は、失効した記録の元の期限だけに見立てる。過ぎた後は refresh を持たない。
+        store
+            .request(|backend, reply| {
+                for row in backend.rows.values_mut().filter(|row| !row.present) {
+                    row.refresh = None;
+                }
+                deliver(&reply, ());
+            })
+            .await
+            .map_err(failed)?;
         Ok(TimePassage::Passed)
     }
 }
