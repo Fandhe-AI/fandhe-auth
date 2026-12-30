@@ -206,7 +206,7 @@ jobs:
   # rust-toolchain.toml の有無は未定（決める TASK は spec に無い）。キャッシュは下記。
   # キャッシュ（#55。.claude/rules/github-actions.md の「キャッシュ方針」）: actions/cache の restore と save を分け、
   # 保存は main への push だけにする（PR は復元だけ）。キーは ジョブ名・版セグメント・OS・rustc -vV のハッシュ・ルートの Cargo.lock のハッシュ。
-  # 版セグメント（版はジョブごと。build-test は v3、ほかは v1）を上げる条件: ルートの Cargo.toml の [profile]・RUSTFLAGS や CARGO_PROFILE_* の env・.cargo/config.toml・rust-toolchain.toml の
+  # 版セグメント（版はジョブごと。build-test は v4、ほかは v1）を上げる条件: ルートの Cargo.toml の [profile]・RUSTFLAGS や CARGO_PROFILE_* の env・.cargo/config.toml・rust-toolchain.toml の
   # 追加と変更、各ジョブが流す cargo のコマンドとフラグの変更。上げるときは restore-keys の版も同時に上げる。
   # 部分復元のあとの保存で古い成果物が混ざって 1 件が見積もりを大きく超えたときも版を上げる。target/tmp（試験の一時ファイル・記録）は保存の前に消して保存しない。
   # build-test は、この repo の crate（workspace のメンバー）のビルド結果も保存の前に消し、依存だけを保存する（利用者の決定。2026-12-28 の一括の答え「推奨で」）。
@@ -248,17 +248,30 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-build-test-v3-${{ runner.os }}-${{ steps.rustc.outputs.hash }}-${{ hashFiles('Cargo.lock') }}
+          key: cargo-build-test-v4-${{ runner.os }}-${{ steps.rustc.outputs.hash }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            cargo-build-test-v3-${{ runner.os }}-${{ steps.rustc.outputs.hash }}-
+            cargo-build-test-v4-${{ runner.os }}-${{ steps.rustc.outputs.hash }}-
 
+      # ビルドを軽くする（debuginfo は行番号だけ・incremental なし。D-2026-12-30-4）。値は check-ci-complete.sh が固定する。
       - name: make build
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+          CARGO_PROFILE_TEST_DEBUG: line-tables-only
+          CARGO_INCREMENTAL: "0"
         run: make build
 
       - name: make test
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+          CARGO_PROFILE_TEST_DEBUG: line-tables-only
+          CARGO_INCREMENTAL: "0"
         run: make test
 
       - name: make scan-report
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+          CARGO_PROFILE_TEST_DEBUG: line-tables-only
+          CARGO_INCREMENTAL: "0"
         run: make scan-report
 
       - name: Remove target/tmp before cache save
