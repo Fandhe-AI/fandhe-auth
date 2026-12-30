@@ -29,7 +29,8 @@
 //! 数 + 1 まで）、開始が返す refresh がありうる番号で、渡した世代や記録と食い違わないこと、失効した記録が戻らず値も
 //! 変わらないこと、世代が下がらないこと、記録の組が効きうる書き込みの組であることだけを見る。`Err` の
 //! 後に世代を確かめずに遅れて書く形（任意の入口の 5 件が別に見る）と、呼び出しの途中で契約に反する状態を作り後の確かめより前に戻す形は
-//! 見ない。組込み先がコードで確かめる（#8240）。29 件はログアウトを重ねない。重ねずに失効した記録とも比べるので、
+//! 見ない。組込み先がコードで確かめる。保存の分は下の「遅れた確定の入口」（#8240）が見る。ログアウト・
+//! 開始・解放の遅れた確定は #8262。29 件はログアウトを重ねない。重ねずに失効した記録とも比べるので、
 //! 失効が値を消すかどうかは毎回同じであることと、`Err` を返した口を続けて使えることを前提にする。
 //!
 //! 同期の lock を保ったまま譲り、別の呼び出しが poll の中でその lock を待つ口は、試験が止まる（始めた
@@ -136,7 +137,7 @@ impl Entry {
 ///
 /// ```compile_fail
 /// use fandhe_auth_db_tests::suite::SessionTokenStoreReport;
-/// let r = SessionTokenStoreReport { entry: todo!(), implementation: "a", outcomes: Vec::new(), declared: Vec::new(), not_run: &[], unpaused: Vec::new() };
+/// let r = SessionTokenStoreReport { entry: todo!(), implementation: "a", outcomes: Vec::new(), declared: Vec::new(), not_run: &[], unpaused: Vec::new(), late_writes: (0, 0) };
 /// ```
 ///
 /// 型の参照だけなら通る（上の失敗が欄の非公開によることの対照）。
@@ -154,6 +155,8 @@ pub struct SessionTokenStoreReport {
     declared: Vec<(&'static str, UnconfirmedReason)>,
     not_run: &'static [&'static str],
     unpaused: Vec<Unpaused>,
+    /// 遅れた確定の入口だけが数える。（値を変えた数, 通した数）。
+    late_writes: (usize, usize),
 }
 
 impl SessionTokenStoreReport {
@@ -266,6 +269,14 @@ impl fmt::Display for SessionTokenStoreReport {
             write!(f, "{case}: {never} of {total}")?;
             writeln!(f, "{}", self.entry.unpaused_note())?;
         }
+        let (changed, total) = self.late_writes;
+        if total > 0 {
+            write!(
+                f,
+                "  late write observed (information only, not a verdict): "
+            )?;
+            writeln!(f, "{changed} of {total}")?;
+        }
         for name in self.not_run {
             writeln!(f, "  not run by this entry: {name}")?;
         }
@@ -290,6 +301,7 @@ fn collect<E: SessionTokenStoreEnvironment>(
         declared: declared.to_vec(),
         not_run,
         unpaused: cx.unpaused.take(),
+        late_writes: cx.late_writes.take(),
     }
 }
 
@@ -309,6 +321,7 @@ pub(crate) fn empty_report() -> SessionTokenStoreReport {
         declared: Vec::new(),
         not_run: &[],
         unpaused: Vec::new(),
+        late_writes: (0, 0),
     }
 }
 
@@ -571,7 +584,8 @@ pub fn session_late_commit_store_report<E: SessionLateCommitEnvironment>(
 /// 合格しても、次は確かめていない。失敗した保存が世代だけを余分に進める形、呼び出しの途中で契約に
 /// 反する状態を作り後の確かめより前に戻す形（どちらも見ないと決めた）。ログアウトの遅れた確定、
 /// 環境の口が実際には送らずに [`LateCommit::Sent`](crate::contract::session_token_store::LateCommit)
-/// を返す形。合格は確定の根拠にしない（ACPT-7）。
+/// を返す形。最後の形は、報告の `late write observed` が `0 of 1` かで疑う（後から何も書かない
+/// 保存先も 0 になる）。開始と解放の遅れた確定も見ない（#8262）。合格は確定の根拠にしない（ACPT-7）。
 ///
 /// # Panics
 ///

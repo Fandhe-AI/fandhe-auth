@@ -15,17 +15,17 @@
 
 ## ケース（5 件）
 
-どのケースも、印を置いてから保存を失敗させ、間の操作を流した後に止めた書き込みを通す。
+どのケースも、印を置いてから保存を失敗させ、印が残ることを見て、間の操作を流した後に止めた書き込みを通す。通す前後で別の key の記録が世代まで変わらないことも見る。
 
 | ケース | 間の操作 | 合格の条件 | そのケースだけで落ちる模擬 |
 |---|---|---|---|
-| `late store alone` | なし | 失敗の前の組か、保存しようとした組のどちらか | HalfWritten |
+| `late store alone` | なし | 失敗の前の組なら印が残る。保存しようとした組なら世代が進み（数は見ない）、その組の refresh で印を置ける | HalfWritten、CommitOnlyUnmarks、CommitOnlyAdvances、CommitKeepsGeneration、CommitKeepsMark |
 | `late store after retry` | 同じ組の呼び直し（成立）と次の印 | 値と印が変わらない | WritesSameValueAgain |
 | `late store after newer store` | 別の口の後の保存と次の印 | 同上 | OverwritesLaterStore |
-| `late store after revoke` | 失効 | 有効に戻らず、値は失効の直後のままか「なし」 | RevivesRevoked、WritesIntoRevoked |
+| `late store after revoke` | 失効 | 有効に戻らず、値は失効の直後のままか「なし」。失敗の時点の世代と今の世代で、開始は `Missing`、保存は成立しない | RevivesRevoked、WritesIntoRevoked、RevokedBeginWorksAgain、RevokedStoreWorksAgain |
 | `late store after login` | 再ログインと次の印 | 値と印が変わらない | OverwritesLogin |
 
-世代を確かめない形（Unchecked）は後ろの 4 件で、条件に合わない書き込みが印だけを解く形（RefusedClearsMark）は呼び直し・後の保存・再ログインの 3 件で落ちる。壊した形はどれも 29 件を通る。通る対照は、世代を確かめて遅れて確定する、後から何も書かない、同じ値は書かないの 3 形と、下の「見ない」の 2 形。模擬〔モック〕は `contract/session_token_store/mocks/late.rs`。
+世代を確かめない形（Unchecked）は後ろの 4 件で、条件に合わない書き込みが印だけを解く形（RefusedClearsMark）は呼び直し・後の保存・再ログインの 3 件で落ちる。失敗の時点で印が消える形（FailureClearsMark）と、別の key に触る形（TouchesOtherKey）は 5 件とも落ちる。壊した形はどれも 29 件を通る。通る対照は、世代を確かめて遅れて確定する、後から何も書かない、同じ値は書かないの 3 形と、下の「見ない」の 2 形。模擬〔モック〕は `contract/session_token_store/mocks/late.rs`。
 
 ## 合格にしない組（「確かめられない」）
 
@@ -34,7 +34,12 @@
 - 何も仕掛けていない `commit_held` が「送った」と返す、または仕掛けた後の保存が `Err` にならない（`FailureNotInduced`。模擬 AlwaysSent、NeverArmed）
 - 通す前に記録がもう変わっている、または `commit_held` が「無い」と返す（`LateCommitNotHeld`。模擬 CommitsBeforeFailing、NothingKept）
 
-限界: 仕掛けた後にだけ「送った」と返し、実際には送らない環境は、後から何も書かない保存先と区別できず合格する。試験用に条件の違う文を送る環境も見つけられない。どちらも環境のコードで確かめる。
+限界: 仕掛けた後にだけ「送った」と返し、実際には送らない環境（模擬 SentWithoutSending）は、後から何も書かない保存先と区別できず合格する。試験用に条件の違う文を送る環境も見つけられない。どちらも環境のコードで確かめる。
+
+## 環境の口を疑う手掛かり
+
+- 報告の `late write observed (information only, not a verdict): N of 1` は、`late store alone` で止めた書き込みが値を変えた数である。合否に使わない。`0 of 1` なら、後から何も書かない保存先か、送っていない環境かを疑う。
+- 世代の条件を外した試験用の口（本番の型ではない）で 1 度流し、後ろの件（`after retry`・`after newer store`・`after login`。有効の条件も外せば `after revoke`）が落ちることを確かめる。落ちなければ、止めた書き込みは保存先に届いていない。
 
 ## 見ないと決めた形
 
@@ -46,7 +51,7 @@
 ## 代償と残り
 
 - 任意の入口なので、流さない組込み先の不足は見つからない。コードで確かめる項目は `t325-store-usage.md` の 11 章。
-- ログアウトの遅れた確定は実装していない（利用者に伺う）。
+- ログアウトの遅れた確定は実装していない（利用者に伺う）。開始と解放の遅れた確定も見ない。どれも #8262 で追う。
 - 報告の型の表示の切り替えは、契約の名前の文字列の比較から、作る時に渡す入口の種類に改めた。「never paused」のログアウト向けの注は、29 件の報告に出さない（#8268 の指摘）。
 - 実際の保存先（DB）では流していない。#8262 の判断（ログアウトの呼び直し、宣言）は先取りしていない。
 

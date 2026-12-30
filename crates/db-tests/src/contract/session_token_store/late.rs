@@ -10,7 +10,9 @@
 
 use std::future::Future;
 
-use fandhe_auth_client::refresh_coalesce::session_refresh::{SessionTokenStore, StoreRenewed};
+use fandhe_auth_client::refresh_coalesce::session_refresh::{
+    SessionTokenStore, StoreRenewed, StoredRefresh,
+};
 
 use super::harness::{Case, Cx, OTHER, Outcome, Port, SLOW, Seen, Stop, ensure};
 use super::{EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment, UnconfirmedReason};
@@ -43,7 +45,9 @@ pub enum LateCommit {
 /// - 止めるのは、本番と同じ保存の文（同じ条件）である。試験用に作った別の文を送ると、何も確かめない。
 /// - [`commit_held`](Self::commit_held) は、止めた書き込みを実際に送り、保存先の処理が終わってから
 ///   [`LateCommit::Sent`] を返す。送らずに `Sent` を返すと、ケースは合格して何も確かめない。
-///   本体はこの嘘を見つけられない。
+///   本体はこの嘘を合否で見つけられない。報告の `late write observed` の行は、`late store alone` で
+///   止めた書き込みが値を変えた数で、`0 of 1` なら、後から何も書かない保存先か、書き込みを送って
+///   いない環境かを疑う。
 /// - 知らない [`LateOperation`] は何も仕掛けない。
 pub trait SessionLateCommitEnvironment: SessionTokenStoreEnvironment {
     /// `store` の口の、次の `operation` 1 回を「書き込みを止めて `Err`」にする。
@@ -69,6 +73,11 @@ const NEWER: u64 = 11;
 const SLOT: KeySlot = KeySlot::First;
 
 const ALONE: &str = "a late commit left a record that is neither the old nor the new pair";
+const MARK_LOST: &str = "a late commit that wrote nothing cleared the send mark";
+const SAME_GENERATION: &str = "a late commit wrote the new pair without advancing the generation";
+const MARK_KEPT: &str = "a late commit wrote the new pair and left no usable record to send from";
+const FAILED_CLEARED_MARK: &str = "a failed store cleared the send mark";
+const OTHER_KEY: &str = "a late commit changed another key";
 const RETRIED: &str = "a late commit changed the record or the mark after the retried save";
 const OVERWROTE: &str = "a late commit changed the record or the mark after a later save";
 const REVIVED: &str = "a late commit changed a revoked record";
@@ -104,17 +113,20 @@ fn hold_failed_save<E: SessionLateCommitEnvironment>(port: &Port<'_, E>) -> Resu
     if !same_record(port.snapshot(SLOT)?, before) {
         return Err(NOT_HELD);
     }
+    port.unresolved(SLOT, port.generation(SLOT)?, FAILED_CLEARED_MARK)?;
     Ok(before)
 }
 
-/// 止めた書き込みを通し、読み戻す。世代が下がっていれば不合格。
+/// 止めた書き込みを通し、読み戻す。世代が下がるか、別の key の記録が変われば不合格。
 fn committed<E: SessionLateCommitEnvironment>(port: &Port<'_, E>) -> Result<Seen, Stop> {
     let base = port.generation(SLOT)?;
+    let other = port.snapshot(KeySlot::Second)?;
     if commit(port)? != LateCommit::Sent {
         return Err(NOT_HELD);
     }
     let after = port.snapshot(SLOT)?;
     port.since(after.generation, base)?;
+    ensure(port.snapshot(KeySlot::Second)? == other, OTHER_KEY)?;
     Ok(after)
 }
 
@@ -139,17 +151,28 @@ fn keeps_newer<E: SessionLateCommitEnvironment>(
     port.unresolved(SLOT, port.generation(SLOT)?, reason)
 }
 
-/// 間に何も無い。通っても通らなくてもよいが、中途の記録にしない。
+/// 間に何も無い。書いても書かなくてもよいが、中途の記録にしない。書かなければ印が残り、書けば
+/// 世代が進んで印が解ける（進む数は見ない）。
 fn alone<E: SessionLateCommitEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let port = records.open()?;
     let before = hold_failed_save(&port)?;
     let after = committed(&port)?;
-    let written = Seen::valid(after.generation, FAILED);
+    let unchanged = same_record(after, before);
+    let (changed, total) = cx.late_writes.get();
+    cx.late_writes
+        .set((changed + usize::from(!unchanged), total + 1));
+    let current = port.generation(SLOT)?;
+    if unchanged {
+        return port.unresolved(SLOT, current, MARK_LOST);
+    }
     ensure(
-        same_record(after, before) || same_record(after, written),
+        same_record(after, Seen::valid(after.generation, FAILED)),
         ALONE,
-    )
+    )?;
+    ensure(after.generation > before.generation, SAME_GENERATION)?;
+    let (refresh, _) = port.current(SLOT, current, MARK_KEPT)?;
+    ensure(refresh == Some(FAILED), MARK_KEPT)
 }
 
 /// 同じ引数の呼び直しが成立した後。2 回目の書き込みにならない。
@@ -177,7 +200,7 @@ fn after_revoke<E: SessionLateCommitEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let port = records.open()?;
     let other = records.open()?;
-    hold_failed_save(&port)?;
+    let before = hold_failed_save(&port)?;
     other.revoke(SLOT)?;
     let revoked = other.snapshot(SLOT)?;
     let after = committed(&port)?;
@@ -187,7 +210,17 @@ fn after_revoke<E: SessionLateCommitEnvironment>(cx: &Cx<'_, E>) -> Outcome {
             && kept(after.refresh, revoked.refresh)
             && kept(after.access, revoked.access),
         REVIVED,
-    )
+    )?;
+    // 読み戻しに出ない形で戻っていないか。失敗の時点の世代と、今の世代で見る。
+    for generation in [before.generation, port.generation(SLOT)?] {
+        let start = port.begin(SLOT, generation)?;
+        ensure(matches!(start, StoredRefresh::Missing), REVIVED)?;
+        ensure(
+            port.save(SLOT, generation, NEWER)? != StoreRenewed::Stored,
+            REVIVED,
+        )?;
+    }
+    Ok(())
 }
 
 /// 再ログインの後。

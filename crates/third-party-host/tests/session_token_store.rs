@@ -546,6 +546,14 @@ fn rejected(report: &SessionTokenStoreReport) -> bool {
 fn a_third_party_store_passes_without_declarations() {
     let report = report("third-party", Flaw::None);
     report.assert_clean();
+    // ログアウト向けの注は、29 件の報告に出さない。
+    let text = report.to_string();
+    let never: Vec<_> = text
+        .lines()
+        .filter(|l| l.contains("never paused"))
+        .collect();
+    assert!(!never.is_empty(), "{text}");
+    assert!(never.iter().all(|l| !l.contains("logout cases")), "{text}");
     assert_ne!(report.executed(), 0);
     assert_eq!(report.unconfirmed(), 0);
 }
@@ -614,6 +622,8 @@ fn a_third_party_store_passes_the_logout_cases() {
         .collect();
     assert_eq!(never.len(), 5, "{text}");
     assert!(never.iter().all(|l| l.contains(": 0 of ")), "{text}");
+    let note = "(logout cases count runs ended during the first read-back)";
+    assert!(never.iter().all(|l| l.ends_with(note)), "{text}");
 }
 
 /// 取り出しと失効が 2 つの依頼に割れるログアウトは、ログアウトの重ねるケースで落ちる。
@@ -640,6 +650,8 @@ fn a_third_party_store_passes_the_late_commit_cases() {
     let report = late_report("third-party", Flaw::None);
     report.assert_clean();
     assert_eq!((report.executed(), report.unconfirmed()), (5, 0));
+    let line = "late write observed (information only, not a verdict): 1 of 1";
+    assert!(report.to_string().contains(line), "{report}");
 }
 
 /// 遅れて届く書き込みだけが世代を見ない実装は、任意の入口で落ちる。欠陥は止めた書き込みにだけ
