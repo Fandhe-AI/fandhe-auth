@@ -64,6 +64,8 @@ cd "${ROOT_DIR}"
 # third-party-host も試験専用（TASK-718 (2/10)・#5232）。通常の依存は core・secret（secret は TASK-718 3/10 で宣言）、db-tests は試験（dev）だけ（D-2026-12-24-9 の (3)(a)）。
 # third-party-host -> client も dev の辺だけ（緩める向き。組込み先の側から保存の口の契約ケースを流すため。TASK-325・#8152。D-2026-12-28-1 の (3)(i)）。
 # 辺の種別は同決定に無く、dev に限るのは Claude の案。normal・build に現れたら拒否する。
+# 2026-12-30 の追記（#8202）: third-party-host -> plugin-oidc は dev の辺だけ（緩める向き）。
+# 利用者の決定 D-2026-12-30-3 の (3)(b)（2026-12-30）。本番のビルドに現れたら検査で落とす。
 allowed_deps() {
   case "$1" in
     fandhe-auth-secret) echo "" ;;
@@ -93,7 +95,7 @@ dev_only_deps() {
     fandhe-auth-adapter-pg) echo "fandhe-auth-db-tests fandhe-auth-it-harness fandhe-auth-secret fandhe-auth-minimal-host" ;;
     fandhe-auth-e2e-harness) echo "fandhe-auth-core" ;;
     fandhe-auth-minimal-host) echo "fandhe-auth-db-tests" ;;
-    fandhe-auth-third-party-host) echo "fandhe-auth-db-tests fandhe-auth-client" ;;
+    fandhe-auth-third-party-host) echo "fandhe-auth-db-tests fandhe-auth-client fandhe-auth-plugin-oidc" ;;
     *) echo "" ;;
   esac
 }

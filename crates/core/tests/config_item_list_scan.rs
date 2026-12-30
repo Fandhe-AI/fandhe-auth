@@ -589,12 +589,6 @@ const STRUCTS: &[(&str, &str, &[&str], Class)] = &[
         Class::Listed(&["M7"]),
     ),
     (
-        "plugin-oidc",
-        "JwksUriLimits",
-        &["max_len"],
-        Class::Listed(&["M7"]),
-    ),
-    (
         "core",
         "InviteValueFormat",
         &["min_len", "max_len"],

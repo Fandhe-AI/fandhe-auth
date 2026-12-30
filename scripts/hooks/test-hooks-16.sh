@@ -1413,6 +1413,49 @@ cc_bt ct_10 "an env value deeper line is cannot-inspect" 2 "unsupported step env
           BASE_REF: a
             more
         run: echo e"
+# ---- build-test の step の env: debuginfo と incremental の 3 つは、名前と値の組を build-test に限って認める（D-2026-12-30-4 の (3)(a)） ----
+cc_bl_dev='          CARGO_PROFILE_DEV_DEBUG: line-tables-only'
+cc_bl_test='          CARGO_PROFILE_TEST_DEBUG: line-tables-only'
+cc_bl_inc='          CARGO_INCREMENTAL: "0"'
+cc_bl() { # <ID> <ケース名> <期待> <断片> <build-test の step の env の本文（10 空白のインデントの行）>
+  cc_bt "$1" "$2" "$3" "$4" "      - name: e
+        env:
+$5
+        run: echo e"
+}
+cc_bl bl_ok "the three build-lightening env entries in build-test pass" 0 "all covered" "${cc_bl_dev}
+${cc_bl_test}
+${cc_bl_inc}"
+# 別のジョブでは、正しい値でも認めない。
+cc_ev bl_j1 "CARGO_PROFILE_DEV_DEBUG outside build-test is cannot-inspect" 2 "not in the accepted list" "${cc_bl_dev}"
+cc_ev bl_j2 "CARGO_PROFILE_TEST_DEBUG outside build-test is cannot-inspect" 2 "not in the accepted list" "${cc_bl_test}"
+cc_ev bl_j3 "CARGO_INCREMENTAL outside build-test is cannot-inspect" 2 "not in the accepted list" "${cc_bl_inc}"
+# 名前が build-test で始まる別のジョブ（ジョブ名の前方一致に弱めた検査を落とす）。
+CC_JOBS="${cc_jobs_default}
+  build-test-2:
+    runs-on: ubuntu-latest
+    steps:
+      - name: e
+        env:
+${cc_bl_inc}
+        run: echo e" cc_make bl_j4 "${cc_ids_ok} build-test-2"
+cc_expect "CARGO_INCREMENTAL in a job whose name starts with build-test is cannot-inspect" 2 bl_j4 "not in the accepted list"
+# 似た別の名前。
+cc_bl bl_n1 "the release profile debug env is cannot-inspect" 2 "not in the accepted list" '          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only'
+cc_bl bl_n2 "a longer env name than the accepted one is cannot-inspect" 2 "not in the accepted list" '          CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: "0"'
+cc_bl bl_n3 "another test profile env is cannot-inspect" 2 "not in the accepted list" '          CARGO_PROFILE_TEST_OPT_LEVEL: "1"'
+cc_bl bl_n4 "CARGO_BUILD_INCREMENTAL is cannot-inspect" 2 "not in the accepted list" '          CARGO_BUILD_INCREMENTAL: "0"'
+cc_bl bl_n5 "RUSTFLAGS in build-test is cannot-inspect" 2 "not in the accepted list" '          RUSTFLAGS: -Awarnings'
+# 別の値・別の書き方。
+cc_bl bl_v1 "another DEV_DEBUG value is cannot-inspect" 2 "step env value" '          CARGO_PROFILE_DEV_DEBUG: full'
+cc_bl bl_v2 "another TEST_DEBUG value is cannot-inspect" 2 "step env value" '          CARGO_PROFILE_TEST_DEBUG: "0"'
+cc_bl bl_v3 "CARGO_INCREMENTAL enabled is cannot-inspect" 2 "step env value" '          CARGO_INCREMENTAL: "1"'
+cc_bl bl_v4 "an unquoted CARGO_INCREMENTAL is cannot-inspect" 2 "step env value" '          CARGO_INCREMENTAL: 0'
+cc_bl bl_v5 "an expression value is cannot-inspect" 2 "step env value" '          CARGO_PROFILE_DEV_DEBUG: ${{ github.head_ref }}'
+cc_bl bl_v6 "an empty value is cannot-inspect" 2 "step env value" '          CARGO_PROFILE_DEV_DEBUG:'
+cc_bl bl_v7 "a value with extra text is cannot-inspect" 2 "step env value" '          CARGO_PROFILE_DEV_DEBUG: line-tables-only x'
+cc_bl bl_d1 "a duplicated build-lightening env is cannot-inspect" 2 "duplicate step env name" "${cc_bl_inc}
+${cc_bl_inc}"
 cc_bt sg_13 "the save step with a path block with a caret line is cannot-inspect" 2 "unsupported step with" "$(printf '%s\n' "${cc_save}" | sed 's|^            target/$|            ta^rget/|')"
 cc_bt if_x1 "an accepted pair used twice in one job is cannot-inspect" 2 "not in the accepted list" "${cc_save}
 ${cc_save}"
