@@ -78,10 +78,11 @@
 
 ## 5. 版（2026-12-30。`task-717-version-bump.md`）
 
-意図した破壊的変更で、版を 0.0.22 から 0.0.23 へ上げた。版を上げる前（base と同じ 0.0.22）の
+版は上げない（0.0.22 のまま）。CI の差分検査の対象の 4 crate に破壊的変更が無く、`plugin-oidc` だけの破壊的変更では
+版を上げない決まりのため（`AGENTS.md` の 2026-12-25 の追記の条件 2・`D-2026-12-25-5` の (3)(c)）。
 `cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor` の結果は次のとおり。base
-`0680a5fda194796bb5d5ddf93e30a6f7924a1246`・head `df3cf99c45ba20c1d4a1d46bcbc2a5b1099fce16`。この後のコミットは版の数字・
-記録・コメントだけを変える。
+`0680a5fda194796bb5d5ddf93e30a6f7924a1246`・head `df3cf99c45ba20c1d4a1d46bcbc2a5b1099fce16`。この後のコミットは
+記録とコメントだけを変える（一度上げた版は、レビューの指摘で戻した）。
 
 - `plugin-oidc`: 10 件。どれも意図した変更で、`CHANGELOG.md` に移行を書いた
   - `inherent_method_missing` 6 件: `ConnectionAlg`・`ConnectionIssuer`・`ConnectionClientId`・`ConnectionKeySource`・
@@ -92,5 +93,6 @@
 - `SignatureInput` の `new` の引数の減（3 → 2）も意図した破壊的変更だが、差分検査には出なかった。`CHANGELOG.md` に
   移行を書いた
 
-版を上げると CI の差分検査がこの変更を止めなくなる。この PR の 1 本に限って受け入れることは、利用者の決定
-`D-2026-12-30-2` の (3)(e)（緩める向き。一括の答え）。
+`plugin-oidc` は CI の差分検査の対象ではないので、この変更の意図しない破壊は CI では止まらない。上の結果は手元で流した。
+版上げを受け入れる利用者の決定 `D-2026-12-30-2` の (3)(e) は、版を上げる必要があるという誤った前提で伺ったもので、
+使っていない。
