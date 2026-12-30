@@ -436,7 +436,7 @@ pub trait SessionStore: Send + Sync {
     /// - 戻り値: 未失効で `now_ms < expires_at` かつ `now_ms < last_active_at + idle_timeout`（行の値。`SESS-19`）の
     ///   行に一致したときだけ `Some`。未知の値・失効済み・期限切れ（どちらの期限もちょうどを含む）は区別せず `None`
     ///   （THRT-25・SESS-21・AUDB-21）。本人を引けない行も `None`（fail-closed。本人の扱いは仮置き）。
-    ///   和を表せないときは `None` か保存先の誤りで、`Some` にしない（PostgreSQL の参照実装は `bigint` の桁あふれを誤りで返す）。
+    ///   和を表せないときは `None` か保存先の誤りで、`Some` にしない（PostgreSQL の参照実装は、`bigint` で表せない行を `None` にする）。
     ///   今の設定は参照しない（`SESS-24`）。
     /// - 時刻: 引数の `now_ms` だけで判定し、DB・プロセスの時計を読まない（AUDB-16）。
     /// - 1 回: セッションと本人は 1 つの操作（1 文）で引き、行を読んでから本人を読む 2 往復に割らない（AUDB-2・AUDB-59）。

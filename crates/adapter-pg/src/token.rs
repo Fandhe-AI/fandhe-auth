@@ -91,7 +91,8 @@ const CONSUME: &str = "WITH l AS (SELECT l.lineage_id FROM refresh_lineages l \
     LEFT JOIN auth_sessions s ON s.row_id = o.session_row_id \
     WHERE o.lineage_id = l.lineage_id AND (o.agent_registration_id IS NOT NULL \
     OR (s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms \
-    AND $2 < s.last_active_at_ms + s.idle_timeout_ms AND s.scope = 'standard'))) FOR NO KEY UPDATE OF l) \
+    AND CASE WHEN s.last_active_at_ms <= 9223372036854775807 - s.idle_timeout_ms \
+    THEN $2 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END AND s.scope = 'standard'))) FOR NO KEY UPDATE OF l) \
     UPDATE refresh_tokens t SET consumed_at_ms = $2 FROM l \
     WHERE t.refresh_sha256 = $1 AND t.lineage_id = l.lineage_id \
     AND t.consumed_at_ms IS NULL AND $2 < t.expires_at_ms \
@@ -99,11 +100,13 @@ const CONSUME: &str = "WITH l AS (SELECT l.lineage_id FROM refresh_lineages l \
     WHERE o.lineage_id = t.lineage_id AND o.session_row_id IS NOT NULL)";
 
 /// 持ち主のセッションの最後の操作の時刻を、回転と同じトランザクションで進める（SESS-19・SESS-20。間引かない）。
+/// 期限の和を `bigint` で表せない行は、誤りにせず不成立にする（`CASE` で和を取る前に見る）。
 /// 後ろへ戻さず、書くのは `last_active_at_ms` だけ（SESS-18）。有効の条件を書き込みにも持ち、0 行なら回転を成立させない（AUDB-2）。
 const TOUCH_OWNER: &str = "UPDATE auth_sessions s SET last_active_at_ms = GREATEST(s.last_active_at_ms, $2) \
     FROM refresh_lineage_owners o WHERE o.lineage_id = $1 AND s.row_id = o.session_row_id \
     AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms \
-    AND $2 < s.last_active_at_ms + s.idle_timeout_ms";
+    AND CASE WHEN s.last_active_at_ms <= 9223372036854775807 - s.idle_timeout_ms \
+    THEN $2 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END";
 
 /// 0 行だったときの分類専用の読み取り。何も書かない。
 /// 発行先でないクライアントには行が無いのと同じに読ませる（OPRV-53）。再利用の失効に入れない（AUDB-18・D-2026-12-29-2 の (3)(d)）。
@@ -603,7 +606,7 @@ async fn revoke_by_presented(
     }
 }
 
-/// 持ち主のセッションを共有ロックだけする（結果を判定に使わない）。
+/// 持ち主のセッションを排他（`FOR NO KEY UPDATE`）でロックするだけで、結果は判定に使わない。
 async fn lock_owner_session(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     presented: &[u8],

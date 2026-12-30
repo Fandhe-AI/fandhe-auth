@@ -122,19 +122,23 @@ const INSERT_SESSION: &str = "WITH s AS (\
 /// 有効と間引きの判定を含む 1 文。`last_active_at_ms` だけを書く（`SESS-19`・`SESS-20`・`AUDB-21`・`SESS-18`）。
 /// 返すのは（書いた, 有効）の組。間隔の内なら行をロックも書き換えもしない（`thin`）。
 /// `cur` が先にロックするのは、更新 0 行の後に読み直す形だと、失効の commit を待った後に成功を返すため。
-/// 和の桁あふれは DB の誤りになり、成功にしない。
+/// 和を `bigint` で表せない行は、誤りにせず不成立にする（`CASE` で和を取る前に見る）。
 const TOUCH: &str = "WITH thin AS MATERIALIZED (\
     SELECT 1 FROM auth_sessions \
     WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms \
-    AND $2 < last_active_at_ms + idle_timeout_ms AND $2 < last_active_at_ms + $3), \
+    AND CASE WHEN last_active_at_ms <= 9223372036854775807 - idle_timeout_ms \
+    THEN $2 < last_active_at_ms + idle_timeout_ms ELSE false END AND CASE WHEN last_active_at_ms <= 9223372036854775807 - $3 \
+    THEN $2 < last_active_at_ms + $3 ELSE false END), \
     cur AS MATERIALIZED (\
     SELECT row_id, last_active_at_ms FROM auth_sessions \
     WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms \
-    AND $2 < last_active_at_ms + idle_timeout_ms \
+    AND CASE WHEN last_active_at_ms <= 9223372036854775807 - idle_timeout_ms \
+    THEN $2 < last_active_at_ms + idle_timeout_ms ELSE false END \
     AND NOT EXISTS (SELECT 1 FROM thin) FOR NO KEY UPDATE), \
     upd AS (\
     UPDATE auth_sessions s SET last_active_at_ms = $2 FROM cur \
-    WHERE s.row_id = cur.row_id AND $2 >= cur.last_active_at_ms + $3 RETURNING 1) \
+    WHERE s.row_id = cur.row_id AND CASE WHEN cur.last_active_at_ms <= 9223372036854775807 - $3 \
+    THEN $2 >= cur.last_active_at_ms + $3 ELSE false END RETURNING 1) \
     SELECT EXISTS (SELECT 1 FROM upd), \
     EXISTS (SELECT 1 FROM thin) OR EXISTS (SELECT 1 FROM cur)";
 
@@ -170,11 +174,12 @@ const READ_AUTH: &str = "SELECT auth_time_ms, scope FROM auth_sessions \
 
 /// 提示された値の 1 文の引き当て（読み取り専用。延長しない。時刻は引数だけ。AUDB-16・AUDB-59）。
 /// `$1` は [`presented_session_id`] の `SessionId` の SHA-256。
-/// 無操作の期限は行の値で判定する（`SESS-19`・`SESS-24`）。和の桁あふれは DB の誤りになり、認証しない。
+/// 無操作の期限は行の値で判定する（`SESS-19`・`SESS-24`）。和を `bigint` で表せない行は認証しない。
 const AUTHENTICATE: &str = "SELECT p.principal_id FROM auth_sessions s \
     JOIN session_principals p ON p.session_row_id = s.row_id \
     WHERE s.session_id_sha256 = $1 AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms \
-    AND $2 < s.last_active_at_ms + s.idle_timeout_ms";
+    AND CASE WHEN s.last_active_at_ms <= 9223372036854775807 - s.idle_timeout_ms \
+    THEN $2 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END";
 
 /// スコープは 1 度だけ書く（`scope IS NULL` の条件付き更新）。上書きしない（LIFE-29）。
 const ASSIGN_SCOPE: &str = "WITH upd AS (\

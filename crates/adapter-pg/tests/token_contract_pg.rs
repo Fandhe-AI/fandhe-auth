@@ -523,7 +523,7 @@ async fn rotation_contract_cases_pass() {
     .await;
     assert_eq!(
         (report.executed(), report.failed()),
-        (10, 0),
+        (12, 0),
         "{:?}",
         report.outcomes()
     );
