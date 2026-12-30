@@ -39,27 +39,129 @@ fn decode(value: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Basic 認証の値の復号（形が崩れていれば空に近い値になる）。
+/// base64 と base64url の字の値。ほかの字は [`NOT_A_DIGIT`]。
+const DIGITS: [u8; 256] = {
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/-_";
+    let mut table = [NOT_A_DIGIT; 256];
+    let mut i = 0;
+    while i < alphabet.len() {
+        // 末尾の 2 字は base64url で、値は `+`・`/` と同じ。
+        table[alphabet[i] as usize] = if i < 64 { i as u8 } else { i as u8 - 2 };
+        i += 1;
+    }
+    table
+};
+const NOT_A_DIGIT: u8 = u8::MAX;
+/// 符号化の照合をする並びの長さの下限。いちばん短い秘密の値（client secret の 16 バイト）の base64（22 字）と
+/// 16 進（32 字）が届く値。
+const BASE64_RUN: usize = 20;
+const HEX_RUN: usize = 32;
+/// 戻した中で残す、印字できる ASCII の並びの下限（照らすどの値よりも短い）。
+const PLAIN_RUN: usize = 8;
+
+/// Basic 認証の値の復号（字でないものは飛ばす。形が崩れていれば空に近い値になる）。
 fn unbase64(value: &str) -> String {
-    let mut out = Vec::new();
-    let (mut buffer, mut bits) = (0_u32, 0_u32);
-    for byte in value.bytes() {
-        let digit = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => continue,
-        };
-        buffer = (buffer << 6) | u32::from(digit);
+    let digits: Vec<u8> = value
+        .bytes()
+        .filter(|&b| DIGITS[usize::from(b)] != NOT_A_DIGIT)
+        .collect();
+    String::from_utf8_lossy(&base64_bytes(&digits)).into_owned()
+}
+
+/// base64 の字だけの並びの復号。全部の要求に当てるので、デバッグビルドでも速い形にする。
+fn base64_bytes(run: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(run.len() / 4 * 3 + 3);
+    let (quads, rest) = run.as_chunks::<4>();
+    for &[a, b, c, d] in quads {
+        let n = (DIGITS[a as usize] as u32) << 18
+            | (DIGITS[b as usize] as u32) << 12
+            | (DIGITS[c as usize] as u32) << 6
+            | DIGITS[d as usize] as u32;
+        out.extend_from_slice(&[(n >> 16) as u8, (n >> 8) as u8, n as u8]);
+    }
+    let (mut n, mut bits) = (0_u32, 0_u32);
+    for &byte in rest {
+        n = (n << 6) | u32::from(DIGITS[usize::from(byte)]);
         bits += 6;
         if bits >= 8 {
             bits -= 8;
-            out.push(u8::try_from((buffer >> bits) & 0xff).unwrap_or(b'?'));
+            out.push((n >> bits) as u8);
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
+}
+
+/// 16 進の字だけの並びの復号（端の 1 桁は捨てる）。
+fn hex_bytes(run: &[u8]) -> Vec<u8> {
+    let (pairs, _) = run.as_chunks::<2>();
+    pairs
+        .iter()
+        .map(|&[h, l]| {
+            let digit = |b: u8| {
+                if b <= b'9' {
+                    b - b'0'
+                } else {
+                    (b | 32) - b'a' + 10
+                }
+            };
+            digit(h) << 4 | digit(l)
+        })
+        .collect()
+}
+
+/// `bytes` の印字できる ASCII の並びを、改行で区切って `out` に足す。`%` があれば URL の復号も足す。
+fn push_printable(bytes: &[u8], out: &mut String) {
+    let mut start = 0;
+    let mut at = 0;
+    while at <= bytes.len() {
+        if at == bytes.len() || bytes[at] < b' ' || bytes[at] > b'~' {
+            if at - start >= PLAIN_RUN {
+                let found = String::from_utf8_lossy(&bytes[start..at]);
+                out.push('\n');
+                out.push_str(&found);
+                if found.contains('%') {
+                    out.push('\n');
+                    out.push_str(&decode(&found));
+                }
+            }
+            start = at + 1;
+        }
+        at += 1;
+    }
+}
+
+/// base64・base64url・16 進に見える並びを戻して `out` に足す。前に別の字が続いた並びのために、先頭を
+/// ずらした形も戻す。
+fn unwrap_into(text: &str, out: &mut String) {
+    let bytes = text.as_bytes();
+    let (mut start, mut hex_start) = (0, 0);
+    let mut at = 0;
+    while at <= bytes.len() {
+        // 末尾は、どちらの並びも閉じる。
+        let digit = if at == bytes.len() {
+            NOT_A_DIGIT
+        } else {
+            DIGITS[bytes[at] as usize]
+        };
+        if digit == NOT_A_DIGIT {
+            if at - start >= BASE64_RUN {
+                let mut skip = 0;
+                while skip < 4 {
+                    push_printable(&base64_bytes(&bytes[start + skip..at]), out);
+                    skip += 1;
+                }
+            }
+            start = at + 1;
+        }
+        if at == bytes.len() || !bytes[at].is_ascii_hexdigit() {
+            if at - hex_start >= HEX_RUN {
+                push_printable(&hex_bytes(&bytes[hex_start..at]), out);
+                push_printable(&hex_bytes(&bytes[hex_start + 1..at]), out);
+            }
+            hex_start = at + 1;
+        }
+        at += 1;
+    }
 }
 
 /// 公開の値（引数の名前に対する期待値など）を、比較の関数に渡す型にする。
@@ -77,9 +179,23 @@ pub(crate) fn same(a: &SecretString, b: &SecretString) -> bool {
     contains(a, b) && contains(b, a)
 }
 
-/// URL の復号（[`decode`]）をした値。
+/// URL の復号（[`decode`]）と、符号化を戻した文字列（[`unwrap_into`]）。どちらも無ければ空。
 fn decoded(value: &SecretString) -> SecretString {
-    SecretString::new(decode(value.expose()))
+    let raw = value.expose();
+    let url = decode(raw);
+    let mut out = String::new();
+    if url == raw {
+        unwrap_into(raw, &mut out);
+    } else {
+        out.push_str(&url);
+        if raw.contains('%') {
+            // base64 の `+` は空白にせず、`%XX` だけを戻した並びを見る。
+            unwrap_into(&decode(&raw.replace('+', "%2B")), &mut out);
+        } else {
+            unwrap_into(raw, &mut out);
+        }
+    }
+    SecretString::new(out)
 }
 
 /// Basic 認証の値なら、復号した値。
@@ -318,13 +434,14 @@ pub(super) fn token_request(flow: &PluginFlow, requests: &[OutboundRequest]) -> 
     Ok(())
 }
 
-/// `part` を照らす形。そのまま・URL の復号・Basic 認証の復号（同じになる復号は省く）。
+/// `part` を照らす形。そのまま・符号化を戻した文字列（[`decoded`]）・Basic 認証の復号。
+/// 2 重の符号化・分割・暗号化やハッシュにした形は見ない。
 fn forms(part: SecretString) -> Vec<SecretString> {
-    let url = decoded(&part);
+    let hidden = decoded(&part);
     let basic = basic_decoded(&part);
     let mut forms = vec![part];
-    if !same(&forms[0], &url) {
-        forms.push(url);
+    if !same(&hidden, &plain("")) {
+        forms.push(hidden);
     }
     forms.extend(basic);
     forms
@@ -415,7 +532,7 @@ pub(super) fn url_exits(
     others: &[PluginFlow],
     url: &SecretString,
 ) -> Result<(), String> {
-    let url = decoded(url);
+    let url = forms(url.clone());
     let secrets = [
         flow.secrets().client_secret(),
         flow.code(),
@@ -423,11 +540,11 @@ pub(super) fn url_exits(
     ];
     if others
         .iter()
-        .any(|o| marks(flow, o).iter().any(|m| contains(&url, m)))
+        .any(|o| marks(flow, o).iter().any(|m| holds(&url, m)))
     {
         return Err(CROSSED.into());
     }
-    if secrets.iter().any(|s| contains(&url, s)) {
+    if secrets.iter().any(|s| holds(&url, s)) {
         return Err(SHOWN.into());
     }
     Ok(())
@@ -637,8 +754,97 @@ pub(super) fn distinct<S: PluginUnderTest>(
 #[cfg(test)]
 mod tests {
     use super::{
-        OutboundMethod, OutboundRequest, decode, forms, holds, is_for, pairs, plain, request_forms,
+        OutboundMethod, OutboundRequest, PluginFlow, SecretString, decode, forms, holds, is_for,
+        pairs, plain, request_forms,
     };
+    use fandhe_auth_core::external_login::PluginId;
+
+    /// 16 進（`upper` は大文字）と、base64（`url` は base64url）。
+    fn hex(value: &str, upper: bool) -> String {
+        let lower: String = value.bytes().map(|b| format!("{b:02x}")).collect();
+        if upper {
+            lower.to_ascii_uppercase()
+        } else {
+            lower
+        }
+    }
+
+    fn base64(value: &str, url: bool) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in value.as_bytes().chunks(3) {
+            let mut block = [0; 3];
+            block[..chunk.len()].copy_from_slice(chunk);
+            let n = u32::from_be_bytes([0, block[0], block[1], block[2]]);
+            for i in 0..4 {
+                if i <= chunk.len() {
+                    out.push(char::from(TABLE[(n >> (18 - 6 * i)) as usize & 63]));
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        if url {
+            out.trim_end_matches('=')
+                .replace('+', "-")
+                .replace('/', "_")
+        } else {
+            out
+        }
+    }
+
+    fn percent(value: &str) -> String {
+        value.bytes().map(|b| format!("%{b:02X}")).collect()
+    }
+
+    // 流れの秘密の値は、base64・base64url・16 進のどれでも、前に別の字が続いていても、URL の符号化と
+    // 重ねても見つかる。別の接続の値では見つからない。
+    #[test]
+    fn an_encoded_value_of_a_flow_is_found() {
+        let id = PluginId::new("unit").expect("id");
+        let flow = PluginFlow::new(1, 1, &id).expect("flow");
+        let other = PluginFlow::new(2, 1, &id).expect("flow");
+        let pairs = [
+            (
+                flow.secrets().client_secret(),
+                other.secrets().client_secret(),
+            ),
+            (flow.code(), other.code()),
+            (flow.code_verifier(), other.code_verifier()),
+            (&flow.access_token, &other.access_token),
+        ];
+        for (value, absent) in pairs {
+            let raw = value.expose();
+            for encoded in [
+                base64(raw, false),
+                base64(raw, true),
+                base64(&percent(raw), true),
+                hex(raw, false),
+                hex(raw, true),
+            ] {
+                for prefix in ["", "a", "ab", "abc", "abcd", "https://x.invalid/"] {
+                    let part = format!("{prefix}{encoded}");
+                    for sent in [part.clone(), format!("q={}", percent(&part))] {
+                        let found = forms(SecretString::new(sent));
+                        assert!(holds(&found, value), "{prefix:?}");
+                        assert!(!holds(&found, absent), "{prefix:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    // 下限より短い並びは戻さない。
+    #[test]
+    fn a_short_run_is_not_unwrapped() {
+        for short in [base64("short-value", false), hex("short-value", false)] {
+            assert!(!holds(
+                &forms(SecretString::new(short)),
+                &plain("short-value")
+            ));
+        }
+    }
 
     // `=` の無い本文は名前の `String` にならず、値の無い引数は名前として数える。
     #[test]
