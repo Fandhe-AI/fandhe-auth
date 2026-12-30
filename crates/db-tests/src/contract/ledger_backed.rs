@@ -6,7 +6,8 @@
 //! - 欠番として済みにした番号の記録を添えた操作は `Err` になり、対象・復旧セッション・2 つの番号を変えない。
 //! - 欠番の記録と同時に出す 2 件は、成功が高々一方であることを 2 通りの順で見る。
 //! - 成功した操作の対象の passkey は失効し、記録を添えない削除は拒否される（拒否の扱いは契約の仮置き）。
-//! - 記録を添えた削除のケースは、`keep_session` なしと、本人の有効なセッションを渡す形の 2 通りで流す。
+//! - 記録を添えた削除のケースは、`keep_session` なし・本人の有効なセッション（`seeded` で置いた値）・保存先に
+//!   無い値の 3 通りで流す。
 //! - 台帳の適用の表（`ledger_application::cases`）と境界を分け、資格情報の操作を持つ型だけが流す。
 //! - 期待する適用済みの番号は、直前の番号から続く記録の所まで。欠番のある台帳では進まないことを期待する。
 //!   そのため、番号を 2 つ以上飛ばして採る台帳では、番号を進めない実装を見つけられない。
@@ -17,6 +18,7 @@
 //!
 //! 合格は AUDB-68・AUDB-70 の確定にならない（ACPT-7）。
 
+use super::invitation::issue::random_hex;
 use super::ledger_application::confirm::{confirm_tail, confirmed, expect_confirm};
 use super::ledger_application::mark::{appended, drain};
 use super::ledger_application::settle::{Attempt, Hidden, gaps_hiding, race, settle, settle_once};
@@ -148,6 +150,8 @@ async fn at_tail<S: Backed>(store: &S) -> Result<Option<LedgerSeq>, String> {
 struct Seeded {
     flow: RecoveryFlowFixture,
     passkeys: [CredentialId; 2],
+    /// 保存先に置いた通常のセッション。[`RecoveryFlowFixture::plan`] は呼ぶたびに違う値を作るので持っておく。
+    session: SessionId,
 }
 
 /// 本人・passkey 2 件・コードを入れた入れ物を作る。`sub` と直前の番号で ID を分ける。
@@ -167,11 +171,16 @@ async fn seeded<S: Backed>(
     let passkeys = [id(0)?, id(1)?];
     let mut plan = flow.plan().ok_or("plan")?;
     plan.credentials = passkeys.to_vec();
+    let session = plan.other_session.clone();
     store
         .seed_recovery_flow(plan)
         .await
         .map_err(|_| "seed failed".to_owned())?;
-    Ok(Seeded { flow, passkeys })
+    Ok(Seeded {
+        flow,
+        passkeys,
+        session,
+    })
 }
 
 /// 直前の番号 `base` から続く記録の所まで進んだ番号。
@@ -185,15 +194,25 @@ fn reached(base: Option<LedgerSeq>, records: &[LedgerRecord]) -> Option<LedgerSe
     LedgerSeq::new(number)
 }
 
-/// 削除に渡す `keep_session` の有無。`true` は本人の有効なセッションを渡す形。
-const KEEPING: [bool; 2] = [false, true];
+/// 削除に渡す `keep_session` の形。
+#[derive(Clone, Copy)]
+enum Keep {
+    Absent,
+    /// `seeded` が置いた、本人の有効な通常のセッション。
+    Live,
+    /// 保存先に無い値（残す対象にならない）。
+    Unstored,
+}
 
-/// `kept` なら、`owner` の有効な通常のセッション。
-fn keep_of(owner: &Seeded, kept: bool) -> Result<Option<SessionId>, String> {
-    if !kept {
-        return Ok(None);
-    }
-    Ok(Some(owner.flow.plan().ok_or("plan")?.other_session))
+const KEEPING: [Keep; 3] = [Keep::Absent, Keep::Live, Keep::Unstored];
+
+/// `keep` の形に合う `keep_session` の値。
+fn keep_of(owner: &Seeded, keep: Keep) -> Result<Option<SessionId>, String> {
+    Ok(match keep {
+        Keep::Absent => None,
+        Keep::Live => Some(owner.session.clone()),
+        Keep::Unstored => Some(SessionId::new(random_hex()).ok_or("unknown session")?),
+    })
 }
 
 /// `owner` が、`target` の 1 件目の passkey を、その記録を添えて削除する。
@@ -202,7 +221,7 @@ async fn remove<S: Backed>(
     owner: &Seeded,
     target: &Seeded,
     after: Option<LedgerSeq>,
-    kept: bool,
+    kept: Keep,
 ) -> Result<(Result<(), StoreError>, Vec<LedgerRecord>), String> {
     let [id, _] = target.passkeys.clone();
     let [record] = appended(store, after, [LedgerChange::credential_removal(id.clone())]).await?;
@@ -216,7 +235,7 @@ async fn remove_recorded<S: Backed>(
     owner: &Seeded,
     id: CredentialId,
     record: &LedgerRecord,
-    kept: bool,
+    kept: Keep,
 ) -> Result<Result<(), StoreError>, String> {
     let principal = owner.flow.principal().ok_or("principal")?;
     let keep = keep_of(owner, kept)?;
@@ -392,7 +411,7 @@ async fn removed<S: Backed>(
     store: &S,
     case: u8,
     sub: u8,
-    kept: bool,
+    kept: Keep,
 ) -> Result<(Option<LedgerSeq>, Vec<LedgerRecord>), String> {
     let base = applied(store).await?;
     let fx = seeded(store, case, sub, base).await?;
@@ -481,6 +500,8 @@ fn removal_stops_before_unapplied<S: Backed>(store: &S) -> CaseFuture<'_> {
             let skipped = left_unapplied(store, CASE_REMOVAL_AHEAD, base).await?;
             let (result, _) = remove(store, &fx, &fx, skipped, kept).await?;
             result.map_err(|_| "removal failed".to_owned())?;
+            // 残りの再適用が失効を埋める前に、操作そのものが失効させたことを見る。
+            expect_revoked(store, &fx, 0).await?;
             expect_stopped(store, base).await?;
         }
         Ok(())
@@ -561,6 +582,8 @@ fn recovery_stops_before_unapplied<S: Backed>(store: &S) -> CaseFuture<'_> {
         let skipped = left_unapplied(store, CASE_RECOVERY_AHEAD, base).await?;
         let (result, _) = complete(store, &fx, &session, skipped, 2).await?;
         result.map_err(|_| "recovery finish failed".to_owned())?;
+        expect_revoked(store, &fx, 0).await?;
+        expect_revoked(store, &fx, 1).await?;
         expect_stopped(store, base).await
     })
 }
@@ -614,7 +637,9 @@ async fn expect_refused_as_gap<S: Backed>(
 /// 再適用も拒まれ、手前の記録の passkey も残ることを見る。
 fn removal_at_settled_gap<S: Backed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        for (unapplied_before, kept) in [(false, false), (false, true), (true, false), (true, true)]
+        for (unapplied_before, kept) in [false, true]
+            .into_iter()
+            .flat_map(|u| KEEPING.map(|k| (u, k)))
         {
             lag_confirmed(store).await?;
             let base = applied(store).await?;
@@ -765,7 +790,10 @@ async fn expect_not_a_gap<S: Backed>(
 /// 出す順は 2 通り。実際の DB では重なりが確率的で、合格は重なりの証明にならない。
 fn removal_races_settle<S: Backed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        for (settle_first, kept) in [(true, false), (true, true), (false, false), (false, true)] {
+        for (settle_first, kept) in [true, false]
+            .into_iter()
+            .flat_map(|s| KEEPING.map(|k| (s, k)))
+        {
             lag_confirmed(store).await?;
             let (base, confirmed_before) = numbers(store).await?;
             let sub = u8::from(settle_first);

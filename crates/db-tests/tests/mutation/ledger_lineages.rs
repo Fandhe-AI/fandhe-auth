@@ -1004,24 +1004,25 @@ fn lineage_table(name: &'static str, mode: Mode) -> TableRun {
 
 /// 記録と `keep_session` の両方があるときだけ壊れる形のうち、基本の表（[`ledger_backed::cases`]）も落とすものと、
 /// 落ちるケース。
-const BASE_DETECTS: [(&str, [&str; 2]); 3] = [
+const BASE_DETECTS: [(&str, &[&str]); 3] = [
     (
         "audb18-recorded-kept-removal-keeps-passkey",
-        [
+        &[
             "AUDB-68/removal-advances-applied",
+            "AUDB-68/removal-stops-before-unapplied",
             "AUDB-70/removal-races-settle",
         ],
     ),
     (
         "audb18-recorded-kept-removal-skips-applied",
-        [
+        &[
             "AUDB-68/removal-advances-applied",
             "AUDB-70/removal-races-settle",
         ],
     ),
     (
         "audb18-recorded-kept-removal-confirms",
-        [
+        &[
             "AUDB-70/removal-keeps-confirmed",
             "AUDB-70/removal-races-settle",
         ],
@@ -1035,10 +1036,10 @@ fn lineage_mutants_pass_the_tables_without_lineages() {
     for (mode, id, ..) in ROWS {
         let base = BASE_DETECTS.iter().find(|(known, _)| *known == id);
         detected += usize::from(base.is_some());
-        let expected = base.map_or(&[][..], |(_, cases)| &cases[..]);
+        let expected: &[&str] = base.map_or(&[], |(_, cases)| cases);
         for (cases, expected) in [
             (ledger_backed::cases(), expected),
-            (ledger_backed::effects::effect_cases(), &[][..]),
+            (ledger_backed::effects::effect_cases(), &[]),
         ] {
             let run = block_on(run_cases(id, || Fake::new(mode), &cases));
             assert!(run.executed() > 0, "{id}");

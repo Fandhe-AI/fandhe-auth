@@ -111,6 +111,10 @@ impl Lineages {
     }
 
     /// 本人の未失効のセッションか。
+    pub(crate) fn known_session(&self, id: &str) -> bool {
+        self.session_of(id).is_some()
+    }
+
     pub(crate) fn live_session(&self, id: &str, principal: &[u8]) -> bool {
         self.session_of(id) == Some((principal, false))
     }

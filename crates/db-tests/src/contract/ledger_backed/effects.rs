@@ -2,6 +2,9 @@
 //!
 //! - 成功した削除・復旧の後は、対象の passkey と本人のセッション（通常と復旧のスコープ）の失効を読み返しで見る。
 //! - 削除と復旧は通知と変更の記録が増え、復旧コードは新しい組だけになり、別の本人は変わらないことを見る。
+//! - 手前に未適用の記録がある削除・復旧でも、同じ失効と通知と変更の記録を見る。
+//! - 拒否（他人・保存先に無い passkey、記録の足りない復旧、欠番の番号）の前後で、本人と対象の持ち主の
+//!   読み返しの全体（セッション・通知・変更の記録を含む）が変わらないことを見る。
 //! - 途中の失敗では、本人の状態と 2 つの番号が変わらず、記録は未適用に残り、同じ記録でやり直せる。
 //! - 失効済みの passkey の削除は、残るセッションの失効・そのときの通知と変更の記録の増加・番号の済み・通知の非二重を見る
 //!   （[`RevocationStore::revoke_credential_with_notice`] の契約の doc の義務）。
@@ -24,14 +27,15 @@ use super::super::revocation::principal_injection::{
 };
 use super::super::tombstone_ledger::read_rest;
 use super::{
-    Backed, REMOVE_AT, Seeded, at_tail, complete, complete_recorded, expect_reached, lag_confirmed,
-    ledger_last, numbers, reapply, remove, remove_recorded, seeded, started,
+    Backed, Keep, REMOVE_AT, Seeded, at_tail, complete, complete_recorded, expect_not_a_gap,
+    expect_reached, expect_refused_as_gap, lag_confirmed, ledger_last, left_unapplied, numbers,
+    reapply, remove, remove_recorded, seeded, settle_hidden, started,
 };
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialRevocation, LedgerApplicationStore, LedgerChange, LedgerRecord,
-    LedgerSeq, LedgerSeqMatch, PrincipalId, Recorded, RecoveryFlowStore, RevocationStore,
-    StoreError, TombstoneLedger,
+    ChangeKind, CredentialId, CredentialRevocation, LedgerApplicationStore, LedgerChange,
+    LedgerRecord, LedgerSeq, LedgerSeqMatch, PrincipalId, Recorded, RecoveryFlowStore,
+    RevocationStore, StoreError, TombstoneLedger,
 };
 
 /// ケースごとの ID の先頭の印。
@@ -40,6 +44,9 @@ const CASE_RECOVERY_SESSIONS: u8 = 0x77;
 const CASE_REMOVAL_INTERRUPTED: u8 = 0x78;
 const CASE_RECOVERY_INTERRUPTED: u8 = 0x79;
 const CASE_REVOKED_REMOVAL: u8 = 0x7C;
+const CASE_REFUSED_REMOVAL: u8 = 0x70;
+const CASE_REFUSED_RECOVERY: u8 = 0x71;
+const CASE_REFUSED_SETTLED: u8 = 0x72;
 /// 変わらないことを見る別の本人の印。
 const CASE_REMOVAL_BYSTANDER: u8 = 0x7D;
 const CASE_RECOVERY_BYSTANDER: u8 = 0x7E;
@@ -88,6 +95,10 @@ pub fn effect_cases<
         Case {
             id: "AUDB-68/revoked-passkey-removal-revokes-sessions",
             run: revoked_passkey_removal::<S>,
+        },
+        Case {
+            id: "AUDB-68/refused-operation-changes-nothing",
+            run: refused_operations::<S>,
         },
     ]
 }
@@ -227,36 +238,166 @@ pub(super) fn expect_recovered_counts(
 
 fn removal_revokes_sessions<S: Effects>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        at_tail(store).await?;
-        let base = applied(store).await?;
-        let fx = seeded(store, CASE_REMOVAL_SESSIONS, 0, base).await?;
-        let other = bystander(store, CASE_REMOVAL_BYSTANDER, base).await?;
-        let before = expect_seeded_with_recovery(store, &fx).await?;
-        let (result, records) = remove(store, &fx, &fx, base, false).await?;
-        result.map_err(|_| "removal failed".to_owned())?;
-        expect_removed(store, &fx, Some(&before)).await?;
-        expect_untouched(store, &other).await?;
-        expect_reached(store, base, &records).await
+        for behind in [false, true] {
+            at_tail(store).await?;
+            let base = applied(store).await?;
+            let fx = seeded(store, CASE_REMOVAL_SESSIONS, 0, base).await?;
+            let other = bystander(store, CASE_REMOVAL_BYSTANDER, base).await?;
+            let before = expect_seeded_with_recovery(store, &fx).await?;
+            let after = if behind {
+                left_unapplied(store, CASE_REMOVAL_SESSIONS, base).await?
+            } else {
+                base
+            };
+            let (result, records) = remove(store, &fx, &fx, after, Keep::Absent).await?;
+            result.map_err(|_| "removal failed".to_owned())?;
+            expect_removed(store, &fx, Some(&before)).await?;
+            expect_untouched(store, &other).await?;
+            expect_reached(store, base, &records).await?;
+        }
+        Ok(())
     })
 }
 
 fn recovery_revokes_sessions<S: Effects>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        at_tail(store).await?;
-        let base = applied(store).await?;
-        let fx = seeded(store, CASE_RECOVERY_SESSIONS, 0, base).await?;
-        let other = bystander(store, CASE_RECOVERY_BYSTANDER, base).await?;
-        let session = started(store, &fx).await?;
-        let before = expect_seeded(store, &fx).await?;
-        if before.active_recovery_sessions == 0 {
-            return Err("precondition: no live recovery session".to_owned());
+        for behind in [false, true] {
+            at_tail(store).await?;
+            let base = applied(store).await?;
+            let fx = seeded(store, CASE_RECOVERY_SESSIONS, 0, base).await?;
+            let other = bystander(store, CASE_RECOVERY_BYSTANDER, base).await?;
+            let session = started(store, &fx).await?;
+            let before = expect_seeded(store, &fx).await?;
+            if before.active_recovery_sessions == 0 {
+                return Err("precondition: no live recovery session".to_owned());
+            }
+            let after = if behind {
+                left_unapplied(store, CASE_RECOVERY_SESSIONS, base).await?
+            } else {
+                base
+            };
+            let (result, records) = complete(store, &fx, &session, after, 2).await?;
+            result.map_err(|_| "recovery finish failed".to_owned())?;
+            expect_recovered(store, &fx, &before).await?;
+            expect_untouched(store, &other).await?;
+            expect_reached(store, base, &records).await?;
         }
-        let (result, records) = complete(store, &fx, &session, base, 2).await?;
-        result.map_err(|_| "recovery finish failed".to_owned())?;
-        expect_recovered(store, &fx, &before).await?;
-        expect_untouched(store, &other).await?;
-        expect_reached(store, base, &records).await
+        Ok(())
     })
+}
+
+/// 拒否の前後で、本人（と対象の持ち主）の読み返しの全体が同じことを見る。
+async fn expect_same<S: Effects>(
+    store: &S,
+    owners: &[(&Seeded, &RecoveryObservation)],
+) -> Result<(), String> {
+    for &(owner, before) in owners {
+        if observe(store, owner).await? != *before {
+            return Err("a refused operation changed the state".to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// AUDB-68・AUDB-70: 拒否された削除・復旧の完了は、セッション・passkey・コード・通知・変更の記録を変えない。
+fn refused_operations<S: Effects>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        refused_removals(store).await?;
+        refused_recovery_finish(store).await?;
+        refused_at_gap(store).await
+    })
+}
+
+async fn refused_removals<S: Effects>(store: &S) -> Result<(), String> {
+    for (sub, (missing, keep)) in (0_u8..).zip(
+        [false, true]
+            .into_iter()
+            .flat_map(|m| [Keep::Absent, Keep::Live].map(|k| (m, k))),
+    ) {
+        lag_confirmed(store).await?;
+        let base = applied(store).await?;
+        let owner = seeded(store, CASE_REFUSED_REMOVAL, sub * 2, base).await?;
+        let mut target = seeded(store, CASE_REFUSED_REMOVAL, sub * 2 + 1, base).await?;
+        let target_before = expect_seeded_with_recovery(store, &target).await?;
+        expect_seeded_with_recovery(store, &owner).await?;
+        // 通知と変更の記録は表全体の数なので、両方を置いた後に読み直す。
+        let owner_before = observe(store, &owner).await?;
+        let target_before = RecoveryObservation {
+            notices: owner_before.notices,
+            records: owner_before.records,
+            ..target_before
+        };
+        let holder = principal_of(&target)?;
+        if missing {
+            let text = format!(
+                "audb68-refused-missing-{sub}-{}",
+                ledger_last(store).await?.get()
+            );
+            target.passkeys[0] = CredentialId::new(text.into_bytes()).ok_or("credential id")?;
+        }
+        let (result, _) = remove(store, &owner, &target, base, keep).await?;
+        if !matches!(result, Err(StoreError::Rejected(_))) {
+            return Err("the removal was not rejected".to_owned());
+        }
+        if observe_principal(store, &holder).await? != target_before {
+            return Err("a refused operation changed the state".to_owned());
+        }
+        expect_same(store, &[(&owner, &owner_before)]).await?;
+    }
+    Ok(())
+}
+
+async fn refused_recovery_finish<S: Effects>(store: &S) -> Result<(), String> {
+    lag_confirmed(store).await?;
+    let base = applied(store).await?;
+    let fx = seeded(store, CASE_REFUSED_RECOVERY, 0, base).await?;
+    let session = started(store, &fx).await?;
+    let before = expect_seeded(store, &fx).await?;
+    let (result, _) = complete(store, &fx, &session, base, 1).await?;
+    if result.is_ok() {
+        return Err("recovery without a record for every passkey succeeded".to_owned());
+    }
+    expect_same(store, &[(&fx, &before)]).await
+}
+
+/// 欠番の番号の記録を添えた削除と復旧の完了。後ろの記録を置いてから番号を欠番にする。
+async fn refused_at_gap<S: Effects>(store: &S) -> Result<(), String> {
+    lag_confirmed(store).await?;
+    let base = applied(store).await?;
+    let fx = seeded(store, CASE_REFUSED_SETTLED, 0, base).await?;
+    let [id, _] = fx.passkeys.clone();
+    let change = LedgerChange::credential_removal(id.clone());
+    let [record] = appended(store, base, [change]).await?;
+    let mark = [LedgerChange::automatic_mark()];
+    let [_] = appended(store, Some(record.seq()), mark).await?;
+    settle_hidden(store, record.seq(), base).await?;
+    let before = expect_seeded_with_recovery(store, &fx).await?;
+    let numbers_before = numbers(store).await?;
+    let result = remove_recorded(store, &fx, id, &record, Keep::Absent).await?;
+    expect_refused_as_gap(store, result, numbers_before).await?;
+    expect_same(store, &[(&fx, &before)]).await?;
+
+    lag_confirmed(store).await?;
+    let base = applied(store).await?;
+    let fx = seeded(store, CASE_REFUSED_SETTLED, 1, base).await?;
+    let session = started(store, &fx).await?;
+    let changes = fx
+        .passkeys
+        .clone()
+        .map(LedgerChange::recovery_credential_removal);
+    let records = appended(store, base, changes).await?;
+    let [_, second] = &records;
+    let mark = [LedgerChange::automatic_mark()];
+    let [_] = appended(store, Some(second.seq()), mark).await?;
+    settle_hidden(store, second.seq(), base).await?;
+    let before = expect_seeded(store, &fx).await?;
+    let numbers_before = numbers(store).await?;
+    let result = complete_recorded(store, &fx, &session, &records).await?;
+    expect_refused_as_gap(store, result, numbers_before).await?;
+    expect_same(store, &[(&fx, &before)]).await?;
+    // 欠番にした番号を後の読み直しに含めないよう、手前の記録を適用して番号を越えさせる。
+    let [first, _] = &records;
+    expect_not_a_gap(store, base, std::slice::from_ref(first)).await
 }
 
 /// 途中の失敗の結果。成功と契約の拒否は、注入が効いていない。
@@ -338,7 +479,7 @@ fn interrupted_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
                 &label,
             )
             .await?;
-            remove_recorded(store, &fx, id, record, false)
+            remove_recorded(store, &fx, id, record, Keep::Absent)
                 .await?
                 .map_err(|_| format!("{label}: the retried operation failed"))?;
             expect_removed(store, &fx, Some(&before)).await?;
@@ -431,7 +572,7 @@ async fn remove_again<S: Effects>(store: &S, fx: &Seeded) -> Result<(), String> 
     let change = LedgerChange::credential_removal(id.clone());
     let records = appended(store, Some(ledger_last(store).await?), [change]).await?;
     let [record] = &records;
-    remove_recorded(store, fx, id, record, false)
+    remove_recorded(store, fx, id, record, Keep::Absent)
         .await?
         .map_err(|_| "removing a revoked passkey failed".to_owned())?;
     expect_reached(store, base, &records).await
@@ -445,7 +586,7 @@ fn revoked_passkey_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
         let base = applied(store).await?;
         let fx = seeded(store, CASE_REVOKED_REMOVAL, 0, base).await?;
         let other = bystander(store, CASE_REVOKED_BYSTANDER, base).await?;
-        let (result, _) = remove(store, &fx, &fx, base, false).await?;
+        let (result, _) = remove(store, &fx, &fx, base, Keep::Absent).await?;
         result.map_err(|_| "removal failed".to_owned())?;
         // 資格情報とコードを空にして通常のセッションを足し、残るコードで復旧セッションも開く。
         let mut plan = fx.flow.plan().ok_or("plan")?;

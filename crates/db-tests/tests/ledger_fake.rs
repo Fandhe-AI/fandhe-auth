@@ -207,7 +207,11 @@ fn refusals_that_leave_a_part_behind_fail_the_aimed_cases() {
         (
             Mode::RecoveryKeepsFront,
             vec![],
-            vec![RECOVERY, RECOVERY_RACE],
+            vec![
+                RECOVERY,
+                RECOVERY_RACE,
+                "AUDB-68/refused-operation-changes-nothing",
+            ],
         ),
         (
             Mode::RecoveryKeepsBack,
@@ -223,7 +227,13 @@ fn refusals_that_leave_a_part_behind_fail_the_aimed_cases() {
         (
             Mode::LateOperationConfirms,
             vec![],
-            vec![REMOVAL, RECOVERY, REMOVAL_RACE, RECOVERY_RACE],
+            vec![
+                REMOVAL,
+                RECOVERY,
+                REMOVAL_RACE,
+                RECOVERY_RACE,
+                "AUDB-68/refused-operation-changes-nothing",
+            ],
         ),
     ] {
         let failed = failed_ids(&application_report(mode));
@@ -620,7 +630,7 @@ fn backed_operations_pass_correct_forms() {
     ] {
         let report = backed_report(mode);
         report.assert_clean();
-        assert_eq!(report.executed(), 28);
+        assert_eq!(report.executed(), 29);
     }
     let shared = Arc::new(Mutex::new(State::default()));
     for _ in 0..2 {
@@ -636,11 +646,15 @@ fn broken_backed_operations_at_a_settled_gap_fail_the_aimed_cases() {
     const RECOVERY: &str = "AUDB-70/recovery-refused-at-settled-gap";
     const REMOVAL_RACE: &str = "AUDB-70/removal-races-settle";
     const RECOVERY_RACE: &str = "AUDB-70/recovery-races-settle";
-    let all = vec![REMOVAL, RECOVERY, REMOVAL_RACE, RECOVERY_RACE];
+    const REFUSED: &str = "AUDB-68/refused-operation-changes-nothing";
+    let all = vec![REMOVAL, RECOVERY, REMOVAL_RACE, RECOVERY_RACE, REFUSED];
     for (mode, ids) in [
         (Mode::LateOperationPasses, all.clone()),
         (Mode::LateOperationWritesThenRefuses, all),
-        (Mode::LateOperationLeavesRow, vec![RECOVERY, RECOVERY_RACE]),
+        (
+            Mode::LateOperationLeavesRow,
+            vec![RECOVERY, RECOVERY_RACE, REFUSED],
+        ),
     ] {
         assert_eq!(failed_ids(&backed_report(mode)), ids, "{mode:?}");
     }
@@ -648,6 +662,7 @@ fn broken_backed_operations_at_a_settled_gap_fail_the_aimed_cases() {
 
 #[test]
 fn broken_backed_operations_fail_only_the_aimed_cases() {
+    const REFUSED_CHANGES: &str = "AUDB-68/refused-operation-changes-nothing";
     const REMOVAL_KEEPS: &str = "AUDB-70/removal-keeps-confirmed";
     const RECOVERY_KEEPS: &str = "AUDB-70/recovery-keeps-confirmed";
     const REMOVAL_APPLIED: &str = "AUDB-68/removal-advances-applied";
@@ -747,15 +762,20 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         (Mode::RefusedRecoveryMoves, vec![RECOVERY_REFUSED]),
         (Mode::RefusedRemovalLeavesRow, vec![REMOVAL_REFUSED]),
         (Mode::RefusedRecoveryLeavesRow, vec![RECOVERY_REFUSED]),
-        (Mode::RemovalJumps, vec![REMOVAL_AHEAD]),
+        (Mode::RemovalJumps, vec![REMOVAL_AHEAD, REMOVAL_SESSIONS]),
         (
             Mode::RecoveryJumps,
-            vec!["AUDB-68/recovery-stops-before-unapplied", RECOVERY_RACE],
+            vec![
+                "AUDB-68/recovery-stops-before-unapplied",
+                RECOVERY_RACE,
+                RECOVERY_SESSIONS,
+            ],
         ),
         (
             Mode::RemovalKeepsPasskey,
             vec![
                 REMOVAL_APPLIED,
+                REMOVAL_AHEAD,
                 REMOVAL_RACE,
                 REMOVAL_SESSIONS,
                 REMOVAL_INTERRUPTED,
@@ -770,6 +790,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
             Mode::RecoveryKeepsPasskey,
             vec![
                 RECOVERY_APPLIED,
+                "AUDB-68/recovery-stops-before-unapplied",
                 RECOVERY_RACE,
                 RECOVERY_SESSIONS,
                 RECOVERY_INTERRUPTED,
@@ -1169,6 +1190,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
             Mode::RecordedKeptRemovalKeepsPasskey,
             vec![
                 REMOVAL_APPLIED,
+                REMOVAL_AHEAD,
                 REMOVAL_RACE,
                 L_REMOVAL,
                 L_KEPT,
@@ -1218,21 +1240,21 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
             Mode::RecordedKeptRemovalRevokesWrongPasskey,
             vec![
                 REMOVAL_APPLIED,
+                REMOVAL_AHEAD,
                 REMOVAL_REFUSED,
                 REMOVAL_RACE,
-                L_REMOVAL,
+                REFUSED_CHANGES,
                 L_KEPT,
                 L_AGAIN,
-                L_REVOKED_KEEP,
             ],
         ),
         (
             Mode::RecordedKeptRemovalAcceptsForeign,
-            vec![REMOVAL_REFUSED],
+            vec![REMOVAL_REFUSED, REFUSED_CHANGES],
         ),
         (
             Mode::RecordedKeptRemovalAcceptsMissing,
-            vec![REMOVAL_REFUSED],
+            vec![REMOVAL_REFUSED, REFUSED_CHANGES],
         ),
         (Mode::RecordedKeptRemovalJumps, vec![REMOVAL_AHEAD]),
         (
@@ -1265,6 +1287,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
             Mode::RecoveryRevokesNewPasskey,
             vec![
                 RECOVERY_APPLIED,
+                "AUDB-68/recovery-stops-before-unapplied",
                 RECOVERY_RACE,
                 L_RECOVERY,
                 L_REVOKED_SESSION,
@@ -1279,6 +1302,41 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
             Mode::InterruptedRevokedHolderRecoveryEndsSessions,
             vec![L_CUT_RECOVERY],
         ),
+        (
+            Mode::RecordedUnknownKeepRemovalKeepsPasskey,
+            vec![REMOVAL_APPLIED, REMOVAL_AHEAD, REMOVAL_RACE, L_REMOVAL],
+        ),
+        (
+            Mode::RecordedUnknownKeepRemovalAcceptsForeign,
+            vec![REMOVAL_REFUSED],
+        ),
+        (
+            Mode::RemovalIgnoresBehindUnapplied,
+            vec![REMOVAL_AHEAD, REMOVAL_SESSIONS],
+        ),
+        (
+            Mode::RecoveryIgnoresBehindUnapplied,
+            vec!["AUDB-68/recovery-stops-before-unapplied", RECOVERY_SESSIONS],
+        ),
+        (
+            Mode::BehindUnappliedKeepsSessions,
+            vec![REMOVAL_SESSIONS, RECOVERY_SESSIONS],
+        ),
+        (
+            Mode::BehindUnappliedSkipsRecord,
+            vec![REMOVAL_SESSIONS, RECOVERY_SESSIONS],
+        ),
+        (Mode::RefusedRemovalEndsActorSessions, vec![REFUSED_CHANGES]),
+        (
+            Mode::RefusedRemovalEndsTargetSessions,
+            vec![REFUSED_CHANGES],
+        ),
+        (Mode::RefusedRemovalNotifies, vec![REFUSED_CHANGES]),
+        (Mode::RefusedRemovalRecords, vec![REFUSED_CHANGES]),
+        (Mode::RefusedRecoveryEndsSessions, vec![REFUSED_CHANGES]),
+        (Mode::RefusedRecoveryNotifies, vec![REFUSED_CHANGES]),
+        (Mode::SettledRemovalEndsSessions, vec![REFUSED_CHANGES]),
+        (Mode::SettledRecoveryNotifies, vec![REFUSED_CHANGES]),
     ] {
         assert_eq!(failed_ids(&backed_report(mode)), ids, "{mode:?}");
         // 台帳の適用の表は、これらの形を見ない。

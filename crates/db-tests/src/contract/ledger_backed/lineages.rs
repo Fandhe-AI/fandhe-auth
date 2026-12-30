@@ -508,7 +508,7 @@ async fn world<S: Lineages>(
 
     let (flow, passkeys, first) = seed_owner(store, case, sub, base).await?;
     let principal = flow.principal().ok_or("principal")?;
-    let mut sessions = vec![first];
+    let mut sessions = vec![first.clone()];
     // 系列が無くても 2 件以上置く。残すセッションのほかが失効することを、件数で見るため。
     let needed = specs
         .iter()
@@ -532,7 +532,11 @@ async fn world<S: Lineages>(
     let registration = registrations.into_iter().next().ok_or("registration")?;
     let other_state = observe_state(store, &other).await?;
     Ok(World {
-        seeded: super::Seeded { flow, passkeys },
+        seeded: super::Seeded {
+            flow,
+            passkeys,
+            session: first.clone(),
+        },
         principal,
         sessions,
         lineages,
