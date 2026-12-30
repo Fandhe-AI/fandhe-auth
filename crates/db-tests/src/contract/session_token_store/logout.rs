@@ -10,8 +10,9 @@
 //! 残した値は、期限の後のログアウトと、同じ key の再ログインで消す（`D-2026-12-30-7` の (3)(i)）。
 //! `Err` の後の遅れた確定は、保存の分を遅れた確定の入口（#8240）が見る。ログアウトの遅れた確定は限界
 //! （`D-2026-12-30-7` の (3)(k)）、開始・解放の遅れた確定も限界（`D-2026-12-30-7` の (3)(l)）。組込み先がコードで確かめる。
-//! 時間を進められない環境は合格できない（宣言を認めることは `D-2026-12-30-2` の (3)(h) で決まったが
-//! 未実装。#8262）。
+//! 時間を進められない環境は、「時間がたっても、ログアウトした記録が有効に戻らない」の 1 件だけを
+//! 「確かめられない」と宣言できる（`D-2026-12-30-2` の (3)(h)。#8262）。期限の後を見る 1 件は
+//! [`SessionLogoutStoreEnvironment::pass_expiry`]（既定は `pass_time`）を使い、宣言できない。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -28,7 +29,7 @@ use super::harness::{
     Unpaused, ensure,
 };
 use super::interleave::{beside, pause, report_first};
-use super::{EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment};
+use super::{EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment, TimePassage};
 
 use KeySlot::{Absent, First, Second};
 
@@ -39,6 +40,7 @@ use KeySlot::{Absent, First, Second};
 /// その残した値も refresh として返す（返さないと、失効した記録に残していないと読んで落ちる）。期限が
 /// 過ぎていても、消していなければ返す。`login_again` は、本番の再ログインと同じ消去をする。
 /// [`SessionTokenStoreEnvironment::pass_time`] は、失効した記録の元の期限も過ぎさせる。
+/// 進めるのは時間だけで、環境が残した refresh を消さない（消すのは保存先の側）。
 pub trait SessionLogoutStoreEnvironment: SessionTokenStoreEnvironment {
     /// `key` の記録に、今の記録に効く送信前の印が残っているかを読む。排他を取らずに読む。
     ///
@@ -50,6 +52,35 @@ pub trait SessionLogoutStoreEnvironment: SessionTokenStoreEnvironment {
         store: &Self::Store,
         key: &Self::Key,
     ) -> impl Future<Output = Result<bool, EnvironmentFailed>>;
+
+    /// `key` の記録の元の期限が過ぎた状態にする（名前は仮称。期限だけを過ぎさせる形は Claude の案で、
+    /// 人の確認待ち）。戻った後のログアウトは、残した refresh を返さず、残さないことを見る。
+    ///
+    /// 上書きしなければ [`SessionTokenStoreEnvironment::pass_time`] で時間を進める。時間を進められない
+    /// 環境は上書きしないと不合格になる（[`TimePassage::Unsupported`] は [`EnvironmentFailed`] になり、
+    /// 「確かめられない」にはならず、宣言もできない）。
+    ///
+    /// - 上書きするときは、記録の期限の欄を過去に書き換えて実装してよい。
+    /// - 変えるのは期限だけ。残した refresh を消さず、失効・世代・印も変えず、定期の片付けも流さない。
+    ///   環境が値を消すと、期限の後も返す・持ち続ける保存先が合格し、このケースは何も確かめない。
+    /// - ケースは、呼ぶ前に開いた口を呼んだ後も使う。期限の写しを口の中に持つ保存先は、記録の
+    ///   書き換えだけでは写しに届かないので、時間を進めるか、写しにも届く形で実装する。
+    /// - 何もせずに `Ok` を返すと、正しい保存先は期限の内の値を返すので、「期限の後に返した」として
+    ///   不合格になる（空振りで合格はしない）。
+    fn pass_expiry(
+        &self,
+        store: &Self::Store,
+        key: &Self::Key,
+    ) -> impl Future<Output = Result<(), EnvironmentFailed>> {
+        // 時間を進める形は、key を使わない。
+        let _ = key;
+        async move {
+            match self.pass_time(store).await? {
+                TimePassage::Passed => Ok(()),
+                TimePassage::Unsupported => Err(EnvironmentFailed),
+            }
+        }
+    }
 }
 
 const LOGOUT_FAILED: &str = "a logout failed";
@@ -93,13 +124,15 @@ fn kept(record: Seen, number: u64) -> Outcome {
 }
 
 /// ログアウトの口の契約ケース。
-pub(crate) fn logout_cases<E>() -> [(&'static str, Case<E>); 13]
+pub(crate) fn logout_cases<E>() -> [(&'static str, Case<E>); 15]
 where
     E: SessionLogoutStoreEnvironment,
     E::Store: SessionLogoutStore<E::Key>,
 {
     [
         ("logout returns refresh", returns_the_stored_refresh),
+        ("logout holds over time", holds_over_time),
+        ("logout after expiry", returns_nothing_after_expiry),
         ("logout with mark", clears_the_mark),
         ("logout sees the newest refresh", sees_the_newest_refresh),
         ("repeated logout", repeated_logout),
@@ -168,7 +201,12 @@ fn stays_revoked<E: SessionTokenStoreEnvironment>(
     )
 }
 
-fn returns_the_stored_refresh<E>(cx: &Cx<'_, E>) -> Outcome
+/// ログアウトの直後の条件を確かめてから `then` を流す。`then` は、元の口、別の口、始まりの世代、
+/// ログアウトの後の記録を受ける。時間と期限のケースは、同じ呼び出しの並びの後を見る。
+fn after_a_logout<E>(
+    cx: &Cx<'_, E>,
+    then: impl FnOnce(&Port<'_, E>, &Port<'_, E>, u64, Seen) -> Outcome,
+) -> Outcome
 where
     E: SessionLogoutStoreEnvironment,
     E::Store: SessionLogoutStore<E::Key>,
@@ -189,21 +227,65 @@ where
     acquires_at(&other, record.generation)?;
     stays_revoked(&other, First, base, false)?;
     returns_again(&store, &other, First)?;
-    // 時間を進められない環境は「確かめられない」になり、この入口では不合格。宣言を認めることは
-    // `D-2026-12-30-2` の (3)(h) で決まったが未実装（#8262）。
-    other.pass_time()?;
-    let later = store.snapshot(First)?;
-    ensure(
-        !later.present && later.generation >= record.generation,
-        UNDONE,
-    )?;
-    // 記録の元の期限を過ぎた後は、どの口にも返さない。返さないだけでなく、最初の呼び出しの直後から
-    // 記録に残さない。
-    for port in [&other, &store] {
-        ensure(logout(port, First)?.is_none(), EXPIRED)?;
-        ensure(store.snapshot(First)?.refresh.is_none(), NOT_ERASED)?;
-    }
-    stays_revoked(&other, First, base, false)
+    then(&store, &other, base, record)
+}
+
+fn returns_the_stored_refresh<E>(cx: &Cx<'_, E>) -> Outcome
+where
+    E: SessionLogoutStoreEnvironment,
+    E::Store: SessionLogoutStore<E::Key>,
+{
+    after_a_logout(cx, |_, _, _, _| Ok(()))
+}
+
+/// 時間がたっても、ログアウトした記録は有効に戻らない。時間を進められない環境は「確かめられない」になり、
+/// このケースだけは宣言できる（`D-2026-12-30-2` の (3)(h)）。
+fn holds_over_time<E>(cx: &Cx<'_, E>) -> Outcome
+where
+    E: SessionLogoutStoreEnvironment,
+    E::Store: SessionLogoutStore<E::Key>,
+{
+    after_a_logout(cx, |store, other, base, record| {
+        other.pass_time()?;
+        let later = store.snapshot(First)?;
+        ensure(
+            !later.present && later.generation >= record.generation,
+            UNDONE,
+        )?;
+        stays_revoked(other, First, base, false)
+    })
+}
+
+/// 記録の元の期限を過ぎた後は、どの口にも返さない。返さないだけでなく、最初の呼び出しの直後から記録に
+/// 残さない。期限は [`SessionLogoutStoreEnvironment::pass_expiry`] で過ぎさせる（既定は `pass_time`）。
+fn returns_nothing_after_expiry<E>(cx: &Cx<'_, E>) -> Outcome
+where
+    E: SessionLogoutStoreEnvironment,
+    E::Store: SessionLogoutStore<E::Key>,
+{
+    after_a_logout(cx, |store, other, base, record| {
+        // 期限が過ぎても、ログアウトしても、失効のままで世代は戻らない。
+        let still_revoked = || {
+            let now = store.snapshot(First)?;
+            ensure(!now.present && now.generation >= record.generation, UNDONE)
+        };
+        pass_expiry(other, First)?;
+        still_revoked()?;
+        for port in [other, store] {
+            ensure(logout(port, First)?.is_none(), EXPIRED)?;
+            ensure(store.snapshot(First)?.refresh.is_none(), NOT_ERASED)?;
+            still_revoked()?;
+        }
+        stays_revoked(other, First, base, false)
+    })
+}
+
+fn pass_expiry<E: SessionLogoutStoreEnvironment>(
+    port: &Port<'_, E>,
+    slot: KeySlot,
+) -> Result<(), &'static str> {
+    let cx = port.records.cx;
+    cx.call(cx.env.pass_expiry(&port.store, port.key(slot)))
 }
 
 /// 再ログインした記録をログアウト以外で失効させた後、前のセッションの値は返らず、残っていない。

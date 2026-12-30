@@ -929,7 +929,7 @@ async fn own_session_revocation_cases_pass_on_reference_impl() {
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!(
         (report.executed(), report.failed()),
-        (11, 0),
+        (12, 0),
         "{:?}",
         report.outcomes()
     );

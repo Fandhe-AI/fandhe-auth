@@ -1723,10 +1723,10 @@ fn session_list_table_has_five_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn own_session_revocation_table_has_eleven_cases_and_unknown_is_a_failure() {
+fn own_session_revocation_table_has_twelve_cases_and_unknown_is_a_failure() {
     // 未対応・成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::session::own_session_revocation_cases());
-    assert_eq!((report.executed(), report.failed(), calls), (11, 11, 11));
+    assert_eq!((report.executed(), report.failed(), calls), (12, 12, 12));
 }
 
 #[test]
