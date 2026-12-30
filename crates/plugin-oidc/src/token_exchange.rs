@@ -3,7 +3,8 @@
 //! - client secret の送り方は接続ごとに [`ClientSecretMethod`] の 1 つを必ず指定する。既定値と自動の選択は無い
 //!   （`D-2026-12-24-6` の (3)(a)。この決定は、この repo の submodule の pin より後の spec にある）。
 //!   ID トークンを使わない OAuth の接続にも同じ決まりを当てる。型の定義は本体にあり、ここは再公開（再公開で
-//!   今のパスを残すのは Claude の案）。接続の登録時の検査は `TASK-743`。
+//!   今のパスを残すのは Claude の案）。接続の登録時の検査は本体の
+//!   `ConnectionRegistry` が持つ（`PLG-42`）。
 //! - 送信は接続に絞った口 [`ConnectionOutbound`] だけを通る（`HOST-8`・`HOST-9`・`PLG-22`）。秘密は URL に載せない。
 //! - 応答の ID トークンは crate 内の検証の入口にだけ渡す。アクセストークンと refresh トークンは取り出さない。
 //! - 交換の成功はログインの受理ではない（ID トークンの検証と `nonce` の照合は別の段。`ACPT-7`）。
@@ -22,14 +23,34 @@
 //! );
 //! ```
 //!
-//! 接続の設定は、送り方を省いて（`Option` で）作れない。
+//! 接続の設定は、登録の検査を通った接続からだけ作る。送り方は登録した 1 つになる。
+//!
+//! ```
+//! use fandhe_auth_core::external_login::ValidConnection;
+//! use fandhe_auth_plugin_oidc::token_exchange::ConnectionTokenClient;
+//! fn _f(connection: &ValidConnection) -> Option<ConnectionTokenClient> {
+//!     ConnectionTokenClient::from_valid(connection)
+//! }
+//! ```
+//!
+//! 値を 1 つずつ渡して作る道は無い（上が陽性対照）。
 //!
 //! ```compile_fail
-//! use fandhe_auth_plugin_oidc::id_token::ConnectionClientId;
-//! use fandhe_auth_plugin_oidc::token_exchange::*;
-//! fn f(c: ConnectionClientId, e: TokenEndpoint, r: RedirectUri) {
-//!     let _ = ConnectionTokenClient::new(c, e, r, None);
-//! }
+//! use fandhe_auth_plugin_oidc::token_exchange::ConnectionTokenClient;
+//! let _ = ConnectionTokenClient::new;
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_plugin_oidc::token_exchange::ConnectionTokenClient;
+//! let _ = ConnectionTokenClient::from_oidc;
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_plugin_oidc::token_exchange::TokenEndpoint;
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_plugin_oidc::token_exchange::RedirectUri;
 //! ```
 //!
 //! 交換の結果からトークンは取り出せない。
@@ -44,7 +65,9 @@
 use core::fmt;
 
 pub use fandhe_auth_core::external_login::ClientSecretMethod;
-use fandhe_auth_core::external_login::{ConnectionId, PluginError};
+use fandhe_auth_core::external_login::{
+    ConnectionId, OidcConnectionConfig, PluginError, ValidConnection,
+};
 use fandhe_auth_core::outbound_http::{ConnectionOutbound, OutboundHttp};
 use fandhe_auth_core::secret_provider::ConnectionSecrets;
 use fandhe_auth_secret::SecretString;
@@ -58,11 +81,11 @@ use crate::pkce::is_code_verifier_shape;
 
 /// 接続に登録したトークンエンドポイント。`Debug` は値を出さない。
 #[derive(Clone, PartialEq, Eq)]
-pub struct TokenEndpoint(String);
+pub(crate) struct TokenEndpoint(String);
 
 impl TokenEndpoint {
     /// クエリ・フラグメント・userinfo の無い `https` の URL だけを受ける。
-    pub fn new(url: impl Into<String>) -> Option<Self> {
+    pub(crate) fn new(url: impl Into<String>) -> Option<Self> {
         let url = url.into();
         is_plain_https_url(&url).then_some(Self(url))
     }
@@ -76,11 +99,11 @@ impl fmt::Debug for TokenEndpoint {
 
 /// 接続に登録した `redirect_uri`。認可要求とコード交換で同じ値を送る。`Debug` は値を出さない。
 #[derive(Clone, PartialEq, Eq)]
-pub struct RedirectUri(String);
+pub(crate) struct RedirectUri(String);
 
 impl RedirectUri {
     /// クエリ・フラグメント・userinfo の無い `https` の URL だけを受ける。
-    pub fn new(url: impl Into<String>) -> Option<Self> {
+    pub(crate) fn new(url: impl Into<String>) -> Option<Self> {
         let url = url.into();
         is_plain_https_url(&url).then_some(Self(url))
     }
@@ -96,8 +119,7 @@ impl fmt::Debug for RedirectUri {
     }
 }
 
-/// 接続ごとの、認可要求とコード交換の設定。値は接続の登録済みの設定からだけ渡す。
-// TODO(TASK-743): #8202。検査済みの接続の型から作る形に置き換える。
+/// 接続ごとの、認可要求とコード交換の設定。作る公開の口は [`Self::from_valid`] だけ。
 #[derive(Clone, PartialEq, Eq)]
 pub struct ConnectionTokenClient {
     client_id: ConnectionClientId,
@@ -107,8 +129,27 @@ pub struct ConnectionTokenClient {
 }
 
 impl ConnectionTokenClient {
+    /// 接続に登録した値から作る。OIDC でなければ `None`。
+    /// 素の `https` の URL でない宛先・戻り先は登録の検査が先に拒否する。ここは二重の締め。
+    pub fn from_valid(connection: &ValidConnection) -> Option<Self> {
+        Self::from_oidc(connection.connection_id(), connection.oidc_config()?)
+    }
+
+    // 未検査の設定を受けるので crate の外へ出さない。
+    pub(crate) fn from_oidc(
+        connection_id: &ConnectionId,
+        config: &OidcConnectionConfig,
+    ) -> Option<Self> {
+        Some(Self::new(
+            ConnectionClientId::from_oidc(connection_id, config)?,
+            TokenEndpoint::new(config.token_endpoint()?)?,
+            RedirectUri::new(config.redirect_uri()?)?,
+            config.client_secret_method()?,
+        ))
+    }
+
     /// 接続 ID は `client_id` が持つ。送り方は必ず指定する。
-    pub fn new(
+    pub(crate) fn new(
         client_id: ConnectionClientId,
         token_endpoint: TokenEndpoint,
         redirect_uri: RedirectUri,
@@ -129,6 +170,11 @@ impl ConnectionTokenClient {
 
     pub(crate) fn client_id(&self) -> &str {
         self.client_id.client_id()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn token_endpoint(&self) -> &str {
+        &self.token_endpoint.0
     }
 
     pub(crate) fn redirect_uri(&self) -> &str {

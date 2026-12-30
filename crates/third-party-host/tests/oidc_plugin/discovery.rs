@@ -1,11 +1,10 @@
-//! discovery の取得と照合の試験（`PLG-30`・`PLG-31`・`PLG-38`。TASK-739 2/10・3/10）。公開 API だけを使う。
+//! discovery の取得と照合の試験（`PLG-30`・`PLG-31`・`PLG-38`。TASK-739 2/10・3/10）。接続の値は登録簿の検査を通して作る。
 
 use core::future::Future;
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 use std::sync::Mutex;
 
-use fandhe_auth_core::external_assertion::AssertionIssuer;
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 use fandhe_auth_core::outbound_http::{
     ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundMethod,
@@ -15,8 +14,10 @@ use fandhe_auth_plugin_oidc::discovery::{
     DiscoveryLimits, DiscoveryVerified, verify_connection_discovery,
 };
 use fandhe_auth_plugin_oidc::id_token::ConnectionIssuer;
-use fandhe_auth_plugin_oidc::jwks::{ConnectionKeySource, JwksUri, JwksUriLimits};
+use fandhe_auth_plugin_oidc::jwks::ConnectionKeySource;
 use fandhe_auth_secret::SecretString;
+
+use crate::support::{Settings, issuer_of, key_source_of};
 
 const ISSUER: &str = "https://idp.example";
 const JWKS: &str = "https://idp.example/jwks";
@@ -93,18 +94,20 @@ fn document(issuer: &str, jwks_uri: &str) -> String {
 }
 
 fn issuer(id: &str, value: &str) -> ConnectionIssuer {
-    ConnectionIssuer::new(
-        ConnectionId::new(id).unwrap(),
-        AssertionIssuer::new(value).unwrap(),
-    )
+    let settings = Settings {
+        issuer: value.to_owned(),
+        ..Settings::idp()
+    };
+    issuer_of(id, &settings)
 }
 
 // 上限は試験用の仮の値（本番の値ではない）。
 fn key_source(id: &str, jwks_uri: &str) -> ConnectionKeySource {
-    ConnectionKeySource::new(
-        ConnectionId::new(id).unwrap(),
-        JwksUri::new(jwks_uri, &JwksUriLimits::new(2048)).unwrap(),
-    )
+    let settings = Settings {
+        jwks_uri: jwks_uri.to_owned(),
+        ..Settings::idp()
+    };
+    key_source_of(id, &settings)
 }
 
 // 上限は試験用の仮の値（本番の値ではない）。
@@ -255,7 +258,7 @@ fn plg_30_compares_values_after_unescaping() {
 }
 
 #[test]
-fn plg_30_refuses_to_send_for_other_connection_or_unsafe_issuer() {
+fn plg_30_refuses_to_send_for_other_connection() {
     let fake = Fake::reply(200, document(ISSUER, JWKS));
     let list = allowlist("a", ISSUER);
     let r = block_on(verify_connection_discovery(
@@ -265,17 +268,6 @@ fn plg_30_refuses_to_send_for_other_connection_or_unsafe_issuer() {
         &ConnectionOutbound::new(&list, &fake),
     ));
     assert_eq!(r.unwrap_err(), PluginError::Issuer);
-    for bad in [
-        "http://idp.example",
-        "idp.example",
-        "https://",
-        "https://idp.example?k=v",
-        "https://idp.example#f",
-        "https://u@idp.example",
-        "https://idp.exa mple",
-    ] {
-        assert_eq!(run(bad, &fake).unwrap_err(), PluginError::Issuer, "{bad}");
-    }
     assert!(fake.urls().is_empty());
 }
 

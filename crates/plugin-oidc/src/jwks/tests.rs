@@ -13,8 +13,8 @@ use fandhe_auth_core::outbound_http::{
 use fandhe_auth_secret::SecretString;
 
 use super::{
-    ConnectionJwks, ConnectionKeySource, JwksFetchLimits, JwksUri, JwksUriLimits,
-    OutboundJwksFetch, fetch_connection_jwks,
+    ConnectionJwks, ConnectionKeySource, JwksFetchLimits, JwksUri, OutboundJwksFetch,
+    fetch_connection_jwks,
 };
 use crate::id_token::{ConnectionAlg, IdToken, SignatureInput};
 use crate::signature::{Pair, RingEs256, jwks_of, verify_id_token_signature};
@@ -60,7 +60,7 @@ impl OutboundHttp for Serve {
 fn fetched(connection_id: &str, http: &Serve) -> ConnectionJwks {
     let source = ConnectionKeySource::new(
         ConnectionId::new(connection_id).unwrap(),
-        JwksUri::new(URI, &JwksUriLimits::new(2048)).unwrap(),
+        JwksUri::new(URI).unwrap(),
     );
     let allowlist = OutboundAllowlist::new(source.connection_id().clone(), [URI]).unwrap();
     let scoped = ConnectionOutbound::new(&allowlist, http);
@@ -71,9 +71,9 @@ fn fetched(connection_id: &str, http: &Serve) -> ConnectionJwks {
 
 fn check(connection_id: &str, token: String, jwks: &ConnectionJwks) -> Result<(), PluginError> {
     let id = ConnectionId::new(connection_id).unwrap();
-    let alg = ConnectionAlg::new("ES256").unwrap();
+    let alg = ConnectionAlg::new(id, "ES256").unwrap();
     let token = IdToken::new(SecretString::new(token)).unwrap();
-    verify_id_token_signature(&SignatureInput::new(&id, &alg, &token), jwks, &RingEs256).map(drop)
+    verify_id_token_signature(&SignatureInput::new(&alg, &token), jwks, &RingEs256).map(drop)
 }
 
 #[test]

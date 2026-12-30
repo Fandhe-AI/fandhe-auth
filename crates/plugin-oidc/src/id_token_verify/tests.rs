@@ -21,7 +21,7 @@ use crate::id_token::{
 };
 use crate::jose::base64url::encode;
 use crate::jwks::cache::ConnectionJwksCache;
-use crate::jwks::{ConnectionKeySource, JwksDocument, JwksFetch, JwksUri, JwksUriLimits};
+use crate::jwks::{ConnectionKeySource, JwksDocument, JwksFetch, JwksFetchLimits, JwksUri};
 use crate::signature::{Pair, RingEs256, jwks_of};
 use crate::token_exchange::{
     ClientSecretMethod, ConnectionTokenClient, ExchangedIdToken, RedirectUri, TokenEndpoint,
@@ -39,7 +39,7 @@ struct Serves(String);
 
 impl JwksFetch for Serves {
     async fn fetch(&self, _: &ConnectionKeySource) -> Result<JwksDocument, PluginError> {
-        Ok(JwksDocument::new(self.0.clone()))
+        Ok(JwksDocument::new(self.0.clone(), &JwksFetchLimits::new(1 << 20)).unwrap())
     }
 }
 
@@ -77,14 +77,16 @@ struct Setup {
     alg: ConnectionAlg,
     issuer: ConnectionIssuer,
     client_id: ConnectionClientId,
+    keys: &'static str,
 }
 
 impl Setup {
     fn new() -> Self {
         Self {
-            alg: ConnectionAlg::new("ES256").unwrap(),
+            alg: alg_of("conn-a", "ES256"),
             issuer: issuer_of("conn-a"),
             client_id: client_of("conn-a"),
+            keys: "conn-a",
         }
     }
 
@@ -103,14 +105,19 @@ impl Setup {
             client_id: &self.client_id,
             tolerance: &tolerance,
         };
-        let uri = JwksUri::new("https://idp.example.com/jwks", &JwksUriLimits::new(2048));
-        let keys = ConnectionJwksCache::new(ConnectionKeySource::new(conn("conn-a"), uri.unwrap()));
+        let uri = JwksUri::new("https://idp.example.com/jwks");
+        let keys =
+            ConnectionJwksCache::new(ConnectionKeySource::new(conn(self.keys), uri.unwrap()));
         let now = move || now_ms;
         run(verify_id_token(
             &token, &expected, &keys, &RingEs256, fetcher, &now,
         ))
         .map(drop)
     }
+}
+
+fn alg_of(id: &str, name: &str) -> ConnectionAlg {
+    ConnectionAlg::new(conn(id), name).unwrap()
 }
 
 fn issuer_of(id: &str) -> ConnectionIssuer {
@@ -140,28 +147,42 @@ fn plg_8_a_valid_token_passes_the_whole_chain() {
     assert_eq!(Setup::new().verify(&token, &serves(&pair), NOW_MS), Ok(()));
 }
 
+// どれか 1 つだけが別の接続なら、鍵の取得（外への送信はこの口だけ）の前に拒否する。
 #[test]
-fn plg_21_expected_values_of_another_connection_do_not_fetch() {
+fn plg_21_any_single_value_of_another_connection_does_not_fetch() {
     let token = Pair::new().sign(HEADER, &good());
-    let mut wrong_issuer = Setup::new();
-    wrong_issuer.issuer = issuer_of("conn-b");
-    assert_eq!(
-        wrong_issuer.verify(&token, &Never, NOW_MS),
-        Err(PluginError::Issuer)
-    );
-    let mut wrong_client = Setup::new();
-    wrong_client.client_id = client_of("conn-b");
-    assert_eq!(
-        wrong_client.verify(&token, &Never, NOW_MS),
-        Err(PluginError::Claim)
-    );
+    type Case = (&'static str, fn(&mut Setup), PluginError);
+    let cases: [Case; 4] = [
+        (
+            "alg",
+            |s| s.alg = alg_of("conn-b", "ES256"),
+            PluginError::Signature,
+        ),
+        (
+            "issuer",
+            |s| s.issuer = issuer_of("conn-b"),
+            PluginError::Issuer,
+        ),
+        (
+            "client_id",
+            |s| s.client_id = client_of("conn-b"),
+            PluginError::Claim,
+        ),
+        // 期待値が 3 つともそろっていても、鍵の取得元が別なら先頭の照合（`alg`）で落ちる。
+        ("key source", |s| s.keys = "conn-b", PluginError::Signature),
+    ];
+    for (name, change, want) in cases {
+        let mut setup = Setup::new();
+        change(&mut setup);
+        assert_eq!(setup.verify(&token, &Never, NOW_MS), Err(want), "{name}");
+    }
 }
 
 #[test]
 fn plg_8_bad_alg_or_shape_is_rejected_without_a_fetch() {
     let pair = Pair::new();
     let mut other_alg = Setup::new();
-    other_alg.alg = ConnectionAlg::new("ES384").unwrap();
+    other_alg.alg = alg_of("conn-a", "ES384");
     let good_token = pair.sign(HEADER, &good());
     assert_eq!(
         other_alg.verify(&good_token, &Never, NOW_MS),
@@ -278,7 +299,7 @@ fn plg_21_the_future_is_send() {
         client_id: &setup.client_id,
         tolerance: &tolerance,
     };
-    let uri = JwksUri::new("https://idp.example.com/jwks", &JwksUriLimits::new(2048)).unwrap();
+    let uri = JwksUri::new("https://idp.example.com/jwks").unwrap();
     let keys = ConnectionJwksCache::new(ConnectionKeySource::new(conn("conn-a"), uri));
     let now = || NOW_MS;
     send(&verify_id_token(
@@ -338,7 +359,7 @@ fn verify_exchanged<F: JwksFetch>(
         client_id: &setup.client_id,
         tolerance: &tolerance,
     };
-    let uri = JwksUri::new("https://idp.example.com/jwks", &JwksUriLimits::new(2048)).unwrap();
+    let uri = JwksUri::new("https://idp.example.com/jwks").unwrap();
     let keys = ConnectionJwksCache::new(ConnectionKeySource::new(conn("conn-a"), uri));
     let now = || NOW_MS;
     run(verify_exchanged_id_token(
