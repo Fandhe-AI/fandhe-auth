@@ -124,8 +124,8 @@ const IDLE_LIMIT_MS: i64 = 60 * 60 * 1_000;
 struct Session {
     /// セッション値は持たず照合用の摘要だけを持つ（SECR-30・SECR-33）。
     key: u64,
-    /// 認証が返す識別子（値の摘要の 16 進）。
-    id: String,
+    /// 認証が返す識別子（値の摘要の 16 進）。契約の操作で置いた行だけが持つ。
+    id: Option<SessionId>,
     principal: Vec<u8>,
     created: i64,
     auth_time: Option<i64>,
@@ -193,7 +193,7 @@ impl State {
     fn add_session(&mut self, key: u64, created: i64, expires: i64) {
         self.sessions.push(Session {
             key,
-            id: String::new(),
+            id: None,
             principal: Vec::new(),
             created,
             auth_time: Some(created),
@@ -784,7 +784,7 @@ impl SessionStore for Fake {
         let id = id_of(&r.value_hash().expose());
         self.state.lock().expect("lock").sessions.push(Session {
             key: digest(&id),
-            id,
+            id: SessionId::new(id),
             principal: r.principal().as_bytes().to_vec(),
             created: r.created_at_ms(),
             auth_time: r.auth_time_ms(),
@@ -817,7 +817,7 @@ impl SessionStore for Fake {
             })
             .and_then(|s| {
                 Some(AuthenticatedSession::new(
-                    SessionId::new(s.id.clone())?,
+                    s.id.clone()?,
                     PrincipalId::new(s.principal.clone())?,
                 ))
             });
