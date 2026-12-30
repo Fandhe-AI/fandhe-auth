@@ -37,6 +37,7 @@ pub trait SessionLogoutStoreEnvironment: SessionTokenStoreEnvironment {
     ///
     /// 失効した記録の印は口の戻り値からは見えないので、保存先を直接読む。印に世代などを持たせて
     /// 効かなくする作りは、効かない印を「無い」と返す。記録が無ければ偽。
+    /// 印のある有効な記録には `true` を返す。
     fn mark_remains(
         &self,
         store: &Self::Store,
@@ -727,38 +728,10 @@ fn second_record<E: SessionTokenStoreEnvironment>(
 
 /// `Err` を返した呼び出しを含む組の後の記録。効いたかどうかは問わず、半端な効きと値の食い違いを見る。
 /// `floor` は実行の間に読んだ最大の世代。
-/// 印ありから始まり、記録が始まりの世代のまま有効なら、印を消す呼び出しは確定していないので、印は残り、
-/// どの開始も refresh を返さない。
-fn keeps_the_mark<E>(
-    store: &Port<'_, E>,
-    marked: bool,
-    base: u64,
-    calls: &[(Call, Res)],
-    record: Seen,
-) -> Result<(), &'static str>
-where
-    E: SessionLogoutStoreEnvironment,
-    E::Store: SessionLogoutStore<E::Key>,
-{
-    // `Err` の解放は確定したかが分からないので、解いたかもしれないと扱う。
-    let released = calls
-        .iter()
-        .any(|(call, result)| call.op == Op::Release && matches!(result, Res::Done | Res::Failed));
-    if marked && !released && record.present && record.generation == base {
-        let sent = calls
-            .iter()
-            .any(|(_, result)| matches!(result, Res::Current(_)));
-        if sent || !mark_remains(store, First)? {
-            return Err(MARK_DROPPED);
-        }
-    }
-    Ok(())
-}
-
 fn after_a_failure<E>(
     ports: [&Port<'_, E>; 2],
     start: Start,
-    base: u64,
+    (base, first): (u64, Option<u64>),
     calls: &[(Call, Res)],
     floor: u64,
 ) -> Result<(), &'static str>
@@ -766,7 +739,7 @@ where
     E: SessionLogoutStoreEnvironment,
     E::Store: SessionLogoutStore<E::Key>,
 {
-    let [store, other] = ports;
+    let [store, _] = ports;
     let mut floor = floor;
     for port in ports {
         let read = port.generation(First)?;
@@ -777,7 +750,8 @@ where
         floor = record.generation;
     }
     let record = store.snapshot(First)?;
-    keeps_the_mark(store, matches!(start, Start::Marked), base, calls, record)?;
+    let marked = matches!(start, Start::Marked);
+    keeps_the_mark(store, First, marked, (base, first), calls, record)?;
     let logged_in = calls.iter().any(|(call, _)| call.op == Op::Login);
     let revoked = matches!(start, Start::Revoked)
         || calls.iter().any(|(call, result)| {
@@ -817,8 +791,64 @@ where
     if !record.present {
         refuses_the_revoked(store, base, logout_failed(calls))?;
     }
-    let retried = logout(other, First)?;
-    let after = store.snapshot(First)?;
+    retries(ports, First, base, calls, record)
+}
+
+/// 印ありから始まり、記録が有効で、世代が始まりのままか、再ログインが無く refresh が始まりの値 `first` の
+/// ままなら、印を消す呼び出しは確定していない（保存は毎回違う値を書く）。印は残り、どの開始も refresh を
+/// 返さない。印は別の依頼で読むので、無ければ記録を読み直し、変わっていないときだけ落とす。
+fn keeps_the_mark<E>(
+    store: &Port<'_, E>,
+    slot: KeySlot,
+    marked: bool,
+    (base, first): (u64, Option<u64>),
+    calls: &[(Call, Res)],
+    record: Seen,
+) -> Result<(), &'static str>
+where
+    E: SessionLogoutStoreEnvironment,
+    E::Store: SessionLogoutStore<E::Key>,
+{
+    // `Err` の解放は確定したかが分からないので、解いたかもしれないと扱う。
+    let released = calls
+        .iter()
+        .any(|(call, result)| call.op == Op::Release && matches!(result, Res::Done | Res::Failed));
+    let logged_in = calls.iter().any(|(call, _)| call.op == Op::Login);
+    let unchanged = record.generation == base || !logged_in && record.refresh == first;
+    if !marked || released || !record.present || !unchanged {
+        return Ok(());
+    }
+    let sent = calls
+        .iter()
+        .any(|(_, result)| matches!(result, Res::Current(_)));
+    if sent {
+        return Err(MARK_DROPPED);
+    }
+    if !mark_remains(store, slot)? {
+        let again = store.snapshot(slot)?;
+        if again.present && again.generation == record.generation && again.refresh == record.refresh
+        {
+            return Err(MARK_DROPPED);
+        }
+    }
+    Ok(())
+}
+
+/// 記録を呼び直しで失効させ、返る値を確かめる。`record` は呼び直しの前の記録。
+fn retries<E>(
+    ports: [&Port<'_, E>; 2],
+    slot: KeySlot,
+    base: u64,
+    calls: &[(Call, Res)],
+    record: Seen,
+) -> Result<(), &'static str>
+where
+    E: SessionLogoutStoreEnvironment,
+    E::Store: SessionLogoutStore<E::Key>,
+{
+    let [store, other] = ports;
+    let retried = logout(other, slot)?;
+    let after = store.snapshot(slot)?;
     if after.present {
         return Err(if retried == record.refresh {
             NOT_REVOKED
@@ -907,9 +937,11 @@ fn check_observed(
     {
         return Err(LOST_VALUE);
     }
+    let relogin = |kept: Option<u64>| logged_in && kept == Some(OTHER);
     let Some(valid) = observed.valid else {
-        // 始まりから失効している記録に残る値は、始まりの値か「なし」。
-        if !logged_in && record.refresh.is_some() && record.refresh != observed.start {
+        // 始まりから失効している記録に残る値は、始まりの値か再ログインの値か「なし」。
+        let kept = record.refresh;
+        if kept.is_some() && kept != observed.start && !relogin(kept) {
             return Err(STALE_RECORD);
         }
         return Ok(());
@@ -928,14 +960,15 @@ fn check_observed(
         })
         .map(|(call, _)| call.number)
         .collect();
-    // 記録に残る値は、読んだ値か、読んだ後に確定しうる保存の値。失効した記録は「なし」でもよい。
+    // 記録に残る値は、読んだ値か、読んだ後に確定しうる保存か再ログインの値。失効した記録は「なし」でもよい。
     let kept = record.refresh;
     let possible = kept == valid.refresh
         || kept.is_some_and(|number| later.contains(&number))
-        || !record.present && kept.is_none();
+        || !record.present && kept.is_none()
+        || relogin(kept);
     // 有効なまま世代が同じなら、何も書かれていない。
     let untouched = record.present && record.generation == valid.generation;
-    if !logged_in && !possible || untouched && kept != valid.refresh {
+    if !possible || untouched && kept != valid.refresh {
         return Err(STALE_RECORD);
     }
     // 再ログインがあると、有効な記録を読んだ時点より前にログアウトが効きうるので、返る値は見ない。
@@ -1175,7 +1208,8 @@ where
         }
     }
     if failed {
-        after_a_failure(ports, start, run.base, &all, first.seen)?;
+        let began = (run.base, got.observed[0].start);
+        after_a_failure(ports, start, began, &all, first.seen)?;
         return Ok(reach);
     }
     let seen = history(ports, &mut run, got.x, got.results)?;
@@ -1253,6 +1287,7 @@ where
             .zip(got.results.iter().cloned())
             .collect(),
     ];
+    let failed = got.x == Res::Failed || got.results.contains(&Res::Failed);
     for ((slot, calls), observed) in [First, Second].into_iter().zip(&calls_of).zip(got.observed) {
         let record = store.snapshot(slot)?;
         check_observed(calls, run.base_of(slot), observed, record)?;
@@ -1261,14 +1296,19 @@ where
         }
         // 始まりの印は First だけに立てる。
         let marked = matches!(start, Start::Marked) && slot == First;
-        keeps_the_mark(&store, marked, run.base_of(slot), calls, record)?;
+        let began = (run.base_of(slot), observed.start);
+        keeps_the_mark(&store, slot, marked, began, calls, record)?;
         for port in ports {
             if port.generation(slot)? < record.generation {
                 return Err(WENT_BACK);
             }
         }
+        // `Err` があると順の結果と照らさないので、key ごとに呼び直して失効を確かめる。
+        if failed {
+            retries(ports, slot, run.base_of(slot), calls, record)?;
+        }
     }
-    if got.x == Res::Failed || got.results.contains(&Res::Failed) {
+    if failed {
         return Ok(reach);
     }
     let seen = history(ports, &mut run, got.x, got.results)?;

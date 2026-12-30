@@ -48,6 +48,8 @@ enum Design {
     DuplicatesFailedLogout,
     /// 失効した refresh を別の欄に残し、読み戻しで返す。
     KeepsAside,
+    /// 開始の間の `Err` のログアウトが、印を読み戻すときに確定する。
+    CommitsAtMarkRead,
     // ここから壊した形。
     RevokesThenReads,
     ReadsThenRevokes,
@@ -101,6 +103,9 @@ enum Design {
     ReturnsUncommittedStore,
     AdvancesWithoutWritingStore,
     ClearsMarkWhenBusy,
+    AdvancesAndClearsMarkWhenBusy,
+    PoisonsOnOtherKeyConflict,
+    WritesEarlyValueAfterRelogin,
 }
 
 #[derive(Default)]
@@ -121,6 +126,8 @@ struct Shared {
     duplicate: Option<u32>,
     /// 失効した記録の refresh を別の欄に残す形の欄。
     aside: BTreeMap<u32, RefreshId>,
+    /// 印の読み戻しで確定する失効の key。
+    late_revoke: Option<u32>,
     /// [`KEY`] の開始が進行中。
     beginning: bool,
 }
@@ -280,7 +287,12 @@ impl SessionTokenStore<u32> for LogoutMock {
         let early = self.design == Design::BeginChecksLogoutEarly && self.logged_out(*key);
         self.shared().beginning = *key == KEY;
         let _row = self.request(*key).await;
-        if self.design == Design::ClearsMarkWhenBusy {
+        if matches!(
+            self.design,
+            Design::ClearsMarkWhenBusy
+                | Design::AdvancesAndClearsMarkWhenBusy
+                | Design::CommitsAtMarkRead
+        ) {
             // 読み戻しの間も開始が進行中になるように、長く待つ。
             for _ in 0..3 {
                 yield_once().await;
@@ -841,6 +853,48 @@ impl SessionLogoutStore<u32> for LogoutMock {
                 }
                 Ok(some(self.revoke_and_take(key)))
             }
+            Design::CommitsAtMarkRead => {
+                if self.shared().beginning {
+                    self.shared().late_revoke = Some(key);
+                    return Err(MockError);
+                }
+                Ok(some(self.revoke_and_take(key)))
+            }
+            Design::AdvancesAndClearsMarkWhenBusy => {
+                if self.shared().beginning {
+                    // 2 回の依頼に分かれ、1 回目（世代と印）だけが確定する。
+                    self.record.advance(key);
+                    return Err(MockError);
+                }
+                Ok(some(self.revoke_and_take(key)))
+            }
+            Design::PoisonsOnOtherKeyConflict => {
+                if self.logged_out(key) {
+                    return Ok(None);
+                }
+                let busy_elsewhere = self.shared().in_flight.iter().any(|&k| k != key);
+                if busy_elsewhere {
+                    self.shared().logged_out.insert(key);
+                    return Err(MockError);
+                }
+                self.shared().in_flight.insert(key);
+                yield_once().await;
+                self.shared().in_flight.remove(&key);
+                Ok(some(self.revoke_and_take(key)))
+            }
+            Design::WritesEarlyValueAfterRelogin => {
+                yield_once().await;
+                let now = self.record.peek(key);
+                let relogged =
+                    now.present && now.refresh != before.refresh && now.refresh.0 % 10_000 == 900; // `OTHER`
+                if relogged {
+                    self.record.revoke(key);
+                    self.record.set_tokens(key, before.refresh);
+                    self.record.set_access(key, before.access);
+                    return Err(MockError);
+                }
+                Ok(some(self.revoke_and_take(key)))
+            }
             Design::RevokesThenReads => {
                 self.record.revoke(key);
                 yield_once().await;
@@ -976,6 +1030,9 @@ impl Probe for LogoutMock {
 
 impl SessionLogoutStoreEnvironment for ContractMockEnv<LogoutMock> {
     async fn mark_remains(&self, store: &LogoutMock, key: &u32) -> Result<bool, EnvironmentFailed> {
+        if store.shared().late_revoke.take_if(|k| *k == *key).is_some() {
+            store.record.revoke(*key);
+        }
         Ok(store.record.peek(*key).mark.is_some())
     }
 }
@@ -1021,7 +1078,7 @@ fn the_asserting_entry_returns_for_a_correct_store() {
 #[test]
 fn logout_stores_that_meet_the_contract_pass() {
     use Design::{
-        AppliesThenFailsOnConflict, CasRetry, CommitsFailedStoreAtNextLogout,
+        AppliesThenFailsOnConflict, CasRetry, CommitsAtMarkRead, CommitsFailedStoreAtNextLogout,
         DuplicatesFailedLogout, Erases, FailsOnConflict, FailsWhileBusy, Keeps, KeepsAside,
         NothingWhenRevoked, RowLock,
     };
@@ -1037,6 +1094,7 @@ fn logout_stores_that_meet_the_contract_pass() {
         FailsWhileBusy,
         DuplicatesFailedLogout,
         KeepsAside,
+        CommitsAtMarkRead,
     ];
     let got = in_parallel(&designs, |&design| {
         let waits = Arc::default();
@@ -1371,6 +1429,15 @@ fn expected() -> Vec<Expected> {
         ),
         (RestoresEarlyValue, vec![(AT_LOGOUT, LOST_VALUE)]),
         (AdvancesWithoutWritingStore, vec![(AT_LOGOUT, LOST_VALUE)]),
+        (
+            AdvancesAndClearsMarkWhenBusy,
+            vec![(AT_START, MARK_DROPPED)],
+        ),
+        (PoisonsOnOtherKeyConflict, vec![(ACROSS_KEYS, RETRY)]),
+        (
+            WritesEarlyValueAfterRelogin,
+            vec![(AT_LOGOUT, STALE_RECORD)],
+        ),
         (ClearsMarkWhenBusy, vec![(AT_START, MARK_DROPPED)]),
         (RevivesRevokedWhenBusy, vec![(AT_LOGOUT, CAME_BACK)]),
         (ReturnsUncommittedStore, vec![(AT_LOGOUT, IMPOSSIBLE)]),
