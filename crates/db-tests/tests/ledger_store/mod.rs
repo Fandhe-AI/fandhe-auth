@@ -476,6 +476,8 @@ pub(crate) enum Mode {
     RecordedKeptRemovalRevokesWrongPasskey,
     /// 記録と `keep_session` を付けた削除が、別の本人の passkey を受け付ける。
     RecordedKeptRemovalAcceptsForeign,
+    /// 記録があり `keep_session` が別の本人の有効なセッションのとき、別の本人の passkey を受け付ける。
+    RecordedForeignKeepRemovalAcceptsForeign,
     /// 記録と `keep_session` を付けた削除が、どこにも無い passkey を受け付ける。
     RecordedKeptRemovalAcceptsMissing,
     /// 記録と `keep_session` を付けた削除が、未適用の記録を越えて記録の番号へ飛ぶ。
@@ -1550,6 +1552,13 @@ impl RevocationStore for Fake {
         let accepts = match self.0 {
             Mode::RecordedKeptRemovalAcceptsForeign => recorded_live && elsewhere,
             Mode::RecordedKeptRemovalAcceptsMissing => recorded_live && !elsewhere,
+            Mode::RecordedForeignKeepRemovalAcceptsForeign => {
+                !records.is_empty()
+                    && !live_keep
+                    && !unknown_keep
+                    && keep_value.is_some()
+                    && elsewhere
+            }
             Mode::RecordedUnknownKeepRemovalAcceptsForeign => recorded_unknown && elsewhere,
             _ => false,
         };

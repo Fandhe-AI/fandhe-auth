@@ -174,10 +174,10 @@ CR=`interrupted-recorded-removal-keeps-lineages`、CK=`interrupted-recorded-kept
 
 減らした所と見ないもの:
 
-- 残す対象にならない `keep_session` の削除と、失効済みの持ち主がある復旧の途中の失敗は、注入点を `BeforeCommit` だけにした。CI の時間を増やさないため。ほかの位置だけで残る形は見ない（追跡 #8267）。
-- 基本の表では、別の本人・失効済みの `keep_session` での番号と拒否は流さない（追跡 #8267）。
+- 残す対象にならない `keep_session` の削除と、失効済みの持ち主がある復旧の途中の失敗は、注入点を `BeforeCommit` だけにした。CI の時間を増やさないため。ほかの位置だけで残る形は見ない（追跡 #8267）。（→ #8267 で、見ないと書いたままにした（Claude の案）。下の追記）
+- 基本の表では、別の本人・失効済みの `keep_session` での番号と拒否は流さない（追跡 #8267）。（→ 別の本人の分は #8267 で足した。失効済みの分は見ないと書いたままにした（Claude の案）。下の追記）
 - 拒否の前後の読み返しは、削除は `keep_session` なしと有効の 2 通り。
-- 拒否の後の系列は、欠番の番号の削除だけで見る。他人・どこにも無い passkey の削除、記録の足りない復旧、欠番の番号の復旧の後の系列は見ない（追跡 #8267）。
+- 拒否の後の系列は、欠番の番号の削除だけで見る。他人・どこにも無い passkey の削除、記録の足りない復旧、欠番の番号の復旧の後の系列は見ない（追跡 #8267）。（→ #8267 で、見ないと書いたままにした（Claude の案）。下の追記）
 - `expect_revoked` は、記録を添えない削除が `Rejected` かで失効を見る。本人の最後の 1 件の削除を `Rejected` にする保存先では、有効なまま残った passkey を失効済みと読みうる。今の契約はその保護を求めていないので、見ない（追跡 #2238）。
 
 期待の根拠: 拒否と通知・記録は `RevocationStore::revoke_credential_with_notice` の doc（本人に属さない・未知の認証手段は拒否し、行も記録も通知も変えない。失効・通知・記録は 1 つの操作）。件数は決めない（#8256）。
@@ -193,4 +193,29 @@ CR=`interrupted-recorded-removal-keeps-lineages`、CK=`interrupted-recorded-kept
 - 今の表は 35 件とも落とす。落ちるケースは `tests/ledger_fake.rs` が固定する。うち途中の失敗の 2 件は `M/ledger_lineages.rs` に、拒否が本人のセッションを失効させる形は `M/ledger_audb68.rs` にも置いた。
 
 記録なしの表の同じ抜け: `revocation::credential_delete` の拒否（`AUDB-47/credential-delete-rejected`）と 2 回目（`credential-delete-twice`）は、`keep_session` なしだけを流す。
-記録が無く `keep_session` があるときだけ他人の・未知の認証手段を受け付ける保存先は、そのケースでは落ちないと読む（コードを読んだだけで、変異では確かめていない）。#8261 では直していない（追跡 #8267）。
+記録が無く `keep_session` があるときだけ他人の・未知の認証手段を受け付ける保存先は、そのケースでは落ちないと読む（コードを読んだだけで、変異では確かめていない）。#8261 では直していない（追跡 #8267）。（→ #8267 で足した。下の追記）
+
+## 追記（2026-12-30。#8267）
+
+上の文は記録した時点のもので、書き換えない。以下の決め方と「見ない」は Claude の案で、利用者が改められる。
+
+- 記録なしの表: `credential-delete-rejected` は `keep_session` の 3 通り（なし・有効・保存先に無い値）、`credential-delete-twice` は有無の 4 通りで流す。件数は 5 のまま。広げる前の 5 件には、壊した形 5 つ（`tests/principal_scope_fake.rs`）が全部合格した。
+- 基本の表: `KEEPING` に別の本人の有効なセッションを足した（4 通り）。足した壊した形 `RecordedForeignKeepRemovalAcceptsForeign` は、足す前の表に全部合格し、今の表は `refused-removal-keeps-numbers` で落とす。
+- 注入点の拡大（`BeforeCommit` だけの形を全部の点へ）: 試して戻した。`ledger_fake` が条件を超え、`tests/mutation` の期待も 1 件合わなくなった。
+
+足す条件（Claude の案）は「`ledger_fake` と `mutation` の時間の増加の合計が、足すもの 1 つにつき 5 秒以内」など。10 コアの手元で負荷が 13〜31 あり、壁時計は同じ版でも 9〜47 秒と揺れたので、CPU の user 時間（秒）で比べた。
+
+| 版 | `ledger_fake` | `mutation` |
+|---|---|---|
+| 変更前 | 14.2〜18.5 | 78〜86 |
+| 基本の表の足し（入れた） | 16.6〜19.2 | 78〜80 |
+| 注入点の拡大（戻した） | 30.1〜38.0 | 82〜91 |
+
+試さずに見ないままにしたもの:
+
+- 基本の表の失効済みの `keep_session`: 失効の印だけを立てる口が表の型の境界に無い。
+- ほかの拒否の後の系列: 壊れる向きは失効の側で権限は残らず、読む口を足す変更に対して得るものが小さい。
+- 手前に未適用の記録があるときの条件の掛け合わせ: 単独の条件は今の表が見ている。
+
+ほかに、`revocation::credential_delete` の途中の失敗（`AUDB-47/credential-delete-injection`）は `keep_session` なしだけのままで、#8267 の一覧の外。
+PostgreSQL の参照実装は、`principal_scope_pg`（12 件）と `ledger_backed_ops_pg`（16 件）を手元で流して合格した（CI では流れない。合格は組込み先の合格に数えない）。
