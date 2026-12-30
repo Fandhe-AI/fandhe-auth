@@ -4,6 +4,7 @@
 //! - 保存先の役は 1 本のスレッドで、依頼 1 件が 1 つの原子的な操作に当たる。口は自分の接続だけを持つ。
 //! - 割り込みの総当たり 3 件は poll の回数で進む模擬専用なので、流さない。
 //! - `SessionLogoutStore` も実装するので、ログアウトの 13 件も流す（別の入口。#8248）。
+//! - 接続に失敗と遅れを仕掛けて、遅れた確定の 5 件も流す（任意の入口。#8240）。
 //! - 模擬の合格は確定の根拠にしない（ACPT-7）。手順は `docs/records/t325-store-usage.md`。
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -20,11 +21,12 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::{
 };
 use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 use fandhe_auth_db_tests::contract::session_token_store::{
-    EnvironmentFailed, KeySlot, SessionLogoutStoreEnvironment, SessionTokenStoreEnvironment,
-    StoredRecord, Task, TimePassage,
+    EnvironmentFailed, KeySlot, LateCommit, LateOperation, SessionLateCommitEnvironment,
+    SessionLogoutStoreEnvironment, SessionTokenStoreEnvironment, StoredRecord, Task, TimePassage,
 };
 use fandhe_auth_db_tests::suite::{
-    SessionTokenStoreReport, Verdict, session_logout_store_report, session_token_store_report,
+    SessionTokenStoreReport, Verdict, session_late_commit_store_report,
+    session_logout_store_report, session_token_store_report,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -45,6 +47,8 @@ enum Flaw {
     SplitStore,
     /// ログアウトが、refresh の読み取りと失効を別の依頼にする。
     SplitLogout,
+    /// 失敗を返した保存が、後で送られるときだけ世代を見ない。
+    LateWriteIgnoringGeneration,
 }
 
 #[derive(Default)]
@@ -160,11 +164,24 @@ impl Drop for Guard {
 /// 保存先に届かない。内容を持たない。
 struct StoreFailure;
 
+/// 送らずに止めている書き込み。
+type HeldWrite = Box<dyn FnOnce(&mut Row) + Send>;
+
+/// 接続に仕掛ける失敗と遅れ。本番では保存先の手前の中継に当たり、試験の環境だけが仕掛ける。
+#[derive(Default)]
+struct Link {
+    /// 次の保存を、送らずに `Err` にする。
+    fail_next_store: bool,
+    /// 送らずに止めている保存。
+    held: Option<HeldWrite>,
+}
+
 /// 保存の口。本番の型に見立てる。
 struct Port {
     jobs: Sender<Job>,
     scope: u64,
     flaw: Flaw,
+    link: Mutex<Link>,
 }
 
 impl Port {
@@ -284,21 +301,28 @@ impl SessionTokenStore<u64> for Port {
         tokens: &RenewedTokens,
     ) -> Result<StoreRenewed, StoreFailure> {
         let tokens = owned(tokens);
-        let any_generation = self.flaw == Flaw::StoreIgnoringGeneration;
+        let held = std::mem::take(&mut lock(&self.link).fail_next_store);
+        let any_generation = self.flaw == Flaw::StoreIgnoringGeneration
+            || (held && self.flaw == Flaw::LateWriteIgnoringGeneration);
         let split = self.flaw == Flaw::SplitStore;
-        let stored = self
-            .with(*key, move |row| {
-                if !row.present || (!any_generation && row.generation != observed) {
-                    return StoreRenewed::Superseded;
-                }
-                let kept = row.mark;
-                row.write(&tokens);
-                if split {
-                    row.mark = kept;
-                }
-                StoreRenewed::Stored
-            })
-            .await?;
+        let write = move |row: &mut Row| {
+            if !row.present || (!any_generation && row.generation != observed) {
+                return StoreRenewed::Superseded;
+            }
+            let kept = row.mark;
+            row.write(&tokens);
+            if split {
+                row.mark = kept;
+            }
+            StoreRenewed::Stored
+        };
+        if held {
+            lock(&self.link).held = Some(Box::new(move |row| {
+                write(row);
+            }));
+            return Err(StoreFailure);
+        }
+        let stored = self.with(*key, write).await?;
         if split && stored == StoreRenewed::Stored {
             self.with(*key, |row| row.mark = None).await?;
         }
@@ -389,12 +413,14 @@ impl SessionTokenStoreEnvironment for Environment {
             | Flaw::StoreIgnoringGeneration
             | Flaw::SplitRelease
             | Flaw::SplitStore
-            | Flaw::SplitLogout => 0,
+            | Flaw::SplitLogout
+            | Flaw::LateWriteIgnoringGeneration => 0,
         };
         Ok(Port {
             jobs: self.jobs.clone(),
             scope,
             flaw: self.flaw,
+            link: Mutex::default(),
         })
     }
 
@@ -454,6 +480,29 @@ impl SessionLogoutStoreEnvironment for Environment {
             .with(*key, |row| row.mark.is_some())
             .await
             .map_err(failed)
+    }
+}
+
+impl SessionLateCommitEnvironment for Environment {
+    async fn fail_next(
+        &self,
+        store: &Port,
+        _: &u64,
+        operation: LateOperation,
+    ) -> Result<(), EnvironmentFailed> {
+        // 知らない操作には何も仕掛けない。
+        if operation == LateOperation::StoreRenewed {
+            lock(&store.link).fail_next_store = true;
+        }
+        Ok(())
+    }
+
+    async fn commit_held(&self, store: &Port, key: &u64) -> Result<LateCommit, EnvironmentFailed> {
+        let Some(write) = lock(&store.link).held.take() else {
+            return Ok(LateCommit::NothingHeld);
+        };
+        store.with(*key, write).await.map_err(failed)?;
+        Ok(LateCommit::Sent)
     }
 }
 
@@ -578,5 +627,39 @@ fn a_split_logout_is_rejected_by_the_logout_cases() {
         .map(|&(name, _)| name)
         .collect();
     assert_eq!(failed, ["overlap logout"]);
+    assert!(rejected(&report));
+}
+
+/// 遅れた確定の 5 件を流す。
+fn late_report(name: &'static str, flaw: Flaw) -> SessionTokenStoreReport {
+    session_late_commit_store_report(name, &environment(flaw), advance, LIMIT)
+}
+
+#[test]
+fn a_third_party_store_passes_the_late_commit_cases() {
+    let report = late_report("third-party", Flaw::None);
+    report.assert_clean();
+    assert_eq!((report.executed(), report.unconfirmed()), (5, 0));
+}
+
+/// 遅れて届く書き込みだけが世代を見ない実装は、任意の入口で落ちる。欠陥は止めた書き込みにだけ
+/// 効くので、29 件の呼び出しは欠陥の無い形と同じになる（29 件は流し直さない）。
+#[test]
+fn a_late_write_ignoring_the_generation_is_rejected_by_the_late_commit_cases() {
+    let report = late_report("late-write", Flaw::LateWriteIgnoringGeneration);
+    let failed: Vec<_> = report
+        .outcomes()
+        .iter()
+        .filter(|(_, v)| matches!(v, Verdict::Failed(_)))
+        .map(|&(name, _)| name)
+        .collect();
+    assert_eq!(
+        failed,
+        [
+            "late store after retry",
+            "late store after newer store",
+            "late store after login"
+        ]
+    );
     assert!(rejected(&report));
 }

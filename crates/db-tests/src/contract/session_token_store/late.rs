@@ -1,0 +1,212 @@
+//! 失敗を返した保存が、後から遅れて確定する場面のケース（#8240。OCL-56・AUDB-20）。
+//! 流す入口は [`crate::suite::session_late_commit_store`]。失敗と遅れを起こせる組込み先だけが使う
+//! 任意の入口で、起こせない組込み先はコードで確かめる（`docs/records/t325-store-usage.md` の 11 章）。
+//! 型・口・ケースの名前と合否の形は仮称と Claude の案。
+//!
+//! どのケースも、印を置いてから保存を失敗させ、書き込みを止めておいたまま間の操作を流し、止めた
+//! 書き込みを通して記録を見る。失敗を起こせたことを確かめられない組は「確かめられない」にする。
+//! 世代は、下がっていないことと次の操作に使うことのほかは見ない（世代だけを余分に進める形は見ない
+//! と決めた）。
+
+use std::future::Future;
+
+use fandhe_auth_client::refresh_coalesce::session_refresh::{SessionTokenStore, StoreRenewed};
+
+use super::harness::{Case, Cx, OTHER, Outcome, Port, SLOW, Seen, Stop, ensure};
+use super::{EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment, UnconfirmedReason};
+
+/// 遅れて確定させる操作。ログアウト側を足すときは、列挙子を増やす。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LateOperation {
+    /// [`SessionTokenStore::store_renewed`]。
+    StoreRenewed,
+}
+
+/// [`SessionLateCommitEnvironment::commit_held`] の結果。
+/// non_exhaustive を付けない理由: 組込み先が作る値で、本体は 2 つを取り違えずに扱う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LateCommit {
+    /// 止めていた書き込みを保存先へ送り、保存先の処理が終わった。書けたか、条件に合わず書かなかった
+    /// かは問わない。
+    Sent,
+    /// 止めている書き込みが無い。
+    NothingHeld,
+}
+
+/// 保存の失敗と遅れを起こせる環境。試験の依存でだけ実装し、本番の保存の口には足さない。
+///
+/// 守る条件（型では保証できない）:
+/// - [`fail_next`](Self::fail_next) の後の、その口の次の 1 回の操作は `Err` を返し、その書き込みは
+///   保存先に届く前で止める。保存先の行の lock やトランザクションを持ったまま止めない（間に流す
+///   保存・失効・再ログインが待たされ、不合格になる）。
+/// - 止めるのは、本番と同じ保存の文（同じ条件）である。試験用に作った別の文を送ると、何も確かめない。
+/// - [`commit_held`](Self::commit_held) は、止めた書き込みを実際に送り、保存先の処理が終わってから
+///   [`LateCommit::Sent`] を返す。送らずに `Sent` を返すと、ケースは合格して何も確かめない。
+///   本体はこの嘘を見つけられない。
+/// - 知らない [`LateOperation`] は何も仕掛けない。
+pub trait SessionLateCommitEnvironment: SessionTokenStoreEnvironment {
+    /// `store` の口の、次の `operation` 1 回を「書き込みを止めて `Err`」にする。
+    fn fail_next(
+        &self,
+        store: &Self::Store,
+        key: &Self::Key,
+        operation: LateOperation,
+    ) -> impl Future<Output = Result<(), EnvironmentFailed>>;
+
+    /// `key` の止めた書き込みを通す。
+    fn commit_held(
+        &self,
+        store: &Self::Store,
+        key: &Self::Key,
+    ) -> impl Future<Output = Result<LateCommit, EnvironmentFailed>>;
+}
+
+/// 失敗させる保存の組の番号。
+const FAILED: u64 = 10;
+/// その後に成立させる別の保存の組の番号。
+const NEWER: u64 = 11;
+const SLOT: KeySlot = KeySlot::First;
+
+const ALONE: &str = "a late commit left a record that is neither the old nor the new pair";
+const RETRIED: &str = "a late commit changed the record or the mark after the retried save";
+const OVERWROTE: &str = "a late commit changed the record or the mark after a later save";
+const REVIVED: &str = "a late commit changed a revoked record";
+const LOGIN: &str = "a late commit changed the record or the mark after a new login";
+
+const NOT_INDUCED: Stop = Stop::Unconfirmed(UnconfirmedReason::FailureNotInduced);
+const NOT_HELD: Stop = Stop::Unconfirmed(UnconfirmedReason::LateCommitNotHeld);
+
+fn commit<E: SessionLateCommitEnvironment>(port: &Port<'_, E>) -> Result<LateCommit, &'static str> {
+    let cx = port.records.cx;
+    cx.call(cx.env.commit_held(&port.store, port.key(SLOT)))
+}
+
+/// 印を置き、[`FAILED`] の組の保存を失敗させて、書き込みを止める。失敗の前の記録を返す。
+fn hold_failed_save<E: SessionLateCommitEnvironment>(port: &Port<'_, E>) -> Result<Seen, Stop> {
+    // 何も仕掛けていないのに「送った」と返す口は、後の答えも当てにしない。
+    if commit(port)? != LateCommit::NothingHeld {
+        return Err(NOT_INDUCED);
+    }
+    let observed = port.generation(SLOT)?;
+    port.mark(SLOT, observed, "setup: no mark was placed")?;
+    let before = port.snapshot(SLOT)?;
+    let cx = port.records.cx;
+    let arm = cx
+        .env
+        .fail_next(&port.store, port.key(SLOT), LateOperation::StoreRenewed);
+    cx.call(arm)?;
+    let tokens = port.values().renewed(FAILED);
+    let save = port.store.store_renewed(port.key(SLOT), observed, &tokens);
+    if port.drive().run(save, 1).ok_or(SLOW)?.is_ok() {
+        return Err(NOT_INDUCED);
+    }
+    if !same_record(port.snapshot(SLOT)?, before) {
+        return Err(NOT_HELD);
+    }
+    Ok(before)
+}
+
+/// 止めた書き込みを通し、読み戻す。世代が下がっていれば不合格。
+fn committed<E: SessionLateCommitEnvironment>(port: &Port<'_, E>) -> Result<Seen, Stop> {
+    let base = port.generation(SLOT)?;
+    if commit(port)? != LateCommit::Sent {
+        return Err(NOT_HELD);
+    }
+    let after = port.snapshot(SLOT)?;
+    port.since(after.generation, base)?;
+    Ok(after)
+}
+
+/// 世代を除いて同じ記録か。
+fn same_record(a: Seen, b: Seen) -> bool {
+    (a.refresh, a.access, a.present) == (b.refresh, b.access, b.present)
+}
+
+/// 間の保存か再ログインで `number` の組になった後に印を置き、遅れた確定がどちらも変えないことを見る。
+fn keeps_newer<E: SessionLateCommitEnvironment>(
+    port: &Port<'_, E>,
+    number: u64,
+    reason: &'static str,
+) -> Outcome {
+    let generation = port.generation(SLOT)?;
+    port.mark(SLOT, generation, reason)?;
+    let after = committed(port)?;
+    ensure(
+        same_record(after, Seen::valid(after.generation, number)),
+        reason,
+    )?;
+    port.unresolved(SLOT, port.generation(SLOT)?, reason)
+}
+
+/// 間に何も無い。通っても通らなくてもよいが、中途の記録にしない。
+fn alone<E: SessionLateCommitEnvironment>(cx: &Cx<'_, E>) -> Outcome {
+    let records = cx.fresh()?;
+    let port = records.open()?;
+    let before = hold_failed_save(&port)?;
+    let after = committed(&port)?;
+    let written = Seen::valid(after.generation, FAILED);
+    ensure(
+        same_record(after, before) || same_record(after, written),
+        ALONE,
+    )
+}
+
+/// 同じ引数の呼び直しが成立した後。2 回目の書き込みにならない。
+fn after_retry<E: SessionLateCommitEnvironment>(cx: &Cx<'_, E>) -> Outcome {
+    let records = cx.fresh()?;
+    let port = records.open()?;
+    hold_failed_save(&port)?;
+    port.stored(SLOT, port.generation(SLOT)?, FAILED)?;
+    keeps_newer(&port, FAILED, RETRIED)
+}
+
+/// 別の口の、後の保存の後。
+fn after_newer<E: SessionLateCommitEnvironment>(cx: &Cx<'_, E>) -> Outcome {
+    let records = cx.fresh()?;
+    let port = records.open()?;
+    let other = records.open()?;
+    hold_failed_save(&port)?;
+    let saved = other.save(SLOT, other.generation(SLOT)?, NEWER)?;
+    ensure(saved == StoreRenewed::Stored, super::cases::NOT_STORED)?;
+    keeps_newer(&port, NEWER, OVERWROTE)
+}
+
+/// 失効（ログアウト）の後。
+fn after_revoke<E: SessionLateCommitEnvironment>(cx: &Cx<'_, E>) -> Outcome {
+    let records = cx.fresh()?;
+    let port = records.open()?;
+    let other = records.open()?;
+    hold_failed_save(&port)?;
+    other.revoke(SLOT)?;
+    let revoked = other.snapshot(SLOT)?;
+    let after = committed(&port)?;
+    let kept = |now: Option<u64>, then: Option<u64>| now.is_none() || now == then;
+    ensure(
+        !after.present
+            && kept(after.refresh, revoked.refresh)
+            && kept(after.access, revoked.access),
+        REVIVED,
+    )
+}
+
+/// 再ログインの後。
+fn after_login<E: SessionLateCommitEnvironment>(cx: &Cx<'_, E>) -> Outcome {
+    let records = cx.fresh()?;
+    let port = records.open()?;
+    let other = records.open()?;
+    hold_failed_save(&port)?;
+    other.login_again(SLOT)?;
+    keeps_newer(&port, OTHER, LOGIN)
+}
+
+/// 遅れた確定のケース。
+pub(crate) fn late_cases<E: SessionLateCommitEnvironment>() -> [(&'static str, Case<E>); 5] {
+    [
+        ("late store alone", alone),
+        ("late store after retry", after_retry),
+        ("late store after newer store", after_newer),
+        ("late store after revoke", after_revoke),
+        ("late store after login", after_login),
+    ]
+}

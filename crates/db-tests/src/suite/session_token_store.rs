@@ -28,7 +28,7 @@
 //! こともあるので順の結果とは照らさず、番号の使い直し、同じ refresh を返した数（解放に渡した別々の印の
 //! 数 + 1 まで）、開始が返す refresh がありうる番号で、渡した世代や記録と食い違わないこと、失効した記録が戻らず値も
 //! 変わらないこと、世代が下がらないこと、記録の組が効きうる書き込みの組であることだけを見る。`Err` の
-//! 後に世代を確かめずに遅れて書く形と、呼び出しの途中で契約に反する状態を作り後の確かめより前に戻す形は
+//! 後に世代を確かめずに遅れて書く形（任意の入口の 5 件が別に見る）と、呼び出しの途中で契約に反する状態を作り後の確かめより前に戻す形は
 //! 見ない。組込み先がコードで確かめる（#8240）。29 件はログアウトを重ねない。重ねずに失効した記録とも比べるので、
 //! 失効が値を消すかどうかは毎回同じであることと、`Err` を返した口を続けて使えることを前提にする。
 //!
@@ -46,8 +46,15 @@
 //! 3 件と同じで、重ならなかった組は何も確かめていない。
 //!
 //! `Err` を返した組は順の結果と照らさず、後の記録だけを見る。`Err` の後に refresh を失う形（呼び直しが
-//! `Ok(None)`）は、残す義務にするかが未決なので不合格にしない。組込み先がコードで確かめる。`Err` の後の
-//! 遅れた確定は見ない（#8240 で扱う。ログアウトの分は 2026-12-30 に足した案）。
+//! `Ok(None)`）は、残す義務にするかが未決なので不合格にしない。組込み先がコードで確かめる。ログアウトが
+//! `Err` の後に遅れて確定する形は見ない（保存の分は下の「遅れた確定の入口」）。
+//!
+//! # 遅れた確定の入口
+//!
+//! [`session_late_commit_store`] の 5 件は、保存の失敗と遅れを起こせる組込み先だけが使う（任意。
+//! #8240）。上の「見ない範囲」のうち、`Err` の後の遅れた確定（保存の分）はこの入口が見る。
+//!
+//! # ログアウトの宣言
 //!
 //! `declared` で宣言できる組は今は無い（渡せば誤り。認めるかは人が決める。#8262）。時間を進められない環境は「確かめられない」になり、この入口では
 //! 合格できない（29 件の側と同じ扱い。宣言を認めるかは人が決める。#8262）。排他（`SessionLock`）の解放を
@@ -65,9 +72,9 @@ use std::time::Duration;
 use fandhe_auth_client::refresh_coalesce::session_logout::SessionLogoutStore;
 
 use crate::contract::session_token_store::{
-    Case, Cx, Drive, POLL_BOUND, SessionLogoutStoreEnvironment, SessionTokenStoreEnvironment, Task,
-    UnconfirmedReason, Unpaused, Verdict, interleaved_cases, logout_cases, poll_advance, run,
-    store_cases,
+    Case, Cx, Drive, POLL_BOUND, SessionLateCommitEnvironment, SessionLogoutStoreEnvironment,
+    SessionTokenStoreEnvironment, Task, UnconfirmedReason, Unpaused, Verdict, interleaved_cases,
+    late_cases, logout_cases, poll_advance, run, store_cases,
 };
 
 /// 宣言できる（ケース名, 理由）の組。
@@ -87,14 +94,49 @@ const NOT_RUN: &[&str] = &[
     "interleaved release",
 ];
 
-const TOKEN_STORE: &str = "session token store";
-const LOGOUT_STORE: &str = "session logout store";
+/// 報告を作った入口の種類。表示の見出し・宣言できる組・数えの注をここで選ぶ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    /// 29 件と割り込みの 3 件。
+    Store,
+    /// ログアウトの 13 件。
+    Logout,
+    /// 遅れた確定の 5 件。
+    LateCommit,
+}
+
+impl Entry {
+    fn title(self) -> &'static str {
+        match self {
+            Entry::Store => "session token store",
+            Entry::Logout => "session logout store",
+            Entry::LateCommit => "session late commit store",
+        }
+    }
+
+    /// ログアウトの入口で宣言できる組は今は無い（認めるかは人が決める。#8262）。遅れた確定の
+    /// 入口は宣言を受けない。
+    fn declarable(self) -> &'static [(&'static str, UnconfirmedReason)] {
+        match self {
+            Entry::Store => &DECLARABLE,
+            Entry::Logout | Entry::LateCommit => &[],
+        }
+    }
+
+    /// 1 回も止められなかった組の数の行に足す注。
+    fn unpaused_note(self) -> &'static str {
+        match self {
+            Entry::Logout => " (logout cases count runs ended during the first read-back)",
+            Entry::Store | Entry::LateCommit => "",
+        }
+    }
+}
 
 /// 保存の口の契約ケースの報告。この module の入口だけが作る（欄は非公開）。
 ///
 /// ```compile_fail
 /// use fandhe_auth_db_tests::suite::SessionTokenStoreReport;
-/// let r = SessionTokenStoreReport { contract: "a", implementation: "a", outcomes: Vec::new(), declared: Vec::new(), not_run: &[], unpaused: Vec::new() };
+/// let r = SessionTokenStoreReport { entry: todo!(), implementation: "a", outcomes: Vec::new(), declared: Vec::new(), not_run: &[], unpaused: Vec::new() };
 /// ```
 ///
 /// 型の参照だけなら通る（上の失敗が欄の非公開によることの対照）。
@@ -106,8 +148,7 @@ const LOGOUT_STORE: &str = "session logout store";
 #[must_use = "read the counts or call assert_clean"]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTokenStoreReport {
-    /// 表示の見出し（どの口の契約か）。
-    contract: &'static str,
+    entry: Entry,
     implementation: &'static str,
     outcomes: Vec<(&'static str, Verdict)>,
     declared: Vec<(&'static str, UnconfirmedReason)>,
@@ -166,12 +207,7 @@ impl SessionTokenStoreReport {
                 _ => {}
             }
         }
-        // ログアウトの入口で宣言できる組は今は無い（認めるかは人が決める。#8262）。
-        let declarable: &[_] = if self.contract == LOGOUT_STORE {
-            &[]
-        } else {
-            &DECLARABLE
-        };
+        let declarable = self.entry.declarable();
         for (i, pair) in self.declared.iter().enumerate() {
             let (name, reason) = pair;
             if !declarable.contains(pair) {
@@ -201,7 +237,7 @@ impl fmt::Display for SessionTokenStoreReport {
         writeln!(
             f,
             "{} contract for {}: executed={}, failed={}, unconfirmed={}",
-            self.contract,
+            self.entry.title(),
             self.implementation,
             self.executed(),
             self.failed(),
@@ -227,11 +263,8 @@ impl fmt::Display for SessionTokenStoreReport {
         }
         for &Unpaused { case, never, total } in &self.unpaused {
             write!(f, "  never paused (information only, not a verdict): ")?;
-            write!(f, "{case}: {never} of {total} ")?;
-            writeln!(
-                f,
-                "(logout cases count runs ended during the first read-back)"
-            )?;
+            write!(f, "{case}: {never} of {total}")?;
+            writeln!(f, "{}", self.entry.unpaused_note())?;
         }
         for name in self.not_run {
             writeln!(f, "  not run by this entry: {name}")?;
@@ -242,6 +275,7 @@ impl fmt::Display for SessionTokenStoreReport {
 
 /// ケースを流して報告を作る。
 fn collect<E: SessionTokenStoreEnvironment>(
+    entry: Entry,
     implementation: &'static str,
     cases: &[(&'static str, Case<E>)],
     cx: &Cx<'_, E>,
@@ -250,7 +284,7 @@ fn collect<E: SessionTokenStoreEnvironment>(
 ) -> SessionTokenStoreReport {
     let outcomes = run(cases, cx);
     SessionTokenStoreReport {
-        contract: TOKEN_STORE,
+        entry,
         implementation,
         outcomes,
         declared: declared.to_vec(),
@@ -269,7 +303,7 @@ fn shown(report: SessionTokenStoreReport) -> SessionTokenStoreReport {
 #[cfg(test)]
 pub(crate) fn empty_report() -> SessionTokenStoreReport {
     SessionTokenStoreReport {
-        contract: TOKEN_STORE,
+        entry: Entry::Store,
         implementation: "none",
         outcomes: Vec::new(),
         declared: Vec::new(),
@@ -293,7 +327,14 @@ pub(crate) fn store_report<E: SessionTokenStoreEnvironment>(
     };
     let mut cx = Cx::new(environment, drive);
     cx.announce = announce;
-    collect(implementation, &store_cases(), &cx, declared, NOT_RUN)
+    collect(
+        Entry::Store,
+        implementation,
+        &store_cases(),
+        &cx,
+        declared,
+        NOT_RUN,
+    )
 }
 
 /// 割り込み 3 件の報告を、表示せずに作る。
@@ -306,7 +347,14 @@ pub(crate) fn interleaved_report<E: SessionTokenStoreEnvironment>(
         limit: POLL_BOUND,
     };
     let cx = Cx::new(environment, drive);
-    collect(implementation, &interleaved_cases(), &cx, &[], &[])
+    collect(
+        Entry::Store,
+        implementation,
+        &interleaved_cases(),
+        &cx,
+        &[],
+        &[],
+    )
 }
 
 /// 29 件を流して報告を返す。引数は [`session_token_store`] と同じ。
@@ -406,9 +454,14 @@ where
     };
     let mut cx = Cx::new(environment, drive);
     cx.announce = announce;
-    let mut report = collect(implementation, &logout_cases(), &cx, declared, &[]);
-    report.contract = LOGOUT_STORE;
-    report
+    collect(
+        Entry::Logout,
+        implementation,
+        &logout_cases(),
+        &cx,
+        declared,
+        &[],
+    )
 }
 
 /// ログアウトの 13 件を流して報告を返す。引数は [`session_logout_store`] と同じ。
@@ -466,4 +519,69 @@ pub fn session_logout_store<E>(
         declared,
     )
     .assert_clean();
+}
+
+/// 遅れた確定の 5 件の報告を、表示せずに作る。
+pub(crate) fn late_report<E: SessionLateCommitEnvironment>(
+    implementation: &'static str,
+    environment: &E,
+    advance: &dyn Fn(Task<'_>, Duration),
+    response_limit: Duration,
+    announce: bool,
+) -> SessionTokenStoreReport {
+    let drive = Drive {
+        advance,
+        limit: response_limit,
+    };
+    let mut cx = Cx::new(environment, drive);
+    cx.announce = announce;
+    collect(
+        Entry::LateCommit,
+        implementation,
+        &late_cases(),
+        &cx,
+        &[],
+        &[],
+    )
+}
+
+/// 遅れた確定の 5 件を流して報告を返す。引数は [`session_late_commit_store`] と同じ。
+pub fn session_late_commit_store_report<E: SessionLateCommitEnvironment>(
+    implementation: &'static str,
+    environment: &E,
+    advance: impl Fn(Task<'_>, Duration),
+    response_limit: Duration,
+) -> SessionTokenStoreReport {
+    shown(late_report(
+        implementation,
+        environment,
+        &advance,
+        response_limit,
+        true,
+    ))
+}
+
+/// `Err` を返した保存が後から遅れて確定する場面の 5 件を流し、問題があれば試験を失敗させる
+/// （任意の入口。#8240）。
+///
+/// 保存の失敗と遅れを起こせる組込み先だけが使う。流さない組込み先の欠けはここでは見つからないので、
+/// `docs/records/t325-store-usage.md` の 11 章の項目をコードで確かめる。引数は [`session_token_store`] の
+/// 前の 4 つと同じ。「確かめられない」は宣言できず、あれば失敗する。
+///
+/// 合格しても、次は確かめていない。失敗した保存が世代だけを余分に進める形、呼び出しの途中で契約に
+/// 反する状態を作り後の確かめより前に戻す形（どちらも見ないと決めた）。ログアウトの遅れた確定、
+/// 環境の口が実際には送らずに [`LateCommit::Sent`](crate::contract::session_token_store::LateCommit)
+/// を返す形。合格は確定の根拠にしない（ACPT-7）。
+///
+/// # Panics
+///
+/// [`SessionTokenStoreReport::assert_clean`] の条件。
+pub fn session_late_commit_store<E: SessionLateCommitEnvironment>(
+    implementation: &'static str,
+    environment: &E,
+    advance: impl Fn(Task<'_>, Duration),
+    response_limit: Duration,
+) {
+    session_late_commit_store_report(implementation, environment, advance, response_limit)
+        .assert_clean();
 }
