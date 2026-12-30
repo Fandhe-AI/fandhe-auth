@@ -6,8 +6,8 @@ use std::fmt::{self, Write as _};
 
 use fandhe_auth_secret::SecretString;
 
-use super::pending_store::PendingKey;
 use super::state_cookie::StateCookieName;
+use crate::pending_port::PendingStartKey;
 
 const STATE_BYTES: usize = 16;
 const NONCE_BYTES: usize = 16;
@@ -93,8 +93,8 @@ impl RequestState {
     }
 
     /// この要求の開始した値を保存する鍵。
-    pub(super) fn store_key(&self, sha256: &dyn Sha256Port) -> PendingKey {
-        PendingKey::derive(&self.0, sha256)
+    pub(super) fn store_key(&self, sha256: &dyn Sha256Port) -> PendingStartKey {
+        PendingStartKey::derive(&self.0, sha256)
     }
 
     pub(super) fn expose(&self) -> &str {

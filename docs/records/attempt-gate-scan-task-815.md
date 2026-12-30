@@ -168,3 +168,13 @@
 2026-12-29 追記（#8189。上の数は記録した時点のもので、書き換えない）: 台帳の再適用と招待の契約テストの準備の口 `LedgerInvitationSeed::seed_ledger_invitation` を「契約テストの部品」の行に足した（表は 204 行から 205 行。その後 `main` の #8241・#8201・#8246 を取り込んで 208 行）。試験の招待を置くだけで、提示された値の検証をしない（Claude の読みで、人の確認待ち）。走査の規則・判定待ちの行・下限は変えていない。
 
 2026-12-29 追記（#8201。上の数は記録した時点のもので、書き換えない）: 公開した `ConnectionRegistry::validate` を判定待ちの「設定・規則の判定」の行に足した（表は 204 行から 205 行、判定待ちは 37 行から 38 行）。管理者が入れた接続の設定を確かめる関数で、`AuthConfig::validate` と同じ扱いにした（Claude の読みで、判定は利用者）。
+
+## 2026-12-30 の追記（#8097）
+
+上の件数は記録した時点のもので、書き換えない。`client` の公開の口 `pending_port` の 7 関数を表に足した。表は 208 行から 215 行、判定待ちは 38 件から 41 件（`D-2026-12-30-11` の (3)(e)。緩める向き）。
+
+- 読み出し（3 行）: `PendingStartKey::as_secret`・`SealedPending::as_secret`・`PendingContext::as_secret`。
+- 値を型に入れるだけ（1 行）: `PendingContext::from_secret`。
+- 判定待ち（3 行）: `PendingStartStore::consume_once`・`PendingSealPort::seal`・`PendingSealPort::open`。`HOST-26` の「0 件」はこの 3 件を除いた数で、当たるかは人が判定していない。
+
+走査の規則と照合の仕方は変えていない。理由の文は Claude の案で、人の確認待ち。

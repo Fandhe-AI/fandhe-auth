@@ -1,0 +1,112 @@
+use std::fmt;
+use std::future::Future;
+use fandhe_auth_secret::SecretString;
+pub struct PendingStartKey(SecretString);
+impl PendingStartKey {
+pub fn new(hashed: SecretString) -> Self {
+Self(hashed)
+}
+pub fn as_secret(&self) -> &SecretString {
+&self.0
+}
+}
+impl fmt::Debug for PendingStartKey {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+f.write_str("PendingStartKey(<redacted>)")
+}
+}
+#[derive(Clone)]
+pub struct SealedPending(SecretString);
+impl SealedPending {
+pub fn new(sealed: SecretString) -> Self {
+Self(sealed)
+}
+pub fn as_secret(&self) -> &SecretString {
+&self.0
+}
+}
+impl fmt::Debug for SealedPending {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+f.write_str("SealedPending(<redacted>)")
+}
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PendingPut {
+Stored,
+AlreadyExists,
+}
+#[non_exhaustive]
+pub enum PendingPeek {
+Pending(SealedPending),
+Consumed,
+NotFound,
+}
+impl fmt::Debug for PendingPeek {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+f.write_str("PendingPeek(<redacted>)")
+}
+}
+#[non_exhaustive]
+pub enum PendingConsume {
+Consumed(SealedPending),
+AlreadyConsumed,
+Expired,
+NotFound,
+}
+impl fmt::Debug for PendingConsume {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+f.write_str("PendingConsume(<redacted>)")
+}
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingStoreFailed;
+pub trait PendingStartStore: Send + Sync {
+fn put(
+&self,
+key: PendingStartKey,
+sealed: SealedPending,
+expires_at_unix_secs: i64,
+) -> impl Future<Output = Result<PendingPut, PendingStoreFailed>> + Send;
+fn peek(
+&self,
+key: &PendingStartKey,
+) -> impl Future<Output = Result<PendingPeek, PendingStoreFailed>> + Send;
+fn consume_once(
+&self,
+key: &PendingStartKey,
+now_unix_secs: i64,
+) -> impl Future<Output = Result<PendingConsume, PendingStoreFailed>> + Send;
+fn purge_expired(
+&self,
+now_unix_secs: i64,
+) -> impl Future<Output = Result<u64, PendingStoreFailed>> + Send;
+}
+pub struct PendingContext(SecretString);
+impl PendingContext {
+pub fn from_secret(context: SecretString) -> Self {
+Self(context)
+}
+pub fn as_secret(&self) -> &SecretString {
+&self.0
+}
+}
+impl fmt::Debug for PendingContext {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+f.write_str("PendingContext(<redacted>)")
+}
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingSealFailed;
+pub trait PendingSealPort: Send + Sync {
+fn seal(
+&self,
+context: &PendingContext,
+plaintext: &SecretString,
+) -> Result<SealedPending, PendingSealFailed>;
+fn open(
+&self,
+context: &PendingContext,
+sealed: &SealedPending,
+) -> Result<SecretString, PendingSealFailed>;
+}
