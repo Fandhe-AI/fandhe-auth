@@ -981,7 +981,7 @@ impl RefreshReuseReadBack for Backed {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn ledger_backed_contract_table_runs() {
-    const DATABASES: [&str; 28] = [
+    const DATABASES: [&str; 29] = [
         "CREATE DATABASE ledger_backed_0",
         "CREATE DATABASE ledger_backed_1",
         "CREATE DATABASE ledger_backed_2",
@@ -1010,6 +1010,7 @@ async fn ledger_backed_contract_table_runs() {
         "CREATE DATABASE ledger_backed_25",
         "CREATE DATABASE ledger_backed_26",
         "CREATE DATABASE ledger_backed_27",
+        "CREATE DATABASE ledger_backed_28",
     ];
     let (running, admin) = setup().await;
     let mut pools = Vec::new();

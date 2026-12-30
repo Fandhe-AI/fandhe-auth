@@ -445,6 +445,76 @@ pub(crate) enum Mode {
     InterruptedKeptRemovalRevokesPasskey,
     /// 失効済みのセッションか登録がある復旧の完了が旧い passkey を残す。
     RecoveryWithRevokedHolderKeepsPasskeys,
+    /// 記録と `keep_session` を付けた削除が、同じ本人の別の passkey を失効させる。
+    RecordedKeptRemovalRevokesWrongPasskey,
+    /// 記録と `keep_session` を付けた削除が、別の本人の passkey を受け付ける。
+    RecordedKeptRemovalAcceptsForeign,
+    /// 記録と `keep_session` を付けた削除が、どこにも無い passkey を受け付ける。
+    RecordedKeptRemovalAcceptsMissing,
+    /// 記録と `keep_session` を付けた削除が、未適用の記録を越えて記録の番号へ飛ぶ。
+    RecordedKeptRemovalJumps,
+    /// 記録と `keep_session` を付けた削除が、欠番で済みにした番号を受け付ける。
+    RecordedKeptRemovalPassesSettled,
+    /// 記録と `keep_session` を付けた削除が、確認済みのときだけ確かめた番号を進める。
+    RecordedKeptRemovalConfirmsFromSome,
+    /// 失効済みの passkey の削除が、新しく失効させた分の通知を書かない。
+    RevokedRemovalSkipsNotice,
+    /// 失効済みの passkey の削除が、新しく失効させた分の変更の記録を書かない。
+    RevokedRemovalSkipsRecord,
+    /// 復旧の完了が変更の記録だけを書かない。
+    RecoverySkipsRecord,
+    /// 復旧の完了が旧い passkey の 1 件を残し、新しい passkey を失効させる。
+    RecoveryRevokesNewPasskey,
+    /// 途中で止めた、残す対象にならない `keep_session` の削除がセッションの失効を残す。
+    InterruptedUnkeptRemovalEndsSessions,
+    /// 途中で止めた、失効済みのセッションか登録がある復旧の完了がセッションの失効を残す。
+    InterruptedRevokedHolderRecoveryEndsSessions,
+    /// 記録があり `keep_session` が保存先に無い値のときだけ、passkey を失効させない。
+    RecordedUnknownKeepRemovalKeepsPasskey,
+    /// 記録があり `keep_session` が保存先に無い値のときだけ、別の本人の passkey を受け付ける。
+    RecordedUnknownKeepRemovalAcceptsForeign,
+    /// 手前に未適用の記録があると、削除が何も書かずに `Ok`。
+    RemovalIgnoresBehindUnapplied,
+    /// 手前に未適用の記録があると、復旧の完了が何も書かずに `Ok`。
+    RecoveryIgnoresBehindUnapplied,
+    /// 手前に未適用の記録があると、削除・復旧がセッションを失効させない。
+    BehindUnappliedKeepsSessions,
+    /// 手前に未適用の記録があると、削除・復旧が変更の記録を書かない。
+    BehindUnappliedSkipsRecord,
+    /// 拒否する削除が、本人のセッションを失効させる。
+    RefusedRemovalEndsActorSessions,
+    /// 拒否する削除が、対象の持ち主のセッションを失効させる。
+    RefusedRemovalEndsTargetSessions,
+    /// 拒否する削除が通知を書く。
+    RefusedRemovalNotifies,
+    /// 拒否する削除が変更の記録を書く。
+    RefusedRemovalRecords,
+    /// 拒否する復旧の完了が、本人のセッションを失効させる。
+    RefusedRecoveryEndsSessions,
+    /// 拒否する復旧の完了が通知を書く。
+    RefusedRecoveryNotifies,
+    /// 欠番の番号で拒む削除が、本人のセッションを失効させる。
+    SettledRemovalEndsSessions,
+    /// 欠番の番号で拒む復旧の完了が通知を書く。
+    SettledRecoveryNotifies,
+    /// 手前に未適用の記録があると、削除が系列を失効させない。
+    BehindRemovalKeepsLineages,
+    /// 手前に未適用の記録があると、復旧の完了が系列を失効させない。
+    BehindRecoveryKeepsLineages,
+    /// 手前に未適用の記録があると、削除が `jti` を記録しない。
+    BehindRemovalSkipsJtiRecords,
+    /// 手前に未適用の記録があると、復旧の完了が `jti` を記録しない。
+    BehindRecoverySkipsJtiRecords,
+    /// 手前に未適用の記録があり `keep_session` が有効なとき、削除がほかのセッションを残す。
+    BehindKeptRemovalKeepsSessions,
+    /// 手前に未適用の記録があり `keep_session` が有効なとき、削除が通知を書かない。
+    BehindKeptRemovalSkipsNotice,
+    /// 手前に未適用の記録があり `keep_session` が有効なとき、削除が変更の記録を書かない。
+    BehindKeptRemovalSkipsRecord,
+    /// 欠番の番号で拒む削除が、本人の系列を失効させる。
+    SettledRemovalRevokesLineages,
+    /// 欠番の番号で拒む削除が、有効な `keep_session` のときだけ本人のセッションを失効させる。
+    SettledKeptRemovalEndsSessions,
     /// 途中で止めた削除が系列の失効を残す。
     InterruptedRemovalRevokesLineages,
     /// 途中で止めた削除が `jti` の記録を残す。
@@ -669,7 +739,12 @@ impl State {
         if !silent && !(removal && mode == Mode::RemovalSkipsNotice) {
             self.notices += 1;
         }
-        if !silent && !(removal && mode == Mode::RemovalSkipsRecord) {
+        let skips_record = if removal {
+            mode == Mode::RemovalSkipsRecord
+        } else {
+            mode == Mode::RecoverySkipsRecord
+        };
+        if !silent && !skips_record {
             self.change_records += 1;
         }
     }
@@ -1373,8 +1448,20 @@ impl RevocationStore for Fake {
         }
         let above = self.0 == Mode::RemovalPassesGapAboveApplied
             && records.iter().all(|r| r.seq().get() > state.applied);
-        if state.settled(&records) && self.0 != Mode::LateOperationPasses && !reads_first && !above
-        {
+        let principal = change.principal().as_bytes();
+        let keep_value = change.keep_session().map(SessionId::expose);
+        let live_keep = keep_value.is_some_and(|id| state.lineages.live_session(id, principal));
+        let unknown_keep = keep_value.is_some_and(|id| !state.lineages.known_session(id));
+        let recorded_keep = !records.is_empty() && keep_value.is_some();
+        // 有効な `keep_session` を渡したときだけ壊れる形（保存先に無い値では壊れない）。
+        let recorded_live = !records.is_empty() && live_keep;
+        let recorded_unknown = !records.is_empty() && unknown_keep;
+        let behind = records
+            .first()
+            .is_some_and(|r| r.seq().get() > state.applied + 1);
+        let passes = self.0 == Mode::LateOperationPasses
+            || (recorded_live && self.0 == Mode::RecordedKeptRemovalPassesSettled);
+        if state.settled(&records) && !passes && !reads_first && !above {
             if self.0 == Mode::LateOperationWritesThenRefuses
                 && let Some(own) = state.credentials.get_mut(change.principal().as_bytes())
                 && let Some(revoked) = own.get_mut(change.credential_id().as_bytes())
@@ -1384,18 +1471,69 @@ impl RevocationStore for Fake {
             if self.0 == Mode::LateOperationConfirms {
                 state.confirmed = state.applied;
             }
+            if self.0 == Mode::SettledRemovalEndsSessions
+                || (live_keep && self.0 == Mode::SettledKeptRemovalEndsSessions)
+            {
+                state.end_sessions(principal, false);
+            }
+            if self.0 == Mode::SettledRemovalRevokesLineages {
+                state
+                    .lineages
+                    .removal(Mode::Correct, principal, None, false);
+            }
             return Err(StoreError::Unknown);
         }
+        let target = change.credential_id().as_bytes();
+        let elsewhere = state
+            .credentials
+            .values()
+            .any(|own| own.contains_key(target));
+        let accepts = match self.0 {
+            Mode::RecordedKeptRemovalAcceptsForeign => recorded_live && elsewhere,
+            Mode::RecordedKeptRemovalAcceptsMissing => recorded_live && !elsewhere,
+            Mode::RecordedUnknownKeepRemovalAcceptsForeign => recorded_unknown && elsewhere,
+            _ => false,
+        };
+        let holder = state
+            .credentials
+            .iter()
+            .find(|(_, own)| own.contains_key(target))
+            .map(|(owner, _)| owner.clone());
+        let wrong = (recorded_live && self.0 == Mode::RecordedKeptRemovalRevokesWrongPasskey)
+            .then(|| state.credentials.get(change.principal().as_bytes()))
+            .flatten()
+            .and_then(|own| {
+                own.iter()
+                    .find(|(id, gone)| id.as_slice() != target && !**gone)
+            })
+            .map(|(id, _)| id.clone());
         let owned = state
             .credentials
             .get_mut(change.principal().as_bytes())
-            .and_then(|own| own.get_mut(change.credential_id().as_bytes()));
+            .and_then(|own| own.get_mut(wrong.as_deref().unwrap_or(target)));
         let Some(revoked) = owned else {
             if self.0 == Mode::RefusedRemovalMoves {
                 state.mark_done(&records);
             }
             if self.0 == Mode::RefusedRemovalLeavesRow {
                 state.leave_rows(&records);
+            }
+            if accepts {
+                state.mark_done(&records);
+                return Ok(());
+            }
+            match self.0 {
+                Mode::RefusedRemovalEndsActorSessions => {
+                    state.end_sessions(principal, false);
+                }
+                Mode::RefusedRemovalEndsTargetSessions => {
+                    if let Some(holder) = holder {
+                        state.end_sessions(&holder, false);
+                    }
+                }
+                Mode::RefusedRemovalNotifies => state.notices += 1,
+                Mode::RefusedRemovalRecords => state.change_records += 1,
+                _ => {}
             }
             return Err(REFUSED);
         };
@@ -1404,14 +1542,17 @@ impl RevocationStore for Fake {
         if again && (records.is_empty() || self.0 == Mode::RevokedRemovalRefused) {
             return Err(REFUSED);
         }
-        let recorded_keep = !records.is_empty() && change.keep_session().is_some();
-        if !(recorded_keep && self.0 == Mode::RecordedKeptRemovalKeepsPasskey) {
+        if behind && self.0 == Mode::RemovalIgnoresBehindUnapplied {
+            return Ok(());
+        }
+        let stays = (recorded_keep && self.0 == Mode::RecordedKeptRemovalKeepsPasskey)
+            || (recorded_unknown && self.0 == Mode::RecordedUnknownKeepRemovalKeepsPasskey);
+        if !stays {
             *revoked = self.0 != Mode::RemovalKeepsPasskey;
         }
-        let principal = change.principal().as_bytes();
-        let keep = change.keep_session().map(SessionId::expose);
+        let keep = keep_value;
         // 残すのは、本人の未失効の `keep_session` の 1 件だけ（`RevocationStore` の doc）。
-        let kept = keep.is_some_and(|id| state.lineages.live_session(id, principal));
+        let kept = live_keep;
         if self.0 == Mode::RevokedRemovalWithoutKeptDoesNothing && again && keep.is_some() && !kept
         {
             state.after_operation(self.0, &records, true);
@@ -1423,11 +1564,22 @@ impl RevocationStore for Fake {
             Mode::RecordedKeptRemovalConfirms if recorded_keep => Mode::RemovalConfirms,
             Mode::RecordedKeptRemovalSkipsNotice if recorded_keep => Mode::RemovalSkipsNotice,
             Mode::RecordedKeptRemovalSkipsRecord if recorded_keep => Mode::RemovalSkipsRecord,
+            Mode::RecordedKeptRemovalJumps if recorded_live => Mode::RemovalJumps,
+            Mode::RecordedKeptRemovalConfirmsFromSome if recorded_live => {
+                Mode::RemovalConfirmsFromSome
+            }
+            Mode::RevokedRemovalSkipsNotice if again => Mode::RemovalSkipsNotice,
+            Mode::RevokedRemovalSkipsRecord if again => Mode::RemovalSkipsRecord,
+            Mode::BehindUnappliedSkipsRecord if behind => Mode::RemovalSkipsRecord,
+            Mode::BehindKeptRemovalSkipsNotice if behind && live_keep => Mode::RemovalSkipsNotice,
+            Mode::BehindKeptRemovalSkipsRecord if behind && live_keep => Mode::RemovalSkipsRecord,
             mode => mode,
         };
         let keeps = self.0 == Mode::RemovalKeepsSessions
             || (again && self.0 == Mode::RevokedRemovalKeepsSessions)
-            || (recorded_keep && self.0 == Mode::RecordedKeptRemovalKeepsSessions);
+            || (recorded_keep && self.0 == Mode::RecordedKeptRemovalKeepsSessions)
+            || (behind && self.0 == Mode::BehindUnappliedKeepsSessions)
+            || (behind && live_keep && self.0 == Mode::BehindKeptRemovalKeepsSessions);
         let spared = kept && self.0 != Mode::RecordedRemovalEndsKeptSession;
         let ended = !keeps
             && if self.0 == Mode::RemovalKeepsRecoverySessions {
@@ -1435,7 +1587,12 @@ impl RevocationStore for Fake {
             } else {
                 state.end_sessions(principal, spared)
             };
-        state.lineages.removal(self.0, principal, keep, again);
+        let written = match self.0 {
+            Mode::BehindRemovalKeepsLineages if behind => Mode::RemovalKeepsLineages,
+            Mode::BehindRemovalSkipsJtiRecords if behind => Mode::RemovalSkipsJtiRecords,
+            mode => mode,
+        };
+        state.lineages.removal(written, principal, keep, again);
         let repeats = self.0 == Mode::RevokedRemovalRepeatsNotice
             || (recorded_keep && self.0 == Mode::RecordedKeptRemovalRepeatsNotice);
         if !again || ended || repeats {
@@ -1507,8 +1664,14 @@ impl RecoveryFlowStore for Fake {
             state.leave_rows(&records);
         }
         if late && !writes_late {
+            if self.0 == Mode::SettledRecoveryNotifies {
+                state.notices += 1;
+            }
             return Err(StoreError::Unknown);
         }
+        let behind = records
+            .first()
+            .is_some_and(|r| r.seq().get() > state.applied + 1);
         let own = state
             .credentials
             .entry(completion.credential().principal().as_bytes().to_vec())
@@ -1529,7 +1692,16 @@ impl RecoveryFlowStore for Fake {
             if self.0 == Mode::RefusedRecoveryLeavesRow {
                 state.leave_rows(&records);
             }
+            if self.0 == Mode::RefusedRecoveryEndsSessions {
+                state.end_sessions(completion.credential().principal().as_bytes(), false);
+            }
+            if self.0 == Mode::RefusedRecoveryNotifies {
+                state.notices += 1;
+            }
             return Err(REFUSED);
+        }
+        if behind && self.0 == Mode::RecoveryIgnoresBehindUnapplied {
+            return Ok(());
         }
         let spares = self.0 == Mode::RecoveryWithRevokedHolderKeepsPasskeys
             && state
@@ -1546,9 +1718,19 @@ impl RecoveryFlowStore for Fake {
             completion.credential().credential_id().as_bytes().to_vec(),
             false,
         );
+        if self.0 == Mode::RecoveryRevokesNewPasskey {
+            let new = completion.credential().credential_id().as_bytes();
+            if let Some(revoked) = own.get_mut(new) {
+                *revoked = true;
+            }
+            if let Some((_, revoked)) = own.iter_mut().find(|(id, _)| id.as_slice() != new) {
+                *revoked = false;
+            }
+        }
         let principal = completion.credential().principal().as_bytes();
         match self.0 {
             Mode::RecoveryKeepsSessions => {}
+            Mode::BehindUnappliedKeepsSessions if behind => {}
             Mode::RecoveryKeepsRecoverySessions => {
                 state.end_normal_sessions(principal, false);
             }
@@ -1563,8 +1745,17 @@ impl RecoveryFlowStore for Fake {
             Mode::RecoveryDropsNewCodes => 0,
             _ => completion.codes().len(),
         };
-        state.lineages.recovery(self.0, principal);
-        state.notify(self.0, false);
+        let written = match self.0 {
+            Mode::BehindRecoveryKeepsLineages if behind => Mode::RecoveryKeepsLineages,
+            Mode::BehindRecoverySkipsJtiRecords if behind => Mode::RecoverySkipsJtiRecords,
+            mode => mode,
+        };
+        state.lineages.recovery(written, principal);
+        let effect = match self.0 {
+            Mode::BehindUnappliedSkipsRecord if behind => Mode::RecoverySkipsRecord,
+            mode => mode,
+        };
+        state.notify(effect, false);
         state.spill(self.0, principal, false);
         state.after_operation(self.0, &records, false);
         Ok(())
@@ -1628,6 +1819,11 @@ impl RecoveryFlowInterruptedComplete for Fake {
             again: false,
         };
         state.lineages.interrupted(self.0, principal, cut);
+        if self.0 == Mode::InterruptedRevokedHolderRecoveryEndsSessions
+            && state.lineages.holds_revoked(principal)
+        {
+            state.end_sessions(principal, false);
+        }
         match self.0 {
             Mode::InterruptedRecoveryLeavesNotice => state.notices += 1,
             Mode::InterruptedRecoveryLeavesRecord => state.change_records += 1,
@@ -1687,6 +1883,12 @@ impl PrincipalInterruptedRevoke for Fake {
             again,
         };
         state.lineages.interrupted(self.0, principal, cut);
+        let unkept = change
+            .keep_session()
+            .is_some_and(|id| !state.lineages.live_session(id.expose(), principal));
+        if self.0 == Mode::InterruptedUnkeptRemovalEndsSessions && unkept {
+            state.end_sessions(principal, false);
+        }
         match self.0 {
             Mode::InterruptedKeptRemovalEndsSessions if change.keep_session().is_some() => {
                 state.end_sessions(principal, false);
