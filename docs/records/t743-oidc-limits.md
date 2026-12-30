@@ -75,3 +75,22 @@
 | 開発依存を通常の依存へ移す | `make crate-deps` が失敗 |
 | 登録の検査の URL の長さの上限を外す | 本体の OIDC・OAuth 2.0 の接続の検査の試験 4 件 |
 | `oidc_config` が値を返さないようにする | 本体の登録簿の公開の試験 1 件 |
+
+## 5. 版（2026-12-30。`task-717-version-bump.md`）
+
+意図した破壊的変更で、版を 0.0.22 から 0.0.23 へ上げた。版を上げる前（base と同じ 0.0.22）の
+`cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor` の結果は次のとおり。base
+`0680a5fda194796bb5d5ddf93e30a6f7924a1246`・head `df3cf99c45ba20c1d4a1d46bcbc2a5b1099fce16`。この後のコミットは版の数字と
+記録だけを変える。
+
+- `plugin-oidc`: 10 件。どれも意図した変更で、`CHANGELOG.md` に移行を書いた
+  - `inherent_method_missing` 6 件: `ConnectionAlg`・`ConnectionIssuer`・`ConnectionClientId`・`ConnectionKeySource`・
+    `ConnectionTokenClient`・`JwksUri` の `new`
+  - `struct_missing` 3 件: `TokenEndpoint`・`RedirectUri`・`JwksUriLimits`
+  - `method_parameter_count_changed` 1 件: `JwksDocument` の `new`
+- `core`・`secret`・`client`・`db-tests`: 0 件
+- `SignatureInput` の `new` の引数の減（3 → 2）も意図した破壊的変更だが、差分検査には出なかった。`CHANGELOG.md` に
+  移行を書いた
+
+版を上げると CI の差分検査がこの変更を止めなくなる。この PR の 1 本に限って受け入れることは、利用者の決定
+`D-2026-12-30-2` の (3)(e)（緩める向き。一括の答え）。
