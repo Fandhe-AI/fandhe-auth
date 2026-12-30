@@ -110,7 +110,7 @@ AI が書いた作業の記録で、判定ではない。根拠は `LIB-13`・`A
 | `token` の拒否・再利用のときの発行の記録と通知の件数 | 追跡先なし（参照実装の試験は件数で見る） |
 | `token` の持ち主の無操作の期限 | 回転の分は #1135 で表 `session_idle_rotation_cases`・`session_idle_exchange_cases` を足した。#2954 との重なりは人が確かめる |
 | `token` の、系列 1 本の失効の口以外で失効した系列の、消費済みの値の再利用の判定 | #8259 |
-| `ledger_backed` の、記録と `keep_session` の両方を渡す削除の番号・拒否、失効済みの passkey の削除の通知と記録、復旧の完了の変更の記録 | #8261 |
+| `ledger_backed` の、記録と `keep_session` の両方を渡す削除の番号・拒否、失効済みの passkey の削除の通知と記録、復旧の完了の変更の記録（→ 2026-12-30 追記: 足した。残りは `t617-lineage-effects.md` の #8261 の追記） | #8261 |
 | `auth_code`・`webauthn_state` の同じ値・同じ ID の同時の保存 | `TASK-718`（#5230。`task-718-rejection-cases.md`） |
 | `plugin` の見ないもの | この記録の C1〜C3・D10〜D12 |
 | 台帳の 2 プロセスの追記と途中停止、台帳先行の順、同時の再適用、再適用の後の状態 | #8189（題は再適用の後の状態。ほかの 3 つに掛かるかは `suite.rs` の書き方からは読み切れない）（→ 再適用の後の状態は #8189 で済み。ほかの 3 つは #8252 の本文に移した） |
@@ -188,3 +188,7 @@ AI が書いた作業の記録で、判定ではない。根拠は `LIB-13`・`A
 | `cargo test -p fandhe-auth-minimal-host --locked --test outbound_contract --test outbound_stalled_contract` | 0 | 22 件・15 件合格 |
 
 未検証: PostgreSQL の試験（`crates/adapter-pg/tests/`。Docker が要る）。前の結果は `t718-detect-storage.md` の `b38a0e6ad` の時点。
+
+## 追記（2026-12-30。D8 の遅れて確定する形）
+
+D8 の「遅れて確定する形は #8240」は、次のように読む。保存（`store_renewed`）の遅れた確定は #8240 で任意の入口を足した（`t325-late-commit.md`）。ログアウト・開始・解放の遅れた確定は #8262 で追う。任意の入口なので、流さない組込み先の欠けは見つからない。

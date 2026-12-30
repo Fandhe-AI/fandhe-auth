@@ -2,6 +2,12 @@
 //! 流す入口は [`crate::suite::session_token_store`]。組込み先は [`SessionTokenStoreEnvironment`]・
 //! future を進める関数・応答 1 回の上限の時間を渡す。型の名前は仮称。
 //!
+//! 口が `SessionLogoutStore` も実装するなら、[`SessionLogoutStoreEnvironment`] も実装して
+//! [`crate::suite::session_logout_store`] も流す（別の入口。#8248）。
+//!
+//! 保存の失敗と遅れを起こせる組込み先は、[`SessionLateCommitEnvironment`] も実装して
+//! [`crate::suite::session_late_commit_store`] を流せる（任意の入口。#8240）。
+//!
 //! 合否は口の戻り値と環境の読み戻しだけで決め、不合格の理由は固定の文にする。refresh と
 //! アクセストークンは実行ごとに作る合成値で、実の資格情報を使わない（SECR-23〜SECR-27）。合格は確定の根拠にしない（ACPT-7）。
 
@@ -9,6 +15,8 @@ mod cases;
 mod harness;
 mod held;
 mod interleave;
+mod late;
+mod logout;
 #[cfg(test)]
 mod mocks;
 mod model;
@@ -21,6 +29,10 @@ use fandhe_auth_secret::SecretString;
 
 pub(crate) use cases::{interleaved_cases, store_cases};
 pub(crate) use harness::{Case, Cx, Drive, POLL_BOUND, Unpaused, poll_advance, run};
+pub(crate) use late::late_cases;
+pub use late::{LateCommit, LateOperation, SessionLateCommitEnvironment};
+pub use logout::SessionLogoutStoreEnvironment;
+pub(crate) use logout::logout_cases;
 
 /// 進める対象の future。進める関数は、完了するか上限の時間が過ぎたら戻る。完了したかは戻り値で
 /// 受けず、本体が結果を見て決める。`Send` を求めない。
@@ -170,6 +182,10 @@ pub enum UnconfirmedReason {
     HolderWaited,
     /// 環境が時間を進められない。
     TimeNotPassed,
+    /// 遅れた確定の入口で、環境の口が保存を `Err` にできなかった。
+    FailureNotInduced,
+    /// 遅れた確定の入口で、環境の口が書き込みを止めて後から送ることができなかった。
+    LateCommitNotHeld,
 }
 
 /// 1 つのケースの結果。

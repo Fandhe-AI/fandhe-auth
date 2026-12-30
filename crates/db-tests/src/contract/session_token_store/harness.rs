@@ -2,7 +2,7 @@
 //! refresh とアクセストークンは、欄ごとの合成値の表で番号に照らす。読み戻しは「なし・番号・不明
 //! （欄の表に無い値）」を分け、不明はどの期待とも比べずに不合格にする（「なし」と取り違えない）。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::io::Write;
 use std::pin::Pin;
@@ -254,13 +254,16 @@ pub(crate) struct Cx<'a, E> {
     pub(crate) announce: bool,
     /// 重ねるケースが残す数え（合否に使わない）。
     pub(crate) unpaused: RefCell<Vec<Unpaused>>,
+    /// 遅れた確定の `late store alone` で、止めた書き込みが値を変えた数と、通した数。
+    pub(crate) late_writes: Cell<(usize, usize)>,
 }
 
 /// 重ねるケース 1 件の組の数。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Unpaused {
     pub(crate) case: &'static str,
-    /// 1 回目の poll で終わり、何も挟めなかった組の数。
+    /// 1 回目の poll で終わり、何も挟めなかった組の数。ログアウトの重ねるケースは、止めた操作が最初の
+    /// 読み戻しの間に終わった組も数える。
     pub(crate) never: usize,
     pub(crate) total: usize,
 }
@@ -272,6 +275,7 @@ impl<'a, E> Cx<'a, E> {
             drive,
             announce: false,
             unpaused: RefCell::default(),
+            late_writes: Cell::default(),
         }
     }
 }

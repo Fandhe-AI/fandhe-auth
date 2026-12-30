@@ -2,7 +2,8 @@
 //!
 //! 組込み先は、`factory` を `dev-dependencies` の試験から入口に渡す（通常の依存に入ると本番に入りうる）。
 //! `<契約>` は合否を試験の失敗で返し、`<契約>_report` は件数の [`Report`] を返す。表は呼び出し側で選べない。
-//! `client` の保存の口は別の形の入口 [`session_token_store`] で流す（報告も別の型）。
+//! `client` の保存の口は別の形の入口 [`session_token_store`] で流す（報告も別の型）。ログアウトの保存の口
+//! （`SessionLogoutStore`）を実装するなら、[`session_logout_store`] も流す。
 //! 台帳の保存先の候補は、[`ledger_candidate`] で台帳の 2 つの契約をまとめて流せる。
 //!
 //! 依存ポート（`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http`）も同じ形で流す。
@@ -308,11 +309,15 @@ pub use plugin::{PluginReport, plugin, plugin_report};
 mod session_token_store;
 pub use crate::contract::session_token_store::{UnconfirmedReason, Verdict};
 pub use session_token_store::{
-    SessionTokenStoreReport, session_token_store, session_token_store_interleaved,
-    session_token_store_interleaved_report, session_token_store_report,
+    SessionTokenStoreReport, session_late_commit_store, session_late_commit_store_report,
+    session_logout_store, session_logout_store_report, session_token_store,
+    session_token_store_interleaved, session_token_store_interleaved_report,
+    session_token_store_report,
 };
 #[cfg(test)]
-pub(crate) use session_token_store::{empty_report, interleaved_report, store_report};
+pub(crate) use session_token_store::{
+    empty_report, interleaved_report, late_report, logout_report, store_report,
+};
 
 contracts! {
     listed [

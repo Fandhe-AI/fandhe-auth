@@ -110,6 +110,11 @@ impl Lineages {
                 .any(|(id, owner, _)| owner == principal && self.revoked_agents.contains(id))
     }
 
+    /// 保存したセッションか。
+    pub(crate) fn known_session(&self, id: &str) -> bool {
+        self.session_of(id).is_some()
+    }
+
     /// 本人の未失効のセッションか。
     pub(crate) fn live_session(&self, id: &str, principal: &[u8]) -> bool {
         self.session_of(id) == Some((principal, false))
