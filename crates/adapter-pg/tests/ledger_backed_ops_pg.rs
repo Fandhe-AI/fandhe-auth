@@ -25,7 +25,9 @@ use fandhe_auth_core::db_contract::{
     Rejection, RevocationStore, SessionId, SessionRevocation, SessionScopeAssignment, SessionStore,
     StoreError, TokenStore, TombstoneLedger,
 };
-use fandhe_auth_db_tests::contract::ledger_backed::lineages::SessionRevocationMarkSeed;
+use fandhe_auth_db_tests::contract::ledger_backed::lineages::{
+    AgentRevocationMarkSeed, SessionRevocationMarkSeed,
+};
 use fandhe_auth_db_tests::contract::recovery_flow::{
     CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack, RecoveryFlowSeed,
     RecoveryObservation, RecoverySeedPlan,
@@ -892,6 +894,33 @@ impl SessionRevocationMarkSeed for Backed {
     }
 }
 
+/// 登録の失効の印だけを立てる文（試験専用）。
+const MARK_AGENT_ONLY: &str = "UPDATE agent_registrations SET revoked_at_ms = $2 \
+    WHERE registration_id = $1 AND revoked_at_ms IS NULL";
+
+impl AgentRevocationMarkSeed for Backed {
+    fn mark_agent_registration_revoked(
+        &self,
+        registration: &AgentRegistrationId,
+        at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let id = registration.as_bytes().to_vec();
+        async move {
+            let done = sqlx::query(MARK_AGENT_ONLY)
+                .bind(id)
+                .bind(at_ms)
+                .execute(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+            if done.rows_affected() == 1 {
+                Ok(())
+            } else {
+                Err(StoreError::Unknown)
+            }
+        }
+    }
+}
+
 impl AgentLineageSeed for Backed {
     fn seed_agent(
         &self,
@@ -952,7 +981,7 @@ impl RefreshReuseReadBack for Backed {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn ledger_backed_contract_table_runs() {
-    const DATABASES: [&str; 27] = [
+    const DATABASES: [&str; 28] = [
         "CREATE DATABASE ledger_backed_0",
         "CREATE DATABASE ledger_backed_1",
         "CREATE DATABASE ledger_backed_2",
@@ -980,6 +1009,7 @@ async fn ledger_backed_contract_table_runs() {
         "CREATE DATABASE ledger_backed_24",
         "CREATE DATABASE ledger_backed_25",
         "CREATE DATABASE ledger_backed_26",
+        "CREATE DATABASE ledger_backed_27",
     ];
     let (running, admin) = setup().await;
     let mut pools = Vec::new();

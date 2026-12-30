@@ -6,7 +6,9 @@ use fandhe_auth_core::db_contract::{
     RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, Rejection, SessionId,
     StoreError, TokenStore,
 };
-use fandhe_auth_db_tests::contract::ledger_backed::lineages::SessionRevocationMarkSeed;
+use fandhe_auth_db_tests::contract::ledger_backed::lineages::{
+    AgentRevocationMarkSeed, SessionRevocationMarkSeed,
+};
 use fandhe_auth_db_tests::contract::token::agent_reuse::AgentLineageSeed;
 use fandhe_auth_db_tests::contract::token::session_validity::SessionOwnedRefreshSeed;
 use fandhe_auth_db_tests::contract::token::{RefreshReuseEffects, RefreshReuseReadBack};
@@ -62,6 +64,8 @@ pub(crate) struct Lineages {
     sessions: Vec<(SessionId, Vec<u8>, bool)>,
     /// (登録の ID, 本人, クライアント)。置いた順。
     agents: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
+    /// 失効の印を立てた登録。
+    revoked_agents: BTreeSet<Vec<u8>>,
     lineages: Vec<Lineage>,
     records: BTreeSet<Vec<u8>>,
     calls: usize,
@@ -72,11 +76,14 @@ pub(crate) struct Lineages {
 struct Write {
     mark: bool,
     records: usize,
+    /// 記録した後で未消費の行を消す。
+    drop_unconsumed: bool,
 }
 
 const WHOLE: Write = Write {
     mark: true,
     records: usize::MAX,
+    drop_unconsumed: false,
 };
 
 impl Lineages {
@@ -133,6 +140,9 @@ impl Lineages {
         for token in lineage.tokens.iter().skip(skip) {
             self.records.insert(token.jti.clone());
         }
+        if write.drop_unconsumed {
+            lineage.tokens.retain(|t| t.consumed);
+        }
     }
 
     /// 本人の系列の位置。`keep` のセッションの系列は除く。
@@ -163,6 +173,14 @@ impl Lineages {
         }
     }
 
+    /// 正しい形の失効の書き方。
+    fn whole(mode: Mode) -> Write {
+        Write {
+            drop_unconsumed: mode == Mode::LineagesDeleteUnconsumedRows,
+            ..WHOLE
+        }
+    }
+
     /// 削除（`again` は失効済みの passkey の記録つきの削除）。
     pub(crate) fn removal(
         &mut self,
@@ -175,6 +193,8 @@ impl Lineages {
             self.session_of(id)
                 .is_some_and(|(owner, _)| owner != principal)
         });
+        let unknown = keep.is_some_and(|id| self.session_of(id).is_none());
+        let kept = keep.is_some();
         let keep = keep.filter(|id| {
             self.session_of(id).is_some_and(|(owner, revoked)| {
                 owner == principal && (!revoked || mode == Mode::RemovalSparesRevokedKeepLineages)
@@ -188,7 +208,7 @@ impl Lineages {
         };
         let mut targets = self.owned(principal, spared, agents);
         self.end_sessions(principal, keep);
-        let mut write = WHOLE;
+        let mut write = Self::whole(mode);
         match mode {
             Mode::RemovalKeepsLineages => targets.clear(),
             Mode::RevokedRemovalKeepsLineages if again => targets.clear(),
@@ -206,6 +226,8 @@ impl Lineages {
             Mode::RemovalRevokesOtherPrincipalLineages => targets.extend(self.others(principal)),
             Mode::LineagesReversed => targets.reverse(),
             Mode::RemovalForeignKeepSkipsLineages if foreign => targets.clear(),
+            Mode::RevokedKeptRemovalKeepsLineages if again && kept => targets.clear(),
+            Mode::RemovalUnknownKeepSkipsLineages if unknown => targets.clear(),
             Mode::RemovalDeletesRowsWithoutRecords => {
                 write.records = 0;
                 for at in &targets {
@@ -244,8 +266,13 @@ impl Lineages {
             }
             _ => {}
         }
-        for at in targets {
+        for &at in &targets {
             self.write(at, write);
+        }
+        if mode == Mode::RemovalDeletesRecordedConsumedRows {
+            for at in targets {
+                self.lineages[at].tokens.retain(|t| !t.consumed);
+            }
         }
     }
 
@@ -258,8 +285,14 @@ impl Lineages {
                 Owner::Agent(_) => true,
             });
         }
+        if mode == Mode::RecoverySkipsRevokedRegistrationLineages {
+            targets.retain(|at| match &self.lineages[*at].owner {
+                Owner::Agent(id) => !self.revoked_agents.contains(id),
+                Owner::Session(_) => true,
+            });
+        }
         self.end_sessions(principal, None);
-        let mut write = WHOLE;
+        let mut write = Self::whole(mode);
         match mode {
             Mode::RecoveryKeepsLineages => targets.clear(),
             Mode::RecoveryRevokesFirstLineageOnly => targets.truncate(1),
@@ -283,8 +316,14 @@ impl Lineages {
             }
             _ => {}
         }
-        for at in targets {
+        for &at in &targets {
             self.write(at, write);
+        }
+        if mode == Mode::RecoveryForgetsConsumed {
+            for at in targets {
+                let rows = self.lineages[at].tokens.iter_mut();
+                rows.for_each(|t| t.consumed = false);
+            }
         }
     }
 
@@ -294,7 +333,8 @@ impl Lineages {
         let write = match mode {
             Mode::InterruptedRemovalRevokesAtCommit if removal && cut.at_commit => WHOLE,
             Mode::InterruptedRecoveryRevokesAtCommit if !removal && cut.at_commit => WHOLE,
-            Mode::InterruptedKeptRemovalRevokes if removal && cut.keep => WHOLE,
+            Mode::InterruptedKeptRemovalRevokes if removal && cut.keep && !cut.again => WHOLE,
+            Mode::InterruptedAgainKeptRemovalRevokes if cut.again && cut.keep => WHOLE,
             Mode::InterruptedAgainRemovalRevokes if removal && cut.again => WHOLE,
             Mode::InterruptedRemovalRevokesLineages if removal => WHOLE,
             Mode::InterruptedRecoveryRevokesLineages if !removal => WHOLE,
@@ -366,7 +406,7 @@ impl TokenStore for Fake {
         let presented = lineage.tokens.iter().find(|t| t.value.expose() == value);
         let presented = presented.ok_or(UNIFORM)?;
         if presented.consumed {
-            lineages.write(at, WHOLE);
+            lineages.write(at, Lineages::whole(self.0));
             return Ok(RefreshRotationOutcome::ReuseDetected);
         }
         if lineage.revoked
@@ -393,7 +433,7 @@ impl TokenStore for Fake {
         }
         let value = revocation.presented().secret().expose();
         if let Some(at) = state.lineages.find(value) {
-            state.lineages.write(at, WHOLE);
+            state.lineages.write(at, Lineages::whole(self.0));
         }
         Ok(())
     }
@@ -423,6 +463,20 @@ impl SessionRevocationMarkSeed for Fake {
         found
             .map(|(.., revoked)| *revoked = true)
             .ok_or(StoreError::Unknown)
+    }
+}
+
+impl AgentRevocationMarkSeed for Fake {
+    async fn mark_agent_registration_revoked(
+        &self,
+        registration: &AgentRegistrationId,
+        _: i64,
+    ) -> Result<(), StoreError> {
+        let id = registration.as_bytes();
+        let mut state = self.state();
+        state.lineages.agent(id).ok_or(StoreError::Unknown)?;
+        state.lineages.revoked_agents.insert(id.to_vec());
+        Ok(())
     }
 }
 

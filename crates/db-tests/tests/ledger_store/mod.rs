@@ -403,6 +403,20 @@ pub(crate) enum Mode {
     RecoveryRevokesOtherPrincipalLineages,
     /// 失効済みの passkey の削除が系列を失効させない。
     RevokedRemovalKeepsLineages,
+    /// 失効済みの passkey の削除が、`keep_session` があると系列を失効させない。
+    RevokedKeptRemovalKeepsLineages,
+    /// 保存先に無い `keep_session` を渡された削除が、系列を失効させない。
+    RemovalUnknownKeepSkipsLineages,
+    /// 復旧の完了が失効済みの登録の系列を残す。
+    RecoverySkipsRevokedRegistrationLineages,
+    /// 削除が `jti` を記録した後で消費済みの行を消す。
+    RemovalDeletesRecordedConsumedRows,
+    /// 復旧の完了の失効が消費済みの印を失う。
+    RecoveryForgetsConsumed,
+    /// 途中で止めた、失効済みの passkey の `keep_session` つきの削除が系列の失効を残す。
+    InterruptedAgainKeptRemovalRevokes,
+    /// 失効のときに記録した後で未消費の行を消す（正しい形の対照）。
+    LineagesDeleteUnconsumedRows,
     /// 途中で止めた削除が系列の失効を残す。
     InterruptedRemovalRevokesLineages,
     /// 途中で止めた削除が `jti` の記録を残す。

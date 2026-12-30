@@ -302,6 +302,15 @@ impl fandhe_auth_db_tests::contract::ledger_backed::lineages::SessionRevocationM
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl fandhe_auth_db_tests::contract::ledger_backed::lineages::AgentRevocationMarkSeed for Unit {
+    fn mark_agent_registration_revoked(
+        &self,
+        _: &fandhe_auth_core::db_contract::AgentRegistrationId,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl AgentLineageSeed for Unit {
     fn seed_agent(
         &self,
@@ -1871,7 +1880,7 @@ fn pairwise_id_tables_have_five_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn ledger_tables_have_5_21_12_5_10_6_5_and_3_cases_and_unknown_is_a_failure() {
+fn ledger_tables_have_5_21_12_5_11_6_5_and_3_cases_and_unknown_is_a_failure() {
     // 読み取りの成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::tombstone_ledger::cases());
     assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
@@ -1882,7 +1891,7 @@ fn ledger_tables_have_5_21_12_5_10_6_5_and_3_cases_and_unknown_is_a_failure() {
     let (report, calls) = run(contract::ledger_backed::effects::effect_cases());
     assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
     let (report, calls) = run(contract::ledger_backed::lineages::lineage_cases());
-    assert_eq!((report.executed(), report.failed(), calls), (10, 10, 10));
+    assert_eq!((report.executed(), report.failed(), calls), (11, 11, 11));
     let (report, calls) = run(contract::ledger_effects::cases());
     assert_eq!((report.executed(), report.failed(), calls), (6, 6, 6));
     let (report, calls) = run(contract::ledger_invitations::cases());
