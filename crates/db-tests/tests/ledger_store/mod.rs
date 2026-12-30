@@ -429,6 +429,22 @@ pub(crate) enum Mode {
     InterruptedKeptRemovalEndsSessions,
     /// 系列 1 本の失効が消費済みの行を消す。
     LineageRevocationForgetsConsumed,
+    /// 記録と `keep_session` を付けた削除が passkey を失効させない。
+    RecordedKeptRemovalKeepsPasskey,
+    /// 記録と `keep_session` を付けた削除が適用済みの番号を進めない。
+    RecordedKeptRemovalSkipsApplied,
+    /// 記録と `keep_session` を付けた削除が確かめた番号を進める。
+    RecordedKeptRemovalConfirms,
+    /// 記録と `keep_session` を付けた削除が通知を書かない。
+    RecordedKeptRemovalSkipsNotice,
+    /// 記録と `keep_session` を付けた削除が変更の記録を書かない。
+    RecordedKeptRemovalSkipsRecord,
+    /// 失効させるものの無い、記録と `keep_session` を付けた削除が通知を足す。
+    RecordedKeptRemovalRepeatsNotice,
+    /// 途中で止めた `keep_session` つきの削除が passkey の失効を残す。
+    InterruptedKeptRemovalRevokesPasskey,
+    /// 失効済みのセッションか登録がある復旧の完了が旧い passkey を残す。
+    RecoveryWithRevokedHolderKeepsPasskeys,
     /// 途中で止めた削除が系列の失効を残す。
     InterruptedRemovalRevokesLineages,
     /// 途中で止めた削除が `jti` の記録を残す。
@@ -1388,7 +1404,10 @@ impl RevocationStore for Fake {
         if again && (records.is_empty() || self.0 == Mode::RevokedRemovalRefused) {
             return Err(REFUSED);
         }
-        *revoked = self.0 != Mode::RemovalKeepsPasskey;
+        let recorded_keep = !records.is_empty() && change.keep_session().is_some();
+        if !(recorded_keep && self.0 == Mode::RecordedKeptRemovalKeepsPasskey) {
+            *revoked = self.0 != Mode::RemovalKeepsPasskey;
+        }
         let principal = change.principal().as_bytes();
         let keep = change.keep_session().map(SessionId::expose);
         // 残すのは、本人の未失効の `keep_session` の 1 件だけ（`RevocationStore` の doc）。
@@ -1398,7 +1417,14 @@ impl RevocationStore for Fake {
             state.after_operation(self.0, &records, true);
             return Ok(());
         }
-        let recorded_keep = !records.is_empty() && keep.is_some();
+        // 記録と `keep_session` の両方があるときだけ壊す形は、記録なしの同じ形に読み替える。
+        let effect = match self.0 {
+            Mode::RecordedKeptRemovalSkipsApplied if recorded_keep => Mode::RemovalSkipsApplied,
+            Mode::RecordedKeptRemovalConfirms if recorded_keep => Mode::RemovalConfirms,
+            Mode::RecordedKeptRemovalSkipsNotice if recorded_keep => Mode::RemovalSkipsNotice,
+            Mode::RecordedKeptRemovalSkipsRecord if recorded_keep => Mode::RemovalSkipsRecord,
+            mode => mode,
+        };
         let keeps = self.0 == Mode::RemovalKeepsSessions
             || (again && self.0 == Mode::RevokedRemovalKeepsSessions)
             || (recorded_keep && self.0 == Mode::RecordedKeptRemovalKeepsSessions);
@@ -1410,11 +1436,13 @@ impl RevocationStore for Fake {
                 state.end_sessions(principal, spared)
             };
         state.lineages.removal(self.0, principal, keep, again);
-        if !again || ended || self.0 == Mode::RevokedRemovalRepeatsNotice {
-            state.notify(self.0, true);
+        let repeats = self.0 == Mode::RevokedRemovalRepeatsNotice
+            || (recorded_keep && self.0 == Mode::RecordedKeptRemovalRepeatsNotice);
+        if !again || ended || repeats {
+            state.notify(effect, true);
         }
         state.spill(self.0, principal, true);
-        state.after_operation(self.0, &records, true);
+        state.after_operation(effect, &records, true);
         Ok(())
     }
 }
@@ -1503,7 +1531,15 @@ impl RecoveryFlowStore for Fake {
             }
             return Err(REFUSED);
         }
-        if self.0 != Mode::RecoveryKeepsPasskey {
+        let spares = self.0 == Mode::RecoveryWithRevokedHolderKeepsPasskeys
+            && state
+                .lineages
+                .holds_revoked(completion.credential().principal().as_bytes());
+        let own = state
+            .credentials
+            .entry(completion.credential().principal().as_bytes().to_vec())
+            .or_default();
+        if self.0 != Mode::RecoveryKeepsPasskey && !spares {
             own.values_mut().for_each(|revoked| *revoked = true);
         }
         own.insert(
@@ -1654,6 +1690,13 @@ impl PrincipalInterruptedRevoke for Fake {
         match self.0 {
             Mode::InterruptedKeptRemovalEndsSessions if change.keep_session().is_some() => {
                 state.end_sessions(principal, false);
+            }
+            Mode::InterruptedKeptRemovalRevokesPasskey if change.keep_session().is_some() => {
+                if let Some(own) = state.credentials.get_mut(principal)
+                    && let Some(revoked) = own.get_mut(change.credential_id().as_bytes())
+                {
+                    *revoked = true;
+                }
             }
             Mode::InterruptedRemovalLeavesNotice => state.notices += 1,
             Mode::InterruptedRemovalLeavesRecord => state.change_records += 1,

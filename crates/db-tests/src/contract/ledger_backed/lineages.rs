@@ -6,18 +6,24 @@
 //!   （`RevocationStore::revoke_credential_with_notice` の doc）。復旧の完了は本人のセッション（失効済みを含む）と
 //!   登録の系列を全部失効させる（`RecoveryFlowStore::complete_recovery` の doc。LIFE-32）。失効済みのセッション・登録の
 //!   復旧の 2 ケースは、仮置きの文を「失効済みの持ち主も含む」と読む期待で、#8256 の答えで変わりうる。
+//! - 成功の後は本人の有効な passkey の数と、適用済みの番号が記録まで進み確かめた番号が変わらないことを見る。失効済みでない
+//!   passkey の削除は通知と変更の記録が増えたことも見る（件数は決めない）。復旧の完了は `effects` と同じ確かめを使う。
+//!   失効させるものの無い削除のやり直しは、通知を足さないことを見る。
+//! - 途中で止めた後は、`effects` と同じく本人の状態の全部と 2 つの番号が変わらないことを見る。
 //! - セッションは読み返しの件数で見て、残った 1 件が `keep_session` であることは系列の回転で見る。別の本人は変えない。
 //! - 失効は置いた `jti` の全件の記録で見て、残った値の回転が拒否されることでも見る。失効した系列の消費済みの値は
 //!   再利用と判定されることを最後に見る（`TokenStore::rotate_refresh` の doc）。未消費の行を消すかは契約に無いので問わない。
 //! - 見ないもの: 通知の件数、`keep_session` でない失効済みのセッションの系列の削除での扱い、確定の後に系列だけを
-//!   別に失効させる形、回転と記録つきの削除・復旧の同時実行（追跡 #8256）。セッションの失効・ログアウト・本人の無効化・
-//!   登録の失効の後の、消費済みの値の再利用の判定（追跡 #8259）。
+//!   別に失効させる形、回転と記録つきの削除・復旧の同時実行、残したセッションの作成時刻と絶対期限（`SESS-34`。読む口が
+//!   この表の境界に無い）（追跡 #8256）。セッションの失効・ログアウト・本人の無効化・登録の失効・記録なしの削除・認可コードの
+//!   再提示・`SessionStore::rotate_session_with_notice` による失効の後の、消費済みの値の再利用の判定（追跡 #8259）。
 //! - 前提はケースの間にほかの書き手がいないこと。不合格の理由は固定の文言と件数だけで、値・ID を出さない（SECR-23）。
 //!
 //! 合格は上の ID の確定にならない（ACPT-7）。
 
 use super::super::ledger_application::applied;
 use super::super::ledger_application::mark::appended;
+use super::super::recovery_flow::RecoveryObservation;
 use super::super::recovery_flow::{
     POINTS, RecoveryFlowFixture, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack,
 };
@@ -27,8 +33,13 @@ use super::super::revocation::principal_injection::{
 use super::super::token::agent_reuse::AgentLineageSeed;
 use super::super::token::session_validity::SessionOwnedRefreshSeed;
 use super::super::token::{RefreshReuseEffects, RefreshReuseReadBack};
-use super::effects::expect_interrupted;
-use super::{Backed, REMOVE_AT, RETRIES, at_tail, complete_recorded, started};
+use super::effects::{
+    expect_interrupted, expect_recovered_counts, expect_unchanged, expect_untouched,
+};
+use super::{
+    Backed, REMOVE_AT, RETRIES, at_tail, complete_recorded, expect_confirmed, expect_reached,
+    numbers, started,
+};
 use crate::contract::invitation::issue::random_hex;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -282,8 +293,10 @@ struct World {
     sessions: Vec<SessionId>,
     lineages: Vec<Lineage>,
     foreign: SessionId,
-    /// 変わらないことを見る別の本人。
-    other: PrincipalId,
+    /// 変わらないことを見る別の本人と、置いた直後の状態。
+    bystander: (PrincipalId, RecoveryObservation),
+    /// 1 件目の passkey を削除済みか。
+    removed: bool,
     /// 本人の最初の登録。
     registration: AgentRegistrationId,
 }
@@ -516,13 +529,15 @@ async fn world<S: Lineages>(
         seed_agent_lineages(store, &principal, Owner::Agent, histories).await?;
     lineages.extend(seeded);
     let registration = registrations.into_iter().next().ok_or("registration")?;
+    let other_state = observe_state(store, &other).await?;
     Ok(World {
         seeded: super::Seeded { flow, passkeys },
         principal,
         sessions,
         lineages,
         foreign,
-        other,
+        bystander: (other, other_state),
+        removed: false,
         registration,
     })
 }
@@ -592,15 +607,23 @@ async fn expect_before<S: Lineages>(store: &S, world: &World, ctx: &str) -> Resu
     Ok(())
 }
 
+/// 本人の状態の件数。
+async fn observe_state<S: Lineages>(
+    store: &S,
+    principal: &PrincipalId,
+) -> Result<RecoveryObservation, String> {
+    store
+        .observe_recovery(principal)
+        .await
+        .map_err(|_| "state read back failed".to_owned())
+}
+
 /// 本人の有効な（通常, 復旧）セッションの件数。
 async fn live_sessions<S: Lineages>(
     store: &S,
     principal: &PrincipalId,
 ) -> Result<(usize, usize), String> {
-    let seen = store
-        .observe_recovery(principal)
-        .await
-        .map_err(|_| "session read back failed".to_owned())?;
+    let seen = observe_state(store, principal).await?;
     Ok((seen.active_other_sessions, seen.active_recovery_sessions))
 }
 
@@ -617,7 +640,7 @@ async fn expect_sessions<S: Lineages>(
             "{ctx}: live sessions {normal}, recovery sessions {recovery}"
         ));
     }
-    if live_sessions(store, &world.other).await? != (1, 0) {
+    if live_sessions(store, &world.bystander.0).await? != (1, 0) {
         return Err(format!("{ctx}: another principal's sessions changed"));
     }
     Ok(())
@@ -637,11 +660,66 @@ async fn open_recovery<S: Lineages>(
     Ok(session)
 }
 
-/// 操作の後の系列の状態を、件数と回転の両方で見る。回転は値を消費するので最後に呼ぶ。
+/// 成功する操作の直前の状態と、添えた記録。
+struct LineagePreState {
+    state: RecoveryObservation,
+    /// （適用済み, 確かめた）の番号。
+    numbers: (Option<LedgerSeq>, Option<LedgerSeq>),
+    records: Vec<LedgerRecord>,
+}
+
+async fn pre_state<S: Lineages>(
+    store: &S,
+    world: &World,
+    records: Vec<LedgerRecord>,
+) -> Result<LineagePreState, String> {
+    Ok(LineagePreState {
+        state: observe_state(store, &world.principal).await?,
+        numbers: numbers(store).await?,
+        records,
+    })
+}
+
+/// 操作の後の本人の passkey・通知・変更の記録・2 つの番号と、別の本人。
+async fn expect_state<S: Lineages>(
+    store: &S,
+    world: &World,
+    op: Op,
+    done: &LineagePreState,
+    ctx: &str,
+) -> Result<(), String> {
+    let at = |why: String| format!("{ctx}: {why}");
+    if matches!(op, Op::Recover) {
+        let seen = observe_state(store, &world.principal).await?;
+        expect_recovered_counts(&seen, &done.state).map_err(at)?;
+    } else {
+        let seen = observe_state(store, &world.principal).await?;
+        let gone = usize::from(!world.removed);
+        if seen.valid_credentials + gone != done.state.valid_credentials {
+            return Err(at(format!("valid passkeys {}", seen.valid_credentials)));
+        }
+        // 失効済みへの削除で通知と記録を足すかは契約の doc に無い。
+        let noticed = seen.notices > done.state.notices;
+        let recorded = seen.records > done.state.records;
+        if !world.removed && !(noticed && recorded) {
+            return Err(at(format!(
+                "notice added {noticed}, record added {recorded}"
+            )));
+        }
+    }
+    expect_reached(store, done.numbers.0, &done.records)
+        .await
+        .map_err(at)?;
+    expect_confirmed(store, done.numbers.1, ctx).await?;
+    expect_untouched(store, &world.bystander).await.map_err(at)
+}
+
+/// 操作の後の状態を見る。系列は件数と回転の両方で見る。回転は値を消費するので後に呼ぶ。
 async fn expect_after<S: Lineages>(
     store: &S,
     world: &World,
     op: Op,
+    done: &LineagePreState,
     ctx: &str,
 ) -> Result<(), String> {
     let seen = observe_all(store, world).await?;
@@ -662,6 +740,7 @@ async fn expect_after<S: Lineages>(
     }
     let kept = usize::from(matches!(op, Op::Remove(Some(_))));
     expect_sessions(store, world, (kept, 0), ctx).await?;
+    expect_state(store, world, op, done, ctx).await?;
     let (mut rotated, mut refused) = (0, 0);
     for lineage in &world.lineages {
         let revoked = targeted(op, lineage.owner) || lineage.history == History::Revoked;
@@ -728,7 +807,7 @@ async fn remove<S: Lineages>(
     world: &World,
     op: Op,
     base: Option<LedgerSeq>,
-) -> Result<(), String> {
+) -> Result<LineagePreState, String> {
     let keep = match op {
         Op::Remove(keep) => keep.and_then(|at| world.sessions.get(at).cloned()),
         Op::RemoveKeepingForeign => Some(world.foreign.clone()),
@@ -737,6 +816,7 @@ async fn remove<S: Lineages>(
         Op::Recover => return Err("not a removal".to_owned()),
     };
     let record = removal_record(store, world, base).await?;
+    let done = pre_state(store, world, vec![record.clone()]).await?;
     let mut result = Err(StoreError::Retryable);
     for _ in 0..RETRIES {
         let change = removal_of(world, keep.clone(), &record)?;
@@ -745,7 +825,8 @@ async fn remove<S: Lineages>(
             break;
         }
     }
-    result.map_err(|_| "removal failed".to_owned())
+    result.map_err(|_| "removal failed".to_owned())?;
+    Ok(done)
 }
 
 fn recovery_changes(world: &World) -> [LedgerChange; 2] {
@@ -765,8 +846,8 @@ async fn removals<S: Lineages>(store: &S, case: u8, ops: &[Op]) -> Result<(), St
             let ctx = format!("operation {op_at}, combination {at}");
             let world = world(store, case, op_at * 16 + at, base, &specs).await?;
             open_recovery(store, &world, world.sessions.len(), &ctx).await?;
-            remove(store, &world, *op, base).await?;
-            expect_after(store, &world, *op, &ctx).await?;
+            let done = remove(store, &world, *op, base).await?;
+            expect_after(store, &world, *op, &done, &ctx).await?;
         }
     }
     Ok(())
@@ -795,12 +876,14 @@ async fn finish_recovery<S: Lineages>(
     live: usize,
     base: Option<LedgerSeq>,
     ctx: &str,
-) -> Result<(), String> {
+) -> Result<LineagePreState, String> {
     let session = open_recovery(store, world, live, ctx).await?;
     let records = appended(store, base, recovery_changes(world)).await?;
+    let done = pre_state(store, world, records.to_vec()).await?;
     complete_recorded(store, &world.seeded, &session, &records)
         .await?
-        .map_err(|_| "recovery finish failed".to_owned())
+        .map_err(|_| "recovery finish failed".to_owned())?;
+    Ok(done)
 }
 
 /// 全部の組み合わせで、記録つきの復旧の完了の後の系列を見る。
@@ -811,8 +894,8 @@ fn recovery<S: Lineages>(store: &S) -> CaseFuture<'_> {
             let base = applied(store).await?;
             let ctx = format!("combination {at}");
             let world = world(store, CASE_RECOVERY, at, base, &specs).await?;
-            finish_recovery(store, &world, world.sessions.len(), base, &ctx).await?;
-            expect_after(store, &world, Op::Recover, &ctx).await?;
+            let done = finish_recovery(store, &world, world.sessions.len(), base, &ctx).await?;
+            expect_after(store, &world, Op::Recover, &done, &ctx).await?;
         }
         Ok(())
     })
@@ -830,6 +913,7 @@ async fn removed_world<S: Lineages>(
     let base = applied(store).await?;
     let mut world = world(store, case, sub, base, &[]).await?;
     remove(store, &world, Op::Remove(None), base).await?;
+    world.removed = true;
     let first = world.sessions.len();
     for _ in 0..2 {
         let session = add_session(store, &world.seeded.flow).await?;
@@ -864,12 +948,31 @@ fn revoked_passkey_removal<S: Lineages>(store: &S) -> CaseFuture<'_> {
                 let world = removed_world(store, CASE_REVOKED, sub, &specs, &ctx).await?;
                 let base = at_tail(store).await?;
                 open_recovery(store, &world, 2, &ctx).await?;
-                remove(store, &world, op, base).await?;
-                expect_after(store, &world, op, &ctx).await?;
+                let done = remove(store, &world, op, base).await?;
+                expect_after(store, &world, op, &done, &ctx).await?;
+                expect_no_new_notice(store, &world, op, &ctx).await?;
             }
         }
         Ok(())
     })
+}
+
+/// 失効させるものが残っていない同じ削除のやり直しは、通知を足さない（削除の doc の「通知は二重にしない」）。
+async fn expect_no_new_notice<S: Lineages>(
+    store: &S,
+    world: &World,
+    op: Op,
+    ctx: &str,
+) -> Result<(), String> {
+    let base = at_tail(store).await?;
+    let done = remove(store, world, op, base).await?;
+    let seen = observe_state(store, &world.principal).await?;
+    if seen.notices != done.state.notices {
+        return Err(format!(
+            "{ctx}: a removal with nothing to revoke added a notice"
+        ));
+    }
+    Ok(())
 }
 
 /// 本人の最初のセッションの失効の印だけを立てる。系列は操作の前の状態のまま。
@@ -897,8 +1000,8 @@ fn revoked_keep_removal<S: Lineages>(store: &S) -> CaseFuture<'_> {
             mark_first_session(store, &world, &ctx).await?;
             open_recovery(store, &world, world.sessions.len() - 1, &ctx).await?;
             let op = Op::RemoveKeepingRevoked(0);
-            remove(store, &world, op, base).await?;
-            expect_after(store, &world, op, &ctx).await?;
+            let done = remove(store, &world, op, base).await?;
+            expect_after(store, &world, op, &done, &ctx).await?;
         }
         Ok(())
     })
@@ -913,8 +1016,9 @@ fn revoked_session_recovery<S: Lineages>(store: &S) -> CaseFuture<'_> {
             let ctx = format!("combination {at}");
             let world = world(store, CASE_RECOVERY, 64 + at, base, &specs).await?;
             mark_first_session(store, &world, &ctx).await?;
-            finish_recovery(store, &world, world.sessions.len() - 1, base, &ctx).await?;
-            expect_after(store, &world, Op::Recover, &ctx).await?;
+            let live = world.sessions.len() - 1;
+            let done = finish_recovery(store, &world, live, base, &ctx).await?;
+            expect_after(store, &world, Op::Recover, &done, &ctx).await?;
         }
         Ok(())
     })
@@ -933,8 +1037,8 @@ fn revoked_registration_recovery<S: Lineages>(store: &S) -> CaseFuture<'_> {
                 .await
                 .map_err(|_| "registration mark failed".to_owned())?;
             expect_before(store, &world, &ctx).await?;
-            finish_recovery(store, &world, world.sessions.len(), base, &ctx).await?;
-            expect_after(store, &world, Op::Recover, &ctx).await?;
+            let done = finish_recovery(store, &world, world.sessions.len(), base, &ctx).await?;
+            expect_after(store, &world, Op::Recover, &done, &ctx).await?;
         }
         Ok(())
     })
@@ -957,7 +1061,7 @@ enum Cut {
     AgainKeeping,
 }
 
-/// 削除の各注入点で止めると、セッションも系列も `jti` の記録も変わらない。ほかの状態は `effects` の表が見る。
+/// 削除の各注入点で止めると、系列と `jti` の記録、本人の状態の全部、2 つの番号、別の本人が変わらない。
 async fn interrupted_removals<S: Lineages>(store: &S, cut: Cut) -> Result<(), String> {
     for (at, point) in (0_u8..).zip(CREDENTIAL_POINTS) {
         let label = format!("{point:?}");
@@ -984,10 +1088,16 @@ async fn interrupted_removals<S: Lineages>(store: &S, cut: Cut) -> Result<(), St
         };
         let record = removal_record(store, &world, base).await?;
         let change = removal_of(&world, keep, &record)?;
+        let before = observe_state(store, &world.principal).await?;
+        let numbers_before = numbers(store).await?;
         let result = store.revoke_credential_interrupted(change, point).await;
         expect_interrupted(result, &label)?;
         expect_sessions(store, &world, (live, 1), &label).await?;
         expect_before(store, &world, &label).await?;
+        let records = [record];
+        let own = &world.principal;
+        expect_unchanged(store, own, &before, numbers_before, &records, &label).await?;
+        expect_untouched(store, &world.bystander).await?;
     }
     Ok(())
 }
@@ -1007,7 +1117,7 @@ fn interrupted_again_removal<S: Lineages>(store: &S) -> CaseFuture<'_> {
     })
 }
 
-/// 復旧の完了の各注入点で止めると、セッションも系列も `jti` の記録も変わらない。ほかの状態は `effects` の表が見る。
+/// 復旧の完了の各注入点で止めると、系列と `jti` の記録、本人の状態の全部、2 つの番号、別の本人が変わらない。
 fn interrupted_recovery<S: Lineages>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         for (point, sub) in POINTS {
@@ -1023,10 +1133,15 @@ fn interrupted_recovery<S: Lineages>(store: &S) -> CaseFuture<'_> {
                 .flow
                 .input_with_records(&session, records.to_vec())
                 .ok_or("finish input")?;
+            let before = observe_state(store, &world.principal).await?;
+            let numbers_before = numbers(store).await?;
             let result = store.complete_recovery_interrupted(input, point).await;
             expect_interrupted(result, &label)?;
             expect_sessions(store, &world, (live, 1), &label).await?;
             expect_before(store, &world, &label).await?;
+            let own = &world.principal;
+            expect_unchanged(store, own, &before, numbers_before, &records, &label).await?;
+            expect_untouched(store, &world.bystander).await?;
         }
         Ok(())
     })

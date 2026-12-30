@@ -28,7 +28,7 @@ type Row = (
     &'static [(&'static str, &'static str)],
 );
 
-const ROWS: [Row; 48] = [
+const ROWS: [Row; 56] = [
     (
         Mode::RemovalKeepsLineages,
         "audb18-keeps-lineages",
@@ -766,7 +766,7 @@ const ROWS: [Row; 48] = [
             ),
             (
                 AGAIN,
-                "operation 1, combination 5: revoked lineages not refused 0, untouched lineages refused 1",
+                "operation 1, combination 0: a removal with nothing to revoke added a notice",
             ),
         ],
     ),
@@ -819,6 +819,133 @@ const ROWS: [Row; 48] = [
                 "combination 4: consumed values not detected as reuse 1",
             ),
         ],
+    ),
+    (
+        Mode::RecordedKeptRemovalKeepsPasskey,
+        "audb18-recorded-kept-removal-keeps-passkey",
+        Shape::SkipsLineageRevocation,
+        &[
+            (REMOVAL, "operation 1, combination 0: valid passkeys 2"),
+            (KEPT, "operation 0, combination 0: valid passkeys 2"),
+            (REVOKED_KEEP, "combination 0: valid passkeys 2"),
+        ],
+    ),
+    (
+        Mode::RecordedKeptRemovalSkipsApplied,
+        "audb18-recorded-kept-removal-skips-applied",
+        Shape::SeparateAutocommit,
+        &[
+            (
+                REMOVAL,
+                "operation 1, combination 0: the applied seq is not at the last contiguous record",
+            ),
+            (
+                KEPT,
+                "operation 0, combination 0: the applied seq is not at the last contiguous record",
+            ),
+            (
+                AGAIN,
+                "operation 1, combination 0: the applied seq is not at the last contiguous record",
+            ),
+            (
+                REVOKED_KEEP,
+                "combination 0: the applied seq is not at the last contiguous record",
+            ),
+        ],
+    ),
+    (
+        Mode::RecordedKeptRemovalConfirms,
+        "audb18-recorded-kept-removal-confirms",
+        Shape::ChangesUnrecordedTarget,
+        &[
+            (
+                REMOVAL,
+                "operation 1, combination 0: the operation moved the confirmed seq",
+            ),
+            (
+                KEPT,
+                "operation 0, combination 0: the operation moved the confirmed seq",
+            ),
+            (
+                AGAIN,
+                "operation 1, combination 0: the operation moved the confirmed seq",
+            ),
+            (
+                REVOKED_KEEP,
+                "combination 0: the operation moved the confirmed seq",
+            ),
+        ],
+    ),
+    (
+        Mode::RecordedKeptRemovalSkipsNotice,
+        "audb18-recorded-kept-removal-skips-notice",
+        Shape::SeparateAutocommit,
+        &[
+            (
+                REMOVAL,
+                "operation 1, combination 0: notice added false, record added true",
+            ),
+            (
+                KEPT,
+                "operation 0, combination 0: notice added false, record added true",
+            ),
+            (
+                REVOKED_KEEP,
+                "combination 0: notice added false, record added true",
+            ),
+        ],
+    ),
+    (
+        Mode::RecordedKeptRemovalSkipsRecord,
+        "audb18-recorded-kept-removal-skips-record",
+        Shape::SeparateAutocommit,
+        &[
+            (
+                REMOVAL,
+                "operation 1, combination 0: notice added true, record added false",
+            ),
+            (
+                KEPT,
+                "operation 0, combination 0: notice added true, record added false",
+            ),
+            (
+                REVOKED_KEEP,
+                "combination 0: notice added true, record added false",
+            ),
+        ],
+    ),
+    (
+        Mode::InterruptedKeptRemovalRevokesPasskey,
+        "audb18-cut-kept-removal-revokes-passkey",
+        Shape::SeparateAutocommit,
+        &[(
+            CUT_KEPT,
+            "AfterCredentialMark: the interrupted operation changed the state",
+        )],
+    ),
+    (
+        Mode::RecoveryWithRevokedHolderKeepsPasskeys,
+        "audb18-recovery-revoked-holder-keeps-passkeys",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                REVOKED_SESSION,
+                "combination 0: the old passkeys are not replaced by the new one",
+            ),
+            (
+                REVOKED_AGENT,
+                "combination 0: the old passkeys are not replaced by the new one",
+            ),
+        ],
+    ),
+    (
+        Mode::RecordedKeptRemovalRepeatsNotice,
+        "audb18-recorded-kept-removal-repeats-notice",
+        Shape::SeparateAutocommit,
+        &[(
+            AGAIN,
+            "operation 1, combination 0: a removal with nothing to revoke added a notice",
+        )],
     ),
 ];
 

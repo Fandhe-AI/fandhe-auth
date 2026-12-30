@@ -30,8 +30,8 @@ use super::{
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialRevocation, LedgerApplicationStore, LedgerChange, LedgerRecord,
-    LedgerSeq, LedgerSeqMatch, Recorded, RecoveryFlowStore, RevocationStore, StoreError,
-    TombstoneLedger,
+    LedgerSeq, LedgerSeqMatch, PrincipalId, Recorded, RecoveryFlowStore, RevocationStore,
+    StoreError, TombstoneLedger,
 };
 
 /// ケースごとの ID の先頭の印。
@@ -93,9 +93,19 @@ pub fn effect_cases<
 }
 
 async fn observe<S: Effects>(store: &S, owner: &Seeded) -> Result<RecoveryObservation, String> {
-    let principal = owner.flow.principal().ok_or("principal")?;
+    observe_principal(store, &principal_of(owner)?).await
+}
+
+fn principal_of(owner: &Seeded) -> Result<PrincipalId, String> {
+    owner.flow.principal().ok_or_else(|| "principal".to_owned())
+}
+
+async fn observe_principal<S: RecoveryFlowReadBack>(
+    store: &S,
+    principal: &PrincipalId,
+) -> Result<RecoveryObservation, String> {
     store
-        .observe_recovery(&principal)
+        .observe_recovery(principal)
         .await
         .map_err(|_| "read back failed".to_owned())
 }
@@ -133,18 +143,18 @@ async fn bystander<S: Effects>(
     store: &S,
     case: u8,
     base: Option<LedgerSeq>,
-) -> Result<(Seeded, RecoveryObservation), String> {
+) -> Result<(PrincipalId, RecoveryObservation), String> {
     let other = seeded(store, case, 0, base).await?;
     let before = expect_seeded_with_recovery(store, &other).await?;
-    Ok((other, before))
+    Ok((principal_of(&other)?, before))
 }
 
 /// 別の本人の状態が変わらない。通知と記録の件数は表全体の数なので比べない。
-async fn expect_untouched<S: Effects>(
+pub(super) async fn expect_untouched<S: RecoveryFlowReadBack>(
     store: &S,
-    (other, before): &(Seeded, RecoveryObservation),
+    (other, before): &(PrincipalId, RecoveryObservation),
 ) -> Result<(), String> {
-    let seen = observe(store, other).await?;
+    let seen = observe_principal(store, other).await?;
     let same_own = RecoveryObservation {
         notices: before.notices,
         records: before.records,
@@ -189,7 +199,14 @@ async fn expect_recovered<S: Effects>(
     owner: &Seeded,
     before: &RecoveryObservation,
 ) -> Result<(), String> {
-    let seen = observe(store, owner).await?;
+    expect_recovered_counts(&observe(store, owner).await?, before)
+}
+
+/// 復旧の完了の後の件数の確かめ（[`super::lineages`] も使う）。
+pub(super) fn expect_recovered_counts(
+    seen: &RecoveryObservation,
+    before: &RecoveryObservation,
+) -> Result<(), String> {
     if seen.valid_credentials != 1 || seen.credential_rows != before.credential_rows + 1 {
         return Err("the old passkeys are not replaced by the new one".to_owned());
     }
@@ -252,15 +269,15 @@ pub(super) fn expect_interrupted(result: Result<(), StoreError>, at: &str) -> Re
 /// `read_rest` は適用済みの番号より後の記録が台帳から読めることを見るだけで、番号の行の有無は見ない。
 /// 番号の行だけが残る形は、台帳の末尾の番号での確かめ（[`expect_confirm`]）と、その後の番号の読み直しで落とす。
 /// 記録が 2 件の復旧で 2 件目の行だけが残る形はここでは落ちないので、[`expect_no_later_row`] で見る。
-async fn expect_unchanged<S: Effects>(
+pub(super) async fn expect_unchanged<S: Backed + RecoveryFlowReadBack>(
     store: &S,
-    owner: &Seeded,
+    principal: &PrincipalId,
     before: &RecoveryObservation,
     numbers_before: (Option<LedgerSeq>, Option<LedgerSeq>),
     records: &[LedgerRecord],
     at: &str,
 ) -> Result<(), String> {
-    if observe(store, owner).await? != *before {
+    if observe_principal(store, principal).await? != *before {
         return Err(format!("{at}: the interrupted operation changed the state"));
     }
     if numbers(store).await? != numbers_before {
@@ -309,7 +326,15 @@ fn interrupted_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
             let change = Recorded::new(change, ChangeKind::Revocation);
             let result = store.revoke_credential_interrupted(change, at).await;
             expect_interrupted(result, &label)?;
-            expect_unchanged(store, &fx, &before, numbers_before, &records, &label).await?;
+            expect_unchanged(
+                store,
+                &principal_of(&fx)?,
+                &before,
+                numbers_before,
+                &records,
+                &label,
+            )
+            .await?;
             remove_recorded(store, &fx, id, record)
                 .await?
                 .map_err(|_| format!("{label}: the retried operation failed"))?;
@@ -342,7 +367,15 @@ fn interrupted_recovery<S: Effects>(store: &S) -> CaseFuture<'_> {
                 .ok_or("finish input")?;
             let result = store.complete_recovery_interrupted(input, at).await;
             expect_interrupted(result, &label)?;
-            expect_unchanged(store, &fx, &before, numbers_before, &records, &label).await?;
+            expect_unchanged(
+                store,
+                &principal_of(&fx)?,
+                &before,
+                numbers_before,
+                &records,
+                &label,
+            )
+            .await?;
             complete_recorded(store, &fx, &session, &records)
                 .await?
                 .map_err(|_| format!("{label}: the retried operation failed"))?;

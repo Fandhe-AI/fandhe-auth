@@ -99,6 +99,17 @@ impl Lineages {
             .map(|(_, principal, revoked)| (principal.as_slice(), *revoked))
     }
 
+    /// 本人に、失効済みのセッションか失効の印を立てた登録があるか。
+    pub(crate) fn holds_revoked(&self, principal: &[u8]) -> bool {
+        self.sessions
+            .iter()
+            .any(|(_, owner, revoked)| *revoked && owner == principal)
+            || self
+                .agents
+                .iter()
+                .any(|(id, owner, _)| owner == principal && self.revoked_agents.contains(id))
+    }
+
     /// 本人の未失効のセッションか。
     pub(crate) fn live_session(&self, id: &str, principal: &[u8]) -> bool {
         self.session_of(id) == Some((principal, false))
