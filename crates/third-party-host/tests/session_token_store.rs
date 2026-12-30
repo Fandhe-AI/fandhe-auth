@@ -3,6 +3,7 @@
 //! - 本体の公開 API と std だけで書く。`client` は試験だけの依存なので、実装は `src/` に置かない。
 //! - 保存先の役は 1 本のスレッドで、依頼 1 件が 1 つの原子的な操作に当たる。口は自分の接続だけを持つ。
 //! - 割り込みの総当たり 3 件は poll の回数で進む模擬専用なので、流さない。
+//! - `SessionLogoutStore` も実装するので、ログアウトの 13 件も流す（別の入口。#8248）。
 //! - 模擬の合格は確定の根拠にしない（ACPT-7）。手順は `docs/records/t325-store-usage.md`。
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -13,14 +14,18 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
+use fandhe_auth_client::refresh_coalesce::session_logout::SessionLogoutStore;
 use fandhe_auth_client::refresh_coalesce::session_refresh::{
     RenewedTokens, SendMark, SessionTokenStore, StoreRenewed, StoredRefresh,
 };
 use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 use fandhe_auth_db_tests::contract::session_token_store::{
-    EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment, StoredRecord, Task, TimePassage,
+    EnvironmentFailed, KeySlot, SessionLogoutStoreEnvironment, SessionTokenStoreEnvironment,
+    StoredRecord, Task, TimePassage,
 };
-use fandhe_auth_db_tests::suite::{SessionTokenStoreReport, Verdict, session_token_store_report};
+use fandhe_auth_db_tests::suite::{
+    SessionTokenStoreReport, Verdict, session_logout_store_report, session_token_store_report,
+};
 use fandhe_auth_secret::SecretString;
 
 /// 応答 1 回の上限。
@@ -38,6 +43,8 @@ enum Flaw {
     SplitRelease,
     /// 保存が、書き込みと印の消去を別の依頼にする。
     SplitStore,
+    /// ログアウトが、refresh の読み取りと失効を別の依頼にする。
+    SplitLogout,
 }
 
 #[derive(Default)]
@@ -299,6 +306,28 @@ impl SessionTokenStore<u64> for Port {
     }
 }
 
+impl SessionLogoutStore<u64> for Port {
+    async fn revoke_session(&self, key: &u64) -> Result<Option<SecretString>, StoreFailure> {
+        let split = self.flaw == Flaw::SplitLogout;
+        let read = if split {
+            self.with(*key, |row| row.refresh.clone()).await?
+        } else {
+            None
+        };
+        let taken = self
+            .with(*key, |row| {
+                // 一度も書いていない行は、失効させても何も返さない。
+                row.present = false;
+                row.generation += 1;
+                row.mark = None;
+                row.access = None;
+                row.refresh.take()
+            })
+            .await?;
+        Ok(if split { read } else { taken })
+    }
+}
+
 /// 試験用の環境。失効・再ログイン・読み戻しを持つので、口の型には実装しない。
 struct Environment {
     jobs: Sender<Job>,
@@ -356,7 +385,11 @@ impl SessionTokenStoreEnvironment for Environment {
     async fn open(&self, _: &u64) -> Result<Port, EnvironmentFailed> {
         let scope = match self.flaw {
             Flaw::ExclusionPerPort => self.next_port.fetch_add(1, Ordering::Relaxed),
-            Flaw::None | Flaw::StoreIgnoringGeneration | Flaw::SplitRelease | Flaw::SplitStore => 0,
+            Flaw::None
+            | Flaw::StoreIgnoringGeneration
+            | Flaw::SplitRelease
+            | Flaw::SplitStore
+            | Flaw::SplitLogout => 0,
         };
         Ok(Port {
             jobs: self.jobs.clone(),
@@ -415,6 +448,15 @@ impl SessionTokenStoreEnvironment for Environment {
     }
 }
 
+impl SessionLogoutStoreEnvironment for Environment {
+    async fn mark_remains(&self, store: &Port, key: &u64) -> Result<bool, EnvironmentFailed> {
+        store
+            .with(*key, |row| row.mark.is_some())
+            .await
+            .map_err(failed)
+    }
+}
+
 struct Park(std::thread::Thread);
 
 impl Wake for Park {
@@ -440,6 +482,11 @@ fn advance(mut task: Task<'_>, limit: Duration) {
 /// 宣言なしで 29 件を流す。
 fn report(name: &'static str, flaw: Flaw) -> SessionTokenStoreReport {
     session_token_store_report(name, &environment(flaw), advance, LIMIT, &[])
+}
+
+/// ログアウトの 13 件を流す。
+fn logout_report(name: &'static str, flaw: Flaw) -> SessionTokenStoreReport {
+    session_logout_store_report(name, &environment(flaw), advance, LIMIT, &[])
 }
 
 fn rejected(report: &SessionTokenStoreReport) -> bool {
@@ -504,4 +551,32 @@ fn an_operation_split_into_two_requests_is_rejected_only_by_the_overlap_cases() 
         assert_eq!(never.len(), 2, "{text}");
         assert!(never.iter().all(|l| l.contains(": 0 of ")), "{text}");
     }
+}
+
+#[test]
+fn a_third_party_store_passes_the_logout_cases() {
+    let report = logout_report("third-party", Flaw::None);
+    report.assert_clean();
+    assert_eq!((report.executed(), report.unconfirmed()), (13, 0));
+    let text = report.to_string();
+    let never: Vec<_> = text
+        .lines()
+        .filter(|l| l.contains("never paused"))
+        .collect();
+    assert_eq!(never.len(), 5, "{text}");
+    assert!(never.iter().all(|l| l.contains(": 0 of ")), "{text}");
+}
+
+/// 取り出しと失効が 2 つの依頼に割れるログアウトは、ログアウトの重ねるケースで落ちる。
+#[test]
+fn a_split_logout_is_rejected_by_the_logout_cases() {
+    let report = logout_report("split-logout", Flaw::SplitLogout);
+    let failed: Vec<_> = report
+        .outcomes()
+        .iter()
+        .filter(|(_, v)| matches!(v, Verdict::Failed(_)))
+        .map(|&(name, _)| name)
+        .collect();
+    assert_eq!(failed, ["overlap logout"]);
+    assert!(rejected(&report));
 }

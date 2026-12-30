@@ -260,7 +260,8 @@ pub(crate) struct Cx<'a, E> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Unpaused {
     pub(crate) case: &'static str,
-    /// 1 回目の poll で終わり、何も挟めなかった組の数。
+    /// 1 回目の poll で終わり、何も挟めなかった組の数。ログアウトの重ねるケースは、止めた操作が最初の
+    /// 読み戻しの間に終わった組も数える。
     pub(crate) never: usize,
     pub(crate) total: usize,
 }

@@ -31,7 +31,7 @@ const OVERLAPPED: [Op; 3] = [Op::Begin, Op::Store, Op::Release];
 const SINGLE: [Op; 2] = [Op::Revoke, Op::Login];
 
 /// `fut` が `polls` 回 `Pending` を返すまで進める。完了したら結果を返す。
-fn pause<F: Future + ?Sized>(
+pub(in super::super) fn pause<F: Future + ?Sized>(
     drive: Drive<'_>,
     mut fut: Pin<&mut F>,
     polls: usize,
@@ -59,7 +59,7 @@ fn pause<F: Future + ?Sized>(
 }
 
 /// 止めた X を置いたまま `y` を進める。X を待つようなら両方を進め、X の結果を `x_out` に入れる。
-fn beside<X: Future + ?Sized, Y: Future>(
+pub(in super::super) fn beside<X: Future + ?Sized, Y: Future>(
     drive: Drive<'_>,
     mut x: Pin<&mut X>,
     x_out: &mut Option<X::Output>,

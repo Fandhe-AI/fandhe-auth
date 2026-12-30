@@ -221,10 +221,12 @@ impl MemoryStore {
                 end_reused(s, lineage, now_ms, stop)?;
                 return Ok(RefreshRotationOutcome::ReuseDetected);
             }
-            let owner_valid = match &family.owner {
-                LineageOwner::Session(key) => {
-                    s.sessions.get(key).is_some_and(|x| x.serves_tokens(now_ms))
-                }
+            let owner = family.owner.clone();
+            let owner_valid = match &owner {
+                LineageOwner::Session(key) => s
+                    .sessions
+                    .get(key)
+                    .is_some_and(|x| x.serves_tokens(now_ms) && x.within_idle_timeout(now_ms)),
                 LineageOwner::Agent(id) => {
                     s.agents.get(id).is_some_and(|a| a.revoked_at_ms.is_none())
                 }
@@ -248,6 +250,11 @@ impl MemoryStore {
             };
             s.refreshes.insert(next_key, issued);
             fail_at(stop, RotateInjection::AfterIssue)?;
+            // 回転と同じ書き込みで最後の操作の時刻を進める。間引かず、後ろへ戻さない（SESS-19・SESS-20）。
+            if let LineageOwner::Session(key) = &owner {
+                let row = s.sessions.get_mut(key).ok_or(StoreError::Unknown)?;
+                row.last_active_at_ms = row.last_active_at_ms.max(now_ms);
+            }
             s.changes.push(ChangeEntry {
                 target: Target::RefreshJti(next.jti().clone()),
                 kind: ChangeKind::Issuance,
@@ -301,6 +308,8 @@ impl MemoryStore {
                 scope: Some(SessionScope::Standard),
                 ..SessionRow::new(None, 0, owner_expires_at_ms)
             };
+            // 回転の時刻は準備では渡らないので、refresh の期限までを無操作の期限の内にする（SESS-19）。
+            owner.last_active_at_ms = first.expires_at_ms();
             if owner_revoked {
                 owner.end(0);
             }
