@@ -415,6 +415,36 @@ pub(crate) enum Mode {
     LineagesReversed,
     /// 操作と読み出しが 1 回おきに `Retryable` を返す（正しい形の対照）。
     LineagesRetryEveryOther,
+    /// 削除が系列の行を消し、`jti` を記録しない。
+    RemovalDeletesRowsWithoutRecords,
+    /// 削除が消費済みの行を消し、残りだけ記録する。
+    RemovalDeletesConsumedRows,
+    /// 復旧の完了が最初の登録の系列だけ失効させる。
+    RecoveryRevokesFirstRegistrationOnly,
+    /// 復旧の完了が最後の登録の系列だけ失効させる。
+    RecoveryRevokesLastRegistrationOnly,
+    /// 削除が失効済みの `keep_session` の系列も残す。
+    RemovalSparesRevokedKeepLineages,
+    /// 復旧の完了が失効済みのセッションの系列を残す。
+    RecoverySkipsRevokedSessionLineages,
+    /// 削除がセッションごとに 1 つの発行先の系列だけ失効させる。
+    RemovalRevokesOneClientPerSession,
+    /// 削除が残すセッションの 2 つ目の発行先の系列を失効させる。
+    RemovalRevokesKeptOtherClient,
+    /// 復旧の完了が失効を読み戻しにだけ出し、回転は通す。
+    RecoveryNotEnforcedOnRotation,
+    /// 削除の後に登録の系列の回転を拒む。
+    RemovalBlocksAgentRotation,
+    /// 別の本人の `keep_session` を渡した削除が系列を残す。
+    RemovalForeignKeepSkipsLineages,
+    /// コミットの直前で止めた削除だけが系列の失効を残す。
+    InterruptedRemovalRevokesAtCommit,
+    /// コミットの直前で止めた復旧の完了だけが系列の失効を残す。
+    InterruptedRecoveryRevokesAtCommit,
+    /// `keep_session` つきの削除を止めると系列の失効が残る。
+    InterruptedKeptRemovalRevokes,
+    /// 失効済みの passkey の削除を止めると系列の失効が残る。
+    InterruptedAgainRemovalRevokes,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1511,7 +1541,13 @@ impl RecoveryFlowInterruptedComplete for Fake {
         let principal = completion.credential().principal().as_bytes();
         let mut state = self.state();
         state.recovery_points.insert(format!("{at:?}"));
-        state.lineages.interrupted(self.0, principal, false);
+        let cut = lineages::Cut {
+            removal: false,
+            at_commit: matches!(at, CompleteInjection::BeforeCommit),
+            keep: false,
+            again: false,
+        };
+        state.lineages.interrupted(self.0, principal, cut);
         match self.0 {
             Mode::InterruptedRecoveryLeavesNotice => state.notices += 1,
             Mode::InterruptedRecoveryLeavesRecord => state.change_records += 1,
@@ -1558,7 +1594,19 @@ impl PrincipalInterruptedRevoke for Fake {
         let principal = change.principal().as_bytes();
         let mut state = self.state();
         state.removal_points.insert(format!("{at:?}"));
-        state.lineages.interrupted(self.0, principal, true);
+        let again = state
+            .credentials
+            .get(principal)
+            .and_then(|own| own.get(change.credential_id().as_bytes()))
+            .copied()
+            .unwrap_or_default();
+        let cut = lineages::Cut {
+            removal: true,
+            at_commit: matches!(at, PrincipalRevokeInjection::BeforeCommit),
+            keep: change.keep_session().is_some(),
+            again,
+        };
+        state.lineages.interrupted(self.0, principal, cut);
         match self.0 {
             Mode::InterruptedRemovalLeavesNotice => state.notices += 1,
             Mode::InterruptedRemovalLeavesRecord => state.change_records += 1,

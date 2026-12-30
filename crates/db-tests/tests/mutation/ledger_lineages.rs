@@ -14,6 +14,10 @@ const RECOVERY: &str = "AUDB-18/recorded-recovery-revokes-lineages";
 const AGAIN: &str = "AUDB-18/revoked-passkey-removal-revokes-lineages";
 const CUT_REMOVAL: &str = "AUDB-18/interrupted-recorded-removal-keeps-lineages";
 const CUT_RECOVERY: &str = "AUDB-18/interrupted-recorded-recovery-keeps-lineages";
+const REVOKED_KEEP: &str = "AUDB-18/recorded-removal-revokes-revoked-keep-lineages";
+const REVOKED_SESSION: &str = "AUDB-18/recorded-recovery-revokes-revoked-session-lineages";
+const CUT_KEPT: &str = "AUDB-18/interrupted-recorded-kept-removal-keeps-lineages";
+const CUT_AGAIN: &str = "AUDB-18/interrupted-recorded-revoked-passkey-removal-keeps-lineages";
 
 /// (形, 変異の ID, 形の区分, 不合格になる全ケースと理由の語（表の順）)。
 type Row = (
@@ -23,7 +27,7 @@ type Row = (
     &'static [(&'static str, &'static str)],
 );
 
-const ROWS: [Row; 21] = [
+const ROWS: [Row; 36] = [
     (
         Mode::RemovalKeepsLineages,
         "audb18-keeps-lineages",
@@ -41,16 +45,26 @@ const ROWS: [Row; 21] = [
                 AGAIN,
                 "combination 1: live 1, jtis without a record 1, untouched changed 0",
             ),
+            (
+                REVOKED_KEEP,
+                "combination 1: live 1, jtis without a record 1, untouched changed 0",
+            ),
         ],
     ),
     (
         Mode::RecoveryKeepsLineages,
         "audb18-recovery-keeps-lineages",
         Shape::SkipsLineageRevocation,
-        &[(
-            RECOVERY,
-            "combination 0: live 2, jtis without a record 3, untouched changed 0",
-        )],
+        &[
+            (
+                RECOVERY,
+                "combination 0: live 3, jtis without a record 4, untouched changed 0",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 0: live 3, jtis without a record 4, untouched changed 0",
+            ),
+        ],
     ),
     (
         Mode::RemovalRevokesFirstLineageOnly,
@@ -67,6 +81,10 @@ const ROWS: [Row; 21] = [
             ),
             (
                 AGAIN,
+                "combination 5: live 1, jtis without a record 3, untouched changed 0",
+            ),
+            (
+                REVOKED_KEEP,
                 "combination 5: live 1, jtis without a record 3, untouched changed 0",
             ),
         ],
@@ -88,25 +106,41 @@ const ROWS: [Row; 21] = [
                 AGAIN,
                 "combination 5: live 2, jtis without a record 3, untouched changed 0",
             ),
+            (
+                REVOKED_KEEP,
+                "combination 5: live 2, jtis without a record 3, untouched changed 0",
+            ),
         ],
     ),
     (
         Mode::RecoveryRevokesFirstLineageOnly,
         "audb18-recovery-first-lineage-only",
         Shape::SkipsLineageRevocation,
-        &[(
-            RECOVERY,
-            "combination 0: live 1, jtis without a record 2, untouched changed 0",
-        )],
+        &[
+            (
+                RECOVERY,
+                "combination 0: live 2, jtis without a record 3, untouched changed 0",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 0: live 2, jtis without a record 3, untouched changed 0",
+            ),
+        ],
     ),
     (
         Mode::RecoveryRevokesLastLineageOnly,
         "audb18-recovery-last-lineage-only",
         Shape::SkipsLineageRevocation,
-        &[(
-            RECOVERY,
-            "combination 0: live 1, jtis without a record 1, untouched changed 0",
-        )],
+        &[
+            (
+                RECOVERY,
+                "combination 0: live 2, jtis without a record 3, untouched changed 0",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 0: live 2, jtis without a record 3, untouched changed 0",
+            ),
+        ],
     ),
     (
         Mode::RemovalKeepsOtherClientLineages,
@@ -123,6 +157,10 @@ const ROWS: [Row; 21] = [
             ),
             (
                 AGAIN,
+                "combination 5: live 1, jtis without a record 2, untouched changed 0",
+            ),
+            (
+                REVOKED_KEEP,
                 "combination 5: live 1, jtis without a record 2, untouched changed 0",
             ),
         ],
@@ -144,16 +182,26 @@ const ROWS: [Row; 21] = [
                 AGAIN,
                 "combination 1: live 0, jtis without a record 1, untouched changed 0",
             ),
+            (
+                REVOKED_KEEP,
+                "combination 1: live 0, jtis without a record 1, untouched changed 0",
+            ),
         ],
     ),
     (
         Mode::RecoverySkipsJtiRecords,
         "audb18-recovery-skips-jti",
         Shape::SkipsLineageRevocation,
-        &[(
-            RECOVERY,
-            "combination 0: live 0, jtis without a record 3, untouched changed 0",
-        )],
+        &[
+            (
+                RECOVERY,
+                "combination 0: live 0, jtis without a record 4, untouched changed 0",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 0: live 0, jtis without a record 4, untouched changed 0",
+            ),
+        ],
     ),
     (
         Mode::RemovalRecordsLatestJtiOnly,
@@ -170,6 +218,10 @@ const ROWS: [Row; 21] = [
             ),
             (
                 AGAIN,
+                "combination 2: live 0, jtis without a record 1, untouched changed 0",
+            ),
+            (
+                REVOKED_KEEP,
                 "combination 2: live 0, jtis without a record 1, untouched changed 0",
             ),
         ],
@@ -191,16 +243,26 @@ const ROWS: [Row; 21] = [
                 AGAIN,
                 "combination 1: live 1, jtis without a record 0, untouched changed 0",
             ),
+            (
+                REVOKED_KEEP,
+                "combination 1: live 1, jtis without a record 0, untouched changed 0",
+            ),
         ],
     ),
     (
         Mode::RecoveryKeepsAgentLineages,
         "audb18-recovery-keeps-agent-lineages",
         Shape::SkipsLineageRevocation,
-        &[(
-            RECOVERY,
-            "combination 0: live 2, jtis without a record 3, untouched changed 0",
-        )],
+        &[
+            (
+                RECOVERY,
+                "combination 0: live 3, jtis without a record 4, untouched changed 0",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 0: live 3, jtis without a record 4, untouched changed 0",
+            ),
+        ],
     ),
     (
         Mode::RemovalRevokesAgentLineages,
@@ -209,16 +271,18 @@ const ROWS: [Row; 21] = [
         &[
             (
                 REMOVAL,
-                "operation 0, combination 0: live 0, jtis without a record 0, untouched changed 2",
+                "operation 0, combination 0: live 0, jtis without a record 0, untouched changed 3",
             ),
             (
                 KEPT,
-                "operation 0, combination 0: live 0, jtis without a record 0, untouched changed 2",
+                "operation 0, combination 0: live 0, jtis without a record 0, untouched changed 3",
             ),
+            (AGAIN, "combination 0: lineages changed 3"),
             (
-                AGAIN,
-                "combination 0: live 0, jtis without a record 0, untouched changed 2",
+                REVOKED_KEEP,
+                "combination 0: live 0, jtis without a record 0, untouched changed 3",
             ),
+            (CUT_AGAIN, "AfterCredentialMark: lineages changed 3"),
         ],
     ),
     (
@@ -243,20 +307,28 @@ const ROWS: [Row; 21] = [
                 KEPT,
                 "operation 0, combination 0: live 0, jtis without a record 0, untouched changed 2",
             ),
+            (AGAIN, "combination 0: lineages changed 2"),
             (
-                AGAIN,
+                REVOKED_KEEP,
                 "combination 0: live 0, jtis without a record 0, untouched changed 2",
             ),
+            (CUT_AGAIN, "AfterCredentialMark: lineages changed 2"),
         ],
     ),
     (
         Mode::RecoveryRevokesOtherPrincipalLineages,
         "audb18-recovery-other-principal",
         Shape::ChangesUnrecordedTarget,
-        &[(
-            RECOVERY,
-            "combination 0: live 0, jtis without a record 0, untouched changed 2",
-        )],
+        &[
+            (
+                RECOVERY,
+                "combination 0: live 0, jtis without a record 0, untouched changed 2",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 0: live 0, jtis without a record 0, untouched changed 2",
+            ),
+        ],
     ),
     (
         Mode::RevokedRemovalKeepsLineages,
@@ -271,25 +343,234 @@ const ROWS: [Row; 21] = [
         Mode::InterruptedRemovalRevokesLineages,
         "audb18-cut-removal-revokes",
         Shape::SeparateAutocommit,
-        &[(CUT_REMOVAL, "AfterCredentialMark: lineages changed 6")],
+        &[
+            (CUT_REMOVAL, "AfterCredentialMark: lineages changed 6"),
+            (CUT_KEPT, "AfterCredentialMark: lineages changed 6"),
+            (CUT_AGAIN, "AfterCredentialMark: lineages changed 6"),
+        ],
     ),
     (
         Mode::InterruptedRemovalRecordsJtis,
         "audb18-cut-removal-records",
         Shape::SeparateAutocommit,
-        &[(CUT_REMOVAL, "AfterCredentialMark: lineages changed 6")],
+        &[
+            (CUT_REMOVAL, "AfterCredentialMark: lineages changed 6"),
+            (CUT_KEPT, "AfterCredentialMark: lineages changed 6"),
+            (CUT_AGAIN, "AfterCredentialMark: lineages changed 6"),
+        ],
     ),
     (
         Mode::InterruptedRecoveryRevokesLineages,
         "audb18-cut-recovery-revokes",
         Shape::SeparateAutocommit,
-        &[(CUT_RECOVERY, "AfterMarkUsed: lineages changed 8")],
+        &[(CUT_RECOVERY, "AfterMarkUsed: lineages changed 9")],
     ),
     (
         Mode::InterruptedRecoveryRecordsJtis,
         "audb18-cut-recovery-records",
         Shape::SeparateAutocommit,
-        &[(CUT_RECOVERY, "AfterMarkUsed: lineages changed 8")],
+        &[(CUT_RECOVERY, "AfterMarkUsed: lineages changed 9")],
+    ),
+    (
+        Mode::RemovalDeletesRowsWithoutRecords,
+        "audb18-deletes-rows-without-jti",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                REMOVAL,
+                "operation 0, combination 1: live 0, jtis without a record 1, untouched changed 0",
+            ),
+            (
+                KEPT,
+                "operation 0, combination 5: live 0, jtis without a record 3, untouched changed 0",
+            ),
+            (
+                AGAIN,
+                "combination 1: live 0, jtis without a record 1, untouched changed 0",
+            ),
+            (
+                REVOKED_KEEP,
+                "combination 1: live 0, jtis without a record 1, untouched changed 0",
+            ),
+        ],
+    ),
+    (
+        Mode::RemovalDeletesConsumedRows,
+        "audb18-deletes-consumed-rows",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                REMOVAL,
+                "operation 0, combination 2: live 0, jtis without a record 1, untouched changed 0",
+            ),
+            (
+                KEPT,
+                "operation 0, combination 5: live 0, jtis without a record 1, untouched changed 0",
+            ),
+            (
+                AGAIN,
+                "combination 2: live 0, jtis without a record 1, untouched changed 0",
+            ),
+            (
+                REVOKED_KEEP,
+                "combination 2: live 0, jtis without a record 1, untouched changed 0",
+            ),
+        ],
+    ),
+    (
+        Mode::RecoveryRevokesFirstRegistrationOnly,
+        "audb18-recovery-first-registration-only",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                RECOVERY,
+                "combination 0: live 1, jtis without a record 1, untouched changed 0",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 0: live 1, jtis without a record 1, untouched changed 0",
+            ),
+        ],
+    ),
+    (
+        Mode::RecoveryRevokesLastRegistrationOnly,
+        "audb18-recovery-last-registration-only",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                RECOVERY,
+                "combination 0: live 2, jtis without a record 3, untouched changed 0",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 0: live 2, jtis without a record 3, untouched changed 0",
+            ),
+        ],
+    ),
+    (
+        Mode::RemovalSparesRevokedKeepLineages,
+        "audb18-spares-revoked-keep",
+        Shape::SkipsLineageRevocation,
+        &[(
+            REVOKED_KEEP,
+            "combination 1: live 1, jtis without a record 1, untouched changed 0",
+        )],
+    ),
+    (
+        Mode::RecoverySkipsRevokedSessionLineages,
+        "audb18-recovery-skips-revoked-session",
+        Shape::SkipsLineageRevocation,
+        &[(
+            REVOKED_SESSION,
+            "combination 1: live 1, jtis without a record 1, untouched changed 0",
+        )],
+    ),
+    (
+        Mode::RemovalRevokesOneClientPerSession,
+        "audb18-one-client-per-session",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                REMOVAL,
+                "operation 0, combination 6: live 2, jtis without a record 4, untouched changed 0",
+            ),
+            (
+                KEPT,
+                "operation 0, combination 6: live 1, jtis without a record 2, untouched changed 0",
+            ),
+            (
+                AGAIN,
+                "combination 5: live 1, jtis without a record 2, untouched changed 0",
+            ),
+            (
+                REVOKED_KEEP,
+                "combination 6: live 2, jtis without a record 4, untouched changed 0",
+            ),
+        ],
+    ),
+    (
+        Mode::RemovalRevokesKeptOtherClient,
+        "audb18-revokes-kept-other-client",
+        Shape::ChangesUnrecordedTarget,
+        &[(
+            KEPT,
+            "operation 0, combination 6: live 0, jtis without a record 0, untouched changed 1",
+        )],
+    ),
+    (
+        Mode::RecoveryNotEnforcedOnRotation,
+        "audb18-recovery-not-enforced",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                RECOVERY,
+                "combination 0: revoked lineages not refused 3, untouched lineages refused 0",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 0: revoked lineages not refused 3, untouched lineages refused 0",
+            ),
+        ],
+    ),
+    (
+        Mode::RemovalBlocksAgentRotation,
+        "audb18-blocks-agent-rotation",
+        Shape::ChangesUnrecordedTarget,
+        &[
+            (
+                REMOVAL,
+                "operation 0, combination 0: revoked lineages not refused 0, untouched lineages refused 3",
+            ),
+            (
+                KEPT,
+                "operation 0, combination 0: revoked lineages not refused 0, untouched lineages refused 3",
+            ),
+            (
+                AGAIN,
+                "combination 0: revoked lineages not refused 0, untouched lineages refused 3",
+            ),
+            (
+                REVOKED_KEEP,
+                "combination 0: revoked lineages not refused 0, untouched lineages refused 3",
+            ),
+        ],
+    ),
+    (
+        Mode::RemovalForeignKeepSkipsLineages,
+        "audb18-foreign-keep-skips",
+        Shape::SkipsLineageRevocation,
+        &[(
+            REMOVAL,
+            "operation 1, combination 1: live 1, jtis without a record 1, untouched changed 0",
+        )],
+    ),
+    (
+        Mode::InterruptedRemovalRevokesAtCommit,
+        "audb18-cut-removal-at-commit",
+        Shape::SeparateAutocommit,
+        &[
+            (CUT_REMOVAL, "BeforeCommit: lineages changed 6"),
+            (CUT_KEPT, "BeforeCommit: lineages changed 6"),
+            (CUT_AGAIN, "BeforeCommit: lineages changed 6"),
+        ],
+    ),
+    (
+        Mode::InterruptedRecoveryRevokesAtCommit,
+        "audb18-cut-recovery-at-commit",
+        Shape::SeparateAutocommit,
+        &[(CUT_RECOVERY, "BeforeCommit: lineages changed 9")],
+    ),
+    (
+        Mode::InterruptedKeptRemovalRevokes,
+        "audb18-cut-kept-removal",
+        Shape::SeparateAutocommit,
+        &[(CUT_KEPT, "AfterCredentialMark: lineages changed 6")],
+    ),
+    (
+        Mode::InterruptedAgainRemovalRevokes,
+        "audb18-cut-revoked-passkey-removal",
+        Shape::SeparateAutocommit,
+        &[(CUT_AGAIN, "AfterCredentialMark: lineages changed 6")],
     ),
 ];
 
@@ -321,7 +602,7 @@ fn every_lineage_mutant_fails_exactly_the_expected_cases() {
     let control = lineage_table("control", Mode::Correct);
     assert_eq!(
         (control.executed(), control.failed()),
-        (6, 0),
+        (10, 0),
         "{control:?}"
     );
     let mut summary = MutationSummary::default();

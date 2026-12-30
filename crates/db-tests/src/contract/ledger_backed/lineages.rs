@@ -1,12 +1,13 @@
 //! 記録を添えた passkey の削除・復旧の完了の、refresh の系列と `jti` の失効（`AUDB-18`・`AUDB-68`・`ORST-16`。仮称）。
 //!
-//! - 系列の数（0・1・3・8 本）× 消費・期限切れ・失効済み × 発行先のクライアントの組を機械的に作る。
+//! - 系列の数 × 消費・期限切れ・失効済み × 発行先の組を機械的に作る。登録は 2 件で、系列の発行先は登録のクライアント。
 //! - 期待は操作と持ち主だけから出す（`targeted`）。削除は `keep_session` 以外の本人のセッションの系列を失効させ、
-//!   残すセッションの系列と登録に属する系列は変えない（`RevocationStore::revoke_credential_with_notice` の doc）。
-//!   復旧の完了は本人のセッションと登録の系列を全部失効させる（`RecoveryFlowStore::complete_recovery` の doc。LIFE-32）。
-//! - 失効は系列の全ての `jti` の記録で見て、残った値の回転が拒否されることでも見る。別の本人の系列は対照。
-//! - 見ない: 通知の件数（数え方は仮置き）、失効済みのセッションに残る系列（削除の契約の文に無い）、
-//!   アクセストークンの `jti`、再適用（#7896）。
+//!   残すセッションの系列と登録に属する系列は変えない。失効済みの `keep_session` は残す対象にならない
+//!   （`RevocationStore::revoke_credential_with_notice` の doc）。復旧の完了は本人のセッション（失効済みを含む）と
+//!   登録の系列を全部失効させる（`RecoveryFlowStore::complete_recovery` の doc。LIFE-32）。
+//! - 失効は置いた `jti` の全件の記録で見て（行を消すかは問わない）、残った値の回転が拒否されることでも見る。
+//! - 見ないもの（追跡 #8256）: 通知の件数、`keep_session` でない失効済みのセッションの系列の削除での扱い、
+//!   確定の後に系列だけを別に失効させる形、回転と記録つきの削除・復旧の同時実行。
 //! - 前提はケースの間にほかの書き手がいないこと。不合格の理由は固定の文言と件数だけで、値・ID を出さない（SECR-23）。
 //!
 //! 合格は上の ID の確定にならない（ACPT-7）。
@@ -43,10 +44,21 @@ const CASE_INTERRUPTED_REMOVAL: u8 = 0x6C;
 const CASE_INTERRUPTED_RECOVERY: u8 = 0x6D;
 /// 変わらないことを見る別の本人の印。
 const CASE_BYSTANDER: u8 = 0x6E;
-/// 回転の時刻、期限内の期限、期限切れの期限（試験の値）。
+/// 準備の時刻、操作の後の読み戻しと回転の時刻、期限内の期限、期限切れの期限（試験の値）。
 const ROTATE_AT: i64 = 1_000;
+const AFTER_AT: i64 = 10_000;
 const LIVE_UNTIL: i64 = 50_000;
 const EXPIRED_AT: i64 = 5;
+
+/// 試験の準備専用（仮称・人の確認待ち）。契約の操作ではない。既定の実装は置かない（HOST-23）。
+pub trait SessionRevocationMarkSeed: Send + Sync {
+    /// 置いたセッションの失効の印だけを立て、系列・通知・記録は変えない。
+    fn mark_session_revoked(
+        &self,
+        session: &SessionId,
+        at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+}
 
 /// 系列のケース表が要る境界をまとめた名前。
 trait Lineages:
@@ -56,6 +68,7 @@ trait Lineages:
     + PrincipalInterruptedRevoke
     + TokenStore
     + SessionOwnedRefreshSeed
+    + SessionRevocationMarkSeed
     + AgentLineageSeed
     + RefreshReuseReadBack
 {
@@ -67,6 +80,7 @@ impl<S> Lineages for S where
         + PrincipalInterruptedRevoke
         + TokenStore
         + SessionOwnedRefreshSeed
+        + SessionRevocationMarkSeed
         + AgentLineageSeed
         + RefreshReuseReadBack
 {
@@ -84,6 +98,7 @@ pub fn lineage_cases<
         + PrincipalInterruptedRevoke
         + TokenStore
         + SessionOwnedRefreshSeed
+        + SessionRevocationMarkSeed
         + AgentLineageSeed
         + RefreshReuseReadBack,
 >() -> Vec<Case<S>> {
@@ -111,6 +126,22 @@ pub fn lineage_cases<
         Case {
             id: "AUDB-18/interrupted-recorded-recovery-keeps-lineages",
             run: interrupted_recovery::<S>,
+        },
+        Case {
+            id: "AUDB-18/recorded-removal-revokes-revoked-keep-lineages",
+            run: revoked_keep_removal::<S>,
+        },
+        Case {
+            id: "AUDB-18/recorded-recovery-revokes-revoked-session-lineages",
+            run: revoked_session_recovery::<S>,
+        },
+        Case {
+            id: "AUDB-18/interrupted-recorded-kept-removal-keeps-lineages",
+            run: interrupted_kept_removal::<S>,
+        },
+        Case {
+            id: "AUDB-18/interrupted-recorded-revoked-passkey-removal-keeps-lineages",
+            run: interrupted_again_removal::<S>,
         },
     ]
 }
@@ -163,11 +194,12 @@ fn scenarios() -> Vec<Vec<Spec>> {
             .collect(),
     );
     all.push(
+        // セッションの番号は発行先とずらし、どちらのセッションにも両方の発行先を置く。
         HISTORIES
             .into_iter()
             .flat_map(|h| CLIENTS.map(|c| (h, c)))
             .enumerate()
-            .map(|(at, (history, client))| spec(at % 2, history, client))
+            .map(|(at, (history, client))| spec((at + at / 2) % 2, history, client))
             .collect(),
     );
     all
@@ -197,6 +229,8 @@ enum Op {
     Remove(Option<usize>),
     /// 削除で、別の本人のセッションを残す対象に渡す（無視される）。
     RemoveKeepingForeign,
+    /// 削除で、失効済みの本人のセッションを残す対象に渡す（残す対象にならない）。
+    RemoveKeepingRevoked(usize),
     Recover,
 }
 
@@ -207,7 +241,7 @@ fn targeted(op: Op, owner: Owner) -> bool {
         (Op::Recover, _) => true,
         (_, Owner::Agent) => false,
         (Op::Remove(keep), Owner::Session(at)) => keep != Some(at),
-        (Op::RemoveKeepingForeign, Owner::Session(_)) => true,
+        (Op::RemoveKeepingForeign | Op::RemoveKeepingRevoked(_), Owner::Session(_)) => true,
     }
 }
 
@@ -288,6 +322,7 @@ fn new_refresh(
 async fn rotate<S: Lineages>(
     store: &S,
     lineage: &Lineage,
+    at_ms: i64,
 ) -> Result<
     (
         Result<RefreshRotationOutcome, StoreError>,
@@ -301,7 +336,7 @@ async fn rotate<S: Lineages>(
     for _ in 0..RETRIES {
         let presented = PresentedRefresh::new(lineage.current.clone()).ok_or("presented")?;
         let refresh = new_refresh(&next_jti, &next, LIVE_UNTIL)?;
-        let rotation = RefreshRotation::new(presented, lineage.client.clone(), refresh, ROTATE_AT)
+        let rotation = RefreshRotation::new(presented, lineage.client.clone(), refresh, at_ms)
             .ok_or("rotation")?;
         let rotation =
             Recorded::new(rotation, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
@@ -344,7 +379,7 @@ async fn seed_lineage<S: Lineages>(
         current,
     };
     if history == History::Rotated {
-        let (result, next_jti, next) = rotate(store, &lineage).await?;
+        let (result, next_jti, next) = rotate(store, &lineage, ROTATE_AT).await?;
         if result != Ok(RefreshRotationOutcome::Rotated) {
             return Err("precondition: the seeded lineage does not rotate".to_owned());
         }
@@ -368,27 +403,32 @@ async fn seed_lineage<S: Lineages>(
     Ok(lineage)
 }
 
-/// 登録を 1 件置き、履歴 `history` の系列をクライアントごとに置く。
+/// クライアントごとに登録を 1 件置き、そのクライアントを発行先とする `histories` の系列を置く。
 async fn seed_agent_lineages<S: Lineages>(
     store: &S,
     principal: &PrincipalId,
     owner: Owner,
-    histories: &[History],
+    histories: [&[History]; 2],
 ) -> Result<Vec<Lineage>, String> {
-    let registration = AgentRegistrationId::new(random_hex().into_bytes()).ok_or("agent id")?;
-    store
-        .seed_agent(&registration, principal, b"audb18-agent")
-        .await
-        .map_err(|_| "agent seed failed".to_owned())?;
     let mut lineages = Vec::new();
-    for (history, client) in histories.iter().zip(CLIENTS.into_iter().cycle()) {
-        let lineage = seed_lineage(store, owner, None, Some(&registration), *history, client);
-        lineages.push(lineage.await?);
+    for (histories, client) in histories.into_iter().zip(CLIENTS) {
+        if histories.is_empty() {
+            continue;
+        }
+        let registration = AgentRegistrationId::new(random_hex().into_bytes()).ok_or("agent id")?;
+        store
+            .seed_agent(&registration, principal, client_id(client)?.as_bytes())
+            .await
+            .map_err(|_| "agent seed failed".to_owned())?;
+        for history in histories {
+            let lineage = seed_lineage(store, owner, None, Some(&registration), *history, client);
+            lineages.push(lineage.await?);
+        }
     }
     Ok(lineages)
 }
 
-/// 本人のセッションに `specs` の系列、登録の系列 2 本、別の本人のセッションと登録の系列を置く。
+/// 本人のセッションに `specs` の系列、登録 2 件の系列 3 本、別の本人のセッションと登録の系列を置く。
 async fn world<S: Lineages>(
     store: &S,
     case: u8,
@@ -409,7 +449,8 @@ async fn world<S: Lineages>(
         )
         .await?,
     ];
-    lineages.extend(seed_agent_lineages(store, &other, Owner::Bystander, &[History::Fresh]).await?);
+    let histories: [&[History]; 2] = [&[History::Fresh], &[]];
+    lineages.extend(seed_agent_lineages(store, &other, Owner::Bystander, histories).await?);
 
     let (flow, passkeys, first) = seed_owner(store, case, sub, base).await?;
     let principal = flow.principal().ok_or("principal")?;
@@ -424,8 +465,8 @@ async fn world<S: Lineages>(
         let lineage = seed_lineage(store, owner, session, None, spec.history, spec.client);
         lineages.push(lineage.await?);
     }
-    let histories = [History::Fresh, History::Rotated];
-    lineages.extend(seed_agent_lineages(store, &principal, Owner::Agent, &histories).await?);
+    let histories: [&[History]; 2] = [&[History::Fresh, History::Rotated], &[History::Fresh]];
+    lineages.extend(seed_agent_lineages(store, &principal, Owner::Agent, histories).await?);
     Ok(World {
         seeded: super::Seeded { flow, passkeys },
         principal,
@@ -440,7 +481,7 @@ async fn effects_of<S: Lineages>(
     lineage: &Lineage,
 ) -> Result<RefreshReuseEffects, String> {
     for _ in 0..RETRIES {
-        match store.count_refresh_effects(&lineage.jtis, ROTATE_AT).await {
+        match store.count_refresh_effects(&lineage.jtis, AFTER_AT).await {
             Ok(seen) => return Ok(seen),
             Err(StoreError::Retryable) => crate::contract::yield_once().await,
             Err(_) => break,
@@ -503,7 +544,8 @@ async fn expect_after<S: Lineages>(
         let before = before_effects(lineage);
         if targeted(op, lineage.owner) || lineage.history == History::Revoked {
             live += usize::from(seen.active != 0);
-            unrecorded += seen.stored.saturating_sub(seen.revoked_records);
+            // 行を消すかは契約に無いので、残った行の数でなく置いた `jti` の数から数える。
+            unrecorded += lineage.jtis.len().saturating_sub(seen.revoked_records);
         } else {
             changed += usize::from(seen != before);
         }
@@ -519,7 +561,7 @@ async fn expect_after<S: Lineages>(
         if lineage.history == History::Expired {
             continue;
         }
-        let (result, _, _) = rotate(store, lineage).await?;
+        let (result, _, _) = rotate(store, lineage, AFTER_AT).await?;
         if revoked {
             rotated += usize::from(!matches!(result, Err(StoreError::Rejected(_))));
         } else {
@@ -567,6 +609,7 @@ async fn remove<S: Lineages>(
     let keep = match op {
         Op::Remove(keep) => keep.and_then(|at| world.sessions.get(at).cloned()),
         Op::RemoveKeepingForeign => Some(world.foreign.clone()),
+        Op::RemoveKeepingRevoked(at) => world.sessions.get(at).cloned(),
         Op::Recover => return Err("not a removal".to_owned()),
     };
     let record = removal_record(store, world, base).await?;
@@ -617,6 +660,21 @@ fn kept_removal<S: Lineages>(store: &S) -> CaseFuture<'_> {
     Box::pin(removals(store, CASE_KEPT, &[Op::Remove(Some(0))]))
 }
 
+/// 復旧を開始し、記録つきで完了する。開始では系列が変わらないことも見る。
+async fn finish_recovery<S: Lineages>(
+    store: &S,
+    world: &World,
+    base: Option<LedgerSeq>,
+    ctx: &str,
+) -> Result<(), String> {
+    let session = started(store, &world.seeded).await?;
+    expect_before(store, world, ctx).await?;
+    let records = appended(store, base, recovery_changes(world)).await?;
+    complete_recorded(store, &world.seeded, &session, &records)
+        .await?
+        .map_err(|_| "recovery finish failed".to_owned())
+}
+
 /// 全部の組み合わせで、記録つきの復旧の完了の後の系列を見る。
 fn recovery<S: Lineages>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
@@ -625,41 +683,95 @@ fn recovery<S: Lineages>(store: &S) -> CaseFuture<'_> {
             let base = applied(store).await?;
             let ctx = format!("combination {at}");
             let world = world(store, CASE_RECOVERY, at, base, &specs).await?;
-            let session = started(store, &world.seeded).await?;
-            expect_before(store, &world, &ctx).await?;
-            let records = appended(store, base, recovery_changes(&world)).await?;
-            complete_recorded(store, &world.seeded, &session, &records)
-                .await?
-                .map_err(|_| "recovery finish failed".to_owned())?;
+            finish_recovery(store, &world, base, &ctx).await?;
             expect_after(store, &world, Op::Recover, &ctx).await?;
         }
         Ok(())
     })
 }
 
+/// passkey を 1 回削除してから、新しいセッションに `specs` の系列を置く。登録の系列は 1 回目で変わらない。
+async fn removed_world<S: Lineages>(
+    store: &S,
+    case: u8,
+    sub: u8,
+    specs: &[Spec],
+    ctx: &str,
+) -> Result<World, String> {
+    at_tail(store).await?;
+    let base = applied(store).await?;
+    let mut world = world(store, case, sub, base, &[]).await?;
+    remove(store, &world, Op::Remove(None), base).await?;
+    let first = world.sessions.len();
+    world
+        .sessions
+        .push(add_session(store, &world.seeded.flow).await?);
+    for spec in specs {
+        let owner = Owner::Session(first);
+        let session = world.sessions.get(first);
+        let lineage = seed_lineage(store, owner, session, None, spec.history, spec.client);
+        world.lineages.push(lineage.await?);
+    }
+    expect_before(store, &world, ctx).await?;
+    Ok(world)
+}
+
 /// 失効済みの passkey の記録つきの削除も、後から置いた系列を失効させる。
 fn revoked_passkey_removal<S: Lineages>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for (at, specs) in (0_u8..).zip(scenarios()) {
+            let ctx = format!("combination {at}");
+            let world = removed_world(store, CASE_REVOKED, at, &specs, &ctx).await?;
+            let base = at_tail(store).await?;
+            remove(store, &world, Op::Remove(None), base).await?;
+            expect_after(store, &world, Op::Remove(None), &ctx).await?;
+        }
+        Ok(())
+    })
+}
+
+/// 本人の最初のセッションの失効の印だけを立てる。系列は操作の前の状態のまま。
+async fn mark_first_session<S: Lineages>(
+    store: &S,
+    world: &World,
+    ctx: &str,
+) -> Result<(), String> {
+    let first = world.sessions.first().ok_or("session")?;
+    store
+        .mark_session_revoked(first, ROTATE_AT)
+        .await
+        .map_err(|_| "session mark failed".to_owned())?;
+    expect_before(store, world, ctx).await
+}
+
+/// 失効済みの `keep_session` は残す対象にならず、その系列も失効させる。
+fn revoked_keep_removal<S: Lineages>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         for (at, specs) in (0_u8..).zip(scenarios()) {
             at_tail(store).await?;
             let base = applied(store).await?;
             let ctx = format!("combination {at}");
-            let mut world = world(store, CASE_REVOKED, at, base, &[]).await?;
-            remove(store, &world, Op::Remove(None), base).await?;
-            // 1 回目の後に、新しいセッションへ系列を置く。登録の系列は 1 回目で変わっていない。
-            let first = world.sessions.len();
-            world
-                .sessions
-                .push(add_session(store, &world.seeded.flow).await?);
-            for spec in &specs {
-                let owner = Owner::Session(first);
-                let session = world.sessions.get(first);
-                let lineage = seed_lineage(store, owner, session, None, spec.history, spec.client);
-                world.lineages.push(lineage.await?);
-            }
-            let base = at_tail(store).await?;
-            remove(store, &world, Op::Remove(None), base).await?;
-            expect_after(store, &world, Op::Remove(None), &ctx).await?;
+            let world = world(store, CASE_KEPT, 64 + at, base, &specs).await?;
+            mark_first_session(store, &world, &ctx).await?;
+            let op = Op::RemoveKeepingRevoked(0);
+            remove(store, &world, op, base).await?;
+            expect_after(store, &world, op, &ctx).await?;
+        }
+        Ok(())
+    })
+}
+
+/// 復旧の完了は、失効済みのセッションに残る系列も失効させる。
+fn revoked_session_recovery<S: Lineages>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for (at, specs) in (0_u8..).zip(scenarios()) {
+            at_tail(store).await?;
+            let base = applied(store).await?;
+            let ctx = format!("combination {at}");
+            let world = world(store, CASE_RECOVERY, 64 + at, base, &specs).await?;
+            mark_first_session(store, &world, &ctx).await?;
+            finish_recovery(store, &world, base, &ctx).await?;
+            expect_after(store, &world, Op::Recover, &ctx).await?;
         }
         Ok(())
     })
@@ -670,22 +782,57 @@ fn widest() -> Vec<Spec> {
     scenarios().pop().unwrap_or_default()
 }
 
+/// 削除の途中で止める形。
+#[derive(Clone, Copy)]
+enum Cut {
+    Plain,
+    /// 最初のセッションを `keep_session` にする。
+    Keeping,
+    /// 失効済みの passkey の削除。
+    Again,
+}
+
 /// 削除の各注入点で止めると、系列も `jti` の記録も変わらない。ほかの状態は `effects` の表が見る。
-fn interrupted_removal<S: Lineages>(store: &S) -> CaseFuture<'_> {
-    Box::pin(async move {
-        for (sub, point) in (0_u8..).zip(CREDENTIAL_POINTS) {
-            let label = format!("{point:?}");
+async fn interrupted_removals<S: Lineages>(store: &S, cut: Cut) -> Result<(), String> {
+    for (at, point) in (0_u8..).zip(CREDENTIAL_POINTS) {
+        let label = format!("{point:?}");
+        let sub = at + 16 * cut as u8;
+        let (world, base) = if let Cut::Again = cut {
+            let specs: Vec<Spec> = widest()
+                .into_iter()
+                .map(|spec| Spec { session: 0, ..spec })
+                .collect();
+            let world = removed_world(store, CASE_INTERRUPTED_REMOVAL, sub, &specs, &label).await?;
+            (world, at_tail(store).await?)
+        } else {
             at_tail(store).await?;
             let base = applied(store).await?;
             let world = world(store, CASE_INTERRUPTED_REMOVAL, sub, base, &widest()).await?;
-            let record = removal_record(store, &world, base).await?;
-            let change = removal_of(&world, None, &record)?;
-            let result = store.revoke_credential_interrupted(change, point).await;
-            expect_interrupted(result, &label)?;
-            expect_before(store, &world, &label).await?;
-        }
-        Ok(())
-    })
+            (world, base)
+        };
+        let keep = match cut {
+            Cut::Keeping => world.sessions.first().cloned(),
+            Cut::Plain | Cut::Again => None,
+        };
+        let record = removal_record(store, &world, base).await?;
+        let change = removal_of(&world, keep, &record)?;
+        let result = store.revoke_credential_interrupted(change, point).await;
+        expect_interrupted(result, &label)?;
+        expect_before(store, &world, &label).await?;
+    }
+    Ok(())
+}
+
+fn interrupted_removal<S: Lineages>(store: &S) -> CaseFuture<'_> {
+    Box::pin(interrupted_removals(store, Cut::Plain))
+}
+
+fn interrupted_kept_removal<S: Lineages>(store: &S) -> CaseFuture<'_> {
+    Box::pin(interrupted_removals(store, Cut::Keeping))
+}
+
+fn interrupted_again_removal<S: Lineages>(store: &S) -> CaseFuture<'_> {
+    Box::pin(interrupted_removals(store, Cut::Again))
 }
 
 /// 復旧の完了の各注入点で止めると、系列も `jti` の記録も変わらない。ほかの状態は `effects` の表が見る。

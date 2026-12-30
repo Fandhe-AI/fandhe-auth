@@ -178,4 +178,4 @@ base の後に入った表と口の変異（新しい変異は書いていない
 
 追記（#8189 の 3 回目の監査の指摘の直し）: 状態の表の `Mode` は 3 件増えて 30 件（うち 1 件は合格を確かめる対照）、`audb68-` は 96 件。
 
-追記（#8243）: `ledger_backed::lineages::lineage_cases`（6 件）の変異 21 件を `M/ledger_lineages.rs` に置いた（`audb18-`。`audb68-` の件数は変わらない）。一覧は `t617-lineage-effects.md`。
+追記（#8243）: `ledger_backed::lineages::lineage_cases`（10 件）の変異 36 件を `M/ledger_lineages.rs` に置いた（`audb18-`。`audb68-` の件数は変わらない）。一覧は `t617-lineage-effects.md`。

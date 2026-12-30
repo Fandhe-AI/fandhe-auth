@@ -6,16 +6,27 @@ use fandhe_auth_core::db_contract::{
     RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, Rejection, SessionId,
     StoreError, TokenStore,
 };
+use fandhe_auth_db_tests::contract::ledger_backed::lineages::SessionRevocationMarkSeed;
 use fandhe_auth_db_tests::contract::token::agent_reuse::AgentLineageSeed;
 use fandhe_auth_db_tests::contract::token::session_validity::SessionOwnedRefreshSeed;
 use fandhe_auth_db_tests::contract::token::{RefreshReuseEffects, RefreshReuseReadBack};
 use fandhe_auth_secret::SecretString;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// 秘密値は `SecretString` を含む型で持ち、比較の直前だけ取り出す。`Debug` は実装しない（SECR-30）。
 enum Owner {
     Session(SessionId),
     Agent(Vec<u8>),
+}
+
+impl Owner {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Session(a), Self::Session(b)) => a.expose() == b.expose(),
+            (Self::Agent(a), Self::Agent(b)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 struct Row {
@@ -30,13 +41,27 @@ struct Lineage {
     client: Vec<u8>,
     tokens: Vec<Row>,
     revoked: bool,
+    /// 読み戻しだけが失効と読む（壊した形）。
+    reported: bool,
+    /// 回転だけが拒む（壊した形）。
+    blocked: bool,
+}
+
+/// 途中で止めた操作の形。
+#[derive(Clone, Copy)]
+pub(crate) struct Cut {
+    pub(crate) removal: bool,
+    pub(crate) at_commit: bool,
+    pub(crate) keep: bool,
+    pub(crate) again: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct Lineages {
     /// (セッションの ID, 本人, 失効)。
     sessions: Vec<(SessionId, Vec<u8>, bool)>,
-    agents: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// (登録の ID, 本人, クライアント)。置いた順。
+    agents: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
     lineages: Vec<Lineage>,
     records: BTreeSet<Vec<u8>>,
     calls: usize,
@@ -76,8 +101,27 @@ impl Lineages {
     fn principal_of(&self, owner: &Owner) -> Option<&[u8]> {
         match owner {
             Owner::Session(id) => self.session_of(id.expose()).map(|(p, _)| p),
-            Owner::Agent(id) => self.agents.get(id).map(Vec::as_slice),
+            Owner::Agent(id) => self.agent(id).map(|(p, _)| p),
         }
+    }
+
+    /// 登録の (本人, クライアント)。
+    fn agent(&self, id: &[u8]) -> Option<(&[u8], &[u8])> {
+        self.agents
+            .iter()
+            .find(|(known, ..)| known == id)
+            .map(|(_, principal, client)| (principal.as_slice(), client.as_slice()))
+    }
+
+    /// `targets` の登録の系列を、本人の最初か最後の登録の分だけに絞る。
+    fn keep_registration(&self, targets: &mut Vec<usize>, principal: &[u8], last: bool) {
+        let mut own = self.agents.iter().filter(|(_, p, _)| p == principal);
+        let chosen = if last { own.next_back() } else { own.next() };
+        let chosen = chosen.map(|(id, ..)| id.clone());
+        targets.retain(|at| match &self.lineages[*at].owner {
+            Owner::Agent(id) => Some(id) == chosen.as_ref(),
+            Owner::Session(_) => true,
+        });
     }
 
     fn write(&mut self, at: usize, write: Write) {
@@ -127,9 +171,14 @@ impl Lineages {
         keep: Option<&str>,
         again: bool,
     ) {
-        let keep = keep.filter(|id| {
+        let foreign = keep.is_some_and(|id| {
             self.session_of(id)
-                .is_some_and(|(owner, revoked)| owner == principal && !revoked)
+                .is_some_and(|(owner, _)| owner != principal)
+        });
+        let keep = keep.filter(|id| {
+            self.session_of(id).is_some_and(|(owner, revoked)| {
+                owner == principal && (!revoked || mode == Mode::RemovalSparesRevokedKeepLineages)
+            })
         });
         let agents = mode == Mode::RemovalRevokesAgentLineages;
         let spared = if mode == Mode::RemovalRevokesKeptLineages {
@@ -156,6 +205,43 @@ impl Lineages {
             Mode::RemovalRecordsWithoutRevoking => write.mark = false,
             Mode::RemovalRevokesOtherPrincipalLineages => targets.extend(self.others(principal)),
             Mode::LineagesReversed => targets.reverse(),
+            Mode::RemovalForeignKeepSkipsLineages if foreign => targets.clear(),
+            Mode::RemovalDeletesRowsWithoutRecords => {
+                write.records = 0;
+                for at in &targets {
+                    self.lineages[*at].tokens.clear();
+                }
+            }
+            Mode::RemovalDeletesConsumedRows => {
+                for at in &targets {
+                    self.lineages[*at].tokens.retain(|t| !t.consumed);
+                }
+            }
+            Mode::RemovalRevokesOneClientPerSession => {
+                let lineages = &self.lineages;
+                targets.retain(|at| {
+                    let owner = &lineages[*at].owner;
+                    let first = lineages.iter().find(|l| l.owner.same(owner));
+                    first.is_some_and(|l| l.client == lineages[*at].client)
+                });
+            }
+            Mode::RemovalRevokesKeptOtherClient => {
+                if let Some(kept) = keep {
+                    let own = self.lineages.iter().enumerate().filter(
+                        |(_, l)| matches!(&l.owner, Owner::Session(id) if id.expose() == kept),
+                    );
+                    let own: Vec<(usize, &Lineage)> = own.collect();
+                    let first = own.first().map(|(_, l)| &l.client);
+                    let other = own.iter().filter(|(_, l)| Some(&l.client) != first);
+                    targets.extend(other.map(|(at, _)| *at));
+                }
+            }
+            Mode::RemovalBlocksAgentRotation => {
+                for at in self.owned(principal, None, true) {
+                    let lineage = &mut self.lineages[at];
+                    lineage.blocked |= matches!(lineage.owner, Owner::Agent(_));
+                }
+            }
             _ => {}
         }
         for at in targets {
@@ -166,6 +252,12 @@ impl Lineages {
     pub(crate) fn recovery(&mut self, mode: Mode, principal: &[u8]) {
         let agents = mode != Mode::RecoveryKeepsAgentLineages;
         let mut targets = self.owned(principal, None, agents);
+        if mode == Mode::RecoverySkipsRevokedSessionLineages {
+            targets.retain(|at| match &self.lineages[*at].owner {
+                Owner::Session(id) => self.session_of(id.expose()).is_some_and(|(_, r)| !r),
+                Owner::Agent(_) => true,
+            });
+        }
         self.end_sessions(principal, None);
         let mut write = WHOLE;
         match mode {
@@ -177,6 +269,18 @@ impl Lineages {
             Mode::RecoverySkipsJtiRecords => write.records = 0,
             Mode::RecoveryRevokesOtherPrincipalLineages => targets.extend(self.others(principal)),
             Mode::LineagesReversed => targets.reverse(),
+            Mode::RecoveryRevokesFirstRegistrationOnly => {
+                self.keep_registration(&mut targets, principal, false);
+            }
+            Mode::RecoveryRevokesLastRegistrationOnly => {
+                self.keep_registration(&mut targets, principal, true);
+            }
+            Mode::RecoveryNotEnforcedOnRotation => {
+                write.mark = false;
+                for at in &targets {
+                    self.lineages[*at].reported = true;
+                }
+            }
             _ => {}
         }
         for at in targets {
@@ -185,8 +289,13 @@ impl Lineages {
     }
 
     /// 途中で止めた操作。正しい形は何も残さない。
-    pub(crate) fn interrupted(&mut self, mode: Mode, principal: &[u8], removal: bool) {
+    pub(crate) fn interrupted(&mut self, mode: Mode, principal: &[u8], cut: Cut) {
+        let removal = cut.removal;
         let write = match mode {
+            Mode::InterruptedRemovalRevokesAtCommit if removal && cut.at_commit => WHOLE,
+            Mode::InterruptedRecoveryRevokesAtCommit if !removal && cut.at_commit => WHOLE,
+            Mode::InterruptedKeptRemovalRevokes if removal && cut.keep => WHOLE,
+            Mode::InterruptedAgainRemovalRevokes if removal && cut.again => WHOLE,
             Mode::InterruptedRemovalRevokesLineages if removal => WHOLE,
             Mode::InterruptedRecoveryRevokesLineages if !removal => WHOLE,
             Mode::InterruptedRemovalRecordsJtis if removal => Write {
@@ -210,6 +319,8 @@ impl Lineages {
             client: client.as_bytes().to_vec(),
             tokens: vec![row(first)],
             revoked: false,
+            reported: false,
+            blocked: false,
         });
     }
 
@@ -222,7 +333,7 @@ impl Lineages {
 
 fn row(refresh: &NewRefresh) -> Row {
     Row {
-        value: SecretString::new(refresh.secret().expose().to_owned()),
+        value: refresh.secret().clone(),
         jti: refresh.jti().as_bytes().to_vec(),
         expires_at_ms: refresh.expires_at_ms(),
         consumed: false,
@@ -258,7 +369,11 @@ impl TokenStore for Fake {
             lineages.write(at, WHOLE);
             return Ok(RefreshRotationOutcome::ReuseDetected);
         }
-        if lineage.revoked || !live_owner || rotation.now_ms() >= presented.expires_at_ms {
+        if lineage.revoked
+            || lineage.blocked
+            || !live_owner
+            || rotation.now_ms() >= presented.expires_at_ms
+        {
             return Err(UNIFORM);
         }
         let lineage = &mut lineages.lineages[at];
@@ -297,16 +412,31 @@ impl SessionOwnedRefreshSeed for Fake {
     }
 }
 
+impl SessionRevocationMarkSeed for Fake {
+    async fn mark_session_revoked(&self, session: &SessionId, _: i64) -> Result<(), StoreError> {
+        let mut state = self.state();
+        let found = state
+            .lineages
+            .sessions
+            .iter_mut()
+            .find(|(id, ..)| id.expose() == session.expose());
+        found
+            .map(|(.., revoked)| *revoked = true)
+            .ok_or(StoreError::Unknown)
+    }
+}
+
 impl AgentLineageSeed for Fake {
     async fn seed_agent(
         &self,
         registration: &AgentRegistrationId,
         principal: &PrincipalId,
-        _: &[u8],
+        client: &[u8],
     ) -> Result<(), StoreError> {
         let id = registration.as_bytes().to_vec();
         let principal = principal.as_bytes().to_vec();
-        self.state().lineages.agents.insert(id, principal);
+        let client = client.to_vec();
+        self.state().lineages.agents.push((id, principal, client));
         Ok(())
     }
 
@@ -316,8 +446,14 @@ impl AgentLineageSeed for Fake {
         first: &NewRefresh,
         client: &AuthCodeClientId,
     ) -> Result<(), StoreError> {
-        let owner = Owner::Agent(registration.as_bytes().to_vec());
-        self.state().lineages.add(owner, first, client);
+        // 登録の系列の発行先は、登録に保存されたクライアントだけ（`token.rs` の契約の文）。
+        let id = registration.as_bytes();
+        let mut state = self.state();
+        let stored = state.lineages.agent(id);
+        if stored.is_none_or(|(_, stored)| stored != client.as_bytes()) {
+            return Err(StoreError::Unknown);
+        }
+        state.lineages.add(Owner::Agent(id.to_vec()), first, client);
         Ok(())
     }
 
@@ -348,7 +484,9 @@ impl RefreshReuseReadBack for Fake {
         Ok(RefreshReuseEffects {
             stored: found().count(),
             active: found()
-                .filter(|(l, t)| !l.revoked && !t.consumed && now_ms < t.expires_at_ms)
+                .filter(|(l, t)| {
+                    !l.revoked && !l.reported && !t.consumed && now_ms < t.expires_at_ms
+                })
                 .count(),
             revoked_records: lineages.records.iter().filter(|j| asked(j)).count(),
         })
