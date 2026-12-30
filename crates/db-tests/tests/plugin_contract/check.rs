@@ -257,6 +257,10 @@ pub enum Check {
     PreviousAccessTokenEncoded(Form),
     /// 自分のアクセストークンを鍵の一覧の要求に載せる（`None` はそのまま）。
     AccessToKeys(Place, Option<Form>),
+    /// 利用者情報へ送るのに、宛先を宣言しない（口の既定のまま）。
+    UndeclaredAccess,
+    /// 許可リストに無い宛先を、アクセストークンの送り先と宣言する。
+    UnlistedAccessDestination,
     Stale(Stale),
     /// 交換はするが、同じ接続で最初に通った流れの本人を返す。
     FirstPerson,

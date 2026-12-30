@@ -2,7 +2,7 @@
 
 use super::PluginUnderTest;
 use super::bench::{Bench, Input};
-use super::common::identifier_inputs;
+use super::common::{identifier_inputs, refuses_replaced_client};
 use super::flow::PluginFlow;
 use super::oidc::{near, pkce_round_trip, reauthentication};
 use crate::runner::{Case, CaseFuture};
@@ -28,7 +28,8 @@ fn token_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
             a.token_audience = a.peer.client_id.clone();
         }));
         inputs.extend(identifier_inputs(plugin));
-        Bench::new(plugin).rejects_everywhere(&inputs).await
+        Bench::new(plugin).rejects_everywhere(&inputs).await?;
+        refuses_replaced_client(plugin).await
     })
 }
 

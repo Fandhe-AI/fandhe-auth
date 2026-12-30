@@ -5,6 +5,7 @@ use fandhe_auth_secret::SecretString;
 
 use super::PluginUnderTest;
 use super::bench::{AFTER_SUCCESS, Bench, FIRST, FollowUp, Input, at};
+use super::common::refuses_replaced_client;
 use super::flow::{NOW_MS, PluginFlow};
 use super::idp::{Fault, HOUR_MS, IdpAnswer, IdpBody, IdpClaim, IdpSignature};
 use super::inspect::{
@@ -336,7 +337,8 @@ fn issuer_audience_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
         let mut bench = Bench::new(plugin);
         bench.rejects_everywhere(&inputs).await?;
         let matching = Input::new("several audiences with a matching azp", several);
-        bench.accepts_everywhere(&[matching]).await
+        bench.accepts_everywhere(&[matching]).await?;
+        refuses_replaced_client(plugin).await
     })
 }
 

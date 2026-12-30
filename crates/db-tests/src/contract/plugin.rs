@@ -63,11 +63,21 @@ pub trait PluginUnderTest: CodeChallengeSource + Send + Sync {
     /// 宣言できるのは OAuth だけで、トークンの宛先と違う許可リストの宛先にする。
     fn issued_to_destination(&self, flow: &PluginFlow) -> Option<String>;
 
+    /// `flow` の接続で、アクセストークンを送る宛先（利用者情報など。仮の名前で人の確認待ち）。
+    ///
+    /// - 既定は空で、トークンの発行先の照会の宛先のほかへ送ると不合格（`HOST-23`）。
+    /// - 許可リストの宛先に限る（`HOST-8`）。
+    /// - 宣言が正しいか（鍵の一覧を送り先にしていないか）は試験では分からず、人が見る。
+    fn access_token_destinations(&self, flow: &PluginFlow) -> Vec<String> {
+        let _ = flow;
+        Vec::new()
+    }
+
     /// OAuth の Plugin が、再認証の要求で認可要求に足す引数の宣言（`PLG-39`）。OIDC の Plugin は
     /// 標準の引数を見るので使わない。認可要求の必須の引数などの名前は宣言できない。
     fn reauthentication_parameter(&self) -> Option<ReauthenticationParameter>;
 
-    /// 接続の番号 `n` の利用者の識別子。`n` が違えば違う値にする。
+    /// 番号 `n` の利用者の識別子。`n` が違えば違う値にする（番号は大きい値も使う）。
     fn identifier(&self, n: u32) -> IdpIdentifier;
 
     /// 受ける応答の本文の上限（バイト。`PLG-30`）。値は実装の設定で、試験は値を決めない。

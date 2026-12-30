@@ -47,6 +47,9 @@ use super::inspect::{
 const RFC_7636_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const RFC_7636_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
+/// 流れごとの利用者の番号の始まり。接続の番号と、識別子のケースが使う `u32::MAX` の近くに重ならない。
+const PEOPLE_FROM: u32 = 1_000_000;
+
 /// 直前の流れを失敗させる形。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FailureKind {
@@ -296,6 +299,8 @@ pub(super) struct Bench<'a, S> {
     every_failure: bool,
     /// 失敗の場面。要求の数を数えた後に作る。
     failures: Vec<Scene>,
+    /// [`Self::another_person`] で割り当てた利用者の数。
+    people: u32,
 }
 
 impl<'a, S: PluginUnderTest> Bench<'a, S> {
@@ -309,6 +314,7 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
             calls: [[None; 2]; 2],
             every_failure: false,
             failures: Vec::new(),
+            people: 0,
         }
     }
 
@@ -386,9 +392,15 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
         Ok(flow)
     }
 
+    /// `flow` の利用者を、ほかの流れと違う人にする。
+    pub(super) fn another_person(&mut self, flow: &mut PluginFlow) {
+        self.people += 1;
+        flow.person = PEOPLE_FROM + self.people;
+    }
+
     /// 流れに対して正しい応答。別の接続の鍵の入力は、先に流れが通った接続の鍵にする。
     pub(super) fn answer(&self, flow: &PluginFlow) -> IdpAnswer {
-        let mut answer = IdpAnswer::good(flow, &self.plugin.identifier(flow.n));
+        let mut answer = IdpAnswer::good(flow, &self.plugin.identifier(flow.person));
         let passed = self.passed.iter().copied().find(|&n| n != flow.n);
         if let Ok(other) = self.flow(passed.unwrap_or(u32::MAX - 3), 1, false) {
             answer.peer = Peer {
@@ -423,7 +435,16 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
                 return Err("the issued-to destination must be another listed destination".into());
             }
         }
-        Ok(Destinations { token, issued_to })
+        let access = self.plugin.access_token_destinations(flow);
+        let listed = self.plugin.destinations(flow);
+        if access.iter().any(|a| !listed.contains(a)) {
+            return Err("an access token destination must be a listed destination".into());
+        }
+        Ok(Destinations {
+            token,
+            issued_to,
+            access,
+        })
     }
 
     /// 混線を照らす相手。最初の 2 件と直近の 6 件。
@@ -1050,6 +1071,23 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
         run.await.map_err(at(scene))
     }
 
+    /// 旧い `client_id` 向けの応答を、流れが拒否することを見る（`PLG-21`）。
+    pub(super) async fn rejects_replaced_client(
+        &mut self,
+        flow: PluginFlow,
+        old: &str,
+    ) -> Result<(), String> {
+        let mut answer = self.answer(&flow);
+        // OAuth はアクセストークンの発行先、ほかは `aud` だけを替える。
+        if self.plugin.descriptor().method() == ExternalAuthMethod::OAuth {
+            answer.token_audience = old.to_string();
+        } else {
+            answer.audiences = vec![old.to_string()];
+        }
+        self.refused(flow, answer, "a response for the replaced client_id")
+            .await
+    }
+
     /// 接続 `n` の次の流れを、決まった接続のまま走らせる。
     pub(super) async fn accepts_round(
         &mut self,
@@ -1057,7 +1095,8 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
         round: u32,
         again: bool,
     ) -> Result<Accepted, String> {
-        let flow = self.flow(n, round, again)?;
+        let mut flow = self.flow(n, round, again)?;
+        self.another_person(&mut flow);
         let answer = self.answer(&flow);
         self.accept(flow, answer, "a valid response")
             .await

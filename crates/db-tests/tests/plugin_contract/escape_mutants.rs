@@ -9,6 +9,8 @@ use crate::table::STATELESS;
 use crate::{each_at_once, failure_of, two_calls};
 
 const LEAK: &str = "PLG-38/leak";
+const ISSUER_AUDIENCE: &str = "PLG-9/issuer-audience";
+const TOKEN: &str = "PLG-14/token";
 
 /// 変異と、落ちるはずのケースと理由の書き出し。
 #[derive(Debug, Clone, Copy)]
@@ -83,6 +85,29 @@ fn access_rows() -> Vec<Row> {
     rows
 }
 
+/// 利用者情報へ送る作りで、宣言を忘れる（口の既定は送り先なし）か、許可リストの外を宣言する。
+fn declaration_rows() -> Vec<Row> {
+    let userinfo = Shape {
+        userinfo: true,
+        ..two_calls()
+    };
+    let undeclared = "the access token goes to an undeclared destination";
+    let unlisted = "an access token destination must be a listed destination";
+    let mut rows = Vec::new();
+    for (method, shape) in [
+        (ExternalAuthMethod::Oidc, userinfo),
+        (ExternalAuthMethod::OAuth, two_calls()),
+    ] {
+        for (check, reason) in [
+            (Check::UndeclaredAccess, undeclared),
+            (Check::UnlistedAccessDestination, unlisted),
+        ] {
+            rows.push(row(method, shape, check, LEAK, reason));
+        }
+    }
+    rows
+}
+
 /// 同じ接続で替わった `client_id`・`redirect_uri` に追随しない。
 fn stale_rows() -> Vec<Row> {
     let basic = Shape {
@@ -95,16 +120,26 @@ fn stale_rows() -> Vec<Row> {
     let accepted = "accepted: a response for the replaced client_id";
     let mut rows = Vec::new();
     for method in [ExternalAuthMethod::Oidc, ExternalAuthMethod::OAuth] {
-        for (at, shape, reason) in [
-            (Stale::ClientIdInUrl, Shape::default(), id),
-            (Stale::ClientIdInBody, Shape::default(), id),
-            (Stale::ClientIdInBasic, basic, id),
-            (Stale::ClientIdInCheck, Shape::default(), refused),
-            (Stale::ClientIdAlsoAccepted, Shape::default(), accepted),
-            (Stale::RedirectUriInUrl, Shape::default(), uri),
-            (Stale::RedirectUriInBody, Shape::default(), uri),
+        // 発行先の照合を見る方式の組のケース。
+        let audience = match method {
+            ExternalAuthMethod::OAuth => TOKEN,
+            _ => ISSUER_AUDIENCE,
+        };
+        for (at, shape, case, reason) in [
+            (Stale::ClientIdInUrl, Shape::default(), STATELESS, id),
+            (Stale::ClientIdInBody, Shape::default(), STATELESS, id),
+            (Stale::ClientIdInBasic, basic, STATELESS, id),
+            (Stale::ClientIdInCheck, Shape::default(), STATELESS, refused),
+            (
+                Stale::ClientIdAlsoAccepted,
+                Shape::default(),
+                audience,
+                accepted,
+            ),
+            (Stale::RedirectUriInUrl, Shape::default(), STATELESS, uri),
+            (Stale::RedirectUriInBody, Shape::default(), STATELESS, uri),
         ] {
-            rows.push(row(method, shape, Check::Stale(at), STATELESS, reason));
+            rows.push(row(method, shape, Check::Stale(at), case, reason));
         }
     }
     rows
@@ -130,6 +165,11 @@ fn mutants_that_send_encoded_secrets_fail() {
 #[test]
 fn mutants_that_send_the_access_token_elsewhere_fail() {
     rows_fail(&access_rows());
+}
+
+#[test]
+fn a_missing_or_unlisted_declaration_of_the_access_token_fails() {
+    rows_fail(&declaration_rows());
 }
 
 #[test]

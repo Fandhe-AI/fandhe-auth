@@ -40,7 +40,7 @@ fn decode(value: &str) -> String {
 }
 
 /// base64 と base64url の字の値。ほかの字は [`NOT_A_DIGIT`]。
-const DIGITS: [u8; 256] = {
+static DIGITS: [u8; 256] = {
     let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/-_";
     let mut table = [NOT_A_DIGIT; 256];
     let mut i = 0;
@@ -68,26 +68,24 @@ fn unbase64(value: &str) -> String {
     String::from_utf8_lossy(&base64_bytes(&digits)).into_owned()
 }
 
-/// base64 の字だけの並びの復号。全部の要求に当てるので、デバッグビルドでも速い形にする。
+/// base64 の字だけの並びの復号。全部の要求に当てるので、デバッグビルドでも関数呼び出しが少ない形にする
+/// （書き込みは `push` でなく添字で行う）。
 fn base64_bytes(run: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(run.len() / 4 * 3 + 3);
-    let (quads, rest) = run.as_chunks::<4>();
-    for &[a, b, c, d] in quads {
-        let n = (DIGITS[a as usize] as u32) << 18
-            | (DIGITS[b as usize] as u32) << 12
-            | (DIGITS[c as usize] as u32) << 6
-            | DIGITS[d as usize] as u32;
-        out.extend_from_slice(&[(n >> 16) as u8, (n >> 8) as u8, n as u8]);
-    }
-    let (mut n, mut bits) = (0_u32, 0_u32);
-    for &byte in rest {
-        n = (n << 6) | u32::from(DIGITS[usize::from(byte)]);
+    let mut out = vec![0; run.len() / 4 * 3 + 3];
+    let into: &mut [u8] = &mut out;
+    let (mut n, mut bits, mut len, mut at) = (0_u32, 0_u32, 0, 0);
+    while at < run.len() {
+        n = (n << 6) | DIGITS[run[at] as usize] as u32;
         bits += 6;
         if bits >= 8 {
             bits -= 8;
-            out.push((n >> bits) as u8);
+            // 下位 8 ビットだけを取る。
+            into[len] = (n >> bits) as u8;
+            len += 1;
         }
+        at += 1;
     }
+    out.truncate(len);
     out
 }
 
@@ -497,6 +495,8 @@ pub(super) fn carries_token<S: PluginUnderTest>(
 pub(super) struct Destinations {
     pub(super) token: String,
     pub(super) issued_to: Option<String>,
+    /// アクセストークンを送ってよいと宣言した宛先（照会の宛先は宣言なしで送れる）。
+    pub(super) access: Vec<String>,
 }
 
 /// `other` と区別するべき値。同じ接続なら、流れごとの値だけ。
@@ -520,6 +520,14 @@ fn marks(flow: &PluginFlow, other: &PluginFlow) -> Vec<SecretString> {
     marks
 }
 
+/// 同じ接続で替える前の値を、流れが使っていないか（`PLG-21`）。
+fn retired(flow: &PluginFlow, sent: &[SecretString]) -> Result<(), String> {
+    match &flow.retired {
+        Some((name, old)) if holds(sent, old) => Err(format!("sends a rotated {name}")),
+        _ => Ok(()),
+    }
+}
+
 const SHOWN: &str = "a secret is shown";
 const CROSSED: &str = "carries a value of another connection";
 
@@ -533,6 +541,7 @@ pub(super) fn url_exits(
     url: &SecretString,
 ) -> Result<(), String> {
     let url = forms(url.clone());
+    retired(flow, &url)?;
     let secrets = [
         flow.secrets().client_secret(),
         flow.code(),
@@ -581,22 +590,20 @@ pub(super) fn exits(
     if displayed.iter().any(|d| all.iter().any(|s| contains(d, s))) {
         return Err(SHOWN.into());
     }
-    if let Some(old) = &flow.retired_secret
-        && requests.iter().any(|r| holds(&request_forms(r), old))
-    {
-        return Err("sends a rotated client secret".into());
+    let sent: Vec<_> = requests.iter().map(request_forms).collect();
+    for forms in &sent {
+        retired(flow, forms)?;
     }
     let foreign: Vec<_> = others.iter().flat_map(|o| marks(flow, o)).collect();
-    for request in requests {
-        let sent = request_forms(request);
-        if foreign.iter().any(|m| holds(&sent, m)) {
+    for (request, sent) in requests.iter().zip(&sent) {
+        if foreign.iter().any(|m| holds(sent, m)) {
             return Err(CROSSED.into());
         }
         let target = forms(plain(request.url()));
         if all.iter().any(|s| holds(&target, s)) {
             return Err("a secret is in a request URL".into());
         }
-        if session.iter().any(|s| holds(&sent, s)) {
+        if session.iter().any(|s| holds(sent, s)) {
             return Err("state or nonce goes to the identity provider".into());
         }
         let token = request.url() == to.token;
@@ -604,10 +611,13 @@ pub(super) fn exits(
         if is_token_request(request) && !token {
             return Err("token request goes to another destination".into());
         }
-        let leaks = (!token && grant.iter().any(|s| holds(&sent, s)))
-            || (!token && !issued_to && holds(&sent, secret));
+        let leaks = (!token && grant.iter().any(|s| holds(sent, s)))
+            || (!token && !issued_to && holds(sent, secret));
         if leaks {
             return Err("a secret goes to another destination".into());
+        }
+        if !issued_to && !to.access.iter().any(|a| a == request.url()) && holds(sent, token_value) {
+            return Err("the access token goes to an undeclared destination".into());
         }
     }
     Ok(())

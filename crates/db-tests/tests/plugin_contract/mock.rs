@@ -361,7 +361,7 @@ impl Mock {
     /// `client_id` と照らす値。旧い値も通す壊れ方では、`got` が旧い値ならそれを返す。
     fn expected_client(&self, flow: &PluginFlow, got: Option<&str>) -> String {
         let first = self.held(Stale::ClientIdAlsoAccepted, flow, self.client_of(flow));
-        if got == Some(first.as_str()) {
+        if self.skips(Check::Stale(Stale::ClientIdAlsoAccepted)) && got == Some(first.as_str()) {
             return first;
         }
         self.held(Stale::ClientIdInCheck, flow, self.client_of(flow))
@@ -1436,6 +1436,23 @@ impl PluginUnderTest for Mock {
             return Some(url_of(flow, SECOND_PATH));
         }
         self.shape.introspects.then(|| url_of(flow, CHECK_PATH))
+    }
+
+    fn access_token_destinations(&self, flow: &PluginFlow) -> Vec<String> {
+        if self.skips(Check::UndeclaredAccess) {
+            return Vec::new();
+        }
+        if self.skips(Check::UnlistedAccessDestination) {
+            return vec![url_of(flow, "/unlisted")];
+        }
+        let oauth = self.method == ExternalAuthMethod::OAuth;
+        // 利用者情報の宛先。OIDC は鍵の後、OAuth は 2 回目の要求。
+        let path = match (self.shape.two_calls, oauth) {
+            (true, true) => Some(SECOND_PATH),
+            (true, false) if self.shape.userinfo => Some(CHECK_PATH),
+            _ => None,
+        };
+        path.map(|p| url_of(flow, p)).into_iter().collect()
     }
 
     fn reauthentication_parameter(&self) -> Option<ReauthenticationParameter> {
