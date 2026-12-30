@@ -36,6 +36,18 @@ impl Browser {
     }
 }
 
+impl Browser {
+    /// 持っている Cookie を載せた要求の `Cookie` ヘッダの値。
+    fn cookie_header(&self) -> Vec<u8> {
+        let pairs: Vec<String> = self
+            .0
+            .iter()
+            .map(|(name, value)| format!("{name}={}", value.expose()))
+            .collect();
+        pairs.join("; ").into_bytes()
+    }
+}
+
 /// コールバックの拒否の区分と、自分のタブのアクセストークンが返ったか。
 type Seen = (Option<CallbackRejected>, bool);
 
@@ -58,7 +70,19 @@ impl Tab {
         random: &CountingRandom,
         label: &str,
     ) -> (Self, StateSetCookieValue) {
-        let begun = ready(starter.begin(store, random, &FakeSha, &CLOCK)).unwrap();
+        let (tab, cookie, _) = Self::begin_with(starter, store, random, label, &[]);
+        (tab, cookie)
+    }
+
+    /// 要求の `Cookie` ヘッダを渡して開始し、消去の値も返す。
+    fn begin_with<S: PendingAuthorizationStore>(
+        starter: &AuthorizationStarter,
+        store: &S,
+        random: &CountingRandom,
+        label: &str,
+        cookie_headers: &[&[u8]],
+    ) -> (Self, StateSetCookieValue, Vec<StateSetCookieValue>) {
+        let begun = ready(starter.begin(store, random, &FakeSha, &CLOCK, cookie_headers)).unwrap();
         let value = |name| redirect_param(&begun.redirect, name);
         let state = SecretString::new(value("state"));
         let access_token = SecretString::new(runtime_value(label));
@@ -76,7 +100,7 @@ impl Tab {
             exchange,
             verifier,
         };
-        (tab, begun.state_cookie)
+        (tab, begun.state_cookie, begun.clear_state_cookies)
     }
 
     /// 利用側と同じく、応答の `state` から名前を求めた Cookie の値を載せる。
@@ -316,5 +340,45 @@ fn ocl49_two_tabs_on_parallel_threads_both_complete() {
         assert_eq!((a.ports(), b.ports()), ((1, 1), (1, 1)), "i={i}");
         assert_eq!(store.inner.consume_calls(), 2, "i={i}");
         assert!(browser.0.is_empty(), "i={i}: cookie left");
+    }
+}
+
+// OCL-49・CSRF-49: 残っている Cookie が 5 個以下なら 2 つのタブは両方成立する。6 個では後の開始が
+// 全部を消すので、先のタブは開始からやり直しになる。
+#[test]
+fn csrf49_two_tabs_and_the_cookie_limit() {
+    let starter = starter_for(CLIENT, REDIRECT);
+    let random = CountingRandom::default();
+    for leftover in [0, 5, 6] {
+        let store = MemoryPendingStore::default();
+        let mut browser = Browser::default();
+        for i in 0..leftover {
+            let name = format!("__Host-fandhe-state-{i:012}");
+            browser.0.insert(name, SecretString::new("left"));
+        }
+        let mut open = |label| {
+            let header = browser.cookie_header();
+            let (tab, cookie, clears) =
+                Tab::begin_with(&starter, &store, &random, label, &[&header]);
+            for clear in clears {
+                browser.receive(clear);
+            }
+            browser.receive(cookie);
+            tab
+        };
+        let (a, b) = (open("access-a"), open("access-b"));
+        let results = [&a, &b].map(|tab| {
+            let (seen, clear) = tab.call(&store, tab.request(&browser));
+            clear.map(|cookie| browser.receive(cookie));
+            seen
+        });
+        if leftover <= 5 {
+            assert_eq!(results, [PASSED, PASSED], "leftover={leftover}");
+            assert_eq!(browser.0.len(), leftover, "leftover={leftover}");
+        } else {
+            let missing = (Some(CallbackRejected::BrowserBindingMissing), false);
+            assert_eq!(results, [missing, PASSED], "leftover={leftover}");
+            assert!(browser.0.is_empty(), "leftover={leftover}");
+        }
     }
 }

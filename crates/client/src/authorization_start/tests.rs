@@ -890,7 +890,8 @@ impl RandomSource for RepeatingRandom {
 fn ocl49_begin_returns_only_after_the_values_are_stored() {
     let store = MemoryPendingStore::default();
     let sha = FakeSha::default();
-    let begun = ready(starter().begin(&store, &RepeatingRandom, &sha, &CLOCK)).unwrap();
+    let begun = ready(starter().begin(&store, &RepeatingRandom, &sha, &CLOCK, &[])).unwrap();
+    assert!(begun.clear_state_cookies.is_empty());
     let params = query(begun.redirect.expose());
     let (_, state) = params.iter().find(|(k, _)| k == "state").unwrap();
     let key = PendingKey::derive(&SecretString::new(state.as_str()), &sha);
@@ -903,12 +904,13 @@ fn ocl49_begin_returns_only_after_the_values_are_stored() {
 fn secr11_begun_authorization_debug_has_no_values() {
     let store = MemoryPendingStore::default();
     let sha = FakeSha::default();
-    let begun = ready(starter().begin(&store, &CountingRandom::default(), &sha, &CLOCK)).unwrap();
+    let begun =
+        ready(starter().begin(&store, &CountingRandom::default(), &sha, &CLOCK, &[])).unwrap();
     let shown = format!("{begun:?}");
     assert!(
         shown
             == "BegunAuthorization { redirect: AuthorizationRedirect(<redacted>), \
-                state_cookie: StateSetCookieValue(<redacted>) }",
+                state_cookie: StateSetCookieValue(<redacted>), clear_state_cookies: [] }",
         "unexpected Debug"
     );
     let shown = format!("{shown}{begun:#?}");
@@ -926,9 +928,83 @@ fn secr11_begun_authorization_debug_has_no_values() {
 fn ocl49_begin_returns_nothing_when_the_values_cannot_be_stored() {
     let store = MemoryPendingStore::default();
     let sha = FakeSha::default();
-    let begin = || ready(starter().begin(&store, &RepeatingRandom, &sha, &CLOCK));
+    let begin = || ready(starter().begin(&store, &RepeatingRandom, &sha, &CLOCK, &[]));
     assert!(begin().is_ok());
     assert_eq!(begin().unwrap_err(), StartRejected::StateStoreUnavailable);
-    let failed = ready(starter().begin(&FailingPut, &RepeatingRandom, &sha, &CLOCK));
+    let failed = ready(starter().begin(&FailingPut, &RepeatingRandom, &sha, &CLOCK, &[]));
     assert_eq!(failed.unwrap_err(), StartRejected::StateStoreUnavailable);
+}
+
+fn presented_cookie(i: usize) -> String {
+    format!("__Host-fandhe-state-{i:012}=v")
+}
+
+/// `headers` を持つ要求で開始し、返った消去値の名前を整列して返す。消去値の形も確かめる。
+fn cleared_by_begin(headers: &[&[u8]], random: &dyn RandomSource) -> Vec<String> {
+    let store = MemoryPendingStore::default();
+    let sha = FakeSha::default();
+    let begun = ready(starter().begin(&store, random, &sha, &CLOCK, headers)).unwrap();
+    let mut names: Vec<String> = begun
+        .clear_state_cookies
+        .into_iter()
+        .map(|cookie| {
+            let header = cookie.into_secret();
+            let (name, rest) = header.expose().split_once('=').unwrap();
+            assert!(rest == "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0");
+            name.to_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+// CSRF-49: 要求に 7 個以上あれば全部の消去値と 1 個の発行値を返し、6 個以下なら消さない。
+#[test]
+fn csrf49_begin_clears_every_state_cookie_from_seven() {
+    for count in [0, 6, 7, 8] {
+        let pairs: Vec<String> = (0..count).map(presented_cookie).collect();
+        let (first, second) = pairs.split_at(count / 2);
+        let (first, second) = (first.join("; "), second.join("; "));
+        let headers = [first.as_bytes(), second.as_bytes()];
+        let got = cleared_by_begin(&headers, &CountingRandom::default());
+        let want: Vec<String> = if count >= 7 {
+            (0..count)
+                .map(|i| format!("__Host-fandhe-state-{i:012}"))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        assert_eq!(got, want, "count={count}");
+    }
+}
+
+// CSRF-49: 発行する名前は消去の列に入れない（応答のヘッダの順で、新しい Cookie が消えないようにする）。
+#[test]
+fn csrf49_begin_never_clears_the_cookie_it_issues() {
+    let sha = FakeSha::default();
+    let started = starter().start(&RepeatingRandom, &sha, &CLOCK).unwrap();
+    let issued = started.pending.state.cookie_name(&sha);
+    let mut pairs: Vec<String> = (0..6).map(presented_cookie).collect();
+    pairs.push(format!("{}=v", issued.as_str()));
+    let header = pairs.join("; ");
+    let got = cleared_by_begin(&[header.as_bytes()], &RepeatingRandom);
+    assert_eq!(got.len(), 6);
+    assert!(!got.iter().any(|name| name == issued.as_str()));
+}
+
+// SECR-11: 消去値があっても、表示に名前を出さない。
+#[test]
+fn secr11_begun_authorization_debug_hides_the_cleared_names() {
+    let store = MemoryPendingStore::default();
+    let header = (0..7).map(presented_cookie).collect::<Vec<_>>().join("; ");
+    let begun = ready(starter().begin(
+        &store,
+        &CountingRandom::default(),
+        &FakeSha::default(),
+        &CLOCK,
+        &[header.as_bytes()],
+    ))
+    .unwrap();
+    assert_eq!(begun.clear_state_cookies.len(), 7);
+    assert!(!format!("{begun:?}{begun:#?}").contains("__Host-"));
 }

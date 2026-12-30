@@ -14,6 +14,9 @@ const NONCE_BYTES: usize = 16;
 const CODE_VERIFIER_BYTES: usize = 32;
 /// Cookie の名前に使う `state` のダイジェストの先頭のバイト数（仮の値）。
 const STATE_TAG_BYTES: usize = 9;
+/// 上の値の base64url の文字数。
+pub(super) const STATE_TAG_CHARS: usize = STATE_TAG_BYTES / 3 * 4;
+const _: () = assert!(STATE_TAG_BYTES.is_multiple_of(3));
 /// 保存の鍵のハッシュの入力の前に付ける用途の語（仮の値）。
 /// ブラウザに出る Cookie の名前の値が、保存の鍵の一部にならないようにする。
 const STATE_STORE_KEY_PURPOSE: &[u8] = b"fandhe-auth/client/state-store-key/v1";

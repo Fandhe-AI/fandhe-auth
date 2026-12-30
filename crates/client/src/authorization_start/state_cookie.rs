@@ -3,12 +3,13 @@
 //! 名前は `state` ごとに分け、`state` そのものは名前にも値にも入れない。
 //! 属性と発行・消去の値は `set_cookie`。受けた値の比較と期限の計算はここ、照合の順は `callback`。接頭辞と長さは仮の値。
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use fandhe_auth_secret::SecretString;
 
 use super::request_values::{
-    RandomFailed, RandomSource, Sha256Port, digest_eq, random_hex, state_tag,
+    RandomFailed, RandomSource, STATE_TAG_CHARS, Sha256Port, digest_eq, random_hex, state_tag,
 };
 
 mod set_cookie;
@@ -21,6 +22,14 @@ const NAME_PREFIX: &str = "__Host-fandhe-state-";
 const BROWSER_BINDING_BYTES: usize = 16;
 
 const _: () = assert!(BROWSER_BINDING_BYTES >= 16);
+
+/// 同時に持つ `state` の Cookie の上限（`CSRF-49`・`D-2026-12-30-2` の (3)(c)）。固定で、設定は置かない。
+const MAX_STATE_COOKIES: usize = 7;
+/// 1 回の開始で消す名前の上限（仮の値）。大きい要求ヘッダでも、記憶域と応答のヘッダを有限にする。
+/// 超えた分は、次の開始で数え直して消す。
+const MAX_CLEARED_STATE_COOKIES: usize = 64;
+
+const _: () = assert!(MAX_CLEARED_STATE_COOKIES >= MAX_STATE_COOKIES);
 
 /// Cookie の有効時間。1 秒以上 [`Self::MAX_SECS`] 以下の値だけを持つ（`CSRF-49`・`OCL-49`・`DPOL-32`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +73,47 @@ impl StateCookieName {
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// 要求の Cookie の名前が、[`Self::derive`] の作る形と完全に一致するときだけ作る。
+    /// 名前は未検証の提示値で `Set-Cookie` に戻るので、区切り・空白・改行を通さない。
+    fn from_presented(name: &[u8]) -> Option<Self> {
+        let tag = name.strip_prefix(NAME_PREFIX.as_bytes())?;
+        let well_formed = tag.len() == STATE_TAG_CHARS
+            && tag
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_');
+        if !well_formed {
+            return None;
+        }
+        String::from_utf8(name.to_vec()).ok().map(Self)
+    }
+}
+
+/// 新しい開始の前に消す Cookie の名前（`CSRF-49`）。
+///
+/// `cookie_headers` は要求の `Cookie` ヘッダの値の全部（1 本ずつ）。形の合う名前を、値を見ずに重複を除いて
+/// 数え、[`MAX_STATE_COOKIES`] 個以上ならその全部を返す（多くて [`MAX_CLEARED_STATE_COOKIES`] 個）。
+/// それより少なければ何も返さない。`=` の無い組と、形の違う名前は数えない。
+pub(super) fn state_cookies_to_clear(cookie_headers: &[&[u8]]) -> Vec<StateCookieName> {
+    let mut names = BTreeSet::new();
+    let pairs = cookie_headers
+        .iter()
+        .flat_map(|header| header.split(|b| *b == b';'));
+    for pair in pairs {
+        let pair = pair.trim_ascii();
+        let Some(end) = pair.iter().position(|b| *b == b'=') else {
+            continue;
+        };
+        if names.len() < MAX_CLEARED_STATE_COOKIES
+            && let Some(name) = StateCookieName::from_presented(&pair[..end])
+        {
+            names.insert(name.0);
+        }
+    }
+    if names.len() < MAX_STATE_COOKIES {
+        return Vec::new();
+    }
+    names.into_iter().map(StateCookieName).collect()
 }
 
 impl fmt::Debug for StateCookieName {
