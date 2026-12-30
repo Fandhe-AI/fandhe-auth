@@ -387,3 +387,8 @@ spec への記録は未了）。示した案は、1（手順 9 にまとめて�
 - SAML が残る間の MS-7 の扱いは未決（`D-2026-12-19-12` の (5)(a)）。MS-7 の完了の判定の前に伺う。
 - `PLG-16`・`PLG-36`・`CG2-3` の (c) を満たした記録ではない（`ACPT-7`）。
 - #5709 の 3 つの受け入れ条件の判定は未記入（人が行う）。
+
+## 追記（2026-12-29・#8201 の 3 本目。上の文は記録した時点のもので、書き換えない）
+
+`SamlConnectionConfig` に対応表の欄 `authn_context_map` を足し、保存の型 `ExternalRegistration` の欄は
+`SamlConnectionConfig` に移した。`decide_saml_strength` の `SamlStrengthTable` とは結んでいない。

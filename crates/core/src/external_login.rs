@@ -842,6 +842,7 @@ mod oidc_connection_check_tests;
 mod pkce;
 mod pkce_exchange;
 mod saml_connection_check;
+pub use saml_connection_check::SamlConnectionConfig;
 #[cfg(test)]
 mod saml_connection_check_tests;
 use flow_ttl::FlowExpiry;

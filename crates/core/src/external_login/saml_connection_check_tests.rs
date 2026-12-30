@@ -15,6 +15,7 @@ fn config() -> SamlConnectionConfig {
         signing_alg: Some("synthetic-alg".to_owned()),
         sp_audience: Some("https://sp.example/entity".to_owned()),
         acs_url: Some("https://sp.example/acs".to_owned()),
+        authn_context_map: Default::default(),
     }
 }
 

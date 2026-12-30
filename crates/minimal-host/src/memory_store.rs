@@ -175,10 +175,9 @@ impl fmt::Debug for MemoryStore {
 }
 
 impl ExternalStore for MemoryStore {
-    /// 確認と追加を 1 回のロックで行う（`AUDB-2`）。
+    /// 確認と追加・置き換えを 1 回のロックで行う（`AUDB-2`）。
     ///
-    /// 同じ ID で内容が違う登録は、既存を残して `AlreadyRegistered` で拒否する。
-    /// この扱いは仮で、未決（`Q-2026-11-02-13`）。
+    /// 同じ ID で内容が違う登録は、全体を置き換える（`D-2026-12-29-2` の (3)(c)）。
     async fn put_connection_registration(
         &self,
         registration: &ExternalRegistration,
@@ -186,16 +185,13 @@ impl ExternalStore for MemoryStore {
         self.atomically(|state| {
             let existing = state
                 .connections
-                .iter()
+                .iter_mut()
                 .find(|r| r.connection_id() == registration.connection_id());
             match existing {
-                Some(r) if r == registration => Ok(()),
-                Some(_) => Err(rejected(Rejection::AlreadyRegistered)),
-                None => {
-                    state.connections.push(registration.clone());
-                    Ok(())
-                }
+                Some(r) => r.clone_from(registration),
+                None => state.connections.push(registration.clone()),
             }
+            Ok(())
         })
     }
 

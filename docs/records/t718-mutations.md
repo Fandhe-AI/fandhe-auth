@@ -129,3 +129,19 @@
 | consume_once | `M7-1` | プロセスの中のロックだけで守る | `ADB-7/state` | `M/consume_once_m7_1.rs` | 実装あり | #5236 |
 | expiry_boundary | `M8-1` | 期限の比較に保存側の時計を使う | `ADB-8/state` | `M/expiry_m8_1.rs` | 実装あり | #5236 |
 | token の同時提示 | `M11-1` | refresh の消費を 2 操作にする | `ADB-11/concurrent-2`・`ADB-11/concurrent-64` | `M/refresh_concurrent_m11_1.rs` | 実装あり | #5236 |
+
+## 2026-12-29 の追記: 接続の登録の置き換え（#8201 の 3 本目。上の文は記録した時点のもので、書き換えない）
+
+`M/external_m83.rs` の変異は 30 件になった（`AUDB-83`）。上の表の 6 件のほかに足した形は次のとおり。
+
+| 変異 | 壊し方 | 狙いのケース |
+| --- | --- | --- |
+| `m83-drop-scopes`・`m83-drop-destination` | `allowed_scopes`・宛先を落とす | `roundtrip` ほか（検知の記録） |
+| `m83-rejects-replacement`・`m83-stale-redirect`・`m83-stale-unset` | 置き換えを拒否する・古い値を残す | `replace` ほか |
+| `m83-split-fields` | 欄ごとに別々に書く | `concurrent-replace` |
+| `m83-skip-same-plugin`・`m83-skip-some-fields`・`m83-skip-seen`・`m83-skip-list-lengths`・`m83-skip-list-order`・`m83-fold-value-case`・`m83-trim-value-space` | 同じとみなして書かない | `replace-field` |
+| `m83-truncate-values` | 値を切り詰める | `replace-field` |
+| `m83-fold-case`・`m83-trim-space`・`m83-normalize`・`m83-prefix`・`m83-long-prefix`・`m83-like-id` | 別の ID を同じ接続にする | `similar-ids` |
+| `m83-rewrite-set` | 全件を 1 つの塊で書き戻す | `concurrent-distinct` |
+| `m83-lost-race-registered` | 競り負けを書かずに「登録済み」で返す | `concurrent-replace` |
+| `m83-refused-but-written`・`m83-refused-touches-other` | 長い ID を拒否と返しながら行を書く・別の行を消す | `replace-field`・`similar-ids` |
