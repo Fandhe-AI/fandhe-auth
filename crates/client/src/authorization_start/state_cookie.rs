@@ -100,13 +100,15 @@ pub(super) fn state_cookies_to_clear(cookie_headers: &[&[u8]]) -> Vec<StateCooki
         .iter()
         .flat_map(|header| header.split(|b| *b == b';'));
     for pair in pairs {
+        // 消す数の上限に届けば、残りは読まない。
+        if names.len() >= MAX_CLEARED_STATE_COOKIES {
+            break;
+        }
         let pair = pair.trim_ascii();
         let Some(end) = pair.iter().position(|b| *b == b'=') else {
             continue;
         };
-        if names.len() < MAX_CLEARED_STATE_COOKIES
-            && let Some(name) = StateCookieName::from_presented(&pair[..end])
-        {
+        if let Some(name) = StateCookieName::from_presented(&pair[..end]) {
             names.insert(name.0);
         }
     }
