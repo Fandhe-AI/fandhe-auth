@@ -5,6 +5,7 @@
 //! - 「同じプロセスの口」は親で動き、保存先へ依頼を送る。「補助プロセスの口」は呼び出しごと補助へ送る。
 //! - プロセスの中の状態（lock の表・世代の写し）はプロセスごとに 1 つで、同じプロセスの口は共有する。
 //!   そこだけで守る壊れた形は、1 つのプロセスの形では合格し、2 つのプロセスの形では落ちる。
+//! - 遅れた確定の 5 件では、止めた書き込みを、保存に失敗した口のプロセスが持つ。
 //! - 親は依頼を 1 件ずつ送って応答を待つので、保存先で操作は重ならない。合格は確定の根拠にしない（ACPT-7）。
 //!   設計の理由と限界は `docs/records/t325-store-processes.md`。
 
@@ -23,11 +24,12 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::{
 };
 use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 use fandhe_auth_db_tests::contract::session_token_store::{
-    EnvironmentFailed, KeySlot, SessionLogoutStoreEnvironment, SessionTokenStoreEnvironment,
-    StoredRecord, Task, TimePassage,
+    EnvironmentFailed, KeySlot, LateCommit, LateOperation, SessionLateCommitEnvironment,
+    SessionLogoutStoreEnvironment, SessionTokenStoreEnvironment, StoredRecord, Task, TimePassage,
 };
 use fandhe_auth_db_tests::suite::{
-    SessionTokenStoreReport, Verdict, session_logout_store_report, session_token_store_report,
+    SessionTokenStoreReport, Verdict, session_late_commit_store_report,
+    session_logout_store_report, session_token_store_report,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -54,18 +56,40 @@ enum Flaw {
     StoreSplitUnderLocalLock,
     /// ログアウトを「refresh を読む」と「失効させる」の 2 回の依頼に分け、同じ lock で囲む。
     LogoutSplitUnderLocalLock,
+    /// 更新の開始を「確かめる」と「条件なしで印を置く」の 2 回の依頼に分け、同じ lock で囲む。
+    BeginSplitUnderLocalLock,
+    /// 印の解放を「確かめる」と「条件なしで消す」の 2 回の依頼に分け、同じ lock で囲む。
+    ReleaseSplitUnderLocalLock,
+    /// 止めた保存を、世代を確かめない文に変えて通す。
+    LateSaveUnconditional,
     /// 補助プロセスが、起動の直後に終わる。
     HelperExits,
 }
 
-const FLAWS: [Flaw; 6] = [
+const FLAWS: [Flaw; 9] = [
     Flaw::None,
     Flaw::ExclusionInProcess,
     Flaw::CopyInProcess,
     Flaw::StoreSplitUnderLocalLock,
     Flaw::LogoutSplitUnderLocalLock,
+    Flaw::BeginSplitUnderLocalLock,
+    Flaw::ReleaseSplitUnderLocalLock,
+    Flaw::LateSaveUnconditional,
     Flaw::HelperExits,
 ];
+
+impl Flaw {
+    /// 原子的な操作を、プロセスの中の lock で囲んだ 2 回の依頼に分ける形。
+    fn splits_under_local_lock(self) -> bool {
+        matches!(
+            self,
+            Flaw::StoreSplitUnderLocalLock
+                | Flaw::LogoutSplitUnderLocalLock
+                | Flaw::BeginSplitUnderLocalLock
+                | Flaw::ReleaseSplitUnderLocalLock
+        )
+    }
+}
 
 /// 依頼の種類。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,9 +107,17 @@ enum Op {
     PassTime,
     Read,
     MarkRemains,
+    /// 確かめずに印を置く（割れた開始の 2 回目だけが使う）。
+    PlaceMark,
+    /// 番号も世代も見ずに印を消す（割れた解放の 2 回目だけが使う）。
+    ClearMark,
+    /// この key の次の保存を、送らずに止めて失敗にする。
+    FailNext,
+    /// この key の止めた書き込みを通す。
+    CommitHeld,
 }
 
-const OPS: [Op; 13] = [
+const OPS: [Op; 17] = [
     Op::Init,
     Op::Generation,
     Op::TryLock,
@@ -99,6 +131,10 @@ const OPS: [Op; 13] = [
     Op::PassTime,
     Op::Read,
     Op::MarkRemains,
+    Op::PlaceMark,
+    Op::ClearMark,
+    Op::FailNext,
+    Op::CommitHeld,
 ];
 
 /// 応答の種類。
@@ -109,14 +145,17 @@ enum Status {
     Missing,
     Superseded,
     Unresolved,
+    /// 保存に失敗した（口は `Err` を返す。補助プロセスは続く）。
+    Failed,
 }
 
-const STATUSES: [Status; 5] = [
+const STATUSES: [Status; 6] = [
     Status::Done,
     Status::Busy,
     Status::Missing,
     Status::Superseded,
     Status::Unresolved,
+    Status::Failed,
 ];
 
 /// 依頼と応答の形。値は秘密値の型で持ち、`Debug` を実装しない（通信の中身を出さない）。
@@ -129,6 +168,7 @@ struct Message {
     key: u64,
     /// 依頼では `observed`（保存先に確かめさせないときは `None`）、応答では今の世代。
     generation: Option<u64>,
+    /// 送信の印の番号。番号は 1 から振るので、`Read` の応答の 0 は印なし。
     mark: u64,
     present: bool,
     access: Option<SecretString>,
@@ -263,7 +303,7 @@ impl Store {
         let op = request.op()?;
         let mut reply = Message::reply(Status::Done);
         match op {
-            Op::Init => return Err(StoreFailure),
+            Op::Init | Op::FailNext | Op::CommitHeld => return Err(StoreFailure),
             Op::TryLock if !self.held.insert(request.key) => {
                 return Ok(Message::reply(Status::Busy));
             }
@@ -342,10 +382,19 @@ impl Store {
                 reply.access = row.access.clone();
                 reply.refresh = row.refresh.clone();
                 reply.present = row.present;
+                reply.mark = row.mark.unwrap_or(0);
             }
             Op::MarkRemains => reply.present = row.mark.is_some(),
+            Op::PlaceMark => {
+                row.marks += 1;
+                row.mark = Some(row.marks);
+                reply.mark = row.marks;
+            }
+            Op::ClearMark => row.mark = None,
             Op::Generation | Op::TryLock => {}
-            Op::Init | Op::Unlock | Op::PassTime => return Err(StoreFailure),
+            Op::Init | Op::Unlock | Op::PassTime | Op::FailNext | Op::CommitHeld => {
+                return Err(StoreFailure);
+            }
         }
         reply.generation = Some(row.generation);
         Ok(reply)
@@ -361,8 +410,12 @@ struct Process {
     held: HashSet<u64>,
     /// （世代, 有効か）の写し。自分のプロセスの書き込みでだけ直る。
     copies: HashMap<u64, (u64, bool)>,
-    /// このプロセスで書き込み中の key（割れた 2 つの形だけが使う）。
+    /// このプロセスで書き込み中の key（割れた形だけが使う）。
     writing: HashSet<u64>,
+    /// 次の保存を失敗させる key。
+    failing: HashSet<u64>,
+    /// 失敗を返して止めた保存の依頼。
+    stopped: HashMap<u64, Message>,
 }
 
 impl Process {
@@ -372,15 +425,46 @@ impl Process {
             held: HashSet::new(),
             copies: HashMap::new(),
             writing: HashSet::new(),
+            failing: HashSet::new(),
+            stopped: HashMap::new(),
         }
     }
 
     fn run(&mut self, request: Message, store: &mut Send<'_>) -> Result<Message, StoreFailure> {
+        let (op, key) = (request.op()?, request.key);
+        match op {
+            Op::FailNext => {
+                self.failing.insert(key);
+                Ok(Message::reply(Status::Done))
+            }
+            // 止めた書き込みは、本番の保存と同じ経路（欠陥の分岐）で通す。
+            Op::CommitHeld => match self.stopped.remove(&key) {
+                Some(mut held) => {
+                    if self.flaw == Flaw::LateSaveUnconditional {
+                        held.generation = None;
+                    }
+                    self.forward(held, store)?;
+                    Ok(Message::reply(Status::Done))
+                }
+                None => Ok(Message::reply(Status::Missing)),
+            },
+            Op::Save if self.failing.remove(&key) => {
+                self.stopped.insert(key, request);
+                Ok(Message::reply(Status::Failed))
+            }
+            _ => self.forward(request, store),
+        }
+    }
+
+    fn forward(&mut self, request: Message, store: &mut Send<'_>) -> Result<Message, StoreFailure> {
         match self.flaw {
             // 割れた操作は親の口だけで分ける（補助は 1 件ずつ処理し、間に何も入らない）。
             Flaw::None
             | Flaw::StoreSplitUnderLocalLock
             | Flaw::LogoutSplitUnderLocalLock
+            | Flaw::BeginSplitUnderLocalLock
+            | Flaw::ReleaseSplitUnderLocalLock
+            | Flaw::LateSaveUnconditional
             | Flaw::HelperExits => store(request),
             Flaw::ExclusionInProcess => self.with_local_lock(request, store),
             Flaw::CopyInProcess => self.with_copy(request, store),
@@ -451,7 +535,15 @@ impl Process {
                 self.reload(key, store)?;
                 Ok(reply)
             }
-            Op::Init | Op::Unlock | Op::PassTime | Op::Read | Op::MarkRemains => store(request),
+            Op::Init
+            | Op::Unlock
+            | Op::PassTime
+            | Op::Read
+            | Op::MarkRemains
+            | Op::PlaceMark
+            | Op::ClearMark
+            | Op::FailNext
+            | Op::CommitHeld => store(request),
         }
     }
 
@@ -663,10 +755,7 @@ impl Port {
         loop {
             {
                 let mut process = lock(&self.shared.process);
-                if !matches!(
-                    process.flaw,
-                    Flaw::StoreSplitUnderLocalLock | Flaw::LogoutSplitUnderLocalLock
-                ) {
+                if !process.flaw.splits_under_local_lock() {
                     return None;
                 }
                 if process.writing.insert(key) {
@@ -698,6 +787,38 @@ impl Port {
         }
         request.generation = None;
         self.send(request).await
+    }
+
+    /// 欠陥の形の開始。保存先の `Begin` と同じ順で確かめてから、条件なしで印を置く。
+    async fn split_begin(&self, key: u64, observed: u64) -> Result<Message, StoreFailure> {
+        let row = self.send(Message::request(Op::Read, key)).await?;
+        if row.refresh.is_none() || !row.present {
+            return Ok(Message::reply(Status::Missing));
+        }
+        if row.generation != Some(observed) {
+            return Ok(Message::reply(Status::Superseded));
+        }
+        if row.mark != 0 {
+            return Ok(Message::reply(Status::Unresolved));
+        }
+        let mut reply = self.send(Message::request(Op::PlaceMark, key)).await?;
+        // 欠陥は、印を置く前に読んだ refresh を返す。
+        reply.refresh = row.refresh;
+        Ok(reply)
+    }
+
+    /// 欠陥の形の解放。世代と番号を確かめてから、条件なしで消す。
+    async fn split_release(
+        &self,
+        key: u64,
+        observed: u64,
+        mark: u64,
+    ) -> Result<Message, StoreFailure> {
+        let row = self.send(Message::request(Op::Read, key)).await?;
+        if row.generation == Some(observed) && row.mark == mark {
+            return self.send(Message::request(Op::ClearMark, key)).await;
+        }
+        Ok(Message::reply(Status::Done))
     }
 }
 
@@ -763,10 +884,14 @@ impl SessionLock<u64> for Port {
 
 impl SessionTokenStore<u64> for Port {
     async fn begin_refresh(&self, key: &u64, observed: u64) -> Result<StoredRefresh, StoreFailure> {
-        let _writing = self.writing(*key).await;
-        let mut request = Message::request(Op::Begin, *key);
-        request.generation = Some(observed);
-        let reply = self.send(request).await?;
+        let writing = self.writing(*key).await;
+        let reply = if writing.is_some() && self.flaw() == Flaw::BeginSplitUnderLocalLock {
+            self.split_begin(*key, observed).await?
+        } else {
+            let mut request = Message::request(Op::Begin, *key);
+            request.generation = Some(observed);
+            self.send(request).await?
+        };
         Ok(match reply.status()? {
             Status::Done => StoredRefresh::Current {
                 mark: SendMark::new(reply.mark),
@@ -775,7 +900,7 @@ impl SessionTokenStore<u64> for Port {
             Status::Missing => StoredRefresh::Missing,
             Status::Superseded => StoredRefresh::Superseded,
             Status::Unresolved => StoredRefresh::Unresolved,
-            Status::Busy => return Err(StoreFailure),
+            Status::Busy | Status::Failed => return Err(StoreFailure),
         })
     }
 
@@ -785,7 +910,13 @@ impl SessionTokenStore<u64> for Port {
         observed: u64,
         mark: SendMark,
     ) -> Result<(), StoreFailure> {
-        let _writing = self.writing(*key).await;
+        let writing = self.writing(*key).await;
+        if writing.is_some() && self.flaw() == Flaw::ReleaseSplitUnderLocalLock {
+            return self
+                .split_release(*key, observed, mark.number())
+                .await
+                .map(drop);
+        }
         let mut request = Message::request(Op::Release, *key);
         request.generation = Some(observed);
         request.mark = mark.number();
@@ -811,7 +942,9 @@ impl SessionTokenStore<u64> for Port {
         Ok(match reply.status()? {
             Status::Done => StoreRenewed::Stored,
             Status::Superseded => StoreRenewed::Superseded,
-            Status::Busy | Status::Missing | Status::Unresolved => return Err(StoreFailure),
+            Status::Busy | Status::Missing | Status::Unresolved | Status::Failed => {
+                return Err(StoreFailure);
+            }
         })
     }
 }
@@ -846,6 +979,8 @@ struct Environment {
     processes: Processes,
     opened: AtomicUsize,
     next_key: AtomicU64,
+    /// 止めた書き込みを通した回数（親の口, 補助プロセスの口）。
+    committed: [AtomicUsize; 2],
 }
 
 fn environment(flaw: Flaw, processes: Processes) -> Environment {
@@ -860,6 +995,7 @@ fn environment(flaw: Flaw, processes: Processes) -> Environment {
         processes,
         opened: AtomicUsize::new(usize::from(processes == Processes::TwoReversed)),
         next_key: AtomicU64::new(0),
+        committed: [AtomicUsize::new(0), AtomicUsize::new(0)],
     }
 }
 
@@ -963,6 +1099,37 @@ impl SessionLogoutStoreEnvironment for Environment {
     }
 }
 
+impl SessionLateCommitEnvironment for Environment {
+    async fn fail_next(
+        &self,
+        store: &Port,
+        key: &u64,
+        operation: LateOperation,
+    ) -> Result<(), EnvironmentFailed> {
+        // 知らない操作は何も仕掛けない。
+        if operation == LateOperation::StoreRenewed {
+            store
+                .call(Message::request(Op::FailNext, *key))
+                .map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    async fn commit_held(&self, store: &Port, key: &u64) -> Result<LateCommit, EnvironmentFailed> {
+        let reply = store
+            .call(Message::request(Op::CommitHeld, *key))
+            .map_err(failed)?;
+        match reply.status().map_err(failed)? {
+            Status::Done => {
+                self.committed[usize::from(store.remote)].fetch_add(1, Ordering::Relaxed);
+                Ok(LateCommit::Sent)
+            }
+            Status::Missing => Ok(LateCommit::NothingHeld),
+            _ => Err(EnvironmentFailed),
+        }
+    }
+}
+
 struct Park {
     thread: std::thread::Thread,
     woken: AtomicBool,
@@ -1007,6 +1174,10 @@ fn report(environment: &Environment) -> SessionTokenStoreReport {
 
 fn logout_report(environment: &Environment) -> SessionTokenStoreReport {
     session_logout_store_report("processes", environment, advance, LIMIT, &[])
+}
+
+fn late_report(environment: &Environment) -> SessionTokenStoreReport {
+    session_late_commit_store_report("processes", environment, advance, LIMIT)
 }
 
 /// 落ちた件の（名前, 理由）。理由も固定し、上限超えや通信の失敗で落ちた件を合格の根拠にしない。
@@ -1193,6 +1364,126 @@ fn a_split_logout_is_rejected_when_another_process_interrupts_it() {
             "overlap logout",
             "a logout returned a refresh older than the record held before it"
         )]
+    );
+}
+
+#[test]
+fn a_split_begin_passes_from_one_process() {
+    let one = environment(Flaw::BeginSplitUnderLocalLock, Processes::One);
+    report(&one).assert_clean();
+}
+
+#[test]
+fn a_split_begin_is_rejected_when_another_process_interrupts_it() {
+    let two = environment(Flaw::BeginSplitUnderLocalLock, Processes::TwoReversed);
+    assert_eq!(
+        failures(&report(&two)),
+        [
+            (
+                "begin is unique",
+                "concurrent begins did not yield exactly one mark",
+            ),
+            (
+                "overlap begin",
+                "overlapping calls did not behave as atomic steps",
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_split_release_passes_from_one_process() {
+    let one = environment(Flaw::ReleaseSplitUnderLocalLock, Processes::One);
+    report(&one).assert_clean();
+}
+
+#[test]
+fn a_split_release_is_rejected_when_another_process_interrupts_it() {
+    let two = environment(Flaw::ReleaseSplitUnderLocalLock, Processes::TwoReversed);
+    assert_eq!(
+        failures(&report(&two)),
+        [(
+            "overlap release",
+            "overlapping calls did not behave as atomic steps",
+        )]
+    );
+}
+
+/// 欠陥の無い保存先は遅れた確定の 5 件に合格し、両方のプロセスの口が書き込みを止めて通す。
+fn a_correct_store_passes_late_commits(processes: Processes) {
+    let environment = environment(Flaw::None, processes);
+    let report = late_report(&environment);
+    report.assert_clean();
+    assert_eq!((report.executed(), report.unconfirmed()), (5, 0));
+    // 止めた書き込みが値を変えた（送らずに `Sent` を返すと `0 of 1` で、5 件は合格してしまう）。
+    let observed =
+        "late write observed in late store alone (information only, not a verdict): 1 of 1";
+    assert!(report.to_string().contains(observed));
+    for committed in &environment.committed {
+        assert!(committed.load(Ordering::Relaxed) > 0);
+    }
+}
+
+#[test]
+fn a_correct_store_passes_late_commits_from_two_processes() {
+    a_correct_store_passes_late_commits(Processes::Two);
+}
+
+#[test]
+fn a_correct_store_passes_late_commits_with_the_processes_swapped() {
+    a_correct_store_passes_late_commits(Processes::TwoReversed);
+}
+
+/// 止めた書き込みが届き、条件の欠けた形なら落ちることの対照（両方の口が書き込みを止める）。
+#[test]
+fn an_unconditional_late_save_is_rejected_from_two_processes() {
+    let two = environment(Flaw::LateSaveUnconditional, Processes::Two);
+    assert_eq!(
+        failures(&late_report(&two)),
+        [
+            (
+                "late store after retry",
+                "a late commit changed the record or the mark after the retried save",
+            ),
+            (
+                "late store after newer store",
+                "a late commit changed the record or the mark after a later save",
+            ),
+            (
+                "late store after revoke",
+                "a late commit changed a revoked record",
+            ),
+            (
+                "late store after login",
+                "a late commit changed the record or the mark after a new login",
+            ),
+        ]
+    );
+}
+
+/// 写しの形は、別のプロセスの操作を知らないので落ちる（落ちる理由は遅れた書き込みに限らない）。
+#[test]
+fn copies_in_process_memory_fail_the_late_cases_only_from_two_processes() {
+    let one = environment(Flaw::CopyInProcess, Processes::One);
+    late_report(&one).assert_clean();
+
+    let two = environment(Flaw::CopyInProcess, Processes::Two);
+    assert_eq!(
+        failures(&late_report(&two)),
+        [
+            (
+                "late store after newer store",
+                "a late commit changed the record or the mark after a later save",
+            ),
+            (
+                "late store after revoke",
+                "a late commit changed a revoked record",
+            ),
+            (
+                "late store after login",
+                "a late commit changed the record or the mark after a new login",
+            ),
+        ]
     );
 }
 
