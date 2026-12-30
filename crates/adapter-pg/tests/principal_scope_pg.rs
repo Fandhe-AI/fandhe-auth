@@ -209,7 +209,8 @@ impl PrincipalScopeSeed for Store {
 
 /// 準備のセッションの作成と期限（`fx.at_ms()` の前後）。回転は持ち主のセッションが有効なときだけ通る（AUDB-48）。
 /// 期間は表の上限（24 時間。SESS-18）の内にする。
-const SESSION_BEFORE_MS: i64 = 60 * 60 * 1_000;
+/// 無操作の期限（1 時間）より短くする。回転はその期限の内だけ成立する（SESS-19）。
+const SESSION_BEFORE_MS: i64 = 60 * 1_000;
 const SESSION_AFTER_MS: i64 = 12 * 60 * 60 * 1_000;
 const MARK_SESSION_ONLY: &str = "UPDATE auth_sessions SET revoked_at_ms = $2 WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL";
 const SESSION_REVOKED: &str =

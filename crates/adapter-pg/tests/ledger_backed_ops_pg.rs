@@ -1,7 +1,7 @@
 //! 台帳の記録を伴う passkey の削除と復旧の完了の PostgreSQL 参照実装（TASK-616 6/8。AUDB-68）。
 //! Docker が要るので `#[ignore]`。参照実装の合格は組込み先の合格に数えず、AUDB-68・ORST-12 の確定にならない（ACPT-7）。
 //! 出力は件数と番号だけで、ID・秘密部・DB の誤りの文を出さない（SECR-23）。
-//! 契約テストの表 `ledger_backed::cases`・`effects::effect_cases` も、参照実装の各 store をまとめた包みで流す。
+//! 契約テストの表 `ledger_backed::cases`・`effects::effect_cases`・`lineages::lineage_cases` も、参照実装の各 store をまとめた包みで流す。
 
 mod common;
 mod ledger_rows;
@@ -10,19 +10,23 @@ use common::rand_secret;
 use common::recovery_observe::{observe_recovery, recovery_fault, revocation_fault};
 use fandhe_auth_adapter_pg::{
     PgCredentialStore, PgLedgerApplicationStore, PgRecoveryCodeStore, PgRecoveryFlowStore,
-    PgRevocationStore, PgSessionStore, PgTombstoneLedger, RecoveryFault, RevocationFault,
-    install_ledger_application_schema, install_recovery_flow_schema, install_signing_key_schema,
-    install_tombstone_ledger_schema,
+    PgRevocationStore, PgSessionStore, PgTokenStore, PgTombstoneLedger, RecoveryFault,
+    RevocationFault, install_ledger_application_schema, install_recovery_flow_schema,
+    install_signing_key_schema, install_tombstone_ledger_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationRevocation, ChangeKind, CredentialId, CredentialRevocation, CredentialStore,
-    LeasedOutboxNotice, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerGaps,
-    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
-    LedgerWriterId, NewCredential, NewLedgerEntry, NewRecoveryCode, OutboxEntryId, OutboxSenderId,
-    PresentedRecoveryCode, PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
-    RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection,
-    RevocationStore, SessionId, SessionRevocation, SessionScopeAssignment, SessionStore,
-    StoreError, TombstoneLedger,
+    AgentRegistrationId, AgentRegistrationRevocation, AuthCodeClientId, ChangeKind, CredentialId,
+    CredentialRevocation, CredentialStore, LeasedOutboxNotice, LedgerActor, LedgerApplicationStore,
+    LedgerChange, LedgerGaps, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq,
+    LedgerSeqMatch, LedgerWriterId, NewCredential, NewLedgerEntry, NewRecoveryCode, NewRefresh,
+    OutboxEntryId, OutboxSenderId, PresentedRecoveryCode, PrincipalId, PrincipalRevocation,
+    PrincipalSessionsRevocation, Recorded, RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore,
+    RecoveryStart, RefreshJti, RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome,
+    Rejection, RevocationStore, SessionId, SessionRevocation, SessionScopeAssignment, SessionStore,
+    StoreError, TokenStore, TombstoneLedger,
+};
+use fandhe_auth_db_tests::contract::ledger_backed::lineages::{
+    AgentRevocationMarkSeed, SessionRevocationMarkSeed,
 };
 use fandhe_auth_db_tests::contract::recovery_flow::{
     CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack, RecoveryFlowSeed,
@@ -31,6 +35,9 @@ use fandhe_auth_db_tests::contract::recovery_flow::{
 use fandhe_auth_db_tests::contract::revocation::principal_injection::{
     PrincipalInterruptedRevoke, PrincipalRevokeInjection,
 };
+use fandhe_auth_db_tests::contract::token::agent_reuse::AgentLineageSeed;
+use fandhe_auth_db_tests::contract::token::session_validity::SessionOwnedRefreshSeed;
+use fandhe_auth_db_tests::contract::token::{RefreshReuseEffects, RefreshReuseReadBack};
 use fandhe_auth_db_tests::suite;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
@@ -609,6 +616,7 @@ struct Backed {
     application: PgLedgerApplicationStore,
     revocation: PgRevocationStore,
     recovery: PgRecoveryFlowStore,
+    tokens: PgTokenStore,
     pool: PgPool,
 }
 
@@ -619,6 +627,7 @@ impl Backed {
             application: PgLedgerApplicationStore::new(pool.clone()),
             revocation: PgRevocationStore::new(pool.clone()),
             recovery: PgRecoveryFlowStore::new(pool.clone()),
+            tokens: PgTokenStore::new(pool.clone()),
             pool: pool.clone(),
         }
     }
@@ -831,11 +840,148 @@ impl PrincipalInterruptedRevoke for Backed {
     }
 }
 
+impl TokenStore for Backed {
+    fn rotate_refresh(
+        &self,
+        rotation: Recorded<RefreshRotation>,
+    ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        self.tokens.rotate_refresh(rotation)
+    }
+    fn revoke_refresh_lineage(
+        &self,
+        revocation: Recorded<RefreshLineageRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.tokens.revoke_refresh_lineage(revocation)
+    }
+}
+
+impl SessionOwnedRefreshSeed for Backed {
+    fn seed_session_refresh(
+        &self,
+        session: &SessionId,
+        first: &NewRefresh,
+        client: &AuthCodeClientId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation.seed_session_lineage(session, first, client)
+    }
+}
+
+/// 失効の印だけを立てる文（`principal_scope_pg.rs` と同じ形。試験専用）。
+const MARK_SESSION_ONLY: &str = "UPDATE auth_sessions SET revoked_at_ms = $2 \
+    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL";
+
+impl SessionRevocationMarkSeed for Backed {
+    fn mark_session_revoked(
+        &self,
+        session: &SessionId,
+        at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        // 平文のセッション値は DB へ送らず、SHA-256 だけを渡す（SECR-16）。
+        let hash = ring::digest::digest(&ring::digest::SHA256, session.expose().as_bytes());
+        async move {
+            let done = sqlx::query(MARK_SESSION_ONLY)
+                .bind(hash.as_ref().to_vec())
+                .bind(at_ms)
+                .execute(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+            if done.rows_affected() == 1 {
+                Ok(())
+            } else {
+                Err(StoreError::Unknown)
+            }
+        }
+    }
+}
+
+/// 登録の失効の印だけを立てる文（試験専用）。
+const MARK_AGENT_ONLY: &str = "UPDATE agent_registrations SET revoked_at_ms = $2 \
+    WHERE registration_id = $1 AND revoked_at_ms IS NULL";
+
+impl AgentRevocationMarkSeed for Backed {
+    fn mark_agent_registration_revoked(
+        &self,
+        registration: &AgentRegistrationId,
+        at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let id = registration.as_bytes().to_vec();
+        async move {
+            let done = sqlx::query(MARK_AGENT_ONLY)
+                .bind(id)
+                .bind(at_ms)
+                .execute(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+            if done.rows_affected() == 1 {
+                Ok(())
+            } else {
+                Err(StoreError::Unknown)
+            }
+        }
+    }
+}
+
+impl AgentLineageSeed for Backed {
+    fn seed_agent(
+        &self,
+        registration: &AgentRegistrationId,
+        principal: &PrincipalId,
+        client_id: &[u8],
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation
+            .seed_agent_registration(registration, principal, client_id)
+    }
+    fn seed_agent_lineage(
+        &self,
+        registration: &AgentRegistrationId,
+        first: &NewRefresh,
+        client: &AuthCodeClientId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation
+            .seed_agent_lineage(registration, first, client)
+    }
+    // 系列の失効の表は呼ばない。
+    async fn revoke_lineage_only(&self, _: &RefreshJti, _: i64) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+}
+
+/// 読み返し（試験専用）。`$n` 束縛だけで、時刻は引数で渡す（AUDB-16）。誤りは `Unknown` に畳む（AUDB-5）。
+impl RefreshReuseReadBack for Backed {
+    async fn count_refresh_effects(
+        &self,
+        jtis: &[RefreshJti],
+        now_ms: i64,
+    ) -> Result<RefreshReuseEffects, StoreError> {
+        let ids: Vec<Vec<u8>> = jtis.iter().map(|j| j.as_bytes().to_vec()).collect();
+        let (stored, active, revoked_records): (i64, i64, i64) = sqlx::query_as(concat!(
+            "SELECT (SELECT count(*) FROM refresh_tokens WHERE jti = ANY($1)), ",
+            "(SELECT count(*) FROM refresh_tokens t ",
+            "JOIN refresh_lineages l ON l.lineage_id = t.lineage_id ",
+            "WHERE t.jti = ANY($1) AND t.consumed_at_ms IS NULL ",
+            "AND l.revoked_at_ms IS NULL AND $2 < t.expires_at_ms), ",
+            "(SELECT count(DISTINCT jti) FROM refresh_change_records ",
+            "WHERE kind = 'revocation' AND jti = ANY($1))"
+        ))
+        .bind(ids)
+        .bind(now_ms)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|_| StoreError::Unknown)?;
+        let count = |n: i64| usize::try_from(n).map_err(|_| StoreError::Unknown);
+        Ok(RefreshReuseEffects {
+            stored: count(stored)?,
+            active: count(active)?,
+            revoked_records: count(revoked_records)?,
+        })
+    }
+}
+
 /// ケースごとに新しいデータベースを使い、確かめた番号の未確認の出発点も流す。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn ledger_backed_contract_table_runs() {
-    const DATABASES: [&str; 17] = [
+    const DATABASES: [&str; 29] = [
         "CREATE DATABASE ledger_backed_0",
         "CREATE DATABASE ledger_backed_1",
         "CREATE DATABASE ledger_backed_2",
@@ -853,6 +999,18 @@ async fn ledger_backed_contract_table_runs() {
         "CREATE DATABASE ledger_backed_14",
         "CREATE DATABASE ledger_backed_15",
         "CREATE DATABASE ledger_backed_16",
+        "CREATE DATABASE ledger_backed_17",
+        "CREATE DATABASE ledger_backed_18",
+        "CREATE DATABASE ledger_backed_19",
+        "CREATE DATABASE ledger_backed_20",
+        "CREATE DATABASE ledger_backed_21",
+        "CREATE DATABASE ledger_backed_22",
+        "CREATE DATABASE ledger_backed_23",
+        "CREATE DATABASE ledger_backed_24",
+        "CREATE DATABASE ledger_backed_25",
+        "CREATE DATABASE ledger_backed_26",
+        "CREATE DATABASE ledger_backed_27",
+        "CREATE DATABASE ledger_backed_28",
     ];
     let (running, admin) = setup().await;
     let mut pools = Vec::new();

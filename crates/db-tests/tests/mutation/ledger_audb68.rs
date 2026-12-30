@@ -119,6 +119,7 @@ const RECOVERY_SESSIONS: &str = "AUDB-68/recovery-revokes-sessions";
 const REMOVAL_INTERRUPTED: &str = "AUDB-68/interrupted-removal-changes-nothing";
 const RECOVERY_INTERRUPTED: &str = "AUDB-68/interrupted-recovery-changes-nothing";
 const REVOKED_REMOVAL: &str = "AUDB-68/revoked-passkey-removal-revokes-sessions";
+const REFUSED_CHANGES: &str = "AUDB-68/refused-operation-changes-nothing";
 
 const CONNECTIONS: &str = "ORST-4/connection-in-one-list";
 const MARK_ADVANCES: &str = "AUDB-70/mark-advances";
@@ -172,8 +173,9 @@ const NO_RECORD: &str = "the removal recorded no change record";
 const NO_RECOVERY_NOTICE: &str = "the recovery recorded no notice";
 const CODES_LEFT: &str = "the recovery codes are not replaced by the new set";
 const OTHER_CHANGED: &str = "another principal was changed";
+const CHANGED_BY_REFUSAL: &str = "a refused operation changed the state";
 
-const ROWS: [Row; 96] = [
+const ROWS: [Row; 97] = [
     row(
         Part::A,
         Table::Tombstone,
@@ -618,7 +620,11 @@ const ROWS: [Row; 96] = [
             Shape::SkipsOperationEffect,
             &[REMOVAL_APPLIED],
         ),
-        &[(REMOVAL_APPLIED, NOT_REVOKED), (REMOVAL_RACE, NOT_REVOKED)],
+        &[
+            (REMOVAL_APPLIED, NOT_REVOKED),
+            (REMOVAL_AHEAD, NOT_REVOKED),
+            (REMOVAL_RACE, NOT_REVOKED),
+        ],
     ),
     row(
         Part::Applied,
@@ -631,6 +637,7 @@ const ROWS: [Row; 96] = [
         ),
         &[
             (RECOVERY_APPLIED, NOT_REVOKED),
+            (RECOVERY_AHEAD, NOT_REVOKED),
             (RECOVERY_RACE, NOT_REVOKED),
         ],
     ),
@@ -800,6 +807,7 @@ const ROWS: [Row; 96] = [
         &[
             (REMOVAL_SESSIONS, NO_NOTICE),
             (REMOVAL_INTERRUPTED, NO_NOTICE),
+            (REVOKED_REMOVAL, NO_NOTICE),
         ],
     ),
     row(
@@ -814,6 +822,7 @@ const ROWS: [Row; 96] = [
         &[
             (REMOVAL_SESSIONS, NO_NOTICE),
             (REMOVAL_INTERRUPTED, NO_NOTICE),
+            (REVOKED_REMOVAL, NO_NOTICE),
         ],
     ),
     row(
@@ -828,6 +837,7 @@ const ROWS: [Row; 96] = [
         &[
             (REMOVAL_SESSIONS, NO_RECORD),
             (REMOVAL_INTERRUPTED, NO_RECORD),
+            (REVOKED_REMOVAL, NO_RECORD),
         ],
     ),
     row(
@@ -1393,11 +1403,22 @@ const ROWS: [Row; 96] = [
             "the connection list does not follow ConnectionDisable beside skipped ConnectionDisable",
         )],
     ),
+    row(
+        Part::Applied,
+        Table::Effects,
+        Mode::RefusedRemovalEndsActorSessions,
+        (
+            "audb68-refused-removal-ends-sessions",
+            Shape::DropsStateCondition,
+            &[REFUSED_CHANGES],
+        ),
+        &[(REFUSED_CHANGES, CHANGED_BY_REFUSAL)],
+    ),
 ];
 
 #[test]
 fn ledger_control_passes_the_tables_and_is_undetected_as_a_mutant() {
-    for (table, count) in TABLES.into_iter().zip([5, 21, 12, 5, 6, 3]) {
+    for (table, count) in TABLES.into_iter().zip([5, 21, 12, 6, 6, 3]) {
         let control = table.run("control", Mode::Correct);
         assert_eq!(
             (control.executed(), control.failed()),

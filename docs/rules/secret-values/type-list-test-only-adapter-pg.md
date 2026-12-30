@@ -11,3 +11,4 @@
 - `crates/adapter-pg/tests/recovery_code_session_race_pg.rs` の `Prepared`（実行時に作ったセッション値を `PresentedSession` で 2 件と、`SessionId` を持つ試験の非公開の型。`Debug` は実装しない。TASK-236・#8065・SECR-10・SECR-29・SECR-32）
 - `crates/adapter-pg/tests/ledger_multiprocess_pg.rs` の `Parent`（接続情報〔`DatabaseEndpoint`・`PgConnectOptions`〕と親の `PgPool` を持つ試験の入れ物。`Debug` は実装しない。TASK-617 2/8・#1548・SECR-10・SECR-29）
 - `crates/adapter-pg/tests/ledger_first_pg.rs` の `Env`（台帳の接続の設定（`PgConnectOptions`。DB のパスワードを含む）と接続プールを持つ試験の非公開の入れ物。`Debug` は実装しない。TASK-617・#8163・SECR-10・SECR-29）
+- `crates/adapter-pg/tests/refresh_idle_pg.rs` の `Refresh`（試験の非公開の型。実行時に作る refresh の値を `SecretString` で持つ。`Debug` は実装しない。TASK-224 4/8・SECR-10・SECR-29・SECR-32）

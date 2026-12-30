@@ -2,7 +2,8 @@
 //!
 //! 組込み先は、`factory` を `dev-dependencies` の試験から入口に渡す（通常の依存に入ると本番に入りうる）。
 //! `<契約>` は合否を試験の失敗で返し、`<契約>_report` は件数の [`Report`] を返す。表は呼び出し側で選べない。
-//! `client` の保存の口は別の形の入口 [`session_token_store`] で流す（報告も別の型）。
+//! `client` の保存の口は別の形の入口 [`session_token_store`] で流す（報告も別の型）。ログアウトの保存の口
+//! （`SessionLogoutStore`）を実装するなら、[`session_logout_store`] も流す。
 //! 台帳の保存先の候補は、[`ledger_candidate`] で台帳の 2 つの契約をまとめて流せる。
 //!
 //! 依存ポート（`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http`）も同じ形で流す。
@@ -19,12 +20,13 @@
 //! - `invitation`: 再送の照合の表は、照会の失敗を `None` に倒さず `Err` で返すこと
 //!   （LIFE-11。失敗を起こす口が無い）、記録の同時の呼び出しと途中の失敗での原子性、
 //!   応答時間の差（TASK-473）を見ない。
-//! - `session`: 無操作の期限（`SESS-19`）は認証の照会と延長で確かめる。一覧・再認証・コードの交換など、ほかの
+//! - `session`: 無操作の期限（`SESS-19`）は認証の照会と延長（refresh の回転の分は `token`）で確かめる。一覧・再認証・コードの交換など、ほかの
 //!   操作が切れた行を拒むかは見ない。
 //! - `auth_code`: 期限の後・セッション無効の後の再提示の失効（契約の doc で未決）、セッション無効のコードへの不一致の提示、
 //!   不一致で消費した後の再度の不一致。
 //! - `token`: 交換で始まる系列は、再提示の失効の通知の件数と、セッションの失効での `jti` の記録と通知を見ない。
-//!   持ち主の無操作の期限も見ない。再提示と回転の同時は
+//!   回転と無操作の期限では、拒否・再利用のときの発行の記録と通知の件数を見ない。再利用が同じセッションの別の系列を失効させるかと、交換が持ち主の無操作の期限を見ることは
+//!   見ない（#8096）。再提示と回転の同時は
 //!   1 タスクからだけ出す。
 //! - `auth_code`・`webauthn_state`: 同じ値・同じ ID の同時の保存は、1 プロセスの 1 タスクからだけ出す。
 //!   追跡: TASK-718（`docs/records/task-718-rejection-cases.md`）。
@@ -46,7 +48,9 @@
 //! - `ledger_backed`: passkey の削除と復旧の完了だけを流す。並行は欠番の記録と同時に出す組だけを見る。
 //!   ほかの並行・成否不明（確定したかもしれない `Unknown`）・再適用で済んだ番号でのやり直し・
 //!   再適用によるセッションの失効と、番号を 2 つ以上飛ばして採る台帳で番号を進めない実装は見ない。
-//!   記録を添えた削除・復旧の完了の、系列の失効も見ない（`TASK-617` の残り。追跡: #8243）。
+//!   記録を添えた削除・復旧の完了のセッション・系列・`jti` の失効は見るが、通知の件数、`keep_session` でない失効済みの
+//!   セッションの系列の削除での扱い、確定の後に系列だけを別に失効させる形、失効と記録の時刻の値と記録の二重、
+//!   削除・復旧と回転の同時実行（追跡 #8256）、アクセストークンの `jti`、ログアウトなどの後の再利用の判定（追跡 #8259）は見ない。
 //!
 //! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code` と `token` の
 //! 表は通常のスコープの行を置くこと（交換と回転はスコープを条件にする）を前提にする。
@@ -87,6 +91,9 @@ use crate::contract::invitation::{
     ReinvitationSeed,
 };
 use crate::contract::issuance::IssuanceStopSeed;
+use crate::contract::ledger_backed::lineages::{
+    AgentRevocationMarkSeed, SessionRevocationMarkSeed,
+};
 use crate::contract::ledger_effects::{LedgerEffectReadBack, LedgerEffectSeed};
 use crate::contract::ledger_invitations::LedgerInvitationSeed;
 use crate::contract::ledger_raw_records::LedgerRawAppend;
@@ -301,11 +308,14 @@ pub use plugin::{PluginReport, plugin, plugin_report};
 mod session_token_store;
 pub use crate::contract::session_token_store::{UnconfirmedReason, Verdict};
 pub use session_token_store::{
-    SessionTokenStoreReport, session_token_store, session_token_store_interleaved,
-    session_token_store_interleaved_report, session_token_store_report,
+    SessionTokenStoreReport, session_logout_store, session_logout_store_report,
+    session_token_store, session_token_store_interleaved, session_token_store_interleaved_report,
+    session_token_store_report,
 };
 #[cfg(test)]
-pub(crate) use session_token_store::{empty_report, interleaved_report, store_report};
+pub(crate) use session_token_store::{
+    empty_report, interleaved_report, logout_report, store_report,
+};
 
 contracts! {
     listed [
@@ -428,10 +438,12 @@ contracts! {
     fn ledger_backed / ledger_backed_report where [
         TombstoneLedger + LedgerApplicationStore + RevocationStore + RecoveryFlowStore
             + RecoveryFlowSeed + RecoveryFlowReadBack + RecoveryFlowInterruptedComplete
-            + PrincipalInterruptedRevoke
+            + PrincipalInterruptedRevoke + TokenStore + SessionOwnedRefreshSeed
+            + AgentLineageSeed + RefreshReuseReadBack + SessionRevocationMarkSeed + AgentRevocationMarkSeed
     ] {
         ledger_backed::cases,
         ledger_backed::effects::effect_cases,
+        ledger_backed::lineages::lineage_cases,
     }
 
     fn ledger_effects / ledger_effects_report where [
@@ -571,6 +583,8 @@ contracts! {
         token::agent_reuse::injection::agent_reuse_injection_cases,
         token::session_renewal::session_renewal_token_cases,
         token::session_validity::session_validity_cases,
+        token::session_idle::session_idle_rotation_cases,
+        token::session_idle::session_idle_exchange_cases,
         token::session_revoked_tokens::session_revoked_token_cases,
         token::session_scope::session_scope_cases,
         token::exchange_lineage::code_lineage_cases,

@@ -29,7 +29,9 @@ use super::harness::{Cx, ENVIRONMENT, OTHER, Outcome, Port, Records, SLOW, Seen,
 use super::model::Model;
 use super::{EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment};
 
-pub(super) use overlap::{overlapping_begin, overlapping_release, overlapping_store};
+pub(super) use overlap::{
+    beside, overlapping_begin, overlapping_release, overlapping_store, pause,
+};
 
 use KeySlot::First;
 
@@ -769,7 +771,7 @@ fn every_interleaving<E: SessionTokenStoreEnvironment>(
 }
 
 /// 落ちた組の手順を標準エラーに出す（操作の名前と順だけで、値を含まない）。
-fn report_first(at: std::fmt::Arguments<'_>) {
+pub(super) fn report_first(at: std::fmt::Arguments<'_>) {
     eprintln!("first failure: {at}");
 }
 

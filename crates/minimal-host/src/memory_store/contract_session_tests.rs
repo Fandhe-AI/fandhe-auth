@@ -3,6 +3,7 @@
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 
+use fandhe_auth_core::auth_config::AuthConfig;
 use fandhe_auth_core::db_contract::{
     AuthCodeBinding, AuthCodeGrant, AuthCodeValue, ChangeKind, IssuedTokenSet, NewRefresh,
     PresentedSession, PrincipalId, Recorded, RefreshJti, Rejection, SessionId, SessionOrigin,
@@ -318,4 +319,25 @@ fn lib7_audb28_connection_revocation_failure_with_a_target() {
         store.clear_session_failures();
         assert_eq!(!alive(), revoked, "{failure:?}");
     }
+}
+
+/// 延長の間引きの間隔との和だけを表せない行は、成功にせず、何も書かない（`SESS-20`）。
+#[test]
+fn sess_20_unrepresentable_touch_interval_is_not_success() {
+    let store = MemoryStore::new();
+    let value = RandomState::new().build_hasher().finish();
+    let id = session_id_of(sha256(&SecretString::new(format!("{value:016x}")))).unwrap();
+    let at = i64::MAX - 2;
+    let row = SessionRow {
+        idle_timeout_ms: 1,
+        ..SessionRow::new(PrincipalId::new(vec![0x14]), at, i64::MAX)
+    };
+    store.put_row(&id, row).unwrap();
+    let interval = SessionTouchInterval::from_config(&AuthConfig::new()).unwrap();
+    assert_eq!(
+        block_on(store.touch_session(&id, at, interval)),
+        Err(rejected(Rejection::Expired))
+    );
+    let key = sha256_session(&id);
+    assert_eq!(store.lock().unwrap().sessions[&key].last_active_at_ms, at);
 }

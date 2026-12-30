@@ -415,6 +415,7 @@ pub trait AuthCodeStore: Send + Sync {
     /// - 成功の条件は、コードが未消費で `now_ms < expires_at_ms`、かつ結び付いた認証セッションが同じ文
     ///   （1 つの条件付き更新か 1 つのトランザクション）の中で有効（未失効で期限内）で、スコープが通常
     ///   （[`SessionScope::Standard`](super::SessionScope::Standard)）であること（LIFE-29・AUDB-48）。
+    ///   交換は、持ち主のセッションの無操作の期限（`SESS-19`）をまだ見ない（#8096）。
     ///   このときだけ消費済みにし、同じ単位で `issued` を「このコードの最初の交換の発行物」として保存し、`Ok(grant)` を返す。
     ///   同じ単位で、`issued.refresh()` を最初の refresh とする新しい系列を始める。持ち主はコードに結び付いたセッションで、
     ///   以後は [`TokenStore::rotate_refresh`](super::TokenStore::rotate_refresh) の対象になる。
