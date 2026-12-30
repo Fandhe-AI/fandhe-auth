@@ -47,6 +47,9 @@ const TAG: u8 = 0xEA;
 const TARGET_IDLE: Duration = Duration::from_secs(60);
 const IDLE_OWN: u8 = 0x2D;
 const IDLE_OTHERS: u8 = 0x2E;
+const VALIDITY_OTHERS: u8 = 0x30;
+/// 条件のケースの操作の時刻の起点。記録の件数は時刻で数えるので、同じ保存先を使うほかのケースの時刻と重ねない。
+const VALIDITY_AT: i64 = 777_000;
 const REFUSED_IDLE: StoreError = StoreError::Rejected(Rejection::AlreadyConsumed);
 const P: u8 = 1;
 const Q: u8 = 2;
@@ -70,7 +73,8 @@ pub trait OwnRevocationInterleavedChange: Send + Sync {
 /// [7] 確認の後の操作中の失効を挟んでも失効させない、
 /// [8] 確認の後の操作中の値の入れ替えを挟んでも取り違えない（`AUDB-2`）、
 /// [9] 1 件の失効は、操作中の無操作の期限が切れていれば拒否し、対象の期限切れは問わない（`SESS-19`）、
-/// [10] 他の端末の失効（`revoke_principal_sessions_with_notice`）も同じ。
+/// [10] 他の端末の失効（`revoke_principal_sessions_with_notice`）も同じ、
+/// [11] 他の端末の失効は、残す行の絶対期限が切れているか通常のスコープでなければ全体を拒否する（`SESS-28`）。
 pub fn own_session_revocation_cases<S>() -> Vec<Case<S>>
 where
     S: SessionStore
@@ -125,6 +129,10 @@ where
         Case {
             id: "SESS-19/revoke-others-acting-idle",
             run: acting_idle_others::<S>,
+        },
+        Case {
+            id: "SESS-28/revoke-others-acting-validity",
+            run: acting_validity_others::<S>,
         },
     ]
 }
@@ -838,6 +846,158 @@ where
                     return Err(format!("{stage}: not ok before the deadline"));
                 }
                 expect_target_revoked(store, &rows, at, stage).await?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// 残す行のスコープ。
+#[derive(Clone, Copy)]
+enum SeedScope {
+    Standard,
+    Recovery,
+    Unassigned,
+}
+
+/// 残す行として何を渡すか。
+#[derive(Clone, Copy, PartialEq)]
+enum Keep {
+    /// 本人の未失効の行。
+    Live,
+    /// 渡さない。
+    None,
+    /// 本人の失効済みの行。
+    Revoked,
+    /// 他の本人の行。
+    Other,
+}
+
+/// 通知の宛先を持つ行を、指定の絶対期限とスコープで作る。無操作の期限は切れない形にする。
+async fn scoped<S>(
+    store: &S,
+    who: u8,
+    n: u8,
+    expires_at_ms: i64,
+    scope: SeedScope,
+) -> Result<Login, String>
+where
+    S: SessionStore + SessionValueHashSource + SessionRecoveryScopeSeed + SessionNoticeTargetSeed,
+{
+    let row = insert(store, VALIDITY_OTHERS, who, n, expires_at_ms).await?;
+    match scope {
+        SeedScope::Standard => assign_standard_scope(store, &row.value, CREATED).await?,
+        SeedScope::Recovery => seed_recovery_scope(store, &row.id, CREATED).await?,
+        SeedScope::Unassigned => {}
+    }
+    store
+        .seed_notice_target(&row.id)
+        .await
+        .map_err(|_| "setup: notice target not ok".to_owned())?;
+    Ok(row)
+}
+
+/// `SESS-28`: 他の端末の失効は、残す行の絶対期限（ちょうどは期限切れ）と通常のスコープを、失効と同じ操作で求める。
+/// 残す行を渡さない・失効済み・他の本人の行のときは条件が無く、失効させられる側にも条件を足さない。
+/// 無操作の期限はどの行も切れていないので、拒否の理由はこの 2 つの条件だけになる。
+fn acting_validity_others<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore
+        + RevocationStore
+        + SessionValueHashSource
+        + SessionRecoveryScopeSeed
+        + SessionRevocationReadBack
+        + SessionNoticeTargetSeed,
+{
+    Box::pin(async move {
+        use SeedScope::{Recovery, Standard, Unassigned};
+        // (場面, 残す指定, 残す行の期限の失効時刻からの差〔`None` は十分先〕, スコープ, 拒否するか)
+        let stages: [(&str, Keep, Option<i64>, SeedScope, bool); 7] = [
+            ("expired", Keep::Live, Some(0), Standard, true),
+            ("recovery scope", Keep::Live, None, Recovery, true),
+            ("without scope", Keep::Live, None, Unassigned, true),
+            ("within deadline", Keep::Live, Some(1), Standard, false),
+            ("no kept session", Keep::None, Some(0), Recovery, false),
+            (
+                "kept already revoked",
+                Keep::Revoked,
+                Some(0),
+                Recovery,
+                false,
+            ),
+            (
+                "kept of other principal",
+                Keep::Other,
+                Some(0),
+                Recovery,
+                false,
+            ),
+        ];
+        for (i, (stage, kind, delta, scope, refused)) in (0u8..).zip(stages) {
+            let at = VALIDITY_AT + i64::from(i) * 10;
+            let first = i * 4;
+            let expires = delta.map_or(EXPIRES, |d| at + d);
+            let acting = scoped(store, i, first + 1, expires, scope).await?;
+            let expired = scoped(store, i, first + 2, at, Standard).await?;
+            let recovery = scoped(store, i, first + 3, EXPIRES, Recovery).await?;
+            let other = scoped(store, 0x40 + i, first + 4, expires, scope).await?;
+            if kind == Keep::Revoked {
+                let revocation = SessionRevocation::new(acting.id.clone(), CREATED);
+                store
+                    .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
+                    .await
+                    .map_err(|_| "setup: revoke not ok".to_owned())?;
+            }
+            let keep = match kind {
+                Keep::None => None,
+                Keep::Other => Some(other.id.clone()),
+                Keep::Live | Keep::Revoked => Some(acting.id.clone()),
+            };
+            let target = PrincipalSessionsRevocation::new(principal(VALIDITY_OTHERS, i)?, keep, at);
+            let got = store
+                .revoke_principal_sessions_with_notice(Recorded::new(
+                    target,
+                    ChangeKind::Revocation,
+                ))
+                .await;
+            let targets = [expired.id.clone(), recovery.id.clone()];
+            let ids = if kind == Keep::Revoked {
+                targets.to_vec()
+            } else {
+                vec![targets[0].clone(), targets[1].clone(), acting.id.clone()]
+            };
+            let effects = store
+                .revocation_effects(&ids, at)
+                .await
+                .map_err(|_| "read back failed".to_owned())?;
+            if refused {
+                if got != Err(REFUSED_IDLE) {
+                    return Err(format!("{stage}: not refused"));
+                }
+                let nothing = SessionRevocationEffects {
+                    records: 0,
+                    notices: 0,
+                    revoked_at: vec![None; 3],
+                };
+                if effects != nothing {
+                    return Err(format!("{stage}: refusal wrote"));
+                }
+            } else {
+                if got != Ok(()) {
+                    return Err(format!("{stage}: not ok"));
+                }
+                let mut want = vec![Some(at); ids.len()];
+                // 本人の未失効の残す行だけが残る。
+                if kind == Keep::Live {
+                    want[2] = None;
+                }
+                if effects.revoked_at != want {
+                    return Err(format!("{stage}: unexpected revocation"));
+                }
+            }
+            match store.authenticate_session(&other.value, CREATED).await {
+                Ok(Some(_)) => {}
+                _ => return Err(format!("{stage}: another principal changed")),
             }
         }
         Ok(())

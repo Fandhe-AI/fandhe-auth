@@ -149,11 +149,12 @@ const LOCK_OWN_SESSIONS: &str = "SELECT s.row_id, s.session_id_sha256 = $3::byte
     FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id \
     WHERE p.principal_id = $1 AND (s.session_handle = $2::text OR s.session_id_sha256 = $3::bytea) \
     ORDER BY s.row_id FOR UPDATE OF s";
-/// 他の端末の失効の前に、本人（`$1`）の未失効の全行を `row_id` の順でロックし、残す行（`$2`）の無操作の期限を
-/// `$3` で見る。順を個別失効と揃える。無操作の期限は操作している側だけに求める（`SESS-19`）。
+/// 他の端末の失効の前に、本人（`$1`）の未失効の全行を `row_id` の順でロックし、残す行（`$2`）の無操作の期限・絶対期限・
+/// 通常のスコープを `$3` で見る。順を個別失効と揃える。条件は操作している側だけに求める（`SESS-19`・`SESS-28`）。
 const LOCK_PRINCIPAL_SESSIONS: &str = "SELECT COALESCE(s.session_id_sha256 = $2::bytea, false), \
     CASE WHEN s.last_active_at_ms <= 9223372036854775807 - s.idle_timeout_ms \
-    THEN $3 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END \
+    THEN $3 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END, \
+    $3 < s.expires_at_ms, COALESCE(s.scope = 'standard', false) \
     FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id \
     WHERE p.principal_id = $1 AND s.revoked_at_ms IS NULL \
     ORDER BY s.row_id FOR UPDATE OF s";
@@ -1233,15 +1234,18 @@ async fn revoke_principal_sessions_statements(
     a: &PrincipalSessionsArgs<'_>,
 ) -> Result<(), StoreError> {
     if a.keep.is_some() {
-        // (残す行か, 無操作の期限内か)
-        let rows: Vec<(bool, bool)> = sqlx::query_as(LOCK_PRINCIPAL_SESSIONS)
+        // (残す行か, 無操作の期限内か, 絶対期限内か, 通常のスコープか)
+        let rows: Vec<(bool, bool, bool, bool)> = sqlx::query_as(LOCK_PRINCIPAL_SESSIONS)
             .bind(a.principal)
             .bind(a.keep)
             .bind(a.at_ms)
             .fetch_all(&mut **tx)
             .await
             .map_err(|e| classify_revoke_sqlx(&e))?;
-        if rows.iter().any(|&(keep, within)| keep && !within) {
+        if rows
+            .iter()
+            .any(|&(keep, idle, live, standard)| keep && !(idle && live && standard))
+        {
             return Err(rejected());
         }
     }
@@ -1466,6 +1470,8 @@ mod tests {
         };
         assert!(LOCK_OWN_SESSIONS.contains(&idle("$4")));
         assert!(LOCK_PRINCIPAL_SESSIONS.contains(&idle("$3")));
+        assert!(LOCK_PRINCIPAL_SESSIONS.contains("$3 < s.expires_at_ms"));
+        assert!(LOCK_PRINCIPAL_SESSIONS.contains("COALESCE(s.scope = 'standard', false)"));
         for part in ["p.principal_id = $1", "s.revoked_at_ms IS NULL"] {
             assert!(LOCK_PRINCIPAL_SESSIONS.contains(part), "{part}");
         }

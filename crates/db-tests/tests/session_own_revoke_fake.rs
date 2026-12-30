@@ -100,6 +100,24 @@ enum Mode {
     OthersRecordsRefusal,
     /// 他の端末の失効が、拒否しつつ通知を積む。
     OthersNoticesRefusal,
+    /// 他の端末の失効が、残す行の絶対期限を見ない。
+    OthersIgnoresAbsolute,
+    /// 他の端末の失効が、残す行の絶対期限のちょうどを通す。
+    OthersAcceptsExactDeadline,
+    /// 他の端末の失効が、復旧用のスコープの残す行を通す。
+    OthersAcceptsRecovery,
+    /// 他の端末の失効が、スコープ未保存の残す行を通す。
+    OthersAcceptsUnassigned,
+    /// 残す行を識別子だけで引き、失効済みや他の本人の行でも拒否する。
+    OthersRefusesDeadOrForeignKeep,
+    /// 絶対期限かスコープで拒否しつつ、対象を 1 件失効させる。
+    OthersRevokesOnValidityRefusal,
+    /// 絶対期限かスコープで拒否しつつ、記録を書く。
+    OthersRecordsValidityRefusal,
+    /// 残す行が無い呼び出しにも条件を当てる。
+    OthersAppliesToNone,
+    /// 失効させられる側にも絶対期限とスコープの条件を足す。
+    OthersTargetValidity,
 }
 
 struct Row {
@@ -210,7 +228,25 @@ impl Fake {
         }
     }
 
-    /// 本人の他の全行の失効。残す行が未失効で無操作の期限切れなら拒否する。
+    /// 他の端末の失効の、残す行の絶対期限とスコープの条件を満たさないか。
+    fn keep_invalid(&self, x: &Row, at_ms: i64) -> bool {
+        let expired = match self.mode {
+            Mode::OthersIgnoresAbsolute => false,
+            Mode::OthersAcceptsExactDeadline => at_ms > x.expires,
+            _ => at_ms >= x.expires,
+        };
+        let scope = match x.scope {
+            Some(SessionScope::Standard) => false,
+            Some(SessionScope::RecoveryPasskeyRegistration) => {
+                self.mode != Mode::OthersAcceptsRecovery
+            }
+            None => self.mode != Mode::OthersAcceptsUnassigned,
+            Some(_) => true,
+        };
+        expired || scope
+    }
+
+    /// 本人の他の全行の失効。残す行が未失効で、無操作の期限切れ・絶対期限切れ・通常でないスコープなら拒否する。
     fn revoke_others(&self, change: &PrincipalSessionsRevocation) -> Result<(), StoreError> {
         let principal = change.principal().as_bytes();
         let at_ms = change.at_ms();
@@ -223,6 +259,20 @@ impl Fake {
         if !rows.iter().any(|x| x.principal == principal) {
             return Err(refused());
         }
+        let by_id_only = self.mode == Mode::OthersRefusesDeadOrForeignKeep;
+        let invalid = match keep {
+            Some(_) => rows.iter().any(|x| {
+                Some(x.id.expose()) == keep
+                    && (by_id_only || (x.principal == principal && !x.revoked))
+                    && self.keep_invalid(x, at_ms)
+            }),
+            None => {
+                self.mode == Mode::OthersAppliesToNone
+                    && rows.iter().any(|x| {
+                        x.principal == principal && !x.revoked && self.keep_invalid(x, at_ms)
+                    })
+            }
+        };
         let expired = rows
             .iter_mut()
             .find(|x| Some(x.id.expose()) == keep && x.principal == principal && !x.revoked)
@@ -251,7 +301,27 @@ impl Fake {
             }
             return Err(refused());
         }
+        if invalid {
+            match self.mode {
+                Mode::OthersRevokesOnValidityRefusal => {
+                    if let Some(&i) = others.first() {
+                        rows[i].revoked = true;
+                        rows[i].revoked_at = Some(at_ms);
+                    }
+                }
+                Mode::OthersRecordsValidityRefusal => self.records.lock().unwrap().push(at_ms),
+                _ => {}
+            }
+            return Err(refused());
+        }
         for i in others {
+            // スコープ未保存の対象は前からのケースが見るので、期限切れと復旧用だけを飛ばす。
+            if self.mode == Mode::OthersTargetValidity
+                && (at_ms >= rows[i].expires
+                    || rows[i].scope == Some(SessionScope::RecoveryPasskeyRegistration))
+            {
+                continue;
+            }
             if self.mode == Mode::OthersTargetIdle
                 && !rows[i].idle.clone().admits(Idle::Checked, at_ms)
             {
@@ -809,7 +879,7 @@ fn effects_failed_at(mode: Mode) -> Vec<usize> {
 /// 不合格になったケースの位置（表の順）。
 fn failed_at(mode: Mode) -> Vec<usize> {
     let r = run(mode);
-    assert_eq!(r.executed(), 11, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 12, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes()
         .iter()
         .enumerate()
@@ -855,7 +925,7 @@ fn a_refusal_that_leaves_records_or_notices_is_detected() {
 fn an_unsupported_store_fails() {
     assert_eq!(
         failed_at(Mode::Unsupported),
-        vec![0, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     );
 }
 
@@ -914,6 +984,7 @@ fn missing_or_extra_effects_are_detected() {
 
 const OWN_IDLE: usize = 9;
 const OTHERS_IDLE: usize = 10;
+const OTHERS_VALIDITY: usize = 11;
 
 // SESS-19: 操作している側の無操作の期限の条件を壊した実装は、その操作のケースだけで落ちる。
 #[test]
@@ -934,3 +1005,23 @@ fn breaking_the_idle_condition_of_the_revocations_is_detected() {
         assert_eq!(failed_at(mode), vec![want], "{mode:?}");
     }
 }
+
+// `D-2026-12-30-6` の (3)(i): 残す行の絶対期限とスコープの条件の壊し方。
+#[test]
+fn others_keep_validity_negative_controls_are_caught() {
+    for mode in VALIDITY_FAULTS {
+        assert_eq!(failed_at(mode), vec![OTHERS_VALIDITY], "{mode:?}");
+    }
+}
+
+const VALIDITY_FAULTS: [Mode; 9] = [
+    Mode::OthersIgnoresAbsolute,
+    Mode::OthersAcceptsExactDeadline,
+    Mode::OthersAcceptsRecovery,
+    Mode::OthersAcceptsUnassigned,
+    Mode::OthersRefusesDeadOrForeignKeep,
+    Mode::OthersRevokesOnValidityRefusal,
+    Mode::OthersRecordsValidityRefusal,
+    Mode::OthersAppliesToNone,
+    Mode::OthersTargetValidity,
+];
