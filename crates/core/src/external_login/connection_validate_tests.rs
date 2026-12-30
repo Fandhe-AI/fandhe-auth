@@ -140,6 +140,7 @@ fn saml_parts() -> SamlConnectionConfig {
         signing_alg: Some("synthetic-alg".to_owned()),
         sp_audience: Some("https://sp.example/entity".to_owned()),
         acs_url: Some("https://sp.example/acs".to_owned()),
+        authn_context_map: Default::default(),
     }
 }
 
@@ -808,6 +809,34 @@ mod negative_tests {
         assert!(count >= CASES, "{count}");
         assert_unchanged(&registry);
         assert!(run(oidc("conn-ok")).is_ok() && run(oauth("conn-ok")).is_ok());
+    }
+}
+
+// `D-2026-12-29-2` の (3)(b): Plugin の ID は変えられず、宛先と `client_id` は変えられる。
+#[test]
+fn idlk1_plugin_id_cannot_change_but_destinations_and_client_id_can() {
+    let changed = Err(ConnectionConfigError {
+        item: CheckId::PluginId,
+        kind: Kind::Changed,
+    });
+    for make in [oidc, oauth] {
+        let kept = validate_connection(make("c"), &plugins(), OWN).unwrap();
+        let mut swapped = make("c");
+        swapped.plugin_id = PluginId::new("another-plugin").unwrap();
+        assert_eq!(check_connection_change(&kept, &swapped), changed);
+        // 宛先の変更は受ける（`D-2026-12-29-2` の (3)(b)）。
+        let mut moved = make("c");
+        match &mut moved.method {
+            MethodConfig::Oidc { config, .. } => {
+                config.token_endpoint = Some("https://other.example/token".to_owned());
+                config.client_id = Some("another-client".to_owned());
+            }
+            MethodConfig::OAuth { config, .. } => {
+                config.token_endpoint = Some("https://other.example/token".to_owned());
+            }
+            MethodConfig::Saml(_) => unreachable!(),
+        }
+        assert_eq!(check_connection_change(&kept, &moved), Ok(()));
     }
 }
 

@@ -3,10 +3,7 @@
 use std::time::Duration;
 
 use super::flow_ttl::{FlowExpiry, FlowTtl, FlowTtlError};
-use super::{
-    BeginRequest, BrowserBinding, ConnectionId, ConnectionLookup, FlowId, FlowPurpose, PluginId,
-    RegisteredConnection,
-};
+use super::{BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose};
 use crate::auth_config::AuthConfig;
 use fandhe_auth_secret::SecretString;
 
@@ -16,17 +13,6 @@ fn cfg(d: Duration) -> AuthConfig {
 
 fn ttl(d: Duration) -> Result<FlowTtl, FlowTtlError> {
     FlowTtl::from_config(&cfg(d))
-}
-
-struct One;
-
-impl ConnectionLookup for One {
-    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
-        Some(RegisteredConnection::new(
-            id.clone(),
-            PluginId::new("plugin-a").unwrap(),
-        ))
-    }
 }
 
 /// 試験の補助: 期限の時刻が `ms` の `FlowExpiry` を、本番と同じ検査の経路で作る（TTL 1 ms）。
@@ -103,7 +89,7 @@ fn plg_4_begin_expiry_comes_from_the_config_not_a_literal() {
         );
         let out = super::begin_external_login(
             &req,
-            &One,
+            &super::plugin_check_tests::connections_of(&[("corp-idp", "plugin-a")]),
             &super::plugin_check_tests::registry_of(&["plugin-a"]),
             FlowId::new("flow-1").unwrap(),
             expiry,

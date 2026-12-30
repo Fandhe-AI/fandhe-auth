@@ -2,15 +2,15 @@
 //!
 //! 役割: 外部ログインを始めるとき、選べる接続を組込み先が登録した接続だけに限る。要求の側は接続 ID を名指すだけで、
 //! 接続の設定・Plugin の識別子・方式は受けない。引けない ID は拒否し（fail-closed）、成功すると引いた結果から作った
-//! [`PinnedConnection`] を返す。この値は crate の外では作れないが、`RegisteredConnection::new` が公開なので、
-//! `TASK-743` の照合までは登録済みであることの保証にならない（引いた結果を信じる前提）。
+//! [`PinnedConnection`] を返す。引く先は検査を通った接続だけを持つ [`ConnectionRegistry`] で、この値は
+//! crate の外では作れない。
 //!
 //! 根拠: `PLG-1`（開始の時点で、接続と Plugin は登録の側から決まる）・`PLG-32` の考え方（`THRT-25` と同じ。外向きの形は理由によらず
 //! 同じにし、内部の分類は残す。`PLG-32` は完了の側の行で、開始の拒否に直接当てた規則ではない）・`PLG-41` の (1)・`A-2026-10-30-3`・
 //! `A-2026-10-30-7`・`D-2026-11-21-9` の (4)(g)(n)・`PLG-23`（未登録の Plugin の接続は開始で拒否する）・`LIB-1`・`LIB-22`・`DPOL-1`。
 //!
-//! 境界: I/O・時刻・乱数・ログを持たない（`DPOL-1`）。接続の登録簿は組込み先が [`ConnectionLookup`] で渡し、
-//! 呼び出し元は組込み先の開始のハンドラで、本体は判定だけを返す。
+//! 境界: I/O・時刻・乱数・ログを持たない（`DPOL-1`）。接続の登録簿は組込み先が [`ConnectionRegistry`] に全件を渡して
+//! 作る（検査を通らない接続は載らない）。呼び出し元は組込み先の開始のハンドラで、本体は判定だけを返す。
 //!
 //! 入口 `begin_external_login` は `pub(crate)` で crate の外から呼べない（利用者の決定 2026-12-01。M1）。期限は設定の項目の検査を
 //! 通した `FlowExpiry` で受ける。期限の上限（15 分）は決まって検査に入ったが（`D-2026-12-25-4` の (3)(b)。#7894）、下限は置かず（`D-2026-12-25-5` の (3)(d)）、保存の契約も crate 内にある。
@@ -52,6 +52,24 @@
 //! 登録の口は `connection_registry` module に置く（`PLG-42`）。公開するのは接続の設定の型・検査済みの型・登録簿・誤りで、
 //! 検査の関数は crate 内。
 //! client secret の送り方の型 [`ClientSecretMethod`] は本体に定義を置く（`PLG-42`）。
+//!
+//! 検査を通さずに「登録済み」を表す口は公開していない（`D-2026-12-29-1` の (3)(r)）。以前の公開の型
+//! `RegisteredConnection` と trait `ConnectionLookup` は無い。
+//! ```
+//! // 陽性対照: 登録済みの接続は登録簿から読む
+//! use fandhe_auth_core::external_login::{ConnectionId, ConnectionRegistry, ValidConnection};
+//! fn _read<'a>(r: &'a ConnectionRegistry, id: &ConnectionId) -> Option<&'a ValidConnection> {
+//!     r.connection(id)
+//! }
+//! ```
+//! ```compile_fail
+//! // PLG-42: 検査なしで作れる接続の型は公開に無い
+//! use fandhe_auth_core::external_login::{ConnectionId, ConnectionRegistry, RegisteredConnection};
+//! ```
+//! ```compile_fail
+//! // PLG-42: 組込み先が実装できる引きの口は公開に無い
+//! use fandhe_auth_core::external_login::{ConnectionId, ConnectionLookup, ConnectionRegistry};
+//! ```
 //!
 //! 外から [`PinnedConnection`] を作れないことは次で確かめる（`compile_fail` は別の誤りでも合格になるため、同じ形で公開の型を
 //! 名指しする合格の例を先に置く。stable の rustdoc は誤りコードを照合しない）。
@@ -212,47 +230,6 @@ impl PluginId {
     }
 }
 
-/// 登録済み接続の読み取りの面。持つのは接続 ID と Plugin の識別子だけ（方式・設定は持たない）。
-///
-/// 暫定で公開のコンストラクタを置く。`TASK-743` で検査済みの型（`ValidConnection`）からだけ
-/// 作る形に置き換える。置き換えは破壊的変更になる（crate は未公開の 0.x）。
-///
-/// この型は検査済みの証拠にならない。検査済みの接続は [`ConnectionRegistry::connection`] で読む。
-// TODO(TASK-743): #8201。検査済みの型からだけ作る形に置き換える。
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct RegisteredConnection {
-    connection_id: ConnectionId,
-    plugin_id: PluginId,
-}
-
-impl RegisteredConnection {
-    /// 暫定のコンストラクタ（`TASK-743` で置き換える）。
-    pub fn new(connection_id: ConnectionId, plugin_id: PluginId) -> Self {
-        Self {
-            connection_id,
-            plugin_id,
-        }
-    }
-
-    /// 接続 ID。
-    pub fn connection_id(&self) -> &ConnectionId {
-        &self.connection_id
-    }
-
-    /// Plugin の識別子。
-    pub fn plugin_id(&self) -> &PluginId {
-        &self.plugin_id
-    }
-}
-
-/// 登録簿の読み取りだけの口。組込み先が実装する。書き込み（登録・有効化・無効化）の口は置かない
-/// （`TASK-743`・`TASK-738`・`TASK-746`）。同期にしたのは、引く先が各インスタンスのメモリ上の登録簿だから（〔提案〕。`PLG-42` は登録の検査の行で、同期の根拠を直接書いてはいない）。
-pub trait ConnectionLookup {
-    /// 登録済みならその接続を返す。引けなければ `None`。
-    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection>;
-}
-
 /// 処理 ID。名前は〔提案〕で、人の確認待ち。作り方は [`ConnectionId`] と同じ（空文字だけを拒否し、正規化しない）。
 /// 生成は呼び出し元の担当で、本体は乱数を持たない（`DPOL-3`。生成は #5388）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -393,8 +370,8 @@ impl BeginRequest {
 
 /// 開始で固定した接続。`begin_external_login` だけが作れる（欄は非公開で、`Default`・`From` も無い）。
 ///
-/// 注意: 登録済みであることの保証は、[`RegisteredConnection::new`] が公開である間（`TASK-743` の照合まで）は成り立たない。
-/// 保証するのは「要求の値からは作れない」ことまで。
+/// 値は [`ConnectionRegistry`] の検査を通った接続から取り、要求の値からは作れない。開始の後に登録簿を
+/// 読み直しても、この値は変わらない（完了の側で引き直して照らす）。
 ///
 /// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -678,6 +655,17 @@ pub(crate) struct BeginPorts<'a> {
     pub(crate) nonce: &'a dyn NonceDigestPort,
 }
 
+/// 引いた接続の ID が要求とバイト列で一致しなければ拒否する。[`ConnectionRegistry::connection`] は完全一致で
+/// 引くので通常は通る。引き方を緩める変更が入っても状態を作らないための、重ねた確かめ。
+fn require_exact_id(found: &ValidConnection, requested: &ConnectionId) -> Result<(), BeginError> {
+    if found.connection_id().as_str().as_bytes() != requested.as_str().as_bytes() {
+        return Err(BeginError {
+            reason: BeginRejectReason::LookupMismatch,
+        });
+    }
+    Ok(())
+}
+
 /// 外部ログインを開始する。登録済みの接続だけを選べる（`PLG-1`）。
 ///
 /// `pub(crate)`: 期限の数値の境界が決まるまで crate の外に出さない（利用者の決定 2026-12-01。`PLG-4`・`HOST-17`）。その後、上限は
@@ -688,7 +676,7 @@ pub(crate) struct BeginPorts<'a> {
 // TODO(TASK-752): 連結・step-up の目的の本人への結び付けができたら、この拒否を外す。
 ///
 /// 引けなければ拒否する。引けても、結果の接続 ID が要求とバイト列で完全に一致しなければ拒否する
-/// （組込み先の実装が大小文字を区別しない・前方一致で引く等でも、本体の側で完全一致を強制する）。
+/// （登録簿は完全一致で引く。重ねた確かめは `require_exact_id`）。
 /// 接続が指す Plugin が `plugins` に無ければ拒否する（`PLG-23`。空の登録簿では全て拒否）。
 /// Plugin の識別子は登録簿の結果から取り、要求からは取らない。
 /// 処理 ID は呼び出し元が渡し（`DPOL-3`）、期限は設定の検査を通した `FlowExpiry` で渡す（`PLG-4`）。
@@ -708,7 +696,7 @@ pub(crate) struct BeginPorts<'a> {
 )]
 pub(crate) fn begin_external_login(
     request: &BeginRequest,
-    connections: &impl ConnectionLookup,
+    connections: &ConnectionRegistry,
     plugins: &PluginRegistry,
     flow_id: FlowId,
     expiry: FlowExpiry,
@@ -720,18 +708,14 @@ pub(crate) fn begin_external_login(
             reason: BeginRejectReason::PurposeNotSupported,
         });
     }
-    let Some(found) = connections.lookup(request.connection_id()) else {
+    let Some(found) = connections.connection(request.connection_id()) else {
         return Err(BeginError {
             reason: BeginRejectReason::ConnectionUnknown,
         });
     };
-    if found.connection_id.as_str().as_bytes() != request.connection_id().as_str().as_bytes() {
-        return Err(BeginError {
-            reason: BeginRejectReason::LookupMismatch,
-        });
-    }
+    require_exact_id(found, request.connection_id())?;
     // PLG-23: 未登録の Plugin の接続では開始しない（乱数を使う前に拒否する）。
-    let Some(descriptor) = plugins.descriptor(&found.plugin_id) else {
+    let Some(descriptor) = plugins.descriptor(found.plugin_id()) else {
         return Err(BeginError {
             reason: BeginRejectReason::PluginNotRegistered,
         });
@@ -788,8 +772,8 @@ pub(crate) fn begin_external_login(
         });
     };
     let pinned = PinnedConnection {
-        connection_id: found.connection_id,
-        plugin_id: found.plugin_id,
+        connection_id: found.connection_id().clone(),
+        plugin_id: found.plugin_id().clone(),
     };
     Ok(BeginOutcome {
         state,
@@ -842,6 +826,7 @@ mod oidc_connection_check_tests;
 mod pkce;
 mod pkce_exchange;
 mod saml_connection_check;
+pub use saml_connection_check::SamlConnectionConfig;
 #[cfg(test)]
 mod saml_connection_check_tests;
 use flow_ttl::FlowExpiry;
@@ -978,10 +963,7 @@ mod tests {
         )
     }
 
-    fn begin(
-        request: &BeginRequest,
-        reg: &impl ConnectionLookup,
-    ) -> Result<BeginOutcome, BeginError> {
+    fn begin(request: &BeginRequest, reg: &ConnectionRegistry) -> Result<BeginOutcome, BeginError> {
         begin_external_login(
             request,
             reg,
@@ -1002,56 +984,36 @@ mod tests {
         )
     }
 
-    fn conn(c: &str, p: &str) -> RegisteredConnection {
-        RegisteredConnection::new(cid(c), PluginId::new(p).unwrap())
-    }
-
-    /// 何も登録していない登録簿。
-    struct Empty;
-
-    impl ConnectionLookup for Empty {
-        fn lookup(&self, _: &ConnectionId) -> Option<RegisteredConnection> {
-            None
-        }
-    }
-
-    /// 1 件だけ登録した登録簿。完全一致のときだけ返す。
-    struct One(RegisteredConnection);
-
-    impl ConnectionLookup for One {
-        fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
-            (self.0.connection_id.as_str() == id.as_str()).then(|| self.0.clone())
-        }
-    }
-
-    /// 緩い代替: 何を聞かれても同じ接続を返す。
-    struct AlwaysOther(RegisteredConnection);
-
-    impl ConnectionLookup for AlwaysOther {
-        fn lookup(&self, _: &ConnectionId) -> Option<RegisteredConnection> {
-            Some(self.0.clone())
-        }
-    }
+    use super::plugin_check_tests::connections_of;
 
     #[test]
     fn unregistered_connection_is_classified_as_unknown() {
-        let reg = One(conn("corp-idp", "plugin-a"));
+        let reg = connections_of(&[("corp-idp", "plugin-a")]);
         let err = begin(&req("other"), &reg).unwrap_err();
         assert_eq!(err.reason(), BeginRejectReason::ConnectionUnknown);
     }
 
+    /// 要求と違う ID の接続を引いた形。登録簿は完全一致で引くので、重ねた確かめを直接呼ぶ。
+    fn mismatch_of(requested: &str) -> BeginError {
+        let reg = connections_of(&[("corp-idp", "p")]);
+        require_exact_id(reg.connection(&cid("corp-idp")).unwrap(), &cid(requested)).unwrap_err()
+    }
+
     #[test]
-    fn loose_lookup_result_is_classified_as_mismatch() {
-        let other = AlwaysOther(conn("corp-idp", "plugin-a"));
-        let err = begin(&req("CORP-IDP"), &other).unwrap_err();
-        assert_eq!(err.reason(), BeginRejectReason::LookupMismatch);
+    fn a_result_with_another_id_is_classified_as_mismatch() {
+        let reg = connections_of(&[("corp-idp", "plugin-a")]);
+        let found = reg.connection(&cid("corp-idp")).unwrap();
+        for other in ["CORP-IDP", "corp-idp ", "corp", "corp-idp-2"] {
+            let err = require_exact_id(found, &cid(other)).unwrap_err();
+            assert_eq!(err.reason(), BeginRejectReason::LookupMismatch, "{other}");
+        }
+        assert!(require_exact_id(found, &cid("corp-idp")).is_ok());
     }
 
     #[test]
     fn plg_32_reasons_differ_internally_but_not_in_display_or_debug() {
-        let unknown = begin(&req("secret-probe-id"), &Empty).unwrap_err();
-        let mismatch =
-            begin(&req("secret-probe-id"), &AlwaysOther(conn("corp-idp", "p"))).unwrap_err();
+        let unknown = begin(&req("secret-probe-id"), &ConnectionRegistry::new()).unwrap_err();
+        let mismatch = mismatch_of("secret-probe-id");
         assert_eq!(unknown.reason(), BeginRejectReason::ConnectionUnknown);
         assert_eq!(mismatch.reason(), BeginRejectReason::LookupMismatch);
         assert_ne!(unknown.reason(), mismatch.reason());

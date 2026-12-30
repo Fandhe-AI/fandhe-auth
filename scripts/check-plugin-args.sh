@@ -9,15 +9,20 @@
 #
 # 禁止の語（F1〜F5。識別子の単位で照合する）:
 #   F1 末尾が Store・Storage・Repository・Repo / F2 SecretProvider・KeyProvider・KeyMaterial / F3 HostDeps
-#   F4 ConnectionLookup・PluginRegistry、ConnectionConfig・ConnectionSecrets を要素に持つ集まり（同じ行の中）
+#   F4 ConnectionLookup・ConnectionRegistry・PluginRegistry、ConnectionConfig・ConnectionSecrets・ValidConnection を要素に持つ集まり
+#      （同じ行の中。当該の接続 1 件は禁じない）
 #   F5 末尾が Pool・Database・Db、DbHandle、db_contract、sqlx・tokio_postgres・postgres・diesel・rusqlite
 # 規則（合否 = 1 件でも違反。違反が 0 件で検査不能があれば 2）:
 #   P0 対象の特定: `trait ExternalLoginPlugin` がちょうど 1 件で、`{}` の対応が取れること。0 件・2 件以上・不対応は検査不能
 #   P1 trait の範囲（見出しの supertrait・generics・where を含む）に F1〜F5 が出ること
 #   P2 trait の範囲に現れる型の定義（struct・enum・type・trait・union）の本体を深さ 6 までたどり、F1〜F5 が出ること。上限は検査不能
-#   P3 crates/plugin-*/ の *.rs に F2・F3・ConnectionLookup・PluginRegistry・db_contract が出ること（trait の有無によらない）
+#   P3 crates/plugin-*/ の *.rs に F2・F3・ConnectionLookup・ConnectionRegistry・PluginRegistry・db_contract が
+#      出ること（trait の有無によらない）
 # 限界: 行ごとの発見的な走査。`//` で始まる行は除くが、ブロックコメント・文字列・マクロが作る型・外部 crate の型の中身は見ない。
 #   同名の型が複数あれば全てを見る。別名（`X as Y`）は元の名前の定義も深さ 6 までたどる。実行時の出力は規則 ID・件数・パスと行番号・型名だけ。
+#   F4 の集まりの規則が見ない形（規則は変えていない。#8216 で trait を公開するときに見直す）: 引く関数を渡す形
+#   （`impl Fn(&ConnectionId) -> Option<&ValidConnection>`）、途中に `>` を含む総称型（`HashMap<Vec<u8>, ValidConnection>`）、
+#   一覧に無い型（`BinaryHeap` など）、組（`(ValidConnection, ValidConnection)`）。
 # 終了コード: 自己試験の失敗は 1（本走査をしない）。本走査は違反あり 1・検査不能 2・どちらも無ければ 0。
 set -euo pipefail
 unset CDPATH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
@@ -52,7 +57,7 @@ function forb(s, mode,   rest, id, n) {
     id = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
     if (mode == 0) { if (idforb(id)) n++ } else if (idp3(id)) n++
   }
-  if (mode == 0 && (s ~ /(Vec|VecDeque|HashMap|BTreeMap|HashSet|BTreeSet|Iterator)[ \t]*<[^>]*Connection(Config|Secrets)/ || s ~ /\[[ \t]*(&[ \t]*(mut[ \t]+)?)*Connection(Config|Secrets)/)) n++
+  if (mode == 0 && (s ~ /(Vec|VecDeque|HashMap|BTreeMap|HashSet|BTreeSet|Iterator)[ \t]*<[^>]*(Connection(Config|Secrets)|ValidConnection)/ || s ~ /\[[ \t]*(&[ \t]*(\047[A-Za-z_]+[ \t]+)?(mut[ \t]+)?)*([A-Za-z_][A-Za-z0-9_]*::)*(Connection(Config|Secrets)|ValidConnection)/)) n++
   return n
 }
 function viol(rule, where, extra,   key) {
@@ -92,9 +97,9 @@ function addnames(s, d, chain,   rest, id) {
   q = index(r, "\t"); n++; F[n] = f; N[n] = substr(r, 1, q - 1); T[n] = substr(r, q + 1)
 }
 END {
-  split("SecretProvider KeyProvider KeyMaterial HostDeps ConnectionLookup PluginRegistry DbHandle db_contract sqlx tokio_postgres postgres diesel rusqlite", ex, " ")
+  split("SecretProvider KeyProvider KeyMaterial HostDeps ConnectionLookup ConnectionRegistry PluginRegistry DbHandle db_contract sqlx tokio_postgres postgres diesel rusqlite", ex, " ")
   for (i in ex) EXACT[ex[i]] = 1
-  split("SecretProvider KeyProvider KeyMaterial HostDeps ConnectionLookup PluginRegistry db_contract", p3, " ")
+  split("SecretProvider KeyProvider KeyMaterial HostDeps ConnectionLookup ConnectionRegistry PluginRegistry db_contract", p3, " ")
   for (i in p3) P3SET[p3[i]] = 1
   # `X as Y` の X が禁止の語なら Y も禁止の語として扱う（別名で取り込んだ型の見落とし防止。PLG-20・HOST-3）
   # 宣言順によらないよう、禁止の語の伝播は変化が無くなるまで繰り返す
@@ -246,6 +251,24 @@ EOF
   tcase S3 P1 'x: &impl SecretProvider'
   tcase S4 P1 'x: &HostDeps'
   tcase S5a P1 'x: &dyn ConnectionLookup'
+  tcase S5e P1 'x: &ConnectionRegistry'
+  tcase S5f P1 'x: &[ValidConnection]'
+  tcase S5g P1 'x: &[&ValidConnection]'
+  tcase S5h P1 'x: Vec<ValidConnection>'
+  tcase S5i P1 'x: &HashMap<ConnectionId, ValidConnection>'
+  tcase S5j P1 "x: &[&'a ValidConnection]"
+  tcase S5k P1 'x: [core::external_login::ValidConnection; 2]'
+  tcase S5l P1 'x: impl Iterator<Item = &ValidConnection>'
+  d="$(newfx)"
+  fx "${d}" crates/x/src/lib.rs <<'EOF'
+pub trait ExternalLoginPlugin {
+    fn begin(&self, c: &ValidConnection, o: Option<&ValidConnection>) -> u8;
+}
+EOF
+  fx "${d}" crates/plugin-x/src/lib.rs <<'EOF'
+use core::external_login::ValidConnection;
+EOF
+  expect S5m 0 - "${d}"
   tcase S5b P1 'x: &[ConnectionConfig]'
   tcase S6a P1 'x: &PgPool'
   tcase S6b P1 'x: &db_contract::Handle'
@@ -423,6 +446,11 @@ EOF
 use core::secret_provider::SecretProvider;
 EOF
   expect S15 1 P3 "${d}"
+  d="$(newfx)"
+  fx "${d}" crates/plugin-x/src/lib.rs <<'EOF'
+use core::external_login::ConnectionRegistry;
+EOF
+  expect S15-registry 1 P3 "${d}"
   d="$(newfx)"
   fx "${d}" crates/plugin-x/src/lib.rs <<'EOF'
 pub struct Harmless;

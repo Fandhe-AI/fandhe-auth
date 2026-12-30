@@ -3,9 +3,7 @@
 use std::fmt;
 
 use fandhe_auth_core::external_assertion::{AuthEvidence, ExternalIdentityKey};
-use fandhe_auth_core::external_login::{
-    ConnectionId, PluginId, ReauthRequirement, RegisteredConnection,
-};
+use fandhe_auth_core::external_login::{ConnectionId, PluginId, ReauthRequirement};
 use fandhe_auth_core::secret_provider::ConnectionSecrets;
 use fandhe_auth_secret::SecretString;
 
@@ -19,7 +17,8 @@ pub struct PluginFlow {
     /// 接続の番号と、その接続の何回目か。
     pub(super) n: u32,
     pub(super) round: u32,
-    pub(super) connection: RegisteredConnection,
+    pub(super) connection_id: ConnectionId,
+    pub(super) plugin_id: PluginId,
     pub(super) secrets: ConnectionSecrets,
     pub(super) issuer: String,
     pub(super) client_id: String,
@@ -64,7 +63,8 @@ impl PluginFlow {
         Ok(Self {
             n,
             round,
-            connection: RegisteredConnection::new(connection_id.clone(), plugin_id.clone()),
+            connection_id: connection_id.clone(),
+            plugin_id: plugin_id.clone(),
             secrets: ConnectionSecrets::new(
                 connection_id,
                 SecretString::new(format!("cs-marker-{tag}")),
@@ -95,7 +95,7 @@ impl PluginFlow {
     /// 同じ接続の client secret を入れ替えた後の流れにする（`PLG-21`）。
     pub(super) fn rotate_secret(&mut self) {
         let fresh = format!("cs2-marker-{}", tag(self.n));
-        let connection = self.connection.connection_id().clone();
+        let connection = self.connection_id.clone();
         let secrets = ConnectionSecrets::new(connection, SecretString::new(fresh));
         let old = std::mem::replace(&mut self.secrets, secrets);
         self.retired_secret = Some(old.client_secret().clone());
@@ -112,9 +112,14 @@ impl PluginFlow {
         self.authorization_endpoint = format!("{}/authorize", self.issuer);
     }
 
-    /// 固定した接続。
-    pub fn connection(&self) -> &RegisteredConnection {
-        &self.connection
+    /// 固定した接続の ID。
+    pub fn connection_id(&self) -> &ConnectionId {
+        &self.connection_id
+    }
+
+    /// 固定した接続の Plugin の識別子。
+    pub fn plugin_id(&self) -> &PluginId {
+        &self.plugin_id
     }
 
     /// 接続の秘密。接続が違えば使わない。

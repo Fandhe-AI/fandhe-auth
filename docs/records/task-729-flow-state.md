@@ -41,7 +41,7 @@ spec の本文・Issue 本文は写さず、ID で引く。
 
 - 組込み先が持つもの: 接続の登録簿（`ConnectionLookup`）、`state` から不可逆な鍵を作る口（`StateKeyPort`。`SECR-34`）、
   結び付けの値のハッシュ化と定数時間の比較（`BrowserBindingPort`。`DPOL-47`）、判定と消費済みの印を 1 つの条件付きの更新で行う保存（`FlowStateStore`。`AUDB-2`）、
-  Cookie の発行、状態コード・本文・応答時間。
+  Cookie の発行、状態コード・本文・応答時間。（→ 2026-12-29: 接続の登録簿は本体の `ConnectionRegistry` で、組込み先は設定の全件を渡す）
 - 本体が持つもの: 判定と型。I/O・時刻・ログは持たない（`DPOL-1`）。
 
 ### 2.3 呼び出しの順

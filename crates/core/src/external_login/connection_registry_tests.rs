@@ -7,7 +7,7 @@ use super::connection_validate_tests::{oauth, oidc, plugins};
 use super::method_check::CheckId;
 use super::{
     BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding,
-    ConnectionId, ConnectionLookup, FlowId, FlowPurpose, begin_external_login,
+    ConnectionId, FlowId, FlowPurpose, begin_external_login,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -49,9 +49,9 @@ fn begin(registry: &ConnectionRegistry, conn: &str) -> Result<BeginOutcome, Begi
 fn plg42_valid_connection_is_registered_and_looked_up_exactly() {
     let mut registry = ConnectionRegistry::new();
     register(&mut registry, "corp-idp").unwrap();
-    let found = registry.lookup(&cid("corp-idp")).unwrap();
+    let found = registry.connection(&cid("corp-idp")).unwrap();
     assert_eq!(found.plugin_id().as_str(), "p-oidc");
-    assert!(registry.lookup(&cid("CORP-IDP")).is_none());
+    assert!(registry.connection(&cid("CORP-IDP")).is_none());
 }
 
 #[test]
@@ -66,7 +66,7 @@ fn plg42_duplicate_connection_id_changes_nothing() {
         })
     );
     assert_eq!(registry.len(), 1);
-    let found = registry.lookup(&cid("corp-idp")).unwrap();
+    let found = registry.connection(&cid("corp-idp")).unwrap();
     assert_eq!(found.plugin_id().as_str(), "p-oidc");
 }
 
@@ -84,7 +84,7 @@ fn plg42_rejected_connection_does_not_change_the_registered_set() {
         }
     );
     assert_eq!(registry.len(), 1);
-    assert!(registry.lookup(&cid("other")).is_none());
+    assert!(registry.connection(&cid("other")).is_none());
 }
 
 #[test]

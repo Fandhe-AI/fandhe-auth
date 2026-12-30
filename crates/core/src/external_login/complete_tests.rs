@@ -49,9 +49,8 @@ use super::pkce_exchange::CodeExchangeAccepted;
 use super::pkce_tests::{MapCipher, NullDigest};
 use super::state_tests::Seq;
 use super::{
-    BeginOutcome, BeginPorts, BeginRequest, BrowserBinding, CompleteError, ConnectionId,
-    ConnectionLookup, FlowId, FlowPurpose, FlowState, PluginError, PluginId, RegisteredConnection,
-    begin_external_login,
+    BeginOutcome, BeginPorts, BeginRequest, BrowserBinding, CompleteError, ConnectionId, FlowId,
+    FlowPurpose, FlowState, PluginError, PluginId, begin_external_login,
 };
 use crate::external_assertion::{EvidenceKind, ExternalAssertion, VerificationScope};
 use crate::outbound_http::{ConnectionOutbound, OutboundMethod};
@@ -281,7 +280,7 @@ impl Env {
         );
         begin_external_login(
             &req,
-            self,
+            &self.connections,
             &self.plugins,
             FlowId::new(flow).unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),
@@ -471,13 +470,6 @@ impl Future for YieldOnce {
 /// 接続の秘密の代わりに渡す、意味の無い値。
 fn dummy_value() -> SecretString {
     SecretString::new((6 * 7).to_string())
-}
-
-impl ConnectionLookup for Env {
-    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
-        (id.as_str() == self.connection)
-            .then(|| RegisteredConnection::new(id.clone(), PluginId::new(PLUGIN).unwrap()))
-    }
 }
 
 impl StateKeyPort for Env {

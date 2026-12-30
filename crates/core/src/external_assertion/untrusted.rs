@@ -6,7 +6,7 @@
 //!
 //! 状態: 名前・種別の集合は仮称・〔提案〕で、人の確認待ち（ACPT-7）。この型があることは `PLG-12` を満たしたことを意味しない。
 //!
-//! TODO(TASK-743): 完了の入口がこの型を Plugin に渡し、`ExternalAssertion` だけを受ける形にする。
+//! TODO(TASK-743): #8217。完了の入口がこの型を Plugin に渡し、`ExternalAssertion` だけを受ける形にする。
 //! TODO(TASK-739): `plugin-oidc` の `IdToken` をこの型（`IdToken` の種別）から作る形に揃えるか検討する。
 //!
 //! 判定に使えないことは次で確かめる。`compile_fail` は別の誤りでも合格になるため、同じ import の合格の例を先に置く（陽性対照）。

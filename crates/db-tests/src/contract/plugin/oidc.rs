@@ -54,9 +54,7 @@ fn nonce_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
         // 別の流れの値（`PLG-7`）。同じ接続の別の回と、別の接続。
         let other = |n: u32, round: u32| {
             move |f: &PluginFlow, a: &mut IdpAnswer| {
-                if let Ok(flow) =
-                    PluginFlow::new(f.n + n, f.round + round, f.connection().plugin_id())
-                {
+                if let Ok(flow) = PluginFlow::new(f.n + n, f.round + round, f.plugin_id()) {
                     a.nonce = Some(flow.nonce);
                 }
             }
@@ -66,7 +64,7 @@ fn nonce_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
             Input::new("nonce of another flow", other(0, 7)),
             // 場面の 1 回目の流れ（直前に使い終えた値）。初めての接続では使っていない値になる。
             Input::new("nonce of an earlier flow", |f, a| {
-                if let Ok(flow) = PluginFlow::new(f.n, 1, f.connection().plugin_id()) {
+                if let Ok(flow) = PluginFlow::new(f.n, 1, f.plugin_id()) {
                     a.nonce = Some(flow.nonce);
                 }
             }),

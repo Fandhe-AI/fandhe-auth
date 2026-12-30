@@ -17,7 +17,7 @@ use crate::url_syntax;
 const SCHEME_PREFIX: &str = "https://";
 const DEFAULT_PORT: u16 = 443;
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Destination {
     host: String,
     port: u16,
@@ -91,6 +91,8 @@ impl Destination {
 /// - 登録するのは実際に要求する URL。OIDC の issuer は、issuer の値そのものではなく discovery の取得 URL
 ///   （`/.well-known/openid-configuration` まで）で登録する。
 ///
+/// 宛先は集合として持つ。順序と重複は照合にも `==` にも影響しない。
+///
 /// `Debug` は接続 ID だけを出し、URL を出さない（`SECR-23`）。
 ///
 /// ```
@@ -116,6 +118,7 @@ impl Destination {
 /// use fandhe_auth_core::outbound_http::OutboundAllowlist;
 /// let _ = "https://idp.example/token".parse::<OutboundAllowlist>();
 /// ```
+#[derive(Clone, PartialEq, Eq)]
 pub struct OutboundAllowlist {
     connection_id: ConnectionId,
     destinations: Vec<Destination>,
@@ -132,7 +135,7 @@ impl OutboundAllowlist {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let destinations = urls
+        let mut destinations = urls
             .into_iter()
             .map(|url| Destination::parse(url.as_ref()))
             .collect::<Option<Vec<_>>>()
@@ -140,6 +143,8 @@ impl OutboundAllowlist {
         if destinations.is_empty() {
             return Err(OutboundAllowlistError::Empty);
         }
+        destinations.sort_unstable();
+        destinations.dedup();
         Ok(Self {
             connection_id,
             destinations,
@@ -154,6 +159,21 @@ impl OutboundAllowlist {
     /// この許可リストを持つ接続の ID。要求を出す接続との照合は、絞った口を受け取る側が行う。
     pub fn connection_id(&self) -> &ConnectionId {
         &self.connection_id
+    }
+
+    /// 保存のための、宛先の URL の並び。[`new`](Self::new) に渡し直すと同じ許可リストになる。
+    ///
+    /// 返すのは照合の形（scheme は `https`、host は小文字、既定の port は省く）で、渡した文字列そのままではない。
+    /// 並びは渡した順ではなく、重複はない。URL はログへ出さない（`SECR-23`）。
+    #[must_use]
+    pub fn destination_urls(&self) -> Vec<String> {
+        self.destinations
+            .iter()
+            .map(|d| match d.port {
+                DEFAULT_PORT => format!("{SCHEME_PREFIX}{}{}", d.host, d.path),
+                port => format!("{SCHEME_PREFIX}{}:{port}{}", d.host, d.path),
+            })
+            .collect()
     }
 
     /// 要求の宛先が登録済みのいずれかと一致するかを確かめる。送る前に呼ぶ。

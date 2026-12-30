@@ -2,10 +2,10 @@
 //! 根拠: PLG-5（128 ビット以上）・HOST-2（乱数は `Rng` から。失敗なら始めない）・SECR-11・SECR-16。
 //! 代替の `Rng` は試験ファイルの中だけに置く（DPOL-28〜32）。
 
+use super::connection_registry::ConnectionRegistry;
 use super::{
-    BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId, ConnectionLookup,
-    FlowId, FlowPurpose, PluginId, RegisteredConnection, STATE_ENTROPY_BYTES, begin_external_login,
-    generate_state,
+    BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose,
+    STATE_ENTROPY_BYTES, begin_external_login, generate_state,
 };
 use crate::ports::{Rng, RngError};
 use fandhe_auth_secret::SecretString;
@@ -58,19 +58,8 @@ impl Rng for Failing {
     }
 }
 
-struct One(RegisteredConnection);
-
-impl ConnectionLookup for One {
-    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
-        (self.0.connection_id().as_str() == id.as_str()).then(|| self.0.clone())
-    }
-}
-
-fn registered() -> RegisteredConnection {
-    RegisteredConnection::new(
-        ConnectionId::new("corp-idp").unwrap(),
-        PluginId::new("plugin-a").unwrap(),
-    )
+fn registered() -> ConnectionRegistry {
+    super::plugin_check_tests::connections_of(&[("corp-idp", "plugin-a")])
 }
 
 fn request(id: &str) -> BeginRequest {
@@ -85,7 +74,7 @@ fn request(id: &str) -> BeginRequest {
 fn begin(id: &str, rng: &dyn Rng) -> Result<super::BeginOutcome, super::BeginError> {
     begin_external_login(
         &request(id),
-        &One(registered()),
+        &registered(),
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1),

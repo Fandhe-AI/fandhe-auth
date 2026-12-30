@@ -128,7 +128,7 @@ OIDC の行の扱い（範囲の分け方は Claude の読みで、決定では�
 残り:
 
 - `PLG-42` の期待のうち、SAML の登録が通る部分は満たしていない（`D-2026-12-19-12`）。
-- 公開の登録・有効化の API と `disable_connection` との対、公開の `RegisteredConnection::new`・`ExternalRegistration::new` の置き換え、保存先から読み直した接続の再検査の結線、同じ接続 ID の内容の更新（`Q-2026-11-02-13`）は未実装。
+- 公開の登録・有効化の API と `disable_connection` との対、公開の `RegisteredConnection::new`・`ExternalRegistration::new` の置き換え、保存先から読み直した接続の再検査の結線、同じ接続 ID の内容の更新（`Q-2026-11-02-13`）は未実装。（→ 2026-12-29: 公開の登録は `ConnectionRegistry` の `load`・`load_next` になり、`RegisteredConnection::new` は削除、`ExternalRegistration::new` は置き換えた〔#8201〕）
 - `VerifiedEvidence` と照合（#5435・#5436）、組の割り当て（#5437・#5438）、件数をそろえた負の試験（#5439）。
 
 変異（それぞれ `cargo test -p fandhe-auth-core --locked --lib external_login` が終了コード 101 になり、戻した）: 表の `SelfIssuerCollision` の行を外す、`PluginId` の検査を常に合格にする、方式の一致の比較を外す、`refuse_saml` を素通しにする、登録の口の重複の検査を外す、SAML の署名方式の候補に `RS256` を足す。
@@ -264,3 +264,9 @@ main `4732388b` を取り込んだ後の確認（2026-12-28。上の実行結果
 ## 9/10（#5439）: 検査表と照合の負の試験
 
 節の中身は `t743-negative-tests.md` へ移した（1 ファイル 30,000 バイトの上限のため。文は、同じファイルの「移した後の直し」に挙げた 3 点のほかは変えていない）。
+
+## 保存の型の置き換え（#8201 の 3 本目・2026-12-29。上の文は記録した時点のもので、書き換えない）
+
+- `ExternalRegistration` は接続の設定の全部を持つ。読み直した値は未検査で、登録簿の `load`・`load_next` が検査する。
+- 登録の後に変えてはならない値に Plugin の ID を足した（`D-2026-12-29-2` の (3)(b)）。
+- 公開の名前と移行は `CHANGELOG.md`、ケースは `TASK-800` の接続の登録の記録の追記（2026-12-29）。

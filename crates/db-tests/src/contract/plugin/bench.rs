@@ -1083,7 +1083,7 @@ fn expect_outcome<S: PluginUnderTest>(
     outcome: &PluginOutcome,
 ) -> Result<(), String> {
     let identity = outcome.identity();
-    if identity.connection_id() != flow.connection.connection_id() {
+    if identity.connection_id() != &flow.connection_id {
         return Err("outcome has another connection id".into());
     }
     if identity.issuer().as_str() != flow.issuer {
