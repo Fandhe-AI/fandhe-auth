@@ -42,6 +42,8 @@ use super::session_refresh::{RefreshRevocationFailed, RefreshRevocationPort, Ses
 ///   見ない。
 pub trait SessionLogoutStore<K: ?Sized>: SessionTokenStore<K> {
     /// 記録を失効させ、失効の直前に保存していた refresh を返す。
+    ///
+    /// 返した値は元の期限まで残し、期限の後の呼び出しでは返さずに消す（詳細は trait の条件）。
     fn revoke_session(
         &self,
         key: &K,
