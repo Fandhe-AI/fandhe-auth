@@ -353,7 +353,11 @@ async fn principal_sessions_revoke_and_list() {
     let mut sids = Vec::new();
     for (owner, exp) in [(&a, 100_000), (&a, 100_000), (&a, 5), (&b, 100_000)] {
         let sid = SessionId::new(rand_secret()).expect("sid"); // SECR-23: 実行時に生成する
-        sessions.seed_session(&sid, 1, 1, exp).await.expect("seed");
+        // 他の端末の失効は、残すセッションに通常のスコープを求める（`SESS-28`）。
+        sessions
+            .seed_standard_session(&sid, 1, 1, exp)
+            .await
+            .expect("seed");
         store
             .seed_session_principal(&sid, owner)
             .await
