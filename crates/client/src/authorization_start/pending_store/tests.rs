@@ -1,14 +1,14 @@
 //! 保存の口の契約の試験と、試験専用のメモリの保存〔モック〕。
 //! プロセス内のロックは、プロセスをまたぐ原子性の証拠にならない（`ACPT-7`・`CG-2`）。
 
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::pin::pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::task::{Context, Poll, Waker};
 
-use super::super::request_values::{RandomFailed, RandomSource, base64url};
+use super::super::request_values::base64url;
 use super::super::state_cookie::StateCookieName;
-use super::super::tests::{FakeSha, FixedClock, starter};
+use super::super::tests::FakeSha;
 use super::*;
 
 /// 待たない future だけを駆動する。
@@ -19,8 +19,103 @@ fn ready<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// 鍵・期限・中身。中身がある行は未消費、`None` は消費済みの印。鍵は秘密値の型のまま持ち、探すときだけ取り出す。
-type Rows = Vec<(PendingKey, i64, Option<PendingAuthorization>)>;
+/// 試験専用の偽の暗号の口〔モック〕。暗号の強さは持たない。
+/// 鍵は実体ごとに `RandomState` で作り、改変と関連データの違いは検査値で見つける。
+#[derive(Default)]
+pub(in super::super) struct FakeSeal {
+    key: RandomState,
+    /// 壊れた実装の代わり。関連データを照らさない。
+    ignores_context: bool,
+}
+
+impl FakeSeal {
+    pub(in super::super) fn ignoring_context() -> Self {
+        Self {
+            ignores_context: true,
+            ..Self::default()
+        }
+    }
+
+    fn hash(&self, parts: &[&[u8]]) -> [u8; 8] {
+        let mut hasher = self.key.build_hasher();
+        for part in parts {
+            hasher.write_usize(part.len());
+            hasher.write(part);
+        }
+        hasher.finish().to_be_bytes()
+    }
+
+    fn xor(&self, context: &str, data: &[u8]) -> Vec<u8> {
+        data.chunks(8)
+            .zip(0u64..)
+            .flat_map(|(chunk, i)| {
+                let pad = self.hash(&[b"pad", context.as_bytes(), &i.to_be_bytes()]);
+                chunk.iter().zip(pad).map(|(byte, pad)| byte ^ pad)
+            })
+            .collect()
+    }
+
+    fn bound<'a>(&self, context: &'a PendingContext) -> &'a str {
+        if self.ignores_context {
+            ""
+        } else {
+            context.as_secret().expose()
+        }
+    }
+
+    fn tag(&self, context: &str, body: &str) -> String {
+        hex(&self.hash(&[b"tag", context.as_bytes(), body.as_bytes()]))
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+impl PendingSealPort for FakeSeal {
+    fn seal(
+        &self,
+        context: &PendingContext,
+        plaintext: &SecretString,
+    ) -> Result<SealedPending, PendingSealFailed> {
+        let context = self.bound(context);
+        let body = hex(&self.xor(context, plaintext.expose().as_bytes()));
+        let sealed = format!("{body}.{}", self.tag(context, &body));
+        Ok(SealedPending::new(SecretString::new(sealed)))
+    }
+
+    fn open(
+        &self,
+        context: &PendingContext,
+        sealed: &SealedPending,
+    ) -> Result<SecretString, PendingSealFailed> {
+        let context = self.bound(context);
+        let (body, tag) = sealed
+            .as_secret()
+            .expose()
+            .split_once('.')
+            .ok_or(PendingSealFailed)?;
+        if tag != self.tag(context, body) {
+            return Err(PendingSealFailed);
+        }
+        let bytes = (0..body.len() / 2)
+            .map(|i| u8::from_str_radix(&body[2 * i..2 * i + 2], 16))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| PendingSealFailed)?;
+        String::from_utf8(self.xor(context, &bytes))
+            .map(SecretString::new)
+            .map_err(|_| PendingSealFailed)
+    }
+}
+
+/// 開始と戻りで同じ鍵を使う、試験で共有する偽の暗号の口。
+pub(in super::super) fn seal() -> &'static FakeSeal {
+    static SEAL: LazyLock<FakeSeal> = LazyLock::new(FakeSeal::default);
+    &SEAL
+}
+
+/// 鍵・期限・値。値がある行は未消費、`None` は消費済みの印。鍵は秘密値の型のまま持ち、探すときだけ取り出す。
+type Rows = Vec<(PendingKey, i64, Option<SealedPending>)>;
 
 fn position(rows: &Rows, key: &PendingKey) -> Option<usize> {
     rows.iter()
@@ -30,20 +125,38 @@ fn position(rows: &Rows, key: &PendingKey) -> Option<usize> {
 #[derive(Default)]
 pub(in super::super) struct MemoryPendingStore {
     rows: Mutex<Rows>,
-    consumes: AtomicUsize,
+    consume_times: Mutex<Vec<i64>>,
 }
 
 impl MemoryPendingStore {
     pub(in super::super) fn consume_calls(&self) -> usize {
-        self.consumes.load(Ordering::SeqCst)
+        self.consume_times.lock().unwrap().len()
     }
 
-    /// 期限が過ぎた行を、未消費の値も消費済みの印も消す。
-    fn purge_expired(&self, now: i64) {
-        self.rows
-            .lock()
-            .unwrap()
-            .retain(|(_, expires_at, _)| now < *expires_at);
+    /// 消費の口に渡された時刻。
+    pub(in super::super) fn consume_times(&self) -> Vec<i64> {
+        self.consume_times.lock().unwrap().clone()
+    }
+
+    /// 未消費の行の値（置いた順）。
+    pub(in super::super) fn values(&self) -> Vec<SealedPending> {
+        let rows = self.rows.lock().unwrap();
+        rows.iter().filter_map(|row| row.2.clone()).collect()
+    }
+
+    /// 行の値を置き換える。保存先に書ける者の代わり。
+    pub(in super::super) fn overwrite(&self, row: usize, sealed: SealedPending) {
+        self.rows.lock().unwrap()[row].2 = Some(sealed);
+    }
+
+    /// 行の期限を置き換える。
+    pub(in super::super) fn set_expiry(&self, row: usize, expires_at: i64) {
+        self.rows.lock().unwrap()[row].1 = expires_at;
+    }
+
+    fn with_rows<T>(&self, f: impl FnOnce(&mut Rows) -> T) -> Result<T, PendingStoreFailed> {
+        let mut rows = self.rows.lock().map_err(|_| PendingStoreFailed)?;
+        Ok(f(&mut rows))
     }
 }
 
@@ -51,78 +164,66 @@ impl PendingAuthorizationStore for MemoryPendingStore {
     fn put(
         &self,
         key: PendingKey,
-        pending: PendingAuthorization,
+        sealed: SealedPending,
+        expires_at: i64,
     ) -> impl Future<Output = Result<PutOutcome, PendingStoreFailed>> + Send {
-        let outcome =
-            self.rows
-                .lock()
-                .map_err(|_| PendingStoreFailed)
-                .map(|mut rows| match position(&rows, &key) {
-                    Some(_) => PutOutcome::AlreadyExists,
-                    None => {
-                        rows.push((key, pending.expires_at_unix_secs(), Some(pending)));
-                        PutOutcome::Stored
-                    }
-                });
-        std::future::ready(outcome)
+        std::future::ready(self.with_rows(|rows| match position(rows, &key) {
+            Some(_) => PutOutcome::AlreadyExists,
+            None => {
+                rows.push((key, expires_at, Some(sealed)));
+                PutOutcome::Stored
+            }
+        }))
     }
 
     fn peek(
         &self,
         key: &PendingKey,
     ) -> impl Future<Output = Result<PeekOutcome, PendingStoreFailed>> + Send {
-        let outcome = self
-            .rows
-            .lock()
-            .map_err(|_| PendingStoreFailed)
-            .map(|rows| match position(&rows, key).map(|i| &rows[i].2) {
-                Some(Some(pending)) => PeekOutcome::Pending(pending.guard.clone()),
+        std::future::ready(
+            self.with_rows(|rows| match position(rows, key).map(|i| &rows[i].2) {
+                Some(Some(sealed)) => PeekOutcome::Pending(sealed.clone()),
                 Some(None) => PeekOutcome::Consumed,
                 None => PeekOutcome::NotFound,
-            });
-        std::future::ready(outcome)
+            }),
+        )
     }
 
     fn consume_once(
         &self,
         key: &PendingKey,
+        now: i64,
     ) -> impl Future<Output = Result<ConsumeOutcome, PendingStoreFailed>> + Send {
-        self.consumes.fetch_add(1, Ordering::SeqCst);
-        let outcome =
-            self.rows
-                .lock()
-                .map_err(|_| PendingStoreFailed)
-                .map(|mut rows| match position(&rows, key) {
-                    Some(i) => match rows[i].2.take() {
-                        Some(pending) => ConsumeOutcome::Consumed(Box::new(pending)),
-                        None => ConsumeOutcome::AlreadyConsumed,
-                    },
-                    None => ConsumeOutcome::NotFound,
-                });
-        std::future::ready(outcome)
+        self.consume_times.lock().unwrap().push(now);
+        std::future::ready(self.with_rows(|rows| {
+            let Some(i) = position(rows, key) else {
+                return ConsumeOutcome::NotFound;
+            };
+            let expires_at = rows[i].1;
+            match rows[i].2.take() {
+                Some(_) if now >= expires_at => ConsumeOutcome::Expired,
+                Some(sealed) => ConsumeOutcome::Consumed(sealed),
+                None => ConsumeOutcome::AlreadyConsumed,
+            }
+        }))
+    }
+
+    fn purge_expired(
+        &self,
+        now: i64,
+    ) -> impl Future<Output = Result<u64, PendingStoreFailed>> + Send {
+        std::future::ready(self.with_rows(|rows| {
+            let before = rows.len();
+            rows.retain(|(_, expires_at, _)| now < *expires_at);
+            (before - rows.len()) as u64
+        }))
     }
 }
 
-struct Counting(AtomicUsize);
-
-impl RandomSource for Counting {
-    fn fill(&self, buf: &mut [u8]) -> Result<(), RandomFailed> {
-        let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
-        buf.fill(0);
-        buf[..8].copy_from_slice(&(n as u64).to_be_bytes());
-        Ok(())
-    }
-}
-
-fn pending() -> PendingAuthorization {
-    starter()
-        .start(
-            &Counting(AtomicUsize::new(0)),
-            &FakeSha::default(),
-            &FixedClock(Some(1_000)),
-        )
-        .unwrap()
-        .pending
+/// 保存の口から見た値。実行ごとに違う文字列にする。
+fn value(label: &str) -> SealedPending {
+    let value = format!("{label}-{}", std::process::id());
+    SealedPending::new(SecretString::new(value))
 }
 
 fn key(label: &str) -> PendingKey {
@@ -130,62 +231,94 @@ fn key(label: &str) -> PendingKey {
     PendingKey::derive(&value, &FakeSha::default())
 }
 
+const EXPIRES_AT: i64 = 1_600;
+
+fn put(store: &MemoryPendingStore, label: &str) -> PutOutcome {
+    ready(store.put(key(label), value(label), EXPIRES_AT)).unwrap()
+}
+
+fn peek(store: &MemoryPendingStore, label: &str) -> PeekOutcome {
+    ready(store.peek(&key(label))).unwrap()
+}
+
+fn consume(store: &MemoryPendingStore, label: &str, now: i64) -> ConsumeOutcome {
+    ready(store.consume_once(&key(label), now)).unwrap()
+}
+
+fn holds(sealed: &SealedPending, label: &str) -> bool {
+    sealed.as_secret().expose() == value(label).as_secret().expose()
+}
+
 #[test]
 fn put_never_overwrites_a_pending_or_consumed_key() {
     let store = MemoryPendingStore::default();
-    let put = || ready(store.put(key("a"), pending())).unwrap();
-    assert_eq!(put(), PutOutcome::Stored);
-    assert_eq!(put(), PutOutcome::AlreadyExists);
-    let consumed = ready(store.consume_once(&key("a"))).unwrap();
-    assert!(matches!(consumed, ConsumeOutcome::Consumed(_)));
-    assert_eq!(put(), PutOutcome::AlreadyExists);
+    assert_eq!(put(&store, "a"), PutOutcome::Stored);
+    let again = ready(store.put(key("a"), value("z"), EXPIRES_AT + 100)).unwrap();
+    assert_eq!(again, PutOutcome::AlreadyExists);
+    assert!(matches!(peek(&store, "a"), PeekOutcome::Pending(v) if holds(&v, "a")));
+    let consumed = consume(&store, "a", 1_000);
+    assert!(matches!(consumed, ConsumeOutcome::Consumed(v) if holds(&v, "a")));
+    assert_eq!(put(&store, "a"), PutOutcome::AlreadyExists);
 }
 
 #[test]
 fn peek_does_not_change_the_row_and_consume_leaves_only_a_mark() {
     let store = MemoryPendingStore::default();
-    ready(store.put(key("a"), pending())).unwrap();
+    put(&store, "a");
     for _ in 0..3 {
-        let seen = ready(store.peek(&key("a"))).unwrap();
-        assert!(matches!(seen, PeekOutcome::Pending(_)));
+        assert!(matches!(peek(&store, "a"), PeekOutcome::Pending(v) if holds(&v, "a")));
     }
-    let first = ready(store.consume_once(&key("a"))).unwrap();
+    let first = consume(&store, "a", 1_000);
     assert!(matches!(first, ConsumeOutcome::Consumed(_)));
-    let second = ready(store.consume_once(&key("a"))).unwrap();
+    let second = consume(&store, "a", 1_000);
     assert!(matches!(second, ConsumeOutcome::AlreadyConsumed));
-    let seen = ready(store.peek(&key("a"))).unwrap();
-    assert!(matches!(seen, PeekOutcome::Consumed));
-    assert!(
-        store
-            .rows
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|(.., row)| row.is_none())
-    );
-    let unknown = ready(store.peek(&key("b"))).unwrap();
-    assert!(matches!(unknown, PeekOutcome::NotFound));
-    let unknown = ready(store.consume_once(&key("b"))).unwrap();
+    assert!(matches!(peek(&store, "a"), PeekOutcome::Consumed));
+    assert!(store.values().is_empty());
+    assert!(matches!(peek(&store, "b"), PeekOutcome::NotFound));
+    let unknown = consume(&store, "b", 1_000);
     assert!(matches!(unknown, ConsumeOutcome::NotFound));
+}
+
+// `D-2026-12-30-2` の (3)(b): 期限ちょうどから値を返さず、使用済みにする。
+#[test]
+fn consume_from_the_expiry_returns_no_value_and_marks_the_row() {
+    let store = MemoryPendingStore::default();
+    put(&store, "before");
+    let got = consume(&store, "before", EXPIRES_AT - 1);
+    assert!(matches!(got, ConsumeOutcome::Consumed(_)));
+    for (label, now) in [
+        ("at", EXPIRES_AT),
+        ("after", EXPIRES_AT + 1),
+        ("max", i64::MAX),
+    ] {
+        put(&store, label);
+        let got = consume(&store, label, now);
+        assert!(matches!(got, ConsumeOutcome::Expired), "{label}");
+        // 前の時刻を渡しても、値は戻らない。
+        let again = consume(&store, label, 1_000);
+        assert!(matches!(again, ConsumeOutcome::AlreadyConsumed), "{label}");
+        assert!(
+            matches!(peek(&store, label), PeekOutcome::Consumed),
+            "{label}"
+        );
+    }
 }
 
 // OCL-49: 期限までは値も印も残り、期限ちょうどから消える。
 #[test]
 fn rows_and_marks_live_until_the_expiry() {
     let store = MemoryPendingStore::default();
-    let row = pending();
-    let expires_at = row.expires_at_unix_secs();
-    assert_eq!(expires_at, 1_600);
-    ready(store.put(key("a"), row)).unwrap();
-    ready(store.put(key("b"), pending())).unwrap();
-    ready(store.consume_once(&key("b"))).unwrap();
-    let peek = |label| ready(store.peek(&key(label))).unwrap();
-    store.purge_expired(expires_at - 1);
-    assert!(matches!(peek("a"), PeekOutcome::Pending(_)));
-    assert!(matches!(peek("b"), PeekOutcome::Consumed));
-    store.purge_expired(expires_at);
-    assert!(matches!(peek("a"), PeekOutcome::NotFound));
-    assert!(matches!(peek("b"), PeekOutcome::NotFound));
+    put(&store, "a");
+    put(&store, "b");
+    consume(&store, "b", 1_000);
+    let purge = |now| ready(store.purge_expired(now)).unwrap();
+    assert_eq!(purge(EXPIRES_AT - 1), 0);
+    assert!(matches!(peek(&store, "a"), PeekOutcome::Pending(_)));
+    assert!(matches!(peek(&store, "b"), PeekOutcome::Consumed));
+    assert_eq!(put(&store, "b"), PutOutcome::AlreadyExists);
+    assert_eq!(purge(EXPIRES_AT), 2);
+    assert!(matches!(peek(&store, "a"), PeekOutcome::NotFound));
+    assert!(matches!(peek(&store, "b"), PeekOutcome::NotFound));
     assert!(store.rows.lock().unwrap().is_empty());
 }
 
@@ -218,26 +351,26 @@ fn a_poisoned_lock_is_a_failure() {
     })
     .join();
     assert!(joined.is_err());
-    assert!(ready(store.put(key("a"), pending())).is_err());
+    assert!(ready(store.put(key("a"), value("a"), EXPIRES_AT)).is_err());
     assert!(ready(store.peek(&key("a"))).is_err());
-    assert!(ready(store.consume_once(&key("a"))).is_err());
+    assert!(ready(store.consume_once(&key("a"), 1_000)).is_err());
+    assert!(ready(store.purge_expired(1_000)).is_err());
 }
 
 #[test]
 fn debug_output_of_the_store_types_shows_no_values() {
-    let row = pending();
     let shown = [
         format!("{:?}", key("a")),
-        format!("{:?}", PeekOutcome::Pending(row.guard.clone())),
-        format!("{:?}", row.guard),
-        format!("{:?}", ConsumeOutcome::Consumed(Box::new(row))),
+        format!("{:?}", value("a")),
+        format!("{:?}", PeekOutcome::Pending(value("a"))),
+        format!("{:?}", ConsumeOutcome::Consumed(value("a"))),
     ];
     assert_eq!(
         shown,
         [
             "PendingKey(<redacted>)",
+            "SealedPending(<redacted>)",
             "PeekOutcome(<redacted>)",
-            "CallbackGuard(<redacted>)",
             "ConsumeOutcome(<redacted>)",
         ]
     );

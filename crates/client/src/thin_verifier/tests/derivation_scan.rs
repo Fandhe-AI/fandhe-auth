@@ -332,7 +332,7 @@ fn ocl54_d6_authorization_start_does_not_touch_the_allowlist() {
             assert!(hits.is_empty(), "D6 {} lines={hits:?}", rel.display());
         }
     }
-    assert_eq!(seen, 7, "D6 target files");
+    assert_eq!(seen, 8, "D6 target files");
 }
 
 #[test]
@@ -504,7 +504,9 @@ pub(super) fn without_spaces(lines: &[(usize, String)]) -> String {
         .collect()
 }
 
-/// D9（`TASK-320`）: `RequestState`・`Nonce` の `expose` の呼び出しは、認可要求の URL の引数の 2 箇所だけ。
+/// D9（`TASK-320`）: `RequestState`・`Nonce` の `expose` の呼び出しは、認可要求の URL の引数の 2 箇所と、
+/// 保存の値を暗号の口に渡す平文を作る 2 箇所（`pending_store/sealed.rs`。`D-2026-12-30-8` の (3)(a)）だけ。
+/// 平文を作る 2 箇所は URL の例外とは別の範囲で、同じ記録の 2026-12-30 の追記にある。
 /// 比較用の `digest_eq` が内側の値を取り出す箇所は、D9 の対象外。
 /// Cookie の名前を導く `state_tag` と保存の鍵を導く `state_store_key` の取り出しも対象外で、`make secret-expose` が受け持つ。
 /// 例外の範囲は `docs/records/authz-request-url-state-nonce-exception.md`。増やすなら範囲の見直しが要る。
@@ -534,13 +536,27 @@ fn ocl47_d9_state_and_nonce_are_exposed_only_for_the_url_parameters() {
         .map(|(rel, lines)| (rel.display().to_string(), d9_uses(lines)))
         .filter(|(_, n)| *n > 0)
         .collect();
-    assert_eq!(found, [("authorization_start.rs".to_owned(), 2)], "D9");
+    let expected = [
+        ("authorization_start/pending_store/sealed.rs".to_owned(), 2),
+        ("authorization_start.rs".to_owned(), 2),
+    ];
+    assert_eq!(found, expected, "D9");
     let arguments: Vec<[usize; 2]> = all
         .iter()
         .filter(|(rel, _)| rel == Path::new("authorization_start.rs"))
         .map(|(_, lines)| d9_arguments(lines))
         .collect();
     assert_eq!(arguments, [[1, 1]], "D9 arguments");
+    let plaintext: Vec<usize> = all
+        .iter()
+        .filter(|(rel, _)| rel == Path::new("authorization_start/pending_store/sealed.rs"))
+        .map(|(_, lines)| {
+            without_spaces(lines)
+                .matches("encode(&[FORMAT_VERSION,state.expose(),nonce.expose(),")
+                .count()
+        })
+        .collect();
+    assert_eq!(plaintext, [1], "D9 sealed plaintext");
 }
 
 #[test]
@@ -589,7 +605,7 @@ fn secr11_d10_authorization_start_writes_no_log() {
             assert!(hits.is_empty(), "D10 {} lines={hits:?}", rel.display());
         }
     }
-    assert_eq!(seen, 7, "D10 target files");
+    assert_eq!(seen, 8, "D10 target files");
 }
 
 #[test]
