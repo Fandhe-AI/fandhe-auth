@@ -1430,6 +1430,16 @@ ${cc_bl_inc}"
 cc_ev bl_j1 "CARGO_PROFILE_DEV_DEBUG outside build-test is cannot-inspect" 2 "not in the accepted list" "${cc_bl_dev}"
 cc_ev bl_j2 "CARGO_PROFILE_TEST_DEBUG outside build-test is cannot-inspect" 2 "not in the accepted list" "${cc_bl_test}"
 cc_ev bl_j3 "CARGO_INCREMENTAL outside build-test is cannot-inspect" 2 "not in the accepted list" "${cc_bl_inc}"
+# 名前が build-test で始まる別のジョブ（ジョブ名の前方一致に弱めた検査を落とす）。
+CC_JOBS="${cc_jobs_default}
+  build-test-2:
+    runs-on: ubuntu-latest
+    steps:
+      - name: e
+        env:
+${cc_bl_inc}
+        run: echo e" cc_make bl_j4 "${cc_ids_ok} build-test-2"
+cc_expect "CARGO_INCREMENTAL in a job whose name starts with build-test is cannot-inspect" 2 bl_j4 "not in the accepted list"
 # 似た別の名前。
 cc_bl bl_n1 "the release profile debug env is cannot-inspect" 2 "not in the accepted list" '          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only'
 cc_bl bl_n2 "a longer env name than the accepted one is cannot-inspect" 2 "not in the accepted list" '          CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: "0"'
