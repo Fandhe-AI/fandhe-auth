@@ -1,6 +1,6 @@
 //! `client` の保存の口の契約ケースを流す入口と報告（TASK-325。OCL-56・AUDB-20・LIB-11。名前は仮称）。
 //!
-//! ログアウトの保存の口（`SessionLogoutStore`）は、別の入口 [`session_logout_store`] の 13 件で流す。
+//! ログアウトの保存の口（`SessionLogoutStore`）は、別の入口 [`session_logout_store`] の 15 件で流す。
 //! この口を実装する組込み先は、29 件に加えて流す義務がある。別の入口なので、流し忘れても
 //! 機械では気付けない（下の「ログアウトの入口」）。
 //!
@@ -40,7 +40,7 @@
 //!
 //! # ログアウトの入口
 //!
-//! 13 件は、返る refresh が失効の直前の値であること（印の付いた更新の途中・別の口の保存の後・再ログインの
+//! 15 件は、返る refresh が失効の直前の値であること（印の付いた更新の途中・別の口の保存の後・再ログインの
 //! 後を含む）、世代の加算と印の消去（排他の保持中を含む）、ログアウトの後の再ログインと時間の経過、
 //! 呼び直し、記録の無い key、key ごと、排他を持つ口を待たないこと、開始・保存・解放・再ログイン・
 //! ログアウトとの重なり（失効は 1 手）、別の key の操作との重なりを見る。重なりの合否と限界は上の
@@ -48,7 +48,7 @@
 //!
 //! ログアウトで失効させた記録は、refresh を記録の元の期限まで残す（`D-2026-12-30-3` の (3)(a)）。読み戻しに
 //! 残ること、もう一度のログアウト（別の口と元の口。成功の後と `Err` の後）が同じ値を返すこと、時間を
-//! 進めた後のログアウトが返さず、その後の記録に残らないこと、再ログインの後に前のセッションの値が返らず
+//! 進めた後も失効のままであること、記録の元の期限を過ぎた後のログアウトが返さず、その後の記録に残らないこと、再ログインの後に前のセッションの値が返らず
 //! 残らないことを見る（消すのは利用者の決定 `D-2026-12-30-7` の (3)(i)。期限の後に誰も呼んでいない時点で残っていることは
 //! 不合格にしない。定期の片付けは見ない）。成功の後にも求めるのは、返事だけが失われた呼び出しを保存先が
 //! 成功と区別できないことによる Claude の読み。ログアウト以外の経路（環境の失効）で失効させた記録には
@@ -64,8 +64,11 @@
 //!
 //! # ログアウトの宣言
 //!
-//! `declared` で宣言できる組は今は無い（渡せば誤り）。時間を進められない環境は「確かめられない」になり、この
-//! 入口では合格できない。宣言を認めることは `D-2026-12-30-2` の (3)(h) で決まったが未実装（#8262）。排他（`SessionLock`）の解放を
+//! `declared` で宣言できる組は（`logout holds over time`, `TimeNotPassed`）の 1 つだけ
+//! （`D-2026-12-30-2` の (3)(h)。#8262。ケースの名前は仮称）。時間がたっても、ログアウトした記録が有効に
+//! 戻らないことだけを見るケースで、宣言すれば失敗にしない。宣言した件は合格に数えず、名前と数は報告に出る。
+//! 宣言した組込み先では、失効が時間で解ける不具合を見つけられない。期限の後を見る `logout after expiry` は
+//! 宣言できない（時間を進められない環境は `pass_expiry` で期限だけを過ぎさせる）。排他（`SessionLock`）の解放を
 //! 待つログアウトは不合格にする（`D-2026-12-30-2` の (3)(g)）。重ならなかった組の数には、止められなかった組と、最初の
 //! 読み戻しの間に操作が終わった組を数える。
 //!
@@ -94,6 +97,12 @@ const DECLARABLE: [(&str, UnconfirmedReason); 6] = [
     ("held mark over time", UnconfirmedReason::TimeNotPassed),
 ];
 
+/// ログアウトの入口で宣言できる組（`D-2026-12-30-2` の (3)(h)）。
+const LOGOUT_DECLARABLE: [(&str, UnconfirmedReason); 1] = [(
+    "logout holds over time",
+    UnconfirmedReason::TimeNotPassed,
+)];
+
 /// [`session_token_store`] が流さないケース。
 const NOT_RUN: &[&str] = &[
     "interleaved begin",
@@ -106,7 +115,7 @@ const NOT_RUN: &[&str] = &[
 enum Entry {
     /// 29 件と割り込みの 3 件。
     Store,
-    /// ログアウトの 13 件。
+    /// ログアウトの 15 件。
     Logout,
     /// 遅れた確定の 5 件。
     LateCommit,
@@ -121,12 +130,12 @@ impl Entry {
         }
     }
 
-    /// ログアウトの入口で宣言できる組は今は無い（認めることは決まったが未実装。#8262）。遅れた確定の
-    /// 入口は宣言を受けない。
+    /// ログアウトの入口は [`LOGOUT_DECLARABLE`] の 1 組だけ。遅れた確定の入口は宣言を受けない。
     fn declarable(self) -> &'static [(&'static str, UnconfirmedReason)] {
         match self {
             Entry::Store => &DECLARABLE,
-            Entry::Logout | Entry::LateCommit => &[],
+            Entry::Logout => &LOGOUT_DECLARABLE,
+            Entry::LateCommit => &[],
         }
     }
 
@@ -454,7 +463,7 @@ pub fn session_token_store_interleaved<E: SessionTokenStoreEnvironment>(
     session_token_store_interleaved_report(implementation, environment).assert_clean();
 }
 
-/// ログアウトの 13 件の報告を、表示せずに作る。
+/// ログアウトの 15 件の報告を、表示せずに作る。
 pub(crate) fn logout_report<E>(
     implementation: &'static str,
     environment: &E,
@@ -483,7 +492,7 @@ where
     )
 }
 
-/// ログアウトの 13 件を流して報告を返す。引数は [`session_logout_store`] と同じ。
+/// ログアウトの 15 件を流して報告を返す。引数は [`session_logout_store`] と同じ。
 pub fn session_logout_store_report<E>(
     implementation: &'static str,
     environment: &E,
@@ -505,14 +514,13 @@ where
     ))
 }
 
-/// 組込み先のログアウトの保存の口に契約ケース 13 件を流し、問題があれば試験を失敗させる。
+/// 組込み先のログアウトの保存の口に契約ケース 15 件を流し、問題があれば試験を失敗させる。
 ///
 /// **`SessionLogoutStore` を実装する組込み先は、[`session_token_store`] に加えてこの入口を流す義務がある。**
 /// 別の入口なので、流し忘れても機械では気付けない（29 件の合格は、ログアウトの口を何も確かめない）。
 ///
-/// 引数は [`session_token_store`] と同じ。`declared` で宣言できる組は今は無く、何か渡せば「宣言できない」
-/// 誤りになる。時間を進められない環境は今は合格できない（宣言を認めることは `D-2026-12-30-2` の (3)(h) で
-/// 決まったが未実装。#8262）。
+/// 引数は [`session_token_store`] と同じ。`declared` で宣言できるのは（`logout holds over time`,
+/// `TimeNotPassed`）の 1 組だけで、ほかを渡せば「宣言できない」誤りになる。
 /// 合格しても、重ならなかった
 /// 組と遅れた確定は確かめていない（この module の説明の「ログアウトの入口」）。
 /// 合格は確定の根拠にしない（ACPT-7）。

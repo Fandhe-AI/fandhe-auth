@@ -3,7 +3,7 @@
 //! - 本体の公開 API と std だけで書く。`client` は試験だけの依存なので、実装は `src/` に置かない。
 //! - 保存先の役は 1 本のスレッドで、依頼 1 件が 1 つの原子的な操作に当たる。口は自分の接続だけを持つ。
 //! - 割り込みの総当たり 3 件は poll の回数で進む模擬専用なので、流さない。
-//! - `SessionLogoutStore` も実装するので、ログアウトの 13 件も流す（別の入口。#8248）。
+//! - `SessionLogoutStore` も実装するので、ログアウトの 15 件も流す（別の入口。#8248）。
 //! - 接続に失敗と遅れを仕掛けて、遅れた確定の 5 件も流す（任意の入口。#8240）。
 //! - 模擬の合格は確定の根拠にしない（ACPT-7）。手順は `docs/records/t325-store-usage.md`。
 
@@ -486,6 +486,18 @@ impl SessionTokenStoreEnvironment for Environment {
 }
 
 impl SessionLogoutStoreEnvironment for Environment {
+    async fn pass_expiry(&self, store: &Port, key: &u64) -> Result<(), EnvironmentFailed> {
+        // 失効した記録の元の期限が過ぎた扱いにする。`pass_time` と同じく、過ぎた後は refresh を持たない。
+        store
+            .with(*key, |row| {
+                if !row.present {
+                    row.refresh = None;
+                }
+            })
+            .await
+            .map_err(failed)
+    }
+
     async fn mark_remains(&self, store: &Port, key: &u64) -> Result<bool, EnvironmentFailed> {
         store
             .with(*key, |row| row.mark.is_some())
@@ -544,7 +556,7 @@ fn report(name: &'static str, flaw: Flaw) -> SessionTokenStoreReport {
     session_token_store_report(name, &environment(flaw), advance, LIMIT, &[])
 }
 
-/// ログアウトの 13 件を流す。
+/// ログアウトの 15 件を流す。
 fn logout_report(name: &'static str, flaw: Flaw) -> SessionTokenStoreReport {
     session_logout_store_report(name, &environment(flaw), advance, LIMIT, &[])
 }
@@ -625,7 +637,7 @@ fn an_operation_split_into_two_requests_is_rejected_only_by_the_overlap_cases() 
 fn a_third_party_store_passes_the_logout_cases() {
     let report = logout_report("third-party", Flaw::None);
     report.assert_clean();
-    assert_eq!((report.executed(), report.unconfirmed()), (13, 0));
+    assert_eq!((report.executed(), report.unconfirmed()), (15, 0));
     let text = report.to_string();
     let never: Vec<_> = text
         .lines()

@@ -83,6 +83,19 @@ struct ContractMockEnv<M> {
     time: TimePassage,
     /// 失効済みの記録の失効だけが、記録を変えずに失敗する。
     fails_repeated_revocation: bool,
+    /// ログアウトの環境の `pass_expiry` の振る舞い。
+    expiry: Expiry,
+}
+
+/// 期限だけを過ぎさせる環境の口の模擬。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Expiry {
+    /// 時間を進められれば進め、進められなければ記録の期限を書き換える。
+    Works,
+    /// 何もせずに `Ok`。
+    DoesNothing,
+    /// `EnvironmentFailed`。
+    Fails,
 }
 
 impl<M: Probe> ContractMockEnv<M> {
@@ -91,6 +104,7 @@ impl<M: Probe> ContractMockEnv<M> {
             make: Box::new(make),
             time: TimePassage::Passed,
             fails_repeated_revocation: false,
+            expiry: Expiry::Works,
         }
     }
 }
