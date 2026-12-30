@@ -98,10 +98,8 @@ const DECLARABLE: [(&str, UnconfirmedReason); 6] = [
 ];
 
 /// ログアウトの入口で宣言できる組（`D-2026-12-30-2` の (3)(h)）。
-const LOGOUT_DECLARABLE: [(&str, UnconfirmedReason); 1] = [(
-    "logout holds over time",
-    UnconfirmedReason::TimeNotPassed,
-)];
+const LOGOUT_DECLARABLE: [(&str, UnconfirmedReason); 1] =
+    [("logout holds over time", UnconfirmedReason::TimeNotPassed)];
 
 /// [`session_token_store`] が流さないケース。
 const NOT_RUN: &[&str] = &[
