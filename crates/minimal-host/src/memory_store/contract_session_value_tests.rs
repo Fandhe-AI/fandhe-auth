@@ -19,6 +19,7 @@ use fandhe_auth_db_tests::contract::session::{self, SessionStateSnapshot};
 use fandhe_auth_db_tests::contract::token::exchange_lineage::{
     client_binding_exchange_cases, code_lineage_cases,
 };
+use fandhe_auth_db_tests::contract::token::session_idle::session_idle_exchange_cases;
 use fandhe_auth_db_tests::contract::token::session_renewal::session_renewal_token_cases;
 use fandhe_auth_db_tests::contract::token::session_revoked_tokens::session_revoked_token_cases;
 use fandhe_auth_db_tests::contract::token::session_scope::session_scope_cases;
@@ -554,6 +555,11 @@ fn rotation_without_live_match_still_fails_at_the_injected_point() {
 #[test]
 fn oprv_53_exchange_client_binding() {
     run_table(client_binding_exchange_cases());
+}
+
+#[test]
+fn sess_19_exchange_idle() {
+    run_table(session_idle_exchange_cases());
 }
 
 /// 試験の系列の発行先。

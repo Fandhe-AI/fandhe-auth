@@ -269,10 +269,11 @@ impl SessionStore for MemoryStore {
                 .get_mut(&key)
                 .filter(|r| r.valid(now_ms) && r.within_idle_timeout(now_ms))
                 .ok_or_else(|| rejected(Rejection::Expired))?;
+            // 間隔との和を表せなければ成功にしない（参照実装と同じ拒否で、何も書かない）。
             let due = row
                 .last_active_at_ms
                 .checked_add(interval.as_millis())
-                .ok_or(StoreError::Unknown)?;
+                .ok_or_else(|| rejected(Rejection::Expired))?;
             if now_ms < due {
                 return Ok(SessionTouchOutcome::Thinned);
             }

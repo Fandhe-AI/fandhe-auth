@@ -1,9 +1,10 @@
-//! 回転と無操作の期限のケース（`session_idle_rotation_cases`）の検知力を、試験専用の偽の実装で確かめる（TASK-224 4/8）。
-//! 壊した形が、この表を足す前の回転の表には全て合格し、足した表では狙いのケースだけで落ちることを固定する。
+//! 回転と無操作の期限のケース（`session_idle_rotation_cases`・`session_idle_exchange_cases`）の検知力を、試験専用の偽の実装で確かめる（TASK-224 4/8）。
+//! 壊した形が、流している回転の 5 つの表には全て合格し、足した 2 つの表では固定したケースだけで落ちることを見る。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は組込み先の合格にも行の確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, AuthCodeClientId, AuthenticatedSession, ChangeKind, NewRefresh,
+    AgentRegistrationId, AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeStore,
+    AuthCodeValue, AuthenticatedSession, ChangeKind, IssuedTokenSet, NewAuthCode, NewRefresh,
     PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded, RefreshJti,
     RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, Rejection,
     SessionAuthentication, SessionHandle, SessionId, SessionOriginRevocation,
@@ -11,7 +12,9 @@ use fandhe_auth_core::db_contract::{
     SessionScopeAssignment, SessionStore, SessionTouchInterval, SessionTouchOutcome,
     SessionValueHash, StoreError, TokenStore,
 };
-use fandhe_auth_db_tests::contract::session::{SessionExpirySeed, SessionValueHashSource};
+use fandhe_auth_db_tests::contract::session::{
+    SessionExpirySeed, SessionRecoveryScopeSeed, SessionValueHashSource,
+};
 use fandhe_auth_db_tests::contract::token::agent_reuse::AgentLineageSeed;
 use fandhe_auth_db_tests::contract::token::session_validity::SessionOwnedRefreshSeed;
 use fandhe_auth_db_tests::contract::token::{
@@ -83,6 +86,27 @@ enum Mode {
     TouchesOnAbsoluteExpiry,
     TouchesEveryOnUnknown,
     TouchesOnCollision,
+    /// 交換で始めた系列だけ、期限を見ない。
+    ExchangedNoIdle,
+    /// 交換で始めた系列だけ、時刻を進めない。
+    ExchangedNeverTouches,
+    /// 延長を無視し、作成か最後の回転の時刻だけで期限を判定する。
+    JudgesByLastRotation,
+    /// 期限の和を飽和加算で取る。
+    SaturatingDeadline,
+    /// 延長の間引きの間隔との和だけを飽和加算で取り、表せない行を間引きとして成功にする。
+    SaturatingTouchInterval,
+    /// 回転がセッションの失効を見ない。
+    RotateIgnoresRevocation,
+    ReuseTouchesPrincipalSessions,
+    ReuseRevokesSiblingLineages,
+    InterruptedTouchesPrincipalSessions,
+    AgentRejectTouchesPrincipalSessions,
+    AgentReuseTouchesPrincipalSessions,
+    /// 拒否で期限の長さを縮める。
+    RejectShortensIdle,
+    TouchesOnRecoveryScope,
+    RevokedRejectTouchesPrincipalSessions,
     /// 正しい実装だが、同時の試行の行では 2 回まで `Retryable` を返す。
     Contended,
 }
@@ -102,6 +126,8 @@ struct Session {
     auth_time: Option<i64>,
     expires: i64,
     active: i64,
+    /// 作成か最後の回転の時刻。
+    rotated: i64,
     idle: i64,
     scope: Option<SessionScope>,
     handle: Option<SessionHandle>,
@@ -123,6 +149,13 @@ struct Row {
     client: Vec<u8>,
     exp: i64,
     consumed: bool,
+    exchanged: bool,
+}
+
+struct Code {
+    session: u64,
+    grant: AuthCodeGrant,
+    consumed: bool,
 }
 
 #[derive(Default)]
@@ -134,6 +167,7 @@ struct State {
     lineages: u64,
     agents: HashMap<Vec<u8>, Vec<u8>>,
     contention: HashMap<(u8, u64), u32>,
+    codes: HashMap<u64, Code>,
 }
 
 impl State {
@@ -146,6 +180,7 @@ impl State {
             client: client.as_bytes().to_vec(),
             exp: first.expires_at_ms(),
             consumed: false,
+            exchanged: false,
         };
         self.rows.insert(digest(first.secret().expose()), row);
     }
@@ -159,6 +194,7 @@ impl State {
             auth_time: Some(created),
             expires,
             active: created,
+            rotated: created,
             idle: expires.saturating_sub(created).clamp(1, IDLE_LIMIT_MS),
             scope: Some(SessionScope::Standard),
             handle: None,
@@ -246,7 +282,7 @@ impl State {
             }
             Mode::ExtendsIssuedRefresh => {
                 if let Some(r) = self.rows.get_mut(&next_key) {
-                    r.exp += 1;
+                    r.exp = r.exp.saturating_add(1);
                 }
             }
             _ => {}
@@ -285,10 +321,21 @@ fn uniform() -> StoreError {
     StoreError::Rejected(Rejection::Expired)
 }
 
+/// `now` が `from` から行の長さの内か。和を表せなければ内にしない。
+fn within(from: i64, s: &Session, now: i64) -> bool {
+    from.checked_add(s.idle).is_some_and(|end| now < end)
+}
+
 fn idle_ok(mode: Mode, s: &Session, now: i64) -> bool {
     match mode {
-        Mode::AcceptsDeadline => now <= s.active + s.idle,
-        _ => now < s.active + s.idle,
+        Mode::AcceptsDeadline => s.active.checked_add(s.idle).is_some_and(|end| now <= end),
+        Mode::SaturatingDeadline => now < s.active.saturating_add(s.idle),
+        Mode::FixedThirtyMinutes if s.inserted => s
+            .active
+            .checked_add(30 * 60_000)
+            .is_some_and(|end| now < end),
+        Mode::JudgesByLastRotation if s.inserted => within(s.rotated, s, now),
+        _ => within(s.active, s, now),
     }
 }
 
@@ -325,6 +372,11 @@ impl Fake {
         };
         let (lineage, owner, consumed, exp) =
             (row.lineage, row.owner.clone(), row.consumed, row.exp);
+        let exchanged = row.exchanged;
+        let agent = match &owner {
+            Owner::Agent(p) => Some(p.clone()),
+            Owner::Session(_) => None,
+        };
         let other_client = row.client != change.client().as_bytes();
         let session = match owner {
             Owner::Session(k) => st.session_index(k),
@@ -335,18 +387,15 @@ impl Fake {
             if mode == Mode::TouchesOnOtherClient {
                 st.touch(inserted, now);
             }
+            if let (Mode::AgentRejectTouchesPrincipalSessions, Some(p)) = (mode, &agent) {
+                st.touch_principal(p, now);
+            }
             return Err(uniform());
         }
         if mode == Mode::Contended && st.contended(0, key, session) {
             return Err(StoreError::Retryable);
         }
-        let idle_fresh = session.is_some_and(|i| {
-            let s = &st.sessions[i];
-            match mode {
-                Mode::FixedThirtyMinutes if s.inserted => now < s.active + 30 * 60_000,
-                _ => idle_ok(mode, s, now),
-            }
-        });
+        let idle_fresh = session.is_some_and(|i| idle_ok(mode, &st.sessions[i], now));
         if mode == Mode::IdleBeforeReuse && session.is_some() && !idle_fresh {
             return Err(uniform());
         }
@@ -358,15 +407,35 @@ impl Fake {
             if mode == Mode::TouchesOnReuse {
                 st.touch(session, now);
             }
+            if let (Mode::AgentReuseTouchesPrincipalSessions, Some(p)) = (mode, &agent) {
+                st.touch_principal(p, now);
+            }
+            if let Some(i) = inserted {
+                let (key, principal) = (st.sessions[i].key, st.sessions[i].principal.clone());
+                if mode == Mode::ReuseTouchesPrincipalSessions {
+                    for s in &mut st.sessions {
+                        if s.key != key && s.principal == principal {
+                            s.active = s.active.max(now);
+                        }
+                    }
+                }
+                if mode == Mode::ReuseRevokesSiblingLineages {
+                    let owned = st.rows.values().filter(|r| r.owner == Owner::Session(key));
+                    let found: Vec<u64> = owned.map(|r| r.lineage).collect();
+                    st.revoked.extend(found);
+                }
+            }
             return Ok(RefreshRotationOutcome::ReuseDetected);
         }
         let owner_ok = match (&owner, session) {
             (Owner::Session(_), Some(i)) => {
                 let s = &st.sessions[i];
-                !s.revoked
+                (!s.revoked || (mode == Mode::RotateIgnoresRevocation && s.inserted))
                     && s.scope == Some(SessionScope::Standard)
                     && now < s.expires
-                    && (mode == Mode::NoIdleCondition || idle_fresh)
+                    && (mode == Mode::NoIdleCondition
+                        || (mode == Mode::ExchangedNoIdle && exchanged)
+                        || idle_fresh)
             }
             // 登録の系列に、試験の時刻の起点から 30 分の期限を当てる壊し方。
             (Owner::Agent(_), _) => mode != Mode::IdleOnAgent || now < 1_000_000 + 30 * 60_000,
@@ -391,6 +460,23 @@ impl Fake {
             if narrow || mode == Mode::TouchesOnReject {
                 st.touch(session, now);
             }
+            if let (Mode::AgentRejectTouchesPrincipalSessions, Some(p)) = (mode, &agent) {
+                st.touch_principal(p, now);
+            }
+            if let Some(i) = inserted {
+                let s = &st.sessions[i];
+                let (revoked_session, principal) = (s.revoked, s.principal.clone());
+                let recovery = s.scope == Some(SessionScope::RecoveryPasskeyRegistration);
+                if mode == Mode::RejectShortensIdle {
+                    st.sessions[i].idle -= 60_000;
+                }
+                if mode == Mode::TouchesOnRecoveryScope && recovery {
+                    st.touch(Some(i), now);
+                }
+                if mode == Mode::RevokedRejectTouchesPrincipalSessions && revoked_session {
+                    st.touch_principal(&principal, now);
+                }
+            }
             return Err(uniform());
         }
         let next_jti = next.jti().as_bytes();
@@ -401,6 +487,14 @@ impl Fake {
             return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
         }
         if stop {
+            if let (Mode::InterruptedTouchesPrincipalSessions, Some(i)) = (mode, inserted) {
+                let (key, principal) = (st.sessions[i].key, st.sessions[i].principal.clone());
+                for s in &mut st.sessions {
+                    if s.key != key && s.principal == principal {
+                        s.active = s.active.max(now);
+                    }
+                }
+            }
             return Err(StoreError::Unknown);
         }
         let row = st.rows.get_mut(&key).ok_or(StoreError::Unknown)?;
@@ -412,6 +506,7 @@ impl Fake {
             client: row.client.clone(),
             exp: next.expires_at_ms(),
             consumed: false,
+            exchanged,
         };
         st.rows.insert(next_key, issued);
         if let (Mode::AgentTouchesPrincipalSessions, Owner::Agent(p)) = (mode, &owner) {
@@ -420,8 +515,10 @@ impl Fake {
         let Some(i) = session else {
             return Ok(RefreshRotationOutcome::Rotated);
         };
+        st.sessions[i].rotated = now;
         match mode {
             Mode::NeverTouches => {}
+            Mode::ExchangedNeverTouches if exchanged => {}
             Mode::Rewinds => st.sessions[i].active = now,
             Mode::Thins if now < st.sessions[i].active + 60_000 => {}
             Mode::TouchesEverySession => {
@@ -598,6 +695,70 @@ impl SessionValueHashSource for Fake {
     }
 }
 
+impl SessionRecoveryScopeSeed for Fake {
+    fn seed_recovery_scope(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let key = digest(session.expose());
+        let mut st = self.state.lock().expect("lock");
+        let row = st
+            .sessions
+            .iter_mut()
+            .find(|s| s.key == key && !s.revoked && s.scope.is_none());
+        ready(match row {
+            Some(s) => {
+                s.scope = Some(SessionScope::RecoveryPasskeyRegistration);
+                Ok(())
+            }
+            None => Err(StoreError::Unknown),
+        })
+    }
+}
+
+/// 交換は、期限の内の正しい提示だけを受ける最小の形。
+impl AuthCodeStore for Fake {
+    fn issue_auth_code(
+        &self,
+        code: &NewAuthCode,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let stored = Code {
+            session: digest(code.session().expose()),
+            grant: code.grant().clone(),
+            consumed: false,
+        };
+        let key = digest(code.value().secret().expose());
+        self.state.lock().expect("lock").codes.insert(key, stored);
+        ready(Ok(()))
+    }
+
+    fn exchange_auth_code(
+        &self,
+        code: &AuthCodeValue,
+        _: &AuthCodeBinding,
+        _: i64,
+        issued: Recorded<&IssuedTokenSet>,
+    ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
+        let (set, _) = issued.into_parts();
+        let key = digest(code.secret().expose());
+        let mut guard = self.state.lock().expect("lock");
+        let st = &mut *guard;
+        let found = st.codes.get_mut(&key).filter(|c| !c.consumed);
+        let out = match found {
+            Some(c) => {
+                c.consumed = true;
+                let (session, grant) = (c.session, c.grant.clone());
+                st.add(Owner::Session(session), set.refresh(), grant.client());
+                let row = st.rows.get_mut(&digest(set.refresh().secret().expose()));
+                row.expect("row").exchanged = true;
+                Ok(grant)
+            }
+            None => Err(uniform()),
+        };
+        ready(out)
+    }
+}
+
 impl SessionStore for Fake {
     fn insert_session(
         &self,
@@ -613,6 +774,7 @@ impl SessionStore for Fake {
             auth_time: r.auth_time_ms(),
             expires: r.expires_at_ms(),
             active: r.last_active_at_ms(),
+            rotated: r.created_at_ms(),
             idle: r.idle_timeout_ms(),
             scope: None,
             handle: r.handle().cloned(),
@@ -635,7 +797,7 @@ impl SessionStore for Fake {
             .sessions
             .iter()
             .find(|s| {
-                s.key == key && !s.revoked && now_ms < s.expires && now_ms < s.active + s.idle
+                s.key == key && !s.revoked && now_ms < s.expires && within(s.active, s, now_ms)
             })
             .and_then(|s| {
                 Some(AuthenticatedSession::new(
@@ -660,10 +822,18 @@ impl SessionStore for Fake {
             return ready(Err(StoreError::Retryable));
         }
         let out = match st.sessions.iter_mut().find(|s| {
-            s.key == key && !s.revoked && now_ms < s.expires && now_ms < s.active + s.idle
+            s.key == key && !s.revoked && now_ms < s.expires && within(s.active, s, now_ms)
         }) {
             None => Err(uniform()),
-            Some(s) if now_ms < s.active + interval.as_millis() => Ok(SessionTouchOutcome::Thinned),
+            Some(s)
+                if self.mode != Mode::SaturatingTouchInterval
+                    && s.active.checked_add(interval.as_millis()).is_none() =>
+            {
+                Err(uniform())
+            }
+            Some(s) if now_ms < s.active.saturating_add(interval.as_millis()) => {
+                Ok(SessionTouchOutcome::Thinned)
+            }
             Some(s) => {
                 s.active = now_ms;
                 Ok(SessionTouchOutcome::Recorded)
@@ -768,7 +938,7 @@ impl SessionStore for Fake {
     }
 }
 
-/// この表を足す前の回転の表。壊した形はどれも全て合格する（無操作の期限を見る表が無かった）。
+/// この PR より前からある回転の 5 つの表。壊した形はどれも全て合格する。
 fn earlier_tables(mode: Mode) -> Vec<TableRun> {
     let new = || Fake::new(mode);
     vec![
@@ -792,6 +962,14 @@ fn idle_table(mode: Mode) -> TableRun {
     ))
 }
 
+fn exchange_table(mode: Mode) -> TableRun {
+    block_on(run_cases(
+        "fake",
+        || Fake::new(mode),
+        &token::session_idle::session_idle_exchange_cases(),
+    ))
+}
+
 fn failed(run: &TableRun) -> Vec<(&str, &str)> {
     run.outcomes()
         .iter()
@@ -811,9 +989,30 @@ const CONCURRENT: &str = "SESS-19/rotate-concurrent-activity";
 const AGENT: &str = "SESS-19/agent-lineage-has-no-idle";
 const CHANGES: &str = "SESS-18/rotate-changes-only-activity";
 const REJECTS: &str = "SESS-19/rotate-rejections-keep-rows";
+const UNREPRESENTABLE: &str = "SESS-19/rotate-unrepresentable-deadline";
+const EXCHANGED: &str = "SESS-19/rotate-exchanged-lineage-idle";
 /// 行の欄を回転で崩すと、行の全欄を比べるケースがそろって落ちる。
 const ANY_ROW: &[&str] = &[
-    BOUNDARY, EVERY_TIME, ABSOLUTE, REWIND, CHANGES, FAILURE, REUSE, CONCURRENT,
+    BOUNDARY, EVERY_TIME, EXTENDS, ABSOLUTE, REWIND, CHANGES, FAILURE, CONCURRENT,
+];
+
+/// 交換で始まる系列の表でも落ちる壊し方。
+const EXCHANGE_FAILS: &[Mode] = &[
+    Mode::NoIdleCondition,
+    Mode::AcceptsDeadline,
+    Mode::TouchesOnReject,
+    Mode::NeverTouches,
+    Mode::ExtendsAbsolute,
+    Mode::RenewsAuthTime,
+    Mode::ChangesPrincipal,
+    Mode::ShortensIdle,
+    Mode::LengthensIdle,
+    Mode::ShortensAbsolute,
+    Mode::MovesCreation,
+    Mode::DropsHandle,
+    Mode::ExchangedNoIdle,
+    Mode::ExchangedNeverTouches,
+    Mode::RejectShortensIdle,
 ];
 
 #[test]
@@ -825,17 +1024,20 @@ fn correct_stores_pass_the_earlier_and_idle_tables() {
             assert_eq!(failed(&r), Vec::<(&str, &str)>::new(), "{mode:?}");
         }
         let r = idle_table(mode);
-        assert_eq!(r.executed(), 12);
+        assert_eq!(r.executed(), 13);
+        assert_eq!(failed(&r), Vec::<(&str, &str)>::new(), "{mode:?}");
+        let r = exchange_table(mode);
+        assert_eq!(r.executed(), 1);
         assert_eq!(failed(&r), Vec::<(&str, &str)>::new(), "{mode:?}");
     }
 }
 
 #[test]
 fn broken_stores_pass_the_earlier_tables_and_fail_exactly_the_targeted_cases() {
-    let table: [(Mode, &[&str]); 36] = [
+    let table: [(Mode, &[&str]); 50] = [
         (
             Mode::NoIdleCondition,
-            &[BOUNDARY, STAYS_DEAD, REJECTS, REUSE],
+            &[BOUNDARY, STAYS_DEAD, REJECTS, UNREPRESENTABLE, REUSE],
         ),
         (
             Mode::AcceptsDeadline,
@@ -843,33 +1045,44 @@ fn broken_stores_pass_the_earlier_tables_and_fail_exactly_the_targeted_cases() {
         ),
         (
             Mode::TouchesOnReject,
-            &[BOUNDARY, STAYS_DEAD, REJECTS, REUSE],
+            &[BOUNDARY, STAYS_DEAD, ABSOLUTE, REJECTS, REUSE],
         ),
         (
             Mode::NeverTouches,
             &[
-                BOUNDARY, EVERY_TIME, EXTENDS, ABSOLUTE, CHANGES, FAILURE, REUSE, CONCURRENT,
+                BOUNDARY,
+                EVERY_TIME,
+                EXTENDS,
+                ABSOLUTE,
+                CHANGES,
+                UNREPRESENTABLE,
+                FAILURE,
+                REUSE,
+                CONCURRENT,
             ],
         ),
         (Mode::TouchesSeparately, &[REJECTS, FAILURE]),
         (Mode::Rewinds, &[REWIND, CONCURRENT]),
-        (Mode::TouchesEverySession, &[EVERY_TIME, CHANGES]),
+        (Mode::TouchesEverySession, &[EVERY_TIME, CHANGES, REUSE]),
         (Mode::IdleBeforeReuse, &[REUSE]),
         (Mode::Thins, &[EVERY_TIME]),
         (Mode::TouchesOnReuse, &[REUSE]),
         (Mode::IdleOnAgent, &[AGENT]),
         (Mode::ExtendsAbsolute, ANY_ROW),
-        (Mode::TouchesPrincipalSessions, &[CHANGES]),
+        (Mode::TouchesPrincipalSessions, &[CHANGES, REUSE]),
         (Mode::AgentTouchesPrincipalSessions, &[AGENT]),
         (Mode::RenewsAuthTime, ANY_ROW),
         (Mode::ChangesPrincipal, ANY_ROW),
-        (Mode::ShortensIdle, &[BOUNDARY, EXTENDS, CHANGES]),
+        (Mode::ShortensIdle, &[BOUNDARY, EXTENDS, CHANGES, REUSE]),
         (Mode::LengthensIdle, &[BOUNDARY, EXTENDS, CHANGES, REUSE]),
         (Mode::ShortensAbsolute, ANY_ROW),
-        (Mode::DropsScope, &[EVERY_TIME, EXTENDS, ABSOLUTE, CHANGES]),
+        (
+            Mode::DropsScope,
+            &[EVERY_TIME, EXTENDS, ABSOLUTE, CHANGES, UNREPRESENTABLE],
+        ),
         (Mode::MovesCreation, ANY_ROW),
         (Mode::DropsHandle, ANY_ROW),
-        (Mode::RevokesSiblingSessions, &[CHANGES]),
+        (Mode::RevokesSiblingSessions, &[CHANGES, REUSE]),
         (Mode::RevokesSiblingLineages, &[CHANGES]),
         (Mode::ExtendsSiblingRefresh, &[CHANGES]),
         (Mode::ShortensSiblingRefresh, &[CHANGES]),
@@ -880,9 +1093,23 @@ fn broken_stores_pass_the_earlier_tables_and_fail_exactly_the_targeted_cases() {
         (Mode::TouchesOnExpiredRefresh, &[REJECTS]),
         (Mode::TouchesOnRevokedLineage, &[REJECTS]),
         (Mode::TouchesOnUnsavedScope, &[REJECTS]),
-        (Mode::TouchesOnAbsoluteExpiry, &[REJECTS]),
+        (Mode::TouchesOnAbsoluteExpiry, &[ABSOLUTE, REJECTS]),
         (Mode::TouchesEveryOnUnknown, &[REJECTS]),
         (Mode::TouchesOnCollision, &[REJECTS, FAILURE]),
+        (Mode::ExchangedNoIdle, &[]),
+        (Mode::ExchangedNeverTouches, &[]),
+        (Mode::JudgesByLastRotation, &[EXTENDS]),
+        (Mode::SaturatingDeadline, &[UNREPRESENTABLE]),
+        (Mode::SaturatingTouchInterval, &[UNREPRESENTABLE]),
+        (Mode::RotateIgnoresRevocation, &[REJECTS, CONCURRENT]),
+        (Mode::ReuseTouchesPrincipalSessions, &[REUSE]),
+        (Mode::ReuseRevokesSiblingLineages, &[REUSE]),
+        (Mode::InterruptedTouchesPrincipalSessions, &[FAILURE]),
+        (Mode::AgentRejectTouchesPrincipalSessions, &[AGENT]),
+        (Mode::AgentReuseTouchesPrincipalSessions, &[AGENT]),
+        (Mode::RejectShortensIdle, &[BOUNDARY, REJECTS, REUSE]),
+        (Mode::TouchesOnRecoveryScope, &[REJECTS]),
+        (Mode::RevokedRejectTouchesPrincipalSessions, &[REJECTS]),
     ];
     for (mode, want) in table {
         for r in earlier_tables(mode) {
@@ -890,6 +1117,14 @@ fn broken_stores_pass_the_earlier_tables_and_fail_exactly_the_targeted_cases() {
             assert_eq!(failed(&r), Vec::<(&str, &str)>::new(), "{mode:?}");
         }
         let r = idle_table(mode);
+        let got: Vec<&str> = failed(&r).iter().map(|(id, _)| *id).collect();
+        assert_eq!(got, want, "{mode:?}: {:?}", failed(&r));
+        let r = exchange_table(mode);
+        let want: &[&str] = if EXCHANGE_FAILS.contains(&mode) {
+            &[EXCHANGED]
+        } else {
+            &[]
+        };
         let got: Vec<&str> = failed(&r).iter().map(|(id, _)| *id).collect();
         assert_eq!(got, want, "{mode:?}: {:?}", failed(&r));
     }

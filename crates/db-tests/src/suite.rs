@@ -24,7 +24,8 @@
 //! - `auth_code`: 期限の後・セッション無効の後の再提示の失効（契約の doc で未決）、セッション無効のコードへの不一致の提示、
 //!   不一致で消費した後の再度の不一致。
 //! - `token`: 交換で始まる系列は、再提示の失効の通知の件数と、セッションの失効での `jti` の記録と通知を見ない。
-//!   回転と無操作の期限では、拒否・再利用のときの発行の記録と通知の件数を見ない。再提示と回転の同時は
+//!   回転と無操作の期限では、拒否・再利用のときの発行の記録と通知の件数を見ない。交換が持ち主の無操作の期限を見ることは
+//!   見ない（#8096）。再提示と回転の同時は
 //!   1 タスクからだけ出す。
 //! - `auth_code`・`webauthn_state`: 同じ値・同じ ID の同時の保存は、1 プロセスの 1 タスクからだけ出す。
 //!   追跡: TASK-718（`docs/records/task-718-rejection-cases.md`）。
@@ -572,6 +573,7 @@ contracts! {
         token::session_renewal::session_renewal_token_cases,
         token::session_validity::session_validity_cases,
         token::session_idle::session_idle_rotation_cases,
+        token::session_idle::session_idle_exchange_cases,
         token::session_revoked_tokens::session_revoked_token_cases,
         token::session_scope::session_scope_cases,
         token::exchange_lineage::code_lineage_cases,

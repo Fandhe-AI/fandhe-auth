@@ -3,6 +3,7 @@
 //! 判定は、戻り値・refresh の件数の読み返し・本人の一覧の行の全欄・認証時刻とスコープの読み取り・提示値の照会だけで行う。
 //! 無操作の期限の長さは読み返せないので、照会の境界で見る。失効した行は一覧に出ず、失効後の時刻は読めない。
 //! 拒否の時刻は、絶対期限・失効・refresh の期限では拒否にならない所を選ぶ。
+//! 認可コードの交換で始まる系列は、環境が要るので別の表（[`session_idle_exchange_cases`]）。交換そのものが期限を見るかは見ない（#8096）。
 //! 発行の記録と失効の通知の件数は共通の読み返しに無いので、この表では見ない（各実装の試験で確かめる）。
 //! 失敗の理由は段の名前と試行の番号だけで、値・ID・本人を出さない（SECR-23〜27）。
 //! 名前・定数は仮称で人の確認待ち。この合格で行を確定にしない（ACPT-7）。
@@ -13,19 +14,23 @@ use super::{
     ATTEMPTS, POINTS, Refresh, RefreshInterruptedRotate, RefreshReuseEffects, RefreshReuseReadBack,
     T, client, client_of, recorded, revoke_as, rotate, rotate_as,
 };
+use crate::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use crate::contract::session::{
-    ONE_MINUTE_INTERVAL, SessionValueHashSource, assign_standard_scope, presented, touch_interval,
+    ONE_MINUTE_INTERVAL, SessionRecoveryScopeSeed, SessionValueHashSource, assign_standard_scope,
+    presented, seed_recovery_scope, touch_interval,
 };
 use crate::contract::{join_all, yield_once};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
-    Recorded, RefreshRotationOutcome, SessionAuthentication, SessionHandle, SessionId,
-    SessionLineageId, SessionRecord, SessionRevocation, SessionStore, SessionTouchInterval,
-    SessionTouchOutcome, StoreError, TokenStore,
+    AccessTokenJti, AgentRegistrationId, AuthCodeClientId, AuthCodeGrantId, AuthCodeStore,
+    AuthCodeValue, ChangeKind, IssuedTokenSet, NewAuthCode, PresentedSession, PrincipalId,
+    PrincipalSessionSummary, Recorded, RefreshRotationOutcome, SessionAuthentication,
+    SessionHandle, SessionId, SessionLineageId, SessionRecord, SessionRevocation, SessionStore,
+    SessionTouchInterval, SessionTouchOutcome, StoreError, TokenStore,
 };
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 // 時刻と長さは試験の値で、要件の値ではない。時計は読まない（AUDB-16）。
@@ -54,7 +59,8 @@ where
         + SessionOwnedRefreshSeed
         + RefreshReuseReadBack
         + RefreshInterruptedRotate
-        + AgentLineageSeed,
+        + AgentLineageSeed
+        + SessionRecoveryScopeSeed,
 {
     vec![
         Case {
@@ -90,6 +96,10 @@ where
             run: rejections_keep_rows::<S>,
         },
         Case {
+            id: "SESS-19/rotate-unrepresentable-deadline",
+            run: unrepresentable_deadline::<S>,
+        },
+        Case {
             id: "AUDB-2/rotate-failure-keeps-activity",
             run: failure_keeps_activity::<S>,
         },
@@ -106,6 +116,17 @@ where
             run: agent_has_no_idle::<S>,
         },
     ]
+}
+
+/// 認可コードの交換で始まる系列の、回転と無操作の期限の表（`SESS-19`）。0 件を合格と読まない（AUDB-6）。
+pub fn session_idle_exchange_cases<S>() -> Vec<Case<S>>
+where
+    S: TokenStore + SessionStore + SessionValueHashSource + AuthCodeStore + RefreshReuseReadBack,
+{
+    vec![Case {
+        id: "SESS-19/rotate-exchanged-lineage-idle",
+        run: exchanged_lineage::<S>,
+    }]
 }
 
 /// 置いたセッションと、その持ち主の系列の最初の refresh。
@@ -154,12 +175,13 @@ async fn place<S: SessionStore + SessionValueHashSource + SessionOwnedRefreshSee
     place_shaped(store, tag, role, Shape::of(tag, role, expires_at_ms)).await
 }
 
-async fn place_shaped<S: SessionStore + SessionValueHashSource + SessionOwnedRefreshSeed>(
+/// 行を置く。refresh は結ばない。
+async fn place_session<S: SessionStore + SessionValueHashSource>(
     store: &S,
     tag: u8,
     role: u8,
     shape: Shape,
-) -> Result<Owned, String> {
+) -> Result<(PresentedSession, SessionId), String> {
     let p = presented(tag, usize::from(role), 0x4F).ok_or("presented")?;
     // 個別失効の識別子も置き、回転で変わらないことを見る。行ごとに違う値にする。
     let handle = SessionHandle::new(format!("{tag:02x}{role:02x}{}", "A".repeat(18)))
@@ -186,6 +208,16 @@ async fn place_shaped<S: SessionStore + SessionValueHashSource + SessionOwnedRef
     if shape.scoped {
         assign_standard_scope(store, &p, shape.created).await?;
     }
+    Ok((p, id))
+}
+
+async fn place_shaped<S: SessionStore + SessionValueHashSource + SessionOwnedRefreshSeed>(
+    store: &S,
+    tag: u8,
+    role: u8,
+    shape: Shape,
+) -> Result<Owned, String> {
+    let (p, id) = place_session(store, tag, role, shape).await?;
     let first = Refresh::numbered(tag, role, 0);
     store
         .seed_session_refresh(&id, &first.issue(REFRESH_EXP)?, &client()?)
@@ -199,6 +231,49 @@ async fn place_shaped<S: SessionStore + SessionValueHashSource + SessionOwnedRef
         row,
         first,
     })
+}
+
+/// 行を置き、認可コードの交換で始まる系列を結ぶ。交換は期限の内で行う。返すクライアントは系列の発行先。
+async fn place_exchanged<S: SessionStore + SessionValueHashSource + AuthCodeStore>(
+    store: &S,
+    role: u8,
+) -> Result<(Owned, AuthCodeClientId), String> {
+    let shape = Shape::of(TAG_ACTIVITY, role, DAY_EXPIRES);
+    let (p, id) = place_session(store, TAG_ACTIVITY, role, shape).await?;
+    let mut grant_id = vec![TAG_ACTIVITY, role];
+    grant_id.resize(32, TAG_ACTIVITY);
+    let grant_id = AuthCodeGrantId::new(grant_id).ok_or("grant id")?;
+    let grant = test_grant(grant_id, 1).ok_or("grant")?;
+    let client = grant.client().clone();
+    let value =
+        AuthCodeValue::new(super::runtime_secret(TAG_ACTIVITY, role, 0)).ok_or("code value")?;
+    let binding = binding_for(&grant);
+    let code = NewAuthCode::new(value, grant, id.clone(), CREATED + MINUTE_MS);
+    store
+        .issue_auth_code(&code)
+        .await
+        .map_err(|_| "setup: issue code failed".to_owned())?;
+    let first = Refresh::numbered(TAG_ACTIVITY, role, 0);
+    let mut jti = vec![0xA9];
+    jti.extend_from_slice(&first.jti);
+    let set = IssuedTokenSet::new(
+        first.issue(REFRESH_EXP)?,
+        AccessTokenJti::new(jti).ok_or("access jti")?,
+        REFRESH_EXP,
+    );
+    store
+        .exchange_auth_code(code.value(), &binding, CREATED + 1, recorded_issued(&set))
+        .await
+        .map_err(|_| "setup: exchange failed".to_owned())?;
+    let row = row_of(store, shape.principal, shape.created, "setup").await?;
+    let owned = Owned {
+        presented: p,
+        principal: shape.principal,
+        id,
+        row,
+        first,
+    };
+    Ok((owned, client))
 }
 
 /// 本人の一覧。作成時刻の順にする。絶対期限の内・未失効の行だけが読める。
@@ -389,6 +464,7 @@ where
                 return Err(format!("{stage}: rejected rotation changed stored rows"));
             }
             expect_activity(store, &owned, CREATED, stage).await?;
+            expect_deadline(store, &owned, DEADLINE, stage).await?;
         }
 
         // 期限の長さは行の値で、固定の長さで判定しない（SESS-24）。
@@ -412,6 +488,8 @@ where
             } else {
                 expect_uniform(store, &owned.first, &r1, at, base, stage).await?;
                 expect_activity(store, &owned, CREATED, stage).await?;
+                let deadline = CREATED + i64::from(minutes) * MINUTE_MS;
+                expect_deadline(store, &owned, deadline, stage).await?;
             }
         }
         Ok(())
@@ -498,7 +576,21 @@ where
         ) {
             return Err("accepted at the new deadline".to_owned());
         }
-        Ok(())
+
+        // 延長で延びた期限も回転が使う。作成直後の期限を過ぎた回転が成立する。
+        let owned = place(store, TAG_ACTIVITY, 0x0B, DAY_EXPIRES).await?;
+        let r1 = next(TAG_ACTIVITY, 0x0B, 1);
+        let interval = touch_interval(ONE_MINUTE_INTERVAL)?;
+        if store
+            .touch_session(&owned.id, CREATED + 20 * MINUTE_MS, interval)
+            .await
+            != Ok(SessionTouchOutcome::Recorded)
+        {
+            return Err("setup: touch not recorded".to_owned());
+        }
+        let at = CREATED + 40 * MINUTE_MS;
+        expect_rotated(store, &owned.first, &r1, at, "after touch").await?;
+        expect_activity(store, &owned, at, "after touch").await
     })
 }
 
@@ -524,7 +616,8 @@ where
         expect_rotated(store, &owned.first, &r1, first, "first").await?;
         expect_rotated(store, &r1, &r2, expires - 1, "before expiry").await?;
         expect_activity(store, &owned, expires - 1, "after rotations").await?;
-        expect_uniform(store, &r2, &r3, expires, base, "at absolute expiry").await
+        expect_uniform(store, &r2, &r3, expires, base, "at absolute expiry").await?;
+        expect_activity(store, &owned, expires - 1, "at absolute expiry").await
     })
 }
 
@@ -599,14 +692,16 @@ where
     })
 }
 
-/// 拒否した回転は、どの拒否の種類でも何も変えない。
+/// 次の拒否した回転は何も変えない: 知らない値・refresh の期限切れ・系列の失効・スコープ未保存・復旧スコープ・
+/// 失効したセッション・絶対期限・無操作の期限・別のクライアント・新しい値の衝突。
 fn rejections_keep_rows<S>(store: &S) -> CaseFuture<'_>
 where
     S: TokenStore
         + SessionStore
         + SessionValueHashSource
         + SessionOwnedRefreshSeed
-        + RefreshReuseReadBack,
+        + RefreshReuseReadBack
+        + SessionRecoveryScopeSeed,
 {
     Box::pin(async move {
         let base = baseline(store, TAG_ACTIVITY, 9).await?;
@@ -629,6 +724,30 @@ where
             scoped: false,
         };
         let unscoped = place_shaped(store, TAG_ACTIVITY, 0x32, unscoped_shape).await?;
+        let ended_shape = Shape {
+            principal,
+            created: CREATED + 3,
+            expires: DAY_EXPIRES,
+            idle: IDLE,
+            scoped: true,
+        };
+        let ended = place_shaped(store, TAG_ACTIVITY, 0x37, ended_shape).await?;
+        store
+            .revoke_session(Recorded::new(
+                SessionRevocation::new(ended.id.clone(), at),
+                ChangeKind::Revocation,
+            ))
+            .await
+            .map_err(|_| "setup: revoke session failed".to_owned())?;
+        let recovery_shape = Shape {
+            principal,
+            created: CREATED + 4,
+            expires: DAY_EXPIRES,
+            idle: IDLE,
+            scoped: false,
+        };
+        let recovery = place_shaped(store, TAG_ACTIVITY, 0x38, recovery_shape).await?;
+        seed_recovery_scope(store, &recovery.id, recovery_shape.created).await?;
         // 持ち主のセッションの系列を 2 本足す。期限の短いものと、系列だけを失効させるもの。
         let (stale, gone) = (next(TAG_ACTIVITY, 0x33, 0), next(TAG_ACTIVITY, 0x34, 0));
         let stale_expires = CREATED + 5 * MINUTE_MS;
@@ -642,8 +761,10 @@ where
             .await
             .map_err(|_| "setup: revoke lineage failed".to_owned())?;
 
-        let sessions = [&main, &short, &unscoped];
+        let sessions = [&main, &short, &unscoped, &ended, &recovery];
         let lineages = [
+            (&ended.first, REFRESH_EXP),
+            (&recovery.first, REFRESH_EXP),
             (&main.first, REFRESH_EXP),
             (&short.first, REFRESH_EXP),
             (&unscoped.first, REFRESH_EXP),
@@ -659,6 +780,8 @@ where
             (&stale, at, "expired refresh"),
             (&gone, at, "revoked lineage"),
             (&unscoped.first, at, "unsaved scope"),
+            (&recovery.first, at, "recovery scope"),
+            (&ended.first, at, "revoked session"),
             (&short.first, CREATED + 25 * MINUTE_MS, "absolute expiry"),
             (&main.first, DEADLINE, "idle expiry"),
         ] {
@@ -684,24 +807,46 @@ where
         if view(store, principal, &sessions, &lineages, "colliding value").await? != want {
             return Err("colliding value: rejection changed something".to_owned());
         }
+        for (owned, stage) in [
+            (&main, "main"),
+            (&unscoped, "unscoped"),
+            (&recovery, "recovery"),
+        ] {
+            let deadline = owned.row.last_active_at_ms() + 30 * MINUTE_MS;
+            expect_deadline(store, owned, deadline, stage).await?;
+        }
         // 陽性対照: 同じ時刻の正しい回転は成立する。
         expect_rotated(store, &main.first, &fresh, at, "control").await
     })
 }
 
-/// 途中の失敗・新しい値の衝突では時刻が進まない。成功すれば進む（陽性対照）。
+/// 途中の失敗・新しい値の衝突では何も変わらない。成功すれば時刻が進む（陽性対照）。
 fn failure_keeps_activity<S>(store: &S) -> CaseFuture<'_>
 where
     S: TokenStore
         + SessionStore
         + SessionValueHashSource
         + SessionOwnedRefreshSeed
+        + RefreshReuseReadBack
         + RefreshInterruptedRotate,
 {
     Box::pin(async move {
+        let principal = (TAG_ACTIVITY, 6);
         let owned = place(store, TAG_ACTIVITY, 6, DAY_EXPIRES).await?;
-        let other = place(store, TAG_ACTIVITY, 7, DAY_EXPIRES).await?;
+        let other_shape = Shape {
+            principal,
+            created: CREATED + 1,
+            ..Shape::of(TAG_ACTIVITY, 7, DAY_EXPIRES)
+        };
+        let other = place_shaped(store, TAG_ACTIVITY, 7, other_shape).await?;
         let r1 = next(TAG_ACTIVITY, 6, 1);
+        let sessions = [&owned, &other];
+        let lineages = [
+            (&owned.first, REFRESH_EXP),
+            (&r1, REFRESH_EXP),
+            (&other.first, REFRESH_EXP),
+        ];
+        let want = view(store, principal, &sessions, &lineages, "before").await?;
         let at = CREATED + 10 * MINUTE_MS;
         for (point, _) in POINTS {
             let rotation = recorded(&owned.first, &r1, REFRESH_EXP, at)?;
@@ -712,7 +857,9 @@ where
             {
                 return Err("interrupted rotation succeeded".to_owned());
             }
-            expect_activity(store, &owned, CREATED, "after interrupted rotation").await?;
+            if view(store, principal, &sessions, &lineages, "interrupted").await? != want {
+                return Err("interrupted rotation changed something".to_owned());
+            }
         }
         // 新しい値が、ほかの系列の保存済みの値と同じ。
         if rotate(store, &owned.first, &other.first, REFRESH_EXP, at)?
@@ -721,14 +868,18 @@ where
         {
             return Err("colliding rotation succeeded".to_owned());
         }
-        expect_activity(store, &owned, CREATED, "after colliding rotation").await?;
+        if view(store, principal, &sessions, &lineages, "colliding").await? != want {
+            return Err("colliding rotation changed something".to_owned());
+        }
+        expect_deadline(store, &owned, DEADLINE, "owner").await?;
+        expect_deadline(store, &other, DEADLINE + 1, "sibling").await?;
         expect_rotated(store, &owned.first, &r1, at, "control").await?;
         expect_activity(store, &owned, at, "control").await
     })
 }
 
 /// 発行先の消費済みの提示は無操作の期限が切れていても再利用として扱い、発行先でない提示は何も変えない。
-/// 未消費の提示は一様の拒否。どれも時刻を進めない。
+/// 未消費の提示は一様の拒否。どれも時刻を進めず、再利用で変わるのはその系列の失効だけ。
 fn reuse_under_idle_expiry<S>(store: &S) -> CaseFuture<'_>
 where
     S: TokenStore
@@ -748,19 +899,41 @@ where
             (3, used + 1, "while valid"),
         ] {
             let owned = place(store, TAG_REUSE, role, DAY_EXPIRES).await?;
+            // 同じ本人の別のセッションと、持ち主のセッションの別の系列。
+            let sibling_shape = Shape {
+                principal: owned.principal,
+                created: CREATED + 1,
+                ..Shape::of(TAG_REUSE, 0x10 + role, DAY_EXPIRES)
+            };
+            let sibling = place_shaped(store, TAG_REUSE, 0x10 + role, sibling_shape).await?;
+            let second = next(TAG_REUSE, 0x20 + role, 0);
+            store
+                .seed_session_refresh(&owned.id, &second.issue(REFRESH_EXP)?, &client()?)
+                .await
+                .map_err(|_| "setup: seed second refresh failed".to_owned())?;
             let (r1, r2) = (next(TAG_REUSE, role, 1), next(TAG_REUSE, role, 2));
             expect_rotated(store, &owned.first, &r1, used, stage).await?;
+            let sessions = [&owned, &sibling];
+            let rest = [(&second, REFRESH_EXP), (&sibling.first, REFRESH_EXP)];
+            let lineages = [(&r1, REFRESH_EXP), rest[0], rest[1]];
+            let principal = owned.principal;
+            let want = view(store, principal, &sessions, &lineages, stage).await?;
+            let want_rest = view(store, principal, &sessions, &rest, stage).await?;
             let all = [&owned.first, &r1, &r2];
             let before = effects(store, &all).await?;
             if rotate_as(store, &other, &owned.first, &r2, REFRESH_EXP, at)?.await != Err(base) {
                 return Err(format!("{stage}: other client was not rejected uniformly"));
             }
-            if effects(store, &all).await? != before {
+            if effects(store, &all).await? != before
+                || view(store, principal, &sessions, &lineages, stage).await? != want
+            {
                 return Err(format!("{stage}: other client changed stored rows"));
             }
             if at >= dead {
                 expect_uniform(store, &r1, &r2, at, base, stage).await?;
-                if effects(store, &all).await? != before {
+                if effects(store, &all).await? != before
+                    || view(store, principal, &sessions, &lineages, stage).await? != want
+                {
                     return Err(format!("{stage}: idle rejection changed stored rows"));
                 }
             }
@@ -773,7 +946,11 @@ where
             if after.stored != 2 || after.active != 0 || after.revoked_records != 2 {
                 return Err(format!("{stage}: lineage was not revoked"));
             }
-            expect_activity(store, &owned, used, stage).await?;
+            if view(store, principal, &sessions, &rest, stage).await? != want_rest {
+                return Err(format!("{stage}: reuse changed something else"));
+            }
+            expect_deadline(store, &owned, used + 30 * MINUTE_MS, stage).await?;
+            expect_deadline(store, &sibling, CREATED + 1 + 30 * MINUTE_MS, stage).await?;
         }
         Ok(())
     })
@@ -862,9 +1039,14 @@ where
             // 失効との同時。回転は成立か一様の拒否で、失効の後は認証も回転も通らない。
             let r2 = next(TAG_CONCURRENT, role, 2);
             let (from, to) = (&r1, &r2);
+            let rotated = AtomicBool::new(false);
+            let won = &rotated;
             let rotation: Step<'_> = Box::pin(async move {
                 match rotate_retrying(store, from, to, newer + 1).await {
-                    Ok(Ok(RefreshRotationOutcome::Rotated)) => true,
+                    Ok(Ok(RefreshRotationOutcome::Rotated)) => {
+                        won.store(true, Ordering::SeqCst);
+                        true
+                    }
                     Ok(Err(e)) => e == base,
                     _ => false,
                 }
@@ -882,6 +1064,16 @@ where
             ) {
                 return Err(format!("attempt {n}: revived after revocation"));
             }
+            // 残った未消費の refresh も回転できない。
+            let left = if rotated.load(Ordering::SeqCst) {
+                &r2
+            } else {
+                &r1
+            };
+            let r3 = next(TAG_CONCURRENT, role, 3);
+            if rotate_retrying(store, left, &r3, newer + 2).await? != Err(base) {
+                return Err(format!("attempt {n}: rotation after revocation"));
+            }
         }
         Ok(())
     })
@@ -898,6 +1090,7 @@ where
         + AgentLineageSeed,
 {
     Box::pin(async move {
+        let base = baseline(store, TAG_ACTIVITY, 12).await?;
         // 登録の本人のセッション。
         let principal = (TAG_ACTIVITY, 8);
         let owned = place(store, TAG_ACTIVITY, 8, DAY_EXPIRES).await?;
@@ -919,6 +1112,18 @@ where
             .map_err(|_| "setup: seed agent lineage failed".to_owned())?;
         let lineages = [(&owned.first, REFRESH_EXP)];
         let want = view(store, principal, &[&owned], &lineages, "before").await?;
+        let other = client_of(b"idle-other-client")?;
+        for (client, now, stage) in [
+            (&other, REFRESH_EXP - 1, "agent other client"),
+            (&owner, REFRESH_EXP, "agent expired refresh"),
+        ] {
+            if rotate_as(store, client, &r0, &r1, REFRESH_EXP + 1, now)?.await != Err(base) {
+                return Err(format!("{stage}: not the uniform rejection"));
+            }
+            if view(store, principal, &[&owned], &lineages, stage).await? != want {
+                return Err(format!("{stage}: rejection changed a session"));
+            }
+        }
         match rotate_as(store, &owner, &r0, &r1, REFRESH_EXP, REFRESH_EXP - 1)?.await {
             Ok(RefreshRotationOutcome::Rotated) => {}
             _ => return Err("agent lineage rotation was not Rotated".to_owned()),
@@ -926,6 +1131,140 @@ where
         if view(store, principal, &[&owned], &lineages, "after").await? != want {
             return Err("agent rotation changed a session".to_owned());
         }
+        let r2 = next(TAG_ACTIVITY, 0x36, 2);
+        if rotate_as(store, &owner, &r0, &r2, REFRESH_EXP, REFRESH_EXP - 1)?.await
+            != Ok(RefreshRotationOutcome::ReuseDetected)
+        {
+            return Err("agent lineage reuse was not detected".to_owned());
+        }
+        if view(store, principal, &[&owned], &lineages, "after reuse").await? != want {
+            return Err("agent reuse changed a session".to_owned());
+        }
+        expect_deadline(store, &owned, DEADLINE, "agent").await?;
         Ok(())
+    })
+}
+
+/// 無操作の期限の和を表せない行の回転は成立しない（`rotate_refresh` の契約）。
+/// 延長の間引きの間隔との和を表せない行の延長も成功にしない（`touch_session` の契約）。
+fn unrepresentable_deadline<S>(store: &S) -> CaseFuture<'_>
+where
+    S: TokenStore
+        + SessionStore
+        + SessionValueHashSource
+        + SessionOwnedRefreshSeed
+        + RefreshReuseReadBack,
+{
+    Box::pin(async move {
+        // 作成の時は和を表せる。回転で最後の操作の時刻が進むと表せなくなる。
+        let created = i64::MAX - 60 * MINUTE_MS;
+        let shape = Shape {
+            created,
+            ..Shape::of(TAG_BOUNDARY, 0x20, i64::MAX)
+        };
+        let (_, id) = place_session(store, TAG_BOUNDARY, 0x20, shape).await?;
+        let r: Vec<Refresh> = (0..4).map(|n| next(TAG_BOUNDARY, 0x20, n)).collect();
+        let [r0, r1, r2, r3] = r.as_slice() else {
+            return Err("refresh values".to_owned());
+        };
+        store
+            .seed_session_refresh(&id, &r0.issue(i64::MAX)?, &client()?)
+            .await
+            .map_err(|_| "setup: seed refresh failed".to_owned())?;
+        for (from, to, minutes) in [(r0, r1, 20), (r1, r2, 40)] {
+            let at = created + minutes * MINUTE_MS;
+            if rotate(store, from, to, i64::MAX, at)?.await != Ok(RefreshRotationOutcome::Rotated) {
+                return Err("while representable: not Rotated".to_owned());
+            }
+        }
+        let at = created + 45 * MINUTE_MS;
+        let before = count(store, &[r2, r3], at).await?;
+        if rotate(store, r2, r3, i64::MAX, at)?.await.is_ok() {
+            return Err("unrepresentable deadline: rotation succeeded".to_owned());
+        }
+        if count(store, &[r2, r3], at).await? != before {
+            return Err("unrepresentable deadline: stored rows changed".to_owned());
+        }
+
+        // 期限の和は表せ、間引きの間隔との和だけを表せない行。
+        let created = i64::MAX - 45_000;
+        let shape = Shape {
+            created,
+            idle: Duration::from_secs(30),
+            ..Shape::of(TAG_BOUNDARY, 0x21, i64::MAX)
+        };
+        let (_, id) = place_session(store, TAG_BOUNDARY, 0x21, shape).await?;
+        let principal = principal_of(shape.principal)?;
+        let before = store
+            .list_principal_sessions(&principal, None, created + 1)
+            .await
+            .map_err(|_| "unrepresentable interval: list failed".to_owned())?;
+        if before.len() != 1 {
+            return Err("setup: unrepresentable interval row not listed".to_owned());
+        }
+        let interval = touch_interval(ONE_MINUTE_INTERVAL)?;
+        if store
+            .touch_session(&id, created + 1, interval)
+            .await
+            .is_ok()
+        {
+            return Err("unrepresentable interval: touch succeeded".to_owned());
+        }
+        if store
+            .list_principal_sessions(&principal, None, created + 1)
+            .await
+            .map_err(|_| "unrepresentable interval: list failed".to_owned())?
+            != before
+        {
+            return Err("unrepresentable interval: stored row changed".to_owned());
+        }
+        Ok(())
+    })
+}
+
+/// 交換で始まる系列も、持ち主のセッションの無操作の期限の内だけ回転でき、回転が時刻を進める。
+/// 交換が時刻を進めるかは見ず、交換の後に読んだ時刻から期限を数える。
+fn exchanged_lineage<S>(store: &S) -> CaseFuture<'_>
+where
+    S: TokenStore + SessionStore + SessionValueHashSource + AuthCodeStore + RefreshReuseReadBack,
+{
+    Box::pin(async move {
+        let base = baseline(store, TAG_ACTIVITY, 11).await?;
+        let idle = 30 * MINUTE_MS;
+
+        let (early, client) = place_exchanged(store, 0x50).await?;
+        let (r1, r2) = (next(TAG_ACTIVITY, 0x50, 1), next(TAG_ACTIVITY, 0x50, 2));
+        let at = early.row.last_active_at_ms() + idle - 1;
+        if rotate_as(store, &client, &early.first, &r1, REFRESH_EXP, at)?.await
+            != Ok(RefreshRotationOutcome::Rotated)
+        {
+            return Err("exchanged, before deadline: not Rotated".to_owned());
+        }
+        expect_activity(store, &early, at, "exchanged, before deadline").await?;
+
+        // 回転した後も同じ期限が掛かる。
+        let deadline = at + idle;
+        let lineages = [(&r1, REFRESH_EXP)];
+        let want = view(store, early.principal, &[&early], &lineages, "rotated").await?;
+        if rotate_as(store, &client, &r1, &r2, REFRESH_EXP, deadline)?.await != Err(base) {
+            return Err("exchanged, at next deadline: not the uniform rejection".to_owned());
+        }
+        if view(store, early.principal, &[&early], &lineages, "rejected").await? != want {
+            return Err("exchanged, at next deadline: rejection changed something".to_owned());
+        }
+        expect_deadline(store, &early, deadline, "exchanged, after rotation").await?;
+
+        let (late, client) = place_exchanged(store, 0x51).await?;
+        let r1 = next(TAG_ACTIVITY, 0x51, 1);
+        let deadline = late.row.last_active_at_ms() + idle;
+        let lineages = [(&late.first, REFRESH_EXP)];
+        let want = view(store, late.principal, &[&late], &lineages, "exchanged").await?;
+        if rotate_as(store, &client, &late.first, &r1, REFRESH_EXP, deadline)?.await != Err(base) {
+            return Err("exchanged, at deadline: not the uniform rejection".to_owned());
+        }
+        if view(store, late.principal, &[&late], &lineages, "rejected").await? != want {
+            return Err("exchanged, at deadline: rejection changed something".to_owned());
+        }
+        expect_deadline(store, &late, deadline, "exchanged, at deadline").await
     })
 }

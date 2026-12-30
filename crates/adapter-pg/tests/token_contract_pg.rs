@@ -1,6 +1,8 @@
 //! refresh の回転の契約ケースを PostgreSQL 参照実装に流す（TASK-594 2/6。AUDB-17）。Docker が要るので `#[ignore]`。
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-17` の確定に数えない（ACPT-7）。契約ケースは戻り値と読み返しを見る。失敗の注入と連鎖は 3/6（#779）、再利用の検知は 5/6（#781）。
 
+mod common;
+
 use fandhe_auth_adapter_pg::{
     PgRevocationStore, PgSessionStore, PgTokenStore, RefreshFault, ReuseFault, install_token_schema,
 };
@@ -45,6 +47,12 @@ impl Store {
             sessions: PgSessionStore::new(pool.clone()),
             pool: pool.clone(),
         }
+    }
+}
+
+impl fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed for Store {
+    async fn seed_recovery_scope(&self, session: &SessionId) -> Result<(), StoreError> {
+        common::recovery_scope::seed_recovery_scope(&self.pool, session).await
     }
 }
 
@@ -523,7 +531,7 @@ async fn rotation_contract_cases_pass() {
     .await;
     assert_eq!(
         (report.executed(), report.failed()),
-        (12, 0),
+        (13, 0),
         "{:?}",
         report.outcomes()
     );

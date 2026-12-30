@@ -96,15 +96,15 @@ fn touch_interval() -> SessionTouchInterval {
 }
 
 /// 値を実行時に作って、無操作の期限 1 時間の行を契約の操作で置く。
-async fn insert_presented(sessions: &PgSessionStore) -> (PresentedSession, SessionId) {
+async fn insert_presented(sessions: &PgSessionStore, n: u8) -> (PresentedSession, SessionId) {
     let value = PresentedSession::new(SecretString::new(random_value())).expect("presented");
     // SECR-16: expose はハッシュ化の直前だけ。
     let digest = ring::digest::digest(&ring::digest::SHA256, value.secret().expose().as_bytes());
     let mut hash = [0u8; 32];
     hash.copy_from_slice(digest.as_ref());
     let record = SessionRecord::at_login(
-        SessionLineageId::new(vec![0x4F, 4]).expect("lineage"),
-        PrincipalId::new(vec![0x4F, 4]).expect("principal"),
+        SessionLineageId::new(vec![0x4F, n]).expect("lineage"),
+        PrincipalId::new(vec![0x4F, n]).expect("principal"),
         SessionValueHash::new(hash),
         CREATED,
         EXPIRES,
@@ -141,6 +141,21 @@ async fn set_last_active(pool: &PgPool, lineage: &Refresh, last_active: i64) {
     .await
     .expect("update");
     assert_eq!(done.rows_affected(), 1);
+}
+
+/// 系列の持ち主の行の、無操作の期限の長さと最後の操作の時刻を置き直す。
+async fn set_idle(pool: &PgPool, lineage: &Refresh, idle_ms: i64, last_active: i64) {
+    let done = sqlx::query(
+        "UPDATE auth_sessions s SET idle_timeout_ms = $1 FROM refresh_lineage_owners o, refresh_tokens t \
+        WHERE o.session_row_id = s.row_id AND t.lineage_id = o.lineage_id AND t.jti = $2",
+    )
+    .bind(idle_ms)
+    .bind(lineage.jti.clone())
+    .execute(pool)
+    .await
+    .expect("update");
+    assert_eq!(done.rows_affected(), 1);
+    set_last_active(pool, lineage, last_active).await;
 }
 
 /// (記録, 通知, 失効した系列, 消費済み, refresh の行, 最後の操作の時刻の合計)。
@@ -228,7 +243,7 @@ async fn idle_rejection_writes_nothing_and_shared_session_rotations_do_not_deadl
 
     // 期限の和が `bigint` に収まらない行。照会・延長・回転は誤りにならず拒否し、消費済みの値の再利用の検知は残る。
     let sessions = PgSessionStore::new(pool.clone());
-    let (value, huge) = insert_presented(&sessions).await;
+    let (value, huge) = insert_presented(&sessions, 4).await;
     let (h0, h1) = (Refresh::new(4, 0), Refresh::new(4, 1));
     PgRevocationStore::new(pool.clone())
         .seed_session_lineage(&huge, &h0.issue(), &client())
@@ -261,6 +276,25 @@ async fn idle_rejection_writes_nothing_and_shared_session_rotations_do_not_deadl
             );
         }
     }
+
+    // 期限の和は表せ、延長の間引きの間隔との和だけを表せない行。延長は成功にせず、何も書かない。
+    let (value, edge) = insert_presented(&sessions, 5).await;
+    let e0 = Refresh::new(5, 0);
+    PgRevocationStore::new(pool.clone())
+        .seed_session_lineage(&edge, &e0.issue(), &client())
+        .await
+        .expect("lineage");
+    set_idle(&pool, &e0, 30_000, i64::MAX - 45_000).await;
+    let found = sessions.authenticate_session(&value, CREATED + 2).await;
+    assert!(found.expect("no db error").is_some());
+    let before = state(&pool).await;
+    assert_eq!(
+        sessions
+            .touch_session(&edge, CREATED + 2, touch_interval())
+            .await,
+        Err(StoreError::Rejected(Rejection::Expired))
+    );
+    assert_eq!(state(&pool).await, before);
 
     // 同じセッションの 2 つの系列を同時に回転する。共有ロックからの格上げがあると 40P01 になる。
     let shared = SessionId::new(random_value()).expect("session id");
