@@ -610,10 +610,17 @@ fn breaking_below_the_number_or_when_refusing_fails_the_aimed_checks() {
 // 欠番のある台帳（`Gaps`）は、番号を続く所で止める正しい形。
 #[test]
 fn backed_operations_pass_correct_forms() {
-    for mode in [Mode::Correct, Mode::Gaps, Mode::RefusesUnusualAppend] {
+    for mode in [
+        Mode::Correct,
+        Mode::Gaps,
+        Mode::RefusesUnusualAppend,
+        Mode::LineagesReversed,
+        Mode::LineagesRetryEveryOther,
+        Mode::LineagesDeleteUnconsumedRows,
+    ] {
         let report = backed_report(mode);
         report.assert_clean();
-        assert_eq!(report.executed(), 17);
+        assert_eq!(report.executed(), 28);
     }
     let shared = Arc::new(Mutex::new(State::default()));
     for _ in 0..2 {
@@ -654,16 +661,57 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
     const REMOVAL_INTERRUPTED: &str = "AUDB-68/interrupted-removal-changes-nothing";
     const RECOVERY_INTERRUPTED: &str = "AUDB-68/interrupted-recovery-changes-nothing";
     const REVOKED_REMOVAL: &str = "AUDB-68/revoked-passkey-removal-revokes-sessions";
+    const L_REMOVAL: &str = "AUDB-18/recorded-removal-revokes-lineages";
+    const L_KEPT: &str = "AUDB-18/recorded-removal-keeps-kept-lineages";
+    const L_RECOVERY: &str = "AUDB-18/recorded-recovery-revokes-lineages";
+    const L_AGAIN: &str = "AUDB-18/revoked-passkey-removal-revokes-lineages";
+    const L_CUT_REMOVAL: &str = "AUDB-18/interrupted-recorded-removal-keeps-lineages";
+    const L_CUT_RECOVERY: &str = "AUDB-18/interrupted-recorded-recovery-keeps-lineages";
+    const L_REVOKED_KEEP: &str = "AUDB-18/recorded-removal-revokes-revoked-keep-lineages";
+    const L_REVOKED_SESSION: &str = "AUDB-18/recorded-recovery-revokes-revoked-session-lineages";
+    const L_CUT_KEPT: &str = "AUDB-18/interrupted-recorded-kept-removal-keeps-lineages";
+    const L_REVOKED_AGENT: &str = "AUDB-18/recorded-recovery-revokes-revoked-registration-lineages";
+    const L_CUT_AGAIN: &str = "AUDB-18/interrupted-recorded-revoked-passkey-removal-keeps-lineages";
     // 同時に出すケースは、成功した側の効果と番号も見るので、一緒に落ちる形がある。
     for (mode, ids) in [
-        (Mode::RemovalConfirms, vec![REMOVAL_KEEPS, REMOVAL_RACE]),
-        (Mode::RecoveryConfirms, vec![RECOVERY_KEEPS, RECOVERY_RACE]),
-        (Mode::RemovalConfirmsFromNone, vec![REMOVAL_KEEPS]),
+        (
+            Mode::RemovalConfirms,
+            vec![
+                REMOVAL_KEEPS,
+                REMOVAL_RACE,
+                L_REMOVAL,
+                L_KEPT,
+                L_AGAIN,
+                L_REVOKED_KEEP,
+            ],
+        ),
+        (
+            Mode::RecoveryConfirms,
+            vec![
+                RECOVERY_KEEPS,
+                RECOVERY_RACE,
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
+            ],
+        ),
+        (
+            Mode::RemovalConfirmsFromNone,
+            vec![REMOVAL_KEEPS, L_REMOVAL, L_KEPT, L_REVOKED_KEEP],
+        ),
         (
             Mode::RemovalConfirmsFromSome,
             vec![REMOVAL_KEEPS, REMOVAL_RACE],
         ),
-        (Mode::RecoveryConfirmsFromNone, vec![RECOVERY_KEEPS]),
+        (
+            Mode::RecoveryConfirmsFromNone,
+            vec![
+                RECOVERY_KEEPS,
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
+            ],
+        ),
         (
             Mode::RecoveryConfirmsFromSome,
             vec![RECOVERY_KEEPS, RECOVERY_RACE],
@@ -675,6 +723,10 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 REMOVAL_RACE,
                 REMOVAL_SESSIONS,
                 REMOVAL_INTERRUPTED,
+                L_REMOVAL,
+                L_KEPT,
+                L_AGAIN,
+                L_REVOKED_KEEP,
             ],
         ),
         (
@@ -684,6 +736,9 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 RECOVERY_RACE,
                 RECOVERY_SESSIONS,
                 RECOVERY_INTERRUPTED,
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
             ],
         ),
         (Mode::RefusedRemovalMoves, vec![REMOVAL_REFUSED]),
@@ -706,6 +761,10 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 REMOVAL_SESSIONS,
                 REMOVAL_INTERRUPTED,
                 REVOKED_REMOVAL,
+                L_REMOVAL,
+                L_KEPT,
+                L_AGAIN,
+                L_REVOKED_KEEP,
             ],
         ),
         (
@@ -715,71 +774,142 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 RECOVERY_RACE,
                 RECOVERY_SESSIONS,
                 RECOVERY_INTERRUPTED,
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
             ],
         ),
         (
             Mode::RemovalKeepsSessions,
-            vec![REMOVAL_SESSIONS, REMOVAL_INTERRUPTED, REVOKED_REMOVAL],
+            vec![
+                REMOVAL_SESSIONS,
+                REMOVAL_INTERRUPTED,
+                REVOKED_REMOVAL,
+                L_REMOVAL,
+                L_KEPT,
+                L_AGAIN,
+                L_REVOKED_KEEP,
+                L_CUT_AGAIN,
+            ],
         ),
         (
             Mode::RecoveryKeepsSessions,
-            vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
+            vec![
+                RECOVERY_SESSIONS,
+                RECOVERY_INTERRUPTED,
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
+            ],
         ),
         (
             Mode::RemovalKeepsRecoverySessions,
-            vec![REMOVAL_SESSIONS, REMOVAL_INTERRUPTED, REVOKED_REMOVAL],
+            vec![
+                REMOVAL_SESSIONS,
+                REMOVAL_INTERRUPTED,
+                REVOKED_REMOVAL,
+                L_REMOVAL,
+                L_KEPT,
+                L_AGAIN,
+                L_REVOKED_KEEP,
+            ],
         ),
-        (Mode::InterruptedRemovalLeavesRow, vec![REMOVAL_INTERRUPTED]),
+        (
+            Mode::InterruptedRemovalLeavesRow,
+            vec![REMOVAL_INTERRUPTED, L_CUT_REMOVAL, L_CUT_KEPT, L_CUT_AGAIN],
+        ),
         (
             Mode::InterruptedRemovalMovesApplied,
-            vec![REMOVAL_INTERRUPTED],
+            vec![REMOVAL_INTERRUPTED, L_CUT_REMOVAL, L_CUT_KEPT, L_CUT_AGAIN],
         ),
         (
             Mode::InterruptedRemovalKeepsState,
-            vec![REMOVAL_INTERRUPTED],
+            vec![REMOVAL_INTERRUPTED, L_CUT_REMOVAL, L_CUT_KEPT, L_CUT_AGAIN],
         ),
         (
             Mode::InterruptedRecoveryLeavesRow,
-            vec![RECOVERY_INTERRUPTED],
+            vec![RECOVERY_INTERRUPTED, L_CUT_RECOVERY],
         ),
         (
             Mode::InterruptedRecoveryMovesApplied,
-            vec![RECOVERY_INTERRUPTED],
+            vec![RECOVERY_INTERRUPTED, L_CUT_RECOVERY],
         ),
         (
             Mode::InterruptedRecoveryKeepsState,
-            vec![RECOVERY_INTERRUPTED],
+            vec![RECOVERY_INTERRUPTED, L_CUT_RECOVERY],
         ),
         (
             Mode::InterruptedRecoveryLeavesLaterRow,
             vec![RECOVERY_INTERRUPTED],
         ),
-        (Mode::RevokedRemovalKeepsSessions, vec![REVOKED_REMOVAL]),
-        (Mode::RevokedRemovalRefused, vec![REVOKED_REMOVAL]),
-        (Mode::RevokedRemovalRepeatsNotice, vec![REVOKED_REMOVAL]),
+        (
+            Mode::RevokedRemovalKeepsSessions,
+            vec![REVOKED_REMOVAL, L_AGAIN],
+        ),
+        (Mode::RevokedRemovalRefused, vec![REVOKED_REMOVAL, L_AGAIN]),
+        (
+            Mode::RevokedRemovalRepeatsNotice,
+            vec![REVOKED_REMOVAL, L_AGAIN],
+        ),
         (
             Mode::RemovalSilent,
-            vec![REMOVAL_SESSIONS, REMOVAL_INTERRUPTED],
+            vec![
+                REMOVAL_SESSIONS,
+                REMOVAL_INTERRUPTED,
+                L_REMOVAL,
+                L_KEPT,
+                L_REVOKED_KEEP,
+            ],
         ),
         (
             Mode::RemovalSkipsNotice,
-            vec![REMOVAL_SESSIONS, REMOVAL_INTERRUPTED],
+            vec![
+                REMOVAL_SESSIONS,
+                REMOVAL_INTERRUPTED,
+                L_REMOVAL,
+                L_KEPT,
+                L_REVOKED_KEEP,
+            ],
         ),
         (
             Mode::RemovalSkipsRecord,
-            vec![REMOVAL_SESSIONS, REMOVAL_INTERRUPTED],
+            vec![
+                REMOVAL_SESSIONS,
+                REMOVAL_INTERRUPTED,
+                L_REMOVAL,
+                L_KEPT,
+                L_REVOKED_KEEP,
+            ],
         ),
         (
             Mode::RecoverySilent,
-            vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
+            vec![
+                RECOVERY_SESSIONS,
+                RECOVERY_INTERRUPTED,
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
+            ],
         ),
         (
             Mode::RecoveryKeepsOldCodes,
-            vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
+            vec![
+                RECOVERY_SESSIONS,
+                RECOVERY_INTERRUPTED,
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
+            ],
         ),
         (
             Mode::RecoveryDropsNewCodes,
-            vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
+            vec![
+                RECOVERY_SESSIONS,
+                RECOVERY_INTERRUPTED,
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
+            ],
         ),
         (
             Mode::RemovalRevokesOtherPasskeys,
@@ -787,38 +917,272 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 "AUDB-70/removal-refused-at-settled-gap",
                 REMOVAL_SESSIONS,
                 REVOKED_REMOVAL,
+                L_REMOVAL,
+                L_KEPT,
+                L_AGAIN,
+                L_REVOKED_KEEP,
+                L_CUT_AGAIN,
             ],
         ),
         (
             Mode::RemovalEndsOtherSessions,
-            vec![REMOVAL_SESSIONS, REVOKED_REMOVAL],
+            vec![
+                REMOVAL_SESSIONS,
+                REVOKED_REMOVAL,
+                L_REMOVAL,
+                L_KEPT,
+                L_AGAIN,
+                L_REVOKED_KEEP,
+                L_CUT_AGAIN,
+            ],
         ),
-        (Mode::RecoveryRevokesOtherPasskeys, vec![RECOVERY_SESSIONS]),
-        (Mode::RecoveryEndsOtherSessions, vec![RECOVERY_SESSIONS]),
+        (
+            Mode::RecoveryRevokesOtherPasskeys,
+            vec![
+                RECOVERY_SESSIONS,
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
+            ],
+        ),
+        (
+            Mode::RecoveryEndsOtherSessions,
+            vec![
+                RECOVERY_SESSIONS,
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
+            ],
+        ),
         (
             Mode::RecoveryKeepsRecoverySessions,
-            vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
+            vec![
+                RECOVERY_SESSIONS,
+                RECOVERY_INTERRUPTED,
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
+            ],
         ),
         (
             Mode::RecoveryKeepsNormalSessions,
-            vec![RECOVERY_SESSIONS, RECOVERY_INTERRUPTED],
+            vec![
+                RECOVERY_SESSIONS,
+                RECOVERY_INTERRUPTED,
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
+            ],
         ),
         (
             Mode::InterruptedRemovalLeavesNotice,
-            vec![REMOVAL_INTERRUPTED],
+            vec![REMOVAL_INTERRUPTED, L_CUT_REMOVAL, L_CUT_KEPT, L_CUT_AGAIN],
         ),
         (
             Mode::InterruptedRemovalLeavesRecord,
-            vec![REMOVAL_INTERRUPTED],
+            vec![REMOVAL_INTERRUPTED, L_CUT_REMOVAL, L_CUT_KEPT, L_CUT_AGAIN],
         ),
         (
             Mode::InterruptedRecoveryLeavesNotice,
-            vec![RECOVERY_INTERRUPTED],
+            vec![RECOVERY_INTERRUPTED, L_CUT_RECOVERY],
         ),
         (
             Mode::InterruptedRecoveryLeavesRecord,
-            vec![RECOVERY_INTERRUPTED],
+            vec![RECOVERY_INTERRUPTED, L_CUT_RECOVERY],
         ),
+        (
+            Mode::RemovalKeepsLineages,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+        ),
+        (
+            Mode::RecoveryKeepsLineages,
+            vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
+        ),
+        (
+            Mode::RemovalRevokesFirstLineageOnly,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+        ),
+        (
+            Mode::RemovalRevokesLastLineageOnly,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+        ),
+        (
+            Mode::RecoveryRevokesFirstLineageOnly,
+            vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
+        ),
+        (
+            Mode::RecoveryRevokesLastLineageOnly,
+            vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
+        ),
+        (
+            Mode::RemovalKeepsOtherClientLineages,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+        ),
+        (
+            Mode::RemovalSkipsJtiRecords,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+        ),
+        (
+            Mode::RecoverySkipsJtiRecords,
+            vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
+        ),
+        (
+            Mode::RemovalRecordsLatestJtiOnly,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+        ),
+        (
+            Mode::RemovalRecordsWithoutRevoking,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+        ),
+        (
+            Mode::RecoveryKeepsAgentLineages,
+            vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
+        ),
+        (
+            Mode::RemovalRevokesAgentLineages,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_CUT_AGAIN],
+        ),
+        (Mode::RemovalRevokesKeptLineages, vec![L_KEPT, L_AGAIN]),
+        (
+            Mode::RemovalRevokesOtherPrincipalLineages,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_CUT_AGAIN],
+        ),
+        (
+            Mode::RecoveryRevokesOtherPrincipalLineages,
+            vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
+        ),
+        (Mode::RevokedRemovalKeepsLineages, vec![L_AGAIN]),
+        (
+            Mode::InterruptedRemovalRevokesLineages,
+            vec![L_CUT_REMOVAL, L_CUT_KEPT, L_CUT_AGAIN],
+        ),
+        (
+            Mode::InterruptedRemovalRecordsJtis,
+            vec![L_CUT_REMOVAL, L_CUT_KEPT, L_CUT_AGAIN],
+        ),
+        (
+            Mode::InterruptedRecoveryRevokesLineages,
+            vec![L_CUT_RECOVERY],
+        ),
+        (Mode::InterruptedRecoveryRecordsJtis, vec![L_CUT_RECOVERY]),
+        (
+            Mode::RemovalDeletesRowsWithoutRecords,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+        ),
+        (
+            Mode::RemovalDeletesConsumedRows,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+        ),
+        (
+            Mode::RecoveryRevokesFirstRegistrationOnly,
+            vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
+        ),
+        (
+            Mode::RecoveryRevokesLastRegistrationOnly,
+            vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
+        ),
+        (Mode::RemovalSparesRevokedKeepLineages, vec![L_REVOKED_KEEP]),
+        (
+            Mode::RecoverySkipsRevokedSessionLineages,
+            vec![L_REVOKED_SESSION],
+        ),
+        (
+            Mode::RemovalRevokesOneClientPerSession,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+        ),
+        (Mode::RemovalRevokesKeptOtherClient, vec![L_KEPT, L_AGAIN]),
+        (
+            Mode::RecoveryNotEnforcedOnRotation,
+            vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
+        ),
+        (
+            Mode::RemovalBlocksAgentRotation,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+        ),
+        (
+            Mode::RemovalForeignKeepSkipsLineages,
+            vec![L_REMOVAL, L_AGAIN],
+        ),
+        (
+            Mode::InterruptedRemovalRevokesAtCommit,
+            vec![L_CUT_REMOVAL, L_CUT_KEPT, L_CUT_AGAIN],
+        ),
+        (
+            Mode::InterruptedRecoveryRevokesAtCommit,
+            vec![L_CUT_RECOVERY],
+        ),
+        (Mode::InterruptedKeptRemovalRevokes, vec![L_CUT_KEPT]),
+        (Mode::InterruptedAgainRemovalRevokes, vec![L_CUT_AGAIN]),
+        (Mode::RevokedKeptRemovalKeepsLineages, vec![L_AGAIN]),
+        (
+            Mode::RemovalUnknownKeepSkipsLineages,
+            vec![L_REMOVAL, L_AGAIN],
+        ),
+        (
+            Mode::RecoverySkipsRevokedRegistrationLineages,
+            vec![L_REVOKED_AGENT],
+        ),
+        (
+            Mode::RemovalDeletesRecordedConsumedRows,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+        ),
+        (
+            Mode::RecoveryForgetsConsumed,
+            vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
+        ),
+        (Mode::InterruptedAgainKeptRemovalRevokes, vec![L_CUT_AGAIN]),
+        (Mode::RevokedRemovalWithoutKeptDoesNothing, vec![L_AGAIN]),
+        (
+            Mode::RecordedKeptRemovalKeepsSessions,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+        ),
+        (Mode::RecordedRemovalEndsKeptSession, vec![L_KEPT, L_AGAIN]),
+        (
+            Mode::RecordedRemovalKeepsWrongSession,
+            vec![L_KEPT, L_AGAIN],
+        ),
+        (
+            Mode::InterruptedKeptRemovalEndsSessions,
+            vec![L_CUT_KEPT, L_CUT_AGAIN],
+        ),
+        (
+            Mode::LineageRevocationForgetsConsumed,
+            vec![
+                L_REMOVAL,
+                L_KEPT,
+                L_RECOVERY,
+                L_AGAIN,
+                L_REVOKED_KEEP,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
+            ],
+        ),
+        (
+            Mode::RecordedKeptRemovalKeepsPasskey,
+            vec![L_REMOVAL, L_KEPT, L_REVOKED_KEEP],
+        ),
+        (
+            Mode::RecordedKeptRemovalSkipsApplied,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+        ),
+        (
+            Mode::RecordedKeptRemovalConfirms,
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+        ),
+        (
+            Mode::RecordedKeptRemovalSkipsNotice,
+            vec![L_REMOVAL, L_KEPT, L_REVOKED_KEEP],
+        ),
+        (
+            Mode::RecordedKeptRemovalSkipsRecord,
+            vec![L_REMOVAL, L_KEPT, L_REVOKED_KEEP],
+        ),
+        (Mode::InterruptedKeptRemovalRevokesPasskey, vec![L_CUT_KEPT]),
+        (
+            Mode::RecoveryWithRevokedHolderKeepsPasskeys,
+            vec![L_REVOKED_SESSION, L_REVOKED_AGENT],
+        ),
+        (Mode::RecordedKeptRemovalRepeatsNotice, vec![L_AGAIN]),
     ] {
         assert_eq!(failed_ids(&backed_report(mode)), ids, "{mode:?}");
         // 台帳の適用の表は、これらの形を見ない。

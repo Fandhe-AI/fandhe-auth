@@ -45,3 +45,5 @@
 - `crates/db-tests/src/contract/token/session_idle.rs` の `Owned`（非公開。`PresentedSession`・`SessionId` と、refresh の値を持つ `Refresh` を持つ試験専用の入れ物。`Debug` は実装しない。TASK-224 4/8・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/ledger_invitations.rs` の `Seeded`（非公開。対象の発行者と別の発行者の招待の値を `SecretString` で 2 件持つ試験専用の入れ物。`Debug` は実装しない。値は実行時に作る。TASK-617・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/tests/ledger_store/invitations.rs` の `Invitation`・`Book`・`WithInvitations`（`Invitation` は招待の値を `SecretString` で持ち、`expose` は置くときと比較のときだけ。`Book` は `Invitation` を、`WithInvitations` は `Book` を持つ模擬の保存先。`Debug` は実装しない。TASK-617・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
+- `crates/db-tests/tests/ledger_store/lineages.rs` の `Row`・`Owner`・`Lineage`・`Lineages`（台帳の偽の実装の refresh の系列。`Row` は値を `SecretString` で持ち、`Owner` はセッションの `SessionId` を持つ。`Lineage`・`Lineages` はそれらを入れる。非公開か試験専用で `Debug` は実装しない。#8243・SECR-10・SECR-29・SECR-32）
+- `crates/db-tests/src/contract/ledger_backed/lineages.rs` の `Lineage`・`World`（非公開。`Lineage` は refresh の今の値と消費済みの値を `SecretString` で持ち、`World` は `SessionId` と `Lineage` を持つ試験専用の入れ物。`Debug` は実装しない。#8243・SECR-10・SECR-29・SECR-32）

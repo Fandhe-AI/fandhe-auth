@@ -5,8 +5,9 @@
 //! - 途中の失敗では、本人の状態と 2 つの番号が変わらず、記録は未適用に残り、同じ記録でやり直せる。
 //! - 失効済みの passkey の削除は、残るセッションの失効・番号の済み・通知の非二重を見る
 //!   （[`RevocationStore::revoke_credential_with_notice`] の契約の doc の義務）。
-//! - 再適用で済んだ番号でのやり直し、再適用によるセッションの失効、通知の厳密な件数、`keep_session` は見ない。
-//! - 系列の失効は見ない（読み戻しに系列の件数が無い。契約の文の義務のうち未検査の分。#8243）。
+//! - 再適用で済んだ番号でのやり直し、再適用によるセッションの失効、通知の厳密な件数は見ない。
+//!   `keep_session` を付けた削除もここでは見ない（[`super::lineages::lineage_cases`] が見る）。
+//! - 系列の失効はここで見ない（[`super::lineages::lineage_cases`] が見る。境界が違うので分ける）。
 //! - ケースの間にほかの書き手がいないことが前提。不合格の理由は固定の文言と注入点の名前だけ（SECR-23）。
 //!
 //! 合格は AUDB-68・ORST-16 の確定にならない（ACPT-7）。
@@ -29,8 +30,8 @@ use super::{
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialRevocation, LedgerApplicationStore, LedgerChange, LedgerRecord,
-    LedgerSeq, LedgerSeqMatch, Recorded, RecoveryFlowStore, RevocationStore, StoreError,
-    TombstoneLedger,
+    LedgerSeq, LedgerSeqMatch, PrincipalId, Recorded, RecoveryFlowStore, RevocationStore,
+    StoreError, TombstoneLedger,
 };
 
 /// ケースごとの ID の先頭の印。
@@ -92,9 +93,19 @@ pub fn effect_cases<
 }
 
 async fn observe<S: Effects>(store: &S, owner: &Seeded) -> Result<RecoveryObservation, String> {
-    let principal = owner.flow.principal().ok_or("principal")?;
+    observe_principal(store, &principal_of(owner)?).await
+}
+
+fn principal_of(owner: &Seeded) -> Result<PrincipalId, String> {
+    owner.flow.principal().ok_or_else(|| "principal".to_owned())
+}
+
+async fn observe_principal<S: RecoveryFlowReadBack>(
+    store: &S,
+    principal: &PrincipalId,
+) -> Result<RecoveryObservation, String> {
     store
-        .observe_recovery(&principal)
+        .observe_recovery(principal)
         .await
         .map_err(|_| "read back failed".to_owned())
 }
@@ -132,18 +143,18 @@ async fn bystander<S: Effects>(
     store: &S,
     case: u8,
     base: Option<LedgerSeq>,
-) -> Result<(Seeded, RecoveryObservation), String> {
+) -> Result<(PrincipalId, RecoveryObservation), String> {
     let other = seeded(store, case, 0, base).await?;
     let before = expect_seeded_with_recovery(store, &other).await?;
-    Ok((other, before))
+    Ok((principal_of(&other)?, before))
 }
 
 /// 別の本人の状態が変わらない。通知と記録の件数は表全体の数なので比べない。
-async fn expect_untouched<S: Effects>(
+pub(super) async fn expect_untouched<S: RecoveryFlowReadBack>(
     store: &S,
-    (other, before): &(Seeded, RecoveryObservation),
+    (other, before): &(PrincipalId, RecoveryObservation),
 ) -> Result<(), String> {
-    let seen = observe(store, other).await?;
+    let seen = observe_principal(store, other).await?;
     let same_own = RecoveryObservation {
         notices: before.notices,
         records: before.records,
@@ -188,7 +199,14 @@ async fn expect_recovered<S: Effects>(
     owner: &Seeded,
     before: &RecoveryObservation,
 ) -> Result<(), String> {
-    let seen = observe(store, owner).await?;
+    expect_recovered_counts(&observe(store, owner).await?, before)
+}
+
+/// 復旧の完了の後の件数の確かめ（[`super::lineages`] も使う）。
+pub(super) fn expect_recovered_counts(
+    seen: &RecoveryObservation,
+    before: &RecoveryObservation,
+) -> Result<(), String> {
     if seen.valid_credentials != 1 || seen.credential_rows != before.credential_rows + 1 {
         return Err("the old passkeys are not replaced by the new one".to_owned());
     }
@@ -239,7 +257,7 @@ fn recovery_revokes_sessions<S: Effects>(store: &S) -> CaseFuture<'_> {
 }
 
 /// 途中の失敗の結果。成功と契約の拒否は、注入が効いていない。
-fn expect_interrupted(result: Result<(), StoreError>, at: &str) -> Result<(), String> {
+pub(super) fn expect_interrupted(result: Result<(), StoreError>, at: &str) -> Result<(), String> {
     if result.is_ok() || matches!(result, Err(StoreError::Rejected(_))) {
         Err(format!("{at}: injection not effective"))
     } else {
@@ -251,15 +269,15 @@ fn expect_interrupted(result: Result<(), StoreError>, at: &str) -> Result<(), St
 /// `read_rest` は適用済みの番号より後の記録が台帳から読めることを見るだけで、番号の行の有無は見ない。
 /// 番号の行だけが残る形は、台帳の末尾の番号での確かめ（[`expect_confirm`]）と、その後の番号の読み直しで落とす。
 /// 記録が 2 件の復旧で 2 件目の行だけが残る形はここでは落ちないので、[`expect_no_later_row`] で見る。
-async fn expect_unchanged<S: Effects>(
+pub(super) async fn expect_unchanged<S: Backed + RecoveryFlowReadBack>(
     store: &S,
-    owner: &Seeded,
+    principal: &PrincipalId,
     before: &RecoveryObservation,
     numbers_before: (Option<LedgerSeq>, Option<LedgerSeq>),
     records: &[LedgerRecord],
     at: &str,
 ) -> Result<(), String> {
-    if observe(store, owner).await? != *before {
+    if observe_principal(store, principal).await? != *before {
         return Err(format!("{at}: the interrupted operation changed the state"));
     }
     if numbers(store).await? != numbers_before {
@@ -308,7 +326,15 @@ fn interrupted_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
             let change = Recorded::new(change, ChangeKind::Revocation);
             let result = store.revoke_credential_interrupted(change, at).await;
             expect_interrupted(result, &label)?;
-            expect_unchanged(store, &fx, &before, numbers_before, &records, &label).await?;
+            expect_unchanged(
+                store,
+                &principal_of(&fx)?,
+                &before,
+                numbers_before,
+                &records,
+                &label,
+            )
+            .await?;
             remove_recorded(store, &fx, id, record)
                 .await?
                 .map_err(|_| format!("{label}: the retried operation failed"))?;
@@ -341,7 +367,15 @@ fn interrupted_recovery<S: Effects>(store: &S) -> CaseFuture<'_> {
                 .ok_or("finish input")?;
             let result = store.complete_recovery_interrupted(input, at).await;
             expect_interrupted(result, &label)?;
-            expect_unchanged(store, &fx, &before, numbers_before, &records, &label).await?;
+            expect_unchanged(
+                store,
+                &principal_of(&fx)?,
+                &before,
+                numbers_before,
+                &records,
+                &label,
+            )
+            .await?;
             complete_recorded(store, &fx, &session, &records)
                 .await?
                 .map_err(|_| format!("{label}: the retried operation failed"))?;
@@ -424,7 +458,7 @@ fn revoked_passkey_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
             return Err("precondition: no live session before the operation".to_owned());
         }
         remove_again(store, &fx).await?;
-        // 失効済みへの削除で通知を足すかは契約の doc に無いので、増加は見ない。
+        // 新しく失効させたセッションの通知と記録の増加は、まだ見ない（追跡 #8261）。
         expect_removed(store, &fx, None).await?;
         let notices = observe(store, &fx).await?.notices;
         remove_again(store, &fx).await?;
