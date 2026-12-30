@@ -31,7 +31,7 @@ const CASES: [&str; 9] = [
     "AUDB-73/replay",
     "AUDB-73/boundary",
     "AUDB-73/time-placement",
-    "AUDB-73/expired-leaves-pending",
+    "AUDB-73/expired-erases-content",
     "AUDB-73/consumed-any-time",
     "AUDB-73/no-overwrite",
     "AUDB-73/keys-independent",
@@ -97,21 +97,28 @@ async fn split_consume(
         return Ok(PgConsumeOutcome::AlreadyConsumed);
     }
     if now >= exp {
+        erase(pool, key).await?;
         return Ok(PgConsumeOutcome::Expired);
     }
     if let Some(g) = gate {
         g.wait().await;
     }
-    sqlx::query("UPDATE flow_states SET consumed = TRUE, payload = NULL WHERE state_key = $1")
-        .bind(key.to_vec())
-        .execute(pool)
-        .await
-        .map_err(|_| ())?;
+    erase(pool, key).await?;
     let payload = payload.and_then(PgFlowPayload::new).ok_or(())?;
     Ok(PgConsumeOutcome::Consumed {
         expires_at_ms: exp,
         payload,
     })
+}
+
+/// 変異の側の無条件の書き込み（本体を消して消費済みにする）。
+async fn erase(pool: &PgPool, key: &[u8]) -> Result<(), ()> {
+    sqlx::query("UPDATE flow_states SET consumed = TRUE, payload = NULL WHERE state_key = $1")
+        .bind(key.to_vec())
+        .execute(pool)
+        .await
+        .map(|_| ())
+        .map_err(|_| ())
 }
 
 fn is_consumed(r: &Result<PgConsumeOutcome, ()>) -> bool {
@@ -222,14 +229,23 @@ async fn check_sequential(s: &Subject) -> Result<Vec<&'static str>, &'static str
     }
     ran.push("AUDB-73/time-placement");
 
+    // 期限切れの消費は中身を消して消費済みにし、時刻を戻しても取り出せない。
     let k = key_pair();
     s.put(&k, EXP, 1)
         .await
-        .map_err(|()| "AUDB-73/expired-leaves-pending")?;
-    if !is_expired(&s.consume(&k, EXP + 5).await) || !is_consumed(&s.consume(&k, EXP - 1).await) {
-        return Err("AUDB-73/expired-leaves-pending");
+        .map_err(|()| "AUDB-73/expired-erases-content")?;
+    if !is_expired(&s.consume(&k, EXP + 5).await) || !is_replay(&s.consume(&k, EXP - 1).await) {
+        return Err("AUDB-73/expired-erases-content");
     }
-    ran.push("AUDB-73/expired-leaves-pending");
+    ran.push("AUDB-73/expired-erases-content");
+
+    let k = key_pair();
+    s.put(&k, EXP, 1)
+        .await
+        .map_err(|()| "AUDB-73/consumed-any-time")?;
+    if !is_consumed(&s.consume(&k, 1).await) {
+        return Err("AUDB-73/consumed-any-time");
+    }
     for now in [EXP + 5, i64::MAX - 1, 0, i64::MIN] {
         if !is_replay(&s.consume(&k, now).await) {
             return Err("AUDB-73/consumed-any-time");
@@ -275,15 +291,15 @@ async fn check_sequential(s: &Subject) -> Result<Vec<&'static str>, &'static str
     Ok(ran)
 }
 
-/// 2 つの接続プール × 32 本の同時消費の集計（AUDB-73 の操作 (1)。OS プロセスの形は `flow_state_multiprocess_pg.rs`）。
-async fn race(subjects: &[&Subject], k: &Arc<Key>) -> ConsumeOnceTally {
+/// 2 つの接続プール × 32 本の、時刻 `now` での同時消費の集計（AUDB-73 の操作 (1)。OS プロセスの形は `flow_state_multiprocess_pg.rs`）。
+async fn race(subjects: &[&Subject], k: &Arc<Key>, now: i64) -> ConsumeOnceTally {
     race_consume_attempts(
         subjects,
         CONNECTIONS_PER_PROCESS,
         |s, _p, _c| -> AttemptOp<'_> {
             let k = Arc::clone(k);
             Box::pin(async move {
-                match s.consume(&k, 1).await {
+                match s.consume(&k, now).await {
                     Ok(PgConsumeOutcome::Consumed { .. }) => ConsumeAttempt::Succeeded,
                     Ok(PgConsumeOutcome::AlreadyConsumed) => ConsumeAttempt::AlreadyConsumed,
                     Ok(_) => ConsumeAttempt::Rejected,
@@ -293,6 +309,24 @@ async fn race(subjects: &[&Subject], k: &Arc<Key>) -> ConsumeOnceTally {
         },
     )
     .await
+}
+
+/// 期限切れどうし: `Expired`（`Rejected` に数える）はちょうど 1 件で、残りは消費済み。
+fn expired_exactly_once(t: &ConsumeOnceTally) -> bool {
+    t.every_process_called(PROCESSES, CONNECTIONS_PER_PROCESS)
+        && t.succeeded() == 0
+        && t.failed() == 0
+        && t.rejected() == 1
+        && t.already_consumed() == t.calls() - 1
+}
+
+/// 表を直接読む: (消費済みか, 本体の列が NULL か)。
+async fn row_state(pool: &PgPool, k: &Key) -> (bool, bool) {
+    sqlx::query_as("SELECT consumed, payload IS NULL FROM flow_states WHERE state_key = $1")
+        .bind(k.bind_bytes())
+        .fetch_one(pool)
+        .await
+        .expect("row state")
 }
 
 fn exactly_one(t: &ConsumeOnceTally) -> bool {
@@ -338,8 +372,32 @@ async fn flow_state_contract_cases_and_split_consume_mutation_on_postgres() {
     for round in 0..ROUNDS {
         let k = Arc::new(key_pair());
         good[0].put(&k, EXP * 10, 3).await.expect("put");
-        let t = race(&[&good[0], &good[1]], &k).await;
+        let t = race(&[&good[0], &good[1]], &k, 1).await;
         assert!(exactly_one(&t), "AUDB-73/concurrent-once round {round}");
+    }
+
+    // 期限切れの同時消費（期限ちょうどの時刻）。
+    for round in 0..ROUNDS {
+        let k = Arc::new(key_pair());
+        good[0].put(&k, EXP, 3).await.expect("put");
+        let t = race(&[&good[0], &good[1]], &k, EXP).await;
+        assert!(
+            expired_exactly_once(&t),
+            "AUDB-73/concurrent-expired round {round}"
+        );
+        assert_eq!(row_state(&pool_a, &k).await, (true, true), "round {round}");
+    }
+
+    // 期限切れの消費の後、本体の列は NULL（期限ちょうどと後）。
+    for now in [EXP, EXP + 1] {
+        let k = key_pair();
+        good[0].put(&k, EXP, 3).await.expect("put");
+        assert_eq!(row_state(&pool_a, &k).await, (false, false), "now {now}");
+        assert!(
+            is_expired(&good[0].consume(&k, now).await),
+            "AUDB-73/expired-erases-content now {now}"
+        );
+        assert_eq!(row_state(&pool_a, &k).await, (true, true), "now {now}");
     }
 
     // 変異（2 操作の消費）: 関門なしは逐次では見つからない。
@@ -366,7 +424,7 @@ async fn flow_state_contract_cases_and_split_consume_mutation_on_postgres() {
     let (sa, sb) = (split(&pool_a), split(&pool_b));
     let k = Arc::new(key_pair());
     sa.put(&k, EXP * 10, 3).await.expect("put");
-    let t = race(&[&sa, &sb], &k).await;
+    let t = race(&[&sa, &sb], &k, 1).await;
     assert!(!exactly_one(&t), "AUDB-73/split-consume-detected");
     assert!(
         t.succeeded() >= 2,

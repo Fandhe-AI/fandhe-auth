@@ -8,8 +8,7 @@
 //! 参照実装に流す（trait が crate 内のため。ID の一致は手で揃えており機械では縛っていない）。
 //! 時計は読まないので、期限の置き方の向きの確認（`TimePlacement::check_against`）は core の側に無い（DPOL-1）。
 //! 参照実装の側にもまだ足しておらず、両方とも流していない（TASK-793 の記録）。
-//! 期限切れの消費は、core の契約では中身を消して消費済みにする（`AUDB-73/expired-erases-content`）。参照実装の側は
-//! 行を残す前の形のままで、まだ揃えていない（TODO(TASK-793): 揃える）。
+//! 期限切れの消費は、core と参照実装のどちらも中身を消して消費済みにする（`AUDB-73/expired-erases-content`）。
 
 use std::sync::{Barrier, Mutex};
 
