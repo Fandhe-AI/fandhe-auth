@@ -31,14 +31,13 @@
 - `crates/core/src/external_login/binding_tests.rs` の `MapPort`（`SecretString` で提示された値を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
 - `crates/core/src/external_login/nonce_tests.rs` の `MapNoncePort`（`SecretString` で nonce の平文を `seen` に保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
 - `crates/core/src/external_login/pkce_tests.rs` の `MapCipher`（`SecretString` で渡された平文を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
-- `crates/core/src/external_login/flow_cipher_contract_tests.rs` の `TableCipher`（`SecretString` で関連データと平文を保持する偽の暗号の口。`Debug` は実装しない。SECR-10・SECR-29）
+- `crates/core/src/external_login/flow_cipher_contract_tests.rs`・`flow_seal_tests.rs` の `TableCipher`（`SecretString` で関連データと平文を保持する偽の暗号の口。`Debug` は実装しない。SECR-10・SECR-29）
 - `crates/core/src/external_login/pkce_tests.rs` の `Recording`（`SecretString` で受けた入力を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
 - `crates/core/src/external_login/pkce_exchange_tests.rs` の `MapDigest`（`SecretString` で受けた入力を保持する試験専用の代替の口。SHA-256 を計算しない。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
 - `crates/core/src/external_login/pkce_exchange_tests.rs` の `MockIdp`（`SecretString` で受けた verifier を `received` に保持する試験専用の模擬の IdP。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
 - `crates/core/src/external_login/pkce_exchange_tests.rs` の `Rig`（`MapDigest` 経由で秘密値を持つ試験専用の入れ物。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
-- `crates/core/src/external_login/memory_flow_store.rs` の `MemoryFlowStateStore`（`FlowState` と `StateKey` を持つ試験専用の保存先。`Debug` は実装しない。`#[cfg(test)]`。SECR-10・SECR-29・SECR-32）
-- `crates/core/src/external_login/memory_flow_store.rs` の `Entry`（`FlowState` を持つ試験専用の行。非公開で `Debug` は実装しない。`MemoryFlowStateStore` の内側。SECR-10・SECR-29・SECR-32）
-- `crates/core/src/external_login/flow_store_tests.rs` の `KeyMap`（`SecretString` で提示された `state` を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）と `IgnoresExpiry`（`FlowState` を持つ試験専用の保存先。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
+- `crates/core/src/external_login/memory_flow_store.rs` の `MemoryFlowStateStore`（`StoredFlow` と `StateKey` を持つ試験専用の保存先。`#[cfg(test)]`）とその内側の `Entry`（`StoredFlow` を持つ試験専用の行。非公開）。どちらも `Debug` は実装しない。SECR-10・SECR-29・SECR-32
+- `crates/core/src/external_login/flow_store_tests.rs` の `KeyMap`（`SecretString` で提示された `state` を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）と `IgnoresExpiry`（`StoredFlow` を持つ試験専用の保存先。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
 - `crates/core/src/external_login/flow_state_tests.rs` の `Holder`（`BrowserBinding` 経由で秘密値を持つ試験専用の入れ物。関数内の非公開の型。SECR-10・SECR-29・SECR-32）
 - `fandhe-auth-core` の `Swapped<T>`（`crates/core/src/external_login/secrecy_mutation_tests.rs`。試験 module の非公開の型。実行時に作るダミー値だけを入れ、`SecretString` の版は 0 件、生の型の版は走査の陽性対照。SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/core/src/secret_provider.rs` の試験内の `Holder`（`ConnectionSecrets` 経由で秘密値を持つ試験専用の入れ物。関数内の非公開の型。SECR-10・SECR-29・SECR-32）
