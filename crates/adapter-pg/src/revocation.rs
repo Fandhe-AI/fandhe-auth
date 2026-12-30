@@ -1466,6 +1466,12 @@ mod tests {
         };
         assert!(LOCK_OWN_SESSIONS.contains(&idle("$4")));
         assert!(LOCK_PRINCIPAL_SESSIONS.contains(&idle("$3")));
+        for part in ["p.principal_id = $1", "s.revoked_at_ms IS NULL"] {
+            assert!(LOCK_PRINCIPAL_SESSIONS.contains(part), "{part}");
+        }
+        for q in [LOCK_OWN_SESSIONS, LOCK_PRINCIPAL_SESSIONS] {
+            assert!(q.ends_with("ORDER BY s.row_id FOR UPDATE OF s"));
+        }
     }
 
     #[test]

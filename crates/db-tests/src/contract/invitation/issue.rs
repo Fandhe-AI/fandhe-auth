@@ -1836,6 +1836,24 @@ where
             .issue_invitation(Recorded::new(one, ChangeKind::Issuance))
             .await
             .map_err(|_| "setup: bystander issue not ok".to_owned())?;
+        // 別の本人に登録済みの連絡先を作る（発行した招待を消費する）。
+        let registered = contact()?;
+        let consumed_value = secret();
+        let consumed = issuance(
+            current.session(),
+            &other,
+            scene.created,
+            &consumed_value,
+            &registered,
+            scene.created + 60_000,
+        )?;
+        store
+            .issue_invitation(Recorded::new(consumed, ChangeKind::Issuance))
+            .await
+            .map_err(|_| "setup: registered contact issue not ok".to_owned())?;
+        redeem(store, 0xFD, 0x81, &consumed_value, scene.created)
+            .await?
+            .map_err(|_| "setup: registered contact redeem not ok".to_owned())?;
         let untouched = counts(store, &other, &other_value).await?;
         for scene in idle_scenes() {
             let stage = scene.name;
@@ -1877,6 +1895,23 @@ where
                     != Err(StoreError::Rejected(Rejection::AlreadyConsumed))
                 {
                     return Err(format!("{stage}: duplicate seen before the condition"));
+                }
+                // 別の本人に登録済みの連絡先でも、条件の不成立が先（`THRT-25`）。
+                let fresh = secret();
+                let taken = issuance(
+                    current.session(),
+                    &who,
+                    at,
+                    &fresh,
+                    &registered,
+                    i64::saturating_add(at, 60_000),
+                )?;
+                if store
+                    .issue_invitation(Recorded::new(taken, ChangeKind::Issuance))
+                    .await
+                    != Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+                {
+                    return Err(format!("{stage}: contact seen before the condition"));
                 }
                 if counts(store, &who, &value).await? != before {
                     return Err(format!("{stage}: refusal wrote something"));

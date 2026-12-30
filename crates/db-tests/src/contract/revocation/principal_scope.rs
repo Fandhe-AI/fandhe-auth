@@ -10,7 +10,7 @@ use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     AgentRegistrationId, AgentRegistrationRevocation, ChangeKind, CredentialId,
     CredentialRevocation, NewRefresh, PrincipalId, PrincipalRevocation,
-    PrincipalSessionsRevocation, Recorded, RefreshJti, RevocationStore, SessionId,
+    PrincipalSessionsRevocation, Recorded, RefreshJti, Rejection, RevocationStore, SessionId,
     SessionRevocation, StoreError,
 };
 use fandhe_auth_secret::SecretString;
@@ -171,7 +171,56 @@ pub fn principal_scope_cases<S: RevocationStore + PrincipalScopeSeed + Principal
             id: "AUDB-47/credential-lineages",
             run: credential_lineages::<S>,
         },
+        Case {
+            id: "SESS-19/expired-keep-lineages",
+            run: expired_keep_lineages::<S>,
+        },
     ]
+}
+
+/// 残す行の無操作の期限が切れた呼び出しは、系列も変えずに拒否する。残す行が無い・失効済み・他の本人のものなら、
+/// 期限切れでも全件を失効させる（`SESS-19`）。
+fn expired_keep_lineages<S: RevocationStore + PrincipalScopeSeed + PrincipalScopeReadBack>(
+    store: &S,
+) -> CaseFuture<'_> {
+    /// 無操作の期限の上限（1 時間）を必ず過ぎる長さ。
+    const LATE_MS: i64 = 7_200_000;
+    Box::pin(async move {
+        for (n, stage) in ["live", "none", "revoked", "other"].into_iter().enumerate() {
+            let label = format!("expired-keep-lineages {stage}");
+            let fx = setup(store, 7001 + n, &label).await?;
+            let late = fx.at_ms() + LATE_MS;
+            if stage == "revoked" {
+                store
+                    .revoke_session_mark_only(&fx, 0, 0, fx.at_ms())
+                    .await
+                    .map_err(|_| format!("{label}: prepare failed"))?;
+            }
+            let keep = match stage {
+                "none" => None,
+                "other" => Some(fx.sessions(1)[0].clone()),
+                _ => Some(fx.sessions(0)[0].clone()),
+            };
+            let r = PrincipalSessionsRevocation::new(fx.principal(0).clone(), keep, late);
+            let got = store.revoke_principal_sessions_with_notice(rec(r)).await;
+            let (want, marks) = if stage == "live" {
+                let refused = Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+                (refused, all(false))
+            } else {
+                let marks = PrincipalScopeMarks {
+                    agent: false,
+                    agent_lineage: false,
+                    ..all(true)
+                };
+                (Ok(()), marks)
+            };
+            if got != want {
+                return Err(format!("{label}: unexpected result"));
+            }
+            expect_state(store, &fx, &label, only_a(marks)).await?;
+        }
+        Ok(())
+    })
 }
 
 /// 実行時に作るセッション値（SECR-23・SECR-26）。リテラルを書かない。

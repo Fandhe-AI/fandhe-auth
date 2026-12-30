@@ -115,7 +115,7 @@ fn state_one<'s, S: WebauthnStateStore>(store: &'s S, p: ExpiryProbe, n: u32) ->
     })
 }
 
-/// 認可コード（結び付くセッションはコードの期限の前後 1 時間、発行するトークンの期限は `later_ms`。ADB-8）。
+/// 認可コード（結び付くセッションはコードの期限の 30 分前から 1 時間後まで、発行するトークンの期限は `later_ms`。ADB-8）。
 pub async fn run_auth_code_expiry<S: AuthCodeStore + SessionExpirySeed>(
     store: &S,
     repeats: usize,

@@ -483,7 +483,8 @@ pub trait SessionStore: Send + Sync {
     /// 認可コードの交換、[`ActingSessionCondition`](super::ActingSessionCondition) を使う書き込み、他の端末の失効
     /// （[`RevocationStore::revoke_principal_sessions_with_notice`](super::RevocationStore::revoke_principal_sessions_with_notice)）の
     /// 残す行も、無操作の期限を見る。失効される側には期限の条件を足さない。
-    /// 再認証の記録・スコープの割り当て・値の入れ替え・認証時刻の読み取り・本人の一覧は、まだ見ない（#8096）。
+    /// 再認証の記録・スコープの割り当て・値の入れ替え・認証時刻の読み取り・本人の一覧・復旧の開始と完了は、まだ見ない（#8096）。
+    /// passkey の削除（[`RevocationStore::revoke_credential_with_notice`](super::RevocationStore::revoke_credential_with_notice)）は、操作中のセッションの条件をまだ持たない（#7992）。
     fn touch_session(
         &self,
         id: &SessionId,

@@ -144,6 +144,8 @@ enum Mode {
     Idle(Idle),
     /// 無操作の期限より先に招待の値の重複を見る。
     DuplicateBeforeIdle,
+    /// 無操作の期限より先に、別の本人に登録済みの連絡先を見る。
+    RegisteredContactBeforeIdle,
 }
 
 struct Session {
@@ -307,6 +309,9 @@ impl Fake {
             _ => t.principals.iter().any(|(_, known)| same(known)),
         };
         if self.mode == Mode::ChecksContactFirst && registered {
+            return Err(rejected(Rejection::AlreadyRegistered));
+        }
+        if self.mode == Mode::RegisteredContactBeforeIdle && idle_expired && registered {
             return Err(rejected(Rejection::AlreadyRegistered));
         }
         let ignored = self.mode == Mode::IgnoresCondition
@@ -1568,6 +1573,15 @@ fn breaking_the_idle_condition_of_the_issue_is_detected() {
         println!("{idle:?}: {got:?}");
         assert_eq!(got, vec!["SESS-19/issue-acting-idle"], "{idle:?}");
     }
+}
+
+// THRT-25: 切れたセッションでは、登録済みの連絡先も条件の不成立より先に見ない。
+#[test]
+fn checking_the_registered_contact_before_the_idle_condition_is_detected() {
+    assert_eq!(
+        failed(Mode::RegisteredContactBeforeIdle),
+        vec!["SESS-19/issue-acting-idle"]
+    );
 }
 
 // THRT-25: 切れたセッションの重複は、条件の不成立より先に見ない。
