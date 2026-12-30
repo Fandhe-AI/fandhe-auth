@@ -14,6 +14,7 @@ use super::issue::{
 };
 use super::issuer::{InvitationIssuerChange, IssuerChange, found_unused, issue_as};
 use super::list_pages;
+use crate::contract::acting_idle::{acting_in_scene, idle_scenes};
 use crate::contract::session::{
     SessionRecoveryScopeSeed, SessionValueHashSource, seed_recovery_scope,
 };
@@ -22,8 +23,8 @@ use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, InvitationHandle,
     InvitationListLimit, InvitationListPosition, InvitationRedemption, InvitationRevocation,
-    InvitationStore, OpenInvitation, PrincipalId, PrincipalRole, Recorded, Rejection, SecretString,
-    SessionId, SessionRevocation, SessionStore, StoreError,
+    InvitationStore, OpenInvitation, PresentedSession, PrincipalId, PrincipalRole, Recorded,
+    Rejection, SecretString, SessionId, SessionRevocation, SessionStore, StoreError,
 };
 use std::future::Future;
 
@@ -118,6 +119,10 @@ pub fn revoke_cases<
         Case {
             id: "SESS-38/revoke-condition",
             run: condition::<S>,
+        },
+        Case {
+            id: "SESS-19/revoke-acting-idle",
+            run: acting_idle::<S>,
         },
         Case {
             id: "SESS-38/revoke-interleaved-session-revocation",
@@ -764,6 +769,63 @@ where
         }
         if counts(store, &admin.who, &value).await? != (before.0, 0) {
             return Err("duplicate handle: written".to_owned());
+        }
+        Ok(())
+    })
+}
+
+/// 無操作の期限が切れた操作中のセッションでは、招待を取り消さず記録も書かない（`SESS-19`。ちょうどは期限切れ）。
+fn acting_idle<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore
+        + InvitationIssuerChange
+        + InvitationIssueReadBack
+        + SessionStore
+        + SessionValueHashSource,
+{
+    Box::pin(async move {
+        for scene in idle_scenes() {
+            let stage = scene.name;
+            let issuer = prepare_admin(store, principal(0xFD, 0x40 + scene.n)?).await?;
+            let (value, identifier) = issue_as(store, &issuer, PrincipalRole::Member).await?;
+            // 同じ発行者の別の招待は、拒否でも成立でも変わらない。
+            let (_, untouched) = issue_as(store, &issuer, PrincipalRole::Member).await?;
+            let who = principal(0xFD, 0x60 + scene.n)?;
+            store
+                .seed_issuer(&who)
+                .await
+                .map_err(|_| "setup: seed issuer".to_owned())?;
+            let session = PresentedSession::new(secret()).ok_or("presented")?;
+            let lineage = random_hex().into_bytes();
+            let current = acting_in_scene(store, &session, lineage, who.clone(), &scene).await?;
+            let revoke = |at_ms| {
+                let one = revocation(current.session(), &who, at_ms, &identifier);
+                Recorded::new(one, ChangeKind::Revocation)
+            };
+            let before = counts(store, &who, &value).await?;
+            for at in scene.refused_at {
+                if store.revoke_invitation(revoke(at)).await != refused(Rejection::AlreadyConsumed)
+                {
+                    return Err(format!("{stage}: not refused"));
+                }
+                if counts(store, &who, &value).await? != before {
+                    return Err(format!("{stage}: refusal wrote something"));
+                }
+                if open_rows(store, NOW, &identifier).await?.len() != 1 {
+                    return Err(format!("{stage}: refusal revoked the invitation"));
+                }
+            }
+            if let Some(at) = scene.accepted_at {
+                if store.revoke_invitation(revoke(at)).await != Ok(()) {
+                    return Err(format!("{stage}: not ok before the deadline"));
+                }
+                if !open_rows(store, NOW, &identifier).await?.is_empty() {
+                    return Err(format!("{stage}: success without a write"));
+                }
+            }
+            if open_rows(store, NOW, &untouched).await?.len() != 1 {
+                return Err(format!("{stage}: another invitation changed"));
+            }
         }
         Ok(())
     })

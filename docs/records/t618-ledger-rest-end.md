@@ -53,3 +53,84 @@ PostgreSQL の参照実装の 7 対象（`ledger_application_pg`・`ledger_backe
 - 残り全部をメモリに持つことは変わらない。
 - 台帳の実装が途中の記録を落とす形は、今までどおり分からない。
 - 別の台帳を照らす仕組みは無い（2・3 段目。#8234）。
+
+## 追記: 2a 台帳の側の ID（#8234 の 2 段目の前半）
+
+**この段だけでは防ぐものは増えない。適用の DB は台帳の ID を登録も照合もしないので、別の台帳の並び・欠番の証拠・番号の比較は今までどおり受け付けられる。** 照らすのは 2b（DB への登録・照合・比較の理由）と 3 段目（記録を添えた操作と印の適用）。
+
+利用者の決定は `D-2026-12-30-1` の (3)(g) と、`D-2026-12-30-6` の (3)(f)（2026-12-30 の答え 157）。下の型と関数の名前・読み直し・ID の照らし方の細部は Claude の案で、人の確認待ち。
+
+### したこと
+
+- `LedgerId`（16 バイト。`Debug` は値を出さない）・`LedgerHead`・`LedgerPage` を足した。
+- `TombstoneLedger` の `last_ledger_seq` を `ledger_head` に替え、`read_ledger_records_after` は `LedgerPage` を返す。
+- 台帳の実装の義務（説明の文）: ID と番号、ID と記録を、同じ保存先の 1 回の読みで返す。控えを返さない。ID は台帳を作るときに 1 回だけ作り、変えない。ID の無い台帳は `Err`。
+- `LedgerReapplyBatch`・`LedgerGaps` が、読んだ台帳の ID を非公開の欄に持ち、読み取り口だけを出す。ページと最後の番号の読みで ID が違えば `InconsistentRead`。
+- `rest_from_ledger` は、後ろの記録が見えたときだけ最後の番号を 1 回読み直し、ID が違うか見えた番号より小さければ `InconsistentRead`。終わりの番号は初めに読んだまま。
+- `ledger_compare` は番号だけを使い、ID は照らさない。
+- PostgreSQL の参照実装は `tombstone_ledger_identity` の表（1 行）に、適用のときの乱数の ID を入れる。適用し直しても変えない。
+
+Claude の案（人の確認待ち）:
+
+- 型・関数・表・列の名前。
+- ID の保存場所の形を、台帳の側の 1 行の表にする（`D-2026-12-30-6` の (5)(b) で未決）。
+- 後ろの記録が見えたときの読み直しと、ID の照らし方の細部。
+- 別々の台帳と開き直しの表を、別の入口にする。
+
+### 契約テストと、壊した形の前後
+
+`AUDB-68/append-read-back` が追記の前後の ID を、共通の読みがページと先頭の ID の一致を見る。別々の台帳の ID は、台帳を 2 つ渡す `suite::distinct_ledgers`（`AUDB-68/distinct-ledger-ids`）で見る。1 つの台帳を返す factory では確かめられないので入口を分けた（Claude の案）。実装する側が `distinct_ledgers` を呼ばなければ、どの台帳も同じ ID の形は見つからない。
+
+「前」は ID の確かめを `if false` にして外した状態、「後」は戻した状態。「前」「後」とも、偽の台帳の各形の不合格のケースを一時の試験（`tmp_id_forms`。確かめの後で消した）で表示した。
+
+`cargo test --locked -p fandhe-auth-db-tests --test ledger_fake tmp_id -- --nocapture`
+
+| 壊した形 | 前の不合格（台帳 5 件・別々の台帳 1 件） | 後の不合格 |
+|---|---|---|
+| 読むたびに違う ID | 0・0 | 5・0 |
+| ページと最後の番号の読みで違う ID | 0・0 | 5・0 |
+| 追記の後で ID が変わる | 0・0 | 1・0 |
+| どの台帳も同じ ID | 0・0 | 0・1 |
+
+正しい形と番号が飛ぶ形は `distinct_ledger_ids_fail_ids_not_kept_in_the_store` で合格する。
+
+core の型は `cargo test --locked -p fandhe-auth-core --lib db_contract::tombstone_ledger::tests` で、ページの ID の確かめと読み直しを外すと 17 件中 3 件が不合格（`batch_rest_ends_at_the_first_read_last_seq`・`batch_rest_refuses_a_page_of_another_ledger`・`batch_rest_rereads_the_head_only_when_later_records_are_seen`）、戻すと 17 件が合格。
+
+### 限界と残り（2a）
+
+- DB は ID を照らさない（上の太字）。
+- ID の行を消して参照実装の適用をやり直すと、別の ID になる。2b の照合が入れば、その台帳は拒まれる側になる。
+- 台帳の保存先を ID ごと写した複製は、ID では分けられない。
+
+### 監査の指摘の直し（低 1〜4）
+
+`suite::distinct_ledgers` の factory に、1 つ目の台帳を開き直したハンドル（`reopened`）を足し、ケース `AUDB-68/reopened-ledger-keeps-id` で同じ ID であることを見る。2 つの台帳は、保存先のほかは同じ設定で作る（factory の説明）。この節の表の「別々の台帳 1 件」は直しの前の件数で、直しの後は 2 件。
+
+`cargo test --locked -p fandhe-auth-db-tests --test ledger_fake tmp_handle -- --nocapture`（一時の試験で、確かめの後で消した）。「前」は開き直しの比較を `if false` にして外した状態。
+
+| 壊した形 | 前の不合格 | 後の不合格 |
+|---|---|---|
+| ハンドルごとに乱数で決める | なし | `reopened-ledger-keeps-id` |
+| 接続の設定から返す（2 つの台帳は同じ設定） | `distinct-ledger-ids` | `distinct-ledger-ids` |
+| どの台帳も同じ ID | `distinct-ledger-ids` | `distinct-ledger-ids` |
+| 正しい形 | なし | なし |
+
+設定から返す形は、直しの前から別々の台帳の比較で落ちる。直しで変わったのは、設定を揃えるという factory の条件を説明に書いた点。
+
+次の形は契約テストでは見つけられない。コードで確かめる。
+
+- ID を起動時に控える。
+- ID と記録（または番号）を別々の 2 回の読みで取る。
+- 設定から返し、factory が 2 つの台帳に別の設定を渡す。
+- ホスト名や DB 名などの接続先から ID を計算する。同じ接続先の中身が別の台帳に入れ替わっても ID が変わらず、2b の照合をすり抜ける。
+- 同じプロセスの中だけで ID を覚えておく。起動し直すと ID が変わり、2b の照合が入れば止まる側になる。
+
+PostgreSQL の参照実装の 7 対象（`ledger_application_pg`・`ledger_backed_ops_pg`・`ledger_contract_pg`・`ledger_first_pg`・`ledger_multiprocess_pg`・`tombstone_ledger_pg`・`invitation_contract_pg`。`--ignored --test-threads=2`）は手元で 67 件が合格、不合格 0（対象はコミット `90841c12b` に監査の指摘の直しを加えた内容。流した時点では未コミット）。
+
+### 版の上げと差分検査（2026-12-30）
+
+- 上げる前の差分検査（`cargo semver-checks --release-type minor`）: base `aff878530785b67db634f24db62675c752944cf1`、head `8f0cb7967ff8cfb5eb6adf25668eaaa32ce8f070`。`core` は 2 件（`trait_method_added` の `TombstoneLedger::ledger_head`、`trait_method_missing` の `last_ledger_seq`）で、どちらも意図した置き換え。`secret`・`client`・`plugin-oidc`・`db-tests` は 0 件。
+- 検査に出ない破壊的変更: `read_ledger_records_after` の返り値が `LedgerPage` になった。`suite::distinct_ledgers` を足し、台帳の表の合格の条件を厳しくした。どれも `CHANGELOG.md` に書いた。
+- 版を 0.0.22 から 0.0.23 に上げた（`D-2026-12-25-4` の (3)(j)。利用者の答えは番号 177）。
+- 上げた後の差分検査: base は上と同じ、head `9aad155aa4a17a1d46a3933f96e92aaa55840efd`。結果は上げる前と同じで、`core` の意図した 2 件だけ。
+- 同じ `9aad155aa` で、上の PostgreSQL の 7 対象を流し直した。67 件が合格、不合格 0。その後のコミットは、この文書だけを変える。

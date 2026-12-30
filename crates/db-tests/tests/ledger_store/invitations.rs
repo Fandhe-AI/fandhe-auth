@@ -5,9 +5,9 @@
 use super::{Fake, Mode, YieldOnce};
 use fandhe_auth_core::db_contract::LedgerEntryKind as Kind;
 use fandhe_auth_core::db_contract::{
-    Contact, InvitationRedemption, InvitationStore, LedgerApplicationStore, LedgerGaps,
-    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget,
-    NewLedgerEntry, PresentedInvitation, PrincipalId, Recorded, RegistrationAttempt,
+    Contact, InvitationRedemption, InvitationStore, LedgerApplicationStore, LedgerGaps, LedgerHead,
+    LedgerPage, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
+    LedgerTarget, NewLedgerEntry, PresentedInvitation, PrincipalId, Recorded, RegistrationAttempt,
     RegistrationReplay, ReinvitationRedemption, Rejection, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::invitation::{InviteRecord, InviteRecordView, InviteUseState};
@@ -214,15 +214,15 @@ impl TombstoneLedger for WithInvitations {
         self.ledger.append_ledger_entry(entry).await
     }
 
-    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
-        self.ledger.last_ledger_seq().await
+    async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
+        self.ledger.ledger_head().await
     }
 
     async fn read_ledger_records_after(
         &self,
         after: Option<LedgerSeq>,
         limit: NonZeroU32,
-    ) -> Result<Vec<LedgerRecord>, StoreError> {
+    ) -> Result<LedgerPage, StoreError> {
         self.ledger.read_ledger_records_after(after, limit).await
     }
 }

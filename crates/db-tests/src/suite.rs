@@ -4,7 +4,9 @@
 //! `<契約>` は合否を試験の失敗で返し、`<契約>_report` は件数の [`Report`] を返す。表は呼び出し側で選べない。
 //! `client` の保存の口は別の形の入口 [`session_token_store`] で流す（報告も別の型）。ログアウトの保存の口
 //! （`SessionLogoutStore`）を実装するなら、[`session_logout_store`] も流す。
-//! 台帳の保存先の候補は、[`ledger_candidate`] で台帳の 2 つの契約をまとめて流せる。
+//! 台帳の保存先の候補は、[`ledger_candidate`] で台帳の 2 つの契約をまとめて流せる。台帳の ID の表
+//! （[`distinct_ledgers`]）は `ledger_candidate` には入らない。流さなければ、どの台帳も同じ ID の形は
+//! 見つからない。
 //!
 //! 依存ポート（`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http`）も同じ形で流す。
 //! 全ポートを束ねた並行と `AuthEventSink`（事象を core の外で作れない）は無い。
@@ -20,13 +22,14 @@
 //! - `invitation`: 再送の照合の表は、照会の失敗を `None` に倒さず `Err` で返すこと
 //!   （LIFE-11。失敗を起こす口が無い）、記録の同時の呼び出しと途中の失敗での原子性、
 //!   応答時間の差（TASK-473）を見ない。
-//! - `session`: 無操作の期限（`SESS-19`）は認証の照会と延長（refresh の回転の分は `token`）で確かめる。一覧・再認証・コードの交換など、ほかの
-//!   操作が切れた行を拒むかは見ない。
+//! - `session`: 無操作の期限（`SESS-19`）は認証の照会と延長（refresh の回転とコードの交換は `token`、重要な操作は各領域の表）で確かめる。
+//!   端末の失効の 2 操作の操作している側は、個別失効の表で確かめる。
+//!   一覧・再認証・値の入れ替え・復旧・passkey の削除など、残りの操作が切れた行を拒むかは見ない（#8096・#7992）。成立した書き込みが最後の操作の時刻を進めるかも見ない。
 //! - `auth_code`: 期限の後・セッション無効の後の再提示の失効（契約の doc で未決）、セッション無効のコードへの不一致の提示、
 //!   不一致で消費した後の再度の不一致。
 //! - `token`: 交換で始まる系列は、再提示の失効の通知の件数と、セッションの失効での `jti` の記録と通知を見ない。
-//!   回転と無操作の期限では、拒否・再利用のときの発行の記録と通知の件数を見ない。再利用が同じセッションの別の系列を失効させるかと、交換が持ち主の無操作の期限を見ることは
-//!   見ない（#8096）。再提示と回転の同時は
+//!   回転と無操作の期限では、拒否・再利用のときの発行の記録と通知の件数を見ない。再利用が同じセッションの別の系列を失効させるかは
+//!   見ない（契約の文が決めていない。#8256）。再提示と回転の同時は
 //!   1 タスクからだけ出す。
 //! - `auth_code`・`webauthn_state`: 同じ値・同じ ID の同時の保存は、1 プロセスの 1 タスクからだけ出す。
 //!   追跡: TASK-718（`docs/records/task-718-rejection-cases.md`）。
@@ -296,6 +299,9 @@ macro_rules! contracts {
     };
 }
 
+mod distinct_ledgers;
+pub use distinct_ledgers::{distinct_ledgers, distinct_ledgers_report};
+
 mod ledger;
 pub use ledger::{LedgerCandidateReport, ledger_candidate, ledger_candidate_report};
 
@@ -320,6 +326,7 @@ pub(crate) use session_token_store::{
 
 contracts! {
     listed [
+        ("tombstone_ledger", "tombstone_ledger::distinct::cases"),
         ("pairwise_id", "pairwise_id::cases"),
         ("pairwise_id", "pairwise_id::tamper::tamper_cases"),
         ("pairwise_id", "pairwise_id::use_order::use_order_cases"),

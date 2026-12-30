@@ -7,13 +7,14 @@
 //!
 //! 合格は AUDB-68 の確定にならない（ACPT-7）。ID・名前は仮称で人の確認待ち。
 
+pub mod distinct;
 pub mod race;
 
 use super::join_all;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    CredentialId, LedgerActor, LedgerChange, LedgerEntryError, LedgerOperatorId, LedgerRecord,
-    LedgerSeq, LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError,
+    CredentialId, LedgerActor, LedgerChange, LedgerEntryError, LedgerHead, LedgerOperatorId,
+    LedgerRecord, LedgerSeq, LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError,
     TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
@@ -111,29 +112,38 @@ pub(super) async fn append<S: TombstoneLedger>(
     Err("append: retries exhausted".to_owned())
 }
 
+/// 台帳の先頭（ID と最後の番号）を読む。
+async fn head<S: TombstoneLedger>(store: &S) -> Result<LedgerHead, String> {
+    let head = store.ledger_head().await;
+    head.map_err(|_| "last seq: read failed".to_owned())
+}
+
 /// 最後の番号を読む。
 pub(super) async fn last<S: TombstoneLedger>(store: &S) -> Result<Option<LedgerSeq>, String> {
-    store
-        .last_ledger_seq()
-        .await
-        .map_err(|_| "last seq: read failed".to_owned())
+    Ok(head(store).await?.last())
 }
 
 /// `after` より後を空になるまで読む。
 ///
 /// 番号が狭義の昇順でないか、1 回の件数が `page` を超えれば誤り（読み続けないためでもある）。
+/// どのページの台帳の ID も、先に読んだ先頭の ID と同じであること（違えば誤り。理由に ID は出さない）。
 pub(super) async fn read_all_after<S: TombstoneLedger>(
     store: &S,
     after: Option<LedgerSeq>,
     page: NonZeroU32,
 ) -> Result<Vec<LedgerRecord>, String> {
+    let id = head(store).await?.ledger();
     let mut all = Vec::new();
     let mut cursor = after;
     loop {
-        let records = store
+        let read = store
             .read_ledger_records_after(cursor, page)
             .await
             .map_err(|_| "read failed".to_owned())?;
+        if read.ledger() != id {
+            return Err("read: the ledger id differs from the head".to_owned());
+        }
+        let records = read.into_records();
         if records.is_empty() {
             return Ok(all);
         }
@@ -195,9 +205,11 @@ fn expect_exactly(
 }
 
 /// AUDB-68: 追記した全件が内容のまま番号順に読め、先に読んだ記録は後の追記で変わらない。
+/// 台帳の ID は追記の前後で変わらない。
 fn append_read_back<S: TombstoneLedger>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        let base = last(store).await?;
+        let before = head(store).await?;
+        let base = before.last();
         let changes = all_changes(&tag("read-back", base))?;
         let operator = LedgerOperatorId::new(b"audb68-operator".to_vec()).ok_or("operator id")?;
         let actors = [principal_actor()?, LedgerActor::Operator(operator)];
@@ -232,8 +244,12 @@ fn append_read_back<S: TombstoneLedger>(store: &S) -> CaseFuture<'_> {
         if !large.starts_with(&early) {
             return Err("an earlier record changed after later appends".to_owned());
         }
-        if last(store).await? != previous {
+        let after = head(store).await?;
+        if after.last() != previous {
             return Err("last seq differs from the latest append".to_owned());
+        }
+        if after.ledger() != before.ledger() {
+            return Err("the ledger id changed".to_owned());
         }
         Ok(())
     })

@@ -291,10 +291,10 @@
 //!     fn append_ledger_entry(&self, _: &NewLedgerEntry) -> impl std::future::Future<Output = Result<LedgerSeq, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
-//!     fn last_ledger_seq(&self) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+//!     fn ledger_head(&self) -> impl std::future::Future<Output = Result<LedgerHead, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
-//!     fn read_ledger_records_after(&self, _: Option<LedgerSeq>, _: std::num::NonZeroU32) -> impl std::future::Future<Output = Result<Vec<LedgerRecord>, StoreError>> + Send {
+//!     fn read_ledger_records_after(&self, _: Option<LedgerSeq>, _: std::num::NonZeroU32) -> impl std::future::Future<Output = Result<LedgerPage, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
 //! }
@@ -428,7 +428,8 @@ pub use issuance::{
     PrincipalClientIssuance,
 };
 pub use ledger_entry::{
-    LedgerActor, LedgerChange, LedgerEntryError, LedgerOperatorId, LedgerTarget, LedgerWriterId,
+    LedgerActor, LedgerChange, LedgerEntryError, LedgerId, LedgerOperatorId, LedgerTarget,
+    LedgerWriterId,
 };
 pub use ledger_settlement::{LedgerEvidenceError, LedgerGaps};
 pub use pairwise_id::{
@@ -477,8 +478,8 @@ pub use token::{
     RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, TokenStore,
 };
 pub use tombstone_ledger::{
-    LedgerApplicationStore, LedgerEntryKind, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord,
-    LedgerSeq, LedgerSeqMatch, NewLedgerEntry, TombstoneLedger,
+    LedgerApplicationStore, LedgerEntryKind, LedgerHead, LedgerPage, LedgerReapplyBatch,
+    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, NewLedgerEntry, TombstoneLedger,
 };
 pub use webauthn_state::{
     WebauthnState, WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,

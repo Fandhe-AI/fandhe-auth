@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use fandhe_auth_adapter_pg::PgTombstoneLedger;
 use fandhe_auth_core::db_contract::{
-    LedgerRecord, LedgerSeq, NewLedgerEntry, StoreError, TombstoneLedger,
+    LedgerHead, LedgerPage, LedgerSeq, NewLedgerEntry, StoreError, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::consume_once::CONNECTIONS_PER_PROCESS;
 use fandhe_auth_db_tests::contract::tombstone_ledger::race::{
@@ -72,15 +72,15 @@ impl TombstoneLedger for Gated {
         self.inner.append_ledger_entry(entry).await
     }
 
-    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
-        self.inner.last_ledger_seq().await
+    async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
+        self.inner.ledger_head().await
     }
 
     async fn read_ledger_records_after(
         &self,
         after: Option<LedgerSeq>,
         limit: NonZeroU32,
-    ) -> Result<Vec<LedgerRecord>, StoreError> {
+    ) -> Result<LedgerPage, StoreError> {
         self.inner.read_ledger_records_after(after, limit).await
     }
 }

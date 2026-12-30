@@ -88,7 +88,11 @@ async fn start() -> (impl Sized, Parent) {
 
 impl Parent {
     async fn last(&self) -> Option<LedgerSeq> {
-        self.store.last_ledger_seq().await.expect("last seq")
+        self.store
+            .ledger_head()
+            .await
+            .map(|h| h.last())
+            .expect("last seq")
     }
 
     async fn read(&self, base: Option<LedgerSeq>) -> Vec<LedgerRecord> {

@@ -1078,7 +1078,10 @@ async fn audb70_marks_advance_the_number_up_to_the_ledger() {
             .expect("mark");
         assert_eq!(applied(&store).await, n);
     }
-    assert_eq!(ledger.last_ledger_seq().await, Ok(LedgerSeq::new(3)));
+    assert_eq!(
+        ledger.ledger_head().await.map(|h| h.last()),
+        Ok(LedgerSeq::new(3))
+    );
     // 同じ記録の 2 回目は何も変えない。
     store.apply_ledger_mark(&mark(3)).await.expect("again");
     assert_eq!(applied(&store).await, 3);
@@ -1208,6 +1211,7 @@ async fn read_after(ledger: &PgTombstoneLedger, after: Option<LedgerSeq>) -> Vec
         .read_ledger_records_after(after, limit)
         .await
         .expect("read")
+        .into_records()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1255,7 +1259,7 @@ async fn audb70_reapplying_marks_changes_no_target() {
         reached = now;
         assert_eq!(changed_rows(&env.admin, &state).await, 0);
     }
-    let last = ledger.last_ledger_seq().await.expect("last");
+    let last = ledger.ledger_head().await.map(|h| h.last()).expect("last");
     assert_eq!(Some(reached), last.map(LedgerSeq::get));
     assert_eq!(number(&env.admin, APPLIED_COUNT).await, 15);
 
@@ -1294,7 +1298,12 @@ async fn confirm_last(
     ledger: &PgTombstoneLedger,
     store: &PgLedgerApplicationStore,
 ) -> (bool, i64) {
-    let last = ledger.last_ledger_seq().await.expect("last").expect("seq");
+    let last = ledger
+        .ledger_head()
+        .await
+        .map(|h| h.last())
+        .expect("last")
+        .expect("seq");
     let got = store
         .advance_confirmed_ledger_seq(last)
         .await

@@ -302,7 +302,7 @@ WHERE consumed = FALSE AND revoked = FALSE AND substring(code_id from 1 for 1) =
     .await;
     assert_eq!(
         (report.executed(), report.failed()),
-        (5, 0),
+        (6, 0),
         "{:?}",
         report.outcomes()
     );

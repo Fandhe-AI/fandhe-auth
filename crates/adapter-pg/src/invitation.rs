@@ -123,6 +123,8 @@ const ISSUE: &str = "WITH acting AS (\
     AND t.principal_id = p.principal_id \
     WHERE s.session_id_sha256 = $1 AND p.principal_id = $2 AND s.revoked_at_ms IS NULL \
     AND $3 < s.expires_at_ms AND s.scope = 'standard' AND r.role = 'administrator' \
+    AND CASE WHEN s.last_active_at_ms <= 9223372036854775807 - s.idle_timeout_ms \
+    THEN $3 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END \
     AND (t.state IS NULL OR t.state = 'active') FOR SHARE OF s, r, t), \
     taken AS (SELECT 1 FROM principal_contacts WHERE contact_key = $8), \
     ins AS (INSERT INTO invitations \
@@ -143,6 +145,8 @@ const REVOKE: &str = "WITH acting AS (\
     AND t.principal_id = p.principal_id \
     WHERE s.session_id_sha256 = $1 AND p.principal_id = $2 AND s.revoked_at_ms IS NULL \
     AND $3 < s.expires_at_ms AND s.scope = 'standard' AND r.role = 'administrator' \
+    AND CASE WHEN s.last_active_at_ms <= 9223372036854775807 - s.idle_timeout_ms \
+    THEN $3 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END \
     AND (t.state IS NULL OR t.state = 'active') FOR SHARE OF s, r, t), \
     upd AS (UPDATE invitations SET revoked = TRUE FROM acting \
     WHERE handle = $4 AND NOT consumed AND NOT invitations.revoked RETURNING 1) \
@@ -1164,12 +1168,30 @@ mod tests {
     }
 
     #[test]
+    fn revoke_is_one_statement_with_the_acting_idle_condition() {
+        for part in [
+            "s.session_id_sha256 = $1",
+            "p.principal_id = $2",
+            "s.revoked_at_ms IS NULL",
+            "$3 < s.expires_at_ms",
+            "s.scope = 'standard'",
+            "CASE WHEN s.last_active_at_ms <= 9223372036854775807 - s.idle_timeout_ms",
+            "THEN $3 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END",
+            "FOR SHARE OF s, r, t",
+        ] {
+            assert!(REVOKE.contains(part), "{part}");
+        }
+        assert!(!REVOKE.contains(';'));
+    }
+
+    #[test]
     fn issue_is_one_statement_with_every_condition_and_no_plaintext_column() {
         for part in [
             "s.session_id_sha256 = $1",
             "p.principal_id = $2",
             "s.revoked_at_ms IS NULL",
             "$3 < s.expires_at_ms",
+            "THEN $3 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END",
             "s.scope = 'standard'",
             "FOR SHARE OF s",
             "FROM acting WHERE NOT EXISTS (SELECT 1 FROM taken)",
