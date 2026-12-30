@@ -362,20 +362,22 @@ async fn refused_recovery_finish<S: Effects>(store: &S) -> Result<(), String> {
 
 /// 欠番の番号の記録を添えた削除と復旧の完了。後ろの記録を置いてから番号を欠番にする。
 async fn refused_at_gap<S: Effects>(store: &S) -> Result<(), String> {
-    lag_confirmed(store).await?;
-    let base = applied(store).await?;
-    let fx = seeded(store, CASE_REFUSED_SETTLED, 0, base).await?;
-    let [id, _] = fx.passkeys.clone();
-    let change = LedgerChange::credential_removal(id.clone());
-    let [record] = appended(store, base, [change]).await?;
-    let mark = [LedgerChange::automatic_mark()];
-    let [_] = appended(store, Some(record.seq()), mark).await?;
-    settle_hidden(store, record.seq(), base).await?;
-    let before = expect_seeded_with_recovery(store, &fx).await?;
-    let numbers_before = numbers(store).await?;
-    let result = remove_recorded(store, &fx, id, &record, Keep::Absent).await?;
-    expect_refused_as_gap(store, result, numbers_before).await?;
-    expect_same(store, &[(&fx, &before)]).await?;
+    for (sub, keep) in [(0, Keep::Absent), (2, Keep::Live)] {
+        lag_confirmed(store).await?;
+        let base = applied(store).await?;
+        let fx = seeded(store, CASE_REFUSED_SETTLED, sub, base).await?;
+        let [id, _] = fx.passkeys.clone();
+        let change = LedgerChange::credential_removal(id.clone());
+        let [record] = appended(store, base, [change]).await?;
+        let mark = [LedgerChange::automatic_mark()];
+        let [_] = appended(store, Some(record.seq()), mark).await?;
+        settle_hidden(store, record.seq(), base).await?;
+        let before = expect_seeded_with_recovery(store, &fx).await?;
+        let numbers_before = numbers(store).await?;
+        let result = remove_recorded(store, &fx, id, &record, keep).await?;
+        expect_refused_as_gap(store, result, numbers_before).await?;
+        expect_same(store, &[(&fx, &before)]).await?;
+    }
 
     lag_confirmed(store).await?;
     let base = applied(store).await?;

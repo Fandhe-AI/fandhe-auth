@@ -9,6 +9,7 @@
 //! - 成功の後は本人の有効な passkey の数、失効したのが指定した passkey であること、適用済みの番号が記録まで進み確かめた番号が
 //!   変わらないことを見る。削除は通知と変更の記録が増えたことも見る（件数は決めない）。復旧の完了は `effects` と同じ確かめを使う。
 //!   失効させるものの無い削除のやり直しは、通知を足さないことを見る。
+//! - 手前に未適用の記録がある成功は、残りを再適用する前に同じ確かめをする。欠番の番号で拒む削除は系列とセッションを変えない。
 //! - 途中で止めた後は、`effects` と同じく本人の状態の全部と 2 つの番号が変わらないことを見る。
 //! - セッションは読み返しの件数で見て、残った 1 件が `keep_session` であることは系列の回転で見る。別の本人は変えない。
 //! - 失効は置いた `jti` の全件の記録で見て、残った値の回転が拒否されることでも見る。失効した系列の消費済みの値は
@@ -39,7 +40,7 @@ use super::effects::{
 };
 use super::{
     Backed, REMOVE_AT, RETRIES, at_tail, complete_recorded, expect_confirmed, expect_reached,
-    expect_revoked, numbers, started,
+    expect_refused_as_gap, expect_revoked, left_unapplied, numbers, settle_hidden, started,
 };
 use crate::contract::invitation::issue::random_hex;
 use crate::runner::{Case, CaseFuture};
@@ -882,7 +883,57 @@ fn removal<S: Lineages>(store: &S) -> CaseFuture<'_> {
 }
 
 fn kept_removal<S: Lineages>(store: &S) -> CaseFuture<'_> {
-    Box::pin(removals(store, CASE_KEPT, &[Op::Remove(Some(0))]))
+    Box::pin(async move {
+        let op = Op::Remove(Some(0));
+        removals(store, CASE_KEPT, &[op]).await?;
+        behind_unapplied(store, CASE_KEPT, op).await?;
+        kept_removal_at_gap(store).await
+    })
+}
+
+/// 手前に未適用の記録がある成功でも、系列・セッション・通知・変更の記録は操作そのものが書く。
+/// 残りを再適用する前に見る。
+async fn behind_unapplied<S: Lineages>(store: &S, case: u8, op: Op) -> Result<(), String> {
+    at_tail(store).await?;
+    let base = applied(store).await?;
+    let ctx = "behind an unapplied record";
+    let world = world(store, case, 128, base, &widest()).await?;
+    let live = world.sessions.len();
+    let skipped = left_unapplied(store, case, base).await?;
+    let done = if matches!(op, Op::Recover) {
+        finish_recovery(store, &world, live, skipped, ctx).await?
+    } else {
+        open_recovery(store, &world, live, ctx).await?;
+        remove(store, &world, op, skipped).await?
+    };
+    expect_after(store, &world, op, &done, ctx).await
+}
+
+/// 欠番の番号で拒む削除は、有効な `keep_session` を付けても系列とセッションを変えない。
+async fn kept_removal_at_gap<S: Lineages>(store: &S) -> Result<(), String> {
+    at_tail(store).await?;
+    let base = applied(store).await?;
+    let ctx = "at a settled gap";
+    let world = world(store, CASE_KEPT, 129, base, &widest()).await?;
+    let live = world.sessions.len();
+    open_recovery(store, &world, live, ctx).await?;
+    let record = removal_record(store, &world, base).await?;
+    let mark = [LedgerChange::automatic_mark()];
+    let [_] = appended(store, Some(record.seq()), mark).await?;
+    settle_hidden(store, record.seq(), base).await?;
+    let keep = world.sessions.first().cloned();
+    let numbers_before = numbers(store).await?;
+    let mut result = Err(StoreError::Retryable);
+    for _ in 0..RETRIES {
+        let change = removal_of(&world, keep.clone(), &record)?;
+        result = store.revoke_credential_with_notice(change).await;
+        if result != Err(StoreError::Retryable) {
+            break;
+        }
+    }
+    expect_refused_as_gap(store, result, numbers_before).await?;
+    expect_before(store, &world, ctx).await?;
+    expect_sessions(store, &world, (live, 1), ctx).await
 }
 
 /// 復旧を開始し、記録つきで完了する。開始では系列が変わらないことも見る。`live` は有効な通常のセッションの件数。
@@ -913,7 +964,7 @@ fn recovery<S: Lineages>(store: &S) -> CaseFuture<'_> {
             let done = finish_recovery(store, &world, world.sessions.len(), base, &ctx).await?;
             expect_after(store, &world, Op::Recover, &done, &ctx).await?;
         }
-        Ok(())
+        behind_unapplied(store, CASE_RECOVERY, Op::Recover).await
     })
 }
 

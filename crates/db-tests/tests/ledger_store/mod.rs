@@ -469,7 +469,6 @@ pub(crate) enum Mode {
     InterruptedUnkeptRemovalEndsSessions,
     /// 途中で止めた、失効済みのセッションか登録がある復旧の完了がセッションの失効を残す。
     InterruptedRevokedHolderRecoveryEndsSessions,
-    /// 途中で止めた削除が系列の失効を残す。
     /// 記録があり `keep_session` が保存先に無い値のときだけ、passkey を失効させない。
     RecordedUnknownKeepRemovalKeepsPasskey,
     /// 記録があり `keep_session` が保存先に無い値のときだけ、別の本人の passkey を受け付ける。
@@ -498,6 +497,25 @@ pub(crate) enum Mode {
     SettledRemovalEndsSessions,
     /// 欠番の番号で拒む復旧の完了が通知を書く。
     SettledRecoveryNotifies,
+    /// 手前に未適用の記録があると、削除が系列を失効させない。
+    BehindRemovalKeepsLineages,
+    /// 手前に未適用の記録があると、復旧の完了が系列を失効させない。
+    BehindRecoveryKeepsLineages,
+    /// 手前に未適用の記録があると、削除が `jti` を記録しない。
+    BehindRemovalSkipsJtiRecords,
+    /// 手前に未適用の記録があると、復旧の完了が `jti` を記録しない。
+    BehindRecoverySkipsJtiRecords,
+    /// 手前に未適用の記録があり `keep_session` が有効なとき、削除がほかのセッションを残す。
+    BehindKeptRemovalKeepsSessions,
+    /// 手前に未適用の記録があり `keep_session` が有効なとき、削除が通知を書かない。
+    BehindKeptRemovalSkipsNotice,
+    /// 手前に未適用の記録があり `keep_session` が有効なとき、削除が変更の記録を書かない。
+    BehindKeptRemovalSkipsRecord,
+    /// 欠番の番号で拒む削除が、本人の系列を失効させる。
+    SettledRemovalRevokesLineages,
+    /// 欠番の番号で拒む削除が、有効な `keep_session` のときだけ本人のセッションを失効させる。
+    SettledKeptRemovalEndsSessions,
+    /// 途中で止めた削除が系列の失効を残す。
     InterruptedRemovalRevokesLineages,
     /// 途中で止めた削除が `jti` の記録を残す。
     InterruptedRemovalRecordsJtis,
@@ -1453,8 +1471,15 @@ impl RevocationStore for Fake {
             if self.0 == Mode::LateOperationConfirms {
                 state.confirmed = state.applied;
             }
-            if self.0 == Mode::SettledRemovalEndsSessions {
+            if self.0 == Mode::SettledRemovalEndsSessions
+                || (live_keep && self.0 == Mode::SettledKeptRemovalEndsSessions)
+            {
                 state.end_sessions(principal, false);
+            }
+            if self.0 == Mode::SettledRemovalRevokesLineages {
+                state
+                    .lineages
+                    .removal(Mode::Correct, principal, None, false);
             }
             return Err(StoreError::Unknown);
         }
@@ -1546,12 +1571,15 @@ impl RevocationStore for Fake {
             Mode::RevokedRemovalSkipsNotice if again => Mode::RemovalSkipsNotice,
             Mode::RevokedRemovalSkipsRecord if again => Mode::RemovalSkipsRecord,
             Mode::BehindUnappliedSkipsRecord if behind => Mode::RemovalSkipsRecord,
+            Mode::BehindKeptRemovalSkipsNotice if behind && live_keep => Mode::RemovalSkipsNotice,
+            Mode::BehindKeptRemovalSkipsRecord if behind && live_keep => Mode::RemovalSkipsRecord,
             mode => mode,
         };
         let keeps = self.0 == Mode::RemovalKeepsSessions
             || (again && self.0 == Mode::RevokedRemovalKeepsSessions)
             || (recorded_keep && self.0 == Mode::RecordedKeptRemovalKeepsSessions)
-            || (behind && self.0 == Mode::BehindUnappliedKeepsSessions);
+            || (behind && self.0 == Mode::BehindUnappliedKeepsSessions)
+            || (behind && live_keep && self.0 == Mode::BehindKeptRemovalKeepsSessions);
         let spared = kept && self.0 != Mode::RecordedRemovalEndsKeptSession;
         let ended = !keeps
             && if self.0 == Mode::RemovalKeepsRecoverySessions {
@@ -1559,7 +1587,12 @@ impl RevocationStore for Fake {
             } else {
                 state.end_sessions(principal, spared)
             };
-        state.lineages.removal(self.0, principal, keep, again);
+        let written = match self.0 {
+            Mode::BehindRemovalKeepsLineages if behind => Mode::RemovalKeepsLineages,
+            Mode::BehindRemovalSkipsJtiRecords if behind => Mode::RemovalSkipsJtiRecords,
+            mode => mode,
+        };
+        state.lineages.removal(written, principal, keep, again);
         let repeats = self.0 == Mode::RevokedRemovalRepeatsNotice
             || (recorded_keep && self.0 == Mode::RecordedKeptRemovalRepeatsNotice);
         if !again || ended || repeats {
@@ -1712,7 +1745,12 @@ impl RecoveryFlowStore for Fake {
             Mode::RecoveryDropsNewCodes => 0,
             _ => completion.codes().len(),
         };
-        state.lineages.recovery(self.0, principal);
+        let written = match self.0 {
+            Mode::BehindRecoveryKeepsLineages if behind => Mode::RecoveryKeepsLineages,
+            Mode::BehindRecoverySkipsJtiRecords if behind => Mode::RecoverySkipsJtiRecords,
+            mode => mode,
+        };
+        state.lineages.recovery(written, principal);
         let effect = match self.0 {
             Mode::BehindUnappliedSkipsRecord if behind => Mode::RecoverySkipsRecord,
             mode => mode,

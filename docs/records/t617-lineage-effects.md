@@ -164,6 +164,8 @@ CR=`interrupted-recorded-removal-keeps-lineages`、CK=`interrupted-recorded-kept
 | `ledger_backed::cases` | 削除のケース 6 件を、`keep_session` なし・本人の有効なセッション・保存先に無い値の 3 通りで流す。拒否のケースは、どこにも無い passkey も見る。手前に未適用の記録がある成功は、残りの再適用の前に対象の失効を見る |
 | `effects::effect_cases` | 失効済みの passkey の削除で新しくセッションを失効させたとき、通知と変更の記録が増える。復旧の完了で変更の記録が増える。手前に未適用の記録がある削除と復旧でも、セッション・通知・変更の記録を見る。拒否（他人・どこにも無い passkey、記録の足りない復旧、欠番の番号）の前後で本人と対象の持ち主の読み返しが同じこと（ケース `AUDB-68/refused-operation-changes-nothing`） |
 | `lineages::lineage_cases` の成功の後 | 失効したのが指定した passkey（復旧は旧い 2 件）。失効済みの passkey の削除でも通知と変更の記録が増える |
+| `lineages::lineage_cases` の手前に未適用の記録がある成功 | 有効な `keep_session` の削除と復旧で、残りを再適用する前に系列・`jti`・セッション・通知・変更の記録を見る（系列の置き方は全部を置いた 1 通り） |
+| `lineages::lineage_cases` の欠番の拒否 | 有効な `keep_session` を付けた削除の後に、系列と本人のセッションが変わらない |
 | `lineages::lineage_cases` の途中の失敗 | 別の本人・保存先に無い値・失効済みの `keep_session`（passkey が有効は CR、失効済みは CA の中）と、失効済みのセッション・登録がある復旧の完了 |
 
 監査で見つかった直し: この PR の最初の版は、有効な `keep_session` のつもりで `RecoveryFlowFixture::plan` を呼び直していた。`plan` は呼ぶたびに違う値を作るので、渡していたのは保存先に無い値だった。
@@ -174,7 +176,8 @@ CR=`interrupted-recorded-removal-keeps-lineages`、CK=`interrupted-recorded-kept
 
 - 残す対象にならない `keep_session` の削除と、失効済みの持ち主がある復旧の途中の失敗は、注入点を `BeforeCommit` だけにした。CI の時間を増やさないため。ほかの位置だけで残る形は見ない（追跡 #8267）。
 - 基本の表では、別の本人・失効済みの `keep_session` での番号と拒否は流さない（追跡 #8267）。
-- 拒否の前後の読み返しは、削除は `keep_session` なしと有効の 2 通り、欠番の番号はなしだけ。
+- 拒否の前後の読み返しは、削除は `keep_session` なしと有効の 2 通り。
+- 拒否の後の系列は、欠番の番号の削除だけで見る。他人・どこにも無い passkey の削除、記録の足りない復旧、欠番の番号の復旧の後の系列は見ない（追跡 #8267）。
 - `expect_revoked` は、記録を添えない削除が `Rejected` かで失効を見る。本人の最後の 1 件の削除を `Rejected` にする保存先では、有効なまま残った passkey を失効済みと読みうる。今の契約はその保護を求めていないので、見ない（追跡 #2238）。
 
 期待の根拠: 拒否と通知・記録は `RevocationStore::revoke_credential_with_notice` の doc（本人に属さない・未知の認証手段は拒否し、行も記録も通知も変えない。失効・通知・記録は 1 つの操作）。件数は決めない（#8256）。
@@ -186,7 +189,8 @@ CR=`interrupted-recorded-removal-keeps-lineages`、CK=`interrupted-recorded-kept
 - 1 回目の 12 件は、`2e3cb4a26` の 28 ケースで 10 件が全部に合格した。残り 2 件は一部が落ちていた
   （同じ本人の別の passkey を失効させる形は `revoked-passkey-removal-revokes-lineages`、復旧が新しい passkey を失効させる形は基本の表の 2 ケース）。
 - 監査の後に足した 14 件は、`2e3cb4a26` の 28 ケースで 13 件、この PR の最初の版で 12 件が合格した。落ちたのは、保存先に無い `keep_session` のときだけ壊れる 2 件の側（`2e3cb4a26` は 1 件）。
-- 今の表は 26 件とも落とす。落ちるケースは `tests/ledger_fake.rs` が固定する。うち途中の失敗の 2 件は `M/ledger_lineages.rs` に、拒否が本人のセッションを失効させる形は `M/ledger_audb68.rs` にも置いた。
+- 2 回目の監査の後に足した 9 件（手前に未適用の記録があるときだけ壊れる系列・`keep_session` の形 7 件と、欠番の拒否の 2 件）は、その前の版の 29 ケースに全部合格した。
+- 今の表は 35 件とも落とす。落ちるケースは `tests/ledger_fake.rs` が固定する。うち途中の失敗の 2 件は `M/ledger_lineages.rs` に、拒否が本人のセッションを失効させる形は `M/ledger_audb68.rs` にも置いた。
 
 記録なしの表の同じ抜け: `revocation::credential_delete` の拒否（`AUDB-47/credential-delete-rejected`）と 2 回目（`credential-delete-twice`）は、`keep_session` なしだけを流す。
 記録が無く `keep_session` があるときだけ他人の・未知の認証手段を受け付ける保存先は、そのケースでは落ちないと読む（コードを読んだだけで、変異では確かめていない）。#8261 では直していない（追跡 #8267）。
