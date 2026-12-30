@@ -69,6 +69,8 @@
 
 この表は主な条件を抜き出したもので、全部ではない。残りは `t325-store-obligations.md` の「見ない」の列と「ログアウトの保存の口」の節、`SessionTokenStore`・`SessionLock`・`SessionLogoutStore`・`SendMark` の型の doc を読む。
 
+（2026-12-30 追記。#8248）上の表の 1 行目と 3 行目が言う `SessionLogoutStore` は、別の入口 `suite::session_logout_store`（12 件）が流す。**この口を実装する組込み先は、29 件に加えて流す義務がある。** 別の入口なので、流し忘れても機械では気付けない。3 行目の条件のうち、取り出しと失効の原子性、排他と世代を条件にしないことは、この 12 件が模擬の欠陥の形を落とす範囲で見る。重ならなかった組と `Err` の後の遅れた書き込みは見ないので、コードでの確かめは残る。本番の失効と再ログインは、どちらの入口も流さない。手順とケースは `t325-logout-contract.md`。
+
 ### 5.2 契約ケースが見ないもの
 
 - 割り込みの総当たり 3 件（`interleaved begin`・`interleaved store`・`interleaved release`）。poll の回数で進む模擬専用の入口（`session_token_store_interleaved`）で、応答を別のスレッドや通信が返す実装には流さない。上の例でも流していない。**公開の 26 件を通り、2 者が同じ refresh を送りうる形が残る**（形の一覧は `t325-store-obligations.md`）。

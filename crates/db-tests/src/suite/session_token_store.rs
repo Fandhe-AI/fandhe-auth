@@ -1,5 +1,9 @@
 //! `client` の保存の口の契約ケースを流す入口と報告（TASK-325。OCL-56・AUDB-20・LIB-11。名前は仮称）。
 //!
+//! ログアウトの保存の口（`SessionLogoutStore`）は、別の入口 [`session_logout_store`] の 12 件で流す。
+//! この口を実装する組込み先は、29 件に加えて流す義務がある。別の入口なので、流し忘れても
+//! 機械では気付けない（下の「ログアウトの入口」）。
+//!
 //! [`session_token_store`] は実際の保存先に流せる 29 件、[`session_token_store_interleaved`] は
 //! 割り込みの総当たり 3 件（poll の回数で進み方が決まる模擬専用）を流す。29 件のうち `overlap begin`・
 //! `overlap store`・`overlap release`（`D-2026-12-29-2` の (3)(f)）は、違う操作を別の口と同じ口で重ねる。
@@ -28,6 +32,15 @@
 //! 見ない。組込み先がコードで確かめる（#8240）。ログアウトは重ねない。重ねずに失効した記録とも比べるので、
 //! 失効が値を消すかどうかは毎回同じであることと、`Err` を返した口を続けて使えることを前提にする。
 //!
+//! # ログアウトの入口
+//!
+//! 12 件は、返る refresh が失効の直前の値であること（印の付いた更新の途中・別の口の保存の後・再ログインの
+//! 後を含む）、世代の加算と印の消去、呼び直し、記録の無い key、key ごと、排他を持つ口を待たないこと、
+//! 開始・保存・解放・再ログイン・ログアウトとの重なり（失効は 1 手）を見る。重なりの合否と限界は上の
+//! 3 件と同じで、重ならなかった組は何も確かめていない。`Err` の後の遅れた書き込みは見ない。
+//! 宣言できる「確かめられない」は無い。排他（`SessionLock`）の解放を待つログアウトは不合格になる
+//! （口の契約が、排他を条件にせず進行中の更新を待たないとするため）。
+//!
 //! 同期の lock を保ったまま譲り、別の呼び出しが poll の中でその lock を待つ口は、試験が止まる（始めた
 //! ケースの名前を標準エラーに出す）。待つ実装は、待った組ごとに応答の上限の 1/10 以上が掛かる。全ての
 //! 組で待つと最大 1,120 回になり、上限 5 秒なら 9 分を超えうる。1 回も止められなかった組の数は、
@@ -37,9 +50,12 @@ use std::fmt;
 use std::io::Write;
 use std::time::Duration;
 
+use fandhe_auth_client::refresh_coalesce::session_logout::SessionLogoutStore;
+
 use crate::contract::session_token_store::{
-    Case, Cx, Drive, POLL_BOUND, SessionTokenStoreEnvironment, Task, UnconfirmedReason, Unpaused,
-    Verdict, interleaved_cases, poll_advance, run, store_cases,
+    Case, Cx, Drive, POLL_BOUND, SessionLogoutStoreEnvironment, SessionTokenStoreEnvironment, Task,
+    UnconfirmedReason, Unpaused, Verdict, interleaved_cases, logout_cases, poll_advance, run,
+    store_cases,
 };
 
 /// 宣言できる（ケース名, 理由）の組。
@@ -59,11 +75,13 @@ const NOT_RUN: &[&str] = &[
     "interleaved release",
 ];
 
+const TOKEN_STORE: &str = "session token store";
+
 /// 保存の口の契約ケースの報告。この module の入口だけが作る（欄は非公開）。
 ///
 /// ```compile_fail
 /// use fandhe_auth_db_tests::suite::SessionTokenStoreReport;
-/// let r = SessionTokenStoreReport { implementation: "a", outcomes: Vec::new(), declared: Vec::new(), not_run: &[], unpaused: Vec::new() };
+/// let r = SessionTokenStoreReport { contract: "a", implementation: "a", outcomes: Vec::new(), declared: Vec::new(), not_run: &[], unpaused: Vec::new() };
 /// ```
 ///
 /// 型の参照だけなら通る（上の失敗が欄の非公開によることの対照）。
@@ -75,6 +93,8 @@ const NOT_RUN: &[&str] = &[
 #[must_use = "read the counts or call assert_clean"]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTokenStoreReport {
+    /// 表示の見出し（どの口の契約か）。
+    contract: &'static str,
     implementation: &'static str,
     outcomes: Vec<(&'static str, Verdict)>,
     declared: Vec<(&'static str, UnconfirmedReason)>,
@@ -161,7 +181,8 @@ impl fmt::Display for SessionTokenStoreReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
             f,
-            "session token store contract for {}: executed={}, failed={}, unconfirmed={}",
+            "{} contract for {}: executed={}, failed={}, unconfirmed={}",
+            self.contract,
             self.implementation,
             self.executed(),
             self.failed(),
@@ -208,6 +229,7 @@ fn collect<E: SessionTokenStoreEnvironment>(
 ) -> SessionTokenStoreReport {
     let outcomes = run(cases, cx);
     SessionTokenStoreReport {
+        contract: TOKEN_STORE,
         implementation,
         outcomes,
         declared: declared.to_vec(),
@@ -226,6 +248,7 @@ fn shown(report: SessionTokenStoreReport) -> SessionTokenStoreReport {
 #[cfg(test)]
 pub(crate) fn empty_report() -> SessionTokenStoreReport {
     SessionTokenStoreReport {
+        contract: TOKEN_STORE,
         implementation: "none",
         outcomes: Vec::new(),
         declared: Vec::new(),
@@ -341,4 +364,72 @@ pub fn session_token_store_interleaved<E: SessionTokenStoreEnvironment>(
     environment: &E,
 ) {
     session_token_store_interleaved_report(implementation, environment).assert_clean();
+}
+
+/// ログアウトの 12 件の報告を、表示せずに作る。
+pub(crate) fn logout_report<E>(
+    implementation: &'static str,
+    environment: &E,
+    advance: &dyn Fn(Task<'_>, Duration),
+    response_limit: Duration,
+    announce: bool,
+) -> SessionTokenStoreReport
+where
+    E: SessionLogoutStoreEnvironment,
+    E::Store: SessionLogoutStore<E::Key>,
+{
+    let drive = Drive {
+        advance,
+        limit: response_limit,
+    };
+    let mut cx = Cx::new(environment, drive);
+    cx.announce = announce;
+    let mut report = collect(implementation, &logout_cases(), &cx, &[], &[]);
+    report.contract = "session logout store";
+    report
+}
+
+/// ログアウトの 12 件を流して報告を返す。引数は [`session_logout_store`] と同じ。
+pub fn session_logout_store_report<E>(
+    implementation: &'static str,
+    environment: &E,
+    advance: impl Fn(Task<'_>, Duration),
+    response_limit: Duration,
+) -> SessionTokenStoreReport
+where
+    E: SessionLogoutStoreEnvironment,
+    E::Store: SessionLogoutStore<E::Key>,
+{
+    shown(logout_report(
+        implementation,
+        environment,
+        &advance,
+        response_limit,
+        true,
+    ))
+}
+
+/// 組込み先のログアウトの保存の口に契約ケース 12 件を流し、問題があれば試験を失敗させる。
+///
+/// **`SessionLogoutStore` を実装する組込み先は、[`session_token_store`] に加えてこの入口を流す義務がある。**
+/// 別の入口なので、流し忘れても機械では気付けない（29 件の合格は、ログアウトの口を何も確かめない）。
+///
+/// 引数は [`session_token_store`] と同じ。宣言できる「確かめられない」は無い。合格しても、重ならなかった
+/// 組と `Err` の後の遅れた書き込みは確かめていない（この module の説明の「ログアウトの入口」）。
+/// 合格は確定の根拠にしない（ACPT-7）。
+///
+/// # Panics
+///
+/// [`SessionTokenStoreReport::assert_clean`] の条件。
+pub fn session_logout_store<E>(
+    implementation: &'static str,
+    environment: &E,
+    advance: impl Fn(Task<'_>, Duration),
+    response_limit: Duration,
+) where
+    E: SessionLogoutStoreEnvironment,
+    E::Store: SessionLogoutStore<E::Key>,
+{
+    session_logout_store_report(implementation, environment, advance, response_limit)
+        .assert_clean();
 }
