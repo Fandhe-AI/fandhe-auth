@@ -92,7 +92,7 @@ Claude の案（人の確認待ち）:
 | 追記の後で ID が変わる | 0・0 | 1・0 |
 | どの台帳も同じ ID | 0・0 | 0・1 |
 
-正しい形と番号が飛ぶ形は `distinct_ledger_ids_fail_only_ledgers_sharing_one_id` で合格する。
+正しい形と番号が飛ぶ形は `distinct_ledger_ids_fail_ids_not_kept_in_the_store` で合格する。
 
 core の型は `cargo test --locked -p fandhe-auth-core --lib db_contract::tombstone_ledger::tests` で、ページの ID の確かめと読み直しを外すと 17 件中 3 件が不合格（`batch_rest_ends_at_the_first_read_last_seq`・`batch_rest_refuses_a_page_of_another_ledger`・`batch_rest_rereads_the_head_only_when_later_records_are_seen`）、戻すと 17 件が合格。
 
@@ -122,5 +122,7 @@ core の型は `cargo test --locked -p fandhe-auth-core --lib db_contract::tombs
 - ID を起動時に控える。
 - ID と記録（または番号）を別々の 2 回の読みで取る。
 - 設定から返し、factory が 2 つの台帳に別の設定を渡す。
+- ホスト名や DB 名などの接続先から ID を計算する。同じ接続先の中身が別の台帳に入れ替わっても ID が変わらず、2b の照合をすり抜ける。
+- 同じプロセスの中だけで ID を覚えておく。起動し直すと ID が変わり、2b の照合が入れば止まる側になる。
 
 PostgreSQL の参照実装の 7 対象（`ledger_application_pg`・`ledger_backed_ops_pg`・`ledger_contract_pg`・`ledger_first_pg`・`ledger_multiprocess_pg`・`tombstone_ledger_pg`・`invitation_contract_pg`。`--ignored --test-threads=2`）は手元で 67 件が合格、不合格 0（対象はコミット `90841c12b` に監査の指摘の直しを加えた内容。流した時点では未コミット）。
