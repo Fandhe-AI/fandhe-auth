@@ -125,10 +125,11 @@ fn a_request_that_expires_between_the_two_checks_is_refused() {
     assert_eq!(flow.ports(), (0, 0));
 }
 
-// 暗号の口が関連データを照らさなくても、中の値の確かめで拒む。
+// 暗号の口が関連データを照らさなくても、中の値の確かめで拒む。先頭は何も変えない対照で、封をし直した値は消費まで進む。
 #[test]
 fn inner_values_are_checked_when_the_cipher_ignores_the_context() {
-    let changes: [fn(&mut PendingAuthorization); 3] = [
+    let changes: [fn(&mut PendingAuthorization); 4] = [
+        |_| {},
         |p| p.token_endpoint = "http://issuer.example/token".to_owned(),
         |p| p.client_id = "client-b".to_owned(),
         |p| p.issuer = ExpectedIssuer::new("https://other.example").unwrap(),
@@ -169,8 +170,8 @@ fn inner_values_are_checked_when_the_cipher_ignores_the_context() {
             &verifier,
         ));
         let got = (outcome.result.err(), outcome.clear_state_cookie.is_some());
-        assert_eq!(got, REJECTED, "case {i}");
-        assert_eq!(store.consume_calls(), 0, "case {i}");
+        assert_eq!(got == REJECTED, i > 0, "case {i}");
+        assert_eq!(store.consume_calls(), usize::from(i == 0), "case {i}");
     }
 }
 
