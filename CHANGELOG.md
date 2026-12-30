@@ -22,6 +22,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` の外部ログイン Plugin の契約テストが見る形を増やした（`PLG-21`・`PLG-38`・`HOST-8`・`LIB-12`・`TASK-743`・#8229）。base64・base64url・16 進にした秘密の値、宣言していない宛先へ送るアクセストークン、同じ接続で替えた `client_id`・`redirect_uri` への追随漏れと旧い `client_id` 向けの応答の受理、別の流れの本人を返す形を不合格にする。`PluginUnderTest` に `access_token_destinations`（既定は空。名前は仮称で人の確認待ち）を足した。
+  移行: 利用者情報などへアクセストークンを送る Plugin は `access_token_destinations` で許可リストの中の宛先を宣言する。接続の `client_id`・`redirect_uri` を最初の値で覚えない。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract` の `SessionStore` の実装の義務を足した。`record_session_reauthentication`・`renew_session_value`・`assign_session_scope` は無操作の期限（`now_ms < last_active_at + 行の無操作の期限`。ちょうどは期限切れ）が切れた行を `Expired` で拒否して何も変えず、`session_authentication` は `None` を返し、`list_principal_sessions` はその行を出さない。スコープの保存は、切れた行なら保存済みでも `AlreadyRegistered` でなく `Expired` にする。型と署名は変わらない。失効の操作（`rotate_session_with_notice` の旧い行の失効を含む）には条件を足さない（`SESS-19`・`D-2026-12-27-2`・#8096・`LIB-12`）。
   移行: 実装する型は、未失効・絶対期限を見ているのと同じ 1 つの操作の条件に無操作の期限を足す（先に読んでから書かない。期限の和を表せない行は成立させない）。呼び出し側は、拒否されたらログインし直させる。
 - **破壊的変更**: `fandhe-auth-db-tests` の `reauthentication_cases` に 3 件（計 7 件）、`session_renewal_cases` と `session_list_cases` に各 1 件（各 6 件）の無操作の期限のケースを足した。`reauthentication_cases` は型の条件に `SessionValueHashSource` を足した。

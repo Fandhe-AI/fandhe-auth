@@ -4,6 +4,12 @@
 //! - 外部 IdP の応答は模擬で、署名は作らない。何が不正かはケース表が決め、wire 形式は作者の `encode` が作る。
 //! - 流した実装が本番と同じこと、`encode` が正しいことは型で防げない。
 //! - 全部流す入口は [`crate::suite::plugin`]。見ない範囲は `docs/records/t718-plugin-suite.md`。
+//!
+//! 合格しても見えない形がある。合格は隔離や安全の確定ではない（`PLG-22`）。
+//! - 渡した口を使わない直接の通信と、直前 2 回以上の流れの後だけ検証を省く形。
+//! - 2 重の符号化・base32・分割・暗号化やハッシュ・区切りを挟んだ 16 進にした秘密の値。
+//! - OAuth 2.0 は ID トークンが無いので、交換は成功させて別の流れの本人を返す Plugin を本体の判定では
+//!   防げない。試験が見るのは、流した流れの範囲だけ。
 
 use std::future::Future;
 
@@ -46,6 +52,9 @@ pub trait CodeChallengeSource: Send + Sync {
 /// - OIDC・OAuth 型のコード交換の本文は `application/x-www-form-urlencoded` の形を前提にする。
 /// - client secret を送ってよいのは、宣言したトークンの宛先と発行先の照会の宛先のヘッダと本文。
 ///   認可コードと `code_verifier` はトークンの宛先だけ。`state`・`nonce` はどの要求にも載せない。
+/// - アクセストークンを送ってよいのは、発行先の照会の宛先と
+///   [`Self::access_token_destinations`] で宣言した宛先。base64・16 進にした値も照らす。
+/// - 接続の `client_id`・`redirect_uri`・client secret は呼び出しごとの値を使う。
 pub trait PluginUnderTest: CodeChallengeSource + Send + Sync {
     /// 登録する記述子。呼ぶたびに同じ値を返す。
     fn descriptor(&self) -> PluginDescriptor;

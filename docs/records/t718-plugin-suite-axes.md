@@ -51,3 +51,38 @@ AI が書いた作業の記録で、判定ではない。接続・値・順序�
 `aud` が複数で `azp` が client_id と一致するものは、`PLG-9` の行に従って通る。OpenID Connect Core 3.1.3.7 は信頼しない追加の audience の拒否を求めており、行と標準の差は人の判断待ち。そのため、標準どおりに追加の audience を拒否する Plugin は、この試験で落ちる。
 
 共通部品（`plugin-oidc`）の型が受ける値か: `redirect_uri`・認可と token の口はクエリの無い `https`、`code_verifier` は unreserved の 43〜128 文字（どちらも試験の値を合わせた）、`state`・`nonce`・認可コード・`client_id`・client secret・issuer・subject は空でなければ受ける（issuer の URL の形はクエリの無い `https`）。`code_challenge` は `plugin-oidc` の計算と同じ S256（unreserved の verifier、パディングなしの base64url）。
+
+## 追記 2026-12-30（#8229・`TASK-743`）
+
+上の表は記録した時点のもので、次の行が変わった（AI の記録で、判定ではない。口の名前は仮で人の確認待ち）。
+
+| 軸 | 今の扱い | 対になる変異 |
+| --- | --- | --- |
+| 秘密の値の符号化 | base64・base64url・16 進に戻した文字列も、要求と認可要求の URL で照らす（URL の符号化との重ねを含む） | `LeakAs`・`PreviousAccessTokenEncoded` |
+| 自分のアクセストークンの送り先（上の「変えない軸」の行） | `access_token_destinations`（既定は空）と発行先の照会の宛先のほかへ送ると不合格。宣言は許可リストの中に限る | `AccessToKeys`・`UndeclaredAccess`・`UnlistedAccessDestination` |
+| 同じ接続の `client_id`・`redirect_uri` の変更 | client secret と 1 つずつ替える（`PLG-21/stateless`）。旧い `client_id` 向けの応答の拒否は `PLG-9/issuer-audience`・`PLG-14/token`（共通の組は発行先の照合を見ないため。`LIB-13`） | `Stale` |
+| 流れごとの本人 | 開始の重なる同じ接続の 2 回と、100 回の繰り返しは、流れごとに違う本人 | `FirstPerson`・`PersonOfOverlapped` |
+
+`issuer`（OAuth 2.0 は `identity_namespace`）・方式・Plugin の ID の変更は当てない。登録簿が拒否する（`D-2026-12-29-1` の (3)(v)・`D-2026-12-29-2` の (3)(b)）。
+
+残る限界:
+
+- 2 重の符号化・base32・分割・逆順・暗号化やハッシュ・区切りを挟んだ 16 進は見ない。戻した中で 8 字未満の並びと、20 字未満の base64・32 字未満の 16 進の並びは戻さない。結果と誤りの表示は符号化を戻さない。
+- 登録簿が変更を見つけられない場合（再起動の直後・空の登録簿・接続の作り直し）の `issuer` などの変更は見ない。認可の口などの宛先の変更は当てていない。
+- 宣言した送り先が正しいか（鍵の一覧を宣言していないか）は人が見る。
+- 認可要求の URL の引数は、値を替えた流れでは旧い値が無いことだけを見る（引数の一致は方式の組。`LIB-13`）。
+
+### 直す前と後（模擬の変異。一式の全体を流す。基準は `581b65268`）
+
+| 変異（件数） | 直す前に不合格になったもの | 直した後 |
+| --- | --- | --- |
+| `LeakAs`（27）・`PreviousAccessTokenEncoded`（3） | 0 件 | 狙ったケースで全部不合格 |
+| `AccessToKeys`（8） | 0 件 | 同上 |
+| `Stale`（OIDC・OAuth で 14） | 0 件 | 同上 |
+| `PersonOfOverlapped`（2） | 0 件 | 同上 |
+| `FirstPerson`（2） | 2 件とも `PLG-15/identity` で不合格（元から合格していない） | `PLG-21/stateless` でも不合格 |
+
+宣言の有無の変異（4）は口を足した後の変異で、直す前の結果は無い。
+時間: `plugin_contract`（`escape_mutants` を除く 48 本。`taskset`・`--test-threads=4`、直す前と後を同時に 2 回）の user CPU 時間は 266・282 秒から 304・325 秒（約 14〜15% 増）。
+符号化の復号を止めた形との差は約 4〜5% で、残りは足した流れなど。照らす値を流れ自身に絞っても減らないので、絞っていない。
+
