@@ -1209,7 +1209,6 @@ fn breaking_the_page_contract_is_detected() {
 fn breaking_the_idle_condition_of_the_revocation_is_detected() {
     for idle in IDLE_FAULTS {
         let got = failed(Mode::Idle(idle));
-        println!("{idle:?}: {got:?}");
         assert_eq!(got, vec!["SESS-19/revoke-acting-idle"], "{idle:?}");
     }
 }

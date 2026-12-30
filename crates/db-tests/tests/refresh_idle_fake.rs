@@ -1268,7 +1268,6 @@ fn stores_that_break_the_idle_condition_of_the_exchange_are_caught() {
         assert_eq!(failed(&idle_table(mode)), Vec::<(&str, &str)>::new());
         let r = exchange_table(mode);
         let got: Vec<&str> = failed(&r).iter().map(|(id, _)| *id).collect();
-        println!("{mode:?}: {:?}", failed(&r));
         assert_eq!(got, want, "{mode:?}: {:?}", failed(&r));
     }
 }

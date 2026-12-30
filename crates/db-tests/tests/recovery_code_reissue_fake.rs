@@ -716,7 +716,6 @@ fn splitting_the_check_from_the_reissue_is_detected() {
 fn breaking_the_idle_condition_is_detected() {
     for idle in IDLE_FAULTS {
         let got = condition_failed_at(Mode::Idle(idle));
-        println!("{idle:?}: {got:?}");
         assert_eq!(got, vec![5], "{idle:?}");
     }
 }

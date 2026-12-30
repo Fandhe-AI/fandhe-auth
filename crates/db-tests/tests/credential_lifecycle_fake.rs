@@ -686,7 +686,6 @@ fn an_addition_without_the_condition_is_caught() {
 fn an_addition_that_breaks_the_idle_condition_is_caught() {
     for idle in IDLE_FAULTS {
         let got = failed_additions(Fault::Idle(idle));
-        println!("{idle:?}: {got:?}");
         assert_eq!(got, vec![IDLE], "{idle:?}");
     }
 }

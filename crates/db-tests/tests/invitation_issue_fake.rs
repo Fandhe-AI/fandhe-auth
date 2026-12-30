@@ -1570,7 +1570,6 @@ fn leaving_an_administrator_principal_on_failure_is_detected() {
 fn breaking_the_idle_condition_of_the_issue_is_detected() {
     for idle in IDLE_FAULTS {
         let got = failed(Mode::Idle(idle));
-        println!("{idle:?}: {got:?}");
         assert_eq!(got, vec!["SESS-19/issue-acting-idle"], "{idle:?}");
     }
 }
