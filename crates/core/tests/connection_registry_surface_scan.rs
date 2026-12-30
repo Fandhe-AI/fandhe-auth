@@ -212,7 +212,7 @@ fn plg42_no_unchecked_way_to_say_registered_remains() {
     );
     let (removed, built, mut returned) = unchecked_ways(&lines);
     assert_eq!(removed, Vec::<&str>::new());
-    // `begin_external_login` の 1 か所だけが固定した接続を作る。
+    // `pin_begin_flow` の 1 か所だけが固定した接続を作る。
     assert_eq!(built, 1);
     // 接続 ID の重ねた確かめは登録簿の引きが完全一致なので、呼び出しを外しても動きの試験では分からない。
     assert_eq!(lines.iter().filter(|l| l.as_str() == CHECK).count(), 1);
@@ -239,19 +239,19 @@ const WINDOW: [&str; 7] = [
     "let Some(descriptor) = plugins.descriptor(found.plugin_id()) else {",
 ];
 
-/// `source` の `begin_external_login` で、[`WINDOW`] が各 port・乱数より前にそのまま並び、`found` の束縛が
+/// `source` の `pin_begin_flow` で、[`WINDOW`] が各 port・乱数より前にそのまま並び、`found` の束縛が
 /// 1 つだけか。ブロックコメントがあれば、並びが生きたコードか分からないので落とす。
 fn id_is_checked_first(source: &str) -> bool {
     // 同じ名前の宣言が 2 つあると、ブロックコメントの中の写しを読みうる。
     let declarations = source
         .lines()
-        .filter(|l| !l.trim_start().starts_with("//") && l.contains("fn begin_external_login("));
+        .filter(|l| !l.trim_start().starts_with("//") && l.contains("fn pin_begin_flow("));
     if declarations.count() != 1 {
         return false;
     }
     let mut body = source
         .lines()
-        .skip_while(|l| !l.contains("fn begin_external_login("));
+        .skip_while(|l| !l.contains("fn pin_begin_flow("));
     let lines: Vec<&str> = body
         .by_ref()
         .take_while(|l| *l != "}")
@@ -299,7 +299,7 @@ fn plg42_the_scan_detects_a_late_or_dead_id_check() {
     let digest = "let x = ports.binding.protect(value);";
     let random = "let s = generate_state(ports.rng);";
     let fine: Vec<&str> = [&WINDOW[..], &[digest, random]].concat();
-    let body = |lines: &[&str]| format!("fn begin_external_login(\n{}\n}}\n", lines.join("\n"));
+    let body = |lines: &[&str]| format!("fn pin_begin_flow(\n{}\n}}\n", lines.join("\n"));
     assert!(id_is_checked_first(&body(&fine)));
     let check = 5;
     let broken = |at: usize, remove: usize, added: &[&str]| {

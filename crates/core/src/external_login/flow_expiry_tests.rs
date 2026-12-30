@@ -16,11 +16,9 @@ use super::flow_store_tests::{Broken, IgnoresExpiry, KeyMap, one, presented, run
 use super::flow_ttl::FlowTtl;
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::state_tests::Seq;
-use super::{
-    BeginOutcome, BeginPorts, BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose,
-    begin_external_login,
-};
+use super::{BeginOutcome, BeginPorts, BrowserBinding, ConnectionId, FlowPurpose, pin_begin_flow};
 use crate::auth_config::AuthConfig;
+use crate::external_login::BeginRequest;
 use crate::ports::Clock;
 use crate::ports::fixed::FixedClock;
 
@@ -40,11 +38,10 @@ fn begin_at(start: i64, binding: &str, port: &MapPort) -> BeginOutcome {
         FlowPurpose::Login,
         BrowserBinding::new(SecretString::new(binding.to_string())),
     );
-    begin_external_login(
+    pin_begin_flow(
         &req,
         &one(),
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
-        FlowId::new("flow-1").unwrap(),
         expiry,
         BeginPorts {
             rng: &Seq::new(),
@@ -52,7 +49,7 @@ fn begin_at(start: i64, binding: &str, port: &MapPort) -> BeginOutcome {
             binding: port,
 
             digest: &super::pkce_tests::NullDigest,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            cipher: &super::pkce_tests::MapCipher::new(),
             nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
@@ -67,7 +64,13 @@ fn expired_reason<S: FlowStateStore>(
     let (keys, port) = (KeyMap::default(), MapPort::new());
     let out = begin_at(start, "b-1", &port);
     run(store_checked(&out, &keys, store)).unwrap();
-    match run(consume_flow_state(&presented(&out), now, &keys, store)) {
+    match run(consume_flow_state(
+        &presented(&out),
+        now,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        store,
+    )) {
         Ok(_) => None,
         Err(e) => Some(e.reason()),
     }
@@ -106,7 +109,16 @@ fn plg4_expired_state_is_never_accepted_on_repeat() {
     let out = begin_at(0, "b-1", &port);
     run(store_checked(&out, &keys, &store)).unwrap();
     let accepted = (0..100)
-        .filter(|_| run(consume_flow_state(&presented(&out), TTL_MS, &keys, &store)).is_ok())
+        .filter(|_| {
+            run(consume_flow_state(
+                &presented(&out),
+                TTL_MS,
+                &keys,
+                &super::pkce_tests::MapCipher::new(),
+                &store,
+            ))
+            .is_ok()
+        })
         .count();
     assert_eq!(accepted, 0);
 }
@@ -123,19 +135,50 @@ fn plg32_expired_looks_the_same_as_other_rejections_outside() {
 
     let store = MemoryFlowStateStore::default();
     run(store_checked(&out, &keys, &store)).unwrap();
-    let expired = run(consume_flow_state(&p, TTL_MS, &keys, &store)).unwrap_err();
+    let expired = run(consume_flow_state(
+        &p,
+        TTL_MS,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ))
+    .unwrap_err();
     assert_eq!(expired.reason(), CompleteRejectReason::StateExpired);
 
     let ignoring = IgnoresExpiry(Mutex::new(None));
     run(store_checked(&out, &keys, &ignoring)).unwrap();
-    let expired_core = run(consume_flow_state(&p, TTL_MS, &keys, &ignoring)).unwrap_err();
+    let expired_core = run(consume_flow_state(
+        &p,
+        TTL_MS,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &ignoring,
+    ))
+    .unwrap_err();
 
-    run(consume_flow_state(&p, 1, &keys, &store)).unwrap();
-    let consumed = run(consume_flow_state(&p, 1, &keys, &store)).unwrap_err();
+    let used = MemoryFlowStateStore::default();
+    run(store_checked(&out, &keys, &used)).unwrap();
+    run(consume_flow_state(
+        &p,
+        1,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &used,
+    ))
+    .unwrap();
+    let consumed = run(consume_flow_state(
+        &p,
+        1,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &used,
+    ))
+    .unwrap_err();
     let missing = run(consume_flow_state(
         &SecretString::new("x"),
         1,
         &keys,
+        &super::pkce_tests::MapCipher::new(),
         &store,
     ))
     .unwrap_err();
@@ -143,13 +186,21 @@ fn plg32_expired_looks_the_same_as_other_rejections_outside() {
         &p,
         1,
         &keys,
+        &super::pkce_tests::MapCipher::new(),
         &Broken(FlowStoreError::Unknown),
     ))
     .unwrap_err();
 
     let fresh = MemoryFlowStateStore::default();
     run(store_checked(&out, &keys, &fresh)).unwrap();
-    let live = run(consume_flow_state(&p, 1, &keys, &fresh)).unwrap();
+    let live = run(consume_flow_state(
+        &p,
+        1,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &fresh,
+    ))
+    .unwrap();
     let mismatch = verify_browser_binding(
         &live,
         Some(&BrowserBinding::new(SecretString::new("other".to_string()))),
@@ -176,7 +227,14 @@ fn plg32_expired_output_does_not_depend_on_time_or_expiry() {
             let out = begin_at(start, "b-1", &port);
             run(store_checked(&out, &keys, &store)).unwrap();
             let now = start + TTL_MS + over;
-            let e = run(consume_flow_state(&presented(&out), now, &keys, &store)).unwrap_err();
+            let e = run(consume_flow_state(
+                &presented(&out),
+                now,
+                &keys,
+                &super::pkce_tests::MapCipher::new(),
+                &store,
+            ))
+            .unwrap_err();
             seen.push(surface(&e));
         }
     }
@@ -190,10 +248,18 @@ fn plg5_expired_path_leaves_no_state_or_binding_value() {
     let out = begin_at(0, "bind-secret-1", &port);
     run(store_checked(&out, &keys, &store)).unwrap();
     let p = presented(&out);
-    let err = run(consume_flow_state(&p, TTL_MS, &keys, &store)).unwrap_err();
+    let err = run(consume_flow_state(
+        &p,
+        TTL_MS,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ))
+    .unwrap_err();
     let key = keys.derive(&p).unwrap();
     let outcome = run(store.consume_once(&key, TTL_MS)).unwrap();
-    assert!(matches!(outcome, ConsumeOutcome::Expired));
+    // 期限切れの消費は中身を消して消費済みにする。
+    assert!(matches!(outcome, ConsumeOutcome::AlreadyConsumed));
     let mut shown = surface(&err);
     shown.push(format!("{outcome:?}"));
     shown.push(format!("{key:?}"));

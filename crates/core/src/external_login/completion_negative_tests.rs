@@ -14,9 +14,10 @@ use super::flow_store_tests::{EXP, KeyMap, one, presented, run, store_checked};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::state_tests::Seq;
 use super::{
-    BeginOutcome, BeginPorts, BeginRequest, BrowserBinding, CompleteError, ConnectionId, FlowId,
-    FlowPurpose, begin_external_login,
+    BeginOutcome, BeginPorts, BrowserBinding, CompleteError, ConnectionId, FlowPurpose,
+    pin_begin_flow,
 };
+use crate::external_login::BeginRequest;
 
 const ROUNDS: usize = 20;
 
@@ -46,13 +47,12 @@ impl Rig {
     }
 
     /// 開始して保存する。
-    fn start(&self, flow: &str, binding: &str) -> BeginOutcome {
+    fn start(&self, binding: &str) -> BeginOutcome {
         let req = BeginRequest::new(conn("corp-idp"), FlowPurpose::Login, bind(binding));
-        let out = begin_external_login(
+        let out = pin_begin_flow(
             &req,
             &one(),
             &super::plugin_check_tests::registry_of(&["plugin-a"]),
-            FlowId::new(flow).unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),
             BeginPorts {
                 rng: &self.seq,
@@ -60,7 +60,7 @@ impl Rig {
                 binding: &self.port,
 
                 digest: &super::pkce_tests::NullDigest,
-                verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                cipher: &super::pkce_tests::MapCipher::new(),
                 nonce: &super::nonce_tests::MapNoncePort::new(),
             },
         )
@@ -77,7 +77,13 @@ impl Rig {
         callback: &ConnectionId,
         purpose: FlowPurpose,
     ) -> Result<(), CompleteError> {
-        let flow = run(consume_flow_state(state, EXP - 1, &self.keys, &self.store))?;
+        let flow = run(consume_flow_state(
+            state,
+            EXP - 1,
+            &self.keys,
+            &super::pkce_tests::MapCipher::new(),
+            &self.store,
+        ))?;
         let verified = verify_browser_binding(&flow, binding, &self.port)?;
         verify_completion_target(&verified, callback, purpose).map(|_| ())
     }
@@ -94,7 +100,7 @@ fn surface(e: &CompleteError) -> Vec<String> {
 #[test]
 fn plg2_positive_control_same_everything_passes() {
     let rig = Rig::new();
-    let out = rig.start("flow-1", "b-1");
+    let out = rig.start("b-1");
     let r = rig.complete(
         &presented(&out),
         Some(&bind("b-1")),
@@ -108,7 +114,7 @@ fn plg2_positive_control_same_everything_passes() {
 fn plg2_1_other_browser_is_rejected() {
     for _ in 0..ROUNDS {
         let rig = Rig::new();
-        let out = rig.start("flow-1", "b-1");
+        let out = rig.start("b-1");
         let r = rig.complete(
             &presented(&out),
             Some(&bind("b-other")),
@@ -123,8 +129,8 @@ fn plg2_1_other_browser_is_rejected() {
 fn plg2_2_state_of_another_flow_is_rejected_in_both_directions() {
     for _ in 0..ROUNDS {
         let rig = Rig::new();
-        let x = rig.start("flow-x", "bind-x");
-        let y = rig.start("flow-y", "bind-y");
+        let x = rig.start("bind-x");
+        let y = rig.start("bind-y");
         let c = conn("corp-idp");
         // Y の state に X の結び付けの値。
         let r = rig.complete(
@@ -149,7 +155,7 @@ fn plg2_2_state_of_another_flow_is_rejected_in_both_directions() {
 fn plg1_plg2_3_callback_of_another_connection_is_rejected() {
     for _ in 0..ROUNDS {
         let rig = Rig::new();
-        let out = rig.start("flow-1", "b-1");
+        let out = rig.start("b-1");
         let r = rig.complete(
             &presented(&out),
             Some(&bind("b-1")),
@@ -172,7 +178,7 @@ fn plg1_lookalike_connection_ids_are_rejected_by_exact_bytes() {
         "corp",
     ] {
         let rig = Rig::new();
-        let out = rig.start("flow-1", "b-1");
+        let out = rig.start("b-1");
         let r = rig.complete(
             &presented(&out),
             Some(&bind("b-1")),
@@ -188,7 +194,7 @@ fn plg2_4_other_purpose_is_rejected() {
     for purpose in [FlowPurpose::Link, FlowPurpose::StepUp] {
         for _ in 0..ROUNDS {
             let rig = Rig::new();
-            let out = rig.start("flow-1", "b-1");
+            let out = rig.start("b-1");
             let r = rig.complete(
                 &presented(&out),
                 Some(&bind("b-1")),
@@ -203,7 +209,7 @@ fn plg2_4_other_purpose_is_rejected() {
 #[test]
 fn plg3_replayed_unknown_and_empty_state_are_rejected() {
     let rig = Rig::new();
-    let out = rig.start("flow-1", "b-1");
+    let out = rig.start("b-1");
     let p = presented(&out);
     let c = conn("corp-idp");
     rig.complete(&p, Some(&bind("b-1")), &c, FlowPurpose::Login)
@@ -244,7 +250,7 @@ fn plg3_retry_with_correct_values_after_a_later_rejection_is_rejected() {
     ];
     for (want, b, cn, purpose) in cases {
         let rig = Rig::new();
-        let out = rig.start("flow-1", "b-1");
+        let out = rig.start("b-1");
         let p = presented(&out);
         assert_eq!(
             reason(rig.complete(&p, Some(&bind(b)), &conn(cn), purpose)),
@@ -259,7 +265,7 @@ fn plg3_retry_with_correct_values_after_a_later_rejection_is_rejected() {
 #[test]
 fn plg32_all_rejections_look_the_same_and_leak_nothing() {
     let rig = Rig::new();
-    let out = rig.start("flow-1", "bind-secret-1");
+    let out = rig.start("bind-secret-1");
     let p = presented(&out);
     let state_value = p.expose().to_string();
     let c = conn("corp-idp");
@@ -273,7 +279,7 @@ fn plg32_all_rejections_look_the_same_and_leak_nothing() {
         ("bind-secret-1", "corp-idp", FlowPurpose::Link),
         ("bind-secret-2", "corp-idp", FlowPurpose::Login),
     ] {
-        let o = rig.start("flow-2", "bind-secret-1");
+        let o = rig.start("bind-secret-1");
         all.push(
             rig.complete(&presented(&o), Some(&bind(b)), &conn(cn), purpose)
                 .unwrap_err(),

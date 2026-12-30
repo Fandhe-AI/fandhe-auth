@@ -10,8 +10,8 @@ use super::complete_error::CompleteRejectReason;
 use super::connection_registry::ConnectionRegistry;
 use super::state_tests::Seq;
 use super::{
-    BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose,
-    FlowState, begin_external_login,
+    BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId, FlowPurpose,
+    RestoredFlow, pin_begin_flow,
 };
 use crate::ports::{Rng, RngError};
 use fandhe_auth_secret::SecretString;
@@ -100,17 +100,19 @@ fn registry() -> ConnectionRegistry {
     super::plugin_check_tests::connections_of(&[("corp-idp", "plugin-a")])
 }
 
-fn start(binding: BrowserBinding, port: &MapPort) -> Result<FlowState, super::BeginError> {
+fn start(
+    binding: BrowserBinding,
+    port: &MapPort,
+) -> Result<&'static RestoredFlow, super::BeginError> {
     let req = BeginRequest::new(
         ConnectionId::new("corp-idp").unwrap(),
         FlowPurpose::Login,
         binding,
     );
-    begin_external_login(
+    pin_begin_flow(
         &req,
         &registry(),
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
-        FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1_000),
         BeginPorts {
             rng: &Seq::new(),
@@ -118,11 +120,11 @@ fn start(binding: BrowserBinding, port: &MapPort) -> Result<FlowState, super::Be
             binding: port,
 
             digest: &super::pkce_tests::NullDigest,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            cipher: &super::pkce_tests::MapCipher::new(),
             nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
-    .map(super::BeginOutcome::into_flow_state)
+    .map(|out| super::pkce_tests::restored(out.flow_state()))
 }
 
 fn binding_of(s: &str) -> BrowserBinding {
@@ -154,8 +156,8 @@ fn plg2_matching_binding_verifies_the_same_flow() {
     let port = MapPort::new();
     let b = issued(3);
     let state = start(b.to_binding(), &port).unwrap();
-    let ok = verify_browser_binding(&state, Some(&b.to_binding()), &port).unwrap();
-    assert_eq!(ok.flow_state().flow_id().as_str(), "flow-1");
+    let ok = verify_browser_binding(state, Some(&b.to_binding()), &port).unwrap();
+    assert_eq!(ok.flow_state().flow_id(), state.flow_id());
 }
 
 #[test]
@@ -174,7 +176,7 @@ fn plg2_different_or_similar_values_are_rejected() {
         v.replacen(&v[..1], if &v[..1] == "0" { "1" } else { "0" }, 1),
     ];
     for other in variants {
-        let err = verify_browser_binding(&state, Some(&binding_of(&other)), &port).unwrap_err();
+        let err = verify_browser_binding(state, Some(&binding_of(&other)), &port).unwrap_err();
         assert_eq!(err.reason(), CompleteRejectReason::BindingMismatch);
     }
 }
@@ -185,10 +187,10 @@ fn plg2_replay_from_another_browser_is_rejected_both_ways() {
     let (a, b) = (issued(5), issued(6));
     let state_a = start(a.to_binding(), &port).unwrap();
     let state_b = start(b.to_binding(), &port).unwrap();
-    assert!(verify_browser_binding(&state_a, Some(&b.to_binding()), &port).is_err());
-    assert!(verify_browser_binding(&state_b, Some(&a.to_binding()), &port).is_err());
-    assert!(verify_browser_binding(&state_a, Some(&a.to_binding()), &port).is_ok());
-    assert!(verify_browser_binding(&state_b, Some(&b.to_binding()), &port).is_ok());
+    assert!(verify_browser_binding(state_a, Some(&b.to_binding()), &port).is_err());
+    assert!(verify_browser_binding(state_b, Some(&a.to_binding()), &port).is_err());
+    assert!(verify_browser_binding(state_a, Some(&a.to_binding()), &port).is_ok());
+    assert!(verify_browser_binding(state_b, Some(&b.to_binding()), &port).is_ok());
 }
 
 #[test]
@@ -196,7 +198,7 @@ fn plg2_missing_or_empty_binding_is_rejected_without_calling_the_port() {
     let port = MapPort::new();
     let state = start(issued(7).to_binding(), &port).unwrap();
     for presented in [None, Some(binding_of(""))] {
-        let err = verify_browser_binding(&state, presented.as_ref(), &port).unwrap_err();
+        let err = verify_browser_binding(state, presented.as_ref(), &port).unwrap_err();
         assert_eq!(err.reason(), CompleteRejectReason::BindingMismatch);
     }
     assert_eq!(port.match_calls.load(Ordering::Relaxed), 0);
@@ -208,7 +210,7 @@ fn port_failure_on_verify_is_rejected_as_unavailable() {
     let b = issued(8);
     let state = start(b.to_binding(), &port).unwrap();
     port.fail_matches.store(true, Ordering::Relaxed);
-    let err = verify_browser_binding(&state, Some(&b.to_binding()), &port).unwrap_err();
+    let err = verify_browser_binding(state, Some(&b.to_binding()), &port).unwrap_err();
     assert_eq!(err.reason(), CompleteRejectReason::DependencyUnavailable);
 }
 
@@ -218,10 +220,10 @@ fn plg32_rejections_look_the_same_outside() {
     let b = issued(9);
     let state = start(b.to_binding(), &port).unwrap();
     let mismatch =
-        verify_browser_binding(&state, Some(&issued(10).to_binding()), &port).unwrap_err();
-    let missing = verify_browser_binding(&state, None, &port).unwrap_err();
+        verify_browser_binding(state, Some(&issued(10).to_binding()), &port).unwrap_err();
+    let missing = verify_browser_binding(state, None, &port).unwrap_err();
     port.fail_matches.store(true, Ordering::Relaxed);
-    let down = verify_browser_binding(&state, Some(&b.to_binding()), &port).unwrap_err();
+    let down = verify_browser_binding(state, Some(&b.to_binding()), &port).unwrap_err();
     for e in [&missing, &down] {
         assert_eq!(e.to_string(), mismatch.to_string());
         assert_eq!(format!("{e:?}"), format!("{mismatch:?}"));
@@ -245,11 +247,10 @@ fn begin_rejects_empty_binding_and_port_failure_without_using_rng() {
         FlowPurpose::Login,
         binding_of(""),
     );
-    let e = begin_external_login(
+    let e = pin_begin_flow(
         &req,
         &registry(),
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
-        FlowId::new("f").unwrap(),
         super::flow_ttl_tests::expiry_at(1),
         BeginPorts {
             rng: &rng,
@@ -257,7 +258,7 @@ fn begin_rejects_empty_binding_and_port_failure_without_using_rng() {
             binding: &MapPort::new(),
 
             digest: &super::pkce_tests::NullDigest,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            cipher: &super::pkce_tests::MapCipher::new(),
             nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
@@ -276,11 +277,10 @@ fn secr11_nothing_prints_the_binding_value() {
         FlowPurpose::Login,
         b.to_binding(),
     );
-    let out = begin_external_login(
+    let out = pin_begin_flow(
         &req,
         &registry(),
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
-        FlowId::new("f").unwrap(),
         super::flow_ttl_tests::expiry_at(1),
         BeginPorts {
             rng: &Seq::new(),
@@ -288,13 +288,19 @@ fn secr11_nothing_prints_the_binding_value() {
             binding: &port,
 
             digest: &super::pkce_tests::NullDigest,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            cipher: &super::pkce_tests::MapCipher::new(),
             nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
     .unwrap();
-    let verified = verify_browser_binding(out.flow_state(), Some(&b.to_binding()), &port).unwrap();
-    let err = verify_browser_binding(out.flow_state(), None, &port).unwrap_err();
+    let verified = verify_browser_binding(
+        super::pkce_tests::restored(out.flow_state()),
+        Some(&b.to_binding()),
+        &port,
+    )
+    .unwrap();
+    let err = verify_browser_binding(super::pkce_tests::restored(out.flow_state()), None, &port)
+        .unwrap_err();
     let digest = port.protect(&SecretString::new(v.clone())).unwrap();
     let shown = [
         format!("{b:?}"),

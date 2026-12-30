@@ -37,10 +37,9 @@ fn revoke(store: &Fake) {
 fn complete_then_establish(
     rig: &Rig,
     store: &Fake,
-    flow: &str,
     lookup: &SwitchLookup,
 ) -> Result<usize, CompleteError> {
-    let st = presented(&rig.start(flow));
+    let st = presented(&rig.start());
     rig.complete(&st, &conn(C), lookup)?;
     Ok(store.establish(Some(conn(C)), 3))
 }
@@ -54,7 +53,7 @@ fn idlk_10_disabled_connection_rejects_every_purpose() {
         ] {
             let rig = Rig::new();
             let lk = SwitchLookup::new(Answer::Status(status));
-            let st = presented(&rig.start_for("flow-1", purpose));
+            let st = presented(&rig.start_for(purpose));
             let r = rig.complete_for(&st, &conn(C), purpose, &lk);
             if succeeds {
                 assert!(r.is_ok(), "enabled control");
@@ -74,8 +73,8 @@ fn idlk_10_after_disable_and_revoke_only_connection_sessions_are_revoked() {
     lk.set(Answer::Status(ConnectionStatus::Disabled));
     revoke(&store);
     assert!(store.state() == AFTER, "only connection C is revoked");
-    for flow in ["flow-1", "flow-2"] {
-        let r = complete_then_establish(&rig, &store, flow, &lk);
+    for _ in 0..2 {
+        let r = complete_then_establish(&rig, &store, &lk);
         assert_eq!(
             r.expect_err("must be rejected").reason(),
             R::ConnectionDisabled
@@ -91,14 +90,14 @@ fn idlk_10_reenabled_connection_logs_in_again_without_reviving_sessions() {
     let rig = Rig::new();
     let lk = SwitchLookup::new(Answer::Status(ConnectionStatus::Disabled));
     revoke(&store);
-    let rejected = presented(&rig.start("flow-1"));
+    let rejected = presented(&rig.start());
     let r = rig.complete(&rejected, &conn(C), &lk);
     assert_eq!(reason(r), R::ConnectionDisabled);
 
     lk.set(Answer::Status(ConnectionStatus::Enabled));
     let r = rig.complete(&rejected, &conn(C), &lk);
     assert_eq!(reason(r), R::StateConsumed);
-    let row = complete_then_establish(&rig, &store, "flow-2", &lk).expect("new login");
+    let row = complete_then_establish(&rig, &store, &lk).expect("new login");
     let state = store.state();
     assert!(state[..BEFORE.len()] == AFTER, "revoked sessions stay");
     assert!(state[row].is_none(), "new session is alive");
@@ -109,7 +108,7 @@ fn idlk_10_deterministic_interleavings_of_completion_and_revocation() {
     // (a) 確立 → 無効化 → 失効: C に残るセッションは無い。
     let store = Fake::new(Behavior::Matching, &BEFORE);
     let (rig, lk) = (Rig::new(), enabled());
-    let row = complete_then_establish(&rig, &store, "flow-1", &lk).expect("enabled");
+    let row = complete_then_establish(&rig, &store, &lk).expect("enabled");
     lk.set(Answer::Status(ConnectionStatus::Disabled));
     revoke(&store);
     assert!(store.state()[row] == Some(AT_MS), "revoked");
@@ -119,7 +118,7 @@ fn idlk_10_deterministic_interleavings_of_completion_and_revocation() {
     let rig = Rig::new();
     let lk = SwitchLookup::new(Answer::Status(ConnectionStatus::Disabled));
     revoke(&store);
-    let r = complete_then_establish(&rig, &store, "flow-1", &lk);
+    let r = complete_then_establish(&rig, &store, &lk);
     assert_eq!(
         r.expect_err("must be rejected").reason(),
         R::ConnectionDisabled
@@ -130,7 +129,7 @@ fn idlk_10_deterministic_interleavings_of_completion_and_revocation() {
     // 行は試験が置くので常に未失効で、窓の固定ではない。本番で窓を塞いでもこの確かめは落ちない。
     let store = Fake::new(Behavior::Matching, &BEFORE);
     let (rig, lk) = (Rig::new(), enabled());
-    let st = presented(&rig.start("flow-1"));
+    let st = presented(&rig.start());
     rig.complete(&st, &conn(C), &lk).expect("enabled");
     lk.set(Answer::Status(ConnectionStatus::Disabled));
     revoke(&store);
@@ -162,7 +161,7 @@ fn race(behavior: Behavior, gate: usize) -> Observed {
     let store = Fake::new(behavior, &BEFORE);
     let shared = RaceLookup::new();
     let rigs: Vec<Rig> = (0..WORKERS).map(|_| Rig::new()).collect();
-    let states: Vec<_> = rigs.iter().map(|r| presented(&r.start("flow-1"))).collect();
+    let states: Vec<_> = rigs.iter().map(|r| presented(&r.start())).collect();
     let barrier = Barrier::new(WORKERS + 1);
     let (done, checked) = mpsc::channel();
     let (confirmed, revoked, completions) = std::thread::scope(|sc| {

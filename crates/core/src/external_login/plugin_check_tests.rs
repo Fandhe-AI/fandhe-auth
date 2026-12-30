@@ -7,7 +7,7 @@ use super::connection_validate::{MethodConfig, validate_connection};
 use super::connection_validate_tests as fixtures;
 use super::{
     BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding,
-    ConnectionId, FlowId, FlowPurpose, PluginId, begin_external_login,
+    ConnectionId, FlowPurpose, PluginId, pin_begin_flow,
 };
 use crate::plugin_registry::{
     ExternalAuthMethod, PluginContractVersion, PluginDescriptor, PluginRegistry,
@@ -80,11 +80,10 @@ fn begin(
     plugins: &PluginRegistry,
     rng: &dyn Rng,
 ) -> Result<BeginOutcome, BeginError> {
-    begin_external_login(
+    pin_begin_flow(
         &request("corp-idp"),
         lookup,
         plugins,
-        FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1_000),
         BeginPorts {
             rng,
@@ -92,7 +91,7 @@ fn begin(
             binding: &super::binding_tests::MapPort::new(),
 
             digest: &super::pkce_tests::NullDigest,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            cipher: &super::pkce_tests::MapCipher::new(),
             nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )

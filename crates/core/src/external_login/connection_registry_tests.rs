@@ -7,7 +7,7 @@ use super::connection_validate_tests::{oauth, oidc, plugins};
 use super::method_check::CheckId;
 use super::{
     BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding,
-    ConnectionId, FlowId, FlowPurpose, begin_external_login,
+    ConnectionId, FlowPurpose, pin_begin_flow,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -29,17 +29,16 @@ fn begin(registry: &ConnectionRegistry, conn: &str) -> Result<BeginOutcome, Begi
         FlowPurpose::Login,
         BrowserBinding::new(SecretString::new(value)),
     );
-    begin_external_login(
+    pin_begin_flow(
         &request,
         registry,
         &plugins(),
-        FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1_000),
         BeginPorts {
             rng: &super::state_tests::Seq::new(),
             binding: &super::binding_tests::MapPort::new(),
             digest: &super::pkce_tests::NullDigest,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            cipher: &super::pkce_tests::MapCipher::new(),
             nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
