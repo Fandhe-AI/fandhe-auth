@@ -4,12 +4,21 @@
 
 use std::sync::Barrier;
 
-use super::super::super::pending_store::tests::MemoryPendingStore;
+use super::super::super::pending_store::tests::{FakeSeal, MemoryPendingStore, seal};
 use super::super::super::pending_store::{
-    ConsumeOutcome, PeekOutcome, PendingAuthorizationStore, PendingKey, PendingStoreFailed,
-    PutOutcome,
+    ConsumeOutcome, PeekOutcome, PendingAuthorizationStore, PendingContext, PendingKey,
+    PendingStoreFailed, PutOutcome, SealedPending,
 };
+use super::super::super::{PendingAuthorization, PendingStorage};
 use super::*;
+
+/// 値を共有の偽の暗号の口で置く先。
+pub(super) fn storage<S>(store: &S) -> PendingStorage<'_, S, FakeSeal> {
+    PendingStorage {
+        store,
+        cipher: seal(),
+    }
+}
 
 const ATTEMPTS: usize = 100;
 const CONCURRENT: usize = 8;
@@ -18,6 +27,8 @@ const CONCURRENT: usize = 8;
 struct Flow {
     state: SecretString,
     binding: SecretString,
+    /// 開始に使った設定。戻りにも同じものを渡す。
+    settings: AuthorizationSettings,
     exchange: Exchange,
     verifier: Verifier,
 }
@@ -34,8 +45,14 @@ impl Flow {
         started_at: i64,
     ) -> Self {
         let clock = FixedClock(Some(started_at));
-        let begun =
-            ready(starter_with(settings).begin(store, random, &FakeSha, &clock, &[])).unwrap();
+        let begun = ready(starter_with(settings.clone()).begin(
+            storage(store),
+            random,
+            &FakeSha,
+            &clock,
+            &[],
+        ))
+        .unwrap();
         let url = begun.redirect.expose();
         let value = |name: &str| {
             let (_, query) = url.split_once('?').unwrap();
@@ -45,6 +62,7 @@ impl Flow {
                 .unwrap()
         };
         Self {
+            settings,
             state: SecretString::new(value("state")),
             exchange: Exchange::with_challenge(value("code_challenge").to_owned()),
             verifier: Verifier::with(TestClaim::Str(SecretString::new(value("nonce")))),
@@ -69,7 +87,8 @@ impl Flow {
         now: Option<i64>,
     ) -> CallbackOutcome {
         ready(complete_callback(
-            store,
+            &self.settings,
+            storage(store),
             params,
             &FakeSha,
             &FixedClock(now),
@@ -306,9 +325,10 @@ impl PendingAuthorizationStore for Gated {
     fn put(
         &self,
         key: PendingKey,
-        pending: PendingAuthorization,
+        sealed: SealedPending,
+        expires_at: i64,
     ) -> impl Future<Output = Result<PutOutcome, PendingStoreFailed>> + Send {
-        self.inner.put(key, pending)
+        self.inner.put(key, sealed, expires_at)
     }
 
     fn peek(
@@ -323,8 +343,16 @@ impl PendingAuthorizationStore for Gated {
     fn consume_once(
         &self,
         key: &PendingKey,
+        now: i64,
     ) -> impl Future<Output = Result<ConsumeOutcome, PendingStoreFailed>> + Send {
-        self.inner.consume_once(key)
+        self.inner.consume_once(key, now)
+    }
+
+    fn purge_expired(
+        &self,
+        now: i64,
+    ) -> impl Future<Output = Result<u64, PendingStoreFailed>> + Send {
+        self.inner.purge_expired(now)
     }
 }
 
@@ -401,7 +429,7 @@ struct Broken {
     fail_peek: bool,
     fail_consume: bool,
     vanish: bool,
-    swapped: Mutex<Option<PendingAuthorization>>,
+    swapped: Mutex<Option<SealedPending>>,
     consumes: AtomicUsize,
 }
 
@@ -409,9 +437,10 @@ impl PendingAuthorizationStore for Broken {
     fn put(
         &self,
         key: PendingKey,
-        pending: PendingAuthorization,
+        sealed: SealedPending,
+        expires_at: i64,
     ) -> impl Future<Output = Result<PutOutcome, PendingStoreFailed>> + Send {
-        self.inner.put(key, pending)
+        self.inner.put(key, sealed, expires_at)
     }
 
     fn peek(
@@ -429,17 +458,25 @@ impl PendingAuthorizationStore for Broken {
     fn consume_once(
         &self,
         key: &PendingKey,
+        now: i64,
     ) -> impl Future<Output = Result<ConsumeOutcome, PendingStoreFailed>> + Send {
         self.consumes.fetch_add(1, Ordering::SeqCst);
         // 失敗でも行は消費しておく（成否が分からない形）。
-        let consumed = ready(self.inner.consume_once(key));
+        let consumed = ready(self.inner.consume_once(key, now));
         let swapped = self.swapped.lock().unwrap().take();
         std::future::ready(match swapped {
             _ if self.fail_consume => Err(PendingStoreFailed),
             _ if self.vanish => Ok(ConsumeOutcome::NotFound),
-            Some(other) => Ok(ConsumeOutcome::Consumed(Box::new(other))),
+            Some(other) => Ok(ConsumeOutcome::Consumed(other)),
             None => consumed,
         })
+    }
+
+    fn purge_expired(
+        &self,
+        now: i64,
+    ) -> impl Future<Output = Result<u64, PendingStoreFailed>> + Send {
+        self.inner.purge_expired(now)
     }
 }
 
@@ -493,7 +530,15 @@ fn ocl49_a_row_gone_at_consume_is_rejected() {
     assert_eq!(flow.ports(), (0, 0));
 }
 
-// OCL-59 の (a): 消費で別の要求の値が返っても、値の再照合で拒む。
+/// 別の要求の値を、`flow` の要求の関連データで暗号にする。暗号の口の鍵を持つ者の代わり。
+fn sealed_for(flow: &Flow, other: &PendingAuthorization) -> SealedPending {
+    let key = PendingKey::derive(&flow.state, &FakeSha);
+    let settings = settings_for(CLIENT, REDIRECT);
+    let context = PendingContext::new(&settings.issuer, &settings.client_id, &key);
+    other.seal(seal(), &context).unwrap()
+}
+
+// OCL-59 の (a): 消費で別の要求の値が返っても、値の再照合で拒む。`peek` で見た値は使わない。
 #[test]
 fn ocl59_a_store_returning_another_row_is_still_rejected() {
     let store = Broken::default();
@@ -502,7 +547,7 @@ fn ocl59_a_store_returning_another_row_is_still_rejected() {
     let other = starter_for(CLIENT, REDIRECT)
         .start(&random, &FakeSha, &CLOCK)
         .unwrap();
-    *store.swapped.lock().unwrap() = Some(other.pending);
+    *store.swapped.lock().unwrap() = Some(sealed_for(&flow, &other.pending));
     let got = seen(flow.genuine(&store));
     assert_eq!(got, (Some(CallbackRejected::StateMismatch), false));
     assert_eq!(flow.ports(), (0, 0));

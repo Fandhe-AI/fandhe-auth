@@ -73,6 +73,11 @@ pub(super) fn digest_eq(
 pub(crate) struct RequestState(SecretString);
 
 impl RequestState {
+    /// 復号した値から作る。形が違えば作らない。
+    pub(super) fn from_opened(value: &str) -> Option<Self> {
+        opened_hex::<STATE_BYTES>(value).map(Self)
+    }
+
     pub(super) fn generate(random: &dyn RandomSource) -> Result<Self, RandomFailed> {
         random_hex::<STATE_BYTES>(random).map(Self)
     }
@@ -106,6 +111,11 @@ impl fmt::Debug for RequestState {
 pub(crate) struct Nonce(SecretString);
 
 impl Nonce {
+    /// 復号した値から作る。形が違えば作らない。
+    pub(super) fn from_opened(value: &str) -> Option<Self> {
+        opened_hex::<NONCE_BYTES>(value).map(Self)
+    }
+
     pub(super) fn generate(random: &dyn RandomSource) -> Result<Self, RandomFailed> {
         random_hex::<NONCE_BYTES>(random).map(Self)
     }
@@ -129,6 +139,11 @@ impl fmt::Debug for Nonce {
 pub(crate) struct CodeVerifier(SecretString);
 
 impl CodeVerifier {
+    /// 復号した値から作る。形が違えば作らない。
+    pub(super) fn from_opened(value: &str) -> Option<Self> {
+        opened_hex::<CODE_VERIFIER_BYTES>(value).map(Self)
+    }
+
     pub(super) fn generate(random: &dyn RandomSource) -> Result<Self, RandomFailed> {
         random_hex::<CODE_VERIFIER_BYTES>(random).map(Self)
     }
@@ -147,6 +162,15 @@ impl fmt::Debug for CodeVerifier {
 /// `S256` の `code_challenge`（RFC 7636 の 4.2）。
 pub(super) fn code_challenge(verifier: &CodeVerifier, sha256: &dyn Sha256Port) -> String {
     base64url(&sha256.digest(verifier.expose().as_bytes()))
+}
+
+/// 復号した値の形の確かめ。生成する形（`N` バイトの小文字の 16 進）だけを通す。
+pub(super) fn opened_hex<const N: usize>(value: &str) -> Option<SecretString> {
+    let well_formed = value.len() == N * 2
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    well_formed.then(|| SecretString::new(value))
 }
 
 /// `state` から導く保存の鍵。SHA-256 の全体で、`state` そのものは含まない。

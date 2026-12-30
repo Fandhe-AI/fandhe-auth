@@ -9,7 +9,7 @@ use std::thread;
 use super::super::super::pending_store::PendingAuthorizationStore;
 use super::super::super::pending_store::tests::MemoryPendingStore;
 use super::super::super::state_cookie::{MAX_CLEARED_STATE_COOKIES, MAX_STATE_COOKIES};
-use super::state_reuse::Gated;
+use super::state_reuse::{Gated, storage};
 use super::*;
 
 const ATTEMPTS: usize = 100;
@@ -84,7 +84,8 @@ impl Tab {
         label: &str,
         cookie_headers: &[&[u8]],
     ) -> (Self, Vec<StateSetCookieValue>) {
-        let begun = ready(starter.begin(store, random, &FakeSha, &CLOCK, cookie_headers)).unwrap();
+        let begun =
+            ready(starter.begin(storage(store), random, &FakeSha, &CLOCK, cookie_headers)).unwrap();
         let value = |name| redirect_param(&begun.redirect, name);
         let state = SecretString::new(value("state"));
         let access_token = SecretString::new(runtime_value(label));
@@ -122,7 +123,8 @@ impl Tab {
         params: CallbackParams,
     ) -> (Seen, Option<StateSetCookieValue>) {
         let outcome = ready(complete_callback(
-            store,
+            &settings_for(CLIENT, REDIRECT),
+            storage(store),
             params,
             &FakeSha,
             &CLOCK,

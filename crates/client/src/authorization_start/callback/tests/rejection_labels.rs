@@ -14,6 +14,7 @@ fn all_callback_rejections() -> Vec<CallbackRejected> {
             | R::StateNotFound
             | R::StateAlreadyUsed
             | R::StateStoreUnavailable
+            | R::StateValueRejected
             | R::BrowserBindingMissing
             | R::BrowserBindingMismatch
             | R::RequestExpired
@@ -34,6 +35,7 @@ fn all_callback_rejections() -> Vec<CallbackRejected> {
         R::StateNotFound,
         R::StateAlreadyUsed,
         R::StateStoreUnavailable,
+        R::StateValueRejected,
         R::BrowserBindingMissing,
         R::BrowserBindingMismatch,
         R::RequestExpired,
@@ -66,7 +68,7 @@ fn ocl55_every_rejection_has_a_distinct_label() {
         );
         assert!(labels.insert(label), "duplicated: {rejected:?}");
     }
-    assert_eq!(labels.len(), 31);
+    assert_eq!(labels.len(), 32);
 }
 
 #[test]

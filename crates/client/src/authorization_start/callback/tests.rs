@@ -23,6 +23,7 @@ mod id_token_wiring;
 mod mismatched_callbacks;
 mod normal_callbacks;
 mod rejection_labels;
+mod sealed_values;
 mod state_reuse;
 mod two_tabs;
 use crate::thin_verifier::{

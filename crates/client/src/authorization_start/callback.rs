@@ -10,10 +10,12 @@ use std::future::Future;
 
 use fandhe_auth_secret::SecretString;
 
-use super::pending_store::{ConsumeOutcome, PeekOutcome, PendingAuthorizationStore, PendingKey};
+use super::pending_store::{
+    ConsumeOutcome, PeekOutcome, PendingAuthorizationStore, PendingKey, PendingSealPort,
+};
 use super::request_values::{CodeVerifier, Sha256Port, at_hash};
 use super::state_cookie::{StateCookieName, StateSetCookieValue};
-use super::{CallbackGuard, PendingAuthorization};
+use super::{AuthorizationSettings, CallbackGuard, PendingAuthorization, PendingStorage};
 use crate::thin_verifier::id_token::VerificationClock;
 use crate::thin_verifier::{AcceptedClaims, ClaimValue, ExpectedIssuer, PresentedToken, Rejection};
 
@@ -64,6 +66,9 @@ pub(crate) enum CallbackRejected {
     StateAlreadyUsed,
     /// 保存の口が失敗した（消費の成否が分からない場合を含む）。
     StateStoreUnavailable,
+    /// 保存の口が返した値を復号できないか、形が合わない（改ざん・取り違え・鍵の入れ替えを含む）。
+    /// 記録だけの区分で、応答はほかの拒否と同じにする。
+    StateValueRejected,
     /// 結び付けの Cookie の値が無い。
     BrowserBindingMissing,
     /// 結び付けの Cookie の値が開始時の値と違う。
@@ -99,6 +104,7 @@ impl CallbackRejected {
             Self::StateNotFound => "state_not_found",
             Self::StateAlreadyUsed => "state_already_used",
             Self::StateStoreUnavailable => "state_store_unavailable",
+            Self::StateValueRejected => "state_value_rejected",
             Self::BrowserBindingMissing => "browser_binding_missing",
             Self::BrowserBindingMismatch => "browser_binding_mismatch",
             Self::RequestExpired => "request_expired",
@@ -270,10 +276,8 @@ impl CallbackGuard {
 
     /// 期限より前で、開始の時刻より前なら差が許容幅の内（ちょうどを含む）か。時刻が分からなければ期限切れとする。
     /// 許容幅は台ごとの時計のずれのためで、期限には足さない。
-    fn check_time(&self, clock: &dyn VerificationClock) -> Result<(), CallbackRejected> {
-        let now = clock
-            .unix_seconds()
-            .ok_or(CallbackRejected::RequestExpired)?;
+    fn check_time(&self, now: Option<i64>) -> Result<(), CallbackRejected> {
+        let now = now.ok_or(CallbackRejected::RequestExpired)?;
         // 下限を表せないときは、許容幅を縮めて通さず拒む。
         let earliest = self.started_at.checked_sub(self.clock_tolerance.as_secs());
         if earliest.is_none_or(|earliest| now < earliest) {
@@ -288,15 +292,21 @@ impl CallbackGuard {
 
 /// コールバックを受ける入口。結び付けと時刻を確かめてから、開始した値を 1 回だけ消費して照合する。
 ///
+/// - `settings` は開始に使ったもの。発行者か `client_id` が違うと復号できず、拒否になる。
+/// - 消費の前の復号の失敗は、保存を変えず Cookie も消さない（結び付けを確かめられないため）。
+/// - 照合に使うのは、消費して得た値を復号したもの。`peek` の値は、消費の前の確かめにだけ使う。
+/// - 期限は復号した中の値で判定する。保存の側の期限が延びていても、受ける時間は延びない。
 /// - 結び付けの不一致と、許容幅を越えて開始より前の拒否では、保存を変えない。期限切れは消費してから拒む。
 /// - 交換と ID トークンの検証は、期限内の消費に成功するまで呼ばない。
 /// - 消費の後の失敗でも値は戻さない（開始からやり直す）。
 pub(crate) async fn complete_callback<
     S: PendingAuthorizationStore,
+    C: PendingSealPort,
     E: CodeExchangePort,
     V: IdTokenVerifyPort,
 >(
-    store: &S,
+    settings: &AuthorizationSettings,
+    storage: PendingStorage<'_, S, C>,
     params: CallbackParams,
     sha256: &(dyn Sha256Port + Sync),
     clock: &(dyn VerificationClock + Sync),
@@ -308,13 +318,20 @@ pub(crate) async fn complete_callback<
         return CallbackOutcome::refused(R::StateMismatch, None);
     };
     let key = PendingKey::derive(presented, sha256);
-    let guard = match store.peek(&key).await {
-        Ok(PeekOutcome::Pending(guard)) => guard,
+    let context = settings.pending_context(&key);
+    let peeked = match storage.store.peek(&key).await {
+        Ok(PeekOutcome::Pending(sealed)) => sealed,
         Ok(PeekOutcome::Consumed) => {
             return CallbackOutcome::refused(R::StateAlreadyUsed, None);
         }
         Ok(PeekOutcome::NotFound) => return CallbackOutcome::refused(R::StateNotFound, None),
         Err(_) => return CallbackOutcome::refused(R::StateStoreUnavailable, None),
+    };
+    let tolerance = settings.clock_tolerance;
+    let Some(guard) = PendingAuthorization::open(storage.cipher, &context, &peeked, tolerance)
+        .map(|pending| pending.guard)
+    else {
+        return CallbackOutcome::refused(R::StateValueRejected, None);
     };
     // 結び付けが合わない要求は消費しない。`state` を知る第三者が本人の要求を使えなくするのを防ぐ。
     if let Err(rejected) = guard.check_browser(params.browser_binding.as_ref(), sha256) {
@@ -322,22 +339,32 @@ pub(crate) async fn complete_callback<
     }
     // 保存で見つかった `state` なので、提示の値から開始時の Cookie の名前を求める。
     let clear = StateSetCookieValue::clear(&StateCookieName::derive(presented, sha256));
-    let in_time = guard.check_time(clock);
+    let now = clock.unix_seconds();
+    let in_time = guard.check_time(now);
     if in_time == Err(R::RequestNotYetStarted) {
         // 開始前は時計が追い付けば通るので、未消費の行と対の Cookie を残す。
         return CallbackOutcome::refused(R::RequestNotYetStarted, None);
     }
     // 一度だけの使用はここで決まる。期限切れでも消費し、時計の遅れた別の台で後から成立させない。
-    let consumed = store.consume_once(&key).await;
+    let consumed = storage
+        .store
+        .consume_once(&key, now.unwrap_or(i64::MAX))
+        .await;
     if let Err(rejected) = in_time {
         return CallbackOutcome::refused(rejected, Some(clear));
     }
     match consumed {
-        Ok(ConsumeOutcome::Consumed(pending)) => {
-            pending
-                .complete(params, sha256, clock, exchange, verifier)
-                .await
+        Ok(ConsumeOutcome::Consumed(sealed)) => {
+            match PendingAuthorization::open(storage.cipher, &context, &sealed, tolerance) {
+                Some(pending) => {
+                    pending
+                        .complete(params, sha256, clock, exchange, verifier)
+                        .await
+                }
+                None => CallbackOutcome::refused(R::StateValueRejected, Some(clear)),
+            }
         }
+        Ok(ConsumeOutcome::Expired) => CallbackOutcome::refused(R::RequestExpired, Some(clear)),
         Ok(ConsumeOutcome::AlreadyConsumed) => {
             CallbackOutcome::refused(R::StateAlreadyUsed, Some(clear))
         }
@@ -375,7 +402,7 @@ impl PendingAuthorization {
         }
         // 名前は提示された値でなく開始時の `state` から求める。
         let clear = StateSetCookieValue::clear(&self.state.cookie_name(sha256));
-        let result = match self.guard.check_time(clock) {
+        let result = match self.guard.check_time(clock.unix_seconds()) {
             Ok(()) => {
                 self.complete_matched(params.iss, params.code, sha256, exchange, verifier)
                     .await
