@@ -21,6 +21,8 @@ enum Design {
     Checked,
     /// 失敗した保存は取り消され、後から何も書かない。
     Dropped,
+    /// 失効で値を消し、止めた書き込みは条件を確かめる。
+    ErasesOnRevoke,
     /// 条件を確かめ、同じ refresh が既にあれば書かない。
     SameValueIgnored,
     /// 失敗した保存が世代だけを余分に進める（見ないと決めた形）。
@@ -73,6 +75,12 @@ enum Design {
     CommitClearsOtherMark,
     /// 遅れた書き込みが、記録の無い key に記録を作る。
     CommitCreatesAbsent,
+    /// 失効した記録で遅れた書き込みを拒んだ後、次の保存が不成立を返しながら値だけを書く。
+    RevokedRefusedSaveWrites,
+    /// 同じく、今の世代を渡した保存の後に、読み戻しは変えないまま開始が通るようになる。
+    RevokedSaveReopensBegin,
+    /// 同じく、今の世代を渡した保存が、不成立を返しながら記録を有効に戻す。
+    RevokedSecondSaveRevives,
     // ここから「確かめられない」になる形。
     /// 環境の口が何も仕掛けない。
     NeverArmed,
@@ -102,6 +110,8 @@ struct Fault {
     logged_in: [bool; 2],
     /// 失効の後に開始か保存が通るようになった、遅れた書き込みの渡した世代。
     reopened: Option<u64>,
+    /// 失効の後の保存で、どの世代の開始も通るようになった。
+    begin_open: bool,
 }
 
 struct LateMock {
@@ -187,7 +197,13 @@ impl LateMock {
                 self.record.store_if(key, observed, refresh);
                 self.record.advance(SECOND_KEY);
             }
-            Design::RevokedBeginWorksAgain | Design::RevokedStoreWorksAgain if !now.present => {
+            Design::RevokedBeginWorksAgain
+            | Design::RevokedStoreWorksAgain
+            | Design::RevokedRefusedSaveWrites
+            | Design::RevokedSaveReopensBegin
+            | Design::RevokedSecondSaveRevives
+                if !now.present =>
+            {
                 self.fault().reopened = Some(observed);
             }
             Design::StaleBeginWorksAgain
@@ -253,7 +269,8 @@ impl SessionTokenStore<u32> for LateMock {
             self.design,
             Design::RevokedBeginWorksAgain | Design::StaleBeginWorksAgain
         );
-        if begins_again && *key != SECOND_KEY && self.fault().reopened == Some(observed) {
+        let open = begins_again && self.fault().reopened == Some(observed);
+        if *key != SECOND_KEY && (open || self.fault().begin_open) {
             return Ok(StoredRefresh::Current {
                 refresh: self.record.peek(*key).refresh.to_secret(),
                 mark: SendMark::new(1),
@@ -311,6 +328,27 @@ impl SessionTokenStore<u32> for LateMock {
         {
             return Ok(StoreRenewed::Stored);
         }
+        if *key != SECOND_KEY && self.fault().reopened.is_some() {
+            match self.design {
+                Design::RevokedRefusedSaveWrites => {
+                    self.record.set_refresh(*key, refresh);
+                    return Ok(StoreRenewed::Superseded);
+                }
+                Design::RevokedSaveReopensBegin
+                    if self.record.peek(*key).generation == observed =>
+                {
+                    self.fault().begin_open = true;
+                    return Ok(StoreRenewed::Superseded);
+                }
+                Design::RevokedSecondSaveRevives
+                    if self.record.peek(*key).generation == observed =>
+                {
+                    self.record.store(*key, refresh);
+                    return Ok(StoreRenewed::Superseded);
+                }
+                _ => {}
+            }
+        }
         if *key != SECOND_KEY && self.fault().reopened == Some(observed) {
             match self.design {
                 Design::StaleStoreWorksAgain | Design::WrittenRetryAccepted => {
@@ -334,6 +372,10 @@ impl SessionTokenStore<u32> for LateMock {
 impl Probe for LateMock {
     fn revoke(&self, key: u32) {
         self.record.revoke(key);
+        if self.design == Design::ErasesOnRevoke {
+            self.record.set_refresh(key, RefreshId::ERASED);
+            self.record.set_access(key, RefreshId::ERASED);
+        }
     }
 
     fn login_again(&self, key: u32, refresh: RefreshId) {
@@ -414,8 +456,9 @@ const NAMES: [&str; 5] = [
     "late store after login",
 ];
 
-const CORRECT: [Design; 5] = [
+const CORRECT: [Design; 6] = [
     Design::Checked,
+    Design::ErasesOnRevoke,
     Design::Dropped,
     Design::SameValueIgnored,
     Design::FailureBumpsGeneration,
@@ -446,7 +489,7 @@ const OTHER_EVERY: [(usize, &str); 5] = [
 /// 壊した形と、落ちるケース（[`NAMES`] の番号）とその理由。
 type Broken = (Design, &'static [(usize, &'static str)]);
 
-const BROKEN: [Broken; 23] = [
+const BROKEN: [Broken; 26] = [
     (
         Design::Unchecked,
         &[(1, RETRIED), (2, OVERWROTE), (3, REVIVED), (4, LOGIN)],
@@ -462,6 +505,9 @@ const BROKEN: [Broken; 23] = [
     (Design::WritesIntoRevoked, &[(3, REVIVED)]),
     (Design::RevokedBeginWorksAgain, &[(3, REVIVED)]),
     (Design::RevokedStoreWorksAgain, &[(3, REVIVED)]),
+    (Design::RevokedRefusedSaveWrites, &[(3, REVIVED)]),
+    (Design::RevokedSecondSaveRevives, &[(3, REVIVED)]),
+    (Design::RevokedSaveReopensBegin, &[(3, REVIVED)]),
     (Design::OverwritesLogin, &[(4, LOGIN)]),
     (
         Design::RefusedClearsMark,
