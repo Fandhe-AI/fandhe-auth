@@ -19,7 +19,7 @@ use super::connection_status_tests::{Answer, SwitchLookup, conn};
 use super::connection_validate_tests::descriptor;
 use super::evidence_match_tests::{CONN, PLUGIN, matching_assertion, oidc_setup};
 use super::flow_store::consume_flow_state;
-use super::flow_store_tests::{EXP, KeyMap, One, presented, run, store_checked};
+use super::flow_store_tests::{EXP, KeyMap, one, presented, run, store_checked};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::nonce_tests::MapNoncePort;
 use super::pkce::{CodeVerifier, SealedCodeVerifier, VerifierCipherFailed};
@@ -208,7 +208,7 @@ impl Rig {
         );
         begin_external_login(
             &req,
-            &One,
+            &one(),
             &super::plugin_check_tests::registry_of(&["plugin-a"]),
             FlowId::new(flow).unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),

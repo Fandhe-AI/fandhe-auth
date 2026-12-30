@@ -14,8 +14,8 @@ use super::authorization_url::{
     MAX_QUERY_PARAMS, MAX_URL_BYTES, VerifiedAuthorizationUrl, check_authorization_url,
 };
 use super::{
-    BeginOutcome, BeginPorts, BeginRequest, BrowserBinding, ConnectionId, ConnectionLookup, FlowId,
-    FlowPurpose, PluginId, RegisteredConnection, StateToken, begin_external_login,
+    BeginOutcome, BeginPorts, BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose,
+    PluginId, StateToken, begin_external_login,
 };
 use crate::dpop::thumbprint::Sha256Port;
 use crate::plugin_registry::{
@@ -52,17 +52,6 @@ impl Sha256Port for Sha {
     }
 }
 
-struct Any;
-
-impl ConnectionLookup for Any {
-    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
-        Some(RegisteredConnection::new(
-            id.clone(),
-            PluginId::new("p").unwrap(),
-        ))
-    }
-}
-
 /// 開始の入口を通して、1 回の要求の結果を作る。
 fn begin(method: ExternalAuthMethod) -> BeginOutcome {
     let mut plugins = PluginRegistry::new();
@@ -87,7 +76,7 @@ fn begin(method: ExternalAuthMethod) -> BeginOutcome {
     );
     begin_external_login(
         &request,
-        &Any,
+        &super::plugin_check_tests::connections_of(&[("c", "p")]),
         &plugins,
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1_000),

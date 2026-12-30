@@ -12,6 +12,7 @@ use fandhe_auth_secret::SecretString;
 
 use super::binding_tests::MapPort;
 use super::complete_error::CompleteRejectReason;
+use super::connection_registry::ConnectionRegistry;
 use super::connection_secrets::require_secrets_for_begin;
 use super::flow_store::{
     ConsumeOutcome, FlowStateStore, FlowStoreError, PutOutcome, StateKey, StateKeyPort,
@@ -21,8 +22,7 @@ use super::memory_flow_store::MemoryFlowStateStore;
 use super::state_tests::Seq;
 use super::{
     BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding,
-    ConnectionId, ConnectionLookup, FlowId, FlowPurpose, FlowState, PluginId, RegisteredConnection,
-    begin_external_login,
+    ConnectionId, FlowId, FlowPurpose, FlowState, begin_external_login,
 };
 use crate::secret_provider::fake::FakeSecretProvider;
 
@@ -73,13 +73,9 @@ impl StateKeyPort for FailingKeys {
     }
 }
 
-pub(super) struct One;
-
-impl ConnectionLookup for One {
-    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
-        (id.as_str() == "corp-idp")
-            .then(|| RegisteredConnection::new(id.clone(), PluginId::new("plugin-a").unwrap()))
-    }
+/// `corp-idp` だけを `plugin-a` の接続として載せた登録簿。
+pub(super) fn one() -> ConnectionRegistry {
+    super::plugin_check_tests::connections_of(&[("corp-idp", "plugin-a")])
 }
 
 pub(super) const EXP: i64 = 10_000;
@@ -92,7 +88,7 @@ pub(super) fn begin(seq: &Seq, binding: &str) -> BeginOutcome {
     );
     begin_external_login(
         &req,
-        &One,
+        &one(),
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(EXP),
@@ -193,7 +189,7 @@ fn begin_with_port(port: &MapPort) -> BeginOutcome {
     );
     begin_external_login(
         &req,
-        &One,
+        &one(),
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(EXP),

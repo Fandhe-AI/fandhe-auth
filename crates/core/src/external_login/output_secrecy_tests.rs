@@ -7,6 +7,7 @@
 //! 失敗の文言には件数と面の名前だけを出す。登録簿の値は実行時に作り、ソースに置かない（`SECR-23`）。
 
 use super::complete_error::CompleteRejectReason as R;
+use super::connection_registry::ConnectionRegistry;
 use super::plugin_error::PluginError as P;
 use super::secrecy_scan::{
     Kind, Registry, assert_clean, assert_value_independent, dumps, error_surface, get, hex,
@@ -14,8 +15,7 @@ use super::secrecy_scan::{
 };
 use super::{
     BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding,
-    CompleteError, ConnectionId, ConnectionLookup, FlowId, FlowPurpose, PluginId,
-    RegisteredConnection, begin_external_login,
+    CompleteError, ConnectionId, FlowId, FlowPurpose, begin_external_login,
 };
 use crate::outbound_http::{OutboundError, OutboundMethod, OutboundRequest, OutboundResponse};
 use crate::ports::{Rng, RngError};
@@ -44,22 +44,9 @@ fn cid(s: &str) -> ConnectionId {
     ConnectionId::new(s).unwrap()
 }
 
-fn conn(c: &str) -> RegisteredConnection {
-    RegisteredConnection::new(cid(c), PluginId::new("plugin-a").unwrap())
-}
-
-enum Lookup {
-    Exact(&'static str),
-    AlwaysOther,
-}
-
-impl ConnectionLookup for Lookup {
-    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
-        match self {
-            Self::Exact(c) => (id.as_str() == *c).then(|| conn(c)),
-            Self::AlwaysOther => Some(conn("corp-idp")),
-        }
-    }
+/// `c` だけを `plugin-a` の接続として載せた登録簿。
+fn lookup(c: &str) -> ConnectionRegistry {
+    super::plugin_check_tests::connections_of(&[(c, "plugin-a")])
 }
 
 fn request(id: &str, purpose: FlowPurpose, binding: &SecretString) -> BeginRequest {
@@ -70,7 +57,11 @@ fn request(id: &str, purpose: FlowPurpose, binding: &SecretString) -> BeginReque
     )
 }
 
-fn begin(req: &BeginRequest, lookup: &Lookup, rng: &dyn Rng) -> Result<BeginOutcome, BeginError> {
+fn begin(
+    req: &BeginRequest,
+    lookup: &ConnectionRegistry,
+    rng: &dyn Rng,
+) -> Result<BeginOutcome, BeginError> {
     begin_external_login(
         req,
         lookup,
@@ -92,7 +83,7 @@ fn begin(req: &BeginRequest, lookup: &Lookup, rng: &dyn Rng) -> Result<BeginOutc
 /// 開始の成功の面（結び付けの値は登録簿から取る）と、作られた `state`。
 fn begin_success_surface(reg: &Registry) -> (Vec<String>, String) {
     let req = request("corp-idp", FlowPurpose::Login, get(reg, Kind::Binding));
-    let out = begin(&req, &Lookup::Exact("corp-idp"), &RandRng).unwrap();
+    let out = begin(&req, &lookup("corp-idp"), &RandRng).unwrap();
     let mut outs = Vec::new();
     outs.extend(dumps(&req));
     outs.extend(dumps(&out));
@@ -108,22 +99,27 @@ fn begin_rejections(reg: &Registry) -> Vec<BeginError> {
     let probe = get(reg, Kind::Probe).expose().to_owned();
     let login = |id: &str| request(id, FlowPurpose::Login, binding);
     vec![
-        begin(&login(&probe), &Lookup::Exact("corp-idp"), &RandRng),
-        begin(&login(&probe), &Lookup::AlwaysOther, &RandRng),
+        begin(&login(&probe), &lookup("corp-idp"), &RandRng),
+        // 要求と違う ID の接続を引いた形（登録簿は完全一致で引くので、重ねた確かめを直接呼ぶ）。
+        Err(super::require_exact_id(
+            lookup("corp-idp").connection(&cid("corp-idp")).unwrap(),
+            &cid(&probe),
+        )
+        .unwrap_err()),
         begin(
             &request("corp-idp", FlowPurpose::Link, binding),
-            &Lookup::Exact("corp-idp"),
+            &lookup("corp-idp"),
             &RandRng,
         ),
         begin(
             &request("corp-idp", FlowPurpose::StepUp, binding),
-            &Lookup::Exact("corp-idp"),
+            &lookup("corp-idp"),
             &RandRng,
         ),
-        begin(&login("corp-idp"), &Lookup::Exact("corp-idp"), &DownRng),
+        begin(&login("corp-idp"), &lookup("corp-idp"), &DownRng),
         begin_external_login(
             &login("corp-idp"),
-            &Lookup::Exact("corp-idp"),
+            &lookup("corp-idp"),
             &super::plugin_check_tests::registry_of(&[]),
             FlowId::new("flow-1").unwrap(),
             super::flow_ttl_tests::expiry_at(1_000),

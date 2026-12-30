@@ -5,8 +5,9 @@
 use super::binding::{BrowserBindingVerified, verify_browser_binding};
 use super::binding_tests::MapPort;
 use super::complete_error::CompleteRejectReason as R;
+use super::connection_registry::ConnectionRegistry;
 use super::flow_store::consume_flow_state;
-use super::flow_store_tests::{EXP, KeyMap, One, run, store_checked};
+use super::flow_store_tests::{EXP, KeyMap, one, run, store_checked};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::nonce::{
     IdTokenNonceVerified, IssuedNonce, NONCE_ENTROPY_BYTES, NonceDigest, NonceDigestPort,
@@ -19,7 +20,7 @@ use super::secrecy_scan::{B64, B64URL, base64_with, dumps, hex};
 use super::state_tests::Seq;
 use super::{
     BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, CompleteError,
-    ConnectionId, ConnectionLookup, FlowId, FlowPurpose, PluginId, begin_external_login,
+    ConnectionId, FlowId, FlowPurpose, PluginId, begin_external_login,
 };
 use crate::external_assertion::{ExternalAssertion, VerificationScope};
 use crate::plugin_registry::{
@@ -133,7 +134,7 @@ fn begin(
     );
     begin_external_login(
         &req,
-        &One,
+        &one(),
         plugins,
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(EXP),
@@ -305,7 +306,7 @@ impl Rig {
     }
 
     pub(super) fn start(&self, flow: &str, plugins: &PluginRegistry) -> BeginOutcome {
-        self.start_on(&One, "corp-idp", flow, plugins)
+        self.start_on(&one(), "corp-idp", flow, plugins)
     }
 
     /// この流れで、`result` を返した呼び出しの交換の印を作る。
@@ -320,7 +321,7 @@ impl Rig {
     /// 接続を選んで開始する。
     pub(super) fn start_on(
         &self,
-        connections: &impl ConnectionLookup,
+        connections: &ConnectionRegistry,
         connection: &str,
         flow: &str,
         plugins: &PluginRegistry,

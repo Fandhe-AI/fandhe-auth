@@ -70,7 +70,7 @@
 
 - `load_next` で消えた接続 ID を知らせる口を置くか（2 本目の論点）。
 - #8201 の 2 本目（設定の型・検査済みの型・登録簿・誤りの公開）、3 本目（保存の型の置き換え）、
-  4 本目（`RegisteredConnection`・`ConnectionLookup` の撤去）。`TODO(TASK-743)` の付け替えもそこで行う。
+  4 本目（`RegisteredConnection`・`ConnectionLookup` の撤去）。`TODO(TASK-743)` の付け替えもそこで行う。（→ 2026-12-29: 4 本目で、番号の無かった 4 か所に #8018・#8217 を付けた）
 - #8216（開始の scope の照合）・#8217（完了の公開と発行者名の照合）・#8202。
 
 ## 6. 追記（2026-12-29。#8201 の 2 本目。上の文は記録した時点のもので、書き換えない）
@@ -168,4 +168,63 @@
 - `fandhe-auth-core`: `inherent_method_missing` の 1 種類だけ（`ExternalRegistration::new`・`authn_context_map`。`db_contract` と
   `external_login` の 2 つの経路で 2 件ずつ）。保存の型の置き換え（`D-2026-12-29-1` の (3)(s)）で意図した削除。
 - `secret`・`db-tests`・`client`・`plugin-oidc`: 0 件。`put` の契約と契約ケースの追加は差分検査が数えないので、
+  `CHANGELOG.md` に書いた。
+
+## 9. 追記（2026-12-29。#8201 の 4 本目。上の文は記録した時点のもので、書き換えない）
+
+検査なしで「登録済み」を表せた公開の型と口を削除した（`D-2026-12-29-1` の (3)(r)）。3 章・5 章・6 章・8 章の
+`RegisteredConnection`・`ConnectionLookup` の文は当てはまらない。
+
+公開の変更（破壊的）:
+
+- 削除: `external_login::RegisteredConnection`・`external_login::ConnectionLookup`、`ConnectionRegistry` の
+  `ConnectionLookup` の実装（`lookup`）。
+- `fandhe-auth-db-tests`: `PluginFlow::connection()` を `connection_id()`・`plugin_id()` に替えた（名前は仮称）。
+- `minimal-host`: `MockPlugin::begin`・`complete` の引数を ID に替えた。`third-party-host` の `HostFlow` も同じ。
+- crate の中にも残していない。開始は `ConnectionRegistry` を受け、検査済みの接続の値で `PinnedConnection` を作る。
+
+拒否の種類と順は変えていない。接続 ID の不一致（`LookupMismatch`）の確かめは `require_exact_id` に移して残した。
+登録簿の引きは完全一致なので、入口からはこの拒否を起こせない（Claude の案）。そのため次の試験が消えた・弱まった。
+
+- `plg6_rejections_consume_neither_rng_nor_digest`: 不一致の 1 件を外した。
+- `plg_23_existing_classifications_come_first`: 不一致の分は `require_exact_id` を直接呼ぶ形にした（入口での分類の
+  順は見ない）。
+- `secr_13_binding_value_is_not_in_rejection_output`: 拒否の種類が `LookupMismatch` から `ConnectionUnknown` に変わった。
+- 直接の呼び出しに変えたもの: `external_login.rs` の試験の `mismatch_of` を使うもの、`begin_tests` の
+  `plg_1_a_result_with_another_id_is_rejected_by_exact_match_check`・
+  `plg_32_rejections_look_the_same_and_do_not_echo_the_requested_id`、`plg_1_another_connection_never_yields_a_flow_state`、
+  `output_secrecy_tests` の不一致の分。
+
+代わりに `connection_registry_surface_scan.rs` が、`require_exact_id` の呼び出しが `plugins.descriptor`・
+`generate_state`・各 port より前にあることを固定する（接続の引き・確かめ・Plugin の確かめが、空行とコメントの
+ほかは何も挟まずに並ぶことを文字列で見る）。不一致の経路で乱数と SHA-256 を使わないこと、
+Plugin の確かめより先に拒否することは、この位置の走査で守る（動きの試験ではない）。同じ走査は
+`PinnedConnection` を作る関数・`Self { .. }`・`From`・`Default`・derive の追加も落とす。あわせて、登録簿の欄
+`connections` に触れる行、登録簿を `mut` で受ける関数、`ValidConnection {` を作る式、`register_for_test` の
+`#[cfg(test)]` を、今ある形に固定する。
+
+`scripts/check-plugin-args.sh` は `ConnectionLookup` の語と `ConnectionRegistry` の禁止を残し（後者は今回足した）、
+`ValidConnection` は要素に持つ集まりだけを禁じる（`PLG-20`。Claude の案）。当該の接続 1 件は `PLG-20` が渡すことを
+認めていて #8202・#8216 が使うので許す（`main` に無い禁止なので緩和ではない）。別名（`as`）と複数行にまたがる
+集まりは、`ConnectionConfig` と同じく見えない。
+
+残り:
+
+- 読み直しの契機と複数インスタンスへの反映（`Q-2026-11-02-13`）: #8255 で追う。
+- 開始と完了の入口は未公開（#8216・#8217）。
+
+限界: 走査は文字列で、`use` の別名・マクロが作る項目・型の別名を返す関数は見えない（`ACPT-7`。人のレビューの
+代わりにならない）。並びの走査は、`match` の腕やクロージャの引数で `found` を覆う形と、`begin_external_login` の
+外で関数全体を差し替える形を見ない。登録簿の走査は、`mut` と型の
+名前の間に path や lifetime を挟む受け取り（`&mut super::ConnectionRegistry`）を拾わない。
+
+版（2026-12-30。`task-717-version-bump.md`）: 意図した破壊的変更で、版を 0.0.21 から 0.0.22 へ上げた。版を上げる前（base と同じ
+0.0.21）の `cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor` の結果は次のとおり。base
+`5ff22987ba9d45f3157cd151fb96217574cd84dd`・head `edc58b1773ab98fe200b4f61deec8e2acb65b60a`。この項を足したコミットは記録と
+版の数字だけを変える。
+
+- `fandhe-auth-core`: `struct_missing`（`RegisteredConnection`）と `trait_missing`（`ConnectionLookup`）の 1 件ずつ。
+  `D-2026-12-29-1` の (3)(r) で意図した削除。
+- `fandhe-auth-db-tests`: `inherent_method_missing` の 1 件（`PluginFlow::connection`）。上の削除に合わせた置き換え。
+- `secret`・`client`・`plugin-oidc`: 0 件。`ConnectionRegistry` の `ConnectionLookup` の実装の削除は差分検査に出ないので、
   `CHANGELOG.md` に書いた。

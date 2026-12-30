@@ -188,7 +188,7 @@ TASK-743 の `-registration-check` の記録（同じディレクトリ）に移
 - 開始と同じ登録簿を渡すことは完了の入口の責務（#7168）。この関数では防げない。
 - Plugin の trait・型の公開・`VerificationScope` の受け渡し（#7788）。
 - 契約テストの組の割り当てと実行（#5437・#5438）、件数をそろえた負の試験（#5439）。
-- 公開の `RegisteredConnection::new` があるので、開始の側の固定は登録済みの保証にならない。置き換えは未対応。
+- 公開の `RegisteredConnection::new` があるので、開始の側の固定は登録済みの保証にならない。置き換えは未対応。（→ 2026-12-29: 削除した。開始は `ConnectionRegistry` だけから固定する。入口は crate 内のまま）
 - SAML の照合（`D-2026-12-19-12`）。同じプロセスの Plugin が偽の観測値を作ることは防げない（`PLG-22`）。
 
 走査の表: `free_text_judgement_scan.rs` の `OAuthEvidence` の行の理由文を、本体が読む形に直した。

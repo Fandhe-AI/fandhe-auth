@@ -11,9 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::external_assertion::{AssertionIssuer, EvidenceKind, ExternalSubject};
-use fandhe_auth_core::external_login::{
-    ConnectionId, PluginError, PluginId, ReauthRequirement, RegisteredConnection,
-};
+use fandhe_auth_core::external_login::{ConnectionId, PluginError, PluginId, ReauthRequirement};
 use fandhe_auth_core::host_authorizer::Decision;
 use fandhe_auth_core::outbound_http::{
     ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundRequest,
@@ -81,8 +79,8 @@ fn oidc(outcome: Result<(), PluginError>) -> MockPlugin {
     mock(ExternalAuthMethod::Oidc, "mock", outcome)
 }
 
-fn connection(conn: &str, plugin: &str) -> RegisteredConnection {
-    RegisteredConnection::new(ConnectionId::new(conn).unwrap(), plugin_id(plugin))
+fn connection(conn: &str, plugin: &str) -> (ConnectionId, PluginId) {
+    (ConnectionId::new(conn).unwrap(), plugin_id(plugin))
 }
 
 fn secrets(conn: &str) -> ConnectionSecrets {
@@ -101,8 +99,10 @@ fn complete<H: OutboundHttp>(
     http: &H,
 ) -> Result<MockCompletion, PluginError> {
     let allow = allowlist(conn, MockPlugin::TOKEN_URL);
+    let (connection_id, plugin_id) = connection(conn, "mock");
     block_on(plugin.complete(
-        &connection(conn, "mock"),
+        &connection_id,
+        &plugin_id,
         &secrets(conn),
         &ConnectionOutbound::new(&allow, http),
     ))
@@ -199,8 +199,10 @@ fn plg20_mismatched_arguments_are_refused_before_sending() {
     ] {
         let http = CountingHttp::new(Ok(200));
         let allow = allowlist(http_conn, MockPlugin::TOKEN_URL);
+        let (connection_id, plugin_id) = connection("c1", conn_plugin);
         let result = block_on(plugin.complete(
-            &connection("c1", conn_plugin),
+            &connection_id,
+            &plugin_id,
             &secrets(secret_conn),
             &ConnectionOutbound::new(&allow, &http),
         ));
@@ -213,8 +215,10 @@ fn plg20_mismatched_arguments_are_refused_before_sending() {
 fn host8_destination_outside_allowlist_is_not_sent() {
     let http = CountingHttp::new(Ok(200));
     let allow = allowlist("c1", "https://other.example/token");
+    let (connection_id, plugin_id) = connection("c1", "mock");
     let result = block_on(oidc(Ok(())).complete(
-        &connection("c1", "mock"),
+        &connection_id,
+        &plugin_id,
         &secrets("c1"),
         &ConnectionOutbound::new(&allow, &http),
     ));
@@ -274,13 +278,13 @@ fn plg21_results_do_not_depend_on_earlier_calls() {
 #[test]
 fn plg39_begin_marks_reauth_and_refuses_foreign_connection() {
     let plugin = oidc(Ok(()));
-    let conn = connection("c1", "mock");
-    let plain = plugin.begin(&conn, ReauthRequirement::NotRequired).unwrap();
-    let reauth = plugin.begin(&conn, ReauthRequirement::Required).unwrap();
+    let (_, id) = connection("c1", "mock");
+    let plain = plugin.begin(&id, ReauthRequirement::NotRequired).unwrap();
+    let reauth = plugin.begin(&id, ReauthRequirement::Required).unwrap();
     assert_ne!(plain, reauth);
     assert!(reauth.starts_with(&plain));
     assert_eq!(
-        plugin.begin(&connection("c1", "other"), ReauthRequirement::NotRequired),
+        plugin.begin(&connection("c1", "other").1, ReauthRequirement::NotRequired),
         Err(PluginError::IdpUnavailable)
     );
 }
@@ -310,11 +314,11 @@ fn secr23_outputs_do_not_contain_values() {
 fn lib5_completes_with_arguments_from_host_ports() {
     let mut h = host();
     h.register_plugin(oidc(Ok(()))).unwrap();
-    let conn = connection("registered", "mock");
-    let secrets = block_on(h.ports().secrets().connection_secrets(conn.connection_id())).unwrap();
+    let (connection_id, id) = connection("registered", "mock");
+    let secrets = block_on(h.ports().secrets().connection_secrets(&connection_id)).unwrap();
     let allow = allowlist("registered", MockPlugin::TOKEN_URL);
     let outbound = ConnectionOutbound::new(&allow, h.ports().http());
     let plugin = h.plugin(&plugin_id("mock")).unwrap();
-    let done = block_on(plugin.complete(&conn, &secrets, &outbound)).unwrap();
+    let done = block_on(plugin.complete(&connection_id, &id, &secrets, &outbound)).unwrap();
     assert_eq!(done.identity_key().connection_id().as_str(), "registered");
 }
