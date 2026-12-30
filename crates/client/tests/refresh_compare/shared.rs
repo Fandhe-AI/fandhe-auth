@@ -20,6 +20,8 @@ struct Slot {
     generation: u64,
     refresh: RefreshId,
     removed: bool,
+    /// ログアウトが失効させた（残した refresh を呼び直しで返す）。
+    logged_out: bool,
     mark: Option<SendMark>,
     marks: u64,
     waiters: Vec<(u64, Waker)>,
@@ -55,6 +57,7 @@ impl Inner {
             generation: 0,
             refresh: self.initial,
             removed: false,
+            logged_out: false,
             mark: None,
             marks: 0,
             waiters: Vec::new(),
@@ -123,6 +126,7 @@ impl MemLock {
         let slot = self.0.slot(&mut s, key);
         slot.refresh = next;
         slot.removed = false;
+        slot.logged_out = false;
         slot.mark = None;
         if bump {
             slot.generation += 1;
@@ -198,14 +202,16 @@ impl MemLock {
         slot.mark = None;
     }
 
-    /// 失効と refresh の取り出しを同じ lock の中で行う。失効済みなら `None`。
+    /// 失効と refresh の取り出しを同じ lock の中で行う。ログアウトが失効させた記録は残した値を返し
+    /// （`D-2026-12-30-3` の (3)(a)）、ほかで失効済みなら `None`。
     pub fn revoke_and_take(&self, key: u32) -> Option<RefreshId> {
         let mut s = self.0.st();
         let slot = self.0.slot(&mut s, key);
         if slot.removed {
-            return None;
+            return slot.logged_out.then_some(slot.refresh);
         }
         slot.removed = true;
+        slot.logged_out = true;
         slot.generation += 1;
         slot.mark = None;
         Some(slot.refresh)

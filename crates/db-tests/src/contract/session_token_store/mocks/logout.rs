@@ -30,8 +30,6 @@ enum Design {
     Keeps,
     /// 1 つの依頼で失効し、値を消す。
     Erases,
-    /// 失効済みの記録には refresh を返さない。
-    NothingWhenRevoked,
     /// 世代を読んでから条件つきで書き、変わっていればやり直す。
     CasRetry,
     /// どの操作も、key ごとの行の lock を依頼の間だけ持つ。
@@ -50,7 +48,20 @@ enum Design {
     KeepsAside,
     /// 開始の間の `Err` のログアウトが、印を読み戻すときに確定する。
     CommitsAtMarkRead,
+    /// ログアウト以外の失効は値を消し、ログアウトは残す。
+    ErasesOnOtherRevocation,
+    /// 期限が過ぎた値を、次のログアウトで返さずに消す。
+    ErasesExpiredAtLogout,
     // ここから壊した形。
+    NothingWhenRevoked,
+    AppliesThenFailsNothingWhenRevoked,
+    AppliesThenFailsErasing,
+    FailsThenNothing,
+    ErasesOnRepeat,
+    KeepsPastExpiry,
+    ReturnsOnlyOnceAgain,
+    NothingFromOtherInstance,
+    ReturnsEarlierGenerationAgain,
     RevokesThenReads,
     ReadsThenRevokes,
     KeepsGeneration,
@@ -109,6 +120,12 @@ enum Design {
     RevokesWithoutFlagOnConflict,
     ReturnsReloginValueAfterStore,
     FailsWithReloginValueAfterStore,
+    NothingFromFailedInstance,
+    ReturnsInstanceCopyAfterExpiry,
+    HidesButKeepsPastExpiry,
+    ForgetsAsideOnRelogin,
+    ErasesExpiredAtSecondLogout,
+    NothingOnFirstRetryAfterFailure,
 }
 
 #[derive(Default)]
@@ -133,6 +150,18 @@ struct Shared {
     late_revoke: Option<u32>,
     /// 開始が見る欄を立てずに失効させた key。
     unflagged: BTreeSet<u32>,
+    /// 何も変えずに `Err` を返した key。
+    failed_logout: BTreeSet<u32>,
+    /// 失効した記録の元の期限が過ぎた key（値をその場で消さない形が使う）。
+    expired: BTreeSet<u32>,
+    /// 失効した記録への呼び出しの回数。
+    repeats: BTreeMap<u32, u32>,
+    /// key ごとの、最初のログアウトが返した refresh。
+    earliest: BTreeMap<u32, RefreshId>,
+    /// 開いた口の数。
+    opened: u32,
+    /// 元の口が `Err` を返した後、まだどの口も呼んでいない key。
+    pending_retry: BTreeSet<u32>,
     /// 再ログインの回数。
     logins: u32,
     /// [`KEY`] の開始が進行中。
@@ -153,6 +182,14 @@ struct LogoutMock {
     register: Mutex<(u32, u64)>,
     /// 口（接続）ごとに 1 つの、開いているトランザクションの key と、巻き戻されたか。
     txn: Mutex<Option<(u32, bool)>>,
+    /// この口がログアウトした key。
+    revoked_here: Mutex<BTreeSet<u32>>,
+    /// この口が `Err` を返した key。
+    failed_here: Mutex<BTreeSet<u32>>,
+    /// この口がログアウトで取り出した値。
+    taken_here: Mutex<BTreeMap<u32, RefreshId>>,
+    /// この記録で最初に開いた口（ケースが操作を止める口）。
+    original: bool,
 }
 
 /// 行を消す形で、無い行の世代として返す値。
@@ -185,6 +222,10 @@ impl LogoutMock {
             keyed: Mutex::new(None),
             register: Mutex::new((0, 0)),
             txn: Mutex::new(None),
+            revoked_here: Mutex::default(),
+            failed_here: Mutex::default(),
+            taken_here: Mutex::default(),
+            original: false,
         }
     }
 
@@ -308,7 +349,6 @@ impl SessionTokenStore<u32> for LogoutMock {
         self.shared().beginning = false;
         if self.shared().duplicate.take_if(|k| *k == *key).is_some() {
             self.record.revoke(*key);
-            erase(&self.record, *key);
         }
         if self.design == Design::BeginChecksLogoutEarly {
             yield_once().await;
@@ -477,6 +517,8 @@ impl SessionLogoutStore<u32> for LogoutMock {
         match self.design {
             Design::Keeps
             | Design::Erases
+            | Design::ErasesOnOtherRevocation
+            | Design::KeepsPastExpiry
             | Design::RowLock
             | Design::WaitsForExclusion
             | Design::FailsWhileHeld
@@ -528,6 +570,86 @@ impl SessionLogoutStore<u32> for LogoutMock {
                 } else {
                     Ok(some(taken))
                 }
+            }
+            Design::AppliesThenFailsNothingWhenRevoked | Design::AppliesThenFailsErasing => {
+                let erasing = self.design == Design::AppliesThenFailsErasing;
+                if !before.present {
+                    return Ok(some(before.refresh).filter(|_| erasing));
+                }
+                yield_once().await;
+                let moved = self.record.peek(key) != before;
+                let taken = self.revoke_and_take(key);
+                if !moved {
+                    return Ok(some(taken));
+                }
+                if erasing {
+                    erase(&self.record, key);
+                }
+                Err(MockError)
+            }
+            Design::FailsThenNothing => {
+                yield_once().await;
+                if before.present && self.record.peek(key) != before {
+                    self.shared().failed_logout.insert(key);
+                    return Err(MockError);
+                }
+                let taken = self.revoke_and_take(key);
+                let failed = self.shared().failed_logout.remove(&key);
+                Ok(some(taken).filter(|_| !failed))
+            }
+            Design::ErasesOnRepeat => {
+                let taken = self.revoke_and_take(key);
+                if !before.present {
+                    erase(&self.record, key);
+                }
+                Ok(some(taken))
+            }
+            Design::ReturnsOnlyOnceAgain => {
+                let taken = self.revoke_and_take(key);
+                if before.present {
+                    return Ok(some(taken));
+                }
+                let mut shared = self.shared();
+                let calls = shared.repeats.entry(key).or_default();
+                *calls += 1;
+                Ok(some(taken).filter(|_| *calls == 1))
+            }
+            Design::NothingFromOtherInstance => {
+                let taken = self.revoke_and_take(key);
+                let mut here = self.revoked_here.lock().expect("revoked here");
+                let own = !here.insert(key);
+                Ok(some(taken).filter(|_| before.present || own))
+            }
+            Design::ReturnsEarlierGenerationAgain => {
+                let taken = self.revoke_and_take(key);
+                let earliest = *self.shared().earliest.entry(key).or_insert(taken);
+                Ok(some(if before.present { taken } else { earliest }))
+            }
+            Design::NothingFromFailedInstance => {
+                if self.failed_here.lock().expect("failed here").contains(&key) {
+                    return Ok(None);
+                }
+                yield_once().await;
+                let moved = self.record.peek(key) != before;
+                let taken = self.revoke_and_take(key);
+                if moved {
+                    self.failed_here.lock().expect("failed here").insert(key);
+                    return Err(MockError);
+                }
+                Ok(some(taken))
+            }
+            Design::ReturnsInstanceCopyAfterExpiry => {
+                let taken = self.revoke_and_take(key);
+                let mut copies = self.taken_here.lock().expect("taken here");
+                if before.present {
+                    copies.insert(key, taken);
+                }
+                let copy = copies.get(&key).copied().unwrap_or(taken);
+                Ok(some(if taken == RefreshId::ERASED {
+                    copy
+                } else {
+                    taken
+                }))
             }
             Design::MarksThenFailsOnConflict => {
                 yield_once().await;
@@ -597,7 +719,6 @@ impl SessionLogoutStore<u32> for LogoutMock {
             }
             Design::RemovesRow => {
                 let taken = self.revoke_and_take(key);
-                erase(&self.record, key);
                 let mut now = self.record.peek(key);
                 now.generation = REMOVED;
                 self.record.poke(key, now);
@@ -619,7 +740,6 @@ impl SessionLogoutStore<u32> for LogoutMock {
                 self.shared().in_flight.insert(key);
                 yield_once().await;
                 let taken = self.revoke_and_take(key);
-                erase(&self.record, key);
                 let mut shared = self.shared();
                 shared.in_flight.remove(&key);
                 let failed = std::mem::take(&mut shared.store_failed);
@@ -741,7 +861,6 @@ impl SessionLogoutStore<u32> for LogoutMock {
                 self.shared().in_flight.insert(key);
                 yield_once().await;
                 let taken = self.revoke_and_take(key);
-                erase(&self.record, key);
                 let mut shared = self.shared();
                 shared.in_flight.remove(&key);
                 Ok(some(shared.first_failed.take().unwrap_or(taken)))
@@ -756,7 +875,44 @@ impl SessionLogoutStore<u32> for LogoutMock {
                 }
                 Ok(some(taken))
             }
-            Design::KeepsAside => {
+            Design::ErasesExpiredAtLogout
+            | Design::HidesButKeepsPastExpiry
+            | Design::ErasesExpiredAtSecondLogout => {
+                if self.shared().expired.contains(&key) && !self.record.is_present(key) {
+                    let calls = {
+                        let mut shared = self.shared();
+                        let calls = shared.repeats.entry(key).or_default();
+                        *calls += 1;
+                        *calls
+                    };
+                    let erases = match self.design {
+                        Design::ErasesExpiredAtLogout => true,
+                        Design::ErasesExpiredAtSecondLogout => calls > 1,
+                        _ => false,
+                    };
+                    if erases {
+                        erase(&self.record, key);
+                    }
+                    return Ok(None);
+                }
+                Ok(some(self.revoke_and_take(key)))
+            }
+            Design::NothingOnFirstRetryAfterFailure => {
+                let pending = self.shared().pending_retry.remove(&key);
+                if self.failed_here.lock().expect("failed here").remove(&key) && pending {
+                    return Ok(None);
+                }
+                yield_once().await;
+                let moved = self.record.peek(key) != before;
+                let taken = self.revoke_and_take(key);
+                if moved && self.original {
+                    self.failed_here.lock().expect("failed here").insert(key);
+                    self.shared().pending_retry.insert(key);
+                    return Err(MockError);
+                }
+                Ok(some(taken))
+            }
+            Design::KeepsAside | Design::ForgetsAsideOnRelogin => {
                 let taken = self.revoke_and_take(key);
                 erase(&self.record, key);
                 let mut shared = self.shared();
@@ -1002,7 +1158,8 @@ impl SessionLogoutStore<u32> for LogoutMock {
             }
             Design::ReturnsOtherWhenRevoked => {
                 let taken = self.revoke_and_take(key);
-                Ok(some(if before.present { taken } else { taken.other() }))
+                let other = !before.present && taken != RefreshId::ERASED;
+                Ok(some(if other { taken.other() } else { taken }))
             }
             Design::AdvancesLater => {
                 self.record.remove_without_bump(key);
@@ -1031,7 +1188,10 @@ impl SessionLogoutStore<u32> for LogoutMock {
 impl Probe for LogoutMock {
     fn revoke(&self, key: u32) {
         self.record.revoke(key);
-        if self.design == Design::Erases {
+        if matches!(
+            self.design,
+            Design::Erases | Design::ErasesOnOtherRevocation | Design::ForgetsAsideOnRelogin
+        ) {
             erase(&self.record, key);
         }
     }
@@ -1040,7 +1200,11 @@ impl Probe for LogoutMock {
         self.shared().logins += 1;
         self.shared().unflagged.remove(&key);
         self.shared().logged_out.remove(&key);
-        self.shared().aside.remove(&key);
+        if self.design != Design::ForgetsAsideOnRelogin {
+            self.shared().aside.remove(&key);
+        }
+        self.shared().expired.remove(&key);
+        self.shared().repeats.remove(&key);
         let mut now = self.record.peek(key);
         if self.design == Design::RemovesRow && now.generation >= REMOVED {
             now.generation = 0;
@@ -1053,10 +1217,37 @@ impl Probe for LogoutMock {
         if self.design == Design::ExpiresRevocation {
             self.shared().logged_out.clear();
         }
+        // 失効した記録の元の期限が過ぎる。
+        if matches!(
+            self.design,
+            Design::ErasesExpiredAtLogout
+                | Design::HidesButKeepsPastExpiry
+                | Design::ErasesExpiredAtSecondLogout
+        ) {
+            for key in [KEY, SECOND_KEY] {
+                if !self.record.is_present(key) {
+                    self.shared().expired.insert(key);
+                }
+            }
+        } else if self.design != Design::KeepsPastExpiry {
+            for key in [KEY, SECOND_KEY] {
+                if !self.record.is_present(key) {
+                    erase(&self.record, key);
+                }
+            }
+            self.shared().aside.clear();
+            self.shared().earliest.clear();
+        }
     }
 
     fn second_instance(&self) -> Self {
+        let original = {
+            let mut shared = self.shared();
+            shared.opened += 1;
+            shared.opened == 1
+        };
         LogoutMock {
+            original,
             record: self.record.clone(),
             design: self.design,
             shared: Arc::clone(&self.shared),
@@ -1066,6 +1257,9 @@ impl Probe for LogoutMock {
             keyed: Mutex::new(None),
             register: Mutex::new((0, 0)),
             txn: Mutex::new(None),
+            revoked_here: Mutex::default(),
+            failed_here: Mutex::default(),
+            taken_here: Mutex::default(),
         }
     }
 
@@ -1131,13 +1325,12 @@ fn the_asserting_entry_returns_for_a_correct_store() {
 fn logout_stores_that_meet_the_contract_pass() {
     use Design::{
         AppliesThenFailsOnConflict, CasRetry, CommitsAtMarkRead, CommitsFailedStoreAtNextLogout,
-        DuplicatesFailedLogout, Erases, FailsOnConflict, FailsWhileBusy, Keeps, KeepsAside,
-        NothingWhenRevoked, RowLock,
+        DuplicatesFailedLogout, ErasesExpiredAtLogout, ErasesOnOtherRevocation, FailsOnConflict,
+        FailsWhileBusy, Keeps, KeepsAside, RowLock,
     };
     let designs = [
         Keeps,
-        Erases,
-        NothingWhenRevoked,
+        ErasesOnOtherRevocation,
         CasRetry,
         RowLock,
         FailsOnConflict,
@@ -1147,6 +1340,7 @@ fn logout_stores_that_meet_the_contract_pass() {
         DuplicatesFailedLogout,
         KeepsAside,
         CommitsAtMarkRead,
+        ErasesExpiredAtLogout,
     ];
     let got = in_parallel(&designs, |&design| {
         let waits = Arc::default();
@@ -1297,12 +1491,121 @@ const LOST_VALUE: &str = "the record did not keep the refresh of a successful st
 
 const MARK_DROPPED: &str = "a send mark was cleared without any successful call";
 
+const NOT_KEPT: &str = "a revoked record did not keep the refresh of a logout";
+const NOT_AGAIN: &str = "a logout of a logged out record did not return the kept refresh";
+const EXPIRED: &str = "a logout returned a refresh after its expiry";
+const NOT_ERASED: &str = "an expired refresh remained in the record after a logout";
+const PREVIOUS: &str = "a refresh of the previous session remained after a new login";
+
 type Expected = (Design, Vec<(&'static str, &'static str)>);
 
 /// 壊した形ごとの、落ちるケースと理由。
 fn expected() -> Vec<Expected> {
     use Design::*;
     vec![
+        (
+            Erases,
+            vec![
+                (PLAIN, NOT_KEPT),
+                (MARK, NOT_KEPT),
+                (NEWEST, NOT_KEPT),
+                (REPEAT, NOT_AGAIN),
+                (PER_KEY, NOT_KEPT),
+                (HELD, NOT_KEPT),
+                (AT_LOGOUT, NOT_KEPT),
+                (AT_START, NOT_KEPT),
+                (AT_SAVE, NOT_KEPT),
+                (AT_FREE, NOT_KEPT),
+                (ACROSS_KEYS, NOT_KEPT),
+            ],
+        ),
+        (
+            AppliesThenFailsNothingWhenRevoked,
+            [
+                PLAIN,
+                MARK,
+                NEWEST,
+                REPEAT,
+                PER_KEY,
+                HELD,
+                AT_LOGOUT,
+                AT_START,
+                AT_SAVE,
+                AT_FREE,
+                ACROSS_KEYS,
+            ]
+            .map(|case| (case, NOT_AGAIN))
+            .to_vec(),
+        ),
+        (AppliesThenFailsErasing, vec![(AT_LOGOUT, NOT_KEPT)]),
+        (FailsThenNothing, vec![(AT_LOGOUT, RETRY)]),
+        (
+            ErasesOnRepeat,
+            [
+                PLAIN, MARK, NEWEST, REPEAT, PER_KEY, HELD, AT_LOGOUT, AT_START, AT_SAVE, AT_FREE,
+            ]
+            .map(|case| (case, NOT_KEPT))
+            .to_vec(),
+        ),
+        (KeepsPastExpiry, vec![(PLAIN, EXPIRED)]),
+        (NothingFromFailedInstance, vec![(AT_LOGOUT, RETRY)]),
+        (ReturnsInstanceCopyAfterExpiry, vec![(PLAIN, EXPIRED)]),
+        (HidesButKeepsPastExpiry, vec![(PLAIN, NOT_ERASED)]),
+        (ForgetsAsideOnRelogin, vec![(REPEAT, PREVIOUS)]),
+        (ErasesExpiredAtSecondLogout, vec![(PLAIN, NOT_ERASED)]),
+        (NothingOnFirstRetryAfterFailure, vec![(AT_LOGOUT, RETRY)]),
+        (
+            NothingWhenRevoked,
+            [
+                PLAIN,
+                MARK,
+                NEWEST,
+                REPEAT,
+                PER_KEY,
+                HELD,
+                AT_LOGOUT,
+                AT_START,
+                AT_SAVE,
+                AT_FREE,
+                ACROSS_KEYS,
+            ]
+            .map(|case| (case, NOT_AGAIN))
+            .to_vec(),
+        ),
+        (
+            ReturnsOnlyOnceAgain,
+            [
+                PLAIN, MARK, NEWEST, REPEAT, PER_KEY, HELD, AT_LOGOUT, AT_START, AT_SAVE, AT_FREE,
+            ]
+            .map(|case| (case, NOT_AGAIN))
+            .to_vec(),
+        ),
+        (
+            NothingFromOtherInstance,
+            [
+                PLAIN,
+                MARK,
+                NEWEST,
+                REPEAT,
+                PER_KEY,
+                HELD,
+                AT_LOGOUT,
+                AT_START,
+                AT_SAVE,
+                AT_FREE,
+                ACROSS_KEYS,
+            ]
+            .map(|case| (case, NOT_AGAIN))
+            .to_vec(),
+        ),
+        (
+            ReturnsEarlierGenerationAgain,
+            vec![
+                (NEWEST, NOT_HELD),
+                (REPEAT, PREVIOUS),
+                (AT_LOGOUT, NOT_AGAIN),
+            ],
+        ),
         (RevokesThenReads, vec![(AT_LOGOUT, NOT_ATOMIC)]),
         (ReadsThenRevokes, vec![(AT_LOGOUT, STALE_VALUE)]),
         (
@@ -1359,18 +1662,22 @@ fn expected() -> Vec<Expected> {
         (
             NothingWhenMoved,
             vec![
+                (PLAIN, NOT_AGAIN),
+                (MARK, NOT_AGAIN),
                 (NEWEST, NOT_NEWEST),
                 (PER_KEY, NOT_OWN),
-                (AT_LOGOUT, NOT_ATOMIC),
-                (AT_START, NOT_ATOMIC),
-                (AT_SAVE, NOT_ATOMIC),
-                (AT_FREE, NOT_ATOMIC),
-                (ACROSS_KEYS, STILL_VALID),
+                (HELD, NOT_AGAIN),
+                (AT_LOGOUT, NOT_AGAIN),
+                (AT_START, NOT_AGAIN),
+                (AT_SAVE, NOT_AGAIN),
+                (AT_FREE, NOT_AGAIN),
+                (ACROSS_KEYS, NOT_AGAIN),
             ],
         ),
         (
             ReturnsOwnCopy,
             vec![
+                (PLAIN, EXPIRED),
                 (NEWEST, NOT_NEWEST),
                 (PER_KEY, NOT_OWN),
                 (HELD, HELD_VALUE),
@@ -1378,7 +1685,7 @@ fn expected() -> Vec<Expected> {
                 (AT_START, STALE_VALUE),
                 (AT_SAVE, STALE_VALUE),
                 (AT_FREE, STALE_VALUE),
-                (ACROSS_KEYS, OTHER_KEY),
+                (ACROSS_KEYS, NOT_AGAIN),
             ],
         ),
         (FailsForAbsent, vec![(ABSENT, FAILED)]),
@@ -1425,17 +1732,36 @@ fn expected() -> Vec<Expected> {
         ),
         (
             ErasesAgainWithoutAdvancing,
-            vec![(REPEAT, REWROTE), (AFTER, REWROTE)],
+            vec![
+                (PLAIN, NOT_AGAIN),
+                (MARK, NOT_AGAIN),
+                (NEWEST, NOT_AGAIN),
+                (REPEAT, NOT_AGAIN),
+                (AFTER, REWROTE),
+                (PER_KEY, NOT_AGAIN),
+                (HELD, NOT_AGAIN),
+                (AT_LOGOUT, NOT_AGAIN),
+                (AT_START, NOT_AGAIN),
+                (AT_SAVE, NOT_AGAIN),
+                (AT_FREE, NOT_AGAIN),
+                (ACROSS_KEYS, NOT_AGAIN),
+            ],
         ),
         (
             ReturnsOtherWhenRevoked,
             vec![
+                (PLAIN, NOT_HELD),
+                (MARK, NOT_HELD),
+                (NEWEST, NOT_HELD),
                 (REPEAT, NOT_HELD),
                 (AFTER, NOT_HELD),
-                (AT_LOGOUT, STALE_VALUE),
-                (AT_START, STALE_VALUE),
-                (AT_SAVE, STALE_VALUE),
-                (AT_FREE, STALE_VALUE),
+                (PER_KEY, NOT_HELD),
+                (HELD, NOT_HELD),
+                (AT_LOGOUT, NOT_AGAIN),
+                (AT_START, NOT_AGAIN),
+                (AT_SAVE, NOT_AGAIN),
+                (AT_FREE, NOT_AGAIN),
+                (ACROSS_KEYS, NOT_AGAIN),
             ],
         ),
         (AdvancesLater, vec![(AT_LOGOUT, NOT_ATOMIC)]),
@@ -1484,7 +1810,24 @@ fn expected() -> Vec<Expected> {
         (RevivableAfterFailure, vec![(AT_LOGOUT, NOT_MISSING)]),
         (SharesOneSlot, vec![(ACROSS_KEYS, OTHER_KEY)]),
         (SharesOneSlotUnderKeyLock, vec![(ACROSS_KEYS, OTHER_KEY)]),
-        (DiscardsWhenRevoked, vec![(AT_LOGOUT, NONE_RETURNED)]),
+        (
+            DiscardsWhenRevoked,
+            [
+                PLAIN,
+                MARK,
+                NEWEST,
+                REPEAT,
+                PER_KEY,
+                HELD,
+                AT_LOGOUT,
+                AT_START,
+                AT_SAVE,
+                AT_FREE,
+                ACROSS_KEYS,
+            ]
+            .map(|case| (case, NOT_AGAIN))
+            .to_vec(),
+        ),
         (ClearsBusySlot, vec![(ACROSS_KEYS, NONE_RETURNED)]),
         (SharesGenerationRegister, vec![(ACROSS_KEYS, WENT_BACK)]),
         (SkipsWhenRelogged, vec![(AT_LOGOUT, NOT_PAST)]),

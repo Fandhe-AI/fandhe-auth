@@ -4,10 +4,14 @@
 //! 期待は `session_logout` の型の doc と、そこが継ぐ `SessionTokenStore`・`SessionLock` の doc の条件だけ。
 //! 重ねるケースは、操作 X を 1〜8 回の poll で止めて列 Y を流し、「X を Y のどこか 1 点で止めずに実行する」
 //! 順の結果との一致で決める。`Err` を返した呼び出しを含む組は順の結果と照らさず、後の記録だけを見る。
-//! `Err` の後に refresh を失う形は、残す義務にするかが未決で期待に入れない（組込み先がコードで確かめる）。
-//! `Err` の後の遅れた確定は見ない。保存の分は遅れた確定の入口（#8240）が見る。ログアウト・開始・
-//! 解放の遅れた確定は #8262。
-//! 時間を進められない環境は合格できない（宣言を認めるかは人が決める。#8262）。
+//! ログアウトで失効させた記録は refresh を期限まで残し、もう一度のログアウトはそれを返す（`Err` の後は
+//! `D-2026-12-30-3` の (3)(a)。最初の呼び出しが何も変えずに失敗した後も返すのは利用者の決定 `D-2026-12-30-7` の (3)(j)。
+//! 成功の後も求めるのは Claude の読み）。ログアウト以外の経路で失効させた記録には求めない。
+//! 残した値は、期限の後のログアウトと、同じ key の再ログインで消す（`D-2026-12-30-7` の (3)(i)）。
+//! `Err` の後の遅れた確定は、保存の分を遅れた確定の入口（#8240）が見る。ログアウトの遅れた確定は限界
+//! （`D-2026-12-30-7` の (3)(k)）、開始・解放の遅れた確定も限界（`D-2026-12-30-7` の (3)(l)）。組込み先がコードで確かめる。
+//! 時間を進められない環境は合格できない（宣言を認めることは `D-2026-12-30-2` の (3)(h) で決まったが
+//! 未実装。#8262）。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -32,7 +36,9 @@ use KeySlot::{Absent, First, Second};
 /// [`SessionLogoutStore`] を実装する。試験の依存でだけ実装し、本番の型に実装しない。
 ///
 /// 呼び直しで返すために refresh を別の欄に残す作りは、[`SessionTokenStoreEnvironment::read_back`] が
-/// その残した値も refresh として返す（返さないと、呼び直しが記録に無い値を返したと読んで落ちる）。
+/// その残した値も refresh として返す（返さないと、失効した記録に残していないと読んで落ちる）。期限が
+/// 過ぎていても、消していなければ返す。`login_again` は、本番の再ログインと同じ消去をする。
+/// [`SessionTokenStoreEnvironment::pass_time`] は、失効した記録の元の期限も過ぎさせる。
 pub trait SessionLogoutStoreEnvironment: SessionTokenStoreEnvironment {
     /// `key` の記録に、今の記録に効く送信前の印が残っているかを読む。排他を取らずに読む。
     ///
@@ -60,6 +66,8 @@ const CAME_BACK: &str = "a logged out record came back after a failed call";
 const HALF: &str = "a record was revoked without advancing the generation around a failed call";
 const HALF_MARK: &str = "a revoked record kept the send mark after a failed call";
 const IMPOSSIBLE: &str = "a logout or the record held a refresh it could not hold";
+const NOT_ERASED: &str = "an expired refresh remained in the record after a logout";
+const PREVIOUS: &str = "a refresh of the previous session remained after a new login";
 const RETRY: &str = "a logout after a failed call did not return the stored refresh";
 const LOCKED_GENERATION: &str = "acquire after a logout returned another generation";
 const UNDONE: &str = "a logout was undone as time passed";
@@ -75,6 +83,14 @@ const STALE_RECORD: &str = "the record held a refresh older than the one read be
 const MARK_DROPPED: &str = "a send mark was cleared without any successful call";
 const LOST_VALUE: &str = "the record did not keep the refresh of a successful store";
 const UNCONFIRMED_REVOKED: &str = "a revoked record could not be confirmed after a failed call";
+const NOT_KEPT: &str = "a revoked record did not keep the refresh of a logout";
+const NOT_AGAIN: &str = "a logout of a logged out record did not return the kept refresh";
+const EXPIRED: &str = "a logout returned a refresh after its expiry";
+
+/// ログアウトで失効させた記録は、失効の直前の refresh を残す（`D-2026-12-30-3` の (3)(a)）。
+fn kept(record: Seen, number: u64) -> Outcome {
+    ensure(record.refresh == Some(number), NOT_KEPT)
+}
 
 /// ログアウトの口の契約ケース。
 pub(crate) fn logout_cases<E>() -> [(&'static str, Case<E>); 13]
@@ -165,20 +181,46 @@ where
     let record = store.snapshot(First)?;
     ensure(!record.present, NOT_REVOKED)?;
     ensure(record.generation > base, NOT_ADVANCED)?;
+    kept(record, FIRST)?;
     ensure(
         other.generation(First)? == record.generation,
         "another instance did not see the generation of a logout",
     )?;
     acquires_at(&other, record.generation)?;
     stays_revoked(&other, First, base, false)?;
-    // 時間を進められない環境は「確かめられない」になる。この入口で宣言できる組は今は無いので不合格（#8262）。
+    returns_again(&store, &other, First)?;
+    // 時間を進められない環境は「確かめられない」になり、この入口では不合格。宣言を認めることは
+    // `D-2026-12-30-2` の (3)(h) で決まったが未実装（#8262）。
     other.pass_time()?;
     let later = store.snapshot(First)?;
     ensure(
         !later.present && later.generation >= record.generation,
         UNDONE,
     )?;
+    // 記録の元の期限を過ぎた後は、どの口にも返さない。返さないだけでなく、最初の呼び出しの直後から
+    // 記録に残さない。
+    for port in [&other, &store] {
+        ensure(logout(port, First)?.is_none(), EXPIRED)?;
+        ensure(store.snapshot(First)?.refresh.is_none(), NOT_ERASED)?;
+    }
     stays_revoked(&other, First, base, false)
+}
+
+/// 再ログインした記録をログアウト以外で失効させた後、前のセッションの値は返らず、残っていない。
+fn forgets_the_previous_session<E>(store: &Port<'_, E>, other: &Port<'_, E>) -> Outcome
+where
+    E: SessionLogoutStoreEnvironment,
+    E::Store: SessionLogoutStore<E::Key>,
+{
+    other.login_again(First)?;
+    other.revoke(First)?;
+    for port in [store, other] {
+        ensure(matches!(logout(port, First)?, None | Some(OTHER)), PREVIOUS)?;
+        let record = port.snapshot(First)?;
+        ensure(!record.present, NOT_REVOKED)?;
+        ensure(matches!(record.refresh, None | Some(OTHER)), PREVIOUS)?;
+    }
+    Ok(())
 }
 
 /// 排他を取ったときに返る世代も、読み戻しの世代と同じ。
@@ -209,7 +251,9 @@ where
     let record = store.snapshot(First)?;
     ensure(!record.present, NOT_REVOKED)?;
     ensure(record.generation > base, NOT_ADVANCED)?;
-    stays_revoked(&store, First, base, false)
+    kept(record, FIRST)?;
+    stays_revoked(&store, First, base, false)?;
+    returns_again(&store, &other, First)
 }
 
 /// 別の口が保存・解放・再ログインした後のログアウトは、その時点の refresh を返す。
@@ -237,6 +281,8 @@ where
     let revoked = store.snapshot(First)?;
     ensure(!revoked.present, NOT_REVOKED)?;
     ensure(revoked.generation > now, NOT_ADVANCED)?;
+    kept(revoked, 10)?;
+    returns_again(&store, &other, First)?;
     other.login_again(First)?;
     let again = other.generation(First)?;
     ensure(
@@ -262,22 +308,46 @@ where
     )?;
     let record = store.snapshot(First)?;
     ensure(!record.present, NOT_REVOKED)?;
-    ensure(record.generation > again, NOT_ADVANCED)
+    ensure(record.generation > again, NOT_ADVANCED)?;
+    kept(record, OTHER)?;
+    returns_again(&store, &other, First)
 }
 
-/// 失効済みの記録へのログアウト。返すのは残っていた値か無しで、記録は戻らない。
-fn logs_out_the_revoked<E>(store: &Port<'_, E>, other: &Port<'_, E>) -> Outcome
+/// ログアウトが失効させた記録は、もう一度のログアウトが残した値を返す。別の口と元の口で呼ぶ。
+/// 保存先は最初の応答が届いたかを知らないので、成功した後の呼び出しにも求める（決定の文からの
+/// Claude の読み）。
+fn returns_again<E>(store: &Port<'_, E>, other: &Port<'_, E>, slot: KeySlot) -> Outcome
 where
     E: SessionLogoutStoreEnvironment,
     E::Store: SessionLogoutStore<E::Key>,
 {
-    let before = store.snapshot(First)?;
-    let returned = logout(other, First)?;
+    logs_out_the_revoked(store, other, slot, true)?;
+    logs_out_the_revoked(store, store, slot, true)
+}
+
+/// 失効済みの記録へのログアウト。記録は戻らない。`by_logout`（ログアウトが失効させた記録）なら残した
+/// 値を返し、ほかの経路の失効なら残っていた値か無し。
+fn logs_out_the_revoked<E>(
+    store: &Port<'_, E>,
+    other: &Port<'_, E>,
+    slot: KeySlot,
+    by_logout: bool,
+) -> Outcome
+where
+    E: SessionLogoutStoreEnvironment,
+    E::Store: SessionLogoutStore<E::Key>,
+{
+    let before = store.snapshot(slot)?;
+    let returned = logout(other, slot)?;
     ensure(
         returned.is_none() || returned == before.refresh,
         "a logout of a revoked record returned a refresh it did not hold",
     )?;
-    let after = store.snapshot(First)?;
+    ensure(
+        !by_logout || returned.is_some() && returned == before.refresh,
+        NOT_AGAIN,
+    )?;
+    let after = store.snapshot(slot)?;
     ensure(!after.present, "a logout made a revoked record valid")?;
     ensure(
         after.generation >= before.generation,
@@ -288,7 +358,8 @@ where
             && (after.refresh == before.refresh || after.generation > before.generation),
         "a logout of a revoked record rewrote its values",
     )?;
-    stays_revoked(store, First, before.generation, false)
+    ensure(!by_logout || after.refresh == before.refresh, NOT_KEPT)?;
+    stays_revoked(store, slot, before.generation, false)
 }
 
 fn repeated_logout<E>(cx: &Cx<'_, E>) -> Outcome
@@ -300,8 +371,8 @@ where
     let store = records.open()?;
     let other = records.open()?;
     ensure(logout(&store, First)? == Some(FIRST), NOT_STORED_VALUE)?;
-    logs_out_the_revoked(&store, &other)?;
-    logs_out_the_revoked(&store, &store)
+    returns_again(&store, &other, First)?;
+    forgets_the_previous_session(&store, &other)
 }
 
 fn after_a_revocation<E>(cx: &Cx<'_, E>) -> Outcome
@@ -313,7 +384,7 @@ where
     let store = records.open()?;
     let other = records.open()?;
     store.revoke(First)?;
-    logs_out_the_revoked(&store, &other)
+    logs_out_the_revoked(&store, &other, First, false)
 }
 
 fn an_absent_key<E>(cx: &Cx<'_, E>) -> Outcome
@@ -362,11 +433,17 @@ where
         store.snapshot(First)? == before && mark_remains(&store, First)?,
         "a logout changed the record of another key",
     )?;
-    ensure(!store.snapshot(Second)?.present, NOT_REVOKED)?;
+    let second = store.snapshot(Second)?;
+    ensure(!second.present, NOT_REVOKED)?;
+    kept(second, 20)?;
     ensure(
         logout(&store, First)? == Some(FIRST),
         "a logout of one key took the refresh of another",
-    )
+    )?;
+    kept(store.snapshot(First)?, FIRST)?;
+    let other_port = records.open()?;
+    returns_again(&store, &other_port, Second)?;
+    returns_again(&store, &other_port, First)
 }
 
 /// 排他の保持者（別の口と同じ口）を待たずにログアウトでき、保持者の後の保存は成立しない。
@@ -398,6 +475,7 @@ where
         ensure(!record.present, NOT_REVOKED)?;
         ensure(record.generation > held, NOT_ADVANCED)?;
         ensure(!mark_remains(&store, First)?, MARK_LEFT)?;
+        kept(record, FIRST)?;
         ensure(
             store.save(First, held, 10)? == StoreRenewed::Superseded,
             "the holder stored after a logout",
@@ -410,6 +488,7 @@ where
             NOT_REVOKED,
         )?;
         acquires_at(&store, after.generation)?;
+        returns_again(&store, &other, First)?;
     }
     Ok(())
 }
@@ -728,10 +807,17 @@ fn second_record<E: SessionTokenStoreEnvironment>(
     Ok(record)
 }
 
+/// ログアウト以外の経路（環境の失効）で失効していうる。始まりの失効は、再ログインで上書きされる。
+fn revoked_by_env(started_revoked: bool, calls: &[(Call, Res)]) -> bool {
+    let called = |op| calls.iter().any(|(call, _)| call.op == op);
+    called(Op::Revoke) || started_revoked && !called(Op::Login)
+}
+
 /// `Err` を返した呼び出しを含む組の後の記録。効いたかどうかは問わず、半端な効きと値の食い違いを見る。
 /// `floor` は実行の間に読んだ最大の世代。
 fn after_a_failure<E>(
     ports: [&Port<'_, E>; 2],
+    port: usize,
     start: Start,
     (base, first): (u64, Option<u64>),
     calls: &[(Call, Res)],
@@ -790,7 +876,8 @@ where
             return Err(IMPOSSIBLE);
         }
     }
-    retries(ports, First, base, calls, record)
+    let by_env = revoked_by_env(matches!(start, Start::Revoked), calls);
+    retries(ports, port, First, (base, by_env), calls, record)
 }
 
 /// 印ありから始まり、記録が有効で、世代が始まりのままか、再ログインが無く refresh が始まりの値 `first` の
@@ -833,11 +920,14 @@ where
     Ok(())
 }
 
-/// 記録を呼び直しで失効させ、返る値を確かめる。`record` は呼び直しの前の記録。
+/// 記録を呼び直しで失効させ、返る値を確かめる。`record` は呼び直しの前の記録。`by_env` でなければ、
+/// 最初の呼び出しが失効させていても何も変えていなくても、呼び直しは refresh を返す。列を流した口
+/// （`port`）から先に呼び、止めた呼び出しの口（元の口）が最初に呼び直す組も作る。
 fn retries<E>(
     ports: [&Port<'_, E>; 2],
+    port: usize,
     slot: KeySlot,
-    base: u64,
+    (base, by_env): (u64, bool),
     calls: &[(Call, Res)],
     record: Seen,
 ) -> Result<(), &'static str>
@@ -849,7 +939,12 @@ where
     if !record.present {
         refuses_the_revoked(store, slot, base, logout_failed(calls))?;
     }
-    let retried = logout(other, slot)?;
+    let (near, far) = if port == 0 {
+        (store, other)
+    } else {
+        (other, store)
+    };
+    let retried = logout(near, slot)?;
     let after = store.snapshot(slot)?;
     if after.present {
         return Err(if retried == record.refresh {
@@ -857,6 +952,12 @@ where
         } else {
             RETRY
         });
+    }
+    if !by_env && retried.is_none() {
+        return Err(RETRY);
+    }
+    if !by_env && after.refresh.is_none() {
+        return Err(NOT_KEPT);
     }
     // 読み戻しと呼び直しの間に、`Err` の呼び出しが確定することがある。食い違ったら読み直して比べる。
     // 確定できたのは、読み戻した世代以上を渡した保存だけ（保存は世代が一致するときだけ書く）。
@@ -871,9 +972,12 @@ where
     let fits = retried == record.refresh
         || !record.present && retried.is_none()
         || retried.is_some() && retried == after.refresh
-        || record.present && retried.is_none() && logout_failed(calls)
         || late;
     if !fits {
+        return Err(RETRY);
+    }
+    // もう一方の口の呼び直しも、同じ値を返す。
+    if !by_env && logout(far, slot)? != after.refresh {
         return Err(RETRY);
     }
     refuses_the_revoked(store, slot, base, logout_failed(calls))
@@ -905,7 +1009,7 @@ fn check_observed(
     calls: &[(Call, Res)],
     base: u64,
     observed: KeyReads,
-    record: Seen,
+    (record, started_revoked): (Seen, bool),
 ) -> Result<(), &'static str> {
     if record.generation < observed.seen {
         return Err(WENT_BACK);
@@ -1002,6 +1106,17 @@ fn check_observed(
         && !(logged_in && record.present)
     {
         return Err(NONE_RETURNED);
+    }
+    // ログアウトが失効させた記録は、`Err` の有無によらず refresh を残す。
+    let by_env = revoked_by_env(started_revoked, calls);
+    if !record.present && !by_env && record.refresh.is_none() {
+        return Err(NOT_KEPT);
+    }
+    // 環境の失効が無ければ、記録は有効かログアウトが残した値を持つので、どのログアウトも refresh を返す。
+    let env_touched = started_revoked || calls.iter().any(|(c, _)| c.op == Op::Revoke);
+    let nothing = calls.iter().any(|(_, r)| *r == Res::LoggedOut(None));
+    if !env_touched && nothing {
+        return Err(NOT_AGAIN);
     }
     Ok(())
 }
@@ -1216,7 +1331,8 @@ where
         .collect();
     let [first, _] = got.observed;
     let record = store.snapshot(First)?;
-    check_observed(&all, run.base, first, record)?;
+    let revoked = matches!(start, Start::Revoked);
+    check_observed(&all, run.base, first, (record, revoked))?;
     for port in ports {
         if port.generation(First)? < record.generation {
             return Err(WENT_BACK);
@@ -1224,13 +1340,14 @@ where
     }
     if failed {
         let began = (run.base, got.observed[0].start);
-        after_a_failure(ports, start, began, &all, first.seen)?;
+        after_a_failure(ports, port, start, began, &all, first.seen)?;
         return Ok(reach);
     }
     let seen = history(ports, &mut run, got.x, got.results)?;
     if run.reused() {
         return Err(REUSED);
     }
+    recalls_kept(revoked_by_env(revoked, &all), &seen)?;
     // 重なっていなければ、X が先の順だけ。
     let points = match got.waited {
         _ if got.early => 0,
@@ -1305,7 +1422,8 @@ where
     let failed = got.x == Res::Failed || got.results.contains(&Res::Failed);
     for ((slot, calls), observed) in [First, Second].into_iter().zip(&calls_of).zip(got.observed) {
         let record = store.snapshot(slot)?;
-        check_observed(calls, run.base_of(slot), observed, record)?;
+        let revoked = matches!(start, Start::Revoked) && slot == First;
+        check_observed(calls, run.base_of(slot), observed, (record, revoked))?;
         if !record.present && mark_remains(&store, slot)? {
             return Err(MARK_LEFT);
         }
@@ -1320,16 +1438,40 @@ where
         }
         // `Err` があると順の結果と照らさないので、key ごとに呼び直して失効を確かめる。
         if failed {
-            retries(ports, slot, run.base_of(slot), calls, record)?;
+            let by_env = revoked_by_env(revoked, calls);
+            retries(
+                ports,
+                port,
+                slot,
+                (run.base_of(slot), by_env),
+                calls,
+                record,
+            )?;
         }
     }
     if failed {
         return Ok(reach);
     }
     let seen = history(ports, &mut run, got.x, got.results)?;
+    let by_env = revoked_by_env(matches!(start, Start::Revoked), &calls_of[0]);
+    recalls_kept(by_env, &seen)?;
+    // もう 1 つの key も、順の結果との一致とは別に、呼び直しが残した値を返すことを見る。
+    let again = logout(&other, Second)?;
+    let kept = second.refresh;
     let expected = in_order(root, start, x, &got.calls, 0, port, true)?;
     ensure_eq(&expected, &(seen, second))?;
+    if again.is_none() || again != kept {
+        return Err(NOT_AGAIN);
+    }
     Ok(reach)
+}
+
+/// 順の結果の後の呼び直し。環境の失効が無ければ、記録の値を返す。
+fn recalls_kept(by_env: bool, seen: &History) -> Result<(), &'static str> {
+    if !by_env && (seen.recall.is_none() || seen.recall != seen.record.refresh) {
+        return Err(NOT_AGAIN);
+    }
+    Ok(())
 }
 
 fn ensure_eq(expected: &(History, Seen), got: &(History, Seen)) -> Result<(), &'static str> {
