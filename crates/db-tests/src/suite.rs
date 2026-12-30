@@ -308,13 +308,14 @@ pub use plugin::{PluginReport, plugin, plugin_report};
 mod session_token_store;
 pub use crate::contract::session_token_store::{UnconfirmedReason, Verdict};
 pub use session_token_store::{
-    SessionTokenStoreReport, session_logout_store, session_logout_store_report,
-    session_token_store, session_token_store_interleaved, session_token_store_interleaved_report,
+    SessionTokenStoreReport, session_late_commit_store, session_late_commit_store_report,
+    session_logout_store, session_logout_store_report, session_token_store,
+    session_token_store_interleaved, session_token_store_interleaved_report,
     session_token_store_report,
 };
 #[cfg(test)]
 pub(crate) use session_token_store::{
-    empty_report, interleaved_report, logout_report, store_report,
+    empty_report, interleaved_report, late_report, logout_report, store_report,
 };
 
 contracts! {
