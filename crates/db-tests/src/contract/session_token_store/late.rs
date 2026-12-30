@@ -42,6 +42,9 @@ pub enum LateCommit {
 /// - [`fail_next`](Self::fail_next) の後の、その口の次の 1 回の操作は `Err` を返し、その書き込みは
 ///   保存先に届く前で止める。保存先の行の lock やトランザクションを持ったまま止めない（間に流す
 ///   保存・失効・再ログインが待たされ、不合格になる）。
+/// - 契約テストは、[`fail_next`](Self::fail_next)・その次の失敗させる保存・
+///   [`commit_held`](Self::commit_held) に同じ `key` を渡す。仕掛けは口全体の次の 1 回でも、`key` ごとでも
+///   よい。止めた書き込みは、保存のときの `key` に送る。
 /// - 止めるのは、本番と同じ保存の文（同じ条件）である。試験用に作った別の文を送ると、何も確かめない。
 /// - [`commit_held`](Self::commit_held) は、止めた書き込みを実際に送り、保存先の処理が終わってから
 ///   [`LateCommit::Sent`] を返す。送らずに `Sent` を返すと、ケースは合格して何も確かめない。
@@ -138,7 +141,10 @@ fn hold_failed_save<E: SessionLateCommitEnvironment>(port: &Port<'_, E>) -> Resu
     if !same_record(port.snapshot(SLOT)?, setup.before) {
         return Err(NOT_HELD);
     }
-    port.unresolved(SLOT, port.generation(SLOT)?, FAILED_CLEARED_MARK)?;
+    // 失敗を返した時点で世代が戻っていないこと。通す前後の確かめは、失敗の後の世代が基準になる。
+    let generation = port.generation(SLOT)?;
+    port.since(generation, setup.before.generation)?;
+    port.unresolved(SLOT, generation, FAILED_CLEARED_MARK)?;
     others_untouched(port, &setup)?;
     Ok(setup)
 }

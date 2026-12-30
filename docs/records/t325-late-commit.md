@@ -15,7 +15,7 @@
 
 ## ケース（5 件）
 
-どのケースも、別の key にも印を置いてから保存を失敗させ、印が残ることを見て、間の操作を流した後に止めた書き込みを通す。失敗の直後と通した後に、別の key の記録（世代まで）と印が変わらないことと、記録の無い key に記録ができないことを見る。`after retry`・`after newer store`・`after login` は、最後に失敗の前の世代の開始が `Superseded` で、同じ引数の保存が成立せず記録が変わらないことを見る。`alone` で書けたときも、同じ引数の呼び直しが成立しないことを見る（呼び直しの `Err` は許す）。
+どのケースも、別の key にも印を置いてから保存を失敗させ、世代が下がっていないことと印が残ることを見て、間の操作を流した後に止めた書き込みを通す。失敗の直後と通した後に、別の key の記録（世代まで）と印が変わらないことと、記録の無い key に記録ができないことを見る。`after retry`・`after newer store`・`after login` は、最後に失敗の前の世代の開始が `Superseded` で、同じ引数の保存が成立せず記録が変わらないことを見る。`alone` で書けたときも、同じ引数の呼び直しが成立しないことを見る（呼び直しの `Err` は許す）。
 
 | ケース | 間の操作 | 合格の条件 | そのケースだけで落ちる模擬 |
 |---|---|---|---|
@@ -25,7 +25,7 @@
 | `late store after revoke` | 失効 | 有効に戻らず、値は失効の直後のままか「なし」。失敗の時点の世代と今の世代で、開始は `Missing`、保存は `Superseded`（別の組の保存なので `Err` は不合格）。保存のたびに有効でなく値と世代が変わらず、最後の開始も `Missing` | RevivesRevoked、WritesIntoRevoked、RevokedBeginWorksAgain、RevokedStoreWorksAgain、RevokedRefusedSaveWrites、RevokedSecondSaveRevives、RevokedSaveReopensBegin |
 | `late store after login` | 再ログインと次の印 | 値と印が変わらない | OverwritesLogin |
 
-世代を確かめない形（Unchecked）は後ろの 4 件で、条件に合わない書き込みが印だけを解く形（RefusedClearsMark）は呼び直し・後の保存・再ログインの 3 件で落ちる。拒んだ後に古い世代の開始か保存が通る形（StaleBeginWorksAgain、StaleStoreWorksAgain、StaleStoreWritesButRefuses）は呼び直し・後の保存・再ログインの 3 件で落ちる。失敗の時点で印が消える形（FailureClearsMark）と、別の key か記録の無い key に触る形（TouchesOtherKey、FailureClearsOtherMark、CommitClearsOtherMark、CommitCreatesAbsent）は 5 件とも落ちる。29 件は失敗を仕掛けず壊した所が動かないので、29 件を通ることは代表の 1 形（Unchecked）だけを流して確かめる。通る対照は、世代を確かめて遅れて確定する、失効で値を消してから同じく確かめる、後から何も書かない、同じ値は書かないの 4 形と、下の「見ない」の 2 形。模擬〔モック〕は `contract/session_token_store/mocks/late.rs`。
+世代を確かめない形（Unchecked）は後ろの 4 件で、条件に合わない書き込みが印だけを解く形（RefusedClearsMark）は呼び直し・後の保存・再ログインの 3 件で落ちる。拒んだ後に古い世代の開始か保存が通る形（StaleBeginWorksAgain、StaleStoreWorksAgain、StaleStoreWritesButRefuses）は呼び直し・後の保存・再ログインの 3 件で落ちる。失敗した保存が世代だけを戻し、次の書き込みで追いつく形（FailureRewindsGeneration）と、失敗の時点で印が消える形（FailureClearsMark）と、別の key か記録の無い key に触る形（TouchesOtherKey、FailureClearsOtherMark、CommitClearsOtherMark、CommitCreatesAbsent）は 5 件とも落ちる。29 件は失敗を仕掛けず壊した所が動かないので、29 件を通ることは代表の 1 形（Unchecked）だけを流して確かめる。通る対照は、世代を確かめて遅れて確定する、失効で値を消してから同じく確かめる、後から何も書かない、同じ値は書かないの 4 形と、下の「見ない」の 2 形。模擬〔モック〕は `contract/session_token_store/mocks/late.rs`。
 
 ## 合格にしない組（「確かめられない」）
 

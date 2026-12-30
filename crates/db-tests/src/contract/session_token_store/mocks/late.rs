@@ -8,7 +8,7 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::{
 use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 
 use super::record::{MemGuard, MemLock, MockError, Peek, RefreshId};
-use super::{ABSENT_KEY, ContractMockEnv, Probe, SECOND_KEY, main_report};
+use super::{ABSENT_KEY, ContractMockEnv, KEY, Probe, SECOND_KEY, main_report};
 use crate::contract::session_token_store::{
     EnvironmentFailed, LateCommit, LateOperation, SessionLateCommitEnvironment, UnconfirmedReason,
     Verdict,
@@ -81,6 +81,8 @@ enum Design {
     RevokedSaveReopensBegin,
     /// 同じく、今の世代を渡した保存が、不成立を返しながら記録を有効に戻す。
     RevokedSecondSaveRevives,
+    /// 失敗した保存が世代だけを 1 つ戻し、後から何も書かない。次の書き込みは 2 つ進める。
+    FailureRewindsGeneration,
     // ここから「確かめられない」になる形。
     /// 環境の口が何も仕掛けない。
     NeverArmed,
@@ -112,6 +114,8 @@ struct Fault {
     reopened: Option<u64>,
     /// 失効の後の保存で、どの世代の開始も通るようになった。
     begin_open: bool,
+    /// 戻した世代を、次の書き込みで余分に進めて追いつかせる。
+    rewound: bool,
 }
 
 struct LateMock {
@@ -140,10 +144,21 @@ impl LateMock {
                 marks: 0,
             },
         );
-        LateMock {
+        let mock = LateMock {
             record,
             design,
             fault: Arc::default(),
+        };
+        // 戻す分があるように、世代を 1 にしておく。
+        if design == Design::FailureRewindsGeneration {
+            mock.bump_generation(KEY);
+        }
+        mock
+    }
+
+    fn catch_up(&self, key: u32) {
+        if key != SECOND_KEY && std::mem::take(&mut self.fault().rewound) {
+            self.bump_generation(key);
         }
     }
 
@@ -173,7 +188,7 @@ impl LateMock {
         let matched = now.present && now.generation == observed;
         let same = now.refresh == refresh;
         match self.design {
-            Design::Dropped | Design::SentWithoutSending => {}
+            Design::Dropped | Design::SentWithoutSending | Design::FailureRewindsGeneration => {}
             Design::CommitOnlyUnmarks if matched => {
                 self.record.poke(key, Peek { mark: None, ..now });
             }
@@ -317,6 +332,12 @@ impl SessionTokenStore<u32> for LateMock {
             if self.design == Design::FailureClearsOtherMark {
                 self.clear_mark(SECOND_KEY);
             }
+            if self.design == Design::FailureRewindsGeneration {
+                let mut peek = self.record.peek(*key);
+                peek.generation -= 1;
+                self.record.poke(*key, peek);
+                self.fault().rewound = true;
+            }
             if self.design == Design::FailureBumpsGeneration {
                 self.bump_generation(*key);
             }
@@ -364,6 +385,7 @@ impl SessionTokenStore<u32> for LateMock {
         if !self.record.store_if(*key, observed, refresh) {
             return Ok(StoreRenewed::Superseded);
         }
+        self.catch_up(*key);
         self.fault().logged_in[index(*key)] = false;
         Ok(StoreRenewed::Stored)
     }
@@ -372,6 +394,7 @@ impl SessionTokenStore<u32> for LateMock {
 impl Probe for LateMock {
     fn revoke(&self, key: u32) {
         self.record.revoke(key);
+        self.catch_up(key);
         if self.design == Design::ErasesOnRevoke {
             self.record.set_refresh(key, RefreshId::ERASED);
             self.record.set_access(key, RefreshId::ERASED);
@@ -380,6 +403,7 @@ impl Probe for LateMock {
 
     fn login_again(&self, key: u32, refresh: RefreshId) {
         self.record.store(key, refresh);
+        self.catch_up(key);
         self.fault().logged_in[index(key)] = true;
     }
 
@@ -472,10 +496,20 @@ const MARK_KEPT: &str = "a late commit wrote the new pair and left no usable rec
 const FAILED_CLEARED_MARK: &str = "a failed store cleared the send mark";
 const OTHER_KEY: &str = "a failed store or a late commit changed another key";
 const REPLAYED: &str = "the same save was not refused after the late commit wrote";
+const BACKWARDS: &str = "a generation went backwards";
 const RETRIED: &str = "a late commit changed the record or the mark after the retried save";
 const OVERWROTE: &str = "a late commit changed the record or the mark after a later save";
 const REVIVED: &str = "a late commit changed a revoked record";
 const LOGIN: &str = "a late commit changed the record or the mark after a new login";
+
+/// 5 件とも、戻った世代で落ちる。
+const BACKWARDS_EVERY: [(usize, &str); 5] = [
+    (0, BACKWARDS),
+    (1, BACKWARDS),
+    (2, BACKWARDS),
+    (3, BACKWARDS),
+    (4, BACKWARDS),
+];
 
 /// 5 件とも別の key で落ちる。
 const OTHER_EVERY: [(usize, &str); 5] = [
@@ -489,7 +523,7 @@ const OTHER_EVERY: [(usize, &str); 5] = [
 /// 壊した形と、落ちるケース（[`NAMES`] の番号）とその理由。
 type Broken = (Design, &'static [(usize, &'static str)]);
 
-const BROKEN: [Broken; 26] = [
+const BROKEN: [Broken; 27] = [
     (
         Design::Unchecked,
         &[(1, RETRIED), (2, OVERWROTE), (3, REVIVED), (4, LOGIN)],
@@ -540,6 +574,7 @@ const BROKEN: [Broken; 26] = [
     (Design::CommitClearsOtherMark, &OTHER_EVERY),
     (Design::CommitCreatesAbsent, &OTHER_EVERY),
     (Design::TouchesOtherKey, &OTHER_EVERY),
+    (Design::FailureRewindsGeneration, &BACKWARDS_EVERY),
 ];
 
 const UNCONFIRMABLE: [(Design, UnconfirmedReason); 4] = [
