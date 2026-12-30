@@ -395,8 +395,8 @@ pub trait SessionStore: Send + Sync {
 
     /// 引き継ぐ再認証で、同じ行の値のハッシュと `auth_time` を 1 つの操作で替える（`SESS-12`。検討中）。
     ///
-    /// - 対象: 提示値に一致する未失効で `at_ms < expires_at` の、保存済みのスコープが `Standard` の 1 行。
-    ///   提示値が条件なので、同じ旧い値での 2 回目は拒否する。
+    /// - 対象: 提示値に一致する未失効で `at_ms < expires_at` かつ `at_ms < last_active_at + idle_timeout`（行の値。`SESS-19`）の、
+    ///   保存済みのスコープが `Standard` の 1 行。提示値が条件なので、同じ旧い値での 2 回目は拒否する。
     /// - スコープ: 条件は入れ替えと同じ原子的な操作で判定し、先に読んで分けない（`SESS-12`・`LIFE-29`・`AUDB-2`）。
     ///   条件の形は人の確認待ち（`ACPT-7`）。
     /// - 変えるもの: 値のハッシュと `auth_time`（`max(auth_time, at_ms)`。無い行は `at_ms`）だけ。
@@ -405,7 +405,7 @@ pub trait SessionStore: Send + Sync {
     /// - 持ち主: 入れ替えの後も refresh の系列と発行済みトークンはこのセッションに属し、入れ替えを理由に失効させない（`SESS-12`）。
     ///   契約テストは `fandhe-auth-db-tests` の `session_renewal_token_cases`・`session_renewal_notice_cases`。
     /// - 原子性: 状態と [`Recorded`] の記録を 1 つの原子的な操作で書く（`AUDB-2`・`HOST-11`・`HOST-12`）。型では縛れない実装の義務。
-    /// - 拒否: 未知・失効済み・期限切れ・復旧のスコープ・スコープ未保存は区別せず
+    /// - 拒否: 未知・失効済み・期限切れ（絶対期限と無操作の期限。ちょうどを含む）・復旧のスコープ・スコープ未保存は区別せず
     ///   [`Rejection::Expired`](super::Rejection::Expired) で、何も変えない（`THRT-25`・`AUDB-49`）。
     ///   新しいハッシュが他の行と重なれば [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered) で、何も変えない。
     ///   提示値と同じハッシュも拒否して何も変えない（旧い値が残るため。拒否の種別は問わない。仮置き）。
@@ -483,7 +483,8 @@ pub trait SessionStore: Send + Sync {
     /// 認可コードの交換、[`ActingSessionCondition`](super::ActingSessionCondition) を使う書き込み、他の端末の失効
     /// （[`RevocationStore::revoke_principal_sessions_with_notice`](super::RevocationStore::revoke_principal_sessions_with_notice)）の
     /// 残す行も、無操作の期限を見る。失効される側には期限の条件を足さない。
-    /// 再認証の記録・スコープの割り当て・値の入れ替え・認証時刻の読み取り・本人の一覧・復旧の開始と完了は、まだ見ない（#8096）。
+    /// 再認証の記録・スコープの割り当て・値の入れ替え・認証時刻の読み取り・本人の一覧も、無操作の期限を見る。
+    /// 復旧の開始と完了は、まだ見ない（#8096）。
     /// passkey の削除（[`RevocationStore::revoke_credential_with_notice`](super::RevocationStore::revoke_credential_with_notice)）は、操作中のセッションの条件をまだ持たない（#7992）。
     fn touch_session(
         &self,
@@ -532,14 +533,14 @@ pub trait SessionStore: Send + Sync {
 
     /// セッションの再認証の時刻を記録する（AUDB-49・SESS-13。HOST-11 の同じ単位の記録の対象）。
     ///
-    /// - 条件: 1 つの条件付き更新の 1 文で、未失効かつ `at_ms < expires_at` で保存済みのスコープが `Standard` の行にだけ
-    ///   `auth_time = max(auth_time, at_ms)` を書く。値は小さくしない（AUDB-2・AUDB-3）。`auth_time` の無い行には `at_ms` を書く。
+    /// - 条件: 1 つの条件付き更新の 1 文で、未失効かつ `at_ms < expires_at` かつ `at_ms < last_active_at + idle_timeout`
+    ///   （行の値。`SESS-19`）で保存済みのスコープが `Standard` の行にだけ `auth_time = max(auth_time, at_ms)` を書く。値は小さくしない（AUDB-2・AUDB-3）。`auth_time` の無い行には `at_ms` を書く。
     ///   復旧のスコープと未保存の行は書かない（LIFE-29・AUDB-49。条件の形は人の確認待ち）。
     /// - 不変: `created_at`・`expires_at`・`last_active_at` と保存済みのスコープは変えない。再認証は絶対期限を延ばさず
     ///   （SESS-13・SESS-18）、復旧セッションを通常のセッションへ広げない（LIFE-29）。
     /// - 記録: 状態の変更と [`Recorded`] の記録を 1 つの原子的な操作で書く。記録を書けないときは操作ごと失敗にし、
     ///   状態を残さない（HOST-11・HOST-12）。型では原子性を縛れず、実装（組込み先）の義務である。
-    /// - 拒否: 未知・失効済み・期限切れ（`at_ms == expires_at` を含む）・復旧のスコープ・スコープ未保存は区別せず同じ
+    /// - 拒否: 未知・失効済み・期限切れ（`at_ms == expires_at` と無操作の期限を含む）・復旧のスコープ・スコープ未保存は区別せず同じ
     ///   [`StoreError::Rejected`]（[`Rejection::Expired`](super::Rejection::Expired)）を返し、行も記録も変えない（THRT-25・SESS-21）。
     ///   成否不明は `Unknown`（AUDB-28）、再試行しない（AUDB-30）。時刻は引数だけ（AUDB-16）。
     ///
@@ -556,8 +557,8 @@ pub trait SessionStore: Send + Sync {
 
     /// セッションの認証時刻とスコープを読む（AUDB-49・SESS-40）。読み取り専用で、行を変えない。
     ///
-    /// - 戻り値: 未失効かつ `now_ms < expires_at` のときだけ `Some`。未知・失効済み・期限切れ（`now_ms == expires_at` を含む）は
-    ///   区別せず `None`（THRT-25）。`auth_time_ms` はログインの認証時刻と再認証の時刻のうち新しい方。
+    /// - 戻り値: 未失効かつ `now_ms < expires_at` かつ `now_ms < last_active_at + idle_timeout`（行の値。`SESS-19`）のときだけ
+    ///   `Some`。未知・失効済み・期限切れ（どちらの期限もちょうどを含む）は区別せず `None`（THRT-25）。`auth_time_ms` はログインの認証時刻と再認証の時刻のうち新しい方。
     /// - 認証時刻なし: 行に無ければ `auth_time_ms` は `None` を返し、作成時刻などで埋めない（IDLK-17・IDLK-24）。
     /// - 時刻: 引数の `now_ms` だけで判定する（AUDB-16）。鮮度の判定はしない（core の関門と TASK-237）。
     ///
@@ -572,10 +573,10 @@ pub trait SessionStore: Send + Sync {
     /// セッションの通常のスコープを一度だけ保存する（AUDB-49・LIFE-29。HOST-11 の同じ単位の記録の対象）。
     /// 復旧のスコープは `RecoveryFlowStore::start_recovery` だけが作る（IDLK-16）。
     ///
-    /// - 条件: スコープが未保存の、未失効かつ `at_ms < expires_at` の行にだけ書く 1 文の条件付き更新（AUDB-15）。
-    ///   上書きしない。
-    /// - 拒否: 既にスコープがあれば、同じ値でも [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)
-    ///   を返し値を変えない（復旧のスコープを広げる経路を作らない。LIFE-29）。未知・失効済み・期限切れは区別せず
+    /// - 条件: スコープが未保存の、未失効かつ `at_ms < expires_at` かつ `at_ms < last_active_at + idle_timeout`
+    ///   （行の値。`SESS-19`）の行にだけ書く 1 文の条件付き更新（AUDB-15）。上書きしない。
+    /// - 拒否: 有効な行に既にスコープがあれば、同じ値でも [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)
+    ///   を返し値を変えない（復旧のスコープを広げる経路を作らない。LIFE-29）。未知・失効済み・期限切れ（無操作の期限を含む）は区別せず
     ///   [`Rejection::Expired`](super::Rejection::Expired)（仮置き）。どちらも行も記録も変えない。成否不明は `Unknown`。
     /// - 記録: 状態の変更と [`Recorded`] の記録を 1 つの原子的な操作で書く（HOST-11・HOST-12）。型では縛れず、実装の義務である。
     /// - 時刻: 引数だけ（AUDB-16）。
@@ -591,7 +592,8 @@ pub trait SessionStore: Send + Sync {
     /// 本人の有効なセッションを一覧する（AUDB-47・SESS-28）。読み取り専用で、行も記録も変えない。
     /// 範囲の絞り込み（SESS-37）の契約ケースは db-tests の `session::session_list_cases`。
     ///
-    /// - 戻り値: その本人の、未失効かつ `now_ms < expires_at`（`now_ms == expires_at` は期限切れ。AUDB-16）の行だけ。
+    /// - 戻り値: その本人の、未失効かつ `now_ms < expires_at` かつ `now_ms < last_active_at + idle_timeout`（行の値。`SESS-19`）の
+    ///   行だけ（どちらの期限もちょうどは期限切れ。AUDB-16）。
     ///   未知の本人は `Ok(vec![])`（THRT-25）。並び順は保証しない（未決）。
     /// - 認証時刻の無い行は `auth_time_ms` を `None` にして返し、作成時刻などで埋めず、一覧を失敗にもしない。
     /// - `is_current`: `current` が返す行のどれかと一致したときだけ `true`。他の本人のセッションや無効なセッションを
@@ -607,7 +609,7 @@ pub trait SessionStore: Send + Sync {
     /// - 形に合わない保存値: [`SessionHandle::new`](super::SessionHandle::new) が拒む値は、黙って `None` の行にせず
     ///   [`StoreError::Unknown`] を返す（案で、人の確認待ち）。1 件でもあると、その本人の一覧の全体が返らない。
     ///
-    /// 無操作の期限（SESS-19）が切れた行は一覧に出さないと決まっていて、まだ入れていない（#8096）。
+    /// 一覧に出ない無操作の期限切れの行も、失効の操作には条件を足さないので、本人単位の失効と他の端末の失効の対象になる。
     /// 未決（決める人は利用者）: 欄・並び順。AUDB-47 は検討中。
     fn list_principal_sessions(
         &self,

@@ -6,23 +6,29 @@
 //! - 未来の作成時刻は見ない（保存先の時計が要るため）。名前は仮称で、合格で行を確定にしない（ACPT-7）。
 
 use super::authenticate::{SessionPresentedSeed, presented};
+use super::{ONE_MINUTE_INTERVAL, SessionValueHashSource, touch_interval};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, PrincipalId, PrincipalSessionSummary, Recorded, SessionLineageId, SessionRecord,
-    SessionStore, SessionValueHash, StoreError,
+    ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded, SessionLineageId,
+    SessionRecord, SessionStore, StoreError,
 };
 
 /// 作成から絶対期限までの上限（24 時間）。core の行を作る関数の境界と照らして試験する。
 const LIMIT_MS: i64 = 86_400_000;
 /// 固定の作成時刻（時計は読まない）。
 const CREATED: i64 = 1_700_000_000_000;
+/// 無操作の期限（`SESS-19`）で先に切れないように延長する間隔。
+const KEEP_ALIVE_MS: i64 = 600_000;
 const TAG_NOT_AFTER: u8 = 0x91;
 const TAG_OVER: u8 = 0x92;
 const TAG_WITHIN: u8 = 0x93;
 
 /// 期限の範囲の契約のケース表。
 /// [0] 期限が作成時刻以前の行の拒否、[1] 上限を超える行の拒否、[2] 上限ちょうどと 1ms の行は通る。
-pub fn session_lifetime_cases<S: SessionStore + SessionPresentedSeed>() -> Vec<Case<S>> {
+pub fn session_lifetime_cases<S>() -> Vec<Case<S>>
+where
+    S: SessionStore + SessionPresentedSeed + SessionValueHashSource,
+{
     vec![
         Case {
             id: "SESS-18/expiry-not-after-creation-rejected",
@@ -129,7 +135,11 @@ async fn rejected_rows<S: SessionStore + SessionPresentedSeed>(
 }
 
 /// 上限ちょうどと 1ms は通り、渡した時刻のまま期限の直前まで一覧に出る。上限ちょうどは契約の保存でも通る。
-fn within_limit<S: SessionStore + SessionPresentedSeed>(store: &S) -> CaseFuture<'_> {
+/// 一覧は無操作の期限が切れた行を出さないので、期限の直前まで延長して保つ。
+fn within_limit<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore + SessionPresentedSeed + SessionValueHashSource,
+{
     Box::pin(async move {
         let longest = CREATED + LIMIT_MS;
         for (n, expires) in (1u8..).zip([longest, CREATED + 1]) {
@@ -139,13 +149,14 @@ fn within_limit<S: SessionStore + SessionPresentedSeed>(store: &S) -> CaseFuture
                 .seed_presented_session(&value, &who, CREATED, CREATED, expires)
                 .await
                 .map_err(|_| format!("stage {n}: row not saved"))?;
-            visible_until_expiry(store, &who, expires, n).await?;
+            visible_until_expiry(store, &value, &who, expires, n).await?;
         }
         let who = principal(TAG_WITHIN, 3)?;
+        let value = presented(TAG_WITHIN, 3, 0).ok_or("presented")?;
         let record = SessionRecord::at_login(
             SessionLineageId::new(vec![TAG_WITHIN, 3]).ok_or("lineage")?,
             who.clone(),
-            SessionValueHash::new([TAG_WITHIN; 32]),
+            store.session_value_hash(&value),
             CREATED,
             longest,
             crate::contract::SEED_IDLE_TIMEOUT,
@@ -156,16 +167,46 @@ fn within_limit<S: SessionStore + SessionPresentedSeed>(store: &S) -> CaseFuture
             .insert_session(Recorded::new(record, ChangeKind::Issuance))
             .await
             .map_err(|_| "insert not ok".to_owned())?;
-        visible_until_expiry(store, &who, longest, 3).await
+        visible_until_expiry(store, &value, &who, longest, 3).await
     })
+}
+
+/// 作成から `until` の直前まで、行を無操作の期限の内に保つ。
+async fn keep_alive<S: SessionStore>(
+    store: &S,
+    value: &PresentedSession,
+    until: i64,
+    stage: u8,
+) -> Result<(), String> {
+    if until - CREATED <= KEEP_ALIVE_MS {
+        return Ok(());
+    }
+    let Ok(Some(found)) = store.authenticate_session(value, CREATED).await else {
+        return Err(format!("stage {stage}: value not accepted"));
+    };
+    let interval = touch_interval(ONE_MINUTE_INTERVAL)?;
+    let mut at = CREATED;
+    while until - at > KEEP_ALIVE_MS {
+        at += KEEP_ALIVE_MS;
+        if store
+            .touch_session(found.session(), at, interval)
+            .await
+            .is_err()
+        {
+            return Err(format!("stage {stage}: touch not ok"));
+        }
+    }
+    Ok(())
 }
 
 async fn visible_until_expiry<S: SessionStore>(
     store: &S,
+    value: &PresentedSession,
     who: &PrincipalId,
     expires: i64,
     stage: u8,
 ) -> Result<(), String> {
+    keep_alive(store, value, expires - 1, stage).await?;
     let rows = listed(store, who, expires - 1).await?;
     let [row] = rows.as_slice() else {
         return Err(format!("stage {stage}: {} rows before expiry", rows.len()));
@@ -182,7 +223,7 @@ async fn visible_until_expiry<S: SessionStore>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fandhe_auth_core::db_contract::SessionRecordError;
+    use fandhe_auth_core::db_contract::{SessionRecordError, SessionValueHash};
 
     fn at_login(expires_at_ms: i64) -> Result<(), SessionRecordError> {
         SessionRecord::at_login(

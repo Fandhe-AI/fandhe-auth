@@ -22,6 +22,14 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` の `db_contract` の `SessionStore` の実装の義務を足した。`record_session_reauthentication`・`renew_session_value`・`assign_session_scope` は無操作の期限（`now_ms < last_active_at + 行の無操作の期限`。ちょうどは期限切れ）が切れた行を `Expired` で拒否して何も変えず、`session_authentication` は `None` を返し、`list_principal_sessions` はその行を出さない。スコープの保存は、切れた行なら保存済みでも `AlreadyRegistered` でなく `Expired` にする。型と署名は変わらない。失効の操作（`rotate_session_with_notice` の旧い行の失効を含む）には条件を足さない（`SESS-19`・`D-2026-12-27-2`・#8096・`LIB-12`）。
+  移行: 実装する型は、未失効・絶対期限を見ているのと同じ 1 つの操作の条件に無操作の期限を足す（先に読んでから書かない。期限の和を表せない行は成立させない）。呼び出し側は、拒否されたらログインし直させる。
+- **破壊的変更**: `fandhe-auth-db-tests` の `reauthentication_cases` に 3 件（計 7 件）、`session_renewal_cases` と `session_list_cases` に各 1 件（各 6 件）の無操作の期限のケースを足した。`reauthentication_cases` は型の条件に `SessionValueHashSource` を足した。
+  移行: 上の義務を満たす。`reauthentication_cases` を直接流す型は `SessionValueHashSource` も実装する。
+- **破壊的変更**: `fandhe-auth-db-tests` の `session_renewal_record_cases` の `AAUD-36/rejected-renew-leaves-no-record` は、無操作の期限だけが切れた行への値の入れ替え・再認証の記録・スコープの保存が、拒否して記録を残さないことも見る（件数は変えていない）。行の寿命は 55 分にした。
+  移行: 拒否のときに変更の記録だけを書かない（状態と記録を同じ単位で書く。`HOST-11`）。
+- **破壊的変更**: `fandhe-auth-db-tests` の `session_lifetime_cases` の `SESS-18/lifetime-within-limit-accepted` は、期限の直前まで `touch_session` で行を保ってから一覧を見る（件数と期待する値は変えていない）。型の条件に `SessionValueHashSource` を足した。
+  移行: `SessionValueHashSource` を実装し、`touch_session` を実装する。`SessionPresentedSeed` が置く行の無操作の期限の長さは、10 分より長く 1 時間以下にする。
 - `fandhe-auth-client` に、ログインの開始の値を保存する口と暗号の口を置くモジュール `pending_port` を追加した（`PendingStartStore`・`PendingStartKey`・`SealedPending`・`PendingPut`・`PendingPeek`・`PendingConsume`・`PendingStoreFailed`・`PendingSealPort`・`PendingContext`・`PendingSealFailed`。名前は仮称。実装は組込み先が持つ。開始と完了を呼ぶ公開の口はまだ無い。`D-2026-12-30-10` の (3)(b)・`OCL-49`・#8097）。
 - **破壊的変更**: `fandhe-auth-db-tests` に、`PendingStartStore` の契約ケース 13 件を流す `suite` の入口 `pending_start_store`・`pending_start_store_report`、報告 `PendingStartStoreReport`、宣言 `ExpiredRowDeletion`、`contract::pending_start_store` の環境の trait `PendingStartStoreEnvironment`、「確かめられない」の理由 `UnconfirmedReason::SkewMarginTooShort` を足した（`OCL-49`・`LIB-12`・#8097。名前と件数は仮称。`D-2026-12-30-13` の (3)(k)）。期限の過ぎた行の消し方は必ず宣言し、報告に出る。自動削除を宣言した保存先は、期限が実際の時刻より前の行の読みと消費に限り `NotFound` でも合格する（緩める向き。`D-2026-12-30-12` の (3)(c)(e)・`D-2026-12-30-13` の (3)(h)）。見込む分が 10 秒未満の宣言では、保存先の時計を見る 1 件を「確かめられない」と出し、失敗にしない（緩める向き。同 (3)(i)）。暗号の口と、失敗を起こす任意の入口はまだ無い。
   移行: 既存のコードの変更は要らない。`PendingStartStore` を実装する組込み先は、試験の型に `PendingStartStoreEnvironment` を実装して入口を流す。時刻が分からないときの `i64::MAX` で失敗する保存先（同 (3)(j)）、期限切れで使用済みの印を残さない保存先、片付けの件数を制限する保存先、4 KiB の値を保存できない保存先は不合格になる。

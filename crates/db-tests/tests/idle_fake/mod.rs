@@ -83,6 +83,7 @@ impl IdleClock {
     }
 
     /// 延長。期限内で間引きの間隔が経っていれば進める。準備でだけ使うので、壊し方を当てない。
+    #[allow(dead_code)] // 延長を自分で持つ偽の実装は使わない。
     pub fn touch(&mut self, now_ms: i64, interval_ms: i64) -> bool {
         let due = self
             .last_active_at_ms
