@@ -49,13 +49,21 @@ fn tolerance() -> IatFutureTolerance {
     IatFutureTolerance::new(Duration::from_secs(7)).unwrap()
 }
 
-fn fields(plaintext: &SecretString) -> Vec<String> {
+fn fields(plaintext: &SecretString) -> Vec<SecretString> {
     let fields = expose_fields::<FIELDS>(plaintext.expose()).unwrap();
-    fields.iter().map(|field| (*field).to_owned()).collect()
+    fields
+        .iter()
+        .map(|field| SecretString::new(*field))
+        .collect()
 }
 
-fn plaintext(fields: &[String]) -> SecretString {
-    encode(&fields.iter().map(String::as_str).collect::<Vec<_>>())
+fn plaintext(fields: &[SecretString]) -> SecretString {
+    encode(&fields.iter().map(SecretString::expose).collect::<Vec<_>>())
+}
+
+/// 実行ごとに違う、`state` の形の値。
+fn runtime_state(n: u64) -> SecretString {
+    SecretString::new(format!("{:032x}", u64::from(std::process::id()) + n))
 }
 
 fn accepted(value: &SecretString) -> bool {
@@ -100,14 +108,14 @@ fn truncated_extended_and_unknown_plaintexts_are_rejected() {
     }
     for version in ["0", "2", "01", ""] {
         let mut changed = fields(&good);
-        changed[0] = version.to_owned();
+        changed[0] = SecretString::new(version);
         assert!(!accepted(&plaintext(&changed)), "version {version:?}");
     }
     let mut fewer = fields(&good);
     fewer.pop();
     assert!(!accepted(&plaintext(&fewer)));
     let mut more = fields(&good);
-    more.push(String::new());
+    more.push(SecretString::new(""));
     assert!(!accepted(&plaintext(&more)));
 }
 
@@ -141,12 +149,51 @@ fn another_issuer_client_or_token_endpoint_is_rejected() {
         (7, ""),
     ] {
         let mut changed = good.clone();
-        changed[i] = value.to_owned();
+        changed[i] = SecretString::new(value);
         assert!(!accepted(&plaintext(&changed)), "field {i} {value:?}");
     }
     // `redirect_uri` は今の設定と違っても、開始時の値を読み戻す。
     let opened = PendingAuthorization::from_plaintext(&plaintext(&good), &settings()).unwrap();
-    assert_eq!(opened.redirect_uri, good[6]);
+    assert!(opened.redirect_uri == good[6].expose());
+}
+
+#[test]
+fn a_redirect_uri_the_start_would_refuse_is_rejected() {
+    let good = fields(&pending().to_plaintext());
+    for value in [
+        "http://rp.example/callback",
+        "https://rp.example/callback#a",
+        "https://",
+        "",
+    ] {
+        let mut changed = good.clone();
+        changed[6] = SecretString::new(value);
+        assert!(!accepted(&plaintext(&changed)), "{value:?}");
+    }
+}
+
+// 期限は開始の時刻より後で、差は有効時間の上限（600 秒）まで。
+#[test]
+fn an_expiry_the_start_could_not_make_is_rejected() {
+    let good = fields(&pending().to_plaintext());
+    let with = |started_at: i64, expires_at: i64| {
+        let mut changed = good.clone();
+        changed[9] = SecretString::new(started_at.to_string());
+        changed[10] = SecretString::new(expires_at.to_string());
+        accepted(&plaintext(&changed))
+    };
+    assert!(with(1_000, 1_001));
+    assert!(with(1_000, 1_600));
+    for (started_at, expires_at) in [
+        (1_000, 1_000),
+        (1_000, 999),
+        (1_000, 1_601),
+        (i64::MIN, i64::MAX),
+        // 桁あふれを回り込ませると、差が 21 になる組。
+        (i64::MAX - 10, i64::MIN + 10),
+    ] {
+        assert!(!with(started_at, expires_at), "{started_at} {expires_at}");
+    }
 }
 
 #[test]
@@ -157,34 +204,34 @@ fn values_in_another_shape_are_rejected() {
     // (欄の位置, 変えた値)
     let mut cases = Vec::new();
     for i in [1, 2, 3, 8] {
-        cases.push((i, upper(&good[i])));
-        cases.push((i, short(&good[i])));
-        cases.push((i, format!("{}g", short(&good[i]))));
+        cases.push((i, upper(good[i].expose())));
+        cases.push((i, short(good[i].expose())));
+        cases.push((i, format!("{}g", short(good[i].expose()))));
     }
     for i in [9, 10] {
         for bad in ["", "x", "1.5", " 1"] {
             cases.push((i, bad.to_owned()));
         }
-        cases.push((i, format!("0{}", good[i])));
-        cases.push((i, format!("+{}", good[i])));
+        cases.push((i, format!("0{}", good[i].expose())));
+        cases.push((i, format!("+{}", good[i].expose())));
     }
     cases.push((4, "http://issuer.example".to_owned()));
     for (case, (i, value)) in cases.into_iter().enumerate() {
         let mut changed = good.clone();
-        changed[i] = value;
+        changed[i] = SecretString::new(value);
         assert!(!accepted(&plaintext(&changed)), "case {case} field {i}");
     }
 }
 
-fn context(issuer: &str, client_id: &str, state: &str) -> PendingContext {
-    let key = PendingKey::derive(&SecretString::new(state), &FakeSha::default());
+fn context(issuer: &str, client_id: &str, state: &SecretString) -> PendingContext {
+    let key = PendingKey::derive(state, &FakeSha::default());
     PendingContext::new(&ExpectedIssuer::new(issuer).unwrap(), client_id, &key)
 }
 
 // 関連データの全体。どの部分を変えても、復号できる値が変わる。
 #[test]
 fn the_context_is_the_length_prefixed_list_of_its_four_parts() {
-    let state = SecretString::new("0".repeat(32));
+    let state = runtime_state(0);
     let key = PendingKey::derive(&state, &FakeSha::default());
     let issuer = "https://a.example";
     let got = PendingContext::new(&ExpectedIssuer::new(issuer).unwrap(), "client", &key);
@@ -199,9 +246,11 @@ fn the_context_is_the_length_prefixed_list_of_its_four_parts() {
 // 用途の語・発行者・`client_id`・保存の鍵のどれが違っても、関連データが違う。
 #[test]
 fn the_context_binds_the_issuer_the_client_and_the_key() {
-    let (a, b) = ("0".repeat(32), "1".repeat(32));
+    let (a, b) = (runtime_state(0), runtime_state(1));
     let base = context("https://a.example", "client", &a);
-    let text = |c: &PendingContext| c.as_secret().expose().to_owned();
+    fn text(c: &PendingContext) -> &str {
+        c.as_secret().expose()
+    }
     assert!(text(&base) == text(&context("https://a.example", "client", &a)));
     let others = [
         context("https://b.example", "client", &a),
@@ -222,7 +271,7 @@ fn the_context_binds_the_issuer_the_client_and_the_key() {
 // 偽の暗号の口の陽性対照: 改変と別の鍵は開けない。
 #[test]
 fn the_fake_cipher_rejects_changes_and_other_keys() {
-    let context = context("https://a.example", "client", &"0".repeat(32));
+    let context = context("https://a.example", "client", &runtime_state(0));
     let sealed = pending().seal(seal(), &context).unwrap();
     let text = sealed.as_secret().expose();
     for i in 0..text.len() {
@@ -240,7 +289,7 @@ fn the_fake_cipher_rejects_changes_and_other_keys() {
 
 #[test]
 fn debug_output_of_the_cipher_types_shows_no_values() {
-    let context = context("https://a.example", "client", &"0".repeat(32));
+    let context = context("https://a.example", "client", &runtime_state(0));
     let sealed = pending().seal(seal(), &context).unwrap();
     let shown = [
         format!("{context:?}"),

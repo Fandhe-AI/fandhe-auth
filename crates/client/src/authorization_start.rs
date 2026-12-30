@@ -56,6 +56,11 @@ pub(crate) struct AuthorizationSettings {
     clock_tolerance: IatFutureTolerance,
 }
 
+/// `redirect_uri` の条件。設定を作るときと、保存した値の読み戻しで同じものを使う。
+fn is_redirect_uri(uri: &str) -> bool {
+    is_https_url(uri) && !uri.contains('#')
+}
+
 impl AuthorizationSettings {
     /// - `issuer`: [`is_https_url`] を満たし、query・fragment なし（取得の宛先になる）
     /// - `client_id`: 非空で制御文字なし
@@ -77,7 +82,7 @@ impl AuthorizationSettings {
             return Err(SettingsRejected::ClientId);
         }
         let redirect_uri = redirect_uri.into();
-        if !is_https_url(&redirect_uri) || redirect_uri.contains('#') {
+        if !is_redirect_uri(&redirect_uri) {
             return Err(SettingsRejected::RedirectUri);
         }
         let token = |s: &String| {

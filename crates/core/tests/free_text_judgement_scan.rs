@@ -1852,7 +1852,7 @@ const CARRIER_CLASSES: [(&str, &str, &str); 88] = [
     (
         "AuthorizationSettings",
         "PUBLIC",
-        "認可の登録の設定（issuer・client ID・redirect URI・scope・token の宛先）。戻りの処理では、暗号の関連データ（issuer・client ID）と時計のずれの許容幅に使う。利用者が自由に書く文を受けない",
+        "認可の登録の設定（issuer・client ID・redirect URI・scope・`state` の Cookie の有効時間・時計のずれの許容幅）。戻りの処理では、暗号の関連データと読み戻した値の確かめに使う。利用者が自由に書く文や秘密値を受けない",
     ),
     (
         "ActorId",

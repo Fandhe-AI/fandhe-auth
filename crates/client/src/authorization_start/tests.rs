@@ -939,21 +939,30 @@ fn begin_hands_the_store_only_a_sealed_value_and_its_expiry() {
         panic!("one row");
     };
     let shown = stored.as_secret().expose();
-    let params = query(begun.redirect.expose());
+    let params: Vec<(String, SecretString)> = query(begun.redirect.expose())
+        .into_iter()
+        .map(|(name, value)| (name, SecretString::new(value)))
+        .collect();
     for name in ["state", "nonce"] {
         let (_, value) = params.iter().find(|(k, _)| k == name).unwrap();
         assert!(
-            !shown.contains(value.as_str()),
+            !shown.contains(value.expose()),
             "{name} in the stored value"
         );
     }
-    let binding = cookie_value(begun.set_cookies.pop().unwrap());
-    assert!(!shown.contains(&binding), "binding in the stored value");
+    let binding = SecretString::new(cookie_value(begun.set_cookies.pop().unwrap()));
+    assert!(
+        !shown.contains(binding.expose()),
+        "binding in the stored value"
+    );
     // 3 回目の乱数が `code_verifier` になる。
     let mut third = [0xfb; 32];
     third[..8].copy_from_slice(&3u64.to_be_bytes());
-    let verifier: String = third.iter().map(|b| format!("{b:02x}")).collect();
-    assert!(!shown.contains(&verifier), "verifier in the stored value");
+    let verifier = SecretString::new(third.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    assert!(
+        !shown.contains(verifier.expose()),
+        "verifier in the stored value"
+    );
     let purge = |now| ready(store.purge_expired(now)).unwrap();
     assert_eq!((purge(1_599), purge(1_600)), (0, 1));
 }

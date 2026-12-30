@@ -18,8 +18,8 @@ const PASSED: (Option<CallbackRejected>, bool) = (None, true);
 
 /// 1 回の認可要求について、ブラウザと偽の Provider が持つ値。
 struct Flow {
-    state: String,
-    binding: String,
+    state: SecretString,
+    binding: SecretString,
     exchange: Exchange,
     verifier: Verifier,
 }
@@ -30,16 +30,22 @@ fn flow(store: &MemoryPendingStore, random: &CountingRandom) -> Flow {
             .unwrap();
     let value = |name| redirect_param(&begun.redirect, name);
     Flow {
-        state: value("state"),
+        state: SecretString::new(value("state")),
         exchange: Exchange::with_challenge(value("code_challenge")),
         verifier: Verifier::with(TestClaim::Str(SecretString::new(value("nonce")))),
-        binding: binding_of(begun.set_cookies.into_iter().next_back().unwrap()),
+        binding: SecretString::new(binding_of(
+            begun.set_cookies.into_iter().next_back().unwrap(),
+        )),
     }
 }
 
 impl Flow {
     fn params(&self) -> CallbackParams {
-        params(Some(&self.state), Some("code"), &self.binding)
+        params(
+            Some(self.state.expose()),
+            Some("code"),
+            self.binding.expose(),
+        )
     }
 
     fn call_with<C: PendingSealPort>(
@@ -128,11 +134,13 @@ fn a_request_that_expires_between_the_two_checks_is_refused() {
 // 暗号の口が関連データを照らさなくても、中の値の確かめで拒む。先頭は何も変えない対照で、封をし直した値は消費まで進む。
 #[test]
 fn inner_values_are_checked_when_the_cipher_ignores_the_context() {
-    let changes: [fn(&mut PendingAuthorization); 4] = [
+    let changes: [fn(&mut PendingAuthorization); 6] = [
         |_| {},
         |p| p.token_endpoint = "http://issuer.example/token".to_owned(),
         |p| p.client_id = "client-b".to_owned(),
         |p| p.issuer = ExpectedIssuer::new("https://other.example").unwrap(),
+        |p| p.redirect_uri = "http://rp.example/callback".to_owned(),
+        |p| p.guard.expires_at = p.guard.started_at + 601,
     ];
     for (i, change) in changes.into_iter().enumerate() {
         let store = MemoryPendingStore::default();
@@ -150,9 +158,10 @@ fn inner_values_are_checked_when_the_cipher_ignores_the_context() {
             &[],
         ))
         .unwrap();
-        let state = redirect_param(&begun.redirect, "state");
-        let binding = binding_of(begun.set_cookies.into_iter().next_back().unwrap());
-        let key = PendingKey::derive(&SecretString::new(state.clone()), &FakeSha);
+        let state = SecretString::new(redirect_param(&begun.redirect, "state"));
+        let cookie = begun.set_cookies.into_iter().next_back().unwrap();
+        let binding = SecretString::new(binding_of(cookie));
+        let key = PendingKey::derive(&state, &FakeSha);
         let context = PendingContext::new(&settings.issuer, &settings.client_id, &key);
         let mut pending =
             PendingAuthorization::open(&cipher, &context, &store.values()[0], &settings).unwrap();
@@ -163,7 +172,7 @@ fn inner_values_are_checked_when_the_cipher_ignores_the_context() {
         let outcome = ready(complete_callback(
             &settings,
             storage(),
-            params(Some(&state), Some("code"), &binding),
+            params(Some(state.expose()), Some("code"), binding.expose()),
             &FakeSha,
             &CLOCK,
             &exchange,

@@ -46,7 +46,8 @@ pub(crate) enum PutOutcome {
 
 /// [`PendingAuthorizationStore::peek`] の結果。持つのは中身の見えない値だけ。
 pub(crate) enum PeekOutcome {
-    /// 未消費。期限が過ぎていても返し、期限は本体が復号した中の値で判定する。
+    /// 未消費。期限が過ぎていても返し、期限は本体が復号した中の値で判定する（`D-2026-12-30-7` の (3)(h)）。
+    /// 代償として、期限切れの暗号文が片付けまで読める。
     Pending(SealedPending),
     Consumed,
     NotFound,

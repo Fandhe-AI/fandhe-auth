@@ -3,7 +3,8 @@
 //!
 //! 平文は、長さを前置した欄（`<バイト長>:<値>`）の並びで、先頭の欄が形式の版。欄の欠け・余り・
 //! 知らない版・正規でない数の綴りは拒む。値は、秘密の値と数の形、`issuer`・`client_id` が今の設定と
-//! 同じこと、`token_endpoint` が開始と同じ `https` の条件を満たすことを見る。名前は仮称。
+//! 同じこと、`token_endpoint`・`redirect_uri` が開始と同じ条件を満たすこと、期限が開始の時刻より後で
+//! 差が開始で作りうる最大以内であることを見る。名前は仮称。
 //!
 //! `redirect_uri` は今の設定と比べない（設定を替えた直後の途中のログインを落とさないため。交換には
 //! 開始時の値を使う）。`redirect_uri` だけが違う設定は、関連データでも分かれない。
@@ -14,8 +15,8 @@ use fandhe_auth_secret::SecretString;
 
 use super::super::provider_metadata::is_https_url;
 use super::super::request_values::{CodeVerifier, Nonce, RequestState};
-use super::super::state_cookie::BrowserBindingValue;
-use super::super::{AuthorizationSettings, CallbackGuard, PendingAuthorization};
+use super::super::state_cookie::{BrowserBindingValue, StateCookieMaxAge};
+use super::super::{AuthorizationSettings, CallbackGuard, PendingAuthorization, is_redirect_uri};
 use super::PendingKey;
 use crate::thin_verifier::ExpectedIssuer;
 
@@ -191,7 +192,14 @@ impl PendingAuthorization {
             || client_id != settings.client_id
             || !is_https_url(token_endpoint)
             || token_endpoint.contains(['?', '#'])
+            || !is_redirect_uri(redirect_uri)
         {
+            return None;
+        }
+        // 有効時間は設定で短くできるので、今の設定でなく上限と比べる。
+        let (started_at, expires_at) = (number(started_at)?, number(expires_at)?);
+        let lifetime = expires_at.checked_sub(started_at)?;
+        if !(1..=i64::from(StateCookieMaxAge::MAX_SECS)).contains(&lifetime) {
             return None;
         }
         Some(Self {
@@ -204,9 +212,9 @@ impl PendingAuthorization {
             token_endpoint: token_endpoint.to_owned(),
             guard: CallbackGuard {
                 browser_binding: BrowserBindingValue::from_opened(browser_binding)?,
-                started_at: number(started_at)?,
+                started_at,
                 clock_tolerance: settings.clock_tolerance,
-                expires_at: number(expires_at)?,
+                expires_at,
             },
         })
     }
