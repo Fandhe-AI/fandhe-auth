@@ -19,9 +19,11 @@
 //! 組込み先のストレージが満たす（AUDB-20）。
 //! セッションの key で更新を求める入口は [`refresh_coalesce::session_refresh`] が持つ。
 //! ログアウトの口は [`refresh_coalesce::session_logout`] が持つ。
+//! ログインの開始の値を保存する口と暗号の口は [`pending_port`] が持つ（実装は組込み先）。
 
 #![forbid(unsafe_code)]
 
+pub mod pending_port;
 pub mod refresh_coalesce;
 mod url_syntax;
 

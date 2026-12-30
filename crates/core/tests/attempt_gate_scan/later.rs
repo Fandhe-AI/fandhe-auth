@@ -28,7 +28,10 @@ const OWN: &str = "自分の側の秘密と通信の入れ物";
 
 /// G7 の固定の表: (ファイル, 型名, 理由)。理由は `docs/records/attempt-gate-later-task-815.md` と揃える。
 #[rustfmt::skip]
-const HOLDERS: [(&str, &str, &str); 22] = [
+const HOLDERS: [(&str, &str, &str); 25] = [
+    ("client/src/pending_port.rs", "PendingContext", STORED),
+    ("client/src/pending_port.rs", "PendingStartKey", STORED),
+    ("client/src/pending_port.rs", "SealedPending", STORED),
     ("client/src/refresh_coalesce/session_refresh.rs", "RenewedTokens", STORED),
     ("client/src/refresh_coalesce/session_refresh.rs", "StoredRefresh", STORED),
     ("client/src/refresh_coalesce/session_refresh.rs", "SessionRefresher", "束ねの結果に更新後の値を持つ入口（`run` は G1 の表の判定待ち）"),

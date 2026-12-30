@@ -316,9 +316,11 @@ fn d6(lines: &[(usize, String)]) -> Vec<usize> {
         .collect()
 }
 
-/// 認可の開始の本番ファイルか。
+/// 認可の開始の本番ファイルか。開始した値の公開の口（`pending_port.rs`）を含む。
 fn is_authorization_start(rel: &Path) -> bool {
-    rel.starts_with("authorization_start") || rel == Path::new("authorization_start.rs")
+    rel.starts_with("authorization_start")
+        || rel == Path::new("authorization_start.rs")
+        || rel == Path::new("pending_port.rs")
 }
 
 #[test]
@@ -332,7 +334,7 @@ fn ocl54_d6_authorization_start_does_not_touch_the_allowlist() {
             assert!(hits.is_empty(), "D6 {} lines={hits:?}", rel.display());
         }
     }
-    assert_eq!(seen, 8, "D6 target files");
+    assert_eq!(seen, 9, "D6 target files");
 }
 
 #[test]
@@ -394,6 +396,13 @@ fn d7_public_module(lines: &[(usize, String)]) -> Vec<usize> {
         .collect()
 }
 
+/// D7: 値の名前まで見る公開のモジュールのファイルか（`pending_port.rs` は `D-2026-12-30-12` の (3)(a)）。
+fn is_public_module(rel: &Path) -> bool {
+    rel == Path::new("pending_port.rs")
+        || rel == Path::new("refresh_coalesce.rs")
+        || rel.starts_with("refresh_coalesce")
+}
+
 /// D7: crate の公開の口の宣言。
 fn d7_exports(lines: &[(usize, String)]) -> Vec<&str> {
     lines
@@ -412,17 +421,34 @@ fn ocl59_d7_callback_matching_is_not_exposed() {
         if rel == Path::new("lib.rs") {
             assert_eq!(
                 d7_exports(&lines),
-                ["pub mod refresh_coalesce;"],
+                ["pub mod pending_port;", "pub mod refresh_coalesce;"],
                 "D7 exports"
             );
         }
-        if rel == Path::new("refresh_coalesce.rs") || rel.starts_with("refresh_coalesce") {
+        if is_public_module(&rel) {
             public_files += 1;
             let hits = d7_public_module(&lines);
             assert!(hits.is_empty(), "D7 {} lines={hits:?}", rel.display());
         }
     }
-    assert_eq!(public_files, 6, "D7 public module files");
+    assert_eq!(public_files, 7, "D7 public module files");
+}
+
+// 公開の口のモジュールの本番の行に値の名前の行を足すと、同じ判定で落ちる。
+#[test]
+fn ocl59_d7_a_value_name_in_the_port_module_is_detected() {
+    let all = scan_all();
+    let (rel, lines) = all
+        .iter()
+        .find(|(rel, _)| rel == Path::new("pending_port.rs"))
+        .unwrap();
+    assert!(is_public_module(rel));
+    assert!(d7_public_module(lines).is_empty());
+    for line in ["pub fn nonce(&self) {}", "pub fn code_verifier(&self) {}"] {
+        let mut broken = lines.clone();
+        broken.extend(numbered(line));
+        assert_eq!(d7_public_module(&broken).len(), 1, "{line}");
+    }
 }
 
 #[test]
@@ -443,6 +469,107 @@ fn ocl59_d7_positive_controls() {
     assert_eq!(d7_public_module(&numbered("fn f(value: &str) {}")).len(), 0);
     let exports = numbered("pub mod a;\npub use b::C;\nmod d;");
     assert_eq!(d7_exports(&exports), ["pub mod a;", "pub use b::C;"]);
+}
+
+/// D7: 公開のモジュール `pending_port.rs` の本番の行の全部（空行とコメントを除く）。
+/// 上の D7 は決めた語しか見ないので、`state` などの別の名前の取り出し口はここで落とす。
+/// 表を直すのは公開の形を変えるときで、`D-2026-12-30-10` の (3)(c) の範囲の見直しが要る。
+const PENDING_PORT_SURFACE: &str = include_str!("pending_port_surface.txt");
+
+/// 行の前後の空白を落とし、空行を除いて並べる。
+fn surface(lines: &[(usize, String)]) -> Vec<&str> {
+    lines
+        .iter()
+        .map(|(_, l)| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// 開始した値の口の型の名前。公開のモジュールの外の `impl` も公開の口を増やせる。
+const PORT_TYPES: [&str; 10] = [
+    "PendingStartKey",
+    "SealedPending",
+    "PendingPut",
+    "PendingPeek",
+    "PendingConsume",
+    "PendingStoreFailed",
+    "PendingContext",
+    "PendingSealFailed",
+    "PendingStartStore",
+    "PendingSealPort",
+];
+
+/// 口の型の `impl` の見出しの行。
+fn port_impls(lines: &[(usize, String)]) -> Vec<&str> {
+    lines
+        .iter()
+        .map(|(_, l)| l.trim())
+        .filter(|l| l.starts_with("impl") && PORT_TYPES.iter().any(|t| l.contains(t)))
+        .collect()
+}
+
+#[test]
+fn ocl59_d7_pending_port_surface_is_pinned() {
+    let all = scan_all();
+    let port: Vec<&[(usize, String)]> = all
+        .iter()
+        .filter(|(rel, _)| rel == Path::new("pending_port.rs"))
+        .map(|(_, lines)| lines.as_slice())
+        .collect();
+    assert_eq!(port.len(), 1, "D7 surface file");
+    let expected: Vec<&str> = PENDING_PORT_SURFACE.lines().collect();
+    assert_eq!(surface(port[0]), expected, "D7 surface");
+    // 公開のモジュールの外で、口の型に `impl` を足せるのは、下の 2 つと偽物でない crate 内の利用だけ。
+    let outside: Vec<(String, &str)> = all
+        .iter()
+        .filter(|(rel, _)| rel != Path::new("pending_port.rs"))
+        .flat_map(|(rel, lines)| {
+            port_impls(lines)
+                .into_iter()
+                .map(move |l| (rel.display().to_string(), l))
+        })
+        .collect();
+    assert_eq!(
+        outside,
+        [
+            (
+                "authorization_start/pending_store/sealed.rs".to_owned(),
+                "impl PendingContext {"
+            ),
+            (
+                "authorization_start/pending_store.rs".to_owned(),
+                "impl PendingStartKey {"
+            ),
+        ],
+        "D7 impls outside the public module"
+    );
+    // その 2 つの `impl` があるファイルに、素の `pub` の行は置かない。
+    for (rel, lines) in &all {
+        if rel.starts_with("authorization_start/pending_store")
+            || rel == Path::new("authorization_start/pending_store.rs")
+        {
+            let bare: Vec<usize> = lines
+                .iter()
+                .filter(|(_, l)| l.trim_start().starts_with("pub "))
+                .map(|(n, _)| *n)
+                .collect();
+            assert!(bare.is_empty(), "D7 {} lines={bare:?}", rel.display());
+        }
+    }
+}
+
+#[test]
+fn ocl59_d7_surface_positive_controls() {
+    let lines = numbered("pub fn state(&self) {}\n\n  // c\n    Extra(SecretString),");
+    assert_eq!(
+        surface(&lines),
+        ["pub fn state(&self) {}", "Extra(SecretString),"]
+    );
+    let impls = numbered("impl fmt::Display for SealedPending {\nimpl Other {");
+    assert_eq!(
+        port_impls(&impls),
+        ["impl fmt::Display for SealedPending {"]
+    );
 }
 
 /// D8（`TASK-320`。`OCL-59` の (a)）: 照合と口の呼び出しの形。
@@ -605,7 +732,7 @@ fn secr11_d10_authorization_start_writes_no_log() {
             assert!(hits.is_empty(), "D10 {} lines={hits:?}", rel.display());
         }
     }
-    assert_eq!(seen, 8, "D10 target files");
+    assert_eq!(seen, 9, "D10 target files");
 }
 
 #[test]

@@ -9,15 +9,15 @@
 //! `redirect_uri` は今の設定と比べない（設定を替えた直後の途中のログインを落とさないため。交換には
 //! 開始時の値を使う）。`redirect_uri` だけが違う設定は、関連データでも分かれない。
 
-use std::fmt;
-
 use fandhe_auth_secret::SecretString;
 
 use super::super::provider_metadata::is_https_url;
 use super::super::request_values::{CodeVerifier, Nonce, RequestState};
 use super::super::state_cookie::{BrowserBindingValue, StateCookieMaxAge};
 use super::super::{AuthorizationSettings, CallbackGuard, PendingAuthorization, is_redirect_uri};
-use super::PendingKey;
+use crate::pending_port::{
+    PendingContext, PendingSealFailed, PendingSealPort, PendingStartKey, SealedPending,
+};
 use crate::thin_verifier::ExpectedIssuer;
 
 #[cfg(test)]
@@ -30,88 +30,20 @@ const CONTEXT_PURPOSE: &str = "fandhe-auth/client/pending-authorization/v1";
 /// 版を含む欄の数。
 const FIELDS: usize = 11;
 
-/// 保存先に渡す、中身の見えない値。作るのは [`PendingSealPort::seal`] と、保存した値を読み戻す保存の実装。
-#[derive(Clone)]
-pub(crate) struct SealedPending(SecretString);
-
-impl SealedPending {
-    pub(crate) fn new(sealed: SecretString) -> Self {
-        Self(sealed)
-    }
-
-    /// 保存と復号のために読む。
-    pub(crate) fn as_secret(&self) -> &SecretString {
-        &self.0
-    }
-}
-
-impl fmt::Debug for SealedPending {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SealedPending(<redacted>)")
-    }
-}
-
-/// 暗号の関連データ。用途の語・発行者・`client_id`・保存の鍵を、長さを前置して連結した値。
-///
-/// 別の `state` の行との差し替えと、鍵と保存先を共有する別の設定の値の持ち込みは、復号の失敗になる。
-pub(crate) struct PendingContext(SecretString);
-
 impl PendingContext {
+    /// 用途の語・発行者・`client_id`・保存の鍵を、長さを前置して連結する。
     pub(in super::super) fn new(
         issuer: &ExpectedIssuer,
         client_id: &str,
-        key: &PendingKey,
+        key: &PendingStartKey,
     ) -> Self {
-        Self(encode(&[
+        Self::from_secret(encode(&[
             CONTEXT_PURPOSE,
             issuer.as_str(),
             client_id,
-            key.0.expose(),
+            key.as_secret().expose(),
         ]))
     }
-
-    /// 暗号の関連データとして読む。記録しない。
-    pub(crate) fn as_secret(&self) -> &SecretString {
-        &self.0
-    }
-}
-
-impl fmt::Debug for PendingContext {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("PendingContext(<redacted>)")
-    }
-}
-
-/// 暗号の口の失敗。理由も値も運ばない。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PendingSealFailed;
-
-/// 開始した値の暗号の口。既定の実装は置かない（`HOST-23`）。実装の義務（型では保証できない）:
-/// - 認証つきの暗号を使い、`context` を関連データにする。暗号文か `context` の変更・切り詰め・追加と、
-///   別の鍵で作った値は、必ず `open` の失敗にする（改ざんを見逃さない。`D-2026-12-30-3` の (3)(c)）。
-/// - 同じ鍵で nonce（IV）を 2 度使わない。`seal` のたびに、暗号の方式が求める形で新しく作り、複数の台でも
-///   重ねない。使い回すと、中身が読め、改ざんも見つけられなくなる。
-/// - 鍵は暗号論的な乱数から作った 128 ビット以上の値にし、この用途だけに使う。保存先と同じ DB・
-///   同じバックアップには置かない。
-/// - 暗号文から、鍵なしに平文を読めないようにする。
-/// - 鍵を替えるときは、古い鍵でも復号できる期間を、10 分と台の時計のずれの分より長く残す。残さないと、
-///   途中のログインは開始からやり直しになる。複数の台に配るときは、復号の鍵を先に配る。
-/// - 古い鍵は復号だけに使い、上の期間が過ぎたら捨てる。漏れた疑いのある鍵は、期間を待たずに外す。
-/// - 平文・関連データ・鍵を保持も記録もしない。
-///
-/// 呼び出しは同期で、鍵を手元に持つ実装を想定する。
-pub(crate) trait PendingSealPort: Send + Sync {
-    fn seal(
-        &self,
-        context: &PendingContext,
-        plaintext: &SecretString,
-    ) -> Result<SealedPending, PendingSealFailed>;
-
-    fn open(
-        &self,
-        context: &PendingContext,
-        sealed: &SealedPending,
-    ) -> Result<SecretString, PendingSealFailed>;
 }
 
 impl PendingAuthorization {

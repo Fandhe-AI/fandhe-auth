@@ -10,6 +10,10 @@ use super::super::request_values::base64url;
 use super::super::state_cookie::StateCookieName;
 use super::super::tests::FakeSha;
 use super::*;
+use crate::pending_port::{
+    PendingConsume, PendingContext, PendingPeek, PendingPut, PendingSealFailed, PendingSealPort,
+    PendingStartStore, PendingStoreFailed, SealedPending,
+};
 
 /// 待たない future だけを駆動する。
 fn ready<F: Future>(future: F) -> F::Output {
@@ -115,11 +119,11 @@ pub(in super::super) fn seal() -> &'static FakeSeal {
 }
 
 /// 鍵・期限・値。値がある行は未消費、`None` は消費済みの印。鍵は秘密値の型のまま持ち、探すときだけ取り出す。
-type Rows = Vec<(PendingKey, i64, Option<SealedPending>)>;
+type Rows = Vec<(PendingStartKey, i64, Option<SealedPending>)>;
 
-fn position(rows: &Rows, key: &PendingKey) -> Option<usize> {
+fn position(rows: &Rows, key: &PendingStartKey) -> Option<usize> {
     rows.iter()
-        .position(|(stored, ..)| stored.0.expose() == key.0.expose())
+        .position(|(stored, ..)| stored.as_secret().expose() == key.as_secret().expose())
 }
 
 #[derive(Default)]
@@ -160,50 +164,50 @@ impl MemoryPendingStore {
     }
 }
 
-impl PendingAuthorizationStore for MemoryPendingStore {
+impl PendingStartStore for MemoryPendingStore {
     fn put(
         &self,
-        key: PendingKey,
+        key: PendingStartKey,
         sealed: SealedPending,
         expires_at: i64,
-    ) -> impl Future<Output = Result<PutOutcome, PendingStoreFailed>> + Send {
+    ) -> impl Future<Output = Result<PendingPut, PendingStoreFailed>> + Send {
         std::future::ready(self.with_rows(|rows| match position(rows, &key) {
-            Some(_) => PutOutcome::AlreadyExists,
+            Some(_) => PendingPut::AlreadyExists,
             None => {
                 rows.push((key, expires_at, Some(sealed)));
-                PutOutcome::Stored
+                PendingPut::Stored
             }
         }))
     }
 
     fn peek(
         &self,
-        key: &PendingKey,
-    ) -> impl Future<Output = Result<PeekOutcome, PendingStoreFailed>> + Send {
+        key: &PendingStartKey,
+    ) -> impl Future<Output = Result<PendingPeek, PendingStoreFailed>> + Send {
         std::future::ready(
             self.with_rows(|rows| match position(rows, key).map(|i| &rows[i].2) {
-                Some(Some(sealed)) => PeekOutcome::Pending(sealed.clone()),
-                Some(None) => PeekOutcome::Consumed,
-                None => PeekOutcome::NotFound,
+                Some(Some(sealed)) => PendingPeek::Pending(sealed.clone()),
+                Some(None) => PendingPeek::Consumed,
+                None => PendingPeek::NotFound,
             }),
         )
     }
 
     fn consume_once(
         &self,
-        key: &PendingKey,
+        key: &PendingStartKey,
         now: i64,
-    ) -> impl Future<Output = Result<ConsumeOutcome, PendingStoreFailed>> + Send {
+    ) -> impl Future<Output = Result<PendingConsume, PendingStoreFailed>> + Send {
         self.consume_times.lock().unwrap().push(now);
         std::future::ready(self.with_rows(|rows| {
             let Some(i) = position(rows, key) else {
-                return ConsumeOutcome::NotFound;
+                return PendingConsume::NotFound;
             };
             let expires_at = rows[i].1;
             match rows[i].2.take() {
-                Some(_) if now >= expires_at => ConsumeOutcome::Expired,
-                Some(sealed) => ConsumeOutcome::Consumed(sealed),
-                None => ConsumeOutcome::AlreadyConsumed,
+                Some(_) if now >= expires_at => PendingConsume::Expired,
+                Some(sealed) => PendingConsume::Consumed(sealed),
+                None => PendingConsume::AlreadyConsumed,
             }
         }))
     }
@@ -226,22 +230,22 @@ fn value(label: &str) -> SealedPending {
     SealedPending::new(SecretString::new(value))
 }
 
-fn key(label: &str) -> PendingKey {
+fn key(label: &str) -> PendingStartKey {
     let value = SecretString::new(format!("{label:0>32}"));
-    PendingKey::derive(&value, &FakeSha::default())
+    PendingStartKey::derive(&value, &FakeSha::default())
 }
 
 const EXPIRES_AT: i64 = 1_600;
 
-fn put(store: &MemoryPendingStore, label: &str) -> PutOutcome {
+fn put(store: &MemoryPendingStore, label: &str) -> PendingPut {
     ready(store.put(key(label), value(label), EXPIRES_AT)).unwrap()
 }
 
-fn peek(store: &MemoryPendingStore, label: &str) -> PeekOutcome {
+fn peek(store: &MemoryPendingStore, label: &str) -> PendingPeek {
     ready(store.peek(&key(label))).unwrap()
 }
 
-fn consume(store: &MemoryPendingStore, label: &str, now: i64) -> ConsumeOutcome {
+fn consume(store: &MemoryPendingStore, label: &str, now: i64) -> PendingConsume {
     ready(store.consume_once(&key(label), now)).unwrap()
 }
 
@@ -252,13 +256,13 @@ fn holds(sealed: &SealedPending, label: &str) -> bool {
 #[test]
 fn put_never_overwrites_a_pending_or_consumed_key() {
     let store = MemoryPendingStore::default();
-    assert_eq!(put(&store, "a"), PutOutcome::Stored);
+    assert_eq!(put(&store, "a"), PendingPut::Stored);
     let again = ready(store.put(key("a"), value("z"), EXPIRES_AT + 100)).unwrap();
-    assert_eq!(again, PutOutcome::AlreadyExists);
-    assert!(matches!(peek(&store, "a"), PeekOutcome::Pending(v) if holds(&v, "a")));
+    assert_eq!(again, PendingPut::AlreadyExists);
+    assert!(matches!(peek(&store, "a"), PendingPeek::Pending(v) if holds(&v, "a")));
     let consumed = consume(&store, "a", 1_000);
-    assert!(matches!(consumed, ConsumeOutcome::Consumed(v) if holds(&v, "a")));
-    assert_eq!(put(&store, "a"), PutOutcome::AlreadyExists);
+    assert!(matches!(consumed, PendingConsume::Consumed(v) if holds(&v, "a")));
+    assert_eq!(put(&store, "a"), PendingPut::AlreadyExists);
 }
 
 #[test]
@@ -266,17 +270,17 @@ fn peek_does_not_change_the_row_and_consume_leaves_only_a_mark() {
     let store = MemoryPendingStore::default();
     put(&store, "a");
     for _ in 0..3 {
-        assert!(matches!(peek(&store, "a"), PeekOutcome::Pending(v) if holds(&v, "a")));
+        assert!(matches!(peek(&store, "a"), PendingPeek::Pending(v) if holds(&v, "a")));
     }
     let first = consume(&store, "a", 1_000);
-    assert!(matches!(first, ConsumeOutcome::Consumed(_)));
+    assert!(matches!(first, PendingConsume::Consumed(_)));
     let second = consume(&store, "a", 1_000);
-    assert!(matches!(second, ConsumeOutcome::AlreadyConsumed));
-    assert!(matches!(peek(&store, "a"), PeekOutcome::Consumed));
+    assert!(matches!(second, PendingConsume::AlreadyConsumed));
+    assert!(matches!(peek(&store, "a"), PendingPeek::Consumed));
     assert!(store.values().is_empty());
-    assert!(matches!(peek(&store, "b"), PeekOutcome::NotFound));
+    assert!(matches!(peek(&store, "b"), PendingPeek::NotFound));
     let unknown = consume(&store, "b", 1_000);
-    assert!(matches!(unknown, ConsumeOutcome::NotFound));
+    assert!(matches!(unknown, PendingConsume::NotFound));
 }
 
 // `D-2026-12-30-2` の (3)(b): 期限ちょうどから値を返さず、使用済みにする。
@@ -285,7 +289,7 @@ fn consume_from_the_expiry_returns_no_value_and_marks_the_row() {
     let store = MemoryPendingStore::default();
     put(&store, "before");
     let got = consume(&store, "before", EXPIRES_AT - 1);
-    assert!(matches!(got, ConsumeOutcome::Consumed(_)));
+    assert!(matches!(got, PendingConsume::Consumed(_)));
     for (label, now) in [
         ("at", EXPIRES_AT),
         ("after", EXPIRES_AT + 1),
@@ -293,12 +297,12 @@ fn consume_from_the_expiry_returns_no_value_and_marks_the_row() {
     ] {
         put(&store, label);
         let got = consume(&store, label, now);
-        assert!(matches!(got, ConsumeOutcome::Expired), "{label}");
+        assert!(matches!(got, PendingConsume::Expired), "{label}");
         // 前の時刻を渡しても、値は戻らない。
         let again = consume(&store, label, 1_000);
-        assert!(matches!(again, ConsumeOutcome::AlreadyConsumed), "{label}");
+        assert!(matches!(again, PendingConsume::AlreadyConsumed), "{label}");
         assert!(
-            matches!(peek(&store, label), PeekOutcome::Consumed),
+            matches!(peek(&store, label), PendingPeek::Consumed),
             "{label}"
         );
     }
@@ -313,12 +317,12 @@ fn rows_and_marks_live_until_the_expiry() {
     consume(&store, "b", 1_000);
     let purge = |now| ready(store.purge_expired(now)).unwrap();
     assert_eq!(purge(EXPIRES_AT - 1), 0);
-    assert!(matches!(peek(&store, "a"), PeekOutcome::Pending(_)));
-    assert!(matches!(peek(&store, "b"), PeekOutcome::Consumed));
-    assert_eq!(put(&store, "b"), PutOutcome::AlreadyExists);
+    assert!(matches!(peek(&store, "a"), PendingPeek::Pending(_)));
+    assert!(matches!(peek(&store, "b"), PendingPeek::Consumed));
+    assert_eq!(put(&store, "b"), PendingPut::AlreadyExists);
     assert_eq!(purge(EXPIRES_AT), 2);
-    assert!(matches!(peek(&store, "a"), PeekOutcome::NotFound));
-    assert!(matches!(peek(&store, "b"), PeekOutcome::NotFound));
+    assert!(matches!(peek(&store, "a"), PendingPeek::NotFound));
+    assert!(matches!(peek(&store, "b"), PendingPeek::NotFound));
     assert!(store.rows.lock().unwrap().is_empty());
 }
 
@@ -328,8 +332,8 @@ fn secr34_the_key_is_a_full_digest_without_the_state() {
     let sha = FakeSha::default();
     for i in 0..100 {
         let state = SecretString::new(format!("{i:0>32}"));
-        let derived = PendingKey::derive(&state, &sha);
-        let shown = derived.0.expose();
+        let derived = PendingStartKey::derive(&state, &sha);
+        let shown = derived.as_secret().expose();
         assert_eq!(shown.len(), 43, "i={i}");
         assert!(!shown.contains(state.expose()), "state in the key: i={i}");
         let name = StateCookieName::derive(&state, &sha);
@@ -362,16 +366,16 @@ fn debug_output_of_the_store_types_shows_no_values() {
     let shown = [
         format!("{:?}", key("a")),
         format!("{:?}", value("a")),
-        format!("{:?}", PeekOutcome::Pending(value("a"))),
-        format!("{:?}", ConsumeOutcome::Consumed(value("a"))),
+        format!("{:?}", PendingPeek::Pending(value("a"))),
+        format!("{:?}", PendingConsume::Consumed(value("a"))),
     ];
     assert_eq!(
         shown,
         [
-            "PendingKey(<redacted>)",
+            "PendingStartKey(<redacted>)",
             "SealedPending(<redacted>)",
-            "PeekOutcome(<redacted>)",
-            "ConsumeOutcome(<redacted>)",
+            "PendingPeek(<redacted>)",
+            "PendingConsume(<redacted>)",
         ]
     );
 }
