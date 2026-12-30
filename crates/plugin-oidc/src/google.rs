@@ -6,19 +6,20 @@
 //! - 実物の Google との確認は `PLG-45`（`TASK-747`）。定数を置いたことは `PLG-27` の充足を意味しない（`ACPT-7`）。
 //!
 //! ```
-//! use fandhe_auth_core::external_assertion::AssertionIssuer;
-//! use fandhe_auth_core::external_login::ConnectionId;
+//! use fandhe_auth_core::external_login::{ConnectionId, ValidConnection};
 //! use fandhe_auth_core::outbound_http::OutboundAllowlist;
 //! use fandhe_auth_plugin_oidc::google;
 //! use fandhe_auth_plugin_oidc::id_token::{ConnectionAlg, ConnectionClientId, ConnectionIssuer};
 //!
 //! let id = ConnectionId::new("google").unwrap();
-//! let issuer = AssertionIssuer::new(google::ISSUER).unwrap();
-//! let _issuer = ConnectionIssuer::new(id.clone(), issuer);
-//! let _client_id = ConnectionClientId::new(id.clone(), "client-id-from-the-host").unwrap();
-//! let _alg = ConnectionAlg::new(google::SIGNING_ALG).unwrap();
 //! let _scope = google::REQUIRED_SCOPE;
 //! let _allowlist = OutboundAllowlist::new(id, google::OUTBOUND_DESTINATIONS).unwrap();
+//! // 上の定数と組込み先の値で接続を登録し、検査済みの接続から作る。
+//! fn _from_registered(connection: &ValidConnection) {
+//!     let _issuer = ConnectionIssuer::from_valid(connection);
+//!     let _client_id = ConnectionClientId::from_valid(connection);
+//!     let _alg = ConnectionAlg::from_valid(connection);
+//! }
 //! ```
 
 /// issuer。discovery・ID トークンの `iss` とは完全一致で比べ、スキーム無しの別表記は受けない（`PLG-9`）。

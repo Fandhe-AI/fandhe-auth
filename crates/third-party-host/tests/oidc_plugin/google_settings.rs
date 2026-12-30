@@ -7,7 +7,6 @@ use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 use std::sync::Mutex;
 
-use fandhe_auth_core::external_assertion::AssertionIssuer;
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 use fandhe_auth_core::outbound_http::{
     ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundMethod,
@@ -17,12 +16,12 @@ use fandhe_auth_plugin_oidc::discovery::{
     DiscoveryLimits, DiscoveryVerified, verify_connection_discovery,
 };
 use fandhe_auth_plugin_oidc::google;
-use fandhe_auth_plugin_oidc::id_token::{ConnectionAlg, ConnectionIssuer};
 use fandhe_auth_plugin_oidc::jwks::{
-    ConnectionKeySource, JwksFetchLimits, JwksUri, JwksUriLimits, OutboundJwksFetch,
-    fetch_connection_jwks,
+    ConnectionKeySource, JwksFetchLimits, OutboundJwksFetch, fetch_connection_jwks,
 };
 use fandhe_auth_secret::SecretString;
+
+use crate::support::{Settings, alg_of, issuer_of, key_source_of};
 
 // 公開 discovery（2026-12-24 取得）の一部の写し。
 const DOCUMENT: &str = r#"{
@@ -94,14 +93,24 @@ fn allowlist() -> OutboundAllowlist {
     OutboundAllowlist::new(id(), google::OUTBOUND_DESTINATIONS).unwrap()
 }
 
+fn settings() -> Settings {
+    Settings {
+        issuer: google::ISSUER.to_owned(),
+        jwks_uri: google::JWKS_URI.to_owned(),
+        token_endpoint: google::TOKEN_ENDPOINT.to_owned(),
+        authorization_endpoint: google::AUTHORIZATION_ENDPOINT.to_owned(),
+        alg: google::SIGNING_ALG,
+        ..Settings::idp()
+    }
+}
+
 fn key_source() -> ConnectionKeySource {
-    let uri = JwksUri::new(google::JWKS_URI, &JwksUriLimits::new(2048)).unwrap();
-    ConnectionKeySource::new(id(), uri)
+    key_source_of("google", &settings())
 }
 
 fn verify(fake: &Fake) -> Result<DiscoveryVerified, PluginError> {
     let list = allowlist();
-    let issuer = ConnectionIssuer::new(id(), AssertionIssuer::new(google::ISSUER).unwrap());
+    let issuer = issuer_of("google", &settings());
     block_on(verify_connection_discovery(
         &issuer,
         &key_source(),
@@ -181,7 +190,7 @@ fn plg_27_alg_and_scope_are_fixed() {
         google::SIGNING_ALG
     );
     assert!(DOCUMENT.contains(&advertised));
-    assert!(ConnectionAlg::new(google::SIGNING_ALG).is_some());
+    assert_eq!(alg_of("google", &settings()).as_str(), google::SIGNING_ALG);
     assert_eq!(google::REQUIRED_SCOPE, "openid");
 }
 
