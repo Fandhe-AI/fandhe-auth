@@ -650,7 +650,7 @@ fn a_third_party_store_passes_the_late_commit_cases() {
     let report = late_report("third-party", Flaw::None);
     report.assert_clean();
     assert_eq!((report.executed(), report.unconfirmed()), (5, 0));
-    let line = "late write observed (information only, not a verdict): 1 of 1";
+    let line = "late write observed in late store alone (information only, not a verdict): 1 of 1";
     assert!(report.to_string().contains(line), "{report}");
 }
 

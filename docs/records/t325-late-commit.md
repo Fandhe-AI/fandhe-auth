@@ -15,17 +15,17 @@
 
 ## ケース（5 件）
 
-どのケースも、印を置いてから保存を失敗させ、印が残ることを見て、間の操作を流した後に止めた書き込みを通す。通す前後で別の key の記録が世代まで変わらないことも見る。
+どのケースも、別の key にも印を置いてから保存を失敗させ、印が残ることを見て、間の操作を流した後に止めた書き込みを通す。失敗の直後と通した後に、別の key の記録（世代まで）と印が変わらないことと、記録の無い key に記録ができないことを見る。`after retry`・`after newer store`・`after login` は、最後に失敗の前の世代の開始が `Superseded` で、同じ引数の保存が成立せず記録が変わらないことを見る。`alone` で書けたときも、同じ引数の呼び直しが成立しないことを見る（呼び直しの `Err` は許す）。
 
 | ケース | 間の操作 | 合格の条件 | そのケースだけで落ちる模擬 |
 |---|---|---|---|
-| `late store alone` | なし | 失敗の前の組なら印が残る。保存しようとした組なら世代が進み（数は見ない）、その組の refresh で印を置ける | HalfWritten、CommitOnlyUnmarks、CommitOnlyAdvances、CommitKeepsGeneration、CommitKeepsMark |
+| `late store alone` | なし | 失敗の前の組なら印が残る。保存しようとした組なら世代が進み（数は見ない）、その組の refresh で印を置ける | HalfWritten、CommitOnlyUnmarks、CommitOnlyAdvances、CommitKeepsGeneration、CommitKeepsMark、WrittenRetryAccepted |
 | `late store after retry` | 同じ組の呼び直し（成立）と次の印 | 値と印が変わらない | WritesSameValueAgain |
 | `late store after newer store` | 別の口の後の保存と次の印 | 同上 | OverwritesLaterStore |
 | `late store after revoke` | 失効 | 有効に戻らず、値は失効の直後のままか「なし」。失敗の時点の世代と今の世代で、開始は `Missing`、保存は成立しない | RevivesRevoked、WritesIntoRevoked、RevokedBeginWorksAgain、RevokedStoreWorksAgain |
 | `late store after login` | 再ログインと次の印 | 値と印が変わらない | OverwritesLogin |
 
-世代を確かめない形（Unchecked）は後ろの 4 件で、条件に合わない書き込みが印だけを解く形（RefusedClearsMark）は呼び直し・後の保存・再ログインの 3 件で落ちる。失敗の時点で印が消える形（FailureClearsMark）と、別の key に触る形（TouchesOtherKey）は 5 件とも落ちる。壊した形はどれも 29 件を通る。通る対照は、世代を確かめて遅れて確定する、後から何も書かない、同じ値は書かないの 3 形と、下の「見ない」の 2 形。模擬〔モック〕は `contract/session_token_store/mocks/late.rs`。
+世代を確かめない形（Unchecked）は後ろの 4 件で、条件に合わない書き込みが印だけを解く形（RefusedClearsMark）は呼び直し・後の保存・再ログインの 3 件で落ちる。拒んだ後に古い世代の開始か保存が通る形（StaleBeginWorksAgain、StaleStoreWorksAgain、StaleStoreWritesButRefuses）は呼び直し・後の保存・再ログインの 3 件で落ちる。失敗の時点で印が消える形（FailureClearsMark）と、別の key か記録の無い key に触る形（TouchesOtherKey、FailureClearsOtherMark、CommitClearsOtherMark、CommitCreatesAbsent）は 5 件とも落ちる。29 件は失敗を仕掛けず壊した所が動かないので、29 件を通ることは代表の 1 形（Unchecked）だけを流して確かめる。通る対照は、世代を確かめて遅れて確定する、後から何も書かない、同じ値は書かないの 3 形と、下の「見ない」の 2 形。模擬〔モック〕は `contract/session_token_store/mocks/late.rs`。
 
 ## 合格にしない組（「確かめられない」）
 
@@ -38,7 +38,7 @@
 
 ## 環境の口を疑う手掛かり
 
-- 報告の `late write observed (information only, not a verdict): N of 1` は、`late store alone` で止めた書き込みが値を変えた数である。合否に使わない。`0 of 1` なら、後から何も書かない保存先か、送っていない環境かを疑う。
+- 報告の `late write observed in late store alone (information only, not a verdict): N of 1` は、`late store alone` で止めた書き込みが値を変えた数である。合否に使わない。`0 of 1` なら、後から何も書かない保存先か、送っていない環境かを疑う。`1 of 1` でも、ほかの 4 件で送ったことは示さない。
 - 世代の条件を外した試験用の口（本番の型ではない）で 1 度流し、後ろの件（`after retry`・`after newer store`・`after login`。有効の条件も外せば `after revoke`）が落ちることを確かめる。落ちなければ、止めた書き込みは保存先に届いていない。
 
 ## 見ないと決めた形
@@ -49,6 +49,8 @@
 - 呼び出しの途中で契約に反する状態を作り、後の確かめより前に元へ戻す形
 
 ## 代償と残り
+
+- 遅れた書き込みが別の者の排他を解く形は見ない。
 
 - 任意の入口なので、流さない組込み先の不足は見つからない。コードで確かめる項目は `t325-store-usage.md` の 11 章。
 - ログアウトの遅れた確定は実装していない（利用者に伺う）。開始と解放の遅れた確定も見ない。どれも #8262 で追う。

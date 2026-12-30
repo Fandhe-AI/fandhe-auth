@@ -273,7 +273,7 @@ impl fmt::Display for SessionTokenStoreReport {
         if total > 0 {
             write!(
                 f,
-                "  late write observed (information only, not a verdict): "
+                "  late write observed in late store alone (information only, not a verdict): "
             )?;
             writeln!(f, "{changed} of {total}")?;
         }
@@ -584,8 +584,9 @@ pub fn session_late_commit_store_report<E: SessionLateCommitEnvironment>(
 /// 合格しても、次は確かめていない。失敗した保存が世代だけを余分に進める形、呼び出しの途中で契約に
 /// 反する状態を作り後の確かめより前に戻す形（どちらも見ないと決めた）。ログアウトの遅れた確定、
 /// 環境の口が実際には送らずに [`LateCommit::Sent`](crate::contract::session_token_store::LateCommit)
-/// を返す形。最後の形は、報告の `late write observed` が `0 of 1` かで疑う（後から何も書かない
-/// 保存先も 0 になる）。開始と解放の遅れた確定も見ない（#8262）。合格は確定の根拠にしない（ACPT-7）。
+/// を返す形。最後の形は、報告の `late write observed in late store alone` が `0 of 1` かで疑う（後から
+/// 何も書かない保存先も 0 になる。`1 of 1` でも、ほかの 4 件で送ったことは示さない）。別の者の排他を
+/// 解く形も見ない。開始と解放の遅れた確定も見ない（#8262）。合格は確定の根拠にしない（ACPT-7）。
 ///
 /// # Panics
 ///

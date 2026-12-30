@@ -8,7 +8,7 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::{
 use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 
 use super::record::{MemGuard, MemLock, MockError, Peek, RefreshId};
-use super::{ABSENT_KEY, ContractMockEnv, Probe, SECOND_KEY, in_parallel, main_report};
+use super::{ABSENT_KEY, ContractMockEnv, Probe, SECOND_KEY, main_report};
 use crate::contract::session_token_store::{
     EnvironmentFailed, LateCommit, LateOperation, SessionLateCommitEnvironment, UnconfirmedReason,
     Verdict,
@@ -59,6 +59,20 @@ enum Design {
     RevokedBeginWorksAgain,
     /// 同じく、保存だけが通るようになる。
     RevokedStoreWorksAgain,
+    /// 拒んだ遅れた書き込みの後に、古い世代の開始が通る。
+    StaleBeginWorksAgain,
+    /// 同じく、古い世代の保存が成立を返す。
+    StaleStoreWorksAgain,
+    /// 同じく、古い世代の保存が、不成立を返しながら書く。
+    StaleStoreWritesButRefuses,
+    /// 遅れた書き込みが書けた後、同じ呼び直しがもう一度成立を返す。
+    WrittenRetryAccepted,
+    /// 失敗を返した時点で、別の key の印が消える。
+    FailureClearsOtherMark,
+    /// 遅れた書き込みが、別の key の印を解く。
+    CommitClearsOtherMark,
+    /// 遅れた書き込みが、記録の無い key に記録を作る。
+    CommitCreatesAbsent,
     // ここから「確かめられない」になる形。
     /// 環境の口が何も仕掛けない。
     NeverArmed,
@@ -133,6 +147,11 @@ impl LateMock {
         self.record.poke(key, peek);
     }
 
+    fn clear_mark(&self, key: u32) {
+        let now = self.record.peek(key);
+        self.record.poke(key, Peek { mark: None, ..now });
+    }
+
     fn apply(&self, held: Held) {
         let Held {
             key,
@@ -170,6 +189,25 @@ impl LateMock {
             }
             Design::RevokedBeginWorksAgain | Design::RevokedStoreWorksAgain if !now.present => {
                 self.fault().reopened = Some(observed);
+            }
+            Design::StaleBeginWorksAgain
+            | Design::StaleStoreWorksAgain
+            | Design::StaleStoreWritesButRefuses
+                if now.present && !matched =>
+            {
+                self.fault().reopened = Some(observed);
+            }
+            Design::WrittenRetryAccepted if matched => {
+                self.record.store_if(key, observed, refresh);
+                self.fault().reopened = Some(observed);
+            }
+            Design::CommitClearsOtherMark => {
+                self.record.store_if(key, observed, refresh);
+                self.clear_mark(SECOND_KEY);
+            }
+            Design::CommitCreatesAbsent => {
+                self.record.store_if(key, observed, refresh);
+                self.record.store(ABSENT_KEY, refresh);
             }
             Design::SameValueIgnored => {
                 if !same {
@@ -211,8 +249,11 @@ impl SessionLock<u32> for LateMock {
 
 impl SessionTokenStore<u32> for LateMock {
     async fn begin_refresh(&self, key: &u32, observed: u64) -> Result<StoredRefresh, MockError> {
-        if self.design == Design::RevokedBeginWorksAgain && self.fault().reopened == Some(observed)
-        {
+        let begins_again = matches!(
+            self.design,
+            Design::RevokedBeginWorksAgain | Design::StaleBeginWorksAgain
+        );
+        if begins_again && *key != SECOND_KEY && self.fault().reopened == Some(observed) {
             return Ok(StoredRefresh::Current {
                 refresh: self.record.peek(*key).refresh.to_secret(),
                 mark: SendMark::new(1),
@@ -256,13 +297,31 @@ impl SessionTokenStore<u32> for LateMock {
                 let now = self.record.peek(*key);
                 self.record.poke(*key, Peek { mark: None, ..now });
             }
+            if self.design == Design::FailureClearsOtherMark {
+                self.clear_mark(SECOND_KEY);
+            }
             if self.design == Design::FailureBumpsGeneration {
                 self.bump_generation(*key);
             }
             return Err(MockError);
         }
-        if self.design == Design::RevokedStoreWorksAgain && self.fault().reopened.is_some() {
+        if self.design == Design::RevokedStoreWorksAgain
+            && *key != SECOND_KEY
+            && self.fault().reopened.is_some()
+        {
             return Ok(StoreRenewed::Stored);
+        }
+        if *key != SECOND_KEY && self.fault().reopened == Some(observed) {
+            match self.design {
+                Design::StaleStoreWorksAgain | Design::WrittenRetryAccepted => {
+                    return Ok(StoreRenewed::Stored);
+                }
+                Design::StaleStoreWritesButRefuses => {
+                    self.record.store(*key, refresh);
+                    return Ok(StoreRenewed::Superseded);
+                }
+                _ => {}
+            }
         }
         if !self.record.store_if(*key, observed, refresh) {
             return Ok(StoreRenewed::Superseded);
@@ -368,16 +427,26 @@ const MARK_LOST: &str = "a late commit that wrote nothing cleared the send mark"
 const SAME_GENERATION: &str = "a late commit wrote the new pair without advancing the generation";
 const MARK_KEPT: &str = "a late commit wrote the new pair and left no usable record to send from";
 const FAILED_CLEARED_MARK: &str = "a failed store cleared the send mark";
-const OTHER_KEY: &str = "a late commit changed another key";
+const OTHER_KEY: &str = "a failed store or a late commit changed another key";
+const REPLAYED: &str = "the same save was not refused after the late commit wrote";
 const RETRIED: &str = "a late commit changed the record or the mark after the retried save";
 const OVERWROTE: &str = "a late commit changed the record or the mark after a later save";
 const REVIVED: &str = "a late commit changed a revoked record";
 const LOGIN: &str = "a late commit changed the record or the mark after a new login";
 
+/// 5 件とも別の key で落ちる。
+const OTHER_EVERY: [(usize, &str); 5] = [
+    (0, OTHER_KEY),
+    (1, OTHER_KEY),
+    (2, OTHER_KEY),
+    (3, OTHER_KEY),
+    (4, OTHER_KEY),
+];
+
 /// 壊した形と、落ちるケース（[`NAMES`] の番号）とその理由。
 type Broken = (Design, &'static [(usize, &'static str)]);
 
-const BROKEN: [Broken; 16] = [
+const BROKEN: [Broken; 23] = [
     (
         Design::Unchecked,
         &[(1, RETRIED), (2, OVERWROTE), (3, REVIVED), (4, LOGIN)],
@@ -409,15 +478,22 @@ const BROKEN: [Broken; 16] = [
         ],
     ),
     (
-        Design::TouchesOtherKey,
-        &[
-            (0, OTHER_KEY),
-            (1, OTHER_KEY),
-            (2, OTHER_KEY),
-            (3, OTHER_KEY),
-            (4, OTHER_KEY),
-        ],
+        Design::StaleBeginWorksAgain,
+        &[(1, RETRIED), (2, OVERWROTE), (4, LOGIN)],
     ),
+    (
+        Design::StaleStoreWorksAgain,
+        &[(1, RETRIED), (2, OVERWROTE), (4, LOGIN)],
+    ),
+    (
+        Design::StaleStoreWritesButRefuses,
+        &[(1, RETRIED), (2, OVERWROTE), (4, LOGIN)],
+    ),
+    (Design::WrittenRetryAccepted, &[(0, REPLAYED)]),
+    (Design::FailureClearsOtherMark, &OTHER_EVERY),
+    (Design::CommitClearsOtherMark, &OTHER_EVERY),
+    (Design::CommitCreatesAbsent, &OTHER_EVERY),
+    (Design::TouchesOtherKey, &OTHER_EVERY),
 ];
 
 const UNCONFIRMABLE: [(Design, UnconfirmedReason); 4] = [
@@ -461,12 +537,11 @@ fn an_environment_that_did_not_delay_the_save_is_never_passed() {
     }
 }
 
-/// 壊した形は、29 件を通る（任意の入口を足した理由）。
+/// 壊した形は、29 件を通る（任意の入口を足した理由）。29 件は失敗を仕掛けず、壊した所はどれも
+/// 動かないので、代表の 1 形だけを流す。
 #[test]
 fn control_broken_late_commits_pass_the_store_cases() {
-    in_parallel(&BROKEN, |&(design, _)| {
-        main_report(&environment(design), &[]).assert_clean();
-    });
+    main_report(&environment(Design::Unchecked), &[]).assert_clean();
 }
 
 /// 合否では見つからない形と、情報の行の数。仕掛けた後だけ嘘をつく環境は、後から何も書かない
@@ -480,7 +555,9 @@ fn the_late_write_line_reports_whether_the_held_write_changed_the_record() {
     ] {
         let report = report(design);
         report.assert_clean();
-        let line = format!("late write observed (information only, not a verdict): {changed} of 1");
+        let line = format!(
+            "late write observed in late store alone (information only, not a verdict): {changed} of 1"
+        );
         assert!(report.to_string().contains(&line), "{design:?}: {report}");
     }
 }
