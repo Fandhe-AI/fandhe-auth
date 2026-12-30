@@ -1,4 +1,4 @@
-//! 認可コードの交換の試験（`PLG-6`・`PLG-22`・`PLG-38`・`SECR-11`・`SECR-23`・`HOST-8`。TASK-739）。公開 API だけを使う。
+//! 認可コードの交換の試験（`PLG-6`・`PLG-22`・`PLG-38`・`SECR-11`・`SECR-23`・`HOST-8`。TASK-739）。接続の値は登録簿の検査を通して作る。
 //!
 //! 応答は〔モック〕で、実際の通信はしない。秘密の値は実行時に組み立てる。
 
@@ -14,12 +14,12 @@ use fandhe_auth_core::outbound_http::{
 };
 use fandhe_auth_core::secret_provider::ConnectionSecrets;
 use fandhe_auth_plugin_oidc::google;
-use fandhe_auth_plugin_oidc::id_token::ConnectionClientId;
 use fandhe_auth_plugin_oidc::token_exchange::{
-    ClientSecretMethod, ConnectionTokenClient, ExchangedIdToken, RedirectUri, TokenEndpoint,
-    TokenExchangeLimits, exchange_code,
+    ClientSecretMethod, ConnectionTokenClient, ExchangedIdToken, TokenExchangeLimits, exchange_code,
 };
 use fandhe_auth_secret::SecretString;
+
+use crate::support::{Settings, token_client_of};
 
 const ENDPOINT: &str = "https://idp.example/token";
 const OTHER: &str = "https://other.example/token";
@@ -143,12 +143,14 @@ fn conn(id: &str) -> ConnectionId {
 }
 
 fn client(method: ClientSecretMethod) -> ConnectionTokenClient {
-    ConnectionTokenClient::new(
-        ConnectionClientId::new(conn("a"), client_id()).unwrap(),
-        TokenEndpoint::new(ENDPOINT).unwrap(),
-        RedirectUri::new(REDIRECT).unwrap(),
+    let settings = Settings {
+        client_id: client_id(),
+        token_endpoint: ENDPOINT.to_owned(),
+        redirect_uri: REDIRECT.to_owned(),
         method,
-    )
+        ..Settings::idp()
+    };
+    token_client_of("a", &settings)
 }
 
 /// 1 回の交換の入力。既定は全て接続 `a` の正しい値。
@@ -354,21 +356,12 @@ fn plg_27_the_google_token_endpoint_needs_an_explicit_entry() {
     let got = block_on(scoped.send(request));
     assert_eq!(got.unwrap_err(), OutboundError::Denied);
     assert_eq!(fake.count(), 0);
-    assert!(TokenEndpoint::new(google::TOKEN_ENDPOINT).is_some());
-}
-
-#[test]
-fn plg_6_urls_that_are_not_plain_https_are_rejected() {
-    for url in [
-        "http://idp.example/token",
-        "https://u@idp.example/token",
-        "https://idp.example/token?a=1",
-        "https://idp.example/token#a",
-        "",
-    ] {
-        assert!(TokenEndpoint::new(url).is_none(), "{url}");
-        assert!(RedirectUri::new(url).is_none(), "{url}");
-    }
+    // 明示して登録すれば、Google の宛先でも値を作れる。
+    let settings = Settings {
+        token_endpoint: google::TOKEN_ENDPOINT.to_owned(),
+        ..Settings::idp()
+    };
+    let _client = token_client_of("a", &settings);
 }
 
 fn rejected(fake: &Fake) -> PluginError {
@@ -485,10 +478,8 @@ fn secr_23_no_value_appears_in_debug_or_errors() {
         let client = client(method);
         let sent = ok.sent.lock().unwrap();
         let mut shown = format!(
-            "{exchanged:?} {exchanged:#?} {error} {error:?} {client:?} {client:#?} {} {:?} {:?}",
+            "{exchanged:?} {exchanged:#?} {error} {error:?} {client:?} {client:#?} {}",
             sent[0].debug,
-            TokenEndpoint::new(ENDPOINT),
-            RedirectUri::new(REDIRECT),
         );
         shown.push_str(&format!("{:?}", TokenExchangeLimits::new(1)));
         let mut values = vec![

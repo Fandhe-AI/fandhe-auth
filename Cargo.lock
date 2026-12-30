@@ -484,6 +484,7 @@ dependencies = [
  "fandhe-auth-client",
  "fandhe-auth-core",
  "fandhe-auth-db-tests",
+ "fandhe-auth-plugin-oidc",
  "fandhe-auth-secret",
  "ring",
 ]

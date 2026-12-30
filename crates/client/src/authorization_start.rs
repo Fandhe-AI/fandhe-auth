@@ -26,7 +26,9 @@ use crate::thin_verifier::id_token::VerificationClock;
 use crate::thin_verifier::{ExpectedIssuer, IatFutureTolerance};
 use provider_metadata::{ProviderMetadataSource, VerifiedMetadata, is_https_url};
 use request_values::{CodeVerifier, Nonce, RandomSource, RequestState, Sha256Port, code_challenge};
-use state_cookie::{BrowserBindingValue, StateCookieMaxAge, StateSetCookieValue};
+use state_cookie::{
+    BrowserBindingValue, StateCookieMaxAge, StateSetCookieValue, state_cookies_to_clear,
+};
 
 /// 設定の不正。値は運ばない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,10 +197,12 @@ pub(crate) struct StartedAuthorization {
 
 /// 開始した値を保存できた認可要求。照合に使う値は持たない。
 #[derive(Debug)]
+#[must_use]
 pub(crate) struct BegunAuthorization {
     pub(crate) redirect: AuthorizationRedirect,
-    /// 利用側は `redirect` と同じ応答の `Set-Cookie` に付ける。
-    pub(crate) state_cookie: StateSetCookieValue,
+    /// 利用側は `redirect` と同じ応答の `Set-Cookie` に、順のまま全部付ける。
+    /// 古い `state` の Cookie の消去（無いこともある）が先で、今回の発行が最後。
+    pub(crate) set_cookies: Vec<StateSetCookieValue>,
 }
 
 /// 検査を通ったメタデータを持つ開始の口。[`Self::from_metadata_source`] だけで作る。
@@ -224,12 +228,37 @@ impl AuthorizationStarter {
 
     /// 認可要求を 1 つ作り、照合に使う値を `store` に保存する。
     /// 保存できたときだけ URL と Cookie を返す。
+    ///
+    /// `cookie_headers` は、この要求の `Cookie` ヘッダの値の全部（複数あれば 1 本ずつ。`,` でつながない）。
+    /// `state` の Cookie が 7 個以上あれば、その消去を返す（`CSRF-49`）。渡さなければ上限は効かない。
+    /// 1 回で消すのは多くて 20 個（`D-2026-12-30-5` の (3)(a)）。消去の 1 行は 98 バイトで、20 個で約 2 KB。
+    /// 20 個を超えるのは、同時の開始か、Cookie の送られない開始があるとき。21 個以上は数回の開始に分けて消し、
+    /// 1 つずつ開始すれば、180 個からでも 10 回で 1 個まで減る。ただし前段がその大きさの要求ヘッダを通す場合に限る
+    /// （下の限界）。
+    ///
+    /// 呼び出し側の義務と限界:
+    /// - 返る `set_cookies` は全部、別々の `Set-Cookie` として足す。上書き（`HeaderMap::insert` など）や
+    ///   一部だけの付与では、発行だけが残っても動くので、上限が効かないことに気付けない。
+    /// - 開始の入口は、`SameSite=Lax` のとき、GET か CSRF の検査を通した POST にする。別サイトからの POST では
+    ///   Cookie が送られないのに応答の Cookie は保存されうるので、数が足りず上限が効かない。`Strict` に切り替える
+    ///   （#1984）と、別サイトからの GET の開始でも Cookie が送られず、数が 0 に見えて上限が効かない。
+    /// - 7 個は、同じホスト（ポートは区別しない）でこの部品を使うアプリの合計（`D-2026-12-30-5` の (3)(b)）。
+    ///   片方のアプリの開始が、もう片方の途中のログインを消すことがある。
+    /// - 2 つのタブの同時開始は、残っている `state` の Cookie が 5 個以下なら両方成立する（同 (3)(c)）。
+    ///   6 個以上では、後の開始が先のタブの Cookie も消すことがあり、そのタブは開始からやり直しになる。
+    /// - 同時の開始は互いを数えないので、一時的に 7 個を超える。次の開始で消える（20 個を超える数があるときは
+    ///   数回かかる）。
+    /// - 保存の行は消さず、この crate では数も制限しない。期限で消し、開始の回数は前段で制限する。
+    /// - たまった Cookie で要求ヘッダが前段の上限を超えると、消去まで届かず、Cookie の有効時間（最大 10 分）が
+    ///   切れるまで開始できない。`Cookie` は 1 個およそ 67 バイトで、1 行 8 KB の上限なら約 120 個（計算の値で、
+    ///   ほかの Cookie があれば減る。前段では確かめていない）。防ぐのは、開始の入口の条件と前段の回数の制限。
     pub(crate) async fn begin<S: PendingAuthorizationStore>(
         &self,
         store: &S,
         random: &dyn RandomSource,
         sha256: &(dyn Sha256Port + Sync),
         clock: &(dyn VerificationClock + Sync),
+        cookie_headers: &[&[u8]],
     ) -> Result<BegunAuthorization, StartRejected> {
         let StartedAuthorization {
             redirect,
@@ -237,10 +266,18 @@ impl AuthorizationStarter {
             state_cookie,
         } = self.start(random, sha256, clock)?;
         let key = pending.state.store_key(sha256);
+        // 発行する名前は消さない。応答のヘッダの順で、新しい Cookie が消えないようにする。
+        let issued = pending.state.cookie_name(sha256);
+        let mut set_cookies: Vec<StateSetCookieValue> = state_cookies_to_clear(cookie_headers)
+            .iter()
+            .filter(|name| name.as_str() != issued.as_str())
+            .map(StateSetCookieValue::clear)
+            .collect();
+        set_cookies.push(state_cookie);
         match store.put(key, pending).await {
             Ok(PutOutcome::Stored) => Ok(BegunAuthorization {
                 redirect,
-                state_cookie,
+                set_cookies,
             }),
             Ok(PutOutcome::AlreadyExists) | Err(_) => Err(StartRejected::StateStoreUnavailable),
         }

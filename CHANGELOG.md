@@ -9,11 +9,20 @@
 
 ### Removed
 
+- **破壊的変更**: `fandhe-auth-plugin-oidc` の接続ごとの値（`ConnectionAlg`・`ConnectionIssuer`・`ConnectionClientId`・`ConnectionKeySource`・`ConnectionTokenClient`）は、登録の検査を通った接続（`ValidConnection`）からだけ作る。各型の `new` と `JwksUri` の `new` は公開から外し、型 `TokenEndpoint`・`RedirectUri`・`JwksUriLimits` は公開の名前から外した（`PLG-42`・#8202）。URL と ID の長さの上限は登録の検査が持つ値になる。署名方式は接続に登録した 1 つになる。
+  移行: 接続を `ConnectionRegistry` の `load` か `load_next` で登録し、`connection` で引いた値を各型の `from_valid` に渡す。`JwksUriLimits` で渡していた長さの上限は無くなり、置き換えは無い。
+- **破壊的変更**: `fandhe-auth-plugin-oidc` の `ConnectionAlg` は接続 ID も持つようになり、`SignatureInput` の `new` から接続 ID の引数を外した（`alg` が持つ接続 ID を使う）。同じ名前の方式でも、接続が違えば等しくない（`PLG-8`・`PLG-21`・#8202）。
+  移行: `SignatureInput` の `new` には、その接続の `ConnectionAlg` とトークンだけを渡す。接続ごとに `ConnectionAlg` を作り、使い回さない。
+- **破壊的変更**: `fandhe-auth-plugin-oidc` の `JwksDocument` の `new` は、取得の設定 `JwksFetchLimits` も引数に取り、本文が上限（バイト）を超えれば `None` を返す（戻り値が `Option` になる。`PLG-42`・#8202）。
+  移行: `JwksFetch` を実装する側は、Plugin の設定の `JwksFetchLimits` を渡し、`None` を `PluginError` の `InvalidResponse` にする。
+- **破壊的変更**: `fandhe-auth-plugin-oidc` は、公開鍵の一覧が 100 件を超えれば一覧ごと `InvalidResponse` で拒否する（使えない鍵も数える。`D-2026-12-29-1` の (3)(x)・#8202）。
+  移行: 置き換えは無い。100 件を超える鍵を公開する提供元は使えない。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerReapplyBatch::new` を削除した。再適用の並びは台帳を読む `LedgerReapplyBatch::from_ledger`（1 回の読み）か `rest_from_ledger`（`after` より後の残り全部）からだけ作れる。抜いた並びを直接は作れない。`TombstoneLedger` を自作するか本物を包んで落とす形は型では防げない。正しく読んだ欠番は今までどおり入る（`TASK-618`・`AUDB-68`・`AUDB-70`・`ORST-5`・`D-2026-10-30-3`。#8190。名前は仮称で人の確認待ち）。台帳の実装が記録を落とす場合は分からない。`from_ledger` は `limit` で切れると後ろの記録が残り、その並びを適用しても台帳の最後まで済んだことにはならない。別の台帳を渡さないのは呼び出し元の義務で、照らす仕組みは今は無い（#8234）。`rest_from_ledger` は初めに読んだ最後の番号で終える（下の `Changed`）。
   移行: `new` の呼び出しを、DB と組の台帳と適用済みの番号（かそれより前）を渡す `from_ledger` に替える。番号が止まったときに残り全部を渡す所は `rest_from_ledger` にする（読み始めた後の追記は入らない）。戻り値は `Option` から `Result<_, LedgerEvidenceError>` になる。`Err` のときは再適用せず、発行も再開しない。
 
 ### Added
 
+- `fandhe-auth-core` の `ValidConnection` に `oidc_config` を足した。検査を通った OIDC の固有の設定を読む（`PLG-42`・#8202）。
 - **破壊的変更**: `fandhe-auth-db-tests` に、失敗を返した保存（`SessionTokenStore::store_renewed`）が後から遅れて確定する場面の 5 件を流す任意の入口 `suite` の `session_late_commit_store`・`session_late_commit_store_report` と、`contract` の下の `session_token_store` の環境の trait `SessionLateCommitEnvironment`、列挙 `LateOperation`・`LateCommit`、「確かめられない」の理由 `UnconfirmedReason::FailureNotInduced`・`LateCommitNotHeld` を足した（`TASK-325`・`OCL-56`・`AUDB-20`・`LIB-12`・#8240。名前は仮称で人の確認待ち）。保存の失敗と遅れを起こせる組込み先だけが使う。流さない組込み先の欠けは見つからないので、`docs/records/t325-store-usage.md` の 11 章の項目をコードで確かめる。29 件の報告の「never paused」の行から、ログアウト向けの注を外した。
   移行: 既存の入口を使うコードの変更は要らない。この入口を使う組込み先は、試験の型に `SessionLateCommitEnvironment` を実装する（本番の保存の口には何も足さない）。
 - **破壊的変更**: `fandhe-auth-db-tests` に、ログアウトの保存の口 `SessionLogoutStore` を開始・保存・解放・再ログイン・失効・別の口のログアウト・別の key の操作と重ねて見る 13 件を流す `suite` の別の入口 `session_logout_store`・`session_logout_store_report` と、`contract` の下の `session_token_store` の環境の trait `SessionLogoutStoreEnvironment`（送信前の印が残っているかの読み戻し `mark_remains`）を足した（`TASK-325`・`OCL-56`・`AUDB-20`・`LIB-12`・#8248。名前は仮称で人の確認待ち）。`SessionLogoutStore` を実装する組込み先は、29 件の入口に加えてこの入口を流す義務がある。別の入口なので、流し忘れても機械では気付けない。29 件の入口・件数・環境の trait は変えていない。2 つの入口は 29 件の側と同じ並びの `declared` を受けるが、宣言できる組は今は無く、渡せば誤りになる。時間を進められない環境は今は合格できない。宣言を認めるかは人が決める（#8262）。排他の解放を待つログアウト（排他を行の lock にする保存先など。29 件では「確かめられない」と宣言できる）を不合格にするのは、口の文からの Claude の読みで、利用者の決定ではない（#8262）。合格は確定の根拠にしない。

@@ -48,7 +48,7 @@
 #       ステップの `with:` は（action 名:入力キー）の許可リスト（with_ok。今の ci.yml にある組）で照合し、無い組・`uses` の無い with・env と同じ形の外れたキー・値の後の深い行（ブロックスカラーの本文を除く）は 2。値は照合しない（値の書き換えは `run:` の中身と同じ類で、レビュー〔#5985〕が見る）。
 #       ステップ単位の `env:` は、キー名を許可リスト（awk の env_ok。ci-complete 以外の step の env にある名前）で照合し、無い名前・`^[A-Z_][A-Z0-9_]*$` に合わない名前・
 #       引用符・フロー形式・アンカー・`<<`・重複・値の後に深い行が続く形は 2（BASH_ENV・MAKEFLAGS 等で run と shell に触れずに失敗を 0 にできるため、名前の拒否リストにしない）。
-#       値は照合しない（値の書き換えは `run:` の中身の書き換えと同じ類で、レビュー〔#5985〕が見る）。ジョブ単位の `env`・`container`、step 単位の `env` の `BASH_ENV`、最上位の `env` の `BASH_ENV` は今の検査で 2。前のステップの `run:` から `GITHUB_ENV`・`GITHUB_PATH` へ書く形と、`run:` で `scripts/ci-changes.sh` を上書きする形は入れない（2026-12-01 の利用者の決定。#6247。`run:` の中身を見ない限界で、レビュー〔#5985〕が見る）。
+#       値は照合しない（値の書き換えは `run:` の中身の書き換えと同じ類で、レビュー〔#5985〕が見る）。例外は build-test の step の CARGO_PROFILE_DEV_DEBUG・CARGO_PROFILE_TEST_DEBUG・CARGO_INCREMENTAL で、このジョブに限り、行が awk の bt_env と完全一致するときだけ認める（D-2026-12-30-4 の (3)(a)）。ジョブ単位の `env`・`container`、step 単位の `env` の `BASH_ENV`、最上位の `env` の `BASH_ENV` は今の検査で 2。前のステップの `run:` から `GITHUB_ENV`・`GITHUB_PATH` へ書く形と、`run:` で `scripts/ci-changes.sh` を上書きする形は入れない（2026-12-01 の利用者の決定。#6247。`run:` の中身を見ない限界で、レビュー〔#5985〕が見る）。
 #       steps の中のタブも 2（check のジョブと同じ）。ステップ単位の `working-directory:` も 2（ディレクトリの Makefile 等で `run:` に触れずに失敗を 0 にできるため）。
 #       違反（1）にはせず検査不能（2）に統一する（ジョブ単位の continue-on-error と同じ。1 は needs・skipped の許容の集合の不一致だけ）。
 #   (e) `pr-title.yml`（検査する ci.yml と同じディレクトリのもの。#6241 の 3 番目）のファイル全体が正規形（canon_p）と一致する（しなければ 2）。
@@ -380,6 +380,10 @@ parsed="$(awk "${yaml_fn}"'
     # ステップ単位の env: のキー名の許可リスト（ci-complete 以外の step の env にある名前。ジョブを問わず同じ集合。値は照合しない）。
     # 足すときは、失敗した step を 0 で終わらせる名前（BASH_ENV・MAKEFLAGS・PATH 等）でないことを確かめる。
     env_ok = " EVENT_NAME BASE_REF PR_HEAD_SHA WORKSPACE SERVER_URL REPOSITORY TRUSTED_REF HEAD_SHA GIT_TERMINAL_PROMPT "
+    # build-test の step だけに認める env:（キー → 認める行の全体。値も固定する。D-2026-12-30-4 の (3)(a)）。env_ok には足さない。
+    bt_env["CARGO_PROFILE_DEV_DEBUG"] = "CARGO_PROFILE_DEV_DEBUG: line-tables-only"
+    bt_env["CARGO_PROFILE_TEST_DEBUG"] = "CARGO_PROFILE_TEST_DEBUG: line-tables-only"
+    bt_env["CARGO_INCREMENTAL"] = "CARGO_INCREMENTAL: \"0\""
     # ステップ単位の uses: の許可リスト（今の ci.yml の step にある `名前@40 桁の sha` の 3 つの完全一致。形だけでは、fork に push した commit の sha
     # や許可した action の過去版が通るため）。sha を上げるときは、同じ PR でこの許可リストも直す（canon と同じ。直さないと 2 で止まる）。
     # with: の（action 名:入力キー）の許可リスト（今の ci.yml にある組。値は照合しない。cache の path は許可済みで値は見ない。checkout の
@@ -565,7 +569,9 @@ parsed="$(awk "${yaml_fn}"'
       if (stext !~ /^[A-Z_][A-Z0-9_]*:([ \t]|$)/) bad("unsupported step env")
       ek = stext; sub(/:.*$/, "", ek)
       # GH_TOKEN は scheduled-liveness（読み取りの token で定期の実行の一覧を読む。#7724）の step だけに認める。
-      if (index(env_ok, " " ek " ") == 0 && !(ek == "GH_TOKEN" && cur == "scheduled-liveness")) bad("step env name is not in the accepted list")
+      if (cur == "build-test" && (ek in bt_env)) {
+        if (stext != bt_env[ek]) bad("step env value is not in the accepted form")
+      } else if (index(env_ok, " " ek " ") == 0 && !(ek == "GH_TOKEN" && cur == "scheduled-liveness")) bad("step env name is not in the accepted list")
       if (index(genvseen, " " ek " ") > 0) bad("duplicate step env name")
       genvseen = genvseen " " ek " "
       next

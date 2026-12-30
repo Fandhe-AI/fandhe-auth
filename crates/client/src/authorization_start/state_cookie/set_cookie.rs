@@ -25,7 +25,7 @@ impl StateSetCookieValue {
         Self::assemble(name, value.0.expose(), max_age.secs())
     }
 
-    /// `state` を使い終えた応答で付ける消去の値。
+    /// `state` を使い終えた応答と、開始で古い Cookie を消す応答で付ける消去の値。
     pub(crate) fn clear(name: &StateCookieName) -> Self {
         Self::assemble(name, "", 0)
     }

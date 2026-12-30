@@ -54,3 +54,5 @@ Cargo の導入後（TASK-3 の雛形で make ターゲット化し、build・te
 
 make ターゲットができた後は、上の個別コマンドではなく make ターゲットを正とする（ローカル・CI・hooks で
 同じ契約を使う。`.claude/rules/makefile.md`）。DB を使う結合試験・契約テストの実行方法は TASK-5・TASK-6 で決まるまで未定。
+
+2026-12-30 の追記（上の文は記録した時点のもので、書き換えない）: CI の `build-test` は `make build`・`make test`・`make scan-report` の step に `CARGO_PROFILE_DEV_DEBUG=line-tables-only`・`CARGO_PROFILE_TEST_DEBUG=line-tables-only`・`CARGO_INCREMENTAL=0` を置き、キャッシュの版は `v4` である（`D-2026-12-30-4` の (3)(a)。#8274）。ローカルの `make build`・`make test` はこの 3 つを設定しないので、上の表の「CI の `build-test` ジョブと同一」は流すコマンドの話と読む（Claude の読み）。
