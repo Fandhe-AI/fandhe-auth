@@ -94,6 +94,18 @@ pub(crate) async fn acting_in_scene<S: SessionStore + SessionValueHashSource>(
     who: PrincipalId,
     scene: &IdleScene,
 ) -> Result<AuthenticatedSession, String> {
+    scene_row(store, value, lineage, who, scene, true).await
+}
+
+/// [`acting_in_scene`] の、スコープを保存するかを選べる形。
+pub(crate) async fn scene_row<S: SessionStore + SessionValueHashSource>(
+    store: &S,
+    value: &PresentedSession,
+    lineage: Vec<u8>,
+    who: PrincipalId,
+    scene: &IdleScene,
+    scoped: bool,
+) -> Result<AuthenticatedSession, String> {
     let record = SessionRecord::at_login(
         SessionLineageId::new(lineage).ok_or("setup: lineage")?,
         who,
@@ -111,7 +123,9 @@ pub(crate) async fn acting_in_scene<S: SessionStore + SessionValueHashSource>(
     let Ok(Some(found)) = store.authenticate_session(value, scene.created).await else {
         return Err("setup: session not accepted".to_owned());
     };
-    assign_standard_scope(store, value, scene.created).await?;
+    if scoped {
+        assign_standard_scope(store, value, scene.created).await?;
+    }
     let interval = touch_interval(ONE_MINUTE_INTERVAL)?;
     for &at in scene.touches {
         let got = store.touch_session(found.session(), at, interval).await;

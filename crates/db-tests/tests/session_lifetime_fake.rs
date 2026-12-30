@@ -5,12 +5,15 @@ use fandhe_auth_core::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
     Rejection, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
     SessionRecord, SessionRevocation, SessionScopeAssignment, SessionStore, SessionTouchInterval,
-    SessionTouchOutcome, StoreError,
+    SessionTouchOutcome, SessionValueHash, StoreError,
 };
-use fandhe_auth_db_tests::contract::session::{SessionPresentedSeed, session_lifetime_cases};
+use fandhe_auth_db_tests::contract::session::{
+    SessionPresentedSeed, SessionValueHashSource, session_lifetime_cases,
+};
 use fandhe_auth_db_tests::runner::run_cases;
 use fandhe_auth_secret::SecretString;
 use std::future::{Future, ready};
+use std::hash::{DefaultHasher, Hasher};
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
@@ -65,9 +68,44 @@ impl Mode {
     }
 }
 
+/// 試験専用のハッシュの代わりで、暗号用ではない。
+fn fake_hash(presented: &PresentedSession) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for (salt, chunk) in (0u8..).zip(out.chunks_mut(8)) {
+        let mut h = DefaultHasher::new();
+        h.write_u8(salt);
+        h.write(presented.secret().expose().as_bytes());
+        chunk.copy_from_slice(&h.finish().to_le_bytes());
+    }
+    out
+}
+
+impl Row {
+    fn matches(&self, presented: &PresentedSession) -> bool {
+        self.value
+            .as_ref()
+            .is_some_and(|v| v.expose() == presented.secret().expose())
+            || self.hash == Some(fake_hash(presented))
+    }
+
+    /// 無操作の期限の内か（`SESS-19`）。
+    fn active_at(&self, now_ms: i64) -> bool {
+        now_ms < self.active.saturating_add(self.idle)
+    }
+}
+
+impl SessionValueHashSource for Fake {
+    fn session_value_hash(&self, presented: &PresentedSession) -> SessionValueHash {
+        SessionValueHash::new(fake_hash(presented))
+    }
+}
+
 /// 提示された値は秘密値の型で持つ（SECR-10・SECR-29・SECR-30）。`Debug` は実装しない。
 struct Row {
     value: Option<SecretString>,
+    /// 契約の保存で置いた行の鍵。
+    hash: Option<[u8; 32]>,
+    active: i64,
     principal: Vec<u8>,
     created: i64,
     auth: Option<i64>,
@@ -106,6 +144,8 @@ impl SessionPresentedSeed for Fake {
         ready(
             self.save(Row {
                 value: Some(presented.secret().clone()),
+                hash: None,
+                active: created_at_ms,
                 principal: principal.as_bytes().to_vec(),
                 created: created_at_ms,
                 auth: Some(auth_time_ms),
@@ -126,6 +166,8 @@ impl SessionStore for Fake {
         let (r, _) = record.into_parts();
         ready(self.save(Row {
             value: None,
+            hash: Some(r.value_hash().expose()),
+            active: r.last_active_at_ms(),
             principal: r.principal().as_bytes().to_vec(),
             created: r.created_at_ms(),
             auth: r.auth_time_ms(),
@@ -144,7 +186,8 @@ impl SessionStore for Fake {
         let out = rows
             .iter()
             .filter(|x| x.principal == principal.as_bytes() && now_ms < x.expires)
-            .map(|x| PrincipalSessionSummary::new(x.created, x.auth, x.created, x.expires, false))
+            .filter(|x| x.active_at(now_ms))
+            .map(|x| PrincipalSessionSummary::new(x.created, x.auth, x.active, x.expires, false))
             .collect();
         ready(Ok(out))
     }
@@ -157,16 +200,11 @@ impl SessionStore for Fake {
         let rows = self.rows.lock().unwrap();
         let found = rows
             .iter()
-            .find(|x| {
-                x.value
-                    .as_ref()
-                    .is_some_and(|v| v.expose() == presented.secret().expose())
-                    && now_ms < x.expires
-                    && now_ms < x.created.saturating_add(x.idle)
-            })
-            .and_then(|x| {
+            .enumerate()
+            .find(|(_, x)| x.matches(presented) && now_ms < x.expires && x.active_at(now_ms))
+            .and_then(|(i, x)| {
                 Some(AuthenticatedSession::new(
-                    SessionId::new("fake".to_owned())?,
+                    SessionId::new(i.to_string())?,
                     PrincipalId::new(x.principal.clone())?,
                 ))
             });
@@ -175,11 +213,24 @@ impl SessionStore for Fake {
 
     fn touch_session(
         &self,
-        _: &SessionId,
-        _: i64,
+        id: &SessionId,
+        now_ms: i64,
         _: SessionTouchInterval,
     ) -> impl Future<Output = Result<SessionTouchOutcome, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        let mut rows = self.rows.lock().unwrap();
+        let row = id
+            .expose()
+            .parse()
+            .ok()
+            .and_then(|i: usize| rows.get_mut(i));
+        let out = match row {
+            Some(x) if now_ms < x.expires && x.active_at(now_ms) => {
+                x.active = now_ms;
+                Ok(SessionTouchOutcome::Recorded)
+            }
+            _ => Err(StoreError::Rejected(Rejection::Expired)),
+        };
+        ready(out)
     }
     fn revoke_session(
         &self,

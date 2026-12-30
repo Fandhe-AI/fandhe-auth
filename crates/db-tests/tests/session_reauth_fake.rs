@@ -1,16 +1,22 @@
 //! AUDB-49 の再認証・スコープのケースを、試験専用の偽の実装で確かめる（TASK-610 7/8）。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は組込み先の合格にも `AUDB-49` の確定にも数えない（ACPT-7）。
 
+mod idle_fake;
+
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
     Rejection, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
     SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, SessionTouchInterval,
-    SessionTouchOutcome, StoreError,
+    SessionTouchOutcome, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract;
-use fandhe_auth_db_tests::contract::session::{SessionExpirySeed, SessionRecoveryScopeSeed};
+use fandhe_auth_db_tests::contract::session::{
+    SessionExpirySeed, SessionRecoveryScopeSeed, SessionValueHashSource,
+};
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
+use idle_fake::{IDLE_FAULTS, Idle, IdleClock};
 use std::future::Future;
+use std::hash::{DefaultHasher, Hasher};
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
@@ -39,8 +45,18 @@ async fn yield_once() {
     .await;
 }
 
+/// 無操作の期限を見る操作。
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Op {
+    Reauth,
+    Assign,
+    Read,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
+    /// 1 つの操作だけ、無操作の期限の条件を壊す。
+    Idle(Op, Idle),
     Correct,
     /// 最大でなく、渡された時刻で上書きする。
     Overwrites,
@@ -74,6 +90,7 @@ struct Row {
     expires_at_ms: i64,
     revoked: bool,
     scope: Option<SessionScope>,
+    idle: IdleClock,
 }
 
 struct Fake {
@@ -99,35 +116,92 @@ impl Fake {
         };
         !revoked && before
     }
+
+    fn fault(&self, op: Op) -> Idle {
+        match self.mode {
+            Mode::Idle(o, fault) if o == op => fault,
+            _ => Idle::Checked,
+        }
+    }
+}
+
+/// 試験専用のハッシュの代わりで、暗号用ではない。
+fn fake_hash(presented: &PresentedSession) -> SessionValueHash {
+    let mut out = [0u8; 32];
+    for (salt, chunk) in (0u8..).zip(out.chunks_mut(8)) {
+        let mut h = DefaultHasher::new();
+        h.write_u8(salt);
+        h.write(presented.secret().expose().as_bytes());
+        chunk.copy_from_slice(&h.finish().to_le_bytes());
+    }
+    SessionValueHash::new(out)
+}
+
+/// 行の `SessionId`（偽の実装の中の対応づけ）。
+fn id_of(hash: &SessionValueHash) -> String {
+    hash.expose().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl SessionValueHashSource for Fake {
+    fn session_value_hash(&self, presented: &PresentedSession) -> SessionValueHash {
+        fake_hash(presented)
+    }
 }
 
 const DEAD: StoreError = StoreError::Rejected(Rejection::Expired);
 
 impl SessionStore for Fake {
-    fn insert_session(
+    async fn insert_session(
         &self,
-        _record: fandhe_auth_core::db_contract::Recorded<
-            fandhe_auth_core::db_contract::SessionRecord,
-        >,
-    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
-    {
-        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+        record: Recorded<fandhe_auth_core::db_contract::SessionRecord>,
+    ) -> Result<(), StoreError> {
+        let (r, _records) = record.into_parts();
+        let id = SessionId::new(id_of(r.value_hash())).ok_or(StoreError::Unknown)?;
+        self.rows.lock().unwrap().push(Row {
+            id,
+            auth_time_ms: r.auth_time_ms().unwrap_or_default(),
+            expires_at_ms: r.expires_at_ms(),
+            revoked: false,
+            scope: None,
+            idle: IdleClock::new(r.idle_timeout_ms(), r.last_active_at_ms()),
+        });
+        Ok(())
     }
     async fn authenticate_session(
         &self,
-        _presented: &PresentedSession,
-        _now_ms: i64,
+        presented: &PresentedSession,
+        now_ms: i64,
     ) -> Result<Option<AuthenticatedSession>, StoreError> {
-        Err(StoreError::Unknown)
+        let want = id_of(&fake_hash(presented));
+        let mut rows = self.rows.lock().unwrap();
+        let found = rows.iter_mut().find(|x| x.id.expose() == want);
+        let found = found.and_then(|x| {
+            (self.live(x, now_ms) && x.idle.admits(Idle::Checked, now_ms)).then_some(x)
+        });
+        Ok(found.and_then(|x| {
+            Some(AuthenticatedSession::new(
+                x.id.clone(),
+                PrincipalId::new(vec![1])?,
+            ))
+        }))
     }
 
     async fn touch_session(
         &self,
-        _id: &SessionId,
-        _now_ms: i64,
+        id: &SessionId,
+        now_ms: i64,
         _interval: SessionTouchInterval,
     ) -> Result<SessionTouchOutcome, StoreError> {
-        Err(StoreError::Unknown)
+        let mut rows = self.rows.lock().unwrap();
+        let row = rows
+            .iter_mut()
+            .find(|x| x.id.expose() == id.expose())
+            .ok_or(DEAD)?;
+        if row.idle.touch(now_ms, 60_000) {
+            Ok(SessionTouchOutcome::Recorded)
+        } else {
+            Err(DEAD)
+        }
     }
 
     async fn revoke_session(
@@ -171,6 +245,9 @@ impl SessionStore for Fake {
         if !self.live(&rows[i], r.at_ms()) {
             return Err(DEAD);
         }
+        if !rows[i].idle.admits(self.fault(Op::Reauth), r.at_ms()) {
+            return Err(DEAD);
+        }
         if rows[i].scope != Some(SessionScope::Standard) && self.mode != Mode::ReauthIgnoresScope {
             return Err(DEAD);
         }
@@ -195,11 +272,16 @@ impl SessionStore for Fake {
         now_ms: i64,
     ) -> Result<Option<SessionAuthentication>, StoreError> {
         yield_once().await;
-        let rows = self.rows.lock().unwrap();
-        Ok(rows
-            .iter()
-            .find(|x| x.id.expose() == id.expose() && !x.revoked && now_ms < x.expires_at_ms)
-            .map(|x| SessionAuthentication::new(Some(x.auth_time_ms), x.scope)))
+        let mut rows = self.rows.lock().unwrap();
+        let fault = self.fault(Op::Read);
+        let found = rows
+            .iter_mut()
+            .find(|x| x.id.expose() == id.expose() && !x.revoked && now_ms < x.expires_at_ms);
+        Ok(found.and_then(|x| {
+            x.idle
+                .admits(fault, now_ms)
+                .then(|| SessionAuthentication::new(Some(x.auth_time_ms), x.scope))
+        }))
     }
 
     async fn assign_session_scope(
@@ -209,16 +291,16 @@ impl SessionStore for Fake {
         yield_once().await;
         let (a, _records) = assignment.into_parts();
         let taken = {
-            let rows = self.rows.lock().unwrap();
+            let mut rows = self.rows.lock().unwrap();
             let dead = if self.mode == Mode::ScopeDeadOtherRejection {
                 StoreError::Rejected(Rejection::AlreadyConsumed)
             } else {
                 DEAD
             };
-            let Some(row) = rows.iter().find(|x| x.id.expose() == a.id().expose()) else {
+            let Some(row) = rows.iter_mut().find(|x| x.id.expose() == a.id().expose()) else {
                 return Err(dead);
             };
-            if !self.live(row, a.at_ms()) {
+            if !self.live(row, a.at_ms()) || !row.idle.admits(self.fault(Op::Assign), a.at_ms()) {
                 return Err(dead);
             }
             row.scope.is_some()
@@ -253,7 +335,7 @@ impl SessionExpirySeed for Fake {
     async fn seed_session_with_expiry(
         &self,
         id: &SessionId,
-        _created_at_ms: i64,
+        created_at_ms: i64,
         auth_time_ms: i64,
         expires_at_ms: i64,
     ) -> Result<(), StoreError> {
@@ -263,6 +345,7 @@ impl SessionExpirySeed for Fake {
             expires_at_ms,
             revoked: false,
             scope: None,
+            idle: IdleClock::new(3_600_000, created_at_ms),
         });
         Ok(())
     }
@@ -293,7 +376,7 @@ fn run(mode: Mode) -> TableRun {
 
 /// 不合格になったケースの位置（表の順）。
 fn failed_at(r: &TableRun) -> Vec<usize> {
-    assert_eq!(r.executed(), 4, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 7, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes()
         .iter()
         .enumerate()
@@ -329,7 +412,7 @@ fn accepting_revoked_sessions_is_detected() {
 
 #[test]
 fn overwriting_the_scope_is_detected() {
-    assert_eq!(failed_at(&run(Mode::ScopeOverwrite)), vec![2, 3]);
+    assert_eq!(failed_at(&run(Mode::ScopeOverwrite)), vec![2, 3, 5]);
 }
 
 #[test]
@@ -359,11 +442,32 @@ fn unserialized_scope_is_detected_by_the_concurrent_case() {
 
 #[test]
 fn dead_scope_with_another_rejection_kind_is_detected() {
-    assert_eq!(failed_at(&run(Mode::ScopeDeadOtherRejection)), vec![1]);
+    assert_eq!(failed_at(&run(Mode::ScopeDeadOtherRejection)), vec![1, 5]);
 }
 
 #[test]
-fn unknown_reauth_fails_every_case() {
-    // 再認証が成否不明なので、全 4 ケースが不合格になる。
-    assert_eq!(failed_at(&run(Mode::Unknown)), vec![0, 1, 2, 3]);
+fn unknown_reauth_fails_every_case_that_reauthenticates() {
+    // 再認証が成否不明なので、再認証を呼ぶ 5 ケースが不合格になる。
+    assert_eq!(failed_at(&run(Mode::Unknown)), vec![0, 1, 2, 3, 4]);
+}
+
+/// 無操作の期限の条件（`SESS-19`）を 1 つの操作だけ壊すと、その操作のケースが落ちる。
+#[test]
+fn breaking_the_idle_condition_of_one_operation_is_detected() {
+    let mut got = Vec::new();
+    let mut want = Vec::new();
+    for op in [Op::Reauth, Op::Assign, Op::Read] {
+        for fault in IDLE_FAULTS {
+            got.push((op, fault, failed_at(&run(Mode::Idle(op, fault)))));
+            let cases = match (op, fault) {
+                (Op::Reauth, _) => vec![4],
+                (Op::Assign, _) => vec![5],
+                // 起点を誤る読み取りは、ほかのケースが延長した行を読み返す所でも落ちる。
+                (Op::Read, Idle::FromCreation | Idle::FromAuthentication) => vec![4, 5, 6],
+                (Op::Read, _) => vec![6],
+            };
+            want.push((op, fault, cases));
+        }
+    }
+    assert_eq!(got, want);
 }
