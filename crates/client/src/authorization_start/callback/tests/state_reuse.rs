@@ -34,7 +34,8 @@ impl Flow {
         started_at: i64,
     ) -> Self {
         let clock = FixedClock(Some(started_at));
-        let begun = ready(starter_with(settings).begin(store, random, &FakeSha, &clock)).unwrap();
+        let begun =
+            ready(starter_with(settings).begin(store, random, &FakeSha, &clock, &[])).unwrap();
         let url = begun.redirect.expose();
         let value = |name: &str| {
             let (_, query) = url.split_once('?').unwrap();
@@ -47,7 +48,9 @@ impl Flow {
             state: SecretString::new(value("state")),
             exchange: Exchange::with_challenge(value("code_challenge").to_owned()),
             verifier: Verifier::with(TestClaim::Str(SecretString::new(value("nonce")))),
-            binding: SecretString::new(binding_of(begun.state_cookie)),
+            binding: SecretString::new(binding_of(
+                begun.set_cookies.into_iter().next_back().unwrap(),
+            )),
         }
     }
 
