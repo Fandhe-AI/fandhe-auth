@@ -53,6 +53,7 @@ mod identity_link_unlink_m74;
 mod invitation_m6_1;
 mod issuance_m15_1;
 mod ledger_audb68;
+mod ledger_lineages;
 #[path = "../ledger_store/mod.rs"]
 #[expect(dead_code, reason = "変異の表に載せない壊した形は ledger_fake が使う")]
 mod ledger_store;
