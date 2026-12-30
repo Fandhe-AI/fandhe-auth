@@ -132,3 +132,5 @@ PostgreSQL の参照実装の 7 対象（`ledger_application_pg`・`ledger_backe
 - 上げる前の差分検査（`cargo semver-checks --release-type minor`）: base `aff878530785b67db634f24db62675c752944cf1`、head `8f0cb7967ff8cfb5eb6adf25668eaaa32ce8f070`。`core` は 2 件（`trait_method_added` の `TombstoneLedger::ledger_head`、`trait_method_missing` の `last_ledger_seq`）で、どちらも意図した置き換え。`secret`・`client`・`plugin-oidc`・`db-tests` は 0 件。
 - 検査に出ない破壊的変更: `read_ledger_records_after` の返り値が `LedgerPage` になった。`suite::distinct_ledgers` を足し、台帳の表の合格の条件を厳しくした。どれも `CHANGELOG.md` に書いた。
 - 版を 0.0.22 から 0.0.23 に上げた（`D-2026-12-25-4` の (3)(j)。利用者の答えは番号 177）。
+- 上げた後の差分検査: base は上と同じ、head `9aad155aa4a17a1d46a3933f96e92aaa55840efd`。結果は上げる前と同じで、`core` の意図した 2 件だけ。
+- 同じ `9aad155aa` で、上の PostgreSQL の 7 対象を流し直した。67 件が合格、不合格 0。その後のコミットは、この文書だけを変える。
