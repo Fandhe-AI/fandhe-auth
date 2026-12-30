@@ -232,6 +232,7 @@ fn id16(case: u8, sub: u8, attempt: usize, kind: u8, n: u8) -> Vec<u8> {
 }
 
 /// 実行時に生成する値（SECR-23・SECR-26）。リテラルを書かない。
+/// 呼ぶたびに違う値になる（同じ引数でも一致しない）。
 fn runtime_hex(tag: u8, attempt: usize, n: u8) -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
@@ -246,6 +247,7 @@ fn runtime_hex(tag: u8, attempt: usize, n: u8) -> String {
     format!("{:016x}{:016x}", part(1), part(2))
 }
 
+/// 呼ぶたびに違う値になる。
 fn runtime_secret(tag: u8, attempt: usize, n: u8) -> SecretString {
     SecretString::new(runtime_hex(tag, attempt, n))
 }
@@ -294,6 +296,7 @@ impl RecoveryFlowFixture {
         )
     }
 
+    /// `other_session` は呼ぶたびに違う値になる。保存先に置いた値は呼び出し元が持つ。
     pub(super) fn plan(&self) -> Option<RecoverySeedPlan> {
         Some(RecoverySeedPlan {
             principal: self.principal()?,

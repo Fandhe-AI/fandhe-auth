@@ -1,5 +1,5 @@
 //! 記録を添えた削除・復旧の完了の、系列と `jti` の失効の表（`AUDB-18`）の変異。
-//! 壊した形は、系列を見ない表（`cases`・`effect_cases`）では合格し、系列の表の狙いのケースだけで落ちる。
+//! 壊した形は、[`BASE_DETECTS`] の形を除いて系列を見ない表（`cases`・`effect_cases`）では合格し、系列の表の狙いのケースで落ちる。
 
 use super::block_on;
 use super::frame::{Mutant, MutationSummary, Shape, assess};
@@ -28,7 +28,7 @@ type Row = (
     &'static [(&'static str, &'static str)],
 );
 
-const ROWS: [Row; 56] = [
+const ROWS: [Row; 58] = [
     (
         Mode::RemovalKeepsLineages,
         "audb18-keeps-lineages",
@@ -619,7 +619,10 @@ const ROWS: [Row; 56] = [
         Mode::InterruptedKeptRemovalRevokes,
         "audb18-cut-kept-removal",
         Shape::SeparateAutocommit,
-        &[(CUT_KEPT, "AfterCredentialMark: lineages changed 6")],
+        &[
+            (CUT_REMOVAL, "BeforeCommit: lineages changed 6"),
+            (CUT_KEPT, "AfterCredentialMark: lineages changed 6"),
+        ],
     ),
     (
         Mode::InterruptedAgainRemovalRevokes,
@@ -776,6 +779,10 @@ const ROWS: [Row; 56] = [
         Shape::SeparateAutocommit,
         &[
             (
+                CUT_REMOVAL,
+                "BeforeCommit: live sessions 0, recovery sessions 0",
+            ),
+            (
                 CUT_KEPT,
                 "AfterCredentialMark: live sessions 0, recovery sessions 0",
             ),
@@ -890,6 +897,10 @@ const ROWS: [Row; 56] = [
                 "operation 0, combination 0: notice added false, record added true",
             ),
             (
+                AGAIN,
+                "operation 1, combination 0: notice added false, record added true",
+            ),
+            (
                 REVOKED_KEEP,
                 "combination 0: notice added false, record added true",
             ),
@@ -909,6 +920,10 @@ const ROWS: [Row; 56] = [
                 "operation 0, combination 0: notice added true, record added false",
             ),
             (
+                AGAIN,
+                "operation 1, combination 0: notice added true, record added false",
+            ),
+            (
                 REVOKED_KEEP,
                 "combination 0: notice added true, record added false",
             ),
@@ -918,10 +933,16 @@ const ROWS: [Row; 56] = [
         Mode::InterruptedKeptRemovalRevokesPasskey,
         "audb18-cut-kept-removal-revokes-passkey",
         Shape::SeparateAutocommit,
-        &[(
-            CUT_KEPT,
-            "AfterCredentialMark: the interrupted operation changed the state",
-        )],
+        &[
+            (
+                CUT_REMOVAL,
+                "BeforeCommit: the interrupted operation changed the state",
+            ),
+            (
+                CUT_KEPT,
+                "AfterCredentialMark: the interrupted operation changed the state",
+            ),
+        ],
     ),
     (
         Mode::RecoveryWithRevokedHolderKeepsPasskeys,
@@ -947,6 +968,30 @@ const ROWS: [Row; 56] = [
             "operation 1, combination 0: a removal with nothing to revoke added a notice",
         )],
     ),
+    (
+        Mode::InterruptedUnkeptRemovalEndsSessions,
+        "audb18-cut-unkept-removal-ends-sessions",
+        Shape::SeparateAutocommit,
+        &[
+            (
+                CUT_REMOVAL,
+                "BeforeCommit: live sessions 0, recovery sessions 0",
+            ),
+            (
+                CUT_AGAIN,
+                "BeforeCommit: live sessions 0, recovery sessions 0",
+            ),
+        ],
+    ),
+    (
+        Mode::InterruptedRevokedHolderRecoveryEndsSessions,
+        "audb18-cut-revoked-holder-recovery-ends-sessions",
+        Shape::SeparateAutocommit,
+        &[(
+            CUT_RECOVERY,
+            "BeforeCommit: live sessions 0, recovery sessions 0",
+        )],
+    ),
 ];
 
 fn lineage_table(name: &'static str, mode: Mode) -> TableRun {
@@ -957,19 +1002,57 @@ fn lineage_table(name: &'static str, mode: Mode) -> TableRun {
     ))
 }
 
-/// 系列を足す前からある表は、壊した形を見分けない。
+/// 記録と `keep_session` の両方があるときだけ壊れる形のうち、基本の表（[`ledger_backed::cases`]）も落とすものと、
+/// 落ちるケース。
+const BASE_DETECTS: [(&str, &[&str]); 3] = [
+    (
+        "audb18-recorded-kept-removal-keeps-passkey",
+        &[
+            "AUDB-68/removal-advances-applied",
+            "AUDB-68/removal-stops-before-unapplied",
+            "AUDB-70/removal-races-settle",
+        ],
+    ),
+    (
+        "audb18-recorded-kept-removal-skips-applied",
+        &[
+            "AUDB-68/removal-advances-applied",
+            "AUDB-70/removal-races-settle",
+        ],
+    ),
+    (
+        "audb18-recorded-kept-removal-confirms",
+        &[
+            "AUDB-70/removal-keeps-confirmed",
+            "AUDB-70/removal-races-settle",
+        ],
+    ),
+];
+
+/// 系列を足す前からある表は、[`BASE_DETECTS`] の形を除いて、壊した形を見分けない。
 #[test]
 fn lineage_mutants_pass_the_tables_without_lineages() {
+    let mut detected = 0;
     for (mode, id, ..) in ROWS {
-        for cases in [
-            ledger_backed::cases(),
-            ledger_backed::effects::effect_cases(),
+        let base = BASE_DETECTS.iter().find(|(known, _)| *known == id);
+        detected += usize::from(base.is_some());
+        let expected: &[&str] = base.map_or(&[], |(_, cases)| cases);
+        for (cases, expected) in [
+            (ledger_backed::cases(), expected),
+            (ledger_backed::effects::effect_cases(), &[]),
         ] {
             let run = block_on(run_cases(id, || Fake::new(mode), &cases));
             assert!(run.executed() > 0, "{id}");
-            assert_eq!(run.failed(), 0, "{id}: {run:?}");
+            let failed: Vec<_> = run
+                .outcomes()
+                .iter()
+                .filter(|o| o.failure().is_some())
+                .map(|o| o.id())
+                .collect();
+            assert_eq!(failed, expected, "{id}: {run:?}");
         }
     }
+    assert_eq!(detected, BASE_DETECTS.len());
 }
 
 #[test]
