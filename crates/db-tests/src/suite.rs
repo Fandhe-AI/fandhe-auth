@@ -19,12 +19,13 @@
 //! - `invitation`: 再送の照合の表は、照会の失敗を `None` に倒さず `Err` で返すこと
 //!   （LIFE-11。失敗を起こす口が無い）、記録の同時の呼び出しと途中の失敗での原子性、
 //!   応答時間の差（TASK-473）を見ない。
-//! - `session`: 無操作の期限（`SESS-19`）は認証の照会と延長で確かめる。一覧・再認証・コードの交換など、ほかの
+//! - `session`: 無操作の期限（`SESS-19`）は認証の照会と延長（refresh の回転の分は `token`）で確かめる。一覧・再認証・コードの交換など、ほかの
 //!   操作が切れた行を拒むかは見ない。
 //! - `auth_code`: 期限の後・セッション無効の後の再提示の失効（契約の doc で未決）、セッション無効のコードへの不一致の提示、
 //!   不一致で消費した後の再度の不一致。
 //! - `token`: 交換で始まる系列は、再提示の失効の通知の件数と、セッションの失効での `jti` の記録と通知を見ない。
-//!   持ち主の無操作の期限も見ない。再提示と回転の同時は
+//!   回転と無操作の期限では、拒否・再利用のときの発行の記録と通知の件数を見ない。再利用が同じセッションの別の系列を失効させるかと、交換が持ち主の無操作の期限を見ることは
+//!   見ない（#8096）。再提示と回転の同時は
 //!   1 タスクからだけ出す。
 //! - `auth_code`・`webauthn_state`: 同じ値・同じ ID の同時の保存は、1 プロセスの 1 タスクからだけ出す。
 //!   追跡: TASK-718（`docs/records/task-718-rejection-cases.md`）。
@@ -578,6 +579,8 @@ contracts! {
         token::agent_reuse::injection::agent_reuse_injection_cases,
         token::session_renewal::session_renewal_token_cases,
         token::session_validity::session_validity_cases,
+        token::session_idle::session_idle_rotation_cases,
+        token::session_idle::session_idle_exchange_cases,
         token::session_revoked_tokens::session_revoked_token_cases,
         token::session_scope::session_scope_cases,
         token::exchange_lineage::code_lineage_cases,

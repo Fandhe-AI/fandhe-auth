@@ -24,6 +24,7 @@ use fandhe_auth_db_tests::contract::{
     },
     session::SessionValueHashSource,
     token::exchange_lineage::{client_binding_exchange_cases, code_lineage_cases},
+    token::session_idle::session_idle_exchange_cases,
     token::session_renewal::session_renewal_token_cases,
     token::session_revoked_tokens::session_revoked_token_cases,
     token::session_scope::session_scope_cases,
@@ -374,4 +375,10 @@ async fn code_lineage_cases_pass_on_reference_impl() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn client_binding_exchange_cases_pass_on_reference_impl() {
     run_on_reference_impl(client_binding_exchange_cases(), 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires Docker"]
+async fn session_idle_exchange_cases_pass_on_reference_impl() {
+    run_on_reference_impl(session_idle_exchange_cases(), 1).await;
 }
