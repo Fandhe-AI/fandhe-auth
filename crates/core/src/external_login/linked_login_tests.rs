@@ -148,13 +148,13 @@ fn plg19_unlinked_identity_yields_no_linked_user_and_writes_nothing() {
 fn plg19_repeated_logins_stay_unlinked() {
     let env = Env::new();
     let links = Links::new(&env, Ok(None));
-    for flow in ["flow-1", "flow-2"] {
-        let out = env.start_for(flow, super::FlowPurpose::Login);
+    for attempt in 0..2 {
+        let out = env.start_for(super::FlowPurpose::Login);
         let state = presented(&out);
         let accepted = login(&env, &links, &Call::good(&state)).expect("accepted");
         assert!(
             matches!(accepted.user(), AcceptedUser::NoLinkedUser),
-            "{flow}"
+            "{attempt}"
         );
     }
     assert_eq!(links.lookups(), 2);
@@ -493,7 +493,7 @@ fn plg19_arrived_issuer_keeps_its_form() {
 fn plg40_rejected_completion_never_looks_up() {
     for c in rejections() {
         let env = Env::new();
-        let out = env.start_for("flow-1", c.purpose);
+        let out = env.start_for(c.purpose);
         let state = presented(&out);
         (c.setup)(&env);
         let mut call = Call::good(&state);

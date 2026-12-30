@@ -14,6 +14,7 @@ use super::binding_tests::MapPort;
 use super::complete_error::CompleteRejectReason;
 use super::connection_registry::ConnectionRegistry;
 use super::connection_secrets::require_secrets_for_begin;
+use super::flow_seal::{StoredFlow, seal_flow_state};
 use super::flow_store::{
     ConsumeOutcome, FlowStateStore, FlowStoreError, PutOutcome, StateKey, StateKeyPort,
     StateKeyPortFailed, consume_flow_state, store_flow_state,
@@ -21,9 +22,10 @@ use super::flow_store::{
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::state_tests::Seq;
 use super::{
-    BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding,
-    ConnectionId, FlowId, FlowPurpose, FlowState, begin_external_login,
+    BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BrowserBinding, ConnectionId,
+    FlowPurpose, FlowState, pin_begin_flow,
 };
+use crate::external_login::BeginRequest;
 use crate::secret_provider::fake::FakeSecretProvider;
 
 pub(super) fn run<T>(f: impl Future<Output = T>) -> T {
@@ -86,11 +88,10 @@ pub(super) fn begin(seq: &Seq, binding: &str) -> BeginOutcome {
         FlowPurpose::Login,
         BrowserBinding::new(SecretString::new(binding.to_string())),
     );
-    begin_external_login(
+    pin_begin_flow(
         &req,
         &one(),
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
-        FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(EXP),
         BeginPorts {
             rng: seq,
@@ -98,7 +99,7 @@ pub(super) fn begin(seq: &Seq, binding: &str) -> BeginOutcome {
             binding: &MapPort::new(),
 
             digest: &super::pkce_tests::NullDigest,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            cipher: &super::pkce_tests::MapCipher::new(),
             nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
@@ -111,7 +112,12 @@ fn provider_for(out: &BeginOutcome) -> FakeSecretProvider {
     FakeSecretProvider::new([(conn, SecretString::new(format!("val-{}", 6 * 7)))])
 }
 
-/// 本物の秘密の確かめを通してから保存する（印を偽造する道は作らない）。
+/// 保存先へ直接渡す暗号文を作る（本番の順序は `store_flow_state`）。
+fn sealed(key: &StateKey, state: &FlowState) -> StoredFlow {
+    seal_flow_state(key, state, &super::pkce_tests::MapCipher::new()).unwrap()
+}
+
+/// 本物の秘密の確かめを通してから、暗号化して保存する（印を偽造する道は作らない）。
 pub(super) async fn store_checked(
     out: &BeginOutcome,
     keys: &dyn StateKeyPort,
@@ -119,7 +125,7 @@ pub(super) async fn store_checked(
 ) -> Result<(), BeginError> {
     let provider = provider_for(out);
     let verified = require_secrets_for_begin(out, &provider).await.unwrap();
-    store_flow_state(&verified, keys, store).await
+    store_flow_state(&verified, keys, &super::pkce_tests::MapCipher::new(), store).await
 }
 
 fn stored(store: &MemoryFlowStateStore, keys: &KeyMap) -> BeginOutcome {
@@ -136,8 +142,26 @@ pub(super) fn presented(out: &BeginOutcome) -> SecretString {
 fn plg3_stored_state_is_consumed_once_with_the_same_content() {
     let (store, keys) = (MemoryFlowStateStore::default(), KeyMap::default());
     let out = stored(&store, &keys);
-    let got = run(consume_flow_state(&presented(&out), EXP - 1, &keys, &store)).unwrap();
-    assert_eq!(got.flow_id().as_str(), "flow-1");
+    let got = run(consume_flow_state(
+        &presented(&out),
+        EXP - 1,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ))
+    .unwrap();
+    let sent = out.flow_state();
+    assert_eq!(got.flow_id(), sent.flow_id());
+    assert_eq!(got.binding_digest().expose(), sent.binding.expose());
+    assert_eq!(
+        got.sealed_code_verifier().as_secret().expose(),
+        sent.sealed_code_verifier().as_secret().expose()
+    );
+    assert_eq!(
+        got.nonce_digest().map(|d| d.expose()),
+        sent.nonce_digest().map(|d| d.expose())
+    );
+    assert!(got.nonce_digest().is_some());
     assert_eq!(got.connection_id().as_str(), "corp-idp");
     assert_eq!(got.plugin_id().as_str(), "plugin-a");
     assert_eq!(got.purpose(), FlowPurpose::Login);
@@ -159,8 +183,22 @@ fn plg3_second_consume_is_rejected_by_contract_and_by_function() {
     ));
     let store2 = MemoryFlowStateStore::default();
     let out2 = stored(&store2, &keys);
-    run(consume_flow_state(&presented(&out2), 1, &keys, &store2)).unwrap();
-    let err = run(consume_flow_state(&presented(&out2), 1, &keys, &store2)).unwrap_err();
+    run(consume_flow_state(
+        &presented(&out2),
+        1,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store2,
+    ))
+    .unwrap();
+    let err = run(consume_flow_state(
+        &presented(&out2),
+        1,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store2,
+    ))
+    .unwrap_err();
     assert_eq!(err.reason(), CompleteRejectReason::StateConsumed);
 }
 
@@ -174,10 +212,24 @@ fn plg3_consumed_state_stays_consumed_after_a_later_step_fails() {
     );
     let out = begin_with_port(&port);
     run(store_checked(&out, &keys, &store)).unwrap();
-    let got = run(consume_flow_state(&presented(&out), 1, &keys, &store)).unwrap();
+    let got = run(consume_flow_state(
+        &presented(&out),
+        1,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ))
+    .unwrap();
     let wrong = BrowserBinding::new(SecretString::new("other".to_string()));
     assert!(verify_browser_binding(&got, Some(&wrong), &port).is_err());
-    let retry = run(consume_flow_state(&presented(&out), 1, &keys, &store)).unwrap_err();
+    let retry = run(consume_flow_state(
+        &presented(&out),
+        1,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ))
+    .unwrap_err();
     assert_eq!(retry.reason(), CompleteRejectReason::StateConsumed);
 }
 
@@ -187,11 +239,10 @@ fn begin_with_port(port: &MapPort) -> BeginOutcome {
         FlowPurpose::Login,
         BrowserBinding::new(SecretString::new("b-1".to_string())),
     );
-    begin_external_login(
+    pin_begin_flow(
         &req,
         &one(),
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
-        FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(EXP),
         BeginPorts {
             rng: &Seq::new(),
@@ -199,7 +250,7 @@ fn begin_with_port(port: &MapPort) -> BeginOutcome {
             binding: port,
 
             digest: &super::pkce_tests::NullDigest,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            cipher: &super::pkce_tests::MapCipher::new(),
             nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
@@ -216,7 +267,7 @@ fn aud2_concurrent_consumes_have_exactly_one_winner() {
         let key = keys
             .derive(&SecretString::new(format!("state-{round}")))
             .unwrap();
-        run(store.put(&key, out.into_flow_state())).unwrap();
+        run(store.put(&key, sealed(&key, out.flow_state()))).unwrap();
         let barrier = Barrier::new(N);
         let results: Vec<_> = std::thread::scope(|s| {
             let hs: Vec<_> = (0..N)
@@ -248,7 +299,13 @@ fn plg4_expiry_boundary_uses_the_given_time_only() {
     for (now, ok) in cases {
         let store = MemoryFlowStateStore::default();
         let out = stored(&store, &keys);
-        let r = run(consume_flow_state(&presented(&out), now, &keys, &store));
+        let r = run(consume_flow_state(
+            &presented(&out),
+            now,
+            &keys,
+            &super::pkce_tests::MapCipher::new(),
+            &store,
+        ));
         match (ok, r) {
             (true, Ok(_)) => {}
             (false, Err(e)) => assert_eq!(e.reason(), CompleteRejectReason::StateExpired),
@@ -258,20 +315,31 @@ fn plg4_expiry_boundary_uses_the_given_time_only() {
 }
 
 #[test]
-fn plg4_expired_attempt_changes_nothing_and_consumed_wins_over_expired() {
+fn plg4_expired_attempt_erases_the_row_and_consumed_wins_over_expired() {
     let (store, keys) = (MemoryFlowStateStore::default(), KeyMap::default());
     let out = stored(&store, &keys);
     let p = presented(&out);
-    let e = run(consume_flow_state(&p, EXP + 5, &keys, &store)).unwrap_err();
+    let e = run(consume_flow_state(
+        &p,
+        EXP + 5,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ))
+    .unwrap_err();
     assert_eq!(e.reason(), CompleteRejectReason::StateExpired);
-    // 期限切れの試みで消費済みにならず、時刻を戻せば取り出せる（結果は渡した時刻だけで決まる）。
-    run(consume_flow_state(&p, EXP - 1, &keys, &store)).unwrap();
-    // 消費済みで期限も過ぎたものは「消費済み」。
-    let e = run(consume_flow_state(&p, EXP + 5, &keys, &store)).unwrap_err();
-    assert_eq!(e.reason(), CompleteRejectReason::StateConsumed);
-    // 時刻の巻き戻りで未消費に戻らない。
-    let e = run(consume_flow_state(&p, 0, &keys, &store)).unwrap_err();
-    assert_eq!(e.reason(), CompleteRejectReason::StateConsumed);
+    // 期限切れの試みで中身が消え、時刻を戻しても取り出せない。以後は時刻によらず「消費済み」。
+    for now in [EXP - 1, EXP + 5, 0] {
+        let e = run(consume_flow_state(
+            &p,
+            now,
+            &keys,
+            &super::pkce_tests::MapCipher::new(),
+            &store,
+        ))
+        .unwrap_err();
+        assert_eq!(e.reason(), CompleteRejectReason::StateConsumed);
+    }
 }
 
 #[test]
@@ -280,12 +348,26 @@ fn put_never_overwrites_pending_or_consumed() {
     let out = stored(&store, &keys);
     let p = presented(&out);
     let key = keys.derive(&p).unwrap();
-    let again = run(store.put(&key, out.flow_state().clone())).unwrap();
+    let again = run(store.put(&key, sealed(&key, out.flow_state()))).unwrap();
     assert_eq!(again, PutOutcome::AlreadyExists);
-    run(consume_flow_state(&p, 1, &keys, &store)).unwrap();
-    let after = run(store.put(&key, out.flow_state().clone())).unwrap();
+    run(consume_flow_state(
+        &p,
+        1,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ))
+    .unwrap();
+    let after = run(store.put(&key, sealed(&key, out.flow_state()))).unwrap();
     assert_eq!(after, PutOutcome::AlreadyExists);
-    let e = run(consume_flow_state(&p, 1, &keys, &store)).unwrap_err();
+    let e = run(consume_flow_state(
+        &p,
+        1,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ))
+    .unwrap_err();
     assert_eq!(e.reason(), CompleteRejectReason::StateConsumed);
     let dup = run(store_checked(&out, &keys, &store)).unwrap_err();
     assert_eq!(dup.reason(), BeginRejectReason::StateStoreUnavailable);
@@ -298,6 +380,7 @@ fn missing_and_empty_values_are_rejected_without_the_port_for_empty() {
         &SecretString::new("nope"),
         1,
         &keys,
+        &super::pkce_tests::MapCipher::new(),
         &store,
     ))
     .unwrap_err();
@@ -307,6 +390,7 @@ fn missing_and_empty_values_are_rejected_without_the_port_for_empty() {
         &SecretString::new(String::new()),
         1,
         &keys,
+        &super::pkce_tests::MapCipher::new(),
         &store,
     ))
     .unwrap_err();
@@ -318,7 +402,7 @@ fn missing_and_empty_values_are_rejected_without_the_port_for_empty() {
 pub(super) struct Broken(pub(super) FlowStoreError);
 
 impl FlowStateStore for Broken {
-    async fn put(&self, _: &StateKey, _: FlowState) -> Result<PutOutcome, FlowStoreError> {
+    async fn put(&self, _: &StateKey, _: StoredFlow) -> Result<PutOutcome, FlowStoreError> {
         Err(self.0)
     }
     async fn consume_once(&self, _: &StateKey, _: i64) -> Result<ConsumeOutcome, FlowStoreError> {
@@ -340,22 +424,36 @@ fn port_and_store_failures_are_rejected_fail_closed() {
             assert!(!s.contains(&v), "state leaked");
             assert!(!s.contains("b-1"), "binding leaked");
         }
-        let c = run(consume_flow_state(&p, 1, &keys, &Broken(err))).unwrap_err();
+        let c = run(consume_flow_state(
+            &p,
+            1,
+            &keys,
+            &super::pkce_tests::MapCipher::new(),
+            &Broken(err),
+        ))
+        .unwrap_err();
         assert_eq!(c.reason(), CompleteRejectReason::DependencyUnavailable);
     }
     keys.fail.store(true, Ordering::Relaxed);
     let store = MemoryFlowStateStore::default();
     let b = run(store_checked(&out, &keys, &store)).unwrap_err();
     assert_eq!(b.reason(), BeginRejectReason::StateStoreUnavailable);
-    let c = run(consume_flow_state(&p, 1, &keys, &store)).unwrap_err();
+    let c = run(consume_flow_state(
+        &p,
+        1,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ))
+    .unwrap_err();
     assert_eq!(c.reason(), CompleteRejectReason::DependencyUnavailable);
 }
 
 /// 期限を見ずに返す代替。
-pub(super) struct IgnoresExpiry(pub(super) Mutex<Option<FlowState>>);
+pub(super) struct IgnoresExpiry(pub(super) Mutex<Option<StoredFlow>>);
 
 impl FlowStateStore for IgnoresExpiry {
-    async fn put(&self, _: &StateKey, s: FlowState) -> Result<PutOutcome, FlowStoreError> {
+    async fn put(&self, _: &StateKey, s: StoredFlow) -> Result<PutOutcome, FlowStoreError> {
         *self.0.lock().unwrap() = Some(s);
         Ok(PutOutcome::Stored)
     }
@@ -375,7 +473,14 @@ fn plg4_core_rechecks_expiry_even_if_the_store_does_not() {
     let store = IgnoresExpiry(Mutex::new(None));
     let out = begin(&Seq::new(), "b-1");
     run(store_checked(&out, &keys, &store)).unwrap();
-    let e = run(consume_flow_state(&presented(&out), EXP, &keys, &store)).unwrap_err();
+    let e = run(consume_flow_state(
+        &presented(&out),
+        EXP,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ))
+    .unwrap_err();
     assert_eq!(e.reason(), CompleteRejectReason::StateExpired);
 }
 
@@ -384,13 +489,38 @@ fn plg32_rejections_look_the_same_outside() {
     let (store, keys) = (MemoryFlowStateStore::default(), KeyMap::default());
     let out = stored(&store, &keys);
     let p = presented(&out);
-    let expired = run(consume_flow_state(&p, EXP, &keys, &store)).unwrap_err();
-    run(consume_flow_state(&p, 1, &keys, &store)).unwrap();
-    let consumed = run(consume_flow_state(&p, 1, &keys, &store)).unwrap_err();
+    let expired = run(consume_flow_state(
+        &p,
+        EXP,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ))
+    .unwrap_err();
+    // 期限切れの消費は中身を消すので、消費済みの分は別の行で作る。
+    let store = MemoryFlowStateStore::default();
+    run(store_checked(&out, &keys, &store)).unwrap();
+    run(consume_flow_state(
+        &p,
+        1,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ))
+    .unwrap();
+    let consumed = run(consume_flow_state(
+        &p,
+        1,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ))
+    .unwrap_err();
     let missing = run(consume_flow_state(
         &SecretString::new("x"),
         1,
         &keys,
+        &super::pkce_tests::MapCipher::new(),
         &store,
     ))
     .unwrap_err();
@@ -398,6 +528,7 @@ fn plg32_rejections_look_the_same_outside() {
         &p,
         1,
         &keys,
+        &super::pkce_tests::MapCipher::new(),
         &Broken(FlowStoreError::Unknown),
     ))
     .unwrap_err();
@@ -414,7 +545,14 @@ fn secr11_nothing_prints_the_state_key_or_binding() {
     let v = out.state().expose().to_string();
     let key = keys.derive(&presented(&out)).unwrap();
     let got = run(store.consume_once(&key, 1)).unwrap();
-    let err = run(consume_flow_state(&presented(&out), 1, &keys, &store)).unwrap_err();
+    let err = run(consume_flow_state(
+        &presented(&out),
+        1,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ))
+    .unwrap_err();
     let shown = [
         format!("{key:?}"),
         format!("{key:#?}"),
@@ -439,8 +577,19 @@ fn futures_are_send() {
     let p = presented(&out);
     let provider = provider_for(&out);
     let verified = run(require_secrets_for_begin(&out, &provider)).unwrap();
-    assert_send(&store_flow_state(&verified, &keys, &store));
-    assert_send(&consume_flow_state(&p, 1, &keys, &store));
+    assert_send(&store_flow_state(
+        &verified,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ));
+    assert_send(&consume_flow_state(
+        &p,
+        1,
+        &keys,
+        &super::pkce_tests::MapCipher::new(),
+        &store,
+    ));
 }
 
 /// AUDB-73: 結果の区分が増減したらここが壊れる（ワイルドカードを使わない）。

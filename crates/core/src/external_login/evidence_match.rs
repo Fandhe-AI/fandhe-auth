@@ -29,7 +29,6 @@
 
 use core::fmt;
 
-use super::FlowState;
 use super::binding::BrowserBindingVerified;
 use super::complete_error::{CompleteError, CompleteRejectReason as Reason};
 use super::connection_registry::ConnectionRegistry;
@@ -40,19 +39,20 @@ use super::nonce::{NonceDigestPort, verify_id_token_nonce};
 use super::oauth_connection_check::OAuthConnectionConfig;
 use super::oidc_connection_check::OidcConnectionConfig;
 use super::pkce_exchange::CodeExchangeAccepted;
+use super::{ConnectionId, PluginId, RestoredFlow};
 use crate::external_assertion::verified_evidence::{OAuthEvidence, OidcEvidence, VerifiedEvidence};
 use crate::external_assertion::{EvidenceKind, ExternalAssertion};
 use crate::plugin_registry::{ExternalAuthMethod, PluginDescriptor, PluginRegistry};
 
 /// 本体の照合が通った印。照合した流れと結果を指す。
 pub(crate) struct EvidenceMatched<'a, 'e> {
-    flow_state: &'a FlowState,
+    flow_state: &'a RestoredFlow,
     assertion: &'e ExternalAssertion,
 }
 
 impl<'a, 'e> EvidenceMatched<'a, 'e> {
     /// 照合した流れ。
-    pub(crate) fn flow_state(&self) -> &'a FlowState {
+    pub(crate) fn flow_state(&self) -> &'a RestoredFlow {
         self.flow_state
     }
 
@@ -97,9 +97,14 @@ pub(crate) fn verify_evidence<'a, 'e>(
     {
         return reject(Reason::FlowMismatch);
     }
-    let connection = registered_connection(state, connections, plugins)?;
+    let connection = registered_connection(
+        state.connection_id(),
+        state.plugin_id(),
+        connections,
+        plugins,
+    )?;
     let method = connection.method_config().method();
-    if assertion.connection_id() != state.connection_id() {
+    if assertion.connection_id() != connection.connection_id() {
         return reject(Reason::ConnectionMismatch);
     }
     let pair = pair(bound, connection.method_config(), assertion)?;
@@ -120,19 +125,20 @@ pub(crate) fn verify_evidence<'a, 'e>(
 /// 流れが固定した接続を登録簿から引き、Plugin の識別子と記述子の方式が合うものだけを返す（`PLG-42`・`PLG-43`）。
 /// 完了の入口は秘密の取得の前にも呼ぶ。
 pub(super) fn registered_connection<'c>(
-    state: &FlowState,
+    connection_id: &ConnectionId,
+    plugin_id: &PluginId,
     connections: &'c ConnectionRegistry,
     plugins: &PluginRegistry,
 ) -> Result<&'c ValidConnection, CompleteError> {
     let reject = |reason| Err(CompleteError::new(reason));
-    let Some(connection) = connections.connection(state.connection_id()) else {
+    let Some(connection) = connections.connection(connection_id) else {
         return reject(Reason::ConnectionUnknown);
     };
-    if connection.plugin_id() != state.plugin_id() {
+    if connection.plugin_id() != plugin_id {
         return reject(Reason::ConnectionMismatch);
     }
     // 記述子が無ければ一致を確かめられないので、拒否する（`PLG-43`）。
-    let described = plugins.descriptor(state.plugin_id());
+    let described = plugins.descriptor(connection.plugin_id());
     if described.is_none_or(|d| d.method() != connection.method_config().method()) {
         return reject(Reason::DescriptorMethodMismatch);
     }
@@ -144,11 +150,11 @@ pub(super) fn registered_connection<'c>(
 /// 登録した記述子の方式と接続の方式の一致は [`registered_connection`] が先に確かめる。
 pub(super) fn declared_port(
     declared: &PluginDescriptor,
-    state: &FlowState,
+    plugin_id: &PluginId,
     plugins: &PluginRegistry,
 ) -> Result<(), CompleteError> {
     let reject = |reason| Err(CompleteError::new(reason));
-    let Some(registered) = plugins.descriptor(state.plugin_id()) else {
+    let Some(registered) = plugins.descriptor(plugin_id) else {
         return reject(Reason::DescriptorMethodMismatch);
     };
     if declared == registered {

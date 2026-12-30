@@ -110,7 +110,7 @@ fn check_outcome(rig: &Rig, r: &Result<(), CompleteError>) {
 fn race(workers: usize) -> (u64, Vec<Run>) {
     let shared = RaceLookup::new();
     let rigs: Vec<Rig> = (0..workers).map(|_| Rig::new()).collect();
-    let states: Vec<_> = rigs.iter().map(|r| presented(&r.start("flow-1"))).collect();
+    let states: Vec<_> = rigs.iter().map(|r| presented(&r.start())).collect();
     let barrier = Barrier::new(workers + 1);
     let mut confirmed = 0;
     let mut out = Vec::new();
@@ -183,7 +183,7 @@ fn plg40_2_concurrent_presentations_of_one_state_win_at_most_once() {
     for _ in 0..ROUNDS {
         let shared = RaceLookup::new();
         let rig = Rig::new();
-        let st = presented(&rig.start("flow-1"));
+        let st = presented(&rig.start());
         let barrier = Barrier::new(WORKERS + 1);
         let mut results = Vec::new();
         let mut confirmed = 0;
@@ -228,7 +228,7 @@ fn plg40_2_deterministic_interleavings() {
     // (a) 読む前に確定: 必ず拒否。
     let shared = RaceLookup::new();
     let rig = Rig::new();
-    let st = presented(&rig.start("flow-1"));
+    let st = presented(&rig.start());
     shared.disable();
     let r = rig.complete(&st, &conn("corp-idp"), &View::new(&shared));
     assert_eq!(reason(r), R::ConnectionDisabled);
@@ -238,13 +238,13 @@ fn plg40_2_deterministic_interleavings() {
     // 確定の後に始まった完了ではないので `PLG-40` (2) の期待には反しない。作成側の結線は TASK-724・TASK-752。
     let shared = RaceLookup::new();
     let rig = Rig::new();
-    let st = presented(&rig.start("flow-1"));
+    let st = presented(&rig.start());
     let mut view = View::new(&shared);
     view.disable_after_read = true;
     assert!(rig.complete(&st, &conn("corp-idp"), &view).is_ok());
     assert_eq!(rig.created(), 1);
     // 確定の後に始まる次の完了は成功しない。
-    let st2 = presented(&rig.start("flow-2"));
+    let st2 = presented(&rig.start());
     let r = rig.complete(&st2, &conn("corp-idp"), &View::new(&shared));
     assert_eq!(reason(r), R::ConnectionDisabled);
     assert_eq!(rig.created(), 1);
@@ -277,7 +277,7 @@ fn plg40_2_flapping_status_each_outcome_matches_what_was_read() {
     for _ in 0..ROUNDS / 10 {
         let shared = RaceLookup::new();
         let rigs: Vec<Rig> = (0..WORKERS).map(|_| Rig::new()).collect();
-        let states: Vec<_> = rigs.iter().map(|r| presented(&r.start("flow-1"))).collect();
+        let states: Vec<_> = rigs.iter().map(|r| presented(&r.start())).collect();
         let stop = std::sync::atomic::AtomicBool::new(false);
         // assert が panic しても `flapper` を止める（止まらないと `scope` が待ち続けてハングする）。
         struct StopOnDrop<'a>(&'a std::sync::atomic::AtomicBool);
@@ -356,7 +356,7 @@ fn plg32_race_rejections_look_the_same_and_leak_nothing() {
     // 競合の結果によらず、無効化の確定後の完了の拒否（`ConnectionDisabled`）を確定的に 1 件加える。
     {
         let rig = Rig::new();
-        let st = presented(&rig.start("flow-1"));
+        let st = presented(&rig.start());
         let shared = RaceLookup::new();
         shared.disable();
         let e = rig

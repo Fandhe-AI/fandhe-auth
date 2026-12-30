@@ -137,7 +137,7 @@ impl OidcConnectionConfig {
     }
 
     /// この接続で要求してよい scope。1 要素に 1 つ。`openid` を含める。
-    /// 今は登録の検査だけで、開始のときに要求する scope とは照らしていない（#8216）。
+    /// 開始では、認可要求の URL の `scope` がこの中かを照らす（#8216。開始の入口は未公開）。
     #[must_use]
     pub fn with_allowed_scopes(mut self, value: Vec<String>) -> Self {
         self.allowed_scopes = value;

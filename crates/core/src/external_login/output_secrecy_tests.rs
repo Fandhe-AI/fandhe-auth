@@ -15,7 +15,7 @@ use super::secrecy_scan::{
 };
 use super::{
     BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding,
-    CompleteError, ConnectionId, FlowId, FlowPurpose, begin_external_login,
+    CompleteError, ConnectionId, FlowPurpose, pin_begin_flow,
 };
 use crate::outbound_http::{OutboundError, OutboundMethod, OutboundRequest, OutboundResponse};
 use crate::ports::{Rng, RngError};
@@ -62,11 +62,10 @@ fn begin(
     lookup: &ConnectionRegistry,
     rng: &dyn Rng,
 ) -> Result<BeginOutcome, BeginError> {
-    begin_external_login(
+    pin_begin_flow(
         req,
         lookup,
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
-        FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1_000),
         BeginPorts {
             rng,
@@ -74,7 +73,7 @@ fn begin(
             binding: &super::binding_tests::MapPort::new(),
 
             digest: &super::pkce_tests::NullDigest,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            cipher: &super::pkce_tests::MapCipher::new(),
             nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
@@ -90,6 +89,9 @@ fn begin_success_surface(reg: &Registry) -> (Vec<String>, String) {
     outs.extend(dumps(out.flow_state()));
     outs.extend(dumps(out.pinned()));
     outs.extend(dumps(out.state()));
+    // 処理 ID は秘密でない乱数で `Debug` に出る。2 回の描画を比べるので、その値だけ伏せる。
+    let id = out.flow_state().flow_id().as_str();
+    let outs = outs.iter().map(|o| o.replace(id, "<flow>")).collect();
     (outs, out.state().expose().to_owned())
 }
 
@@ -117,11 +119,10 @@ fn begin_rejections(reg: &Registry) -> Vec<BeginError> {
             &RandRng,
         ),
         begin(&login("corp-idp"), &lookup("corp-idp"), &DownRng),
-        begin_external_login(
+        pin_begin_flow(
             &login("corp-idp"),
             &lookup("corp-idp"),
             &super::plugin_check_tests::registry_of(&[]),
-            FlowId::new("flow-1").unwrap(),
             super::flow_ttl_tests::expiry_at(1_000),
             BeginPorts {
                 rng: &RandRng,
@@ -129,7 +130,7 @@ fn begin_rejections(reg: &Registry) -> Vec<BeginError> {
                 binding: &super::binding_tests::MapPort::new(),
 
                 digest: &super::pkce_tests::NullDigest,
-                verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                cipher: &super::pkce_tests::MapCipher::new(),
                 nonce: &super::nonce_tests::MapNoncePort::new(),
             },
         ),
@@ -312,6 +313,7 @@ fn plg_32_plg_38_complete_error_is_uniform_and_clean() {
         R::MethodConfused,
         R::DescriptorMethodMismatch,
         R::DependencyUnavailable,
+        R::StateUnreadable,
     ];
     // wildcard なし: 分類を足すとここがコンパイルで落ち、`all` の見直しを強いる。
     for r in all {
@@ -330,7 +332,8 @@ fn plg_32_plg_38_complete_error_is_uniform_and_clean() {
             | R::EvidenceMismatch
             | R::MethodConfused
             | R::DescriptorMethodMismatch
-            | R::DependencyUnavailable => {}
+            | R::DependencyUnavailable
+            | R::StateUnreadable => {}
         }
     }
     let first = CompleteError::new(all[0]);

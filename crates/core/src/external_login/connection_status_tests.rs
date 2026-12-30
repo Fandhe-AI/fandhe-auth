@@ -21,9 +21,10 @@ use super::flow_store_tests::{EXP, KeyMap, one, presented, run, store_checked};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::state_tests::Seq;
 use super::{
-    BeginOutcome, BeginPorts, BeginRequest, BrowserBinding, CompleteError, ConnectionId, FlowId,
-    FlowPurpose, begin_external_login,
+    BeginOutcome, BeginPorts, BrowserBinding, CompleteError, ConnectionId, FlowPurpose,
+    pin_begin_flow,
 };
+use crate::external_login::BeginRequest;
 
 const ROUNDS: usize = 20;
 
@@ -109,24 +110,23 @@ impl Rig {
         }
     }
 
-    pub(super) fn start(&self, flow: &str) -> BeginOutcome {
-        self.start_for(flow, FlowPurpose::Login)
+    pub(super) fn start(&self) -> BeginOutcome {
+        self.start_for(FlowPurpose::Login)
     }
 
     /// 開始の口は連結・step-up を拒否する（`TASK-752` まで）ので、保存の前に目的を差し替える〔仮想〕。
-    pub(super) fn start_for(&self, flow: &str, purpose: FlowPurpose) -> BeginOutcome {
+    pub(super) fn start_for(&self, purpose: FlowPurpose) -> BeginOutcome {
         let req = BeginRequest::new(conn("corp-idp"), FlowPurpose::Login, bind("b-1"));
-        let mut out = begin_external_login(
+        let mut out = pin_begin_flow(
             &req,
             &one(),
             &super::plugin_check_tests::registry_of(&["plugin-a"]),
-            FlowId::new(flow).unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),
             BeginPorts {
                 rng: &self.seq,
                 binding: &self.port,
                 digest: &super::pkce_tests::NullDigest,
-                verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                cipher: &super::pkce_tests::MapCipher::new(),
                 nonce: &super::nonce_tests::MapNoncePort::new(),
             },
         )
@@ -153,7 +153,13 @@ impl Rig {
         purpose: FlowPurpose,
         lookup: &dyn ConnectionStatusLookup,
     ) -> Result<(), CompleteError> {
-        let flow = run(consume_flow_state(state, EXP - 1, &self.keys, &self.store))?;
+        let flow = run(consume_flow_state(
+            state,
+            EXP - 1,
+            &self.keys,
+            &super::pkce_tests::MapCipher::new(),
+            &self.store,
+        ))?;
         let verified = verify_browser_binding(&flow, Some(&bind("b-1")), &self.port)?;
         let target = verify_completion_target(&verified, callback, purpose)?;
         let active = verify_connection_active(&target, lookup)?;
@@ -180,7 +186,7 @@ pub(super) fn enabled() -> SwitchLookup {
 fn plg40_positive_control_enabled_passes_and_creates_once() {
     let rig = Rig::new();
     let lk = enabled();
-    let out = rig.start("flow-1");
+    let out = rig.start();
     assert!(
         rig.complete(&presented(&out), &conn("corp-idp"), &lk)
             .is_ok()
@@ -193,7 +199,7 @@ fn plg40_1_disabled_after_begin_is_rejected() {
     for _ in 0..ROUNDS {
         let rig = Rig::new();
         let lk = enabled();
-        let out = rig.start("flow-1");
+        let out = rig.start();
         lk.set(Answer::Status(ConnectionStatus::Disabled));
         let r = rig.complete(&presented(&out), &conn("corp-idp"), &lk);
         assert_eq!(reason(r), R::ConnectionDisabled);
@@ -205,7 +211,7 @@ fn plg40_1_disabled_after_begin_is_rejected() {
 fn plg40_status_is_read_at_completion_not_at_begin() {
     let rig = Rig::new();
     let lk = enabled();
-    let out = rig.start("flow-1");
+    let out = rig.start();
     // 開始では口を引かず、消費・照合の前にも引かない。
     assert_eq!(lk.calls(), 0);
     lk.set(Answer::Status(ConnectionStatus::Disabled));
@@ -222,7 +228,7 @@ fn plg40_status_is_read_at_completion_not_at_begin() {
 fn plg40_status_is_not_consulted_when_an_earlier_check_fails() {
     let rig = Rig::new();
     let lk = enabled();
-    let out = rig.start("flow-1");
+    let out = rig.start();
     let r = rig.complete(&presented(&out), &conn("other-idp"), &lk);
     assert_eq!(reason(r), R::ConnectionMismatch);
     assert_eq!(lk.calls(), 0);
@@ -233,7 +239,7 @@ fn plg40_3_replay_after_rejection_is_rejected_even_if_reenabled() {
     for reenable in [false, true] {
         let rig = Rig::new();
         let lk = SwitchLookup::new(Answer::Status(ConnectionStatus::Disabled));
-        let out = rig.start("flow-1");
+        let out = rig.start();
         let p = presented(&out);
         let c = conn("corp-idp");
         assert_eq!(reason(rig.complete(&p, &c, &lk)), R::ConnectionDisabled);
@@ -272,7 +278,7 @@ fn plg40_unknown_mismatched_id_and_port_failure_are_rejected() {
     for (a, want) in cases {
         let rig = Rig::new();
         let lk = SwitchLookup::new(a);
-        let out = rig.start("flow-1");
+        let out = rig.start();
         let r = rig.complete(&presented(&out), &conn("corp-idp"), &lk);
         assert_eq!(reason(r), want);
         assert_eq!(rig.created(), 0);
@@ -283,7 +289,7 @@ fn plg40_unknown_mismatched_id_and_port_failure_are_rejected() {
 fn plg1_status_is_asked_for_the_pinned_connection_only() {
     let rig = Rig::new();
     let lk = enabled();
-    let out = rig.start("flow-1");
+    let out = rig.start();
     rig.complete(&presented(&out), &conn("corp-idp"), &lk)
         .unwrap();
     assert_eq!(*lk.asked.lock().unwrap(), vec!["corp-idp".to_string()]);
@@ -299,10 +305,10 @@ fn plg32_disabled_looks_the_same_outside() {
         Answer::Fail,
         Answer::Other("x".into(), ConnectionStatus::Enabled),
     ];
-    for (i, a) in answers.into_iter().enumerate() {
+    for a in answers {
         let rig = Rig::new();
         let lk = SwitchLookup::new(a);
-        let out = rig.start("flow-1");
+        let out = rig.start();
         let p = presented(&out);
         let state_value = p.expose().to_string();
         errs.push((
@@ -314,7 +320,7 @@ fn plg32_disabled_looks_the_same_outside() {
             state_value,
             rig.complete(&p, &conn(secret_conn), &lk).unwrap_err(),
         ));
-        let o2 = rig.start(&format!("flow-b{i}"));
+        let o2 = rig.start();
         errs.push((
             presented(&o2).expose().to_string(),
             rig.complete(&presented(&o2), &conn("other-idp"), &lk)

@@ -23,7 +23,7 @@ use core::fmt;
 use fandhe_auth_secret::SecretString;
 
 use super::complete_error::CompleteRejectReason;
-use super::{BrowserBinding, CompleteError, FlowState, random_hex};
+use super::{BrowserBinding, CompleteError, RestoredFlow, random_hex};
 use crate::ports::{Rng, RngError};
 
 /// 結び付けの値の乱数の量（バイト）。`PLG-5` の下限 128 ビット。
@@ -127,12 +127,12 @@ pub(crate) trait BrowserBindingPort: Send + Sync {
 
 /// 照合が通った印。同じ `FlowState` を指し、複製できない。作る道は [`verify_browser_binding`] の成功だけ。
 pub(crate) struct BrowserBindingVerified<'a> {
-    flow_state: &'a FlowState,
+    flow_state: &'a RestoredFlow,
 }
 
 impl<'a> BrowserBindingVerified<'a> {
     /// 照合した流れ。
-    pub(crate) fn flow_state(&self) -> &'a FlowState {
+    pub(crate) fn flow_state(&self) -> &'a RestoredFlow {
         self.flow_state
     }
 }
@@ -146,7 +146,7 @@ impl fmt::Debug for BrowserBindingVerified<'_> {
 /// 提示された結び付けの値を、開始で保存した形と照らす（`PLG-2` の (1)）。
 /// 欠落・空・不一致は `BindingMismatch`、口の失敗は `DependencyUnavailable`（通さない）。
 pub(crate) fn verify_browser_binding<'a>(
-    state: &'a FlowState,
+    state: &'a RestoredFlow,
     presented: Option<&BrowserBinding>,
     port: &dyn BrowserBindingPort,
 ) -> Result<BrowserBindingVerified<'a>, CompleteError> {
@@ -154,7 +154,7 @@ pub(crate) fn verify_browser_binding<'a>(
     let Some(presented) = presented.filter(|b| !b.value.expose().is_empty()) else {
         return Err(reject(CompleteRejectReason::BindingMismatch));
     };
-    match port.matches(&state.binding, &presented.value) {
+    match port.matches(state.binding_digest(), &presented.value) {
         Ok(BindingMatch::Matched) => Ok(BrowserBindingVerified { flow_state: state }),
         Ok(BindingMatch::Mismatched) => Err(reject(CompleteRejectReason::BindingMismatch)),
         Err(BindingPortFailed) => Err(reject(CompleteRejectReason::DependencyUnavailable)),

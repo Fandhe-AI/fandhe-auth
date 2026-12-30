@@ -2,14 +2,14 @@
 //!
 //! 役割: 次の順に流し、前の段が失敗したら後の段へ進まない（fail-closed）。
 //!
-//! 1. 接続の固定（`begin_external_login`）
+//! 1. 接続の固定（`pin_begin_flow`）
 //! 2. 固定した接続の登録値を引く（接続の有無・Plugin の識別子・方式。`evidence_match`）。渡された口の申告する記述子も
 //!    登録した記述子と全部の欄で照らす
 //! 3. 接続が有効かを読む（`connection_status`）
 //! 4. 接続の秘密の確かめ（`connection_secrets`）
 //! 5. Plugin が認可要求の URL を作る（[`PluginBeginPort`]）
-//! 6. 本体が URL を照合する（`authorization_url`。`D-2026-12-27-1` の (3)(g)(c)）
-//! 7. 状態の保存
+//! 6. 本体が URL を照合する（`authorization_url`。`scope` は登録の範囲内だけ。`D-2026-12-27-1` の (3)(g)(c)）
+//! 7. 状態を丸ごと暗号化して保存
 //!
 //! 外向きは理由によらず `BeginError` の 1 種類（`THRT-25`）。URL は照合を通った型
 //! （[`VerifiedAuthorizationUrl`]）でだけ返し、呼び出し側が `state`・`nonce` を渡す引数は置かない。
@@ -18,7 +18,6 @@
 //! - 口の記述子は Plugin の申告で、渡された口の実体が固定した `plugin_id` の Plugin であることは確かめられない。
 //! - 口が返らない・遅いときの打ち切りは持たない。呼び出し側が future を捨てれば待ちは終わるが、制御を返さずに
 //!   実行スレッドを塞ぐ実装は打ち切れない（#8216）。
-//! - `scope` は照合しない（#8216）。
 //! - 接続の状態は呼んだ時点で 1 回だけ読む。秘密の取得と Plugin の応答を待つ間に無効にした接続でも、保存と
 //!   送り出しまで進みうる。
 //!   止めるのは完了の側である（`PLG-40`）。
@@ -53,8 +52,8 @@ use super::flow_ttl::FlowExpiry;
 use super::nonce::IssuedNonce;
 use super::pkce::CodeChallenge;
 use super::{
-    BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, FlowId, PluginError,
-    StateToken, begin_external_login,
+    BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, PluginError, StateToken,
+    pin_begin_flow,
 };
 use crate::plugin_registry::{PluginDescriptor, PluginRegistry};
 use crate::secret_provider::SecretProvider;
@@ -146,7 +145,6 @@ pub(crate) fn start_external_login<'a, P, S, B>(
     request: &BeginRequest,
     connections: &'a ConnectionRegistry,
     plugins: &PluginRegistry,
-    flow_id: FlowId,
     expiry: FlowExpiry,
     ports: StartPorts<'a, P, S, B>,
 ) -> impl Future<Output = Result<StartedExternalLogin, BeginError>> + Send + use<'a, P, S, B>
@@ -163,17 +161,17 @@ where
         keys,
         store,
     } = ports;
-    let begun = begin_external_login(request, connections, plugins, flow_id, expiry, begin)
-        .and_then(|outcome| {
-            let connection =
-                usable_connection(&outcome, connections, plugins, plugin.descriptor(), status)?;
-            Ok((outcome, connection))
-        });
+    let cipher = begin.cipher;
+    let begun = pin_begin_flow(request, connections, plugins, expiry, begin).and_then(|outcome| {
+        let connection =
+            usable_connection(&outcome, connections, plugins, plugin.descriptor(), status)?;
+        Ok((outcome, connection))
+    });
     async move {
         let (outcome, connection) = begun?;
         let verified = require_secrets_for_begin(&outcome, secrets).await?;
         let authorization_url = verified_authorization_url(connection, &outcome, plugin).await?;
-        store_flow_state(&verified, keys, store).await?;
+        store_flow_state(&verified, keys, cipher, store).await?;
         Ok(StartedExternalLogin {
             outcome,
             authorization_url,
@@ -194,9 +192,14 @@ fn usable_connection<'c>(
     status: &dyn ConnectionStatusLookup,
 ) -> Result<&'c ValidConnection, BeginError> {
     let mismatch = |_| rejected(BeginRejectReason::RegistrationMismatch);
-    let connection =
-        registered_connection(outcome.flow_state(), connections, plugins).map_err(mismatch)?;
-    declared_port(declared, outcome.flow_state(), plugins).map_err(mismatch)?;
+    let connection = registered_connection(
+        outcome.flow_state().connection_id(),
+        outcome.flow_state().plugin_id(),
+        connections,
+        plugins,
+    )
+    .map_err(mismatch)?;
+    declared_port(declared, outcome.flow_state().plugin_id(), plugins).map_err(mismatch)?;
     read_connection_active(outcome.flow_state().connection_id(), status).map_err(|e| {
         rejected(match e {
             ConnectionInactive::Unknown => BeginRejectReason::ConnectionUnknown,
@@ -235,16 +238,18 @@ fn expected_request<'a>(
     connection: &'a ValidConnection,
     outcome: &'a BeginOutcome,
 ) -> Option<ExpectedAuthorizationRequest<'a>> {
-    let (endpoint, client_id, redirect_uri) = match connection.method_config() {
+    let (endpoint, client_id, redirect_uri, allowed_scopes) = match connection.method_config() {
         MethodConfig::Oidc { config, .. } => (
             &config.authorization_endpoint,
             &config.client_id,
             &config.redirect_uri,
+            &config.allowed_scopes,
         ),
         MethodConfig::OAuth { config, .. } => (
             &config.authorization_endpoint,
             &config.client_id,
             &config.redirect_uri,
+            &config.allowed_scopes,
         ),
         MethodConfig::Saml(_) => return None,
     };
@@ -252,6 +257,7 @@ fn expected_request<'a>(
         endpoint.as_deref()?,
         client_id.as_deref()?,
         redirect_uri.as_deref()?,
+        allowed_scopes,
         outcome,
     ))
 }

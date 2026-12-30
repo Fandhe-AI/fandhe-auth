@@ -58,6 +58,8 @@ spec の本文は写さず、ID で引く。
 | `ClientAssertion::expose_compact`（`crates/rp-stub/src/assertion.rs`） | `pub` | `&str` |
 | 試験用の `expose`（`crates/e2e-harness/src/webdriver.rs`） | 非公開 | `&str` |
 
+追記（2026-12-30。上の表は記録した時点のもの）: `SealedCodeVerifier` は無くなり、暗号文の型は `SealedValue`（`external_login/flow_seal.rs`。取り出しは `as_secret` で借りてから）になった（`t743-sealed-flow.md`）。
+
 メソッド名は `expose` と `expose_compact` の 2 種類。入れ物の型で `Deref`・`AsRef` を実装するものは 0 件（b）。
 
 ### 5. 公開の欄

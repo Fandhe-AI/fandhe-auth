@@ -18,18 +18,19 @@ use super::connection_status::{ConnectionStatus, verify_connection_active};
 use super::connection_status_tests::{Answer, SwitchLookup, conn};
 use super::connection_validate_tests::descriptor;
 use super::evidence_match_tests::{CONN, PLUGIN, matching_assertion, oidc_setup};
+use super::flow_seal::{FlowCipherFailed, SealedValue};
 use super::flow_store::consume_flow_state;
 use super::flow_store_tests::{EXP, KeyMap, one, presented, run, store_checked};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::nonce_tests::MapNoncePort;
-use super::pkce::{CodeVerifier, SealedCodeVerifier, VerifierCipherFailed};
+use super::pkce::CodeVerifier;
 use super::pkce_exchange::CodeExchangeAccepted;
 use super::pkce_tests::MapCipher;
 use super::secrecy_scan::{B64, B64URL, base64_with, dumps, error_surface, hex};
 use super::state_tests::Seq;
 use super::{
     BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, CompleteError,
-    ConnectionId, FlowId, FlowPurpose, PluginError, begin_external_login,
+    ConnectionId, FlowId, FlowPurpose, PluginError, pin_begin_flow,
 };
 use crate::dpop::base64url;
 use crate::dpop::thumbprint::Sha256Port;
@@ -196,7 +197,6 @@ impl Rig {
 
     fn begin_with(
         &self,
-        flow: &str,
         binding: &str,
         purpose: FlowPurpose,
         rng: &dyn Rng,
@@ -206,26 +206,25 @@ impl Rig {
             purpose,
             bind(binding),
         );
-        begin_external_login(
+        pin_begin_flow(
             &req,
             &one(),
             &super::plugin_check_tests::registry_of(&["plugin-a"]),
-            FlowId::new(flow).unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),
             BeginPorts {
                 rng,
                 binding: &self.port,
                 digest: &self.digest,
-                verifier_cipher: &self.cipher,
+                cipher: &self.cipher,
                 nonce: &super::nonce_tests::MapNoncePort::new(),
             },
         )
     }
 
     /// 開始して保存する。
-    fn start(&self, flow: &str, binding: &str) -> BeginOutcome {
+    fn start(&self, binding: &str) -> BeginOutcome {
         let out = self
-            .begin_with(flow, binding, FlowPurpose::Login, &self.seq)
+            .begin_with(binding, FlowPurpose::Login, &self.seq)
             .unwrap();
         run(store_checked(&out, &self.keys, &self.store)).unwrap();
         out
@@ -242,6 +241,7 @@ impl Rig {
             &presented(out),
             EXP - 1,
             &self.keys,
+            &super::pkce_tests::MapCipher::new(),
             &self.store,
         ))?;
         let b = bind(binding);
@@ -260,7 +260,7 @@ fn reason(r: Result<Vec<String>, CompleteError>) -> R {
 fn plg6_roundtrip_exchange_succeeds() {
     let rig = Rig::new();
     let idp = MockIdp::new(&rig.digest);
-    let out = rig.start("flow-1", "b-1");
+    let out = rig.start("b-1");
     idp.expect_challenge_of(&out);
     assert!(rig.complete(&out, "b-1", &idp).is_ok());
     // 模擬の IdP が受けた verifier は、開始で暗号化の口へ渡した値と同じ。
@@ -276,8 +276,8 @@ fn plg6_mismatched_verifier_is_not_accepted() {
     // 2a: IdP が別の流れの challenge を覚えている。
     let rig = Rig::new();
     let idp = MockIdp::new(&rig.digest);
-    let x = rig.start("flow-x", "b-x");
-    let y = rig.start("flow-y", "b-y");
+    let x = rig.start("b-x");
+    let y = rig.start("b-y");
     idp.expect_challenge_of(&y);
     assert_eq!(reason(rig.complete(&x, "b-x", &idp)), R::PluginRejected);
     assert_eq!(idp.calls.load(Ordering::Relaxed), 1);
@@ -285,7 +285,7 @@ fn plg6_mismatched_verifier_is_not_accepted() {
     // 2b: 口が別の（形は正しい）verifier を返す。
     let rig = Rig::new();
     let idp = MockIdp::new(&rig.digest);
-    let out = rig.start("flow-1", "b-1");
+    let out = rig.start("b-1");
     idp.expect_challenge_of(&out);
     *rig.cipher.tamper_open.lock().unwrap() = Some(SecretString::new("ab".repeat(32)));
     assert_eq!(reason(rig.complete(&out, "b-1", &idp)), R::PluginRejected);
@@ -302,7 +302,7 @@ fn plg6_mismatched_verifier_is_not_accepted() {
         let rig = Rig::new();
         let mut idp = MockIdp::new(&rig.digest);
         idp.force_err = Some(e);
-        let out = rig.start("flow-1", "b-1");
+        let out = rig.start("b-1");
         idp.expect_challenge_of(&out);
         assert_eq!(reason(rig.complete(&out, "b-1", &idp)), R::PluginRejected);
     }
@@ -320,7 +320,7 @@ impl Rng for DownRng {
 fn plg6_decrypt_only_at_exchange() {
     let rig = Rig::new();
     let idp = MockIdp::new(&rig.digest);
-    let out = rig.start("flow-1", "b-1");
+    let out = rig.start("b-1");
     idp.expect_challenge_of(&out);
     assert_eq!(rig.cipher.seal_calls.load(Ordering::Relaxed), 1);
     assert_eq!(rig.cipher.open_calls.load(Ordering::Relaxed), 0);
@@ -328,6 +328,7 @@ fn plg6_decrypt_only_at_exchange() {
         &presented(&out),
         EXP - 1,
         &rig.keys,
+        &super::pkce_tests::MapCipher::new(),
         &rig.store,
     ))
     .unwrap();
@@ -339,18 +340,9 @@ fn plg6_decrypt_only_at_exchange() {
 
     // 拒否の経路では暗号化もしない。
     let rig = Rig::new();
-    assert!(
-        rig.begin_with("f", "b", FlowPurpose::Link, &rig.seq)
-            .is_err()
-    );
-    assert!(
-        rig.begin_with("f", "", FlowPurpose::Login, &rig.seq)
-            .is_err()
-    );
-    assert!(
-        rig.begin_with("f", "b", FlowPurpose::Login, &DownRng)
-            .is_err()
-    );
+    assert!(rig.begin_with("b", FlowPurpose::Link, &rig.seq).is_err());
+    assert!(rig.begin_with("", FlowPurpose::Login, &rig.seq).is_err());
+    assert!(rig.begin_with("b", FlowPurpose::Login, &DownRng).is_err());
     assert_eq!(rig.cipher.seal_calls.load(Ordering::Relaxed), 0);
     assert_eq!(rig.cipher.open_calls.load(Ordering::Relaxed), 0);
 }
@@ -360,11 +352,11 @@ fn plg6_seal_failure_starts_nothing() {
     let rig = Rig::new();
     rig.cipher.fail_seal.store(true, Ordering::Relaxed);
     let err = rig
-        .begin_with("flow-1", "b-1", FlowPurpose::Login, &rig.seq)
+        .begin_with("b-1", FlowPurpose::Login, &rig.seq)
         .unwrap_err();
     assert_eq!(err.reason(), BeginRejectReason::VerifierSealUnavailable);
     let other = rig
-        .begin_with("flow-1", "b-1", FlowPurpose::Link, &rig.seq)
+        .begin_with("b-1", FlowPurpose::Link, &rig.seq)
         .unwrap_err();
     assert_eq!(err.to_string(), other.to_string());
     assert_eq!(format!("{err:?}"), format!("{other:?}"));
@@ -375,7 +367,7 @@ fn plg6_open_failure_and_malformed_fail_closed() {
     let run_case = |setup: &dyn Fn(&Rig)| {
         let rig = Rig::new();
         let idp = MockIdp::new(&rig.digest);
-        let out = rig.start("flow-1", "b-1");
+        let out = rig.start("b-1");
         idp.expect_challenge_of(&out);
         setup(&rig);
         let r = reason(rig.complete(&out, "b-1", &idp));
@@ -406,11 +398,16 @@ fn plg6_open_failure_and_malformed_fail_closed() {
     }
     // 別の流れの ID では復号できない（流れへの結び付け）。
     let rig = Rig::new();
-    let out = rig.start("flow-1", "b-1");
+    let out = rig.start("b-1");
     let sealed = out.flow_state().sealed_code_verifier();
     assert!(
         rig.cipher
-            .open_for_test(&FlowId::new("flow-2").unwrap(), sealed)
+            .open_for_test(
+                &FlowId::new("flow-2").unwrap(),
+                out.flow_state().connection_id(),
+                out.flow_state().plugin_id(),
+                sealed
+            )
             .is_err()
     );
 }
@@ -419,7 +416,7 @@ fn plg6_open_failure_and_malformed_fail_closed() {
 fn plg6_secr_sealed_form_has_no_plaintext() {
     let rig = Rig::new();
     let idp = MockIdp::new(&rig.digest);
-    let out = rig.start("flow-1", "b-1");
+    let out = rig.start("b-1");
     idp.expect_challenge_of(&out);
     let accepted = rig.complete(&out, "b-1", &idp);
     let plain = rig.cipher.sealed_plaintexts();
@@ -445,7 +442,7 @@ fn plg6_secr_sealed_form_has_no_plaintext() {
     outputs.extend(dumps(&out));
     outputs.extend(dumps(out.flow_state()));
     outputs.extend(dumps(&sealed));
-    outputs.extend(dumps(&VerifierCipherFailed));
+    outputs.extend(dumps(&FlowCipherFailed));
     outputs.extend(accepted.unwrap());
     let bad = rig.complete(&out, "b-1", &idp).unwrap_err();
     outputs.extend(error_surface(&bad));
@@ -455,7 +452,7 @@ fn plg6_secr_sealed_form_has_no_plaintext() {
         }
     }
     // 暗号文の側にも平文を含めない。
-    assert!(!sealed.expose().contains(&s));
+    assert!(!sealed.as_secret().expose().contains(&s));
 }
 
 macro_rules! assert_not_impl {
@@ -471,16 +468,16 @@ macro_rules! assert_not_impl {
     };
 }
 
-assert_not_impl!(SealedCodeVerifier: PartialEq);
-assert_not_impl!(SealedCodeVerifier: Default);
-assert_not_impl!(SealedCodeVerifier: core::fmt::Display);
+assert_not_impl!(SealedValue: PartialEq);
+assert_not_impl!(SealedValue: Default);
+assert_not_impl!(SealedValue: core::fmt::Display);
 assert_not_impl!(CodeVerifier: Clone);
 
 #[test]
 fn secr11_sealed_debug_is_fixed() {
-    let a = SealedCodeVerifier::new(SecretString::new("one")).unwrap();
-    let b = SealedCodeVerifier::new(SecretString::new("another-value")).unwrap();
+    let a = SealedValue::new(SecretString::new("one")).unwrap();
+    let b = SealedValue::new(SecretString::new("another-value")).unwrap();
     assert_eq!(format!("{a:?}"), format!("{b:?}"));
-    assert_eq!(format!("{a:?}"), "SealedCodeVerifier(<redacted>)");
-    assert!(SealedCodeVerifier::new(SecretString::new("")).is_none());
+    assert_eq!(format!("{a:?}"), "SealedValue(<redacted>)");
+    assert!(SealedValue::new(SecretString::new("")).is_none());
 }

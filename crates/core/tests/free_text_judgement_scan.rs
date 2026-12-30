@@ -1112,7 +1112,7 @@ const EXTERNAL: [(&str, bool, &str); 62] = [
         "公開の port の trait。データを運ばず、実装は組込み先が持つ",
     ),
     (
-        "CodeVerifierCipherPort",
+        "FlowCipherPort",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
     ),
