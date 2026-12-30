@@ -4,7 +4,9 @@
 //! `<契約>` は合否を試験の失敗で返し、`<契約>_report` は件数の [`Report`] を返す。表は呼び出し側で選べない。
 //! `client` の保存の口は別の形の入口 [`session_token_store`] で流す（報告も別の型）。ログアウトの保存の口
 //! （`SessionLogoutStore`）を実装するなら、[`session_logout_store`] も流す。
-//! 台帳の保存先の候補は、[`ledger_candidate`] で台帳の 2 つの契約をまとめて流せる。
+//! 台帳の保存先の候補は、[`ledger_candidate`] で台帳の 2 つの契約をまとめて流せる。台帳の ID の表
+//! （[`distinct_ledgers`]）は `ledger_candidate` には入らない。流さなければ、どの台帳も同じ ID の形は
+//! 見つからない。
 //!
 //! 依存ポート（`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http`）も同じ形で流す。
 //! 全ポートを束ねた並行と `AuthEventSink`（事象を core の外で作れない）は無い。
@@ -297,6 +299,9 @@ macro_rules! contracts {
     };
 }
 
+mod distinct_ledgers;
+pub use distinct_ledgers::{distinct_ledgers, distinct_ledgers_report};
+
 mod ledger;
 pub use ledger::{LedgerCandidateReport, ledger_candidate, ledger_candidate_report};
 
@@ -321,6 +326,7 @@ pub(crate) use session_token_store::{
 
 contracts! {
     listed [
+        ("tombstone_ledger", "tombstone_ledger::distinct::cases"),
         ("pairwise_id", "pairwise_id::cases"),
         ("pairwise_id", "pairwise_id::tamper::tamper_cases"),
         ("pairwise_id", "pairwise_id::use_order::use_order_cases"),

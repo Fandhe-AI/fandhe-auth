@@ -52,9 +52,7 @@ impl TombstoneLedger for HeldReply {
         }
     }
 
-    fn last_ledger_seq(
-        &self,
-    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+    fn ledger_head(&self) -> impl Future<Output = Result<LedgerHead, StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }
 
@@ -62,7 +60,7 @@ impl TombstoneLedger for HeldReply {
         &self,
         _: Option<LedgerSeq>,
         _: NonZeroU32,
-    ) -> impl Future<Output = Result<Vec<LedgerRecord>, StoreError>> + Send {
+    ) -> impl Future<Output = Result<LedgerPage, StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }
 }

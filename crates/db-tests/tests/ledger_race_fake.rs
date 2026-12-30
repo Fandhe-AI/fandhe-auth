@@ -2,8 +2,8 @@
 //! 偽の台帳はメモリ実装（TASK-716）でも DB の実装でもなく、`tests/` の中だけに置く。
 
 use fandhe_auth_core::db_contract::{
-    LedgerChange, LedgerEntryKind, LedgerRecord, LedgerSeq, LedgerTarget, LedgerWriterId,
-    NewLedgerEntry, StoreError, TombstoneLedger,
+    LedgerChange, LedgerEntryKind, LedgerHead, LedgerId, LedgerPage, LedgerRecord, LedgerSeq,
+    LedgerTarget, LedgerWriterId, NewLedgerEntry, StoreError, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::tombstone_ledger::race::{
     AppendEvent, LedgerRaceTally, ProcessAppends, judge_ledger_race, planned_entry, run_appenders,
@@ -28,6 +28,9 @@ fn block_on<F: Future>(fut: F) -> F::Output {
         }
     }
 }
+
+/// 偽の台帳の ID。この試験は ID を照らさない。
+const LEDGER_ID: LedgerId = LedgerId::new([3; 16]);
 
 /// 一度だけ `Pending` を返してから進む future（並行の割り込みを起こす）。
 struct YieldOnce(bool);
@@ -171,18 +174,19 @@ impl TombstoneLedger for Fake {
         Ok(number)
     }
 
-    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
-        Ok(self.dump().last().map(LedgerRecord::seq))
+    async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
+        let last = self.dump().last().map(LedgerRecord::seq);
+        Ok(LedgerHead::new(LEDGER_ID, last))
     }
 
     async fn read_ledger_records_after(
         &self,
         after: Option<LedgerSeq>,
         limit: NonZeroU32,
-    ) -> Result<Vec<LedgerRecord>, StoreError> {
+    ) -> Result<LedgerPage, StoreError> {
         let limit = usize::try_from(limit.get()).map_err(|_| StoreError::Unknown)?;
         let records = self.dump().into_iter().filter(|r| Some(r.seq()) > after);
-        Ok(records.take(limit).collect())
+        Ok(LedgerPage::new(LEDGER_ID, records.take(limit).collect()))
     }
 }
 

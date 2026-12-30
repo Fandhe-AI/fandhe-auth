@@ -8,8 +8,8 @@
 use super::ledger_effects::{LedgerEffectReadBack, LedgerEffectSeed, LedgerPrincipalEffects};
 use super::ledger_raw_records::LedgerRawAppend;
 use fandhe_auth_core::db_contract::{
-    CredentialId, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerGaps,
-    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
+    CredentialId, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerGaps, LedgerHead,
+    LedgerPage, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
     LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
 };
 use std::future::Future;
@@ -46,17 +46,15 @@ impl<L: TombstoneLedger, A: Send + Sync> TombstoneLedger for LedgerPair<L, A> {
         self.ledger.append_ledger_entry(entry)
     }
 
-    fn last_ledger_seq(
-        &self,
-    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
-        self.ledger.last_ledger_seq()
+    fn ledger_head(&self) -> impl Future<Output = Result<LedgerHead, StoreError>> + Send {
+        self.ledger.ledger_head()
     }
 
     fn read_ledger_records_after(
         &self,
         after: Option<LedgerSeq>,
         limit: NonZeroU32,
-    ) -> impl Future<Output = Result<Vec<LedgerRecord>, StoreError>> + Send {
+    ) -> impl Future<Output = Result<LedgerPage, StoreError>> + Send {
         self.ledger.read_ledger_records_after(after, limit)
     }
 }

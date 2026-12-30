@@ -9,11 +9,12 @@ pub(crate) mod lineages;
 
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice, LedgerActor,
-    LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerGaps, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget, LedgerWriterId,
-    NewLedgerEntry, OutboxEntryId, OutboxSenderId, PrincipalId, PrincipalRevocation,
-    PrincipalSessionsRevocation, Recorded, RecoveryCompletion, RecoveryFlowStore, RecoveryStart,
-    Rejection, RevocationStore, SessionId, SessionRevocation, StoreError, TombstoneLedger,
+    LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerGaps, LedgerHead, LedgerId,
+    LedgerPage, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
+    LedgerTarget, LedgerWriterId, NewLedgerEntry, OutboxEntryId, OutboxSenderId, PrincipalId,
+    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RecoveryCompletion,
+    RecoveryFlowStore, RecoveryStart, Rejection, RevocationStore, SessionId, SessionRevocation,
+    StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
@@ -26,10 +27,24 @@ use fandhe_auth_db_tests::contract::revocation::principal_injection::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::hash::{BuildHasher, RandomState};
 use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
+
+/// 偽の台帳の ID。作るたびに乱数で決める。
+pub(crate) struct Identity(pub(crate) LedgerId);
+
+impl Default for Identity {
+    fn default() -> Self {
+        let mut bytes = [0; 16];
+        for half in bytes.chunks_mut(8) {
+            half.copy_from_slice(&RandomState::new().hash_one(0u8).to_le_bytes());
+        }
+        Self(LedgerId::new(bytes))
+    }
+}
 
 /// 一度だけ `Pending` を返してから進む future（並行の割り込みを起こす）。
 pub(crate) struct YieldOnce(pub(crate) bool);
@@ -69,6 +84,14 @@ pub(crate) enum Mode {
     StaleLastSeq,
     /// 最後の番号に、記録の無い次の採番の値を返す。
     CounterLastSeq,
+    /// 読むたびに違う台帳の ID を返す。
+    IdPerRead,
+    /// 記録の読みで、先頭の読みと違う台帳の ID を返す。
+    PageOtherId,
+    /// 追記の後で台帳の ID が変わる。
+    IdChangesAfterAppend,
+    /// どの台帳も同じ ID を返す。
+    SharedId,
     /// 長い ID・NUL を含む ID の再適用を失敗にする。
     ReapplyFailsOnUnusual,
     /// 接続の ID を切り詰めて適用する。
@@ -571,6 +594,9 @@ enum Disposition {
 
 #[derive(Default)]
 pub(crate) struct State {
+    identity: Identity,
+    /// 台帳の ID を読んだ回数。
+    id_reads: u8,
     records: Vec<LedgerRecord>,
     counter: i64,
     applied: i64,
@@ -804,6 +830,21 @@ impl Fake {
     fn state(&self) -> MutexGuard<'_, State> {
         self.1.lock().expect("lock")
     }
+
+    /// この読みで返す台帳の ID。
+    fn ledger_id(&self, state: &mut State) -> LedgerId {
+        let mut bytes = state.identity.0.to_bytes();
+        match self.0 {
+            Mode::SharedId => bytes = [7; 16],
+            Mode::IdPerRead => {
+                state.id_reads = state.id_reads.wrapping_add(1);
+                bytes[0] ^= state.id_reads;
+            }
+            Mode::IdChangesAfterAppend => bytes[0] ^= state.records.len().to_le_bytes()[0],
+            _ => {}
+        }
+        LedgerId::new(bytes)
+    }
 }
 
 fn unusual(target: &LedgerTarget) -> bool {
@@ -912,22 +953,24 @@ impl TombstoneLedger for Fake {
         Ok(number)
     }
 
-    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+    async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
         YieldOnce(false).await;
-        let state = self.state();
+        let mut state = self.state();
+        let id = self.ledger_id(&mut state);
         let last = state.records.last().map(LedgerRecord::seq);
-        Ok(match self.0 {
+        let last = match self.0 {
             Mode::StaleLastSeq => state.records.iter().rev().nth(1).map(LedgerRecord::seq),
             Mode::CounterLastSeq => last.and_then(|_| LedgerSeq::new(state.counter + 1)),
             _ => last,
-        })
+        };
+        Ok(LedgerHead::new(id, last))
     }
 
     async fn read_ledger_records_after(
         &self,
         after: Option<LedgerSeq>,
         limit: NonZeroU32,
-    ) -> Result<Vec<LedgerRecord>, StoreError> {
+    ) -> Result<LedgerPage, StoreError> {
         YieldOnce(false).await;
         let limit = usize::try_from(limit.get()).map_err(|_| StoreError::Unknown)?;
         let mut page: Vec<LedgerRecord> = self
@@ -949,7 +992,13 @@ impl TombstoneLedger for Fake {
                 *r = filled(r)?;
             }
         }
-        Ok(page)
+        let mut id = self.ledger_id(&mut self.state());
+        if self.0 == Mode::PageOtherId {
+            let mut bytes = id.to_bytes();
+            bytes[0] ^= 1;
+            id = LedgerId::new(bytes);
+        }
+        Ok(LedgerPage::new(id, page))
     }
 }
 

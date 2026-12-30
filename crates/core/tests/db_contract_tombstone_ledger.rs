@@ -5,9 +5,10 @@
 //! 〔仮想〕の確認で、AUDB-68 を確定にせず（ACPT-7・CG-2）、人のセキュリティレビュー（TASK-83）の代わりにならない。
 
 use fandhe_auth_core::db_contract::{
-    CredentialId, LedgerActor, LedgerChange, LedgerEntryError, LedgerEntryKind, LedgerOperatorId,
-    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerTarget, LedgerWriterId,
-    NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
+    CredentialId, LedgerActor, LedgerChange, LedgerEntryError, LedgerEntryKind, LedgerHead,
+    LedgerId, LedgerOperatorId, LedgerPage, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord,
+    LedgerSeq, LedgerTarget, LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError,
+    TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use std::fs;
@@ -18,7 +19,7 @@ use std::task::{Context, Poll, Waker};
 const LEDGER_FILE: &str = "tombstone_ledger.rs";
 const LEDGER_OPS: [&str; 3] = [
     "append_ledger_entry",
-    "last_ledger_seq",
+    "ledger_head",
     "read_ledger_records_after",
 ];
 const APPLICATION_OPS: [&str; 6] = [
@@ -62,15 +63,15 @@ impl TombstoneLedger for Rows {
     async fn append_ledger_entry(&self, _: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
         Err(StoreError::Unknown)
     }
-    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+    async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
         Err(StoreError::Unknown)
     }
     async fn read_ledger_records_after(
         &self,
         _: Option<LedgerSeq>,
         _: NonZeroU32,
-    ) -> Result<Vec<LedgerRecord>, StoreError> {
-        Ok(self.0.clone())
+    ) -> Result<LedgerPage, StoreError> {
+        Ok(LedgerPage::new(LedgerId::new([1; 16]), self.0.clone()))
     }
 }
 
@@ -312,7 +313,7 @@ fn l1_l4_scan_passes_on_real_sources() {
 
 #[test]
 fn scan_detects_violations() {
-    const HEAD: &str = "    fn last_ledger_seq(";
+    const HEAD: &str = "    fn ledger_head(";
     let extra = mutated(HEAD, &format!("    fn fourth(&self);\n{HEAD}"));
     assert!(violation(&extra).starts_with("L1"));
 

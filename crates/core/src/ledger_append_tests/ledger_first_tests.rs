@@ -20,9 +20,7 @@ impl TombstoneLedger for LostReply {
         async move { appended.await.and(Err(StoreError::Unknown)) }
     }
 
-    fn last_ledger_seq(
-        &self,
-    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+    fn ledger_head(&self) -> impl Future<Output = Result<LedgerHead, StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }
 
@@ -30,7 +28,7 @@ impl TombstoneLedger for LostReply {
         &self,
         _: Option<LedgerSeq>,
         _: NonZeroU32,
-    ) -> impl Future<Output = Result<Vec<LedgerRecord>, StoreError>> + Send {
+    ) -> impl Future<Output = Result<LedgerPage, StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }
 }
