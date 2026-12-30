@@ -5,7 +5,8 @@
 //! - 「同じプロセスの口」は親で動き、保存先へ依頼を送る。「補助プロセスの口」は呼び出しごと補助へ送る。
 //! - プロセスの中の状態（lock の表・世代の写し）はプロセスごとに 1 つで、同じプロセスの口は共有する。
 //!   そこだけで守る壊れた形は、1 つのプロセスの形では合格し、2 つのプロセスの形では落ちる。
-//! - 遅れた確定の 5 件では、止めた書き込みを、保存に失敗した口のプロセスが持つ。
+//! - 遅れた確定の 5 件では、保存に失敗した口のプロセスが、欠陥の分岐を通した後の書き込みを止めて持ち、
+//!   そのまま保存先へ送る。この 5 件では、写しの形は 1 つのプロセスの形でも落ちる。
 //! - 親は依頼を 1 件ずつ送って応答を待つので、保存先で操作は重ならない。合格は確定の根拠にしない（ACPT-7）。
 //!   設計の理由と限界は `docs/records/t325-store-processes.md`。
 
@@ -437,23 +438,39 @@ impl Process {
                 self.failing.insert(key);
                 Ok(Message::reply(Status::Done))
             }
-            // 止めた書き込みは、本番の保存と同じ経路（欠陥の分岐）で通す。
+            // 止めた書き込みは、欠陥の分岐を通し直さず、保存先へそのまま送る（確かめの後に届く）。
             Op::CommitHeld => match self.stopped.remove(&key) {
                 Some(mut held) => {
                     if self.flaw == Flaw::LateSaveUnconditional {
                         held.generation = None;
                     }
-                    self.forward(held, store)?;
+                    store(held)?;
                     Ok(Message::reply(Status::Done))
                 }
                 None => Ok(Message::reply(Status::Missing)),
             },
-            Op::Save if self.failing.remove(&key) => {
-                self.stopped.insert(key, request);
-                Ok(Message::reply(Status::Failed))
-            }
-            _ => self.forward(request, store),
+            _ => self.forward_or_hold(key, request, store),
         }
+    }
+
+    /// 失敗させる key の保存は、欠陥の分岐を通した後、保存先へ渡す直前で止める。
+    fn forward_or_hold(
+        &mut self,
+        key: u64,
+        request: Message,
+        store: &mut Send<'_>,
+    ) -> Result<Message, StoreFailure> {
+        let mut failing = std::mem::take(&mut self.failing);
+        let mut stopped = std::mem::take(&mut self.stopped);
+        let reply = self.forward(request, &mut |request| {
+            if request.op()? == Op::Save && failing.remove(&key) {
+                stopped.insert(key, request);
+                return Ok(Message::reply(Status::Failed));
+            }
+            store(request)
+        });
+        (self.failing, self.stopped) = (failing, stopped);
+        reply
     }
 
     fn forward(&mut self, request: Message, store: &mut Send<'_>) -> Result<Message, StoreFailure> {
@@ -525,7 +542,8 @@ impl Process {
                 // 保存先には世代と有効を確かめさせない（欠陥）。
                 request.generation = None;
                 let reply = store(request)?;
-                if op == Op::Save {
+                // 失敗した保存の後は写しを直さない（書き込みが後で届くことを、口は知らない）。
+                if op == Op::Save && reply.status()? != Status::Failed {
                     self.reload(key, store)?;
                 }
                 Ok(reply)
@@ -1461,30 +1479,36 @@ fn an_unconditional_late_save_is_rejected_from_two_processes() {
     );
 }
 
-/// 写しの形は、別のプロセスの操作を知らないので落ちる（落ちる理由は遅れた書き込みに限らない）。
+/// 写しで確かめた後の書き込みが遅れて届くと、1 つのプロセスでも落ちる（プロセス間の対照ではない）。
 #[test]
-fn copies_in_process_memory_fail_the_late_cases_only_from_two_processes() {
-    let one = environment(Flaw::CopyInProcess, Processes::One);
-    late_report(&one).assert_clean();
-
-    let two = environment(Flaw::CopyInProcess, Processes::Two);
-    assert_eq!(
-        failures(&late_report(&two)),
-        [
-            (
-                "late store after newer store",
-                "a late commit changed the record or the mark after a later save",
-            ),
-            (
-                "late store after revoke",
-                "a late commit changed a revoked record",
-            ),
-            (
-                "late store after login",
-                "a late commit changed the record or the mark after a new login",
-            ),
-        ]
-    );
+fn copies_in_process_memory_fail_every_late_case_even_from_one_process() {
+    for processes in [Processes::One, Processes::Two] {
+        assert_eq!(
+            failures(&late_report(&environment(Flaw::CopyInProcess, processes))),
+            [
+                (
+                    "late store alone",
+                    "the same save was not refused after the late commit wrote",
+                ),
+                (
+                    "late store after retry",
+                    "a late commit changed the record or the mark after the retried save",
+                ),
+                (
+                    "late store after newer store",
+                    "a late commit changed the record or the mark after a later save",
+                ),
+                (
+                    "late store after revoke",
+                    "a late commit changed a revoked record",
+                ),
+                (
+                    "late store after login",
+                    "a late commit changed the record or the mark after a new login",
+                ),
+            ]
+        );
+    }
 }
 
 /// 相手が落ちても、止まり続けずに不合格になる。
