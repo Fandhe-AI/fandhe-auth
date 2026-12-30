@@ -185,7 +185,7 @@ core の `FlowStateStore`・`StateKey`・各結果の型は `pub(crate)` で、`
 | adapter-pg | `crates/adapter-pg/tests/flow_state_contract_pg.rs` | 参照実装（2 プール × 32 本の同時消費・2 操作の変異。`make it-db`） |
 | adapter-pg | `crates/adapter-pg/tests/flow_state_multiprocess_pg.rs` | 参照実装（2 OS プロセス × 32 接続。`make it-db`） |
 
-ケース ID: `not-found`・`roundtrip`・`replay`・`boundary`・`time-placement`（過去側・近傍・未来側 × 境界の 3 点）・`expired-leaves-pending`・`consumed-any-time`（`i64::MIN`・`i64::MAX - 1` を含む）・`no-overwrite`・`keys-independent`・`concurrent-once`・`split-consume-detected`（後 2 つは同時の形）。流した ID の並びを両方で表明し、0 件を合格にしない（`AUDB-6`）。
+ケース ID: `not-found`・`roundtrip`・`replay`・`boundary`・`time-placement`（過去側・近傍・未来側 × 境界の 3 点）・`expired-leaves-pending`・`consumed-any-time`（`i64::MIN`・`i64::MAX - 1` を含む）・`no-overwrite`・`keys-independent`・`concurrent-once`・`split-consume-detected`（後 2 つは同時の形）。流した ID の並びを両方で表明し、0 件を合格にしない（`AUDB-6`）。（→ 2026-12-30: 期限切れの試みは、値を返さず中身を消して消費済みにする形に変えた。`D-2026-12-30-9` の (3)(d)・`t743-sealed-flow.md`。ケース `expired-leaves-pending` は `expired-erases-content` に替えた）
 
 `AUDB-73` の操作ごとの状態:
 
@@ -227,7 +227,7 @@ core の `FlowStateStore`・`StateKey`・各結果の型は `pub(crate)` で、`
 3. 保存の実装を足すときに守ること。
   - `put` は既存の鍵を上書きしない（消費済みを未消費に戻さない）。
   - `consume_once` は判定と消費済みの印を 1 つの条件付きの更新で行い、2 操作に分けない（`AUDB-2`・`AUDB-3`）。
-  - 期限は渡された時刻だけで決め、有効なのは `now < expires_at` のとき（`AUDB-16`・`PLG-4`）。期限切れの試みは状態を変えない。
+  - 期限は渡された時刻だけで決め、有効なのは `now < expires_at` のとき（`AUDB-16`・`PLG-4`）。期限切れの試みは状態を変えない。（→ 2026-12-30: 期限切れの試みは、値を返さず中身を消して消費済みにする形に変えた。`D-2026-12-30-9` の (3)(d)・`t743-sealed-flow.md`）
   - 消費の後は中身を残さず印だけ残す。失敗・不明は成功と読まない（`AUDB-5`・`AUDB-28`）。
   - `state` は不可逆な鍵で保存する（`SECR-34`）。値をログ・試験名・失敗の文言に出さない（`SECR-23`・`24`・`26`・`27`）。
   - ケース ID の表（`AUDB-73/<名前>`）の全件を通す。0 件は合格にしない（`AUDB-6`）。

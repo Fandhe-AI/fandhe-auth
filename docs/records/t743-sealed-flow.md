@@ -54,6 +54,6 @@
 - 開始の入口を公開する後の PR でまとめて入れるもの: `issue_browser_binding`・`IssuedBrowserBinding` の公開、`BeginRequest` の `new` が発行した値を受ける変更（破壊的変更）、
   `attempt_gate_scan` の固定の表の行、`attempt-gate-later-task-815.md` の行、CHANGELOG の公開と破壊的変更の項。
 - 暗号の口の契約テストは無い。口の 5 つの義務は型で縛れない。
-- `crates/adapter-pg` の参照実装と、その契約の表は、期限切れの行を残す前の形のまま（`TASK-793`）。PostgreSQL の試験は流していない。
+- `crates/adapter-pg` の参照実装と、その契約の表は、期限切れの消費で中身を消して消費済みにする形に揃えた（`D-2026-12-30-9` の (3)(d)。`TASK-793`）。参照実装の合格は `AUDB-73` の確定にも組込み先の合格にも数えない（`ACPT-7`）。
 - 完了の入口は公開していない（#8216・#8217）。
 - 期待する処理 ID との照合は今までどおり無い（#7169）。
