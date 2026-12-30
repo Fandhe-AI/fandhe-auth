@@ -56,8 +56,8 @@ fn answer_of(method: Method) -> PluginAnswer {
     }
 }
 
-fn start(env: &Env, flow: &str) -> BeginOutcome {
-    env.start_for(flow, FlowPurpose::Login)
+fn start(env: &Env) -> BeginOutcome {
+    env.start_for(FlowPurpose::Login)
 }
 
 fn accepted(env: &Env, call: &Call<'_>, case: usize) {
@@ -93,7 +93,7 @@ fn plg41_2_1_callback_of_another_connection_is_never_accepted() {
         let mut count = 0;
         for (n, id) in other_connections().iter().enumerate() {
             let env = env_of(method, n);
-            let state = presented(&start(&env, "flow-1"));
+            let state = presented(&start(&env));
             let call = Call::good(&state).with_connection(id);
             rejected(&env, &call, R::ConnectionMismatch, BOUND, n);
             count += 1;
@@ -101,7 +101,7 @@ fn plg41_2_1_callback_of_another_connection_is_never_accepted() {
         assert!(count >= CASES, "{method:?} {count}");
 
         let env = env_of(method, 0);
-        let state = presented(&start(&env, "flow-1"));
+        let state = presented(&start(&env));
         accepted(&env, &Call::good(&state).with_connection(CONN), 0);
     }
 }
@@ -114,7 +114,7 @@ fn plg41_2_1_result_of_another_connection_is_never_accepted() {
             let env = env_of(method, n);
             env.set_answer(PluginAnswer::OtherConnection);
             env.set_other_connection(id);
-            let state = presented(&start(&env, "flow-1"));
+            let state = presented(&start(&env));
             (env, state)
         };
         let mut count = 0;
@@ -139,9 +139,9 @@ fn plg41_2_2_state_with_another_flows_binding_is_never_accepted() {
             let env = env_of(method, n);
             let (mine, other) = (format!("browser-{n}-a"), format!("browser-{n}-b"));
             env.set_binding_value(&mine);
-            let first = presented(&start(&env, "flow-a"));
+            let first = presented(&start(&env));
             env.set_binding_value(&other);
-            let second = presented(&start(&env, "flow-b"));
+            let second = presented(&start(&env));
 
             let swapped = Call::good(&first).with_binding(&other);
             rejected(&env, &swapped, R::BindingMismatch, BOUND, n);
@@ -170,16 +170,16 @@ fn result_of_an_earlier_flow_is_rejected(method: Method) {
     for n in 0..CASES {
         let env = env_of(method, n);
         env.set_subject(&format!("subject-{n}"));
-        let first = presented(&start(&env, &format!("flow-{n}-a")));
+        let first = presented(&start(&env));
         accepted(&env, &Call::good(&first), n);
 
-        let second = presented(&start(&env, &format!("flow-{n}-b")));
+        let second = presented(&start(&env));
         env.set_answer(PluginAnswer::Previous);
         rejected(&env, &Call::good(&second), R::FlowMismatch, PLUGIN, n);
 
         // 陽性対照: この呼び出しで作った結果なら通る。
         env.set_answer(answer_of(method));
-        let third = presented(&start(&env, &format!("flow-{n}-c")));
+        let third = presented(&start(&env));
         accepted(&env, &Call::good(&third), n);
         count += 1;
     }
@@ -191,8 +191,8 @@ fn result_of_an_earlier_flow_is_rejected(method: Method) {
 fn plg41_2_2_nonce_of_another_live_flow_is_never_accepted() {
     let run = |n: usize, take_other: bool| {
         let env = env_of(Method::Oidc, n);
-        let other = start(&env, "flow-other");
-        let mine = start(&env, "flow-mine");
+        let other = start(&env);
+        let mine = start(&env);
         let source = if take_other { &other } else { &mine };
         env.set_returned_nonce(source.nonce().unwrap().expose());
         let state = presented(&mine);
@@ -217,13 +217,13 @@ fn plg41_2_3_replayed_state_is_never_accepted() {
         let (mut after_success, mut after_rejection) = (0, 0);
         for n in 0..CASES {
             let env = env_of(method, n);
-            let state = presented(&start(&env, "flow-1"));
+            let state = presented(&start(&env));
             accepted(&env, &Call::good(&state), n);
             rejected(&env, &Call::good(&state), R::StateConsumed, CONSUMED, n);
             after_success += 1;
 
             let env = env_of(method, n);
-            let state = presented(&start(&env, "flow-1"));
+            let state = presented(&start(&env));
             let good = || Call::good(&state);
             let (first, want, steps) = match n % 4 {
                 0 => (good().with_binding("other"), R::BindingMismatch, BOUND),
@@ -259,7 +259,7 @@ fn surfaces(method: Method, n: usize) -> (Vec<String>, Registry) {
     env.set_code_and_secret(get(&values, Kind::Code), get(&values, Kind::ClientSecret));
     let binding = get(&values, Kind::Binding);
     env.set_binding_value(binding.expose());
-    let out = start(&env, "flow-1");
+    let out = start(&env);
     let state = presented(&out);
     let good = || Call::good(&state).with_binding(binding.expose());
 
@@ -366,7 +366,7 @@ fn plg41_2_6_disabled_connection_is_never_accepted() {
         let mut count = 0;
         for n in 0..CASES {
             let env = env_of(method, n);
-            let state = presented(&start(&env, "flow-1"));
+            let state = presented(&start(&env));
             env.set_status(Answer::Status(ConnectionStatus::Disabled));
             rejected(&env, &Call::good(&state), R::ConnectionDisabled, STATUS, n);
             assert_eq!(env.secret_requests(), 0, "case {n}");
@@ -376,11 +376,11 @@ fn plg41_2_6_disabled_connection_is_never_accepted() {
 
         // 陽性対照: 無効で拒否した環境を有効に戻すと、新しい流れは通る。
         let env = env_of(method, 0);
-        let state = presented(&start(&env, "flow-1"));
+        let state = presented(&start(&env));
         env.set_status(Answer::Status(ConnectionStatus::Disabled));
         rejected(&env, &Call::good(&state), R::ConnectionDisabled, STATUS, 0);
         env.set_status(Answer::Status(ConnectionStatus::Enabled));
-        let state = presented(&start(&env, "flow-2"));
+        let state = presented(&start(&env));
         accepted(&env, &Call::good(&state), 0);
     }
 }
@@ -391,7 +391,7 @@ fn plg41_2_6_status_of_another_connection_is_never_accepted() {
     for method in METHODS {
         let run = |n: usize, id: &str| {
             let env = env_of(method, n);
-            let state = presented(&start(&env, "flow-1"));
+            let state = presented(&start(&env));
             let answer = Answer::Other(id.to_owned(), ConnectionStatus::Enabled);
             env.set_status(answer);
             (env, state)

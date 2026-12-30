@@ -10,8 +10,8 @@ use super::pkce::{
     generate_code_verifier, pkce_for_method,
 };
 use super::{
-    BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose,
-    PluginId, begin_external_login,
+    BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId, FlowPurpose,
+    PluginId, pin_begin_flow,
 };
 use crate::dpop::thumbprint::Sha256Port;
 use crate::plugin_registry::{
@@ -98,17 +98,16 @@ fn begin(
     rng: &dyn Rng,
     digest: &dyn Sha256Port,
 ) -> Result<super::BeginOutcome, super::BeginError> {
-    begin_external_login(
+    pin_begin_flow(
         &request(id),
         lookup,
         plugins,
-        FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1_000),
         BeginPorts {
             rng,
             binding: &super::binding_tests::MapPort::new(),
             digest,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            cipher: &super::pkce_tests::MapCipher::new(),
             nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )

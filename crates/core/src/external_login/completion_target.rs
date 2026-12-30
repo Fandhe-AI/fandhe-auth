@@ -19,17 +19,17 @@ use super::binding::BrowserBindingVerified;
 use super::complete_error::CompleteRejectReason;
 use core::fmt;
 
-use super::{CompleteError, ConnectionId, FlowPurpose, FlowState};
+use super::{CompleteError, ConnectionId, FlowPurpose, RestoredFlow};
 
 /// 接続・目的の照合を通した印。作る道は [`verify_completion_target`] の成功だけで、複製できない。
 /// 後続の検査（接続の状態など）はこの印を受け取り、照合の順序を型で強制する。
 pub(crate) struct CompletionTargetVerified<'a> {
-    flow_state: &'a FlowState,
+    flow_state: &'a RestoredFlow,
 }
 
 impl<'a> CompletionTargetVerified<'a> {
     /// 照合した流れ。
-    pub(crate) fn flow_state(&self) -> &'a FlowState {
+    pub(crate) fn flow_state(&self) -> &'a RestoredFlow {
         self.flow_state
     }
 }

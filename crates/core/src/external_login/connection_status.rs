@@ -23,7 +23,7 @@ use core::fmt;
 
 use super::complete_error::CompleteRejectReason;
 use super::completion_target::CompletionTargetVerified;
-use super::{CompleteError, ConnectionId, FlowState};
+use super::{CompleteError, ConnectionId, RestoredFlow};
 
 /// 接続の状態。閉じた列挙で、`bool` への変換と `Default` を持たない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,12 +71,12 @@ pub(crate) trait ConnectionStatusLookup: Send + Sync {
 /// 秘密の取得（`connection_secrets`）・検証の印（`VerificationScope`）・根拠の照合（`evidence_match`）はこの印を要求する。
 // TODO(TASK-752): 本人や連結の作成へ進む処理ができたら、この印か照合の印を要求させる。
 pub(crate) struct ConnectionActiveVerified<'a> {
-    flow_state: &'a FlowState,
+    flow_state: &'a RestoredFlow,
 }
 
 impl<'a> ConnectionActiveVerified<'a> {
     /// 確かめた流れ。
-    pub(crate) fn flow_state(&self) -> &'a FlowState {
+    pub(crate) fn flow_state(&self) -> &'a RestoredFlow {
         self.flow_state
     }
 }

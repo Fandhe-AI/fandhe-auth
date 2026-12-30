@@ -7,8 +7,7 @@
 
 use super::connection_registry::ConnectionRegistry;
 use super::{
-    BeginPorts, BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose,
-    begin_external_login,
+    BeginPorts, BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose, pin_begin_flow,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -44,11 +43,10 @@ fn request(id: &str, purpose: FlowPurpose, value: &str) -> BeginRequest {
 fn plg_1_flow_state_pins_connection_and_plugin_from_registry() {
     let reg = registered();
     let req = request("corp-idp", FlowPurpose::Login, &runtime_binding_value());
-    let out = begin_external_login(
+    let out = pin_begin_flow(
         &req,
         &reg,
         &plugins(),
-        FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(42),
         BeginPorts {
             rng: &seq(),
@@ -56,7 +54,7 @@ fn plg_1_flow_state_pins_connection_and_plugin_from_registry() {
             binding: &super::binding_tests::MapPort::new(),
 
             digest: &super::pkce_tests::NullDigest,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            cipher: &super::pkce_tests::MapCipher::new(),
             nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
@@ -77,11 +75,10 @@ fn plg_1_another_connection_never_yields_a_flow_state() {
     assert!(super::require_exact_id(found, &ConnectionId::new("other").unwrap()).is_err());
     let req = request("other", FlowPurpose::Login, &runtime_binding_value());
     assert!(
-        begin_external_login(
+        pin_begin_flow(
             &req,
             &connections,
             &plugins(),
-            FlowId::new("f").unwrap(),
             super::flow_ttl_tests::expiry_at(1),
             BeginPorts {
                 rng: &seq(),
@@ -89,7 +86,7 @@ fn plg_1_another_connection_never_yields_a_flow_state() {
                 binding: &super::binding_tests::MapPort::new(),
 
                 digest: &super::pkce_tests::NullDigest,
-                verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                cipher: &super::pkce_tests::MapCipher::new(),
                 nonce: &super::nonce_tests::MapNoncePort::new(),
             },
         )
@@ -104,11 +101,10 @@ fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
     for purpose in [FlowPurpose::Link, FlowPurpose::StepUp] {
         let req = request("corp-idp", purpose, &runtime_binding_value());
         assert_eq!(req.purpose(), purpose);
-        let rejected = begin_external_login(
+        let rejected = pin_begin_flow(
             &req,
             &reg,
             &plugins(),
-            FlowId::new("flow-xyz").unwrap(),
             super::flow_ttl_tests::expiry_at(123_456),
             BeginPorts {
                 rng: &seq(),
@@ -116,7 +112,7 @@ fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
                 binding: &super::binding_tests::MapPort::new(),
 
                 digest: &super::pkce_tests::NullDigest,
-                verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                cipher: &super::pkce_tests::MapCipher::new(),
                 nonce: &super::nonce_tests::MapNoncePort::new(),
             },
         );
@@ -124,11 +120,10 @@ fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
     }
     let req = request("corp-idp", FlowPurpose::Login, &runtime_binding_value());
     assert_eq!(req.purpose(), FlowPurpose::Login);
-    let out = begin_external_login(
+    let out = pin_begin_flow(
         &req,
         &reg,
         &plugins(),
-        FlowId::new("flow-xyz").unwrap(),
         super::flow_ttl_tests::expiry_at(123_456),
         BeginPorts {
             rng: &seq(),
@@ -136,14 +131,17 @@ fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
             binding: &super::binding_tests::MapPort::new(),
 
             digest: &super::pkce_tests::NullDigest,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            cipher: &super::pkce_tests::MapCipher::new(),
             nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
     .unwrap();
     let state = out.into_flow_state();
     assert_eq!(state.purpose(), FlowPurpose::Login);
-    assert_eq!(state.flow_id().as_str(), "flow-xyz");
+    // 処理 ID は本体が乱数から作る 128 ビット（16 進 32 文字）。
+    let id = state.flow_id().as_str();
+    assert_eq!(id.len(), 32);
+    assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
     assert_eq!(state.expires_at_ms(), 123_456);
 }
 
@@ -198,11 +196,10 @@ fn secr_11_binding_value_is_not_in_any_debug_output() {
     let value = runtime_binding_value();
     let binding = BrowserBinding::new(SecretString::new(value.clone()));
     let req = request("corp-idp", FlowPurpose::Login, &value);
-    let out = begin_external_login(
+    let out = pin_begin_flow(
         &req,
         &registered(),
         &plugins(),
-        FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1),
         BeginPorts {
             rng: &seq(),
@@ -210,7 +207,7 @@ fn secr_11_binding_value_is_not_in_any_debug_output() {
             binding: &super::binding_tests::MapPort::new(),
 
             digest: &super::pkce_tests::NullDigest,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            cipher: &super::pkce_tests::MapCipher::new(),
             nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
@@ -231,11 +228,10 @@ fn secr_11_binding_value_is_not_in_any_debug_output() {
 fn secr_13_binding_value_is_not_in_rejection_output() {
     let value = runtime_binding_value();
     let req = request("secret-probe-id", FlowPurpose::Login, &value);
-    let err = begin_external_login(
+    let err = pin_begin_flow(
         &req,
         &registered(),
         &plugins(),
-        FlowId::new("f").unwrap(),
         super::flow_ttl_tests::expiry_at(1),
         BeginPorts {
             rng: &seq(),
@@ -243,7 +239,7 @@ fn secr_13_binding_value_is_not_in_rejection_output() {
             binding: &super::binding_tests::MapPort::new(),
 
             digest: &super::pkce_tests::NullDigest,
-            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            cipher: &super::pkce_tests::MapCipher::new(),
             nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )

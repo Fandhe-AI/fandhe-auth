@@ -25,7 +25,7 @@ use fandhe_auth_secret::SecretString;
 
 use super::binding::BrowserBindingVerified;
 use super::complete_error::CompleteRejectReason;
-use super::{CompleteError, FlowState, random_hex};
+use super::{CompleteError, RestoredFlow, random_hex};
 use crate::plugin_registry::ExternalAuthMethod;
 use crate::ports::{Rng, RngError};
 
@@ -157,12 +157,12 @@ impl<'a> NonceCheck<'a> {
 
 /// `nonce` の照合が通った印。同じ `FlowState` を指し、複製できない。作る道は [`verify_id_token_nonce`] の成功だけ。
 pub(crate) struct IdTokenNonceVerified<'a> {
-    flow_state: &'a FlowState,
+    flow_state: &'a RestoredFlow,
 }
 
 impl<'a> IdTokenNonceVerified<'a> {
     /// 照合した流れ。
-    pub(crate) fn flow_state(&self) -> &'a FlowState {
+    pub(crate) fn flow_state(&self) -> &'a RestoredFlow {
         self.flow_state
     }
 }

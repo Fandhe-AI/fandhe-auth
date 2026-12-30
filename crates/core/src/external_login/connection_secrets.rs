@@ -22,6 +22,7 @@ use core::fmt;
 
 use super::complete_error::CompleteRejectReason;
 use super::connection_status::ConnectionActiveVerified;
+use super::connection_validate::ValidConnection;
 use super::{BeginError, BeginOutcome, BeginRejectReason, CompleteError, ConnectionId};
 use crate::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
 
@@ -95,12 +96,17 @@ pub(crate) async fn require_secrets_for_begin<'a>(
     }
 }
 
-/// 完了で使う秘密を引く。接続が有効だと確かめた後にだけ呼べ、ID は固定した流れから取る（`PLG-1`）。
+/// 完了で使う秘密を引く。接続が有効だと確かめた後にだけ呼べる。ID は検査済みの接続から取り、
+/// 流れの固定した ID と違えば引かずに拒否する（`PLG-1`）。
 pub(crate) async fn secrets_for_complete(
     active: &ConnectionActiveVerified<'_>,
+    connection: &ValidConnection,
     provider: &impl SecretProvider,
 ) -> Result<ConnectionSecrets, CompleteError> {
-    fetch_connection_secrets(provider, active.flow_state().connection_id())
+    if connection.connection_id() != active.flow_state().connection_id() {
+        return Err(CompleteError::new(CompleteRejectReason::ConnectionMismatch));
+    }
+    fetch_connection_secrets(provider, connection.connection_id())
         .await
         .map_err(|_| CompleteError::new(CompleteRejectReason::DependencyUnavailable))
 }

@@ -2,11 +2,11 @@
 //! 根拠: PLG-6（S256 のみ）・HOST-2（乱数は `Rng` から。失敗なら作らない）・DPOL-47（SHA-256 は試験でも計算しない）・SECR-11。
 //! 代替の `Rng`・`Sha256Port` は試験ファイルの中だけに置く（DPOL-28〜32）。
 
-use super::FlowId;
+use super::flow_seal::{FlowCipherFailed, FlowCipherPort, SealContext, SealedValue};
 use super::pkce::{
-    CODE_VERIFIER_ENTROPY_BYTES, ChallengeMethod, CodeVerifierCipherPort, SealedCodeVerifier,
-    VerifierCipherFailed, code_challenge, generate_code_verifier,
+    CODE_VERIFIER_ENTROPY_BYTES, ChallengeMethod, code_challenge, generate_code_verifier,
 };
+use super::{ConnectionId, FlowId, PluginId};
 use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::{Rng, RngError};
 use fandhe_auth_secret::SecretString;
@@ -129,16 +129,28 @@ impl Sha256Port for NullDigest {
     }
 }
 
-/// 試験用の暗号化の口。暗号は実装せず、値ごとに番号を割り当てて番号を暗号文にする（DPOL-47）。
-/// 暗号文に平文を含めない。`Debug` は実装しない。
+/// 試験用の暗号化の口。暗号は実装しない（DPOL-47）。`Debug` は実装しない。
+/// - `code_verifier`: 値ごとに番号を割り当てて番号を暗号文にする（暗号文に平文を含めない）。下の回数と失敗の切り替えはこちらだけ。
+/// - 状態の全体: 関連データと平文を 16 進にして並べる（実体をまたいで開ける。改ざんは `flow_seal_tests` が別の口で見る）。
 pub(super) struct MapCipher {
-    rows: Mutex<Vec<(FlowId, SecretString)>>,
+    rows: Mutex<Vec<(SecretString, SecretString)>>,
     pub(super) fail_seal: AtomicBool,
     pub(super) fail_open: AtomicBool,
     pub(super) seal_calls: AtomicUsize,
     pub(super) open_calls: AtomicUsize,
     /// 設定すると `open` が平文の代わりにこの値を返す（口が別の値を返す変異）。
     pub(super) tamper_open: Mutex<Option<SecretString>>,
+}
+
+pub(super) fn for_verifier(context: &SealContext) -> bool {
+    context
+        .as_secret()
+        .expose()
+        .contains("external-login/code-verifier/")
+}
+
+fn hex_of(value: &SecretString) -> String {
+    value.expose().bytes().map(|b| format!("{b:02x}")).collect()
 }
 
 impl MapCipher {
@@ -153,65 +165,99 @@ impl MapCipher {
         }
     }
 
-    /// 流れの ID を指定して復号する（別の流れでの復号の試験用）。
+    /// 流れを指定して復号する（別の流れでの復号の試験用）。
     pub(super) fn open_for_test(
         &self,
         flow: &FlowId,
-        sealed: &SealedCodeVerifier,
-    ) -> Result<SecretString, VerifierCipherFailed> {
-        self.open(flow, sealed)
+        connection: &ConnectionId,
+        plugin: &PluginId,
+        sealed: &SealedValue,
+    ) -> Result<SecretString, FlowCipherFailed> {
+        self.open(
+            &SealContext::code_verifier(flow, connection, plugin),
+            sealed,
+        )
     }
 
-    /// `seal` に渡された平文を番号順に返す（試験の照合用）。
+    /// `code_verifier` として `seal` に渡された平文を番号順に返す（試験の照合用）。
     pub(super) fn sealed_plaintexts(&self) -> Vec<SecretString> {
         let rows = self.rows.lock().unwrap();
-        rows.iter()
-            .map(|(_, v)| SecretString::new(v.expose().to_string()))
-            .collect()
+        rows.iter().map(|(_, v)| v.clone()).collect()
     }
 }
 
-impl CodeVerifierCipherPort for MapCipher {
+impl FlowCipherPort for MapCipher {
     fn seal(
         &self,
-        flow: &FlowId,
-        verifier: &SecretString,
-    ) -> Result<SealedCodeVerifier, VerifierCipherFailed> {
+        context: &SealContext,
+        plaintext: &SecretString,
+    ) -> Result<SealedValue, FlowCipherFailed> {
+        if !for_verifier(context) {
+            let sealed = format!("{}.{}", hex_of(context.as_secret()), hex_of(plaintext));
+            return SealedValue::new(SecretString::new(sealed)).ok_or(FlowCipherFailed);
+        }
         self.seal_calls.fetch_add(1, Ordering::Relaxed);
         if self.fail_seal.load(Ordering::Relaxed) {
-            return Err(VerifierCipherFailed);
+            return Err(FlowCipherFailed);
         }
         let mut rows = self.rows.lock().unwrap();
-        rows.push((
-            flow.clone(),
-            SecretString::new(verifier.expose().to_string()),
-        ));
-        SealedCodeVerifier::new(SecretString::new(format!("sealed{}", rows.len() - 1)))
-            .ok_or(VerifierCipherFailed)
+        rows.push((context.as_secret().clone(), plaintext.clone()));
+        SealedValue::new(SecretString::new(format!("sealed{}", rows.len() - 1)))
+            .ok_or(FlowCipherFailed)
     }
 
     fn open(
         &self,
-        flow: &FlowId,
-        sealed: &SealedCodeVerifier,
-    ) -> Result<SecretString, VerifierCipherFailed> {
+        context: &SealContext,
+        sealed: &SealedValue,
+    ) -> Result<SecretString, FlowCipherFailed> {
+        if !for_verifier(context) {
+            let (head, body) = sealed
+                .as_secret()
+                .expose()
+                .split_once('.')
+                .ok_or(FlowCipherFailed)?;
+            if head != hex_of(context.as_secret()) || body.len() % 2 != 0 {
+                return Err(FlowCipherFailed);
+            }
+            let bytes = (0..body.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(body.get(i..i + 2)?, 16).ok())
+                .collect::<Option<Vec<u8>>>()
+                .ok_or(FlowCipherFailed)?;
+            return String::from_utf8(bytes)
+                .map(SecretString::new)
+                .map_err(|_| FlowCipherFailed);
+        }
         self.open_calls.fetch_add(1, Ordering::Relaxed);
         if self.fail_open.load(Ordering::Relaxed) {
-            return Err(VerifierCipherFailed);
+            return Err(FlowCipherFailed);
         }
         if let Some(t) = self.tamper_open.lock().unwrap().as_ref() {
-            return Ok(SecretString::new(t.expose().to_string()));
+            return Ok(t.clone());
         }
         let idx: usize = sealed
+            .as_secret()
             .expose()
             .strip_prefix("sealed")
             .and_then(|n| n.parse().ok())
-            .ok_or(VerifierCipherFailed)?;
+            .ok_or(FlowCipherFailed)?;
         let rows = self.rows.lock().unwrap();
-        let (f, v) = rows.get(idx).ok_or(VerifierCipherFailed)?;
-        if f.as_str() != flow.as_str() {
-            return Err(VerifierCipherFailed);
+        let (bound, plaintext) = rows.get(idx).ok_or(FlowCipherFailed)?;
+        if bound.expose() != context.as_secret().expose() {
+            return Err(FlowCipherFailed);
         }
-        Ok(SecretString::new(v.expose().to_string()))
+        Ok(plaintext.clone())
     }
+}
+
+/// 試験用: 本番と同じ暗号化と復元を通した、完了が受ける状態。借用を試験の間保てるように解放しない。
+pub(super) fn restored(state: &super::FlowState) -> &'static super::RestoredFlow {
+    let key =
+        super::flow_store::StateKey::new(SecretString::new("restored".to_string())).expect("key");
+    let cipher = MapCipher::new();
+    let stored = super::flow_seal::seal_flow_state(&key, state, &cipher).expect("seal");
+    Box::leak(Box::new(
+        super::flow_seal::open_flow_state(&key, &stored, &cipher).expect("open"),
+    ))
 }
