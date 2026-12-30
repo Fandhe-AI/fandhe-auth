@@ -55,6 +55,7 @@
 - issue の「決定事項（2026-12-29）」（利用者の一括の答え。個々の問いへの答えではない）に従い、再適用の並びを台帳の読み取り（`LedgerReapplyBatch::from_ledger`・`rest_from_ledger`）からだけ作れる形にし、`new` を削除した。この決定は `D-2026-12-29-1` の (3)(b) に記録された。
 - 正しく読んだ並びの欠番は、今までどおり越える（`D-2026-10-30-3` は変えない）。越えた番号は欠番と記録しないので、後から来た記録は適用できる。
 - 残る限界: 台帳の実装が記録を落とせば分からない。別の台帳から作った並びを渡しても分からない。`TombstoneLedger` を自作して並びを作ることは型で防げない。別の台帳を照らす仕組みと、`rest_from_ledger` の終わりの上限は無い（#8234）。
+  2026-12-30 の追記（上の文は記録した時点のもので、書き換えない）: `rest_from_ledger` は、初めに読んだ最後の番号で終える形になった（`D-2026-12-30-1` の (3)(g)。#8234 の 1 段目。`./t618-ledger-rest-end.md`）。
 - 結線の条件は #2040 の本文に移した。
 - core から再適用を呼ぶ経路は無い（`ledger_write_paths_scan` の `UNWIRED`。この扱いと名前は Claude の案で、人の確認待ち）。
 - 版を上げる前の `cargo semver-checks --baseline-rev 9673e4f121b3538c1016e110777a9571e8d8c430 --release-type minor`（head は `main` のこの基準を取り込んだ `52b276cbc`）は、`fandhe-auth-core` の `inherent_method_missing`（`LedgerReapplyBatch::new`）の 1 件だけで、`secret`・`db-tests`・`client`・`plugin-oidc` は 0 件。版は 0.0.18 から 0.0.19 に上げた（0.0.18 は並行の PR #8225 が先に使った）。版を上げた後に同じコマンドを流し直し、結果は同じだった。`make api-diff` は `cargo-public-api` が無い環境のため流していない。

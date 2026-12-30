@@ -28,9 +28,24 @@
 | 最後の番号が `after` より前なら `InconsistentRead` | DB の側が台帳より先にあるのは、巻き戻りか別の台帳の兆し | 空の並びを返す（これまでの結果） |
 | 新しい誤りの種類は足さない | 既存の `InconsistentRead` が「契約に反する並び」を指す | 理由ごとの種類を足す（公開の型が増える） |
 
+`after` が最後の番号と同じときに、後ろを 1 回だけ読んで記録があれば誤りにする形は採らない。追記と重なると正しい台帳でも記録が見え、追記が続いていても読み終わる形を崩すため（Claude の読み）。
+
+## 呼び出し元と台帳の実装の条件（監査の指摘の直し。説明の文だけで、動きは変えない）
+
+再適用の並びと番号の比較は同じ `last_ledger_seq` に頼る。最後の番号を古く返す台帳では、後ろの記録が落ちたまま `Ok` になり、比較も `Matched` になりうる（直す前は空になるまで読むので全部入り、比較は `LedgerBehind` で止まった）。次を `rest_from_ledger`・`last_ledger_seq`・`LedgerReapplyReport` の説明に足した。
+
+- 台帳は主の保存先から読む。
+- `Ok` は台帳の最後まで済んだことを示さない。
+- 発行を再開する前に最後の番号を読み直して適用済みの番号と比べ、進んでいれば続きを読む。
+- 実装の義務: 読みより前に `Ok` を返した追記の番号より小さい値を返さない。
+
 ## 試験
 
 `crates/core/src/db_contract/tombstone_ledger.rs` の単体の 2 件（〔モック〕の台帳）。直す前の実装では 2 件とも不合格になることを確かめた。
+
+`crates/db-tests` の偽の台帳に 2 形を足した（最後の番号を 1 件古く返す・記録の無い次の採番の値を返す）。2 形とも `AUDB-68/append-read-back` と `AUDB-68/ledger-ahead-resolves` で不合格になる。正しい形は合格する。追記の失敗の後だけ記録の無い番号を返す形は足していない。
+
+PostgreSQL の参照実装の 7 対象（`ledger_application_pg`・`ledger_backed_ops_pg`・`ledger_contract_pg`・`ledger_first_pg`・`ledger_multiprocess_pg`・`tombstone_ledger_pg`・`invitation_contract_pg`。`--ignored --test-threads=2`）は手元で 67 件が合格、不合格 0（対象はコミット `1d319bd91` に監査の指摘の直しを加えた内容。流した時点では未コミット）。
 
 ## 限界と残り
 

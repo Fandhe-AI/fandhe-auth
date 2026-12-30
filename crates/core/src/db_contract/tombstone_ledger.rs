@@ -365,13 +365,19 @@ impl LedgerReapplyBatch {
     /// 1 つの並びにする（並びの `after` は渡した値のまま。`D-2026-12-30-1` の (3)(g)）。
     ///
     /// - 読み始めた後の追記は入らないので、追記が続いていても読み終わる。残り全部はメモリに持つ。
-    /// - `after` が最後の番号と同じなら空の並び。欠番は許す（`D-2026-10-30-3`）。
+    /// - `after` が最後の番号と同じなら、記録を 1 件も読まずに空の並び。欠番は許す（`D-2026-10-30-3`）。
+    /// - 呼び出し元の義務: `ledger` は台帳の主の保存先から読むものを渡す
+    ///   （[`LedgerApplicationStore::advance_confirmed_ledger_seq`] の前提と同じ趣旨）。
+    /// - `Ok` は台帳の最後まで済んだことを示さない。読み始めた後の追記は並びに入らない。
+    /// - 呼び出し元の義務: 発行を再開する前に、台帳の最後の番号を読み直して適用済みの番号と比べ、
+    ///   進んでいれば続きを読んで適用する。
     /// - エラー: [`Self::from_ledger`] と同じ。加えて、最後の番号の記録に届く前に記録が尽きる・最後の番号の
     ///   記録が無く後ろに記録がある・最後の番号が `after` より前（空の台帳で `after` がある場合を含む）は
     ///   [`LedgerEvidenceError::InconsistentRead`]（`after` より前を拒むのは Claude の読み）。
     ///   途中の誤りでは部分の並びを返さない。
     /// - 限界: 最後の番号を実際より小さく返す台帳（遅れた読み取り先など）では、その番号で終わり、
-    ///   後ろの記録は並びに入らない。
+    ///   後ろの記録を落としたまま `Ok` を返す（`after` と同じなら空の並び）。同じ番号を使う比較も
+    ///   [`LedgerSeqMatch::Matched`] になりうる。
     pub async fn rest_from_ledger(
         ledger: &impl TombstoneLedger,
         after: Option<LedgerSeq>,
@@ -431,6 +437,10 @@ impl LedgerReapplyBatch {
 ///   無効にされる接続が一時的に有効へ戻る。
 /// - 呼び出し元の義務: 処理が済む前に中断したら、[`LedgerApplicationStore::applied_ledger_seq`] からではなく、
 ///   未処理の接続の記録より前の `after`（分からなければ `None`）から読み直して適用し直す。
+/// - この結果は、渡した並びの適用を表し、台帳の最後まで済んだことを示さない（並びを読み始めた後の追記は
+///   入らない）。
+/// - 呼び出し元の義務: 発行を再開する前に、台帳の主の保存先から [`TombstoneLedger::last_ledger_seq`] を
+///   読み直して適用済みの番号と比べ、進んでいれば続きを読んで適用する。
 ///
 /// 番号が止まった場合（[`Self::halted_at_skipped`] が `Some`）。置き方は Claude の案。
 ///
@@ -438,7 +448,8 @@ impl LedgerReapplyBatch {
 /// - 呼び出し元の義務: 残りは、適用済みの番号を `after` にした残り全部を 1 回の並びで渡す。
 ///   ページ送りだけでは、同じページが返り続けて進まず、次のページの位置を `after` にすると
 ///   [`LedgerApplicationStore::reapply_ledger_records`] が `Err` を返すので、ページの外の失効・停止・削除が適用されない。
-///   [`LedgerReapplyBatch::rest_from_ledger`] に適用済みの番号を渡すと、この並びになる。
+///   [`LedgerReapplyBatch::rest_from_ledger`] に適用済みの番号を渡すと、初めに読んだ最後の番号までの
+///   並びになる（読み始めた後の追記は入らない）。
 /// - 残り全部を渡しても番号は飛ばした記録を越えず、止まった状態のまま残る。解き方は未決（決める人は利用者）。TODO(#2132)
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use = "halted_at_skipped() が Some の間は再適用が終わっていない"]
@@ -556,6 +567,9 @@ pub trait TombstoneLedger: Send + Sync {
     ///
     /// 返す番号は、[`Self::read_ledger_records_after`] で読める記録の番号にする
     /// （[`LedgerReapplyBatch::rest_from_ledger`] はこの番号の記録まで読み、届かなければ誤りにする）。
+    ///
+    /// - 実装の義務: この読みより前に `Ok` を返した追記の番号より小さい値を返さない。守らない台帳では、
+    ///   [`LedgerReapplyBatch::rest_from_ledger`] が後ろの記録を落とし、番号の比較も一致になりうる。
     ///
     /// 限界: この番号を渡して得る [`LedgerSeqMatch::Matched`] は番号の一致だけで、中身の一致を示さない。
     /// 台帳が巻き戻った後に別の記録で同じ番号まで追い付いた場合と、別の台帳をつないだ場合は区別できない。
