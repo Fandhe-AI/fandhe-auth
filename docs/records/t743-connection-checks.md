@@ -217,3 +217,14 @@ Plugin の確かめより先に拒否することは、この位置の走査で�
 代わりにならない）。並びの走査は、`match` の腕やクロージャの引数で `found` を覆う形と、`begin_external_login` の
 外で関数全体を差し替える形を見ない。登録簿の走査は、`mut` と型の
 名前の間に path や lifetime を挟む受け取り（`&mut super::ConnectionRegistry`）を拾わない。
+
+版（2026-12-30。`task-717-version-bump.md`）: 意図した破壊的変更で、版を 0.0.21 から 0.0.22 へ上げた。版を上げる前（base と同じ
+0.0.21）の `cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor` の結果は次のとおり。base
+`5ff22987ba9d45f3157cd151fb96217574cd84dd`・head `edc58b1773ab98fe200b4f61deec8e2acb65b60a`。この項を足したコミットは記録と
+版の数字だけを変える。
+
+- `fandhe-auth-core`: `struct_missing`（`RegisteredConnection`）と `trait_missing`（`ConnectionLookup`）の 1 件ずつ。
+  `D-2026-12-29-1` の (3)(r) で意図した削除。
+- `fandhe-auth-db-tests`: `inherent_method_missing` の 1 件（`PluginFlow::connection`）。上の削除に合わせた置き換え。
+- `secret`・`client`・`plugin-oidc`: 0 件。`ConnectionRegistry` の `ConnectionLookup` の実装の削除は差分検査に出ないので、
+  `CHANGELOG.md` に書いた。
