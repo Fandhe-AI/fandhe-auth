@@ -194,6 +194,9 @@ fn an_expiry_the_start_could_not_make_is_rejected() {
     ] {
         assert!(!with(started_at, expires_at), "{started_at} {expires_at}");
     }
+    // 有効時間を短くした設定でも、短くする前に開始した値を読み戻す。
+    let shorter = settings().with_state_cookie_max_age_secs(1).unwrap();
+    assert!(PendingAuthorization::from_plaintext(&plaintext(&good), &shorter).is_some());
 }
 
 #[test]
