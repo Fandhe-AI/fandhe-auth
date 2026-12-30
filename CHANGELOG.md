@@ -357,6 +357,8 @@
 
 - `fandhe-auth-core` の登録の読み込み（この変更の時点では crate 内。公開の入口は Added の `load_registrations` で、同じ検査が掛かる）で、「自社 RP 向け」の印も「ステートレス検証のみ」の印も無い登録にも寿命の上限 L を掛けるようにした（`TASK-726`・`OCL-10`）。L を超える登録が 1 件でもあると、これまで受理していた設定でも読み込み全体が拒否に変わる。L ちょうどは受理する。
   移行: 該当する登録の寿命を L 以内にする。例外の対象の登録は「ステートレス検証のみ」の印を付け、例外の上限以内にする（印は検査を避ける目的で付けるものではない）。
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerReapplyBatch::rest_from_ledger` が、初めに `TombstoneLedger::last_ledger_seq` を読み、その番号の記録で読み終えるようになった（`TASK-618`・`AUDB-68`・`D-2026-12-30-1` の (3)(g)。#8234）。署名は変えていない。追記が続いていても読み終わる。最後の番号の記録に届く前に記録が尽きる、その番号の記録が無い、その番号が `after` より前（台帳が空で `after` がある場合を含む）の場合は `LedgerEvidenceError::InconsistentRead`。最後の番号を読めなければ `LedgerEvidenceError::Read`。
+  移行: `TombstoneLedger` を実装する側は、`last_ledger_seq` に、`read_ledger_records_after` で読める最後の記録の番号を返させる。採番だけ進んで記録の無い番号や、記録より先に進んだ値を返すと再適用の並びを作れない。古い値を返す（遅れた読み取り先など）と、後ろの記録が並びに入らない。
 - **破壊的変更**: `fandhe-auth-core` の `SessionRecord::at_login`・`at_login_without_active_auth` が、末尾に現在の時刻 `now_ms` を受け取り、`Result<SessionRecord, SessionRecordError>` を返すようになった（`TASK-223`・`SESS-18`・`HOST-17`）。作成時刻が現在より後の行、絶対期限が作成時刻以前の行、作成時刻から 24 時間を超える行は作れない（ちょうど 24 時間は通す）。型 `db_contract::SessionRecordError` を追加した。名前は仮称で人の確認待ち。
   移行: 呼び出しの末尾に、行を作る直前に時計の口から取った現在の時刻を足し、`Result` を処理する。24 時間を超える期限、作成時刻以前の期限、未来の作成時刻を渡している箇所は直す。
 - `fandhe-auth-client` の薄い検証部は、許容幅を越えて未来の `iat` を持つ ID トークンを拒否する（`TASK-320`・`CLM-20`）。内部の ID トークンの検証部の組み立てに、許容幅（5〜300 秒。既定値なし）が必須の引数として加わった。変更は crate の外へ出さない型だけで、今の公開 API は変わらず、利用側の移行は要らない。
