@@ -12,6 +12,7 @@ use super::{NOW, is_dead, new_code, owner_id, reissue_of, set_code_id, set_secre
 use crate::contract::acting_change::{
     InterleavedOperation, InterleavedOutcome, expect_not_accepted,
 };
+use crate::contract::acting_idle::{IdleScene, acting_in_scene, idle_scenes};
 use crate::contract::save_retrying;
 use crate::contract::session::{
     SessionRecoveryScopeSeed, SessionValueHashSource, assign_standard_scope, seed_recovery_scope,
@@ -36,6 +37,7 @@ const TAG_COND_COLLISION: u8 = 0xAD;
 const TAG_COND_REPLACED: u8 = 0xAE;
 const TAG_COND_CUT_REVOKE: u8 = 0xAF;
 const TAG_COND_CUT_RENEW: u8 = 0xB0;
+const TAG_COND_IDLE: u8 = 0x2F;
 const REFUSED: StoreError = StoreError::Rejected(Rejection::AlreadyConsumed);
 
 /// 本人の復旧コードの記録の件数（仮称）。
@@ -69,7 +71,8 @@ pub trait RecoveryCodeInterleavedReissue: Send + Sync {
 
 /// 再発行の条件のケース表。[0] 条件を満たさなければ何も変えない、[1] 条件を識別部の衝突より先に判定する、
 /// [2] 値の入れ替えの前の操作中では取り違えない、[3] 確認の後の失効を挟んでも書かない、
-/// [4] 確認の後の値の入れ替えを挟んでも取り違えない（どれも `AUDB-49`）。
+/// [4] 確認の後の値の入れ替えを挟んでも取り違えない（どれも `AUDB-49`）、
+/// [5] 無操作の期限が切れた操作中のセッションでは何も変えない（`SESS-19`。ちょうどは期限切れ）。
 pub fn reissue_condition_cases<S>() -> Vec<Case<S>>
 where
     S: RecoveryCodeStore
@@ -99,6 +102,10 @@ where
         Case {
             id: "AUDB-49/reissue-interleaved-renewal",
             run: interleaved_renewal::<S>,
+        },
+        Case {
+            id: "SESS-19/reissue-acting-idle",
+            run: acting_idle::<S>,
         },
     ]
 }
@@ -526,5 +533,99 @@ where
             }
             Err(_) => Err("interleaved renewal: unexpected result".to_owned()),
         }
+    })
+}
+
+/// 無操作の期限の場面の本人（番号は場面ごと）の、組 `set`。
+fn scene_codes(who: u8, set: u8) -> Result<Vec<NewRecoveryCode>, String> {
+    (0..CODES)
+        .map(|i| new_code(TAG_COND_IDLE, who, 0, set, i).ok_or_else(|| "code".to_owned()))
+        .collect()
+}
+
+async fn scene_reissue<S: RecoveryCodeStore>(
+    store: &S,
+    current: &AuthenticatedSession,
+    at_ms: i64,
+    who: u8,
+    set: u8,
+) -> Result<Result<(), StoreError>, String> {
+    let acting = ActingSessionCondition::new(current.clone(), at_ms);
+    let reissue = reissue_of(acting, scene_codes(who, set)?)?;
+    Ok(store.reissue_recovery_codes(reissue).await)
+}
+
+/// 組 0 が使えて組 1 が保存されていない。
+async fn scene_unchanged<S: RecoveryCodeStore>(store: &S, who: u8) -> Result<bool, String> {
+    let mut unchanged = whole_set(store, TAG_COND_IDLE, who, 0, 0, CODES, true).await?;
+    for i in 0..CODES {
+        unchanged &= is_dead(store, TAG_COND_IDLE, who, 0, 1, i).await?;
+    }
+    Ok(unchanged)
+}
+
+async fn scene_run<S>(store: &S, scene: &IdleScene) -> Result<(), String>
+where
+    S: RecoveryCodeStore + SessionStore + SessionValueHashSource + RecoveryCodeRecordReadBack,
+{
+    let (n, stage) = (scene.n, scene.name);
+    let owner = owner_id(TAG_COND_IDLE, n, 0).ok_or("principal")?;
+    let value = session_value(TAG_COND_IDLE, n, 0, 0)?;
+    let lineage = vec![0xD2, TAG_COND_IDLE, n];
+    let current = acting_in_scene(store, &value, lineage, owner.clone(), scene).await?;
+    // 期限の和を表せない行は準備の発行にも使えないので、組 0 は別の有効なセッションで置く。
+    let seeder = login(store, TAG_COND_IDLE, n, 0, 1, EXPIRES).await?;
+    if scene_reissue(store, &seeder, NOW, n, 0).await? != Ok(()) {
+        return Err(format!("{stage}: setup reissue not ok"));
+    }
+    let read = || async {
+        let got = store.recovery_code_record_counts(&owner).await;
+        got.map_err(|_| "read back failed".to_owned())
+    };
+    let before = read().await?;
+    for at in scene.refused_at {
+        if scene_reissue(store, &current, at, n, 1).await? != Err(REFUSED) {
+            return Err(format!("{stage}: not refused"));
+        }
+        // 保存済みのコードと重複しても、条件の不成立が先（`THRT-25`）。
+        if scene_reissue(store, &current, at, n, 0).await? != Err(REFUSED) {
+            return Err(format!("{stage}: duplicate seen before the condition"));
+        }
+        if !scene_unchanged(store, n).await? {
+            return Err(format!("{stage}: refusal changed codes"));
+        }
+        if read().await? != before {
+            return Err(format!("{stage}: refusal wrote records"));
+        }
+    }
+    if let Some(at) = scene.accepted_at {
+        if scene_reissue(store, &current, at, n, 1).await? != Ok(()) {
+            return Err(format!("{stage}: not ok before the deadline"));
+        }
+        if !whole_set(store, TAG_COND_IDLE, n, 0, 1, CODES, true).await? {
+            return Err(format!("{stage}: success without a write"));
+        }
+    }
+    Ok(())
+}
+
+fn acting_idle<S>(store: &S) -> CaseFuture<'_>
+where
+    S: RecoveryCodeStore + SessionStore + SessionValueHashSource + RecoveryCodeRecordReadBack,
+{
+    Box::pin(async move {
+        // 別の本人の組は、拒否でも成立でも変わらない。
+        const BYSTANDER: u8 = 0x80;
+        let other = login(store, TAG_COND_IDLE, BYSTANDER, 0, 2, EXPIRES).await?;
+        if scene_reissue(store, &other, NOW, BYSTANDER, 0).await? != Ok(()) {
+            return Err("setup bystander reissue not ok".to_owned());
+        }
+        for scene in idle_scenes() {
+            scene_run(store, &scene).await?;
+            if !scene_unchanged(store, BYSTANDER).await? {
+                return Err(format!("{}: another principal changed", scene.name));
+            }
+        }
+        Ok(())
     })
 }

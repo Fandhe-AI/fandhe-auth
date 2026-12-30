@@ -104,9 +104,10 @@ const LIST_PRINCIPAL: &str = "SELECT s.created_at_ms, s.auth_time_ms, s.last_act
     FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id \
     WHERE p.principal_id = $1 AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms";
 
+// 無操作の期限の長さは、絶対期限までで丸めず上限にする。丸めると絶対期限の確かめが無操作の期限で通る。
 const SEED: &str = "INSERT INTO auth_sessions \
     (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms, idle_timeout_ms, scope) \
-    VALUES ($1, $2, $3, $4, $2, LEAST(GREATEST($4::bigint::numeric - $2::bigint::numeric, 1), $5::bigint)::bigint, $6)";
+    VALUES ($1, $2, $3, $4, $2, $5, $6)";
 
 /// 行・本人の結び付き・発行の記録を 1 文で書く。途中で失敗すれば全体が戻る（HOST-11・HOST-12）。先に読まない（AUDB-2）。
 /// `session_lineage_id` は論理名 `lineage_id`（SessionRecordColumn）の列。refresh の系譜の列と JOIN で混ざらない名前にした。
@@ -198,6 +199,8 @@ const LOCK_ACTING: &str = "SELECT s.row_id FROM auth_sessions s \
     JOIN session_principals p ON p.session_row_id = s.row_id \
     WHERE s.session_id_sha256 = $1 AND p.principal_id = $2 \
     AND s.revoked_at_ms IS NULL AND $3 < s.expires_at_ms AND s.scope = 'standard' \
+    AND CASE WHEN s.last_active_at_ms <= 9223372036854775807 - s.idle_timeout_ms \
+    THEN $3 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END \
     FOR SHARE OF s";
 
 /// 書き込みの条件（`ActingSessionCondition` の doc）を確かめる。
@@ -917,6 +920,7 @@ mod tests {
             "p.principal_id = $2",
             "s.revoked_at_ms IS NULL",
             "$3 < s.expires_at_ms",
+            "THEN $3 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END",
             "s.scope = 'standard'",
             "FOR SHARE OF s",
         ] {

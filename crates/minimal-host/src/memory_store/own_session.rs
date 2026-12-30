@@ -27,6 +27,7 @@ fn require_acting_row(
             r.principal.as_ref() == Some(principal)
                 && r.valid(at_ms)
                 && r.scope == Some(SessionScope::Standard)
+                && r.within_idle_timeout(at_ms)
         })
         .map(|_| ())
         .ok_or_else(|| rejected(Rejection::AlreadyConsumed))

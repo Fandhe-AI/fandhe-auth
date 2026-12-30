@@ -36,7 +36,7 @@ impl session::SessionExpirySeed for Unscoped {
     ) -> Result<(), StoreError> {
         let row = SessionRow {
             auth_time_ms: Some(auth_time_ms),
-            ..SessionRow::new(None, created_at_ms, expires_at_ms)
+            ..SessionRow::seeded(None, created_at_ms, expires_at_ms)
         };
         self.0.put_row(id, row)
     }

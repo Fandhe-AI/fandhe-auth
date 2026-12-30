@@ -38,6 +38,7 @@
 //! - 試験の道具（[`crate::runner`]）とは別に置く。`#[cfg(test)]` の項目を本体から参照しない（AUDB-81）。
 
 pub mod acting_change;
+pub(crate) mod acting_idle;
 pub mod audit;
 pub mod auth_code;
 pub mod clock;

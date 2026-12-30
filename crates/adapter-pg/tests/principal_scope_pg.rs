@@ -410,7 +410,7 @@ async fn principal_scope_cases_pass_on_postgres() {
     let (running, pool) = start().await;
     let report = run_cases("adapter-pg", || Store::new(&pool), &principal_scope_cases()).await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (7, 0));
+    assert_eq!((report.executed(), report.failed()), (8, 0));
     pool.close().await;
     running.stop().expect("stops");
 }
@@ -793,7 +793,7 @@ async fn sessions_and_credential_injection_leave_no_rows_on_postgres() {
 }
 
 // 8/8: 5 つの表を一式で流す。
-const SUITE_IDS: [&str; 23] = [
+const SUITE_IDS: [&str; 24] = [
     "AUDB-47/principal-lineages",
     "AUDB-47/principal-sessions-lineages",
     "AUDB-47/revoked-owner-lineage",
@@ -801,6 +801,7 @@ const SUITE_IDS: [&str; 23] = [
     "AUDB-47/agent-lineage",
     "AUDB-47/session-lineage",
     "AUDB-47/credential-lineages",
+    "SESS-19/expired-keep-lineages",
     "AUDB-47/principal-notices",
     "AUDB-47/principal-sessions-notices",
     "AUDB-47/revoked-owner-notices",
