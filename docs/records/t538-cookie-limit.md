@@ -19,6 +19,8 @@ RP 向け crate（`fandhe-auth-client`）が、開始のたびに増える `stat
   充足したとは言わない。
 - 消すのは本体で、保存の行は期限で消えるのを待つ。行の数は本体で制限せず、開始の回数は前段で制限する。
 
+2026-12-30 の追記（上の文は記録した時点のもので、書き換えない）: 利用者の答え 152（「作業中」「次の回」としていた仕様への記録）は `D-2026-12-30-6` の (3)(a) に記録された。`OCL-49` の (d) と `TASK-321` にも同じ条件を当てる（緩める向き）。
+
 ## 形（Claude の案で、決定ではない）
 
 置き場は `authorization_start/state_cookie.rs` の `state_cookies_to_clear` と、`authorization_start.rs` の `begin`。

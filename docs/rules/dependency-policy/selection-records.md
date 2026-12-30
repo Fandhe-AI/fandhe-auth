@@ -12,3 +12,5 @@
   - 最小の試し実装（TASK-4 の成果物）は実装 repo に入った（`crates/trial-deps`。`D-2026-11-20-14` の (1)）。引き継ぎ先の TASK は spec の `TASK-4` の追記で引く
 
 2026-12-26 の追記（個別の承認の索引。上の文は記録した時点のもの）: 試験用の証明書の `rcgen`（0.14.12・`default-features = false`・feature は `ring`）を、試験専用の `crates/minimal-host` だけに足す承認は `D-2026-12-26-1` の (3)(p)（`docs/spec` の pin より後の決定）。常設の承認（`D-2026-12-14-1`）の対象外で、本体・公開する crate の依存には及ばない。別の版・feature・crate には広げない。「検証済み」の判定ではない。記録は TASK-401 の外向き通信の記録（`docs/records/`）の末尾の節。
+
+2026-12-30 の追記（個別の承認の索引。上の文は記録した時点のもの）: 試験専用の `crates/third-party-host` の試験（dev）の依存に `fandhe-auth-plugin-oidc` を足した（`D-2026-12-30-3` の (3)(b)。`D-2026-12-24-9` の (3)(a) の一部を改める。緩める向き。#8271）。通常の依存は変えず、許可は `scripts/check-crate-deps.sh` の dev の許可表にある。`.claude/rules/coding-rust.md` の crate の表の `third-party-host` の行は記録した時点のままである（同ファイルは 30 KB の上限まで空きが無いので、ここに置く）。
