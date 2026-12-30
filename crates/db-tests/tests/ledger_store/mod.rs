@@ -417,6 +417,18 @@ pub(crate) enum Mode {
     InterruptedAgainKeptRemovalRevokes,
     /// 失効のときに記録した後で未消費の行を消す（正しい形の対照）。
     LineagesDeleteUnconsumedRows,
+    /// 失効済みの passkey の削除が、残す対象にならない `keep_session` を受けると、番号だけ済みにする。
+    RevokedRemovalWithoutKeptDoesNothing,
+    /// 記録と `keep_session` がある削除が系列だけ失効させ、ほかのセッションは有効なまま。
+    RecordedKeptRemovalKeepsSessions,
+    /// 記録つきの削除が残すセッションまで失効させる。
+    RecordedRemovalEndsKeptSession,
+    /// 記録つきの削除が、残すセッションでない 1 件を残す。
+    RecordedRemovalKeepsWrongSession,
+    /// 途中で止めた `keep_session` つきの削除がセッションの失効を残す。
+    InterruptedKeptRemovalEndsSessions,
+    /// 系列 1 本の失効が消費済みの行を消す。
+    LineageRevocationForgetsConsumed,
     /// 途中で止めた削除が系列の失効を残す。
     InterruptedRemovalRevokesLineages,
     /// 途中で止めた削除が `jti` の記録を残す。
@@ -602,18 +614,26 @@ impl State {
         }
     }
 
-    /// 本人の全セッションを失効させ、あったかを返す。
-    fn end_sessions(&mut self, principal: &[u8]) -> bool {
+    /// 本人の全セッション（`kept` なら残す 1 件を除く）を失効させ、失効させたものがあったかを返す。
+    fn end_sessions(&mut self, principal: &[u8], kept: bool) -> bool {
+        let kept = usize::from(kept);
         self.sessions
-            .remove(principal)
-            .is_some_and(|(normal, recovery)| normal + recovery > 0)
+            .get_mut(principal)
+            .is_some_and(|(normal, recovery)| {
+                let ended = *normal + *recovery > kept;
+                (*normal, *recovery) = ((*normal).min(kept), 0);
+                ended
+            })
     }
 
     /// 本人の通常のセッションだけを失効させ、あったかを返す。
-    fn end_normal_sessions(&mut self, principal: &[u8]) -> bool {
-        self.sessions
-            .get_mut(principal)
-            .is_some_and(|(normal, _)| std::mem::take(normal) > 0)
+    fn end_normal_sessions(&mut self, principal: &[u8], kept: bool) -> bool {
+        let kept = usize::from(kept);
+        self.sessions.get_mut(principal).is_some_and(|(normal, _)| {
+            let ended = *normal > kept;
+            *normal = (*normal).min(kept);
+            ended
+        })
     }
 
     /// 本人の復旧のスコープのセッションだけを失効させる。
@@ -1369,16 +1389,26 @@ impl RevocationStore for Fake {
             return Err(REFUSED);
         }
         *revoked = self.0 != Mode::RemovalKeepsPasskey;
-        let keeps = self.0 == Mode::RemovalKeepsSessions
-            || (again && self.0 == Mode::RevokedRemovalKeepsSessions);
         let principal = change.principal().as_bytes();
+        let keep = change.keep_session().map(SessionId::expose);
+        // 残すのは、本人の未失効の `keep_session` の 1 件だけ（`RevocationStore` の doc）。
+        let kept = keep.is_some_and(|id| state.lineages.live_session(id, principal));
+        if self.0 == Mode::RevokedRemovalWithoutKeptDoesNothing && again && keep.is_some() && !kept
+        {
+            state.after_operation(self.0, &records, true);
+            return Ok(());
+        }
+        let recorded_keep = !records.is_empty() && keep.is_some();
+        let keeps = self.0 == Mode::RemovalKeepsSessions
+            || (again && self.0 == Mode::RevokedRemovalKeepsSessions)
+            || (recorded_keep && self.0 == Mode::RecordedKeptRemovalKeepsSessions);
+        let spared = kept && self.0 != Mode::RecordedRemovalEndsKeptSession;
         let ended = !keeps
             && if self.0 == Mode::RemovalKeepsRecoverySessions {
-                state.end_normal_sessions(principal)
+                state.end_normal_sessions(principal, spared)
             } else {
-                state.end_sessions(principal)
+                state.end_sessions(principal, spared)
             };
-        let keep = change.keep_session().map(SessionId::expose);
         state.lineages.removal(self.0, principal, keep, again);
         if !again || ended || self.0 == Mode::RevokedRemovalRepeatsNotice {
             state.notify(self.0, true);
@@ -1484,11 +1514,11 @@ impl RecoveryFlowStore for Fake {
         match self.0 {
             Mode::RecoveryKeepsSessions => {}
             Mode::RecoveryKeepsRecoverySessions => {
-                state.end_normal_sessions(principal);
+                state.end_normal_sessions(principal, false);
             }
             Mode::RecoveryKeepsNormalSessions => state.end_recovery_sessions(principal),
             _ => {
-                state.end_sessions(principal);
+                state.end_sessions(principal, false);
             }
         }
         let codes = state.codes.entry(principal.to_vec()).or_default();
@@ -1574,7 +1604,7 @@ impl RecoveryFlowInterruptedComplete for Fake {
                 if let Some(own) = state.credentials.get_mut(principal) {
                     own.values_mut().for_each(|revoked| *revoked = true);
                 }
-                state.end_sessions(principal);
+                state.end_sessions(principal, false);
             }
             _ => {}
         }
@@ -1622,6 +1652,9 @@ impl PrincipalInterruptedRevoke for Fake {
         };
         state.lineages.interrupted(self.0, principal, cut);
         match self.0 {
+            Mode::InterruptedKeptRemovalEndsSessions if change.keep_session().is_some() => {
+                state.end_sessions(principal, false);
+            }
             Mode::InterruptedRemovalLeavesNotice => state.notices += 1,
             Mode::InterruptedRemovalLeavesRecord => state.change_records += 1,
             Mode::InterruptedRemovalLeavesRow => state.leave_rows(&records),
@@ -1632,7 +1665,7 @@ impl PrincipalInterruptedRevoke for Fake {
                 {
                     *revoked = true;
                 }
-                state.end_sessions(principal);
+                state.end_sessions(principal, false);
             }
             _ => {}
         }

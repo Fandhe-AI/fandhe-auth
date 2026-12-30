@@ -99,6 +99,11 @@ impl Lineages {
             .map(|(_, principal, revoked)| (principal.as_slice(), *revoked))
     }
 
+    /// 本人の未失効のセッションか。
+    pub(crate) fn live_session(&self, id: &str, principal: &[u8]) -> bool {
+        self.session_of(id) == Some((principal, false))
+    }
+
     /// 1 回おきに `Retryable` を返す正しい形の対照。
     pub(crate) fn busy(&mut self, mode: Mode) -> bool {
         self.calls += 1;
@@ -173,6 +178,25 @@ impl Lineages {
         }
     }
 
+    /// `keep` を失効させ、代わりに本人の別のセッションを 1 件だけ有効に戻す。
+    fn keep_wrong(&mut self, principal: &[u8], keep: Option<&str>) {
+        let Some(keep) = keep else {
+            return;
+        };
+        let mine = self.sessions.iter().filter(|(_, p, _)| p == principal);
+        let other = mine.map(|(id, ..)| id).find(|id| id.expose() != keep);
+        let Some(other) = other.cloned() else {
+            return;
+        };
+        for (id, _, revoked) in &mut self.sessions {
+            if id.expose() == keep {
+                *revoked = true;
+            } else if id.expose() == other.expose() {
+                *revoked = false;
+            }
+        }
+    }
+
     /// 正しい形の失効の書き方。
     fn whole(mode: Mode) -> Write {
         Write {
@@ -208,6 +232,9 @@ impl Lineages {
         };
         let mut targets = self.owned(principal, spared, agents);
         self.end_sessions(principal, keep);
+        if mode == Mode::RecordedRemovalKeepsWrongSession {
+            self.keep_wrong(principal, keep);
+        }
         let mut write = Self::whole(mode);
         match mode {
             Mode::RemovalKeepsLineages => targets.clear(),
@@ -434,6 +461,9 @@ impl TokenStore for Fake {
         let value = revocation.presented().secret().expose();
         if let Some(at) = state.lineages.find(value) {
             state.lineages.write(at, Lineages::whole(self.0));
+            if self.0 == Mode::LineageRevocationForgetsConsumed {
+                state.lineages.lineages[at].tokens.retain(|t| !t.consumed);
+            }
         }
         Ok(())
     }
@@ -460,9 +490,13 @@ impl SessionRevocationMarkSeed for Fake {
             .sessions
             .iter_mut()
             .find(|(id, ..)| id.expose() == session.expose());
-        found
-            .map(|(.., revoked)| *revoked = true)
-            .ok_or(StoreError::Unknown)
+        let (_, principal, revoked) = found.ok_or(StoreError::Unknown)?;
+        *revoked = true;
+        let principal = principal.clone();
+        if let Some((normal, _)) = state.sessions.get_mut(&principal) {
+            *normal = normal.saturating_sub(1);
+        }
+        Ok(())
     }
 }
 

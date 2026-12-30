@@ -28,7 +28,7 @@ type Row = (
     &'static [(&'static str, &'static str)],
 );
 
-const ROWS: [Row; 42] = [
+const ROWS: [Row; 48] = [
     (
         Mode::RemovalKeepsLineages,
         "audb18-keeps-lineages",
@@ -588,10 +588,16 @@ const ROWS: [Row; 42] = [
         Mode::RemovalForeignKeepSkipsLineages,
         "audb18-foreign-keep-skips",
         Shape::SkipsLineageRevocation,
-        &[(
-            REMOVAL,
-            "operation 1, combination 1: live 1, jtis without a record 1, untouched changed 0",
-        )],
+        &[
+            (
+                REMOVAL,
+                "operation 1, combination 1: live 1, jtis without a record 1, untouched changed 0",
+            ),
+            (
+                AGAIN,
+                "operation 2, combination 1: live 1, jtis without a record 1, untouched changed 0",
+            ),
+        ],
     ),
     (
         Mode::InterruptedRemovalRevokesAtCommit,
@@ -634,10 +640,16 @@ const ROWS: [Row; 42] = [
         Mode::RemovalUnknownKeepSkipsLineages,
         "audb18-unknown-keep-skips",
         Shape::SkipsLineageRevocation,
-        &[(
-            REMOVAL,
-            "operation 2, combination 1: live 1, jtis without a record 1, untouched changed 0",
-        )],
+        &[
+            (
+                REMOVAL,
+                "operation 2, combination 1: live 1, jtis without a record 1, untouched changed 0",
+            ),
+            (
+                AGAIN,
+                "operation 3, combination 1: live 1, jtis without a record 1, untouched changed 0",
+            ),
+        ],
     ),
     (
         Mode::RecoverySkipsRevokedRegistrationLineages,
@@ -695,6 +707,118 @@ const ROWS: [Row; 42] = [
         "audb18-cut-revoked-passkey-kept-removal",
         Shape::SeparateAutocommit,
         &[(CUT_AGAIN, "AfterCredentialMark: lineages changed 6")],
+    ),
+    (
+        Mode::RevokedRemovalWithoutKeptDoesNothing,
+        "audb18-revoked-passkey-without-kept-does-nothing",
+        Shape::SkipsLineageRevocation,
+        &[(
+            AGAIN,
+            "operation 2, combination 0: live sessions 2, recovery sessions 1",
+        )],
+    ),
+    (
+        Mode::RecordedKeptRemovalKeepsSessions,
+        "audb18-recorded-kept-removal-keeps-sessions",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                REMOVAL,
+                "operation 1, combination 0: live sessions 2, recovery sessions 1",
+            ),
+            (
+                KEPT,
+                "operation 0, combination 0: live sessions 2, recovery sessions 1",
+            ),
+            (
+                AGAIN,
+                "operation 1, combination 0: live sessions 2, recovery sessions 1",
+            ),
+            (
+                REVOKED_KEEP,
+                "combination 0: live sessions 1, recovery sessions 1",
+            ),
+        ],
+    ),
+    (
+        Mode::RecordedRemovalEndsKeptSession,
+        "audb18-recorded-removal-ends-kept-session",
+        Shape::ChangesUnrecordedTarget,
+        &[
+            (
+                KEPT,
+                "operation 0, combination 0: live sessions 0, recovery sessions 0",
+            ),
+            (
+                AGAIN,
+                "operation 1, combination 0: live sessions 0, recovery sessions 0",
+            ),
+        ],
+    ),
+    (
+        Mode::RecordedRemovalKeepsWrongSession,
+        "audb18-recorded-removal-keeps-wrong-session",
+        Shape::ChangesUnrecordedTarget,
+        &[
+            (
+                KEPT,
+                "operation 0, combination 1: revoked lineages not refused 0, untouched lineages refused 1",
+            ),
+            (
+                AGAIN,
+                "operation 1, combination 5: revoked lineages not refused 0, untouched lineages refused 1",
+            ),
+        ],
+    ),
+    (
+        Mode::InterruptedKeptRemovalEndsSessions,
+        "audb18-cut-kept-removal-ends-sessions",
+        Shape::SeparateAutocommit,
+        &[
+            (
+                CUT_KEPT,
+                "AfterCredentialMark: live sessions 0, recovery sessions 0",
+            ),
+            (
+                CUT_AGAIN,
+                "AfterCredentialMark: live sessions 0, recovery sessions 0",
+            ),
+        ],
+    ),
+    (
+        Mode::LineageRevocationForgetsConsumed,
+        "audb18-lineage-revocation-forgets-consumed",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                REMOVAL,
+                "operation 0, combination 4: consumed values not detected as reuse 1",
+            ),
+            (
+                KEPT,
+                "operation 0, combination 4: consumed values not detected as reuse 1",
+            ),
+            (
+                RECOVERY,
+                "combination 4: consumed values not detected as reuse 1",
+            ),
+            (
+                AGAIN,
+                "operation 0, combination 4: consumed values not detected as reuse 1",
+            ),
+            (
+                REVOKED_KEEP,
+                "combination 4: consumed values not detected as reuse 1",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 4: consumed values not detected as reuse 1",
+            ),
+            (
+                REVOKED_AGENT,
+                "combination 4: consumed values not detected as reuse 1",
+            ),
+        ],
     ),
 ];
 
