@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
@@ -50,14 +50,20 @@ enum Flaw {
     ExclusionInProcess,
     /// 世代と失効（有効かどうか）を、プロセスの中の写しで判定する。
     CopyInProcess,
+    /// 保存を「読んで確かめる」と「条件なしで書く」の 2 回の依頼に分け、プロセスの中の lock で囲む。
+    StoreSplitUnderLocalLock,
+    /// ログアウトを「refresh を読む」と「失効させる」の 2 回の依頼に分け、同じ lock で囲む。
+    LogoutSplitUnderLocalLock,
     /// 補助プロセスが、起動の直後に終わる。
     HelperExits,
 }
 
-const FLAWS: [Flaw; 4] = [
+const FLAWS: [Flaw; 6] = [
     Flaw::None,
     Flaw::ExclusionInProcess,
     Flaw::CopyInProcess,
+    Flaw::StoreSplitUnderLocalLock,
+    Flaw::LogoutSplitUnderLocalLock,
     Flaw::HelperExits,
 ];
 
@@ -355,6 +361,8 @@ struct Process {
     held: HashSet<u64>,
     /// （世代, 有効か）の写し。自分のプロセスの書き込みでだけ直る。
     copies: HashMap<u64, (u64, bool)>,
+    /// このプロセスで書き込み中の key（割れた 2 つの形だけが使う）。
+    writing: HashSet<u64>,
 }
 
 impl Process {
@@ -363,12 +371,17 @@ impl Process {
             flaw,
             held: HashSet::new(),
             copies: HashMap::new(),
+            writing: HashSet::new(),
         }
     }
 
     fn run(&mut self, request: Message, store: &mut Send<'_>) -> Result<Message, StoreFailure> {
         match self.flaw {
-            Flaw::None | Flaw::HelperExits => store(request),
+            // 割れた操作は親の口だけで分ける（補助は 1 件ずつ処理し、間に何も入らない）。
+            Flaw::None
+            | Flaw::StoreSplitUnderLocalLock
+            | Flaw::LogoutSplitUnderLocalLock
+            | Flaw::HelperExits => store(request),
             Flaw::ExclusionInProcess => self.with_local_lock(request, store),
             Flaw::CopyInProcess => self.with_copy(request, store),
         }
@@ -457,10 +470,11 @@ impl Process {
     }
 }
 
-/// 補助プロセスの本体。[`ROLE`] が無ければ何もしない（試験ではなく、起動し直すときの入口）。
+/// 補助プロセスの本体。試験ではなく起動し直すときの入口で、[`ROLE`] が無ければ何もしない。
 ///
 /// 依頼を 1 件ずつ処理し、標準入力が閉じたら終わる（親が落ちても残らない）。
 #[test]
+#[ignore = "entry point of the helper process, not a test"]
 fn helper_process() {
     if std::env::var_os(ROLE).is_none() {
         return;
@@ -507,7 +521,7 @@ impl Helper {
     fn spawn(flaw: Flaw) -> Helper {
         let program = std::env::current_exe().expect("the test executable path");
         let mut child = Command::new(program)
-            .args(["--exact", "helper_process", "--nocapture"])
+            .args(["--exact", "helper_process", "--ignored", "--nocapture"])
             .env(ROLE, "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -636,17 +650,79 @@ impl Port {
 
     /// 最初の poll は待ちを返す（重ねるケースが、依頼と依頼の間で止められるようにする）。
     async fn send(&self, request: Message) -> Result<Message, StoreFailure> {
-        let mut yielded = false;
-        std::future::poll_fn(|cx| {
-            if yielded {
-                return Poll::Ready(());
-            }
-            yielded = true;
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        })
-        .await;
+        yield_once().await;
         self.call(request)
+    }
+
+    /// 割れた形だけが使う、親のプロセスの中の書き込みの lock。親の口の書き込みと環境の
+    /// 書き換えが取るので、同じプロセスの中では 2 回の依頼の間に割り込めない。
+    async fn writing(&self, key: u64) -> Option<Writing> {
+        if self.remote {
+            return None;
+        }
+        loop {
+            {
+                let mut process = lock(&self.shared.process);
+                if !matches!(
+                    process.flaw,
+                    Flaw::StoreSplitUnderLocalLock | Flaw::LogoutSplitUnderLocalLock
+                ) {
+                    return None;
+                }
+                if process.writing.insert(key) {
+                    break;
+                }
+            }
+            yield_once().await;
+        }
+        Some(Writing {
+            shared: self.shared.clone(),
+            key,
+        })
+    }
+
+    fn flaw(&self) -> Flaw {
+        lock(&self.shared.process).flaw
+    }
+
+    /// 欠陥の形の保存。読んで確かめてから、条件なしで書く。
+    async fn split_save(
+        &self,
+        key: u64,
+        observed: u64,
+        mut request: Message,
+    ) -> Result<Message, StoreFailure> {
+        let row = self.send(Message::request(Op::Read, key)).await?;
+        if !row.present || row.generation != Some(observed) {
+            return Ok(Message::reply(Status::Superseded));
+        }
+        request.generation = None;
+        self.send(request).await
+    }
+}
+
+async fn yield_once() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            return Poll::Ready(());
+        }
+        yielded = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
+}
+
+/// 親のプロセスの中の書き込みの lock。
+struct Writing {
+    shared: Arc<Shared>,
+    key: u64,
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        lock(&self.shared.process).writing.remove(&self.key);
     }
 }
 
@@ -687,6 +763,7 @@ impl SessionLock<u64> for Port {
 
 impl SessionTokenStore<u64> for Port {
     async fn begin_refresh(&self, key: &u64, observed: u64) -> Result<StoredRefresh, StoreFailure> {
+        let _writing = self.writing(*key).await;
         let mut request = Message::request(Op::Begin, *key);
         request.generation = Some(observed);
         let reply = self.send(request).await?;
@@ -708,6 +785,7 @@ impl SessionTokenStore<u64> for Port {
         observed: u64,
         mark: SendMark,
     ) -> Result<(), StoreFailure> {
+        let _writing = self.writing(*key).await;
         let mut request = Message::request(Op::Release, *key);
         request.generation = Some(observed);
         request.mark = mark.number();
@@ -724,7 +802,13 @@ impl SessionTokenStore<u64> for Port {
         request.generation = Some(observed);
         request.access = Some(tokens.access_token().clone());
         request.refresh = Some(tokens.refresh_token().clone());
-        Ok(match self.send(request).await?.status()? {
+        let writing = self.writing(*key).await;
+        let reply = if writing.is_some() && self.flaw() == Flaw::StoreSplitUnderLocalLock {
+            self.split_save(*key, observed, request).await?
+        } else {
+            self.send(request).await?
+        };
+        Ok(match reply.status()? {
             Status::Done => StoreRenewed::Stored,
             Status::Superseded => StoreRenewed::Superseded,
             Status::Busy | Status::Missing | Status::Unresolved => return Err(StoreFailure),
@@ -734,6 +818,13 @@ impl SessionTokenStore<u64> for Port {
 
 impl SessionLogoutStore<u64> for Port {
     async fn revoke_session(&self, key: &u64) -> Result<Option<SecretString>, StoreFailure> {
+        let writing = self.writing(*key).await;
+        if writing.is_some() && self.flaw() == Flaw::LogoutSplitUnderLocalLock {
+            // 欠陥の形。先に読んだ値を返す。期限の後は失効の側が返さないので、そのときは返さない。
+            let read = self.send(Message::request(Op::Read, *key)).await?.refresh;
+            let taken = self.send(Message::request(Op::Logout, *key)).await?.refresh;
+            return Ok(taken.and(read));
+        }
         let reply = self.send(Message::request(Op::Logout, *key)).await?;
         Ok(reply.refresh)
     }
@@ -746,6 +837,8 @@ enum Processes {
     One,
     /// 呼ぶたびに、親の口と補助プロセスの口を交互に返す。
     Two,
+    /// `Two` と同じで、補助プロセスの口から数え始める（1 つ目の口の側を入れ替える）。
+    TwoReversed,
 }
 
 struct Environment {
@@ -760,12 +853,12 @@ fn environment(flaw: Flaw, processes: Processes) -> Environment {
         shared: Arc::new(Shared {
             link: Mutex::new(match processes {
                 Processes::One => Link::InProcess(Store::default()),
-                Processes::Two => Link::Helper(Helper::spawn(flaw)),
+                Processes::Two | Processes::TwoReversed => Link::Helper(Helper::spawn(flaw)),
             }),
             process: Mutex::new(Process::new(flaw)),
         }),
         processes,
-        opened: AtomicUsize::new(0),
+        opened: AtomicUsize::new(usize::from(processes == Processes::TwoReversed)),
         next_key: AtomicU64::new(0),
     }
 }
@@ -819,11 +912,12 @@ impl SessionTokenStoreEnvironment for Environment {
         let opened = self.opened.fetch_add(1, Ordering::Relaxed);
         Ok(Port {
             shared: self.shared.clone(),
-            remote: self.processes == Processes::Two && !opened.is_multiple_of(2),
+            remote: self.processes != Processes::One && !opened.is_multiple_of(2),
         })
     }
 
     async fn revoke(&self, store: &Port, key: &u64) -> Result<(), EnvironmentFailed> {
+        let _writing = store.writing(*key).await;
         let request = Message::request(Op::Revoke, *key);
         store.call(request).map(drop).map_err(failed)
     }
@@ -834,6 +928,7 @@ impl SessionTokenStoreEnvironment for Environment {
         key: &u64,
         tokens: &RenewedTokens,
     ) -> Result<(), EnvironmentFailed> {
+        let _writing = store.writing(*key).await;
         let mut request = Message::request(Op::Login, *key);
         request.access = Some(tokens.access_token().clone());
         request.refresh = Some(tokens.refresh_token().clone());
@@ -868,25 +963,41 @@ impl SessionLogoutStoreEnvironment for Environment {
     }
 }
 
-struct Park(std::thread::Thread);
+struct Park {
+    thread: std::thread::Thread,
+    woken: AtomicBool,
+}
 
 impl Wake for Park {
     fn wake(self: Arc<Self>) {
-        self.0.unpark();
+        self.woken.store(true, Ordering::SeqCst);
+        self.thread.unpark();
     }
 }
 
 /// future を、完了するか `limit` が過ぎるまで今のスレッドで進める。
+///
+/// 起こされたかはフラグで見る。poll の中の補助との往復（`recv_timeout`）がスレッドの park の印を
+/// 消費するので、印だけに頼ると、同じ周の別の呼び出しの合図を失って期限まで眠る。
 fn advance(mut task: Task<'_>, limit: Duration) {
-    let waker = Waker::from(Arc::new(Park(std::thread::current())));
+    let park = Arc::new(Park {
+        thread: std::thread::current(),
+        woken: AtomicBool::new(false),
+    });
+    let waker = Waker::from(park.clone());
     let mut cx = Context::from_waker(&waker);
     let deadline = Instant::now() + limit;
     while task.as_mut().poll(&mut cx).is_pending() {
-        let now = Instant::now();
-        if now >= deadline {
-            return;
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                return;
+            }
+            if park.woken.swap(false, Ordering::SeqCst) {
+                break;
+            }
+            std::thread::park_timeout(deadline - now);
         }
-        std::thread::park_timeout(deadline - now);
     }
 }
 
@@ -898,18 +1009,21 @@ fn logout_report(environment: &Environment) -> SessionTokenStoreReport {
     session_logout_store_report("processes", environment, advance, LIMIT, &[])
 }
 
-fn failures(report: &SessionTokenStoreReport) -> Vec<&'static str> {
+/// 落ちた件の（名前, 理由）。理由も固定し、上限超えや通信の失敗で落ちた件を合格の根拠にしない。
+fn failures(report: &SessionTokenStoreReport) -> Vec<(&'static str, &'static str)> {
     report
         .outcomes()
         .iter()
-        .filter(|(_, v)| matches!(v, Verdict::Failed(_)))
-        .map(|&(name, _)| name)
+        .filter_map(|&(name, verdict)| match verdict {
+            Verdict::Failed(reason) => Some((name, reason)),
+            _ => None,
+        })
         .collect()
 }
 
-#[test]
-fn a_correct_store_passes_from_two_processes() {
-    let environment = environment(Flaw::None, Processes::Two);
+/// 欠陥の無い保存先は、29 件と 15 件の全部に合格し、補助プロセスの口も使われる。
+fn a_correct_store_passes(processes: Processes) {
+    let environment = environment(Flaw::None, processes);
     let store = report(&environment);
     store.assert_clean();
     assert_eq!((store.executed(), store.unconfirmed()), (29, 0));
@@ -922,12 +1036,28 @@ fn a_correct_store_passes_from_two_processes() {
 }
 
 #[test]
+fn a_correct_store_passes_from_two_processes() {
+    a_correct_store_passes(Processes::Two);
+}
+
+#[test]
+fn a_correct_store_passes_with_the_processes_swapped() {
+    a_correct_store_passes(Processes::TwoReversed);
+}
+
+#[test]
 fn an_exclusion_in_process_memory_is_rejected_only_from_two_processes() {
     let one = environment(Flaw::ExclusionInProcess, Processes::One);
     report(&one).assert_clean();
 
     let two = environment(Flaw::ExclusionInProcess, Processes::Two);
-    assert_eq!(failures(&report(&two)), ["shared exclusion"]);
+    assert_eq!(
+        failures(&report(&two)),
+        [(
+            "shared exclusion",
+            "two instances held the exclusion at once"
+        )]
+    );
 }
 
 #[test]
@@ -940,32 +1070,129 @@ fn copies_in_process_memory_are_rejected_only_from_two_processes() {
     assert_eq!(
         failures(&report(&two)),
         [
-            "shared exclusion",
-            "shared generation",
-            "held store",
-            "held revoke",
-            "sequential calls",
-            "calls across instances",
-            "overlap begin",
-            "overlap store",
-            "overlap release",
+            (
+                "shared exclusion",
+                "another instance took the exclusion with an old generation",
+            ),
+            (
+                "shared generation",
+                "another instance did not see the new generation",
+            ),
+            (
+                "held store",
+                "a generation stored by the holder was not visible",
+            ),
+            (
+                "held revoke",
+                "a revocation made while held was not visible before unlock",
+            ),
+            (
+                "sequential calls",
+                "a sequential call did not match the contract model",
+            ),
+            (
+                "calls across instances",
+                "a sequential call did not match the contract model",
+            ),
+            (
+                "overlap begin",
+                "a sequential call did not match the contract model",
+            ),
+            (
+                "overlap store",
+                "a sequential call did not match the contract model",
+            ),
+            (
+                "overlap release",
+                "a sequential call did not match the contract model",
+            ),
         ]
     );
     assert_eq!(
         failures(&logout_report(&two)),
         [
-            "logout returns refresh",
-            "logout holds over time",
-            "logout after expiry",
-            "logout with mark",
-            "logout sees the newest refresh",
-            "logout while held",
-            "overlap logout",
-            "overlap begin with logout",
-            "overlap store with logout",
-            "overlap release with logout",
-            "overlap logout across keys",
+            (
+                "logout returns refresh",
+                "another instance did not see the generation of a logout",
+            ),
+            (
+                "logout holds over time",
+                "another instance did not see the generation of a logout",
+            ),
+            (
+                "logout after expiry",
+                "another instance did not see the generation of a logout",
+            ),
+            ("logout with mark", "a begin after a logout was not missing",),
+            (
+                "logout sees the newest refresh",
+                "a release from before a logout cleared a later mark",
+            ),
+            ("logout while held", "the holder stored after a logout",),
+            (
+                "overlap logout",
+                "a generation went backwards around overlapping calls",
+            ),
+            (
+                "overlap begin with logout",
+                "a generation went backwards around overlapping calls",
+            ),
+            (
+                "overlap store with logout",
+                "a generation went backwards around overlapping calls",
+            ),
+            (
+                "overlap release with logout",
+                "a generation went backwards around overlapping calls",
+            ),
+            (
+                "overlap logout across keys",
+                "a generation went backwards around overlapping calls",
+            ),
         ]
+    );
+}
+
+#[test]
+fn a_split_store_passes_from_one_process() {
+    let one = environment(Flaw::StoreSplitUnderLocalLock, Processes::One);
+    report(&one).assert_clean();
+}
+
+/// 止める側（1 つ目の口）が親になる向きで、別のプロセスの操作が 2 回の依頼の間に入る。
+#[test]
+fn a_split_store_is_rejected_when_another_process_interrupts_it() {
+    let two = environment(Flaw::StoreSplitUnderLocalLock, Processes::TwoReversed);
+    assert_eq!(
+        failures(&report(&two)),
+        [
+            (
+                "store is unique",
+                "concurrent stores were not accepted once",
+            ),
+            (
+                "overlap store",
+                "overlapping calls did not behave as atomic steps",
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_split_logout_passes_from_one_process() {
+    let one = environment(Flaw::LogoutSplitUnderLocalLock, Processes::One);
+    logout_report(&one).assert_clean();
+}
+
+#[test]
+fn a_split_logout_is_rejected_when_another_process_interrupts_it() {
+    let two = environment(Flaw::LogoutSplitUnderLocalLock, Processes::TwoReversed);
+    assert_eq!(
+        failures(&logout_report(&two)),
+        [(
+            "overlap logout",
+            "a logout returned a refresh older than the record held before it"
+        )]
     );
 }
 
