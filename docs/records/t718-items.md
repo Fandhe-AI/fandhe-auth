@@ -113,7 +113,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `credential` | 4 | 4 | `credential_lifecycle_fake` の偽の実装 | |
 | `device_request` | 2 | 8 | `MemoryStore` | |
 | `enrollment` | 3 | 18 | `enrollment_memory` のメモリ実装 | |
-| `external` | 1 | 6 | `MemoryStore`・第三者役 | |
+| `external` | 1 | 11 | `MemoryStore`・第三者役 | |
 | `identity_link` | 6 | 30 | `identity_link_memory` のメモリ実装 | |
 | `invitation` | 9 | 55 | `MemoryStore` | |
 | `issuance` | 2 | 9 | `MemoryStore` | |
@@ -160,6 +160,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 - 追記（#1725・`TASK-245` 2/8。上の文は記録した時点のもの）: 表 `contract::invitation::issue::issue_contact_cases`（4 件）を足した。上の表の `invitation` は実数（6 表 33 件）に直した。
 - 追記（#8212・`TASK-245`。上の文は記録した時点のもの）: 表 `contract::invitation::revoke::revoke_cases` に 2 件を足した。上の表の `invitation` は実数（9 表 55 件）に直した。
 - 追記（2026-12-28・#8059。上の文は記録した時点のもの）: 表 `contract::auth_code::session_scope_cases`（2 件）を足した。上の表の `auth_code` は実数（7 表 19 件）に直した。`auth_code` の表が置いたままのセッションで交換が通る前提は、通常のスコープの行を置くことに変わった。
+- 追記（2026-12-29・#8201 の 3 本目。上の文は記録した時点のもの）: 表 `contract::external::cases` に 5 件を足した。上の表の `external` は実数（1 表 11 件）に直した（`TASK-800` の接続の登録の記録）。
 - `MemoryStore` の残りの未実装の操作（監査の追記など）、core の非公開の保存の口（外部ログインの進行中の状態・`api_key`）の公開と表の移設、`LIFE-4` のケース表の移設（`TASK-584` の判断待ち）は残る。追跡先は親 #5230。
 - 入口が合格しても確かめられていないもの（見つけた分で、全部ではない。`suite` の文書にも書いた）。上の台帳のほかに次がある（招待の再送の照合で見ないものは `t718-replay.md`）。
   - #8007 の分（`recovery_code`・`auth_code`・`webauthn_state` の拒否）はケースを足した。件数と見ていない範囲は [`task-718-rejection-cases.md`](./task-718-rejection-cases.md)。

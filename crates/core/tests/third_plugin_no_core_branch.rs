@@ -10,8 +10,10 @@ mod support;
 use std::collections::BTreeSet;
 
 use fandhe_auth_core::external_login::{
-    ConnectionId, ConnectionLookup, PluginId, RegisteredConnection,
+    ClientSecretMethod, ConnectionConfig, ConnectionId, ConnectionRegistry, OAuthConnectionConfig,
+    OidcConnectionConfig, PluginId,
 };
+use fandhe_auth_core::outbound_http::OutboundAllowlist;
 use fandhe_auth_core::plugin_registry::{
     ExternalAuthMethod, PluginContractVersion, PluginDescriptor, PluginRegisterError,
     PluginRegistry,
@@ -45,43 +47,88 @@ fn second() -> PluginDescriptor {
     descriptor("mock-second", ExternalAuthMethod::OAuth)
 }
 
-/// 試験側の接続の登録簿。接続 ID の完全一致で引く。
-struct Connections(Vec<RegisteredConnection>);
+const IDP: &str = "https://idp.example";
 
-impl ConnectionLookup for Connections {
-    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
-        self.0.iter().find(|c| c.connection_id() == id).cloned()
+/// 方式に合う、本番の検査を通る接続の設定。
+fn connection(conn: &str, plugin: &str, method: ExternalAuthMethod) -> ConnectionConfig {
+    let id = ConnectionId::new(conn).unwrap();
+    let paths = [
+        ".well-known/openid-configuration",
+        "authorize",
+        "jwks",
+        "token",
+        "userinfo",
+    ];
+    let urls = paths.map(|path| format!("{IDP}/{path}"));
+    let allowlist = OutboundAllowlist::new(id.clone(), urls).unwrap();
+    let plugin = PluginId::new(plugin).unwrap();
+    let redirect = format!("https://rp.example/callback/{conn}");
+    let challenge = vec!["S256".to_owned()];
+    if method == ExternalAuthMethod::OAuth {
+        let config = OAuthConnectionConfig::new()
+            .with_client_id("example-client")
+            .with_authorization_endpoint(format!("{IDP}/authorize"))
+            .with_token_endpoint(format!("{IDP}/token"))
+            .with_userinfo_endpoint(format!("{IDP}/userinfo"))
+            .with_code_challenge_methods(challenge)
+            .with_subject_source(source_for(method))
+            .with_client_secret_method(ClientSecretMethod::ClientSecretPost)
+            .with_redirect_uri(redirect)
+            .with_identity_namespace(conn)
+            .with_allowed_scopes(vec!["profile".to_owned()]);
+        ConnectionConfig::oauth(id, plugin, config, allowlist)
+    } else {
+        let config = OidcConnectionConfig::new()
+            .with_issuer(IDP)
+            .with_client_id("example-client")
+            .with_id_token_signing_alg("ES256")
+            .with_jwks_uri(format!("{IDP}/jwks"))
+            .with_token_endpoint(format!("{IDP}/token"))
+            .with_code_challenge_methods(challenge)
+            .with_client_secret_method(ClientSecretMethod::ClientSecretBasic)
+            .with_authorization_endpoint(format!("{IDP}/authorize"))
+            .with_redirect_uri(redirect)
+            .with_allowed_scopes(vec!["openid".to_owned()]);
+        ConnectionConfig::oidc(id, plugin, config, allowlist)
     }
 }
 
-fn connection(conn: &str, plugin: &str) -> RegisteredConnection {
-    RegisteredConnection::new(
-        ConnectionId::new(conn).unwrap(),
-        PluginId::new(plugin).unwrap(),
-    )
-}
-
-fn connections() -> Connections {
-    Connections(vec![
-        connection("conn-1", "mock-first"),
-        connection("conn-2", "mock-second"),
-        connection("conn-3", MockThirdPlugin::PLUGIN_ID),
-        connection("conn-4", "mock-fourth"),
-    ])
+/// 4 件の接続を載せた本体の登録簿。`third` は 3 種類目の方式。載せる時点では 4 つの Plugin を全て登録しておく。
+fn connections(third: ExternalAuthMethod) -> ConnectionRegistry {
+    let mut all = PluginRegistry::new();
+    let fourth = descriptor("mock-fourth", ExternalAuthMethod::Oidc);
+    for d in [
+        first(),
+        second(),
+        MockThirdPlugin::new(third).descriptor(),
+        fourth,
+    ] {
+        all.register(d).unwrap();
+    }
+    let configs = [
+        connection("conn-1", "mock-first", ExternalAuthMethod::Oidc),
+        connection("conn-2", "mock-second", ExternalAuthMethod::OAuth),
+        connection("conn-3", MockThirdPlugin::PLUGIN_ID, third),
+        connection("conn-4", "mock-fourth", ExternalAuthMethod::Oidc),
+    ];
+    ConnectionRegistry::load(configs, &all, &["https://auth.example"]).unwrap()
 }
 
 /// 接続 ID から記述子まで。種類ごとの分岐を置かず、全種類を同じ経路に通す。
 fn resolve(
     registry: &PluginRegistry,
-    lookup: &Connections,
+    lookup: &ConnectionRegistry,
     conn: &str,
 ) -> Option<PluginDescriptor> {
-    let found = lookup.lookup(&ConnectionId::new(conn).unwrap())?;
+    let found = lookup.connection(&ConnectionId::new(conn).unwrap())?;
     registry.descriptor(found.plugin_id()).cloned()
 }
 
-fn resolve_all(registry: &PluginRegistry) -> Vec<Option<PluginDescriptor>> {
-    let lookup = connections();
+fn resolve_all(
+    registry: &PluginRegistry,
+    third: ExternalAuthMethod,
+) -> Vec<Option<PluginDescriptor>> {
+    let lookup = connections(third);
     ["conn-1", "conn-2", "conn-3"]
         .iter()
         .map(|c| resolve(registry, &lookup, c))
@@ -97,7 +144,7 @@ fn plg25_third_plugin_works_beside_existing_ones_through_the_same_path() {
             assert_eq!(registry.register(d), Ok(()));
         }
         assert_eq!(
-            resolve_all(&registry),
+            resolve_all(&registry, method),
             vec![Some(first()), Some(second()), Some(third)]
         );
     }
@@ -108,7 +155,7 @@ fn plg25_adding_third_plugin_leaves_existing_ones_unchanged() {
     let mut registry = PluginRegistry::new();
     registry.register(first()).unwrap();
     registry.register(second()).unwrap();
-    let lookup = connections();
+    let lookup = connections(ExternalAuthMethod::Oidc);
     let before = [
         resolve(&registry, &lookup, "conn-1"),
         resolve(&registry, &lookup, "conn-2"),
@@ -148,7 +195,7 @@ fn plg25_registration_order_does_not_change_resolution() {
         for i in order {
             registry.register(ds[i].clone()).unwrap();
         }
-        let got = resolve_all(&registry);
+        let got = resolve_all(&registry, ExternalAuthMethod::Oidc);
         assert!(got.iter().all(Option::is_some), "order {order:?}");
         match &expected {
             None => expected = Some(got),
@@ -238,10 +285,10 @@ fn unregistered_fourth_plugin_is_not_resolved() {
     registry
         .register(MockThirdPlugin::new(ExternalAuthMethod::Oidc).descriptor())
         .unwrap();
-    let lookup = connections();
+    let lookup = connections(ExternalAuthMethod::Oidc);
     assert!(
         lookup
-            .lookup(&ConnectionId::new("conn-4").unwrap())
+            .connection(&ConnectionId::new("conn-4").unwrap())
             .is_some()
     );
     assert_eq!(resolve(&registry, &lookup, "conn-4"), None);

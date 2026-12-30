@@ -7,9 +7,7 @@ use std::collections::BTreeSet;
 use fandhe_auth_core::external_assertion::{
     AssertionIssuer, AuthEvidence, EvidenceKind, ExternalIdentityKey, ExternalSubject,
 };
-use fandhe_auth_core::external_login::{
-    PluginError, PluginId, ReauthRequirement, RegisteredConnection,
-};
+use fandhe_auth_core::external_login::{ConnectionId, PluginError, PluginId, ReauthRequirement};
 use fandhe_auth_core::outbound_http::{
     ConnectionOutbound, OutboundHttp, OutboundMethod, OutboundRequest,
 };
@@ -53,7 +51,8 @@ const KNOWN: [&str; 15] = [
 
 /// この Plugin が受ける当該の接続と流れの値（`PLG-20`）。
 pub struct HostFlow<'a> {
-    pub connection: &'a RegisteredConnection,
+    pub connection_id: &'a ConnectionId,
+    pub plugin_id: &'a PluginId,
     pub secrets: &'a ConnectionSecrets,
     pub issuer: &'a str,
     pub client_id: &'a str,
@@ -128,7 +127,7 @@ impl HostPlugin {
     /// # Errors
     /// 接続がこの Plugin のものでないとき。
     pub fn begin(&self, flow: &HostFlow<'_>) -> Result<SecretString, PluginError> {
-        if flow.connection.plugin_id() != &self.id {
+        if flow.plugin_id != &self.id {
             return Err(PluginError::InvalidResponse);
         }
         let prompt = if flow.reauth.is_required() {
@@ -159,8 +158,8 @@ impl HostPlugin {
         flow: &HostFlow<'_>,
         http: &ConnectionOutbound<'_, H>,
     ) -> Result<(ExternalIdentityKey, AuthEvidence), PluginError> {
-        let connection = flow.connection.connection_id();
-        if flow.connection.plugin_id() != &self.id
+        let connection = flow.connection_id;
+        if flow.plugin_id != &self.id
             || flow.secrets.connection_id() != connection
             || http.connection_id() != connection
         {

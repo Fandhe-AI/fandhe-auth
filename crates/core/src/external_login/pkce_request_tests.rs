@@ -4,13 +4,14 @@
 //! 代替の `Rng`・`Sha256Port` は試験ファイルの中だけに置く（DPOL-28〜32）。
 //! 合格は PLG-6 を満たした証拠ではない（CG-2・ACPT-7）。
 
+use super::connection_registry::ConnectionRegistry;
 use super::pkce::{
     ChallengeMethod, PkceRejectReason, check_authorization_pkce, code_challenge,
     generate_code_verifier, pkce_for_method,
 };
 use super::{
-    BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId, ConnectionLookup,
-    FlowId, FlowPurpose, PluginId, RegisteredConnection, begin_external_login,
+    BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose,
+    PluginId, begin_external_login,
 };
 use crate::dpop::thumbprint::Sha256Port;
 use crate::plugin_registry::{
@@ -59,25 +60,9 @@ impl Rng for Calls {
     }
 }
 
-struct Any(PluginId);
-
-impl ConnectionLookup for Any {
-    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
-        Some(RegisteredConnection::new(id.clone(), self.0.clone()))
-    }
-}
-
-struct Exact(&'static str);
-
-impl ConnectionLookup for Exact {
-    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
-        (id.as_str() == self.0).then(|| {
-            RegisteredConnection::new(
-                ConnectionId::new(self.0).unwrap(),
-                PluginId::new("p").unwrap(),
-            )
-        })
-    }
+/// 接続 `c` を `plugin` の接続として載せた登録簿。
+fn connections(plugin: &str) -> ConnectionRegistry {
+    super::plugin_check_tests::connections_of(&[("c", plugin)])
 }
 
 fn registry(method: ExternalAuthMethod) -> PluginRegistry {
@@ -106,9 +91,9 @@ fn request(id: &str) -> BeginRequest {
     )
 }
 
-fn begin<L: ConnectionLookup>(
+fn begin(
     id: &str,
-    lookup: &L,
+    lookup: &ConnectionRegistry,
     plugins: &PluginRegistry,
     rng: &dyn Rng,
     digest: &dyn Sha256Port,
@@ -135,7 +120,7 @@ fn plg6_oidc_and_oauth_begin_always_carries_s256_challenge() {
         let digest = Recording(Mutex::new(vec![]));
         let out = begin(
             "c",
-            &Any(PluginId::new("p").unwrap()),
+            &connections("p"),
             &registry(m),
             &super::state_tests::Seq::new(),
             &digest,
@@ -153,7 +138,7 @@ fn plg6_challenge_is_digest_of_generated_verifier() {
     let digest = Recording(Mutex::new(vec![]));
     let out = begin(
         "c",
-        &Any(PluginId::new("p").unwrap()),
+        &connections("p"),
         &registry(ExternalAuthMethod::Oidc),
         &super::state_tests::Seq::new(),
         &digest,
@@ -171,7 +156,7 @@ fn plg6_verifier_is_not_kept_in_outcome_or_flow_state() {
     let digest = Recording(Mutex::new(vec![]));
     let out = begin(
         "c",
-        &Any(PluginId::new("p").unwrap()),
+        &connections("p"),
         &registry(ExternalAuthMethod::Oidc),
         &super::state_tests::Seq::new(),
         &digest,
@@ -193,7 +178,7 @@ fn host2_verifier_rng_failure_after_state_starts_nothing() {
     let rng = FailFrom(2, AtomicUsize::new(0));
     let e = begin(
         "c",
-        &Any(PluginId::new("p").unwrap()),
+        &connections("p"),
         &registry(ExternalAuthMethod::Oidc),
         &rng,
         &Recording(Mutex::new(vec![])),
@@ -205,33 +190,21 @@ fn host2_verifier_rng_failure_after_state_starts_nothing() {
     assert_eq!(format!("{e:?}"), "BeginError");
 }
 
-/// 要求と異なる接続 ID の登録を返す代替（`LookupMismatch` の経路）。
-struct Mismatch;
-
-impl ConnectionLookup for Mismatch {
-    fn lookup(&self, _id: &ConnectionId) -> Option<RegisteredConnection> {
-        Some(RegisteredConnection::new(
-            ConnectionId::new("different").unwrap(),
-            PluginId::new("p").unwrap(),
-        ))
-    }
-}
-
 #[test]
 fn plg6_rejections_consume_neither_rng_nor_digest() {
     let ok = registry(ExternalAuthMethod::Oidc);
-    let cases: [(&str, Box<dyn ConnectionLookup>, BeginRejectReason); 3] = [
+    // 接続 ID の不一致は、登録簿の引きが完全一致なので入口からは起こせない（`require_exact_id` は入口の試験で確かめる）。
+    let cases = [
         (
             "unknown",
-            Box::new(Exact("other")),
+            super::plugin_check_tests::connections_of(&[("other", "p")]),
             BeginRejectReason::ConnectionUnknown,
         ),
         (
             "c",
-            Box::new(Any(PluginId::new("absent").unwrap())),
+            connections("absent"),
             BeginRejectReason::PluginNotRegistered,
         ),
-        ("c", Box::new(Mismatch), BeginRejectReason::LookupMismatch),
     ];
     for (id, lookup, reason) in &cases {
         let rng = Calls(AtomicUsize::new(0));
@@ -240,12 +213,6 @@ fn plg6_rejections_consume_neither_rng_nor_digest() {
         assert_eq!(e.reason(), *reason);
         assert_eq!(rng.0.load(Ordering::Relaxed), 0);
         assert!(digest.0.lock().unwrap().is_empty());
-    }
-}
-
-impl ConnectionLookup for Box<dyn ConnectionLookup> {
-    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
-        self.as_ref().lookup(id)
     }
 }
 
@@ -370,7 +337,7 @@ fn plg6_no_per_connection_exception() {
         for reg in &regs {
             let out = begin(
                 &id,
-                &Any(PluginId::new("p").unwrap()),
+                &super::plugin_check_tests::connections_of(&[(id.as_str(), "p")]),
                 reg,
                 &super::state_tests::Seq::new(),
                 &Recording(Mutex::new(vec![])),

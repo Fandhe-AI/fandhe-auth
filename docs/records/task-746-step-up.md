@@ -154,7 +154,7 @@ spec の本文・PoC のコードは逐語で写さず、ID と仮称で引く�
 - `crates/core/src/external_login/connection_status.rs`（crate 内。公開 API は増やさない）。
   接続の状態を読む口 `ConnectionStatusLookup`（既定の実装なし。`HOST-23`）、状態の列挙 `ConnectionStatus`、検査 `verify_connection_active`、
   通ったときだけ作れる印 `ConnectionActiveVerified`。
-- 公開の `ConnectionLookup` には足さない。必須メソッドの追加は破壊的変更になるため、別の口にした。
+- 公開の `ConnectionLookup` には足さない。必須メソッドの追加は破壊的変更になるため、別の口にした。（→ 2026-12-29: `ConnectionLookup` は削除した）
 - 開始の側は変えない。無効化された接続での新規の作成は完了でしか起きず、完了の検査で止める（`IDLK-10`）。開始の側の早い拒否は `TASK-743`。
 
 判定（完了の時点で口を引く。引く ID は固定した接続だけ。`PLG-1`）。全て fail-closed で、外向きは `CompleteError` の 1 種類（`PLG-32`・`THRT-25`）:
@@ -172,7 +172,7 @@ spec の本文・PoC のコードは逐語で写さず、ID と仮称で引く�
 
 読みと〔提案〕（人が決める。`ACPT-7`）:
 
-- 口は同期。`ConnectionLookup` に揃えた。
+- 口は同期。`ConnectionLookup` に揃えた。（→ 2026-12-29: `ConnectionLookup` は削除した。口の形は変えない）
 - 返った ID の不一致は新しい理由を足さず `ConnectionUnknown` に畳む。
 - 印は `TASK-724` が Plugin の検証・本人や連結の作成へ進む前に要求させる想定。結線は `TODO(TASK-724)`。
 - `IDLK-10` の 2026-12-12 の追記は根拠にしない（規約に反映しない点の一群）。

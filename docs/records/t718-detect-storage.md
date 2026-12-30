@@ -280,3 +280,16 @@ id を持たない行（枠の判定・id を固定しない行）と、表を�
 - 台帳の増分: `M/ledger_audb68.rs` と `T/ledger_fake.rs`。
 
 検知できなかった形の一覧は [`t718-undetected.md`](./t718-undetected.md)。
+
+## 2026-12-29 の追記: 接続の登録のケースが 11 件になった後（#8201 の 3 本目。上の文は書き換えない）
+
+既にある変異で落ちるケースが増えた（どれも `AUDB-83/`。試験が完全一致で固定する）。上の表の件数は記録した時点のもの。
+
+- `m83-drop-map`・`m83-drop-plugin`・`m83-drop-method`（3 件から 8 件）: `reput-idempotent`・`concurrent-put`・
+  `roundtrip`・`replace`・`concurrent-replace`・`replace-field`・`similar-ids`・`concurrent-distinct`
+- `m83-list-drop-last`・`m83-list-drop-saml`（5 件から 10 件）: 上の 8 件と `list-all`・`no-secret-form`
+- `m83-split-put`（1 件のまま）: `concurrent-put`
+- 足した変異の狙いのケースは `t718-mutations.md` の追記。`m83-drop-scopes`・`m83-drop-destination` は 7 件
+  （8 件のうち `concurrent-put` 以外）、`m83-rejects-replacement`・`m83-stale-redirect` は 5 件（`replace`・
+  `concurrent-replace`・`replace-field`・`similar-ids`・`concurrent-distinct`）、`m83-stale-unset` は 3 件（前の 3 つ）、
+  `m83-refused-but-written`・`m83-refused-touches-other` は 2 件（`replace-field`・`similar-ids`）、残りは狙いの 1 件だけ。

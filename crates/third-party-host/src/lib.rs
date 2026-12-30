@@ -236,13 +236,12 @@ impl ExternalStore for HostStore {
         let mut tables = self.tables()?;
         let stored = tables
             .connections
-            .iter()
+            .iter_mut()
             .find(|r| r.connection_id() == registration.connection_id());
         match stored {
             None => tables.connections.push(registration.clone()),
-            Some(same) if same == registration => {}
-            // 同じ ID で内容が違う保存は契約に無い。
-            Some(_) => return Err(StoreError::Unknown),
+            // 同じ ID は、1 回の操作で全体を置き換える。
+            Some(same) => same.clone_from(registration),
         }
         Ok(())
     }

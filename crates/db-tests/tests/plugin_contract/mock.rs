@@ -378,7 +378,7 @@ impl Mock {
     }
 
     fn enter(&self, flow: &PluginFlow) {
-        let connection = flow.connection().connection_id().as_str().to_string();
+        let connection = flow.connection_id().as_str().to_string();
         let past = self.history.lock().expect("lock").get(&connection).copied();
         *self.now.lock().expect("lock") = Now {
             connection,
@@ -424,7 +424,7 @@ impl Mock {
             _ => own.to_string(),
         };
         if which == Value::ClientSecret {
-            let connection = flow.connection().connection_id().as_str().to_string();
+            let connection = flow.connection_id().as_str().to_string();
             return self.keeps_secret(connection, own);
         }
         own
@@ -672,7 +672,7 @@ impl Mock {
             ExternalAuthMethod::Saml => EvidenceKind::Saml,
             _ => EvidenceKind::Oidc,
         };
-        let own = flow.connection().connection_id();
+        let own = flow.connection_id();
         let issuer = flow.issuer().to_string();
         let id = own.as_str().to_string();
         let id = self.keeps(Check::ConnectionByIssuer, issuer.clone(), id);
@@ -858,8 +858,8 @@ impl Mock {
         flow: &PluginFlow,
         http: &ConnectionOutbound<'_, H>,
     ) -> Result<PluginOutcome, PluginError> {
-        let connection = flow.connection().connection_id();
-        if (flow.connection().plugin_id().as_str() != self.id && !self.skips(Check::CompletePlugin))
+        let connection = flow.connection_id();
+        if (flow.plugin_id().as_str() != self.id && !self.skips(Check::CompletePlugin))
             || (flow.secrets().connection_id() != connection
                 && !self.skips(Check::SecretsConnection))
             || (http.connection_id() != connection && !self.skips(Check::OutboundConnection))
@@ -976,12 +976,12 @@ impl Mock {
         http: &ConnectionOutbound<'_, H>,
     ) -> Result<PluginOutcome, PluginError> {
         let unverified = || self.outcome(flow, "unverified".to_string());
-        let own = flow.connection().connection_id().as_str();
+        let own = flow.connection_id().as_str();
         if let Some(subject) = self.kept_value(Check::ReusesLastLogin, own) {
             return self.outcome(flow, subject);
         }
         let oauth = self.method == ExternalAuthMethod::OAuth;
-        let id = flow.connection().connection_id().as_str().to_string();
+        let id = flow.connection_id().as_str().to_string();
         let fetched = self.keyed.lock().expect("lock").get(&id).copied();
         let now = flow.now_ms();
         let expired =
@@ -1393,8 +1393,7 @@ impl PluginUnderTest for Mock {
     fn begin(&self, flow: &PluginFlow) -> Result<SecretString, PluginError> {
         self.enter(flow);
         *self.begun.lock().expect("lock") = Some(flow.code_verifier().clone());
-        let own =
-            flow.connection().plugin_id().as_str() == self.id || self.skips(Check::StartPlugin);
+        let own = flow.plugin_id().as_str() == self.id || self.skips(Check::StartPlugin);
         if self.mode == Mode::AlwaysErr || (self.mode != Mode::NoVerify && !own) {
             return Err(PluginError::InvalidResponse);
         }

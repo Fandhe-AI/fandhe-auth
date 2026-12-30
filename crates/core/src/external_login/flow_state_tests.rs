@@ -5,9 +5,10 @@
 //! 代替の登録簿は試験ファイルの中だけに置く（DPOL-28〜32）。
 //! 入口が `pub(crate)` になったため crate の中の単体試験にした（期限の公開まで）。
 
+use super::connection_registry::ConnectionRegistry;
 use super::{
-    BeginPorts, BeginRequest, BrowserBinding, ConnectionId, ConnectionLookup, FlowId, FlowPurpose,
-    PluginId, RegisteredConnection, begin_external_login,
+    BeginPorts, BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose,
+    begin_external_login,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -19,29 +20,8 @@ fn seq() -> super::state_tests::Seq {
     super::state_tests::Seq::new()
 }
 
-/// 完全一致で 1 件だけ返す登録簿。
-struct One(RegisteredConnection);
-
-impl ConnectionLookup for One {
-    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
-        (self.0.connection_id().as_str() == id.as_str()).then(|| self.0.clone())
-    }
-}
-
-/// 緩い代替: 何を聞かれても同じ接続を返す。
-struct AlwaysOther(RegisteredConnection);
-
-impl ConnectionLookup for AlwaysOther {
-    fn lookup(&self, _: &ConnectionId) -> Option<RegisteredConnection> {
-        Some(self.0.clone())
-    }
-}
-
-fn registered() -> RegisteredConnection {
-    RegisteredConnection::new(
-        ConnectionId::new("corp-idp").unwrap(),
-        PluginId::new("plugin-a").unwrap(),
-    )
+fn registered() -> ConnectionRegistry {
+    super::plugin_check_tests::connections_of(&[("corp-idp", "plugin-a")])
 }
 
 // SECR-23: 結び付けの値は実行時に組み立てる（固定値をコミットしない）。
@@ -62,7 +42,7 @@ fn request(id: &str, purpose: FlowPurpose, value: &str) -> BeginRequest {
 
 #[test]
 fn plg_1_flow_state_pins_connection_and_plugin_from_registry() {
-    let reg = One(registered());
+    let reg = registered();
     let req = request("corp-idp", FlowPurpose::Login, &runtime_binding_value());
     let out = begin_external_login(
         &req,
@@ -88,13 +68,18 @@ fn plg_1_flow_state_pins_connection_and_plugin_from_registry() {
 }
 
 #[test]
-fn plg_1_loose_registry_never_yields_a_flow_state() {
-    let loose = AlwaysOther(registered());
+fn plg_1_another_connection_never_yields_a_flow_state() {
+    let connections = registered();
+    // 要求と違う ID の接続を引いた形は、重ねた確かめが拒否する。
+    let found = connections
+        .connection(&ConnectionId::new("corp-idp").unwrap())
+        .unwrap();
+    assert!(super::require_exact_id(found, &ConnectionId::new("other").unwrap()).is_err());
     let req = request("other", FlowPurpose::Login, &runtime_binding_value());
     assert!(
         begin_external_login(
             &req,
-            &loose,
+            &connections,
             &plugins(),
             FlowId::new("f").unwrap(),
             super::flow_ttl_tests::expiry_at(1),
@@ -114,7 +99,7 @@ fn plg_1_loose_registry_never_yields_a_flow_state() {
 
 #[test]
 fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
-    let reg = One(registered());
+    let reg = registered();
     // Link・StepUp は本人への結び付けができるまで開始できない（IDLK-5・TASK-752）。通るのは Login だけ。
     for purpose in [FlowPurpose::Link, FlowPurpose::StepUp] {
         let req = request("corp-idp", purpose, &runtime_binding_value());
@@ -215,7 +200,7 @@ fn secr_11_binding_value_is_not_in_any_debug_output() {
     let req = request("corp-idp", FlowPurpose::Login, &value);
     let out = begin_external_login(
         &req,
-        &One(registered()),
+        &registered(),
         &plugins(),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1),
@@ -248,7 +233,7 @@ fn secr_13_binding_value_is_not_in_rejection_output() {
     let req = request("secret-probe-id", FlowPurpose::Login, &value);
     let err = begin_external_login(
         &req,
-        &AlwaysOther(registered()),
+        &registered(),
         &plugins(),
         FlowId::new("f").unwrap(),
         super::flow_ttl_tests::expiry_at(1),

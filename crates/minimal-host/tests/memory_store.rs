@@ -5,15 +5,15 @@ mod host_config;
 #[allow(dead_code)]
 mod support;
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::*;
-use fandhe_auth_core::external_login::{ConnectionId, PluginId};
+use fandhe_auth_core::external_login::{
+    ConnectionConfig, ConnectionId, PluginId, SamlConnectionConfig,
+};
 use fandhe_auth_core::host_authorizer::Decision;
-use fandhe_auth_core::plugin_registry::ExternalAuthMethod;
 use fandhe_auth_minimal_host::{MemoryStore, MinimalHost};
 use fandhe_auth_secret::SecretString;
 
@@ -26,12 +26,11 @@ fn run<T>(f: impl Future<Output = T>) -> T {
 }
 
 fn registration(id: &str, plugin: &str) -> ExternalRegistration {
-    ExternalRegistration::new(
+    ExternalRegistration::from_stored(ConnectionConfig::saml(
         ConnectionId::new(id).unwrap(),
         PluginId::new(plugin).unwrap(),
-        ExternalAuthMethod::Oidc,
-        BTreeMap::new(),
-    )
+        SamlConnectionConfig::new(),
+    ))
 }
 
 fn listed(store: &MemoryStore) -> Vec<ExternalRegistration> {
@@ -90,18 +89,14 @@ fn reput_of_same_content_keeps_one_entry() {
     assert!(listed(&store) == vec![reg]);
 }
 
-// Q-2026-11-02-13（未決）の仮の扱い: 上書きしない。
+// 同じ ID で内容が違う保存は、全体を置き換える（`D-2026-12-29-2` の (3)(c)）。
 #[test]
-fn put_of_different_content_is_rejected_and_keeps_the_original() {
+fn put_of_different_content_replaces_the_whole_entry() {
     let store = MemoryStore::new();
-    let original = registration("conn-marker", "plugin-a");
-    run(store.put_connection_registration(&original)).expect("put");
+    run(store.put_connection_registration(&registration("conn-marker", "plugin-a"))).expect("put");
     let changed = registration("conn-marker", "plugin-b");
-    assert_eq!(
-        run(store.put_connection_registration(&changed)),
-        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
-    );
-    assert!(listed(&store) == vec![original]);
+    run(store.put_connection_registration(&changed)).expect("replace");
+    assert!(listed(&store) == vec![changed]);
 }
 
 #[test]

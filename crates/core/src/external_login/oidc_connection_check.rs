@@ -31,6 +31,7 @@ const ID_TOKEN_ALGS: [&str; 2] = ["RS256", "ES256"];
 /// URL はクエリ・フラグメント・userinfo の無い `https` を使い、ほかの接続の秘密を入れない。`Debug` は値を出さない。
 ///
 /// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
+#[derive(Clone, PartialEq, Eq)]
 pub struct OidcConnectionConfig {
     pub(crate) issuer: Option<String>,
     pub(crate) client_id: Option<String>,
@@ -141,6 +142,67 @@ impl OidcConnectionConfig {
     pub fn with_allowed_scopes(mut self, value: Vec<String>) -> Self {
         self.allowed_scopes = value;
         self
+    }
+    // 読む口は保存の実装が列へ入れるためのもので、値は未検査のまま返す（`D-2026-12-29-1` の (3)(s)）。
+
+    /// 設定した `issuer`。未設定は `None`。
+    #[must_use]
+    pub fn issuer(&self) -> Option<&str> {
+        self.issuer.as_deref()
+    }
+
+    /// 設定した `client_id`。
+    #[must_use]
+    pub fn client_id(&self) -> Option<&str> {
+        self.client_id.as_deref()
+    }
+
+    /// 設定した ID トークンの署名方式の名前。
+    #[must_use]
+    pub fn id_token_signing_alg(&self) -> Option<&str> {
+        self.id_token_signing_alg.as_deref()
+    }
+
+    /// 設定した `jwks_uri`。
+    #[must_use]
+    pub fn jwks_uri(&self) -> Option<&str> {
+        self.jwks_uri.as_deref()
+    }
+
+    /// 設定した `token_endpoint`。
+    #[must_use]
+    pub fn token_endpoint(&self) -> Option<&str> {
+        self.token_endpoint.as_deref()
+    }
+
+    /// 設定した PKCE の方式の名前（順序を保つ）。
+    #[must_use]
+    pub fn code_challenge_methods(&self) -> &[String] {
+        &self.code_challenge_methods
+    }
+
+    /// 設定した client secret の送り方（値は持たない）。
+    #[must_use]
+    pub fn client_secret_method(&self) -> Option<ClientSecretMethod> {
+        self.client_secret_method
+    }
+
+    /// 設定した `authorization_endpoint`。
+    #[must_use]
+    pub fn authorization_endpoint(&self) -> Option<&str> {
+        self.authorization_endpoint.as_deref()
+    }
+
+    /// 設定した戻り先。
+    #[must_use]
+    pub fn redirect_uri(&self) -> Option<&str> {
+        self.redirect_uri.as_deref()
+    }
+
+    /// 設定した `allowed_scopes`（順序を保つ）。
+    #[must_use]
+    pub fn allowed_scopes(&self) -> &[String] {
+        &self.allowed_scopes
     }
 }
 

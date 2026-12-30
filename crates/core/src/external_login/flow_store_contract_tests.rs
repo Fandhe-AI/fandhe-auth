@@ -17,7 +17,7 @@ use super::binding_tests::MapPort;
 use super::flow_store::{
     ConsumeOutcome, FlowStateStore, FlowStoreError, PutOutcome, StateKey, StateKeyPort,
 };
-use super::flow_store_tests::{EXP, KeyMap, One, begin, run};
+use super::flow_store_tests::{EXP, KeyMap, begin, one, run};
 use super::flow_ttl_tests::expiry_at;
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::plugin_check_tests::registry_of;
@@ -81,7 +81,7 @@ fn expiring(exp: i64) -> FlowState {
     );
     begin_external_login(
         &req,
-        &One,
+        &one(),
         &registry_of(&["plugin-a"]),
         FlowId::new("flow-2").unwrap(),
         expiry_at(exp),

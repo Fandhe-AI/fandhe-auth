@@ -14,7 +14,7 @@ use super::binding::verify_browser_binding;
 use super::binding_tests::MapPort;
 use super::complete_error::CompleteRejectReason as R;
 use super::flow_store::consume_flow_state;
-use super::flow_store_tests::{EXP, KeyMap, One, presented, run, store_checked};
+use super::flow_store_tests::{EXP, KeyMap, one, presented, run, store_checked};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::nonce::{NonceDigestPort, verify_id_token_nonce};
 use super::nonce_tests::{MapNoncePort, oauth_registry};
@@ -77,7 +77,7 @@ fn begin_flows(ports: BeginPorts<'_>, plugins: &PluginRegistry, n: usize) -> Vec
             );
             begin_external_login(
                 &req,
-                &One,
+                &one(),
                 plugins,
                 FlowId::new(format!("flow-{i}")).unwrap(),
                 super::flow_ttl_tests::expiry_at(EXP),

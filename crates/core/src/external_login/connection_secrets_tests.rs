@@ -34,8 +34,7 @@ use super::start_url_tests::{UrlPlugin, active_status, registry};
 use super::state_tests::Seq;
 use super::{
     BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, CompleteError,
-    ConnectionId, ConnectionLookup, FlowId, FlowPurpose, FlowState, PluginId, RegisteredConnection,
-    begin_external_login,
+    ConnectionId, FlowId, FlowPurpose, FlowState, begin_external_login,
 };
 use crate::secret_provider::fake::{ALL_FAILURES, FakeSecretProvider, Injected};
 use crate::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
@@ -125,17 +124,6 @@ impl SecretProvider for Secrets {
     }
 }
 
-/// A と B の 2 接続を登録した登録簿。
-struct Both;
-
-impl ConnectionLookup for Both {
-    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
-        [A, B]
-            .contains(&id.as_str())
-            .then(|| RegisteredConnection::new(id.clone(), PluginId::new("plugin-a").unwrap()))
-    }
-}
-
 /// 保存の回数を数える保存先。
 #[derive(Default)]
 pub(super) struct CountingStore {
@@ -179,7 +167,7 @@ impl Rig {
         let req = BeginRequest::new(conn(connection), FlowPurpose::Login, bind("b-1"));
         begin_external_login(
             &req,
-            &Both,
+            &super::plugin_check_tests::connections_of(&[(A, "plugin-a"), (B, "plugin-a")]),
             &super::plugin_check_tests::registry_of(&["plugin-a"]),
             FlowId::new("flow-1").unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),

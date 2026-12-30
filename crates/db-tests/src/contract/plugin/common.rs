@@ -1,7 +1,6 @@
 //! 3 方式に共通のケース（`PLG-44` の共通の組）。これだけの合格を、登録できる合格と読まない。
 
 use fandhe_auth_core::external_login::PluginId;
-use fandhe_auth_core::external_login::RegisteredConnection;
 use fandhe_auth_core::outbound_http::{OutboundAllowlist, OutboundError};
 use fandhe_auth_core::plugin_registry::{ExternalAuthMethod, PluginRegisterError, PluginRegistry};
 
@@ -52,7 +51,7 @@ fn connection_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
 
             bench
                 .refuses_before_sending(scene, "another plugin", |bench, flow| {
-                    flow.connection = RegisteredConnection::new(connection_id(flow.n)?, id.clone());
+                    flow.plugin_id = id.clone();
                     if plugin.begin(flow).is_ok() {
                         return Err("started a connection of another plugin".into());
                     }

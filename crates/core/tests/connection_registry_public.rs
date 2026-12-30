@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 
 use fandhe_auth_core::external_login::{
     ClientSecretMethod, ConnectionConfig, ConnectionConfigError, ConnectionConfigErrorKind,
-    ConnectionId, ConnectionRegistry, OAuthConnectionConfig, OidcConnectionConfig, PluginId,
+    ConnectionId, ConnectionRegistry, ExternalRegistration, OAuthConnectionConfig,
+    OidcConnectionConfig, PluginId,
 };
 use fandhe_auth_core::outbound_http::OutboundAllowlist;
 use fandhe_auth_core::plugin_registry::{
@@ -22,6 +23,7 @@ fn plugins() -> PluginRegistry {
     let mut registry = PluginRegistry::new();
     for (id, method, source) in [
         ("oidc", ExternalAuthMethod::Oidc, SubjectSource::OidcSub),
+        ("oidc-2", ExternalAuthMethod::Oidc, SubjectSource::OidcSub),
         (
             "oauth",
             ExternalAuthMethod::OAuth,
@@ -263,4 +265,91 @@ fn secr23_public_errors_and_types_show_no_value() {
     .unwrap();
     let shown = format!("{registry:?} {:?}", registry.connection(&cid(marker)));
     assert!(!shown.contains(marker), "{shown}");
+}
+
+// Plugin の ID の変更は、`validate` と `load_next` の両方が拒否する（`D-2026-12-29-2` の (3)(b)）。
+#[test]
+fn plg42_changed_plugin_id_is_rejected_by_validate_and_load_next() {
+    let with_plugin = |plugin: &str| {
+        let plugin = PluginId::new(plugin).unwrap();
+        ConnectionConfig::oidc(cid("a"), plugin, oidc_settings("a", ISSUER), allowlist("a"))
+    };
+    let registry = ConnectionRegistry::load([with_plugin("oidc")], &plugins(), OWN).unwrap();
+    // 変更でなければ通る値であることを先に確かめる。
+    assert!(ConnectionRegistry::load([with_plugin("oidc-2")], &plugins(), OWN).is_ok());
+    let expected = ("plugin_id", ConnectionConfigErrorKind::Changed);
+    let error = registry
+        .validate(with_plugin("oidc-2"), &plugins(), OWN)
+        .unwrap_err();
+    assert_eq!(named(error), expected);
+    let rejected = registry
+        .load_next([with_plugin("oidc-2")], &plugins(), OWN)
+        .unwrap_err();
+    assert_eq!((rejected.index(), named(rejected.error())), (0, expected));
+}
+
+// 保存の型を経て読み直しても、全ての欄が残り、検査を通る（`D-2026-12-29-1` の (3)(s)）。
+#[test]
+fn plg42_stored_registration_keeps_the_settings_and_is_checked_again() {
+    let configs = [oidc("a", oidc_settings("a", ISSUER)), oauth("b", "example")];
+    let registry = ConnectionRegistry::load(configs, &plugins(), OWN).unwrap();
+    let stored: Vec<ExternalRegistration> = registry
+        .connection_ids()
+        .map(|id| ExternalRegistration::from_valid(registry.connection(id).unwrap()))
+        .collect();
+    assert!(*stored[0].config() == oidc("a", oidc_settings("a", ISSUER)));
+    assert!(*stored[1].config() == oauth("b", "example"));
+
+    // 読む口だけで組み直せる（保存の実装がする往復）。
+    let rebuilt: Vec<ConnectionConfig> = stored
+        .iter()
+        .map(|r| {
+            let c = r.config();
+            let list = c.allowlist().unwrap();
+            let list =
+                OutboundAllowlist::new(list.connection_id().clone(), list.destination_urls())
+                    .unwrap();
+            let (id, plugin) = (c.connection_id().clone(), c.plugin_id().clone());
+            match (c.oidc_config(), c.oauth_config()) {
+                (Some(s), None) => ConnectionConfig::oidc(id, plugin, s.clone(), list),
+                (None, Some(s)) => ConnectionConfig::oauth(id, plugin, s.clone(), list),
+                _ => unreachable!(),
+            }
+        })
+        .collect();
+    for (again, before) in rebuilt.iter().zip(&stored) {
+        assert!(again == before.config());
+    }
+    assert!(registry.load_next(rebuilt, &plugins(), OWN).is_ok());
+
+    // 検査に落ちる内容も組み立てられ、読み込みが拒否する。
+    let unchecked = ExternalRegistration::from_stored(oidc("a", OidcConnectionConfig::new()));
+    assert!(ConnectionRegistry::load([unchecked.into_config()], &plugins(), OWN).is_err());
+}
+
+// 宛先の読む口は、渡し直すと同じ許可リストになる形を返す。順序と重複は見ない。
+#[test]
+fn host8_destination_urls_rebuild_the_same_allowlist() {
+    let list = OutboundAllowlist::new(
+        cid("a"),
+        [
+            "HTTPS://IdP.Example:8443/Token",
+            "https://idp.example:443/a%20b",
+            "https://idp.example",
+            "https://idp.example/",
+            "https://idp.example/",
+        ],
+    )
+    .unwrap();
+    let urls = list.destination_urls();
+    assert_eq!(
+        urls,
+        [
+            "https://idp.example",
+            "https://idp.example/",
+            "https://idp.example/a%20b",
+            "https://idp.example:8443/Token",
+        ]
+    );
+    assert!(OutboundAllowlist::new(cid("a"), urls).unwrap() == list);
 }
