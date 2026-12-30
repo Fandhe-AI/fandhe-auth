@@ -5,6 +5,8 @@
 //! 不合格の理由にはケースの id と固定の文言だけを入れる（SECR-23〜27）。
 
 use fandhe_auth_db_tests::runner::{Case, TableRun, run_cases};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// 壊し方の形（AUDB-2）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,6 +251,25 @@ pub async fn run_mutant<B, M>(
     let base = run_cases(baseline.0, baseline.1, baseline.2).await;
     let mutated = run_cases(mutant.0.id, mutant.1, mutant.2).await;
     assess(&base, &mutated, mutant.0.targets)
+}
+
+/// 同じ変異の検知を見る複数の試験で実行を分け合う（#8260）。変異の ID ごとに 1 回だけ流す。
+/// 同じ ID には同じ壊した実装と同じ表を渡すこと。対照を変異の側に差す試験には使わない。
+pub struct SharedDetections(Mutex<BTreeMap<&'static str, Arc<OnceLock<Detection>>>>);
+
+impl SharedDetections {
+    pub const fn new() -> Self {
+        Self(Mutex::new(BTreeMap::new()))
+    }
+
+    /// `id` の結果を返す。初めての `id` は `run` を呼ぶ。別の `id` の実行は待たせない。
+    pub fn get(&self, id: &'static str, run: impl FnOnce() -> Detection) -> Detection {
+        let cell = {
+            let mut runs = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(runs.entry(id).or_default())
+        };
+        cell.get_or_init(run).clone()
+    }
 }
 
 /// 検知の結果を 1 行で出す（`--nocapture` で読む）。出すのは変異の ID・形・ケース id だけ（SECR-23〜27）。

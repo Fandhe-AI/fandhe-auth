@@ -9,7 +9,7 @@
 //! 〔モック〕の検知で、AUDB-74・IDLK-8 の充足・確定の根拠にしない（ACPT-7）。不合格の理由に値を入れない（SECR-23〜27）。
 
 use super::block_on;
-use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
+use super::frame::{Detection, Mutant, MutationSummary, Shape, SharedDetections, run_mutant};
 use super::identity_link_form_m74::{Form, fold, fold_all, parts};
 use super::yield_once;
 use fandhe_auth_core::db_contract::{
@@ -568,7 +568,14 @@ fn on_revoked_table(m: &Mutant) -> bool {
     m.id == COUNTS_REVOKED.id
 }
 
+/// 一覧の試験と個別の試験が同じ結果を見るので、変異ごとに 1 回だけ流す（#8260）。
 fn detect(m: &Mutant) -> Detection {
+    static RUNS: SharedDetections = SharedDetections::new();
+    RUNS.get(m.id, || run_detect(m))
+}
+
+/// 変異ごとに、当てる表を選んで対照と流す。
+fn run_detect(m: &Mutant) -> Detection {
     let mode = mode_of(m);
     if m.id == LINK_RECORD_FIRST.id {
         return block_on(run_mutant(

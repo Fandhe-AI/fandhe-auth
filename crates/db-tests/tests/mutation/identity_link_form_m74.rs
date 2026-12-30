@@ -6,15 +6,15 @@
 //! 〔モック〕の検知で、IDLK-1・AUDB-74 の充足・確定の根拠にしない（ACPT-7）。
 
 use super::block_on;
-use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
+use super::frame::{Detection, Mutant, MutationSummary, Shape, assess};
 use super::yield_once;
 use fandhe_auth_core::db_contract::{
     ExternalIdentityKey, ExternalIdentityLink, ExternalIdentityUnlink, IdentityLinkOutcome,
     IdentityLinkStore, IdentityUnlinkOutcome, PrincipalId, Recorded, Rejection, StoreError,
 };
 use fandhe_auth_db_tests::contract::identity_link::cases;
-use fandhe_auth_db_tests::runner::run_cases;
-use std::sync::Mutex;
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Form {
@@ -307,11 +307,24 @@ const ALL: [(Mutant, Mode); 26] = [
     (joining("m74-join-with-colon"), Mode::Joins(":")),
 ];
 
-fn detect(m: &Mutant, mode: Mode) -> Detection {
-    block_on(run_mutant(
-        ("control", control, &cases()),
-        (m, move || store(mode), &cases()),
-    ))
+/// 対照の表は変異によらず同じなので、1 回流して全ての変異の判定に使う（#8260）。
+fn baseline() -> &'static TableRun {
+    static RUN: OnceLock<TableRun> = OnceLock::new();
+    RUN.get_or_init(|| block_on(run_cases("control", control, &cases())))
+}
+
+/// `ALL` の順の検知の結果。同じ結果を見る 2 つの試験で実行を分け合う。変異の側は全表を流す
+/// （ほかのケースに落ちないことも見るため）。
+fn detections() -> &'static [Detection] {
+    static RUN: OnceLock<Vec<Detection>> = OnceLock::new();
+    RUN.get_or_init(|| {
+        let detect = |(m, mode): &(Mutant, Mode)| {
+            let mode = *mode;
+            let run = block_on(run_cases(m.id, move || store(mode), &cases()));
+            assess(baseline(), &run, m.targets)
+        };
+        ALL.iter().map(detect).collect()
+    })
 }
 
 #[test]
@@ -322,10 +335,10 @@ fn control_passes_contract_table() {
 
 #[test]
 fn every_form_mutant_is_detected() {
-    for (m, mode) in &ALL {
-        match detect(m, *mode) {
+    for ((m, _), detection) in ALL.iter().zip(detections()) {
+        match detection {
             Detection::Detected { failed } => {
-                assert_eq!(failed, ["AUDB-74/exact-match"], "{}", m.id);
+                assert_eq!(*failed, ["AUDB-74/exact-match"], "{}", m.id);
             }
             other => panic!("{}: {other:?}", m.id),
         }
@@ -335,8 +348,8 @@ fn every_form_mutant_is_detected() {
 #[test]
 fn summary_records_identity_link_form_m74() {
     let mut summary = MutationSummary::default();
-    for (m, mode) in &ALL {
-        summary.push(m, detect(m, *mode));
+    for ((m, _), detection) in ALL.iter().zip(detections()) {
+        summary.push(m, detection.clone());
     }
     assert_eq!((summary.executed(), summary.undetected()), (26, 0));
 }

@@ -16,7 +16,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_db_tests::contract::revocation::{OutboxNoticeSeed, outbox_lease_cases};
 use fandhe_auth_db_tests::runner::run_cases;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::sync::{Mutex, OnceLock};
@@ -28,10 +28,13 @@ struct Row {
 }
 
 /// 未完了の行だけを順番つきで持つ（完了で取り除く）。貸せる先頭は短い走査で見つかる。
+/// 完了は ID の索引で引く。M14-1 は完了済みの ID への完了が大量に出るので、全行の走査だと重い（#8260）。
+/// 行の ID は投入ごとに違う。
 #[derive(Default)]
 struct Pending {
     next: u64,
     rows: BTreeMap<u64, Row>,
+    by_id: HashMap<OutboxEntryId, u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,6 +59,7 @@ impl OutboxNoticeSeed for Outbox {
         let mut p = self.pending.lock().unwrap();
         let n = p.next;
         p.next += 1;
+        p.by_id.insert(entry_id.clone(), n);
         p.rows.insert(
             n,
             Row {
@@ -114,7 +118,7 @@ impl RevocationStore for Outbox {
         async move {
             yield_once().await;
             let mut p = self.pending.lock().unwrap();
-            let key = p.rows.iter().find(|(_, r)| r.id == id).map(|(k, _)| *k);
+            let key = p.by_id.remove(&id);
             Ok(key.is_some_and(|k| p.rows.remove(&k).is_some()))
         }
     }
