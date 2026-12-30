@@ -125,21 +125,22 @@ fn mark_remains<E: SessionLogoutStoreEnvironment>(
 /// 失効した記録は、どの世代でも開始も保存も受けず、呼んでも変わらない。
 fn stays_revoked<E: SessionTokenStoreEnvironment>(
     port: &Port<'_, E>,
+    slot: KeySlot,
     old: u64,
     late_commits: bool,
 ) -> Outcome {
-    let revoked = port.snapshot(First)?;
+    let revoked = port.snapshot(slot)?;
     for observed in [old, revoked.generation] {
         ensure(
-            matches!(port.begin(First, observed)?, StoredRefresh::Missing),
+            matches!(port.begin(slot, observed)?, StoredRefresh::Missing),
             "a begin after a logout was not missing",
         )?;
         ensure(
-            port.save(First, observed, 10)? == StoreRenewed::Superseded,
+            port.save(slot, observed, 10)? == StoreRenewed::Superseded,
             "a store after a logout was accepted",
         )?;
     }
-    let after = port.snapshot(First)?;
+    let after = port.snapshot(slot)?;
     let late = late_commits
         && !after.present
         && after.generation >= revoked.generation
@@ -168,7 +169,7 @@ where
         "another instance did not see the generation of a logout",
     )?;
     acquires_at(&other, record.generation)?;
-    stays_revoked(&other, base, false)?;
+    stays_revoked(&other, First, base, false)?;
     // 時間を進められない環境は「確かめられない」になる。この入口は宣言を受けないので不合格（#8262）。
     other.pass_time()?;
     let later = store.snapshot(First)?;
@@ -176,7 +177,7 @@ where
         !later.present && later.generation >= record.generation,
         UNDONE,
     )?;
-    stays_revoked(&other, base, false)
+    stays_revoked(&other, First, base, false)
 }
 
 /// 排他を取ったときに返る世代も、読み戻しの世代と同じ。
@@ -207,7 +208,7 @@ where
     let record = store.snapshot(First)?;
     ensure(!record.present, NOT_REVOKED)?;
     ensure(record.generation > base, NOT_ADVANCED)?;
-    stays_revoked(&store, base, false)
+    stays_revoked(&store, First, base, false)
 }
 
 /// 別の口が保存・解放・再ログインした後のログアウトは、その時点の refresh を返す。
@@ -286,7 +287,7 @@ where
             && (after.refresh == before.refresh || after.generation > before.generation),
         "a logout of a revoked record rewrote its values",
     )?;
-    stays_revoked(store, before.generation, false)
+    stays_revoked(store, First, before.generation, false)
 }
 
 fn repeated_logout<E>(cx: &Cx<'_, E>) -> Outcome
@@ -400,7 +401,7 @@ where
             store.save(First, held, 10)? == StoreRenewed::Superseded,
             "the holder stored after a logout",
         )?;
-        stays_revoked(&store, held, false)?;
+        stays_revoked(&store, First, held, false)?;
         drop(guard);
         let after = store.snapshot(First)?;
         ensure(
@@ -788,9 +789,6 @@ where
             return Err(IMPOSSIBLE);
         }
     }
-    if !record.present {
-        refuses_the_revoked(store, base, logout_failed(calls))?;
-    }
     retries(ports, First, base, calls, record)
 }
 
@@ -847,6 +845,9 @@ where
     E::Store: SessionLogoutStore<E::Key>,
 {
     let [store, other] = ports;
+    if !record.present {
+        refuses_the_revoked(store, slot, base, logout_failed(calls))?;
+    }
     let retried = logout(other, slot)?;
     let after = store.snapshot(slot)?;
     if after.present {
@@ -874,7 +875,7 @@ where
     if !fits {
         return Err(RETRY);
     }
-    Ok(())
+    refuses_the_revoked(store, slot, base, logout_failed(calls))
 }
 
 fn logout_failed(calls: &[(Call, Res)]) -> bool {
@@ -885,10 +886,11 @@ fn logout_failed(calls: &[(Call, Res)]) -> bool {
 
 fn refuses_the_revoked<E: SessionTokenStoreEnvironment>(
     port: &Port<'_, E>,
+    slot: KeySlot,
     old: u64,
     late_commits: bool,
 ) -> Result<(), &'static str> {
-    match stays_revoked(port, old, late_commits) {
+    match stays_revoked(port, slot, old, late_commits) {
         Ok(()) => Ok(()),
         Err(Stop::Failed(reason)) => Err(reason),
         Err(Stop::Unconfirmed(_)) => Err(UNCONFIRMED_REVOKED),
@@ -937,7 +939,9 @@ fn check_observed(
     {
         return Err(LOST_VALUE);
     }
-    let relogin = |kept: Option<u64>| logged_in && kept == Some(OTHER);
+    // 再ログインの値を許すのは、再ログインの後の有効な記録を読めていないときだけ。読めていれば、その
+    // 値か後の保存の値になる。
+    let relogin = |kept: Option<u64>| logged_in && !observed.relogin_read && kept == Some(OTHER);
     let Some(valid) = observed.valid else {
         // 始まりから失効している記録に残る値は、始まりの値か再ログインの値か「なし」。
         let kept = record.refresh;
@@ -981,7 +985,10 @@ fn check_observed(
         succeeded = true;
         let Some(number) = value else { continue };
         returned = true;
-        if !logged_in && valid.refresh != Some(number) && !later.contains(&number) {
+        // 再ログインの後の有効な記録を読めていれば、その値でない再ログインの値は返らない。
+        let stale_login = observed.relogin_read && number == OTHER;
+        if (!logged_in || stale_login) && valid.refresh != Some(number) && !later.contains(&number)
+        {
             return Err(STALE_VALUE);
         }
     }
@@ -1030,6 +1037,9 @@ struct KeyReads {
     valid: Option<Seen>,
     /// 始まりの記録の refresh。
     start: Option<u64>,
+    /// 再ログインを呼んだ後か、その後に有効な記録を読めたか。
+    login_sent: bool,
+    relogin_read: bool,
 }
 
 impl KeyReads {
@@ -1037,6 +1047,7 @@ impl KeyReads {
         self.seen = self.seen.max(record.generation);
         if record.present {
             self.valid = Some(record);
+            self.relogin_read |= self.login_sent;
         }
     }
 }
@@ -1086,6 +1097,8 @@ where
         seen: run.base_of(slot),
         valid: None,
         start: None,
+        login_sent: false,
+        relogin_read: false,
     });
     let second = steps.iter().any(|&(_, slot)| slot == Second);
     for (read, slot) in reads.iter_mut().zip([First, Second]) {
@@ -1129,6 +1142,7 @@ where
         let sent = beside(drive, paused.as_mut(), &mut x_sent, sent)??;
         results.push(run.take(call, sent));
         calls.push(call);
+        reads[usize::from(slot == Second)].login_sent |= op == Op::Login;
         // 書き込みうる操作の後は、止めた X を終える前に記録を読んでおく。
         if !matches!(op, Op::Begin | Op::Release) {
             read_record(root, at, First, paused.as_mut(), &mut x_sent, &mut reads)?;

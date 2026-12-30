@@ -18,7 +18,7 @@ use super::{
     SessionTokenStoreReport, TimePassage, Verdict, in_parallel, main_report, yield_once,
 };
 use crate::contract::session_token_store::{
-    POLL_BOUND, SessionLogoutStoreEnvironment, poll_advance,
+    POLL_BOUND, SessionLogoutStoreEnvironment, UnconfirmedReason, poll_advance,
 };
 use crate::suite::logout_report;
 
@@ -106,6 +106,9 @@ enum Design {
     AdvancesAndClearsMarkWhenBusy,
     PoisonsOnOtherKeyConflict,
     WritesEarlyValueAfterRelogin,
+    RevokesWithoutFlagOnConflict,
+    ReturnsReloginValueAfterStore,
+    FailsWithReloginValueAfterStore,
 }
 
 #[derive(Default)]
@@ -128,6 +131,10 @@ struct Shared {
     aside: BTreeMap<u32, RefreshId>,
     /// 印の読み戻しで確定する失効の key。
     late_revoke: Option<u32>,
+    /// 開始が見る欄を立てずに失効させた key。
+    unflagged: BTreeSet<u32>,
+    /// 再ログインの回数。
+    logins: u32,
     /// [`KEY`] の開始が進行中。
     beginning: bool,
 }
@@ -321,6 +328,16 @@ impl SessionTokenStore<u32> for LogoutMock {
         }
         if self.expired_list(*key) {
             return Ok(StoredRefresh::Missing);
+        }
+        if self.shared().unflagged.contains(key) && !self.record.is_present(*key) {
+            // 開始は記録とは別の欄で失効を見るので、欄の無い失効を見落とす。
+            let mut now = self.record.peek(*key);
+            now.marks += 1;
+            self.record.poke(*key, now);
+            return Ok(StoredRefresh::Current {
+                refresh: now.refresh.to_secret(),
+                mark: SendMark::new(now.marks),
+            });
         }
         if self.zombie(*key) {
             let mut now = self.record.peek(*key);
@@ -895,6 +912,37 @@ impl SessionLogoutStore<u32> for LogoutMock {
                 }
                 Ok(some(self.revoke_and_take(key)))
             }
+            Design::RevokesWithoutFlagOnConflict => {
+                let busy_elsewhere = self.shared().in_flight.iter().any(|&k| k != key);
+                if busy_elsewhere {
+                    self.record.revoke(key);
+                    self.shared().unflagged.insert(key);
+                    return Err(MockError);
+                }
+                self.shared().in_flight.insert(key);
+                yield_once().await;
+                self.shared().in_flight.remove(&key);
+                Ok(some(self.revoke_and_take(key)))
+            }
+            Design::ReturnsReloginValueAfterStore | Design::FailsWithReloginValueAfterStore => {
+                let logins = self.shared().logins;
+                yield_once().await;
+                let now = self.record.peek(key);
+                let saved = self.shared().logins != logins
+                    && now.present
+                    && (20..30).contains(&(now.refresh.0 % 10_000));
+                let taken = self.revoke_and_take(key);
+                if saved {
+                    // 再ログインの後の保存を落として、再ログインの時の値を残して返す。
+                    let login = RefreshId(now.refresh.0 / 10_000 * 10_000 + 900);
+                    self.record.set_tokens(key, login);
+                    if self.design == Design::FailsWithReloginValueAfterStore {
+                        return Err(MockError);
+                    }
+                    return Ok(some(login));
+                }
+                Ok(some(taken))
+            }
             Design::RevokesThenReads => {
                 self.record.revoke(key);
                 yield_once().await;
@@ -989,6 +1037,8 @@ impl Probe for LogoutMock {
     }
 
     fn login_again(&self, key: u32, refresh: RefreshId) {
+        self.shared().logins += 1;
+        self.shared().unflagged.remove(&key);
         self.shared().logged_out.remove(&key);
         self.shared().aside.remove(&key);
         let mut now = self.record.peek(key);
@@ -1048,6 +1098,7 @@ fn logout_of(design: Design, waits: &Arc<AtomicUsize>) -> SessionTokenStoreRepor
         &environment(design, waits),
         &poll_advance,
         POLL_BOUND,
+        &[],
         false,
     )
 }
@@ -1072,6 +1123,7 @@ fn the_asserting_entry_returns_for_a_correct_store() {
         &environment(Design::Keeps, &waits),
         poll_advance,
         POLL_BOUND,
+        &[],
     );
 }
 
@@ -1166,12 +1218,29 @@ fn an_environment_that_cannot_pass_time_does_not_pass() {
     let waits = Arc::default();
     let mut mock = environment(Design::Keeps, &waits);
     mock.time = TimePassage::Unsupported;
-    let report = logout_report("mock", &mock, &poll_advance, POLL_BOUND, false);
+    let report = logout_report("mock", &mock, &poll_advance, POLL_BOUND, &[], false);
     assert_eq!((report.failed(), report.unconfirmed()), (0, 1));
     let entry = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::suite::session_logout_store("mock", &mock, poll_advance, POLL_BOUND);
+        crate::suite::session_logout_store("mock", &mock, poll_advance, POLL_BOUND, &[]);
     }));
     assert!(entry.is_err());
+}
+
+/// 宣言できる組は今は無いので、何を渡しても「宣言できない」で不合格。
+#[test]
+fn any_declaration_is_rejected_by_the_logout_entry() {
+    let waits = Arc::default();
+    let declared = [(PLAIN, UnconfirmedReason::TimeNotPassed)];
+    for time in [TimePassage::Passed, TimePassage::Unsupported] {
+        let mut mock = environment(Design::Keeps, &waits);
+        mock.time = time;
+        let entry = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::suite::session_logout_store("mock", &mock, poll_advance, POLL_BOUND, &declared);
+        }));
+        let panic = entry.expect_err("a declaration was accepted");
+        let message = panic.downcast_ref::<String>().expect("message");
+        assert!(message.contains("cannot be declared: logout returns refresh"));
+    }
 }
 
 const PLAIN: &str = "logout returns refresh";
@@ -1436,6 +1505,18 @@ fn expected() -> Vec<Expected> {
         (PoisonsOnOtherKeyConflict, vec![(ACROSS_KEYS, RETRY)]),
         (
             WritesEarlyValueAfterRelogin,
+            vec![(AT_LOGOUT, STALE_RECORD)],
+        ),
+        (
+            RevokesWithoutFlagOnConflict,
+            vec![(ACROSS_KEYS, NOT_MISSING)],
+        ),
+        (
+            ReturnsReloginValueAfterStore,
+            vec![(AT_LOGOUT, STALE_RECORD)],
+        ),
+        (
+            FailsWithReloginValueAfterStore,
             vec![(AT_LOGOUT, STALE_RECORD)],
         ),
         (ClearsMarkWhenBusy, vec![(AT_START, MARK_DROPPED)]),

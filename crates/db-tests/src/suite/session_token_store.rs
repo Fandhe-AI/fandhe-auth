@@ -49,7 +49,7 @@
 //! `Ok(None)`）は、残す義務にするかが未決なので不合格にしない。組込み先がコードで確かめる。`Err` の後の
 //! 遅れた確定は見ない（#8240 で扱う。ログアウトの分は 2026-12-30 に足した案）。
 //!
-//! 宣言できる「確かめられない」は無い。時間を進められない環境は「確かめられない」になり、この入口では
+//! `declared` で宣言できる組は今は無い（渡せば誤り。認めるかは人が決める。#8262）。時間を進められない環境は「確かめられない」になり、この入口では
 //! 合格できない（29 件の側と同じ扱い。宣言を認めるかは人が決める。#8262）。排他（`SessionLock`）の解放を
 //! 待つログアウトは不合格にする。口の文が、排他を取らず進行中の更新を待たないとすることからの Claude の
 //! 読みで、改めるかは人が決める（#8262）。重ならなかった組の数には、止められなかった組と、最初の
@@ -88,6 +88,7 @@ const NOT_RUN: &[&str] = &[
 ];
 
 const TOKEN_STORE: &str = "session token store";
+const LOGOUT_STORE: &str = "session logout store";
 
 /// 保存の口の契約ケースの報告。この module の入口だけが作る（欄は非公開）。
 ///
@@ -165,9 +166,15 @@ impl SessionTokenStoreReport {
                 _ => {}
             }
         }
+        // ログアウトの入口で宣言できる組は今は無い（認めるかは人が決める。#8262）。
+        let declarable: &[_] = if self.contract == LOGOUT_STORE {
+            &[]
+        } else {
+            &DECLARABLE
+        };
         for (i, pair) in self.declared.iter().enumerate() {
             let (name, reason) = pair;
-            if !DECLARABLE.contains(pair) {
+            if !declarable.contains(pair) {
                 problems.push(format!("cannot be declared: {name}: {reason:?}"));
             }
             if self.declared[..i].contains(pair) {
@@ -386,6 +393,7 @@ pub(crate) fn logout_report<E>(
     environment: &E,
     advance: &dyn Fn(Task<'_>, Duration),
     response_limit: Duration,
+    declared: &[(&'static str, UnconfirmedReason)],
     announce: bool,
 ) -> SessionTokenStoreReport
 where
@@ -398,8 +406,8 @@ where
     };
     let mut cx = Cx::new(environment, drive);
     cx.announce = announce;
-    let mut report = collect(implementation, &logout_cases(), &cx, &[], &[]);
-    report.contract = "session logout store";
+    let mut report = collect(implementation, &logout_cases(), &cx, declared, &[]);
+    report.contract = LOGOUT_STORE;
     report
 }
 
@@ -409,6 +417,7 @@ pub fn session_logout_store_report<E>(
     environment: &E,
     advance: impl Fn(Task<'_>, Duration),
     response_limit: Duration,
+    declared: &[(&'static str, UnconfirmedReason)],
 ) -> SessionTokenStoreReport
 where
     E: SessionLogoutStoreEnvironment,
@@ -419,6 +428,7 @@ where
         environment,
         &advance,
         response_limit,
+        declared,
         true,
     ))
 }
@@ -428,8 +438,9 @@ where
 /// **`SessionLogoutStore` を実装する組込み先は、[`session_token_store`] に加えてこの入口を流す義務がある。**
 /// 別の入口なので、流し忘れても機械では気付けない（29 件の合格は、ログアウトの口を何も確かめない）。
 ///
-/// 引数は [`session_token_store`] と同じ。宣言できる「確かめられない」は無く、時間を進められない環境は
-/// 今は合格できない（宣言を認めるかは人が決める。#8262）。合格しても、重ならなかった
+/// 引数は [`session_token_store`] と同じ。`declared` で宣言できる組は今は無く、何か渡せば「宣言できない」
+/// 誤りになる。認めるかは人が決める（#8262）。時間を進められない環境は今は合格できない。
+/// 合格しても、重ならなかった
 /// 組と、`Err` の後の refresh の扱いと遅れた確定は確かめていない。排他の解放を待つログアウトを不合格に
 /// するのは Claude の読み（この module の説明の「ログアウトの入口」）。
 /// 合格は確定の根拠にしない（ACPT-7）。
@@ -442,10 +453,17 @@ pub fn session_logout_store<E>(
     environment: &E,
     advance: impl Fn(Task<'_>, Duration),
     response_limit: Duration,
+    declared: &[(&'static str, UnconfirmedReason)],
 ) where
     E: SessionLogoutStoreEnvironment,
     E::Store: SessionLogoutStore<E::Key>,
 {
-    session_logout_store_report(implementation, environment, advance, response_limit)
-        .assert_clean();
+    session_logout_store_report(
+        implementation,
+        environment,
+        advance,
+        response_limit,
+        declared,
+    )
+    .assert_clean();
 }

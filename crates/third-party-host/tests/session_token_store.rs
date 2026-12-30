@@ -486,7 +486,7 @@ fn report(name: &'static str, flaw: Flaw) -> SessionTokenStoreReport {
 
 /// ログアウトの 13 件を流す。
 fn logout_report(name: &'static str, flaw: Flaw) -> SessionTokenStoreReport {
-    session_logout_store_report(name, &environment(flaw), advance, LIMIT)
+    session_logout_store_report(name, &environment(flaw), advance, LIMIT, &[])
 }
 
 fn rejected(report: &SessionTokenStoreReport) -> bool {
