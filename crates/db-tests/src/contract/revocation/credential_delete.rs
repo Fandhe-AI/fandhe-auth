@@ -2,6 +2,7 @@
 //!
 //! `keep_session = None`（全て失効させる形。`SESS-33` の確定の範囲の形）に加え、操作中のセッションを残す形（`SESS-34`・検討中）の
 //! 失効の印・通知の件数・残したセッションの作成時刻と絶対期限、失効済みの `keep_session` を残さないことを見る。
+//! 拒否（他人の・未知の・失効済みの認証手段）は `keep_session` の有無で変わらない。
 //! 同じトランザクションであることの契約上の証拠は、注入（`notice.rs`・6/8）と変異 M13-1 が持つ。この束は、1 回の呼び出しの結果がそろうことと、
 //! 拒否のとき何も変わらないことだけを見る。ケースの id・型の名前はすべて仮称で人の確認待ち。試験の回数は要件の値ではない（AUDB-23）。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-47`・`SESS-33` の確定にも数えない（ACPT-7）。
@@ -15,6 +16,7 @@ use super::principal_scope::{
     PrincipalScopeFixture, PrincipalScopeMarks, PrincipalScopeReadBack, PrincipalScopeSeed,
     PrincipalScopeState, principal_scope_fixture,
 };
+use crate::contract::invitation::issue::random_hex;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialId, CredentialRevocation, Recorded, RevocationStore, SessionId,
@@ -260,32 +262,47 @@ fn all_sessions<S: Stores>(store: &S) -> CaseFuture<'_> {
 }
 
 /// 失効済みの認証手段への 2 回目は拒否され、印も通知も増えず、2 回目の時刻の記録は 0 件。
+/// 1 回目と 2 回目の `keep_session` は、有無の 4 通りの組で流す（`true` は本人 A のセッション 0 を渡す）。
+/// 2 回目の拒否は、残したセッションを失効させない。
 fn twice<S: Stores>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        for n in 0..ATTEMPTS {
-            let label = format!("credential-delete-twice attempt {n}");
-            let (fx, op_at) = setup(store, 21001 + 4 * n, &label).await?;
-            delete(store, fx.principal(0), fx.credential(0), None, op_at)
-                .await
-                .map_err(|_| format!("{label}: revoke failed"))?;
-            let again = delete(store, fx.principal(0), fx.credential(0), None, op_at + 1).await;
-            if !is_rejected(&again) {
-                return Err(format!("{label}: second revoke not rejected"));
-            }
-            check(
-                store,
-                &fx,
-                op_at,
-                &want_deleted(),
-                &format!("{label} after"),
-            )
-            .await?;
-            let later = store
-                .count_principal_notices(&fx, op_at + 1)
-                .await
-                .map_err(|_| format!("{label}: count failed"))?;
-            if later.records != 0 {
-                return Err(format!("{label}: second records differ"));
+        let pairs = [
+            ("none then none", false, false),
+            ("kept then kept", true, true),
+            ("none then session", false, true),
+            ("kept then none", true, false),
+        ];
+        for (i, (shape, first, second)) in pairs.into_iter().enumerate() {
+            for n in 0..ATTEMPTS {
+                let label = format!("credential-delete-twice {shape} attempt {n}");
+                let (fx, op_at) = setup(store, 21001 + 4 * (ATTEMPTS * i + n), &label).await?;
+                let session = &fx.sessions(0)[0];
+                let (first_keep, second_keep) =
+                    (first.then_some(session), second.then_some(session));
+                let want = if first { want_kept() } else { want_deleted() };
+                delete(store, fx.principal(0), fx.credential(0), first_keep, op_at)
+                    .await
+                    .map_err(|_| format!("{label}: revoke failed"))?;
+                check(store, &fx, op_at, &want, &format!("{label} first")).await?;
+                let again = delete(
+                    store,
+                    fx.principal(0),
+                    fx.credential(0),
+                    second_keep,
+                    op_at + 1,
+                )
+                .await;
+                if !is_rejected(&again) {
+                    return Err(format!("{label}: second revoke not rejected"));
+                }
+                check(store, &fx, op_at, &want, &format!("{label} after")).await?;
+                let later = store
+                    .count_principal_notices(&fx, op_at + 1)
+                    .await
+                    .map_err(|_| format!("{label}: count failed"))?;
+                if later.records != 0 {
+                    return Err(format!("{label}: second records differ"));
+                }
             }
         }
         Ok(())
@@ -293,29 +310,30 @@ fn twice<S: Stores>(store: &S) -> CaseFuture<'_> {
 }
 
 /// 本人に属さない・未知の認証手段の指定は拒否され、認証手段もセッションも系列も通知も記録も変わらない。
+/// `keep_session` が無い・本人の有効なセッション・保存先に無い値の 3 通りで流す。
 fn rejected<S: Stores>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
+        let unstored = SessionId::new(random_hex()).ok_or("unstored session")?;
         for n in 0..ATTEMPTS {
             let label = format!("credential-delete-rejected attempt {n}");
             let (fx, op_at) = setup(store, 22001 + 4 * n, &label).await?;
-            let other = delete(store, fx.principal(0), fx.credential(1), None, op_at).await;
-            if !is_rejected(&other) {
-                return Err(format!("{label}: other principal credential not rejected"));
-            }
-            check(store, &fx, op_at, &want_clean(), &format!("{label} other")).await?;
             let unknown_id = CredentialId::new(vec![0xD1; 16]).ok_or("credential id")?;
-            let unknown = delete(store, fx.principal(0), &unknown_id, None, op_at).await;
-            if !is_rejected(&unknown) {
-                return Err(format!("{label}: unknown credential not rejected"));
+            // 拒否は何も変えないので、束は作り直さない。
+            for (shape, keep) in [
+                ("without keep", None),
+                ("live keep", Some(&fx.sessions(0)[0])),
+                ("unstored keep", Some(&unstored)),
+            ] {
+                for (target, credential) in [("other", fx.credential(1)), ("unknown", &unknown_id)]
+                {
+                    let label = format!("{label} {target} {shape}");
+                    let r = delete(store, fx.principal(0), credential, keep, op_at).await;
+                    if !is_rejected(&r) {
+                        return Err(format!("{label}: not rejected"));
+                    }
+                    check(store, &fx, op_at, &want_clean(), &label).await?;
+                }
             }
-            check(
-                store,
-                &fx,
-                op_at,
-                &want_clean(),
-                &format!("{label} unknown"),
-            )
-            .await?;
         }
         Ok(())
     })
