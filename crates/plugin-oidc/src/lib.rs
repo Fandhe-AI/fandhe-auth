@@ -71,6 +71,8 @@ mod outbound;
 #[cfg(test)]
 mod id_token_negative_tests;
 
+#[cfg(test)]
+mod connection_values_tests;
+
 // TODO(TASK-730): 認可コードフローの PKCE と nonce を実装する。
-// TODO(TASK-743): #8202。1/10 で入力（id_token）と鍵の取得の口（jwks）、2/10 で署名の検証（signature）、3/10（#5467）で alg の接続の固定値との照合、4/10（#5468）で iss、5/10（#5469）で aud、6/10（#5470）で azp、7/10（#5471）で exp、8/10（#5472）で iat・nbf の照合（claims）を置き、9/10（#5473）で全段を通す負の試験（PLG-8〜PLG-10）を置いた。残りの受け先は
-// 本体の照合と候補の集合（G10）が TASK-743。
+// TODO(TASK-743): #8217。検証で観測した `alg`・`azp` を本体の根拠の照合へ渡す結線。

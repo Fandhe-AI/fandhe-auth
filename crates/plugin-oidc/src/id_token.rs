@@ -6,18 +6,49 @@
 //! `signature`（3/10）の接続の固定値との完全一致まで。本体の照合と候補の集合（G10）は `TASK-743`。自社の発行用の
 //! `SigningAlg` は使わない（`PLG-28`）。
 //!
+//! 接続の固定値（`ConnectionAlg`・`ConnectionIssuer`・`ConnectionClientId`）は、登録の検査を通った接続
+//! （[`ValidConnection`]）からだけ作る。
+//!
 //! ```
-//! use fandhe_auth_core::external_login::ConnectionId;
-//! use fandhe_auth_plugin_oidc::id_token::{ConnectionAlg, IdToken, SignatureInput};
+//! use fandhe_auth_core::external_login::ValidConnection;
+//! use fandhe_auth_plugin_oidc::id_token::{
+//!     ConnectionAlg, ConnectionClientId, ConnectionIssuer, IdToken, SignatureInput,
+//! };
 //! use fandhe_auth_secret::SecretString;
 //!
-//! let id = ConnectionId::new("conn-a").unwrap();
-//! let alg = ConnectionAlg::new("ES256").unwrap();
+//! fn _inputs(connection: &ValidConnection, token: &IdToken) {
+//!     let _ = ConnectionIssuer::from_valid(connection);
+//!     let _ = ConnectionClientId::from_valid(connection);
+//!     if let Some(alg) = ConnectionAlg::from_valid(connection) {
+//!         let _ = SignatureInput::new(connection.connection_id(), &alg, token);
+//!     }
+//! }
 //! let token = IdToken::new(SecretString::new("a.b.c")).unwrap();
-//! let input = SignatureInput::new(&id, &alg, &token);
-//! assert_eq!(input.connection_id(), &id);
-//! assert_eq!(input.alg().as_str(), "ES256");
 //! assert_eq!(format!("{token:?}"), "IdToken(<redacted>)");
+//! ```
+//!
+//! 文字列からは作れない（上が陽性対照。`PLG-8`・`PLG-9`）。
+//!
+//! ```compile_fail
+//! use fandhe_auth_plugin_oidc::id_token::ConnectionAlg;
+//! let _ = ConnectionAlg::new("ES256");
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::external_assertion::AssertionIssuer;
+//! use fandhe_auth_core::external_login::ConnectionId;
+//! use fandhe_auth_plugin_oidc::id_token::ConnectionIssuer;
+//! fn _f(id: ConnectionId, issuer: AssertionIssuer) {
+//!     let _ = ConnectionIssuer::new(id, issuer);
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::external_login::ConnectionId;
+//! use fandhe_auth_plugin_oidc::id_token::ConnectionClientId;
+//! fn _f(id: ConnectionId) {
+//!     let _ = ConnectionClientId::new(id, "client-a");
+//! }
 //! ```
 //!
 //! 構造体リテラルでは作れない（`PLG-8`）。
@@ -52,13 +83,25 @@
 //! let _ = IdToken::default();
 //! ```
 //!
-//! `ConnectionAlg` は文字列から暗黙に作れない（`FromStr`・`Default` が無い。`new` は合格の例を参照）。
+//! 検査を通っていない設定から作る口も公開しない。
 //!
-//! ```
+//! ```compile_fail
 //! use fandhe_auth_plugin_oidc::id_token::ConnectionAlg;
-//! assert!(ConnectionAlg::new("ES256").is_some());
-//! assert!(ConnectionAlg::new("none").is_none());
+//! let _ = ConnectionAlg::from_oidc;
 //! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_plugin_oidc::id_token::ConnectionIssuer;
+//! let _ = ConnectionIssuer::from_oidc;
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_plugin_oidc::id_token::ConnectionClientId;
+//! let _ = ConnectionClientId::from_oidc;
+//! ```
+//!
+//! `ConnectionAlg`・`ConnectionIssuer`・`ConnectionClientId` は `FromStr`・`Default` を持たない
+//! （型を名指しする合格の例は上）。
 //!
 //! ```compile_fail
 //! use fandhe_auth_plugin_oidc::id_token::ConnectionAlg;
@@ -70,20 +113,6 @@
 //! let _ = ConnectionAlg::default();
 //! ```
 //!
-//! `ConnectionIssuer` は接続 ID と組で作り、`FromStr`・`Default` が無い（`PLG-9`）。
-//!
-//! ```
-//! use fandhe_auth_core::external_assertion::AssertionIssuer;
-//! use fandhe_auth_core::external_login::ConnectionId;
-//! use fandhe_auth_plugin_oidc::id_token::ConnectionIssuer;
-//! let i = ConnectionIssuer::new(
-//!     ConnectionId::new("conn-a").unwrap(),
-//!     AssertionIssuer::new("https://idp.example").unwrap(),
-//! );
-//! assert_eq!(i.issuer().as_str(), "https://idp.example");
-//! assert_eq!(format!("{i:?}"), "ConnectionIssuer { .. }");
-//! ```
-//!
 //! ```compile_fail
 //! use fandhe_auth_plugin_oidc::id_token::ConnectionIssuer;
 //! let _ = ConnectionIssuer::default();
@@ -92,17 +121,6 @@
 //! ```compile_fail
 //! use fandhe_auth_plugin_oidc::id_token::ConnectionIssuer;
 //! let _: ConnectionIssuer = "https://idp.example".parse().unwrap();
-//! ```
-//!
-//! `ConnectionClientId` は接続 ID と組で作り、空は作れない。`FromStr`・`Default` が無い（`PLG-9`・`TASK-731` 5/10）。
-//!
-//! ```
-//! use fandhe_auth_core::external_login::ConnectionId;
-//! use fandhe_auth_plugin_oidc::id_token::ConnectionClientId;
-//! let c = ConnectionClientId::new(ConnectionId::new("conn-a").unwrap(), "client-a").unwrap();
-//! assert_eq!(c.client_id(), "client-a");
-//! assert_eq!(format!("{c:?}"), "ConnectionClientId { .. }");
-//! assert!(ConnectionClientId::new(ConnectionId::new("conn-a").unwrap(), "").is_none());
 //! ```
 //!
 //! ```compile_fail
@@ -118,7 +136,7 @@
 use core::fmt;
 
 use fandhe_auth_core::external_assertion::AssertionIssuer;
-use fandhe_auth_core::external_login::ConnectionId;
+use fandhe_auth_core::external_login::{ConnectionId, OidcConnectionConfig, ValidConnection};
 use fandhe_auth_secret::SecretString;
 
 /// ID トークン（compact JWS）。`Clone`・`Display`・`Default`・`PartialEq`・`FromStr`・`serde` は実装しない。
@@ -153,16 +171,25 @@ impl fmt::Debug for IdToken {
 
 /// 接続の設定で固定した署名方式の名前 1 つ（`SIGN-6`・`PLG-8` の (3)(4)）。
 ///
-/// 値は接続の登録済みの設定からだけ渡す。トークンのヘッダ・discovery・JWKS から作らない。型だけでは出どころを
-/// 保証しない。候補の集合（G10）は決めない。空・`none`・`HS` 始まり（対称鍵。JWKS の鍵は公開）の拒否は
-/// 拒否を足す締めで、G10 の決定ではない〔提案〕。`FromStr`・`Default`・`Deserialize` は実装しない。
-// TODO(TASK-743): #8202。検査済みの接続の型から作る形に置き換え、候補の集合（G10）で絞る。
+/// 作る公開の口は [`Self::from_valid`] だけ。候補の集合は登録の検査が持ち、接続に登録した 1 つに絞る。
+/// 空・`none`・`HS` 始まり（対称鍵。JWKS の鍵は公開）はここでも拒否する（拒否を足す締め）。
+/// `FromStr`・`Default`・`Deserialize` は実装しない。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionAlg(String);
 
 impl ConnectionAlg {
+    /// 接続に登録した署名方式。OIDC でなければ `None`。
+    pub fn from_valid(connection: &ValidConnection) -> Option<Self> {
+        Self::from_oidc(connection.oidc_config()?)
+    }
+
+    // 未検査の設定を受けるので crate の外へ出さない。
+    pub(crate) fn from_oidc(config: &OidcConnectionConfig) -> Option<Self> {
+        Self::new(config.id_token_signing_alg()?)
+    }
+
     /// 空・`none`・`HS` で始まる値（大文字小文字を区別しない）は `None`。
-    pub fn new(value: impl Into<String>) -> Option<Self> {
+    pub(crate) fn new(value: impl Into<String>) -> Option<Self> {
         let value = value.into();
         let hs = value.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("HS"));
         if value.is_empty() || value.eq_ignore_ascii_case("none") || hs {
@@ -179,10 +206,9 @@ impl ConnectionAlg {
 
 /// 接続の設定で固定した issuer（`PLG-9` の (1)）。接続 ID と組で持ち、別の接続の値の取り違えを照合側で拒否する。
 ///
-/// 値は接続の登録済みの設定からだけ渡す。トークン・discovery・JWKS から作らない（型だけでは出どころを保証しない）。
-/// 形（`https` 等）の検査・複数の許可・別表記の受け入れは持たない（登録時の検査は `TASK-743`、実物の表記は `PLG-45`）。
+/// 作る公開の口は [`Self::from_valid`] だけ。トークン・discovery・JWKS から作らない。
+/// 形と長さの検査は登録の検査が持つ。複数の許可・別表記の受け入れは持たない（実物の表記は `PLG-45`）。
 /// `FromStr`・`Default`・`Deserialize`・`Display` は実装せず、`Debug` は値を出さない。
-// TODO(TASK-743): #8202。検査済みの接続の型から作る形に置き換える。
 #[derive(Clone, PartialEq, Eq)]
 pub struct ConnectionIssuer {
     connection_id: ConnectionId,
@@ -190,8 +216,21 @@ pub struct ConnectionIssuer {
 }
 
 impl ConnectionIssuer {
-    /// 固定した接続の ID と、その接続の issuer から作る。
-    pub fn new(connection_id: ConnectionId, issuer: AssertionIssuer) -> Self {
+    /// 接続 ID と、接続に登録した issuer。OIDC でないか、issuer の型にできなければ `None`。
+    pub fn from_valid(connection: &ValidConnection) -> Option<Self> {
+        Self::from_oidc(connection.connection_id(), connection.oidc_config()?)
+    }
+
+    // 未検査の設定を受けるので crate の外へ出さない。
+    pub(crate) fn from_oidc(
+        connection_id: &ConnectionId,
+        config: &OidcConnectionConfig,
+    ) -> Option<Self> {
+        let issuer = AssertionIssuer::new(config.issuer()?).ok()?;
+        Some(Self::new(connection_id.clone(), issuer))
+    }
+
+    pub(crate) fn new(connection_id: ConnectionId, issuer: AssertionIssuer) -> Self {
         Self {
             connection_id,
             issuer,
@@ -217,10 +256,9 @@ impl fmt::Debug for ConnectionIssuer {
 
 /// 接続の設定で固定した `client_id`（`PLG-9` の (3)(4)。`aud` の期待値）。接続 ID と組で持つ。
 ///
-/// 値は接続の登録済みの設定からだけ渡す。トークン・discovery・JWKS から作らない（型だけでは出どころを保証しない）。
-/// 空は作れない。形の検査・別表記・複数の許可は持たない（登録時の検査は `TASK-743`）。
+/// 作る公開の口は [`Self::from_valid`] だけ。トークン・discovery・JWKS から作らない。
+/// 空は作れない。長さの検査は登録の検査が持つ。別表記・複数の許可は持たない。
 /// `FromStr`・`Default`・`Deserialize`・`Display` は実装せず、`Debug` は値を出さない。
-// TODO(TASK-743): #8202。検査済みの接続の型から作る形に置き換える。
 #[derive(Clone, PartialEq, Eq)]
 pub struct ConnectionClientId {
     connection_id: ConnectionId,
@@ -228,8 +266,21 @@ pub struct ConnectionClientId {
 }
 
 impl ConnectionClientId {
-    /// 固定した接続の ID と `client_id` から作る。`client_id` が空なら `None`。
-    pub fn new(connection_id: ConnectionId, client_id: impl Into<String>) -> Option<Self> {
+    /// 接続 ID と、接続に登録した `client_id`。OIDC でなければ `None`。
+    pub fn from_valid(connection: &ValidConnection) -> Option<Self> {
+        Self::from_oidc(connection.connection_id(), connection.oidc_config()?)
+    }
+
+    // 未検査の設定を受けるので crate の外へ出さない。
+    pub(crate) fn from_oidc(
+        connection_id: &ConnectionId,
+        config: &OidcConnectionConfig,
+    ) -> Option<Self> {
+        Self::new(connection_id.clone(), config.client_id()?)
+    }
+
+    /// `client_id` が空なら `None`。
+    pub(crate) fn new(connection_id: ConnectionId, client_id: impl Into<String>) -> Option<Self> {
         let client_id = client_id.into();
         if client_id.is_empty() {
             return None;
@@ -302,8 +353,8 @@ impl<'a> SignatureInput<'a> {
 
 /// `iat`・`nbf` の時刻のずれの許容（`PLG-10`・`D-2026-12-19-13` の (3)(a)）。`exp` には当てない。
 /// 既定は 60 秒で、0〜300 秒の範囲だけ作れる（範囲外は拒否し、丸めない）。値が決定済みなので既定を持つ
-/// （値が未決の `JwksUriLimits` とは違う）。名前・置き場は〔提案〕。
-// TODO(TASK-743): #8202。値は Plugin を作るときの設定で受ける（`D-2026-12-29-1` の (3)(h)）。環境変数・ファイルは読まない。
+/// （値が未決の `JwksFetchLimits` とは違う）。名前・置き場は〔提案〕。
+// TODO(TASK-743): #8216。`OidcPlugin::new` が受ける（`D-2026-12-29-1` の (3)(h)）。環境変数・ファイルは読まない。
 ///
 /// ```
 /// use fandhe_auth_plugin_oidc::id_token::ClockSkewTolerance;

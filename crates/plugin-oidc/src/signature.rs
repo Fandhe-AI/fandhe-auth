@@ -6,7 +6,7 @@
 //!
 //! 方式はトークンの `alg` から選ばない。口の実装が 1 つの方式に固定し、接続の設定の固定値（`SignatureInput::alg`）・
 //! 口・ヘッダの三者が完全一致するものだけ受ける。JWK の `alg` は、あれば一致を求める拒否にだけ使う。
-//! 本体の `alg` の照合と候補の集合（G10）は `TASK-743`。この段で `PLG-8` を満たしたとは言わない。
+//! 本体の `alg` の照合への結線は `TASK-743`（#8217）。この段で `PLG-8` を満たしたとは言わない。
 //! 署名が空のトークンは口を呼ばず拒否する。
 //! ヘッダの `jku`・`jwk`・`x5u`・`x5c` は読まない。鍵は接続の JWKS から `kid` の完全一致 1 件だけで選ぶ。
 //! 署名が合っただけで、トークンの受理ではない（`iss`・`aud`・`exp` などは後段。`ACPT-7`）。
@@ -228,13 +228,16 @@ pub(crate) fn requested_kid<P: JwsVerifyPort + ?Sized>(
     Ok(header.kid)
 }
 
-// TODO(TASK-743): #8202。keys の件数の上限を受けて、超過を InvalidResponse で拒否する（本文の上限は取得の実装が見る）。
+/// 公開鍵の一覧の件数の上限（`D-2026-12-29-1` の (3)(x)）。超えたら一覧ごと拒否する。
+const MAX_JWKS_KEYS: usize = 100;
+
+// 本文の大きさの上限は取得の側が見る。件数は使えない鍵も数える。
 fn parse_jwks(text: &str) -> Result<Vec<Jwk>, PluginError> {
     let bad = PluginError::InvalidResponse;
     let top = json::top_level_members(text).ok_or(bad)?;
     let keys = top.iter().find(|m| m.key == "keys").ok_or(bad)?;
     let elements = json::array_elements(keys.raw).ok_or(bad)?;
-    if elements.is_empty() {
+    if elements.is_empty() || elements.len() > MAX_JWKS_KEYS {
         return Err(bad);
     }
     let mut out: Vec<Jwk> = Vec::with_capacity(elements.len());

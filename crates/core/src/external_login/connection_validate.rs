@@ -235,6 +235,14 @@ impl ValidConnection {
         self.config.method.method()
     }
 
+    /// 検査を通った OIDC の固有の設定。ほかの方式は `None`。
+    ///
+    /// 値は登録の検査に通ったもの。複製して書き換えても、検査済みの接続には戻らない。
+    #[must_use]
+    pub fn oidc_config(&self) -> Option<&OidcConnectionConfig> {
+        self.config.oidc_config()
+    }
+
     pub(super) fn config(&self) -> &ConnectionConfig {
         &self.config
     }

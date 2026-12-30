@@ -12,8 +12,8 @@ publish = false
 [lints]
 workspace = true
 
-# 仮称（人が確定する）。通常の依存は core と secret、db-tests・client は試験だけ
-# （D-2026-12-24-9 の (3)(a)。client の辺は D-2026-12-28-1 の (3)(i)）。
+# 仮称（人が確定する）。通常の依存は core と secret、db-tests・client・plugin-oidc は試験だけ
+# （D-2026-12-24-9 の (3)(a)。client の辺は D-2026-12-28-1 の (3)(i)。plugin-oidc の辺は下の注）。
 # どの crate からも依存されない。
 [dependencies]
 fandhe-auth-core = { path = "../core", version = "=0.0.22" }
@@ -22,6 +22,9 @@ fandhe-auth-secret = { path = "../secret", version = "=0.0.22" }
 [dev-dependencies]
 fandhe-auth-client = { path = "../client", version = "=0.0.22" }
 fandhe-auth-db-tests = { path = "../db-tests", version = "=0.0.22" }
+# 試験専用: 登録の検査を通った接続から Plugin の値を作る試験を流す（P3 で plugin の crate には置けない。#8202）。
+# workspace にある crate の dev の辺で、本番の依存の木に入れない。D-2026-12-14-1 の (3)(c) の範囲と読む（Claude の読み）。
+fandhe-auth-plugin-oidc = { path = "../plugin-oidc", version = "=0.0.22" }
 # 試験専用: 外部ログイン Plugin の契約テストに渡す S256 の計算（`CodeChallengeSource`。SHA-256 は自作しない。DPOL-47）。
 # 既に Cargo.lock にある版（core と plugin-oidc の dev 依存と同じ）。本番の依存の木に入れない。
 # D-2026-12-14-1 の常設の承認の範囲と読む（Claude の読み）。

@@ -472,3 +472,28 @@ fn plg_8_key_ids_lists_every_kid_including_unusable_keys() {
         PluginError::InvalidResponse
     );
 }
+
+/// 署名に使う `k1` を含めて `total` 件の一覧。残りは使えない鍵。
+fn jwks_with(p: &Pair, total: usize) -> String {
+    let mut keys = vec![p.jwk("k1", "")];
+    keys.extend((1..total).map(|i| format!("{{\"kid\":\"other-{i}\",\"use\":\"enc\"}}")));
+    jwks_of(&keys)
+}
+
+// `D-2026-12-29-1` の (3)(x): 100 件は受け、101 件は一覧ごと拒否する（目当ての鍵が先頭にあっても使わない）。
+#[test]
+fn plg_8_key_list_over_100_is_rejected_whole() {
+    let p = Pair::new();
+    let token = p.sign(HEADER, PAYLOAD);
+    assert!(run(&token, &jwks_with(&p, 100), &RingEs256).is_ok());
+    let over = jwks_with(&p, 101);
+    assert_eq!(
+        run(&token, &over, &MustNotBeCalled).unwrap_err(),
+        PluginError::InvalidResponse
+    );
+    assert_eq!(
+        super::key_ids(&over).unwrap_err(),
+        PluginError::InvalidResponse
+    );
+    assert_eq!(super::key_ids(&jwks_with(&p, 100)).unwrap().len(), 100);
+}

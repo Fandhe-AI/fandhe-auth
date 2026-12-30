@@ -25,7 +25,7 @@ use crate::id_token::{
 use crate::id_token_verify::{IdTokenExpectation, verify_id_token};
 use crate::jwks::{
     ConnectionJwks, ConnectionKeySource, JwksDocument, JwksFetch, JwksFetchLimits, JwksUri,
-    JwksUriLimits, OutboundJwksFetch,
+    OutboundJwksFetch,
 };
 use crate::signature::{Pair, RingEs256, jwks_of, requested_kid, verify_id_token_signature};
 
@@ -127,7 +127,7 @@ fn run<F: Future>(f: F) -> F::Output {
 fn source(connection_id: &str, uri: &str) -> ConnectionKeySource {
     ConnectionKeySource::new(
         ConnectionId::new(connection_id).unwrap(),
-        JwksUri::new(uri, &JwksUriLimits::new(2048)).unwrap(),
+        JwksUri::new(uri).unwrap(),
     )
 }
 
@@ -312,7 +312,7 @@ struct Raw(&'static str);
 
 impl JwksFetch for Raw {
     async fn fetch(&self, _: &ConnectionKeySource) -> Result<JwksDocument, PluginError> {
-        Ok(JwksDocument::new(self.0.to_owned()))
+        Ok(JwksDocument::new(self.0.to_owned(), &JwksFetchLimits::new(1 << 20)).unwrap())
     }
 }
 

@@ -21,7 +21,7 @@ use crate::id_token::{
 };
 use crate::jose::base64url::encode;
 use crate::jwks::cache::ConnectionJwksCache;
-use crate::jwks::{ConnectionKeySource, JwksDocument, JwksFetch, JwksUri, JwksUriLimits};
+use crate::jwks::{ConnectionKeySource, JwksDocument, JwksFetch, JwksFetchLimits, JwksUri};
 use crate::signature::{Pair, RingEs256, jwks_of};
 use crate::token_exchange::{
     ClientSecretMethod, ConnectionTokenClient, ExchangedIdToken, RedirectUri, TokenEndpoint,
@@ -39,7 +39,7 @@ struct Serves(String);
 
 impl JwksFetch for Serves {
     async fn fetch(&self, _: &ConnectionKeySource) -> Result<JwksDocument, PluginError> {
-        Ok(JwksDocument::new(self.0.clone()))
+        Ok(JwksDocument::new(self.0.clone(), &JwksFetchLimits::new(1 << 20)).unwrap())
     }
 }
 
@@ -103,7 +103,7 @@ impl Setup {
             client_id: &self.client_id,
             tolerance: &tolerance,
         };
-        let uri = JwksUri::new("https://idp.example.com/jwks", &JwksUriLimits::new(2048));
+        let uri = JwksUri::new("https://idp.example.com/jwks");
         let keys = ConnectionJwksCache::new(ConnectionKeySource::new(conn("conn-a"), uri.unwrap()));
         let now = move || now_ms;
         run(verify_id_token(
@@ -278,7 +278,7 @@ fn plg_21_the_future_is_send() {
         client_id: &setup.client_id,
         tolerance: &tolerance,
     };
-    let uri = JwksUri::new("https://idp.example.com/jwks", &JwksUriLimits::new(2048)).unwrap();
+    let uri = JwksUri::new("https://idp.example.com/jwks").unwrap();
     let keys = ConnectionJwksCache::new(ConnectionKeySource::new(conn("conn-a"), uri));
     let now = || NOW_MS;
     send(&verify_id_token(
@@ -338,7 +338,7 @@ fn verify_exchanged<F: JwksFetch>(
         client_id: &setup.client_id,
         tolerance: &tolerance,
     };
-    let uri = JwksUri::new("https://idp.example.com/jwks", &JwksUriLimits::new(2048)).unwrap();
+    let uri = JwksUri::new("https://idp.example.com/jwks").unwrap();
     let keys = ConnectionJwksCache::new(ConnectionKeySource::new(conn("conn-a"), uri));
     let now = || NOW_MS;
     run(verify_exchanged_id_token(

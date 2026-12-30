@@ -5,20 +5,37 @@
 //! `x5u`・`x5c` から取得先や鍵を作る口は、この crate のどこにも置かない。取得した鍵の集まりは取得元の接続に結ぶ。
 //!
 //! 外向き通信の口を使う取得は [`OutboundJwksFetch`]（接続に絞った口だけを受け、送信の前に許可リストを通す。
-//! `HOST-8`）、署名の検証と `kid` での選択は `signature`。満たさない部分: 登録時に `jwks_uri` が許可リストの
-//! 中にあることの検査は `TASK-743`。この口は本番の経路に結線されておらず、結線の前にその検査済みの接続の型が要る
-//! （`RVPG-24`・`RVPG-26`・`RVPG-27`）。
+//! `HOST-8`）、署名の検証と `kid` での選択は `signature`。取得先は登録の検査を通った接続からだけ作る
+//! （`jwks_uri` が許可リスト内。`PLG-42`）。この口は本番の経路に結線されていない。
 //! 保持・期限・未知の `kid` の取り直し（`D-2026-12-23-3`）は子 module `cache`。検証へは `id_token_verify` がつなぐ。
 //! 型があることは `PLG-8` を満たしたことを意味しない（`ACPT-7`）。
 //!
 //! ```
-//! use fandhe_auth_plugin_oidc::jwks::{JwksUri, JwksUriLimits};
-//! let l = JwksUriLimits::new(64);
-//! assert!(JwksUri::new("https://idp.example/jwks", &l).is_some());
-//! assert!(JwksUri::new("http://idp.example/jwks", &l).is_none());
-//! assert!(JwksUri::new("https:///jwks", &l).is_none());
-//! assert!(JwksUri::new("https://u@idp.example/jwks", &l).is_none());
-//! assert!(JwksUri::new("https://idp.example/j wks", &l).is_none());
+//! use fandhe_auth_core::external_login::ValidConnection;
+//! use fandhe_auth_plugin_oidc::jwks::{ConnectionKeySource, JwksUri};
+//! fn _source(connection: &ValidConnection) -> Option<JwksUri> {
+//!     ConnectionKeySource::from_valid(connection).map(|s| s.jwks_uri().clone())
+//! }
+//! ```
+//!
+//! 文字列から取得先を作る道は無い（上が陽性対照）。
+//!
+//! ```compile_fail
+//! use fandhe_auth_plugin_oidc::jwks::JwksUri;
+//! let _ = JwksUri::new("https://idp.example/jwks");
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::external_login::ConnectionId;
+//! use fandhe_auth_plugin_oidc::jwks::{ConnectionKeySource, JwksUri};
+//! fn _f(id: ConnectionId, uri: JwksUri) {
+//!     let _ = ConnectionKeySource::new(id, uri);
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_plugin_oidc::jwks::ConnectionKeySource;
+//! let _ = ConnectionKeySource::from_oidc;
 //! ```
 //!
 //! 取得の結果は構造体リテラルでは作れない（`PLG-8` の (6)）。
@@ -26,10 +43,12 @@
 //! ```compile_fail
 //! use fandhe_auth_plugin_oidc::jwks::{ConnectionJwks, JwksDocument};
 //! use fandhe_auth_core::external_login::ConnectionId;
-//! let _ = ConnectionJwks {
-//!     connection_id: ConnectionId::new("a").unwrap(),
-//!     document: JwksDocument::new(String::new()),
-//! };
+//! fn _f(connection_id: ConnectionId, document: JwksDocument) {
+//!     let _ = ConnectionJwks {
+//!         connection_id,
+//!         document,
+//!     };
+//! }
 //! ```
 //!
 //! `Clone` を持たない。
@@ -47,52 +66,48 @@
 //! let _ = "https://x.example/".parse::<JwksUri>();
 //! ```
 //!
+//! `JwksDocument` は上限（バイト）を超える本文から作れない。
+//!
+//! ```
+//! use fandhe_auth_plugin_oidc::jwks::{JwksDocument, JwksFetchLimits};
+//! let limits = JwksFetchLimits::new(4);
+//! assert!(JwksDocument::new("aaaa".to_owned(), &limits).is_some());
+//! assert!(JwksDocument::new("aaaaa".to_owned(), &limits).is_none());
+//! ```
+//!
 //! `JwksDocument` は `Display` を持たない（`HOST-13`）。
 //!
 //! ```compile_fail
-//! use fandhe_auth_plugin_oidc::jwks::JwksDocument;
-//! let d = JwksDocument::new(String::new());
+//! use fandhe_auth_plugin_oidc::jwks::{JwksDocument, JwksFetchLimits};
+//! let d = JwksDocument::new(String::new(), &JwksFetchLimits::new(1)).unwrap();
 //! let _ = format!("{d}");
 //! ```
 
 use core::fmt;
 use core::future::Future;
 
-use fandhe_auth_core::external_login::{ConnectionId, PluginError};
+use fandhe_auth_core::external_login::{
+    ConnectionId, OidcConnectionConfig, PluginError, ValidConnection,
+};
 use fandhe_auth_core::outbound_http::{ConnectionOutbound, OutboundHttp};
 
 use crate::https_url::is_plain_https_url;
 use crate::outbound::get_once;
 use crate::signature::ensure_key_set;
 
-/// `JwksUri` の検査の設定。長さの上限（バイト）は未決の値で、本番のコードには置かず、
-/// 組込み先（検査済みの接続の設定。`TASK-743`）が渡す（`DPOL-32`）。既定の値は持たない。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct JwksUriLimits {
-    max_len: usize,
-}
-
-impl JwksUriLimits {
-    /// 長さの上限（バイト）を指定して作る。
-    pub const fn new(max_len: usize) -> Self {
-        Self { max_len }
-    }
-}
-
 /// 接続に登録した `jwks_uri`。空・`https://` で始まらない値・ホストが空の値・userinfo（`@`）・
-/// クエリ（`?`）・フラグメント（`#`）・空白と制御文字を含む値・長すぎる値は作れない
+/// クエリ（`?`）・フラグメント（`#`）・空白と制御文字を含む値は作れない
 /// （登録値に秘密値を載せる形を許さない）（`HOST-7` の TLS の前提と `SECR-25` に沿った、
-/// この repo の〔提案〕の締め。spec の値ではない）。許可リストの検査（`HOST-8`）は含まない。
+/// この repo の〔提案〕の締め。spec の値ではない）。許可リストの検査（`HOST-8`）と長さの上限は登録の検査が持つ。
 /// `FromStr`・`TryFrom<&str>`・`Deserialize` は実装しない。
-// TODO(TASK-743): #8202。検査を通した OIDC の接続の設定（`jwks_uri` が許可リスト内。`PLG-42`・`HOST-8`）からだけ作る形にする。
 #[derive(Clone, PartialEq, Eq)]
 pub struct JwksUri(String);
 
 impl JwksUri {
-    /// 上の条件（長さは `limits` の上限）を満たさないなら `None`。
-    pub fn new(value: impl Into<String>, limits: &JwksUriLimits) -> Option<Self> {
+    /// 上の条件を満たさないなら `None`。
+    pub(crate) fn new(value: impl Into<String>) -> Option<Self> {
         let value = value.into();
-        if value.len() > limits.max_len || !is_plain_https_url(&value) {
+        if !is_plain_https_url(&value) {
             return None;
         }
         Some(Self(value))
@@ -118,9 +133,21 @@ pub struct ConnectionKeySource {
 }
 
 impl ConnectionKeySource {
-    /// 暫定のコンストラクタ。
-    // TODO(TASK-743): #8202。検査済みの接続の型から作る形に置き換える。
-    pub fn new(connection_id: ConnectionId, jwks_uri: JwksUri) -> Self {
+    /// 接続 ID と、接続に登録した `jwks_uri`。OIDC でないか、[`JwksUri`] の条件を満たさなければ `None`。
+    pub fn from_valid(connection: &ValidConnection) -> Option<Self> {
+        Self::from_oidc(connection.connection_id(), connection.oidc_config()?)
+    }
+
+    // 未検査の設定を受けるので crate の外へ出さない。
+    pub(crate) fn from_oidc(
+        connection_id: &ConnectionId,
+        config: &OidcConnectionConfig,
+    ) -> Option<Self> {
+        let jwks_uri = JwksUri::new(config.jwks_uri()?)?;
+        Some(Self::new(connection_id.clone(), jwks_uri))
+    }
+
+    pub(crate) fn new(connection_id: ConnectionId, jwks_uri: JwksUri) -> Self {
         Self {
             connection_id,
             jwks_uri,
@@ -155,10 +182,9 @@ pub struct JwksDocument {
 impl JwksDocument {
     /// 取得の口（[`JwksFetch`]）の実装だけが使う。ほかの箇所から作った値を検証に渡さない。
     ///
-    /// 注意: 暫定のコンストラクタで、本文の検査も長さの上限も持たない（外部の応答をそのまま包む）。
-    // TODO(TASK-743): #8202。検査済み（長さの上限つき）の形から作る形に置き換える。
-    pub fn new(body: String) -> Self {
-        Self { body }
+    /// 本文が `limits` の上限（バイト）を超えれば `None`。形と鍵の件数は検証の側で確かめる。
+    pub fn new(body: String, limits: &JwksFetchLimits) -> Option<Self> {
+        (body.len() <= limits.max_body_len).then_some(Self { body })
     }
 
     // 署名の検証（`signature`）が使う。
@@ -180,8 +206,8 @@ impl fmt::Debug for JwksDocument {
 /// 取得元の接続に結んだ鍵の集まり。作る口は [`fetch_connection_jwks`] だけで、別の接続の ID を付けた
 /// 集まりは作れない（`PLG-8` の (6)）。`Clone`・`Default` は実装しない。
 ///
-/// 注意: 暫定のコンストラクタ（`ConnectionKeySource::new`・`JwksUri::new`）が公開である間（`TASK-743` の完了前）は、
-/// 呼び出し元が登録済みの接続と `jwks_uri` の組を渡す前提で、型だけでは登録済みであることを保証しない。
+/// 接続と `jwks_uri` の組（[`ConnectionKeySource`]）は検査済みの接続からだけ作れる。本文の中身の出どころは
+/// 取得の口（[`JwksFetch`]）の実装を信頼する。
 pub struct ConnectionJwks {
     connection_id: ConnectionId,
     document: JwksDocument,
@@ -193,7 +219,9 @@ impl ConnectionJwks {
     pub(crate) fn for_test(connection_id: ConnectionId, body: &str) -> Self {
         Self {
             connection_id,
-            document: JwksDocument::new(body.to_string()),
+            document: JwksDocument {
+                body: body.to_string(),
+            },
         }
     }
 
@@ -300,7 +328,7 @@ impl<H: OutboundHttp + ?Sized> JwksFetch for OutboundJwksFetch<'_, H> {
         let text = response.body().expose();
         // 壊れた応答や空の集まりを成功として返さない。
         ensure_key_set(text)?;
-        Ok(JwksDocument::new(text.to_owned()))
+        JwksDocument::new(text.to_owned(), &self.limits).ok_or(PluginError::InvalidResponse)
     }
 }
 

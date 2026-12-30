@@ -9,11 +9,18 @@
 
 ### Removed
 
+- **破壊的変更**: `fandhe-auth-plugin-oidc` の接続ごとの値（`ConnectionAlg`・`ConnectionIssuer`・`ConnectionClientId`・`ConnectionKeySource`・`ConnectionTokenClient`）は、登録の検査を通った接続（`ValidConnection`）からだけ作る。各型の `new` と `JwksUri` の `new` は公開から外し、型 `TokenEndpoint`・`RedirectUri`・`JwksUriLimits` は公開の名前から外した（`PLG-42`・#8202）。URL と ID の長さの上限は登録の検査が持つ値になる。署名方式は接続に登録した 1 つになる。
+  移行: 接続を `ConnectionRegistry` の `load` か `load_next` で登録し、`connection` で引いた値を各型の `from_valid` に渡す。`JwksUriLimits` で渡していた長さの上限は無くなり、置き換えは無い。
+- **破壊的変更**: `fandhe-auth-plugin-oidc` の `JwksDocument` の `new` は、取得の設定 `JwksFetchLimits` も引数に取り、本文が上限（バイト）を超えれば `None` を返す（戻り値が `Option` になる。`PLG-42`・#8202）。
+  移行: `JwksFetch` を実装する側は、Plugin の設定の `JwksFetchLimits` を渡し、`None` を `PluginError` の `InvalidResponse` にする。
+- **破壊的変更**: `fandhe-auth-plugin-oidc` は、公開鍵の一覧が 100 件を超えれば一覧ごと `InvalidResponse` で拒否する（使えない鍵も数える。`D-2026-12-29-1` の (3)(x)・#8202）。
+  移行: 置き換えは無い。100 件を超える鍵を公開する提供元は使えない。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerReapplyBatch::new` を削除した。再適用の並びは台帳を読む `LedgerReapplyBatch::from_ledger`（1 回の読み）か `rest_from_ledger`（`after` より後の残り全部）からだけ作れる。抜いた並びを直接は作れない。`TombstoneLedger` を自作するか本物を包んで落とす形は型では防げない。正しく読んだ欠番は今までどおり入る（`TASK-618`・`AUDB-68`・`AUDB-70`・`ORST-5`・`D-2026-10-30-3`。#8190。名前は仮称で人の確認待ち）。台帳の実装が記録を落とす場合は分からない。`from_ledger` は `limit` で切れると後ろの記録が残り、その並びを適用しても台帳の最後まで済んだことにはならない。別の台帳を渡さないのは呼び出し元の義務で、照らす仕組みは今は無く、`rest_from_ledger` には終わりの上限も無い（#8234）。
   移行: `new` の呼び出しを、DB と組の台帳と適用済みの番号（かそれより前）を渡す `from_ledger` に替える。番号が止まったときに残り全部を渡す所は `rest_from_ledger` にする（追記を止めてから呼ぶ）。戻り値は `Option` から `Result<_, LedgerEvidenceError>` になる。`Err` のときは再適用せず、発行も再開しない。
 
 ### Added
 
+- `fandhe-auth-core` の `ValidConnection` に `oidc_config` を足した。検査を通った OIDC の固有の設定を読む（`PLG-42`・#8202）。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract` の refresh の回転と系列の失効は、系列の発行先のクライアントを照合する契約にした（`TASK-286`・`OPRV-53`・#8117）。`RefreshRotation::new` と `RefreshLineageRevocation::new` は、認証したクライアントの `AuthCodeClientId` を引数に取る（読み出しは `client()`）。認可コードの交換で始まる系列の発行先は、保存したコードのクライアントである。発行先でないクライアントの回転と失効は、保存されていない値と同じ拒否にして何も変えない。消費済みの値を発行先でないクライアントが出しても、再利用として扱わない（`D-2026-12-29-2` の (3)(d)）。`fandhe-auth-db-tests` の `RefreshSeed::seed_refresh`・`SessionOwnedRefreshSeed::seed_session_refresh`・`AgentLineageSeed::seed_agent_lineage` は発行先を引数に取り、表 `contract::token::client_binding::client_binding_cases`・`client_binding_agent_cases` と `contract::token::exchange_lineage::client_binding_exchange_cases` を足した（`LIB-12`。名前は仮称で人の確認待ち）。`fandhe-auth-minimal-host` と PostgreSQL の参照実装（試験専用）も合わせた。
   移行: 呼び出し側は、認証したクライアントを渡す（要求本文の値をそのまま渡さない）。資格情報を持たない（public の）クライアントでは、登録を引いて得た内部 ID を渡す。この照合は本人性の証明にはならない。実装する型は、系列に発行先を作成の時に持たせて後から変えず、回転では消費と同じ 1 操作の中で照合し、再利用の判定より先に拒否する。系列の失効も発行先を条件にする。発行先でないクライアントが消費済みの値を出したときに再利用として扱わないのは `D-2026-12-29-2` の (3)(d) と `D-2026-12-29-3` の (3)(a) による（`AUDB-18`・`OPRV-44`・`AGCR-31`・`AUDB-19`）。ローカルエージェントの登録の refresh と、同時の提示にも当たる。この経路では盗まれた値の利用を検知できず、再利用の検知としての監査にも残らない（知らない値と同じ拒否としての記録を求める `AAUD-7` は変わらない）。発行先が分からない既存の系列は、推測で埋めずに失効させて再ログインにする（Claude の案で、決定ではない）。
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::identity_link::cases` のケース `AUDB-74/exact-match` と、表 `contract::identity_link::unlink::unlink_cases` のケース `AUDB-74/unlink-exact-match` が、大文字小文字に加えて、接続 ID・issuer・subject の前後の空白、合成と分解のアクセント、アクセントの有無、全角の 1 文字、ゼロ幅の文字（U+200B）、制御文字（U+0001）の違いと、255 文字の subject の末尾の 1 文字の違い、要素の境界を 1 文字ずらした違いも別の鍵として扱うことを見るようにした。引き当ての側は各鍵の連結の前が `None` であること、解除の側は違う鍵が `NotLinked` で行と記録が変わらないことと、接続 ID の表記だけが違う鍵を持つ本人の解除が指した 1 件だけを消すことを見る（ケースは 7 件と 16 件のまま。`TASK-735`・#8227）。
