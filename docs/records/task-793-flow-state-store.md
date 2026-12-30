@@ -138,6 +138,8 @@
 | ロックの失敗は fail-closed（`AUDB-5`・`AUDB-28`） | `audb28_poisoned_lock_is_unknown_not_success`（本段で追加） | - |
 | 消費の後は中身を残さず印だけ | `audb73_consumed_row_keeps_only_the_mark`（本段で追加） | - |
 
+追記（2026-12-30。上の表は記録した時点のもの）: 期限切れの試みは、値を返さず中身を消して消費済みにする形に変え、試験 `plg4_expired_attempt_leaves_row_pending` は無くなった（`D-2026-12-30-9` の (3)(d)）。`SealedCodeVerifier` は `SealedValue` に替わり、組み立て直しは crate 内の `open_flow_state` が行う（`t743-sealed-flow.md`）。
+
 - 足したもの: module doc の整理、上の 4 本の試験（同じ module の `mod tests`。中身を覗く口は足していない）。
 - 変えていないもの: 実装の振る舞い・置き場・公開の範囲・誤りの型・組み立て直しの口（5 章 1〜4）・既存の試験と変異の件数。
 - 限界: 4 章 (1) の 2 プロセス × 32 接続と (4) のダンプの走査は本段で確かめていない（4/6・5/6 の受け持ちで、4 章の表のまま）。

@@ -33,7 +33,8 @@ fn verifier_context(flow: &str, connection: &str, plugin: &str) -> SealContext {
     )
 }
 
-/// 用途・保存の鍵・処理 ID・接続・Plugin のどれか 1 つが違う関連データ。
+/// 状態の全体は保存の鍵、`code_verifier` は処理 ID・接続・Plugin のどれか 1 つが違う関連データ。
+/// 用途だけが違う組は無い（用途の文字列は `flow_seal_tests` が固定する）。
 fn contexts() -> [SealContext; 6] {
     [
         state_context("row-a"),
@@ -54,7 +55,8 @@ fn changed_at(sealed: &SealedValue, at: usize) -> SealedValue {
         .enumerate()
         .map(|(i, c)| match (i == at, c) {
             (false, c) => c,
-            (true, 'A') => 'B',
+            // 16 進（大小の区別なし）でも、base64 の末尾の余りのビットを見ない復号でも、違う値になる文字。
+            (true, 'A'..='Z' | 'a'..='v') => '0',
             (true, _) => 'A',
         })
         .collect();
@@ -88,6 +90,13 @@ fn check(port: &dyn FlowCipherPort) -> Result<(), Violation> {
                 return Err(Violation::TamperAccepted);
             }
         }
+        let cut = (1..length).map(|n| body.chars().take(n).collect::<String>());
+        let mut altered = cut.chain(std::iter::once(format!("{body}A")));
+        if altered
+            .any(|v| SealedValue::new(text(&v)).is_some_and(|v| port.open(context, &v).is_ok()))
+        {
+            return Err(Violation::TamperAccepted);
+        }
         for (other, wrong) in all.iter().enumerate() {
             if other != own && port.open(wrong, &first).is_ok() {
                 return Err(Violation::OtherContextAccepted);
@@ -104,6 +113,7 @@ enum Fault {
     IgnoresContext,
     FixedCiphertext,
     IgnoresTamper,
+    IgnoresCut,
 }
 
 /// 表で引くだけの偽の口。暗号文は行番号で、`fault` の分だけ壊れる。
@@ -153,6 +163,10 @@ impl FlowCipherPort for TableCipher {
                     .and_then(|n| n.parse().ok())
                     .unwrap_or(0),
             ),
+            Fault::IgnoresCut => body
+                .strip_prefix("row-")
+                .map(|rest| rest.strip_suffix(".end").unwrap_or(rest))
+                .and_then(|n| n.parse().ok()),
             _ => body
                 .strip_prefix("row-")
                 .and_then(|rest| rest.strip_suffix(".end"))
@@ -175,6 +189,7 @@ fn audb73_cipher_port_contract_passes_a_good_port_and_fails_broken_ones() {
         (Fault::IgnoresContext, Violation::OtherContextAccepted),
         (Fault::FixedCiphertext, Violation::SameCiphertext),
         (Fault::IgnoresTamper, Violation::TamperAccepted),
+        (Fault::IgnoresCut, Violation::TamperAccepted),
     ] {
         assert_eq!(check(&TableCipher::new(fault)), Err(expected));
     }
