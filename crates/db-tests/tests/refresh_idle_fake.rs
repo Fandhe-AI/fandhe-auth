@@ -112,8 +112,11 @@ enum Mode {
     RejectShortensIdle,
     /// 交換が持ち主の無操作の期限を見ない。
     ExchangeNoIdle,
+    /// 交換が期限ちょうどを通す。
     ExchangeAcceptsDeadline,
+    /// 交換が期限の長さを 30 分に固定する。
     ExchangeFixedThirtyMinutes,
+    /// 交換が期限の和を飽和加算で取る。
     ExchangeSaturatingDeadline,
     /// 期限切れの拒否で、持ち主の時刻を進める。
     ExchangeAdvancesOnReject,
