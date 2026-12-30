@@ -6,8 +6,8 @@
 use crate::auth_config::AuthConfig;
 use crate::db_contract::{
     AgentRegistrationRevocation, AuthenticatedSession, ChangeRecord, CredentialName,
-    LeasedOutboxNotice, LedgerEntryKind, LedgerOperatorId, LedgerSeq, LedgerSeqMatch,
-    OutboxEntryId, OutboxSenderId, PresentedSession, PrincipalHandle, PrincipalId,
+    LeasedOutboxNotice, LedgerEntryKind, LedgerHead, LedgerOperatorId, LedgerPage, LedgerSeq,
+    LedgerSeqMatch, OutboxEntryId, OutboxSenderId, PresentedSession, PrincipalHandle, PrincipalId,
     PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation, RecoveryCodeId,
     RecoveryStart, SessionAuthentication, SessionId, SessionOriginRevocation,
     SessionReauthentication, SessionRecord, SessionRevocation, SessionScopeAssignment,
@@ -106,9 +106,7 @@ impl TombstoneLedger for CountingLedger {
         })
     }
 
-    fn last_ledger_seq(
-        &self,
-    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+    fn ledger_head(&self) -> impl Future<Output = Result<LedgerHead, StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }
 
@@ -116,7 +114,7 @@ impl TombstoneLedger for CountingLedger {
         &self,
         _: Option<LedgerSeq>,
         _: NonZeroU32,
-    ) -> impl Future<Output = Result<Vec<LedgerRecord>, StoreError>> + Send {
+    ) -> impl Future<Output = Result<LedgerPage, StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }
 }

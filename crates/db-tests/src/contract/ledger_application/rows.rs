@@ -3,9 +3,13 @@
 //! `LedgerReapplyBatch` は台帳の読み取りからだけ作れるので、並びを返す台帳を通す。
 
 use fandhe_auth_core::db_contract::{
-    LedgerReapplyBatch, LedgerRecord, LedgerSeq, NewLedgerEntry, StoreError, TombstoneLedger,
+    LedgerHead, LedgerId, LedgerPage, LedgerReapplyBatch, LedgerRecord, LedgerSeq, NewLedgerEntry,
+    StoreError, TombstoneLedger,
 };
 use std::num::NonZeroU32;
+
+/// この台帳の ID。再適用の DB は ID をまだ照らさない（#8234）。
+const ID: LedgerId = LedgerId::new([0; 16]);
 
 /// `after` より後を `limit` 件まで返す台帳。追記はできない。
 struct Rows<'a>(&'a [LedgerRecord]);
@@ -15,7 +19,7 @@ impl TombstoneLedger for Rows<'_> {
         Err(StoreError::Unknown)
     }
 
-    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+    async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
         Err(StoreError::Unknown)
     }
 
@@ -23,10 +27,10 @@ impl TombstoneLedger for Rows<'_> {
         &self,
         after: Option<LedgerSeq>,
         limit: NonZeroU32,
-    ) -> Result<Vec<LedgerRecord>, StoreError> {
+    ) -> Result<LedgerPage, StoreError> {
         let limit = usize::try_from(limit.get()).map_err(|_| StoreError::Unknown)?;
         let later = self.0.iter().filter(|r| Some(r.seq()) > after);
-        Ok(later.take(limit).cloned().collect())
+        Ok(LedgerPage::new(ID, later.take(limit).cloned().collect()))
     }
 }
 

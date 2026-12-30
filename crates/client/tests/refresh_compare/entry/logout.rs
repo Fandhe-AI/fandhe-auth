@@ -137,9 +137,9 @@ fn a_record_that_cannot_be_revoked_fails_the_logout_without_reaching_the_provide
     assert_eq!(logout_now(&logout), Ok(ProviderRevocation::Accepted));
 }
 
-/// 今の残り: 失効が確定して応答だけ失われると、呼び直しでも Provider へ出ない。
+/// 失効が確定して応答だけ失われても、呼び直しは残した refresh を Provider の失効に出す。
 #[test]
-fn a_retry_after_a_committed_but_failed_revocation_sends_nothing() {
+fn a_retry_after_a_committed_but_failed_revocation_revokes_at_the_provider() {
     let provider = FakeProvider::new();
     let fx = Fixture::new(provider.initial());
     let (logout, sent) = logout_of(&fx, &provider, None);
@@ -157,8 +157,8 @@ fn a_retry_after_a_committed_but_failed_revocation_sends_nothing() {
         .faults
         .revoke_after_commit
         .store(false, Ordering::SeqCst);
-    assert_eq!(logout_now(&logout), Ok(ProviderRevocation::NotSent));
-    assert!(sent_values(&sent).is_empty() && provider.is_live());
+    assert_eq!(logout_now(&logout), Ok(ProviderRevocation::Accepted));
+    assert!(sent_values(&sent).len() == 1 && !provider.is_live());
 }
 
 #[test]
