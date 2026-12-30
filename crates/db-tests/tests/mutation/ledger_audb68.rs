@@ -800,6 +800,7 @@ const ROWS: [Row; 96] = [
         &[
             (REMOVAL_SESSIONS, NO_NOTICE),
             (REMOVAL_INTERRUPTED, NO_NOTICE),
+            (REVOKED_REMOVAL, NO_NOTICE),
         ],
     ),
     row(
@@ -814,6 +815,7 @@ const ROWS: [Row; 96] = [
         &[
             (REMOVAL_SESSIONS, NO_NOTICE),
             (REMOVAL_INTERRUPTED, NO_NOTICE),
+            (REVOKED_REMOVAL, NO_NOTICE),
         ],
     ),
     row(
@@ -828,6 +830,7 @@ const ROWS: [Row; 96] = [
         &[
             (REMOVAL_SESSIONS, NO_RECORD),
             (REMOVAL_INTERRUPTED, NO_RECORD),
+            (REVOKED_REMOVAL, NO_RECORD),
         ],
     ),
     row(

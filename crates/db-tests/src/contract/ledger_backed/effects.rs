@@ -1,9 +1,9 @@
 //! 記録を添えた passkey の削除・復旧の完了の、失効の効果と途中の失敗（`AUDB-68`・`ORST-16`。仮称）。
 //!
 //! - 成功した削除・復旧の後は、対象の passkey と本人のセッション（通常と復旧のスコープ）の失効を読み返しで見る。
-//! - 削除は通知と変更の記録、復旧は通知が増え、復旧コードは新しい組だけになり、別の本人は変わらないことを見る。
+//! - 削除と復旧は通知と変更の記録が増え、復旧コードは新しい組だけになり、別の本人は変わらないことを見る。
 //! - 途中の失敗では、本人の状態と 2 つの番号が変わらず、記録は未適用に残り、同じ記録でやり直せる。
-//! - 失効済みの passkey の削除は、残るセッションの失効・番号の済み・通知の非二重を見る
+//! - 失効済みの passkey の削除は、残るセッションの失効・そのときの通知と変更の記録の増加・番号の済み・通知の非二重を見る
 //!   （[`RevocationStore::revoke_credential_with_notice`] の契約の doc の義務）。
 //! - 再適用で済んだ番号でのやり直し、再適用によるセッションの失効、通知の厳密な件数は見ない。
 //!   `keep_session` を付けた削除もここでは見ない（[`super::lineages::lineage_cases`] が見る）。
@@ -219,6 +219,9 @@ pub(super) fn expect_recovered_counts(
     if seen.notices <= before.notices {
         return Err("the recovery recorded no notice".to_owned());
     }
+    if seen.records <= before.records {
+        return Err("the recovery recorded no change record".to_owned());
+    }
     Ok(())
 }
 
@@ -229,7 +232,7 @@ fn removal_revokes_sessions<S: Effects>(store: &S) -> CaseFuture<'_> {
         let fx = seeded(store, CASE_REMOVAL_SESSIONS, 0, base).await?;
         let other = bystander(store, CASE_REMOVAL_BYSTANDER, base).await?;
         let before = expect_seeded_with_recovery(store, &fx).await?;
-        let (result, records) = remove(store, &fx, &fx, base).await?;
+        let (result, records) = remove(store, &fx, &fx, base, false).await?;
         result.map_err(|_| "removal failed".to_owned())?;
         expect_removed(store, &fx, Some(&before)).await?;
         expect_untouched(store, &other).await?;
@@ -335,7 +338,7 @@ fn interrupted_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
                 &label,
             )
             .await?;
-            remove_recorded(store, &fx, id, record)
+            remove_recorded(store, &fx, id, record, false)
                 .await?
                 .map_err(|_| format!("{label}: the retried operation failed"))?;
             expect_removed(store, &fx, Some(&before)).await?;
@@ -428,7 +431,7 @@ async fn remove_again<S: Effects>(store: &S, fx: &Seeded) -> Result<(), String> 
     let change = LedgerChange::credential_removal(id.clone());
     let records = appended(store, Some(ledger_last(store).await?), [change]).await?;
     let [record] = &records;
-    remove_recorded(store, fx, id, record)
+    remove_recorded(store, fx, id, record, false)
         .await?
         .map_err(|_| "removing a revoked passkey failed".to_owned())?;
     expect_reached(store, base, &records).await
@@ -442,7 +445,7 @@ fn revoked_passkey_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
         let base = applied(store).await?;
         let fx = seeded(store, CASE_REVOKED_REMOVAL, 0, base).await?;
         let other = bystander(store, CASE_REVOKED_BYSTANDER, base).await?;
-        let (result, _) = remove(store, &fx, &fx, base).await?;
+        let (result, _) = remove(store, &fx, &fx, base, false).await?;
         result.map_err(|_| "removal failed".to_owned())?;
         // 資格情報とコードを空にして通常のセッションを足し、残るコードで復旧セッションも開く。
         let mut plan = fx.flow.plan().ok_or("plan")?;
@@ -458,8 +461,8 @@ fn revoked_passkey_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
             return Err("precondition: no live session before the operation".to_owned());
         }
         remove_again(store, &fx).await?;
-        // 新しく失効させたセッションの通知と記録の増加は、まだ見ない（追跡 #8261）。
-        expect_removed(store, &fx, None).await?;
+        // 新しく失効させたセッションがあるので、通知と変更の記録が増える。
+        expect_removed(store, &fx, Some(&before)).await?;
         let notices = observe(store, &fx).await?.notices;
         remove_again(store, &fx).await?;
         expect_removed(store, &fx, None).await?;

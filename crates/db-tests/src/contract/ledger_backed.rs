@@ -6,6 +6,7 @@
 //! - 欠番として済みにした番号の記録を添えた操作は `Err` になり、対象・復旧セッション・2 つの番号を変えない。
 //! - 欠番の記録と同時に出す 2 件は、成功が高々一方であることを 2 通りの順で見る。
 //! - 成功した操作の対象の passkey は失効し、記録を添えない削除は拒否される（拒否の扱いは契約の仮置き）。
+//! - 記録を添えた削除のケースは、`keep_session` なしと、本人の有効なセッションを渡す形の 2 通りで流す。
 //! - 台帳の適用の表（`ledger_application::cases`）と境界を分け、資格情報の操作を持つ型だけが流す。
 //! - 期待する適用済みの番号は、直前の番号から続く記録の所まで。欠番のある台帳では進まないことを期待する。
 //!   そのため、番号を 2 つ以上飛ばして採る台帳では、番号を進めない実装を見つけられない。
@@ -184,16 +185,28 @@ fn reached(base: Option<LedgerSeq>, records: &[LedgerRecord]) -> Option<LedgerSe
     LedgerSeq::new(number)
 }
 
+/// 削除に渡す `keep_session` の有無。`true` は本人の有効なセッションを渡す形。
+const KEEPING: [bool; 2] = [false, true];
+
+/// `kept` なら、`owner` の有効な通常のセッション。
+fn keep_of(owner: &Seeded, kept: bool) -> Result<Option<SessionId>, String> {
+    if !kept {
+        return Ok(None);
+    }
+    Ok(Some(owner.flow.plan().ok_or("plan")?.other_session))
+}
+
 /// `owner` が、`target` の 1 件目の passkey を、その記録を添えて削除する。
 async fn remove<S: Backed>(
     store: &S,
     owner: &Seeded,
     target: &Seeded,
     after: Option<LedgerSeq>,
+    kept: bool,
 ) -> Result<(Result<(), StoreError>, Vec<LedgerRecord>), String> {
     let [id, _] = target.passkeys.clone();
     let [record] = appended(store, after, [LedgerChange::credential_removal(id.clone())]).await?;
-    let result = remove_recorded(store, owner, id, &record).await?;
+    let result = remove_recorded(store, owner, id, &record, kept).await?;
     Ok((result, vec![record]))
 }
 
@@ -203,13 +216,16 @@ async fn remove_recorded<S: Backed>(
     owner: &Seeded,
     id: CredentialId,
     record: &LedgerRecord,
+    kept: bool,
 ) -> Result<Result<(), StoreError>, String> {
     let principal = owner.flow.principal().ok_or("principal")?;
+    let keep = keep_of(owner, kept)?;
     let mut result = Err(StoreError::Retryable);
     for _ in 0..RETRIES {
-        let change = CredentialRevocation::new(principal.clone(), id.clone(), None, REMOVE_AT)
-            .with_ledger_entry(record.clone())
-            .ok_or("the record was not accepted")?;
+        let change =
+            CredentialRevocation::new(principal.clone(), id.clone(), keep.clone(), REMOVE_AT)
+                .with_ledger_entry(record.clone())
+                .ok_or("the record was not accepted")?;
         result = store
             .revoke_credential_with_notice(Recorded::new(change, ChangeKind::Revocation))
             .await;
@@ -376,10 +392,11 @@ async fn removed<S: Backed>(
     store: &S,
     case: u8,
     sub: u8,
+    kept: bool,
 ) -> Result<(Option<LedgerSeq>, Vec<LedgerRecord>), String> {
     let base = applied(store).await?;
     let fx = seeded(store, case, sub, base).await?;
-    let (result, records) = remove(store, &fx, &fx, base).await?;
+    let (result, records) = remove(store, &fx, &fx, base, kept).await?;
     result.map_err(|_| "removal failed".to_owned())?;
     Ok((base, records))
 }
@@ -425,56 +442,84 @@ async fn expect_reached<S: Backed>(
 /// AUDB-70: 削除の成功は確かめた番号を変えない。出発点は、表を流す前の値と、確かめた直後の値。
 fn removal_keeps_confirmed<S: Backed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        at_tail(store).await?;
-        let before = confirmed(store).await?;
-        removed(store, CASE_REMOVAL_CONFIRMED, 0).await?;
-        expect_confirmed(store, before, "first start").await?;
-        let previous = confirm_tail(store).await?;
-        removed(store, CASE_REMOVAL_CONFIRMED, 1).await?;
-        expect_confirmed(store, Some(previous), "after a confirm").await
+        for kept in KEEPING {
+            at_tail(store).await?;
+            let before = confirmed(store).await?;
+            removed(store, CASE_REMOVAL_CONFIRMED, 0, kept).await?;
+            expect_confirmed(store, before, "first start").await?;
+            let previous = confirm_tail(store).await?;
+            removed(store, CASE_REMOVAL_CONFIRMED, 1, kept).await?;
+            expect_confirmed(store, Some(previous), "after a confirm").await?;
+        }
+        Ok(())
     })
 }
 
 /// AUDB-68: 削除の成功で、適用済みの番号が記録の番号まで進み、対象は失効している。
 fn removal_advances_applied<S: Backed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        at_tail(store).await?;
-        let base = applied(store).await?;
-        let fx = seeded(store, CASE_REMOVAL_APPLIED, 0, base).await?;
-        let (result, records) = remove(store, &fx, &fx, base).await?;
-        result.map_err(|_| "removal failed".to_owned())?;
-        expect_reached(store, base, &records).await?;
-        expect_revoked(store, &fx, 0).await
+        for kept in KEEPING {
+            at_tail(store).await?;
+            let base = applied(store).await?;
+            let fx = seeded(store, CASE_REMOVAL_APPLIED, 0, base).await?;
+            let (result, records) = remove(store, &fx, &fx, base, kept).await?;
+            result.map_err(|_| "removal failed".to_owned())?;
+            expect_reached(store, base, &records).await?;
+            expect_revoked(store, &fx, 0).await?;
+        }
+        Ok(())
     })
 }
 
 /// AUDB-68: 手前に未適用の記録がある削除は成功し、適用済みの番号はそれを越えない。
 fn removal_stops_before_unapplied<S: Backed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        at_tail(store).await?;
-        let base = applied(store).await?;
-        let fx = seeded(store, CASE_REMOVAL_AHEAD, 0, base).await?;
-        let skipped = left_unapplied(store, CASE_REMOVAL_AHEAD, base).await?;
-        let (result, _) = remove(store, &fx, &fx, skipped).await?;
-        result.map_err(|_| "removal failed".to_owned())?;
-        expect_stopped(store, base).await
+        for kept in KEEPING {
+            at_tail(store).await?;
+            let base = applied(store).await?;
+            let fx = seeded(store, CASE_REMOVAL_AHEAD, 0, base).await?;
+            let skipped = left_unapplied(store, CASE_REMOVAL_AHEAD, base).await?;
+            let (result, _) = remove(store, &fx, &fx, skipped, kept).await?;
+            result.map_err(|_| "removal failed".to_owned())?;
+            expect_stopped(store, base).await?;
+        }
+        Ok(())
     })
 }
 
-/// AUDB-68: 他人の passkey の削除は拒否され、どちらの番号も変わらない。
+/// AUDB-68: 他人の passkey と、保存先に無い passkey の削除は拒否され、どちらの番号も変わらない。
 fn refused_removal<S: Backed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        lag_confirmed(store).await?;
-        let base = applied(store).await?;
-        let owner = seeded(store, CASE_REMOVAL_REFUSED, 0, base).await?;
-        let other = seeded(store, CASE_REMOVAL_REFUSED, 1, base).await?;
-        let before = numbers(store).await?;
-        let (result, _) = remove(store, &owner, &other, base).await?;
-        if !matches!(result, Err(StoreError::Rejected(_))) {
-            return Err("removing another principal's passkey was not rejected".to_owned());
+        for kept in KEEPING {
+            for missing in [false, true] {
+                lag_confirmed(store).await?;
+                let base = applied(store).await?;
+                let owner = seeded(store, CASE_REMOVAL_REFUSED, 0, base).await?;
+                let mut target = seeded(store, CASE_REMOVAL_REFUSED, 1, base).await?;
+                if missing {
+                    // どの本人にも置かない ID（`seeded` が置くのは末尾が 0 と 1 の 2 件）。
+                    let number = base.map_or(0, LedgerSeq::get);
+                    let text = format!("audb68-backed-missing-{number}");
+                    target.passkeys[0] =
+                        CredentialId::new(text.into_bytes()).ok_or("credential id")?;
+                }
+                let before = numbers(store).await?;
+                let (result, _) = remove(store, &owner, &target, base, kept).await?;
+                if !matches!(result, Err(StoreError::Rejected(_))) {
+                    let what = if missing {
+                        "a missing"
+                    } else {
+                        "another principal's"
+                    };
+                    return Err(format!("removing {what} passkey was not rejected"));
+                }
+                expect_untouched(store, before).await?;
+                if !missing {
+                    expect_live(store, &target, 0).await?;
+                }
+            }
         }
-        expect_untouched(store, before).await?;
-        expect_live(store, &other, 0).await
+        Ok(())
     })
 }
 
@@ -569,7 +614,8 @@ async fn expect_refused_as_gap<S: Backed>(
 /// 再適用も拒まれ、手前の記録の passkey も残ることを見る。
 fn removal_at_settled_gap<S: Backed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        for unapplied_before in [false, true] {
+        for (unapplied_before, kept) in [(false, false), (false, true), (true, false), (true, true)]
+        {
             lag_confirmed(store).await?;
             let base = applied(store).await?;
             let sub = u8::from(unapplied_before);
@@ -593,7 +639,7 @@ fn removal_at_settled_gap<S: Backed>(store: &S) -> CaseFuture<'_> {
             let [_] = appended(store, Some(record.seq()), mark).await?;
             settle_hidden(store, record.seq(), base).await?;
             let before = numbers(store).await?;
-            let result = remove_recorded(store, &fx, id, &record).await?;
+            let result = remove_recorded(store, &fx, id, &record, kept).await?;
             expect_refused_as_gap(store, result, before).await?;
             if let Some(front) = &front {
                 let result = reapplied(store, base, vec![front.clone(), record]).await?;
@@ -719,7 +765,7 @@ async fn expect_not_a_gap<S: Backed>(
 /// 出す順は 2 通り。実際の DB では重なりが確率的で、合格は重なりの証明にならない。
 fn removal_races_settle<S: Backed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        for settle_first in [true, false] {
+        for (settle_first, kept) in [(true, false), (true, true), (false, false), (false, true)] {
             lag_confirmed(store).await?;
             let (base, confirmed_before) = numbers(store).await?;
             let sub = u8::from(settle_first);
@@ -731,7 +777,8 @@ fn removal_races_settle<S: Backed>(store: &S) -> CaseFuture<'_> {
             let [mark] = appended(store, Some(record.seq()), mark).await?;
             let gaps = gaps_hiding(store, base, &[record.seq()]).await?;
             let principal = fx.flow.principal().ok_or("principal")?;
-            let change = CredentialRevocation::new(principal, id, None, REMOVE_AT)
+            let keep = keep_of(&fx, kept)?;
+            let change = CredentialRevocation::new(principal, id, keep, REMOVE_AT)
                 .with_ledger_entry(record.clone())
                 .ok_or("the record was not accepted")?;
             let attempt = |settling| -> Attempt<'_, ()> {
