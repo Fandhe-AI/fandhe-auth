@@ -5,7 +5,11 @@
 //!
 //! - 番号を比べる前に、台帳の ID を DB に登録した ID と照らす（`D-2026-12-30-4`・`D-2026-12-30-6`）。違えば
 //!   固定する。未登録と読めない場合は固定せず、登録・回復の後の比較で、番号の条件を満たせば一致に戻る。
-//!   前に見た番号は持ち続けるので、復元の検知は省かない。
+//! - 未登録か DB の ID を読めない間も台帳を読み、前に見た番号と差の起点を残すので、復元の検知は省かない。
+//!   登録した ID と照らす前に見た台帳の番号は、台帳の ID ごとに分けて持ち（[`MAX_PARKED`] 件を超えると古い方を
+//!   捨てる）、その間の巻き戻りは固定せずに覚える。照らせた比較で、同じ ID の分だけを引き継ぎ、覚えた
+//!   巻き戻りがあれば固定する。ほかの ID の分は捨てる。
+//! - 照らした後で、台帳の ID が変わるか、登録した ID が別の値に読めたら固定する（後者は Claude の案）。
 //! - 戻り値の [`LedgerVerdict::Matched`] のときだけ発行してよい。発行の経路はまだこの結果を読まない
 //!   （TASK-549・TASK-565）。
 //! - 見つけた差の固定はプロセスの中だけ。解く口は無い。DB の外へ残すのは TASK-564・TASK-565。
@@ -34,6 +38,8 @@ const MAX_ATTEMPTS: u32 = 3;
 /// 起点を別々に持つ差の上限。超えるときは最も古い 2 件をまとめ、古い方の起点を残す（止まる側）。
 /// 追記から 1 分たたずに固定し得るのは、上限の件数が 1 分以内にたまった場合だけ。
 const MAX_UNSETTLED: usize = 64;
+/// 照らす前に見た台帳の番号を、今の台帳のほかに持つ ID の数の上限。超えると古い方を捨てる。
+const MAX_PARKED: usize = 4;
 
 /// 比較の結果。
 #[must_use]
@@ -110,6 +116,15 @@ struct Unsettled {
     since_ms: i64,
 }
 
+/// 照らす前に見た台帳が入れ替わったときに、控えておく 1 つの ID の分。
+#[derive(Debug)]
+struct Parked {
+    id: LedgerId,
+    seen_ledger: Option<LedgerSeq>,
+    unsettled: VecDeque<Unsettled>,
+    unchecked_behind: Option<Option<LedgerSeq>>,
+}
+
 /// 比較の状態。1 つの台帳と DB の組に 1 つ持ち、`&mut` で直列に呼ぶ。
 #[derive(Debug)]
 pub(crate) struct LedgerComparator {
@@ -119,6 +134,13 @@ pub(crate) struct LedgerComparator {
     seen_ledger: Option<LedgerSeq>,
     seen_applied: Option<LedgerSeq>,
     seen_confirmed: Option<LedgerSeq>,
+    /// `seen_ledger` と `unsettled` が属する台帳の ID。`true` は登録した ID として読めた値、
+    /// `false` は照らせない間に台帳から見ただけの値。
+    seen_id: Option<(LedgerId, bool)>,
+    /// 照らす前の台帳で見た巻き戻りの番号。同じ ID が登録として読めたら固定する。
+    unchecked_behind: Option<Option<LedgerSeq>>,
+    /// 照らす前に見た、ほかの ID の分。照らした後は空。
+    parked: Vec<Parked>,
 }
 
 impl LedgerComparator {
@@ -130,6 +152,9 @@ impl LedgerComparator {
             seen_ledger: None,
             seen_applied: None,
             seen_confirmed: None,
+            seen_id: None,
+            unchecked_behind: None,
+            parked: Vec::new(),
         }
     }
 
@@ -181,11 +206,20 @@ impl LedgerComparator {
             }
             self.seen_confirmed = confirmed;
         }
-        // 台帳の番号を見る前に、登録した ID を読む。空の台帳でも ID の理由を先に返す。
+        // 台帳の番号を判定に使う前に、登録した ID を読む。空の台帳でも ID の理由を先に返す。
         let id = match application.registered_ledger_id().await {
-            Ok(Some(id)) => id,
-            Ok(None) => return Err(self.stop(LedgerStopReason::UnregisteredLedger)),
-            Err(_) => return Err(self.stop(LedgerStopReason::Unreadable)),
+            Ok(Some(id)) => {
+                self.accept_registered(id)?;
+                id
+            }
+            Ok(None) => {
+                let reason = LedgerStopReason::UnregisteredLedger;
+                return Err(self.watch_unchecked(ledger, clock, reason).await);
+            }
+            Err(_) => {
+                let reason = LedgerStopReason::Unreadable;
+                return Err(self.watch_unchecked(ledger, clock, reason).await);
+            }
         };
         let first = self.read_ledger(ledger, id).await?;
         let first_at = clock.now();
@@ -232,6 +266,7 @@ impl LedgerComparator {
                     return Err(self.stop(LedgerStopReason::OtherLedger));
                 }
                 Ok(LedgerSeqMatch::UnregisteredLedger) => {
+                    self.note_gap(last, last_at);
                     return Err(self.stop(LedgerStopReason::UnregisteredLedger));
                 }
                 Ok(LedgerSeqMatch::Matched) => {
@@ -291,6 +326,96 @@ impl LedgerComparator {
             }
         }
         Err(self.stop(LedgerStopReason::Unsteady))
+    }
+
+    /// 登録した ID を受け取る。照らす前に見た分は、同じ ID の分だけを引き継ぐ。
+    ///
+    /// - エラー: 前に照らした ID と違えば `OtherLedger`。引き継いだ分に巻き戻りがあれば `LedgerBehind`。
+    fn accept_registered(&mut self, id: LedgerId) -> Result<(), LedgerStop> {
+        match self.seen_id {
+            // 登録した ID は書き換わらないので、変わったら DB か台帳の組が替わっている。
+            Some((seen, true)) if seen != id => {
+                return Err(self.stop(LedgerStopReason::OtherLedger));
+            }
+            Some((seen, false)) if seen != id => self.switch_unchecked(id),
+            _ => {}
+        }
+        self.seen_id = Some((id, true));
+        self.parked.clear();
+        match self.unchecked_behind.take() {
+            Some(last) => Err(LedgerStop {
+                ledger: last,
+                ..self.stop(LedgerStopReason::LedgerBehind)
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// 照らす前の台帳が `id` に替わった。今の分を控え、`id` の控えがあれば戻す。
+    fn switch_unchecked(&mut self, id: LedgerId) {
+        let next = self.parked.iter().position(|p| p.id == id);
+        let next = next.map(|i| self.parked.remove(i));
+        if let Some((previous, _)) = self.seen_id {
+            if self.parked.len() >= MAX_PARKED {
+                self.parked.remove(0);
+            }
+            self.parked.push(Parked {
+                id: previous,
+                seen_ledger: self.seen_ledger.take(),
+                unsettled: std::mem::take(&mut self.unsettled),
+                unchecked_behind: self.unchecked_behind.take(),
+            });
+        }
+        if let Some(next) = next {
+            self.seen_ledger = next.seen_ledger;
+            self.unsettled = next.unsettled;
+            self.unchecked_behind = next.unchecked_behind;
+        }
+    }
+
+    /// 登録した ID と照らせない間も、台帳の番号と差の起点を残す。戻り値は停止で、発行を許さない。
+    async fn watch_unchecked<L: TombstoneLedger, C: Clock + ?Sized>(
+        &mut self,
+        ledger: &L,
+        clock: &C,
+        reason: LedgerStopReason,
+    ) -> LedgerStop {
+        let Ok(head) = ledger.ledger_head().await else {
+            return self.stop(reason);
+        };
+        let seen_at = clock.now();
+        let checked = match self.seen_id {
+            Some((id, checked)) if id == head.ledger() => checked,
+            Some((_, true)) => return self.stop(LedgerStopReason::OtherLedger),
+            _ => {
+                self.switch_unchecked(head.ledger());
+                self.seen_id = Some((head.ledger(), false));
+                false
+            }
+        };
+        let last = head.last();
+        // 追記は適用と確定より先なので、前に見たどの番号より小さくても巻き戻り。
+        if last
+            < self
+                .seen_ledger
+                .max(self.seen_applied)
+                .max(self.seen_confirmed)
+        {
+            if checked {
+                return LedgerStop {
+                    ledger: last,
+                    ..self.stop(LedgerStopReason::LedgerBehind)
+                };
+            }
+            // 照らしていない台帳では固定せず、覚えておく。
+            self.unchecked_behind.get_or_insert(last);
+            return self.stop(reason);
+        }
+        self.seen_ledger = last;
+        if let Some(last) = last {
+            self.note_gap(last, seen_at);
+        }
+        self.stop(reason)
     }
 
     /// 台帳の最後の番号を読む。台帳の ID が `id` と違うか、前に見た番号より小さい（空を含む）と停止。

@@ -681,6 +681,55 @@ async fn orst13_raw_records_change_no_state() {
     }
 }
 
+/// ID で拒む番号の比較は、追い付ける番号があっても適用済みの番号を進めない（`AUDB-70`）。契約の操作では
+/// 追い付いていない状態を作れないので、参照実装だけで適用済みの番号を SQL で戻して見る。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_a_refused_ledger_id_does_not_catch_up() {
+    let env = env().await;
+    let (_, ledger_db) = database(&env, "CREATE DATABASE ledger_side", "ledger_side").await;
+    sql_ok("ledger", install_tombstone_ledger_schema(&ledger_db).await);
+    prepare(&env.admin).await;
+    let ledger = PgTombstoneLedger::new(ledger_db.clone());
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    register_from(&ledger, &store).await;
+    let change = LedgerChange::principal_suspension(principal());
+    append_by(&ledger, change, LedgerActor::Principal(principal())).await;
+    replay(&ledger, &store, 100).await;
+    let ours = ledger
+        .ledger_head()
+        .await
+        .expect("head")
+        .tip()
+        .expect("tip");
+    let other = LedgerHead::new(LedgerId::new([0xee; 16]), Some(ours.last()))
+        .tip()
+        .expect("tip");
+    exec(
+        &env.admin,
+        "UPDATE public.ledger_application_state SET applied_seq = 0",
+    )
+    .await;
+
+    let advance = |tip| store.advance_confirmed_ledger_seq(tip);
+    let refused = advance(other).await.expect("advance");
+    assert_eq!(refused, LedgerSeqMatch::DifferentLedger);
+    assert_eq!(applied(&store).await, 0);
+    exec(
+        &env.admin,
+        "UPDATE public.ledger_application_state SET ledger_id = NULL",
+    )
+    .await;
+    let refused = advance(ours).await.expect("advance");
+    assert_eq!(refused, LedgerSeqMatch::UnregisteredLedger);
+    assert_eq!(applied(&store).await, 0);
+    // 対照: 登録して同じ値で呼ぶと、追い付いて確かめる。
+    register_from(&ledger, &store).await;
+    let matched = advance(ours).await.expect("advance");
+    assert_eq!(matched, LedgerSeqMatch::Matched);
+    assert_eq!(applied(&store).await, 1);
+}
+
 /// 飛ばした記録で番号が止まると、ページ送りでは後ろの削除・失効に届かない。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]

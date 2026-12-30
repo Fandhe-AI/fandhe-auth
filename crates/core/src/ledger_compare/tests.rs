@@ -52,6 +52,8 @@ struct State {
     applied: Option<i64>,
     confirmed: Option<i64>,
     fail: Option<(Op, StoreError)>,
+    /// DB の読み書き（台帳の読み以外）が全部失敗する。
+    db_down: bool,
     /// `fail` の操作のうち、成功させる先頭の回数。
     pass: u32,
     /// この操作の呼び出しで、時計を `now_ms` へ進めて台帳を `ledger` にする。1 回だけ。
@@ -115,6 +117,10 @@ impl World {
         (s.pass, s.fail) = (pass, fail);
     }
 
+    fn db_down(&self, down: bool) {
+        self.state.lock().unwrap().db_down = down;
+    }
+
     fn busy(&self, times: u32) {
         self.state.lock().unwrap().busy = times;
     }
@@ -144,6 +150,9 @@ impl World {
                 s.ledger = ledger;
                 self.at(now_ms);
             }
+        }
+        if s.db_down && op != Op::Last {
+            return Err(StoreError::Unknown);
         }
         match s.fail {
             Some((failing, e)) if failing == op && s.pass == 0 => Err(e),
@@ -596,7 +605,8 @@ fn audb70_failures_stop_and_the_next_read_continues() {
 }
 
 /// DB と台帳の失敗を起こす位置（操作と、その前に成功させる回数）。
-const DB_FAILURES: [(Op, u32); 4] = [
+const DB_FAILURES: [(Op, u32); 5] = [
+    (Op::Registered, 0),
     (Op::Advance, 0),
     (Op::Applied, 0),
     (Op::Applied, 1),
@@ -1273,4 +1283,203 @@ fn audb70_numbers_of_another_ledger_are_not_remembered() {
         confirmed: Some(seq(5)),
     };
     assert_eq!(v, LedgerVerdict::Stopped(stop));
+}
+
+/// DB の ID と照らせない形。
+#[derive(Debug, Clone, Copy)]
+enum Unchecked {
+    /// DB の読み書きが全部失敗する。
+    DbDown,
+    /// DB に台帳の ID が無い。
+    Unregistered,
+}
+
+impl Unchecked {
+    const ALL: [Self; 2] = [Self::DbDown, Self::Unregistered];
+
+    fn start(self, w: &World) {
+        match self {
+            Self::DbDown => w.db_down(true),
+            Self::Unregistered => w.state.lock().unwrap().registered = None,
+        }
+    }
+
+    fn end(self, w: &World) {
+        match self {
+            Self::DbDown => w.db_down(false),
+            Self::Unregistered => w.state.lock().unwrap().registered = Some(OURS),
+        }
+    }
+
+    fn reason(self) -> LedgerStopReason {
+        match self {
+            Self::DbDown => Unreadable,
+            Self::Unregistered => UnregisteredLedger,
+        }
+    }
+
+    /// 台帳 10・DB 10 で一致した後、照らせなくなった比較。
+    fn after_a_match(self) -> (World, LedgerComparator) {
+        let w = World::new(Some(10), Some(10));
+        let mut c = LedgerComparator::new();
+        assert!(c.run(&w).permits_issuance());
+        self.start(&w);
+        (w, c)
+    }
+}
+
+fn swap(w: &World, seed: u8, ledger: i64) {
+    let mut s = w.state.lock().unwrap();
+    (s.ledger_id, s.ledger) = (seed, Some(ledger));
+}
+
+/// 照らせない間に見た番号と、その後の台帳の巻き戻りを忘れない（`D-2026-12-30-6` の (3)(g)(h)）。
+#[test]
+fn audb70_a_rollback_while_unchecked_is_not_missed() {
+    for mode in Unchecked::ALL {
+        // 回復の後で見える巻き戻り。
+        let (w, mut c) = mode.after_a_match();
+        w.set(Some(11), Some(10));
+        assert_eq!(reason(c.run(&w)), Some(mode.reason()), "{mode:?}");
+        w.set(Some(10), Some(10));
+        mode.end(&w);
+        assert_eq!(reason(c.run(&w)), Some(LedgerBehind), "{mode:?}");
+
+        // 照らせない間に見える巻き戻りは、その場で固定する。
+        let (w, mut c) = mode.after_a_match();
+        w.set(Some(11), Some(10));
+        assert_eq!(reason(c.run(&w)), Some(mode.reason()), "{mode:?}");
+        w.set(Some(10), Some(10));
+        assert_eq!(reason(c.run(&w)), Some(LedgerBehind), "{mode:?}");
+        mode.end(&w);
+        assert_eq!(reason(c.run(&w)), Some(LedgerBehind), "{mode:?}");
+    }
+}
+
+/// 照らせない間に現れた差は、見た時刻から猶予を測る。起動時から照らせない形も同じ。
+#[test]
+fn audb70_a_gap_seen_while_unchecked_keeps_its_start() {
+    for mode in Unchecked::ALL {
+        for at_start in [false, true] {
+            for (elapsed, expected) in [(GRACE_MS, InFlight), (GRACE_MS + 1, LedgerAhead)] {
+                let (w, mut c) = if at_start {
+                    let w = World::new(Some(10), Some(10));
+                    mode.start(&w);
+                    (w, LedgerComparator::new())
+                } else {
+                    mode.after_a_match()
+                };
+                w.set(Some(11), Some(10));
+                w.at(1_000);
+                assert_eq!(reason(c.run(&w)), Some(mode.reason()), "{mode:?}");
+                mode.end(&w);
+                w.at(1_000 + elapsed);
+                assert_eq!(reason(c.run(&w)), Some(expected), "{mode:?} {at_start}");
+            }
+        }
+    }
+    // 確かめる操作が未登録と返した比較でも、起点を残す。
+    let w = World::new(Some(11), Some(10));
+    w.state.lock().unwrap().in_advance_id = Some(None);
+    let mut c = LedgerComparator::new();
+    assert_eq!(reason(c.run(&w)), Some(UnregisteredLedger));
+    w.state.lock().unwrap().registered = Some(OURS);
+    w.at(GRACE_MS + 1);
+    assert_eq!(reason(c.run(&w)), Some(LedgerAhead));
+}
+
+/// 照らす前に見た別の台帳は固定せず、その番号と起点を残さない（`D-2026-12-30-6` の (3)(h)）。
+#[test]
+fn audb70_an_unchecked_other_ledger_is_dropped_at_the_check() {
+    for mode in Unchecked::ALL {
+        let w = World::new(Some(100), Some(5));
+        w.state.lock().unwrap().ledger_id = OTHER;
+        mode.start(&w);
+        let mut c = LedgerComparator::new();
+        assert_eq!(reason(c.run(&w)), Some(mode.reason()), "{mode:?}");
+        // 番号が小さくなっても、照らしていない台帳では固定しない。
+        w.set(Some(90), Some(5));
+        assert_eq!(reason(c.run(&w)), Some(mode.reason()), "{mode:?}");
+        swap(&w, OURS, 5);
+        mode.end(&w);
+        w.at(GRACE_MS + 1);
+        assert_eq!(c.run(&w), LedgerVerdict::Matched(seq(5)), "{mode:?}");
+    }
+}
+
+/// 照らす前に見た別の台帳の番号が小さくても固定せず、同じ台帳が確かめた番号より小さかったことは忘れない。
+#[test]
+fn audb70_a_low_number_before_the_check_is_judged_by_its_ledger() {
+    for mode in Unchecked::ALL {
+        for (seed, expected) in [(OTHER, None), (OURS, Some(LedgerBehind))] {
+            let w = World::new(Some(3), Some(5));
+            w.state.lock().unwrap().ledger_id = seed;
+            mode.start(&w);
+            let mut c = LedgerComparator::new();
+            assert_eq!(reason(c.run(&w)), Some(mode.reason()), "{mode:?}");
+            // DB を読めない形では、確かめた番号を読めていないので、巻き戻りと分からない。
+            swap(&w, OURS, 6);
+            w.set(Some(6), Some(6));
+            mode.end(&w);
+            let expected = match mode {
+                Unchecked::DbDown => None,
+                Unchecked::Unregistered => expected,
+            };
+            assert_eq!(reason(c.run(&w)), expected, "{mode:?} {seed}");
+        }
+    }
+}
+
+/// 照らす前に台帳が入れ替わって戻っても、同じ台帳で見た番号と巻き戻りを忘れない。
+#[test]
+fn audb70_swapping_ledgers_before_the_check_does_not_forget_a_rollback() {
+    for mode in Unchecked::ALL {
+        for other_last in [3, 100] {
+            let w = World::new(Some(11), Some(10));
+            mode.start(&w);
+            let mut c = LedgerComparator::new();
+            assert_eq!(reason(c.run(&w)), Some(mode.reason()));
+            swap(&w, OTHER, other_last);
+            assert_eq!(reason(c.run(&w)), Some(mode.reason()));
+            swap(&w, OURS, 10);
+            assert_eq!(reason(c.run(&w)), Some(mode.reason()));
+            mode.end(&w);
+            assert_eq!(
+                reason(c.run(&w)),
+                Some(LedgerBehind),
+                "{mode:?} {other_last}"
+            );
+        }
+        // 照らす前に戻って、また進んだ台帳。
+        let w = World::new(Some(11), Some(10));
+        mode.start(&w);
+        let mut c = LedgerComparator::new();
+        for last in [11, 10, 12] {
+            w.set(Some(last), Some(10));
+            assert_eq!(reason(c.run(&w)), Some(mode.reason()));
+        }
+        w.set(Some(12), Some(12));
+        mode.end(&w);
+        assert_eq!(reason(c.run(&w)), Some(LedgerBehind), "{mode:?}");
+    }
+}
+
+/// 照らした後で台帳の ID か登録した ID が変われば固定する。登録した ID の変化を固定するのは
+/// Claude の案（決定には無い形）。
+#[test]
+fn audb70_an_id_change_after_the_check_latches() {
+    for mode in Unchecked::ALL {
+        let (w, mut c) = mode.after_a_match();
+        swap(&w, OTHER, 10);
+        assert_eq!(reason(c.run(&w)), Some(OtherLedger), "{mode:?}");
+        swap(&w, OURS, 10);
+        mode.end(&w);
+        assert_eq!(reason(c.run(&w)), Some(OtherLedger), "{mode:?}");
+    }
+    let w = World::new(Some(10), Some(10));
+    let mut c = LedgerComparator::new();
+    assert!(c.run(&w).permits_issuance());
+    w.state.lock().unwrap().registered = Some(OTHER);
+    swap(&w, OTHER, 10);
+    assert_eq!(reason(c.run(&w)), Some(OtherLedger));
 }
