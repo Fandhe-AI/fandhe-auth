@@ -196,9 +196,12 @@
   `output_secrecy_tests` の不一致の分。
 
 代わりに `connection_registry_surface_scan.rs` が、`require_exact_id` の呼び出しが `plugins.descriptor`・
-`generate_state`・各 port より前にあることを文字列の位置で固定する。不一致の経路で乱数と SHA-256 を使わないこと、
+`generate_state`・各 port より前にあることを固定する（接続の引き・確かめ・Plugin の確かめが、空行とコメントの
+ほかは何も挟まずに並ぶことを文字列で見る）。不一致の経路で乱数と SHA-256 を使わないこと、
 Plugin の確かめより先に拒否することは、この位置の走査で守る（動きの試験ではない）。同じ走査は
-`PinnedConnection` を作る関数・`Self { .. }`・`From`・`Default`・derive の追加も落とす。
+`PinnedConnection` を作る関数・`Self { .. }`・`From`・`Default`・derive の追加も落とす。あわせて、登録簿の欄
+`connections` に触れる行、登録簿を `mut` で受ける関数、`ValidConnection {` を作る式、`register_for_test` の
+`#[cfg(test)]` を、今ある形に固定する。
 
 `scripts/check-plugin-args.sh` は `ConnectionLookup` の語と `ConnectionRegistry` の禁止を残し（後者は今回足した）、
 `ValidConnection` は要素に持つ集まりだけを禁じる（`PLG-20`。Claude の案）。当該の接続 1 件は `PLG-20` が渡すことを
@@ -211,4 +214,6 @@ Plugin の確かめより先に拒否することは、この位置の走査で�
 - 開始と完了の入口は未公開（#8216・#8217）。
 
 限界: 走査は文字列で、`use` の別名・マクロが作る項目・型の別名を返す関数は見えない（`ACPT-7`。人のレビューの
-代わりにならない）。
+代わりにならない）。並びの走査は、`match` の腕やクロージャの引数で `found` を覆う形と、`begin_external_login` の
+外で関数全体を差し替える形を見ない。登録簿の走査は、`mut` と型の
+名前の間に path や lifetime を挟む受け取り（`&mut super::ConnectionRegistry`）を拾わない。

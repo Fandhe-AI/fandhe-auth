@@ -3,7 +3,8 @@
 //! 検査を通さない作り方（関数・`Self { .. }`・`From`・`Default`・derive）を足すと落ちる。足すときは、検査を通ることを
 //! 確かめてから、下の一覧を直す。あわせて、検査なしで「登録済み」を表していた型と口（`RegisteredConnection`・
 //! `ConnectionLookup`）が公開にも crate の中にも無いことと、固定した接続（`PinnedConnection`）を作る所と返す口を固定し、
-//! 接続 ID の重ねた確かめが開始の中で Plugin の確かめ・乱数より前にあることを固定する。限界: `use` の別名、マクロが作る項目、型の別名を返す関数は見えない。
+//! 接続 ID の重ねた確かめが開始の中で Plugin の確かめ・乱数より前にあることを固定する。登録簿の欄に触れる行、
+//! 登録簿を変えうる関数、`ValidConnection {` を作る式も、今ある箇所に固定する。限界: `use` の別名、マクロが作る項目、型の別名を返す関数は見えない。
 //! 〔仮想〕の静的な走査で、人のレビュー（`TASK-83`）の代わりにならない。
 
 use std::fs;
@@ -227,27 +228,63 @@ fn plg42_no_unchecked_way_to_say_registered_remains() {
 
 const CHECK: &str = "require_exact_id(found, request.connection_id())?;";
 
-/// `source` の `begin_external_login` で、接続 ID の確かめが Plugin の確かめ・乱数・各 port より前にあるか。
+/// 接続を引き、ID を確かめ、Plugin を確かめる並び（空行とコメントのほかは、何も挟まない）。
+const WINDOW: [&str; 7] = [
+    "let Some(found) = connections.connection(request.connection_id()) else {",
+    "return Err(BeginError {",
+    "reason: BeginRejectReason::ConnectionUnknown,",
+    "});",
+    "};",
+    CHECK,
+    "let Some(descriptor) = plugins.descriptor(found.plugin_id()) else {",
+];
+
+/// `source` の `begin_external_login` で、[`WINDOW`] が各 port・乱数より前にそのまま並び、`found` の束縛が
+/// 1 つだけか。ブロックコメントがあれば、並びが生きたコードか分からないので落とす。
 fn id_is_checked_first(source: &str) -> bool {
-    let lines: Vec<&str> = source
+    // 同じ名前の宣言が 2 つあると、ブロックコメントの中の写しを読みうる。
+    let declarations = source
         .lines()
-        .map(str::trim_start)
-        .filter(|l| !l.starts_with("//"))
-        .skip_while(|l| !l.contains("fn begin_external_login("))
+        .filter(|l| !l.trim_start().starts_with("//") && l.contains("fn begin_external_login("));
+    if declarations.count() != 1 {
+        return false;
+    }
+    let mut body = source
+        .lines()
+        .skip_while(|l| !l.contains("fn begin_external_login("));
+    let lines: Vec<&str> = body
+        .by_ref()
+        .take_while(|l| *l != "}")
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("//"))
         .collect();
-    let at = |needle: &str| lines.iter().position(|l| l.contains(needle));
-    let (Some(check), Some(plugin), Some(random)) = (
-        at(CHECK),
-        at("plugins.descriptor(found.plugin_id())"),
-        at("generate_state(ports.rng)"),
-    ) else {
+    let Some(start) = lines.windows(WINDOW.len()).position(|w| w == WINDOW) else {
         return false;
     };
-    let port = at("ports.").unwrap_or(random);
-    check < plugin && check < random && check < port
+    let end = start + WINDOW.len();
+    let first = |needle: &str| lines.iter().position(|l| l.contains(needle));
+    // `let` の左辺（`=` より前）に `found` がある行。
+    let bindings = lines.iter().filter(|l| {
+        l.split_once("let ").is_some_and(|(_, rest)| {
+            let pattern = rest.split('=').next().unwrap_or(rest);
+            pattern
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|w| w == "found")
+        })
+    });
+    bindings.count() == 1
+        && lines
+            .iter()
+            .filter(|l| l.contains("require_exact_id"))
+            .count()
+            == 1
+        && !lines.iter().any(|l| l.contains("/*") || l.contains("*/"))
+        && first("ports.").is_some_and(|at| at >= end)
+        && first("generate_state(ports.rng)").is_some_and(|at| at >= end)
+        && first("plugins.") == Some(end - 1)
 }
 
-// 接続 ID が違う要求では、Plugin の確かめ・乱数・SHA-256 に進まない（位置で固定する）。
+// 接続 ID が違う要求では、Plugin の確かめ・乱数・SHA-256 に進まない（並びと位置で固定する）。
 #[test]
 fn plg42_the_id_is_checked_before_the_plugin_and_the_random_source() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/external_login.rs");
@@ -256,24 +293,184 @@ fn plg42_the_id_is_checked_before_the_plugin_and_the_random_source() {
     ));
 }
 
-// 陽性対照: 確かめを後ろへ動かした形・外した形を拾う。
+// 陽性対照: 確かめを後ろへ動かす・外す・効かない形にする・`found` を覆う形を拾う。
 #[test]
-fn plg42_the_scan_detects_a_late_id_check() {
-    let body = |steps: [&str; 4]| format!("fn begin_external_login(\n{}\n", steps.join("\n"));
-    let plugin = "let d = plugins.descriptor(found.plugin_id());";
+fn plg42_the_scan_detects_a_late_or_dead_id_check() {
     let digest = "let x = ports.binding.protect(value);";
     let random = "let s = generate_state(ports.rng);";
-    assert!(id_is_checked_first(&body([CHECK, plugin, digest, random])));
-    for late in [
-        [plugin, CHECK, digest, random],
-        [plugin, digest, CHECK, random],
-        [plugin, digest, random, CHECK],
-        [digest, CHECK, plugin, random],
-        [random, CHECK, plugin, digest],
-        [plugin, digest, random, ""],
+    let fine: Vec<&str> = [&WINDOW[..], &[digest, random]].concat();
+    let body = |lines: &[&str]| format!("fn begin_external_login(\n{}\n}}\n", lines.join("\n"));
+    assert!(id_is_checked_first(&body(&fine)));
+    let check = 5;
+    let broken = |at: usize, remove: usize, added: &[&str]| {
+        let mut lines = fine.clone();
+        lines.splice(at..at + remove, added.iter().copied());
+        body(&lines)
+    };
+    for source in [
+        broken(check, 1, &[]),
+        broken(check, 2, &[WINDOW[6], CHECK]),
+        broken(check, 1, &["if false {", CHECK, "}"]),
+        broken(check, 1, &["#[cfg(any())]", CHECK]),
+        broken(check, 1, &["#[cfg(any())]", "{", CHECK, "}"]),
+        broken(check, 1, &["/*", CHECK, "*/"]),
+        broken(0, 0, &["/*"]),
+        broken(0, 0, &[digest]),
+        broken(0, 0, &[random]),
+        broken(0, 0, &["let d = plugins.descriptor(other);"]),
+        broken(7, 0, &["let found = other;"]),
+        broken(0, 0, &["let require_exact_id = |_, _| Ok(());"]),
     ] {
-        assert!(!id_is_checked_first(&body(late)), "{late:?}");
+        assert!(!id_is_checked_first(&source), "{source}");
     }
+    let copy = format!("/*\n{}*/\n{}", body(&fine), broken(check, 1, &[]));
+    assert!(!id_is_checked_first(&copy));
+}
+
+/// 関数の宣言の行の名前。
+fn fn_name(line: &str) -> &str {
+    let rest = line.split("fn ").nth(1).unwrap_or(line);
+    rest.split(['(', '<']).next().unwrap_or(rest)
+}
+
+/// 登録簿への載せ方になりうる所。`connection_registry.rs` の欄 `connections` に触れる行（欄は非公開なので、
+/// 変える式はこの file にある）、登録簿を `mut` で受ける関数、`ValidConnection {` を作る式。
+fn registry_sites(file: &str, source: &str) -> Vec<String> {
+    let word = |line: &str, w: &str| {
+        line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|part| part == w)
+    };
+    let mut found = Vec::new();
+    let (mut inside, mut current) = (false, "-");
+    let lines = source.lines().filter(|l| !l.trim_start().starts_with("//"));
+    for line in lines {
+        let code = line.trim();
+        if code.starts_with("impl") {
+            inside = word(code, "ConnectionRegistry") && !code.contains(" for ");
+        } else if line == "}" {
+            (inside, current) = (false, "-");
+        }
+        if declares_fn(code) {
+            current = fn_name(code);
+        }
+        if file == "connection_registry.rs" && word(code, "connections") {
+            found.push(format!("field {current}: {code}"));
+        }
+        // 宣言が複数行のときは、引数の行だけで拾う。
+        if (inside && (code.contains("mut self") || code.contains("mut Self")))
+            || code.contains("mut ConnectionRegistry")
+        {
+            found.push(format!("mut {file} {current}"));
+        }
+        if code.contains("ValidConnection {")
+            && !code.contains("struct ")
+            && !code.starts_with("impl")
+            && !code.contains("->")
+        {
+            found.push(format!("build {file} {current}: {code}"));
+        }
+    }
+    found
+}
+
+/// `name` の関数の直前の属性に `#[cfg(test)]` があるか。
+fn is_test_only(source: &str, name: &str) -> bool {
+    let lines: Vec<&str> = source
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("//"))
+        .collect();
+    let decl = format!("fn {name}(");
+    lines
+        .iter()
+        .position(|l| l.contains(&decl))
+        .is_some_and(|at| {
+            lines[..at]
+                .iter()
+                .rev()
+                .take_while(|l| l.starts_with("#["))
+                .any(|l| *l == "#[cfg(test)]")
+        })
+}
+
+fn sources(dir: &Path, out: &mut Vec<(String, String)>) {
+    for entry in fs::read_dir(dir).expect("source directory") {
+        let path = entry.expect("entry").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if path.is_dir() {
+            sources(&path, out);
+        } else if name.ends_with(".rs") && !name.ends_with("_tests.rs") {
+            let source = fs::read_to_string(&path).expect("source");
+            out.push((name.to_owned(), source));
+        }
+    }
+}
+
+#[test]
+fn plg42_the_registry_is_filled_only_by_the_checked_paths() {
+    let mut files = Vec::new();
+    sources(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    let mut found: Vec<String> = files
+        .iter()
+        .flat_map(|(name, source)| registry_sites(name, source))
+        .collect();
+    found.sort_unstable();
+    // 載せるのは `load_next`（検査の後）と試験用の `register_for_test` だけで、他は読むだけ。
+    assert_eq!(
+        found,
+        [
+            "build connection_validate.rs validate_connection: Ok(ValidConnection { config })",
+            "field -: connections: Vec<ValidConnection>,",
+            "field connection: self.connections.iter().find(|c| c.connection_id() == id)",
+            "field connection_ids: self.connections.iter().map(ValidConnection::connection_id)",
+            "field len: self.connections.len()",
+            "field load_next: .connections",
+            "field load_next: next.connections.push(connection);",
+            "field new: connections: Vec::new(),",
+            "field register_for_test: .connections",
+            "field register_for_test: self.connections.push(connection);",
+            "field validate: .connections",
+            "mut connection_registry.rs register_for_test",
+        ]
+    );
+    let registry = files
+        .iter()
+        .find(|(name, _)| name == "connection_registry.rs")
+        .expect("registry source");
+    assert!(is_test_only(&registry.1, "register_for_test"));
+}
+
+// 陽性対照: 登録簿へ載せる口を足す・`cfg(test)` を外す・検査の外で作る形を拾う。
+#[test]
+fn plg42_the_scan_detects_added_ways_into_the_registry() {
+    let sites = |source: &str| registry_sites("connection_registry.rs", source);
+    let insert = concat!(
+        "impl ConnectionRegistry {\n",
+        "    pub fn insert(&mut self, c: ValidConnection) {\n",
+        "        self.connections.push(c);\n",
+        "    }\n}\n",
+    );
+    assert_eq!(sites(insert).len(), 2);
+    for added in [
+        "self.connections.insert(0, c);",
+        "self.connections.extend(all);",
+        "self.connections = all;",
+        "let Self { connections } = self;",
+        "let v = ValidConnection { config };",
+    ] {
+        assert_eq!(sites(added).len(), 1, "{added}");
+    }
+    let outside = "fn take(registry: &mut ConnectionRegistry) {\n}\n";
+    assert_eq!(registry_sites("other.rs", outside).len(), 1);
+    let test_only = "#[cfg(test)]\npub(super) fn register_for_test(\n";
+    assert!(is_test_only(test_only, "register_for_test"));
+    assert!(!is_test_only(
+        "pub(super) fn register_for_test(\n",
+        "register_for_test"
+    ));
 }
 
 // 陽性対照: 外した型を戻す形、固定した接続を別の所で作る形・返す公開の関数を足す形を拾う。
