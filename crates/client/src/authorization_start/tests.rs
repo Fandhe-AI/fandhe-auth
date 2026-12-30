@@ -10,10 +10,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use super::pending_store::tests::MemoryPendingStore;
+use super::pending_store::tests::{FakeSeal, MemoryPendingStore, seal};
 use super::pending_store::{
-    ConsumeOutcome, PeekOutcome, PendingAuthorizationStore, PendingKey, PendingStoreFailed,
-    PutOutcome,
+    ConsumeOutcome, PeekOutcome, PendingAuthorizationStore, PendingContext, PendingKey,
+    PendingSealFailed, PendingSealPort, PendingStoreFailed, PutOutcome, SealedPending,
 };
 use super::provider_metadata::{MetadataFetchFailed, ProviderMetadata};
 use super::request_values::{RandomFailed, base64url};
@@ -856,7 +856,8 @@ impl PendingAuthorizationStore for FailingPut {
     fn put(
         &self,
         _: PendingKey,
-        _: PendingAuthorization,
+        _: SealedPending,
+        _: i64,
     ) -> impl Future<Output = Result<PutOutcome, PendingStoreFailed>> + Send {
         std::future::ready(Err(PendingStoreFailed))
     }
@@ -871,9 +872,99 @@ impl PendingAuthorizationStore for FailingPut {
     fn consume_once(
         &self,
         _: &PendingKey,
+        _: i64,
     ) -> impl Future<Output = Result<ConsumeOutcome, PendingStoreFailed>> + Send {
         std::future::ready(Err(PendingStoreFailed))
     }
+
+    fn purge_expired(
+        &self,
+        _: i64,
+    ) -> impl Future<Output = Result<u64, PendingStoreFailed>> + Send {
+        std::future::ready(Err(PendingStoreFailed))
+    }
+}
+
+/// 値を共有の偽の暗号の口で置く先。
+fn storage<S>(store: &S) -> PendingStorage<'_, S, FakeSeal> {
+    PendingStorage {
+        store,
+        cipher: seal(),
+    }
+}
+
+/// 常に失敗する暗号の口。
+struct FailingSeal;
+
+impl PendingSealPort for FailingSeal {
+    fn seal(
+        &self,
+        _: &PendingContext,
+        _: &SecretString,
+    ) -> Result<SealedPending, PendingSealFailed> {
+        Err(PendingSealFailed)
+    }
+
+    fn open(
+        &self,
+        _: &PendingContext,
+        _: &SealedPending,
+    ) -> Result<SecretString, PendingSealFailed> {
+        Err(PendingSealFailed)
+    }
+}
+
+// 暗号にできなければ、何も保存せず、URL も Cookie も返さない。
+#[test]
+fn begin_returns_nothing_and_stores_nothing_when_sealing_fails() {
+    let store = MemoryPendingStore::default();
+    let sha = FakeSha::default();
+    let storage = PendingStorage {
+        store: &store,
+        cipher: &FailingSeal,
+    };
+    let got = ready(starter().begin(storage, &RepeatingRandom, &sha, &CLOCK, &[]));
+    assert_eq!(got.unwrap_err(), StartRejected::StateSealFailed);
+    assert!(store.values().is_empty());
+}
+
+// `D-2026-12-30-2` の (3)(a): 保存の口に渡る値に、平文の秘密値が入らない。期限は開始の有効時間のとおり。
+#[test]
+fn begin_hands_the_store_only_a_sealed_value_and_its_expiry() {
+    let store = MemoryPendingStore::default();
+    let sha = FakeSha::default();
+    let random = CountingRandom::default();
+    let mut begun = ready(starter().begin(storage(&store), &random, &sha, &CLOCK, &[])).unwrap();
+    let [stored] = &store.values()[..] else {
+        panic!("one row");
+    };
+    let shown = stored.as_secret().expose();
+    let params: Vec<(String, SecretString)> = query(begun.redirect.expose())
+        .into_iter()
+        .map(|(name, value)| (name, SecretString::new(value)))
+        .collect();
+    for name in ["state", "nonce"] {
+        let (_, value) = params.iter().find(|(k, _)| k == name).unwrap();
+        assert!(
+            !shown.contains(value.expose()),
+            "{name} in the stored value"
+        );
+    }
+    let binding = SecretString::new(cookie_value(begun.set_cookies.pop().unwrap()));
+    assert!(
+        !shown.contains(binding.expose()),
+        "binding in the stored value"
+    );
+    // 3 回目の乱数が `code_verifier` になる。
+    let mut third = [0xfb; 32];
+    third[..8].copy_from_slice(&3u64.to_be_bytes());
+    let verifier = SecretString::new(third.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    assert!(
+        !shown.contains(verifier.expose()),
+        "verifier in the stored value"
+    );
+    let purge = |now| ready(store.purge_expired(now)).unwrap();
+    assert_eq!((purge(1_599), purge(1_600)), (0, 1));
 }
 
 /// 毎回同じバイトを返し、同じ `state` を作らせる。
@@ -891,7 +982,8 @@ impl RandomSource for RepeatingRandom {
 fn ocl49_begin_returns_only_after_the_values_are_stored() {
     let store = MemoryPendingStore::default();
     let sha = FakeSha::default();
-    let begun = ready(starter().begin(&store, &RepeatingRandom, &sha, &CLOCK, &[])).unwrap();
+    let begun =
+        ready(starter().begin(storage(&store), &RepeatingRandom, &sha, &CLOCK, &[])).unwrap();
     assert_eq!(begun.set_cookies.len(), 1);
     let params = query(begun.redirect.expose());
     let (_, state) = params.iter().find(|(k, _)| k == "state").unwrap();
@@ -905,8 +997,14 @@ fn ocl49_begin_returns_only_after_the_values_are_stored() {
 fn secr11_begun_authorization_debug_has_no_values() {
     let store = MemoryPendingStore::default();
     let sha = FakeSha::default();
-    let mut begun =
-        ready(starter().begin(&store, &CountingRandom::default(), &sha, &CLOCK, &[])).unwrap();
+    let mut begun = ready(starter().begin(
+        storage(&store),
+        &CountingRandom::default(),
+        &sha,
+        &CLOCK,
+        &[],
+    ))
+    .unwrap();
     let shown = format!("{begun:?}");
     assert!(
         shown
@@ -929,10 +1027,10 @@ fn secr11_begun_authorization_debug_has_no_values() {
 fn ocl49_begin_returns_nothing_when_the_values_cannot_be_stored() {
     let store = MemoryPendingStore::default();
     let sha = FakeSha::default();
-    let begin = || ready(starter().begin(&store, &RepeatingRandom, &sha, &CLOCK, &[]));
+    let begin = || ready(starter().begin(storage(&store), &RepeatingRandom, &sha, &CLOCK, &[]));
     assert!(begin().is_ok());
     assert_eq!(begin().unwrap_err(), StartRejected::StateStoreUnavailable);
-    let failed = ready(starter().begin(&FailingPut, &RepeatingRandom, &sha, &CLOCK, &[]));
+    let failed = ready(starter().begin(storage(&FailingPut), &RepeatingRandom, &sha, &CLOCK, &[]));
     assert_eq!(failed.unwrap_err(), StartRejected::StateStoreUnavailable);
 }
 
@@ -945,7 +1043,7 @@ fn presented_cookie(i: usize) -> String {
 fn cleared_by_begin(headers: &[&[u8]], random: &dyn RandomSource) -> Vec<String> {
     let store = MemoryPendingStore::default();
     let sha = FakeSha::default();
-    let mut begun = ready(starter().begin(&store, random, &sha, &CLOCK, headers)).unwrap();
+    let mut begun = ready(starter().begin(storage(&store), random, &sha, &CLOCK, headers)).unwrap();
     let issued = begun.set_cookies.pop().unwrap().into_secret();
     assert!(issued.expose().ends_with("; SameSite=Lax; Max-Age=600"));
     let mut names: Vec<String> = begun
@@ -1004,7 +1102,7 @@ fn secr11_begun_authorization_debug_hides_the_cleared_names() {
     let store = MemoryPendingStore::default();
     let header = (0..7).map(presented_cookie).collect::<Vec<_>>().join("; ");
     let begun = ready(starter().begin(
-        &store,
+        storage(&store),
         &CountingRandom::default(),
         &FakeSha::default(),
         &CLOCK,
