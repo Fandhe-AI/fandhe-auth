@@ -28,8 +28,9 @@ fn token_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
             a.token_audience = a.peer.client_id.clone();
         }));
         inputs.extend(identifier_inputs(plugin));
-        Bench::new(plugin).rejects_everywhere(&inputs).await?;
-        refuses_replaced_client(plugin).await
+        let mut bench = Bench::new(plugin);
+        bench.rejects_everywhere(&inputs).await?;
+        refuses_replaced_client(&mut bench).await
     })
 }
 

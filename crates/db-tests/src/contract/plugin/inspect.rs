@@ -834,7 +834,8 @@ mod tests {
                 hex(raw, true),
             ] {
                 for prefix in ["", "a", "ab", "abc", "abcd", "https://x.invalid/"] {
-                    let part = format!("{prefix}{encoded}");
+                    // 並びの後ろに別の字が続いても見つかる。
+                    let part = format!("{prefix}{encoded}zz9");
                     for sent in [part.clone(), format!("q={}", percent(&part))] {
                         let found = forms(SecretString::new(sent));
                         assert!(holds(&found, value), "{prefix:?}");

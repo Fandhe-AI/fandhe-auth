@@ -181,8 +181,10 @@ async fn replaced_values<S: PluginUnderTest>(
 
 /// `client_id` を替えた接続が、旧い `client_id` 向けの応答を拒否する（`PLG-9`・`PLG-14`・`PLG-21`）。
 /// 発行先の照合を見るので、共通の組ではなく方式の組が流す（`LIB-13`）。
-pub(super) async fn refuses_replaced_client<S: PluginUnderTest>(plugin: &S) -> Result<(), String> {
-    let mut bench = Bench::new(plugin);
+/// 接続の値と出口の検査を前の流れと分けないため、ケースの実行器を使う。
+pub(super) async fn refuses_replaced_client<S: PluginUnderTest>(
+    bench: &mut Bench<'_, S>,
+) -> Result<(), String> {
     let n = bench.connection();
     let before = bench.flow(n, 1, false)?;
     let old = before.client_id().to_string();

@@ -338,7 +338,7 @@ fn issuer_audience_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
         bench.rejects_everywhere(&inputs).await?;
         let matching = Input::new("several audiences with a matching azp", several);
         bench.accepts_everywhere(&[matching]).await?;
-        refuses_replaced_client(plugin).await
+        refuses_replaced_client(&mut bench).await
     })
 }
 
