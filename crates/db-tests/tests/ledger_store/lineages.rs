@@ -7,7 +7,7 @@ use fandhe_auth_core::db_contract::{
     StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::ledger_backed::lineages::{
-    AgentRevocationMarkSeed, SessionRevocationMarkSeed,
+    AgentRevocationMarkSeed, LedgerIdUnreadableSeed, SessionRevocationMarkSeed,
 };
 use fandhe_auth_db_tests::contract::token::agent_reuse::AgentLineageSeed;
 use fandhe_auth_db_tests::contract::token::session_validity::SessionOwnedRefreshSeed;
@@ -512,6 +512,17 @@ impl SessionRevocationMarkSeed for Fake {
         if let Some((normal, _)) = state.sessions.get_mut(&principal) {
             *normal = normal.saturating_sub(1);
         }
+        Ok(())
+    }
+}
+
+impl LedgerIdUnreadableSeed for Fake {
+    async fn make_ledger_id_unreadable(&self) -> Result<(), StoreError> {
+        self.state().unreadable = true;
+        Ok(())
+    }
+    async fn restore_ledger_id(&self) -> Result<(), StoreError> {
+        self.state().unreadable = false;
         Ok(())
     }
 }

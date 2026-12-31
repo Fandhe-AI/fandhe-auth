@@ -364,7 +364,7 @@ impl RecoveryFlowFixture {
         )?))
     }
 
-    fn completion(&self, session: &SessionId) -> Option<Recorded<RecoveryCompletion>> {
+    pub(super) fn completion(&self, session: &SessionId) -> Option<Recorded<RecoveryCompletion>> {
         self.completion_at(session, COMPLETE_AT)
     }
 
