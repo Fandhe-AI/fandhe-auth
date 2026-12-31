@@ -1,0 +1,447 @@
+//! 発行の記録が保存先に届いてから成功を返す参照実装（試験専用。`AAUD-11`・`AAUD-9`。名前は仮称）。
+//!
+//! - 業務の commit が成功した後、自分の記録の ID と中身を保存先が受け取るまで成功を返さない。
+//!   位置や順序では判定しないので、復元で連番が戻っても古い記録を自分の分と読まない。
+//! - 上限の超過・恒久的な誤りは `Unknown`。送り直すのは記録の追記だけで、発行の操作は繰り返さない。
+//! - 保存先の停止中は発行も失敗する。残った記録は [`IssuanceRecordTransfer`] を呼ぶまで届かない。
+//! - [`PgAuthCodeStore`]・[`PgTokenStore`] を直接使う形は、記録を同じ DB だけに置く構成（`AAUD-9`）で、ここを通らない。
+//!
+//! 実際の保存先への接続は持たない（`LIB-1`）。義務と限界は `docs/records/task-483-transfer-await.md` の 2/6。
+
+use std::fmt;
+use std::future::{Future, poll_fn};
+use std::pin::pin;
+use std::task::Poll;
+use std::time::Duration;
+
+use fandhe_auth_core::auth_config::ValidConfig;
+use fandhe_auth_core::db_contract::{
+    AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, IssuanceRecordTransfer,
+    IssuedTokenSet, NewAuthCode, Recorded, RefreshLineageRevocation, RefreshRotation,
+    RefreshRotationOutcome, StoreError, TokenStore,
+};
+use sqlx::PgPool;
+
+use crate::{PgAuthCodeStore, PgTokenStore};
+
+/// 保存先に届かないときの送り直しの間隔。
+const RESEND_INTERVAL: Duration = Duration::from_millis(100);
+/// 後送りで 1 回に読む行数。
+const PAGE: i64 = 500;
+
+const PENDING_EXCHANGE: &str = "SELECT record_id::text AS id, at_ms FROM auth_code_change_records \
+    WHERE kind = 'issuance' AND ($1::uuid IS NULL OR record_id > $1::uuid) \
+    ORDER BY record_id LIMIT $2";
+const PENDING_ROTATION: &str = "SELECT record_id::text AS id, at_ms FROM refresh_change_records \
+    WHERE kind = 'issuance' AND ($1::uuid IS NULL OR record_id > $1::uuid) \
+    ORDER BY record_id LIMIT $2";
+
+/// 記録を書いた経路。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssuanceRoute {
+    /// 認可コードの交換。
+    Exchange,
+    /// refresh の回転。
+    Rotation,
+}
+
+/// 保存先へ送る発行の記録の写し。jti・ハッシュ・トークンは持たない（`SECR-23`・`AAUD-30`）。
+#[derive(Clone, PartialEq, Eq)]
+pub struct IssuanceRecordCopy {
+    record_id: String,
+    route: IssuanceRoute,
+    at_ms: i64,
+}
+
+impl IssuanceRecordCopy {
+    pub(crate) fn new(record_id: String, route: IssuanceRoute, at_ms: i64) -> Self {
+        Self {
+            record_id,
+            route,
+            at_ms,
+        }
+    }
+
+    /// 記録の ID（業務の行と同じ `INSERT` で採った乱数の値）。
+    #[must_use]
+    pub fn record_id(&self) -> &str {
+        &self.record_id
+    }
+
+    /// 経路。
+    #[must_use]
+    pub fn route(&self) -> IssuanceRoute {
+        self.route
+    }
+
+    /// 事象の時刻（UTC ミリ秒）。
+    #[must_use]
+    pub fn at_ms(&self) -> i64 {
+        self.at_ms
+    }
+}
+
+impl fmt::Debug for IssuanceRecordCopy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IssuanceRecordCopy")
+    }
+}
+
+/// 保存先の失敗。詳細は持たない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssuanceSinkError {
+    /// 一時的に届かない。
+    Unavailable,
+    /// 同じ ID で中身が違う。上書きしない。
+    Conflict,
+    /// そのほかの失敗。
+    Internal,
+}
+
+/// 追記だけの保存先。更新・削除・読み取りの口は置かない。
+///
+/// `append` は、記録を保存し終えたときだけ `Ok`。同じ ID・同じ中身は書かずに `Ok`、
+/// 同じ ID で中身が違えば `Conflict`。実装は待つ間 `Pending` を返す（スレッドを止めると上限が効かない）。
+pub trait IssuanceRecordSink: Send + Sync {
+    /// 1 件を追記する。
+    fn append(
+        &self,
+        record: &IssuanceRecordCopy,
+    ) -> impl Future<Output = Result<(), IssuanceSinkError>> + Send;
+}
+
+/// 認可コードの交換と refresh の回転で、記録の転送の完了を待つ参照実装。
+///
+/// 要求 ID つきの発行は記録を受けないので経路に入れず、`IssuanceStore` を実装しない。
+///
+/// ```compile_fail
+/// use fandhe_auth_adapter_pg::{IssuanceRecordSink, PgTransferredIssuance};
+/// use fandhe_auth_core::db_contract::IssuanceStore;
+/// fn requires<T: IssuanceStore>() {}
+/// fn f<K: IssuanceRecordSink, S: Send + Sync>() {
+///     requires::<PgTransferredIssuance<K, S>>();
+/// }
+/// ```
+///
+/// ```
+/// use fandhe_auth_adapter_pg::PgIssuanceStore;
+/// use fandhe_auth_core::db_contract::IssuanceStore;
+/// fn requires<T: IssuanceStore>() {}
+/// requires::<PgIssuanceStore>();
+/// ```
+pub struct PgTransferredIssuance<K, S> {
+    pool: PgPool,
+    auth_codes: PgAuthCodeStore,
+    tokens: PgTokenStore,
+    sink: K,
+    limit: Duration,
+    sleep: S,
+}
+
+impl<K, S, SFut> PgTransferredIssuance<K, S>
+where
+    K: IssuanceRecordSink,
+    S: Fn(Duration) -> SFut + Send + Sync,
+    SFut: Future<Output = ()> + Send,
+{
+    /// 検査を通った設定の上限を使う。`sleep` は渡した時間だけ待つ future を返す。
+    #[must_use]
+    pub fn new(pool: PgPool, sink: K, config: &ValidConfig, sleep: S) -> Self {
+        Self {
+            auth_codes: PgAuthCodeStore::new(pool.clone()),
+            tokens: PgTokenStore::new(pool.clone()),
+            pool,
+            sink,
+            limit: config.config().issuance_transfer_wait(),
+            sleep,
+        }
+    }
+
+    /// 1 つの経路の発行の記録を全件送る。`Conflict` は飛ばして `conflicted` に残す。
+    async fn backfill(
+        &self,
+        sql: &'static str,
+        route: IssuanceRoute,
+        conflicted: &mut bool,
+    ) -> Result<(), StoreError> {
+        let mut after: Option<String> = None;
+        loop {
+            let rows: Vec<(String, i64)> = sqlx::query_as(sql)
+                .bind(after.as_deref())
+                .bind(PAGE)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+            let Some((last, _)) = rows.last() else {
+                return Ok(());
+            };
+            after = Some(last.clone());
+            for (id, at_ms) in rows {
+                match self
+                    .sink
+                    .append(&IssuanceRecordCopy::new(id, route, at_ms))
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(IssuanceSinkError::Conflict) => *conflicted = true,
+                    Err(IssuanceSinkError::Unavailable) if !*conflicted => {
+                        return Err(StoreError::Retryable);
+                    }
+                    Err(_) => return Err(StoreError::Unknown),
+                }
+            }
+        }
+    }
+}
+
+/// `records` を全て保存先が受け取るまで待つ。`limit` を過ぎたら、受け取りと同時でも `Unknown`。
+async fn await_receipt<K, S, SFut>(
+    sink: &K,
+    records: &[IssuanceRecordCopy],
+    limit: Duration,
+    sleep: &S,
+) -> Result<(), StoreError>
+where
+    K: IssuanceRecordSink,
+    S: Fn(Duration) -> SFut + Send + Sync,
+    SFut: Future<Output = ()> + Send,
+{
+    if records.is_empty() {
+        return Err(StoreError::Unknown);
+    }
+    let mut send = pin!(async {
+        for record in records {
+            loop {
+                match sink.append(record).await {
+                    Ok(()) => break,
+                    Err(IssuanceSinkError::Unavailable) => sleep(RESEND_INTERVAL).await,
+                    Err(IssuanceSinkError::Conflict | IssuanceSinkError::Internal) => {
+                        return Err(StoreError::Unknown);
+                    }
+                }
+            }
+        }
+        Ok(())
+    });
+    let mut deadline = pin!(sleep(limit));
+    // 期限を先に見て、送り終えた後にもう一度見る（両方済んでいれば失敗に倒す）。
+    poll_fn(|cx| {
+        if deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(StoreError::Unknown));
+        }
+        let Poll::Ready(sent) = send.as_mut().poll(cx) else {
+            return Poll::Pending;
+        };
+        if deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(StoreError::Unknown));
+        }
+        Poll::Ready(sent)
+    })
+    .await
+}
+
+impl<K, S> fmt::Debug for PgTransferredIssuance<K, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PgTransferredIssuance")
+    }
+}
+
+impl<K, S, SFut> AuthCodeStore for PgTransferredIssuance<K, S>
+where
+    K: IssuanceRecordSink,
+    S: Fn(Duration) -> SFut + Send + Sync,
+    SFut: Future<Output = ()> + Send,
+{
+    fn issue_auth_code(
+        &self,
+        code: &NewAuthCode,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.auth_codes.issue_auth_code(code)
+    }
+
+    fn exchange_auth_code(
+        &self,
+        code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
+        now_ms: i64,
+        issued: Recorded<&IssuedTokenSet>,
+    ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
+        let exchange = self
+            .auth_codes
+            .exchange_recorded(code, presented, now_ms, issued);
+        async move {
+            // commit の誤り・拒否はここで返り、保存先に触れない。
+            let (grant, records) = exchange.await?;
+            await_receipt(&self.sink, &records, self.limit, &self.sleep).await?;
+            Ok(grant)
+        }
+    }
+}
+
+impl<K, S, SFut> TokenStore for PgTransferredIssuance<K, S>
+where
+    K: IssuanceRecordSink,
+    S: Fn(Duration) -> SFut + Send + Sync,
+    SFut: Future<Output = ()> + Send,
+{
+    fn rotate_refresh(
+        &self,
+        rotation: Recorded<RefreshRotation>,
+    ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        let rotate = self.tokens.rotate_recorded(rotation);
+        async move {
+            let (outcome, records) = rotate.await?;
+            // 再利用の検知は発行が無いので待たない（失効を保存先の停止で妨げない）。
+            if !matches!(outcome, RefreshRotationOutcome::ReuseDetected) {
+                await_receipt(&self.sink, &records, self.limit, &self.sleep).await?;
+            }
+            Ok(outcome)
+        }
+    }
+
+    fn revoke_refresh_lineage(
+        &self,
+        revocation: Recorded<RefreshLineageRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.tokens.revoke_refresh_lineage(revocation)
+    }
+}
+
+impl<K, S, SFut> IssuanceRecordTransfer for PgTransferredIssuance<K, S>
+where
+    K: IssuanceRecordSink,
+    S: Fn(Duration) -> SFut + Send + Sync,
+    SFut: Future<Output = ()> + Send,
+{
+    /// 2 つの記録の表の発行の行を全件読んで送る。行に印を付けず、消さない（呼ぶたびに全件を読む）。
+    async fn transfer_pending_issuance_records(&self) -> Result<(), StoreError> {
+        let mut conflicted = false;
+        self.backfill(PENDING_EXCHANGE, IssuanceRoute::Exchange, &mut conflicted)
+            .await?;
+        self.backfill(PENDING_ROTATION, IssuanceRoute::Rotation, &mut conflicted)
+            .await?;
+        if conflicted {
+            return Err(StoreError::Unknown);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::task::{Context, Waker};
+
+    /// 台本どおりに答える保存先。台本が尽きたら最後の答えを繰り返す。
+    struct Scripted {
+        answers: Vec<Result<(), IssuanceSinkError>>,
+        calls: AtomicUsize,
+        /// この回数目の追記の中で期限を過ぎさせる（0 は過ぎさせない）。
+        expire_on: usize,
+        expired: AtomicBool,
+    }
+
+    impl Scripted {
+        fn new(answers: &[Result<(), IssuanceSinkError>], expire_on: usize) -> Self {
+            Self {
+                answers: answers.to_vec(),
+                calls: AtomicUsize::new(0),
+                expire_on,
+                expired: AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl IssuanceRecordSink for Scripted {
+        fn append(
+            &self,
+            _: &IssuanceRecordCopy,
+        ) -> impl Future<Output = Result<(), IssuanceSinkError>> + Send {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == self.expire_on {
+                self.expired.store(true, Ordering::SeqCst);
+            }
+            let answer = self.answers[(n - 1).min(self.answers.len() - 1)];
+            std::future::ready(answer)
+        }
+    }
+
+    /// 実際には待たない。上限の future は `expired` を見て、送り直しの待ちは 1 回だけ譲る。
+    fn run(sink: &Scripted) -> Result<(), StoreError> {
+        let sleep = |d: Duration| {
+            let mut yielded = false;
+            poll_fn(move |_| {
+                let done = if d == RESEND_INTERVAL {
+                    std::mem::replace(&mut yielded, true)
+                } else {
+                    sink.expired.load(Ordering::SeqCst)
+                };
+                if done { Poll::Ready(()) } else { Poll::Pending }
+            })
+        };
+        let records = [IssuanceRecordCopy::new(
+            "id-marker".to_owned(),
+            IssuanceRoute::Exchange,
+            1,
+        )];
+        let mut wait = pin!(await_receipt(
+            sink,
+            &records,
+            Duration::from_secs(5),
+            &sleep
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..100 {
+            if let Poll::Ready(result) = wait.as_mut().poll(&mut cx) {
+                return result;
+            }
+        }
+        panic!("wait did not finish");
+    }
+
+    const UNAVAILABLE: Result<(), IssuanceSinkError> = Err(IssuanceSinkError::Unavailable);
+
+    #[test]
+    fn aaud11_receipt_is_success_also_after_a_transient_failure() {
+        assert_eq!(run(&Scripted::new(&[Ok(())], 0)), Ok(()));
+        let sink = Scripted::new(&[UNAVAILABLE, Ok(())], 0);
+        assert_eq!(run(&sink), Ok(()));
+        assert_eq!(sink.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn aaud11_receipt_at_or_after_the_limit_is_unknown() {
+        assert_eq!(run(&Scripted::new(&[Ok(())], 1)), Err(StoreError::Unknown));
+    }
+
+    #[test]
+    fn aaud11_nothing_is_appended_after_the_limit() {
+        let sink = Scripted::new(&[UNAVAILABLE], 3);
+        assert_eq!(run(&sink), Err(StoreError::Unknown));
+        assert_eq!(sink.calls.load(Ordering::SeqCst), 3);
+
+        let expired = Scripted::new(&[Ok(())], 0);
+        expired.expired.store(true, Ordering::SeqCst);
+        assert_eq!(run(&expired), Err(StoreError::Unknown));
+        assert_eq!(expired.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn aaud11_permanent_failure_stops_at_once() {
+        for error in [IssuanceSinkError::Conflict, IssuanceSinkError::Internal] {
+            let sink = Scripted::new(&[Err(error)], 0);
+            assert_eq!(run(&sink), Err(StoreError::Unknown));
+            assert_eq!(sink.calls.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn secr23_record_copy_debug_is_fixed() {
+        let copy = IssuanceRecordCopy::new("id-marker".to_owned(), IssuanceRoute::Rotation, 7);
+        assert_eq!(
+            format!("{copy:?} {copy:#?}"),
+            "IssuanceRecordCopy IssuanceRecordCopy"
+        );
+    }
+}
