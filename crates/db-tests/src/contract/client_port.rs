@@ -73,6 +73,11 @@ pub(crate) fn placed(sent: &[(String, SecretString)], value: &SecretString) -> O
     ensure(sent.iter().any(|(_, body)| contains(body, value)), NOT_SENT)
 }
 
+/// 受けた要求が全部同じ URL か（転送先は別の URL で記録される）。
+pub(crate) fn same_url(sent: &[(String, SecretString)]) -> bool {
+    sent.windows(2).all(|w| w[0].0 == w[1].0)
+}
+
 /// 2 つの組が同じ値か。
 pub(crate) fn same_tokens(a: &RenewedTokens, b: &RenewedTokens) -> bool {
     same(a.access_token(), b.access_token()) && same(a.refresh_token(), b.refresh_token())

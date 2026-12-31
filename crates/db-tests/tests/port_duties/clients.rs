@@ -28,6 +28,7 @@ const CUT: &str = "reports a cut connection as unavailable";
 const SILENT: &str = "reports no answer as unavailable";
 const UNSENT: &str = "does not call an unsent request rejected";
 const ONCE: &str = "sends once per call";
+const NO_FOLLOW: &str = "does not follow a redirect";
 const CONFIRMED: &str = "reports a confirmed revocation";
 const IN_BODY: &str = "sends the given value in the body only";
 const R400: &str = "rejects a 400 response";
@@ -119,6 +120,8 @@ enum Request {
     NeverReturns,
     UnsentRejected,
     Resends,
+    /// 転送の応答を追って、転送先へも送る。
+    FollowsRedirect,
     /// この答えを受けた後に、同じ値を出し直す。
     ResendsAfter(ProviderReply),
 }
@@ -144,6 +147,9 @@ impl RefreshRequestPort for Port<Request> {
         wait(2).await;
         if flaw == Request::ResendsAfter(self.reply) {
             self.send(&url, &format!("refresh_token={value}"));
+        }
+        if self.reply == ProviderReply::Redirect && flaw == Request::FollowsRedirect {
+            self.send(ELSEWHERE, &format!("refresh_token={value}"));
         }
         let failed = match self.reply {
             ProviderReply::Success => None,
@@ -351,6 +357,10 @@ fn request_mutants_are_dropped_by_the_expected_cases() {
             (F::ResendsAfter(ProviderReply::Unauthorized), &[ONCE]),
             (F::ResendsAfter(ProviderReply::BadRequest), &[ONCE]),
             (F::ResendsAfter(ProviderReply::InvalidGrant), &[ONCE]),
+            (F::ResendsAfter(ProviderReply::Redirect), &[ONCE]),
+            (F::ResendsAfter(ProviderReply::ServerError), &[ONCE]),
+            (F::ResendsAfter(ProviderReply::Disconnected), &[ONCE]),
+            (F::FollowsRedirect, &[NO_FOLLOW, ONCE]),
         ],
         request_report,
     );

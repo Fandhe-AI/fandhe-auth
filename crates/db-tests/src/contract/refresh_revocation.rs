@@ -6,7 +6,9 @@ use std::time::Duration;
 use fandhe_auth_client::refresh_coalesce::session_refresh::RefreshRevocationPort;
 use fandhe_auth_secret::SecretString;
 
-use crate::contract::client_port::{Outcome, ProviderReply, SETUP, SLOW, ensure, fresh, placed};
+use crate::contract::client_port::{
+    Outcome, ProviderReply, SETUP, SLOW, ensure, fresh, placed, same_url,
+};
 use crate::contract::session_token_store::{Drive, Task};
 use crate::suite::DutyVerdict;
 
@@ -14,7 +16,8 @@ use crate::suite::DutyVerdict;
 ///
 /// 守る条件（型では保証できない）:
 /// - [`open`](Self::open) の口は本番の実装で、要求は模擬の Provider に届く。
-/// - 模擬の Provider は、受けた要求を全て記録する（自己申告）。
+/// - 模擬の Provider は、受けた要求を全て記録する（自己申告）。[`ProviderReply::Redirect`] の転送先が受けた要求も、
+///   転送先の URL で記録する。
 pub trait RefreshRevocationEnvironment {
     /// 試す口。
     type Port: RefreshRevocationPort;
@@ -33,13 +36,14 @@ pub trait RefreshRevocationEnvironment {
 }
 
 /// この入口が確かめていないこと。
-pub(crate) const NOT_CHECKED: [&str; 6] = [
+pub(crate) const NOT_CHECKED: [&str; 7] = [
     "the behavior of the real provider, and whether it revoked anything",
     "that the wrapped port is the one used in production, and that the mock records every request",
     "headers, TLS verification, and the real timeout length",
     "retention and logging of the value",
     "that retries stay finite (only returning within the response limit is seen)",
     "an implementation that blocks without yielding (the run does not stop)",
+    "that the mock records what the redirect target receives (the environment reports it)",
 ];
 
 const NOT_OK: &str = "a failed revocation was reported as success";
@@ -114,11 +118,7 @@ fn cases<E: RefreshRevocationEnvironment>() -> Vec<(&'static str, Case<E>)> {
         ("rejects a redirect and does not follow it", |cx| {
             let port = cx.open(ProviderReply::Redirect)?;
             ensure(!cx.revoke(&port, &fresh())?, NOT_OK)?;
-            let sent = cx.env.sent(&port);
-            ensure(
-                sent.windows(2).all(|w| w[0].0 == w[1].0),
-                "a redirect was followed",
-            )
+            ensure(same_url(&cx.env.sent(&port)), "a redirect was followed")
         }),
         ("rejects an unreadable or cut response", |cx| {
             cx.fails(&[ProviderReply::Unreadable, ProviderReply::Disconnected])

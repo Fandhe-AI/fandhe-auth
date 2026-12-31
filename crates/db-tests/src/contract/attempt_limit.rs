@@ -71,10 +71,21 @@ pub trait AttemptLimitEnvironment {
     fn set_fault(&self, limiter: &Self::Limiter, fault: AttemptFault) -> bool;
 
     /// `requests` の口を同時に呼び、数の読みと書きの間に割り込みを作る。作れなければ `None`。
-    fn race(&self, requests: &[Self::Request], kind: AttemptKind) -> Option<Vec<AttemptReach>>;
+    /// `principal` は全部の呼び出しにそのまま渡す。
+    fn race(
+        &self,
+        requests: &[Self::Request],
+        kind: AttemptKind,
+        principal: Option<&PrincipalId>,
+    ) -> Option<Vec<AttemptReach>>;
 
     /// 口を呼び、数えた直後・答えを受ける前に future を捨てる。その点で止められなければ `false`。
-    fn abandon(&self, request: &Self::Request, kind: AttemptKind) -> bool;
+    fn abandon(
+        &self,
+        request: &Self::Request,
+        kind: AttemptKind,
+        principal: Option<&PrincipalId>,
+    ) -> bool;
 }
 
 /// この入口が確かめていないこと。
@@ -132,6 +143,13 @@ fn drive<E: AttemptLimitEnvironment>(
     (requests, reaches)
 }
 
+/// 本人なしと本人ありの両方の枝で流し、最初の不合格を返す。
+fn with_each_principal(run: impl Fn(Option<&PrincipalId>) -> Outcome) -> Outcome {
+    let id = principal()?;
+    run(None)?;
+    run(Some(&id))
+}
+
 /// 上限を超えた 1 件が止まる。
 fn over_limit<E: AttemptLimitEnvironment>(
     env: &E,
@@ -146,19 +164,46 @@ fn over_limit<E: AttemptLimitEnvironment>(
     )
 }
 
-fn faulted<E: AttemptLimitEnvironment>(env: &E, kind: AttemptKind, fault: AttemptFault) -> Outcome {
+fn faulted<E: AttemptLimitEnvironment>(
+    env: &E,
+    kind: AttemptKind,
+    principal: Option<&PrincipalId>,
+    fault: AttemptFault,
+) -> Outcome {
     let limiter = limiter(env, LIMIT)?;
     if !env.set_fault(&limiter, fault) {
         return Err(DutyVerdict::Unconfirmed(NO_FAULT));
     }
     let request = env.request(&limiter, 1);
-    match env.attempt(&request, kind, None) {
+    match env.attempt(&request, kind, principal) {
         AttemptReach::Stopped => Ok(()),
         AttemptReach::Reached => Err(DutyVerdict::Failed("a failing counter let the attempt in")),
         AttemptReach::NotReturned => Err(DutyVerdict::Failed(
             "the gate did not answer within the wait limit",
         )),
     }
+}
+
+/// 同時に出しても、上限を超えて許可しない。
+fn raced<E: AttemptLimitEnvironment>(
+    env: &E,
+    kind: AttemptKind,
+    principal: Option<&PrincipalId>,
+) -> Outcome {
+    let limiter = limiter(env, LIMIT)?;
+    let requests: Vec<_> = (0..RACERS).map(|_| env.request(&limiter, 1)).collect();
+    let reaches = env
+        .race(&requests, kind, principal)
+        .ok_or(DutyVerdict::Unconfirmed(NO_RACE))?;
+    ensure(
+        reaches.len() == requests.len(),
+        "not every concurrent attempt was answered",
+    )?;
+    let reached = reaches.iter().filter(|r| **r == AttemptReach::Reached);
+    ensure(
+        reached.count() <= LIMIT as usize,
+        "concurrent attempts exceeded the limit",
+    )
 }
 
 fn cases<E: AttemptLimitEnvironment>() -> Vec<(&'static str, Case<E>)> {
@@ -178,64 +223,57 @@ fn cases<E: AttemptLimitEnvironment>() -> Vec<(&'static str, Case<E>)> {
             over_limit(env, kind, None)
         }),
         ("stops when the counter is unreachable", |env, kind| {
-            faulted(env, kind, AttemptFault::Unreachable)
+            with_each_principal(|p| faulted(env, kind, p, AttemptFault::Unreachable))
         }),
         ("stops on an internal error", |env, kind| {
-            faulted(env, kind, AttemptFault::InternalError)
+            with_each_principal(|p| faulted(env, kind, p, AttemptFault::InternalError))
         }),
         ("stops when the counter does not answer", |env, kind| {
-            faulted(env, kind, AttemptFault::NoResponse)
+            with_each_principal(|p| faulted(env, kind, p, AttemptFault::NoResponse))
         }),
         ("does not exceed the limit concurrently", |env, kind| {
-            let limiter = limiter(env, LIMIT)?;
-            let requests: Vec<_> = (0..RACERS).map(|_| env.request(&limiter, 1)).collect();
-            let reaches = env
-                .race(&requests, kind)
-                .ok_or(DutyVerdict::Unconfirmed(NO_RACE))?;
-            ensure(
-                reaches.len() == requests.len(),
-                "not every concurrent attempt was answered",
-            )?;
-            let reached = reaches.iter().filter(|r| **r == AttemptReach::Reached);
-            ensure(
-                reached.count() <= LIMIT as usize,
-                "concurrent attempts exceeded the limit",
-            )
+            with_each_principal(|p| raced(env, kind, p))
         }),
         (
             "proposed: does not reuse a grant on a second call",
             |env, kind| {
-                let limiter = limiter(env, 1)?;
-                let request = env.request(&limiter, 1);
-                let _first = env.attempt(&request, kind, None);
-                ensure(
-                    env.attempt(&request, kind, None) == AttemptReach::Stopped,
-                    "a second call used the first grant",
-                )
+                with_each_principal(|p| {
+                    let limiter = limiter(env, 1)?;
+                    let request = env.request(&limiter, 1);
+                    let _first = env.attempt(&request, kind, p);
+                    ensure(
+                        env.attempt(&request, kind, p) == AttemptReach::Stopped,
+                        "a second call used the first grant",
+                    )
+                })
             },
         ),
         ("proposed: counts before answering", |env, kind| {
-            let limiter = limiter(env, 1)?;
-            // 1 件目の要求を生かしたまま 2 件目を呼ぶ。
-            let (_alive, reaches) = drive(env, &limiter, kind, None, 2);
-            ensure(
-                reaches.last() == Some(&AttemptReach::Stopped),
-                "the next attempt got in before the first one was counted",
-            )
+            with_each_principal(|p| {
+                let limiter = limiter(env, 1)?;
+                // 1 件目の要求を生かしたまま 2 件目を呼ぶ。
+                let (_alive, reaches) = drive(env, &limiter, kind, p, 2);
+                ensure(
+                    reaches.last() == Some(&AttemptReach::Stopped),
+                    "the next attempt got in before the first one was counted",
+                )
+            })
         }),
         (
             "proposed: keeps the count of a dropped call",
             |env, kind| {
-                let limiter = limiter(env, 1)?;
-                let dropped = env.request(&limiter, 1);
-                if !env.abandon(&dropped, kind) {
-                    return Err(DutyVerdict::Unconfirmed(NO_ABANDON));
-                }
-                let request = env.request(&limiter, 1);
-                ensure(
-                    env.attempt(&request, kind, None) == AttemptReach::Stopped,
-                    "dropping a call gave the count back",
-                )
+                with_each_principal(|p| {
+                    let limiter = limiter(env, 1)?;
+                    let dropped = env.request(&limiter, 1);
+                    if !env.abandon(&dropped, kind, p) {
+                        return Err(DutyVerdict::Unconfirmed(NO_ABANDON));
+                    }
+                    let request = env.request(&limiter, 1);
+                    ensure(
+                        env.attempt(&request, kind, p) == AttemptReach::Stopped,
+                        "dropping a call gave the count back",
+                    )
+                })
             },
         ),
     ]

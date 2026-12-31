@@ -124,19 +124,29 @@ impl AttemptLimitEnvironment for Upstream {
         limiter.lock().map(|mut c| c.broken = true).is_ok()
     }
 
-    fn race(&self, requests: &[PerRequest], kind: AttemptKind) -> Option<Vec<AttemptReach>> {
+    fn race(
+        &self,
+        requests: &[PerRequest],
+        kind: AttemptKind,
+        principal: Option<&PrincipalId>,
+    ) -> Option<Vec<AttemptReach>> {
         let kind = &kind;
         std::thread::scope(|scope| {
             let threads: Vec<_> = requests
                 .iter()
-                .map(|r| scope.spawn(move || call(r, *kind, None)))
+                .map(|r| scope.spawn(move || call(r, *kind, principal)))
                 .collect();
             threads.into_iter().map(|t| t.join().ok()).collect()
         })
     }
 
-    fn abandon(&self, request: &PerRequest, kind: AttemptKind) -> bool {
-        let mut admit = pin!(request.admit(kind, None));
+    fn abandon(
+        &self,
+        request: &PerRequest,
+        kind: AttemptKind,
+        principal: Option<&PrincipalId>,
+    ) -> bool {
+        let mut admit = pin!(request.admit(kind, principal));
         // 1 回目の poll は数えた直後で止まる。抜けるときに future を捨てる。
         admit
             .as_mut()

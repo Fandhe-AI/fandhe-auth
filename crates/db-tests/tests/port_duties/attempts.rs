@@ -41,6 +41,10 @@ enum Flaw {
     ReusesGrant,
     CountsLater,
     RefundsOnDrop,
+    /// 本人があるときだけ、数える側の失敗で許可する。
+    AllowsOnFaultWithPrincipal,
+    /// 本人があるときだけ、読んでから書く。
+    ReadThenWriteWithPrincipal,
 }
 
 #[derive(Default)]
@@ -116,6 +120,9 @@ impl AttemptGate for Gate {
     async fn admit(&self, kind: AttemptKind, principal: Option<&PrincipalId>) -> AttemptDecision {
         let flaw = self.flaw;
         let fault = self.state.lock().unwrap().fault;
+        if fault.is_some() && principal.is_some() && flaw == Flaw::AllowsOnFaultWithPrincipal {
+            return AttemptDecision::Allow;
+        }
         match fault {
             Some(AttemptFault::Unreachable) if flaw == Flaw::AllowsWhenUnreachable => {
                 return AttemptDecision::Allow;
@@ -150,7 +157,9 @@ impl AttemptGate for Gate {
             return AttemptDecision::Deny;
         }
         self.granted.store(true, Ordering::SeqCst);
-        if flaw == Flaw::ReadThenWrite {
+        if flaw == Flaw::ReadThenWrite
+            || (flaw == Flaw::ReadThenWriteWithPrincipal && principal.is_some())
+        {
             // 読んだ後、書く前に譲る。
             yield_once().await;
         }
@@ -228,11 +237,21 @@ impl AttemptLimitEnvironment for Env {
         true
     }
 
-    fn race(&self, requests: &[Gate], kind: AttemptKind) -> Option<Vec<AttemptReach>> {
+    fn race(
+        &self,
+        requests: &[Gate],
+        kind: AttemptKind,
+        principal: Option<&PrincipalId>,
+    ) -> Option<Vec<AttemptReach>> {
         // 全部の呼び出しを 1 回ずつ順に進めて、読みと書きの間に割り込ませる。
         let mut calls: Vec<_> = requests
             .iter()
-            .map(|r| (Box::pin(r.admit(kind, None)), AttemptReach::NotReturned))
+            .map(|r| {
+                (
+                    Box::pin(r.admit(kind, principal)),
+                    AttemptReach::NotReturned,
+                )
+            })
             .collect();
         let mut cx = Context::from_waker(Waker::noop());
         for _ in 0..8 {
@@ -250,8 +269,8 @@ impl AttemptLimitEnvironment for Env {
         Some(calls.into_iter().map(|(_, reach)| reach).collect())
     }
 
-    fn abandon(&self, request: &Gate, kind: AttemptKind) -> bool {
-        let mut admit = pin!(request.admit(kind, None));
+    fn abandon(&self, request: &Gate, kind: AttemptKind, principal: Option<&PrincipalId>) -> bool {
+        let mut admit = pin!(request.admit(kind, principal));
         // 1 回目の poll は、数えた直後で止まる。抜けるときに future を捨てる。
         admit
             .as_mut()
@@ -304,6 +323,11 @@ fn attempt_mutants_are_dropped_by_the_expected_cases() {
                 &[OVER, NO_PRINCIPAL, CONCURRENT, SECOND, BEFORE, DROPPED],
             ),
             (Flaw::RefundsOnDrop, &[DROPPED]),
+            (
+                Flaw::AllowsOnFaultWithPrincipal,
+                &[UNREACHABLE, INTERNAL, SILENT],
+            ),
+            (Flaw::ReadThenWriteWithPrincipal, &[CONCURRENT, DROPPED]),
         ],
         report,
     );

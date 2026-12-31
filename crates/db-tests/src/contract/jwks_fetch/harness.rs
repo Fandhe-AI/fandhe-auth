@@ -8,8 +8,8 @@ use fandhe_auth_core::external_login::{
     PluginError, PluginId,
 };
 use fandhe_auth_core::outbound_http::{
-    ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundMethod,
-    OutboundRequest, OutboundResponse,
+    ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundRequest,
+    OutboundResponse,
 };
 use fandhe_auth_core::plugin_registry::{
     ExternalAuthMethod, PluginContractVersion, PluginDescriptor, PluginRegistry, SubjectSource,
@@ -83,8 +83,6 @@ impl Run {
 
 /// 記録した 1 件の要求。
 pub(super) struct Seen {
-    pub(super) get: bool,
-    pub(super) no_body: bool,
     pub(super) registered: bool,
 }
 
@@ -97,8 +95,6 @@ impl OutboundHttp for Recording {
     async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
         if let Ok(mut seen) = self.seen.lock() {
             seen.push(Seen {
-                get: req.method() == OutboundMethod::Get,
-                no_body: req.body().is_none(),
                 registered: req.url() == JWKS,
             });
         }

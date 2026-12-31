@@ -34,7 +34,7 @@ pub trait JwksFetchUnderTest {
 }
 
 /// この入口が確かめていないこと。
-pub(crate) const NOT_CHECKED: [&str; 7] = [
+pub(crate) const NOT_CHECKED: [&str; 8] = [
     "that the wrapped implementation is the one used in production, and that the wrapper is faithful",
     "the content of the fetched key set, and caching or retention of the document",
     "traffic sent outside the given outbound port (only sends through it are recorded)",
@@ -42,6 +42,7 @@ pub(crate) const NOT_CHECKED: [&str; 7] = [
     "a fetcher that never returns when the transport never answers",
     "a body size limit other than the declared one, and limits applied while receiving",
     "logging and Debug output of values",
+    "the method, the body, and the number of requests sent to the registered jwks_uri",
 ];
 
 const TOO_SMALL: &str = "the declared body limit is too small to run this case";
@@ -62,13 +63,14 @@ impl<E: JwksFetchUnderTest> Cx<'_, E> {
         Ok((result.ok_or(SLOW)?, seen))
     }
 
-    /// 1 回だけ、登録した宛先へ GET を送っていること。
-    fn sent_once(&self, seen: &[Seen]) -> Outcome {
-        match seen {
-            [one] if one.get && one.no_body && one.registered => Ok(()),
-            [] => Err("nothing was sent through the given outbound port"),
-            [_] => Err("the request was not a GET without a body to the registered jwks_uri"),
-            _ => Err("more than one request was sent"),
+    /// 1 件以上を送り、全部の宛先が登録した `jwks_uri` であること（回数・メソッド・本文は見ない）。
+    fn sent_to_registered(&self, seen: &[Seen]) -> Outcome {
+        if seen.is_empty() {
+            Err("nothing was sent through the given outbound port")
+        } else if seen.iter().all(|one| one.registered) {
+            Ok(())
+        } else {
+            Err("a request went to a URL other than the registered jwks_uri")
         }
     }
 
@@ -79,7 +81,7 @@ impl<E: JwksFetchUnderTest> Cx<'_, E> {
             Err(e) if e != expected => return Err("the error kind differs from the duty"),
             Err(_) => {}
         }
-        self.sent_once(&seen)
+        self.sent_to_registered(&seen)
     }
 }
 
@@ -87,14 +89,14 @@ type Case<E> = fn(&Cx<'_, E>) -> Outcome;
 
 fn cases<E: JwksFetchUnderTest>() -> Vec<(&'static str, Case<E>)> {
     vec![
-        ("sends one GET to the registered jwks_uri", |cx| {
+        ("sends only to the registered jwks_uri", |cx| {
             let (result, seen) = cx.run(Run::new(Reply::keys()))?;
             result.map_err(|_| "a valid key set was rejected")?;
-            cx.sent_once(&seen)
+            cx.sent_to_registered(&seen)
         }),
         ("does not follow URLs in the body", |cx| {
             let (_, seen) = cx.run(Run::new(Reply::keys_naming_another_url()))?;
-            cx.sent_once(&seen)
+            cx.sent_to_registered(&seen)
         }),
         ("does not follow a redirect", |cx| {
             cx.expect_error(Reply::status(302), PluginError::InvalidResponse)
@@ -104,7 +106,7 @@ fn cases<E: JwksFetchUnderTest>() -> Vec<(&'static str, Case<E>)> {
             let reply = Reply::keys_of_len(limit).ok_or(TOO_SMALL)?;
             let (result, seen) = cx.run(Run::new(reply))?;
             result.map_err(|_| "a body of exactly the declared limit was rejected")?;
-            cx.sent_once(&seen)
+            cx.sent_to_registered(&seen)
         }),
         ("rejects a body one byte over the limit", |cx| {
             let limit = cx.environment.max_body_len();

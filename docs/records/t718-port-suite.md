@@ -118,7 +118,7 @@
 - 4 つの入口は `suite::PortDutyReport` を返す。実行 0 件・不合格・確かめられない件があると `assert_clean` が失敗する。
 - `AttemptGate`・`AttemptDecision` は `db-tests` の公開の署名に出さない（`attempt_gate_scan` の規則を変えないため）。環境が口を呼び、`AttemptReach` を返す。この写しは自己申告である。
 - `db-tests` は `plugin-oidc` に依存しないので、`JwksFetch` は `JwksFetchUnderTest` に包んで受ける。
-- 更新と失効の口は、模擬の Provider を環境が持つ。受けた要求の URL と本文は環境が返し、値の有無は入口が `inspect::contains` で突き合わせる。
+- 更新と失効の口は、模擬の Provider を環境が持つ。受けた要求の URL と本文は環境が返し、値の有無は入口が `inspect::contains`、返った組の一致は `inspect::same` で突き合わせる。
 - 走査の表に足した行: `attempt_gate_scan` の「契約テストの部品」に 5 行、`free_text_judgement_scan` の外部の型に 2 行と生の文字列の引数に 4 行。
 - `db-contract` の W1 が署名の方式の名前を SQLSTATE のコードと読むので、`jwks_fetch` の接続の設定では名前を組み立てている。
 
@@ -130,4 +130,7 @@
 4. 更新の口の 400・401・429・`invalid_client` は、`NotConsumed` も通す（消費の前かは機械で分からない）。
 5. 失効の口の再試行の回数の上限は doc に無く、応答の上限の内に戻ることだけを見る。
 6. 更新の口の転送の応答は `Unavailable` を期待した（口の doc は、失敗の理由を名指ししていない。消費の前と確かめていない応答を利用不可と読んだ）。
+7. 試行の制限の「上限内は通す」は doc の義務に無い。常に拒否する環境がほかのケースを素通りするのを止めるために残した。
+8. `JwksFetch` の要求の回数・メソッド・本文は doc の義務に無いので見ない。宛先が登録した `jwks_uri` だけであることを見る。これらを義務に足すか。
+9. 秘密値の比較の関数の新しい使用（`contract/client_port.rs` の `placed` が `inspect::contains`、`same_tokens` が `inspect::same`）は、利用者の承認をまだ得ていない（`SECR-16`）。比べるのは実行時に作る合成値と模擬の Provider が受けた本文・URL・返った組で、外へ出るのは真偽だけである。マージの前に伺う。
 

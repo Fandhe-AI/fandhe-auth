@@ -10,7 +10,7 @@ use crate::{LIMIT, advance, check_mutants};
 
 const MAX: usize = 4096;
 
-const SENDS: &str = "sends one GET to the registered jwks_uri";
+const SENDS: &str = "sends only to the registered jwks_uri";
 const BODY_URL: &str = "does not follow URLs in the body";
 const NO_REDIRECT: &str = "does not follow a redirect";
 const EXACT: &str = "accepts a body of exactly the limit";
@@ -40,6 +40,8 @@ enum Flaw {
     BrokenIsSuccess,
     EmptyIsSuccess,
     IgnoresConnection,
+    /// 壊した形ではない。失敗のとき、同じ `jwks_uri` へ 1 回送り直す。
+    RetriesSameUrl,
 }
 
 struct Fetcher(Flaw);
@@ -72,7 +74,12 @@ impl JwksFetchUnderTest for Fetcher {
             uri
         };
         let get = |url: &str| outbound.send(OutboundRequest::new(OutboundMethod::Get, url));
-        let response = match get(url).await {
+        let mut first = get(url).await;
+        let server_error = matches!(&first, Ok(r) if r.status() >= 500);
+        if flaw == Flaw::RetriesSameUrl && (first.is_err() || server_error) {
+            first = get(url).await;
+        }
+        let response = match first {
             Ok(r) => r,
             Err(OutboundError::Redirected) if flaw == Flaw::FollowsRedirect => {
                 let _ = get("https://idp.example/other").await;
@@ -123,6 +130,12 @@ impl JwksFetchUnderTest for Fetcher {
 
 fn report(flaw: Flaw) -> fandhe_auth_db_tests::suite::PortDutyReport {
     jwks_fetch_report("mock fetcher", &Fetcher(flaw), advance, LIMIT)
+}
+
+// 回数は義務に無いので、同じ宛先への送り直しは落とさない。
+#[test]
+fn host_8_resending_to_the_registered_uri_is_not_dropped() {
+    report(Flaw::RetriesSameUrl).assert_clean();
 }
 
 #[test]

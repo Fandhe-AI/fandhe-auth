@@ -12,7 +12,7 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::{
 use fandhe_auth_secret::SecretString;
 
 use crate::contract::client_port::{
-    Outcome, ProviderReply, SETUP, SLOW, ensure, fresh, placed, same_tokens,
+    Outcome, ProviderReply, SETUP, SLOW, ensure, fresh, placed, same_tokens, same_url,
 };
 use crate::contract::session_token_store::{Drive, Task};
 use crate::suite::DutyVerdict;
@@ -21,7 +21,8 @@ use crate::suite::DutyVerdict;
 ///
 /// 守る条件（型では保証できない）:
 /// - [`open`](Self::open) の口は本番の実装で、要求は模擬の Provider に届く。
-/// - 模擬の Provider は、受けた要求を全て記録する（自己申告）。[`ProviderReply::Success`] では、
+/// - 模擬の Provider は、受けた要求を全て記録する（自己申告）。[`ProviderReply::Redirect`] の転送先が受けた要求も、
+///   転送先の URL で記録する。[`ProviderReply::Success`] では、
 ///   提示された値に [`grant`](Self::grant) で対応させた組を返す。
 pub trait RefreshRequestEnvironment {
     /// 試す口。
@@ -38,13 +39,14 @@ pub trait RefreshRequestEnvironment {
 }
 
 /// この入口が確かめていないこと。
-pub(crate) const NOT_CHECKED: [&str; 6] = [
+pub(crate) const NOT_CHECKED: [&str; 7] = [
     "the behavior of the real provider, and whether it consumed the value",
     "that the wrapped port is the one used in production, and that the mock records every request",
     "headers, TLS verification, the HTTP client's own resends, and the real timeout length",
     "retention and logging of the values",
     "that a NotConsumed answer to a 4xx was confirmed to precede consumption",
     "an implementation that blocks without yielding (the run does not stop)",
+    "that the mock records what the redirect target receives (the environment reports it)",
 ];
 
 struct Cx<'a, E> {
@@ -210,6 +212,11 @@ fn cases<E: RefreshRequestEnvironment>() -> Vec<(&'static str, Case<E>)> {
                 &OTHER_THAN_REJECTED,
                 "an unsent request was reported as rejected",
             )
+        }),
+        ("does not follow a redirect", |cx| {
+            let port = cx.open(ProviderReply::Redirect)?;
+            let _ = cx.request(&port, &fresh())?;
+            ensure(same_url(&cx.env.sent(&port)), "a redirect was followed")
         }),
         ("sends once per call", |cx| {
             // 接続できない場面（`NotSent`）だけは、受ける要求が無いので除く。
