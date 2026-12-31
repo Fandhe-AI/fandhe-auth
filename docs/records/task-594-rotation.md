@@ -149,14 +149,15 @@
 - 検知力: 偽の実装（`session_renewal_tokens_fake.rs`）で、宛先を残さない・不一致でも残す・途中の失敗で残る・重ねて残す・別の値を残す実装が落ちる。宛先を残さない実装と不一致でも残す実装は、`code_lineage_cases` と `client_binding_exchange_cases` を通る。
 - 走査の表（`attempt_gate_scan/table.rs`）に、ケース表の関数 `exchange_notice_cases` の行を足した（`Kind::Contract`。検証はしない）。
 - PostgreSQL の参照実装（`cargo test -p fandhe-auth-adapter-pg --test session_renewal_tokens_pg --locked -- --ignored`）: 修正前は `exchange_notice` の 3 件が全て notices=0 で不合格（終了コード 101）。修正後は `--all-features` で 7 件が合格、`auth_code_lineage_pg` の 5 件が合格。
-- PostgreSQL の全対象（`--all-features` なし・1 ファイルずつ）: `fandhe-auth-it-harness` は終了コード 0。`fandhe-auth-adapter-pg` の 125 ファイルのうち 123 が終了コード 0。`ops_registry_pg`（590 秒）と `refresh_concurrent_ratio_pg`（280 秒）は時間の上限で打ち切り、未検証（どちらも認可コードの交換を呼ばない）。
+- PostgreSQL の全対象（`--all-features` なし・1 ファイルずつ。#8291 を取り込む前の main を基点にした版）: `fandhe-auth-it-harness` は終了コード 0。`fandhe-auth-adapter-pg` の 125 ファイルのうち 123 が終了コード 0。`ops_registry_pg`（590 秒）と `refresh_concurrent_ratio_pg`（280 秒）は時間の上限で打ち切り、未検証（どちらも認可コードの交換を呼ばない）。
+- #8291 を取り込んだ後（コミット `e3defb6bc`）の再実行: 認可コードの口を使う 21 ファイルは全て終了コード 0（`session_renewal_tokens_pg` と `auth_code_lineage_pg` は `--all-features`。`ledger_backed_ops_pg` は 1 回目がハーネスの起動の失敗〔`StartFailed`〕で、流し直して 16 件が合格）。ほかのファイルは再実行していない。
 - 限界:
-  - 参照実装の `session_token_clients` の一意の制約は btree なので、非常に長いクライアント ID（約 2.7 KB 超）は書けず、交換が `Unknown` になる。`AuthCodeClientId` に長さの上限は無い。表の形は変えていない（本番の表は組込み先が持つ）。
+  - 参照実装の `session_token_clients` の一意の制約は btree なので、非常に長いクライアント ID は索引の上限を超えて書けず、交換が `Unknown` になると読んでいる（未検証）。`AuthCodeClientId` に長さの上限は無い。表の形は変えていない（本番の表は組込み先が持つ）。
   - 同じクライアントの同時の交換と、長いクライアント ID は試験で流していない。
 
 通知なしの `revoke_session` の後のコードの再提示（契約・試験の期待・実装は変えていない）:
 
-- 事実: PostgreSQL の参照実装はセッションだけに印を付けるので、再提示が系列を失効させ、`jti` の記録と系列の通知を書く。メモリの保存先は `revoke_session` の時点で系列にも印を付けるので、再提示では何も書かない。
+- 事実: PostgreSQL の参照実装はセッションだけに印を付けるので、再提示が系列を失効させ、`jti` の記録と系列の通知を書く。メモリの保存先は `revoke_session` の時点で系列にも印を付けて `jti` を記録し（系列の通知は書かない）、再提示では何も書かない（どちらもコードを読んだもので、この差を流す試験は無い）。
 - 案（Claude の案で、決定ではない）: PostgreSQL の側に揃える。理由は、失効の記録と通知が失われないため。決める人は利用者で、#8256 と合わせて伺う。
 
 
