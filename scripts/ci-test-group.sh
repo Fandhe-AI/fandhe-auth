@@ -152,6 +152,8 @@ run_group() {
   while IFS= read -r name; do
     args+=(--test "${name}")
   done < <(printf '%s\n' "${want}" | awk '$1 == "test" { print $3 }' | LC_ALL=C sort -u)
+  # 継承した RUST_TEST_NOCAPTURE で試験の捕捉が外れ、捕まえた出力が CI のログへ出るのを防ぐ。
+  unset RUST_TEST_NOCAPTURE
   log "running test group ${group}"
   cargo test --workspace --locked --color never "${args[@]}" 2>&1 | tee "${tmp}/test.log"
   # doctest は他の選択と同じ呼び出しに混ぜられないため、組 1 でだけ 1 回流す。
