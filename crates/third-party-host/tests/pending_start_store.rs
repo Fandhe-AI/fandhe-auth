@@ -169,7 +169,11 @@ impl PendingStartStore for Store {
                 self.faults().held = Some((key, now_unix_secs));
                 return Err(PendingStoreFailed);
             }
-            Some(_) => return Err(PendingStoreFailed),
+            Some(PendingFault::BeforeCommit | PendingFault::Disconnected) => {
+                return Err(PendingStoreFailed);
+            }
+            // 知らない失敗は何も仕掛けない。
+            Some(_) => {}
         }
         let early = if self.split_consume {
             let read = find(&mut self.rows(), key).and_then(|row| row.sealed.clone());

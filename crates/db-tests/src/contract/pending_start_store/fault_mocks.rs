@@ -25,6 +25,8 @@ enum Shape {
     Retries,
     /// 止めた更新は、後から届いても保存先が断る。
     Fenced,
+    /// 失敗した口は接続を捨て、以後ずっと `Err` を返す。
+    StaysFailed,
     // 以下は壊した形。
     ValueWhenNotCommitted,
     MarksThenFailsBeforeCommit,
@@ -46,6 +48,8 @@ enum Shape {
     KeepsValueAfterLoss,
     KeepsPeekAfterLoss,
     LateWriteAloneRevives,
+    /// 失敗した口が、以後は見つからないと答える。
+    NotFoundAfterFailure,
     // 以下は環境の欠け（失敗が起きていない）。
     NeverInjects,
     BeforeForAfter,
@@ -77,6 +81,8 @@ struct PendingFaultStore {
     armed: Mutex<Option<PendingFault>>,
     /// 失敗した呼び出しの値を、この口が覚える（欠陥の模擬）。
     kept: Mutex<Option<SealedPending>>,
+    /// この口で失敗を起こした。
+    failed: Mutex<bool>,
 }
 
 fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -182,9 +188,19 @@ impl PendingStartStore for PendingFaultStore {
     }
 
     async fn peek(&self, key: &PendingStartKey) -> Result<PendingPeek, PendingStoreFailed> {
+        if *lock(&self.failed) {
+            match self.shape {
+                Shape::StaysFailed => return Err(PendingStoreFailed),
+                Shape::NotFoundAfterFailure => return Ok(PendingPeek::NotFound),
+                _ => {}
+            }
+        }
         let disconnected = lock(&self.armed)
             .take_if(|fault| *fault == PendingFault::Disconnected)
             .is_some();
+        if disconnected {
+            *lock(&self.failed) = true;
+        }
         if !disconnected {
             if self.shape == Shape::KeepsPeekAfterLoss
                 && let Some(sealed) = lock(&self.kept).clone()
@@ -211,7 +227,17 @@ impl PendingStartStore for PendingFaultStore {
         key: &PendingStartKey,
         now_unix_secs: i64,
     ) -> Result<PendingConsume, PendingStoreFailed> {
+        if *lock(&self.failed) {
+            match self.shape {
+                Shape::StaysFailed => return Err(PendingStoreFailed),
+                Shape::NotFoundAfterFailure => return Ok(PendingConsume::NotFound),
+                _ => {}
+            }
+        }
         let armed = lock(&self.armed).take();
+        if armed.is_some() {
+            *lock(&self.failed) = true;
+        }
         let revived = lock(&self.state).revived.take();
         if let Some(sealed) = revived {
             return Ok(PendingConsume::Consumed(sealed));
@@ -275,6 +301,7 @@ impl PendingStartStoreEnvironment for PendingFaultMock {
             state: Arc::clone(&records.state),
             armed: Mutex::default(),
             kept: Mutex::default(),
+            failed: Mutex::default(),
         })
     }
 
@@ -366,6 +393,7 @@ fn correct_fault_stores_pass_every_case() {
         (Shape::Plain, true),
         (Shape::Retries, true),
         (Shape::Fenced, false),
+        (Shape::StaysFailed, true),
     ] {
         let report = report(shape);
         report.assert_clean();
@@ -411,6 +439,7 @@ const BROKEN: &[(Shape, &[&str])] = &[
     (Shape::KeepsValueAfterLoss, &[LOST]),
     (Shape::KeepsPeekAfterLoss, &[LOST]),
     (Shape::LateWriteAloneRevives, &[LATE]),
+    (Shape::NotFoundAfterFailure, &[BEFORE, LOST, LATE]),
     (Shape::NeverInjects, &[BEFORE, LOST, LATE, CONSUME, PEEK]),
     (Shape::BeforeForAfter, &[LOST]),
     (Shape::AfterForBefore, &[BEFORE]),

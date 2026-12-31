@@ -123,15 +123,19 @@
 | disconnected peek | `Disconnected` | `Err`（`Pending`・`Consumed`・`NotFound` にしない）。行は未使用のまま |
 
 - 失敗が起きていないことは、戻り値・別の口の読み戻し・`commit_held` の答えで見て、不合格にする。
+- 失敗を仕掛けた口は、その後は消費済みでも `Err` でもよい（同じ口の復旧は求めない。`AUDB-6`）。値と `NotFound` は不合格。
+  消費済みと答えることは、正常な別の口に求める。late commit の単独で通す場面は、新しい口で流す。
 - late commit は、止めた書き込みだけを通す場面も流し、行が使用済みになったかを報告の `late write observed` に出す。
   合否には使わない（後から届く書き込みを保存先が断る形も正しい）。
 - 値は比べない（返った結果の種類だけを見る）。秘密値の取り出しと、比較の関数の呼び出しの箇所は足していない。
+  模擬と第三者の例の失敗の記録は、`as_secret`（`&SecretString` を返すだけで平文にしない）で鍵を包んだまま写して持つ。
 
 ### 壊した模擬と対照
 
-`contract/pending_start_store/fault_mocks.rs` が、模擬の欠陥 20 種（どれも 1 件だけで落ちる）と環境の欠け 6 種（1 件以上。
+`contract/pending_start_store/fault_mocks.rs` が、模擬の欠陥 21 種（失敗した口が以後 `NotFound` と答える形は fail before commit・reply lost・late commit の 3 件、ほかは
+1 件だけで落ちる）と環境の欠け 6 種（1 件以上。
 何も仕掛けない環境は 5 件全部）の不合格の件の集合を固定する。正しい形の対照は、返事が無ければ `Err`、送り直して
-`AlreadyConsumed`、後から届く書き込みを断る、の 3 つ。`crates/third-party-host/tests/pending_start_store.rs` は公開の口だけで流す例。
+`AlreadyConsumed`、後から届く書き込みを断る、失敗した口が以後ずっと `Err`、の 4 つ。`crates/third-party-host/tests/pending_start_store.rs` は公開の口だけで流す例。
 
 ### 限界
 
@@ -147,7 +151,6 @@
 - 環境が送信 1 回だけを失敗させると、呼び出しの中で自動でやり直して正しく成功した口が落ちる。呼び出しが終わるまで全部の
   送信に掛ける（`AfterCommit` だけは最初に確定した 1 回でよい）。
 - 返事を失った後に、自分の更新だったことを読み直して確かめ、値を返す口（2 回目に値を返さない決まりに合わせて断る）。
-- 1 回の失敗の後、同じ口が `Err` を返し続ける作り（失敗の後も、同じ口が使用済みと答えることを求める）。
 
 入口の名前: 初めの仮称 `pending_start_store_unconfirmed_consume` は、走査 `free_text_judgement_scan`（`HAPR-9`）が `consume` を含む
 関数を判定の関数として数えるので、環境と報告の型の名前（`PendingStartFault…`）に揃えて `pending_start_store_faults` にした。この入口は

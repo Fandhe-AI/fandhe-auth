@@ -37,6 +37,8 @@ pub enum PendingFault {
 ///   口が呼び出しの中で自動でやり直すなら、その呼び出しが終わるまで全部の送信に掛ける（[`PendingFault::HeldCommit`] は
 ///   全部を止め、`commit_held` で全部を送る）。[`PendingFault::AfterCommit`] だけは、最初に確定した 1 回でよい。
 ///   送信 1 回だけを失敗させると、やり直しで正しく成功した口も不合格になる。
+/// - 失敗した口は、以後 `Err` を返し続けてもよい（正常な別の口が消費済みと答える）。[`commit_held`](Self::commit_held)
+///   は、そうなった口を渡されても通せるようにする。
 /// - 失敗は、本番の口が失敗を扱う所より内側で起こす。口の外で結果を差し替えるだけだと、口の中の扱いを
 ///   確かめたことにならない（契約テストでは分からない）。
 /// - [`PendingFault::HeldCommit`] は、行の lock やトランザクションを持ったまま止めない。
@@ -106,13 +108,15 @@ impl<S: PendingStartStore> Pair<'_, S> {
         self.faulty.answer_consume(entry, self.now())
     }
 
-    /// どちらの口でも、消費済みで値が返らない。
+    /// 正常な別の口は消費済みと答える。失敗を仕掛けた口は、消費済みか `Err` でよい（同じ口の復旧は求めない。
+    /// `AUDB-6`）。値と「見つからない」は返さない。
     fn used(&self, entry: &SyntheticRow, reason: &'static str) -> PendingOutcome {
+        let refused = |answer| matches!(answer, PendingAnswer::Used | PendingAnswer::Failure);
         ensure(
             self.consume(entry)? == PendingAnswer::Used
-                && self.faulty_consume(entry)? == PendingAnswer::Used
+                && refused(self.faulty_consume(entry)?)
                 && self.other.answer_peek(entry)? == PendingAnswer::Used
-                && self.faulty.answer_peek(entry)? == PendingAnswer::Used,
+                && refused(self.faulty.answer_peek(entry)?),
             reason,
         )
     }
@@ -212,6 +216,8 @@ fn late_commit<E: PendingStartFaultEnvironment>(cx: &PendingCx<'_, E>) -> Pendin
     pair.used(&entry, TWICE)?;
 
     // 止めた書き込みだけを通す。書いたかは合否にせず、報告に出す。
+    // 一度失敗させた口は使えなくてよいので、新しい口で始める。
+    let pair = self::pair(cx)?;
     let alone = held(cx, &pair)?;
     ensure(commit(cx, &pair)? == LateCommit::Sent, NOT_SENT)?;
     match pair.other.answer_peek(&alone)? {
