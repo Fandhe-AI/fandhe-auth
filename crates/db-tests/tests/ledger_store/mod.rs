@@ -11,8 +11,8 @@ use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice, LedgerActor,
     LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerEntryKind, LedgerGaps,
     LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget, LedgerTip,
-    LedgerWriterId, NewLedgerEntry, OutboxEntryId, OutboxSenderId, PrincipalId,
+    LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget,
+    LedgerTip, LedgerWriterId, NewLedgerEntry, OutboxEntryId, OutboxSenderId, PrincipalId,
     PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RecoveryCompletion,
     RecoveryFlowStore, RecoveryStart, Rejection, RevocationStore, SessionId, SessionRevocation,
     StoreError, TombstoneLedger,
@@ -615,6 +615,34 @@ pub(crate) enum Mode {
     InterruptedKeptRemovalRevokes,
     /// 失効済みの passkey の削除を止めると系列の失効が残る。
     InterruptedAgainRemovalRevokes,
+    /// 印の適用が台帳の ID を照らさない。
+    MarkIgnoresLedgerId,
+    /// 記録を添えた削除が台帳の ID を照らさない。
+    RemovalIgnoresLedgerId,
+    /// 記録を添えた復旧の完了が台帳の ID を照らさない。
+    RecoveryIgnoresLedgerId,
+    /// 印と記録を添えた操作が、未登録を一致として通す。
+    RecordedUnregisteredPasses,
+    /// 適用済みの番号の記録は、台帳の ID を照らさない。
+    RecordedSkipsDoneNumber,
+    /// 台帳の ID で拒みながら、番号の行を残す。
+    RecordedRefusalLeavesRow,
+    /// 台帳の ID で拒みながら、本人の passkey とセッションを失効させる。
+    RecordedRefusalRevokes,
+    /// 台帳の ID で拒みながら、適用済みの番号を動かす。
+    RecordedRefusalMovesApplied,
+    /// 台帳の ID で拒みながら、確かめた番号を動かす。
+    RecordedRefusalConfirms,
+    /// 違う ID に `AlreadyConsumed` を返す。
+    RecordedRefusesAsConsumed,
+    /// 違う ID に `Unknown` を返す。
+    RecordedRefusesAsUnknown,
+    /// 未登録と違う ID の拒否を取り違える。
+    RecordedSwapsRefusals,
+    /// 追記の戻りの台帳の ID が、固定の別の値。
+    AppendReturnsFixedId,
+    /// 追記の戻りの台帳の ID が、毎回違う。
+    AppendReturnsIdPerCall,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -898,6 +926,7 @@ fn filled(record: &LedgerRecord) -> Result<LedgerRecord, StoreError> {
     let change = change_from(record.kind(), record.target().clone())?;
     let actor = Some(LedgerActor::Principal(id));
     Ok(LedgerRecord::new(
+        record.ledger(),
         record.seq(),
         change,
         actor,
@@ -933,18 +962,105 @@ fn change_from(kind: LedgerEntryKind, target: LedgerTarget) -> Result<LedgerChan
     })
 }
 
+/// 記録の台帳の ID だけを差し替える。
+pub(crate) fn retag(ledger: LedgerId, record: &LedgerRecord) -> LedgerRecord {
+    LedgerRecord::new(
+        ledger,
+        record.seq(),
+        record.change().clone(),
+        record.actor().cloned(),
+        record.at_ms(),
+        record.writer(),
+    )
+}
+
+impl Fake {
+    /// 追記の戻り。台帳の ID は先頭と同じ値（壊した形だけ別の値）。
+    fn receipt(&self, seq: LedgerSeq) -> LedgerReceipt {
+        let mut state = self.state();
+        let id = match self.0 {
+            Mode::AppendReturnsFixedId => LedgerId::new([3; 16]),
+            Mode::AppendReturnsIdPerCall => {
+                state.id_reads = state.id_reads.wrapping_add(1);
+                let mut bytes = state.identity.0.to_bytes();
+                bytes[1] ^= state.id_reads | 0x80;
+                LedgerId::new(bytes)
+            }
+            _ => self.ledger_id(&mut state),
+        };
+        LedgerReceipt::new(id, seq)
+    }
+
+    /// 印と記録を添えた操作の台帳の ID の照合。何も書く前に呼ぶ。`principal` は操作の本人。
+    fn check_recorded(
+        &self,
+        state: &mut State,
+        records: &[LedgerRecord],
+        site: Mode,
+        principal: Option<&[u8]>,
+    ) -> Result<(), StoreError> {
+        let done = records
+            .iter()
+            .all(|r| state.done.contains_key(&r.seq().get()));
+        if records.is_empty() || self.0 == site || (self.0 == Mode::RecordedSkipsDoneNumber && done)
+        {
+            return Ok(());
+        }
+        let refusal = match state.registered {
+            None if self.0 == Mode::RecordedUnregisteredPasses => return Ok(()),
+            None => Rejection::UnregisteredLedger,
+            Some(id) if records.iter().any(|r| r.ledger() != id) => Rejection::DifferentLedger,
+            Some(_) => return Ok(()),
+        };
+        match self.0 {
+            Mode::RecordedRefusalLeavesRow => state.leave_rows(records),
+            Mode::RecordedRefusalMovesApplied => state.move_applied(records),
+            Mode::RecordedRefusalConfirms => {
+                state.confirmed = records.iter().map(|r| r.seq().get()).max().unwrap_or(0);
+            }
+            Mode::RecordedRefusalRevokes => {
+                if let Some(principal) = principal {
+                    if let Some(own) = state.credentials.get_mut(principal) {
+                        own.values_mut().for_each(|revoked| *revoked = true);
+                    }
+                    state.end_sessions(principal, false);
+                }
+            }
+            _ => {}
+        }
+        Err(match self.0 {
+            Mode::RecordedRefusesAsConsumed if refusal == Rejection::DifferentLedger => {
+                StoreError::Rejected(Rejection::AlreadyConsumed)
+            }
+            Mode::RecordedRefusesAsUnknown if refusal == Rejection::DifferentLedger => {
+                StoreError::Unknown
+            }
+            Mode::RecordedSwapsRefusals if refusal == Rejection::DifferentLedger => {
+                StoreError::Rejected(Rejection::UnregisteredLedger)
+            }
+            Mode::RecordedSwapsRefusals => StoreError::Rejected(Rejection::DifferentLedger),
+            _ => StoreError::Rejected(refusal),
+        })
+    }
+}
+
 impl TombstoneLedger for Fake {
-    async fn append_ledger_entry(&self, entry: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+    async fn append_ledger_entry(
+        &self,
+        entry: &NewLedgerEntry,
+    ) -> Result<LedgerReceipt, StoreError> {
         YieldOnce(false).await;
         if self.0 == Mode::RefusesUnusualAppend && unusual(entry.target()) {
             return Err(StoreError::Unknown);
         }
         let change = change_of(entry)?;
+        // ロックは receipt も取るので、番号を読んだ文で手放す。
+        let last = self.state().records.last().map(LedgerRecord::seq);
         if self.0 == Mode::MarkReusesSeq
             && entry.kind() == LedgerEntryKind::Mark
-            && let Some(last) = self.state().records.last().map(LedgerRecord::seq)
+            && let Some(last) = last
         {
-            return Ok(last);
+            return Ok(self.receipt(last));
         }
         let seq = if self.0 == Mode::SplitSeq {
             let seq = self.state().records.last().map_or(0, |r| r.seq().get()) + 1;
@@ -965,15 +1081,25 @@ impl TombstoneLedger for Fake {
         let dropped = self.0 == Mode::DropsActor
             || (self.0 == Mode::MarkStoredWithoutActor && entry.kind() == LedgerEntryKind::Mark);
         let actor = (!dropped).then(|| entry.actor().clone());
-        let record = LedgerRecord::new(number, change, actor, entry.at_ms(), Some(entry.writer()));
+        let ledger = self.state().identity.0;
+        let record = LedgerRecord::new(
+            ledger,
+            number,
+            change,
+            actor,
+            entry.at_ms(),
+            Some(entry.writer()),
+        );
         let mut state = self.state();
         if self.0 == Mode::LostAppend && seq % 5 == 0 {
-            return Ok(number);
+            drop(state);
+            return Ok(self.receipt(number));
         }
         if self.0 == Mode::RewritesPrevious
             && let Some(previous) = state.records.last_mut()
         {
             *previous = LedgerRecord::new(
+                previous.ledger(),
                 previous.seq(),
                 change_of(entry)?,
                 previous.actor().cloned(),
@@ -983,7 +1109,8 @@ impl TombstoneLedger for Fake {
         }
         let at = state.records.partition_point(|r| r.seq() <= number);
         state.records.insert(at, record);
-        Ok(number)
+        drop(state);
+        Ok(self.receipt(number))
     }
 
     async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
@@ -1031,6 +1158,7 @@ impl TombstoneLedger for Fake {
             bytes[0] ^= 1;
             id = LedgerId::new(bytes);
         }
+        let page = page.iter().map(|r| retag(id, r)).collect();
         Ok(LedgerPage::new(id, page))
     }
 }
@@ -1047,7 +1175,8 @@ impl LedgerRawAppend for Fake {
         let mut state = self.state();
         state.counter += if self.0 == Mode::Gaps { 3 } else { 1 };
         let seq = LedgerSeq::new(state.counter).ok_or(StoreError::Unknown)?;
-        let record = LedgerRecord::new(seq, change.clone(), actor.cloned(), at_ms, writer);
+        let ledger = state.identity.0;
+        let record = LedgerRecord::new(ledger, seq, change.clone(), actor.cloned(), at_ms, writer);
         state.records.push(record);
         Ok(seq)
     }
@@ -1073,53 +1202,9 @@ impl Fake {
     }
 }
 
-impl LedgerApplicationStore for Fake {
-    async fn register_ledger_id(&self, id: LedgerId) -> Result<LedgerIdRegistration, StoreError> {
-        YieldOnce(false).await;
-        if self.0 == Mode::RegisterReadsBeforeWriting {
-            let read = self.state().registered;
-            YieldOnce(false).await;
-            if read.is_none() {
-                self.state().registered = Some(id);
-                return Ok(LedgerIdRegistration::Registered);
-            }
-        }
-        let mut state = self.state();
-        match state.registered {
-            None => {
-                state.registered = Some(id);
-                Ok(LedgerIdRegistration::Registered)
-            }
-            Some(_) if self.0 == Mode::RegisterOverwrites => {
-                state.registered = Some(id);
-                Ok(LedgerIdRegistration::Registered)
-            }
-            Some(registered) if registered == id && self.0 != Mode::RegisterRefusesSame => {
-                Ok(LedgerIdRegistration::Registered)
-            }
-            Some(_) if self.0 == Mode::RegisterAcceptsOther => Ok(LedgerIdRegistration::Registered),
-            Some(_) => Ok(LedgerIdRegistration::DifferentLedger),
-        }
-    }
-
-    async fn registered_ledger_id(&self) -> Result<Option<LedgerId>, StoreError> {
-        YieldOnce(false).await;
-        if self.0 == Mode::RegisteredIsNone {
-            return Ok(None);
-        }
-        Ok(self.state().registered)
-    }
-
-    async fn applied_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
-        YieldOnce(false).await;
-        let state = self.state();
-        if self.0 == Mode::AppliedIsLast {
-            return Ok(state.records.last().map(LedgerRecord::seq));
-        }
-        Ok(LedgerSeq::new(state.applied))
-    }
-
-    async fn apply_ledger_mark(&self, mark: &LedgerRecord) -> Result<(), StoreError> {
+impl Fake {
+    /// 台帳の ID を照らした後の印の適用。
+    async fn mark(&self, mark: &LedgerRecord) -> Result<(), StoreError> {
         YieldOnce(false).await;
         if self.0 == Mode::MarkNoop {
             return Ok(());
@@ -1169,7 +1254,69 @@ impl LedgerApplicationStore for Fake {
         }
         Ok(())
     }
+}
 
+impl LedgerApplicationStore for Fake {
+    async fn register_ledger_id(&self, id: LedgerId) -> Result<LedgerIdRegistration, StoreError> {
+        YieldOnce(false).await;
+        if self.0 == Mode::RegisterReadsBeforeWriting {
+            let read = self.state().registered;
+            YieldOnce(false).await;
+            if read.is_none() {
+                self.state().registered = Some(id);
+                return Ok(LedgerIdRegistration::Registered);
+            }
+        }
+        let mut state = self.state();
+        match state.registered {
+            None => {
+                state.registered = Some(id);
+                Ok(LedgerIdRegistration::Registered)
+            }
+            Some(_) if self.0 == Mode::RegisterOverwrites => {
+                state.registered = Some(id);
+                Ok(LedgerIdRegistration::Registered)
+            }
+            Some(registered) if registered == id && self.0 != Mode::RegisterRefusesSame => {
+                Ok(LedgerIdRegistration::Registered)
+            }
+            Some(_) if self.0 == Mode::RegisterAcceptsOther => Ok(LedgerIdRegistration::Registered),
+            Some(_) => Ok(LedgerIdRegistration::DifferentLedger),
+        }
+    }
+
+    async fn registered_ledger_id(&self) -> Result<Option<LedgerId>, StoreError> {
+        YieldOnce(false).await;
+        if self.0 == Mode::RegisteredIsNone {
+            return Ok(None);
+        }
+        Ok(self.state().registered)
+    }
+
+    async fn applied_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+        YieldOnce(false).await;
+        let state = self.state();
+        if self.0 == Mode::AppliedIsLast {
+            return Ok(state.records.last().map(LedgerRecord::seq));
+        }
+        Ok(LedgerSeq::new(state.applied))
+    }
+
+    async fn apply_ledger_mark(&self, mark: &LedgerRecord) -> Result<(), LedgerApplyError> {
+        let checked = {
+            let mut state = self.state();
+            let records = std::slice::from_ref(mark);
+            self.check_recorded(&mut state, records, Mode::MarkIgnoresLedgerId, None)
+        };
+        checked.map_err(|e| match e {
+            StoreError::Rejected(Rejection::DifferentLedger) => LedgerApplyError::DifferentLedger,
+            StoreError::Rejected(Rejection::UnregisteredLedger) => {
+                LedgerApplyError::UnregisteredLedger
+            }
+            e => LedgerApplyError::Store(e),
+        })?;
+        self.mark(mark).await.map_err(LedgerApplyError::Store)
+    }
     async fn confirmed_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
         YieldOnce(false).await;
         Ok(self.state().confirmed_as(self.0))
@@ -1631,6 +1778,13 @@ impl RevocationStore for Fake {
         if state.lineages.busy(self.0) {
             return Err(StoreError::Retryable);
         }
+        let principal = Some(change.principal().as_bytes());
+        self.check_recorded(
+            &mut state,
+            &records,
+            Mode::RemovalIgnoresLedgerId,
+            principal,
+        )?;
         let above = self.0 == Mode::RemovalPassesGapAboveApplied
             && records.iter().all(|r| r.seq().get() > state.applied);
         let principal = change.principal().as_bytes();
@@ -1832,6 +1986,13 @@ impl RecoveryFlowStore for Fake {
         if state.lineages.busy(self.0) {
             return Err(StoreError::Retryable);
         }
+        let principal = Some(completion.credential().principal().as_bytes());
+        self.check_recorded(
+            &mut state,
+            &records,
+            Mode::RecoveryIgnoresLedgerId,
+            principal,
+        )?;
         let late = state.settled(&records) && self.0 != Mode::LateOperationPasses && !reads_first;
         let writes_late = self.0 == Mode::LateOperationWritesThenRefuses;
         if matches!(

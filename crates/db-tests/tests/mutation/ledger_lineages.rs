@@ -20,6 +20,11 @@ const CUT_KEPT: &str = "AUDB-18/interrupted-recorded-kept-removal-keeps-lineages
 const REVOKED_AGENT: &str = "AUDB-18/recorded-recovery-revokes-revoked-registration-lineages";
 const CUT_AGAIN: &str = "AUDB-18/interrupted-recorded-revoked-passkey-removal-keeps-lineages";
 
+const REMOVAL_OTHER_LEDGER: &str = "AUDB-68/removal-refused-for-other-ledger";
+const REMOVAL_UNREGISTERED: &str = "AUDB-68/removal-refused-while-unregistered";
+const RECOVERY_OTHER_LEDGER: &str = "AUDB-68/recovery-refused-for-other-ledger";
+const RECOVERY_UNREGISTERED: &str = "AUDB-68/recovery-refused-while-unregistered";
+
 /// (形, 変異の ID, 形の区分, 不合格になる全ケースと理由の語（表の順）)。
 type Row = (
     Mode,
@@ -28,7 +33,7 @@ type Row = (
     &'static [(&'static str, &'static str)],
 );
 
-const ROWS: [Row; 58] = [
+const ROWS: [Row; 69] = [
     (
         Mode::RemovalKeepsLineages,
         "audb18-keeps-lineages",
@@ -992,6 +997,190 @@ const ROWS: [Row; 58] = [
             "BeforeCommit: live sessions 0, recovery sessions 0",
         )],
     ),
+    (
+        Mode::RemovalIgnoresLedgerId,
+        "audb68-removal-ignores-ledger-id",
+        Shape::DropsStateCondition,
+        &[
+            (
+                REMOVAL_OTHER_LEDGER,
+                "not refused with the expected rejection",
+            ),
+            (
+                REMOVAL_UNREGISTERED,
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::RecoveryIgnoresLedgerId,
+        "audb68-recovery-ignores-ledger-id",
+        Shape::DropsStateCondition,
+        &[
+            (
+                RECOVERY_OTHER_LEDGER,
+                "not refused with the expected rejection",
+            ),
+            (
+                RECOVERY_UNREGISTERED,
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::RecordedUnregisteredPasses,
+        "audb68-recorded-unregistered-passes",
+        Shape::DropsStateCondition,
+        &[
+            (
+                REMOVAL_UNREGISTERED,
+                "not refused with the expected rejection",
+            ),
+            (
+                RECOVERY_UNREGISTERED,
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::RecordedSkipsDoneNumber,
+        "audb68-recorded-skips-done-number",
+        Shape::DropsStateCondition,
+        &[(REMOVAL_OTHER_LEDGER, "an applied number was not checked")],
+    ),
+    (
+        Mode::RecordedRefusalLeavesRow,
+        "audb68-refusal-leaves-row",
+        Shape::SeparateAutocommit,
+        &[
+            (
+                REMOVAL_OTHER_LEDGER,
+                "after a refusal: unexpected confirm result",
+            ),
+            (
+                REMOVAL_UNREGISTERED,
+                "after a refusal: unexpected confirm result",
+            ),
+            (
+                RECOVERY_OTHER_LEDGER,
+                "after a refusal: unexpected confirm result",
+            ),
+            (
+                RECOVERY_UNREGISTERED,
+                "after a refusal: unexpected confirm result",
+            ),
+        ],
+    ),
+    (
+        Mode::RecordedRefusalRevokes,
+        "audb68-refusal-revokes",
+        Shape::SeparateAutocommit,
+        &[
+            (REMOVAL_OTHER_LEDGER, "the state changed"),
+            (REMOVAL_UNREGISTERED, "the state changed"),
+            (RECOVERY_OTHER_LEDGER, "the state changed"),
+            (RECOVERY_UNREGISTERED, "the state changed"),
+        ],
+    ),
+    (
+        Mode::RecordedRefusalMovesApplied,
+        "audb68-refusal-moves-applied",
+        Shape::SeparateAutocommit,
+        &[
+            (
+                REMOVAL_OTHER_LEDGER,
+                "a number or the registered id changed",
+            ),
+            (
+                REMOVAL_UNREGISTERED,
+                "a number or the registered id changed",
+            ),
+            (
+                RECOVERY_OTHER_LEDGER,
+                "a number or the registered id changed",
+            ),
+            (
+                RECOVERY_UNREGISTERED,
+                "a number or the registered id changed",
+            ),
+        ],
+    ),
+    (
+        Mode::RecordedRefusalConfirms,
+        "audb68-refusal-confirms",
+        Shape::ChangesUnrecordedTarget,
+        &[
+            (
+                REMOVAL_OTHER_LEDGER,
+                "a number or the registered id changed",
+            ),
+            (
+                REMOVAL_UNREGISTERED,
+                "a number or the registered id changed",
+            ),
+            (
+                RECOVERY_OTHER_LEDGER,
+                "a number or the registered id changed",
+            ),
+            (
+                RECOVERY_UNREGISTERED,
+                "a number or the registered id changed",
+            ),
+        ],
+    ),
+    (
+        Mode::RecordedRefusesAsConsumed,
+        "audb68-refuses-as-consumed",
+        Shape::DropsStateCondition,
+        &[
+            (
+                REMOVAL_OTHER_LEDGER,
+                "not refused with the expected rejection",
+            ),
+            (
+                RECOVERY_OTHER_LEDGER,
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::RecordedRefusesAsUnknown,
+        "audb68-refuses-as-unknown",
+        Shape::DropsStateCondition,
+        &[
+            (
+                REMOVAL_OTHER_LEDGER,
+                "not refused with the expected rejection",
+            ),
+            (
+                RECOVERY_OTHER_LEDGER,
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::RecordedSwapsRefusals,
+        "audb68-swaps-refusals",
+        Shape::DropsStateCondition,
+        &[
+            (
+                REMOVAL_OTHER_LEDGER,
+                "not refused with the expected rejection",
+            ),
+            (
+                REMOVAL_UNREGISTERED,
+                "not refused with the expected rejection",
+            ),
+            (
+                RECOVERY_OTHER_LEDGER,
+                "not refused with the expected rejection",
+            ),
+            (
+                RECOVERY_UNREGISTERED,
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
 ];
 
 fn lineage_table(name: &'static str, mode: Mode) -> TableRun {
@@ -1060,7 +1249,7 @@ fn every_lineage_mutant_fails_exactly_the_expected_cases() {
     let control = lineage_table("control", Mode::Correct);
     assert_eq!(
         (control.executed(), control.failed()),
-        (11, 0),
+        (15, 0),
         "{control:?}"
     );
     let mut summary = MutationSummary::default();

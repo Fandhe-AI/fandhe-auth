@@ -116,7 +116,12 @@ fn read_as_stored<S: TombstoneLedger + LedgerRawAppend>(store: &S) -> CaseFuture
         for ((change, actor), at_ms) in wanted.into_iter().zip(1_i64..) {
             let writer = (at_ms % 2 == 0).then(|| LedgerWriterId::new([0x62; 16]));
             let seq = add(store, &change, actor.as_ref(), at_ms, writer).await?;
-            added.push(LedgerRecord::new(seq, change, actor, at_ms, writer));
+            let ledger = store
+                .ledger_head()
+                .await
+                .map_err(|_| "head: read failed")?
+                .ledger();
+            added.push(LedgerRecord::new(ledger, seq, change, actor, at_ms, writer));
         }
         let records = read_rest(store, after).await?;
         let differs = added

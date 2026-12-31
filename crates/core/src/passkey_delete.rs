@@ -15,8 +15,8 @@
 use std::time::Duration;
 
 use crate::db_contract::{
-    CredentialId, CredentialStore, LedgerWriterId, PresentedSession, RevocationStore, SessionStore,
-    StoreError, TombstoneLedger,
+    CredentialId, CredentialStore, LedgerApplicationStore, LedgerWriterId, PresentedSession,
+    RevocationStore, SessionStore, StoreError, TombstoneLedger,
 };
 use crate::ledger_append::{
     EntranceRefusal, LedgerWrite, LedgerWriteError, remove_credential_ledger_first,
@@ -79,8 +79,9 @@ fn failed(error: LedgerWriteError<EntranceRefusal>) -> PasskeyDeleteError {
 ///   だが、決定の向き（拒否する。`D-2026-12-26-1` の (3)(l)）とは違う。解けるまで外へつながず、結線しない。
 ///   TODO(#7965)
 /// - エラー: `Err` は削除済みと扱わない。再試行しない（`AUDB-28`・`AUDB-30`）。
-pub(crate) async fn delete_passkey_with_session<L, S, C, R>(
+pub(crate) async fn delete_passkey_with_session<L, A, S, C, R>(
     ledger: &L,
+    application: &A,
     sessions: &S,
     credentials: &C,
     revocations: &R,
@@ -88,6 +89,7 @@ pub(crate) async fn delete_passkey_with_session<L, S, C, R>(
 ) -> Result<(), PasskeyDeleteError>
 where
     L: TombstoneLedger,
+    A: LedgerApplicationStore,
     S: SessionStore,
     C: CredentialStore,
     R: RevocationStore,
@@ -105,6 +107,7 @@ where
     // TODO(TASK-614): 最後の 1 つの拒否は契約の側で原子的に行う。一覧の件数を読んで判定しない。
     let write = LedgerWrite {
         ledger,
+        application,
         at_ms: now_ms,
         writer,
     };

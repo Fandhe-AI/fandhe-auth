@@ -2,7 +2,7 @@
 
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, ChangeKind, CredentialId, CredentialRevocation, LedgerActor,
-    LedgerChange, LedgerRecord, LedgerSeq, OutboxEntryId, OutboxJti, PrincipalId,
+    LedgerChange, LedgerId, LedgerRecord, LedgerSeq, OutboxEntryId, OutboxJti, PrincipalId,
     PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RevocationStore, SessionId,
     SessionRevocation, SessionScope, StoreError,
 };
@@ -422,6 +422,7 @@ fn audb68_revocation_with_a_ledger_record_changes_nothing() {
     add_credential(&mut store.lock().unwrap(), &owner, &id).unwrap();
     let change = || CredentialRevocation::new(owner.clone(), id.clone(), None, 1);
     let record = LedgerRecord::new(
+        LedgerId::new([1; 16]),
         LedgerSeq::new(1).unwrap(),
         LedgerChange::credential_removal(id.clone()),
         Some(LedgerActor::Principal(owner.clone())),

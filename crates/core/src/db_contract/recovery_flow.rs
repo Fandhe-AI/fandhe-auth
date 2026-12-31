@@ -116,7 +116,7 @@ impl RecoveryCompletion {
     /// 台帳に先に書いた、旧い passkey ごとの記録（仮称）を添える。空は「旧い passkey が 0 件」を表す。
     ///
     /// 次のどれかは `None`: 種類が復旧の削除でない、[`LedgerEntryKind::accepts_actor`] を満たさない、
-    /// 番号が狭義の昇順でない、対象が重複する・新しい passkey を含む。
+    /// 番号が狭義の昇順でない、対象が重複する・新しい passkey を含む、台帳の ID が混ざる。
     pub fn with_ledger_records(mut self, records: Vec<LedgerRecord>) -> Option<Self> {
         for (i, r) in records.iter().enumerate() {
             let LedgerTarget::Credential(id) = r.target() else {
@@ -125,9 +125,9 @@ impl RecoveryCompletion {
             if r.kind() != LedgerEntryKind::RecoveryCredentialRemoval
                 || !r.kind().accepts_actor(r.actor())
                 || id == self.credential.credential_id()
-                || records[..i]
-                    .iter()
-                    .any(|p| p.seq() >= r.seq() || p.target() == r.target())
+                || records[..i].iter().any(|p| {
+                    p.seq() >= r.seq() || p.target() == r.target() || p.ledger() != r.ledger()
+                })
             {
                 return None;
             }
@@ -254,6 +254,11 @@ pub trait RecoveryFlowStore: Send + Sync {
     /// - 番号は続けて済んでいる所までしか進めず、番号の行は最後にロックする（`D-2026-12-12-17`）。
     /// - 失効させた passkey に記録の無いものが 1 件でもある、または記録の対象が本人のものでなければ、
     ///   全体を戻して拒否する（`ORST-16`）。
+    /// - 記録が 1 件以上あれば、記録の台帳の ID（[`LedgerRecord::ledger`]）を DB に登録した ID と、同じ
+    ///   トランザクションで何も書く前に照らす（済んだ番号でも照らす）。違えば
+    ///   [`Rejection::DifferentLedger`](super::Rejection::DifferentLedger)、未登録なら
+    ///   [`Rejection::UnregisteredLedger`](super::Rejection::UnregisteredLedger) の [`StoreError::Rejected`]。
+    ///   記録が 0 件なら照らさない。
     /// - 番号を記録できない実装は、何も変えずに [`StoreError::Unknown`] を返す。
     /// - 欠番と記録した番号の記録が 1 つでもあれば、`Err` にし何も変えない
     ///   （[`LedgerApplicationStore::settle_ledger_gaps`](super::LedgerApplicationStore::settle_ledger_gaps)）。

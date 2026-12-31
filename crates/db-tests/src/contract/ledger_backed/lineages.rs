@@ -24,6 +24,7 @@
 
 use super::super::ledger_application::applied;
 use super::super::ledger_application::mark::appended;
+use super::super::ledger_application::rows::prepare_ledger_id;
 use super::super::recovery_flow::RecoveryObservation;
 use super::super::recovery_flow::{
     CompleteInjection, POINTS, RecoveryFlowFixture, RecoveryFlowInterruptedComplete,
@@ -38,17 +39,19 @@ use super::super::token::{RefreshReuseEffects, RefreshReuseReadBack};
 use super::effects::{
     expect_interrupted, expect_recovered_counts, expect_unchanged, expect_untouched,
 };
+use super::expect_untouched as expect_no_number_left;
 use super::{
     Backed, REMOVE_AT, RETRIES, at_tail, complete_recorded, expect_confirmed, expect_reached,
-    expect_refused_as_gap, expect_revoked, left_unapplied, numbers, settle_hidden, started,
+    expect_refused_as_gap, expect_revoked, lag_confirmed, left_unapplied, numbers, revoke_recorded,
+    settle_hidden, started,
 };
 use crate::contract::invitation::issue::random_hex;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     AgentRegistrationId, AuthCodeClientId, ChangeKind, CredentialId, CredentialRevocation,
-    LedgerChange, LedgerRecord, LedgerSeq, NewRefresh, PresentedRefresh, PrincipalId, Recorded,
-    RefreshJti, RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, SessionId,
-    StoreError, TokenStore,
+    LedgerChange, LedgerId, LedgerRecord, LedgerSeq, NewRefresh, PresentedRefresh, PrincipalId,
+    Recorded, RefreshJti, RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome,
+    Rejection, SessionId, StoreError, TokenStore,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -62,6 +65,10 @@ const CASE_INTERRUPTED_RECOVERY: u8 = 0x6D;
 /// 変わらないことを見る別の本人の印。
 const CASE_BYSTANDER: u8 = 0x6E;
 const CASE_REVOKED_REGISTRATION: u8 = 0x6F;
+const CASE_REMOVAL_OTHER_LEDGER: u8 = 0x67;
+const CASE_REMOVAL_UNREGISTERED: u8 = 0x68;
+const CASE_RECOVERY_OTHER_LEDGER: u8 = 0x69;
+const CASE_RECOVERY_UNREGISTERED: u8 = 0x6A;
 /// 失効済みの passkey のケースで残すセッションの番号（削除の後に足す 2 つのうちの 2 つ目）。
 const KEPT_AFTER_REMOVAL: usize = 3;
 /// 準備の時刻、操作の後の読み戻しと回転の時刻、期限内の期限、期限切れの期限（試験の値）。
@@ -175,6 +182,22 @@ pub fn lineage_cases<
         Case {
             id: "AUDB-18/interrupted-recorded-revoked-passkey-removal-keeps-lineages",
             run: interrupted_again_removal::<S>,
+        },
+        Case {
+            id: "AUDB-68/removal-refused-for-other-ledger",
+            run: removal_for_other_ledger::<S>,
+        },
+        Case {
+            id: "AUDB-68/removal-refused-while-unregistered",
+            run: removal_while_unregistered::<S>,
+        },
+        Case {
+            id: "AUDB-68/recovery-refused-for-other-ledger",
+            run: recovery_for_other_ledger::<S>,
+        },
+        Case {
+            id: "AUDB-68/recovery-refused-while-unregistered",
+            run: recovery_while_unregistered::<S>,
         },
         Case {
             id: "AUDB-18/recorded-recovery-revokes-revoked-registration-lineages",
@@ -482,8 +505,21 @@ async fn seed_agent_lineages<S: Lineages>(
     Ok((lineages, registrations))
 }
 
-/// 本人のセッションに `specs` の系列、登録 2 件の系列 3 本、別の本人のセッションと登録の系列を置く。
+/// 台帳の ID を登録してから [`unregistered_world`] を置く（記録を添えた操作の前の、運用担当の役。AUDB-68）。
 async fn world<S: Lineages>(
+    store: &S,
+    case: u8,
+    sub: u8,
+    base: Option<LedgerSeq>,
+    specs: &[Spec],
+) -> Result<World, String> {
+    prepare_ledger_id(store, store).await?;
+    unregistered_world(store, case, sub, base, specs).await
+}
+
+/// 本人のセッションに `specs` の系列、登録 2 件の系列 3 本、別の本人のセッションと登録の系列を置く。
+/// 台帳の ID は登録しない。
+async fn unregistered_world<S: Lineages>(
     store: &S,
     case: u8,
     sub: u8,
@@ -1282,4 +1318,155 @@ fn interrupted_recovery<S: Lineages>(store: &S) -> CaseFuture<'_> {
         interrupted_finish(store, point, 64, Holder::Session).await?;
         interrupted_finish(store, point, 65, Holder::Registration).await
     })
+}
+
+/// 台帳の ID が違う記録・ID を登録していない保存先への、記録を添えた削除か復旧の完了（AUDB-68）。
+/// - 拒否の種類が一致し、本人の状態・系列・2 つの番号・登録した ID が変わらない。番号の行も残さない。
+/// - 対照は、同じ操作が正しい ID の記録で成功する。
+/// - `registered` が偽のケースは、`factory` が ID を登録していない保存先を返すことが前提。
+async fn refused_for_ledger_id<S: Lineages>(
+    store: &S,
+    case: u8,
+    recovery: bool,
+    registered: bool,
+) -> Result<(), String> {
+    let ctx = "refused for the ledger id";
+    let (base, world) = if registered {
+        prepare_ledger_id(store, store).await?;
+        lag_confirmed(store).await?;
+        let base = applied(store).await?;
+        (base, world(store, case, 0, base, &widest()).await?)
+    } else {
+        if registered_id(store).await?.is_some() {
+            return Err("precondition: the store already has a ledger id".to_owned());
+        }
+        let base = applied(store).await?;
+        (
+            base,
+            unregistered_world(store, case, 0, base, &widest()).await?,
+        )
+    };
+    let live = world.sessions.len();
+    let session = open_recovery(store, &world, live, ctx).await?;
+    let records = if recovery {
+        appended(store, base, recovery_changes(&world))
+            .await?
+            .to_vec()
+    } else {
+        vec![removal_record(store, &world, base).await?]
+    };
+    let (sent, want) = if registered {
+        (other_ledger(&records), Rejection::DifferentLedger)
+    } else {
+        (records.clone(), Rejection::UnregisteredLedger)
+    };
+    let before = observe_state(store, &world.principal).await?;
+    let numbers_before = numbers(store).await?;
+    let id_before = registered_id(store).await?;
+    let result = recorded(store, &world, &session, recovery, &sent).await?;
+    if result != Err(StoreError::Rejected(want)) {
+        return Err(format!("{ctx}: not refused with the expected rejection"));
+    }
+    if observe_state(store, &world.principal).await? != before {
+        return Err(format!("{ctx}: the state changed"));
+    }
+    if numbers(store).await? != numbers_before || registered_id(store).await? != id_before {
+        return Err(format!("{ctx}: a number or the registered id changed"));
+    }
+    expect_before(store, &world, ctx).await?;
+    expect_sessions(store, &world, (live, 1), ctx).await?;
+    expect_untouched(store, &world.bystander).await?;
+    prepare_ledger_id(store, store).await?;
+    // 番号の行が残っていれば、番号の比較で適用済みの番号が進む。
+    expect_no_number_left(store, numbers_before).await?;
+    recorded(store, &world, &session, recovery, &records)
+        .await?
+        .map_err(|_| format!("{ctx}: control: the operation failed"))?;
+    expect_reached(store, base, &records).await?;
+    // 適用済みの番号の記録でも、別の台帳の ID は拒む。
+    if registered && !recovery {
+        let result = recorded(store, &world, &session, recovery, &sent).await?;
+        if result != Err(StoreError::Rejected(want)) {
+            return Err(format!("{ctx}: an applied number was not checked"));
+        }
+    }
+    Ok(())
+}
+
+async fn registered_id<S: Lineages>(store: &S) -> Result<Option<LedgerId>, String> {
+    store
+        .registered_ledger_id()
+        .await
+        .map_err(|_| "registered id: read failed".to_owned())
+}
+
+/// 台帳の ID の 1 バイトだけを変えた記録。
+fn other_ledger(records: &[LedgerRecord]) -> Vec<LedgerRecord> {
+    records
+        .iter()
+        .map(|r| {
+            let mut bytes = r.ledger().to_bytes();
+            bytes[0] ^= 0xff;
+            LedgerRecord::new(
+                LedgerId::new(bytes),
+                r.seq(),
+                r.change().clone(),
+                r.actor().cloned(),
+                r.at_ms(),
+                r.writer(),
+            )
+        })
+        .collect()
+}
+
+/// 記録を添えた復旧の完了か削除を呼ぶ。
+async fn recorded<S: Lineages>(
+    store: &S,
+    world: &World,
+    session: &SessionId,
+    recovery: bool,
+    records: &[LedgerRecord],
+) -> Result<Result<(), StoreError>, String> {
+    if recovery {
+        return complete_recorded(store, &world.seeded, session, records).await;
+    }
+    let [id, _] = world.seeded.passkeys.clone();
+    let record = records.first().ok_or("record")?;
+    revoke_recorded(store, &world.seeded, id, record, None).await
+}
+
+fn removal_for_other_ledger<S: Lineages>(store: &S) -> CaseFuture<'_> {
+    Box::pin(refused_for_ledger_id(
+        store,
+        CASE_REMOVAL_OTHER_LEDGER,
+        false,
+        true,
+    ))
+}
+
+fn removal_while_unregistered<S: Lineages>(store: &S) -> CaseFuture<'_> {
+    Box::pin(refused_for_ledger_id(
+        store,
+        CASE_REMOVAL_UNREGISTERED,
+        false,
+        false,
+    ))
+}
+
+fn recovery_for_other_ledger<S: Lineages>(store: &S) -> CaseFuture<'_> {
+    Box::pin(refused_for_ledger_id(
+        store,
+        CASE_RECOVERY_OTHER_LEDGER,
+        true,
+        true,
+    ))
+}
+
+fn recovery_while_unregistered<S: Lineages>(store: &S) -> CaseFuture<'_> {
+    Box::pin(refused_for_ledger_id(
+        store,
+        CASE_RECOVERY_UNREGISTERED,
+        true,
+        false,
+    ))
 }

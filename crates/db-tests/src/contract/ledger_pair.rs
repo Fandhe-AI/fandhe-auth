@@ -10,8 +10,8 @@ use super::ledger_raw_records::LedgerRawAppend;
 use fandhe_auth_core::db_contract::{
     CredentialId, LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGaps,
     LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTip, LedgerWriterId,
-    NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
+    LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTip,
+    LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
 };
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -43,7 +43,7 @@ impl<L: TombstoneLedger, A: Send + Sync> TombstoneLedger for LedgerPair<L, A> {
     fn append_ledger_entry(
         &self,
         entry: &NewLedgerEntry,
-    ) -> impl Future<Output = Result<LedgerSeq, StoreError>> + Send {
+    ) -> impl Future<Output = Result<LedgerReceipt, StoreError>> + Send {
         self.ledger.append_ledger_entry(entry)
     }
 
@@ -105,7 +105,7 @@ impl<L: Send + Sync, A: LedgerApplicationStore> LedgerApplicationStore for Ledge
     fn apply_ledger_mark(
         &self,
         mark: &LedgerRecord,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+    ) -> impl Future<Output = Result<(), LedgerApplyError>> + Send {
         self.application.apply_ledger_mark(mark)
     }
 

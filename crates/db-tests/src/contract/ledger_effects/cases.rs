@@ -321,6 +321,7 @@ pub(super) fn skipped_keeps_state<
                 let records = appended(store, after, std::slice::from_ref(&change)).await?;
                 let record = records.first().ok_or("record")?;
                 let substituted = LedgerRecord::new(
+                    record.ledger(),
                     record.seq(),
                     change.clone(),
                     actor.clone(),
@@ -393,7 +394,14 @@ async fn beside_skipped<
         .map(|(at, (r, change))| {
             if skipped.contains(&at) {
                 let actor = actor.clone();
-                LedgerRecord::new(r.seq(), change.clone(), actor, r.at_ms(), r.writer())
+                LedgerRecord::new(
+                    r.ledger(),
+                    r.seq(),
+                    change.clone(),
+                    actor,
+                    r.at_ms(),
+                    r.writer(),
+                )
             } else {
                 r.clone()
             }

@@ -603,6 +603,11 @@ pub trait RevocationStore: Send + Sync {
     /// - 番号は続けて済んでいる所までしか進めず、番号の行は最後にロックする（`D-2026-12-12-17`）。
     /// - 本人の認証手段が失効済みでも、残るセッションと系列を失効させ、番号を済みにして `Ok`（通知は二重にしない）。
     ///   未知・他人の認証手段は拒否し、番号も変えない。
+    /// - 記録の台帳の ID（[`LedgerRecord::ledger`]）が DB に登録した ID と違えば
+    ///   [`Rejection::DifferentLedger`](super::Rejection::DifferentLedger)、未登録なら
+    ///   [`Rejection::UnregisteredLedger`](super::Rejection::UnregisteredLedger) の [`StoreError::Rejected`]。
+    ///   同じトランザクションで、何も書く前に、本人・認証手段の確かめより先に照らす（済んだ番号でも照らす）。
+    ///   登録した ID を読めなければ [`StoreError::Rejected`] にせず、ほかの保存の失敗と同じに返す。
     /// - 番号を記録できない実装は、何も変えずに [`StoreError::Unknown`] を返す（記録を黙って無視しない）。
     /// - 遅れて届いた削除も残りのセッションを失効させる。間に復旧の完了と新しいログインが挟まると、
     ///   その新しいセッションも失効しうる。

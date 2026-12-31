@@ -18,7 +18,9 @@ use fandhe_auth_core::db_contract::{
 use ring::rand::{SecureRandom, SystemRandom};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
-use crate::ledger_application::{advance_applied, begin_ledger_backed, mark_applied};
+use crate::ledger_application::{
+    advance_applied, begin_ledger_backed, check_record_ledgers, mark_applied,
+};
 use crate::session::RotationStop;
 use crate::{credential, invitation, session, token};
 
@@ -1294,7 +1296,8 @@ async fn revoke_credential_statements(
     if let Some(record) = a.ledger_record {
         begin_ledger_backed(tx).await?;
         // 同じ書き手で記録済み（`false`）でも続ける（再適用は印だけで、セッションを失効させない）。
-        // 記録済みの書き手が違えば `mark_applied` が `Unknown` を返し、何も書かない。
+        // 台帳の ID が違う・未登録・記録済みの書き手が違えば、何も書かずに誤りを返す。
+        check_record_ledgers(tx, [record]).await?;
         mark_applied(tx, record).await?;
     }
     // 未知・他人のもの・失効済みは同じ拒否（THRT-25）。

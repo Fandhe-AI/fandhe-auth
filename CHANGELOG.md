@@ -462,6 +462,8 @@
   シグネチャは同じだが契約が厳しくなり、契約テストにケース `IDLK-26/registration-without-contact` を足した。
   移行: 連絡先の無い未消費の招待は完了できなくなるので、連絡先つきで発行し直す。試験の準備は連絡先つきの口（`InvitationContactSeed`）へ移す。
   招待の発行の側の拒否は発行の操作を作る `TASK-245` で確かめる。
+- **破壊的変更**: 印の適用と、記録を添えた passkey の削除・旧い passkey を消す復旧の完了も、登録した台帳の ID を照らす（`AUDB-68`・#8234 の 3 段目・`D-2026-12-31-1` の (3)(c)。新しい名前は仮称で人の確認待ち）。違う台帳と未登録は、台帳に追記する前（追記 0 件）と、DB に書くとき（同じトランザクションの中で、何も書く前）の両方で拒む。`fandhe-auth-core` の `TombstoneLedger::append_ledger_entry` の戻りは `LedgerSeq` から `LedgerReceipt`（台帳の ID と番号）に、`LedgerRecord::new` は先頭の引数に台帳の ID を取り、`LedgerApplicationStore::apply_ledger_mark` の誤りは `StoreError` から `LedgerApplyError` になる。`LedgerApplyError` に `non_exhaustive` を付けた。削除と復旧の拒否は `Rejection::DifferentLedger`・`UnregisteredLedger`。記録を添えない操作と、記録が 0 件の復旧は変わらない。`fandhe-auth-db-tests` は、`ledger_identity` の 2 件が印の拒否を、`ledger_backed` に足した 4 件が削除・復旧の拒否を見る（29 件から 33 件）。`append-read-back` は追記の戻りと記録の ID も見て、対象の拒否を見るケースは台帳の ID の拒否を数えない（`LIB-12`）。
+  移行: `TombstoneLedger` を実装する側は、番号と同じ保存先の 1 回の操作で読んだ台帳の ID を `LedgerReceipt` に入れて返し、読んだ記録にもその ID を付ける。記録を添えた操作と印を実装する側は、同じトランザクションの中で何も書く前に、全ての記録の `ledger()` を登録した ID と照らす（適用済みの番号でも照らす。DB から読んだ ID を記録に付けない）。更新する前に運用担当（人）が `register_ledger_id` で台帳の ID を登録する。登録するまで、記録を添えた削除と、旧い passkey が残る人の復旧は完了しない。`ledger_backed` を流す `factory` は、呼ぶたびに台帳の ID を登録していない新しい保存先を返す（使い回すと未登録の 2 件が落ちる）。参照実装 `fandhe-auth-adapter-pg` の追記の関数は戻りの形が変わったので、`install_tombstone_ledger_schema`（試験の準備用）を新しい DB で流し直す。
 
 ### Added
 

@@ -21,10 +21,11 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, CredentialId, CredentialStore, LedgerActor,
-    LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerHead, LedgerPage, LedgerSeq,
-    LedgerWriterId, NewCredential, NewLedgerEntry, NewRecoveryCode, PresentedRecoveryCode,
-    PrincipalId, Recorded, RecoveryCodeId, RecoveryFlowStore, RecoveryStart, SessionId,
-    SessionScopeAssignment, SessionStore, StoreError, TombstoneLedger,
+    LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerHead, LedgerIdRegistration,
+    LedgerPage, LedgerReceipt, LedgerSeq, LedgerWriterId, NewCredential, NewLedgerEntry,
+    NewRecoveryCode, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId,
+    RecoveryFlowStore, RecoveryStart, SessionId, SessionScopeAssignment, SessionStore, StoreError,
+    TombstoneLedger,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
@@ -112,6 +113,8 @@ struct Env {
     pool: PgPool,
     ledger_options: PgConnectOptions,
     ledger: PgTombstoneLedger,
+    /// 台帳の ID を登録した業務の DB の適用の口。
+    application: PgLedgerApplicationStore,
 }
 
 async fn connect(options: PgConnectOptions) -> PgPool {
@@ -149,11 +152,17 @@ async fn setup() -> Env {
     install_tombstone_ledger_schema(&ledger_pool)
         .await
         .expect("ledger schema");
+    let ledger = PgTombstoneLedger::new(ledger_pool);
+    let application = PgLedgerApplicationStore::new(pool.clone());
+    let id = ledger.ledger_head().await.expect("head").ledger();
+    let registered = application.register_ledger_id(id).await.expect("register");
+    assert_eq!(registered, LedgerIdRegistration::Registered);
     Env {
         _running: running,
         pool,
         ledger_options,
-        ledger: PgTombstoneLedger::new(ledger_pool),
+        ledger,
+        application,
     }
 }
 
@@ -193,7 +202,7 @@ impl TombstoneLedger for LostReply<'_> {
     fn append_ledger_entry(
         &self,
         entry: &NewLedgerEntry,
-    ) -> impl Future<Output = Result<LedgerSeq, StoreError>> + Send {
+    ) -> impl Future<Output = Result<LedgerReceipt, StoreError>> + Send {
         let call = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
         let lost = call == self.lose_at;
         let appended = self.inner.append_ledger_entry(entry);
@@ -220,9 +229,14 @@ impl TombstoneLedger for LostReply<'_> {
     }
 }
 
-fn write<L>(ledger: &L, at_ms: i64) -> LedgerWrite<'_, L> {
+fn write<'a, L>(
+    ledger: &'a L,
+    env: &'a Env,
+    at_ms: i64,
+) -> LedgerWrite<'a, L, PgLedgerApplicationStore> {
     LedgerWrite {
         ledger,
+        application: &env.application,
         at_ms,
         writer: LedgerWriterId::new([7; 16]),
     }
@@ -361,7 +375,7 @@ async fn audb68_passkey_removal_leaves_the_db_untouched_when_the_append_fails() 
     // 書けない台帳: 何も残らない。
     let read_only = read_only_ledger(&env).await;
     let result = remove_credential_ledger_first(
-        write(&read_only, T0 + 1),
+        write(&read_only, &env, T0 + 1),
         &sessions,
         &credentials,
         &revocations,
@@ -376,7 +390,7 @@ async fn audb68_passkey_removal_leaves_the_db_untouched_when_the_append_fails() 
     // 書けたが応答を失った台帳: 記録だけが残る。
     let lost = LostReply::at(&env.ledger, 1);
     let result = remove_credential_ledger_first(
-        write(&lost, T0 + 1),
+        write(&lost, &env, T0 + 1),
         &sessions,
         &credentials,
         &revocations,
@@ -394,7 +408,7 @@ async fn audb68_passkey_removal_leaves_the_db_untouched_when_the_append_fails() 
     let [marks, passkeys, codes, records, notices] = effects(pool).await;
     assert!(session_is_live(pool, &other).await);
     let result = remove_credential_ledger_first(
-        write(&env.ledger, T0 + 1),
+        write(&env.ledger, &env, T0 + 1),
         &sessions,
         &credentials,
         &revocations,
@@ -462,7 +476,7 @@ async fn audb68_recovery_completion_leaves_the_db_untouched_when_an_append_fails
     // 書けない台帳: 何も残らない。
     let read_only = read_only_ledger(&env).await;
     let result = complete_recovery_ledger_first(
-        write(&read_only, T0 + 10),
+        write(&read_only, &env, T0 + 10),
         &sessions,
         &credentials,
         &flow,
@@ -481,7 +495,7 @@ async fn audb68_recovery_completion_leaves_the_db_untouched_when_an_append_fails
         let kept = last(&env.ledger).await;
         let lost = LostReply::at(&env.ledger, lose_at);
         let result = complete_recovery_ledger_first(
-            write(&lost, T0 + 10),
+            write(&lost, &env, T0 + 10),
             &sessions,
             &credentials,
             &flow,
@@ -501,7 +515,7 @@ async fn audb68_recovery_completion_leaves_the_db_untouched_when_an_append_fails
     let [marks, passkeys, codes, records, notices] = effects(pool).await;
     assert!(session_is_live(pool, &other).await);
     let result = complete_recovery_ledger_first(
-        write(&env.ledger, T0 + 10),
+        write(&env.ledger, &env, T0 + 10),
         &sessions,
         &credentials,
         &flow,

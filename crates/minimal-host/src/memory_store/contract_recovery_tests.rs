@@ -6,13 +6,13 @@ use std::hash::{BuildHasher, Hasher};
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AgentRegistrationId, AuthCodeBinding, AuthCodeClientId, AuthCodeGrant,
     AuthCodeGrantId, AuthCodeRedirectUri, AuthCodeScope, AuthCodeStore, AuthCodeValue, ChangeKind,
-    CredentialId, InvitationStore, IssuedTokenSet, LedgerActor, LedgerChange, LedgerRecord,
-    LedgerSeq, NewAuthCode, NewCredential, NewRecoveryCode, NewRefresh, PkceS256Challenge,
-    PresentedRecoveryCode, PresentedRefresh, PresentedReinvitation, PresentedSession, PrincipalId,
-    Recorded, RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore,
-    RecoveryCompletion, RecoveryFlowStore, RecoveryStart, RefreshJti, RefreshRotation,
-    RefreshRotationOutcome, ReinvitationRedemption, Rejection, SessionId, SessionScope,
-    SessionStore, StoreError, TokenStore,
+    CredentialId, InvitationStore, IssuedTokenSet, LedgerActor, LedgerChange, LedgerId,
+    LedgerRecord, LedgerSeq, NewAuthCode, NewCredential, NewRecoveryCode, NewRefresh,
+    PkceS256Challenge, PresentedRecoveryCode, PresentedRefresh, PresentedReinvitation,
+    PresentedSession, PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeReissue,
+    RecoveryCodeRevocation, RecoveryCodeStore, RecoveryCompletion, RecoveryFlowStore,
+    RecoveryStart, RefreshJti, RefreshRotation, RefreshRotationOutcome, ReinvitationRedemption,
+    Rejection, SessionId, SessionScope, SessionStore, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
 use fandhe_auth_db_tests::contract::recovery_flow;
@@ -594,6 +594,7 @@ fn audb68_recovery_completion_with_ledger_records_changes_nothing() {
         RecoveryCompletion::new(session.clone(), credential, vec![code], 1).unwrap()
     };
     let record = LedgerRecord::new(
+        LedgerId::new([1; 16]),
         LedgerSeq::new(1).unwrap(),
         LedgerChange::recovery_credential_removal(old.clone()),
         Some(LedgerActor::Principal(owner.clone())),

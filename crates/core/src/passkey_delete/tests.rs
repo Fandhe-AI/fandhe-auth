@@ -19,7 +19,7 @@ use crate::db_contract::{
     SessionRevocation, SessionScope, SessionStore, StoreError, StoredCredential,
 };
 use crate::ledger_append::{EntranceRefusal, LedgerWriteError};
-use crate::ledger_append_tests::CountingLedger;
+use crate::ledger_append_tests::{CountingLedger, REGISTERED};
 use crate::reauth_gate::ReauthGateRefusal;
 use crate::reauth_gate::fake_tests::{FakeSessions, presented as fake_presented};
 use crate::session_value::completion_tests::{
@@ -314,6 +314,7 @@ fn delete(
     };
     block_on(delete_passkey_with_session(
         &store.ledger,
+        &REGISTERED,
         model,
         store,
         store,
@@ -442,6 +443,7 @@ fn a_session_without_an_active_authentication_is_refused() {
     };
     let got = block_on(delete_passkey_with_session(
         &store.ledger,
+        &REGISTERED,
         &sessions,
         &store,
         &store,

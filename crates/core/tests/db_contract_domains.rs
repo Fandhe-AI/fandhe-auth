@@ -589,7 +589,7 @@ impl TombstoneLedger for Unit {
     fn append_ledger_entry(
         &self,
         _: &NewLedgerEntry,
-    ) -> impl std::future::Future<Output = Result<LedgerSeq, StoreError>> + Send {
+    ) -> impl std::future::Future<Output = Result<LedgerReceipt, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
     fn ledger_head(
@@ -638,8 +638,8 @@ impl LedgerApplicationStore for Unit {
     fn apply_ledger_mark(
         &self,
         _: &fandhe_auth_core::db_contract::LedgerRecord,
-    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        std::future::ready(Err(StoreError::Unknown))
+    ) -> impl std::future::Future<Output = Result<(), LedgerApplyError>> + Send {
+        std::future::ready(Err(LedgerApplyError::Store(StoreError::Unknown)))
     }
     fn applied_ledger_seq(
         &self,
