@@ -641,6 +641,72 @@ pub(crate) enum Mode {
     RecordedRefusesAsUnknown,
     /// 未登録と違う ID の拒否を取り違える。
     RecordedSwapsRefusals,
+    /// 登録した DB でも、記録を示さない削除と復旧の完了を通す。
+    UnrecordedPasses,
+    /// 登録した DB でも、記録を添えない削除を通す。
+    UnrecordedRemovalPasses,
+    /// 登録した DB でも、記録を示さない復旧の完了を通す。
+    UnrecordedRecoveryPasses,
+    /// 記録が無いと拒みながら、本人の passkey とセッションを失効させる。
+    UnrecordedRefusalRevokes,
+    /// 記録が無いと拒みながら、本人の系列を失効させる。
+    UnrecordedRefusalRevokesLineages,
+    /// 記録が無いと拒みながら、復旧セッションを使う。
+    UnrecordedRefusalUsesRecoverySession,
+    /// 記録が無いと拒みながら、通知を足す。
+    UnrecordedRefusalNotifies,
+    /// 記録が無いと拒みながら、変更の記録を足す。
+    UnrecordedRefusalRecords,
+    /// 記録が無いと拒みながら、適用済みの番号を動かす。
+    UnrecordedRefusalMovesApplied,
+    /// 記録が無いと拒みながら、確かめた番号を動かす。
+    UnrecordedRefusalConfirms,
+    /// 記録を示さない復旧の完了を、0 件と示したものと同じに扱う。
+    UnrecordedNoneAsZero,
+    /// 0 件と示した復旧の完了も拒む。
+    ZeroStatedRefused,
+    /// 0 件と示されたら、残る passkey があっても失効させて通す。
+    ZeroStatedTrusted,
+    /// 未登録の DB でも、記録を示さない操作を拒む。
+    UnrecordedRefusedWhileUnregistered,
+    /// 記録が無い拒否に、違う台帳の種類を返す。
+    UnrecordedRefusesAsDifferent,
+    /// 記録が無い拒否に、未登録の種類を返す。
+    UnrecordedRefusesAsUnregistered,
+    /// 記録が無い拒否に、消費済みの種類を返す。
+    UnrecordedRefusesAsConsumed,
+    /// 記録を添えない削除で、対象の確かめを先にする。
+    UnrecordedTargetCheckedFirst,
+    /// `keep_session` を渡した記録なしの削除だけを通す。
+    UnrecordedKeptRemovalPasses,
+    /// 登録済みかを適用済みの番号の有無で見て、番号が無ければ記録なしの操作を通す。
+    UnrecordedPassesBeforeFirstApplied,
+    /// 未登録を覚えて、登録の後も記録なしの操作を通す。
+    UnrecordedRemembersUnregistered,
+    /// 記録を添えない削除で、別の本人の passkey のときだけ消費済みを返す。
+    UnrecordedForeignTargetConsumed,
+    /// 対象を理由にした記録つきの拒否に、記録が要るという種類を返す。
+    TargetRefusalSaysRecordRequired,
+    /// 欠番と競合した削除は、番号を記録して成功を返し passkey を失効させない。再適用は済んだ番号でも失効を当て直す。
+    RacedRemovalKeepsPasskey,
+    /// 同じ形の復旧の完了。
+    RacedRecoveryKeepsPasskey,
+    /// 再適用が済んだ番号でも passkey の失効を当て直す（正しい形の対照）。
+    ReapplyRevokesAppliedAgain,
+    /// 0 件と示した復旧が、通常のセッションを残す。
+    ZeroStatedKeepsSessions,
+    /// 0 件と示した復旧が、系列を残す。
+    ZeroStatedKeepsLineages,
+    /// 0 件と示した復旧が、通知を足さない。
+    ZeroStatedSkipsNotice,
+    /// 0 件と示した復旧が、確かめた番号を動かす。
+    ZeroStatedConfirms,
+    /// ID を読めないときに、記録なしの操作を通す。
+    UnreadablePasses,
+    /// ID を読めないときに、記録が要るという拒否を返す。
+    UnreadableRejects,
+    /// ID を読めないときに、失敗を返しながら本人の passkey とセッションを失効させる。
+    UnreadableRevokes,
     /// 追記の戻りの台帳の ID が、固定の別の値。
     AppendReturnsFixedId,
     /// 追記の戻りの台帳の ID が、毎回違う。
@@ -658,6 +724,12 @@ pub(crate) struct State {
     identity: Identity,
     /// この DB に登録した台帳の ID。
     registered: Option<LedgerId>,
+    /// 登録の前の DB を一度でも見たか。
+    seen_unregistered: bool,
+    /// 台帳の ID を読めない状態（試験の準備）。
+    pub(crate) unreadable: bool,
+    /// 呼ばれて、まだ書いていない欠番の番号。
+    settling: BTreeSet<i64>,
     /// 台帳の ID を読んだ回数。
     id_reads: u8,
     records: Vec<LedgerRecord>,
@@ -1045,6 +1117,77 @@ impl Fake {
             _ => StoreError::Rejected(refusal),
         })
     }
+
+    /// 記録を示さない削除（`recovery` が偽）と復旧の完了の扱い。何も書く前に呼ぶ。
+    fn check_unrecorded(
+        &self,
+        state: &mut State,
+        principal: &[u8],
+        recovery: bool,
+    ) -> Result<(), StoreError> {
+        let required = StoreError::Rejected(Rejection::LedgerRecordRequired);
+        if state.unreadable {
+            return match self.0 {
+                Mode::UnreadablePasses => Ok(()),
+                Mode::UnreadableRejects => Err(required),
+                mode => {
+                    if mode == Mode::UnreadableRevokes {
+                        if let Some(own) = state.credentials.get_mut(principal) {
+                            own.values_mut().for_each(|revoked| *revoked = true);
+                        }
+                        state.end_sessions(principal, false);
+                    }
+                    Err(StoreError::Unknown)
+                }
+            };
+        }
+        if self.0 == Mode::UnrecordedRemembersUnregistered && state.seen_unregistered {
+            return Ok(());
+        }
+        if state.registered.is_none() {
+            state.seen_unregistered = true;
+            return match self.0 {
+                Mode::UnrecordedRefusedWhileUnregistered => Err(required),
+                _ => Ok(()),
+            };
+        }
+        let passes = match self.0 {
+            Mode::UnrecordedPasses => true,
+            Mode::UnrecordedRemovalPasses => !recovery,
+            Mode::UnrecordedRecoveryPasses | Mode::UnrecordedNoneAsZero => recovery,
+            _ => false,
+        };
+        if passes || (self.0 == Mode::UnrecordedPassesBeforeFirstApplied && state.applied == 0) {
+            return Ok(());
+        }
+        match self.0 {
+            Mode::UnrecordedRefusalRevokes => {
+                if let Some(own) = state.credentials.get_mut(principal) {
+                    own.values_mut().for_each(|revoked| *revoked = true);
+                }
+                state.end_sessions(principal, false);
+            }
+            Mode::UnrecordedRefusalRevokesLineages => {
+                state
+                    .lineages
+                    .removal(Mode::Correct, principal, None, false);
+            }
+            Mode::UnrecordedRefusalUsesRecoverySession => state.end_recovery_sessions(principal),
+            Mode::UnrecordedRefusalNotifies => state.notices += 1,
+            Mode::UnrecordedRefusalRecords => state.change_records += 1,
+            Mode::UnrecordedRefusalMovesApplied => state.applied += 1,
+            Mode::UnrecordedRefusalConfirms => state.confirmed = state.applied,
+            _ => {}
+        }
+        Err(match self.0 {
+            Mode::UnrecordedRefusesAsDifferent => StoreError::Rejected(Rejection::DifferentLedger),
+            Mode::UnrecordedRefusesAsUnregistered => {
+                StoreError::Rejected(Rejection::UnregisteredLedger)
+            }
+            Mode::UnrecordedRefusesAsConsumed => REFUSED,
+            _ => required,
+        })
+    }
 }
 
 impl TombstoneLedger for Fake {
@@ -1391,7 +1534,10 @@ impl LedgerApplicationStore for Fake {
     }
 
     async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), LedgerApplyError> {
+        let numbers: Vec<i64> = gaps.numbers().iter().map(|s| s.get()).collect();
+        self.state().settling.extend(numbers.iter().copied());
         YieldOnce(false).await;
+        self.state().settling.retain(|seq| !numbers.contains(seq));
         if self.0 != Mode::SettleIgnoresLedgerId {
             self.check_ledger(&self.state(), gaps.ledger(), gaps.numbers().is_empty())?;
         }
@@ -1601,6 +1747,19 @@ impl LedgerApplicationStore for Fake {
                 }
                 continue;
             }
+            if matches!(
+                self.0,
+                Mode::RacedRemovalKeepsPasskey
+                    | Mode::RacedRecoveryKeepsPasskey
+                    | Mode::ReapplyRevokesAppliedAgain
+            ) && let LedgerTarget::Credential(id) = record.target()
+            {
+                for own in state.credentials.values_mut() {
+                    if let Some(revoked) = own.get_mut(id.as_bytes()) {
+                        *revoked = true;
+                    }
+                }
+            }
             let fresh = !state.done.contains_key(&seq);
             let entry = (Disposition::Applied, record.writer());
             state.done.entry(seq).or_insert(entry);
@@ -1788,6 +1947,26 @@ impl RevocationStore for Fake {
             Mode::RemovalIgnoresLedgerId,
             principal,
         )?;
+        if records.is_empty() {
+            let owned = state
+                .credentials
+                .get(change.principal().as_bytes())
+                .is_some_and(|own| own.contains_key(change.credential_id().as_bytes()));
+            if self.0 == Mode::UnrecordedTargetCheckedFirst && !owned {
+                return Err(REFUSED);
+            }
+            let foreign = !owned
+                && state
+                    .credentials
+                    .values()
+                    .any(|own| own.contains_key(change.credential_id().as_bytes()));
+            if self.0 == Mode::UnrecordedForeignTargetConsumed && foreign {
+                return Err(REFUSED);
+            }
+            if !(self.0 == Mode::UnrecordedKeptRemovalPasses && change.keep_session().is_some()) {
+                self.check_unrecorded(&mut state, change.principal().as_bytes(), false)?;
+            }
+        }
         let above = self.0 == Mode::RemovalPassesGapAboveApplied
             && records.iter().all(|r| r.seq().get() > state.applied);
         let principal = change.principal().as_bytes();
@@ -1863,6 +2042,9 @@ impl RevocationStore for Fake {
                     .find(|(id, gone)| id.as_slice() != target && !**gone)
             })
             .map(|(id, _)| id.clone());
+        let raced = records
+            .iter()
+            .any(|r| state.settling.contains(&r.seq().get()));
         let owned = state
             .credentials
             .get_mut(change.principal().as_bytes())
@@ -1891,6 +2073,9 @@ impl RevocationStore for Fake {
                 Mode::RefusedRemovalRecords => state.change_records += 1,
                 _ => {}
             }
+            if self.0 == Mode::TargetRefusalSaysRecordRequired && !records.is_empty() {
+                return Err(StoreError::Rejected(Rejection::LedgerRecordRequired));
+            }
             return Err(REFUSED);
         };
         // 失効済みへの記録なしの削除は拒否する。記録があれば番号を済みにして成功する。
@@ -1901,10 +2086,12 @@ impl RevocationStore for Fake {
         if behind && self.0 == Mode::RemovalIgnoresBehindUnapplied {
             return Ok(());
         }
-        let stays = (recorded_keep && self.0 == Mode::RecordedKeptRemovalKeepsPasskey)
+        let stays = (raced && self.0 == Mode::RacedRemovalKeepsPasskey)
+            || (recorded_keep && self.0 == Mode::RecordedKeptRemovalKeepsPasskey)
             || (recorded_unknown && self.0 == Mode::RecordedUnknownKeepRemovalKeepsPasskey);
         if !stays {
-            *revoked = self.0 != Mode::RemovalKeepsPasskey;
+            // 失効済みは戻さない（この形は「失効させない」だけを壊す）。
+            *revoked = again || self.0 != Mode::RemovalKeepsPasskey;
         }
         let keep = keep_value;
         // 残すのは、本人の未失効の `keep_session` の 1 件だけ（`RevocationStore` の doc）。
@@ -1974,6 +2161,8 @@ impl RecoveryFlowStore for Fake {
     ) -> Result<(), StoreError> {
         YieldOnce(false).await;
         let (completion, _) = completion.into_parts();
+        // 記録を示さない（`None`）と 0 件と示した（`Some` の空）を分ける。
+        let stated = completion.ledger_records().is_some();
         let records = completion.ledger_records().unwrap_or_default().to_vec();
         let reads_first = matches!(
             self.0,
@@ -1996,6 +2185,15 @@ impl RecoveryFlowStore for Fake {
             Mode::RecoveryIgnoresLedgerId,
             principal,
         )?;
+        let principal = completion.credential().principal().as_bytes();
+        if !stated {
+            self.check_unrecorded(&mut state, principal, true)?;
+        } else if records.is_empty()
+            && self.0 == Mode::ZeroStatedRefused
+            && state.registered.is_some()
+        {
+            return Err(StoreError::Rejected(Rejection::LedgerRecordRequired));
+        }
         let late = state.settled(&records) && self.0 != Mode::LateOperationPasses && !reads_first;
         let writes_late = self.0 == Mode::LateOperationWritesThenRefuses;
         if matches!(
@@ -2043,11 +2241,15 @@ impl RecoveryFlowStore for Fake {
             own.values_mut().for_each(|revoked| *revoked = true);
             return Err(StoreError::Unknown);
         }
-        let covered = own.iter().filter(|(_, revoked)| !**revoked).all(|(id, _)| {
-            records.iter().any(|r| {
-                matches!(r.target(), LedgerTarget::Credential(t) if t.as_bytes() == id.as_slice())
-            })
-        });
+        // 記録を示さない呼び出し（未登録の DB だけがここへ来る）は、記録の網羅を見ない。
+        let trusted = (!stated && self.0 != Mode::UnrecordedNoneAsZero)
+            || (records.is_empty() && self.0 == Mode::ZeroStatedTrusted);
+        let covered = trusted
+            || own.iter().filter(|(_, revoked)| !**revoked).all(|(id, _)| {
+                records.iter().any(|r| {
+                    matches!(r.target(), LedgerTarget::Credential(t) if t.as_bytes() == id.as_slice())
+                })
+            });
         if !covered {
             if self.0 == Mode::RefusedRecoveryMoves {
                 state.mark_done(&records);
@@ -2061,6 +2263,9 @@ impl RecoveryFlowStore for Fake {
             if self.0 == Mode::RefusedRecoveryNotifies {
                 state.notices += 1;
             }
+            if self.0 == Mode::TargetRefusalSaysRecordRequired {
+                return Err(StoreError::Rejected(Rejection::LedgerRecordRequired));
+            }
             return Err(REFUSED);
         }
         if behind && self.0 == Mode::RecoveryIgnoresBehindUnapplied {
@@ -2070,11 +2275,17 @@ impl RecoveryFlowStore for Fake {
             && state
                 .lineages
                 .holds_revoked(completion.credential().principal().as_bytes());
+        let raced = records
+            .iter()
+            .any(|r| state.settling.contains(&r.seq().get()));
+        let zero = stated && records.is_empty();
         let own = state
             .credentials
             .entry(completion.credential().principal().as_bytes().to_vec())
             .or_default();
-        if self.0 != Mode::RecoveryKeepsPasskey && !spares {
+        let keeps_old = (raced && self.0 == Mode::RacedRecoveryKeepsPasskey)
+            || self.0 == Mode::RecoveryKeepsPasskey;
+        if !keeps_old && !spares {
             own.values_mut().for_each(|revoked| *revoked = true);
         }
         own.insert(
@@ -2098,6 +2309,7 @@ impl RecoveryFlowStore for Fake {
                 state.end_normal_sessions(principal, false);
             }
             Mode::RecoveryKeepsNormalSessions => state.end_recovery_sessions(principal),
+            Mode::ZeroStatedKeepsSessions if zero => state.end_recovery_sessions(principal),
             _ => {
                 state.end_sessions(principal, false);
             }
@@ -2113,14 +2325,20 @@ impl RecoveryFlowStore for Fake {
             Mode::BehindRecoverySkipsJtiRecords if behind => Mode::RecoverySkipsJtiRecords,
             mode => mode,
         };
-        state.lineages.recovery(written, principal);
+        if !(zero && self.0 == Mode::ZeroStatedKeepsLineages) {
+            state.lineages.recovery(written, principal);
+        }
         let effect = match self.0 {
+            Mode::ZeroStatedSkipsNotice if zero => Mode::RecoverySilent,
             Mode::BehindUnappliedSkipsRecord if behind => Mode::RecoverySkipsRecord,
             mode => mode,
         };
         state.notify(effect, false);
         state.spill(self.0, principal, false);
         state.after_operation(self.0, &records, false);
+        if zero && self.0 == Mode::ZeroStatedConfirms {
+            state.confirmed = state.applied;
+        }
         Ok(())
     }
 }

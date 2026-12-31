@@ -47,7 +47,7 @@ const GATE_WAIT: Duration = Duration::from_secs(30);
 
 /// `(表, 件数の SQL)`。`public` の全ての表で、増減の漏れを `information_schema` と照らす。
 // 本人・role・状態の表は、準備専用の招待の発行者の行を数えない。
-const TABLES: [(&str, &str); 25] = [
+const TABLES: [(&str, &str); 26] = [
     (
         "agent_registrations",
         "SELECT count(*) FROM agent_registrations",
@@ -60,6 +60,10 @@ const TABLES: [(&str, &str); 25] = [
     ),
     ("credentials", "SELECT count(*) FROM credentials"),
     ("invitations", "SELECT count(*) FROM invitations"),
+    (
+        "ledger_application_state",
+        "SELECT count(*) FROM ledger_application_state",
+    ),
     ("outbox_notices", "SELECT count(*) FROM outbox_notices"),
     (
         "principal_contacts",

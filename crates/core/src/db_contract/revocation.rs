@@ -612,8 +612,15 @@ pub trait RevocationStore: Send + Sync {
     /// - 遅れて届いた削除も残りのセッションを失効させる。間に復旧の完了と新しいログインが挟まると、
     ///   その新しいセッションも失効しうる。
     ///
+    /// [`CredentialRevocation::ledger_entry`] が無いときの実装の義務（`D-2026-12-31-2` の (3)(a)）:
+    /// - 台帳の ID を登録した DB では
+    ///   [`Rejection::LedgerRecordRequired`](super::Rejection::LedgerRecordRequired) の [`StoreError::Rejected`]。
+    ///   同じトランザクションで、何も書く前に、本人・認証手段の確かめより先に拒む。
+    /// - 登録した ID を読めなければ [`StoreError::Rejected`] にせず、ほかの保存の失敗と同じに返す。
+    /// - 未登録の DB では上の結果のまま。
+    ///
     /// 記録を付けない呼び出しは台帳先行（`AUDB-68`・`ORST-12`）を満たさないので、本番の削除に使わない。
-    /// 台帳の ID を登録した DB で拒否する形は次の PR（`D-2026-12-31-2` の (3)(a)）。TODO(#8303)
+    /// 限界: 未登録の DB では防げない。
     fn revoke_credential_with_notice(
         &self,
         revocation: Recorded<CredentialRevocation>,
