@@ -159,3 +159,5 @@
 - 事実: PostgreSQL の参照実装はセッションだけに印を付けるので、再提示が系列を失効させ、`jti` の記録と系列の通知を書く。メモリの保存先は `revoke_session` の時点で系列にも印を付けるので、再提示では何も書かない。
 - 案（Claude の案で、決定ではない）: PostgreSQL の側に揃える。理由は、失効の記録と通知が失われないため。決める人は利用者で、#8256 と合わせて伺う。
 
+
+版: 上げていない。`cargo semver-checks -p <crate> --baseline-rev <origin/main> --release-type minor` は `core`・`db-tests`・`client`・`secret`・`plugin-oidc` の全てで 0 件（終了コード 0）。`make api-diff` は `cargo-public-api` が手元に無く終了コード 2 で、署名の変化は未検証。`suite::token`・`token_report` の型の条件の追加は、この検査に出なかったが、`CHANGELOG.md` では破壊的変更に数えた（版を上げるかは人の確認待ち）。
