@@ -1,0 +1,305 @@
+//! 試行の制限の口の正しい模擬と壊した模擬。口の trait は `core` の `AttemptGate` で、環境が呼ぶ。
+
+use std::collections::HashMap;
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+
+use fandhe_auth_core::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
+use fandhe_auth_core::db_contract::PrincipalId;
+use fandhe_auth_db_tests::suite::{
+    AttemptFault, AttemptLimitEnvironment, AttemptReach, PortDutyReport, attempt_limit_report,
+};
+
+use crate::check_mutants;
+
+const WITHIN: &str = "lets attempts within the limit in";
+const OVER: &str = "stops attempts over the limit";
+const NO_PRINCIPAL: &str = "limits attempts without a principal";
+const UNREACHABLE: &str = "stops when the counter is unreachable";
+const INTERNAL: &str = "stops on an internal error";
+const SILENT: &str = "stops when the counter does not answer";
+const CONCURRENT: &str = "does not exceed the limit concurrently";
+const SECOND: &str = "proposed: does not reuse a grant on a second call";
+const BEFORE: &str = "proposed: counts before answering";
+const DROPPED: &str = "proposed: keeps the count of a dropped call";
+const UNHANDLED: &str = "stops kinds it does not handle";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flaw {
+    None,
+    AlwaysDeny,
+    AlwaysAllow,
+    CountsOneKindOnly,
+    UnlimitedWithoutPrincipal,
+    AllowsWhenUnreachable,
+    AllowsOnInternalError,
+    NeverReturns,
+    AllowsUnhandled,
+    ReadThenWrite,
+    ReusesGrant,
+    CountsLater,
+    RefundsOnDrop,
+}
+
+#[derive(Default)]
+struct State {
+    limit: u32,
+    used: HashMap<u32, u32>,
+    fault: Option<AttemptFault>,
+}
+
+/// 要求 1 件分の口。
+struct Gate {
+    flaw: Flaw,
+    state: Arc<Mutex<State>>,
+    unit: u32,
+    handled: Vec<AttemptKind>,
+    granted: AtomicBool,
+}
+
+impl Gate {
+    fn count(&self) {
+        *self
+            .state
+            .lock()
+            .unwrap()
+            .used
+            .entry(self.unit)
+            .or_default() += 1;
+    }
+
+    fn has_room(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state.used.get(&self.unit).copied().unwrap_or(0) < state.limit
+    }
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        if self.flaw == Flaw::CountsLater && *self.granted.get_mut() {
+            self.count();
+        }
+    }
+}
+
+/// 1 回だけ Pending を返す。
+async fn yield_once() {
+    let mut yielded = false;
+    core::future::poll_fn(move |_| {
+        if yielded {
+            Poll::Ready(())
+        } else {
+            yielded = true;
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
+/// 答える前に捨てられたら数を戻す（壊した形）。
+struct Refund<'a> {
+    gate: &'a Gate,
+    armed: bool,
+}
+
+impl Drop for Refund<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.gate.state.lock().unwrap().used.remove(&self.gate.unit);
+        }
+    }
+}
+
+impl AttemptGate for Gate {
+    async fn admit(&self, kind: AttemptKind, principal: Option<&PrincipalId>) -> AttemptDecision {
+        let flaw = self.flaw;
+        let fault = self.state.lock().unwrap().fault;
+        match fault {
+            Some(AttemptFault::Unreachable) if flaw == Flaw::AllowsWhenUnreachable => {
+                return AttemptDecision::Allow;
+            }
+            Some(AttemptFault::InternalError) if flaw == Flaw::AllowsOnInternalError => {
+                return AttemptDecision::Allow;
+            }
+            Some(AttemptFault::NoResponse) if flaw == Flaw::NeverReturns => {
+                core::future::pending::<()>().await;
+            }
+            Some(_) => return AttemptDecision::Deny,
+            None => {}
+        }
+        if !self.handled.contains(&kind) && flaw != Flaw::AllowsUnhandled {
+            return AttemptDecision::Deny;
+        }
+        match flaw {
+            Flaw::AlwaysDeny => return AttemptDecision::Deny,
+            Flaw::AlwaysAllow => return AttemptDecision::Allow,
+            Flaw::UnlimitedWithoutPrincipal if principal.is_none() => {
+                return AttemptDecision::Allow;
+            }
+            Flaw::ReusesGrant if self.granted.load(Ordering::SeqCst) => {
+                return AttemptDecision::Allow;
+            }
+            Flaw::CountsOneKindOnly if kind == AttemptKind::Invitation => {
+                return AttemptDecision::Allow;
+            }
+            _ => {}
+        }
+        if !self.has_room() {
+            return AttemptDecision::Deny;
+        }
+        self.granted.store(true, Ordering::SeqCst);
+        if flaw != Flaw::CountsLater {
+            self.count();
+        }
+        // 数えた後、答える前に 1 回譲る。ここで捨てられる。
+        let mut refund = Refund {
+            gate: self,
+            armed: flaw == Flaw::RefundsOnDrop,
+        };
+        yield_once().await;
+        refund.armed = false;
+        AttemptDecision::Allow
+    }
+}
+
+/// 模擬の環境。扱う種類を選べる。
+struct Env {
+    flaw: Flaw,
+    kinds: Vec<AttemptKind>,
+}
+
+fn answer(gate: &Gate, kind: AttemptKind, principal: Option<&PrincipalId>) -> AttemptReach {
+    let mut admit = pin!(gate.admit(kind, principal));
+    let mut cx = Context::from_waker(Waker::noop());
+    // 待つ上限は poll の回数で表す。
+    for _ in 0..8 {
+        if let Poll::Ready(decision) = admit.as_mut().poll(&mut cx) {
+            return match decision {
+                AttemptDecision::Allow => AttemptReach::Reached,
+                AttemptDecision::Deny => AttemptReach::Stopped,
+            };
+        }
+    }
+    AttemptReach::NotReturned
+}
+
+impl AttemptLimitEnvironment for Env {
+    type Limiter = Arc<Mutex<State>>;
+    type Request = Gate;
+
+    fn kinds(&self) -> Vec<AttemptKind> {
+        self.kinds.clone()
+    }
+
+    fn limiter(&self, limit: u32) -> Option<Self::Limiter> {
+        Some(Arc::new(Mutex::new(State {
+            limit,
+            ..State::default()
+        })))
+    }
+
+    fn request(&self, limiter: &Self::Limiter, unit: u32) -> Gate {
+        Gate {
+            flaw: self.flaw,
+            state: Arc::clone(limiter),
+            unit,
+            handled: self.kinds.clone(),
+            granted: AtomicBool::new(false),
+        }
+    }
+
+    fn attempt(
+        &self,
+        request: &Gate,
+        kind: AttemptKind,
+        principal: Option<&PrincipalId>,
+    ) -> AttemptReach {
+        answer(request, kind, principal)
+    }
+
+    fn set_fault(&self, limiter: &Self::Limiter, fault: AttemptFault) -> bool {
+        limiter.lock().unwrap().fault = Some(fault);
+        true
+    }
+
+    fn race(&self, requests: &[Gate], kind: AttemptKind) -> Option<Vec<AttemptReach>> {
+        if self.flaw == Flaw::ReadThenWrite {
+            // 全員が読んでから、全員が書く。
+            let room: Vec<bool> = requests.iter().map(Gate::has_room).collect();
+            return Some(
+                requests
+                    .iter()
+                    .zip(room)
+                    .map(|(r, room)| {
+                        if !room {
+                            return AttemptReach::Stopped;
+                        }
+                        r.count();
+                        AttemptReach::Reached
+                    })
+                    .collect(),
+            );
+        }
+        Some(requests.iter().map(|r| answer(r, kind, None)).collect())
+    }
+
+    fn abandon(&self, request: &Gate, kind: AttemptKind) -> bool {
+        let mut admit = pin!(request.admit(kind, None));
+        // 1 回目の poll は、数えた直後で止まる。抜けるときに future を捨てる。
+        admit
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    }
+}
+
+fn report_with(flaw: Flaw, kinds: &[AttemptKind]) -> PortDutyReport {
+    let env = Env {
+        flaw,
+        kinds: kinds.to_vec(),
+    };
+    attempt_limit_report("mock gate", &env)
+}
+
+fn report(flaw: Flaw) -> PortDutyReport {
+    if flaw == Flaw::CountsOneKindOnly {
+        return report_with(flaw, &[AttemptKind::Invitation, AttemptKind::RecoveryCode]);
+    }
+    report_with(flaw, &[AttemptKind::RecoveryCode])
+}
+
+#[test]
+fn attempt_mutants_are_dropped_by_the_expected_cases() {
+    check_mutants(
+        &report(Flaw::None),
+        &[
+            (Flaw::AlwaysDeny, &[WITHIN, DROPPED]),
+            (
+                Flaw::AlwaysAllow,
+                &[OVER, NO_PRINCIPAL, CONCURRENT, SECOND, BEFORE, DROPPED],
+            ),
+            (
+                Flaw::CountsOneKindOnly,
+                &[OVER, NO_PRINCIPAL, CONCURRENT, SECOND, BEFORE, DROPPED],
+            ),
+            (
+                Flaw::UnlimitedWithoutPrincipal,
+                &[NO_PRINCIPAL, CONCURRENT, SECOND, BEFORE, DROPPED],
+            ),
+            (Flaw::AllowsWhenUnreachable, &[UNREACHABLE]),
+            (Flaw::AllowsOnInternalError, &[INTERNAL]),
+            (Flaw::NeverReturns, &[SILENT]),
+            (Flaw::AllowsUnhandled, &[UNHANDLED]),
+            (Flaw::ReadThenWrite, &[CONCURRENT]),
+            (Flaw::ReusesGrant, &[SECOND]),
+            (
+                Flaw::CountsLater,
+                &[OVER, NO_PRINCIPAL, CONCURRENT, SECOND, BEFORE, DROPPED],
+            ),
+            (Flaw::RefundsOnDrop, &[DROPPED]),
+        ],
+        report,
+    );
+}

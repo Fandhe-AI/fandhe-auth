@@ -1,6 +1,7 @@
 //! 第三者の組込み先に見立て、口の義務の入口を本体の公開の口だけで流す（`TASK-718`・`LIB-11`）。
 //! 模擬の合格は確定の根拠にしない（`ACPT-7`）。
 
+mod attempts;
 mod jwks;
 
 use std::task::{Context, Poll, Waker};

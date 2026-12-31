@@ -332,8 +332,11 @@ pub use pending_start::{
 pub(crate) use pending_start::{pending_fault_report, pending_report};
 
 mod port_duty;
+pub use crate::contract::attempt_limit::{AttemptFault, AttemptLimitEnvironment, AttemptReach};
 pub use crate::contract::jwks_fetch::JwksFetchUnderTest;
-pub use port_duty::{DutyVerdict, PortDutyReport, jwks_fetch, jwks_fetch_report};
+pub use port_duty::{
+    DutyVerdict, PortDutyReport, attempt_limit, attempt_limit_report, jwks_fetch, jwks_fetch_report,
+};
 
 mod plugin;
 pub use plugin::{PluginReport, plugin, plugin_report};

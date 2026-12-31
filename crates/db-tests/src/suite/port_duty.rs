@@ -7,6 +7,7 @@ use std::fmt;
 use std::io::Write;
 use std::time::Duration;
 
+use crate::contract::attempt_limit::{self, AttemptLimitEnvironment};
 use crate::contract::jwks_fetch::{self, JwksFetchUnderTest};
 use crate::contract::session_token_store::Task;
 
@@ -132,6 +133,26 @@ pub fn jwks_fetch<E: JwksFetchUnderTest>(
     response_limit: Duration,
 ) {
     jwks_fetch_report(implementation, environment, advance, response_limit).assert_clean();
+}
+
+/// 試行の制限の口の義務を流して報告を返す。
+pub fn attempt_limit_report<E: AttemptLimitEnvironment>(
+    implementation: &'static str,
+    environment: &E,
+) -> PortDutyReport {
+    let (outcomes, not_checked) = attempt_limit::outcomes(environment);
+    PortDutyReport::new("attempt limit", implementation, outcomes, not_checked)
+}
+
+/// 試行の制限の口（`AttemptGate`）の義務を流し、問題があれば試験を失敗させる（`HOST-24`・`HOST-26`）。
+///
+/// 合格は、前段の制限が本番にあることを示さない（`D-2026-12-03-20` の (4)(c)(i)）。
+///
+/// # Panics
+///
+/// [`PortDutyReport::assert_clean`] の条件。
+pub fn attempt_limit<E: AttemptLimitEnvironment>(implementation: &'static str, environment: &E) {
+    attempt_limit_report(implementation, environment).assert_clean();
 }
 
 #[cfg(test)]

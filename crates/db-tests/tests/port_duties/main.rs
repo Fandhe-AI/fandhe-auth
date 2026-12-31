@@ -2,6 +2,7 @@
 //!
 //! 変異ごとに落ちるケースを固定し、どのケースにも落とす変異が 1 つ以上あることを確かめる。
 
+mod attempts;
 mod jwks;
 
 use std::task::{Context, Poll, Waker};
