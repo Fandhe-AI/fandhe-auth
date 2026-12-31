@@ -31,27 +31,30 @@ rustc 1.100.0。ビルドの出力先は作業ツリーの `target/`。
 
 | コマンド | 終了コード | 件数など |
 | --- | --- | --- |
-| `cargo test -p fandhe-auth-e2e-harness --locked` | 0 | 213 件成功・0 件失敗・52 件 ignored（`two_tabs_host` 7 件、`webdriver_client` 29 件を含む） |
-| `cargo test -p fandhe-auth-client --locked --lib -- two_tabs` | 0 | 8 件成功 |
-| `make lint`・`make check` | 0 | 試験の入れ物を直した後の `make check` は高負荷で 595 秒の上限に達し（124）、打ち切りまでに通った段の残りを 1 本ずつ流して 0 |
+| `cargo test -p fandhe-auth-e2e-harness --locked` | 0 | 214 件成功・0 件失敗・52 件 ignored（`two_tabs_host` 8 件、`webdriver_client` 29 件を含む） |
+| `cargo test -p fandhe-auth-client --locked --lib -- two_tabs` | 0 | 8 件成功（指摘を直す前） |
+| `make lint` | 0 | |
+| `make check` | 124 | 590 秒の上限で打ち切り。打ち切りまでに通った段の残りを 1 本ずつ流してどれも 0 |
 | `make test-hooks` | 0 | 4537 件成功・0 件失敗 |
-| `make test-ci-1` | 0 | 7997 件成功・0 件失敗・446 件 ignored |
-| `make test-ci-2` | 0 | 371 件成功・0 件失敗・1 件 ignored |
-| `make test` | 124 | 時間の上限（595 秒）で打ち切り。打ち切りまで失敗 0。上の 2 組で代える |
+| `make test-ci-1` | 0 | 7997 件成功・0 件失敗・446 件 ignored（指摘を直す前） |
+| `make test-ci-2` | 0 | 371 件成功・0 件失敗・1 件 ignored（指摘を直す前） |
+| `make test` | 124 | 時間の上限（595 秒）で打ち切り。打ち切りまで失敗 0。上の 2 組で代える（指摘を直す前） |
 
 - ブラウザ: 未実施。このホストの `chromedriver`（snap）は `--version` の時点で `cannot track application process` となり
   起動しない。`geckodriver` と Firefox は入っていない。引数の追加やブラウザの導入はしていない。
+  同じ日の #1986 では、ホストの Chrome（snap）とコンテナの Firefox で流せている（`t538-same-site-results.md`）。
+  今回起動しなかった原因は調べておらず、流せないと決まったわけではない。
 
 ### 壊し方（受付を 1 つずつ変え、`tests/two_tabs_host.rs` を流して戻した）
 
 | 壊し方 | 結果（成功／失敗） |
 | --- | --- |
-| Cookie の名前を 2 件で同じにする | 4／3 |
-| 消去をもう一方の名前で返す | 4／3 |
-| 1 件の戻りで両方を消去する | 4／3 |
-| 消去を返さない | 4／3 |
-| `state` だけを見て Cookie を照合しない | 6／1 |
-| 認証側がどの `request_id` にも最初の開始を返す | 3／4 |
+| Cookie の名前を 2 件で同じにする | 5／3 |
+| 消去をもう一方の名前で返す | 5／3 |
+| 1 件の戻りで両方を消去する | 5／3 |
+| 消去を返さない | 5／3 |
+| `state` だけを見て Cookie を照合しない | 7／1 |
+| 認証側がどの開始の番号にも最初の開始を返す | 4／4 |
 
 ブラウザの試験の検出力は確かめていない。
 

@@ -69,7 +69,11 @@ impl Outcome {
             return false;
         };
         let done = |r: &ReturnSeen, i: usize| {
-            r.entry == Some(i) && r.cookie == CookieKind::Match && r.cleared
+            r.entry == Some(i)
+                && r.cookie == CookieKind::Match
+                && r.cleared
+                // 同じサイトからの戻りは `CSRF-49` の前提の外。送らないブラウザの値は落とさない。
+                && !matches!(r.site, Site::SameOrigin | Site::SameSiteOnly)
         };
         self.starts == 2
             && self.distinct_names
@@ -85,7 +89,6 @@ impl Outcome {
 
 /// 1 回の開始で作る値。`Debug` は実装しない。
 struct Entry {
-    request_id: SecretString,
     state: SecretString,
     name: String,
     value: SecretString,
@@ -277,15 +280,15 @@ fn start(sh: &Shared) -> Resp {
         value.expose(),
         case("issue Lax")
     ));
-    let request_id = SecretString::new(rand_hex(16));
+    let mut t = sh.table.lock().expect("lock");
+    // 開始の番号。秘密値ではないので URL と本文に出す。
+    let entry = t.entries.len();
     let mut resp = redirect(SecretString::new(format!(
-        "Location: {}/authorize?request={}",
-        sh.origin(Role::Op),
-        request_id.expose()
+        "Location: {}/authorize?entry={entry}",
+        sh.origin(Role::Op)
     )));
     resp.extra.push(set_cookie);
-    sh.table.lock().expect("lock").entries.push(Entry {
-        request_id,
+    t.entries.push(Entry {
         state: SecretString::new(rand_hex(16)),
         name,
         value,
@@ -295,29 +298,26 @@ fn start(sh: &Shared) -> Resp {
     resp
 }
 
-fn requested<'a>(t: &'a mut Table, query: &str) -> Option<&'a mut Entry> {
-    let id = query.strip_prefix("request=")?;
-    t.entries.iter_mut().find(|e| e.request_id.expose() == id)
+fn requested<'a>(t: &'a mut Table, query: &str) -> Option<(usize, &'a mut Entry)> {
+    let i: usize = query.strip_prefix("entry=")?.parse().ok()?;
+    Some((i, t.entries.get_mut(i)?))
 }
 
 fn authorize(sh: &Shared, query: &str) -> Resp {
     let mut t = sh.table.lock().expect("lock");
-    let Some(e) = requested(&mut t, query) else {
+    let Some((i, e)) = requested(&mut t, query) else {
         return empty("400 Bad Request");
     };
     e.authorize += 1;
     page(
         "200 OK",
-        &format!(
-            "<a id=\"continue\" href=\"/continue?request={}\">continue</a>",
-            e.request_id.expose()
-        ),
+        &format!("<a id=\"continue\" href=\"/continue?entry={i}\">continue</a>"),
     )
 }
 
 fn proceed(sh: &Shared, query: &str) -> Resp {
     let mut t = sh.table.lock().expect("lock");
-    let Some(e) = requested(&mut t, query) else {
+    let Some((_, e)) = requested(&mut t, query) else {
         return empty("400 Bad Request");
     };
     e.proceed += 1;

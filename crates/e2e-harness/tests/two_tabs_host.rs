@@ -59,7 +59,7 @@ fn location(r: &str) -> &str {
 struct Started {
     /// `name=value`。
     pair: SecretString,
-    continue_path: SecretString,
+    continue_path: String,
 }
 
 impl Started {
@@ -88,17 +88,19 @@ fn begin(env: &TwoTabsHost) -> Started {
     assert!(status(&get(env, Role::Op, path, &[])).contains("200"));
     Started {
         pair,
-        continue_path: SecretString::new(path.replacen("/authorize", "/continue", 1)),
+        continue_path: path.replacen("/authorize", "/continue", 1),
     }
 }
 
 /// 認証側を通った戻りの先（`/callback?...`）。
-fn return_path(env: &TwoTabsHost, s: &Started) -> String {
-    let back = get(env, Role::Op, s.continue_path.expose(), &[]);
-    location(&back)
-        .strip_prefix(&env.origin(Role::Rp))
-        .expect("returns to rp")
-        .to_string()
+/// `state` を含むので秘密値の型で返す。展開は送信の直前だけ。
+fn return_path(env: &TwoTabsHost, s: &Started) -> SecretString {
+    let back = get(env, Role::Op, &s.continue_path, &[]);
+    SecretString::new(
+        location(&back)
+            .strip_prefix(&env.origin(Role::Rp))
+            .expect("returns to rp"),
+    )
 }
 
 fn callback(env: &TwoTabsHost, path: &str, pairs: &[&str]) -> String {
@@ -133,7 +135,7 @@ fn flow(env: &TwoTabsHost, order: [usize; 2]) -> [Started; 2] {
     let mut jar: Vec<&str> = tabs.iter().map(Started::pair).collect();
     for i in order {
         let path = return_path(env, &tabs[i]);
-        assert_cleared_only(&callback(env, &path, &jar), &tabs[i]);
+        assert_cleared_only(&callback(env, path.expose(), &jar), &tabs[i]);
         jar.retain(|p| *p != tabs[i].pair());
     }
     assert!(jar.is_empty(), "cookies left in the jar");
@@ -159,14 +161,14 @@ fn csrf49_a_state_does_not_complete_with_the_other_tabs_cookie() {
     let b = begin(&env);
     let path_a = return_path(&env, &a);
     let path_b = return_path(&env, &b);
-    assert_rejected(&callback(&env, &path_a, &[b.pair()]));
-    assert_rejected(&callback(&env, &path_a, &[]));
+    assert_rejected(&callback(&env, path_a.expose(), &[b.pair()]));
+    assert_rejected(&callback(&env, path_a.expose(), &[]));
     let wrong = format!("{}=0", a.name());
-    assert_rejected(&callback(&env, &path_a, &[&wrong]));
-    assert_rejected(&callback(&env, &path_a, &[a.pair(), &wrong]));
+    assert_rejected(&callback(&env, path_a.expose(), &[&wrong]));
+    assert_rejected(&callback(&env, path_a.expose(), &[a.pair(), &wrong]));
     assert_rejected(&callback(&env, "/callback?state=0", &[a.pair(), b.pair()]));
-    assert_cleared_only(&callback(&env, &path_a, &[a.pair(), b.pair()]), &a);
-    assert_cleared_only(&callback(&env, &path_b, &[b.pair()]), &b);
+    assert_cleared_only(&callback(&env, path_a.expose(), &[a.pair(), b.pair()]), &a);
+    assert_cleared_only(&callback(&env, path_b.expose(), &[b.pair()]), &b);
 }
 
 #[test]
@@ -174,10 +176,11 @@ fn unknown_requests_are_rejected_and_values_are_not_reflected() {
     let env = TwoTabsHost::start();
     begin(&env);
     for path in [
-        "/authorize?request=zzmarker",
-        "/continue?request=zzmarker",
+        "/authorize?entry=zzmarker",
+        "/continue?entry=zzmarker",
+        "/authorize?entry=9",
         "/authorize",
-        "/continue?request=",
+        "/continue?entry=",
     ] {
         let r = get(&env, Role::Op, path, &[]);
         assert!(status(&r).contains("400"), "{path}");
@@ -199,6 +202,23 @@ fn unknown_requests_are_rejected_and_values_are_not_reflected() {
         ))
         .contains("404")
     );
+}
+
+#[test]
+fn both_roles_keep_the_unmodified_safety_headers() {
+    let env = TwoTabsHost::start();
+    for r in [Role::Rp, Role::Op] {
+        let res = get(&env, r, "/", &[]);
+        assert!(
+            headers(&res, "Content-Security-Policy")
+                == [
+                    "default-src 'none'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+                ],
+            "content security policy differs"
+        );
+        assert!(headers(&res, "Referrer-Policy") == ["no-referrer"]);
+        assert!(!res.contains("<form") && !res.contains("<script"));
+    }
 }
 
 #[test]
@@ -237,7 +257,7 @@ fn good() -> Outcome {
 #[test]
 fn both_complete_rejects_each_broken_observation() {
     assert!(good().both_complete([0, 1]));
-    let breaks: [fn(&mut Outcome); 12] = [
+    let breaks: [fn(&mut Outcome); 16] = [
         |o| o.starts = 1,
         |o| o.distinct_names = false,
         |o| o.op[1] = (1, 0),
@@ -250,6 +270,10 @@ fn both_complete_rejects_each_broken_observation() {
         |o| o.returns[0].other_attached = false,
         |o| o.returns[1].other_attached = true,
         |o| o.remaining = vec![1],
+        |o| o.remaining.clear(),
+        |o| o.returns[1].cleared = false,
+        |o| o.returns[1].entry = None,
+        |o| o.returns[0].site = Site::SameSiteOnly,
     ];
     for (i, broken) in breaks.iter().enumerate() {
         let mut o = good();
@@ -288,12 +312,11 @@ fn record_has_no_cookie_state_request_url_or_port() {
     let text = record.render();
     for t in &tabs {
         let (name, value) = t.pair().split_once('=').expect("pair");
-        let request = t.continue_path.expose().split_once('=').expect("query").1;
-        for secret in [name, value, request] {
+        for secret in [name, value] {
             assert!(!text.contains(secret), "record leaks a value");
         }
     }
-    for part in [case("prefix"), "state=", "request=", "http://", "localhost"] {
+    for part in [case("prefix"), "state=", "entry=", "http://", "localhost"] {
         assert!(!text.contains(part), "record leaks: {part}");
     }
     for r in [Role::Rp, Role::Op] {
