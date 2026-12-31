@@ -424,7 +424,7 @@ fn ocl49_a_state_that_failed_after_consuming_stays_used() {
     assert_eq!(flow.ports(), (1, 0));
 }
 
-/// 指定した操作だけを失敗させるか、消費で別の行・競合の負けを返す壊れた保存。
+/// 指定した操作だけを失敗させるか、消費で別の行・競合の負け・期限切れを返す壊れた保存。
 #[derive(Default)]
 struct Broken {
     inner: MemoryPendingStore,
@@ -432,6 +432,7 @@ struct Broken {
     fail_consume: bool,
     vanish: bool,
     lost: bool,
+    expired: bool,
     swapped: Mutex<Option<SealedPending>>,
     consumes: AtomicUsize,
 }
@@ -471,6 +472,7 @@ impl PendingStartStore for Broken {
             _ if self.fail_consume => Err(PendingStoreFailed),
             _ if self.vanish => Ok(PendingConsume::NotFound),
             _ if self.lost => Ok(PendingConsume::AlreadyConsumed),
+            _ if self.expired => Ok(PendingConsume::Expired),
             Some(other) => Ok(PendingConsume::Consumed(other)),
             None => consumed,
         })
@@ -565,6 +567,14 @@ fn csrf49_a_refusal_around_consuming_clears_the_issued_cookie() {
             },
             Some(NOW),
             R::StateAlreadyUsed,
+        ),
+        (
+            Broken {
+                expired: true,
+                ..broken()
+            },
+            Some(NOW),
+            R::RequestExpired,
         ),
         (
             Broken {
