@@ -132,10 +132,9 @@ fn configured_issuer_reaches_every_consumer_unchanged() {
         let issuer = Issuer::from_config(valid.config()).unwrap();
         let claims = access_claims(issuer.as_str());
         assert_eq!(claims.iss(), value);
-        assert!(
-            claims
-                .auth_event_id_claim_name()
-                .starts_with(&format!("{value}/"))
+        assert_eq!(
+            claims.auth_event_id_claim_name(),
+            format!("{value}/claims/auth_event_id")
         );
         assert_eq!(
             SESSION_REVOKED_EVENT.under(issuer.as_str()).unwrap(),
