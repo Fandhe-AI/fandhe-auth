@@ -172,7 +172,7 @@ impl AuthConfig {
             "client_assertion_max_lifetime",
             *client_assertion_max_lifetime,
         )?;
-        require("provider_issuer", provider_issuer.as_deref())?;
+        require("provider_issuer", provider_issuer.as_ref())?;
         Issuer::from_config(self).map_err(issuer_error)?;
         StatusTiming::from_config(self).map_err(status_error)?;
         FlowTtl::from_config(self).map_err(flow_error)?;

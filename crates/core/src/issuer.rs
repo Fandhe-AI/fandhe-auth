@@ -10,8 +10,30 @@ use crate::url_syntax::{char_ok, host_ok, percent_encoding_ok};
 ///
 /// `https://` の完全一致・末尾 `/` なし（`OPRV-4`・`OPRV-73`・`CLM-17`・`D-2026-10-23-7`）・`?` `#` `@` なし。
 /// 規則の細部は〔提案〕で、人の確認待ち。
+/// `http://localhost` も拒否する。開発プロファイルで緩める結線（`OPRV-73`）は #3570・TASK-273 の残り。
 #[derive(Debug)]
 pub(crate) struct Issuer(String);
+
+/// 検査前の設定値。誤って userinfo を入れた値が出ないように、`Debug` は固定の文字列だけを出す（`SECR-23`）。
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct IssuerSetting(String);
+
+impl IssuerSetting {
+    pub(crate) fn new(raw: String) -> Self {
+        Self(raw)
+    }
+
+    #[must_use]
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for IssuerSetting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("IssuerSetting(..)")
+    }
+}
 
 /// 拒否の理由。値を運ばない（`SECR-23`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

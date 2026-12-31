@@ -109,6 +109,7 @@ use std::time::Duration;
 use crate::api_key::{API_KEY_LIFETIME_LIMIT, DEFAULT_API_KEY_LIFETIME};
 use crate::clock_offset::TSkew;
 use crate::db_contract::PhoneOnlyInvitation;
+use crate::issuer::IssuerSetting;
 
 pub use validate::{ConfigError, ConfigErrorKind, ValidConfig};
 
@@ -234,7 +235,7 @@ pub struct AuthConfig {
     ledger_mark_interval: Duration,
     invitation_ttl: Duration,
     outbound_timeout: Duration,
-    provider_issuer: Option<String>,
+    provider_issuer: Option<IssuerSetting>,
 }
 
 impl AuthConfig {
@@ -291,11 +292,11 @@ impl AuthConfig {
     /// 自社の Provider の発行者の識別子 `iss`（`DPOL-48`）を設定する。外部 IdP の issuer ではない。既定値は無い。
     ///
     /// - 形は https で末尾 `/` なし。この関数では拒否せず、[`AuthConfig::validate`] が未設定と不正な形を拒否する。
-    /// - 秘密を渡さない。検査前の `AuthConfig` の `Debug` は値を出す。
+    /// - 秘密を渡さない。`AuthConfig` と [`ValidConfig`] の `Debug` はこの値を出さない（[`AuthConfig::provider_issuer`] は返す）。
     /// - 名前は仮称で人の確認待ち。
     #[must_use]
     pub fn with_provider_issuer(mut self, value: impl Into<String>) -> Self {
-        self.provider_issuer = Some(value.into());
+        self.provider_issuer = Some(IssuerSetting::new(value.into()));
         self
     }
 
@@ -819,7 +820,7 @@ impl AuthConfig {
     /// 自社の Provider の発行者の識別子。未設定は `None`。
     #[must_use]
     pub fn provider_issuer(&self) -> Option<&str> {
-        self.provider_issuer.as_deref()
+        self.provider_issuer.as_ref().map(IssuerSetting::as_str)
     }
 }
 
