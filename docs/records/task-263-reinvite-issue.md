@@ -74,3 +74,47 @@ crate 内の入口 `reinvite_issue::issue_reinvite_with_session` を置いた。
 - 旧い再招待の失効は `TASK-264` の内容にあり、試験は #2312。発行と同じ操作で失効させる義務を契約に書くのは #8333（Claude の案）
 - 対象が管理者か・全ての手段を失ったか・本人がいるかは、この入口では確かめない。本人がいない・再招待できない状態の失敗は #8333 の保存の操作で扱う。`LIFE-40` の前提（管理者か・全ての手段を失ったか）をどの段で確かめるか、本体と組込み先のどちらが持つかは未定（決める人は利用者）
 - 公開の認可の口の監査の送り先は #7881
+
+## 3/10: 操作者の資格の検査（#1862）
+
+member の再招待と管理者の自己再招待を、件数の試験で確かめた（`LIFE-40` の操作 (1)）。
+どの行も満たした・確定にするものではない（`ACPT-7`）。検査の置き場・順序・名前は Claude の案で、人の確認待ち。
+上の 2/10 の「残り」にある #1862 の項は、この節で入った。
+
+- 自己再招待の拒否は関門（`admin_operation` の `after_authorization`）に置いた。順序は
+  「組込み先の認可 → 印の照合 → 自己対象の拒否 → 人の承認の条件 → 状態を変える側」。
+  - 認可が先なので、権限の無い本人の自己再招待の理由は `host_denied` のまま。
+  - 人の承認の判定より前なので、再認証が古くても再認証を促さない（`SESS-45`）。
+  - 外向きは区別しない 1 種類（`HOST-15`）。監査の理由の語は `self_target`、列挙子は `SelfTarget`。
+- 比較は `actor` と `resource` の文字列の一致。再招待の入口が両方を `principal_ref` で作ることが前提で、
+  別の形の `resource` を渡すと一致しない。
+- 対象は `Reinvite` だけ。停止・削除の自己対象の拒否（`LIFE-39`・`LIFE-49`。`D-2026-10-17-14` の (2)）は #1874・#1882 で入れる。この段では動きを変えていない。
+- member の拒否は組込み先の認可に任せる。core は役割を照会しない。試験は認可の模擬が拒否すれば発行しないことまでで、
+  組込み先の判定は確かめていない。
+
+### 行と試験の対応（〔モック〕・各 100 件）
+
+| 見た振る舞い | 参照 | 試験（`reinvite_issue/tests/refusal_count_tests.rs`） |
+| --- | --- | --- |
+| member は鮮度の 3 通り（窓の内・外・起点なし）で成功 0 | `LIFE-40`・`HOST-15` | `life_40_a_member_never_reinvites` |
+| 認可が許可しても管理者の自己再招待は同じ 3 通りで成功 0、再認証を促さない | `LIFE-40`・`SESS-45` | `life_40_an_administrator_never_reinvites_themselves` |
+| member の自己再招待の理由は `host_denied` | `HOST-15` | `life_40_a_member_self_reinvite_stays_a_host_denial` |
+| 同じ模擬で別の本人への再招待は 1 件につき 1 回発行（対照） | `LIFE-40` | `life_40_an_administrator_reinvites_another_principal` |
+
+関門の単体の試験は `admin_operation.rs` の `life_40_self_reinvite_is_refused_before_the_approval_judgement`・
+`self_reinvite_without_authorization_stays_a_host_refusal`・`operations_without_a_principal_target_ignore_equal_identifiers`。
+
+### 変異の確認（コミットしない）
+
+検査の文を外す・人の承認の判定の後へ移す、の 2 つは、自己再招待の件数の試験と関門の単体の試験が落ちた。
+`forbids_self_target` を全操作で真にすると `operations_without_a_principal_target_ignore_equal_identifiers` が落ちた。
+走査の許可表は変えていない。
+
+### 残り
+
+- 発行した管理者が権限を失った後の無効化は #8333。再認証が古い管理者の件数試験は #1863、発行の監査は #1864、通知は #1865、2 名の承認は #1867・#1868
+- 公開の認可の口は #7881。公開の `authorize_admin_action` は自己再招待を拒否しない（拒否は crate 内の関門だけ）。口を作り直すときに `LIFE-40` の拒否も通す
+- 運用コマンドの再招待は `TASK-265`
+- 対象が管理者か・全ての手段を失ったか・本人がいるかの確認は、持つ側が未定（決める人は利用者。2/10 の「残り」と同じ）
+- 停止・削除の自己対象の拒否は #1874・#1882（決まっているが未実装）
+- 検査の順序、列挙子 `SelfTarget`・語 `self_target` は仮称で人の確認待ち

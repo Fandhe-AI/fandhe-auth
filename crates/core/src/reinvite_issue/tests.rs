@@ -392,3 +392,5 @@ fn an_entry_rejection_does_not_print_the_note_id() {
     let printed = format!("{:?}", r.got);
     assert!(!printed.contains("tst-marker-id"));
 }
+
+mod refusal_count_tests;
