@@ -241,6 +241,7 @@ fn wrong_value_kinds_are_rejected_with_the_item_name() {
         ("sector_identifier", V::Integer(1)),
         ("introspect_audiences", t("rs")),
         ("allow_post", t("true")),
+        ("allow_post", V::Integer(1)),
     ];
     for (name, v) in cases {
         assert_eq!(failure_of(with(name, v)), LoadFailure::InvalidItem(name));
@@ -864,20 +865,24 @@ fn ocl19_allow_post_defaults_to_false() {
 #[test]
 fn ocl19_allow_post_true_is_rejected_in_every_profile() {
     for profile in [ProviderProfile::Production, dev_profile()] {
-        for items in accepted_combos(Some(true)) {
-            let e = load_with_profile(vec![entry(items)], profile).expect_err("must reject");
-            assert_eq!(
-                (e.index(), e.item(), e.kind()),
-                (
-                    Some(0),
-                    Some("allow_post"),
-                    RegistrationLoadErrorKind::RejectedValue
-                )
-            );
-            assert_eq!(
-                e.to_string(),
-                "registration 0: rejected item allow_post: client_secret_post is not allowed"
-            );
+        for first_party in [true, false] {
+            for mut items in accepted_combos(Some(true)) {
+                items.retain(|(n, _)| *n != "first_party_rp");
+                items.push(("first_party_rp", V::Flag(first_party)));
+                let e = load_with_profile(vec![entry(items)], profile).expect_err("must reject");
+                assert_eq!(
+                    (e.index(), e.item(), e.kind()),
+                    (
+                        Some(0),
+                        Some("allow_post"),
+                        RegistrationLoadErrorKind::RejectedValue
+                    )
+                );
+                assert_eq!(
+                    e.to_string(),
+                    "registration 0: rejected item allow_post: client_secret_post is not allowed"
+                );
+            }
         }
     }
 }

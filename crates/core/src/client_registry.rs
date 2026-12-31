@@ -235,7 +235,7 @@ pub(crate) enum ClientType {
 
 /// トークンエンドポイントのクライアント認証方式（`OCL-17`・`OCL-18`・`OCL-19`）。
 ///
-/// `client_secret_post` は入れない（`OCL-19`）。登録ごとの許可の項目は `allow_post` で、今は真の値を拒否する。
+/// `client_secret_post` は入れない（`OCL-19`）。登録ごとの許可の項目は `allow_post` で、真の値は拒否する。
 /// `#[non_exhaustive]` は付けない。認証方式が広がる変更を、組込み先のビルドで気づけるようにするため（〔提案〕）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum TokenEndpointAuthMethod {

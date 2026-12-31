@@ -335,7 +335,7 @@ impl std::fmt::Debug for LoadedRegistrations {
 /// | `client_secret_hash` | `Secret` | client secret の argon2id の PHC 文字列（`$argon2id$v=19$m=…,t=…,p=…$salt$hash`）。平文は不可 |
 /// | `sector_identifier` | `Text` | sector の識別子 |
 /// | `introspect_audiences` | `TextList` | introspection の宛先の一覧 |
-/// | `allow_post` | `Flag` | `client_secret_post` の許可（`OCL-19`）。省略は偽。真は今は拒否する |
+/// | `allow_post` | `Flag` | `client_secret_post` の許可（`OCL-19`）。省略は偽。本番では許さないので、真を書いた登録は拒否する |
 ///
 /// これ以外の項目（`jwks_uri` など）を書いた登録は拒否する。
 ///
