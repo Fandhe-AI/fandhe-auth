@@ -7,6 +7,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **破壊的変更**: 台帳の ID を登録した DB では、台帳の記録を添えない passkey の削除（`ledger_entry()` が `None`）と、記録を示さない復旧の完了（`ledger_records()` が `None`）を拒否する契約にした（`AUDB-68`・`D-2026-12-31-2` の (3)(a)・#8303）。`db_contract::Rejection` に `LedgerRecordRequired` を足した（名前は仮称で、最初の版の公開の前に人が確定する。#8304）。復旧で旧い passkey が 0 件なら「0 件」と示せば通す。未登録の DB は今のままで、この拒否では防げない。`fandhe-auth-db-tests` は系列の表に 7 件を足し、`contract::ledger_backed::cases` の型は `RecoveryFlowReadBack` も要る。系列の表（`lineage_cases`）と `suite` の台帳の記録を添える操作の入口の型は、試験の準備の境界 `LedgerIdUnreadableSeed`（仮称。最初の版の公開の前に人が確定する。#8304）も要る。
+  移行: 保存先の実装は、記録の無いこの 2 つの操作で、何も書く前に同じトランザクションの中で台帳の ID を読み、登録があれば `LedgerRecordRequired` を返す（読めなければ保存の失敗を返す）。登録した DB を使う呼び出し元は、台帳へ追記した記録を添える（復旧で旧い passkey が無いときは空の一覧を添える）。記録なしでこの 2 つを呼ぶ契約テストの `factory` は、ID を登録していない保存先を返す。台帳の記録を添える操作の表を流す組込み先は、`LedgerIdUnreadableSeed` を実装する（ID・番号・本人の状態を書き換えずに、ID を読めなくして戻す）。
+
 ### Removed
 
 - **破壊的変更**: `fandhe-auth-plugin-oidc` の接続ごとの値（`ConnectionAlg`・`ConnectionIssuer`・`ConnectionClientId`・`ConnectionKeySource`・`ConnectionTokenClient`）は、登録の検査を通った接続（`ValidConnection`）からだけ作る。各型の `new` と `JwksUri` の `new` は公開から外し、型 `TokenEndpoint`・`RedirectUri`・`JwksUriLimits` は公開の名前から外した（`PLG-42`・#8202）。URL と ID の長さの上限は登録の検査が持つ値になる。署名方式は接続に登録した 1 つになる。
@@ -22,8 +27,10 @@
 
 ### Added
 
-- **破壊的変更**: `fandhe-auth-core` に本人の停止と再開の保存の契約 `db_contract::PrincipalStateStore` と、状態の型・遷移の表を足した(名前は仮称)。`Rejection` に `MissingLedgerEntry`・`StateMismatch`、`ChangeKind` に `Suspension`・`Resumption` が増える。`fandhe-auth-db-tests` には契約の表 `suite::principal_state`(23 件)と準備の口 `PrincipalStateSeed` を足した。管理者の入口は crate の中だけで、外へはつながない(`TASK-266`・#1872)。
+- **破壊的変更**: `fandhe-auth-core` に本人の停止と再開の保存の契約 `db_contract::PrincipalStateStore` と、状態の型・遷移の表を足した(名前は仮称)。`Rejection` に `StateMismatch`(記録の無い呼び出しの拒否は `LedgerRecordRequired` を使う)、`ChangeKind` に `Suspension`・`Resumption` が増える。`fandhe-auth-db-tests` には契約の表 `suite::principal_state`(23 件)と準備の口 `PrincipalStateSeed` を足した。管理者の入口は crate の中だけで、外へはつながない(`TASK-266`・#1872)。
   移行: `Rejection`・`ChangeKind` の名前を一覧にしている箇所(保存の対応表・表の制約)に増えた分を足す。本人の状態を保存する組込み先は `PrincipalStateStore` を実装し、`suite::principal_state_report` を流す(台帳・適用先・招待の実装も同じ型に要る)。`fandhe-auth-adapter-pg`(試験用)の `principal_ledger_states` は版の無い状態を許す制約に変えたので、作り直す。
+- **破壊的変更**: `fandhe-auth-core` の `client_registry::load_registrations` が受ける登録の項目に、任意の `allow_post`（`Flag`。`client_secret_post` の許可。`OCL-19`）を足した（`TASK-305`・#3563。名前は仮称）。省略は偽で、真はプロファイルによらず拒否する。
+  移行: 不要。省略した登録の結果は変わらない。`allow_post` を書いた登録は、これまで値によらず `UnknownItem`（`item()` は `None`）で拒否していたが、偽は受理し、真は `RejectedValue`（`item()` は `allow_post`）で拒否する。
 - **破壊的変更**: `fandhe-auth-db-tests` の `exchange_notice_cases` を 3 件から 6 件にした（交換の後の値の入れ替え・交換と失効の同時・本人の失効と本人の全セッションの失効）。交換で始めた系列が有効 0 件になり、回転で増えた分を含む `jti` が全件記録されること（`revoke_session_with_notice` と本人単位の 2 つの失効）、値の入れ替えの後の交換の宛先も見る。失効は、同時のもの以外、コードと refresh の期限内と期限の後の両方で出す（系列と `jti` は期限内だけで見る）。型の条件に `TokenStore` と `RefreshReuseReadBack` を足した（`suite::token` は以前から求めている。`SESS-31`・`RVPG-1`・`RVPG-3`・`AUDB-11`・`AUDB-18`・`AUDB-47`・`LIB-12`・#8307）。
   移行: 交換が残した宛先を、値の入れ替えの後も同じセッションのものとして扱う（入れ替え前の `SessionId` の値で引かない）。同時に成立した交換の宛先と系列を、失効が取りこぼさない（例: 宛先と系列を読む前にセッションに印を付ける。方法は問わない）。本人の 2 つの失効も同じ宛先を読む。宛先は、コードや refresh の期限で消さず、値の入れ替えの後の交換の分も残す。3 つの失効はどれも、契約の説明のとおり、そのセッションの系列を同じ単位で失効させ、回転で消費した分を含む `jti` の全件を記録する。この表が `jti` を見るのは期限内の分だけで、期限の切れた分の記録を省いてよいという意味ではない。未消費の行を残すかは未決で、この表では見ない（#8256）。`exchange_notice_cases` を直接流す型は `TokenStore` と `RefreshReuseReadBack` も実装する。
 - **破壊的変更**: `fandhe-auth-db-tests` に、成否が分からない消費の契約ケース 5 件を流す任意の入口 `suite::pending_start_store_faults`・`pending_start_store_faults_report`、報告 `PendingStartFaultReport`、`contract::pending_start_store` の環境の trait `PendingStartFaultEnvironment`・`PendingFault`（`LateCommit` も同じ場所から引ける）を足した（`OCL-49`・`LIB-12`・#8097。名前と件数は仮称。`D-2026-12-30-3` の (3)(e)・`D-2026-12-30-13` の (3)(k)）。13 件の合否は変わらない。13 件の報告の表示には、この入口が含まれないことを示す 1 行が増える。

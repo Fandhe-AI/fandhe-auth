@@ -162,6 +162,17 @@ fn the_public_entry_uses_the_production_profile() {
 }
 
 #[test]
+fn ocl19_allow_post_true_is_rejected_at_the_public_entry() {
+    let allowed = with(items("a", 60, 60), "allow_post", V::Flag(false));
+    assert!(load(u64::MAX, vec![allowed]).is_ok());
+    let denied = with(items("a", 60, 60), "allow_post", V::Flag(true));
+    assert_eq!(
+        rejected(vec![denied]),
+        (Some(0), Some("allow_post"), Kind::RejectedValue)
+    );
+}
+
+#[test]
 fn each_reachable_kind_has_its_position_and_item() {
     let mut missing = items("a", 60, 60);
     missing.retain(|(n, _)| n != "dpop_required");

@@ -213,7 +213,7 @@ fn lookup_failures() -> Vec<StoreError> {
         ActorNotAccepted,
         DifferentLedger,
         UnregisteredLedger,
-        MissingLedgerEntry,
+        LedgerRecordRequired,
         StateMismatch,
     );
     every_store_error!(

@@ -97,7 +97,7 @@ const fn from_store(r: Rejection) -> Option<ReinviteFailureReason> {
         | Rejection::ActorNotAccepted
         | Rejection::DifferentLedger
         | Rejection::UnregisteredLedger
-        | Rejection::MissingLedgerEntry
+        | Rejection::LedgerRecordRequired
         | Rejection::StateMismatch => None,
     }
 }
@@ -117,7 +117,7 @@ fn uisf_34_store_rejections_map_into_reason_set() {
         Rejection::ActorNotAccepted,
         Rejection::DifferentLedger,
         Rejection::UnregisteredLedger,
-        Rejection::MissingLedgerEntry,
+        Rejection::LedgerRecordRequired,
         Rejection::StateMismatch,
     ];
     let mapped: Vec<_> = all.into_iter().filter_map(from_store).collect();

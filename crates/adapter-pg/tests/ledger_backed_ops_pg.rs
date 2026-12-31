@@ -27,7 +27,7 @@ use fandhe_auth_core::db_contract::{
     SessionScopeAssignment, SessionStore, StoreError, TokenStore, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::ledger_backed::lineages::{
-    AgentRevocationMarkSeed, SessionRevocationMarkSeed,
+    AgentRevocationMarkSeed, LedgerIdUnreadableSeed, SessionRevocationMarkSeed,
 };
 use fandhe_auth_db_tests::contract::recovery_flow::{
     CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack, RecoveryFlowSeed,
@@ -930,6 +930,29 @@ impl SessionRevocationMarkSeed for Backed {
 const MARK_AGENT_ONLY: &str = "UPDATE agent_registrations SET revoked_at_ms = $2 \
     WHERE registration_id = $1 AND revoked_at_ms IS NULL";
 
+/// 台帳の ID の列の名前を変えて読めなくする。行の値・番号はそのまま残る。
+const HIDE_LEDGER_ID: &str =
+    "ALTER TABLE public.ledger_application_state RENAME COLUMN ledger_id TO ledger_id_hidden";
+const SHOW_LEDGER_ID: &str =
+    "ALTER TABLE public.ledger_application_state RENAME COLUMN ledger_id_hidden TO ledger_id";
+
+impl LedgerIdUnreadableSeed for Backed {
+    fn make_ledger_id_unreadable(&self) -> impl Future<Output = Result<(), StoreError>> + Send {
+        alter(&self.pool, HIDE_LEDGER_ID)
+    }
+    fn restore_ledger_id(&self) -> impl Future<Output = Result<(), StoreError>> + Send {
+        alter(&self.pool, SHOW_LEDGER_ID)
+    }
+}
+
+async fn alter(pool: &PgPool, sql: &'static str) -> Result<(), StoreError> {
+    sqlx::query(sql)
+        .execute(pool)
+        .await
+        .map(|_| ())
+        .map_err(|_| StoreError::Unknown)
+}
+
 impl AgentRevocationMarkSeed for Backed {
     fn mark_agent_registration_revoked(
         &self,
@@ -1013,7 +1036,7 @@ impl RefreshReuseReadBack for Backed {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn ledger_backed_contract_table_runs() {
-    const DATABASES: [&str; 33] = [
+    const DATABASES: [&str; 40] = [
         "CREATE DATABASE ledger_backed_0",
         "CREATE DATABASE ledger_backed_1",
         "CREATE DATABASE ledger_backed_2",
@@ -1047,6 +1070,13 @@ async fn ledger_backed_contract_table_runs() {
         "CREATE DATABASE ledger_backed_30",
         "CREATE DATABASE ledger_backed_31",
         "CREATE DATABASE ledger_backed_32",
+        "CREATE DATABASE ledger_backed_33",
+        "CREATE DATABASE ledger_backed_34",
+        "CREATE DATABASE ledger_backed_35",
+        "CREATE DATABASE ledger_backed_36",
+        "CREATE DATABASE ledger_backed_37",
+        "CREATE DATABASE ledger_backed_38",
+        "CREATE DATABASE ledger_backed_39",
     ];
     let (running, admin) = setup().await;
     let mut pools = Vec::new();
@@ -1279,4 +1309,72 @@ async fn recovery_stopped_after_append_leaves_the_ledger_ahead_until_reapplied()
     assert_eq!(last, done);
     expect_revoked(&pool, &[cid(1, 10), cid(1, 11)]).await;
     drop(running);
+}
+
+/// AUDB-68: 台帳の ID を読めないときは、記録を添えない削除と完了を、拒否の種類にせず保存の失敗にして何も変えない。
+/// 状態の行を消して読めなくする。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn record_less_operations_fail_when_the_ledger_id_is_unreadable() {
+    let (running, pool) = setup().await;
+    seed(&pool, 1).await;
+    let sid = start(&pool, 1).await;
+    sqlx::query("DELETE FROM ledger_application_state")
+        .execute(&pool)
+        .await
+        .expect("delete");
+    let before = snapshot_without_state(&pool).await;
+
+    let change = CredentialRevocation::new(pid(1), cid(1, 10), None, T0 + 1);
+    let removed = PgRevocationStore::new(pool.clone())
+        .revoke_credential_with_notice(Recorded::new(change, ChangeKind::Revocation))
+        .await;
+    let new_code = NewRecoveryCode::new(
+        RecoveryCodeId::new(vec![201, 1]).expect("id"),
+        SecretString::new(rand_secret()),
+    )
+    .expect("new code");
+    let input = RecoveryCompletion::new(
+        sid,
+        NewCredential::new(pid(1), cid(1, 50)),
+        vec![new_code],
+        T0 + 10,
+    )
+    .expect("completion");
+    let completed = PgRecoveryFlowStore::new(pool.clone())
+        .complete_recovery(
+            Recorded::new(input, ChangeKind::Revocation).with_kind(ChangeKind::Issuance),
+        )
+        .await;
+
+    for result in [removed, completed] {
+        assert!(
+            matches!(result, Err(ref e) if !matches!(e, StoreError::Rejected(_))),
+            "{result:?}"
+        );
+    }
+    assert_eq!(snapshot_without_state(&pool).await, before);
+    drop(running);
+}
+
+/// [`snapshot`] から状態の行の読み取りを除いた件数。
+async fn snapshot_without_state(pool: &PgPool) -> Vec<i64> {
+    let mut v = Vec::new();
+    for sql in [
+        "SELECT count(*) FROM ledger_applied_records",
+        "SELECT count(*) FROM credentials",
+        "SELECT count(*) FROM credential_revocations",
+        "SELECT count(*) FROM auth_sessions WHERE revoked_at_ms IS NOT NULL",
+        "SELECT count(*) FROM revocation_change_records",
+        "SELECT count(*) FROM outbox_notices",
+        "SELECT count(*) FROM recovery_codes WHERE revoked",
+    ] {
+        v.push(
+            sqlx::query_scalar(sql)
+                .fetch_one(pool)
+                .await
+                .expect("count"),
+        );
+    }
+    v
 }

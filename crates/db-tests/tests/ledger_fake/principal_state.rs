@@ -111,7 +111,7 @@ impl WithStates {
                 return Some(Rejection::DifferentLedger);
             }
             (None, Some(_)) if self.broken != Broken::PassesWithoutRecord => {
-                return Some(Rejection::MissingLedgerEntry);
+                return Some(Rejection::LedgerRecordRequired);
             }
             _ => {}
         }

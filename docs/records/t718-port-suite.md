@@ -104,3 +104,7 @@
 - 名前（入口・口・`DecisionScope`・模擬の部品。全て仮称）と置き場。
 - `AuthEventSink` と実ソケットの契約の扱い。
 - `TASK-718` の完了の判定。
+
+## 追記（2026-12-31。操作の数）
+
+「限界」の「操作は 9 つ」は記録した時点の数で、今の `HostAuthorizerProbe` の説明（`crates/db-tests/src/contract/host_authorizer.rs`）では 11 である。

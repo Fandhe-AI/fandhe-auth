@@ -250,7 +250,7 @@ impl PrincipalResumption {
 /// 1. 記録を添えた入力は、記録の台帳の ID を登録した ID と照らす（未登録は
 ///    [`Rejection::UnregisteredLedger`](super::Rejection::UnregisteredLedger)、違えば
 ///    [`Rejection::DifferentLedger`](super::Rejection::DifferentLedger)）。記録の無い入力は、台帳の ID を
-///    登録した DB では [`Rejection::MissingLedgerEntry`](super::Rejection::MissingLedgerEntry) にする。
+///    登録した DB では [`Rejection::LedgerRecordRequired`](super::Rejection::LedgerRecordRequired) にする。
 ///    未登録の DB の記録の無い入力は通す（この DB は復元で状態が戻るのを防げない）。
 /// 2. 操作中のセッションの条件（[`ActingSessionCondition`]）。あわせて、その本人が停止中でも削除済みでも
 ///    ないこと。不成立は理由を区別しない拒否。

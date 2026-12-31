@@ -1928,10 +1928,8 @@ mod ledger_reapply {
             .expect("tombstone ledger schema");
         // 台帳の ID の登録はケースごとに新しい保存先が要るので、ケースごとにデータベースを作り直す。
         let mut pools = Vec::new();
-        for n in
-            0..fandhe_auth_db_tests::contract::principal_state::cases::<LedgerInvitations>().len()
-        {
-            pools.push(fresh_database(&pool, n).await);
+        for (name, create) in STATE_DATABASES {
+            pools.push(fresh_database(&pool, name, create).await);
         }
         let next = std::sync::atomic::AtomicUsize::new(0);
         let report = suite::principal_state_report("adapter-pg", || {
@@ -1953,14 +1951,25 @@ mod ledger_reapply {
         running.stop().expect("stops");
     }
 
+    /// ケース 1 件ずつのデータベース名と作成の文（文は固定の文字列。AUDB-44）。
+    macro_rules! state_databases {
+        ($($n:literal)*) => {
+            [$((
+                concat!("principal_state_", $n),
+                concat!("CREATE DATABASE principal_state_", $n),
+            )),*]
+        };
+    }
+    const STATE_DATABASES: [(&str, &str); 23] =
+        state_databases!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22);
+
     /// 同じインスタンスに、表を置いた空のデータベースを作る。
-    async fn fresh_database(admin: &PgPool, n: usize) -> PgPool {
-        let name = format!("principal_state_{n}");
-        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+    async fn fresh_database(admin: &PgPool, name: &str, create: &'static str) -> PgPool {
+        sqlx::query(create)
             .execute(admin)
             .await
             .expect("create database");
-        let opts = (*admin.connect_options()).clone().database(&name);
+        let opts = (*admin.connect_options()).clone().database(name);
         let pool = PgPoolOptions::new()
             .max_connections(4)
             .connect_with(opts)

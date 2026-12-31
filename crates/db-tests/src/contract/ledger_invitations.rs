@@ -79,7 +79,7 @@ fn principal() -> Result<PrincipalId, String> {
     PrincipalId::new(random_hex().into_bytes()).ok_or_else(|| "principal id".to_owned())
 }
 
-pub(super) async fn invite<S: LedgerInvitationSeed>(
+async fn invite<S: LedgerInvitationSeed>(
     store: &S,
     issuer: &PrincipalId,
 ) -> Result<SecretString, String> {
@@ -119,6 +119,14 @@ async fn redeem<S: InvitationStore>(
         crate::contract::yield_once().await;
     }
     Ok(result)
+}
+
+/// ほかの表が未消費の招待を置くための口。
+pub(super) async fn unused_value<S: LedgerInvitationSeed>(
+    store: &S,
+    issuer: &PrincipalId,
+) -> Result<SecretString, String> {
+    invite(store, issuer).await
 }
 
 pub(super) async fn expect_unusable<S: InvitationStore>(

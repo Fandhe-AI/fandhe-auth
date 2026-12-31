@@ -102,7 +102,7 @@ impl PgPrincipalStateStore {
         match change.record {
             Some(record) => check_record_ledgers(&mut tx, [record]).await?,
             None if read_ledger_id(&mut *tx).await?.is_some() => {
-                return Err(StoreError::Rejected(Rejection::MissingLedgerEntry));
+                return Err(StoreError::Rejected(Rejection::LedgerRecordRequired));
             }
             None => {}
         }

@@ -106,7 +106,7 @@ pub enum StoreError {
 ///         Rejection::ActorNotAccepted => 8,
 ///         Rejection::DifferentLedger => 9,
 ///         Rejection::UnregisteredLedger => 10,
-///         Rejection::MissingLedgerEntry => 11,
+///         Rejection::LedgerRecordRequired => 11,
 ///         Rejection::StateMismatch => 12,
 ///     }
 /// }
@@ -153,8 +153,9 @@ pub enum Rejection {
     DifferentLedger,
     /// DB に台帳の ID が登録されていない（仮称。#8234）。扱いは [`Self::DifferentLedger`] と同じ。
     UnregisteredLedger,
-    /// 台帳の ID を登録した DB で、台帳の記録を伴わない状態の変更を呼んだ（仮称。`D-2026-12-31-2` の (3)(a)）。
-    MissingLedgerEntry,
+    /// 台帳の ID を登録した DB に、台帳の記録を示さない passkey の削除・復旧の完了・本人の停止と再開を出した
+    /// （仮称。#8303。名前は最初の版の公開の前に人が確定する。#8304）。扱いは [`Self::DifferentLedger`] と同じ。
+    LedgerRecordRequired,
     /// 本人の状態か版が期待と違う（本人の不在を含む。仮称。`LIFE-50`・`LIFE-55`）。存在の手掛かりになるので
     /// 利用者への応答に出さない（THRT-25）。
     StateMismatch,
@@ -175,7 +176,7 @@ impl fmt::Display for Rejection {
             Self::ActorNotAccepted => "actor not accepted",
             Self::DifferentLedger => "different ledger",
             Self::UnregisteredLedger => "unregistered ledger",
-            Self::MissingLedgerEntry => "missing ledger entry",
+            Self::LedgerRecordRequired => "ledger record required",
             Self::StateMismatch => "state mismatch",
         })
     }
@@ -223,7 +224,7 @@ mod tests {
             | Rejection::ActorNotAccepted
             | Rejection::DifferentLedger
             | Rejection::UnregisteredLedger
-            | Rejection::MissingLedgerEntry
+            | Rejection::LedgerRecordRequired
             | Rejection::StateMismatch => r,
         };
         [
@@ -238,7 +239,7 @@ mod tests {
             probe(Rejection::ActorNotAccepted),
             probe(Rejection::DifferentLedger),
             probe(Rejection::UnregisteredLedger),
-            probe(Rejection::MissingLedgerEntry),
+            probe(Rejection::LedgerRecordRequired),
             probe(Rejection::StateMismatch),
         ]
     }

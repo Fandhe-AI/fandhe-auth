@@ -366,6 +366,15 @@ pub(crate) async fn check_record_ledgers<'a>(
     Ok(())
 }
 
+/// 記録を示さない通常の操作を、台帳の ID を登録した DB では拒む（`D-2026-12-31-2` の (3)(a)）。
+/// 何も書く前に、書き込みと同じトランザクションで呼ぶ。ID を読めなければ、その保存の失敗を返す（未登録とみなさない）。
+pub(crate) async fn refuse_unrecorded(conn: &mut PgConnection) -> Result<(), StoreError> {
+    match read_ledger_id(conn).await? {
+        Some(_) => Err(StoreError::Rejected(Rejection::LedgerRecordRequired)),
+        None => Ok(()),
+    }
+}
+
 /// 番号を適用済みとして記録する。`false` は同じ書き手で適用済み（再適用か通常の操作が先）。
 ///
 /// 記録済みの書き手の ID が違うか、欠番の番号なら `Unknown`（台帳と DB の食い違いを成功にしない）。書き手が同じ別の記録は

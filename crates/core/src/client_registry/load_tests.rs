@@ -10,7 +10,7 @@ use super::lifetime_limit::{
 };
 use super::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
-    RegistrationValue as V, UnknownItem,
+    RegistrationLoadErrorKind, RegistrationValue as V, UnknownItem,
 };
 use super::unbound::load_registrations as load_with_limit;
 use super::{CLIENT_REGISTRATION_ITEM_NAMES, ClientType, TokenEndpointAuthMethod};
@@ -201,6 +201,7 @@ fn loader_knows_every_listed_item() {
             "client_secret_hash",
             "sector_identifier",
             "introspect_audiences",
+            "allow_post",
         ])
         .collect();
     assert_eq!(known.len(), CLIENT_REGISTRATION_ITEM_NAMES.len());
@@ -239,6 +240,8 @@ fn wrong_value_kinds_are_rejected_with_the_item_name() {
         ("client_secret_hash", t("hash")),
         ("sector_identifier", V::Integer(1)),
         ("introspect_audiences", t("rs")),
+        ("allow_post", t("true")),
+        ("allow_post", V::Integer(1)),
     ];
     for (name, v) in cases {
         assert_eq!(failure_of(with(name, v)), LoadFailure::InvalidItem(name));
@@ -831,4 +834,63 @@ fn secr8_phc_client_secret_value_does_not_reach_output() {
     for o in [format!("{loaded:?}"), format!("{loaded:#?}")] {
         assert!(!o.contains(s.as_str()), "output shows a secret value");
     }
+}
+
+/// 受理される 3 通りの組み合わせに、`allow_post` の指定（`None` は省略）を足した入力。
+fn accepted_combos(allow_post: Option<bool>) -> Vec<Vec<(&'static str, V)>> {
+    let s = phc_fixture(6);
+    let mut all = vec![
+        required("a"),
+        combo("confidential", Some("private_key_jwt"), true, None),
+        combo("confidential", Some("client_secret_basic"), false, Some(&s)),
+    ];
+    if let Some(v) = allow_post {
+        for items in &mut all {
+            items.push(("allow_post", V::Flag(v)));
+        }
+    }
+    all
+}
+
+#[test]
+fn ocl19_allow_post_defaults_to_false() {
+    for allow_post in [None, Some(false)] {
+        for items in accepted_combos(allow_post) {
+            let loaded = load_registrations(vec![entry(items)]).unwrap();
+            assert!(!loaded.get("a").unwrap().allow_post());
+        }
+    }
+}
+
+#[test]
+fn ocl19_allow_post_true_is_rejected_in_every_profile() {
+    for profile in [ProviderProfile::Production, dev_profile()] {
+        for first_party in [true, false] {
+            for mut items in accepted_combos(Some(true)) {
+                items.retain(|(n, _)| *n != "first_party_rp");
+                items.push(("first_party_rp", V::Flag(first_party)));
+                let e = load_with_profile(vec![entry(items)], profile).expect_err("must reject");
+                assert_eq!(
+                    (e.index(), e.item(), e.kind()),
+                    (
+                        Some(0),
+                        Some("allow_post"),
+                        RegistrationLoadErrorKind::RejectedValue
+                    )
+                );
+                assert_eq!(
+                    e.to_string(),
+                    "registration 0: rejected item allow_post: client_secret_post is not allowed"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn ocl19_allow_post_true_in_second_entry_rejects_everything() {
+    let mut second = required("b");
+    second.push(("allow_post", V::Flag(true)));
+    let e = load_registrations(vec![entry(required("a")), entry(second)]).expect_err("must reject");
+    assert_eq!((e.index(), e.item()), (Some(1), Some("allow_post")));
 }

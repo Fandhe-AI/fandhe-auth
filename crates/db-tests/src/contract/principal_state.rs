@@ -14,7 +14,7 @@ use crate::contract::ledger_application::mark::drain;
 use crate::contract::ledger_application::rows::prepare_ledger_id;
 use crate::contract::ledger_effects::retrying;
 use crate::contract::ledger_invitations::{
-    LedgerInvitationSeed, expect_unusable, expect_usable, invite,
+    LedgerInvitationSeed, expect_unusable, expect_usable, unused_value,
 };
 use crate::contract::tombstone_ledger::{append, entry};
 use crate::contract::{join_all, yield_once};
@@ -279,7 +279,7 @@ async fn ready<S: PrincipalStateContract>(store: &S, resume: bool) -> Result<Rea
     let target = member(store).await?;
     let invitation = match resume {
         true => None,
-        false => Some(invite(store, &target).await?),
+        false => Some(unused_value(store, &target).await?),
     };
     prepare(store, &by, &target, resume, true).await?;
     Ok(Ready {
@@ -383,7 +383,7 @@ fn unregistered<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> Cas
         let target = member(store).await?;
         let invitation = match RESUME {
             true => None,
-            false => Some(invite(store, &target).await?),
+            false => Some(unused_value(store, &target).await?),
         };
         prepare(store, &by, &target, RESUME, false).await?;
         let ready = Ready {
@@ -422,7 +422,7 @@ fn missing_record<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> C
             NOW,
         )
         .await?;
-        let expected = is(Rejection::MissingLedgerEntry);
+        let expected = is(Rejection::LedgerRecordRequired);
         expect_unchanged(store, &ready, &before, result, expected).await
     })
 }
@@ -652,7 +652,7 @@ fn invitations<S: PrincipalStateContract>(store: &S) -> CaseFuture<'_> {
         let ready = ready(store, false).await?;
         let Ready { by, target, .. } = &ready;
         let invitation = ready.invitation.as_ref().ok_or("setup: invitation")?;
-        let other = invite(store, &member(store).await?).await?;
+        let other = unused_value(store, &member(store).await?).await?;
         for resume in [false, true] {
             let version = version_of(&seen(store, target).await?);
             let new = record(store, by, target, resume).await?;
