@@ -79,7 +79,7 @@ fn principal() -> Result<PrincipalId, String> {
     PrincipalId::new(random_hex().into_bytes()).ok_or_else(|| "principal id".to_owned())
 }
 
-async fn invite<S: LedgerInvitationSeed>(
+pub(super) async fn invite<S: LedgerInvitationSeed>(
     store: &S,
     issuer: &PrincipalId,
 ) -> Result<SecretString, String> {
@@ -121,7 +121,7 @@ async fn redeem<S: InvitationStore>(
     Ok(result)
 }
 
-async fn expect_unusable<S: InvitationStore>(
+pub(super) async fn expect_unusable<S: InvitationStore>(
     store: &S,
     value: &SecretString,
     ctx: &str,
@@ -142,7 +142,7 @@ async fn expect_unusable<S: InvitationStore>(
     Ok(())
 }
 
-async fn expect_usable<S: InvitationStore>(
+pub(super) async fn expect_usable<S: InvitationStore>(
     store: &S,
     value: &SecretString,
     ctx: &str,

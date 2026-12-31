@@ -703,7 +703,7 @@ impl State {
     }
 
     /// 通常の操作の記録を適用済みにする。
-    fn mark_done(&mut self, records: &[LedgerRecord]) {
+    pub(crate) fn mark_done(&mut self, records: &[LedgerRecord]) {
         self.leave_rows(records);
         self.follow();
     }

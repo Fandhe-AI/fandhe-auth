@@ -53,6 +53,7 @@ use fandhe_auth_db_tests::contract::pairwise_id::tamper::{
     PairwiseTamperOp, PairwiseTamperOutcome, PairwiseTamperProbe,
 };
 use fandhe_auth_db_tests::contract::principal::{PrincipalContactProbe, PrincipalSeed};
+use fandhe_auth_db_tests::contract::principal_state::PrincipalStateSeed;
 use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
 use fandhe_auth_db_tests::contract::revocation::OutboxNoticeSeed;
 use fandhe_auth_db_tests::contract::revocation::notice::{
@@ -84,6 +85,62 @@ mod s256;
 mod unit_suite;
 
 struct Unit;
+impl fandhe_auth_core::db_contract::PrincipalStateStore for Unit {
+    fn principal_state(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl Future<
+        Output = Result<Option<fandhe_auth_core::db_contract::PrincipalStateSnapshot>, StoreError>,
+    > + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn suspend_principal(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::PrincipalSuspension,
+        >,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn resume_principal(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::PrincipalResumption,
+        >,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl PrincipalStateSeed for Unit {
+    fn seed_state_principal(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn seed_state_session(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+        _: i64,
+    ) -> impl Future<
+        Output = Result<fandhe_auth_core::db_contract::AuthenticatedSession, StoreError>,
+    > + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn read_state_records(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl Future<Output = Result<Vec<fandhe_auth_core::db_contract::ChangeKind>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 impl PrincipalStore for Unit {
     fn register_principal_contact(
         &self,
@@ -1890,6 +1947,12 @@ fn pairwise_id_tables_have_five_cases_and_unknown_is_a_failure() {
         let (report, calls) = run(table);
         assert_eq!((report.executed(), report.failed(), calls), (n, n, n));
     }
+}
+
+#[test]
+fn principal_state_table_has_23_cases_and_unknown_is_a_failure() {
+    let (report, calls) = run(contract::principal_state::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (23, 23, 23));
 }
 
 #[test]
