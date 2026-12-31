@@ -139,3 +139,23 @@
 - `fandhe-auth-db-tests`: `RefreshSeed::seed_refresh`・`SessionOwnedRefreshSeed::seed_session_refresh`・`AgentLineageSeed::seed_agent_lineage` の引数の数の変更（`trait_method_parameter_count_changed`）だけ。
 - `fandhe-auth-secret`・`fandhe-auth-client`・`fandhe-auth-plugin-oidc`: 0 件。
 - `cargo-public-api` が手元に無いので、`make api-diff` と署名の変化の確認は流していない。
+
+## 追記: 交換したクライアントを失効の通知の宛先に残す（#8239・TASK-389）
+
+上の「残り」の「交換したクライアントを失効の通知の宛先に残すのは、メモリの保存先だけである」は、記録した時点の文で、書き換えない。合格は組込み先の合格にも `SESS-31`・`RVPG-1` の確定にも数えない（ACPT-7）。
+
+- 契約（`exchange_auth_code` の doc）: 交換の成立と同じ操作で、保存済みのコードのクライアントをセッションの通知の宛先に残す。同じ組は 1 つ。拒否・失敗・成否不明では残さない。
+- 契約テスト: `token::exchange_lineage::notice::exchange_notice_cases`（3 件）。宛先は交換だけで作り、`revoke_session_with_notice` の後のクライアント宛の通知だけを読む。系列の通知と outbox の総数は見ない（#8256）。
+- 検知力: 偽の実装（`session_renewal_tokens_fake.rs`）で、宛先を残さない・不一致でも残す・途中の失敗で残る・重ねて残す・別の値を残す実装が落ちる。宛先を残さない実装と不一致でも残す実装は、`code_lineage_cases` と `client_binding_exchange_cases` を通る。
+- 走査の表（`attempt_gate_scan/table.rs`）に、ケース表の関数 `exchange_notice_cases` の行を足した（`Kind::Contract`。検証はしない）。
+- PostgreSQL の参照実装（`cargo test -p fandhe-auth-adapter-pg --test session_renewal_tokens_pg --locked -- --ignored`）: 修正前は `exchange_notice` の 3 件が全て notices=0 で不合格（終了コード 101）。修正後は `--all-features` で 7 件が合格、`auth_code_lineage_pg` の 5 件が合格。
+- PostgreSQL の全対象（`--all-features` なし・1 ファイルずつ）: `fandhe-auth-it-harness` は終了コード 0。`fandhe-auth-adapter-pg` の 125 ファイルのうち 123 が終了コード 0。`ops_registry_pg`（590 秒）と `refresh_concurrent_ratio_pg`（280 秒）は時間の上限で打ち切り、未検証（どちらも認可コードの交換を呼ばない）。
+- 限界:
+  - 参照実装の `session_token_clients` の一意の制約は btree なので、非常に長いクライアント ID（約 2.7 KB 超）は書けず、交換が `Unknown` になる。`AuthCodeClientId` に長さの上限は無い。表の形は変えていない（本番の表は組込み先が持つ）。
+  - 同じクライアントの同時の交換と、長いクライアント ID は試験で流していない。
+
+通知なしの `revoke_session` の後のコードの再提示（契約・試験の期待・実装は変えていない）:
+
+- 事実: PostgreSQL の参照実装はセッションだけに印を付けるので、再提示が系列を失効させ、`jti` の記録と系列の通知を書く。メモリの保存先は `revoke_session` の時点で系列にも印を付けるので、再提示では何も書かない。
+- 案（Claude の案で、決定ではない）: PostgreSQL の側に揃える。理由は、失効の記録と通知が失われないため。決める人は利用者で、#8256 と合わせて伺う。
+

@@ -22,6 +22,10 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::AuthCodeStore::exchange_auth_code` の実装の義務を足した。交換が成立するときは、同じ 1 つの原子的な操作で、保存済みのコードのクライアントをそのセッションの失効の通知の宛先に残す。同じ組は 1 つで、拒否・失敗・成否不明では残さない（`SESS-31`・`RVPG-1`・`TASK-389`・`LIB-12`）。
+  移行: 交換のトランザクションの中で、失効の通知が読む宛先の表に（セッション、コードのクライアント）を重複なしで足す。この変更の前に交換した分は宛先が残っていないので、そのセッションを失効させてもクライアント宛の通知は出ない（必要なら組込み先で補う）。
+- **破壊的変更**: `fandhe-auth-db-tests` に契約ケース `exchange_notice_cases`（3 件）と試験専用の trait `ExchangeNoticeReadBack` を足し、`suite::token`・`token_report` の型の条件に `RevocationStore` と `ExchangeNoticeReadBack` を足した（`TASK-389`・`LIB-12`）。
+  移行: 上の義務を満たし、`suite::token` に渡す型にこの 2 つを実装する。`session_notice_clients` は、そのセッションのクライアント宛の通知の宛先だけを 1 通知 1 要素で返す。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract` の `SessionStore` の実装の義務を足した。`record_session_reauthentication`・`renew_session_value`・`assign_session_scope` は無操作の期限（`now_ms < last_active_at + 行の無操作の期限`。ちょうどは期限切れ）が切れた行を `Expired` で拒否して何も変えず、`session_authentication` は `None` を返し、`list_principal_sessions` はその行を出さない。スコープの保存は、切れた行なら保存済みでも `AlreadyRegistered` でなく `Expired` にする。型と署名は変わらない。失効の操作（`rotate_session_with_notice` の旧い行の失効を含む）には条件を足さない（`SESS-19`・`D-2026-12-27-2`・#8096・`LIB-12`）。
   移行: 実装する型は、未失効・絶対期限を見ているのと同じ 1 つの操作の条件に無操作の期限を足す（先に読んでから書かない。期限の和を表せない行は成立させない）。呼び出し側は、拒否されたらログインし直させる。
 - **破壊的変更**: `fandhe-auth-db-tests` の `reauthentication_cases` に 3 件（計 7 件）、`session_renewal_cases` と `session_list_cases` に各 1 件（各 6 件）の無操作の期限のケースを足した。`reauthentication_cases` は型の条件に `SessionValueHashSource` を足した。
