@@ -30,6 +30,7 @@
 
 use core::fmt;
 
+use crate::issuer::Issuer;
 use crate::jws_issue::TokenKind;
 use crate::signing_alg::SigningAlg;
 
@@ -69,6 +70,11 @@ impl VerifyIssuer {
         } else {
             Err(VerifierConfigRejected::IssuerInvalid)
         }
+    }
+
+    /// 設定で検査済みの発行者から作る。
+    pub(crate) fn from_issuer(issuer: &Issuer) -> Self {
+        Self(issuer.as_str().to_owned())
     }
 
     pub(crate) fn as_str(&self) -> &str {

@@ -1,0 +1,81 @@
+//! 自社の Provider の発行者の識別子 `iss`（`DPOL-48`。TASK-780 1/6）。
+//!
+//! 名前・置き場は仮称で人の確認待ち（ACPT-7・`LIB-15`）。値は組込み先の設定からだけ受け、要求の Host や
+//! 転送ヘッダからは作らない（`CSRF-40`・`CSRF-48`）。本体に固定値を置かず、名前解決も接続もしない（`HOST-7`）。
+
+use crate::auth_config::AuthConfig;
+use crate::url_syntax::{char_ok, host_ok, percent_encoding_ok};
+
+/// 検査済みの発行者。受けた文字列を正規化せずに持つ。
+///
+/// `https://` の完全一致・末尾 `/` なし（`OPRV-4`・`OPRV-73`・`CLM-17`・`D-2026-10-23-7`）・`?` `#` `@` なし。
+/// 規則の細部は〔提案〕で、人の確認待ち。
+#[derive(Debug)]
+pub(crate) struct Issuer(String);
+
+/// 拒否の理由。値を運ばない（`SECR-23`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IssuerError {
+    /// 未設定。
+    Unset,
+    /// 形が規則を満たさない。
+    Invalid,
+}
+
+impl Issuer {
+    /// 形を検査する。満たさない値は直さずに拒否する（fail-closed）。
+    pub(crate) fn parse(raw: &str) -> Result<Self, IssuerError> {
+        if shape_ok(raw) {
+            Ok(Self(raw.to_owned()))
+        } else {
+            Err(IssuerError::Invalid)
+        }
+    }
+
+    /// 設定の `provider_issuer` を検査して取り出す。
+    pub(crate) fn from_config(config: &AuthConfig) -> Result<Self, IssuerError> {
+        Self::parse(config.provider_issuer().ok_or(IssuerError::Unset)?)
+    }
+
+    #[must_use]
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+fn shape_ok(raw: &str) -> bool {
+    let Some(rest) = raw.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty()
+        || rest.ends_with('/')
+        || !raw.bytes().all(char_ok)
+        || raw.contains(['?', '#', '@'])
+        || !percent_encoding_ok(raw)
+    {
+        return false;
+    }
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i + 1..]),
+        None => (rest, ""),
+    };
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    host_ok(host)
+        && port.is_none_or(port_ok)
+        && (path.is_empty() || !path.split('/').any(|s| matches!(s, "" | "." | "..")))
+}
+
+/// ポートは 1..=65535 の 10 進（先頭 0 なし）。`dpop::htu` の検査と同じ水準で fail-closed。
+fn port_ok(p: &str) -> bool {
+    !p.is_empty()
+        && !p.starts_with('0')
+        && p.len() <= 5
+        && p.bytes().all(|b| b.is_ascii_digit())
+        && p.parse::<u16>().is_ok()
+}
+
+#[cfg(test)]
+mod tests;

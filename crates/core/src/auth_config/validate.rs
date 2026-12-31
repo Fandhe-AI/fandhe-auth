@@ -16,6 +16,7 @@ use crate::clock_offset::{TSkew, TSkewError};
 use crate::db_contract::{OutboxLeaseError, outbox_lease_ms};
 use crate::delivered_code::{CodeFormat, CodeFormatError};
 use crate::external_login::flow_ttl::{FlowTtl, FlowTtlError};
+use crate::issuer::{Issuer, IssuerError};
 use crate::logout_token::{LogoutTokenLifetime, LogoutTokenLifetimeError};
 use crate::session_value::lifetime::{SessionAbsoluteLifetime, SessionAbsoluteLifetimeError};
 use crate::status_observer::timing::{StatusTiming, StatusTimingError};
@@ -157,6 +158,7 @@ impl AuthConfig {
             phone_only_invitation: _,
             invitation_ttl: _,
             outbound_timeout: _,
+            provider_issuer,
         } = self;
 
         require("max_partition", *max_partition)?;
@@ -170,6 +172,8 @@ impl AuthConfig {
             "client_assertion_max_lifetime",
             *client_assertion_max_lifetime,
         )?;
+        require("provider_issuer", provider_issuer.as_deref())?;
+        Issuer::from_config(self).map_err(issuer_error)?;
         StatusTiming::from_config(self).map_err(status_error)?;
         FlowTtl::from_config(self).map_err(flow_error)?;
         outbox_lease_ms(self).map_err(outbox_error)?;
@@ -218,6 +222,14 @@ fn status_error(error: StatusTimingError) -> ConfigError {
             rejected("status_snapshot_max_age", TooShort)
         }
     }
+}
+
+fn issuer_error(error: IssuerError) -> ConfigError {
+    let kind = match error {
+        IssuerError::Unset => ConfigErrorKind::Unset,
+        IssuerError::Invalid => ConfigErrorKind::NotAllowed,
+    };
+    rejected("provider_issuer", kind)
 }
 
 fn flow_error(error: FlowTtlError) -> ConfigError {

@@ -1852,7 +1852,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 88] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 89] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "AuthorizationSettings",
@@ -2065,6 +2065,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 88] = [
         "承認画面の要約の登録済みクライアントの申告値。表示専用",
     ),
     (
+        "Issuer",
+        "PUBLIC",
+        "設定で受けて形を検査した自社の発行者の URL。userinfo・`?`・`#` を持てない（`DPOL-48`）",
+    ),
+    (
         "InvitationHandle",
         "ID",
         "招待の一覧と取り消しが指す不透明な識別子。16 バイトの正準な base64url だけを受け、`Debug` は値を出さない",
@@ -2195,7 +2200,7 @@ const CARRIER_CLASSES: [(&str, &str, &str); 88] = [
     ),
 ];
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。
-const RAW_ARG_NAMES: [(&str, &str, &str, &str); 28] = [
+const RAW_ARG_NAMES: [(&str, &str, &str, &str); 29] = [
     (
         "check_response",
         "observed",
@@ -2343,6 +2348,12 @@ const RAW_ARG_NAMES: [(&str, &str, &str, &str); 28] = [
         "value",
         "PUBLIC",
         "接続の設定に入れる提供元の URL。登録の検査が形だけを見る（PLG-42）",
+    ),
+    (
+        "with_provider_issuer",
+        "value",
+        "PUBLIC",
+        "設定に入れる自社の発行者の URL。`validate` が形だけを見る（DPOL-48）",
     ),
 ];
 // 自由文らしい名前の引数（R1。`(関数, 引数, 分類, 理由)`）。分類「自由文」は 0 件を求める。

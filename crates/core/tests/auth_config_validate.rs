@@ -11,7 +11,7 @@ const MINUTE: Duration = Duration::from_secs(60);
 type Setter = fn(AuthConfig) -> AuthConfig;
 
 /// 既定値の無い項目と、その設定の口。
-const REQUIRED: [(&str, Setter); 8] = [
+const REQUIRED: [(&str, Setter); 9] = [
     ("max_partition", |c| c.with_max_partition(MINUTE)),
     ("first_passkey_grant_ttl", |c| {
         c.with_first_passkey_grant_ttl(MINUTE * 10)
@@ -31,6 +31,9 @@ const REQUIRED: [(&str, Setter); 8] = [
     }),
     ("client_assertion_max_lifetime", |c| {
         c.with_client_assertion_max_lifetime(MINUTE)
+    }),
+    ("provider_issuer", |c| {
+        c.with_provider_issuer("https://issuer.example.test")
     }),
 ];
 
@@ -841,7 +844,9 @@ fn host_held_items_have_no_default() {
         c.rp_iat_future_tolerance(),
         c.client_assertion_max_lifetime(),
     ];
-    assert_eq!(defaults.len(), required.len());
+    // `provider_issuer` は型が `Duration` でないので配列の外で確かめる。
+    assert_eq!(c.provider_issuer(), None);
+    assert_eq!(defaults.len() + 1, required.len());
     assert!(defaults.iter().all(Option::is_none));
 }
 
@@ -854,6 +859,10 @@ fn every_field_has_a_rejected_setting() {
     let zero = Duration::ZERO;
     let c = complete;
     let rejected: Vec<(&str, AuthConfig)> = vec![
+        (
+            "provider_issuer",
+            c().with_provider_issuer("http://issuer.example.test"),
+        ),
         ("notice_retry_cutoff", c().with_notice_retry_cutoff(zero)),
         (
             "change_feed_retention",

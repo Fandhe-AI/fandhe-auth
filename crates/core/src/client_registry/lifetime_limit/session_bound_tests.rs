@@ -26,6 +26,7 @@ fn valid(session: u64) -> ValidConfig {
         .with_outbox_lease(m)
         .with_rp_iat_future_tolerance(m)
         .with_client_assertion_max_lifetime(m)
+        .with_provider_issuer("https://issuer.example.test")
         .with_session_absolute_lifetime(Duration::from_secs(session))
         .validate()
         .expect("valid config")

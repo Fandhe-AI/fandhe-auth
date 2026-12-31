@@ -47,6 +47,8 @@
 - `rp_iat_future_tolerance`
 - `client_assertion_max_lifetime`
 
+追記（`TASK-780` 1/6。上の一覧は書き換えない）: `provider_issuer`（自社の Provider の発行者の URL。`DPOL-48`。名前は仮称）も必須になり、欄は 9 つ。
+
 ### 3.3 値と境界の調べ方
 
 - 欄ごとの既定値と境界の表は、ここに写さない。`with_*` の rustdoc、`-coverage` の 2 章、`-checks` の 13.3 を読む。

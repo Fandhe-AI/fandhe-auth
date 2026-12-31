@@ -42,6 +42,7 @@ pub(super) fn complete() -> AuthConfig {
         .with_outbox_lease(minute)
         .with_rp_iat_future_tolerance(minute)
         .with_client_assertion_max_lifetime(minute)
+        .with_provider_issuer("https://issuer.example.test")
 }
 
 #[test]

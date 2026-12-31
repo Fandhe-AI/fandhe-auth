@@ -24,7 +24,7 @@
 //! assert_eq!(c.max_partition(), Some(Duration::from_secs(60)));
 //! assert_eq!(c.first_passkey_grant_ttl(), None);
 //! ```
-//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 36 欄すべてを書き、落ちる理由を欄の非公開（E0451）
+//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 37 欄すべてを書き、落ちる理由を欄の非公開（E0451）
 //! だけにしてある。ただし誤りの番号は照合されず、別の理由の誤りでも通る弱い確認なので、欄の名前・型を変えたらこの例も直す。
 //! ```compile_fail
 //! use fandhe_auth_core::auth_config::AuthConfig;
@@ -66,6 +66,7 @@
 //!     ledger_mark_interval: std::time::Duration::ZERO,
 //!     invitation_ttl: std::time::Duration::ZERO,
 //!     outbound_timeout: std::time::Duration::ZERO,
+//!     provider_issuer: None,
 //! };
 //! ```
 //! 検査を通った [`ValidConfig`] は [`AuthConfig::validate`] でしか作れない（`HOST-17`）。
@@ -82,7 +83,8 @@
 //!     .with_external_login_flow_ttl(minute * 5)
 //!     .with_outbox_lease(minute)
 //!     .with_rp_iat_future_tolerance(minute)
-//!     .with_client_assertion_max_lifetime(minute);
+//!     .with_client_assertion_max_lifetime(minute)
+//!     .with_provider_issuer("https://issuer.example.test");
 //! let valid: ValidConfig = config.validate().expect("all items are set");
 //! assert_eq!(valid.config(), &config);
 //! assert!(AuthConfig::new().validate().is_err());
@@ -232,6 +234,7 @@ pub struct AuthConfig {
     ledger_mark_interval: Duration,
     invitation_ttl: Duration,
     outbound_timeout: Duration,
+    provider_issuer: Option<String>,
 }
 
 impl AuthConfig {
@@ -240,8 +243,8 @@ impl AuthConfig {
     /// passkey の state は 5 分、保留の認可要求は 10 分、時計のずれの許容は T_skew の初期値。件数は保留の認可要求が
     /// 60,000、送信元ごとが 1,000、コードの失敗が 5 回。国の保持は 30 日、認可コードは 60 秒、RP の鍵の継続利用は
     /// 1 時間、届けるコードは 10 分、端末認可の期限と間隔は 600 秒と 5 秒、API Key は 30 日と 366 日、台帳の印の周期は 1 分。
-    /// 新しい本人への招待の有効期間は 24 時間。外向き通信の打ち切りは 10 秒。電話番号だけの招待は拒否。他の 8 欄は未設定
-    /// （`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`・`AUDB-23`・`CLM-20`・`OCL-25`）。
+    /// 新しい本人への招待の有効期間は 24 時間。外向き通信の打ち切りは 10 秒。電話番号だけの招待は拒否。他の 9 欄は未設定
+    /// （`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`・`AUDB-23`・`CLM-20`・`OCL-25`・`DPOL-48`）。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -281,7 +284,19 @@ impl AuthConfig {
             ledger_mark_interval: DEFAULT_LEDGER_MARK_INTERVAL,
             invitation_ttl: DEFAULT_INVITATION_TTL,
             outbound_timeout: DEFAULT_OUTBOUND_TIMEOUT,
+            provider_issuer: None,
         }
+    }
+
+    /// 自社の Provider の発行者の識別子 `iss`（`DPOL-48`）を設定する。外部 IdP の issuer ではない。既定値は無い。
+    ///
+    /// - 形は https で末尾 `/` なし。この関数では拒否せず、[`AuthConfig::validate`] が未設定と不正な形を拒否する。
+    /// - 秘密を渡さない。検査前の `AuthConfig` の `Debug` は値を出す。
+    /// - 名前は仮称で人の確認待ち。
+    #[must_use]
+    pub fn with_provider_issuer(mut self, value: impl Into<String>) -> Self {
+        self.provider_issuer = Some(value.into());
+        self
     }
 
     /// 電話番号だけの招待を許すかを設定する。既定は拒否（`D-2026-12-27-2` の (3)(e)）。
@@ -799,6 +814,12 @@ impl AuthConfig {
     #[must_use]
     pub fn api_key_max_lifetime(&self) -> Duration {
         self.api_key_max_lifetime
+    }
+
+    /// 自社の Provider の発行者の識別子。未設定は `None`。
+    #[must_use]
+    pub fn provider_issuer(&self) -> Option<&str> {
+        self.provider_issuer.as_deref()
     }
 }
 

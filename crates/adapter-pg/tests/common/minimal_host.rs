@@ -234,7 +234,8 @@ pub fn host_on<S>(store: S) -> Option<MinimalHost<S>> {
         .with_external_login_flow_ttl(MINUTE * 5)
         .with_outbox_lease(MINUTE)
         .with_rp_iat_future_tolerance(MINUTE)
-        .with_client_assertion_max_lifetime(MINUTE);
+        .with_client_assertion_max_lifetime(MINUTE)
+        .with_provider_issuer("https://issuer.example.test");
     let ports = HostPorts::new(
         FixedClock::new(1_000),
         FixedRng::seeded(1),
