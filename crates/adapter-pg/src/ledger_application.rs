@@ -54,7 +54,7 @@ pub(crate) const PRINCIPAL_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.pri
     state_seq bigint CHECK (state_seq >= 1), \
     api_keys_revoked_seq bigint CHECK (api_keys_revoked_seq >= 1), \
     contact_reconfirm_seq bigint CHECK (contact_reconfirm_seq >= 1), \
-    CHECK ((state IS NULL) = (state_seq IS NULL))); \
+    CHECK (state_seq IS NULL OR state IS NOT NULL)); \
     CREATE UNIQUE INDEX IF NOT EXISTS principal_ledger_states_id_key \
     ON public.principal_ledger_states ((sha256(principal_id)))";
 
@@ -120,7 +120,7 @@ const SET_DELETED: &str = "INSERT INTO public.principal_ledger_states AS t \
     ON CONFLICT ((sha256(principal_id))) DO UPDATE SET state = 'deleted', state_seq = \
     CASE WHEN t.state = 'deleted' THEN GREATEST(t.state_seq, EXCLUDED.state_seq) \
     ELSE EXCLUDED.state_seq END WHERE t.principal_id = EXCLUDED.principal_id";
-const REVOKE_API_KEYS: &str = "INSERT INTO public.principal_ledger_states AS t \
+pub(crate) const REVOKE_API_KEYS: &str = "INSERT INTO public.principal_ledger_states AS t \
     (principal_id, api_keys_revoked_seq) VALUES ($1, $2) \
     ON CONFLICT ((sha256(principal_id))) DO UPDATE SET api_keys_revoked_seq = \
     GREATEST(t.api_keys_revoked_seq, EXCLUDED.api_keys_revoked_seq) \
@@ -243,7 +243,7 @@ fn classify(code: Option<&str>) -> StoreError {
     }
 }
 
-fn classify_sqlx(e: &sqlx::Error) -> StoreError {
+pub(crate) fn classify_sqlx(e: &sqlx::Error) -> StoreError {
     match e {
         sqlx::Error::PoolTimedOut => StoreError::Retryable,
         sqlx::Error::Database(db) => classify(db.code().as_deref()),
@@ -438,7 +438,7 @@ async fn store_applied_seq(conn: &mut PgConnection, next: i64) -> Result<(), Sto
 }
 
 /// 登録した台帳の ID。行が無い・長さが違う値は失敗で、未登録に倒さない。
-async fn read_ledger_id<'e>(
+pub(crate) async fn read_ledger_id<'e>(
     executor: impl sqlx::PgExecutor<'e>,
 ) -> Result<Option<LedgerId>, StoreError> {
     let stored: Option<Vec<u8>> = sqlx::query_scalar(LEDGER_ID)

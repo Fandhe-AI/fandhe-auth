@@ -7,7 +7,7 @@ mod common;
 mod ledger_rows;
 
 use fandhe_auth_adapter_pg::{
-    InvitationFault, PgInvitationStore, PgPrincipalStore, PgSessionStore,
+    InvitationFault, PgInvitationStore, PgPrincipalStateStore, PgPrincipalStore, PgSessionStore,
     install_invitation_schema, install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
@@ -1684,6 +1684,10 @@ mod ledger_reapply {
         install_tombstone_ledger_schema,
     };
     use fandhe_auth_core::db_contract::{
+        AuthenticatedSession, ChangeKind, PrincipalResumption, PrincipalStateSnapshot,
+        PrincipalStateStore, PrincipalSuspension, SessionId,
+    };
+    use fandhe_auth_core::db_contract::{
         LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGaps, LedgerId,
         LedgerIdRegistration, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq,
         LedgerSeqMatch, LedgerTip, LedgerWriterId, NewLedgerEntry, RegistrationAttempt,
@@ -1691,6 +1695,7 @@ mod ledger_reapply {
     };
     use fandhe_auth_core::invitation::InviteRecord;
     use fandhe_auth_db_tests::contract::ledger_invitations::LedgerInvitationSeed;
+    use fandhe_auth_db_tests::contract::principal_state::PrincipalStateSeed;
     use fandhe_auth_db_tests::suite;
     use std::num::NonZeroU32;
 
@@ -1829,6 +1834,147 @@ mod ledger_reapply {
             .map(|_| ())
             .map_err(|_| StoreError::Unknown)
         }
+    }
+
+    impl PrincipalStateStore for LedgerInvitations {
+        async fn principal_state(
+            &self,
+            principal: &PrincipalId,
+        ) -> Result<Option<PrincipalStateSnapshot>, StoreError> {
+            PgPrincipalStateStore::new(self.pool.clone())
+                .principal_state(principal)
+                .await
+        }
+
+        async fn suspend_principal(
+            &self,
+            change: Recorded<PrincipalSuspension>,
+        ) -> Result<(), StoreError> {
+            PgPrincipalStateStore::new(self.pool.clone())
+                .suspend_principal(change)
+                .await
+        }
+
+        async fn resume_principal(
+            &self,
+            change: Recorded<PrincipalResumption>,
+        ) -> Result<(), StoreError> {
+            PgPrincipalStateStore::new(self.pool.clone())
+                .resume_principal(change)
+                .await
+        }
+    }
+
+    impl PrincipalStateSeed for LedgerInvitations {
+        async fn seed_state_principal(&self, principal: &PrincipalId) -> Result<(), StoreError> {
+            sqlx::query("INSERT INTO principals (principal_id) VALUES ($1)")
+                .bind(principal.as_bytes())
+                .execute(&self.pool)
+                .await
+                .map(|_| ())
+                .map_err(|_| StoreError::Unknown)
+        }
+
+        async fn seed_state_session(
+            &self,
+            principal: &PrincipalId,
+            expires_at_ms: i64,
+        ) -> Result<AuthenticatedSession, StoreError> {
+            let value = common::rand_secret();
+            let id = SessionId::new(value.clone()).ok_or(StoreError::Unknown)?;
+            PgSessionStore::new(self.pool.clone())
+                .seed_standard_session(&id, NOW, NOW, expires_at_ms)
+                .await?;
+            sqlx::query(concat!(
+                "INSERT INTO session_principals (session_row_id, principal_id) ",
+                "SELECT row_id, $2 FROM auth_sessions WHERE session_id_sha256 = $1"
+            ))
+            .bind(sha256(&SecretString::new(value)))
+            .bind(principal.as_bytes())
+            .execute(&self.pool)
+            .await
+            .map_err(|_| StoreError::Unknown)?;
+            Ok(AuthenticatedSession::new(id, principal.clone()))
+        }
+
+        async fn read_state_records(
+            &self,
+            principal: &PrincipalId,
+        ) -> Result<Vec<ChangeKind>, StoreError> {
+            let kinds: Vec<String> =
+                sqlx::query_scalar("SELECT kind FROM change_records WHERE principal_id = $1")
+                    .bind(principal.as_bytes())
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(|_| StoreError::Unknown)?;
+            kinds
+                .iter()
+                .map(|kind| match kind.as_str() {
+                    "suspension" => Ok(ChangeKind::Suspension),
+                    "resumption" => Ok(ChangeKind::Resumption),
+                    "revocation" => Ok(ChangeKind::Revocation),
+                    _ => Err(StoreError::Unknown),
+                })
+                .collect()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires docker (dev/postgres); run via make it-db"]
+    async fn principal_state_contract_table_passes() {
+        let (running, pool) = prepare().await;
+        install_tombstone_ledger_schema(&pool)
+            .await
+            .expect("tombstone ledger schema");
+        // 台帳の ID の登録はケースごとに新しい保存先が要るので、ケースごとにデータベースを作り直す。
+        let mut pools = Vec::new();
+        for n in
+            0..fandhe_auth_db_tests::contract::principal_state::cases::<LedgerInvitations>().len()
+        {
+            pools.push(fresh_database(&pool, n).await);
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let report = suite::principal_state_report("adapter-pg", || {
+            let pool = pools[next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)].clone();
+            LedgerInvitations {
+                ledger: PgTombstoneLedger::new(pool.clone()),
+                application: PgLedgerApplicationStore::new(pool.clone()),
+                invitations: PgInvitationStore::new(pool.clone()),
+                pool,
+            }
+        })
+        .await;
+        report.assert_clean();
+        assert_eq!((report.executed(), report.failed()), (23, 0));
+        for pool in pools {
+            pool.close().await;
+        }
+        pool.close().await;
+        running.stop().expect("stops");
+    }
+
+    /// 同じインスタンスに、表を置いた空のデータベースを作る。
+    async fn fresh_database(admin: &PgPool, n: usize) -> PgPool {
+        let name = format!("principal_state_{n}");
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+            .execute(admin)
+            .await
+            .expect("create database");
+        let opts = (*admin.connect_options()).clone().database(&name);
+        let pool = PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(opts)
+            .await
+            .expect("connect");
+        install_session_schema(&pool).await.expect("session schema");
+        install_invitation_schema(&pool).await.expect("schema");
+        install_ledger_application_schema(&pool)
+            .await
+            .expect("ledger schema");
+        install_tombstone_ledger_schema(&pool)
+            .await
+            .expect("tombstone ledger schema");
+        pool
     }
 
     #[tokio::test(flavor = "multi_thread")]
