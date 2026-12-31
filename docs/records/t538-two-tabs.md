@@ -27,8 +27,18 @@
 
 ## 流した結果
 
-- `cargo test -p fandhe-auth-e2e-harness --locked --test two_tabs_host`: 7 件成功。
-- `cargo test -p fandhe-auth-e2e-harness --locked --test webdriver_client`: 29 件成功。
+rustc 1.100.0。ビルドの出力先は作業ツリーの `target/`。
+
+| コマンド | 終了コード | 件数など |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-e2e-harness --locked` | 0 | 213 件成功・0 件失敗・52 件 ignored（`two_tabs_host` 7 件、`webdriver_client` 29 件を含む） |
+| `cargo test -p fandhe-auth-client --locked --lib -- two_tabs` | 0 | 8 件成功 |
+| `make lint`・`make check` | 0 | 試験の入れ物を直した後の `make check` は高負荷で 595 秒の上限に達し（124）、打ち切りまでに通った段の残りを 1 本ずつ流して 0 |
+| `make test-hooks` | 0 | 4537 件成功・0 件失敗 |
+| `make test-ci-1` | 0 | 7997 件成功・0 件失敗・446 件 ignored |
+| `make test-ci-2` | 0 | 371 件成功・0 件失敗・1 件 ignored |
+| `make test` | 124 | 時間の上限（595 秒）で打ち切り。打ち切りまで失敗 0。上の 2 組で代える |
+
 - ブラウザ: 未実施。このホストの `chromedriver`（snap）は `--version` の時点で `cannot track application process` となり
   起動しない。`geckodriver` と Firefox は入っていない。引数の追加やブラウザの導入はしていない。
 

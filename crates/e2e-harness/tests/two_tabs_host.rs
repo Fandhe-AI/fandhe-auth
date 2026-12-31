@@ -9,6 +9,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 
 use fandhe_auth_e2e_harness::Browser;
+use fandhe_auth_secret::SecretString;
 use support::same_site_host::{CookieKind, Site, case};
 use support::two_tabs_host::{ORDERS, Outcome, ReturnSeen, Role, TwoTabsHost, TwoTabsRecord};
 
@@ -57,13 +58,17 @@ fn location(r: &str) -> &str {
 /// 認証側のページで待っている 1 件。
 struct Started {
     /// `name=value`。
-    pair: String,
-    continue_path: String,
+    pair: SecretString,
+    continue_path: SecretString,
 }
 
 impl Started {
     fn name(&self) -> &str {
-        self.pair.split_once('=').expect("pair").0
+        self.pair().split_once('=').expect("pair").0
+    }
+
+    fn pair(&self) -> &str {
+        self.pair.expose()
     }
 }
 
@@ -73,24 +78,23 @@ fn begin(env: &TwoTabsHost) -> Started {
     let [line] = headers(&started, "Set-Cookie")[..] else {
         panic!("expected one Set-Cookie");
     };
-    let pair = line
-        .strip_suffix(case("issue Lax"))
-        .expect("issued attributes differ")
-        .to_string();
+    let pair = SecretString::new(
+        line.strip_suffix(case("issue Lax"))
+            .expect("issued attributes differ"),
+    );
     let path = location(&started)
         .strip_prefix(&env.origin(Role::Op))
-        .expect("goes to op")
-        .to_string();
-    assert!(status(&get(env, Role::Op, &path, &[])).contains("200"));
+        .expect("goes to op");
+    assert!(status(&get(env, Role::Op, path, &[])).contains("200"));
     Started {
         pair,
-        continue_path: path.replacen("/authorize", "/continue", 1),
+        continue_path: SecretString::new(path.replacen("/authorize", "/continue", 1)),
     }
 }
 
 /// 認証側を通った戻りの先（`/callback?...`）。
 fn return_path(env: &TwoTabsHost, s: &Started) -> String {
-    let back = get(env, Role::Op, &s.continue_path, &[]);
+    let back = get(env, Role::Op, s.continue_path.expose(), &[]);
     location(&back)
         .strip_prefix(&env.origin(Role::Rp))
         .expect("returns to rp")
@@ -126,11 +130,11 @@ fn flow(env: &TwoTabsHost, order: [usize; 2]) -> [Started; 2] {
         tabs[0].name() != tabs[1].name(),
         "the second start reused the cookie name"
     );
-    let mut jar: Vec<&str> = tabs.iter().map(|t| t.pair.as_str()).collect();
+    let mut jar: Vec<&str> = tabs.iter().map(Started::pair).collect();
     for i in order {
         let path = return_path(env, &tabs[i]);
         assert_cleared_only(&callback(env, &path, &jar), &tabs[i]);
-        jar.retain(|p| *p != tabs[i].pair);
+        jar.retain(|p| *p != tabs[i].pair());
     }
     assert!(jar.is_empty(), "cookies left in the jar");
     assert!(status(&get(env, Role::Rp, "/probe", &[])).contains("200"));
@@ -155,14 +159,14 @@ fn csrf49_a_state_does_not_complete_with_the_other_tabs_cookie() {
     let b = begin(&env);
     let path_a = return_path(&env, &a);
     let path_b = return_path(&env, &b);
-    assert_rejected(&callback(&env, &path_a, &[&b.pair]));
+    assert_rejected(&callback(&env, &path_a, &[b.pair()]));
     assert_rejected(&callback(&env, &path_a, &[]));
     let wrong = format!("{}=0", a.name());
     assert_rejected(&callback(&env, &path_a, &[&wrong]));
-    assert_rejected(&callback(&env, &path_a, &[&a.pair, &wrong]));
-    assert_rejected(&callback(&env, "/callback?state=0", &[&a.pair, &b.pair]));
-    assert_cleared_only(&callback(&env, &path_a, &[&a.pair, &b.pair]), &a);
-    assert_cleared_only(&callback(&env, &path_b, &[&b.pair]), &b);
+    assert_rejected(&callback(&env, &path_a, &[a.pair(), &wrong]));
+    assert_rejected(&callback(&env, "/callback?state=0", &[a.pair(), b.pair()]));
+    assert_cleared_only(&callback(&env, &path_a, &[a.pair(), b.pair()]), &a);
+    assert_cleared_only(&callback(&env, &path_b, &[b.pair()]), &b);
 }
 
 #[test]
@@ -283,8 +287,8 @@ fn record_has_no_cookie_state_request_url_or_port() {
     record.add([0, 1], true, env.outcome());
     let text = record.render();
     for t in &tabs {
-        let (name, value) = t.pair.split_once('=').expect("pair");
-        let request = t.continue_path.split_once('=').expect("query").1;
+        let (name, value) = t.pair().split_once('=').expect("pair");
+        let request = t.continue_path.expose().split_once('=').expect("query").1;
         for secret in [name, value, request] {
             assert!(!text.contains(secret), "record leaks a value");
         }
