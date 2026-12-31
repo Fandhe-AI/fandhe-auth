@@ -35,6 +35,7 @@
 //! passkey の操作を始めてよいかの判定は `passkey_start` に置く（仮称・crate 内・人の確認待ち。`UISF-7` の本体の部分。TASK-774 4/8）。
 //! passkey の state の種類と本人を持つ型は `passkey_state` に置く（仮称・crate 内・人の確認待ち。TASK-190 1/8・2/8 で state の保存と `state_id` だけを返す処理、3/8 で一度だけの消費と期限の判定、追記 1/2 で login/finish の種類の照合を追加）。
 //! 未使用の招待の取り消しと一覧の入口は `invitation_revoke` に置く（仮称・crate 内・人の確認待ち）。
+//! 管理者の再招待の発行の入口は `reinvite_issue` に置く（骨組み。仮称・crate 内・人の確認待ち。TASK-263 1/10）。
 //! `SESS-38` の 5 操作の残りの入口は `passkey_add`・`recovery_code_reissue`・`contact_change`・`invitation_issue` に置き、共通の関門を通す（仮称・crate 内・人の確認待ち。TASK-236 4/8）。
 //! 復旧コード 8 本の生成は `recovery_code_issue` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-256 2/6）。
 //! 復旧コードの検証と消費は `recovery_code_redeem` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-256 3/6）。
@@ -42,6 +43,7 @@
 //! 状態の観測の型と `observe` の trait（`RVPG-62`・`AVLB-39`）は `status_observer` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-786）。
 //! インスタンスと DB の時計の差の記録は `clock_offset` に置く。閾値の判定と組込み先へ知らせる口はその子 module（名前・置き場は仮称で人の確認待ち。crate 内。`AVLB-31`・TASK-554 1/6〜3/6）。
 //! 登録済みの本人に最初の登録のモードを使わせない規則は `first_enrollment` に置く（仮称・crate 内・人の確認待ち。TASK-758 4/6。結線は TASK-782）。
+//! 署名鍵の管理の部品は `signing_key_management` に置く（仮称・crate 内・中身は後続。`D-2026-12-31-3` の (3)(d)・`SIGN-41`・TASK-348 1/8）。
 //! 本人トークンの 9 クレームの型は `access_claims` に置く（仮称・crate 内・人の確認待ち。TASK-327 1/8）。
 //! 重要な操作の再認証の鮮度の共通の関門は `reauth_gate` に置く（仮称・crate 内・人の確認待ち。`SESS-38`。TASK-236 2/8）。
 //! 自社 API Key／PAT の値の形式（接頭辞・乱数部・チェックサムの生成と解析。`AMTH-15`）と、平文を発行の戻り値で 1 回だけ返す形（`AMTH-16`）・保存用の鍵なし SHA-256 のハッシュ（`AMTH-17`）・保存の契約（`AUDB-77`）・ハッシュで引く定数時間の照合（`AMTH-17`・`AMTH-18`）・拒否の外向きの 1 種類化（`AMTH-18`）は `api_key` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-766）。発行時の期限の既定と上限の検査（`AMTH-19`）もここに置く（TASK-767 1/8）。
@@ -360,6 +362,14 @@ pub mod recovery_input;
 mod recovery_means;
 pub mod recovery_notice;
 pub mod recovery_screen;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no production caller yet"
+    )
+)]
+mod reinvite_issue;
 pub mod return_to;
 pub mod rp_config;
 #[cfg_attr(
@@ -414,6 +424,7 @@ mod session_logout;
 )]
 mod session_value;
 pub mod signing_alg;
+mod signing_key_management;
 #[cfg_attr(
     not(test),
     expect(
