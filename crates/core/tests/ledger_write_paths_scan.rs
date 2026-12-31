@@ -2,7 +2,7 @@
 //!
 //! 読み方: `crates/core/src` の本番の部分で、次の識別子の呼び出し（`fn` の定義を除く。メソッド形と
 //! `Trait::method` 形の両方）が `src/ledger_append.rs` にだけあることを見る。追記はちょうど 1 件。
-//! 欠番の操作と再適用は、呼び出しがどのファイルにも無いことを見る（`AUDB-70`・`ORST-5`）。結線の条件
+//! 欠番の操作・再適用・台帳の ID の登録は、呼び出しがどのファイルにも無いことを見る（`AUDB-70`・`ORST-5`）。結線の条件
 //! （`ORST-13` の固定など）は未決で、core から結線する変更が `UNWIRED` の行を外す。
 //! 除くもの: コメント・文字列、ファイル名が `tests.rs`・`*_tests.rs` か `tests/` の下のもの（試験の module）、
 //! `#[cfg(test)]` の付いた波括弧の module。
@@ -20,7 +20,12 @@ const UPDATES: [&str; 3] = [
     "apply_ledger_mark",
 ];
 
-const UNWIRED: [&str; 2] = ["settle_ledger_gaps", "reapply_ledger_records"];
+// 台帳の ID の登録は運用の手順で人が行う。本体からの呼び出しは 0 件のまま（自動で登録しない。#8234）。
+const UNWIRED: [&str; 3] = [
+    "settle_ledger_gaps",
+    "reapply_ledger_records",
+    "register_ledger_id",
+];
 
 fn is_id(c: char) -> bool {
     c.is_alphanumeric() || c == '_'

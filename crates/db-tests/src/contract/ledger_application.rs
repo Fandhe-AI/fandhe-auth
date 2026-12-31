@@ -1,6 +1,8 @@
 //! 領域「台帳の再適用」の契約テストの本体（TASK-616 7/8。AUDB-68・ORST-4・ORST-13）。
 //!
 //! - 台帳と業務の DB の組を 1 つの型で受ける。番号はすべて台帳への追記で取る。
+//! - 再適用・欠番の記録・番号の確かめの前に、台帳の ID を `register_ledger_id` で登録する（運用担当の役。#8234）。
+//!   ID の照合そのものは [`crate::contract::ledger_identity`] の表が見る。
 //! - 適用済みより後の残り全部を 1 つの並びで渡すので、前のケースの未適用の記録が混ざっても成り立つ。
 //! - 前提はケースの間にほかの書き手が追記・再適用をしないこと。欠番は許す。
 //! - 不合格の理由は件数・番号・固定の文言だけで、ID を出さない（SECR-23）。
@@ -19,9 +21,9 @@ use super::tombstone_ledger::{
 };
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    CredentialId, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerEntryKind,
-    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerTarget, NewLedgerEntry,
-    PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
+    CredentialId, LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange,
+    LedgerEntryKind, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq,
+    LedgerTarget, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use std::collections::BTreeMap;
@@ -147,28 +149,32 @@ async fn rest_batch<S: TombstoneLedger>(
 }
 
 /// `after` と記録の並びで再適用する。`Retryable` だけ上限つきでやり直し、間で順番を譲る。
-pub(super) async fn reapply<S: LedgerApplicationStore>(
+pub(super) async fn reapply<S: TombstoneLedger + LedgerApplicationStore>(
     store: &S,
     after: Option<LedgerSeq>,
     records: &[LedgerRecord],
     ctx: &str,
 ) -> Result<LedgerReapplyReport, String> {
-    let batch = rows::batch_of(after, records)
+    let id = rows::prepare_ledger_id(store, store).await?;
+    let batch = rows::batch_of(id, after, records)
         .await
         .ok_or_else(|| format!("{ctx}: records are not after the read position"))?;
     reapply_batch(store, &batch, ctx).await
 }
 
-/// 作った並びで再適用する（やり直しは [`reapply`] と同じ）。
-pub(super) async fn reapply_batch<S: LedgerApplicationStore>(
+/// 作った並びで再適用する（やり直しは [`reapply`] と同じ）。台帳の ID は先に登録する。
+pub(super) async fn reapply_batch<S: TombstoneLedger + LedgerApplicationStore>(
     store: &S,
     batch: &LedgerReapplyBatch,
     ctx: &str,
 ) -> Result<LedgerReapplyReport, String> {
+    rows::prepare_ledger_id(store, store).await?;
     for _ in 0..RETRIES {
         match store.reapply_ledger_records(batch).await {
             Ok(report) => return Ok(report),
-            Err(StoreError::Retryable) => crate::contract::yield_once().await,
+            Err(LedgerApplyError::Store(StoreError::Retryable)) => {
+                crate::contract::yield_once().await
+            }
             Err(_) => return Err(format!("{ctx}: reapply failed")),
         }
     }

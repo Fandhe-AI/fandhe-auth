@@ -6,7 +6,8 @@
 //! （`SessionLogoutStore`）を実装するなら、[`session_logout_store`] も流す。
 //! 台帳の保存先の候補は、[`ledger_candidate`] で台帳の 2 つの契約をまとめて流せる。台帳の ID の表
 //! （[`distinct_ledgers`]）は `ledger_candidate` には入らない。流さなければ、どの台帳も同じ ID の形は
-//! 見つからない。
+//! 見つからない。適用の DB が台帳の ID を照らすことの表（[`ledger_identity`]）も `ledger_candidate` には入らない。
+//! `factory` は、呼ぶたびに ID を登録していない新しい保存先を返す。
 //!
 //! 依存ポート（`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http`）も同じ形で流す。
 //! 全ポートを束ねた並行と `AuthEventSink`（事象を core の外で作れない）は無い。
@@ -139,9 +140,9 @@ use crate::contract::type_roundtrip::TypeRoundTrip;
 use crate::contract::{
     audit, auth_code, clock, credential, device_request, enrollment, external, host_authorizer,
     identity_link, invitation, issuance, ledger_application, ledger_backed, ledger_effects,
-    ledger_invitations, ledger_raw_records, outbound_http, pending_authz, principal, recovery_code,
-    recovery_flow, revocation, rng, secret_provider, session, signing_key, token, tombstone_ledger,
-    type_roundtrip, webauthn_state,
+    ledger_identity, ledger_invitations, ledger_raw_records, outbound_http, pending_authz,
+    principal, recovery_code, recovery_flow, revocation, rng, secret_provider, session,
+    signing_key, token, tombstone_ledger, type_roundtrip, webauthn_state,
 };
 use crate::runner::{TableRun, run_cases};
 use fandhe_auth_core::db_contract::{
@@ -471,6 +472,12 @@ contracts! {
         TombstoneLedger + LedgerApplicationStore + LedgerEffectSeed + LedgerEffectReadBack
     ] {
         ledger_effects::cases,
+    }
+
+    fn ledger_identity / ledger_identity_report where [
+        TombstoneLedger + LedgerApplicationStore + LedgerEffectSeed + LedgerEffectReadBack
+    ] {
+        ledger_identity::cases,
     }
 
     fn ledger_invitations / ledger_invitations_report where [

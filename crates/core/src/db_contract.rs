@@ -299,23 +299,29 @@
 //!     }
 //! }
 //! impl LedgerApplicationStore for Unit {
+//!     fn register_ledger_id(&self, _: LedgerId) -> impl std::future::Future<Output = Result<LedgerIdRegistration, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn registered_ledger_id(&self) -> impl std::future::Future<Output = Result<Option<LedgerId>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
 //!     fn apply_ledger_mark(&self, _: &LedgerRecord) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
-//!     fn settle_ledger_gaps(&self, _: &LedgerGaps) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-//!         std::future::ready(Err(StoreError::Unknown))
+//!     fn settle_ledger_gaps(&self, _: &LedgerGaps) -> impl std::future::Future<Output = Result<(), LedgerApplyError>> + Send {
+//!         std::future::ready(Err(LedgerApplyError::UnregisteredLedger))
 //!     }
 //!     fn confirmed_ledger_seq(&self) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
-//!     fn advance_confirmed_ledger_seq(&self, _: LedgerSeq) -> impl std::future::Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
+//!     fn advance_confirmed_ledger_seq(&self, _: LedgerTip) -> impl std::future::Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
 //!     fn applied_ledger_seq(&self) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
-//!     fn reapply_ledger_records(&self, _: &LedgerReapplyBatch) -> impl std::future::Future<Output = Result<LedgerReapplyReport, StoreError>> + Send {
-//!         std::future::ready(Err(StoreError::Unknown))
+//!     fn reapply_ledger_records(&self, _: &LedgerReapplyBatch) -> impl std::future::Future<Output = Result<LedgerReapplyReport, LedgerApplyError>> + Send {
+//!         std::future::ready(Err(LedgerApplyError::UnregisteredLedger))
 //!     }
 //! }
 //! fn assert_all<T: PrincipalStore + CredentialStore + WebauthnStateStore + AuthCodeStore + TokenStore + SessionStore + DeviceRequestStore + InvitationStore + RecoveryCodeStore + SigningKeyStore + AuditStore + RevocationStore + RateLimitStore + IssuanceStore + ExternalStore + RecoveryFlowStore + PendingAuthzStore + IdentityLinkStore + EnrollmentStore + PairwiseIdStore + TombstoneLedger + LedgerApplicationStore>() {}
@@ -478,8 +484,9 @@ pub use token::{
     RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, TokenStore,
 };
 pub use tombstone_ledger::{
-    LedgerApplicationStore, LedgerEntryKind, LedgerHead, LedgerPage, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, NewLedgerEntry, TombstoneLedger,
+    LedgerApplicationStore, LedgerApplyError, LedgerEntryKind, LedgerHead, LedgerIdRegistration,
+    LedgerPage, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
+    LedgerTip, NewLedgerEntry, TombstoneLedger,
 };
 pub use webauthn_state::{
     WebauthnState, WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,

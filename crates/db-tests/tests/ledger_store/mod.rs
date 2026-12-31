@@ -9,9 +9,10 @@ pub(crate) mod lineages;
 
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice, LedgerActor,
-    LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerGaps, LedgerHead, LedgerId,
-    LedgerPage, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
-    LedgerTarget, LedgerWriterId, NewLedgerEntry, OutboxEntryId, OutboxSenderId, PrincipalId,
+    LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerEntryKind, LedgerGaps,
+    LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage, LedgerReapplyBatch,
+    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget, LedgerTip,
+    LedgerWriterId, NewLedgerEntry, OutboxEntryId, OutboxSenderId, PrincipalId,
     PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RecoveryCompletion,
     RecoveryFlowStore, RecoveryStart, Rejection, RevocationStore, SessionId, SessionRevocation,
     StoreError, TombstoneLedger,
@@ -88,6 +89,32 @@ pub(crate) enum Mode {
     IdPerRead,
     /// 記録の読みで、先頭の読みと違う台帳の ID を返す。
     PageOtherId,
+    /// 台帳の ID の登録が、前の値を書き換える。
+    RegisterOverwrites,
+    /// 違う ID の登録に `Registered` を返す（値は変えない）。
+    RegisterAcceptsOther,
+    /// 同じ ID の 2 回目の登録を拒む。
+    RegisterRefusesSame,
+    /// 登録した ID を読むと、常に未登録を返す。
+    RegisteredIsNone,
+    /// 登録を「読む」と「書く」の 2 往復に分ける。
+    RegisterReadsBeforeWriting,
+    /// 再適用が台帳の ID を照らさない。
+    ReapplyIgnoresLedgerId,
+    /// 欠番の記録が台帳の ID を照らさない。
+    SettleIgnoresLedgerId,
+    /// 番号の比較が台帳の ID を照らさない。
+    ConfirmIgnoresLedgerId,
+    /// 未登録を一致として通す。
+    UnregisteredPasses,
+    /// 空の並びと欠番は台帳の ID を照らさない。
+    EmptySkipsLedgerId,
+    /// 再適用が、書いた後で台帳の ID の誤りを返す。
+    ReapplyWritesThenRefusesId,
+    /// 番号の比較が、違う台帳に「一致せず」を返す。
+    OtherLedgerIsUnmatched,
+    /// 番号の比較が、違う台帳を拒みながら確かめた番号を進める。
+    OtherLedgerConfirms,
     /// 追記の後で台帳の ID が変わる。
     IdChangesAfterAppend,
     /// どの台帳も同じ ID を返す。
@@ -595,6 +622,8 @@ enum Disposition {
 #[derive(Default)]
 pub(crate) struct State {
     identity: Identity,
+    /// この DB に登録した台帳の ID。
+    registered: Option<LedgerId>,
     /// 台帳の ID を読んだ回数。
     id_reads: u8,
     records: Vec<LedgerRecord>,
@@ -1020,7 +1049,63 @@ impl LedgerRawAppend for Fake {
     }
 }
 
+impl Fake {
+    /// 台帳の ID の照合。何も書く前に呼ぶ。
+    fn check_ledger(
+        &self,
+        state: &State,
+        ledger: LedgerId,
+        empty: bool,
+    ) -> Result<(), LedgerApplyError> {
+        if self.0 == Mode::EmptySkipsLedgerId && empty {
+            return Ok(());
+        }
+        match state.registered {
+            None if self.0 == Mode::UnregisteredPasses => Ok(()),
+            None => Err(LedgerApplyError::UnregisteredLedger),
+            Some(registered) if registered != ledger => Err(LedgerApplyError::DifferentLedger),
+            Some(_) => Ok(()),
+        }
+    }
+}
+
 impl LedgerApplicationStore for Fake {
+    async fn register_ledger_id(&self, id: LedgerId) -> Result<LedgerIdRegistration, StoreError> {
+        YieldOnce(false).await;
+        if self.0 == Mode::RegisterReadsBeforeWriting {
+            let read = self.state().registered;
+            YieldOnce(false).await;
+            if read.is_none() {
+                self.state().registered = Some(id);
+                return Ok(LedgerIdRegistration::Registered);
+            }
+        }
+        let mut state = self.state();
+        match state.registered {
+            None => {
+                state.registered = Some(id);
+                Ok(LedgerIdRegistration::Registered)
+            }
+            Some(_) if self.0 == Mode::RegisterOverwrites => {
+                state.registered = Some(id);
+                Ok(LedgerIdRegistration::Registered)
+            }
+            Some(registered) if registered == id && self.0 != Mode::RegisterRefusesSame => {
+                Ok(LedgerIdRegistration::Registered)
+            }
+            Some(_) if self.0 == Mode::RegisterAcceptsOther => Ok(LedgerIdRegistration::Registered),
+            Some(_) => Ok(LedgerIdRegistration::DifferentLedger),
+        }
+    }
+
+    async fn registered_ledger_id(&self) -> Result<Option<LedgerId>, StoreError> {
+        YieldOnce(false).await;
+        if self.0 == Mode::RegisteredIsNone {
+            return Ok(None);
+        }
+        Ok(self.state().registered)
+    }
+
     async fn applied_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
         YieldOnce(false).await;
         let state = self.state();
@@ -1088,11 +1173,31 @@ impl LedgerApplicationStore for Fake {
 
     async fn advance_confirmed_ledger_seq(
         &self,
-        last: LedgerSeq,
+        tip: LedgerTip,
     ) -> Result<LedgerSeqMatch, StoreError> {
         YieldOnce(false).await;
-        let last = last.get();
+        let last = tip.last().get();
         let mut state = self.state();
+        if self.0 != Mode::ConfirmIgnoresLedgerId {
+            match self.check_ledger(&state, tip.ledger(), false) {
+                Ok(()) => {}
+                Err(LedgerApplyError::UnregisteredLedger) => {
+                    return Ok(LedgerSeqMatch::UnregisteredLedger);
+                }
+                Err(_) if self.0 == Mode::OtherLedgerIsUnmatched => {
+                    return Ok(LedgerSeqMatch::Unmatched {
+                        confirmed: state.confirmed_as(self.0),
+                    });
+                }
+                Err(_) => {
+                    if self.0 == Mode::OtherLedgerConfirms {
+                        state.follow();
+                        state.confirmed = state.applied;
+                    }
+                    return Ok(LedgerSeqMatch::DifferentLedger);
+                }
+            }
+        }
         if self.0 == Mode::RetriesConfirmOnce && !state.confirm_retried {
             state.confirm_retried = true;
             return Err(StoreError::Retryable);
@@ -1131,8 +1236,11 @@ impl LedgerApplicationStore for Fake {
         })
     }
 
-    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), StoreError> {
+    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), LedgerApplyError> {
         YieldOnce(false).await;
+        if self.0 != Mode::SettleIgnoresLedgerId {
+            self.check_ledger(&self.state(), gaps.ledger(), gaps.numbers().is_empty())?;
+        }
         if self.0 == Mode::SettleNoop {
             return Ok(());
         }
@@ -1142,7 +1250,7 @@ impl LedgerApplicationStore for Fake {
         }
         if self.0 == Mode::SettleReadsBeforeWriting {
             if self.state().other_than_gap(&seqs) {
-                return Err(StoreError::Unknown);
+                return Err(LedgerApplyError::Store(StoreError::Unknown));
             }
             YieldOnce(false).await;
         }
@@ -1153,7 +1261,7 @@ impl LedgerApplicationStore for Fake {
         if self.0 == Mode::SettleKeepsFront {
             for &seq in &seqs {
                 if state.other_than_gap(&[seq]) {
-                    return Err(StoreError::Unknown);
+                    return Err(LedgerApplyError::Store(StoreError::Unknown));
                 }
                 state.done.insert(seq, (Disposition::Gap, None));
             }
@@ -1172,7 +1280,7 @@ impl LedgerApplicationStore for Fake {
             if self.0 == Mode::SettleRefusalConfirms {
                 state.confirmed = state.applied;
             }
-            return Err(StoreError::Unknown);
+            return Err(LedgerApplyError::Store(StoreError::Unknown));
         }
         for &seq in &seqs {
             state.done.insert(seq, (Disposition::Gap, None));
@@ -1191,7 +1299,7 @@ impl LedgerApplicationStore for Fake {
     async fn reapply_ledger_records(
         &self,
         batch: &LedgerReapplyBatch,
-    ) -> Result<LedgerReapplyReport, StoreError> {
+    ) -> Result<LedgerReapplyReport, LedgerApplyError> {
         // 壊した形が使う、割り込みの前の読み。ロックはここで放す。
         let (read_applied, read_done) = {
             let state = self.state();
@@ -1199,10 +1307,17 @@ impl LedgerApplicationStore for Fake {
             (state.applied, done)
         };
         YieldOnce(false).await;
+        let id_refusal = match self.0 {
+            Mode::ReapplyIgnoresLedgerId => Ok(()),
+            _ => self.check_ledger(&self.state(), batch.ledger(), batch.records().is_empty()),
+        };
+        if self.0 != Mode::ReapplyWritesThenRefusesId {
+            id_refusal?;
+        }
         if self.0 == Mode::ReapplyFailsOnUnusual
             && batch.records().iter().any(|r| unusual(r.target()))
         {
-            return Err(StoreError::Unknown);
+            return Err(LedgerApplyError::Store(StoreError::Unknown));
         }
         if self.0 == Mode::ReapplyRefusesMark
             && batch
@@ -1210,14 +1325,14 @@ impl LedgerApplicationStore for Fake {
                 .iter()
                 .any(|r| r.kind() == LedgerEntryKind::Mark)
         {
-            return Err(StoreError::Unknown);
+            return Err(LedgerApplyError::Store(StoreError::Unknown));
         }
         if matches!(
             self.0,
             Mode::ReapplyReadsBeforeWriting | Mode::ReapplyKeepsFrontAfterReading
         ) {
             if self.state().late(batch) {
-                return Err(StoreError::Unknown);
+                return Err(LedgerApplyError::Store(StoreError::Unknown));
             }
             YieldOnce(false).await;
         }
@@ -1237,7 +1352,7 @@ impl LedgerApplicationStore for Fake {
                 .take_while(|r| !state.other_than_applied(r.seq().get()));
             let back: Vec<LedgerRecord> = back.cloned().collect();
             state.leave_rows(&back);
-            return Err(StoreError::Unknown);
+            return Err(LedgerApplyError::Store(StoreError::Unknown));
         }
         let below = if self.0 == Mode::LateRecordPassesBelowApplied {
             state.applied
@@ -1270,10 +1385,10 @@ impl LedgerApplicationStore for Fake {
                     }
                 }
             }
-            return Err(StoreError::Unknown);
+            return Err(LedgerApplyError::Store(StoreError::Unknown));
         }
         if batch.after().map_or(0, LedgerSeq::get) > state.applied {
-            return Err(StoreError::Unknown);
+            return Err(LedgerApplyError::Store(StoreError::Unknown));
         }
         let applied_at_start = state.applied;
         let repeated = batch
@@ -1299,7 +1414,7 @@ impl LedgerApplicationStore for Fake {
                 Mode::ReapplyKeepsFrontAfterReading | Mode::ReapplyKeepsFront
             ) && state.other_than_applied(seq)
             {
-                return Err(StoreError::Unknown);
+                return Err(LedgerApplyError::Store(StoreError::Unknown));
             }
             if self.0 == Mode::ReapplySilentlyOmitsKind
                 && record.kind() == LedgerEntryKind::ContactChange
@@ -1425,9 +1540,14 @@ impl LedgerApplicationStore for Fake {
             let disabled = if seq > 0 {
                 by_kind
             } else {
-                state.connections.get(&key).ok_or(StoreError::Unknown)?.0
+                state
+                    .connections
+                    .get(&key)
+                    .ok_or(LedgerApplyError::Store(StoreError::Unknown))?
+                    .0
             };
-            let id = ConnectionId::new(key).map_err(|_| StoreError::Unknown)?;
+            let id =
+                ConnectionId::new(key).map_err(|_| LedgerApplyError::Store(StoreError::Unknown))?;
             if self.0 == Mode::BothLists {
                 off.push(id.clone());
                 on.push(id);
@@ -1443,6 +1563,8 @@ impl LedgerApplicationStore for Fake {
         if self.0 == Mode::ReapplyConfirms {
             state.confirmed = state.applied;
         }
+        // `ReapplyWritesThenRefusesId` だけがここで誤りを持つ。
+        id_refusal?;
         let applied = LedgerSeq::new(state.applied);
         Ok(LedgerReapplyReport::new(applied, skipped).with_connection_changes(off, on))
     }

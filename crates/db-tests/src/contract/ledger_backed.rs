@@ -21,14 +21,16 @@
 use super::invitation::issue::random_hex;
 use super::ledger_application::confirm::{confirm_tail, confirmed, expect_confirm};
 use super::ledger_application::mark::{appended, drain};
-use super::ledger_application::settle::{Attempt, Hidden, gaps_hiding, race, settle, settle_once};
+use super::ledger_application::settle::{
+    Attempt, Hidden, as_store, gaps_hiding, race, settle, settle_once,
+};
 use super::ledger_application::{applied, reapply};
 use super::recovery_flow::{RecoveryFlowFixture, RecoveryFlowSeed};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, CredentialRevocation, LedgerApplicationStore, LedgerChange,
-    LedgerRecord, LedgerSeq, LedgerSeqMatch, Recorded, RecoveryFlowStore, RevocationStore,
-    SessionId, StoreError, TombstoneLedger,
+    ChangeKind, CredentialId, CredentialRevocation, LedgerApplicationStore, LedgerApplyError,
+    LedgerChange, LedgerRecord, LedgerSeq, LedgerSeqMatch, Recorded, RecoveryFlowStore,
+    RevocationStore, SessionId, StoreError, TombstoneLedger,
 };
 
 pub mod effects;
@@ -688,17 +690,23 @@ async fn reapplied<S: Backed>(
     after: Option<LedgerSeq>,
     records: Vec<LedgerRecord>,
 ) -> Result<Result<(), StoreError>, String> {
-    let batch = super::ledger_application::rows::batch_of(after, &records)
+    let id = super::ledger_application::rows::prepare_ledger_id(store, store).await?;
+    let batch = super::ledger_application::rows::batch_of(id, after, &records)
         .await
         .ok_or("batch")?;
-    let mut result = Err(StoreError::Retryable);
+    let mut result = Err(LedgerApplyError::Store(StoreError::Retryable));
     for _ in 0..RETRIES {
         result = store.reapply_ledger_records(&batch).await.map(|_| ());
-        if result != Err(StoreError::Retryable) {
+        if result != Err(LedgerApplyError::Store(StoreError::Retryable)) {
             break;
         }
     }
-    Ok(result)
+    // 台帳の ID の拒否は、欠番の拒否に数えない。
+    match result {
+        Ok(()) => Ok(Ok(())),
+        Err(LedgerApplyError::Store(e)) => Ok(Err(e)),
+        Err(_) => Err("reapply: refused for the ledger id".to_owned()),
+    }
 }
 
 /// AUDB-70: 添える記録の 1 つが欠番として済みにした番号なら、復旧の完了は全体が拒まれる。
@@ -813,7 +821,7 @@ fn removal_races_settle<S: Backed>(store: &S) -> CaseFuture<'_> {
             let attempt = |settling| -> Attempt<'_, ()> {
                 let (gaps, change) = (&gaps, change.clone());
                 if settling {
-                    Box::pin(store.settle_ledger_gaps(gaps))
+                    Box::pin(async move { as_store(store.settle_ledger_gaps(gaps).await) })
                 } else {
                     let change = Recorded::new(change, ChangeKind::Revocation);
                     Box::pin(store.revoke_credential_with_notice(change))
@@ -877,7 +885,7 @@ fn recovery_races_settle<S: Backed>(store: &S) -> CaseFuture<'_> {
                 let (gaps, fx, session) = (&gaps, &fx, &session);
                 let records = records.to_vec();
                 if settling {
-                    Box::pin(store.settle_ledger_gaps(gaps))
+                    Box::pin(async move { as_store(store.settle_ledger_gaps(gaps).await) })
                 } else {
                     Box::pin(async move {
                         match fx.flow.input_with_records(session, records) {

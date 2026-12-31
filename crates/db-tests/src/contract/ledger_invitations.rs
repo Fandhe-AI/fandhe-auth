@@ -194,7 +194,7 @@ async fn appended<S: TombstoneLedger>(
     Ok(records)
 }
 
-async fn apply<S: LedgerApplicationStore>(
+async fn apply<S: TombstoneLedger + LedgerApplicationStore>(
     store: &S,
     after: Option<LedgerSeq>,
     records: &[LedgerRecord],
