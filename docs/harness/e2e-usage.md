@@ -169,3 +169,10 @@ chromedriver が無ければ失敗する。Chrome の起動 flag は `--headless
 結果に使わない。`fetch_site_*`・`fetch_mode_*`・`fetch_dest_*`・`fetch_user_*` は戻りの要求の `Sec-Fetch-*` の分類の件数、`op_*` は認証側の役が
 1 回だけ受けた・返した回の数。`Sec-Fetch-Site` のほかは `invalid_runs` に入らない。
 形と限界は `docs/records/t538-same-site.md` の #1985 の節を見る。
+
+## 2 つのタブの同時開始（TASK-538）
+
+`make e2e-chrome`・`make e2e-firefox` が `*_state_cookie_two_tabs` を流す（戻す順 2 通りを 10 回ずつ。ブラウザの起動は
+1 target で 20 回）。記録は標準出力の `format: fandhe-auth-e2e-state-cookie-two-tabs-record/1`。`driven` は操作を最後まで
+流せた回、`both_complete` は 2 件とも成立して互いの Cookie を壊さなかった回。`failed_runs` が 0 でなければ失敗にする。
+形と限界は `docs/records/t538-two-tabs.md` を見る。

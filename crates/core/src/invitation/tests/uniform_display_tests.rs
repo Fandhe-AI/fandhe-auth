@@ -18,19 +18,15 @@ use crate::invitation::binding::{
 };
 use crate::invitation::{
     InviteInvalid, InviteRecord, InviteRecordView, InviteRejectReason, InviteUseState,
-    InviteValueFormat, check_value_reason, decide_reason,
+    check_value_reason, decide_reason,
 };
 use crate::uniform_failure::{FailureMessageKey, UniformFailure};
 use fandhe_auth_secret::SecretString;
 
 const EXP: i64 = 5_000;
 
-fn format() -> InviteValueFormat {
-    InviteValueFormat::new(8, 16).unwrap()
-}
-
 fn valid() -> SecretString {
-    SecretString::new("k".repeat(10))
+    SecretString::new("k".repeat(43))
 }
 
 fn gate(d: AttemptDecision) -> FakeAttemptGate {
@@ -41,7 +37,7 @@ fn value_reason(
     d: AttemptDecision,
     presented: Option<&SecretString>,
 ) -> Result<(), InviteRejectReason> {
-    run(check_value_reason(&gate(d), presented, &format()))
+    run(check_value_reason(&gate(d), presented))
 }
 
 // 本体が外へ出す表示の面。文言は試験用の仮の表を鍵で引いた結果。

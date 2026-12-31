@@ -254,7 +254,7 @@ pub(crate) fn principal_ref(p: &PrincipalId) -> String {
 pub enum AdminAction {
     /// 招待。
     Invite,
-    /// 再招待。
+    /// 再招待。操作者自身を対象にした要求は、[`authorize_admin_action`] だけでは拒否されない（`LIFE-40`）。
     Reinvite,
     /// 停止。
     Suspend,

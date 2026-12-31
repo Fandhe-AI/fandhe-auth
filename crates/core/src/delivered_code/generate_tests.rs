@@ -74,9 +74,17 @@ fn amth8_rejects_length_below_six() {
         let c = AuthConfig::new().with_delivered_code_length(len);
         assert_eq!(CodeFormat::from_config(&c), Err(CodeFormatError::TooShort));
     }
-    for len in [6u8, 7, u8::MAX] {
+    for len in [6u8, 7, 10] {
         let c = AuthConfig::new().with_delivered_code_length(len);
         assert!(CodeFormat::from_config(&c).is_ok());
+    }
+}
+
+#[test]
+fn amth8_rejects_length_above_ten() {
+    for len in [11u8, 12, u8::MAX] {
+        let c = AuthConfig::new().with_delivered_code_length(len);
+        assert_eq!(CodeFormat::from_config(&c), Err(CodeFormatError::TooLong));
     }
 }
 
@@ -113,6 +121,9 @@ fn amth8_errors_do_not_echo_config_values() {
     let c = AuthConfig::new().with_delivered_code_length(3);
     let e = CodeFormat::from_config(&c).unwrap_err();
     assert!(!e.to_string().contains('3'));
+    let c = AuthConfig::new().with_delivered_code_length(u8::MAX);
+    let e = CodeFormat::from_config(&c).unwrap_err();
+    assert!(!e.to_string().contains("255"));
 }
 
 /// 0..=255 を 1 回ずつ流すと、採られる 250 バイトから各数字がちょうど 25 回。
@@ -120,9 +131,9 @@ fn amth8_errors_do_not_echo_config_values() {
 fn amth8_rejection_sampling_has_no_modulo_bias() {
     let all: Vec<u8> = (0..=255u8).collect();
     let mut counts = [0usize; 10];
-    // 長さ 250 は u8 に収まる。32 バイト単位で 8 回 = 256 バイトを使う。
+    // 偏りを見るため、設定の上限（10 桁）を通さず長さ 250 の形を直接作る。32 バイト単位で 8 回 = 256 バイトを使う。
     let rng = Script::new(&all);
-    let s = gen_str(&format(250), &rng);
+    let s = gen_str(&CodeFormat { length: 250 }, &rng);
     assert_eq!(s.len(), 250);
     for ch in s.chars() {
         counts[ch.to_digit(10).unwrap() as usize] += 1;
@@ -156,7 +167,7 @@ fn amth8_maps_bytes_and_skips_rejected() {
 #[test]
 fn amth8_length_and_charset_hold_for_random_codes() {
     let rng = Os(SystemRandom::new());
-    for len in [6u8, 7, 33, u8::MAX] {
+    for len in [6u8, 7, 10] {
         let f = format(len);
         for _ in 0..2000 {
             let s = gen_str(&f, &rng);

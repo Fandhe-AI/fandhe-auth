@@ -244,6 +244,8 @@ impl InvitationIssuance {
     /// 電話番号の連絡先も `None`（[`PhoneOnlyInvitation::Reject`] と同じ）。
     /// 期限が発行の時刻から 7 日を超えるとき、差が桁あふれするときも `None`（LIFE-8・LIFE-17）。
     /// 設定（`AuthConfig::invitation_ttl`）の値との一致は、この型では見ない。
+    /// 招待の値の形も見ない。43 文字の base64url（詰めなし。256 ビットの乱数）でない値は、
+    /// 保存できても [`verify_invitation`](crate::invitation::verify_invitation) が受けない。
     pub fn new(
         acting: ActingSessionCondition,
         invitation: PresentedInvitation,

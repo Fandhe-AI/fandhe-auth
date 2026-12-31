@@ -5,7 +5,7 @@
 //! 保存の形（TASK-764 2/10）は [`DeliveredCode::digest_for_storage`] が作る HMAC-SHA-256 のダイジェストで、平文を残さない
 //! （`AMTH-9`・`AUDB-76`・`SECR-34`・`SECR-9`。HMAC は `low_entropy_hmac` の型と口を使い、鍵は口の実装の中だけ。`D-2026-12-19-6` の (3)(a)）。
 //! 提出されたコードとの照合・期限・一度だけの消費・計数はこの段では作らない（後の段で扱う）。これがあっても `AMTH-8`・`AMTH-9` を満たしたことにはならない（`ACPT-7`）。
-//! 名前・置き場は仮称で、人の確認待ち。長さの上限は spec に値が無く置かない（`HOST-17`）。
+//! 名前・置き場は仮称で、人の確認待ち。長さは 6〜10 桁（上限は `D-2026-12-31-3` の (3)(n)）。
 
 use std::fmt;
 
@@ -19,6 +19,9 @@ use crate::ports::{Rng, RngError};
 
 /// 長さの下限（`AMTH-8` の 2026-12-19 の追記。`D-2026-12-19-5` の (3)(c)）。
 const MIN_LENGTH: u8 = 6;
+
+/// 長さの上限（`D-2026-12-31-3` の (3)(n)）。
+const MAX_LENGTH: u8 = 10;
 
 /// 文字集合として受ける唯一の指定（ASCII の数字を正規の順に並べたもの）。
 const DIGITS: &str = "0123456789";
@@ -40,6 +43,8 @@ pub(crate) struct CodeFormat {
 pub(crate) enum CodeFormatError {
     /// 長さが 6 未満。
     TooShort,
+    /// 長さが 10 を超える。
+    TooLong,
     /// 数字以外の文字集合（並べ替え・欠け・重複・空白を含む）。
     UnsupportedAlphabet,
 }
@@ -48,6 +53,7 @@ impl fmt::Display for CodeFormatError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::TooShort => "invalid delivered_code_length: too short",
+            Self::TooLong => "invalid delivered_code_length: too long",
             Self::UnsupportedAlphabet => "invalid delivered_code_alphabet: unsupported",
         })
     }
@@ -56,7 +62,7 @@ impl fmt::Display for CodeFormatError {
 impl std::error::Error for CodeFormatError {}
 
 impl CodeFormat {
-    /// 設定から形を作る。6 未満の長さと、`0123456789` と完全に一致しない文字集合は拒否する。
+    /// 設定から形を作る。6〜10 の外の長さと、`0123456789` と完全に一致しない文字集合は拒否する。
     /// 並べ替えも拒否するのは安全側に倒した案で、spec は数字以外の拒否までしか言わない。
     ///
     /// # Errors
@@ -66,6 +72,9 @@ impl CodeFormat {
         let length = config.delivered_code_length();
         if length < MIN_LENGTH {
             return Err(CodeFormatError::TooShort);
+        }
+        if length > MAX_LENGTH {
+            return Err(CodeFormatError::TooLong);
         }
         if config.delivered_code_alphabet() != DIGITS {
             return Err(CodeFormatError::UnsupportedAlphabet);

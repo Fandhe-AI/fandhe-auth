@@ -49,6 +49,7 @@ const fn reason_word(reason: AdminOperationRefusal) -> &'static str {
             AdminDenyReason::Failed => "host_failed",
         },
         AdminOperationRefusal::MarkMismatch => "mark_mismatch",
+        AdminOperationRefusal::SelfTarget => "self_target",
         AdminOperationRefusal::Approval(r) => match r {
             HumanApprovalRefusal::NotHumanSession => "session_not_human",
             HumanApprovalRefusal::ReauthRequired => "reauth_required",

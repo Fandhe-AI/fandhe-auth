@@ -19,7 +19,7 @@ use crate::db_contract::{
 };
 use crate::invitation::{
     InvitationVerifyError, InviteRecord, InviteRecordView, InviteRejectReason, InviteUseState,
-    InviteValueFormat, VerifiedInvitation, check_value_reason, verify_invitation,
+    VerifiedInvitation, check_value_reason, verify_invitation,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -27,16 +27,13 @@ const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01
 const N: usize = 100;
 const NOW: i64 = 1_000;
 
-fn format() -> InviteValueFormat {
-    InviteValueFormat::new(16, 64).unwrap()
-}
-
+/// 43 文字の招待の形の値。先頭の 8 桁が `i` なので、`i` が違えば値も違う。
 fn valid_value(i: usize) -> SecretString {
-    let len = 16 + (i % 40);
     SecretString::new(
-        (0..len)
-            .map(|k| ALPHABET[(i * 31 + k * 7 + k * k) % ALPHABET.len()] as char)
-            .collect::<String>(),
+        format!("{i:08}")
+            + &(0..35)
+                .map(|k| ALPHABET[(i * 31 + k * 7 + k * k) % ALPHABET.len()] as char)
+                .collect::<String>(),
     )
 }
 
@@ -155,27 +152,19 @@ fn presented(value: Option<&SecretString>) -> Option<PresentedInvitation> {
 fn verify(
     gate: &FakeAttemptGate,
     value: Option<&SecretString>,
-    format: &InviteValueFormat,
     lookup: &FakeLookup,
     now: i64,
 ) -> Result<VerifiedInvitation, InvitationVerifyError> {
-    run(verify_invitation(
-        gate,
-        lookup,
-        presented(value),
-        format,
-        now,
-    ))
+    run(verify_invitation(gate, lookup, presented(value), now))
 }
 
 /// 前段が許可する入口の呼び出し。
 fn start(
     value: Option<&SecretString>,
-    format: &InviteValueFormat,
     lookup: &FakeLookup,
     now: i64,
 ) -> Result<VerifiedInvitation, InvitationVerifyError> {
-    verify(&allow(), value, format, lookup, now)
+    verify(&allow(), value, lookup, now)
 }
 
 /// 有効・値なし・不正な形。
@@ -194,7 +183,7 @@ const INVALID: Option<InvitationVerifyError> = Some(InvitationVerifyError::Inval
 fn missing_never_starts_and_never_looks_up() {
     for i in 0..N {
         let l = seeded(i, InviteUseState::Unused, i64::MAX, false);
-        let r = start(None, &format(), &l, NOW);
+        let r = start(None, &l, NOW);
         assert_eq!(r.err(), INVALID);
         assert_eq!(l.calls(), 0);
     }
@@ -205,8 +194,8 @@ fn missing_never_starts_and_never_looks_up() {
 fn malformed_never_starts_and_never_looks_up() {
     let mut bad: Vec<SecretString> = vec![
         SecretString::new(String::new()),
-        SecretString::new("a".repeat(15)),
-        SecretString::new("a".repeat(65)),
+        SecretString::new("a".repeat(42)),
+        SecretString::new("a".repeat(44)),
     ];
     for i in 0..N {
         let mut s = valid_value(i).expose().to_string();
@@ -217,7 +206,7 @@ fn malformed_never_starts_and_never_looks_up() {
     }
     for b in bad {
         let l = seeded(0, InviteUseState::Unused, i64::MAX, false);
-        let r = start(Some(&b), &format(), &l, NOW);
+        let r = start(Some(&b), &l, NOW);
         assert_eq!(r.err(), INVALID);
         assert_eq!(l.calls(), 0);
     }
@@ -229,7 +218,7 @@ fn unknown_never_starts() {
     for i in 0..N {
         let l = seeded(i + 1000, InviteUseState::Unused, i64::MAX, false);
         let v = valid_value(i);
-        let r = start(Some(&v), &format(), &l, NOW);
+        let r = start(Some(&v), &l, NOW);
         assert_eq!(r.err(), INVALID);
         assert_eq!(l.calls(), 1);
     }
@@ -247,7 +236,7 @@ fn consumed_revoked_expired_never_start() {
             (InviteUseState::Unused, NOW - 1),
         ] {
             let l = seeded(i, state, exp, false);
-            let r = start(Some(&v), &format(), &l, NOW);
+            let r = start(Some(&v), &l, NOW);
             assert_eq!(r.err(), INVALID);
         }
     }
@@ -259,7 +248,7 @@ fn lookup_failure_never_starts() {
     for i in 0..N {
         let l = seeded(i, InviteUseState::Unused, i64::MAX, true);
         let v = valid_value(i);
-        let r = start(Some(&v), &format(), &l, NOW);
+        let r = start(Some(&v), &l, NOW);
         assert_eq!(r.err(), Some(InvitationVerifyError::LookupFailed));
     }
 }
@@ -271,7 +260,7 @@ fn valid_invitation_starts_with_same_value() {
     for i in 0..N {
         let l = seeded(i, InviteUseState::Unused, NOW + 1, false);
         let v = valid_value(i);
-        if start(Some(&v), &format(), &l, NOW).is_ok() {
+        if start(Some(&v), &l, NOW).is_ok() {
             ok += 1;
         }
         assert_eq!(l.calls(), 1);
@@ -289,7 +278,7 @@ fn valid_invitation_starts_with_same_value() {
 fn error_debug_is_fixed() {
     let v = valid_value(1);
     let l = seeded(1, InviteUseState::Consumed, i64::MAX, false);
-    let e = start(Some(&v), &format(), &l, NOW).err().unwrap();
+    let e = start(Some(&v), &l, NOW).err().unwrap();
     assert_eq!(format!("{e:?}"), "InvitationVerifyError");
     assert!(!format!("{e:#?}").contains(v.expose()));
 }
@@ -299,7 +288,7 @@ fn error_debug_is_fixed() {
 fn fake_lookup_debug_hides_values() {
     let v = valid_value(3);
     let l = seeded(3, InviteUseState::Consumed, i64::MAX, false);
-    let _ = start(Some(&v), &format(), &l, NOW);
+    let _ = start(Some(&v), &l, NOW);
     assert_eq!(l.received().len(), 1);
     for out in [format!("{l:?}"), format!("{l:#?}")] {
         assert_eq!(out, "FakeLookup");
@@ -319,7 +308,7 @@ fn verification_never_writes() {
         (InviteUseState::Unused, i64::MAX, true),
     ] {
         let l = seeded(2, state, exp, fail);
-        let _ = start(Some(&v), &format(), &l, NOW);
+        let _ = start(Some(&v), &l, NOW);
         assert_eq!((l.calls(), l.writes()), (1, 0));
     }
 }
@@ -329,7 +318,7 @@ fn verification_never_writes() {
 fn verified_result_carries_the_verified_value() {
     let v = valid_value(4);
     let l = seeded(4, InviteUseState::Unused, i64::MAX, false);
-    let verified = start(Some(&v), &format(), &l, NOW).unwrap();
+    let verified = start(Some(&v), &l, NOW).unwrap();
     // SECR-23: 値を panic 出力に載せないよう、比較式だけを assert! に渡す。
     assert!(verified.invitation().secret().expose() == v.expose());
     for out in [format!("{verified:?}"), format!("{verified:#?}")] {
@@ -355,12 +344,12 @@ fn one_admission_verifies_only_one_of_two_values() {
         false,
     );
     let gate = FakeAttemptGate::scripted([Injected::Respond(AttemptDecision::Allow)]);
-    assert!(verify(&gate, Some(&a), &format(), &l, NOW).is_ok());
-    assert_eq!(verify(&gate, Some(&b), &format(), &l, NOW).err(), INVALID);
+    assert!(verify(&gate, Some(&a), &l, NOW).is_ok());
+    assert_eq!(verify(&gate, Some(&b), &l, NOW).err(), INVALID);
     assert_eq!(l.calls(), 1);
     assert!(l.received()[0].expose() == a.expose());
     // 陽性対照: 2 つ目の値は、改めて許可されれば通る。
-    assert!(start(Some(&b), &format(), &l, NOW).is_ok());
+    assert!(start(Some(&b), &l, NOW).is_ok());
 }
 
 // HOST-26: 前段が拒否なら、有効な招待でも成立 0 件・照会 0 件（消費の口は無い）。
@@ -369,7 +358,7 @@ fn denied_attempt_never_starts_and_never_looks_up() {
     for value in inputs() {
         let gate = deny();
         let l = seeded(1, InviteUseState::Unused, i64::MAX, false);
-        let r = verify(&gate, value.as_ref(), &format(), &l, NOW);
+        let r = verify(&gate, value.as_ref(), &l, NOW);
         assert_eq!(r.err(), INVALID);
         assert_eq!(l.calls(), 0);
         assert_eq!(gate.calls(), 1);
@@ -380,7 +369,7 @@ fn denied_attempt_never_starts_and_never_looks_up() {
 #[test]
 fn denial_precedes_value_checks() {
     for value in inputs() {
-        let r = run(check_value_reason(&deny(), value.as_ref(), &format()));
+        let r = run(check_value_reason(&deny(), value.as_ref()));
         assert_eq!(r.err(), Some(InviteRejectReason::NotAdmitted));
     }
 }
@@ -391,15 +380,8 @@ fn no_response_never_reaches_lookup() {
     let gate = FakeAttemptGate::always(Injected::NoResponse);
     let l = seeded(1, InviteUseState::Unused, i64::MAX, false);
     let v = valid_value(1);
-    let format = format();
     {
-        let mut f = pin!(verify_invitation(
-            &gate,
-            &l,
-            presented(Some(&v)),
-            &format,
-            NOW
-        ));
+        let mut f = pin!(verify_invitation(&gate, &l, presented(Some(&v)), NOW));
         let mut cx = Context::from_waker(Waker::noop());
         for _ in 0..3 {
             assert!(f.as_mut().poll(&mut cx).is_pending());
@@ -435,7 +417,7 @@ fn each_attempt_asks_exactly_once() {
     ));
     for (value, l) in &cases {
         let gate = allow();
-        let _ = verify(&gate, value.as_ref(), &format(), l, NOW);
+        let _ = verify(&gate, value.as_ref(), l, NOW);
         assert_eq!(gate.calls(), 1);
         assert_eq!(gate.requests(), vec![(AttemptKind::Invitation, None)]);
     }
@@ -450,7 +432,7 @@ const REPEATED_ATTEMPTS: usize = 100;
 fn always_allowing_gate_is_never_stopped_by_the_core() {
     let gate = allow();
     let l = seeded(0, InviteUseState::Unused, i64::MAX, false);
-    let try_value = |v: &SecretString| verify(&gate, Some(v), &format(), &l, NOW);
+    let try_value = |v: &SecretString| verify(&gate, Some(v), &l, NOW);
     for i in 1..=REPEATED_ATTEMPTS {
         assert_eq!(
             try_value(&valid_value(i)).err(),
@@ -511,13 +493,7 @@ fn gate_is_asked_before_lookup() {
         seen: Mutex::new(None),
     };
     let v = valid_value(1);
-    let _ = run(verify_invitation(
-        &gate,
-        &l,
-        presented(Some(&v)),
-        &format(),
-        NOW,
-    ));
+    let _ = run(verify_invitation(&gate, &l, presented(Some(&v)), NOW));
     assert_eq!(*l.seen.lock().unwrap(), Some(1));
 }
 
@@ -527,9 +503,9 @@ fn permission_is_not_reused() {
     let gate = FakeAttemptGate::scripted([Injected::Respond(AttemptDecision::Allow)]);
     let l = seeded(1, InviteUseState::Unused, i64::MAX, false);
     let v = valid_value(1);
-    let first = verify(&gate, Some(&v), &format(), &l, NOW);
+    let first = verify(&gate, Some(&v), &l, NOW);
     assert!(first.is_ok());
-    let second = verify(&gate, Some(&v), &format(), &l, NOW);
+    let second = verify(&gate, Some(&v), &l, NOW);
     assert_eq!(second.err(), INVALID);
     assert_eq!(l.calls(), 1);
     assert_eq!(gate.calls(), 2);
@@ -541,6 +517,5 @@ fn verify_future_is_send() {
     fn assert_send<T: Send>(_: &T) {}
     let gate = allow();
     let l = seeded(1, InviteUseState::Unused, i64::MAX, false);
-    let format = format();
-    assert_send(&verify_invitation(&gate, &l, None, &format, NOW));
+    assert_send(&verify_invitation(&gate, &l, None, NOW));
 }
