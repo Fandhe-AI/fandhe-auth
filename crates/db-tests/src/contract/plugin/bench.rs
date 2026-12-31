@@ -14,6 +14,7 @@
 //! | 直前の失敗の、ほかの不達の種類・500 以外の状態コード・上限超えの本文 | 失敗の形は 3 つに代表させる |
 //! | 直前の拒否の、識別子の欠落以外 | 拒否の形は 1 つに代表させる |
 //! | 直前の 2 回以上の流れの組 | 直前の 1 回まで |
+//! | 同じ接続で client secret・`client_id`・`redirect_uri` を替えた流れの、直前が成功以外の場面と、2 回以上続けて替える形 | 時間を抑える。再認証の要求の有無は両方流す |
 //! | 未知の `kid` の後の流れは、直後の改竄した署名の 1 回だけ（ほかの署名の状態・2 回目より後の流れは流さない） | 鍵を失った接続は改竄した署名の受理で分かる |
 //! | 鍵の入れ替えの後の未知の `kid` の取り直しで `kid` が見つかる流れは、改竄した署名と別の `nonce` だけ（`iss`・`aud`・`exp` などは流さない） | 照合を省くことは `nonce` の 1 つで代表させる |
 //! | 鍵の保持の期限の後の流れは、直前に正常系が通った接続だけ | 鍵を保持しうる接続はこの形で足りる |
@@ -515,23 +516,24 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
             Ok(outcome) => format!("{outcome:?}"),
             Err(error) => format!("{error} {error:?}"),
         };
+        let others = self.others(flow)?;
         exits(
             flow,
-            &self.others(flow)?,
+            &others,
             &self.destinations(flow)?,
             url.as_ref(),
             &requests,
             &shown,
         )?;
         // 宛先の混線は要求の検査を先に当て、そのうえで許可リストの広さを見る。
-        let mut others = Vec::new();
-        for other in self.others(flow)? {
-            others.push(self.plugin.token_destination(&other));
+        let mut foreign = Vec::new();
+        for other in &others {
+            foreign.push(self.plugin.token_destination(other));
         }
         listed_foreign(
             &self.plugin.destinations(flow),
             &self.plugin.token_destination(flow),
-            &others,
+            &foreign,
         )?;
         self.seen.push((flow.n, flow.round));
         Ok(Ran {

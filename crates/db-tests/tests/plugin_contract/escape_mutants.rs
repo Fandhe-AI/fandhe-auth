@@ -38,11 +38,11 @@ fn row(
     }
 }
 
-fn rows_fail(rows: &[Row]) {
+fn rows_fail(rows: &[Row], when: When) {
     each_at_once(rows, |r| {
-        let mode = Mode::Skip(r.check, When::Always);
+        let mode = Mode::Skip(r.check, when);
         let found = failure_of(r.method, mode, r.shape, r.case).unwrap_or_default();
-        assert!(found.starts_with(r.reason), "{r:?} {found}");
+        assert!(found.starts_with(r.reason), "{when:?} {r:?} {found}");
     });
 }
 
@@ -159,25 +159,28 @@ fn person_rows() -> Vec<Row> {
 
 #[test]
 fn mutants_that_send_encoded_secrets_fail() {
-    rows_fail(&encoded_rows());
+    rows_fail(&encoded_rows(), When::Always);
 }
 
 #[test]
 fn mutants_that_send_the_access_token_elsewhere_fail() {
-    rows_fail(&access_rows());
+    rows_fail(&access_rows(), When::Always);
 }
 
 #[test]
 fn a_missing_or_unlisted_declaration_of_the_access_token_fails() {
-    rows_fail(&declaration_rows());
+    rows_fail(&declaration_rows(), When::Always);
 }
 
 #[test]
 fn mutants_that_keep_a_replaced_value_fail() {
-    rows_fail(&stale_rows());
+    // 再認証を要求する流れでだけ追随しない作りも落とす。
+    for when in [When::Always, When::Again] {
+        rows_fail(&stale_rows(), when);
+    }
 }
 
 #[test]
 fn mutants_that_return_the_person_of_another_flow_fail() {
-    rows_fail(&person_rows());
+    rows_fail(&person_rows(), When::Always);
 }

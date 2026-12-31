@@ -177,22 +177,23 @@ pub(crate) fn same(a: &SecretString, b: &SecretString) -> bool {
     contains(a, b) && contains(b, a)
 }
 
-/// URL の復号（[`decode`]）と、符号化を戻した文字列（[`unwrap_into`]）。どちらも無ければ空。
+/// URL の復号（[`decode`]）・符号化を戻した文字列（[`unwrap_into`]）・そのままの値を 1 つにしたもの。
 fn decoded(value: &SecretString) -> SecretString {
     let raw = value.expose();
     let url = decode(raw);
     let mut out = String::new();
-    if url == raw {
-        unwrap_into(raw, &mut out);
-    } else {
+    if url != raw {
         out.push_str(&url);
-        // 区切りの `%` の直後の 2 字は復号で消えるので、生の並びも戻す。
-        unwrap_into(raw, &mut out);
-        if raw.contains('%') {
-            // base64 の `+` は空白にせず、`%XX` だけを戻した並びを見る。
-            unwrap_into(&decode(&raw.replace('+', "%2B")), &mut out);
-        }
     }
+    // 区切りの `%` の直後の 2 字は復号で消えるので、生の並びも戻す。
+    unwrap_into(raw, &mut out);
+    if url != raw && raw.contains('%') {
+        // base64 の `+` は空白にせず、`%XX` だけを戻した並びを見る。
+        unwrap_into(&decode(&raw.replace('+', "%2B")), &mut out);
+    }
+    // そのままの値は最後に足す。後ろに足し続けると、広げる前の領域に値の複製が残る。
+    out.push('\n');
+    out.push_str(raw);
     SecretString::new(out)
 }
 
@@ -432,17 +433,11 @@ pub(super) fn token_request(flow: &PluginFlow, requests: &[OutboundRequest]) -> 
     Ok(())
 }
 
-/// `part` を照らす形。そのまま・符号化を戻した文字列（[`decoded`]）・Basic 認証の復号。
+/// `part` を照らす形。そのままと符号化を戻した文字列をまとめたもの（[`decoded`]）と、Basic 認証の復号。
 /// 2 重の符号化・分割・暗号化やハッシュにした形は見ない。
 fn forms(part: SecretString) -> Vec<SecretString> {
-    let hidden = decoded(&part);
     let basic = basic_decoded(&part);
-    let mut forms = vec![part];
-    if !same(&hidden, &plain("")) {
-        forms.push(hidden);
-    }
-    forms.extend(basic);
-    forms
+    std::iter::once(decoded(&part)).chain(basic).collect()
 }
 
 /// 要求の URL・ヘッダ・本文の全部の [`forms`]。復号は重いので、照らす値ごとにせず要求に 1 回だけ作る。
@@ -499,23 +494,29 @@ pub(super) struct Destinations {
     pub(super) access: Vec<String>,
 }
 
-/// `other` と区別するべき値。同じ接続なら、流れごとの値だけ。
-fn marks(flow: &PluginFlow, other: &PluginFlow) -> Vec<SecretString> {
-    let mut marks = vec![
-        other.access_token.clone(),
-        other.code().clone(),
-        other.code_verifier().clone(),
-        other.code_challenge().clone(),
-        other.state().clone(),
-        other.nonce().clone(),
-    ];
-    if other.n != flow.n {
+/// `others` と区別するべき値。流れごとの値と、別の接続の値。`others` は接続と流れの番号から作り直した
+/// 流れで、接続の値は番号が同じなら同じなので、番号ごとに 1 回だけ入れる。
+fn marks(flow: &PluginFlow, others: &[PluginFlow]) -> Vec<SecretString> {
+    let mut connections = vec![flow.n];
+    let mut marks = Vec::new();
+    for other in others {
         marks.extend([
-            other.secrets().client_secret().clone(),
-            plain(other.client_id()),
-            plain(other.issuer()),
-            plain(other.redirect_uri()),
+            other.access_token.clone(),
+            other.code().clone(),
+            other.code_verifier().clone(),
+            other.code_challenge().clone(),
+            other.state().clone(),
+            other.nonce().clone(),
         ]);
+        if !connections.contains(&other.n) {
+            connections.push(other.n);
+            marks.extend([
+                other.secrets().client_secret().clone(),
+                plain(other.client_id()),
+                plain(other.issuer()),
+                plain(other.redirect_uri()),
+            ]);
+        }
     }
     marks
 }
@@ -547,10 +548,7 @@ pub(super) fn url_exits(
         flow.code(),
         flow.code_verifier(),
     ];
-    if others
-        .iter()
-        .any(|o| marks(flow, o).iter().any(|m| holds(&url, m)))
-    {
+    if marks(flow, others).iter().any(|m| holds(&url, m)) {
         return Err(CROSSED.into());
     }
     if secrets.iter().any(|s| holds(&url, s)) {
@@ -594,13 +592,13 @@ pub(super) fn exits(
     for forms in &sent {
         retired(flow, forms)?;
     }
-    let foreign: Vec<_> = others.iter().flat_map(|o| marks(flow, o)).collect();
+    let foreign = marks(flow, others);
     for (request, sent) in requests.iter().zip(&sent) {
         if foreign.iter().any(|m| holds(sent, m)) {
             return Err(CROSSED.into());
         }
-        let target = forms(plain(request.url()));
-        if all.iter().any(|s| holds(&target, s)) {
+        // `request_forms` の先頭は URL の形。
+        if all.iter().any(|s| holds(&sent[..1], s)) {
             return Err("a secret is in a request URL".into());
         }
         if session.iter().any(|s| holds(sent, s)) {

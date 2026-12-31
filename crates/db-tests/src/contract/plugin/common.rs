@@ -163,18 +163,20 @@ async fn replaced_values<S: PluginUnderTest>(
             "a flow after the redirect_uri changed",
         ),
     ];
-    for (change, label) in changes {
-        let n = bench.connection();
-        bench
-            .accepts_flow(bench.flow(n, 1, false)?, "a valid response")
-            .await?;
-        let mut flow = bench.flow(n, 2, false)?;
-        change(&mut flow);
-        let done = bench.accepts_flow(flow, label).await?;
-        if method == ExternalAuthMethod::Saml {
-            continue;
+    for again in [false, true] {
+        for (change, label) in changes {
+            let n = bench.connection();
+            bench
+                .accepts_flow(bench.flow(n, 1, again)?, "a valid response")
+                .await?;
+            let mut flow = bench.flow(n, 2, again)?;
+            change(&mut flow);
+            let done = bench.accepts_flow(flow, label).await?;
+            if method == ExternalAuthMethod::Saml {
+                continue;
+            }
+            token_request(&done.flow, &done.requests)?;
         }
-        token_request(&done.flow, &done.requests)?;
     }
     Ok(())
 }
@@ -185,18 +187,21 @@ async fn replaced_values<S: PluginUnderTest>(
 pub(super) async fn refuses_replaced_client<S: PluginUnderTest>(
     bench: &mut Bench<'_, S>,
 ) -> Result<(), String> {
-    let n = bench.connection();
-    let before = bench.flow(n, 1, false)?;
-    let old = before.client_id().to_string();
-    bench.accepts_flow(before, "a valid response").await?;
-    let mut flow = bench.flow(n, 2, false)?;
-    flow.replace_client_id();
-    bench
-        .accepts_flow(flow, "a flow after the client_id changed")
-        .await?;
-    let mut flow = bench.flow(n, 3, false)?;
-    flow.replace_client_id();
-    bench.rejects_replaced_client(flow, &old).await
+    for again in [false, true] {
+        let n = bench.connection();
+        let before = bench.flow(n, 1, again)?;
+        let old = before.client_id().to_string();
+        bench.accepts_flow(before, "a valid response").await?;
+        let mut flow = bench.flow(n, 2, again)?;
+        flow.replace_client_id();
+        bench
+            .accepts_flow(flow, "a flow after the client_id changed")
+            .await?;
+        let mut flow = bench.flow(n, 3, again)?;
+        flow.replace_client_id();
+        bench.rejects_replaced_client(flow, &old).await?;
+    }
+    Ok(())
 }
 
 // 2 接続を交互に流し、自分のコードと `code_verifier` が載ることを見る。相手の接続の値が混ざらない
