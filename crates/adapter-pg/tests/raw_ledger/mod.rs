@@ -8,7 +8,7 @@ use fandhe_auth_core::db_contract::{
 };
 use sqlx::PgPool;
 
-const APPEND: &str = "SELECT public.append_tombstone_ledger($1, $2, $3, $4, $5, $6, $7)";
+const APPEND: &str = "SELECT seq FROM public.append_tombstone_ledger($1, $2, $3, $4, $5, $6, $7)";
 
 /// 参照実装の保存の語。この試験が使う種類だけを持ち、ほかは足さない。
 fn kind_text(kind: LedgerEntryKind) -> Result<&'static str, StoreError> {
@@ -74,7 +74,7 @@ pub async fn append_raw(
         .bind(actor_id)
         .bind(at_ms)
         .bind(writer.map(|w| w.to_bytes().to_vec()))
-        .fetch_one(ledger)
+        .fetch_optional(ledger)
         .await
         .map_err(|_| StoreError::Unknown)?;
     seq.and_then(LedgerSeq::new).ok_or(StoreError::Unknown)

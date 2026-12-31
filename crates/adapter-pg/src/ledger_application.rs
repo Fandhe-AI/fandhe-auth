@@ -24,7 +24,7 @@ use std::fmt;
 use fandhe_auth_core::db_contract::{
     LedgerApplicationStore, LedgerApplyError, LedgerEntryKind, LedgerGaps, LedgerId,
     LedgerIdRegistration, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq,
-    LedgerSeqMatch, LedgerTarget, LedgerTip, StoreError,
+    LedgerSeqMatch, LedgerTarget, LedgerTip, Rejection, StoreError,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use sqlx::{PgConnection, PgPool};
@@ -344,6 +344,28 @@ pub(crate) async fn begin_ledger_backed(conn: &mut PgConnection) -> Result<(), S
         .map_err(|e| classify_sqlx(&e))
 }
 
+/// 記録の台帳の ID を、登録した ID と照らす。通常の操作の経路で、`begin_ledger_backed` の後、何も書く前に呼ぶ。
+/// 全部の記録を見る。記録が 0 件なら読まない。
+pub(crate) async fn check_record_ledgers<'a>(
+    conn: &mut PgConnection,
+    records: impl IntoIterator<Item = &'a LedgerRecord>,
+) -> Result<(), StoreError> {
+    let mut registered = None;
+    for record in records {
+        if registered.is_none() {
+            registered = Some(read_ledger_id(&mut *conn).await?);
+        }
+        match registered.flatten() {
+            None => return Err(StoreError::Rejected(Rejection::UnregisteredLedger)),
+            Some(id) if id != record.ledger() => {
+                return Err(StoreError::Rejected(Rejection::DifferentLedger));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
+
 /// 番号を適用済みとして記録する。`false` は同じ書き手で適用済み（再適用か通常の操作が先）。
 ///
 /// 記録済みの書き手の ID が違うか、欠番の番号なら `Unknown`（台帳と DB の食い違いを成功にしない）。書き手が同じ別の記録は
@@ -493,15 +515,18 @@ impl LedgerApplicationStore for PgLedgerApplicationStore {
     }
 
     /// 印は状態の表に触れず、番号だけを記録する。誤りは全体を巻き戻し、中で再試行しない。
-    async fn apply_ledger_mark(&self, mark: &LedgerRecord) -> Result<(), StoreError> {
+    async fn apply_ledger_mark(&self, mark: &LedgerRecord) -> Result<(), LedgerApplyError> {
+        let store = LedgerApplyError::Store;
         if mark.kind() != LedgerEntryKind::Mark || !mark.kind().accepts_actor(mark.actor()) {
-            return Err(StoreError::Unknown);
+            return Err(store(StoreError::Unknown));
         }
-        let mut tx = self.pool.begin().await.map_err(|e| classify_sqlx(&e))?;
-        begin_ledger_backed(&mut tx).await?;
-        mark_applied(&mut tx, mark).await?;
-        advance_applied(&mut tx).await?;
-        tx.commit().await.map_err(|e| classify_sqlx(&e))
+        let begun = self.pool.begin().await;
+        let mut tx = begun.map_err(|e| store(classify_sqlx(&e)))?;
+        begin_ledger_backed(&mut tx).await.map_err(store)?;
+        check_ledger(&mut tx, mark.ledger()).await?;
+        mark_applied(&mut tx, mark).await.map_err(store)?;
+        advance_applied(&mut tx).await.map_err(store)?;
+        tx.commit().await.map_err(|e| store(classify_sqlx(&e)))
     }
 
     /// 欠番は区分の行だけを書く。1 つでも別の区分なら全体を巻き戻す。

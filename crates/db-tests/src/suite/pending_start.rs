@@ -20,7 +20,7 @@
 //!   1 時間以上前に消す形でない早すぎる削除は見つからないことがある。
 //! - 行が残る間は暗号文を返す義務のうち、宣言した保存先が返さない形。
 //! - 確定の確認の後に値を返すこと、成否が分からないときに `Err` を返すこと、接続の失敗を `NotFound` に
-//!   置き換えないこと（`D-2026-12-30-11` の (3)(b)。この入口は失敗を起こさない）。
+//!   置き換えないこと（`D-2026-12-30-11` の (3)(b)。この入口は失敗を起こさない。下の任意の入口が一部を見る）。
 //! - 永続化・復元・巻き戻し、ほかの列やログへの書き込み、流した実装が本番と同じであること。
 //! - 使用済み・期限切れにした行に、暗号文が残っていること（口の戻り値では分からない。消費の更新で消すことをコードで確かめる）。
 //! - 3 つ以上の同時の呼び出しと、保存・消費・片付けの重なり。
@@ -36,6 +36,34 @@
 //! - 保存先の時計の確かめは、試験の環境で時計のずれが見込む分の半分より小さいことを前提にする。
 //! - 見込む分がごく小さい保存先で、期限の過ぎた値の `put` を受け付けない作り（保持の時間が 0 になる）。
 //!
+//! # 成否が分からない消費の入口（任意）
+//!
+//! [`pending_start_store_faults`] の 5 件は、保存の失敗を起こせる組込み先だけが流す
+//! （`D-2026-12-30-3` の (3)(e)）。流さなくても 13 件の合否は変わらない。報告の型は別で、13 件の報告は
+//! この 5 件を流したかを示さない。流すかどうかによらず、次の 4 つは組込み先がコードで確かめる
+//! （`D-2026-12-30-11` の (3)(b)）。
+//! - 使用済みの記録が確定したと確かめてから、値を返す。
+//! - 確定したか分からないときは失敗（`Err`）を返し、値を返さない。
+//! - 自動でやり直す場合も、2 回目に値を返さない。
+//! - 接続の失敗を、「まだ使われていない」や「見つからない」に置き換えない。
+//!
+//! 5 件に合格しても、次は確かめていない。
+//! - 失敗が本番の口の中の扱いを通ったか（環境が口の外で結果を差し替える形）と、実際の切断・タイムアウト・
+//!   送り直しの全ての形。起こすのは各 1 回で、同時の呼び出しと重ねない。
+//! - 環境が実際には送らずに [`LateCommit::Sent`](crate::contract::pending_start_store::LateCommit) を返す形
+//!   （報告の `late write observed` が `false` になる。後から書かない保存先も同じ）。
+//! - 失敗の後に返る値が、保存した値と同じか（この 5 件は値を比べない）。
+//! - `put`・`purge_expired` の失敗、期限切れ・使用済みの行への失敗、失敗が続くときの振る舞い。
+//! - `BeforeCommit` と `Disconnected` を取り違えた環境（どちらも `Err` で行が変わらず、結果では区別できない）。
+//! - 失敗を仕掛けた口が、その後に使えるようになるか（`Err` を返し続けても合格）。一度 `Err` を返した後の呼び出しで、
+//!   覚えた値や `NotFound` を返す形と、同じ口で 2 回続けて失敗したときだけ出る欠陥。
+//! - 環境が、次の 1 回だけでなくその口を失敗させ続ける形（口の側の欠陥が環境の `Err` に隠れる）。
+//!
+//! 5 件で、正しい保存先でも落ちる条件:
+//! - 返事を失った後に、自分の更新だったことを読み直して確かめ、値を返す口（2 回目に値を返さない決まりに合わせて断る）。
+//! - 環境が送信 1 回だけを失敗させ、口が呼び出しの中のやり直しで正しく成功する形
+//!   （[`PendingStartFaultEnvironment`] の守る条件を参照）。
+//!
 //! 同期の lock を保ったまま譲り、別の呼び出しが poll の中でその lock を待つ口は、試験が止まる（始めた
 //! ケースの名前を標準エラーに出す）。呼び出しは、合格する実装で 1 回の実行につき 1,100 回あまり。
 
@@ -44,8 +72,8 @@ use std::io::Write;
 use std::time::Duration;
 
 use crate::contract::pending_start_store::{
-    ExpiredRowDeletion, PASSED_TIME_ONLY, PendingCx, PendingDrive, PendingStartStoreEnvironment,
-    Task, run, store_cases,
+    ExpiredRowDeletion, PASSED_TIME_ONLY, PendingCx, PendingDrive, PendingStartFaultEnvironment,
+    PendingStartStoreEnvironment, Task, fault_cases, run, store_cases,
 };
 use crate::contract::session_token_store::{UnconfirmedReason, Verdict};
 
@@ -183,6 +211,10 @@ impl fmt::Display for PendingStartStoreReport {
                 "  accepted NotFound for an expired row by the declaration: expired peek"
             )?;
         }
+        writeln!(
+            f,
+            "  not part of this report: the optional unconfirmed consume suite (failures of the store)"
+        )?;
         for &(name, verdict) in &self.outcomes {
             match verdict {
                 Verdict::Failed(reason) => writeln!(f, "  failed: {name}: {reason}")?,
@@ -266,4 +298,144 @@ pub fn pending_start_store<E: PendingStartStoreEnvironment>(
         expired_rows,
     )
     .assert_clean();
+}
+
+/// 成否が分からない消費の 5 件の報告。この module の入口だけが作る（欄は非公開）。
+///
+/// 13 件の報告 [`PendingStartStoreReport`] とは別の型で、片方の合格は他方を示さない。
+///
+/// ```compile_fail
+/// use fandhe_auth_db_tests::suite::PendingStartFaultReport;
+/// let r = PendingStartFaultReport { implementation: "a", outcomes: Vec::new(), late_write_observed: false };
+/// ```
+///
+/// 型の参照だけなら通る（上の失敗が欄の非公開によることの対照）。
+///
+/// ```
+/// use fandhe_auth_db_tests::suite::PendingStartFaultReport;
+/// let r: Option<PendingStartFaultReport> = None;
+/// ```
+#[must_use = "read the counts or call assert_clean"]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingStartFaultReport {
+    implementation: &'static str,
+    outcomes: Vec<(&'static str, Verdict)>,
+    late_write_observed: bool,
+}
+
+impl PendingStartFaultReport {
+    /// 呼び出し側が渡した実装の表示名。
+    pub fn implementation(&self) -> &'static str {
+        self.implementation
+    }
+
+    /// ケース名と結果の組。
+    pub fn outcomes(&self) -> &[(&'static str, Verdict)] {
+        &self.outcomes
+    }
+
+    /// 止めた書き込みを単独で通して、記録が使用済みに変わったか（合否には使わない）。
+    pub fn late_write_observed(&self) -> bool {
+        self.late_write_observed
+    }
+
+    /// 流したケースの件数。
+    pub fn executed(&self) -> usize {
+        self.outcomes.len()
+    }
+
+    /// 合格でなかった件数。
+    pub fn failed(&self) -> usize {
+        self.outcomes
+            .iter()
+            .filter(|(_, v)| *v != Verdict::Passed)
+            .count()
+    }
+
+    /// 合格でない件か実行 0 件があれば試験を失敗させる。宣言できる「確かめられない」は無い。
+    ///
+    /// # Panics
+    ///
+    /// 上の条件のどれか。
+    pub fn assert_clean(&self) {
+        assert!(self.executed() > 0 && self.failed() == 0, "{self}");
+    }
+}
+
+impl fmt::Display for PendingStartFaultReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(
+            f,
+            "pending start store unconfirmed consume contract for {}: executed={}, failed={}",
+            self.implementation,
+            self.executed(),
+            self.failed(),
+        )?;
+        writeln!(
+            f,
+            "  late write observed: {} (information only, not a verdict; false also when nothing was sent or the case stopped early)",
+            self.late_write_observed
+        )?;
+        for &(name, verdict) in &self.outcomes {
+            match verdict {
+                Verdict::Failed(reason) => writeln!(f, "  failed: {name}: {reason}")?,
+                Verdict::Unconfirmed(reason) => writeln!(f, "  unconfirmed: {name}: {reason:?}")?,
+                Verdict::Passed => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 5 件の報告を、表示せずに作る。
+pub(crate) fn pending_fault_report<E: PendingStartFaultEnvironment>(
+    implementation: &'static str,
+    environment: &E,
+    advance: &dyn Fn(Task<'_>, Duration),
+    response_limit: Duration,
+    announce: bool,
+) -> PendingStartFaultReport {
+    let drive = PendingDrive {
+        advance,
+        limit: response_limit,
+    };
+    let mut cx = PendingCx::new(environment, drive, ExpiredRowDeletion::PurgeOnly);
+    cx.announce = announce;
+    let outcomes = run(&fault_cases(), &cx);
+    PendingStartFaultReport {
+        implementation,
+        outcomes,
+        late_write_observed: cx.late_write_observed.get(),
+    }
+}
+
+/// 5 件を流して報告を返す。引数は [`pending_start_store_faults`] と同じ。
+pub fn pending_start_store_faults_report<E: PendingStartFaultEnvironment>(
+    implementation: &'static str,
+    environment: &E,
+    advance: impl Fn(Task<'_>, Duration),
+    response_limit: Duration,
+) -> PendingStartFaultReport {
+    let report = pending_fault_report(implementation, environment, &advance, response_limit, true);
+    let _ = write!(std::io::stderr().lock(), "{report}");
+    report
+}
+
+/// 成否が分からない消費の 5 件を流し、問題があれば試験を失敗させる（任意の入口。`D-2026-12-30-3` の (3)(e)）。
+///
+/// 保存の失敗を起こせる組込み先だけが使う。流さない組込み先の欠けは見つからないので、この module の
+/// 冒頭の 4 項目をコードで確かめる。引数は [`pending_start_store`] の前の 4 つと同じ。合格は確定の根拠に
+/// しない（ACPT-7）。
+///
+/// # Panics
+///
+/// [`PendingStartFaultReport::assert_clean`] の条件。
+pub fn pending_start_store_faults<E: PendingStartFaultEnvironment>(
+    implementation: &'static str,
+    environment: &E,
+    advance: impl Fn(Task<'_>, Duration),
+    response_limit: Duration,
+) {
+    pending_start_store_faults_report(implementation, environment, advance, response_limit)
+        .assert_clean();
 }

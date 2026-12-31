@@ -215,6 +215,18 @@ fn orst12_ledger_and_ledger_backed_updates_have_one_site() {
     assert_eq!(violations(&files), Vec::<String>::new());
 }
 
+/// 追記した記録は、追記の戻り（台帳の ID と番号）からだけ組み立てる。登録した ID などを付けて作らない（#8234）。
+#[test]
+fn orst12_the_site_builds_records_from_receipts_only() {
+    let files = sources();
+    let (_, src) = files.iter().find(|(p, _)| p == SITE).expect("site exists");
+    let site = strip(src);
+    assert_eq!(site.matches("LedgerRecord::from_entry(").count(), 1);
+    assert_eq!(site.matches("LedgerRecord::new").count(), 0);
+    // 戻りを作り直して別の ID を付ける形も置かない。
+    assert_eq!(site.matches("LedgerReceipt::new").count(), 0);
+}
+
 /// 自己試験: 合成した違反を検出し、定義・コメント・文字列・試験の module は数えない。
 #[test]
 fn orst12_scan_detects_synthetic_violations() {

@@ -4,6 +4,7 @@
 //! - 欠番を許す（`D-2026-10-30-3`）ので、番号の絶対値を期待に置かない。
 //! - `Retryable` は上限つきでやり直す（暫定）。`Unknown` は成功にしない（AUDB-28）。
 //! - 不合格の理由は件数・番号・固定の文言だけで、ID を出さない（SECR-23）。
+//! - 見ないもの: 追記の失敗の後だけ、または追記と重なる間だけ、誤った最後の番号を返す台帳。コードで確かめる。
 //!
 //! 合格は AUDB-68 の確定にならない（ACPT-7）。ID・名前は仮称で人の確認待ち。
 
@@ -14,8 +15,8 @@ use super::join_all;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     CredentialId, LedgerActor, LedgerChange, LedgerEntryError, LedgerHead, LedgerOperatorId,
-    LedgerRecord, LedgerSeq, LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError,
-    TombstoneLedger,
+    LedgerReceipt, LedgerRecord, LedgerSeq, LedgerWriterId, NewLedgerEntry, PrincipalId,
+    SigningKeyId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use std::collections::BTreeSet;
@@ -102,9 +103,17 @@ pub(super) async fn append<S: TombstoneLedger>(
     store: &S,
     entry: &NewLedgerEntry,
 ) -> Result<LedgerSeq, String> {
+    Ok(append_receipt(store, entry).await?.seq())
+}
+
+/// [`append`] の、台帳の ID を含む戻りを返す形。
+async fn append_receipt<S: TombstoneLedger>(
+    store: &S,
+    entry: &NewLedgerEntry,
+) -> Result<LedgerReceipt, String> {
     for _ in 0..RETRIES {
         match store.append_ledger_entry(entry).await {
-            Ok(seq) => return Ok(seq),
+            Ok(receipt) => return Ok(receipt),
             Err(StoreError::Retryable) => {}
             Err(_) => return Err("append failed".to_owned()),
         }
@@ -205,7 +214,7 @@ fn expect_exactly(
 }
 
 /// AUDB-68: 追記した全件が内容のまま番号順に読め、先に読んだ記録は後の追記で変わらない。
-/// 台帳の ID は追記の前後で変わらない。
+/// 台帳の ID は追記の前後で変わらず、追記の戻りと読んだ記録の ID も同じ。
 fn append_read_back<S: TombstoneLedger>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let before = head(store).await?;
@@ -230,7 +239,11 @@ fn append_read_back<S: TombstoneLedger>(store: &S) -> CaseFuture<'_> {
                 early = read_all_after(store, base, SMALL_PAGE).await?;
                 expect_exactly(&early, &appended, "half")?;
             }
-            let seq = append(store, &new).await?;
+            let receipt = append_receipt(store, &new).await?;
+            if receipt.ledger() != before.ledger() {
+                return Err("append returned another ledger id".to_owned());
+            }
+            let seq = receipt.seq();
             if Some(seq) <= previous {
                 return Err(format!("seq {} does not increase", seq.get()));
             }
@@ -241,6 +254,9 @@ fn append_read_back<S: TombstoneLedger>(store: &S) -> CaseFuture<'_> {
         expect_exactly(&small, &appended, "small page")?;
         let large = read_rest(store, base).await?;
         expect_exactly(&large, &appended, "large page")?;
+        if large.iter().any(|r| r.ledger() != before.ledger()) {
+            return Err("a record carries another ledger id".to_owned());
+        }
         if !large.starts_with(&early) {
             return Err("an earlier record changed after later appends".to_owned());
         }

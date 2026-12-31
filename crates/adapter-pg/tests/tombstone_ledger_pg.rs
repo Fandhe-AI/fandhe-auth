@@ -18,7 +18,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 /// 2 つの書き手がそれぞれ追記する件数。試験の条件で、要件の値ではない。
 const PER_WRITER: usize = 100;
 
-const APPEND_SQL: &str = "SELECT public.append_tombstone_ledger(\
+const APPEND_SQL: &str = "SELECT seq FROM public.append_tombstone_ledger(\
     'principal_deletion', 'principal', '\\x01'::bytea, 'principal', '\\x01'::bytea, 0, NULL)";
 const LOCK_WAITERS: &str = "SELECT count(*) FROM pg_stat_activity \
     WHERE wait_event_type = 'Lock' AND query LIKE '%append_tombstone_ledger%' \
@@ -68,6 +68,13 @@ fn limit(n: u32) -> NonZeroU32 {
     NonZeroU32::new(n).expect("limit")
 }
 
+async fn counter(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(COUNTER)
+        .fetch_one(pool)
+        .await
+        .expect("counter")
+}
+
 async fn count(pool: &PgPool) -> i64 {
     sqlx::query_scalar(COUNT)
         .fetch_one(pool)
@@ -94,7 +101,8 @@ async fn denial(pool: &PgPool, sql: &'static str) -> (String, Option<String>) {
 async fn append_many(store: PgTombstoneLedger, n: u8) -> Vec<(i64, u8)> {
     let mut out = Vec::new();
     for _ in 0..PER_WRITER {
-        let seq = store.append_ledger_entry(&entry(n)).await.expect("append");
+        let receipt = store.append_ledger_entry(&entry(n)).await.expect("append");
+        let seq = receipt.seq();
         out.push((seq.get(), n));
     }
     out
@@ -111,7 +119,8 @@ async fn appends_are_numbered_once_and_read_back_in_order() {
     assert_eq!(empty, Ok(LedgerPage::new(id, Vec::new())));
 
     for n in 1..=3u8 {
-        let seq = store.append_ledger_entry(&entry(n)).await.expect("append");
+        let receipt = store.append_ledger_entry(&entry(n)).await.expect("append");
+        let seq = receipt.seq();
         assert_eq!(seq.get(), i64::from(n));
     }
     assert_eq!(
@@ -208,7 +217,7 @@ async fn appends_are_numbered_once_and_read_back_in_order() {
     assert!(!waiting.is_finished());
     tx.rollback().await.expect("rollback");
     let seq = waiting.await.expect("join").expect("append after rollback");
-    assert_eq!(seq.get(), held);
+    assert_eq!(seq.seq().get(), held);
     assert_eq!(count(&admin).await, before + 1);
     admin.close().await;
     running.stop().expect("stops");
@@ -302,6 +311,11 @@ async fn broken_counter_and_foreign_rows_fail_closed() {
         let read = store.read_ledger_records_after(after, limit(10)).await;
         assert_eq!(read, Err(StoreError::Unknown));
     }
+    // ID の行が無い追記は、番号も記録も足さない。
+    let (rows, last) = (count(&admin).await, counter(&admin).await);
+    let appended = store.append_ledger_entry(&entry(9)).await;
+    assert_eq!(appended, Err(StoreError::Unknown));
+    assert_eq!((count(&admin).await, counter(&admin).await), (rows, last));
     install_tombstone_ledger_schema(&admin)
         .await
         .expect("schema again");
@@ -337,7 +351,7 @@ async fn appender_can_only_call_the_function_and_read() {
         store
             .append_ledger_entry(&entry(1))
             .await
-            .map(LedgerSeq::get),
+            .map(|r| r.seq().get()),
         Ok(1)
     );
     assert_eq!(
@@ -400,7 +414,8 @@ async fn audb70_marks_consume_numbers_and_read_back_without_a_target() {
     )
     .expect("entry");
     for n in 1..=2 {
-        let seq = store.append_ledger_entry(&mark).await.expect("append");
+        let receipt = store.append_ledger_entry(&mark).await.expect("append");
+        let seq = receipt.seq();
         assert_eq!(seq.get(), n);
     }
     let read = store

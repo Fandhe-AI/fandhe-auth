@@ -21,7 +21,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
-use ledger_rows::{ROWS_LEDGER, Rows, batch_of, batch_of_with};
+use ledger_rows::{ROWS_LEDGER, Rows, batch_of, batch_of_with, retag};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
@@ -179,6 +179,7 @@ fn ten_changes() -> Vec<LedgerChange> {
 
 fn record(seq: i64, change: LedgerChange) -> LedgerRecord {
     LedgerRecord::new(
+        ROWS_LEDGER,
         LedgerSeq::new(seq).expect("seq"),
         change,
         Some(LedgerActor::Principal(principal())),
@@ -813,7 +814,8 @@ async fn gaps_connections_and_a_missing_counter_row() {
     .await;
     assert_eq!(seq_of(&report), 3);
     // 先に済んだ続きの番号まで進み、並びの外の欠番は越えない。
-    let skipped_head = LedgerRecord::new(LedgerSeq::new(4).expect("seq"), contact(), None, 0, None);
+    let four = LedgerSeq::new(4).expect("seq");
+    let skipped_head = LedgerRecord::new(ROWS_LEDGER, four, contact(), None, 0, None);
     let later = vec![
         skipped_head,
         record(5, contact()),
@@ -942,6 +944,7 @@ async fn each_kind_writes_its_own_column_and_the_writer() {
     // 書き手の ID が無い記録。
     let p5 = PrincipalId::new(vec![5]).expect("principal");
     records.push(LedgerRecord::new(
+        ROWS_LEDGER,
         LedgerSeq::new(11).expect("seq"),
         LedgerChange::contact_change(p5),
         Some(LedgerActor::Principal(principal())),
@@ -1117,6 +1120,7 @@ async fn ids_the_ledger_accepts_are_all_reapplied() {
 
 fn mark(seq: i64) -> LedgerRecord {
     LedgerRecord::new(
+        ROWS_LEDGER,
         LedgerSeq::new(seq).expect("seq"),
         LedgerChange::automatic_mark(),
         Some(LedgerActor::AutomaticMark),
@@ -1148,9 +1152,9 @@ async fn audb70_marks_advance_the_number_up_to_the_ledger() {
     )
     .expect("entry");
     for n in 1..=3 {
-        let seq = ledger.append_ledger_entry(&entry).await.expect("append");
+        let receipt = ledger.append_ledger_entry(&entry).await.expect("append");
         store
-            .apply_ledger_mark(&mark(seq.get()))
+            .apply_ledger_mark(&retag(receipt.ledger(), &mark(receipt.seq().get())))
             .await
             .expect("mark");
         assert_eq!(applied(&store).await, n);
@@ -1160,7 +1164,9 @@ async fn audb70_marks_advance_the_number_up_to_the_ledger() {
         Ok(LedgerSeq::new(3))
     );
     // 同じ記録の 2 回目は何も変えない。
-    store.apply_ledger_mark(&mark(3)).await.expect("again");
+    let id = ledger.ledger_head().await.expect("head").ledger();
+    let again = retag(id, &mark(3));
+    store.apply_ledger_mark(&again).await.expect("again");
     assert_eq!(applied(&store).await, 3);
     assert_eq!(number(&env.admin, APPLIED_COUNT).await, 3);
     assert_eq!(number(&env.admin, STATE_ROWS).await, 0);
@@ -1188,10 +1194,12 @@ async fn audb70_a_mark_never_crosses_an_unapplied_record() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn audb70_only_an_automatic_mark_is_accepted() {
     let env = env().await;
-    prepare(&env.admin).await;
+    prepare_rows(&env.admin).await;
     let store = PgLedgerApplicationStore::new(env.admin.clone());
-    let with_actor =
-        |change, actor| LedgerRecord::new(LedgerSeq::new(1).expect("seq"), change, actor, 1, None);
+    let with_actor = |change, actor| {
+        let one = LedgerSeq::new(1).expect("seq");
+        LedgerRecord::new(ROWS_LEDGER, one, change, actor, 1, None)
+    };
     let person = Some(LedgerActor::Principal(principal()));
     for refused in [
         record(1, LedgerChange::principal_deletion(principal())),
@@ -1204,7 +1212,7 @@ async fn audb70_only_an_automatic_mark_is_accepted() {
     ] {
         assert_eq!(
             store.apply_ledger_mark(&refused).await,
-            Err(StoreError::Unknown)
+            Err(LedgerApplyError::Store(StoreError::Unknown))
         );
     }
     assert_eq!(applied(&store).await, 0);
@@ -1243,7 +1251,8 @@ async fn audb70_reapply_never_counts_an_invalid_mark() {
     let store = PgLedgerApplicationStore::new(env.admin.clone());
     let seq = |n| LedgerSeq::new(n).expect("seq");
     for actor in [None, Some(LedgerActor::Principal(principal()))] {
-        let invalid = LedgerRecord::new(seq(1), LedgerChange::automatic_mark(), actor, 1, None);
+        let change = LedgerChange::automatic_mark();
+        let invalid = LedgerRecord::new(ROWS_LEDGER, seq(1), change, actor, 1, None);
         let report = reapply(&store, &batch(0, vec![invalid, mark(2)])).await;
         assert_eq!(report.halted_at_skipped(), Some(seq(1)));
         assert_eq!(report.skipped_without_actor(), [seq(1)]);
@@ -1500,7 +1509,8 @@ async fn gaps_of(ledger: &Rows, after: i64) -> LedgerGaps {
 fn removal(seq: i64, writer: Option<LedgerWriterId>) -> LedgerRecord {
     let change = LedgerChange::credential_removal(CredentialId::new(vec![9]).expect("credential"));
     let actor = Some(LedgerActor::Principal(principal()));
-    LedgerRecord::new(LedgerSeq::new(seq).expect("seq"), change, actor, 1, writer)
+    let seq = LedgerSeq::new(seq).expect("seq");
+    LedgerRecord::new(ROWS_LEDGER, seq, change, actor, 1, writer)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1527,7 +1537,7 @@ async fn audb70_settled_gaps_advance_the_number_and_refuse_late_records() {
     }
     assert_eq!(
         store.apply_ledger_mark(&mark(2)).await,
-        Err(StoreError::Unknown)
+        Err(LedgerApplyError::Store(StoreError::Unknown))
     );
     assert_eq!(changed_rows(&env.admin, &before).await, 0);
     assert_eq!(number(&env.admin, APPLIED_COUNT).await, 4);
@@ -1603,4 +1613,33 @@ async fn audb70_parallel_settlements_of_the_same_gaps_both_succeed() {
         assert_eq!(applied(&store).await, after + 5);
         assert_eq!(number(&env.admin, APPLIED_COUNT).await, after + 5);
     }
+}
+
+/// 別の台帳の印と、ID を登録していない DB への印は、番号を書かずに拒む（AUDB-68）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb68_a_mark_of_another_ledger_is_refused_without_writing() {
+    let env = env().await;
+    prepare(&env.admin).await;
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    assert_eq!(
+        store.apply_ledger_mark(&mark(1)).await,
+        Err(LedgerApplyError::UnregisteredLedger)
+    );
+    assert_eq!(number(&env.admin, APPLIED_COUNT).await, 0);
+    register(&store, ROWS_LEDGER).await;
+    let other = retag(LedgerId::new([8; 16]), &mark(1));
+    assert_eq!(
+        store.apply_ledger_mark(&other).await,
+        Err(LedgerApplyError::DifferentLedger)
+    );
+    assert_eq!(number(&env.admin, APPLIED_COUNT).await, 0);
+    assert_eq!(applied(&store).await, 0);
+    store.apply_ledger_mark(&mark(1)).await.expect("control");
+    // 適用済みの番号でも照らす。
+    assert_eq!(
+        store.apply_ledger_mark(&other).await,
+        Err(LedgerApplyError::DifferentLedger)
+    );
+    assert_eq!(applied(&store).await, 1);
 }

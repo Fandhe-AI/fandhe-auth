@@ -211,6 +211,8 @@ fn lookup_failures() -> Vec<StoreError> {
         LastLoginMethod,
         Collision,
         ActorNotAccepted,
+        DifferentLedger,
+        UnregisteredLedger,
     );
     every_store_error!(
         StoreError::Retryable => [StoreError::Retryable],

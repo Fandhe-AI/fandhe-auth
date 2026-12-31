@@ -52,6 +52,7 @@
 //!   `ledger_effects`・`ledger_invitations` は `ledger_candidate` の後、`ledger_raw_records` の前に流す
 //!   （後者は番号が止まった状態で終わる）。
 //! - `ledger_backed`: passkey の削除と復旧の完了だけを流す。並行は欠番の記録と同時に出す組だけを見る。
+//!   台帳の ID の未登録を見る 2 ケースは、`factory` が ID を登録していない新しい保存先を返すことが前提。
 //!   ほかの並行・成否不明（確定したかもしれない `Unknown`）・再適用で済んだ番号でのやり直し・
 //!   再適用によるセッションの失効と、番号を 2 つ以上飛ばして採る台帳で番号を進めない実装は見ない。
 //!   記録を添えた削除・復旧の完了のセッション・系列・`jti` の失効は見るが、通知の件数、`keep_session` でない失効済みの
@@ -320,9 +321,12 @@ pub use pending_seal::{PendingSealReport, pending_seal_port, pending_seal_port_r
 
 mod pending_start;
 pub use crate::contract::pending_start_store::ExpiredRowDeletion;
+pub use pending_start::{
+    PendingStartFaultReport, PendingStartStoreReport, pending_start_store,
+    pending_start_store_faults, pending_start_store_faults_report, pending_start_store_report,
+};
 #[cfg(test)]
-pub(crate) use pending_start::pending_report;
-pub use pending_start::{PendingStartStoreReport, pending_start_store, pending_start_store_report};
+pub(crate) use pending_start::{pending_fault_report, pending_report};
 
 mod plugin;
 pub use plugin::{PluginReport, plugin, plugin_report};
