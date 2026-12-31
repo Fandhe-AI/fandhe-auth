@@ -121,7 +121,8 @@ struct Token {
 #[derive(Default)]
 struct State {
     sessions: Vec<Session>,
-    agents: Vec<(AgentRegistrationId, PrincipalId, bool)>,
+    /// (登録, 本人, 失効済み, 登録に保存したクライアント)。
+    agents: Vec<(AgentRegistrationId, PrincipalId, bool, Vec<u8>)>,
     credentials: Vec<(PrincipalId, CredentialId)>,
     lineages: Vec<Lineage>,
     tokens: Vec<Token>,
@@ -197,7 +198,7 @@ impl State {
             s.revoked = true;
             owners.push(Owner::Session(s.id.clone()));
         }
-        for (id, _, revoked) in self.agents.iter_mut().filter(|(id, p, _)| agent(id, p)) {
+        for (id, _, revoked, _) in self.agents.iter_mut().filter(|(id, p, ..)| agent(id, p)) {
             *revoked = true;
             owners.push(Owner::Agent(id.clone()));
         }
@@ -440,11 +441,12 @@ impl AgentLineageSeed for Fake {
         &self,
         registration: &AgentRegistrationId,
         principal: &PrincipalId,
-        _client_id: &[u8],
+        client_id: &[u8],
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let client = client_id.to_vec();
         self.done(|s| {
             s.agents
-                .push((registration.clone(), principal.clone(), false));
+                .push((registration.clone(), principal.clone(), false, client));
             Ok(())
         })
     }
@@ -456,6 +458,11 @@ impl AgentLineageSeed for Fake {
         client: &AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.done(|s| {
+            // 登録が持ち主の系列の発行先は、登録に保存したクライアント（`TokenStore` の説明）。
+            let stored = s.agents.iter().find(|(id, ..)| id == registration);
+            if stored.is_none_or(|(.., c)| c.as_slice() != client.as_bytes()) {
+                return Err(refused());
+            }
             s.add_lineage(Owner::Agent(registration.clone()), client, first);
             Ok(())
         })

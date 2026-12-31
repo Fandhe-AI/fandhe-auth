@@ -6,6 +6,8 @@
 //! 約束せず、準備に [`SessionSeed`] が要り、PostgreSQL の参照実装が未実装（#5592）のため。
 //! 系列 1 本の失効は `ledger_backed::lineages::lineage_cases`、認可コードの再提示は
 //! [`exchange_lineage`](super::exchange_lineage) の表が見る。失効と回転の同時実行は見ない。
+//! 今の値の拒否は持ち主のセッション・登録の失効だけでも満たすので、系列と `jti` の失効そのものはこの表で見ない。
+//! 対象外の系列の消費済みの値と、期限の切れた消費済みの値の扱いも見ない。
 //! 失敗の理由は段の名前・試行・件数だけで、値・ID を出さない（SECR-23）。表の名前と id は仮称で人の確認待ち。
 //! 合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
@@ -82,7 +84,8 @@ where
 
 /// 接続 ID での失効の後の再利用の判定のケース表（AUDB-18・AUDB-78）。0 件を合格と読まない（AUDB-6）。
 ///
-/// 見るのは、今の値の回転の拒否と、消費済みの値の再利用の判定だけ。この表だけで系譜の失効を満たしたとは読まない。
+/// 見るのは、今の値の回転の拒否、別の接続の系列が `Rotated` になること、消費済みの値の再利用の判定だけ。
+/// この表だけで系譜の失効を満たしたとは読まない。
 /// [`SessionSeed`] の置く行は、通常のスコープにするか、スコープの未保存（後から割り当てられる）にし、
 /// 表の時刻で期限が切れないようにする。
 pub fn revoked_reuse_connection_cases<S>() -> Vec<Case<S>>
@@ -223,7 +226,8 @@ async fn agent<S: TokenStore + AgentLineageSeed>(
 ) -> Result<AgentRegistrationId, String> {
     let registration = AgentRegistrationId::new(n.bytes()?).ok_or("registration")?;
     store
-        .seed_agent(&registration, who, b"revoked-reuse-client")
+        // 登録が持ち主の系列の発行先は、登録に保存したクライアント（`TokenStore` の説明）。系列と同じ値で置く。
+        .seed_agent(&registration, who, super::CLIENT)
         .await
         .map_err(|_| n.ctx("setup seed registration failed"))?;
     for _ in 0..count {
