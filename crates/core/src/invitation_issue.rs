@@ -183,7 +183,8 @@ impl InvitationIssueError {
                 | HumanApprovalRefusal::MethodMissing,
             )
             | AdminOperationRefusal::Host(_)
-            | AdminOperationRefusal::MarkMismatch => None,
+            | AdminOperationRefusal::MarkMismatch
+            | AdminOperationRefusal::SelfTarget => None,
         };
         Self::Refused {
             reauth,
