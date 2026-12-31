@@ -8,7 +8,7 @@
 //! `ledger_candidate` の入口には入らない。流さなければ、どの台帳も同じ ID の形は見つからない。
 //! 合格しても、ID を起動時に控える形、ID と記録を別々の読みで取る形、設定から返す形に `factory` が別の設定を
 //! 渡した場合、ホスト名や DB 名などの接続先から ID を計算する形、同じプロセスの中だけで ID を覚えておく形は
-//! 見つからない（コードで確かめる）。DB は ID をまだ照らさないので、別の台帳を防ぐものは増えない。
+//! 見つからない（コードで確かめる）。DB の側の照合は [`crate::contract::ledger_identity`] の表が見る。
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{LedgerId, TombstoneLedger};

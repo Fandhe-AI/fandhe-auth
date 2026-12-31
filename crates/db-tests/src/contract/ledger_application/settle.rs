@@ -13,8 +13,8 @@ use crate::contract::tombstone_ledger::{principal_actor, tag};
 use crate::contract::{join_all, yield_once};
 use crate::runner::CaseFuture;
 use fandhe_auth_core::db_contract::{
-    LedgerApplicationStore, LedgerChange, LedgerGaps, LedgerHead, LedgerPage, LedgerReapplyReport,
-    LedgerRecord, LedgerSeq, NewLedgerEntry, StoreError, TombstoneLedger,
+    LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGaps, LedgerHead, LedgerPage,
+    LedgerReapplyReport, LedgerRecord, LedgerSeq, NewLedgerEntry, StoreError, TombstoneLedger,
 };
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -65,10 +65,11 @@ pub(crate) async fn settle<L: TombstoneLedger, S: LedgerApplicationStore>(
         let gaps = LedgerGaps::from_ledger(ledger, after, limit)
             .await
             .map_err(|_| "gaps: the ledger read was not confirmed".to_owned())?;
-        let mut result = Err(StoreError::Retryable);
+        rows::prepare_ledger_id(ledger, store).await?;
+        let mut result = Err(LedgerApplyError::Store(StoreError::Retryable));
         for _ in 0..RETRIES {
             result = store.settle_ledger_gaps(&gaps).await;
-            if result != Err(StoreError::Retryable) {
+            if result != Err(LedgerApplyError::Store(StoreError::Retryable)) {
                 break;
             }
         }
@@ -83,19 +84,22 @@ pub(crate) async fn settle<L: TombstoneLedger, S: LedgerApplicationStore>(
 }
 
 /// 適用すべき記録を再適用に渡すと、`Retryable` でない誤りになる。
-async fn expect_refused<S: LedgerApplicationStore>(
+async fn expect_refused<S: TombstoneLedger + LedgerApplicationStore>(
     store: &S,
     after: Option<LedgerSeq>,
     records: Vec<LedgerRecord>,
     ctx: &str,
 ) -> Result<(), String> {
-    let batch = rows::batch_of(after, &records)
+    let id = rows::prepare_ledger_id(store, store).await?;
+    let batch = rows::batch_of(id, after, &records)
         .await
         .ok_or_else(|| format!("{ctx}: the record is not after the read position"))?;
     for _ in 0..RETRIES {
         match store.reapply_ledger_records(&batch).await {
-            Err(StoreError::Retryable) => {}
-            Err(_) => return Ok(()),
+            Err(LedgerApplyError::Store(StoreError::Retryable)) => {}
+            Err(LedgerApplyError::Store(_)) => return Ok(()),
+            // 台帳の ID の拒否は、記録の食い違いの拒否に数えない。
+            Err(_) => return Err(format!("{ctx}: refused for the ledger id")),
             Ok(_) => return Err(format!("{ctx}: accepted")),
         }
     }
@@ -103,10 +107,13 @@ async fn expect_refused<S: LedgerApplicationStore>(
 }
 
 /// 記録済みの番号と食い違う操作は `Retryable` でない誤りになる。
-fn expect_conflict(result: Result<(), StoreError>, ctx: &str) -> Result<(), String> {
+fn expect_conflict(result: Result<(), LedgerApplyError>, ctx: &str) -> Result<(), String> {
     match result {
-        Err(StoreError::Retryable) => Err(format!("{ctx}: retries exhausted")),
-        Err(_) => Ok(()),
+        Err(LedgerApplyError::Store(StoreError::Retryable)) => {
+            Err(format!("{ctx}: retries exhausted"))
+        }
+        Err(LedgerApplyError::Store(_)) => Ok(()),
+        Err(_) => Err(format!("{ctx}: refused for the ledger id")),
         Ok(()) => Err(format!("{ctx}: accepted")),
     }
 }
@@ -114,15 +121,24 @@ fn expect_conflict(result: Result<(), StoreError>, ctx: &str) -> Result<(), Stri
 pub(crate) async fn settle_once<S: LedgerApplicationStore>(
     store: &S,
     gaps: &LedgerGaps,
-) -> Result<(), StoreError> {
-    let mut result = Err(StoreError::Retryable);
+) -> Result<(), LedgerApplyError> {
+    let mut result = Err(LedgerApplyError::Store(StoreError::Retryable));
     for _ in 0..RETRIES {
         result = store.settle_ledger_gaps(gaps).await;
-        if result != Err(StoreError::Retryable) {
+        if result != Err(LedgerApplyError::Store(StoreError::Retryable)) {
             break;
         }
     }
     result
+}
+
+/// 同時に出す 2 つの操作の誤りの型を合わせる。台帳の ID は先に登録するので、ID の拒否は成否不明として扱う
+/// （どちらの枝も、その後の状態と番号を確かめる）。
+pub(crate) fn as_store<R>(result: Result<R, LedgerApplyError>) -> Result<R, StoreError> {
+    result.map_err(|e| match e {
+        LedgerApplyError::Store(e) => e,
+        _ => StoreError::Unknown,
+    })
 }
 
 /// `seq` の 1 つ手前の番号。
@@ -398,15 +414,20 @@ pub(super) fn races_reapply<S: TombstoneLedger + LedgerApplicationStore>(
             let [disable, target, mark] = appended(store, after, changes).await?;
             let gaps = gaps_hiding(store, after, &[target.seq()]).await?;
             let records = [disable.clone(), target.clone(), mark.clone()];
-            let batch = rows::batch_of(after, &records)
+            let ledger = rows::prepare_ledger_id(store, store).await?;
+            let batch = rows::batch_of(ledger, after, &records)
                 .await
                 .ok_or("race: the records are not after the read position")?;
             let attempt = |settling| -> Attempt<'_, Option<LedgerReapplyReport>> {
                 let (gaps, batch) = (&gaps, &batch);
                 if settling {
-                    Box::pin(async move { store.settle_ledger_gaps(gaps).await.map(|()| None) })
+                    Box::pin(async move {
+                        as_store(store.settle_ledger_gaps(gaps).await).map(|()| None)
+                    })
                 } else {
-                    Box::pin(async move { store.reapply_ledger_records(batch).await.map(Some) })
+                    Box::pin(async move {
+                        as_store(store.reapply_ledger_records(batch).await).map(Some)
+                    })
                 }
             };
             let (settled, reapplied) = race(attempt, settle_first).await?;
@@ -478,7 +499,7 @@ pub(super) fn races_mark<S: TombstoneLedger + LedgerApplicationStore>(store: &S)
             let attempt = |settling| -> Attempt<'_, ()> {
                 let (gaps, target) = (&gaps, &target);
                 if settling {
-                    Box::pin(store.settle_ledger_gaps(gaps))
+                    Box::pin(async move { as_store(store.settle_ledger_gaps(gaps).await) })
                 } else {
                     Box::pin(store.apply_ledger_mark(target))
                 }
@@ -529,11 +550,12 @@ async fn lag_confirmed<S: TombstoneLedger + LedgerApplicationStore>(
 }
 
 /// `hidden` を読み取りから隠して、`after` より後の欠番を確定する。
-pub(crate) async fn gaps_hiding<S: TombstoneLedger>(
+pub(crate) async fn gaps_hiding<S: TombstoneLedger + LedgerApplicationStore>(
     store: &S,
     after: Option<LedgerSeq>,
     hidden: &[LedgerSeq],
 ) -> Result<LedgerGaps, String> {
+    rows::prepare_ledger_id(store, store).await?;
     let view = Hidden {
         inner: store,
         hidden: hidden.to_vec(),

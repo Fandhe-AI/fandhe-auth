@@ -6,8 +6,9 @@
 use crate::auth_config::AuthConfig;
 use crate::db_contract::{
     AgentRegistrationRevocation, AuthenticatedSession, ChangeRecord, CredentialName,
-    LeasedOutboxNotice, LedgerEntryKind, LedgerHead, LedgerOperatorId, LedgerPage, LedgerSeq,
-    LedgerSeqMatch, OutboxEntryId, OutboxSenderId, PresentedSession, PrincipalHandle, PrincipalId,
+    LeasedOutboxNotice, LedgerApplyError, LedgerEntryKind, LedgerHead, LedgerId,
+    LedgerIdRegistration, LedgerOperatorId, LedgerPage, LedgerSeq, LedgerSeqMatch, LedgerTip,
+    OutboxEntryId, OutboxSenderId, PresentedSession, PrincipalHandle, PrincipalId,
     PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation, RecoveryCodeId,
     RecoveryStart, SessionAuthentication, SessionId, SessionOriginRevocation,
     SessionReauthentication, SessionRecord, SessionRevocation, SessionScopeAssignment,
@@ -1048,6 +1049,17 @@ struct Marks {
 }
 
 impl LedgerApplicationStore for Marks {
+    fn register_ledger_id(
+        &self,
+        _: LedgerId,
+    ) -> impl Future<Output = Result<LedgerIdRegistration, StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+    fn registered_ledger_id(
+        &self,
+    ) -> impl Future<Output = Result<Option<LedgerId>, StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
     fn applied_ledger_seq(
         &self,
     ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
@@ -1057,8 +1069,8 @@ impl LedgerApplicationStore for Marks {
     fn reapply_ledger_records(
         &self,
         _: &LedgerReapplyBatch,
-    ) -> impl Future<Output = Result<LedgerReapplyReport, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+    ) -> impl Future<Output = Result<LedgerReapplyReport, LedgerApplyError>> + Send {
+        ready(Err(LedgerApplyError::Store(StoreError::Unknown)))
     }
 
     fn apply_ledger_mark(
@@ -1072,8 +1084,8 @@ impl LedgerApplicationStore for Marks {
     fn settle_ledger_gaps(
         &self,
         _: &LedgerGaps,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+    ) -> impl Future<Output = Result<(), LedgerApplyError>> + Send {
+        ready(Err(LedgerApplyError::Store(StoreError::Unknown)))
     }
 
     fn confirmed_ledger_seq(
@@ -1084,7 +1096,7 @@ impl LedgerApplicationStore for Marks {
 
     fn advance_confirmed_ledger_seq(
         &self,
-        _: LedgerSeq,
+        _: LedgerTip,
     ) -> impl Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }

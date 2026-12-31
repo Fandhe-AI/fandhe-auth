@@ -32,7 +32,7 @@ impl LedgerSeq {
 /// [`LedgerApplicationStore::advance_confirmed_ledger_seq`] の今回の呼び出しの結果（名前は仮称）。
 ///
 /// 確かめた番号の大小や等しさは、過去の一致と区別できない。今回一致したかはこの型だけで判定する。
-#[must_use = "Unmatched means the ledger number was not confirmed this time"]
+#[must_use = "only Matched means the ledger number was confirmed this time"]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LedgerSeqMatch {
     /// 適用済みの番号が渡した番号と等しく、確かめた番号も渡した番号になった。
@@ -42,6 +42,59 @@ pub enum LedgerSeqMatch {
         /// 過去に一致した番号。渡した番号と等しくても、今回の一致ではない。
         confirmed: Option<LedgerSeq>,
     },
+    /// 渡した台帳の ID が、DB に登録した ID と違う。何も書いていない。
+    /// 呼び出し元は、つなぎ先を人が直して起動し直すまで発行を止めたままにする（`D-2026-12-30-4` の (3)(b)）。
+    DifferentLedger,
+    /// DB に台帳の ID が登録されていない。何も書いていない。登録して一致するまで発行を始めない。
+    UnregisteredLedger,
+}
+
+/// [`LedgerApplicationStore::register_ledger_id`] の結果（名前は仮称で Claude の案）。
+#[must_use = "DifferentLedger means the ledger was not registered"]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LedgerIdRegistration {
+    /// 渡した ID が登録されている（今回入れたか、前から同じ値）。
+    Registered,
+    /// 別の ID が登録されている。書き換えていない。
+    DifferentLedger,
+}
+
+/// 台帳の ID を照らして適用する操作の誤り（名前は仮称で Claude の案）。
+///
+/// どれでも、状態・適用済みの番号・確かめた番号・欠番の区分は変わらない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LedgerApplyError {
+    /// 並び・欠番の台帳の ID が、DB に登録した ID と違う。呼び出し元は、つなぎ先を人が直して起動し直すまで
+    /// 発行を止めたままにし、運用向けに知らせる（`D-2026-12-30-4` の (3)(b)）。
+    DifferentLedger,
+    /// DB に台帳の ID が登録されていない。登録して一致するまで発行を始めない。
+    UnregisteredLedger,
+    /// 保存先の失敗。[`StoreError`] の扱いに従う。
+    Store(StoreError),
+}
+
+/// 番号の比較に渡す、台帳の ID と最後の番号（名前は仮称で Claude の案）。[`LedgerHead::tip`] で作る。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedgerTip {
+    ledger: LedgerId,
+    last: LedgerSeq,
+}
+
+impl LedgerTip {
+    /// crate 内の比較が、登録した ID と照らし終えた番号から作る。
+    pub(crate) fn new(ledger: LedgerId, last: LedgerSeq) -> Self {
+        Self { ledger, last }
+    }
+
+    /// 台帳の ID。
+    pub fn ledger(&self) -> LedgerId {
+        self.ledger
+    }
+
+    /// 最後に追記した番号。
+    pub fn last(&self) -> LedgerSeq {
+        self.last
+    }
 }
 
 /// 台帳の記録の種類（列挙子の名前は仮称）。
@@ -327,8 +380,8 @@ impl LedgerRecord {
 /// [`TombstoneLedger`] の読み取りからだけ作れる。呼び出し元は記録を抜いた並びを直接は作れず、正しく読んだ
 /// 欠番（`D-2026-10-30-3`）はそのまま入る。限界:
 /// - `TombstoneLedger` を自作するか本物を包んで記録を落とす形は、型では防げない。
-/// - 読んだ台帳の ID（[`Self::ledger`]）は持つが、適用の DB はまだ照らさない。呼び出し元は、適用先の DB と
-///   組の台帳から読み、別の台帳を渡さない。TODO(#8234)
+/// - 読んだ台帳の ID（[`Self::ledger`]）を持ち、適用の DB が登録した ID と照らす。ID が同じ古い写しは分からない。
+///   呼び出し元は、適用先の DB と組の台帳から読む。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::*;
@@ -387,7 +440,8 @@ impl LedgerReapplyBatch {
     /// - 限界: 最後の番号を実際より小さく返す台帳（遅れた読み取り先など）で、後ろの記録がページに入らなければ
     ///   （`after` が同じ番号の場合を含む）、その番号で終わり `Ok` を返す。同じ番号を使う比較も
     ///   [`LedgerSeqMatch::Matched`] になりうる。
-    /// - 限界: 並びは台帳の ID を持つが、DB はまだ照らさない（#8234）。
+    /// - 並びは台帳の ID を持ち、[`LedgerApplicationStore::reapply_ledger_records`] が登録した ID と照らす。
+    ///   同じ台帳の古い写しは ID が同じなので、ID では分からない。
     pub async fn rest_from_ledger(
         ledger: &impl TombstoneLedger,
         after: Option<LedgerSeq>,
@@ -576,6 +630,14 @@ impl LedgerHead {
     pub fn last(&self) -> Option<LedgerSeq> {
         self.last
     }
+
+    /// 番号の比較に渡す組。台帳が空なら `None`。
+    pub fn tip(&self) -> Option<LedgerTip> {
+        self.last.map(|last| LedgerTip {
+            ledger: self.ledger,
+            last,
+        })
+    }
 }
 
 /// 記録の 1 回の読み（台帳の ID と記録。名前は仮称で Claude の案）。
@@ -617,7 +679,8 @@ impl LedgerPage {
 /// - ID は台帳を作るときに 1 回だけ作り、台帳に保存して変えない。ID の無い台帳の読みは `Err`。
 /// - [`Self::ledger_head`] と [`Self::read_ledger_records_after`] は、ID と番号・記録を同じ保存先の
 ///   1 回の読みで返す。起動時などに控えた値を返さない。
-/// - ID を返しても、DB はまだ照らさないので、別の台帳をつなぐ形を防ぐものは増えない。
+/// - DB の側（[`LedgerApplicationStore`]）は、再適用・欠番の記録・番号の比較でこの ID を登録した ID と照らす。
+///   印の適用と記録を添えた通常の操作は、まだ照らさない。TODO(#8234)
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::*;
@@ -692,14 +755,20 @@ pub trait TombstoneLedger: Send + Sync {
 /// use std::future::{ready, Future};
 /// struct Unit;
 /// impl LedgerApplicationStore for Unit {
-///     fn settle_ledger_gaps(&self, _: &LedgerGaps) -> impl Future<Output = Result<(), StoreError>> + Send {
+///     fn register_ledger_id(&self, _: LedgerId) -> impl Future<Output = Result<LedgerIdRegistration, StoreError>> + Send {
 ///         ready(Err(StoreError::Unknown))
+///     }
+///     fn registered_ledger_id(&self) -> impl Future<Output = Result<Option<LedgerId>, StoreError>> + Send {
+///         ready(Err(StoreError::Unknown))
+///     }
+///     fn settle_ledger_gaps(&self, _: &LedgerGaps) -> impl Future<Output = Result<(), LedgerApplyError>> + Send {
+///         ready(Err(LedgerApplyError::UnregisteredLedger))
 ///     }
 ///     fn applied_ledger_seq(&self) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
 ///         ready(Err(StoreError::Unknown))
 ///     }
-///     fn reapply_ledger_records(&self, _: &LedgerReapplyBatch) -> impl Future<Output = Result<LedgerReapplyReport, StoreError>> + Send {
-///         ready(Err(StoreError::Unknown))
+///     fn reapply_ledger_records(&self, _: &LedgerReapplyBatch) -> impl Future<Output = Result<LedgerReapplyReport, LedgerApplyError>> + Send {
+///         ready(Err(LedgerApplyError::UnregisteredLedger))
 ///     }
 ///     fn apply_ledger_mark(&self, _: &LedgerRecord) -> impl Future<Output = Result<(), StoreError>> + Send {
 ///         ready(Err(StoreError::Unknown))
@@ -707,7 +776,7 @@ pub trait TombstoneLedger: Send + Sync {
 ///     fn confirmed_ledger_seq(&self) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
 ///         ready(Err(StoreError::Unknown))
 ///     }
-///     fn advance_confirmed_ledger_seq(&self, _: LedgerSeq) -> impl Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
+///     fn advance_confirmed_ledger_seq(&self, _: LedgerTip) -> impl Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
 ///         ready(Err(StoreError::Unknown))
 ///     }
 /// }
@@ -734,7 +803,46 @@ pub trait TombstoneLedger: Send + Sync {
 /// 通常の操作は、記録を添えた操作（[`super::CredentialRevocation::with_ledger_entry`]・
 /// [`super::RecoveryCompletion::with_ledger_records`]）で、状態の更新と同じトランザクションで番号を進める。
 /// 残り: 本人の状態の遷移には操作がまだ無い。TODO(#1870)
+///
+/// 台帳の ID の照合（`D-2026-12-30-4`・`D-2026-12-30-6`。名前と形は Claude の案）:
+///
+/// - ID の登録は [`Self::register_ledger_id`] を運用担当（人）が運用の手順で 1 回呼ぶ。本体は呼ばない。
+///   AI・自動処理が登録する経路を作らない。登録した ID を書き換える操作は置かない。
+/// - [`Self::reapply_ledger_records`]・[`Self::settle_ledger_gaps`]・[`Self::advance_confirmed_ledger_seq`] は、
+///   番号を進めるのと同じトランザクションの中で、何も書く前に、渡された値の台帳の ID を登録した ID と
+///   照らす（登録した ID は書き換えないので、読んだ値は変わらない）。違う場合と未登録の場合は、
+///   空の並び・欠番でも拒み、何も変えない。
+/// - ID の照合は、番号の比較や復元の検知と再開の条件の代わりにならない。同じ台帳の古い写し・複製は
+///   ID が同じになる。
+/// - 限界: [`Self::apply_ledger_mark`] と記録を添えた通常の操作は、まだ ID を照らさない。TODO(#8234)
+///
+/// 組込み先がコードで確かめること（契約テストでは見つけられない）:
+///
+/// - 台帳の ID を、起動時に控えて返さない。
+/// - 台帳の ID と記録（または番号）を、別々の 2 回の読みで取らない。
+/// - 台帳の ID を、接続の設定や環境変数から返さない（`factory` が 2 つの台帳に別の設定を渡すと合格する）。
+/// - 台帳の ID を、接続先（ホスト名や DB 名）から計算しない。
+/// - 台帳の ID を、同じプロセスの中だけで覚えない。
 pub trait LedgerApplicationStore: Send + Sync {
+    /// 台帳の ID を DB に登録する（運用の手順で人が呼ぶ。本体は呼ばない）。
+    ///
+    /// - 未登録なら入れて [`LedgerIdRegistration::Registered`]。同じ値でも `Registered`。
+    /// - 別の値があれば書き換えず [`LedgerIdRegistration::DifferentLedger`]。
+    /// - 未登録のときだけ書く 1 つの原子的な操作にする（同じ値は書き換えずに成功。`AUDB-2`）。違う値の並行した登録で、
+    ///   `Registered` になるのは 1 つだけ。
+    /// - 登録先の行が無い・壊れている場合は `Err`（未登録と読まない）。
+    /// - 呼び出し元の義務: 登録する値は、この DB と組の台帳から [`TombstoneLedger::ledger_head`] で読む。
+    ///   誤った台帳を登録しない確かめ方は、運用の手順で決める。
+    fn register_ledger_id(
+        &self,
+        id: LedgerId,
+    ) -> impl Future<Output = Result<LedgerIdRegistration, StoreError>> + Send;
+
+    /// 登録した台帳の ID。未登録は `Ok(None)`。読めない・行の欠けは `None` に倒さず `Err`。
+    fn registered_ledger_id(
+        &self,
+    ) -> impl Future<Output = Result<Option<LedgerId>, StoreError>> + Send;
+
     /// そこまでの全部が適用済みの最後の番号（単なる最大ではない）。減らない。失敗を `None` に倒さない。
     /// 確定した欠番（[`Self::settle_ledger_gaps`]）も済みに数える。
     ///
@@ -787,6 +895,8 @@ pub trait LedgerApplicationStore: Send + Sync {
     /// - 同じく当てはめ（`AUDB-47`・`LIFE-32`・`SESS-33`）: 本操作は、停止・削除・passkey の削除（復旧での全削除を含む）の
     ///   適用で、既存のセッション・refresh・エージェントの登録を失効させることを定めていない（未決。TODO(#7896)）。
     ///   それらが使えるまま残るうちは、`Ok` を理由に発行を再開しない。
+    /// - [`LedgerReapplyBatch::ledger`] が登録した ID と違えば [`LedgerApplyError::DifferentLedger`]、未登録なら
+    ///   [`LedgerApplyError::UnregisteredLedger`]。適用と同じトランザクションで、何も書く前に照らす。
     /// - 前提: `batch` は [`LedgerReapplyBatch`] の作り方が、台帳の読み取りを抜かさず持つことを保つ。
     ///   実装は途中と先頭の抜けを検出できない。呼び出し元の義務は、この DB と組の台帳から作ることと、
     ///   適用済みの番号かそれより前を `after` にすること。
@@ -797,7 +907,7 @@ pub trait LedgerApplicationStore: Send + Sync {
     fn reapply_ledger_records(
         &self,
         batch: &LedgerReapplyBatch,
-    ) -> impl Future<Output = Result<LedgerReapplyReport, StoreError>> + Send;
+    ) -> impl Future<Output = Result<LedgerReapplyReport, LedgerApplyError>> + Send;
 
     /// 台帳に追記した印 1 件を、DB に適用済みとして記録する（`AUDB-70`。名前は仮称）。
     ///
@@ -829,13 +939,15 @@ pub trait LedgerApplicationStore: Send + Sync {
     /// - 同じ番号の欠番の記録と、適用すべき記録の再適用・印・通常の操作が並行したら、成功するのは一方だけ。適用が成功したら、
     ///   その効果も書かれている。区分を読んでから後で書くまでの間に、他方が割り込めないようにする。
     /// - 確かめた番号（[`Self::confirmed_ledger_seq`]）は進めない。
+    /// - [`LedgerGaps::ledger`] が登録した ID と違う・未登録の場合は、空の欠番でも [`LedgerApplyError`] で拒み、
+    ///   欠番の区分を 1 件も残さない。
     /// - 担当と時刻は受け取らず残さない。2 回目を含め、誰が呼んだかは DB に残らない。
     /// - 呼び出し元の義務: 復元か書き込みの失敗かの判定の結果か、運用担当の記録を固定する前に呼ばない（`ORST-13`）。
     /// - 呼び出し元の義務（Claude の案）: 呼ぶ前に [`LedgerGaps::numbers`] を運用担当の人に見せる。
     fn settle_ledger_gaps(
         &self,
         gaps: &LedgerGaps,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+    ) -> impl Future<Output = Result<(), LedgerApplyError>> + Send;
 
     /// 台帳の番号と一致したと最後に確かめた番号（`AUDB-70`・`ORST-21`。名前は仮称）。
     ///
@@ -847,9 +959,13 @@ pub trait LedgerApplicationStore: Send + Sync {
         &self,
     ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send;
 
-    /// 適用済みの番号が `last` と等しいときだけ、確かめた番号を `last` へ進める（`AUDB-70`。名前は仮称）。
+    /// 適用済みの番号が `tip` の番号と等しいときだけ、確かめた番号をその番号へ進める（`AUDB-70`。名前は仮称）。
+    /// 下の `last` は `tip` の番号を指す。
     ///
-    /// - 前提: `last` は呼び出し元が [`TombstoneLedger::ledger_head`] で読んだ値。呼ぶたびに台帳の主の
+    /// - `tip` の台帳の ID が登録した ID と違えば [`LedgerSeqMatch::DifferentLedger`]、未登録なら
+    ///   [`LedgerSeqMatch::UnregisteredLedger`]。番号の行をロックした同じトランザクションで先に照らし、
+    ///   適用済みの番号を追い付かせることもしない。
+    /// - 前提: `tip` は呼び出し元が [`TombstoneLedger::ledger_head`] で読んだ値。呼ぶたびに台帳の主の
     ///   保存先から読み直し、`Err` の後も前の値を使わない。DB から読んだ適用済みの番号を渡さない
     ///   （常に一致し、比較にならない）。
     /// - 台帳が空（`None`）で DB に番号があれば、差として扱う（この操作を飛ばして一致とみなさない）。
@@ -866,7 +982,7 @@ pub trait LedgerApplicationStore: Send + Sync {
     ///   `ledger_compare`。固定を DB の外へ残すのは未実装（TASK-564・TASK-565）。
     fn advance_confirmed_ledger_seq(
         &self,
-        last: LedgerSeq,
+        tip: LedgerTip,
     ) -> impl Future<Output = Result<LedgerSeqMatch, StoreError>> + Send;
 }
 

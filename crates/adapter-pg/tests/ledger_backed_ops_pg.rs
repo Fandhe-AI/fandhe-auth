@@ -17,14 +17,14 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{
     AgentRegistrationId, AgentRegistrationRevocation, AuthCodeClientId, ChangeKind, CredentialId,
     CredentialRevocation, CredentialStore, LeasedOutboxNotice, LedgerActor, LedgerApplicationStore,
-    LedgerChange, LedgerGaps, LedgerHead, LedgerId, LedgerPage, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerWriterId, NewCredential,
-    NewLedgerEntry, NewRecoveryCode, NewRefresh, OutboxEntryId, OutboxSenderId,
-    PresentedRecoveryCode, PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
-    RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, RefreshJti,
-    RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, Rejection, RevocationStore,
-    SessionId, SessionRevocation, SessionScopeAssignment, SessionStore, StoreError, TokenStore,
-    TombstoneLedger,
+    LedgerApplyError, LedgerChange, LedgerGaps, LedgerHead, LedgerId, LedgerIdRegistration,
+    LedgerPage, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
+    LedgerTip, LedgerWriterId, NewCredential, NewLedgerEntry, NewRecoveryCode, NewRefresh,
+    OutboxEntryId, OutboxSenderId, PresentedRecoveryCode, PrincipalId, PrincipalRevocation,
+    PrincipalSessionsRevocation, Recorded, RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore,
+    RecoveryStart, RefreshJti, RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome,
+    Rejection, RevocationStore, SessionId, SessionRevocation, SessionScopeAssignment, SessionStore,
+    StoreError, TokenStore, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::ledger_backed::lineages::{
     AgentRevocationMarkSeed, SessionRevocationMarkSeed,
@@ -42,7 +42,7 @@ use fandhe_auth_db_tests::contract::token::{RefreshReuseEffects, RefreshReuseRea
 use fandhe_auth_db_tests::suite;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
-use ledger_rows::batch_of;
+use ledger_rows::{ROWS_LEDGER, batch_of};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::future::Future;
@@ -215,7 +215,17 @@ async fn applied(pool: &PgPool) -> Option<i64> {
         .map(LedgerSeq::get)
 }
 
+/// [`ROWS_LEDGER`] を登録する（運用担当の役）。
+async fn register(pool: &PgPool, id: LedgerId) {
+    let got = PgLedgerApplicationStore::new(pool.clone())
+        .register_ledger_id(id)
+        .await
+        .expect("register");
+    assert_eq!(got, LedgerIdRegistration::Registered);
+}
+
 async fn reapply(pool: &PgPool, records: Vec<LedgerRecord>) {
+    register(pool, ROWS_LEDGER).await;
     let batch = batch_of(None, records);
     let report = PgLedgerApplicationStore::new(pool.clone())
         .reapply_ledger_records(&batch)
@@ -263,7 +273,11 @@ async fn removal_and_recovery_keep_the_confirmed_number() {
     let one = LedgerSeq::new(1).expect("seq");
     reapply(&pool, vec![removal_record(1, 1, 99)]).await;
     assert_eq!(
-        application.advance_confirmed_ledger_seq(one).await,
+        application
+            .advance_confirmed_ledger_seq(
+                LedgerHead::new(ROWS_LEDGER, Some(one)).tip().expect("tip")
+            )
+            .await,
         Ok(LedgerSeqMatch::Matched)
     );
 
@@ -507,7 +521,10 @@ async fn a_reused_number_from_another_writer_is_refused() {
     let result = PgLedgerApplicationStore::new(pool.clone())
         .reapply_ledger_records(&batch)
         .await;
-    assert_eq!(result.err(), Some(StoreError::Unknown));
+    assert_eq!(
+        result.err(),
+        Some(LedgerApplyError::Store(StoreError::Unknown))
+    );
     assert_eq!(snapshot(&pool).await, before);
 
     // 同じ書き手なら続けて通る。
@@ -561,9 +578,6 @@ async fn limit_7965_a_removal_from_a_just_revoked_session_still_succeeds() {
     drop(running);
 }
 
-/// [`OneRecord`] の台帳の ID。適用の DB は ID をまだ照らさない（#8234）。
-const ONE_RECORD_LEDGER: LedgerId = LedgerId::new([8; 16]);
-
 /// 記録 1 件だけを返す台帳（欠番の証拠を手で作る）。追記はしない。
 struct OneRecord(LedgerRecord);
 
@@ -572,7 +586,7 @@ impl TombstoneLedger for OneRecord {
         Err(StoreError::Unknown)
     }
     async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
-        Ok(LedgerHead::new(ONE_RECORD_LEDGER, Some(self.0.seq())))
+        Ok(LedgerHead::new(ROWS_LEDGER, Some(self.0.seq())))
     }
     async fn read_ledger_records_after(
         &self,
@@ -581,7 +595,7 @@ impl TombstoneLedger for OneRecord {
     ) -> Result<LedgerPage, StoreError> {
         let after_it = Some(self.0.seq()) > after;
         let records = after_it.then(|| self.0.clone()).into_iter().collect();
-        Ok(LedgerPage::new(ONE_RECORD_LEDGER, records))
+        Ok(LedgerPage::new(ROWS_LEDGER, records))
     }
 }
 
@@ -590,6 +604,7 @@ impl TombstoneLedger for OneRecord {
 async fn audb70_a_settlement_and_a_removal_of_one_number_never_both_succeed() {
     let (running, pool) = setup().await;
     let application = PgLedgerApplicationStore::new(pool.clone());
+    register(&pool, ROWS_LEDGER).await;
     let revocation = PgRevocationStore::new(pool.clone());
     for n in 1..=10u8 {
         seed(&pool, n).await;
@@ -658,6 +673,17 @@ impl TombstoneLedger for Backed {
 }
 
 impl LedgerApplicationStore for Backed {
+    fn register_ledger_id(
+        &self,
+        id: LedgerId,
+    ) -> impl Future<Output = Result<LedgerIdRegistration, StoreError>> + Send {
+        self.application.register_ledger_id(id)
+    }
+    fn registered_ledger_id(
+        &self,
+    ) -> impl Future<Output = Result<Option<LedgerId>, StoreError>> + Send {
+        self.application.registered_ledger_id()
+    }
     fn applied_ledger_seq(
         &self,
     ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
@@ -666,7 +692,7 @@ impl LedgerApplicationStore for Backed {
     fn reapply_ledger_records(
         &self,
         batch: &LedgerReapplyBatch,
-    ) -> impl Future<Output = Result<LedgerReapplyReport, StoreError>> + Send {
+    ) -> impl Future<Output = Result<LedgerReapplyReport, LedgerApplyError>> + Send {
         self.application.reapply_ledger_records(batch)
     }
     fn apply_ledger_mark(
@@ -678,7 +704,7 @@ impl LedgerApplicationStore for Backed {
     fn settle_ledger_gaps(
         &self,
         gaps: &LedgerGaps,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+    ) -> impl Future<Output = Result<(), LedgerApplyError>> + Send {
         self.application.settle_ledger_gaps(gaps)
     }
     fn confirmed_ledger_seq(
@@ -688,9 +714,9 @@ impl LedgerApplicationStore for Backed {
     }
     fn advance_confirmed_ledger_seq(
         &self,
-        last: LedgerSeq,
+        tip: LedgerTip,
     ) -> impl Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
-        self.application.advance_confirmed_ledger_seq(last)
+        self.application.advance_confirmed_ledger_seq(tip)
     }
 }
 
@@ -1125,6 +1151,7 @@ async fn resolve(ledger: &PgTombstoneLedger, pool: &PgPool) {
     let batch = LedgerReapplyBatch::from_ledger(ledger, after, limit)
         .await
         .expect("read");
+    register(pool, batch.ledger()).await;
     let report = PgLedgerApplicationStore::new(pool.clone())
         .reapply_ledger_records(&batch)
         .await

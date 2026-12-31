@@ -5,9 +5,9 @@
 mod ledger_store;
 
 use fandhe_auth_core::db_contract::{
-    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerHead, LedgerId, LedgerPage,
-    LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerWriterId, NewLedgerEntry, StoreError,
-    TombstoneLedger,
+    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerHead, LedgerId, LedgerIdRegistration,
+    LedgerPage, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerWriterId, NewLedgerEntry,
+    StoreError, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
 use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
@@ -225,7 +225,16 @@ fn audb70_pair_passes_the_mark_to_the_application_store() {
     assert_eq!(block_on(pair.applied_ledger_seq()), Ok(LedgerSeq::new(1)));
     assert_eq!(block_on(pair.confirmed_ledger_seq()), Ok(None));
     let one = LedgerSeq::new(1);
-    let confirmed = block_on(pair.advance_confirmed_ledger_seq(one.expect("seq")));
+    // 番号の比較の前に、台帳の ID を登録する（組が適用側へ渡すことも見る）。
+    let id = block_on(pair.ledger_head()).expect("head").ledger();
+    assert_eq!(block_on(pair.registered_ledger_id()), Ok(None));
+    assert_eq!(
+        block_on(pair.register_ledger_id(id)),
+        Ok(LedgerIdRegistration::Registered)
+    );
+    assert_eq!(block_on(pair.registered_ledger_id()), Ok(Some(id)));
+    let tip = LedgerHead::new(id, one).tip().expect("tip");
+    let confirmed = block_on(pair.advance_confirmed_ledger_seq(tip));
     assert_eq!(confirmed, Ok(LedgerSeqMatch::Matched));
     assert_eq!(block_on(pair.confirmed_ledger_seq()), Ok(one));
 }
@@ -1699,5 +1708,90 @@ fn life10_broken_forms_fail_the_aimed_invitation_cases() {
     ] {
         let report = invitations_report(&WithInvitations::new(broken));
         assert_eq!(failed_ids(&report), ids, "{broken:?}");
+    }
+}
+
+fn identity_report(mode: Mode) -> Report {
+    block_on(suite::ledger_identity_report("fake", || Fake::new(mode)))
+}
+
+const ID_UNREGISTERED: &str = "AUDB-68/ledger-id-unregistered";
+const ID_OTHER: &str = "AUDB-68/ledger-id-other-ledger";
+const ID_ONCE: &str = "AUDB-68/ledger-id-register-once";
+const ID_RACE: &str = "AUDB-68/ledger-id-concurrent-registration";
+const ID_BEHIND: &str = "AUDB-70/ledger-behind-is-not-confirmed";
+
+// 契約どおりの形は全ケースに合格する（対照）。
+#[test]
+fn a_correct_form_passes_the_ledger_identity_table() {
+    let report = identity_report(Mode::Correct);
+    report.assert_clean();
+    assert_eq!(report.executed(), 5);
+}
+
+#[test]
+fn broken_ledger_identity_forms_fail_only_the_aimed_cases() {
+    for (mode, want) in [
+        (Mode::RegisterOverwrites, vec![ID_ONCE, ID_RACE]),
+        (Mode::RegisterAcceptsOther, vec![ID_ONCE, ID_RACE]),
+        // 適用の準備が同じ ID を登録し直すので、登録を使う全てのケースが落ちる。
+        (
+            Mode::RegisterRefusesSame,
+            vec![ID_UNREGISTERED, ID_OTHER, ID_ONCE, ID_BEHIND],
+        ),
+        (Mode::RegisteredIsNone, vec![ID_OTHER, ID_ONCE, ID_RACE]),
+        (Mode::RegisterReadsBeforeWriting, vec![ID_RACE]),
+        (
+            Mode::ReapplyIgnoresLedgerId,
+            vec![ID_UNREGISTERED, ID_OTHER],
+        ),
+        (Mode::SettleIgnoresLedgerId, vec![ID_UNREGISTERED, ID_OTHER]),
+        (
+            Mode::ConfirmIgnoresLedgerId,
+            vec![ID_UNREGISTERED, ID_OTHER],
+        ),
+        (Mode::UnregisteredPasses, vec![ID_UNREGISTERED]),
+        (Mode::EmptySkipsLedgerId, vec![ID_UNREGISTERED, ID_OTHER]),
+        (
+            Mode::ReapplyWritesThenRefusesId,
+            vec![ID_UNREGISTERED, ID_OTHER],
+        ),
+        (Mode::OtherLedgerIsUnmatched, vec![ID_OTHER]),
+        (Mode::OtherLedgerConfirms, vec![ID_OTHER]),
+        (Mode::ConfirmAtOrBelowApplied, vec![ID_BEHIND]),
+        (Mode::ConfirmTakesAnyNumber, vec![ID_BEHIND]),
+    ] {
+        assert_eq!(failed_ids(&identity_report(mode)), want, "{mode:?}");
+    }
+}
+
+// 使い回した保存先は、登録を要るケースの始めの確かめで落ちる（空振りで合格しない）。
+#[test]
+fn a_reused_store_does_not_pass_the_ledger_identity_table() {
+    let shared = Fake::new(Mode::Correct);
+    let report = block_on(suite::ledger_identity_report("shared", || {
+        Fake(shared.0, shared.1.clone())
+    }));
+    assert_eq!(failed_ids(&report), [ID_OTHER, ID_ONCE, ID_RACE, ID_BEHIND]);
+}
+
+// 台帳の ID の壊れ方は、ID の表を足す前の適用の表（再適用・欠番・番号の確かめ）には合格する。
+#[test]
+fn broken_ledger_identity_forms_pass_the_application_table() {
+    for mode in [
+        Mode::RegisterOverwrites,
+        Mode::RegisterAcceptsOther,
+        Mode::RegisteredIsNone,
+        Mode::RegisterReadsBeforeWriting,
+        Mode::ReapplyIgnoresLedgerId,
+        Mode::SettleIgnoresLedgerId,
+        Mode::ConfirmIgnoresLedgerId,
+        Mode::UnregisteredPasses,
+        Mode::EmptySkipsLedgerId,
+        Mode::ReapplyWritesThenRefusesId,
+        Mode::OtherLedgerIsUnmatched,
+        Mode::OtherLedgerConfirms,
+    ] {
+        assert!(failed_ids(&application_report(mode)).is_empty(), "{mode:?}");
     }
 }
