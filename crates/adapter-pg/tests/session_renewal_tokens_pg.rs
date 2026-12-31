@@ -1,5 +1,6 @@
 //! 入れ替えの後の refresh と発行済みトークンの契約ケース（TASK-219 3/8。SESS-12）と、
 //! 失効の前後を比べる契約ケース（TASK-232 1/4・2/4・3/4。SESS-30）と、持ち主のスコープと回転の契約ケース（LIFE-29）を PostgreSQL 参照実装に流す。
+//! 交換したクライアントの通知の宛先のケース（TASK-389。SESS-31）も流す。
 //! 失効の操作の後の再利用の判定のケース（`revoked_reuse_cases`。TASK-617）も流す。接続 ID の失効の表は
 //! 参照実装が未実装（#5592）のため流さない。
 //! Docker が要るので `#[ignore]`。参照実装での合格で、組込み先の合格にも `SESS-12`・`SESS-30` の確定にも数えない（ACPT-7）。
@@ -31,6 +32,7 @@ use fandhe_auth_db_tests::contract::{
     },
     session::SessionValueHashSource,
     token::agent_reuse::AgentLineageSeed,
+    token::exchange_lineage::notice::{ExchangeNoticeReadBack, exchange_notice_cases},
     token::exchange_lineage::{client_binding_exchange_cases, code_lineage_cases},
     token::revoked_reuse::revoked_reuse_cases,
     token::session_idle::session_idle_exchange_cases,
@@ -80,7 +82,7 @@ impl SessionOwnedRefreshSeed for Store {
         &self,
         session: &SessionId,
         first: &NewRefresh,
-        client: &fandhe_auth_core::db_contract::AuthCodeClientId,
+        client: &AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.revocation.seed_session_lineage(session, first, client)
     }
@@ -206,6 +208,26 @@ impl TokenStore for Store {
         revocation: Recorded<RefreshLineageRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.tokens.revoke_refresh_lineage(revocation)
+    }
+}
+
+impl ExchangeNoticeReadBack for Store {
+    async fn session_notice_clients(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<AuthCodeClientId>, StoreError> {
+        let rows: Vec<(Vec<u8>,)> = sqlx::query_as(
+            "SELECT t.client_id FROM revocation_notice_targets t \
+            JOIN auth_sessions s ON s.row_id = t.session_row_id \
+            WHERE s.session_id_sha256 = $1",
+        )
+        .bind(sha256(session.expose()))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| StoreError::Unknown)?;
+        rows.into_iter()
+            .map(|(c,)| AuthCodeClientId::new(c).ok_or(StoreError::Unknown))
+            .collect()
     }
 }
 
@@ -549,4 +571,10 @@ async fn client_binding_exchange_cases_pass_on_reference_impl() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn session_idle_exchange_cases_pass_on_reference_impl() {
     run_on_reference_impl(session_idle_exchange_cases(), 6).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn exchange_notice_cases_pass_on_reference_impl() {
+    run_on_reference_impl(exchange_notice_cases(), 3).await;
 }
