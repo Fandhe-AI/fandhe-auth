@@ -132,6 +132,14 @@ impl PrincipalStateSeed for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 
+    fn read_state_key_revocation(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl Future<Output = Result<Option<fandhe_auth_core::db_contract::LedgerSeq>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
     fn read_state_records(
         &self,
         _: &fandhe_auth_core::db_contract::PrincipalId,
@@ -1962,9 +1970,9 @@ fn pairwise_id_tables_have_five_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn principal_state_table_has_23_cases_and_unknown_is_a_failure() {
+fn principal_state_table_has_24_cases_and_unknown_is_a_failure() {
     let (report, calls) = run(contract::principal_state::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (23, 23, 23));
+    assert_eq!((report.executed(), report.failed(), calls), (24, 24, 24));
 }
 
 #[test]

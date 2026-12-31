@@ -2226,6 +2226,7 @@ fn principal_state_cases_fail_only_on_their_targets() {
         (Broken::IgnoresVersion, &["-stale-version"]),
         (Broken::IgnoresActorState, &["-by-stopped-actor"]),
         (Broken::KeepsInvitations, &["-drops-invitations"]),
+        (Broken::KeepsApiKeys, &["-revokes-api-keys"]),
         (Broken::ReadsThenWrites, &["-concurrent"]),
         (
             Broken::WritesOnRefusal,
@@ -2243,6 +2244,6 @@ fn principal_state_cases_fail_only_on_their_targets() {
     ] {
         let mut expected: Vec<&str> = names.iter().flat_map(|name| both(name)).collect();
         expected.sort_unstable();
-        assert_eq!(failed(broken), (23, expected), "{broken:?}");
+        assert_eq!(failed(broken), (24, expected), "{broken:?}");
     }
 }

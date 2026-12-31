@@ -1897,6 +1897,23 @@ mod ledger_reapply {
             Ok(AuthenticatedSession::new(id, principal.clone()))
         }
 
+        async fn read_state_key_revocation(
+            &self,
+            principal: &PrincipalId,
+        ) -> Result<Option<LedgerSeq>, StoreError> {
+            let seq: Option<Option<i64>> = sqlx::query_scalar(concat!(
+                "SELECT api_keys_revoked_seq FROM public.principal_ledger_states ",
+                "WHERE principal_id = $1"
+            ))
+            .bind(principal.as_bytes())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|_| StoreError::Unknown)?;
+            seq.flatten()
+                .map(|seq| LedgerSeq::new(seq).ok_or(StoreError::Unknown))
+                .transpose()
+        }
+
         async fn read_state_records(
             &self,
             principal: &PrincipalId,
@@ -1943,7 +1960,7 @@ mod ledger_reapply {
         })
         .await;
         report.assert_clean();
-        assert_eq!((report.executed(), report.failed()), (23, 0));
+        assert_eq!((report.executed(), report.failed()), (24, 0));
         for pool in pools {
             pool.close().await;
         }
@@ -1960,8 +1977,8 @@ mod ledger_reapply {
             )),*]
         };
     }
-    const STATE_DATABASES: [(&str, &str); 23] =
-        state_databases!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22);
+    const STATE_DATABASES: [(&str, &str); 24] =
+        state_databases!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23);
 
     /// 同じインスタンスに、表を置いた空のデータベースを作る。
     async fn fresh_database(admin: &PgPool, name: &str, create: &'static str) -> PgPool {

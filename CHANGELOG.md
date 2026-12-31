@@ -27,7 +27,7 @@
 
 ### Added
 
-- **破壊的変更**: `fandhe-auth-core` に本人の停止と再開の保存の契約 `db_contract::PrincipalStateStore` と、状態の型・遷移の表を足した(名前は仮称)。`Rejection` に `StateMismatch`(記録の無い呼び出しの拒否は `LedgerRecordRequired` を使う)、`ChangeKind` に `Suspension`・`Resumption` が増える。`fandhe-auth-db-tests` には契約の表 `suite::principal_state`(23 件)と準備の口 `PrincipalStateSeed` を足した。管理者の入口は crate の中だけで、外へはつながない(`TASK-266`・#1872)。
+- **破壊的変更**: `fandhe-auth-core` に本人の停止と再開の保存の契約 `db_contract::PrincipalStateStore` と、状態の型・遷移の表を足した(名前は仮称)。`Rejection` に `StateMismatch`(記録の無い呼び出しの拒否は `LedgerRecordRequired` を使う)、`ChangeKind` に `Suspension`・`Resumption` が増える。`fandhe-auth-db-tests` には契約の表 `suite::principal_state`(24 件。停止で API Key・PAT の失効の番号が残ることも見る)と準備と読み返しの口 `PrincipalStateSeed` を足した。管理者の入口は crate の中だけで、外へはつながない(`TASK-266`・#1872)。
   移行: `Rejection`・`ChangeKind` の名前を一覧にしている箇所(保存の対応表・表の制約)に増えた分を足す。本人の状態を保存する組込み先は `PrincipalStateStore` を実装し、`suite::principal_state_report` を流す(台帳・適用先・招待の実装も同じ型に要る)。`fandhe-auth-adapter-pg`(試験用)の `principal_ledger_states` は版の無い状態を許す制約に変えたので、作り直す。
 - **破壊的変更**: `fandhe-auth-core` の `client_registry::load_registrations` が受ける登録の項目に、任意の `allow_post`（`Flag`。`client_secret_post` の許可。`OCL-19`）を足した（`TASK-305`・#3563。名前は仮称）。省略は偽で、真はプロファイルによらず拒否する。
   移行: 不要。省略した登録の結果は変わらない。`allow_post` を書いた登録は、これまで値によらず `UnknownItem`（`item()` は `None`）で拒否していたが、偽は受理し、真は `RejectedValue`（`item()` は `allow_post`）で拒否する。

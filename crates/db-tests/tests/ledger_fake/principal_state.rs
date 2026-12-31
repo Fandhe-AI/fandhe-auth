@@ -38,6 +38,8 @@ pub(crate) enum Broken {
     IgnoresActorState,
     /// 停止で招待を残す。
     KeepsInvitations,
+    /// 停止で API Key・PAT を失効させない（変更の記録は残す）。
+    KeepsApiKeys,
     /// 状態を読んでから、比べ直さずに書く。
     ReadsThenWrites,
 }
@@ -46,6 +48,7 @@ struct Person {
     state: PrincipalState,
     version: Option<LedgerSeq>,
     records: Vec<ChangeKind>,
+    keys_revoked: Option<LedgerSeq>,
 }
 
 #[derive(Default)]
@@ -172,6 +175,12 @@ impl WithStates {
         person.state = call.to;
         person.version = call.record.map(LedgerRecord::seq);
         person.records.extend_from_slice(kinds);
+        if call.to == PrincipalState::Suspended
+            && self.broken != Broken::KeepsApiKeys
+            && let Some(record) = call.record
+        {
+            person.keys_revoked = Some(record.seq());
+        }
         if let Some(record) = call.record {
             self.inner
                 .ledger
@@ -244,6 +253,7 @@ impl PrincipalStateSeed for WithStates {
                 state: PrincipalState::Active,
                 version: None,
                 records: Vec::new(),
+                keys_revoked: None,
             },
         );
         Ok(())
@@ -274,6 +284,18 @@ impl PrincipalStateSeed for WithStates {
             .people
             .get(principal.as_bytes())
             .map_or_else(Vec::new, |p| p.records.clone()))
+    }
+
+    async fn read_state_key_revocation(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<Option<LedgerSeq>, StoreError> {
+        YieldOnce(false).await;
+        let book = self.book.lock().expect("lock");
+        Ok(book
+            .people
+            .get(principal.as_bytes())
+            .and_then(|p| p.keys_revoked))
     }
 }
 

@@ -4,8 +4,8 @@
 //! - 前提: `factory` は呼ぶたびに台帳の ID を登録していない新しい保存先を返す。
 //! - 本人とセッションの ID は実行ごとに乱数で作り、不合格の理由には段と固定の文言だけを出す（`SECR-23`・`SECR-26`）。
 //! - 時刻と期限は試験の値。
-//! - 見ないもの: 停止と同じ単位であること（操作の途中の失敗）、API Key・PAT の失効の中身、セッションの失効、
-//!   複数プロセスからの同時実行、操作中のセッションの有効の条件の各項目。実装の側で試験する。
+//! - 見ないもの: 停止と同じ単位であること（操作の途中の失敗）、API Key・PAT の個々の値の拒否（失効は番号で見る）、
+//!   記録の無い停止の鍵の失効（扱いは人の確認待ち）、セッションの失効、複数プロセスからの同時実行、操作中のセッションの有効の条件の各項目。実装の側で試験する。
 //!
 //! 合格は各行の確定にならない（`ACPT-7`）。名前は仮称で人の確認待ち。
 
@@ -54,6 +54,12 @@ pub trait PrincipalStateSeed: Send + Sync {
         &self,
         principal: &PrincipalId,
     ) -> impl Future<Output = Result<Vec<ChangeKind>, StoreError>> + Send;
+
+    /// 本人の API Key・PAT をまとめて失効させた台帳の番号。失効していなければ `None`。
+    fn read_state_key_revocation(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send;
 }
 
 /// 本人の状態の契約が要る境界。
@@ -118,6 +124,7 @@ pub fn cases<S: PrincipalStateContract>() -> Vec<Case<S>> {
         case!("LIFE-55/suspend-concurrent", concurrent::<S, false>),
         case!("LIFE-55/resume-concurrent", concurrent::<S, true>),
         case!("LIFE-49/suspend-drops-invitations", invitations::<S>),
+        case!("HOST-11/suspend-revokes-api-keys", key_revocation::<S>),
     ]
 }
 
@@ -661,5 +668,29 @@ fn invitations<S: PrincipalStateContract>(store: &S) -> CaseFuture<'_> {
         }
         expect_unusable(store, invitation, "after suspension and resumption").await?;
         expect_usable(store, &other, "another issuer").await
+    })
+}
+
+/// 記録つきの停止は本人の API Key・PAT を記録の番号で失効させ、再開しても戻さない。
+fn key_revocation<S: PrincipalStateContract>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let ready = ready(store, false).await?;
+        let Ready { by, target, .. } = &ready;
+        let read = || store.read_state_key_revocation(target);
+        if retrying("read keys", read).await?.is_some() {
+            return Err("the keys were revoked before the suspension".to_owned());
+        }
+        let mut suspension = None;
+        for resume in [false, true] {
+            let version = version_of(&seen(store, target).await?);
+            let new = record(store, by, target, resume).await?;
+            let done = call(store, resume, &by.session, target, version, Some(&new), NOW).await?;
+            done.map_err(|_| "the call failed".to_owned())?;
+            let expected = *suspension.get_or_insert(new.seq());
+            if retrying("read keys", read).await? != Some(expected) {
+                return Err("the keys are not revoked by the suspension".to_owned());
+            }
+        }
+        Ok(())
     })
 }
