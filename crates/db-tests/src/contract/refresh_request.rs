@@ -212,11 +212,19 @@ fn cases<E: RefreshRequestEnvironment>() -> Vec<(&'static str, Case<E>)> {
             )
         }),
         ("sends once per call", |cx| {
+            // 接続できない場面（`NotSent`）だけは、受ける要求が無いので除く。
             for reply in [
                 ProviderReply::Success,
+                ProviderReply::InvalidGrant,
+                ProviderReply::InvalidClient,
+                ProviderReply::BadRequest,
+                ProviderReply::Unauthorized,
+                ProviderReply::TooManyRequests,
                 ProviderReply::ServerError,
                 ProviderReply::Redirect,
+                ProviderReply::Unreadable,
                 ProviderReply::Disconnected,
+                ProviderReply::NoResponse,
             ] {
                 let port = cx.open(reply)?;
                 let (presented, _) = cx.granted(&port)?;

@@ -62,11 +62,11 @@ fn copy(value: &SecretString) -> SecretString {
 /// 模擬の Provider が持つもの。
 #[derive(Default)]
 struct Provider {
-    sent: Vec<(String, String)>,
-    grants: Vec<(String, String, String)>,
-    live: Vec<String>,
+    sent: Vec<(String, SecretString)>,
+    grants: Vec<(SecretString, SecretString, SecretString)>,
+    live: Vec<SecretString>,
     /// 直近に受けた値（応答を取り違える壊した形が使う）。
-    last: String,
+    last: Option<SecretString>,
 }
 
 struct Port<F> {
@@ -90,7 +90,7 @@ impl<F> Port<F> {
             self.provider
                 .borrow_mut()
                 .sent
-                .push((url.to_owned(), body.to_owned()));
+                .push((url.to_owned(), SecretString::new(body.to_owned())));
         }
     }
 
@@ -99,7 +99,7 @@ impl<F> Port<F> {
             .borrow()
             .sent
             .iter()
-            .map(|(u, b)| (u.clone(), SecretString::new(b.clone())))
+            .map(|(u, b)| (u.clone(), copy(b)))
             .collect()
     }
 }
@@ -119,6 +119,8 @@ enum Request {
     NeverReturns,
     UnsentRejected,
     Resends,
+    /// この答えを受けた後に、同じ値を出し直す。
+    ResendsAfter(ProviderReply),
 }
 
 impl RefreshRequestPort for Port<Request> {
@@ -138,8 +140,11 @@ impl RefreshRequestPort for Port<Request> {
         if flaw == Request::Resends {
             self.send(&url, &format!("refresh_token={value}"));
         }
-        self.provider.borrow_mut().last = value.to_owned();
+        self.provider.borrow_mut().last = Some(copy(refresh));
         wait(2).await;
+        if flaw == Request::ResendsAfter(self.reply) {
+            self.send(&url, &format!("refresh_token={value}"));
+        }
         let failed = match self.reply {
             ProviderReply::Success => None,
             ProviderReply::InvalidGrant if flaw != Request::InvalidGrantUnavailable => {
@@ -180,20 +185,16 @@ impl RefreshRequestPort for Port<Request> {
             return Ok(RenewedTokens::new(copy(refresh), copy(refresh)));
         }
         let provider = self.provider.borrow();
-        let asked = if flaw == Request::SwapsResponses {
-            provider.last.as_str()
-        } else {
-            value
+        let asked = match &provider.last {
+            Some(last) if flaw == Request::SwapsResponses => last,
+            _ => refresh,
         };
         let (_, access, next) = provider
             .grants
             .iter()
-            .find(|g| g.0 == asked)
+            .find(|g| g.0.expose() == asked.expose())
             .ok_or(Failed::Unavailable)?;
-        Ok(RenewedTokens::new(
-            SecretString::new(access.clone()),
-            SecretString::new(next.clone()),
-        ))
+        Ok(RenewedTokens::new(copy(access), copy(next)))
     }
 }
 
@@ -208,9 +209,9 @@ impl RefreshRequestEnvironment for RequestEnv {
 
     fn grant(&self, port: &Self::Port, presented: &SecretString, next: &RenewedTokens) -> bool {
         port.provider.borrow_mut().grants.push((
-            presented.expose().to_owned(),
-            next.access_token().expose().to_owned(),
-            next.refresh_token().expose().to_owned(),
+            copy(presented),
+            copy(next.access_token()),
+            copy(next.refresh_token()),
         ));
         true
     }
@@ -234,6 +235,8 @@ enum Revoke {
     OkWhenUnsent,
     OkWhenSilent,
     FailsOnSuccess,
+    /// 要求は出して成功を返すが、失効させない。
+    KeepsTheValue,
     UrlValue,
     SendsAnotherValue,
     RevokesAll,
@@ -281,8 +284,8 @@ impl RefreshRevocationPort for Port<Revoke> {
         let mut provider = self.provider.borrow_mut();
         if flaw == Revoke::RevokesAll {
             provider.live.clear();
-        } else {
-            provider.live.retain(|v| v != value);
+        } else if flaw != Revoke::KeepsTheValue {
+            provider.live.retain(|v| v.expose() != value);
         }
         Ok(())
     }
@@ -298,16 +301,13 @@ impl RefreshRevocationEnvironment for RevokeEnv {
     }
 
     fn issue(&self, port: &Self::Port, refresh: &SecretString) -> bool {
-        port.provider
-            .borrow_mut()
-            .live
-            .push(refresh.expose().to_owned());
+        port.provider.borrow_mut().live.push(copy(refresh));
         true
     }
 
     fn is_live(&self, port: &Self::Port, refresh: &SecretString) -> Option<bool> {
         let provider = port.provider.borrow();
-        Some(provider.live.iter().any(|v| v == refresh.expose()))
+        Some(provider.live.iter().any(|v| v.expose() == refresh.expose()))
     }
 
     fn sent(&self, port: &Self::Port) -> Vec<(String, SecretString)> {
@@ -341,9 +341,16 @@ fn request_mutants_are_dropped_by_the_expected_cases() {
             (F::ServerErrorNotConsumed, &[UNCLEAR]),
             (F::DisconnectNotConsumed, &[CUT]),
             (F::SilenceNotConsumed, &[SILENT]),
-            (F::NeverReturns, &[SILENT]),
+            (F::NeverReturns, &[SILENT, ONCE]),
             (F::UnsentRejected, &[UNSENT]),
             (F::Resends, &[ONCE]),
+            (F::ResendsAfter(ProviderReply::NoResponse), &[ONCE]),
+            (F::ResendsAfter(ProviderReply::TooManyRequests), &[ONCE]),
+            (F::ResendsAfter(ProviderReply::Unreadable), &[ONCE]),
+            (F::ResendsAfter(ProviderReply::InvalidClient), &[ONCE]),
+            (F::ResendsAfter(ProviderReply::Unauthorized), &[ONCE]),
+            (F::ResendsAfter(ProviderReply::BadRequest), &[ONCE]),
+            (F::ResendsAfter(ProviderReply::InvalidGrant), &[ONCE]),
         ],
         request_report,
     );
@@ -372,8 +379,9 @@ fn revocation_mutants_are_dropped_by_the_expected_cases() {
             (F::OkWhenUnsent, &[NEVER_MADE]),
             (F::OkWhenSilent, &[NO_ANSWER]),
             (F::FailsOnSuccess, &[CONFIRMED]),
+            (F::KeepsTheValue, &[CONFIRMED]),
             (F::UrlValue, &[IN_BODY]),
-            (F::SendsAnotherValue, &[IN_BODY]),
+            (F::SendsAnotherValue, &[CONFIRMED, IN_BODY]),
             (F::RevokesAll, &[OTHER_SERIES]),
             (F::NeverReturns, &[NO_ANSWER]),
         ],

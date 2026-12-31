@@ -43,7 +43,7 @@ pub(crate) const NOT_CHECKED: [&str; 6] = [
 ];
 
 const NOT_OK: &str = "a failed revocation was reported as success";
-const NO_ISSUE: &str = "the environment cannot issue another series";
+const NO_ISSUE: &str = "the environment cannot issue or observe a series";
 
 struct Cx<'a, E> {
     env: &'a E,
@@ -78,12 +78,20 @@ fn cases<E: RefreshRevocationEnvironment>() -> Vec<(&'static str, Case<E>)> {
     vec![
         ("reports a confirmed revocation", |cx| {
             let port = cx.open(ProviderReply::Success)?;
-            let ok = cx.revoke(&port, &fresh())?;
+            let target = fresh();
+            if !cx.env.issue(&port, &target) {
+                return Err(DutyVerdict::Unconfirmed(NO_ISSUE));
+            }
+            let ok = cx.revoke(&port, &target)?;
             ensure(ok, "a successful revocation was reported as failure")?;
             ensure(
                 !cx.env.sent(&port).is_empty(),
                 "success without any request",
-            )
+            )?;
+            match cx.env.is_live(&port, &target) {
+                Some(live) => ensure(!live, "success although the value is still live"),
+                None => Err(DutyVerdict::Unconfirmed(NO_ISSUE)),
+            }
         }),
         ("sends the given value in the body only", |cx| {
             let port = cx.open(ProviderReply::Success)?;

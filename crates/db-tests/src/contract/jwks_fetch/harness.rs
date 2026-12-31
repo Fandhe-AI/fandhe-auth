@@ -84,7 +84,7 @@ impl Run {
 /// 記録した 1 件の要求。
 pub(super) struct Seen {
     pub(super) get: bool,
-    pub(super) bare: bool,
+    pub(super) no_body: bool,
     pub(super) registered: bool,
 }
 
@@ -98,7 +98,7 @@ impl OutboundHttp for Recording {
         if let Ok(mut seen) = self.seen.lock() {
             seen.push(Seen {
                 get: req.method() == OutboundMethod::Get,
-                bare: req.body().is_none() && req.headers().is_empty(),
+                no_body: req.body().is_none(),
                 registered: req.url() == JWKS,
             });
         }

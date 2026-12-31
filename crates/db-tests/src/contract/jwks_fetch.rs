@@ -65,9 +65,9 @@ impl<E: JwksFetchUnderTest> Cx<'_, E> {
     /// 1 回だけ、登録した宛先へ GET を送っていること。
     fn sent_once(&self, seen: &[Seen]) -> Outcome {
         match seen {
-            [one] if one.get && one.bare && one.registered => Ok(()),
+            [one] if one.get && one.no_body && one.registered => Ok(()),
             [] => Err("nothing was sent through the given outbound port"),
-            [_] => Err("the request was not a bare GET to the registered jwks_uri"),
+            [_] => Err("the request was not a GET without a body to the registered jwks_uri"),
             _ => Err("more than one request was sent"),
         }
     }

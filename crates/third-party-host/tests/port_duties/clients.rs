@@ -19,9 +19,13 @@ const TOKEN_URL: &str = "https://provider.example/token";
 #[derive(Default)]
 struct Provider {
     /// 受けた値（本文は `refresh_token=<値>`）。
-    received: Vec<String>,
-    grants: Vec<(String, String, String)>,
-    live: Vec<String>,
+    received: Vec<SecretString>,
+    grants: Vec<(SecretString, SecretString, SecretString)>,
+    live: Vec<SecretString>,
+}
+
+fn copy(value: &SecretString) -> SecretString {
+    SecretString::new(value.expose().to_owned())
 }
 
 struct Port {
@@ -40,10 +44,7 @@ impl Port {
     /// 本文で 1 回だけ送る。接続できない場面では、何も届かない。
     fn send(&self, value: &SecretString) {
         if self.reply != ProviderReply::NotSent {
-            self.provider
-                .borrow_mut()
-                .received
-                .push(value.expose().to_owned());
+            self.provider.borrow_mut().received.push(copy(value));
         }
     }
 
@@ -53,7 +54,7 @@ impl Port {
             .received
             .iter()
             .map(|v| {
-                let body = SecretString::new(format!("refresh_token={v}"));
+                let body = SecretString::new(format!("refresh_token={}", v.expose()));
                 (TOKEN_URL.to_owned(), body)
             })
             .collect()
@@ -73,12 +74,12 @@ impl RefreshRequestPort for Port {
             _ => return Err(RefreshRequestFailed::Unavailable),
         }
         let provider = self.provider.borrow();
-        let grant = provider.grants.iter().find(|g| g.0 == refresh.expose());
+        let grant = provider
+            .grants
+            .iter()
+            .find(|g| g.0.expose() == refresh.expose());
         let (_, access, next) = grant.ok_or(RefreshRequestFailed::Unavailable)?;
-        Ok(RenewedTokens::new(
-            SecretString::new(access.clone()),
-            SecretString::new(next.clone()),
-        ))
+        Ok(RenewedTokens::new(copy(access), copy(next)))
     }
 }
 
@@ -89,7 +90,7 @@ impl RefreshRevocationPort for Port {
             return Err(RefreshRevocationFailed::NotConfirmed);
         }
         let mut provider = self.provider.borrow_mut();
-        provider.live.retain(|v| v != refresh.expose());
+        provider.live.retain(|v| v.expose() != refresh.expose());
         Ok(())
     }
 }
@@ -105,9 +106,9 @@ impl RefreshRequestEnvironment for Host {
 
     fn grant(&self, port: &Port, presented: &SecretString, next: &RenewedTokens) -> bool {
         port.provider.borrow_mut().grants.push((
-            presented.expose().to_owned(),
-            next.access_token().expose().to_owned(),
-            next.refresh_token().expose().to_owned(),
+            copy(presented),
+            copy(next.access_token()),
+            copy(next.refresh_token()),
         ));
         true
     }
@@ -125,14 +126,13 @@ impl RefreshRevocationEnvironment for Host {
     }
 
     fn issue(&self, port: &Port, refresh: &SecretString) -> bool {
-        let value = refresh.expose().to_owned();
-        port.provider.borrow_mut().live.push(value);
+        port.provider.borrow_mut().live.push(copy(refresh));
         true
     }
 
     fn is_live(&self, port: &Port, refresh: &SecretString) -> Option<bool> {
         let provider = port.provider.borrow();
-        Some(provider.live.iter().any(|v| v == refresh.expose()))
+        Some(provider.live.iter().any(|v| v.expose() == refresh.expose()))
     }
 
     fn sent(&self, port: &Port) -> Vec<(String, SecretString)> {
