@@ -22,6 +22,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に、成否が分からない消費の契約ケース 5 件を流す任意の入口 `suite::pending_start_store_unconfirmed_consume`・`pending_start_store_unconfirmed_consume_report`、報告 `PendingStartFaultReport`、`contract::pending_start_store` の環境の trait `PendingStartFaultEnvironment`・`PendingFault`（`LateCommit` も同じ場所から引ける）を足した（`OCL-49`・`LIB-12`・#8097。名前と件数は仮称。`D-2026-12-30-3` の (3)(e)・`D-2026-12-30-13` の (3)(k)）。13 件の合否は変わらない。13 件の報告の表示には、この入口が含まれないことを示す 1 行が増える。
+  移行: 保存の失敗を起こせない組込み先は何も要らない（入口の説明の 4 項目をコードで確かめる）。流す場合は、試験の環境に `PendingStartFaultEnvironment` を実装して入口を呼ぶ。
 - **破壊的変更**: `fandhe-auth-db-tests` に、`PendingSealPort` の契約ケース 8 件を流す `suite` の入口 `pending_seal_port`・`pending_seal_port_report`、報告 `PendingSealReport`、`contract::pending_seal_port` の環境の trait `PendingSealEnvironment` を足した（`OCL-49`・`LIB-12`・#8097。名前と件数は仮称。`D-2026-12-30-13` の (3)(k)）。往復・暗号文と関連データの書き換え・別の鍵・別のインスタンス・平文が見えないこと・2 回の暗号化の違い・別の組の関連データを見る（`D-2026-12-30-11` の (3)(c)・`D-2026-12-30-3` の (3)(c)）。合格しても分からないことは入口の説明に書く。
   移行: 既存のコードの変更は要らない。`PendingSealPort` を実装する組込み先は、試験の型に `PendingSealEnvironment`（同じ鍵の別インスタンスと、別の鍵の口を開く）を実装して入口を流す。暗号文の 1 文字の置き換え・切り詰め・追加で `open` が成功する実装、同じ値の暗号化が同じ結果になる実装、暗号文に平文の断片がそのまま・16 進・base64 で現れる実装、失敗の後に元の値も開けなくなる実装は不合格になる。
 - **破壊的変更**: `fandhe-auth-db-tests` の `suite::token` に、失効の操作の後も消費済みの refresh の再提示が `ReuseDetected` になることを見る 2 表（`contract/token/revoked_reuse.rs` の `revoked_reuse_cases` 7 件・`revoked_reuse_connection_cases` 1 件）を足し、`code_lineage_cases` の認可コードの再提示のケースも同じ確かめをするようにした。失効の後の消費済みの値を別のクライアントが出したときの一様の拒否と、`agent_reuse_cases` の `AUDB-55/reuse-sibling-lineage` が巻き込んで失効させた系列の消費済みの値も見る（件数は変えていない。`AUDB-18`・`OPRV-44`・`TASK-617`・`LIB-12`・#8259。名前は仮称で人の確認待ち）。
