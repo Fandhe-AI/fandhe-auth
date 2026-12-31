@@ -21,7 +21,7 @@ use fandhe_auth_db_tests::contract::host_authorizer::{
 use fandhe_auth_db_tests::contract::port::ProbeFailed;
 use fandhe_auth_db_tests::contract::rng::RngProbe;
 use fandhe_auth_db_tests::contract::secret_provider::{SecretFault, SecretProviderProbe};
-use fandhe_auth_db_tests::suite;
+use fandhe_auth_db_tests::suite::{self, HostPortReports};
 use fandhe_auth_minimal_host::{FixedAuthorizer, FixedClock, FixedRng, SourceClock, StubSecrets};
 use fandhe_auth_secret::SecretString;
 
@@ -181,4 +181,24 @@ fn lib7_host24_substitutes_pass_the_port_contracts() {
         Secrets(StubSecrets::new(Vec::new()))
     }));
     block_on(suite::host_authorizer("minimal-host", Authorizer::default));
+}
+
+/// 枠に載せたポートだけが欠けから消える。全ポートは載せていないので `assert_clean` は呼ばない。
+/// ポートを載せる段は、`missing` の期待を減らす（`HOST-24`）。
+#[test]
+fn host24_substitute_clocks_go_into_the_port_bundle() {
+    let fixed = block_on(suite::clock_report("minimal-host", || {
+        FixedClock::new(1_000)
+    }));
+    let source = block_on(suite::clock_report("minimal-host-source", || {
+        SourceClock::new(|| Some(1_000))
+    }));
+    assert!(fixed.executed() > 0);
+    assert!(source.executed() > 0);
+    let bundle = HostPortReports::new().with(fixed).with(source);
+    assert_eq!(bundle.failed(), 0);
+    assert_eq!(
+        bundle.missing(),
+        ["host_authorizer", "outbound_http", "rng", "secret_provider"]
+    );
 }

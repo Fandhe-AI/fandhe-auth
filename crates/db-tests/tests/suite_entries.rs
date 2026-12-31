@@ -1,7 +1,7 @@
 //! TASK-718 2/10: `src/contract/` の全ての表が、入口の一覧（`suite::TABLES`）か
 //! 0 件の表の一覧（`suite::EMPTY_TABLES`）にある。足し忘れを試験で落とす（AUDB-6）。
 
-use fandhe_auth_db_tests::suite::{EMPTY_TABLES, TABLES};
+use fandhe_auth_db_tests::suite::{EMPTY_TABLES, HOST_PORTS, HOST_PORTS_WITHOUT_ENTRY, TABLES};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -97,4 +97,63 @@ fn the_scanner_reads_multi_line_and_where_signatures() {
     ]
     .join("\n");
     assert_eq!(table_functions(&source), ["a", "b", "c"]);
+}
+
+/// コメントでない行で `contract::port` の部品を使うか。`pending_port` などの別名は数えない。
+fn uses_port_parts(source: &str) -> bool {
+    source
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .any(|l| l.contains("crate::contract::port::"))
+}
+
+/// `dir` の下で依存ポートの部品を使う、最上位の module の名前を集める。
+fn collect_port_modules(dir: &Path, top: Option<&str>, found: &mut BTreeSet<String>) {
+    for entry in std::fs::read_dir(dir).expect("contract dir") {
+        let file = entry.expect("entry").path();
+        let stem = file.file_stem().and_then(|s| s.to_str()).expect("name");
+        let module = top.unwrap_or(stem);
+        if file.is_dir() {
+            collect_port_modules(&file, Some(module), found);
+        } else if file.extension().is_some_and(|e| e == "rs")
+            && uses_port_parts(&std::fs::read_to_string(&file).expect("source"))
+        {
+            found.insert(module.to_string());
+        }
+    }
+}
+
+#[test]
+fn every_port_contract_is_listed_as_a_host_port() {
+    let root = std::env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo test");
+    let dir = Path::new(&root).join("src/contract");
+    let mut found = BTreeSet::new();
+    collect_port_modules(&dir, None, &mut found);
+    assert!(!found.is_empty(), "no port contract found (AUDB-6)");
+    let listed: BTreeSet<String> = HOST_PORTS.iter().map(|p| (*p).to_string()).collect();
+    assert_eq!(found, listed);
+    assert_eq!(listed.len(), HOST_PORTS.len());
+}
+
+#[test]
+fn host_ports_have_tables_and_ports_without_entry_have_none() {
+    let contracts: BTreeSet<_> = TABLES.iter().map(|(contract, _)| *contract).collect();
+    for port in HOST_PORTS {
+        assert!(contracts.contains(port), "{port}");
+    }
+    for port in HOST_PORTS_WITHOUT_ENTRY {
+        assert!(!contracts.contains(port), "{port}");
+        assert!(!HOST_PORTS.contains(port), "{port}");
+    }
+}
+
+#[test]
+fn the_port_scanner_skips_comments_and_other_port_modules() {
+    assert!(uses_port_parts(
+        "use crate::contract::port::{Broken, guard};"
+    ));
+    assert!(!uses_port_parts("//! see [`crate::contract::port::guard`]"));
+    assert!(!uses_port_parts(
+        "use fandhe_auth_client::pending_port::{PendingContext};"
+    ));
 }

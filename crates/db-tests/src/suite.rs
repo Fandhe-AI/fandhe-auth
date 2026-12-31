@@ -10,6 +10,7 @@
 //! `factory` は、呼ぶたびに ID を登録していない新しい保存先を返す。
 //!
 //! 依存ポート（`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http`）も同じ形で流す。
+//! ポートの流し忘れは、各 `_report` を [`HostPortReports`] に束ねると不合格になる。
 //! 全ポートを束ねた並行と `AuthEventSink`（事象を core の外で作れない）は無い。
 //!
 //! 見ない範囲: 表でない枠（[`crate::contract::consume_once`]・[`crate::contract::expiry_boundary`]・
@@ -225,6 +226,13 @@ impl Report {
     ///
     /// 表が 0、どれかの表の実行が 0 件、不合格が 1 件以上、のどれか。
     pub fn assert_clean(&self) {
+        if let Some(problem) = self.problem() {
+            panic!("{problem}");
+        }
+    }
+
+    /// [`Report::assert_clean`] が失敗させる理由。合格なら `None`。
+    fn problem(&self) -> Option<String> {
         let empty: Vec<&str> = self
             .tables
             .iter()
@@ -241,17 +249,19 @@ impl Report {
                 })
             })
             .collect();
-        assert!(
-            !self.tables.is_empty() && empty.is_empty() && failures.is_empty(),
-            "contract {} failed for {}: tables={}, executed={}, failed={}, empty tables={:?}, failures={:#?}",
-            self.contract,
-            self.implementation,
-            self.tables.len(),
-            self.executed(),
-            self.failed(),
-            empty,
-            failures,
-        );
+        let clean = !self.tables.is_empty() && empty.is_empty() && failures.is_empty();
+        (!clean).then(|| {
+            format!(
+                "contract {} failed for {}: tables={}, executed={}, failed={}, empty tables={:?}, failures={:#?}",
+                self.contract,
+                self.implementation,
+                self.tables.len(),
+                self.executed(),
+                self.failed(),
+                empty,
+                failures,
+            )
+        })
     }
 }
 
@@ -309,6 +319,9 @@ macro_rules! contracts {
 
 mod distinct_ledgers;
 pub use distinct_ledgers::{distinct_ledgers, distinct_ledgers_report};
+
+mod host_ports;
+pub use host_ports::{HOST_PORTS, HOST_PORTS_WITHOUT_ENTRY, HostPortReports};
 
 mod ledger;
 pub use ledger::{LedgerCandidateReport, ledger_candidate, ledger_candidate_report};
