@@ -66,6 +66,9 @@ impl fmt::Debug for SigningKeyGeneratePortFailed {
 /// - 返す公開鍵と参照は同じ鍵のもの。1 本の鍵を 2 つの方式に使わない（`SIGN-4`）。
 /// - 秘密の材料を戻り値・誤り・ログに出さない。
 /// - 失敗のとき、仮の鍵や前の鍵で `Ok` を返さない。
+/// - 秘密鍵は KEK で包んだ形だけを保存する（`SECR-5`）。包む前の値を持つバッファは、使い終えたら消す（`SECR-22`）。
+/// - `Ok` は、保存を終え、再起動の後も全インスタンスで参照から引けるようになってから返す（`SIGN-21`・`SIGN-22`）。
+/// - 参照は鍵ごとに一意で、別の鍵に使い回さない。ES256 の点は曲線上の点であることを実装が保証する。
 pub(crate) trait SigningKeyGeneratePort {
     fn generate_es256(&self) -> Result<GeneratedEs256Parts, SigningKeyGeneratePortFailed>;
 

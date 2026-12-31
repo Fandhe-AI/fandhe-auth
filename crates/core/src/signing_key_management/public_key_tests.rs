@@ -36,6 +36,12 @@ fn sign3_rs256_accepts_3072_bits_and_rejects_shorter_or_malformed() {
     for bad in [Vec::new(), leading_zero, modulus(3071), modulus(2048)] {
         assert!(SigningPublicKey::rs256(bad, e.clone()).is_err());
     }
+    // 末尾だけを偶数にした modulus。奇数の対照は上の 3072。
+    let mut even = modulus(3072);
+    if let Some(last) = even.last_mut() {
+        *last &= !1;
+    }
+    assert!(SigningPublicKey::rs256(even, e.clone()).is_err());
     // 空・先頭 0・1・偶数。
     let bad_exponents: [&[u8]; 5] = [&[], &[0x00, 0x03], &[0x01], &[0x02], &[0x01, 0x00, 0x00]];
     for bad in bad_exponents {

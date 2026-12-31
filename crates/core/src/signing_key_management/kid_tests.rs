@@ -95,6 +95,6 @@ fn sign24_same_key_gives_same_kid_and_any_changed_member_gives_another() {
     assert!(kid_of(&rs_key(1, 3)) == kid_of(&rs_key(1, 3)), "rs same");
     assert!(kid_of(&es_key(1, 2)) != kid_of(&es_key(3, 2)), "x");
     assert!(kid_of(&es_key(1, 2)) != kid_of(&es_key(1, 3)), "y");
-    assert!(kid_of(&rs_key(1, 3)) != kid_of(&rs_key(2, 3)), "n");
+    assert!(kid_of(&rs_key(1, 3)) != kid_of(&rs_key(3, 3)), "n");
     assert!(kid_of(&rs_key(1, 3)) != kid_of(&rs_key(1, 5)), "e");
 }
