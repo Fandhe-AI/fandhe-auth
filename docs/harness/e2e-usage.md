@@ -166,4 +166,6 @@ chromedriver が無ければ失敗する。Chrome の起動 flag は `--headless
 ファイルには残さない。`cookie_present`・`removed`・`remaining` は観測の件数で、合否ではない。`not_arrived` は対象の
 要求が決まった件数で届かなかった回（重複して届いた回を含む）で、`cookie_absent` と分ける。`completed: false` は
 途中で止まった記録。`invalid_runs` は、測り方が壊れた回と足りない回の合計。0 でない記録は、`completed: true` でも
-結果に使わない。形と限界は `docs/records/t538-same-site.md` の #1985 の節を見る。
+結果に使わない。`fetch_site_*`・`fetch_mode_*`・`fetch_dest_*`・`fetch_user_*` は戻りの要求の `Sec-Fetch-*` の分類の件数、`op_*` は認証側の役が
+1 回だけ受けた・返した回の数。`Sec-Fetch-Site` のほかは `invalid_runs` に入らない。
+形と限界は `docs/records/t538-same-site.md` の #1985 の節を見る。

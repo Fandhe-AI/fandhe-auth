@@ -66,6 +66,7 @@ impl AdminOperation {
 /// 印は承認の証拠ではない。実装側は保留中かなどを原子的に確かめ直す（HOST-16）。
 /// 本人のセッションからの招待は `invitation_issue::InvitationIssueEffect` を通し、操作中のセッションの条件を
 /// 書き込みと同じ操作の中で確かめる（`SESS-38`）。
+/// 本人のセッションからの再招待も、同じ理由で `reinvite_issue::ReinviteIssueEffect` を通す。
 pub(crate) trait AdminOperationEffect: Send {
     /// 状態を変えた結果。
     type Output;
