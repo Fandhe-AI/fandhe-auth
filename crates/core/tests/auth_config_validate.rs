@@ -126,6 +126,11 @@ fn values_outside_existing_checks_are_rejected() {
             TooShort,
         ),
         (
+            complete().with_delivered_code_length(11),
+            "delivered_code_length",
+            TooLong,
+        ),
+        (
             complete().with_delivered_code_alphabet("abc"),
             "delivered_code_alphabet",
             NotAllowed,

@@ -243,6 +243,7 @@ fn outbox_error(error: OutboxLeaseError) -> ConfigError {
 fn code_error(error: CodeFormatError) -> ConfigError {
     match error {
         CodeFormatError::TooShort => rejected("delivered_code_length", ConfigErrorKind::TooShort),
+        CodeFormatError::TooLong => rejected("delivered_code_length", ConfigErrorKind::TooLong),
         CodeFormatError::UnsupportedAlphabet => {
             rejected("delivered_code_alphabet", ConfigErrorKind::NotAllowed)
         }

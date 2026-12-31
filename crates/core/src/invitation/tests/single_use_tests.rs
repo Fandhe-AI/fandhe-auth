@@ -2,7 +2,7 @@
 //!
 //! 検査は `attempt_gate::single_use_contract`。入口は `verify_invitation` の 1 本で、照会への到達も見る。
 
-use super::{format, run, runtime_value};
+use super::{run, runtime_value};
 use crate::attempt_gate::AttemptKind;
 use crate::attempt_gate::single_use_contract::{
     ALL_SCENES, Attempt, MIN_JUDGED_ALL, REFUSING_SCENES, RecordingGate, Subject, check,
@@ -100,9 +100,7 @@ impl Subject for InvitationSubject {
             gate,
             number: attempt.number,
         };
-        verify_invitation(gate, &lookup, value, &format(), 0)
-            .await
-            .is_ok()
+        verify_invitation(gate, &lookup, value, 0).await.is_ok()
     }
 }
 
@@ -110,11 +108,7 @@ impl Subject for InvitationSubject {
 #[test]
 fn malformed_input_is_rejected() {
     let value = Input::Malformed.value(1);
-    let r = run(check_value_reason(
-        &super::allow(),
-        value.as_ref(),
-        &format(),
-    ));
+    let r = run(check_value_reason(&super::allow(), value.as_ref()));
     assert_eq!(r, Err(InviteRejectReason::Malformed));
 }
 
