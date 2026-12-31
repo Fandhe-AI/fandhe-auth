@@ -1,24 +1,29 @@
 //! 認可コードを交換したクライアントが、セッションの失効の通知の宛先に残ることの契約テスト（TASK-389。SESS-31・RVPG-1）。
 //!
-//! 宛先は交換だけで作り、準備の宛先の登録（`SessionNoticeTargetSeed`）を使わない。失効は `revoke_session_with_notice` だけで行う。
-//! 見るのはセッションのクライアント宛の通知だけで、系列の通知と outbox の総数は見ない（#8256）。
+//! 宛先は交換だけで作り、準備の宛先の登録（`SessionNoticeTargetSeed`）を使わない。見るのはセッションのクライアント宛の通知と、
+//! 交換で始まる系列の `jti` の記録で、系列の通知と outbox の総数は見ない（#8256）。
+//! 失効は `revoke_session_with_notice` と本人単位の 2 口で行う。自分の端末の個別失効・passkey の削除・ログインでの入れ替え・
+//! 復旧の完了の後の宛先は見ない。交換の拒否は、失効と同時のもの以外のセッションが無効・通常のスコープでないためのものを見ない。
 //! 失敗の理由は段の名前と件数だけで、値・ID を出さない（SECR-23〜27）。
 //! 表と口の名前は仮称で人の確認待ち。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use super::{
-    BEFORE_COMMIT, CODE_EXP, CREATED, Code, LETTER_CLIENT, NOW, SESSION_EXP, TAG, exchange,
-    exchanged, grant, issue_to, open, replayed, set,
+    ATTEMPTS as RACES, BEFORE_COMMIT, CODE_EXP, CREATED, Code, LETTER_CLIENT, NOW, Raced,
+    SESSION_EXP, TAG, exchange, exchanged, expect_effects, grant, issue_to, open, replayed, set,
 };
 use crate::contract::auth_code::injection::AuthCodeInterruptedExchange;
 use crate::contract::auth_code::{binding_for, recorded_issued};
 use crate::contract::session::{SessionValueHashSource, assign_standard_scope};
-use crate::contract::token::session_renewal::{insert_record, login_record};
-use crate::contract::token::{Refresh, runtime_secret};
+use crate::contract::token::session_renewal::{
+    insert_record, insert_session_row, login_record, renew,
+};
+use crate::contract::token::{Refresh, RefreshReuseReadBack, runtime_secret};
+use crate::contract::{join_all, save_retrying};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AuthCodeClientId, AuthCodeStore, ChangeKind, PresentedSession, PrincipalId, Recorded,
-    Rejection, RevocationStore, SessionId, SessionLineageId, SessionRevocation, SessionStore,
-    StoreError,
+    AuthCodeClientId, AuthCodeStore, ChangeKind, PresentedSession, PrincipalId,
+    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore,
+    SessionId, SessionLineageId, SessionRevocation, SessionStore, StoreError,
 };
 use std::future::Future;
 
@@ -48,7 +53,8 @@ pub trait ExchangeNoticeReadBack: Send + Sync {
     ) -> impl Future<Output = Result<Vec<AuthCodeClientId>, StoreError>> + Send;
 }
 
-/// 交換の宛先の表。[0] 成立した交換、[1] 拒否・不成立の交換、[2] 途中の失敗。0 件を合格と読まない（AUDB-6）。
+/// 交換の宛先の表。[0] 成立した交換、[1] 拒否・不成立の交換、[2] 途中の失敗、[3] 交換の後の値の入れ替え、
+/// [4] 失効と同時の交換、[5] 本人単位の 2 つの失効。0 件を合格と読まない（AUDB-6）。
 pub fn exchange_notice_cases<S>() -> Vec<Case<S>>
 where
     S: SessionStore
@@ -56,6 +62,7 @@ where
         + AuthCodeStore
         + AuthCodeInterruptedExchange
         + RevocationStore
+        + RefreshReuseReadBack
         + ExchangeNoticeReadBack,
 {
     vec![
@@ -70,6 +77,18 @@ where
         Case {
             id: "RVPG-1/exchange-notice/interrupted",
             run: interrupted::<S>,
+        },
+        Case {
+            id: "SESS-31/exchange-notice/renewed",
+            run: renewed::<S>,
+        },
+        Case {
+            id: "AUDB-11/exchange-notice/racing-revocation",
+            run: racing_revocation::<S>,
+        },
+        Case {
+            id: "RVPG-3/exchange-notice/principal-wide",
+            run: principal_wide::<S>,
         },
     ]
 }
@@ -146,12 +165,14 @@ where
 }
 
 /// 交換したクライアントに 1 件ずつ。発行だけのクライアントと、失効させないセッションには 0 件。
+/// 交換で始めた系列は失効し、`jti` が記録される（AUDB-18・AUDB-47）。
 fn established<S>(store: &S) -> CaseFuture<'_>
 where
     S: SessionStore
         + SessionValueHashSource
         + AuthCodeStore
         + RevocationStore
+        + RefreshReuseReadBack
         + ExchangeNoticeReadBack,
 {
     Box::pin(async move {
@@ -173,6 +194,10 @@ where
             let want = [LETTER_CLIENT, SECOND_CLIENT, UPPER_CLIENT];
             expect_recipients(store, &session, &want, &stage).await?;
             expect_recipients(store, &control, &[], &format!("control {stage}")).await?;
+            for role in [0xD0, 0xD2, 0xD3, 0xD5] {
+                let first = Refresh::numbered(TAG, role, n);
+                expect_effects(store, &[&first], (1, 0, 1), &stage).await?;
+            }
         }
         Ok(())
     })
@@ -293,6 +318,132 @@ where
                 issue_and_exchange(store, &session, control, &stage).await?;
                 revoke(store, &session, &stage).await?;
                 expect_recipients(store, &session, &[LETTER_CLIENT], &stage).await?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// 交換の後に値を入れ替えても、宛先はセッションに残る（SESS-12・SESS-31）。
+fn renewed<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore
+        + SessionValueHashSource
+        + AuthCodeStore
+        + RevocationStore
+        + ExchangeNoticeReadBack,
+{
+    Box::pin(async move {
+        for n in 0..ATTEMPTS {
+            let stage = format!("renewed attempt {n}");
+            let old = PresentedSession::new(runtime_secret(TAG, 0xF0, n)).ok_or("presented")?;
+            let new = PresentedSession::new(runtime_secret(TAG, 0xF1, n)).ok_or("presented")?;
+            let mut id = vec![TAG, 0xF0];
+            id.extend_from_slice(&n.to_be_bytes());
+            let (who, session) =
+                insert_session_row(store, &old, id, n, CREATED, SESSION_EXP).await?;
+            assign_standard_scope(store, &old, CREATED + 1).await?;
+            issue_and_exchange(store, &session, (0xF0, LETTER_CLIENT, n), &stage).await?;
+            let current = renew(store, &old, &new, &who, NOW)
+                .await
+                .map_err(|e| format!("{stage}: {e}"))?;
+            revoke(store, &current, &stage).await?;
+            expect_recipients(store, &current, &[LETTER_CLIENT], &stage).await?;
+        }
+        Ok(())
+    })
+}
+
+/// 失効と同時の交換は、成立なら通知が 1 件、拒否なら 0 件（AUDB-11・SESS-31）。
+///
+/// 交換の `Retryable` は確定していない扱いにする（AUDB-29）。成否不明は合格に数えない（AUDB-28）。
+/// poll する順は試行ごとに入れ替える。同時性は 1 タスクの poll で出し、本物の並行は実装側の接続プールが担う。
+fn racing_revocation<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore
+        + SessionValueHashSource
+        + AuthCodeStore
+        + RevocationStore
+        + ExchangeNoticeReadBack,
+{
+    Box::pin(async move {
+        for n in 0..RACES {
+            let stage = format!("racing revocation attempt {n}");
+            let session = open(store, 0xF2, n).await?;
+            let code = issue_to(store, &session, 0xF2, LETTER_CLIENT, n).await?;
+            let first = Refresh::numbered(TAG, 0xF2, n);
+            let (code_ref, first_ref, session_ref) = (&code, &first, &session);
+            let turn: Raced<'_> = Box::pin(async move {
+                match exchange(store, code_ref, first_ref).await? {
+                    Ok(_) => Ok(Some(true)),
+                    Err(StoreError::Rejected(_) | StoreError::Retryable) => Ok(Some(false)),
+                    _ => Err("racing exchange outcome not usable".to_owned()),
+                }
+            });
+            let end: Raced<'_> = Box::pin(async move {
+                save_retrying(|| async move {
+                    let change = SessionRevocation::new(session_ref.clone(), NOW + 1);
+                    store
+                        .revoke_session_with_notice(Recorded::new(change, ChangeKind::Revocation))
+                        .await
+                })
+                .await
+                .map(|()| None)
+                .map_err(|_| "racing revocation not ok".to_owned())
+            });
+            let order = if n % 2 == 0 {
+                vec![turn, end]
+            } else {
+                vec![end, turn]
+            };
+            let mut established = false;
+            for r in join_all(order).await {
+                established |= r.map_err(|e| format!("{stage}: {e}"))?.unwrap_or(false);
+            }
+            let want: &[u8] = if established { &[LETTER_CLIENT] } else { &[] };
+            expect_recipients(store, &session, want, &stage).await?;
+        }
+        Ok(())
+    })
+}
+
+/// 本人の失効と本人の全セッションの失効も、交換が残した宛先へ通知する（RVPG-3・SESS-28）。
+fn principal_wide<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore
+        + SessionValueHashSource
+        + AuthCodeStore
+        + RevocationStore
+        + ExchangeNoticeReadBack,
+{
+    Box::pin(async move {
+        for n in 0..ATTEMPTS {
+            for (role, whole) in [(0xF4u8, true), (0xF6, false)] {
+                let stage = format!("principal wide whole={whole} attempt {n}");
+                let session = open(store, role, n).await?;
+                let sibling = open_sibling(store, role, role + 1, n).await?;
+                issue_and_exchange(store, &session, (role, LETTER_CLIENT, n), &stage).await?;
+                issue_and_exchange(store, &sibling, (role + 1, CONTROL_CLIENT, n), &stage).await?;
+                let mut id = vec![TAG, role];
+                id.extend_from_slice(&n.to_be_bytes());
+                let who = PrincipalId::new(id).ok_or("principal")?;
+                let done = if whole {
+                    let change = PrincipalRevocation::new(who, NOW + 1);
+                    store
+                        .revoke_principal_with_notice(Recorded::new(change, ChangeKind::Revocation))
+                        .await
+                } else {
+                    let change = PrincipalSessionsRevocation::new(who, None, NOW + 1);
+                    store
+                        .revoke_principal_sessions_with_notice(Recorded::new(
+                            change,
+                            ChangeKind::Revocation,
+                        ))
+                        .await
+                };
+                done.map_err(|_| format!("{stage}: revocation not ok"))?;
+                expect_recipients(store, &session, &[LETTER_CLIENT], &stage).await?;
+                expect_recipients(store, &sibling, &[CONTROL_CLIENT], &stage).await?;
             }
         }
         Ok(())

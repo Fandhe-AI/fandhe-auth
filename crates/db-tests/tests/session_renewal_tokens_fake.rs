@@ -160,6 +160,14 @@ enum Mode {
     RecipientOnPrincipalSessions,
     /// 消費済みのコードの再提示が、提示の側のクライアントを宛先に残す。
     RecipientOnReplayPresented,
+    /// 宛先を、交換の時点の `SessionId` で引く（入れ替えで見つからなくなる）。
+    RecipientKeyedById,
+    /// 失効が、宛先を読んでから譲り、その後でセッションに印を付ける。
+    RecipientReadBeforeMark,
+    /// 本人単位の 2 つの失効だけが、宛先を読まない。
+    PrincipalRevocationSkipsRecipients,
+    /// セッションの失効が、交換で始めた系列の `jti` を記録しない。
+    RevocationSkipsExchangeJti,
 }
 
 struct Session {
@@ -229,10 +237,10 @@ struct State {
     codes: HashMap<[u8; 32], Code>,
     /// 再提示が写し取った、これから失効させる行。
     snapshot: Option<Vec<[u8; 32]>>,
-    /// セッションの失効の通知の宛先（`SessionId` の文字列とクライアント）。
-    recipients: Vec<(String, Vec<u8>)>,
-    /// 記録したクライアント宛の通知。
-    notices: Vec<(String, Vec<u8>)>,
+    /// セッションの失効の通知の宛先（行の番号・引く ID・クライアント）。ID は [`Mode::RecipientKeyedById`] だけが持つ。
+    recipients: Vec<(usize, Option<SessionId>, Vec<u8>)>,
+    /// 記録したクライアント宛の通知（行の番号とクライアント）。
+    notices: Vec<(usize, Vec<u8>)>,
 }
 
 impl State {
@@ -285,6 +293,35 @@ impl State {
         self.lineages[n].revoked = true;
         for t in self.tokens.values().filter(|t| t.lineage == n) {
             self.records.insert(t.jti.clone());
+        }
+    }
+
+    fn row_of(&self, session: &SessionId) -> Option<usize> {
+        self.sessions
+            .iter()
+            .position(|s| id_of(s.hash) == session.expose())
+    }
+
+    /// 行 `row` の失効で出すクライアント宛の通知。
+    fn due(&self, row: usize) -> Vec<(usize, Vec<u8>)> {
+        let now = id_of(self.sessions[row].hash);
+        self.recipients
+            .iter()
+            .filter(|(r, id, _)| *r == row && id.as_ref().is_none_or(|id| id.expose() == now))
+            .map(|(_, _, c)| (row, c.clone()))
+            .collect()
+    }
+
+    /// 行に属する系列を失効させる。`record` なら `jti` も記録する。
+    fn end_owned_lineages(&mut self, row: usize, record: bool) {
+        for n in 0..self.lineages.len() {
+            if matches!(self.lineages[n].owner, Owner::Row(i) if i == row) {
+                if record {
+                    self.end_lineage(n);
+                } else {
+                    self.lineages[n].revoked = true;
+                }
+            }
         }
     }
 
@@ -531,27 +568,66 @@ impl Fake {
         if self.mode == Mode::RemembersOtherRecipient {
             client.push(0);
         }
-        let owner = st
-            .sessions
-            .iter()
-            .find(|s| id_of(s.hash) == session.expose())
-            .map(|s| s.principal.clone());
+        let Some(target) = st.row_of(session) else {
+            return;
+        };
+        let owner = st.sessions[target].principal.clone();
         let others: Vec<_> = st
             .sessions
             .iter()
-            .filter(|s| match self.mode {
+            .enumerate()
+            .filter(|(_, s)| match self.mode {
                 Mode::RecipientOnEverySession => true,
-                Mode::RecipientOnPrincipalSessions => Some(&s.principal) == owner.as_ref(),
+                Mode::RecipientOnPrincipalSessions => s.principal == owner,
                 _ => false,
             })
-            .map(|s| id_of(s.hash))
+            .map(|(row, _)| row)
             .collect();
-        for id in others.into_iter().chain([session.expose().to_owned()]) {
-            let row = (id, client.clone());
-            if self.mode == Mode::DuplicatesRecipient || !st.recipients.contains(&row) {
-                st.recipients.push(row);
+        for row in others.into_iter().chain([target]) {
+            let known = st
+                .recipients
+                .iter()
+                .any(|(r, _, c)| *r == row && *c == client);
+            if self.mode == Mode::DuplicatesRecipient || !known {
+                let id = (self.mode == Mode::RecipientKeyedById).then(|| session.clone());
+                st.recipients.push((row, id, client.clone()));
             }
         }
+    }
+
+    /// 本人の未失効のセッションを、`keep` を除いて失効させる。本人の行が無ければ拒否。
+    fn revoke_principal(
+        &self,
+        principal: &PrincipalId,
+        keep: Option<&SessionId>,
+        at_ms: i64,
+    ) -> Result<(), StoreError> {
+        let mut st = self.state.lock().unwrap();
+        let owned: Vec<_> = st
+            .sessions
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.principal == principal.as_bytes())
+            .map(|(row, s)| {
+                let kept = keep.is_some_and(|k| k.expose() == id_of(s.hash));
+                (row, s.live(at_ms) && !kept)
+            })
+            .collect();
+        if owned.is_empty() {
+            return Err(expired());
+        }
+        for (row, revoke) in owned {
+            if !revoke {
+                continue;
+            }
+            st.sessions[row].revoked = true;
+            st.end_owned_lineages(row, true);
+            if self.mode != Mode::PrincipalRevocationSkipsRecipients {
+                let due = st.due(row);
+                st.notices.extend(due);
+            }
+        }
+        Ok(())
     }
 
     /// コードの再提示の失効。
@@ -963,24 +1039,33 @@ impl RefreshReuseReadBack for Fake {
 }
 
 impl RevocationStore for Fake {
-    fn revoke_session_with_notice(
+    async fn revoke_session_with_notice(
         &self,
         revocation: Recorded<SessionRevocation>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+    ) -> Result<(), StoreError> {
         let (change, _) = revocation.into_parts();
-        let id = change.id().expose().to_owned();
-        let mut guard = self.state.lock().unwrap();
-        let st = &mut *guard;
-        let found = st
-            .sessions
-            .iter_mut()
-            .find(|s| id_of(s.hash) == id && s.live(change.at_ms()));
-        let out = found.map(|s| s.revoked = true).ok_or_else(expired);
-        if out.is_ok() {
-            let due = st.recipients.iter().filter(|(s, _)| *s == id).cloned();
-            st.notices.extend(due);
-        }
-        ready(out)
+        let live_row = |st: &State| {
+            st.row_of(change.id())
+                .filter(|&i| st.sessions[i].live(change.at_ms()))
+                .ok_or_else(expired)
+        };
+        let stale = if self.mode == Mode::RecipientReadBeforeMark {
+            let due = {
+                let st = self.state.lock().unwrap();
+                st.due(live_row(&st)?)
+            };
+            yield_once().await;
+            Some(due)
+        } else {
+            None
+        };
+        let mut st = self.state.lock().unwrap();
+        let row = live_row(&st)?;
+        st.sessions[row].revoked = true;
+        st.end_owned_lineages(row, self.mode != Mode::RevocationSkipsExchangeJti);
+        let due = stale.unwrap_or_else(|| st.due(row));
+        st.notices.extend(due);
+        Ok(())
     }
 
     fn lease_outbox_notice(
@@ -1002,16 +1087,18 @@ impl RevocationStore for Fake {
 
     fn revoke_principal_with_notice(
         &self,
-        _: Recorded<PrincipalRevocation>,
+        revocation: Recorded<PrincipalRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        let (change, _) = revocation.into_parts();
+        ready(self.revoke_principal(change.principal(), None, change.at_ms()))
     }
 
     fn revoke_principal_sessions_with_notice(
         &self,
-        _: Recorded<PrincipalSessionsRevocation>,
+        revocation: Recorded<PrincipalSessionsRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        let (change, _) = revocation.into_parts();
+        ready(self.revoke_principal(change.principal(), change.keep_session(), change.at_ms()))
     }
 
     fn revoke_credential_with_notice(
@@ -1035,10 +1122,11 @@ impl ExchangeNoticeReadBack for Fake {
         session: &SessionId,
     ) -> impl Future<Output = Result<Vec<AuthCodeClientId>, StoreError>> + Send {
         let st = self.state.lock().unwrap();
+        let row = st.row_of(session);
         let out = st
             .notices
             .iter()
-            .filter(|(s, _)| s == session.expose())
+            .filter(|(r, _)| Some(*r) == row)
             .map(|(_, c)| AuthCodeClientId::new(c.clone()).ok_or(StoreError::Unknown))
             .collect();
         ready(out)
@@ -1161,25 +1249,29 @@ fn run_notice(mode: Mode) -> TableRun {
     ))
 }
 
-/// 通知の宛先の表（3 件。表の順）の期待。値は不合格になるケースの位置。
+/// 通知の宛先の表（6 件。表の順）の期待。値は不合格になるケースの位置。
 const NOTICE_EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::Correct, &[]),
-    (Mode::ForgetsRecipient, &[0, 1, 2]),
+    (Mode::ForgetsRecipient, &[0, 1, 2, 3, 4, 5]),
     (Mode::RecipientOnMismatchPresented, &[1]),
     (Mode::RecipientOnMismatchStored, &[1]),
     (Mode::RecipientLeftOnFailure, &[2]),
     (Mode::DuplicatesRecipient, &[0]),
-    (Mode::RemembersOtherRecipient, &[0, 1, 2]),
-    (Mode::RecipientOnEverySession, &[0]),
-    (Mode::RecipientOnPrincipalSessions, &[0]),
+    (Mode::RemembersOtherRecipient, &[0, 1, 2, 3, 4, 5]),
+    (Mode::RecipientOnEverySession, &[0, 5]),
+    (Mode::RecipientOnPrincipalSessions, &[0, 5]),
     (Mode::RecipientOnReplayPresented, &[1]),
+    (Mode::RecipientKeyedById, &[3]),
+    (Mode::RecipientReadBeforeMark, &[4]),
+    (Mode::PrincipalRevocationSkipsRecipients, &[5]),
+    (Mode::RevocationSkipsExchangeJti, &[0]),
 ];
 
 #[test]
 fn each_broken_store_is_detected_by_the_exchange_notice_cases() {
     for (mode, want) in NOTICE_EXPECTED {
         let r = run_notice(*mode);
-        assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
+        assert_eq!(r.executed(), 6, "0 件や欠けを合格と読まない（AUDB-6）");
         let failed: Vec<_> = r
             .outcomes()
             .iter()
