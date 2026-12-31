@@ -71,7 +71,9 @@ async fn store_keys_in_db(pool: &PgPool, registry: &ValueRegistry) {
     .expect("mutant table");
     for key_use in KeyUse::ALL {
         let key = key_of(registry, key_use);
-        let text = String::from_utf8(encoded(&key, Form::Base64)).expect("ascii");
+        let Ok(text) = String::from_utf8(encoded(&key, Form::Base64)) else {
+            panic!("ascii");
+        };
         sqlx::query(concat!(
             "INSERT INTO key_separation_mutant (key_use, as_bytes, as_text) ",
             "VALUES ($1, $2, $3)"
