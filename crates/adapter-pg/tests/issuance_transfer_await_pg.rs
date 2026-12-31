@@ -51,8 +51,14 @@ fn config() -> ValidConfig {
 
 /// 用意した 1 件。値は試験の中だけで作る。
 enum Prepared {
-    Code { value: String, grant: AuthCodeGrant },
-    Refresh { value: String, client: Vec<u8> },
+    Code {
+        value: SecretString,
+        grant: AuthCodeGrant,
+    },
+    Refresh {
+        value: SecretString,
+        client: Vec<u8>,
+    },
 }
 
 struct Env {
@@ -93,13 +99,13 @@ fn token_set(n: u64) -> IssuedTokenSet {
     )
 }
 
-fn code_value(plain: &str) -> AuthCodeValue {
-    AuthCodeValue::new(SecretString::new(plain.to_owned())).expect("code")
+fn code_value(plain: &SecretString) -> AuthCodeValue {
+    AuthCodeValue::new(SecretString::new(plain.expose().to_owned())).expect("code")
 }
 
-fn rotation(value: &str, client: &[u8], n: u64) -> Recorded<RefreshRotation> {
+fn rotation(value: &SecretString, client: &[u8], n: u64) -> Recorded<RefreshRotation> {
     let change = RefreshRotation::new(
-        PresentedRefresh::new(SecretString::new(value.to_owned())).expect("presented"),
+        PresentedRefresh::new(SecretString::new(value.expose().to_owned())).expect("presented"),
         AuthCodeClientId::new(client.to_vec()).expect("client"),
         new_refresh(n),
         NOW_MS,
@@ -220,7 +226,7 @@ impl IssuanceTransferProbe for Env {
                 PgSessionStore::new(self.pool.clone())
                     .seed_standard_session(&session, NOW_MS - 1, NOW_MS - 1, NOW_MS + 3_600_000)
                     .await?;
-                let value = format!("code-{n:032x}");
+                let value = SecretString::new(format!("code-{n:032x}"));
                 let grant = test_grant(
                     AuthCodeGrantId::new(bytes(0xC3, n)).expect("grant id"),
                     0x21,
@@ -234,11 +240,11 @@ impl IssuanceTransferProbe for Env {
                 Prepared::Code { value, grant }
             }
             TransferRoute::Rotate => {
-                let value = format!("seed-{n:032x}");
+                let value = SecretString::new(format!("seed-{n:032x}"));
                 let client = vec![0x22; 8];
                 let first = NewRefresh::new(
                     RefreshJti::new(bytes(0xD4, n)).expect("jti"),
-                    SecretString::new(value.clone()),
+                    SecretString::new(value.expose().to_owned()),
                     TOKEN_EXPIRES_MS,
                 )
                 .expect("refresh");
