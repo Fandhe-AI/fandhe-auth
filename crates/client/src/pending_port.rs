@@ -221,6 +221,8 @@ pub struct PendingSealFailed;
 /// - 平文・関連データ・鍵を保持も記録もしない。
 ///
 /// 呼び出しは同期で、鍵を手元に持つ実装を想定する。
+///
+/// 契約テストは `fandhe-auth-db-tests` の `suite::pending_seal_port`（合格しても分からないことは同所に書く）。
 pub trait PendingSealPort: Send + Sync {
     /// 平文を暗号にする。
     fn seal(

@@ -824,6 +824,7 @@ fn csrf49_each_start_issues_its_own_cookie() {
             &name,
             &pending.guard.browser_binding,
             StateCookieMaxAge::default(),
+            SameSite::default(),
         )
         .into_secret();
         assert!(header.expose() == expected.expose(), "header differs");
@@ -832,6 +833,7 @@ fn csrf49_each_start_issues_its_own_cookie() {
             &name,
             &pending.guard.browser_binding,
             StateCookieMaxAge::default(),
+            SameSite::default(),
         ));
         assert!(!started.redirect.expose().contains(&value));
         assert!(names.insert(name.as_str().to_owned()));
@@ -1111,4 +1113,59 @@ fn secr11_begun_authorization_debug_hides_the_cleared_names() {
     .unwrap();
     assert_eq!(begun.set_cookies.len(), 8);
     assert!(!format!("{begun:?}{begun:#?}").contains("__Host-"));
+}
+
+fn strict_starter(max_age: Option<u32>) -> AuthorizationStarter {
+    let mut settings = settings_with("client-a", CALLBACK, &["openid"])
+        .unwrap()
+        .with_state_cookie_same_site(SameSite::Strict);
+    if let Some(secs) = max_age {
+        settings = settings.with_state_cookie_max_age_secs(secs).unwrap();
+    }
+    ready(AuthorizationStarter::from_metadata_source(
+        settings,
+        &source(Ok(metadata())),
+    ))
+    .unwrap()
+}
+
+// CSRF-49: 切り替えた `SameSite` が開始の発行値に出る。有効時間の設定と一緒でも両方が効く。
+#[test]
+fn csrf49_configured_same_site_reaches_the_issued_cookie() {
+    for (max_age, want) in [(None, 600), (Some(30), 30)] {
+        let started = strict_starter(max_age)
+            .start(&CountingRandom::default(), &FakeSha::default(), &CLOCK)
+            .unwrap();
+        let header = started.state_cookie.into_secret();
+        let suffix = format!("; SameSite=Strict; Max-Age={want}");
+        assert!(header.expose().ends_with(&suffix), "{max_age:?}");
+    }
+}
+
+// CSRF-49: Strict の開始では、消去値も発行値も Strict。Cookie の送られない要求では消去が出ず、
+// 2 つの上限が効かない形になる。
+#[test]
+fn csrf49_strict_begin_emits_strict_for_every_value() {
+    let pairs: Vec<String> = (0..MAX_STATE_COOKIES).map(presented_cookie).collect();
+    let header = pairs.join("; ");
+    let cases: [(&[&[u8]], usize); 2] = [(&[header.as_bytes()], MAX_STATE_COOKIES), (&[], 0)];
+    for (headers, cleared) in cases {
+        let store = MemoryPendingStore::default();
+        let mut begun = ready(strict_starter(None).begin(
+            storage(&store),
+            &CountingRandom::default(),
+            &FakeSha::default(),
+            &CLOCK,
+            headers,
+        ))
+        .unwrap();
+        let issued = begun.set_cookies.pop().unwrap().into_secret();
+        assert!(issued.expose().ends_with("; SameSite=Strict; Max-Age=600"));
+        assert_eq!(begun.set_cookies.len(), cleared);
+        for cookie in begun.set_cookies {
+            let header = cookie.into_secret();
+            let (_, rest) = header.expose().split_once('=').unwrap();
+            assert!(rest == "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0");
+        }
+    }
 }

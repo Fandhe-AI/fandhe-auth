@@ -62,6 +62,23 @@ impl Default for StateCookieMaxAge {
     }
 }
 
+/// `state` の Cookie の `SameSite`（`CSRF-49`）。`None` は置かない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SameSite {
+    #[default]
+    Lax,
+    Strict,
+}
+
+impl SameSite {
+    fn as_str(self) -> &'static str {
+        match self {
+            SameSite::Lax => "Lax",
+            SameSite::Strict => "Strict",
+        }
+    }
+}
+
 /// Cookie の名前。接頭辞と base64url の文字だけでできる。`state` のダイジェストを含むので表示しない。
 pub(crate) struct StateCookieName(String);
 

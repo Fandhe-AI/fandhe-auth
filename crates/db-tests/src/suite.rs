@@ -312,6 +312,12 @@ pub use ledger::{LedgerCandidateReport, ledger_candidate, ledger_candidate_repor
 mod pairwise_id;
 pub use pairwise_id::{pairwise_id, pairwise_id_report};
 
+mod pending_seal;
+pub use crate::contract::pending_seal_port::PendingSealEnvironment;
+#[cfg(test)]
+pub(crate) use pending_seal::pending_seal_report;
+pub use pending_seal::{PendingSealReport, pending_seal_port, pending_seal_port_report};
+
 mod pending_start;
 pub use crate::contract::pending_start_store::ExpiredRowDeletion;
 #[cfg(test)]
