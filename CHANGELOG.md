@@ -9,6 +9,8 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` の公開の認可の口 `host_authorizer::authorize_admin_action` を公開から外し、監査の送り先と時計を必ず受け取る `authorize_admin_action_recorded` に置き換えた（拒否を監査へ 1 件送る。`HOST-12`・`HOST-13`・`HOST-15`・`D-2026-12-25-3` の (3)(i)・#7881。名前は仮称）。再招待（`AdminAction::Reinvite`）で操作者と対象が同じ文字列なら、認可が許可しても拒否する（`LIFE-40`）。`AdminActionEventDetail::operation` の語に `api_key_issue`・`api_key_revoke`・`api_key_scope_delegate` を足した（仮称）。
+  移行: `authorize_admin_action` の代わりに `authorize_admin_action_recorded` を呼び、`AuthEventSink` と `Clock` を渡す。`Err` は `into_parts()` で拒否と記録の成否に分ける。成否は利用者への応答に出さない。再招待では操作者と対象を同じ形の本人の内部 ID で渡し、操作者自身を対象にした再招待は行えないものとして扱う。
 - **破壊的変更**: 届けるコードの桁数 `AuthConfig::delivered_code_length` は 6〜10 桁だけを受ける（既定は 6。`D-2026-12-31-3` の (3)(n)・#8322）。11 以上は `AuthConfig::validate` が `delivered_code_length` の `TooLong` で拒否する。
   移行: 11 以上を設定していた組込み先は 6〜10 にする。入力欄の桁数もそれに合わせる。
 - **破壊的変更**: 台帳の ID を登録した DB では、台帳の記録を添えない passkey の削除（`ledger_entry()` が `None`）と、記録を示さない復旧の完了（`ledger_records()` が `None`）を拒否する契約にした（`AUDB-68`・`D-2026-12-31-2` の (3)(a)・#8303）。`db_contract::Rejection` に `LedgerRecordRequired` を足した（名前は仮称で、最初の版の公開の前に人が確定する。#8304）。復旧で旧い passkey が 0 件なら「0 件」と示せば通す。未登録の DB は今のままで、この拒否では防げない。`fandhe-auth-db-tests` は系列の表に 7 件を足し、`contract::ledger_backed::cases` の型は `RecoveryFlowReadBack` も要る。系列の表（`lineage_cases`）と `suite` の台帳の記録を添える操作の入口の型は、試験の準備の境界 `LedgerIdUnreadableSeed`（仮称。最初の版の公開の前に人が確定する。#8304）も要る。
