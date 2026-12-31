@@ -9,7 +9,10 @@ use std::io::Write as _;
 
 use fandhe_auth_e2e_harness::{AuthenticatorKind, Browser, BrowserVersion};
 
-use super::same_site_host::{Config, CookieKind, SCENES, SameSiteHost, Scene, Site};
+use super::same_site_host::{
+    Config, CookieKind, FetchDest, FetchMeta, FetchMode, FetchUser, OpSeen, SCENES, SameSiteHost,
+    Scene, Site,
+};
 
 /// 1 回の観測。`arrived` が偽なら、対象の要求が決まった件数で届いていない（届かない・重複。Cookie なしとは分ける）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -22,6 +25,10 @@ pub struct Outcome {
     pub clear_sent: bool,
     /// 応答の後の `/probe` の観測。
     pub probe: Option<CookieKind>,
+    /// 戻りの要求の `Sec-Fetch-*` の分類。開始の場面は `None`。
+    pub meta: Option<FetchMeta>,
+    /// 認証側の役が受けた要求と返した戻りの数。
+    pub op: OpSeen,
 }
 
 impl Outcome {
@@ -34,6 +41,8 @@ impl Outcome {
             allowed: None,
             clear_sent: false,
             probe: host.probes().first().copied(),
+            meta: None,
+            op: host.op(),
         };
         if scene.is_return() {
             if let [r] = host.returns().as_slice() {
@@ -42,6 +51,7 @@ impl Outcome {
                 o.cookie = Some(r.cookie);
                 o.state_ok = r.state_ok;
                 o.clear_sent = r.cleared;
+                o.meta = Some(r.meta);
             }
         } else if let [_, s] = host.starts().as_slice() {
             o.arrived = true;
@@ -158,6 +168,74 @@ impl SameSiteRecord {
         row
     }
 
+    /// 戻りの場面の `Sec-Fetch-*` の分類ごとの件数と、認証側の役を通った回数。
+    fn fetch_rows(&self, scene: Scene) -> String {
+        let count = |f: &dyn Fn(&Outcome) -> bool| self.of(scene).filter(|o| f(o)).count();
+        let mut s = format!("fetch_site_{}:", scene.name());
+        for (key, v) in [
+            ("cross_site", Site::Cross),
+            ("same_site", Site::SameSiteOnly),
+            ("same_origin", Site::SameOrigin),
+            ("none", Site::None),
+            ("absent", Site::Absent),
+            ("unknown", Site::Other),
+        ] {
+            let _ = write!(s, " {key}={}", count(&|o| o.site == Some(v)));
+        }
+        let _ = write!(s, "\nfetch_mode_{}:", scene.name());
+        for (key, v) in [
+            ("navigate", FetchMode::Navigate),
+            ("cors", FetchMode::Cors),
+            ("no_cors", FetchMode::NoCors),
+            ("same_origin", FetchMode::SameOrigin),
+            ("websocket", FetchMode::Websocket),
+            ("absent", FetchMode::Absent),
+            ("unknown", FetchMode::Other),
+        ] {
+            let _ = write!(
+                s,
+                " {key}={}",
+                count(&|o| o.meta.is_some_and(|m| m.mode == v))
+            );
+        }
+        let _ = write!(s, "\nfetch_dest_{}:", scene.name());
+        for (key, v) in [
+            ("document", FetchDest::Document),
+            ("empty", FetchDest::Empty),
+            ("iframe", FetchDest::Iframe),
+            ("absent", FetchDest::Absent),
+            ("unknown", FetchDest::Other),
+        ] {
+            let _ = write!(
+                s,
+                " {key}={}",
+                count(&|o| o.meta.is_some_and(|m| m.dest == v))
+            );
+        }
+        let _ = write!(s, "\nfetch_user_{}:", scene.name());
+        for (key, v) in [
+            ("true", FetchUser::True),
+            ("false", FetchUser::False),
+            ("absent", FetchUser::Absent),
+            ("unknown", FetchUser::Other),
+        ] {
+            let _ = write!(
+                s,
+                " {key}={}",
+                count(&|o| o.meta.is_some_and(|m| m.user == v))
+            );
+        }
+        let _ = write!(
+            s,
+            "\nop_{}: authorize_once={} continue_once={} returned_once={}",
+            scene.name(),
+            count(&|o| o.op.authorize == 1),
+            count(&|o| o.op.proceed == 1),
+            count(&|o| o.op.returned == 1),
+        );
+        s
+    }
+
     pub fn render(&self) -> String {
         let ev = AuthenticatorKind::WebDriverVirtual.evidence();
         let major = match self.version {
@@ -177,6 +255,9 @@ impl SameSiteRecord {
         let _ = writeln!(o, "runs_per_scene: {}", self.runs_per_scene);
         for scene in SCENES {
             let _ = writeln!(o, "{}", self.row(scene));
+            if scene.is_return() {
+                let _ = writeln!(o, "{}", self.fetch_rows(scene));
+            }
         }
         let _ = writeln!(o, "completed: {}", self.completed);
         let invalid: usize = self.invalid_runs().iter().map(|(_, n)| n).sum();
