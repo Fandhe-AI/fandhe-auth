@@ -10,9 +10,9 @@ use std::thread;
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialEnrollment, CredentialId, CredentialName, CredentialStore,
     EnrollmentStore, ExternalIdentityKey, ExternalIdentityLink, FirstPasskeyGrantId,
-    FirstPasskeyGrantRedemption, IdentityLinkStore, NewCredential, NewFirstPasskeyGrant,
-    PendingFirstPasskeyGrant, PrincipalHandle, PrincipalId, Recorded, Rejection, SessionId,
-    StoreError, StoredCredential,
+    FirstPasskeyGrantRedemption, IdentityLinkOutcome, IdentityLinkStore, NewCredential,
+    NewFirstPasskeyGrant, PendingFirstPasskeyGrant, PrincipalHandle, PrincipalId, Recorded,
+    Rejection, SessionId, StoreError, StoredCredential,
 };
 use fandhe_auth_core::external_assertion::{AssertionIssuer, ConnectionId, ExternalSubject};
 use fandhe_auth_db_tests::contract::enrollment::EnrollmentSeed;
@@ -298,7 +298,16 @@ fn link_of(key: &ExternalIdentityKey, p: &PrincipalId) -> Recorded<ExternalIdent
 }
 
 fn input(n: u8, p: &PrincipalId) -> NewFirstPasskeyGrant {
-    NewFirstPasskeyGrant::new(grant_id(n), p.clone(), identity(), sid(), EXP)
+    input_bound(n, p, &identity(), &sid())
+}
+
+fn input_bound(
+    n: u8,
+    p: &PrincipalId,
+    key: &ExternalIdentityKey,
+    sid: &SessionId,
+) -> NewFirstPasskeyGrant {
+    NewFirstPasskeyGrant::new(grant_id(n), p.clone(), key.clone(), sid.clone(), EXP)
 }
 
 fn issue(store: &MemoryStore, n: u8, p: &PrincipalId) -> Result<(), StoreError> {
@@ -307,8 +316,40 @@ fn issue(store: &MemoryStore, n: u8, p: &PrincipalId) -> Result<(), StoreError> 
 }
 
 fn redemption(n: u8, p: &PrincipalId) -> FirstPasskeyGrantRedemption {
+    redemption_bound(n, p, &identity(), &sid())
+}
+
+/// 許可 `n` を、本人 `p`・鍵・`sid` を指定して提示する入力。
+fn redemption_bound(
+    n: u8,
+    p: &PrincipalId,
+    key: &ExternalIdentityKey,
+    sid: &SessionId,
+) -> FirstPasskeyGrantRedemption {
     let credential = NewCredential::new(p.clone(), CredentialId::new(vec![n]).expect("credential"));
-    FirstPasskeyGrantRedemption::new(grant_id(n), identity(), sid(), credential)
+    FirstPasskeyGrantRedemption::new(grant_id(n), key.clone(), sid.clone(), credential)
+}
+
+fn consume_bound(
+    store: &MemoryStore,
+    n: u8,
+    p: &PrincipalId,
+    key: &ExternalIdentityKey,
+    sid: &SessionId,
+) -> Result<(), StoreError> {
+    let r = Recorded::new(
+        redemption_bound(n, p, key, sid),
+        ChangeKind::FirstPasskeyGrantConsumption,
+    );
+    block_on(store.consume_first_passkey_grant(r, NOW))
+}
+
+fn key_of(connection: &str, issuer: &str, subject: &str) -> ExternalIdentityKey {
+    ExternalIdentityKey::new(
+        ConnectionId::new(connection).expect("connection"),
+        AssertionIssuer::new(issuer).expect("issuer"),
+        ExternalSubject::new(subject).expect("subject"),
+    )
 }
 
 fn consume(store: &MemoryStore, n: u8, p: &PrincipalId) -> Result<(), StoreError> {
@@ -506,4 +547,101 @@ fn grant_of_a_principal_without_row_is_unusable() {
         Err(StoreError::Rejected(Rejection::AlreadyConsumed))
     );
     assert_eq!(written(&store), before);
+}
+
+// IDLK-23・AUDB-79: 自分の有効な許可を持つ他の本人は、識別子を知っていても他人の許可を使えない。
+#[test]
+fn idlk_23_another_principal_cannot_use_the_grant() {
+    let (a, b) = (principal(1), principal(2));
+    let key_a = identity();
+    let key_b = key_of("grant-conn", "https://issuer.example", "grant-sub-b");
+    let sid_a = sid();
+    let sid_b = SessionId::new("grant-sid-b".to_owned()).expect("sid");
+    let store = seeded(&a);
+    block_on(store.seed_not_enrolled(&b)).expect("seed");
+    for (n, p, key, sid) in [(1, &a, &key_a, &sid_a), (2, &b, &key_b, &sid_b)] {
+        block_on(store.link_external_identity(link_of(key, p))).expect("link");
+        let grant = Recorded::new(
+            input_bound(n, p, key, sid),
+            ChangeKind::FirstPasskeyGrantIssuance,
+        );
+        block_on(store.issue_first_passkey_grant(grant)).expect("issue");
+    }
+    let before = written(&store);
+    for (step, key, sid) in [
+        ("own key, own sid", &key_b, &sid_b),
+        ("their key, their sid", &key_a, &sid_a),
+        ("their key, own sid", &key_a, &sid_b),
+        ("own key, their sid", &key_b, &sid_a),
+    ] {
+        assert_eq!(
+            consume_bound(&store, 1, &b, key, sid),
+            Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+            "{step}"
+        );
+        assert_eq!(written(&store), before, "{step}");
+        for p in [&a, &b] {
+            assert_eq!(
+                block_on(store.credential_enrollment(p)),
+                Ok(Some(CredentialEnrollment::NotEnrolled)),
+                "{step}"
+            );
+        }
+        let state = store.lock().expect("lock");
+        assert!(
+            state
+                .grants
+                .values()
+                .all(|r| r.status == GrantStatus::Pending),
+            "{step}"
+        );
+    }
+    assert_eq!(
+        block_on(store.find_pending_first_passkey_grant(&b, &sid_a, NOW))
+            .map(|g| g.map(|g| g.id().clone())),
+        Ok(None)
+    );
+    // 陽性対照: それぞれ自分の許可は使える。
+    assert_eq!(consume_bound(&store, 1, &a, &key_a, &sid_a), Ok(()));
+    assert_eq!(consume_bound(&store, 2, &b, &key_b, &sid_b), Ok(()));
+}
+
+// IDLK-23・IDLK-22: 接続・発行者・subject の 1 つだけが違う鍵では消費できない。
+#[test]
+fn idlk_23_each_part_of_the_identity_key_is_bound() {
+    let p = principal(1);
+    let store = seeded(&p);
+    let other_connection = key_of("grant-conn-2", "https://issuer.example", "grant-sub");
+    for key in [&identity(), &other_connection] {
+        assert_eq!(
+            block_on(store.link_external_identity(link_of(key, &p))),
+            Ok(IdentityLinkOutcome::Linked)
+        );
+    }
+    let other_issuer = key_of("grant-conn", "https://issuer-2.example", "grant-sub");
+    let other_subject = key_of("grant-conn", "https://issuer.example", "grant-sub-2");
+    // 同じ接続の別の鍵は口から連結できない（`IDLK-3`）。拒否の理由を許可の結び付きだけにするため行を直接足す。
+    store
+        .atomically(|s| {
+            s.links.push((other_issuer.clone(), p.clone()));
+            s.links.push((other_subject.clone(), p.clone()));
+            Ok(())
+        })
+        .expect("links");
+    issue(&store, 1, &p).expect("issue");
+    let before = written(&store);
+    for (step, key) in [
+        ("connection", &other_connection),
+        ("issuer", &other_issuer),
+        ("subject", &other_subject),
+    ] {
+        assert_eq!(
+            consume_bound(&store, 1, &p, key, &sid()),
+            Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+            "{step}"
+        );
+        assert_eq!(written(&store), before, "{step}");
+    }
+    assert_eq!(found(&store, &p), Ok(Some(grant_id(1))));
+    assert_eq!(consume(&store, 1, &p), Ok(()));
 }

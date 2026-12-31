@@ -63,7 +63,7 @@ struct State {
     grants: Vec<GrantRow>,
     /// 成功した変更の記録。変更と同じロックの中で積む（HOST-11・HOST-12）。
     records: Vec<(PrincipalId, ChangeKind)>,
-    /// 判定材料（試験用の私的な集合。入力の形は TASK-759 と人の確認待ち）。既定は空で、全て有効。
+    /// 判定材料は入力で受けず行から見る。これは試験で行の状態を作る私的な集合で、既定は空（全て有効）。
     unlinked: Vec<ExternalIdentityKey>,
     disabled_connections: Vec<ConnectionId>,
     disabled_principals: Vec<PrincipalId>,
