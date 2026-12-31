@@ -18,6 +18,8 @@ pub mod issuance_stop;
 #[cfg(unix)]
 pub mod issuance_stop_run;
 #[cfg(unix)]
+pub mod key_separation;
+#[cfg(unix)]
 pub mod ledger_proc;
 pub mod minimal_host;
 #[cfg(unix)]
