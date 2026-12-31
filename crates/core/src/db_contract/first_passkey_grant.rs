@@ -187,6 +187,7 @@ impl fmt::Debug for NewFirstPasskeyGrant {
 /// 許可の消費の入力（仮称）。
 ///
 /// 本人は保存する credential の本人から取り、許可の本人と credential の本人を食い違わせて渡せない形にする。
+/// 連結・接続・本人が有効かの値は持たない。保存の実装が行から判定する（案で人の確認待ち）。
 /// `Debug` は値を出さない。
 ///
 /// ```compile_fail
@@ -310,6 +311,7 @@ impl fmt::Debug for PendingFirstPasskeyGrant {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db_contract::CredentialId;
     use crate::external_assertion::{AssertionIssuer, ConnectionId, ExternalSubject};
     use crate::ports::fixed::{FixedRng, ScriptedRng};
     use std::collections::HashSet;
@@ -359,6 +361,43 @@ mod tests {
             .map(|_| FirstPasskeyGrantId::generate(rng).expect("id"))
             .collect::<HashSet<_>>()
             .len()
+    }
+
+    // 消費の入力の欄か、2 つの `new` の引数を足すとコンパイルが落ちる（`NewCredential` の欄は固定しない）。
+    // 有効かの結果を入力で受けない形（案で人の確認待ち）を、この範囲で固定する。
+    #[test]
+    fn audb_79_redemption_carries_no_validity_result() {
+        let _: fn(PrincipalId, CredentialId) -> NewCredential = NewCredential::new;
+        let new: fn(
+            FirstPasskeyGrantId,
+            ExternalIdentityKey,
+            SessionId,
+            NewCredential,
+        ) -> FirstPasskeyGrantRedemption = FirstPasskeyGrantRedemption::new;
+        let FirstPasskeyGrantRedemption {
+            id,
+            identity,
+            sid,
+            credential,
+        } = new(
+            FirstPasskeyGrantId::new(vec![1]).expect("id"),
+            ExternalIdentityKey::new(
+                ConnectionId::new("c").expect("connection"),
+                AssertionIssuer::new("https://issuer.example").expect("issuer"),
+                ExternalSubject::new("u").expect("subject"),
+            ),
+            SessionId::new("s").expect("sid"),
+            NewCredential::new(
+                PrincipalId::new(vec![1]).expect("principal"),
+                CredentialId::new(vec![2]).expect("credential"),
+            ),
+        );
+        let _: (
+            FirstPasskeyGrantId,
+            ExternalIdentityKey,
+            SessionId,
+            NewCredential,
+        ) = (id, identity, sid, credential);
     }
 
     #[test]
