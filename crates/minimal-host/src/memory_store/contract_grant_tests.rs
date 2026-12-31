@@ -603,6 +603,17 @@ fn idlk_23_another_principal_cannot_use_the_grant() {
     );
     // 陽性対照: それぞれ自分の許可は使える。
     assert_eq!(consume_bound(&store, 1, &a, &key_a, &sid_a), Ok(()));
+    // A が登録した後も、B には同じ拒否だけを返し、B の状態を変えない（`THRT-25`）。
+    let after_a = written(&store);
+    assert_eq!(
+        consume_bound(&store, 1, &b, &key_a, &sid_a),
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+    assert_eq!(written(&store), after_a);
+    assert_eq!(
+        block_on(store.credential_enrollment(&b)),
+        Ok(Some(CredentialEnrollment::NotEnrolled))
+    );
     assert_eq!(consume_bound(&store, 2, &b, &key_b, &sid_b), Ok(()));
 }
 
@@ -630,17 +641,23 @@ fn idlk_23_each_part_of_the_identity_key_is_bound() {
         .expect("links");
     issue(&store, 1, &p).expect("issue");
     let before = written(&store);
-    for (step, key) in [
-        ("connection", &other_connection),
-        ("issuer", &other_issuer),
-        ("subject", &other_subject),
-    ] {
-        assert_eq!(
-            consume_bound(&store, 1, &p, key, &sid()),
-            Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
-            "{step}"
-        );
-        assert_eq!(written(&store), before, "{step}");
+    for now in [NOW, EXP] {
+        for (step, key) in [
+            ("connection", &other_connection),
+            ("issuer", &other_issuer),
+            ("subject", &other_subject),
+        ] {
+            let r = Recorded::new(
+                redemption_bound(1, &p, key, &sid()),
+                ChangeKind::FirstPasskeyGrantConsumption,
+            );
+            assert_eq!(
+                block_on(store.consume_first_passkey_grant(r, now)),
+                Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+                "{step} at {now}"
+            );
+            assert_eq!(written(&store), before, "{step} at {now}");
+        }
     }
     assert_eq!(found(&store, &p), Ok(Some(grant_id(1))));
     assert_eq!(consume(&store, 1, &p), Ok(()));
