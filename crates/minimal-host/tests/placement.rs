@@ -30,13 +30,19 @@ fn remote(fault: Fault) -> impl Fn(Arc<CaseLog>) -> Traced<Remote> {
 
 macro_rules! row {
     ($name:literal, $table:path) => {
-        compare($name, &$table(), local, &$table(), remote(Fault::None))
+        (
+            $name,
+            (|| compare($name, &$table(), local, &$table(), remote(Fault::None))) as fn() -> Row,
+        )
     };
 }
 
+/// 表の名前と、その表を 2 つの形で流す関数。
+type Table = (&'static str, fn() -> Row);
+
 /// 流す表の一覧（固定）。
-fn contract_rows() -> Vec<Row> {
-    vec![
+fn contract_tables() -> [Table; 16] {
+    [
         row!("session::insertion_cases", session::insertion_cases),
         row!("auth_code::cases", auth_code::cases),
         row!(
@@ -71,13 +77,35 @@ fn contract_rows() -> Vec<Row> {
     ]
 }
 
+/// 表ごとに 1 スレッドで流し、表の一覧の順で返す。panic した表は名前を返し、残りの表の結果は捨てない。
+fn contract_rows() -> (Vec<Row>, Vec<&'static str>) {
+    std::thread::scope(|s| {
+        let handles = contract_tables().map(|(name, run)| {
+            let thread = std::thread::Builder::new()
+                .name(name.into())
+                .spawn_scoped(s, run)
+                .expect("spawn table thread");
+            (name, thread)
+        });
+        let (mut rows, mut panicked) = (Vec::new(), Vec::new());
+        for (name, thread) in handles {
+            match thread.join() {
+                Ok(row) => rows.push(row),
+                Err(_) => panicked.push(name),
+            }
+        }
+        (rows, panicked)
+    })
+}
+
 // LIB-17: 同じ表を 2 つの形で流し、合否・差・比較不能を別々に確かめる。
 #[test]
 fn lib17_contract_tables_match_between_placements() {
-    let rows = contract_rows();
+    let (rows, panicked) = contract_rows();
     for row in &rows {
         row.print();
     }
+    assert!(panicked.is_empty(), "tables panicked: {panicked:?}");
     let sum = |f: fn(&Row) -> usize| rows.iter().map(f).sum::<usize>();
     println!(
         "total tables={} local={} remote={} local_failed={} remote_failed={} diff={} incomparable={}",
