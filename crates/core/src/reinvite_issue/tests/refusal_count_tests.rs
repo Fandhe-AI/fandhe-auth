@@ -264,7 +264,7 @@ fn life_40_an_administrator_reinvites_another_principal() {
 }
 
 // LIFE-40・SESS-38・SESS-45: 再認証が古い管理者は、ちょうど窓の 100 件と窓を 1 ms 過ぎた 100 件で
-// 1 件も発行せず、全件が専用のエラーになる。
+// 1 件も発行せず、全件の理由が専用のエラーへ畳める（畳むのは試験で、入口は理由を返すだけ）。
 #[test]
 fn life_40_an_administrator_with_a_stale_authentication_never_reinvites() {
     let (mut succeeded, mut issued, mut reauth) = (0, 0, 0);
