@@ -1,5 +1,7 @@
 //! 外部ログインの結果（仮称 `AcceptedLogin`）。本人（または本人なし）と認証根拠だけを持つ（`PLG-18`）。
 //!
+//! 外へ見せる面はその 2 つで、crate 内だけで引き当てた鍵も持つ（最初の passkey の許可の再発行の入力。`IDLK-22`）。
+//!
 //! 役割: 外部 Identity の確認と、サービスの利用許可を型で分ける。利用許可は組込み先の判定で、この型から導かない。
 //! 所属・権限・組織・ロールの欄と、許可を表す値への変換を置かない。根拠は `PLG-18`・`PLG-11`・`IDLK-18`。
 //!
@@ -15,9 +17,11 @@
 
 use core::fmt;
 
+use super::FlowPurpose;
+use super::complete_error::{CompleteError, CompleteRejectReason};
 use super::evidence_match::EvidenceMatched;
 use crate::db_contract::PrincipalId;
-use crate::external_assertion::{AuthEvidence, EvidenceKind};
+use crate::external_assertion::{AuthEvidence, EvidenceKind, ExternalIdentityKey};
 
 /// 本人の引き当ての結果。
 pub(crate) enum AcceptedUser {
@@ -36,30 +40,51 @@ pub(crate) enum AcceptedUser {
 #[must_use]
 pub(crate) struct AcceptedLogin {
     user: AcceptedUser,
+    /// 引き当てた鍵。本人がいるときだけ持つ。
+    linked_identity: Option<ExternalIdentityKey>,
     evidence: AuthEvidence,
 }
 
 impl AcceptedLogin {
     /// 照合の印と引き当ての成功の値から作る。認証根拠は種別だけを写し、観測値は運ばない。
+    /// 鍵は本人がいるときだけ照合した結果から写す。認証の強さは運ばない（#8018）。
     ///
     /// 印は本体の照合の成功だけが作るので、照合していない結果からは作れない（`PLG-43`）。
-    /// `linked` の型は誤りを受けないが、呼び出し元が `.ok()` などで `None` に変えれば畳める。
-    /// 引き当ての誤り・成否不明を本人なしに畳まないことは、この関数は確かめない（`linked_login` が受け持つ）。
-    /// 認証の強さは運ばない（載せるときは `oidc_strength`・`saml_strength` の判定を通す。#8018）。
-    pub(crate) fn new(matched: &EvidenceMatched<'_, '_>, linked: Option<PrincipalId>) -> Self {
-        Self::assemble(matched.assertion().evidence().kind(), linked)
+    /// `linked` の誤りを `None` に畳まないことは、呼び出し元（`linked_login`）が受け持つ。
+    ///
+    /// # Errors
+    ///
+    /// 流れの目的がログインでなければ `PurposeMismatch`。
+    pub(crate) fn new(
+        matched: &EvidenceMatched<'_, '_>,
+        linked: Option<PrincipalId>,
+    ) -> Result<Self, CompleteError> {
+        if !matches!(matched.flow_state().purpose(), FlowPurpose::Login) {
+            return Err(CompleteError::new(CompleteRejectReason::PurposeMismatch));
+        }
+        let assertion = matched.assertion();
+        Ok(Self::assemble(
+            assertion.evidence().kind(),
+            linked.map(|principal| (principal, assertion.identity_key())),
+        ))
     }
 
     /// 組み立てだけ。照合を経ない道になるので、この module の外へ出さない。
-    fn assemble(kind: EvidenceKind, linked: Option<PrincipalId>) -> Self {
-        let user = match linked {
-            Some(principal) => AcceptedUser::Linked(principal),
-            None => AcceptedUser::NoLinkedUser,
+    fn assemble(kind: EvidenceKind, linked: Option<(PrincipalId, ExternalIdentityKey)>) -> Self {
+        let (user, linked_identity) = match linked {
+            Some((principal, identity)) => (AcceptedUser::Linked(principal), Some(identity)),
+            None => (AcceptedUser::NoLinkedUser, None),
         };
         Self {
             user,
+            linked_identity,
             evidence: AuthEvidence::new(kind),
         }
+    }
+
+    /// 連結された本人を引き当てた鍵。本人なしでは `None`。
+    pub(crate) fn linked_identity(&self) -> Option<&ExternalIdentityKey> {
+        self.linked_identity.as_ref()
     }
 
     /// 本人の引き当ての結果。
@@ -90,7 +115,7 @@ mod tests {
     };
     use crate::external_assertion::ExternalAssertion;
     use crate::external_login::evidence_match_tests::{
-        CONN, ISSUER, with_matched, with_oauth_matched,
+        CONN, ISSUER, with_matched, with_matched_for, with_oauth_matched,
     };
     use crate::host_authorizer::{Decision, HostAuthorized};
     use crate::recovery_code_redeem::{
@@ -172,14 +197,26 @@ mod tests {
 
     /// 本番の OIDC の照合を通した印から作る。
     fn accepted(linked: Option<PrincipalId>) -> AcceptedLogin {
-        with_matched(SUBJECT, |matched| AcceptedLogin::new(matched, linked))
+        with_matched(SUBJECT, |matched| {
+            AcceptedLogin::new(matched, linked).expect("login purpose")
+        })
+    }
+
+    fn linked_with_key() -> Option<(PrincipalId, ExternalIdentityKey)> {
+        let key = with_matched(SUBJECT, |matched| matched.assertion().identity_key());
+        Some((principal(), key))
     }
 
     #[test]
     fn plg_18_result_has_only_user_and_evidence() {
         // `..` なしの分解と wildcard なしの match。欄・列挙子を足すとコンパイルが落ちる。
-        let AcceptedLogin { user, evidence } = accepted(Some(principal()));
+        let AcceptedLogin {
+            user,
+            linked_identity,
+            evidence,
+        } = accepted(Some(principal()));
         let _: AuthEvidence = evidence;
+        let _: Option<ExternalIdentityKey> = linked_identity;
         match user {
             AcceptedUser::Linked(id) => {
                 let _: PrincipalId = id;
@@ -202,7 +239,9 @@ mod tests {
 
     #[test]
     fn plg_43_oauth_mark_yields_the_oauth_evidence_kind() {
-        let result = with_oauth_matched(SUBJECT, |matched| AcceptedLogin::new(matched, None));
+        let result = with_oauth_matched(SUBJECT, |matched| {
+            AcceptedLogin::new(matched, None).expect("login purpose")
+        });
         assert_eq!(result.evidence().kind(), EvidenceKind::OAuth);
         assert!(result.evidence().verified().is_none());
     }
@@ -211,7 +250,7 @@ mod tests {
     #[test]
     fn plg_18_linked_principal_and_evidence_are_kept() {
         for kind in KINDS {
-            let result = AcceptedLogin::assemble(kind, Some(principal()));
+            let result = AcceptedLogin::assemble(kind, linked_with_key());
             assert!(matches!(result.user(), AcceptedUser::Linked(id) if *id == principal()));
             assert_eq!(result.evidence().kind(), kind);
         }
@@ -226,11 +265,48 @@ mod tests {
         }
     }
 
+    // IDLK-22: 鍵は本人がいるときだけ持ち、照合した結果の鍵と同じ。
+    #[test]
+    fn idlk_22_identity_key_is_kept_only_for_a_linked_user() {
+        with_matched(SUBJECT, |matched| {
+            let key = matched.assertion().identity_key();
+            let linked = AcceptedLogin::new(matched, Some(principal())).expect("login");
+            assert!(linked.linked_identity() == Some(&key));
+            let unlinked = AcceptedLogin::new(matched, None).expect("login");
+            assert!(unlinked.linked_identity().is_none());
+        });
+    }
+
+    // IDLK-22: ログイン以外の目的の印からは作れない。`Login` は陽性対照。
+    #[test]
+    fn idlk_22_only_a_login_purpose_yields_the_result() {
+        for (purpose, admitted) in [
+            (FlowPurpose::Login, true),
+            (FlowPurpose::Link, false),
+            (FlowPurpose::StepUp, false),
+        ] {
+            for linked in [None, Some(principal())] {
+                let got = with_matched_for(purpose, SUBJECT, |matched| {
+                    AcceptedLogin::new(matched, linked)
+                });
+                match got {
+                    Ok(_) => assert!(admitted, "{purpose:?}"),
+                    Err(e) => {
+                        assert!(!admitted, "{purpose:?}");
+                        assert_eq!(e.reason(), CompleteRejectReason::PurposeMismatch);
+                    }
+                }
+            }
+        }
+    }
+
     // PLG-43・PLG-18: 引数は照合の印と引き当ての結果だけ。
     #[test]
     fn plg_18_constructor_takes_no_permission() {
-        let _: fn(&EvidenceMatched<'_, '_>, Option<PrincipalId>) -> AcceptedLogin =
-            AcceptedLogin::new;
+        let _: fn(
+            &EvidenceMatched<'_, '_>,
+            Option<PrincipalId>,
+        ) -> Result<AcceptedLogin, CompleteError> = AcceptedLogin::new;
     }
 
     #[test]

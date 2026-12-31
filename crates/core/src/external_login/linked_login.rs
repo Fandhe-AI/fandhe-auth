@@ -71,5 +71,5 @@ async fn find_user<L: IdentityLinkStore>(
         .find_linked_principal(&key)
         .await
         .map_err(|_| CompleteError::new(CompleteRejectReason::DependencyUnavailable))?;
-    Ok(AcceptedLogin::new(matched, linked))
+    AcceptedLogin::new(matched, linked)
 }
