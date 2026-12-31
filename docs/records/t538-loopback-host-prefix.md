@@ -104,7 +104,8 @@ cargo test --jobs 2 --locked -p fandhe-auth-e2e-harness --test firefox_state_coo
 | 属性を弱めた対照を足すか | 人の判断（未記入） | #1988 |
 | 上の表の扱いの案の採否 | 人の判断（未記入） | #1988 |
 
-追跡先を #1988 とするのは Claude の案で、上の項目が残る間は #1988 を閉じない。
+追跡先を #1988 とするのは Claude の案で、#1988 を閉じる場合は先に残りを別の issue へ移す。
 
 注: spec の `TASK-199` は Safari の `http://localhost` を `TASK-206` で扱うと書くが、`TASK-206` は移管済みで、issue の #2254 も閉じている。
-`TASK-77`（#4518。`ACPT-9`）は Safari の認証 Cookie の確認で、`state` の Cookie は含まない。
+`TASK-76`（#4590。Safari・実機の手順の実施）と `TASK-77`（#4518。`ACPT-9`）は、どちらも対象の列挙に `CSRF-49`・`state` の Cookie が無い
+（Claude の読み）。この項目をどの TASK が受けるかは未決で、人が決める。
