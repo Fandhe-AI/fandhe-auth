@@ -1,24 +1,36 @@
 //! 認可コードを交換したクライアントが、セッションの失効の通知の宛先に残ることの契約テスト（TASK-389。SESS-31・RVPG-1）。
 //!
-//! 宛先は交換だけで作り、準備の宛先の登録（`SessionNoticeTargetSeed`）を使わない。失効は `revoke_session_with_notice` だけで行う。
-//! 見るのはセッションのクライアント宛の通知だけで、系列の通知と outbox の総数は見ない（#8256）。
+//! 宛先は交換だけで作り、準備の宛先の登録（`SessionNoticeTargetSeed`）を使わない。見るのはセッションのクライアント宛の通知と、
+//! 交換で始まる系列の `jti` の記録で、系列の通知と outbox の総数は見ない（#8256）。
+//! 失効は `revoke_session_with_notice` と本人単位の 2 口で行う。同時のもの以外は、偶数の試行をコードと refresh の期限内、奇数の試行を
+//! その期限の後・セッションの期限の前に置く。宛先は両方で見て、系列（有効 0 件・渡した `jti` の全件の記録。行の有無は問わない。#8256）は
+//! 期限内だけで見る。期限の切れた分の `jti` を記録しない保存先は、この表では分からない（契約は全件の記録を求める）。
+//! 同時のケースは交換が成立した回数の下限を置かず、1 度も成立しない保存先も合格する。自分の端末の個別失効・passkey の削除・ログインでの入れ替え・
+//! 復旧の完了の後の宛先と、本人単位の `keep_session` は見ない（#8311）。回転と値の入れ替えは 1 回だけで、アクセストークンの `jti` は見ない。
+//! 交換の拒否は、失効と同時のもの以外のセッションが無効・通常のスコープでないためのものを見ない。
 //! 失敗の理由は段の名前と件数だけで、値・ID を出さない（SECR-23〜27）。
 //! 表と口の名前は仮称で人の確認待ち。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use super::{
-    BEFORE_COMMIT, CODE_EXP, CREATED, Code, LETTER_CLIENT, NOW, SESSION_EXP, TAG, exchange,
-    exchanged, grant, issue_to, open, replayed, set,
+    ATTEMPTS as RACES, BEFORE_COMMIT, CODE_EXP, CREATED, LETTER_CLIENT, NOW, Raced, SESSION_EXP,
+    TAG, TOKEN_EXP, exchange, exchanged, expect_effects, grant, issue_to, open, replayed, set,
 };
 use crate::contract::auth_code::injection::AuthCodeInterruptedExchange;
 use crate::contract::auth_code::{binding_for, recorded_issued};
 use crate::contract::session::{SessionValueHashSource, assign_standard_scope};
-use crate::contract::token::session_renewal::{insert_record, login_record};
-use crate::contract::token::{Refresh, runtime_secret};
+use crate::contract::token::session_renewal::{
+    insert_record, insert_session_row, login_record, renew,
+};
+use crate::contract::token::{
+    Refresh, RefreshReuseReadBack, grant_client, rotate_as, runtime_secret,
+};
+use crate::contract::{join_all, save_retrying};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AuthCodeClientId, AuthCodeStore, ChangeKind, PresentedSession, PrincipalId, Recorded,
+    AuthCodeClientId, AuthCodeStore, ChangeKind, PresentedSession, PrincipalId,
+    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RefreshJti, RefreshRotationOutcome,
     Rejection, RevocationStore, SessionId, SessionLineageId, SessionRevocation, SessionStore,
-    StoreError,
+    StoreError, TokenStore,
 };
 use std::future::Future;
 
@@ -48,14 +60,17 @@ pub trait ExchangeNoticeReadBack: Send + Sync {
     ) -> impl Future<Output = Result<Vec<AuthCodeClientId>, StoreError>> + Send;
 }
 
-/// 交換の宛先の表。[0] 成立した交換、[1] 拒否・不成立の交換、[2] 途中の失敗。0 件を合格と読まない（AUDB-6）。
+/// 交換の宛先の表。[0] 成立した交換、[1] 拒否・不成立の交換、[2] 途中の失敗、[3] 交換の後の値の入れ替え、
+/// [4] 失効と同時の交換、[5] 本人単位の 2 つの失効。0 件を合格と読まない（AUDB-6）。
 pub fn exchange_notice_cases<S>() -> Vec<Case<S>>
 where
     S: SessionStore
         + SessionValueHashSource
+        + TokenStore
         + AuthCodeStore
         + AuthCodeInterruptedExchange
         + RevocationStore
+        + RefreshReuseReadBack
         + ExchangeNoticeReadBack,
 {
     vec![
@@ -71,6 +86,18 @@ where
             id: "RVPG-1/exchange-notice/interrupted",
             run: interrupted::<S>,
         },
+        Case {
+            id: "SESS-31/exchange-notice/renewed",
+            run: renewed::<S>,
+        },
+        Case {
+            id: "AUDB-11/exchange-notice/racing-revocation",
+            run: racing_revocation::<S>,
+        },
+        Case {
+            id: "RVPG-3/exchange-notice/principal-wide",
+            run: principal_wide::<S>,
+        },
     ]
 }
 
@@ -80,18 +107,30 @@ async fn issue_and_exchange<S: AuthCodeStore>(
     session: &SessionId,
     (role, client, n): (u8, u8, u32),
     stage: &str,
-) -> Result<Code, String> {
+) -> Result<Refresh, String> {
     let code = issue_to(store, session, role, client, n).await?;
-    exchanged(store, &code, &Refresh::numbered(TAG, role, n), stage).await?;
-    Ok(code)
+    // 平文は呼ぶたびに変わるので、回転に使う側へ同じ値を返す。
+    let first = Refresh::numbered(TAG, role, n);
+    exchanged(store, &code, &first, stage).await?;
+    Ok(first)
+}
+
+/// 試行 `n` の失効の時刻と段の名前の語。3 つ目が真なら、コードと refresh の期限内。
+fn revocation_time(n: u32) -> (i64, &'static str, bool) {
+    if n.is_multiple_of(2) {
+        (NOW + 1, "before expiry", true)
+    } else {
+        (TOKEN_EXP + 1, "after expiry", false)
+    }
 }
 
 async fn revoke<S: RevocationStore>(
     store: &S,
     session: &SessionId,
+    n: u32,
     stage: &str,
 ) -> Result<(), String> {
-    let change = SessionRevocation::new(session.clone(), NOW + 1);
+    let change = SessionRevocation::new(session.clone(), revocation_time(n).0);
     store
         .revoke_session_with_notice(Recorded::new(change, ChangeKind::Revocation))
         .await
@@ -125,6 +164,47 @@ async fn expect_recipients<S: ExchangeNoticeReadBack>(
     }
 }
 
+/// 系列が失効し、渡した `jti` が全件記録されること。未消費の行が残るかは問わない（#8256）。
+async fn expect_ended<S: RefreshReuseReadBack>(
+    store: &S,
+    refresh: &[&Refresh],
+    stage: &str,
+) -> Result<(), String> {
+    let jtis = refresh
+        .iter()
+        .map(|r| RefreshJti::new(r.jti.clone()).ok_or("jti"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let got = store
+        .count_refresh_effects(&jtis, NOW)
+        .await
+        .map_err(|_| format!("{stage}: read back failed"))?;
+    if got.active == 0 && got.revoked_records == jtis.len() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{stage}: active={} revocation_records={} of {}",
+            got.active,
+            got.revoked_records,
+            jtis.len()
+        ))
+    }
+}
+
+/// 交換で始めた系列の `from` を、そのクライアントが `to` へ 1 回回転させる。
+async fn rotate_once<S: TokenStore>(
+    store: &S,
+    client: u8,
+    from: &Refresh,
+    to: &Refresh,
+    stage: &str,
+) -> Result<(), String> {
+    let owner = grant_client(client)?;
+    match rotate_as(store, &owner, from, to, TOKEN_EXP, NOW)?.await {
+        Ok(RefreshRotationOutcome::Rotated) => Ok(()),
+        _ => Err(format!("{stage}: rotation was not Rotated")),
+    }
+}
+
 /// `role` のセッションと同じ本人の、別のセッションを `sibling` で置く。
 async fn open_sibling<S>(store: &S, role: u8, sibling: u8, n: u32) -> Result<SessionId, String>
 where
@@ -146,33 +226,45 @@ where
 }
 
 /// 交換したクライアントに 1 件ずつ。発行だけのクライアントと、失効させないセッションには 0 件。
+/// 交換で始めた系列は失効し、回転で増えた分を含む `jti` が全件記録される（AUDB-18・AUDB-47）。
 fn established<S>(store: &S) -> CaseFuture<'_>
 where
     S: SessionStore
         + SessionValueHashSource
+        + TokenStore
         + AuthCodeStore
         + RevocationStore
+        + RefreshReuseReadBack
         + ExchangeNoticeReadBack,
 {
     Box::pin(async move {
         for n in 0..ATTEMPTS {
-            let stage = format!("established attempt {n}");
+            let stage = format!("established attempt {n} {}", revocation_time(n).1);
             let session = open(store, 0xD0, n).await?;
             let control = open_sibling(store, 0xD0, 0xD1, n).await?;
             for (role, client) in [
                 (0xD0, LETTER_CLIENT),
                 (0xD2, LETTER_CLIENT),
-                (0xD3, SECOND_CLIENT),
                 (0xD5, UPPER_CLIENT),
             ] {
                 issue_and_exchange(store, &session, (role, client, n), &stage).await?;
             }
+            // 交換が 1 件だけのクライアントを回転させる。回転したクライアントの宛先を落とす形を見分ける。
+            let r0 = issue_and_exchange(store, &session, (0xD3, SECOND_CLIENT, n), &stage).await?;
             issue_to(store, &session, 0xD4, UNEXCHANGED_CLIENT, n).await?;
             issue_and_exchange(store, &control, (0xD1, CONTROL_CLIENT, n), &stage).await?;
-            revoke(store, &session, &stage).await?;
+            let r1 = Refresh::numbered(TAG, 0xF8, n);
+            rotate_once(store, SECOND_CLIENT, &r0, &r1, &stage).await?;
+            revoke(store, &session, n, &stage).await?;
             let want = [LETTER_CLIENT, SECOND_CLIENT, UPPER_CLIENT];
             expect_recipients(store, &session, &want, &stage).await?;
             expect_recipients(store, &control, &[], &format!("control {stage}")).await?;
+            if revocation_time(n).2 {
+                expect_ended(store, &[&r0, &r1], &stage).await?;
+                for role in [0xD0, 0xD2, 0xD5] {
+                    expect_ended(store, &[&Refresh::numbered(TAG, role, n)], &stage).await?;
+                }
+            }
         }
         Ok(())
     })
@@ -253,7 +345,7 @@ where
                 return Err(format!("replay mismatch {stage}: unexpected outcome"));
             }
             replayed(store, &done, &replay, &stage).await?;
-            revoke(store, &session, &stage).await?;
+            revoke(store, &session, n, &stage).await?;
             expect_recipients(store, &session, &[LETTER_CLIENT], &stage).await?;
         }
         Ok(())
@@ -273,7 +365,7 @@ where
     Box::pin(async move {
         for (k, at) in (0u8..).zip(BEFORE_COMMIT) {
             for n in 0..ATTEMPTS {
-                let stage = format!("{at:?} attempt {n}");
+                let stage = format!("{at:?} attempt {n} {}", revocation_time(n).1);
                 let session = open(store, 0xE0 + k, n).await?;
                 let code = issue_to(store, &session, 0xE0 + k, INTERRUPTED_CLIENT, n).await?;
                 let set = set(&Refresh::numbered(TAG, 0xE0 + k, n))?;
@@ -291,8 +383,164 @@ where
                 }
                 let control = (0xE8 + k, LETTER_CLIENT, n);
                 issue_and_exchange(store, &session, control, &stage).await?;
-                revoke(store, &session, &stage).await?;
+                revoke(store, &session, n, &stage).await?;
                 expect_recipients(store, &session, &[LETTER_CLIENT], &stage).await?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// 値の入れ替えの前の交換の宛先と系列は入れ替えの後の失効に従い、入れ替えの後の交換の宛先も残る（SESS-12・SESS-31）。
+fn renewed<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore
+        + SessionValueHashSource
+        + RefreshReuseReadBack
+        + AuthCodeStore
+        + RevocationStore
+        + ExchangeNoticeReadBack,
+{
+    Box::pin(async move {
+        for n in 0..ATTEMPTS {
+            let stage = format!("renewed attempt {n} {}", revocation_time(n).1);
+            let old = PresentedSession::new(runtime_secret(TAG, 0xF0, n)).ok_or("presented")?;
+            let new = PresentedSession::new(runtime_secret(TAG, 0xF1, n)).ok_or("presented")?;
+            let mut id = vec![TAG, 0xF0];
+            id.extend_from_slice(&n.to_be_bytes());
+            let (who, session) =
+                insert_session_row(store, &old, id, n, CREATED, SESSION_EXP).await?;
+            assign_standard_scope(store, &old, CREATED + 1).await?;
+            issue_and_exchange(store, &session, (0xF0, LETTER_CLIENT, n), &stage).await?;
+            let current = renew(store, &old, &new, &who, NOW)
+                .await
+                .map_err(|e| format!("{stage}: {e}"))?;
+            issue_and_exchange(store, &current, (0xFA, LETTER_CLIENT, n), &stage).await?;
+            issue_and_exchange(store, &current, (0xFB, SECOND_CLIENT, n), &stage).await?;
+            revoke(store, &current, n, &stage).await?;
+            let want = [LETTER_CLIENT, SECOND_CLIENT];
+            expect_recipients(store, &current, &want, &stage).await?;
+            if revocation_time(n).2 {
+                for role in [0xF0, 0xFA, 0xFB] {
+                    expect_ended(store, &[&Refresh::numbered(TAG, role, n)], &stage).await?;
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// 失効と同時の交換は、成立なら通知 1 件・系列の失効・`jti` の記録、拒否なら何も残らない（AUDB-11・AUDB-18・SESS-31）。
+///
+/// 交換の `Retryable` は確定していない扱いにする（AUDB-29）。成否不明は合格に数えない（AUDB-28）。
+/// poll する順は試行ごとに入れ替える。同時性は 1 タスクの poll で出し、本物の並行は実装側の接続プールが担う。
+fn racing_revocation<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore
+        + SessionValueHashSource
+        + RefreshReuseReadBack
+        + AuthCodeStore
+        + RevocationStore
+        + ExchangeNoticeReadBack,
+{
+    Box::pin(async move {
+        for n in 0..RACES {
+            let stage = format!("racing revocation attempt {n}");
+            let session = open(store, 0xF2, n).await?;
+            let code = issue_to(store, &session, 0xF2, LETTER_CLIENT, n).await?;
+            let first = Refresh::numbered(TAG, 0xF2, n);
+            let (code_ref, first_ref, session_ref) = (&code, &first, &session);
+            let turn: Raced<'_> = Box::pin(async move {
+                match exchange(store, code_ref, first_ref).await? {
+                    Ok(_) => Ok(Some(true)),
+                    Err(StoreError::Rejected(_) | StoreError::Retryable) => Ok(Some(false)),
+                    _ => Err("racing exchange outcome not usable".to_owned()),
+                }
+            });
+            let end: Raced<'_> = Box::pin(async move {
+                save_retrying(|| async move {
+                    let change = SessionRevocation::new(session_ref.clone(), NOW + 1);
+                    store
+                        .revoke_session_with_notice(Recorded::new(change, ChangeKind::Revocation))
+                        .await
+                })
+                .await
+                .map(|()| None)
+                .map_err(|_| "racing revocation not ok".to_owned())
+            });
+            let order = if n % 2 == 0 {
+                vec![turn, end]
+            } else {
+                vec![end, turn]
+            };
+            let mut established = false;
+            for r in join_all(order).await {
+                established |= r.map_err(|e| format!("{stage}: {e}"))?.unwrap_or(false);
+            }
+            let want: &[u8] = if established { &[LETTER_CLIENT] } else { &[] };
+            expect_recipients(store, &session, want, &stage).await?;
+            if established {
+                expect_ended(store, &[&first], &stage).await?;
+            } else {
+                expect_effects(store, &[&first], (0, 0, 0), &stage).await?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// 本人の失効と本人の全セッションの失効も、交換が残した全ての宛先へ通知し、交換で始めた系列の `jti` を全件記録する
+/// （RVPG-3・SESS-28・AUDB-47）。
+fn principal_wide<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore
+        + SessionValueHashSource
+        + RefreshReuseReadBack
+        + TokenStore
+        + AuthCodeStore
+        + RevocationStore
+        + ExchangeNoticeReadBack,
+{
+    Box::pin(async move {
+        for n in 0..ATTEMPTS {
+            for (role, whole) in [(0xF4u8, true), (0xF6, false)] {
+                let (at_ms, phase, live) = revocation_time(n);
+                let stage = format!("principal wide whole={whole} attempt {n} {phase}");
+                let session = open(store, role, n).await?;
+                let sibling = open_sibling(store, role, role + 1, n).await?;
+                let r0 =
+                    issue_and_exchange(store, &session, (role, LETTER_CLIENT, n), &stage).await?;
+                issue_and_exchange(store, &sibling, (role + 1, CONTROL_CLIENT, n), &stage).await?;
+                issue_and_exchange(store, &session, (role + 8, SECOND_CLIENT, n), &stage).await?;
+                let r1 = Refresh::numbered(TAG, role + 9, n);
+                rotate_once(store, LETTER_CLIENT, &r0, &r1, &stage).await?;
+                let mut id = vec![TAG, role];
+                id.extend_from_slice(&n.to_be_bytes());
+                let who = PrincipalId::new(id).ok_or("principal")?;
+                let done = if whole {
+                    let change = PrincipalRevocation::new(who, at_ms);
+                    store
+                        .revoke_principal_with_notice(Recorded::new(change, ChangeKind::Revocation))
+                        .await
+                } else {
+                    let change = PrincipalSessionsRevocation::new(who, None, at_ms);
+                    store
+                        .revoke_principal_sessions_with_notice(Recorded::new(
+                            change,
+                            ChangeKind::Revocation,
+                        ))
+                        .await
+                };
+                done.map_err(|_| format!("{stage}: revocation not ok"))?;
+                let want = [LETTER_CLIENT, SECOND_CLIENT];
+                expect_recipients(store, &session, &want, &stage).await?;
+                expect_recipients(store, &sibling, &[CONTROL_CLIENT], &stage).await?;
+                if live {
+                    expect_ended(store, &[&r0, &r1], &stage).await?;
+                    for r in [role + 1, role + 8] {
+                        expect_ended(store, &[&Refresh::numbered(TAG, r, n)], &stage).await?;
+                    }
+                }
             }
         }
         Ok(())
