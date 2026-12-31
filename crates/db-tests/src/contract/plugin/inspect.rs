@@ -186,11 +186,11 @@ fn decoded(value: &SecretString) -> SecretString {
         unwrap_into(raw, &mut out);
     } else {
         out.push_str(&url);
+        // 区切りの `%` の直後の 2 字は復号で消えるので、生の並びも戻す。
+        unwrap_into(raw, &mut out);
         if raw.contains('%') {
             // base64 の `+` は空白にせず、`%XX` だけを戻した並びを見る。
             unwrap_into(&decode(&raw.replace('+', "%2B")), &mut out);
-        } else {
-            unwrap_into(raw, &mut out);
         }
     }
     SecretString::new(out)
@@ -833,7 +833,7 @@ mod tests {
                 hex(raw, false),
                 hex(raw, true),
             ] {
-                for prefix in ["", "a", "ab", "abc", "abcd", "https://x.invalid/"] {
+                for prefix in ["", "a", "ab", "abc", "abcd", "%", "https://x.invalid/"] {
                     // 並びの後ろに別の字が続いても見つかる。
                     let part = format!("{prefix}{encoded}zz9");
                     for sent in [part.clone(), format!("q={}", percent(&part))] {
