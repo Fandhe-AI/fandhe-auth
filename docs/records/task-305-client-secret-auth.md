@@ -62,7 +62,7 @@
 
 - 正しい secret で認証と認可コードの交換が 100/100 成功。拒否と誤った secret では交換の呼び出しが 0 回（`exchange_tests`）。
 - 誤った口・照合（常に一致・口を呼ばない・計算できないのに一致・代わりの答えを捨てない・対象が無いとき呼ばない）を検査で見つける（`tests`）。
-- 入口を常に拒否にした骨組みでは 11 件中 9 件が失敗した（`cargo test -p fandhe-auth-core --locked --lib client_secret_auth`。終了コード 101。実装の後に差し替えて確かめた）。
+- 入口を常に拒否にした骨組みでは 12 件中 10 件が失敗した（`cargo test -p fandhe-auth-core --locked --lib client_secret_auth`。終了コード 101。実装の後に差し替えて確かめた）。
 - 本物の argon2 での確かめは未実施。
 - `make lint`・`make check`・`make test-ci-1`・`make test-ci-2` は終了コード 0。`cargo semver-checks`（`fandhe-auth-core`、`--release-type patch`）は 235 件合格。`cargo-public-api` が無い環境のため `make api-diff` は流せていない。
 - 監査用のサブエージェント（`security-auditor`）はこの作業では起動できず、実装者の OWASP 観点の自己確認だけ。
