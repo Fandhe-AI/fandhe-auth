@@ -6,6 +6,7 @@ pub mod acting_change;
 #[cfg(unix)]
 pub mod backup_values;
 pub mod deadlock_absorb;
+pub mod dump_catalog;
 pub mod dump_lines;
 pub mod idle;
 pub mod issuance_double;
