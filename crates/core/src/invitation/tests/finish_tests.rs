@@ -46,6 +46,17 @@ pub(super) fn runtime_value(tag: &str) -> SecretString {
     SecretString::new(format!("{tag}{:016x}", h.finish()))
 }
 
+/// 招待の値。受け取りの検査を通る 43 文字。
+fn runtime_invitation() -> SecretString {
+    let part = || {
+        std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish()
+    };
+    let hex = format!("i{:016x}{:016x}{:016x}", part(), part(), part());
+    SecretString::new(&hex[..43])
+}
+
 fn state_id(v: u8) -> WebauthnStateId {
     WebauthnStateId::new(vec![v]).unwrap()
 }
@@ -78,7 +89,7 @@ impl OpenedStart {
         Self {
             state: state_id(1),
             binding: runtime_value("b"),
-            invitation: runtime_value("i"),
+            invitation: runtime_invitation(),
             invitation_stored: true,
             kind: RegistrationStateKind::InviteRegistration,
             use_state: RegistrationStateUse::Unused,
