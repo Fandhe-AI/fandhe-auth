@@ -261,24 +261,39 @@ fn all_sessions<S: Stores>(store: &S) -> CaseFuture<'_> {
     })
 }
 
+/// 2 回目の呼び出しに渡す `keep_session`。
+#[derive(Clone, Copy)]
+enum Second {
+    Absent,
+    Session,
+    Unstored,
+}
+
 /// 失効済みの認証手段への 2 回目は拒否され、印も通知も増えず、2 回目の時刻の記録は 0 件。
-/// 1 回目と 2 回目の `keep_session` は、有無の 4 通りの組で流す（`true` は本人 A のセッション 0 を渡す）。
+/// 1 回目の `keep_session`（なし・本人 A のセッション 0）と、2 回目の `keep_session`（なし・セッション 0・保存先に無い値）の組で流す。
 /// 2 回目の拒否は、残したセッションを失効させない。
 fn twice<S: Stores>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
+        let unstored = SessionId::new(random_hex()).ok_or("unstored session")?;
         let pairs = [
-            ("none then none", false, false),
-            ("kept then kept", true, true),
-            ("none then session", false, true),
-            ("kept then none", true, false),
+            ("none then none", false, Second::Absent),
+            ("kept then kept", true, Second::Session),
+            ("none then session", false, Second::Session),
+            ("kept then none", true, Second::Absent),
+            ("none then unstored", false, Second::Unstored),
+            ("kept then unstored", true, Second::Unstored),
         ];
         for (i, (shape, first, second)) in pairs.into_iter().enumerate() {
             for n in 0..ATTEMPTS {
                 let label = format!("credential-delete-twice {shape} attempt {n}");
                 let (fx, op_at) = setup(store, 21001 + 4 * (ATTEMPTS * i + n), &label).await?;
                 let session = &fx.sessions(0)[0];
-                let (first_keep, second_keep) =
-                    (first.then_some(session), second.then_some(session));
+                let first_keep = first.then_some(session);
+                let second_keep = match second {
+                    Second::Absent => None,
+                    Second::Session => Some(session),
+                    Second::Unstored => Some(&unstored),
+                };
                 let want = if first { want_kept() } else { want_deleted() };
                 delete(store, fx.principal(0), fx.credential(0), first_keep, op_at)
                     .await

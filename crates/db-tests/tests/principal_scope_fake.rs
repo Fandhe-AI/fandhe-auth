@@ -127,6 +127,8 @@ enum Mode {
     KeptRejectionRevokes,
     /// (n38) 残す行が保存先に無い値のとき、本人の未失効でない認証手段の削除を受け付ける。
     UnstoredKeepAccepts,
+    /// (n39) 残す行が保存先に無い値のとき、失効済みの認証手段への 2 回目だけを受け付ける。
+    UnstoredKeepAcceptsRevoked,
 }
 
 /// 準備で置くセッションの、操作の時刻から無操作の期限までの残り（試験の値。1 時間の 1 分前）。
@@ -562,7 +564,7 @@ impl Fake {
         }
     }
 
-    /// (n34)(n35)(n36)(n38) 状態を変えずに受け付ける形かどうか。
+    /// (n34)(n35)(n36)(n38)(n39) 状態を変えずに受け付ける形かどうか。
     fn accepts_despite_keep(
         &self,
         principal: &[u8],
@@ -576,14 +578,13 @@ impl Fake {
             .find(|e| e.0 == principal && e.1 == cred);
         let stored = s.credentials.iter().any(|e| e.1 == cred);
         let live = s.is_live(principal, keep);
+        let unstored = keep.is_some_and(|k| !s.sessions.iter().any(|e| e.1 == k));
         Ok(match self.mode {
             Mode::KeptAcceptsOtherCredential => live && own.is_none() && stored,
             Mode::KeptAcceptsUnknownCredential => live && !stored,
             Mode::KeptAcceptsRevokedCredential => live && own.is_some_and(|e| e.2),
-            Mode::UnstoredKeepAccepts => {
-                keep.is_some_and(|k| !s.sessions.iter().any(|e| e.1 == k))
-                    && !own.is_some_and(|e| !e.2)
-            }
+            Mode::UnstoredKeepAccepts => unstored && !own.is_some_and(|e| !e.2),
+            Mode::UnstoredKeepAcceptsRevoked => unstored && own.is_some_and(|e| e.2),
             _ => false,
         })
     }
@@ -1046,7 +1047,12 @@ fn credential_delete_negative_controls_are_caught() {
             vec![rejected],
             vec![all, twice, keep],
         ),
-        (Mode::UnstoredKeepAccepts, vec![rejected], vec![all, twice]),
+        (Mode::UnstoredKeepAccepts, vec![rejected, twice], vec![all]),
+        (
+            Mode::UnstoredKeepAcceptsRevoked,
+            vec![twice],
+            vec![all, rejected, keep, revoked],
+        ),
         // 操作中への通知は、残す形を流すケースが見つける。
         (Mode::KeepNotice, vec![keep, twice], vec![all, rejected]),
         (Mode::KeepLineage, vec![keep], vec![all, rejected]),
