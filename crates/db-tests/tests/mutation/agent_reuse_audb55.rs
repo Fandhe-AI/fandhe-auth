@@ -45,6 +45,8 @@ enum Mode {
     /// 登録が持ち主の系列の、未消費の値の回転だけ照合しない。
     RotatesUnconsumedAgentForAnyClient,
     RevokesForAnyClient,
+    /// 巻き込んで失効させる系列の、消費済みの印を失う。
+    ForgetsSiblingConsumedMark,
 }
 
 #[derive(Clone)]
@@ -72,6 +74,7 @@ enum Write {
     Consume(u64),
     Insert(u64, Row),
     RevokeLineage(usize),
+    ForgetConsumed(usize),
     RevokeRegistration(AgentRegistrationId),
     Notify(Notice),
 }
@@ -95,6 +98,11 @@ impl State {
                 self.rows.insert(key, row);
             }
             Write::RevokeLineage(at) => self.lineages[at].revoked = true,
+            Write::ForgetConsumed(at) => {
+                for row in self.rows.values_mut().filter(|r| r.lineage == at) {
+                    row.consumed = false;
+                }
+            }
             Write::RevokeRegistration(id) => {
                 self.registrations.insert(id, true);
             }
@@ -183,6 +191,7 @@ impl Unit<'_> {
         id: &AgentRegistrationId,
         except: usize,
         with_siblings: bool,
+        forget_siblings: bool,
     ) -> Result<(), StoreError> {
         let mut siblings = self.state.live_lineages_of(id);
         siblings.retain(|i| *i != except && with_siblings);
@@ -190,6 +199,9 @@ impl Unit<'_> {
         self.point(AgentReuseInjection::AfterRegistrationRevoke)?;
         for sibling in &siblings {
             self.write(Write::RevokeLineage(*sibling));
+            if forget_siblings {
+                self.write(Write::ForgetConsumed(*sibling));
+            }
         }
         self.point(AgentReuseInjection::AfterSiblingLineages)?;
         self.point(AgentReuseInjection::AfterSiblingRecords)?;
@@ -220,12 +232,13 @@ impl Unit<'_> {
         }
         match &owner {
             Some(id) if registration_live && mode != Mode::KeepsRegistration => {
-                self.end_registration(id, lineage, mode != Mode::SkipsSiblings)?;
+                let forget = mode == Mode::ForgetsSiblingConsumedMark;
+                self.end_registration(id, lineage, mode != Mode::SkipsSiblings, forget)?;
             }
             None if mode == Mode::UnownedRevokesOthers => {
                 let others: Vec<_> = self.state.registrations.keys().cloned().collect();
                 for id in others {
-                    self.end_registration(&id, lineage, true)?;
+                    self.end_registration(&id, lineage, true, false)?;
                 }
             }
             _ => {}
@@ -663,4 +676,28 @@ fn agent_client_binding_table_detects_unbound_stores() {
             "{failures:?}"
         );
     }
+}
+
+/// 巻き込んで失効させた系列の消費済みの印を失う実装は、別の系列のケースが落とす（TASK-617。AUDB-18・AUDB-55）。
+/// 上の AUDB-55 の変異の集計には数えない。
+#[test]
+fn sibling_consumed_mark_loss_is_detected() {
+    let run = block_on(run_cases(
+        "audb55-forgets-sibling-consumed",
+        || make(Mode::ForgetsSiblingConsumedMark),
+        &agent_reuse_cases(),
+    ));
+    let failed: Vec<_> = run
+        .outcomes()
+        .iter()
+        .filter_map(|o| o.failure().map(|f| (o.id(), f.to_owned())))
+        .collect();
+    assert_eq!(run.executed(), 5);
+    assert_eq!(
+        failed,
+        [(
+            SIBLING,
+            "replay of a consumed sibling value was not ReuseDetected".to_owned()
+        )]
+    );
 }

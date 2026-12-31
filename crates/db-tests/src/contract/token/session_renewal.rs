@@ -18,7 +18,7 @@ use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind,
     IssuedTokenSet, NewAuthCode, NewRefresh, PresentedSession, PrincipalId, Recorded, RefreshJti,
     RefreshRotationOutcome, Rejection, SessionId, SessionLineageId, SessionRecord, SessionRenewal,
-    SessionRevocation, SessionStore, StoreError, TokenStore,
+    SessionRevocation, SessionStore, SessionValueHash, StoreError, TokenStore,
 };
 
 /// このケース群の印。
@@ -101,24 +101,49 @@ pub(super) async fn insert_session_row<S: SessionStore + SessionValueHashSource>
     expires_at_ms: i64,
 ) -> Result<(PrincipalId, SessionId), String> {
     let who = PrincipalId::new(id.clone()).ok_or("principal")?;
-    let record = SessionRecord::at_login(
-        SessionLineageId::new(id).ok_or("lineage")?,
+    let lineage = SessionLineageId::new(id).ok_or("lineage")?;
+    let value_hash = store.session_value_hash(presented);
+    let record = login_record(lineage, &who, value_hash, created_at_ms, expires_at_ms)?;
+    let session = insert_record(store, presented, record, attempt, created_at_ms + 1).await?;
+    Ok((who, session))
+}
+
+/// `who` のログインの行。無操作の期限の長さは [`SEED_IDLE_TIMEOUT`](crate::contract::SEED_IDLE_TIMEOUT)。
+pub(super) fn login_record(
+    lineage: SessionLineageId,
+    who: &PrincipalId,
+    value_hash: SessionValueHash,
+    created_at_ms: i64,
+    expires_at_ms: i64,
+) -> Result<SessionRecord, String> {
+    SessionRecord::at_login(
+        lineage,
         who.clone(),
-        store.session_value_hash(presented),
+        value_hash,
         created_at_ms,
         expires_at_ms,
         crate::contract::SEED_IDLE_TIMEOUT,
-        CREATED,
+        created_at_ms,
     )
-    .map_err(|_| "record".to_owned())?;
+    .map_err(|_| "record".to_owned())
+}
+
+/// `record` を足し、`presented` の認証で `now_ms` の `SessionId` を得る。
+pub(super) async fn insert_record<S: SessionStore>(
+    store: &S,
+    presented: &PresentedSession,
+    record: SessionRecord,
+    attempt: u32,
+    now_ms: i64,
+) -> Result<SessionId, String> {
+    let who = record.principal().clone();
     store
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await
         .map_err(|_| format!("attempt {attempt}: setup insert not ok"))?;
-    let session = accepted(store, presented, &who, created_at_ms + 1)
+    accepted(store, presented, &who, now_ms)
         .await?
-        .ok_or_else(|| format!("attempt {attempt}: setup value denied"))?;
-    Ok((who, session))
+        .ok_or_else(|| format!("attempt {attempt}: setup value denied"))
 }
 
 /// 値が本人のセッションとして通ればその ID、拒否なら `None`。読めなければ失敗。

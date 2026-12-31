@@ -243,7 +243,10 @@ where
 {
     Box::pin(async move {
         let f = fixture(store, 2).await?;
-        let s0 = Refresh::numbered(TAG_AGENT, 2, 2);
+        let (s0, s1) = (
+            Refresh::numbered(TAG_AGENT, 2, 2),
+            Refresh::numbered(TAG_AGENT, 3, 2),
+        );
         if store
             .seed_agent_lineage(&f.reg, &s0.issue(EXP)?, &client_of(CLIENT)?)
             .await
@@ -251,7 +254,10 @@ where
         {
             return Err("seed sibling failed".to_owned());
         }
-        let all = [&f.r0, &f.r1, &s0];
+        if rotate_outcome(store, &s0, &s1, T).await != Ok(RefreshRotationOutcome::Rotated) {
+            return Err("sibling rotation was not Rotated".to_owned());
+        }
+        let all = [&f.r0, &f.r1, &s0, &s1];
         expect(
             store,
             "before replay",
@@ -270,7 +276,15 @@ where
             T + 3,
             eff(true, 0, 1, 2),
         )
-        .await
+        .await?;
+        // AUDB-18: 巻き込まれて失効した系列でも、消費済みの値の再提示は再利用と判定する。
+        let probe = Refresh::numbered(TAG_AGENT, 4, 2);
+        if rotate_outcome(store, &s0, &probe, T + 4).await
+            != Ok(RefreshRotationOutcome::ReuseDetected)
+        {
+            return Err("replay of a consumed sibling value was not ReuseDetected".to_owned());
+        }
+        Ok(())
     })
 }
 
