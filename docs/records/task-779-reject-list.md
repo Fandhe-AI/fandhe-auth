@@ -29,7 +29,7 @@
 | P1 | `iss` が https でない（`http://auth.example.com`、`http://localhost`） | `OPRV-73` (a)・`OPRV-4`（行） | 検査なし。`AuthConfig` に発行者と URL の欄が無い | #5766・#3570 |
 | P2 | discovery の URL が https でない | 同上 | 同上 | #5766・#3570 |
 | P3 | 各エンドポイントの URL が https でない（範囲は未決 3） | 同上 | 同上 | #5766・#3570 |
-| P4 | `redirect_uri` が公開の名前の http（`http://app.example.com/cb`） | `OPRV-73` (b)・`OPRV-8`（行） | 検査なし。`load_registrations` は `redirect_uris` の中身を見ない | #5767・#3571 |
+| P4 | `redirect_uri` が P5 の loopback 以外の任意のホストの http。名前でも IP リテラルでも（`http://app.example.com/cb`・`http://192.168.1.10/cb`・`http://203.0.113.5/cb`・`http://[fd00::1]/cb`・`http://0.0.0.0/cb`）。P4 と P5 で `redirect_uri` の http の全て | `OPRV-73` (b)・`OPRV-8`（行） | 検査なし。`load_registrations` は `redirect_uris` の中身を見ない | #5767・#3571 |
 | P5 | `redirect_uri` が loopback の http（`127.0.0.1`・`[::1]`・`localhost`・`a.localhost`。ポート付きも） | 同上 | 同上 | #5767・#3571 |
 | P6 | `redirect_uri` が http でも https でもない（独自の scheme、scheme 無し、解釈できない値） | (b) の「https 以外」に含める（案） | 同上 | #5767・#3571 |
 | P7 | PKCE を任意にした登録 | `OPRV-73` (c)・`OPRV-10`（行） | 項目が無く、書けば `UnknownItem` | #3573 |
@@ -76,6 +76,7 @@
 
 - 本番: 発行者・discovery・エンドポイント・`redirect_uri`・`backchannel_logout_uri`・`jwks_uri`・受け口が全て https の設定。
 - 開発: 発行者とほかの URL が `http://localhost`・`http://a.localhost`・`http://LOCALHOST`・ポート付き（`http://localhost:8080`）。
+- 開発: 発行者が localhost の名前で、ほかの URL が localhost でない https（`https://app.example.com/cb`）。
 
 ## 表 4: 経路が 0 件であること（値でなく構造の条件）
 
@@ -100,7 +101,7 @@
 
 1. 実装の持ち主の重なり: #5766・#5767 と `TASK-273` の #3570・#3571 が、同じ検査の実装を受け入れ条件にしている。案は、先に着手した側が実装し、もう一方は試験と差分だけにする。
 2. P1〜P3 の値の受け方: `AuthConfig` に欄を足すか、別の引数か型で受けるか。欄を足すと Provider を使わない組込み先にも掛かり、破壊的変更になりうる。置き場の予定（`crate-provider`）と `LIB-15` の判定も未決。
-3. 「各エンドポイント」の範囲: `OPRV-73` に列挙が無い。候補は、`OPRV-57` が https を挙げる認可・トークン・内省（`OPRV-54`）・失効（`OPRV-53`）の口と `jwks_uri`、UserInfo（`OPRV-48`）、`end_session_endpoint`（`OPRV-63`）、デバイス認可（`DGRT-25`）。
+3. 「各エンドポイント」の範囲: `OPRV-73` に列挙が無い。候補は、`OPRV-57` が https を挙げる認可・トークン・内省（`OPRV-54`）・失効（`OPRV-53`）の口、`OPRV-57` が持つことだけを挙げる `jwks_uri`、UserInfo（`OPRV-48`）、`end_session_endpoint`（`OPRV-63`）、デバイス認可（`DGRT-25`）。
 4. issue の文と spec の差: #5767 は本番のプロファイルだけで効くことを条件にするが、`OPRV-73` の追記では開発でも localhost でない http を拒否する（D3）。一覧は spec に合わせた。
 
 ## 受け入れ条件との対応
