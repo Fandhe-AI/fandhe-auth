@@ -178,8 +178,13 @@ fn ocl49_expires_at_adds_the_max_age_and_rejects_overflow() {
 fn csrf49_issued_value_has_exact_attributes() {
     let name = StateCookieName::derive(&secret("s"), &FakeSha);
     let value = BrowserBindingValue::generate(&CountingRandom::default()).unwrap();
-    let header =
-        StateSetCookieValue::issue(&name, &value, StateCookieMaxAge::default()).into_secret();
+    let header = StateSetCookieValue::issue(
+        &name,
+        &value,
+        StateCookieMaxAge::default(),
+        SameSite::default(),
+    )
+    .into_secret();
     let expected = format!(
         "{}={}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600",
         name.as_str(),
@@ -193,7 +198,7 @@ fn csrf49_issued_value_has_exact_attributes() {
 #[test]
 fn csrf49_clear_value_is_empty_with_max_age_zero() {
     let name = StateCookieName::derive(&secret("s"), &FakeSha);
-    let header = StateSetCookieValue::clear(&name).into_secret();
+    let header = StateSetCookieValue::clear(&name, SameSite::default()).into_secret();
     let expected = format!(
         "{}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0",
         name.as_str()
@@ -206,8 +211,13 @@ fn secr11_debug_shows_no_cookie_value() {
     let name = StateCookieName::derive(&secret("s"), &FakeSha);
     let value = BrowserBindingValue::generate(&CountingRandom::default()).unwrap();
     for header in [
-        StateSetCookieValue::issue(&name, &value, StateCookieMaxAge::default()),
-        StateSetCookieValue::clear(&name),
+        StateSetCookieValue::issue(
+            &name,
+            &value,
+            StateCookieMaxAge::default(),
+            SameSite::default(),
+        ),
+        StateSetCookieValue::clear(&name, SameSite::default()),
     ] {
         assert_eq!(format!("{header:?}"), "StateSetCookieValue(<redacted>)");
         assert_eq!(format!("{header:#?}"), "StateSetCookieValue(<redacted>)");
@@ -344,7 +354,7 @@ fn csrf49_a_presented_name_cannot_inject_into_set_cookie() {
     assert_eq!(got.len(), 7);
     for name in &got {
         assert!(well_formed(name.as_str()));
-        let header = StateSetCookieValue::clear(name).into_secret();
+        let header = StateSetCookieValue::clear(name, SameSite::default()).into_secret();
         let expected = format!(
             "{}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0",
             name.as_str()
@@ -363,4 +373,34 @@ fn csrf49_the_cleared_names_are_bounded() {
     assert_eq!(cleared(&[&repeated]), names(0..7));
     let noise = vec![b'a'; 1 << 20];
     assert!(cleared(&[&noise]).is_empty());
+}
+
+// CSRF-49: `SameSite` は 2 つで既定は Lax。発行値と消去値はどちらも指定した値になる。
+#[test]
+fn csrf49_same_site_reaches_issued_and_clear_values() {
+    assert_eq!(SameSite::default(), SameSite::Lax);
+    let name = StateCookieName::derive(&secret("s"), &FakeSha);
+    let value = BrowserBindingValue::generate(&CountingRandom::default()).unwrap();
+    for same_site in [SameSite::Lax, SameSite::Strict] {
+        // 値が増えたら、ここで止まる。
+        let word = match same_site {
+            SameSite::Lax => "Lax",
+            SameSite::Strict => "Strict",
+        };
+        let issued =
+            StateSetCookieValue::issue(&name, &value, StateCookieMaxAge::default(), same_site)
+                .into_secret();
+        let expected = format!(
+            "{}={}; Path=/; Secure; HttpOnly; SameSite={word}; Max-Age=600",
+            name.as_str(),
+            value.0.expose()
+        );
+        assert!(issued.expose() == expected, "{word}: issued value differs");
+        let cleared = StateSetCookieValue::clear(&name, same_site).into_secret();
+        let expected = format!(
+            "{}=; Path=/; Secure; HttpOnly; SameSite={word}; Max-Age=0",
+            name.as_str()
+        );
+        assert!(cleared.expose() == expected, "{word}: clear value differs");
+    }
 }
