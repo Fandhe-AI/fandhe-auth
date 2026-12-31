@@ -986,7 +986,7 @@ pub trait LedgerApplicationStore: Send + Sync {
     ///   API Key の失効・連絡先・接続・退役した `kid`）は、認証・発行・鍵の登録と切替が拒否の条件として読む。
     ///   読む経路が無い種類があるうちは、`Ok` を理由に発行を再開しない。
     /// - 同じく当てはめ（`AUDB-47`・`LIFE-32`・`SESS-33`）: 本操作は、停止・削除・passkey の削除（復旧での全削除を含む）の
-    ///   適用で、既存のセッション・refresh・エージェントの登録を失効させることを定めていない（未決。TODO(#7896)）。
+    ///   適用で、既存のセッション・refresh・エージェントの登録を失効させることを定めていない（未決。TODO(#8324)）。
     ///   それらが使えるまま残るうちは、`Ok` を理由に発行を再開しない。
     /// - [`LedgerReapplyBatch::ledger`] が登録した ID と違えば [`LedgerApplyError::DifferentLedger`]、未登録なら
     ///   [`LedgerApplyError::UnregisteredLedger`]。適用と同じトランザクションで、何も書く前に照らす。
