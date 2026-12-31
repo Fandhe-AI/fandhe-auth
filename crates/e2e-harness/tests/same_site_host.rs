@@ -9,7 +9,10 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 
 use fandhe_auth_e2e_harness::Browser;
-use support::same_site_host::{Config, CookieKind, Role, SCENES, SameSiteHost, Scene, Site, case};
+use support::same_site_host::{
+    Config, CookieKind, FetchDest, FetchMode, FetchUser, OpSeen, Role, SCENES, SameSiteHost, Scene,
+    Site, case,
+};
 use support::same_site_record::{Outcome, SameSiteRecord};
 
 const ROLES: [Role; 3] = [Role::Rp, Role::Op, Role::OtherSite];
@@ -109,6 +112,8 @@ fn csrf49_callback_clears_only_a_cookie_that_matched() {
         for (scene, expected) in [
             (Scene::ReturnScreenOk, "200"),
             (Scene::ReturnScreenReject, "403"),
+            (Scene::ReturnSilentOk, "200"),
+            (Scene::ReturnSilentReject, "403"),
         ] {
             let env = SameSiteHost::start(config, scene);
             let (pair, path) = start_and_return(&env, config);
@@ -154,9 +159,25 @@ fn silent_scene_redirects_without_a_page_and_screen_scene_shows_a_link() {
     let env = SameSiteHost::start(Config::Lax, Scene::ReturnSilentOk);
     req(&env, Role::Rp, "GET", "/start", &[]);
     assert!(status(&req(&env, Role::Op, "GET", "/authorize", &[])).contains("303"));
+    assert_eq!(
+        env.op(),
+        OpSeen {
+            authorize: 1,
+            proceed: 0,
+            returned: 1
+        }
+    );
     let env = SameSiteHost::start(Config::Lax, Scene::ReturnScreenOk);
     let page = req(&env, Role::Op, "GET", "/authorize", &[]);
     assert!(status(&page).contains("200") && page.contains("id=\"continue\""));
+    assert_eq!(
+        env.op(),
+        OpSeen {
+            authorize: 1,
+            proceed: 0,
+            returned: 0
+        }
+    );
 }
 
 #[test]
@@ -231,6 +252,8 @@ fn outcome(cookie: CookieKind, probe: CookieKind) -> Outcome {
         allowed: None,
         clear_sent: cookie == CookieKind::Match,
         probe: Some(probe),
+        meta: None,
+        op: OpSeen::default(),
     }
 }
 
@@ -258,6 +281,11 @@ fn outcome_validity_does_not_depend_on_whether_the_cookie_was_attached() {
     let mut wrong_site = outcome(CookieKind::Match, CookieKind::Absent);
     wrong_site.site = Some(Site::SameOrigin);
     assert!(!wrong_site.is_valid(scene));
+    for site in [Site::None, Site::SameSiteOnly, Site::Absent, Site::Other] {
+        let mut o = outcome(CookieKind::Match, CookieKind::Absent);
+        o.site = Some(site);
+        assert!(!o.is_valid(scene), "{site:?}");
+    }
     for (scene, site, expected, wrong) in [
         (Scene::ReturnScreenOk, Site::Cross, None, Some(true)),
         (
@@ -338,4 +366,63 @@ fn record_counts_by_scene_and_leaves_out_values() {
     }
     // 流れていない場面は、そろわなかった回として残る。
     assert_eq!(record.invalid_runs().len(), 7);
+}
+
+#[test]
+fn return_request_fetch_metadata_is_classified_and_the_op_is_counted() {
+    for (headers, site, mode) in [
+        (
+            &["Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: navigate"][..],
+            Site::Cross,
+            FetchMode::Navigate,
+        ),
+        (&["Sec-Fetch-Site: none"], Site::None, FetchMode::Absent),
+        (
+            &["Sec-Fetch-Site: same-site"],
+            Site::SameSiteOnly,
+            FetchMode::Absent,
+        ),
+        (&[], Site::Absent, FetchMode::Absent),
+        (
+            &[
+                "Sec-Fetch-Site: cross-site",
+                "Sec-Fetch-Site: cross-site",
+                "Sec-Fetch-Mode: surprise",
+            ],
+            Site::Other,
+            FetchMode::Other,
+        ),
+    ] {
+        let env = SameSiteHost::start(Config::Lax, Scene::ReturnScreenOk);
+        let (_, path) = start_and_return(&env, Config::Lax);
+        req(&env, Role::Rp, "GET", &path, headers);
+        let seen = env.returns()[0];
+        assert_eq!((seen.site, seen.meta.mode), (site, mode));
+        assert_eq!(
+            (seen.meta.dest, seen.meta.user),
+            (FetchDest::Absent, FetchUser::Absent)
+        );
+        // `start_and_return` は `/continue` だけを呼ぶ。
+        assert_eq!(
+            env.op(),
+            OpSeen {
+                authorize: 0,
+                proceed: 1,
+                returned: 1
+            }
+        );
+    }
+}
+
+#[test]
+fn record_shows_fetch_metadata_counts_for_return_scenes() {
+    let mut o = outcome(CookieKind::Match, CookieKind::Absent);
+    o.site = Some(Site::None);
+    let mut record = SameSiteRecord::new(Browser::Firefox, Config::Lax, 1);
+    record.add(Scene::ReturnScreenOk, o);
+    let text = record.render();
+    assert!(text.contains(
+        "fetch_site_return_screen_success: cross_site=0 same_site=0 same_origin=0 none=1 absent=0 unknown=0\n"
+    ));
+    assert!(!text.contains("fetch_site_start_"));
 }

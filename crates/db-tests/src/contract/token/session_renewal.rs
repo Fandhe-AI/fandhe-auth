@@ -161,7 +161,7 @@ async fn accepted<S: SessionStore>(
 }
 
 /// 値を入れ替え、新しい値の `SessionId` を返す。旧い値の拒否は呼び出し側が見る。
-async fn renew<S: SessionStore + SessionValueHashSource>(
+pub(super) async fn renew<S: SessionStore + SessionValueHashSource>(
     store: &S,
     old: &PresentedSession,
     new: &PresentedSession,
