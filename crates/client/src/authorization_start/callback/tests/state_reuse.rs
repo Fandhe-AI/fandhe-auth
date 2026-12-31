@@ -27,6 +27,8 @@ const CONCURRENT: usize = 8;
 struct Flow {
     state: SecretString,
     binding: SecretString,
+    /// 開始で発行した Cookie の名前。
+    cookie_name: String,
     /// 開始に使った設定。戻りにも同じものを渡す。
     settings: AuthorizationSettings,
     exchange: Exchange,
@@ -61,14 +63,14 @@ impl Flow {
                 .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
                 .unwrap()
         };
+        let (cookie_name, rest) = split_cookie(begun.set_cookies.into_iter().next_back().unwrap());
         Self {
             settings,
+            cookie_name,
             state: SecretString::new(value("state")),
             exchange: Exchange::with_challenge(value("code_challenge").to_owned()),
             verifier: Verifier::with(TestClaim::Str(SecretString::new(value("nonce")))),
-            binding: SecretString::new(binding_of(
-                begun.set_cookies.into_iter().next_back().unwrap(),
-            )),
+            binding: SecretString::new(rest.split_once(';').unwrap().0),
         }
     }
 
@@ -422,13 +424,14 @@ fn ocl49_a_state_that_failed_after_consuming_stays_used() {
     assert_eq!(flow.ports(), (1, 0));
 }
 
-/// 指定した操作だけを失敗させるか、消費で別の行を返す壊れた保存。
+/// 指定した操作だけを失敗させるか、消費で別の行・競合の負けを返す壊れた保存。
 #[derive(Default)]
 struct Broken {
     inner: MemoryPendingStore,
     fail_peek: bool,
     fail_consume: bool,
     vanish: bool,
+    lost: bool,
     swapped: Mutex<Option<SealedPending>>,
     consumes: AtomicUsize,
 }
@@ -467,6 +470,7 @@ impl PendingStartStore for Broken {
         std::future::ready(match swapped {
             _ if self.fail_consume => Err(PendingStoreFailed),
             _ if self.vanish => Ok(PendingConsume::NotFound),
+            _ if self.lost => Ok(PendingConsume::AlreadyConsumed),
             Some(other) => Ok(PendingConsume::Consumed(other)),
             None => consumed,
         })
@@ -528,6 +532,58 @@ fn ocl49_a_row_gone_at_consume_is_rejected() {
     assert_eq!(got, (Some(CallbackRejected::StateNotFound), true));
     assert_eq!(store.consumes.load(Ordering::SeqCst), 1);
     assert_eq!(flow.ports(), (0, 0));
+}
+
+// CSRF-49: 消費の段の前後で拒むときの消去値は、発行した Cookie の名前で `Max-Age=0`。
+#[test]
+fn csrf49_a_refusal_around_consuming_clears_the_issued_cookie() {
+    use CallbackRejected as R;
+    let broken = Broken::default;
+    let cases = [
+        (broken(), Some(NOW + 600), R::RequestExpired),
+        (broken(), None, R::RequestExpired),
+        (
+            Broken {
+                fail_consume: true,
+                ..broken()
+            },
+            Some(NOW),
+            R::StateStoreUnavailable,
+        ),
+        (
+            Broken {
+                vanish: true,
+                ..broken()
+            },
+            Some(NOW),
+            R::StateNotFound,
+        ),
+        (
+            Broken {
+                lost: true,
+                ..broken()
+            },
+            Some(NOW),
+            R::StateAlreadyUsed,
+        ),
+        (
+            Broken {
+                swapped: Mutex::new(Some(SealedPending::new(SecretString::new("x")))),
+                ..broken()
+            },
+            Some(NOW),
+            R::StateValueRejected,
+        ),
+    ];
+    for (store, now, want) in cases {
+        let flow = Flow::begin(&store, &CountingRandom::default());
+        let outcome = flow.call(&store, flow.params(), now);
+        assert_eq!(outcome.result.err(), Some(want));
+        let (name, rest) = split_cookie(outcome.clear_state_cookie.unwrap());
+        assert!(name == flow.cookie_name, "{want:?}: name differs");
+        assert!(rest == CLEARED, "{want:?}: not a clear value");
+        assert_eq!(flow.ports(), (0, 0), "{want:?}");
+    }
 }
 
 /// 別の要求の値を、`flow` の要求の関連データで暗号にする。暗号の口の鍵を持つ者の代わり。
