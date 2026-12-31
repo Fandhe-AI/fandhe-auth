@@ -168,6 +168,22 @@ enum Mode {
     PrincipalRevocationSkipsRecipients,
     /// セッションの失効が、交換で始めた系列の `jti` を記録しない。
     RevocationSkipsExchangeJti,
+    /// セッションの失効が、系列の一覧を読んでから譲り、その後でセッションに印を付ける。
+    RevocationReadsLineagesBeforeMark,
+    /// 失効の時刻に期限内の refresh が無いクライアントへは通知しない。
+    ExpiredExchangeRecipientDropped,
+    /// 失効が、系列の未消費の refresh の `jti` だけを記録する。
+    RecordsLatestJtiOnly,
+    /// 値の入れ替えの後の交換は宛先を残さない。
+    RecipientDroppedAfterRenew,
+    /// 本人単位の 2 つの失効だけが、系列の `jti` を記録しない。
+    PrincipalRevocationSkipsJti,
+    /// 本人単位の 2 つの失効だけが、セッションごとに 1 件しか通知しない。
+    PrincipalNotifiesOnePerSession,
+    /// 正しい形の対照。失効が未消費の refresh の行を消す（`jti` は記録する）。
+    DeletesUnconsumedRows,
+    /// 正しい形の対照。失効が、期限の切れた refresh の `jti` を記録しない。
+    SkipsExpiredJti,
 }
 
 struct Session {
@@ -182,6 +198,8 @@ struct Session {
     revoked_reads: u32,
     /// 失効した後に回転を受けた回数。
     revoked_rotations: u32,
+    /// 値を入れ替えたことがある。
+    renewed: bool,
 }
 
 impl Session {
@@ -302,25 +320,56 @@ impl State {
             .position(|s| id_of(s.hash) == session.expose())
     }
 
-    /// 行 `row` の失効で出すクライアント宛の通知。
-    fn due(&self, row: usize) -> Vec<(usize, Vec<u8>)> {
+    /// 行 `row` の失効で出すクライアント宛の通知。`live_at` があれば、その時刻に期限内の refresh があるクライアントだけ。
+    fn due(&self, row: usize, live_at: Option<i64>) -> Vec<(usize, Vec<u8>)> {
         let now = id_of(self.sessions[row].hash);
+        let live = |client: &[u8]| {
+            live_at.is_none_or(|at| {
+                self.tokens.values().any(|t| {
+                    let l = &self.lineages[t.lineage];
+                    matches!(l.owner, Owner::Row(i) if i == row)
+                        && l.client == client
+                        && at < t.expires
+                })
+            })
+        };
         self.recipients
             .iter()
             .filter(|(r, id, _)| *r == row && id.as_ref().is_none_or(|id| id.expose() == now))
+            .filter(|(_, _, c)| live(c))
             .map(|(_, _, c)| (row, c.clone()))
             .collect()
     }
 
-    /// 行に属する系列を失効させる。`record` なら `jti` も記録する。
-    fn end_owned_lineages(&mut self, row: usize, record: bool) {
-        for n in 0..self.lineages.len() {
-            if matches!(self.lineages[n].owner, Owner::Row(i) if i == row) {
-                if record {
-                    self.end_lineage(n);
-                } else {
-                    self.lineages[n].revoked = true;
+    /// 行に属する系列の番号。
+    fn owned_lineages(&self, row: usize) -> Vec<usize> {
+        (0..self.lineages.len())
+            .filter(|&n| matches!(self.lineages[n].owner, Owner::Row(i) if i == row))
+            .collect()
+    }
+
+    /// 失効の操作が系列を失効させる。`record` でなければ `jti` を記録しない。
+    fn end_by_revocation(&mut self, lineages: &[usize], mode: Mode, record: bool, at: i64) {
+        for &n in lineages {
+            if !record {
+                self.lineages[n].revoked = true;
+            } else if mode == Mode::SkipsExpiredJti {
+                self.lineages[n].revoked = true;
+                let rows = self.tokens.values();
+                for t in rows.filter(|t| t.lineage == n && at < t.expires) {
+                    self.records.insert(t.jti.clone());
                 }
+            } else if mode == Mode::RecordsLatestJtiOnly {
+                self.lineages[n].revoked = true;
+                let rows = self.tokens.values();
+                for t in rows.filter(|t| t.lineage == n && !t.consumed) {
+                    self.records.insert(t.jti.clone());
+                }
+            } else {
+                self.end_lineage(n);
+            }
+            if mode == Mode::DeletesUnconsumedRows {
+                self.tokens.retain(|_, t| t.lineage != n || t.consumed);
             }
         }
     }
@@ -402,12 +451,14 @@ impl Fake {
                 revoked: false,
                 revoked_reads: 0,
                 revoked_rotations: 0,
+                renewed: false,
             };
             st.sessions.push(copy);
             return Ok(());
         }
         let row = &mut st.sessions[i];
         row.hash = new;
+        row.renewed = true;
         match self.mode {
             Mode::OldStillValid => row.stale = Some(old),
             Mode::ExtendsExpiry => row.expires += 1_000_000,
@@ -571,6 +622,9 @@ impl Fake {
         let Some(target) = st.row_of(session) else {
             return;
         };
+        if self.mode == Mode::RecipientDroppedAfterRenew && st.sessions[target].renewed {
+            return;
+        }
         let owner = st.sessions[target].principal.clone();
         let others: Vec<_> = st
             .sessions
@@ -621,9 +675,15 @@ impl Fake {
                 continue;
             }
             st.sessions[row].revoked = true;
-            st.end_owned_lineages(row, true);
+            let owned = st.owned_lineages(row);
+            let record = self.mode != Mode::PrincipalRevocationSkipsJti;
+            st.end_by_revocation(&owned, self.mode, record, at_ms);
             if self.mode != Mode::PrincipalRevocationSkipsRecipients {
-                let due = st.due(row);
+                let live_at = (self.mode == Mode::ExpiredExchangeRecipientDropped).then_some(at_ms);
+                let mut due = st.due(row, live_at);
+                if self.mode == Mode::PrincipalNotifiesOnePerSession {
+                    due.truncate(1);
+                }
                 st.notices.extend(due);
             }
         }
@@ -837,6 +897,7 @@ impl SessionStore for Fake {
             revoked: false,
             revoked_reads: 0,
             revoked_rotations: 0,
+            renewed: false,
         });
         ready(Ok(()))
     }
@@ -1049,21 +1110,34 @@ impl RevocationStore for Fake {
                 .filter(|&i| st.sessions[i].live(change.at_ms()))
                 .ok_or_else(expired)
         };
-        let stale = if self.mode == Mode::RecipientReadBeforeMark {
-            let due = {
-                let st = self.state.lock().unwrap();
-                st.due(live_row(&st)?)
-            };
-            yield_once().await;
-            Some(due)
-        } else {
-            None
+        let live_at =
+            (self.mode == Mode::ExpiredExchangeRecipientDropped).then_some(change.at_ms());
+        let (stale, listed) = match self.mode {
+            Mode::RecipientReadBeforeMark => {
+                let due = {
+                    let st = self.state.lock().unwrap();
+                    st.due(live_row(&st)?, live_at)
+                };
+                yield_once().await;
+                (Some(due), None)
+            }
+            Mode::RevocationReadsLineagesBeforeMark => {
+                let owned = {
+                    let st = self.state.lock().unwrap();
+                    st.owned_lineages(live_row(&st)?)
+                };
+                yield_once().await;
+                (None, Some(owned))
+            }
+            _ => (None, None),
         };
         let mut st = self.state.lock().unwrap();
         let row = live_row(&st)?;
         st.sessions[row].revoked = true;
-        st.end_owned_lineages(row, self.mode != Mode::RevocationSkipsExchangeJti);
-        let due = stale.unwrap_or_else(|| st.due(row));
+        let owned = listed.unwrap_or_else(|| st.owned_lineages(row));
+        let record = self.mode != Mode::RevocationSkipsExchangeJti;
+        st.end_by_revocation(&owned, self.mode, record, change.at_ms());
+        let due = stale.unwrap_or_else(|| st.due(row, live_at));
         st.notices.extend(due);
         Ok(())
     }
@@ -1256,7 +1330,7 @@ const NOTICE_EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::RecipientOnMismatchPresented, &[1]),
     (Mode::RecipientOnMismatchStored, &[1]),
     (Mode::RecipientLeftOnFailure, &[2]),
-    (Mode::DuplicatesRecipient, &[0]),
+    (Mode::DuplicatesRecipient, &[0, 3]),
     (Mode::RemembersOtherRecipient, &[0, 1, 2, 3, 4, 5]),
     (Mode::RecipientOnEverySession, &[0, 5]),
     (Mode::RecipientOnPrincipalSessions, &[0, 5]),
@@ -1264,7 +1338,17 @@ const NOTICE_EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::RecipientKeyedById, &[3]),
     (Mode::RecipientReadBeforeMark, &[4]),
     (Mode::PrincipalRevocationSkipsRecipients, &[5]),
-    (Mode::RevocationSkipsExchangeJti, &[0]),
+    (Mode::RevocationSkipsExchangeJti, &[0, 3, 4]),
+    (Mode::RevocationReadsLineagesBeforeMark, &[4]),
+    (Mode::ExpiredExchangeRecipientDropped, &[0, 1, 2, 3, 5]),
+    (Mode::RecordsLatestJtiOnly, &[0, 5]),
+    (Mode::RecipientDroppedAfterRenew, &[3]),
+    (Mode::PrincipalRevocationSkipsJti, &[5]),
+    (Mode::PrincipalNotifiesOnePerSession, &[5]),
+    (Mode::DetachesLineages, &[3]),
+    // 正しい形の対照: 行を残すことは求めない（#8256）。
+    (Mode::DeletesUnconsumedRows, &[]),
+    (Mode::SkipsExpiredJti, &[]),
 ];
 
 #[test]
