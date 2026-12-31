@@ -1,0 +1,359 @@
+//! `authenticate_and_touch_session` の試験（`SESS-19`・`SESS-20`）。保存先はメモリの模擬〔モック〕で、時刻は引数で渡す。
+//! 数値は試験の値で、要件の値ではない。
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use super::authenticate_and_touch::{ValidTouchInterval, authenticate_and_touch_session};
+use super::completion_tests::{block_on, foreign_value, presented};
+use super::{SessionAuthError, SessionRouteKind};
+use crate::auth_config::{AuthConfig, ValidConfig};
+use crate::db_contract::{
+    AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
+    Rejection, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
+    SessionRecord, SessionRevocation, SessionScopeAssignment, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, StoreError,
+};
+
+/// 行を作った時刻。
+const AT: i64 = 1_000_000;
+const HOUR_MS: i64 = 3_600_000;
+
+/// T_touch だけを指定した検査済みの設定。`None` は既定値（60 秒）。
+fn config(touch: Option<Duration>) -> ValidConfig {
+    let m = Duration::from_secs(60);
+    let base = AuthConfig::new()
+        .with_max_partition(m)
+        .with_first_passkey_grant_ttl(m * 10)
+        .with_status_probe_interval(m)
+        .with_status_snapshot_max_age(m * 2)
+        .with_external_login_flow_ttl(m * 5)
+        .with_outbox_lease(m)
+        .with_rp_iat_future_tolerance(m)
+        .with_client_assertion_max_lifetime(m);
+    touch
+        .map_or_else(
+            || base.clone(),
+            |t| base.clone().with_session_touch_interval(t),
+        )
+        .validate()
+        .expect("valid config")
+}
+
+/// 更新の呼び出しに差し込む動き。
+#[cfg(test)]
+#[derive(Clone, Copy)]
+enum Fault {
+    /// 照会の直後に行を失効させる。
+    RevokedAfterCheck,
+    /// 照会の直後に行の絶対期限が切れる。
+    ExpiredAfterCheck,
+    /// 1 回目の更新だけ失敗する。`applied` は、失敗を返す前に書けていた形。
+    FailOnce { error: StoreError, applied: bool },
+}
+
+#[cfg(test)]
+struct Row {
+    revoked: bool,
+    expires_at_ms: i64,
+    idle_ms: i64,
+    last_active_at_ms: i64,
+}
+
+#[cfg(test)]
+impl Row {
+    fn live(&self, now_ms: i64) -> bool {
+        !self.revoked
+            && now_ms < self.expires_at_ms
+            && now_ms < self.last_active_at_ms + self.idle_ms
+    }
+}
+
+#[cfg(test)]
+struct Store {
+    row: Mutex<Row>,
+    fault: Mutex<Option<Fault>>,
+    authenticate_error: Option<StoreError>,
+    /// `authenticate_session` が受けた時刻。
+    checks: Mutex<Vec<i64>>,
+    /// `touch_session` が受けた引数（時刻, 間隔）。
+    touches: Mutex<Vec<(i64, SessionTouchInterval)>>,
+}
+
+#[cfg(test)]
+impl Store {
+    fn new() -> Self {
+        Self {
+            row: Mutex::new(Row {
+                revoked: false,
+                expires_at_ms: AT + 24 * HOUR_MS,
+                idle_ms: HOUR_MS,
+                last_active_at_ms: AT,
+            }),
+            fault: Mutex::new(None),
+            authenticate_error: None,
+            checks: Mutex::new(Vec::new()),
+            touches: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn with_fault(fault: Fault) -> Self {
+        let store = Self::new();
+        *store.fault.lock().unwrap() = Some(fault);
+        store
+    }
+
+    fn last_active(&self) -> i64 {
+        self.row.lock().unwrap().last_active_at_ms
+    }
+
+    fn touches(&self) -> usize {
+        self.touches.lock().unwrap().len()
+    }
+}
+
+fn session_id() -> SessionId {
+    SessionId::new(format!("session-{AT}")).expect("non-empty")
+}
+
+#[cfg(test)]
+impl SessionStore for Store {
+    async fn insert_session(&self, _: Recorded<SessionRecord>) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+
+    async fn authenticate_session(
+        &self,
+        _: &PresentedSession,
+        now_ms: i64,
+    ) -> Result<Option<AuthenticatedSession>, StoreError> {
+        self.checks.lock().unwrap().push(now_ms);
+        if let Some(error) = self.authenticate_error {
+            return Err(error);
+        }
+        let mut row = self.row.lock().unwrap();
+        if !row.live(now_ms) {
+            return Ok(None);
+        }
+        match *self.fault.lock().unwrap() {
+            Some(Fault::RevokedAfterCheck) => row.revoked = true,
+            Some(Fault::ExpiredAfterCheck) => row.expires_at_ms = now_ms,
+            _ => {}
+        }
+        let principal = PrincipalId::new(vec![1]).expect("non-empty");
+        Ok(Some(AuthenticatedSession::new(session_id(), principal)))
+    }
+
+    async fn touch_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+        interval: SessionTouchInterval,
+    ) -> Result<SessionTouchOutcome, StoreError> {
+        assert!(id.expose() == session_id().expose(), "authenticated id");
+        self.touches.lock().unwrap().push((now_ms, interval));
+        let mut row = self.row.lock().unwrap();
+        let mut fault = self.fault.lock().unwrap();
+        if let Some(Fault::FailOnce { error, applied }) = *fault {
+            *fault = None;
+            if applied {
+                row.last_active_at_ms = now_ms;
+            }
+            return Err(error);
+        }
+        if !row.live(now_ms) {
+            return Err(StoreError::Rejected(Rejection::Expired));
+        }
+        if now_ms < row.last_active_at_ms + interval.as_millis() {
+            return Ok(SessionTouchOutcome::Thinned);
+        }
+        row.last_active_at_ms = now_ms;
+        Ok(SessionTouchOutcome::Recorded)
+    }
+
+    async fn revoke_session(&self, _: Recorded<SessionRevocation>) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+
+    async fn revoke_sessions_by_connection(
+        &self,
+        _: Recorded<SessionOriginRevocation>,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+
+    async fn record_session_reauthentication(
+        &self,
+        _: Recorded<SessionReauthentication>,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+
+    async fn session_authentication(
+        &self,
+        _: &SessionId,
+        _: i64,
+    ) -> Result<Option<SessionAuthentication>, StoreError> {
+        Err(StoreError::Unknown)
+    }
+
+    async fn assign_session_scope(
+        &self,
+        _: Recorded<SessionScopeAssignment>,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+
+    async fn list_principal_sessions(
+        &self,
+        _: &PrincipalId,
+        _: Option<&SessionId>,
+        _: i64,
+    ) -> Result<Vec<PrincipalSessionSummary>, StoreError> {
+        Err(StoreError::Unknown)
+    }
+}
+
+fn interval(config: &ValidConfig) -> ValidTouchInterval {
+    ValidTouchInterval::from_valid(config).expect("validated config")
+}
+
+fn request(
+    store: &Store,
+    config: &ValidConfig,
+    now_ms: i64,
+) -> Result<AuthenticatedSession, SessionAuthError> {
+    let value = presented(&foreign_value(1));
+    block_on(authenticate_and_touch_session(
+        store,
+        interval(config),
+        Some(&value),
+        now_ms,
+    ))
+}
+
+// SESS-20: T_touch の内の要求は書かずに成功し、ちょうどからは書いて成功する。設定を変えると境目も動く。
+#[test]
+fn sess_20_writes_are_thinned_up_to_the_configured_interval() {
+    let cases = [
+        (None, 60_000),
+        (Some(Duration::from_secs(30)), 30_000),
+        (Some(Duration::from_millis(1)), 1),
+    ];
+    for (touch, interval) in cases {
+        let config = config(touch);
+        for (elapsed, writes) in [
+            (0, false),
+            (interval - 1, false),
+            (interval, true),
+            (interval + 1, true),
+        ] {
+            let store = Store::new();
+            assert!(request(&store, &config, AT + elapsed).is_ok(), "success");
+            let expected = if writes { AT + elapsed } else { AT };
+            assert_eq!(store.last_active(), expected, "{interval} {elapsed}");
+            assert_eq!(store.touches(), 1, "one call per request");
+        }
+    }
+}
+
+// SESS-20: 設定から作った間隔と、照会と同じ時刻が、そのまま保存先に渡る。
+#[test]
+fn sess_20_the_configured_interval_reaches_the_store() {
+    for touch in [None, Some(Duration::from_secs(30))] {
+        let config = config(touch);
+        let store = Store::new();
+        assert!(request(&store, &config, AT + 5).is_ok());
+        let expected = SessionTouchInterval::from_config(config.config()).expect("in range");
+        assert!(*store.touches.lock().unwrap() == [(AT + 5, expected)]);
+        assert_eq!(*store.checks.lock().unwrap(), [AT + 5], "same time");
+    }
+}
+
+// SESS-20: 要求の列のどこでも、記録と実際の最後の操作の差は T_touch 以下。
+#[test]
+fn sess_20_the_record_lags_the_last_request_by_at_most_the_interval() {
+    let config = config(None);
+    let store = Store::new();
+    let mut now = AT;
+    let mut thinned = 0;
+    for step in [1, 59_998, 1, 1, 30_000, 29_999, 1, 60_001, 59_999, 59_999] {
+        now += step;
+        assert!(request(&store, &config, now).is_ok());
+        let lag = now - store.last_active();
+        assert!((0..=60_000).contains(&lag), "lag {lag}");
+        thinned += u32::from(lag > 0);
+    }
+    assert!(thinned > 0 && store.last_active() > AT, "both outcomes");
+}
+
+// SESS-19・SESS-21: 確認の後・更新の前に失効・期限切れになった要求は、ログインしていない扱い。
+#[test]
+fn sess_19_a_session_ending_between_check_and_update_is_not_logged_in() {
+    let config = config(None);
+    for fault in [Fault::RevokedAfterCheck, Fault::ExpiredAfterCheck] {
+        // 間引きの内と外の両方で同じ結果になる。
+        for now in [AT + 1, AT + 120_000] {
+            let store = Store::with_fault(fault);
+            let result = request(&store, &config, now);
+            assert!(matches!(result, Err(SessionAuthError::Invalid)));
+            assert_eq!(store.touches(), 1);
+            assert_eq!(store.last_active(), AT, "nothing written");
+        }
+    }
+}
+
+// AUDB-28・AUDB-30: 更新の失敗は保存先の障害として返し、認証済みにせず、やり直さない。
+#[test]
+fn sess_20_a_failed_update_is_a_store_failure_and_is_not_retried() {
+    let config = config(None);
+    let faults = [
+        (StoreError::Unknown, false),
+        (StoreError::Unknown, true),
+        (StoreError::Retryable, false),
+        (StoreError::Rejected(Rejection::AlreadyConsumed), false),
+    ];
+    for (error, applied) in faults {
+        // 1 回目だけ失敗するので、やり直す実装は成功して見える。
+        let store = Store::with_fault(Fault::FailOnce { error, applied });
+        let result = request(&store, &config, AT + 120_000);
+        let Err(failure) = result else {
+            panic!("not authenticated");
+        };
+        assert_eq!(failure, SessionAuthError::Store(error));
+        // ログインしていない扱いとは区別できる。
+        assert_eq!(failure.unauthenticated_status(SessionRouteKind::Api), None);
+        assert_eq!(store.touches(), 1, "no retry");
+    }
+}
+
+// SESS-19: 確認で拒否した要求は、更新を呼ばない。
+#[test]
+fn sess_19_a_refused_check_does_not_update() {
+    let config = config(None);
+
+    let store = Store::new();
+    let missing = block_on(authenticate_and_touch_session(
+        &store,
+        interval(&config),
+        None,
+        AT,
+    ));
+    assert!(matches!(missing, Err(SessionAuthError::Missing)));
+    assert_eq!(store.touches(), 0);
+
+    let store = Store::new();
+    let expired = request(&store, &config, AT + HOUR_MS);
+    assert!(matches!(expired, Err(SessionAuthError::Invalid)));
+    assert_eq!(store.touches(), 0);
+    assert_eq!(store.last_active(), AT);
+
+    let mut store = Store::new();
+    store.authenticate_error = Some(StoreError::Unknown);
+    let failed = request(&store, &config, AT);
+    assert!(matches!(
+        failed,
+        Err(SessionAuthError::Store(StoreError::Unknown))
+    ));
+    assert_eq!(store.touches(), 0);
+}
