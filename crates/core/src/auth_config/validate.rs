@@ -157,6 +157,7 @@ impl AuthConfig {
             phone_only_invitation: _,
             invitation_ttl: _,
             outbound_timeout: _,
+            issuance_transfer_wait: _,
         } = self;
 
         require("max_partition", *max_partition)?;
