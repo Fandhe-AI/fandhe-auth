@@ -3,9 +3,10 @@
 ## 位置づけ
 
 - 後続の #5766（https 検査の実装）・#5767（`redirect_uri` の検査の実装）・#5768（負の試験）が同じ条件を引くための一覧。文書だけで、検査も試験も足していない。
-- 引いた spec は `docs/spec` の pin `4f27db3`、コードは `ad9858075`。
+- 引いた spec は `docs/spec` の pin `4f27db3`、コードは `ad9858075`。`OPRV-73`・`OPRV-4`・`OPRV-8`・`OCL-13`・`OCL-16`・`OCL-31`・`OCL-42`・`DPOL-32` の行と `05-tasks.md` の `TASK-779` の項は、spec repo の main の `53444cc8` でも同じ。
 - `OPRV-73`・`OPRV-4`・`OPRV-8`・`OPRV-10`・`OPRV-43` は検討中。一覧があることは行を満たしたことを意味しない。判定と「確定」への変更は人が行う（`ACPT-7`）。
-- spec の本文は写さず、ID と自分の言葉で書く。条件の id（P・D）はこの記録の仮称。
+- `OCL-13`・`OCL-16`・`OCL-19`・`OCL-31`・`OCL-42`・`DPOL-32`・`HOST-17` も検討中。「実装あり」は、行を満たしたことを意味しない。
+- spec の本文は逐語で写さず、ID と自分の言葉で書く。条件の id（P・D）はこの記録の仮称。
 - 根拠の区別:
   - **行**: `OPRV-73` の元の文などの spec の行。
   - **決定**: 利用者の一括の答え（`D-2026-12-12-14` の (3)(c)、`-15` の (3)(b)、`-16` の (3)(b)、`-17` の (3)(c)）。範囲は各問いの文まで。
@@ -14,11 +15,14 @@
 ## 共通の規則
 
 - 開発プロファイルを明示しない設定は、全て本番として扱う。
+- 「解釈できない値」は、先頭が `http:`・`https:` でも URL として解釈できないもの（ホストが無い、port が範囲外、使えない文字を含むなど）を含み、本番でも開発でも拒否する（案）。
 - 拒否は項目名つきで、入力の値と秘密値を理由に出さない（`HOST-17`・`SECR-11`・`SECR-23`）。
 - 本体は検査関数の拒否まで。拒否されたら受付を始めないことは組込み先が持つ。
 - 検査関数は仮称 `AuthConfig::validate`。今の登録の検査は別の入口 `load_registrations` にあり、起動時に両方を呼ぶと読む扱いがある（`task-726-reg-loader.md` の 11 章の (7)）。
 - localhost の名前の判定は `provider_profile::is_localhost_host` の 1 つを使い回す（案）。`localhost` か `.localhost` で終わる完全なラベルで、ASCII の大文字小文字は区別せず、末尾のドット・IP リテラル・名前の一部の一致は拒否する。
   - 自社 RP 向けの crate の薄い検証部（`thin_verifier`）は、`LIB-16` により写しを別に持つ。
+- scheme は ASCII の大文字小文字を区別せずに判定する（案）。`HTTP://` は http として扱う。
+- 本番では、https の URL のホストが loopback の IP・localhost・末尾のドット付きでも、位置づけの 8 行に拒否の条件は無い。開発で発行者のホストが localhost の名前なら、`https://localhost` も受け入れる。
 
 ## 表 1: 本番のプロファイルで拒否する
 
@@ -26,9 +30,9 @@
 
 | id | 拒否する条件（項目と例） | 根拠 | 今の結果 | 実装の受け持ち |
 | --- | --- | --- | --- | --- |
-| P1 | `iss` が https でない（`http://auth.example.com`、`http://localhost`） | `OPRV-73` (a)・`OPRV-4`（行） | 検査なし。`AuthConfig` に発行者と URL の欄が無い | #5766・#3570 |
-| P2 | discovery の URL が https でない | 同上 | 同上 | #5766・#3570 |
-| P3 | 各エンドポイントの URL が https でない（範囲は未決 3） | 同上 | 同上 | #5766・#3570 |
+| P1 | `iss` が https でない（`http://auth.example.com`、`http://localhost`） | `OPRV-73` (a)・`OPRV-4`（行） | `validate` に検査なし。`AuthConfig` に発行者と URL の欄が無い。発行者を受ける個別の型には形の検査がある（下の「発行者の形」） | #5766・#3570 |
+| P2 | discovery の URL が https でない | 同上 | 検査なし。URL の欄が無い | #5766・#3570 |
+| P3 | 各エンドポイントの URL が https でない（範囲は未決 3） | 同上 | 検査なし。URL の欄が無い | #5766・#3570 |
 | P4 | `redirect_uri` が P5 の loopback 以外の任意のホストの http。名前でも IP リテラルでも（`http://app.example.com/cb`・`http://192.168.1.10/cb`・`http://203.0.113.5/cb`・`http://[fd00::1]/cb`・`http://0.0.0.0/cb`）。P4 と P5 で `redirect_uri` の http の全て | `OPRV-73` (b)・`OPRV-8`（行） | 検査なし。`load_registrations` は `redirect_uris` の中身を見ない | #5767・#3571 |
 | P5 | `redirect_uri` が loopback の http（`127.0.0.1`・`[::1]`・`localhost`・`a.localhost`。ポート付きも） | 同上 | 同上 | #5767・#3571 |
 | P6 | `redirect_uri` が http でも https でもない（独自の scheme、scheme 無し、解釈できない値） | (b) の「https 以外」に含める（案） | 同上 | #5767・#3571 |
@@ -40,6 +44,10 @@
 
 - P1〜P8 の負の試験は #5768 と `TASK-273` の各 issue。通知先・公開鍵の取得先・自社 RP の受け口（P9〜P11）が localhost の `http` でも拒否する試験は、`05-tasks.md` の `TASK-779` の `D-2026-12-12-17` の扱いが足すとしている（案）。#5768 が持つと読む。
 - P6 は、独自の scheme を使うネイティブアプリの `redirect_uri` も拒否することになる。
+- 発行者の形: `CLM-17`・`CLM-21` は、`iss` を末尾にスラッシュを付けない形で固定している（`D-2026-10-21-15` の (1)）。`OPRV-73` の (a)〜(d) には無いが、起動時に末尾の `/` を拒否する（案）。
+  - 今の `core` では、`VerifyIssuer::new`（`jws_verify.rs`）と `DeviceIssuer::new`（`device_authorization/verification_uri.rs`）が、https でないもの、末尾の `/`、`?`・`#`・ユーザー情報を拒否する。`access_claims.rs`・`session_acr.rs`・`notice_names.rs` は末尾の `/` を拒否する。どれも設定の検査には結ばれていない。
+  - #5766・#3570 の検査は、この 2 つの型より緩くしない（案）。2 つの型は https だけを受けるので、開発プロファイルの `http://localhost` の発行者をどう通すかは #3570 で合わせる。
+- `UnknownItem` は位置だけを返し、項目名を持たない。P7・P8・P10 の今の拒否は「項目名つき」を満たさず、条件を見た拒否でもない。#5768 の負の試験は、項目を足した後に項目名と理由まで確かめる。
 
 ## 表 2: 開発プロファイルを明示しても拒否する
 
@@ -54,23 +62,31 @@
 | D1e | 発行者のホストが `[::1]` | `-14`（案） |
 | D1f | 発行者のホストが末尾のドット付き（`localhost.`・`a.localhost.`） | `-14`（案） |
 | D1g | 発行者の URL のユーザー情報の部分に localhost を書いたもの | `-14`（案） |
+| D1h | 発行者のホストが D1a〜D1f のほかの localhost でないもの（内部の名前、loopback でない IP の `192.168.1.10`・`0.0.0.0` など。https でも拒否） | `-14`（読みと案） |
 | D2 | 発行者は localhost だが、discovery かエンドポイントに localhost でない http がある | `-14`（読みと案） |
 | D3 | 発行者は localhost だが、`redirect_uri` に localhost でない http がある（`127.0.0.1`・`[::1]` を含む） | `-14`（読みと案）・`OPRV-8` の追記 |
 | D4 | 発行者は localhost だが、`backchannel_logout_uri`・`jwks_uri`・自社 RP の受け口に localhost でない http がある | `-17`（決定と読み）・`OCL-13`・`OCL-31`・`OCL-42` の追記 |
 | D5 | PKCE を任意にした登録か、`client_secret_post` を許した登録がある | 案（`OPRV-73` の `-14` の追記。元の行に開発での (c)(d) の扱いは無い） |
 | D6 | `backchannel_logout_uri` か自社 RP の受け口がユーザー情報を含む（localhost の `http` の URL でも拒否） | `OCL-13`・`OCL-42`（行） |
 | D7 | `redirect_uri` が http でも https でもない（P6 と同じ。独自の scheme、scheme 無し、解釈できない値） | 案（P6 は開発でも掛かる。開発が許すのは scheme を `http` にすることだけ） |
+| D8 | `redirect_uri` 以外の URL（`iss`・discovery・各エンドポイント・`backchannel_logout_uri`・`jwks_uri`・自社 RP の受け口）が http でも https でもない（独自の scheme、scheme 無し、解釈できない値。ホストが localhost でも拒否） | 案（D7 と同じ理由） |
 
 今の結果:
 
-- D1: `ProviderProfile::development_for_issuer` は localhost でない発行者に `None` を返す。ただし `cfg(test)` で、公開の入口は本番固定。開発を選ぶ結線は #3570（`TASK-273`）。
+- D1: `ProviderProfile::development_for_issuer` は localhost でない発行者に `None` を返す。ただし `cfg(test)` で、公開の入口は本番固定。開発を選ぶ結線は #3570（`TASK-273`）。発行者のユーザー情報は、ホストが localhost でも拒否する（`http://u@localhost`）。後の段はこの拒否を外さない。
 - D2・D3: URL と `redirect_uri` の検査が無い。
 - D4: `backchannel_logout_uri` は拒否する（開発の構成は試験でだけ作れる）。`jwks_uri` と受け口は欄が無い。
 - D5: P7・P8 と同じ。
 - D6: `backchannel_logout_uri` は、localhost の http でもユーザー情報を拒否する（`judge_dev_http`）。受け口は欄が無い。
 - D7: 検査が無い。
+- D8: 項目ごとに次のとおり。
+  - `iss`: `development_for_issuer` は開発を選ばせない（`None`。`cfg(test)`）。`validate` に本番の検査は無い（個別の型の検査は表 1 の後の「発行者の形」）。受け持ちは #5766・#3570。
+  - discovery・各エンドポイント: 欄も検査も無い。受け持ちは #5766・#3570。
+  - `backchannel_logout_uri`: 本番でも開発の構成でも拒否する（独自の scheme は `NotHttps`、scheme 無し・解釈できない値は `Malformed` か `NotHttps`。実装あり。TASK-302）。
+  - `jwks_uri`: 項目が無く、値によらず `UnknownItem`。受け持ちは #3054・#3394。
+  - 自社 RP の受け口: 登録の型も欄も無い。受け持ちは #2152〜#2155。
 
-実装の受け持ちは、表 1 の同じ項目の issue と #3570・#3571。`05-tasks.md` の `TASK-779` の `D-2026-12-12-14` の扱いは、D1 と D2・D3 の形を拒否の試験に足すとしている。D4〜D7 の開発の構成の拒否の試験を足すという扱いの文は無い（`-17` の扱いが足すのは本番の試験）。#5768 の負の試験に含める（案）。
+実装の受け持ちは、表 1 の同じ項目の issue と #3570・#3571。`05-tasks.md` の `TASK-779` の `D-2026-12-12-14` の扱いは、D1 と D2・D3 の形を拒否の試験に足すとしている。D4〜D8 の開発の構成の拒否の試験を足すという扱いの文は無い（`-17` の扱いが足すのは本番の試験）。#5768 の負の試験に含める（案）。
 
 ## 表 3: 受け入れる対照（拒否しすぎの検出に使う）
 
@@ -92,6 +108,10 @@
 ## 範囲外と関連
 
 - 送出の時点の拒否（`RVPG-26`・`RVPG-27`）は設定の検査の外で、送出の側の TASK が持つ。
+- `jwks_uri` の取得の時点の条件（リダイレクトを追わない、登録に無い URL を取らない。`OCL-31`・`OCL-16`）と、受け口のリダイレクトを追わないこと（`OCL-42`）は、URL の値の検査でないので一覧にしない。
+- 自社 RP の受け口の数（0 個・2 個以上の拒否）と、`backchannel_logout_uri` に受け口を重ねて書いた設定の拒否（`OCL-42`）は、URL の値の条件でないので一覧にしない。重ね書きは #2155 が持つ。
+- フラグメントつきの URL の拒否と、`backchannel_logout_uri`・受け口のほかの項目のユーザー情報の拒否（D1g と、ホストの判定で拒否になるものを除く）は、位置づけに挙げた 8 行に条件が無いので一覧にしない。今の `backchannel_logout_uri` の検査は、フラグメントつきの https を拒否しない。発行者のユーザー情報とフラグメントは、表 1 の後の「発行者の形」と D1 の今の結果に書いた。`04-behavior/` のほかの行にも、`redirect_uri`・`backchannel_logout_uri` の登録値のフラグメントの拒否は見つからない（持ち主が無い）。フラグメントの拒否は #8340（2026-12-31 に起票）が扱い、ほかの項目のユーザー情報は未決 5。
+- `post_logout_redirect_uri` は、`OPRV-63` が登録値との完全一致だけを求め、https の条件は行に無いので一覧にしない（完全一致は #2990）。https を求めるかは人が決める。`verification_uri` は発行者から組み立てる（`DGRT-1`）ので、P1 の検査に従う。
 - `redirect_uri` の登録値のワイルドカードの拒否（`OPRV-7`）は #3571 が持つ。`OPRV-8` の `http://*.localhost` はホスト名の範囲の書き方で、`*` を含む登録を許す意味ではない。
 - `OPRV-58` は spec の対応表で `TASK-779` にも結ばれているが、中身はメタデータの値と署名鍵の構成で、`OPRV-73` の (a)〜(d) に無い。一覧の条件にはせず、`TASK-292`・`TASK-802`（#5778）・`TASK-807` の関連の行とする（案）。
 - `backchannel_logout_uri` の許すネットワーク（#6327）と `OPRV-74`（#5769 以降）は対象外。
@@ -103,21 +123,22 @@
 2. P1〜P3 の値の受け方: `AuthConfig` に欄を足すか、別の引数か型で受けるか。欄を足すと Provider を使わない組込み先にも掛かり、破壊的変更になりうる。置き場の予定（`crate-provider`）と `LIB-15` の判定も未決。
 3. 「各エンドポイント」の範囲: `OPRV-73` に列挙が無い。候補は、`OPRV-57` が https を挙げる認可・トークン・内省（`OPRV-54`）・失効（`OPRV-53`）の口、`OPRV-57` が持つことだけを挙げる `jwks_uri`、UserInfo（`OPRV-48`）、`end_session_endpoint`（`OPRV-63`）、デバイス認可（`DGRT-25`）。
 4. issue の文と spec の差: #5767 は本番のプロファイルだけで効くことを条件にするが、`OPRV-73` の追記では開発でも localhost でない http を拒否する（D3）。一覧は spec に合わせた。
+5. `redirect_uri`・`jwks_uri`・discovery・エンドポイントのユーザー情報を、登録・設定の時点で拒否するか。行に条件が無い。
 
 ## 受け入れ条件との対応
 
 | 条件（要約） | 対応 |
 | --- | --- |
 | 条件の一覧がある | 表 1〜4 |
-| `OPRV-73` に沿う | (a)=P1〜P3、(b)=P4〜P6、(c)=P7、(d)=P8、2026-12-12 の追記=D1〜D5・P9〜P11（開発でも同じ拒否は D6・D7 にも書いた） |
-| https でないものと loopback を含む | P1〜P6・P9〜P11。loopback は P5・D1d・D1e・D3 |
+| `OPRV-73` に沿う | (a)=P1〜P3、(b)=P4〜P6、(c)=P7、(d)=P8、2026-12-12 の追記=D1〜D5・P9〜P11（開発でも同じ拒否は D6〜D8 にも書いた） |
+| https でないものと loopback を含む | P1〜P6・P9〜P11・D7・D8。loopback は P5・D1d・D1e・D3 |
 
 ## 確かめた手順
 
 - spec の行と決定は、worktree の `docs/spec`（pin `4f27db3`）を読んだ。
-- コードは `provider_profile.rs`・`client_registry/load.rs`・`client_registry/backchannel_logout.rs`・`auth_config.rs`（`core` の crate）を読んだ。試験は流していない。
+- コードは `url_syntax.rs`・`provider_profile.rs`・`client_registry/load.rs`・`client_registry/backchannel_logout.rs`・`auth_config.rs`（`core` の crate）を読んだ。試験は流していない。
 - issue の状態は 2026-12-31 に読んだ。引いた issue は全て open。
-- 専用の監査の agent は使っていない（自己確認のみ）。
+- 監査の agent（`security-auditor`）の一次監査を受け、指摘を反映した。反映の後は監査していない。安全の確定ではない（`CG-2`）。
 
 ## 人の判定
 
