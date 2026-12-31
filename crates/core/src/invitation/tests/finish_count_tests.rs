@@ -26,8 +26,7 @@ use crate::invitation::finish::{
     verify_registration_finish,
 };
 use crate::invitation::{
-    InvitationVerifyError, InviteRecord, InviteRecordView, InviteUseState, InviteValueFormat,
-    verify_invitation,
+    InvitationVerifyError, InviteRecord, InviteRecordView, InviteUseState, verify_invitation,
 };
 use crate::passkey_state::consume_tests::MemStore;
 use crate::passkey_state::{StateBinding, StateId, issue_state, store_id_from_text};
@@ -427,13 +426,11 @@ impl World {
         start: &OpenedStart,
         now_ms: i64,
     ) -> Result<(), InvitationVerifyError> {
-        let format = InviteValueFormat::new(8, 64).unwrap();
         let value = start.presented_invitation();
         run(verify_invitation(
             &allow(),
             &self.store,
             Some(value),
-            &format,
             now_ms,
         ))
         .map(|_| ())

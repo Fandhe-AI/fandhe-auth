@@ -17,7 +17,7 @@ use fandhe_auth_core::host_authorizer::{
     ActorId, AdminAction, AdminActionDenied, AuthorizeError, Decision, HostAuthorizer, ResourceId,
     authorize_admin_action,
 };
-use fandhe_auth_core::invitation::{InviteValueFormat, verify_invitation};
+use fandhe_auth_core::invitation::verify_invitation;
 use fandhe_auth_core::outbound_http::{
     OutboundError, OutboundHttp, OutboundMethod, OutboundRequest,
 };
@@ -80,10 +80,14 @@ fn runtime_bytes(buf: &mut [u8; 16]) {
 }
 
 fn invite_starts(host: &MinimalHost) -> bool {
-    let format = InviteValueFormat::new(1, 64).unwrap();
-    let mut bytes = [0u8; 16];
-    runtime_bytes(&mut bytes);
-    let value: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    // 招待の値の形（43 文字）にする。
+    let mut hex = String::new();
+    while hex.len() < 43 {
+        let mut bytes = [0u8; 16];
+        runtime_bytes(&mut bytes);
+        hex.extend(bytes.iter().map(|b| format!("{b:02x}")));
+    }
+    let value = hex[..43].to_string();
     let presented = || PresentedInvitation::new(SecretString::new(value.clone()));
     let contact = Contact::new("a@example.invalid".to_string()).unwrap();
     run(host
@@ -94,7 +98,6 @@ fn invite_starts(host: &MinimalHost) -> bool {
         &AllowOnce::default(),
         host.store(),
         presented(),
-        &format,
         host.ports().clock().now(),
     ))
     .is_ok()

@@ -12,6 +12,7 @@ crate 内の入口 `reinvite_issue::issue_reinvite_with_session` を置いた。
 以下の形は Claude の案。
 
 - 確認は `TASK-456` の入口が作る `ReinviteConfirmation` でだけ受ける。本文の検査（`accept_admin_body`）は呼び出し側に置く。
+  - 2/10 の追記（上の文は記録した時点のもの）: 本文の検査は入口の中へ移した。
 - 認可に問う対象と発行の対象は、同じ `PrincipalId` から作る。
 - 確認と注記は発行側の口 `ReinviteIssueEffect` に渡し、判定へは `bool` と方法だけを渡す（`HAPR-9`）。
 - 認可の拒否の監査は `run_admin_operation_recorded` が書く。拒否の型は招待の発行の `InvitationIssueError` を使う。
@@ -29,9 +30,41 @@ crate 内の入口 `reinvite_issue::issue_reinvite_with_session` を置いた。
 走査は `important_operation_gate_scan`・`external_strength_scan`・`free_text_judgement_scan` の表に足し、
 `approval_screen_scan` には入口の型を使ってよい行（ファイル・行の形・件数）を足した。
 
+## 2/10: 確認の明示と注記の検査（#1861）
+
+`ReinviteIssueRequest` が受ける値を検査済みの `ReinviteConfirmation` から本文（`AdminReinviteBody`）に替え、
+`issue_reinvite_with_session` の最初の文で `accept_admin_body` を呼ぶ。検査は `TASK-456` のもので、作り直していない。
+どの行も満たした・確定にするものではない（`ACPT-7`）。以下の形は Claude の案。
+
+- 順序は「本文の検査 → セッション → 窓の設定の検査 → 組込み先の認可 → 鮮度・人の確認 → 発行する側の口」。
+  本文の検査を最初に置くので、結果は送った本人の入力だけで決まる（`HAPR-9`）。セッション・認可・監査の口は呼ばない。
+- 本文の拒否は `ReinviteIssueError::Entry`（値を持たない 1 種類）で、組込み先が `400` に写す。関門・認可の拒否は `Refused`。
+- 認可を問う前の拒否なので、拒否の監査は書かない。
+  - 本文の不備が、古い再認証や認可の拒否と重なったときは、本文の拒否だけを返す（`SESS-45` の専用のエラーは返さない）。
+  - 監査の理由の語 `not_confirmed`・`method_missing` は、この入口からは出ない。管理操作の拒否を監査に残す決定
+    （`D-2026-12-22-7` の (3)(n)）に本文の拒否を含めるかは未決で、決める人は利用者。
+
+### 行と試験の対応（〔モック〕）
+
+| 見た振る舞い | 参照 | 試験（`reinvite_issue/tests.rs`） |
+| --- | --- | --- |
+| フラグなし・注記なし・フラグが偽・ID が空・方法だけなし・ID だけなし・ID の文字の集合の外・制御文字・65 文字の各 100 件で、発行側の口・認可・監査・セッションの照会が 0 回 | `LIFE-40`・`HAPR-8`・`HAPR-10` | `a_missing_confirmation_or_note_issues_nothing` |
+| 欠陥の無い本文を欠陥の表と同じ件数だけ流すと、1 件につき 1 回発行する（対照） | `LIFE-40` | `the_repaired_requests_each_issue_once` |
+| セッション・認可の状態が違っても同じ拒否 | `HAPR-9` | `an_entry_rejection_does_not_depend_on_the_session_or_the_authorization` |
+| 拒否の `Debug` に注記の ID が出ない | `SECR-23` | `an_entry_rejection_does_not_print_the_note_id` |
+
+受け入れ条件の 200 件は、フラグなし 100 件と注記なし（方法と ID の両方が無い）100 件と読んだ（Claude の読み）。
+残りの 700 件（フラグが偽・ID が空・方法だけなし・ID だけなし・構造に合わない ID の 3 種）は足す向き。
+
+### 走査の許可表
+
+`approval_screen_scan` の `ENTRY_TYPE_USES` は、`reinvite_issue.rs` の旧い `use` の行と確認の欄の行を消し、
+1 行の `use` の行と本文の欄の行に替えた。`tests.rs` は、本文を組み立てる補助関数と欠陥の表の行に替えた。
+許可はファイルと行の形と件数のままで、広げていない。許可表を変える PR は人が行を確かめる。
+
 ### 残り
 
-- 確認なし・注記なし・空の ID の件数試験と本文からの結線（#1861）
+- `400` への写しの実行は組込み先で、本体では未検証（#1861 で入口の検査と件数試験は入った）
 - member・自己再招待の拒否（#1862）
 - 再認証が古い場合の件数試験（#1863）
 - `reinvite_issued` の保存（#1864）、通知の記録（#1865）、2 名の承認（#1867・#1868）
@@ -41,3 +74,47 @@ crate 内の入口 `reinvite_issue::issue_reinvite_with_session` を置いた。
 - 旧い再招待の失効は `TASK-264` の内容にあり、試験は #2312。発行と同じ操作で失効させる義務を契約に書くのは #8333（Claude の案）
 - 対象が管理者か・全ての手段を失ったか・本人がいるかは、この入口では確かめない。本人がいない・再招待できない状態の失敗は #8333 の保存の操作で扱う。`LIFE-40` の前提（管理者か・全ての手段を失ったか）をどの段で確かめるか、本体と組込み先のどちらが持つかは未定（決める人は利用者）
 - 公開の認可の口の監査の送り先は #7881
+
+## 3/10: 操作者の資格の検査（#1862）
+
+member の再招待と管理者の自己再招待を、件数の試験で確かめた（`LIFE-40` の操作 (1)）。
+どの行も満たした・確定にするものではない（`ACPT-7`）。検査の置き場・順序・名前は Claude の案で、人の確認待ち。
+上の 2/10 の「残り」にある #1862 の項は、この節で入った。
+
+- 自己再招待の拒否は関門（`admin_operation` の `after_authorization`）に置いた。順序は
+  「組込み先の認可 → 印の照合 → 自己対象の拒否 → 人の承認の条件 → 状態を変える側」。
+  - 認可が先なので、権限の無い本人の自己再招待の理由は `host_denied` のまま。
+  - 人の承認の判定より前なので、再認証が古くても再認証を促さない（`SESS-45`）。
+  - 外向きは区別しない 1 種類（`HOST-15`）。監査の理由の語は `self_target`、列挙子は `SelfTarget`。
+- 比較は `actor` と `resource` の文字列の一致。再招待の入口が両方を `principal_ref` で作ることが前提で、
+  別の形の `resource` を渡すと一致しない。
+- 対象は `Reinvite` だけ。停止・削除の自己対象の拒否（`LIFE-39`・`LIFE-49`。`D-2026-10-17-14` の (2)）は #1874・#1882 で入れる。この段では動きを変えていない。
+- member の拒否は組込み先の認可に任せる。core は役割を照会しない。試験は認可の模擬が拒否すれば発行しないことまでで、
+  組込み先の判定は確かめていない。
+
+### 行と試験の対応（〔モック〕・各 100 件）
+
+| 見た振る舞い | 参照 | 試験（`reinvite_issue/tests/refusal_count_tests.rs`） |
+| --- | --- | --- |
+| member は鮮度の 3 通り（窓の内・外・起点なし）で成功 0 | `LIFE-40`・`HOST-15` | `life_40_a_member_never_reinvites` |
+| 認可が許可しても管理者の自己再招待は同じ 3 通りで成功 0、再認証を促さない | `LIFE-40`・`SESS-45` | `life_40_an_administrator_never_reinvites_themselves` |
+| member の自己再招待の理由は `host_denied` | `HOST-15` | `life_40_a_member_self_reinvite_stays_a_host_denial` |
+| 同じ模擬で別の本人への再招待は 1 件につき 1 回発行（対照） | `LIFE-40` | `life_40_an_administrator_reinvites_another_principal` |
+
+関門の単体の試験は `admin_operation.rs` の `life_40_self_reinvite_is_refused_before_the_approval_judgement`・
+`self_reinvite_without_authorization_stays_a_host_refusal`・`operations_without_a_principal_target_ignore_equal_identifiers`。
+
+### 変異の確認（コミットしない）
+
+検査の文を外す・人の承認の判定の後へ移す、の 2 つは、自己再招待の件数の試験と関門の単体の試験が落ちた。
+`forbids_self_target` を全操作で真にすると `operations_without_a_principal_target_ignore_equal_identifiers` が落ちた。
+走査の許可表は変えていない。
+
+### 残り
+
+- 発行した管理者が権限を失った後の無効化は #8333。再認証が古い管理者の件数試験は #1863、発行の監査は #1864、通知は #1865、2 名の承認は #1867・#1868
+- 公開の認可の口は #7881。公開の `authorize_admin_action` は自己再招待を拒否しない（拒否は crate 内の関門だけ）。口を作り直すときに `LIFE-40` の拒否も通す
+- 運用コマンドの再招待は `TASK-265`
+- 対象が管理者か・全ての手段を失ったか・本人がいるかの確認は、持つ側が未定（決める人は利用者。2/10 の「残り」と同じ）
+- 停止・削除の自己対象の拒否は #1874・#1882（決まっているが未実装）
+- 検査の順序、列挙子 `SelfTarget`・語 `self_target` は仮称で人の確認待ち

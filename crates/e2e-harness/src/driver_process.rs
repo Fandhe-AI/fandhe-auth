@@ -32,6 +32,7 @@ use crate::record::BrowserVersion;
 use crate::virtual_authenticator::VirtualAuthenticatorOptions;
 use crate::webdriver::{
     AuthenticatorId, CredentialSummary, CurrentUrl, ElementRef, WebDriverClient, WebDriverSession,
+    WindowHandle,
 };
 
 /// 停止で子の終了を待つ期限。ハーネスの安全上の値で、要件の値ではない。
@@ -128,6 +129,21 @@ impl DriverHandle {
     /// URL へ移動する。
     pub fn navigate(&self, url: &str) -> Result<(), E2eError> {
         self.session()?.navigate(url)
+    }
+
+    /// 現在の窓（タブ）の handle。
+    pub fn current_window(&self) -> Result<WindowHandle, E2eError> {
+        self.session()?.current_window()
+    }
+
+    /// 新しいタブを開く（現在の窓は切り替わらない）。
+    pub fn new_tab(&self) -> Result<WindowHandle, E2eError> {
+        self.session()?.new_tab()
+    }
+
+    /// 以後の命令の対象を切り替える。
+    pub fn switch_to_window(&self, window: &WindowHandle) -> Result<(), E2eError> {
+        self.session()?.switch_to_window(window)
     }
 
     /// 非同期スクリプトの時間切れを設定する。
