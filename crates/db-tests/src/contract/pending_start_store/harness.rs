@@ -156,6 +156,19 @@ pub(super) enum PendingSeen {
     NotFound,
 }
 
+/// 返った結果の種類だけ。値は比べずに捨てる（失敗を起こすケースが使う）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PendingAnswer {
+    /// 値が返った（`Pending`・`Consumed(値)`）。
+    Value,
+    /// 消費済み。
+    Used,
+    Expired,
+    NotFound,
+    /// 口が `Err` を返した。
+    Failure,
+}
+
 /// 全ケースに共通の、環境と進め方。
 pub(crate) struct PendingCx<'a, E> {
     pub(crate) env: &'a E,
@@ -165,6 +178,8 @@ pub(crate) struct PendingCx<'a, E> {
     pub(crate) announce: bool,
     /// 宣言によって、期限の過ぎた行の `NotFound` を認めたことがある。
     pub(crate) accepted_not_found: Cell<bool>,
+    /// 止めた書き込みを単独で通して、記録が使用済みに変わった。
+    pub(crate) late_write_observed: Cell<bool>,
 }
 
 impl<'a, E> PendingCx<'a, E> {
@@ -179,12 +194,13 @@ impl<'a, E> PendingCx<'a, E> {
             expired_rows,
             announce: false,
             accepted_not_found: Cell::new(false),
+            late_write_observed: Cell::new(false),
         }
     }
 }
 
 impl<E: PendingStartStoreEnvironment> PendingCx<'_, E> {
-    fn call_env<T>(
+    pub(super) fn call_env<T>(
         &self,
         fut: impl Future<Output = Result<T, EnvironmentFailed>>,
     ) -> Result<T, &'static str> {
@@ -288,6 +304,38 @@ impl<S: PendingStartStore> PendingPort<'_, S> {
         let key = PendingStartKey::new(entry.key.clone());
         let result = self.done(self.store.consume_once(&key, now), "consume_once failed")?;
         consumed_as(result, &entry.value)
+    }
+
+    /// 失敗を仕掛けるために、環境へ渡す口。
+    pub(super) fn store(&self) -> &S {
+        &self.store
+    }
+
+    pub(super) fn answer_peek(&self, entry: &SyntheticRow) -> Result<PendingAnswer, &'static str> {
+        let key = PendingStartKey::new(entry.key.clone());
+        match self.drive.finish(self.store.peek(&key))? {
+            Ok(PendingPeek::Pending(_)) => Ok(PendingAnswer::Value),
+            Ok(PendingPeek::Consumed) => Ok(PendingAnswer::Used),
+            Ok(PendingPeek::NotFound) => Ok(PendingAnswer::NotFound),
+            Ok(_) => Err(UNEXPECTED),
+            Err(PendingStoreFailed) => Ok(PendingAnswer::Failure),
+        }
+    }
+
+    pub(super) fn answer_consume(
+        &self,
+        entry: &SyntheticRow,
+        now: i64,
+    ) -> Result<PendingAnswer, &'static str> {
+        let key = PendingStartKey::new(entry.key.clone());
+        match self.drive.finish(self.store.consume_once(&key, now))? {
+            Ok(PendingConsume::Consumed(_)) => Ok(PendingAnswer::Value),
+            Ok(PendingConsume::AlreadyConsumed) => Ok(PendingAnswer::Used),
+            Ok(PendingConsume::Expired) => Ok(PendingAnswer::Expired),
+            Ok(PendingConsume::NotFound) => Ok(PendingAnswer::NotFound),
+            Ok(_) => Err(UNEXPECTED),
+            Err(PendingStoreFailed) => Ok(PendingAnswer::Failure),
+        }
     }
 
     pub(super) fn purge(&self, now: i64) -> Result<u64, &'static str> {
