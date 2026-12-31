@@ -589,12 +589,6 @@ const STRUCTS: &[(&str, &str, &[&str], Class)] = &[
         Class::Listed(&["M7"]),
     ),
     (
-        "core",
-        "InviteValueFormat",
-        &["min_len", "max_len"],
-        Class::Unlisted("招待の値の長さの下限と上限"),
-    ),
-    (
         "plugin-oidc",
         "TokenExchangeLimits",
         &["max_body_len"],
@@ -1027,7 +1021,7 @@ fn struct_classes_are_backed() {
             Class::NotConfig(reason) => assert!(!reason.is_empty(), "{name}"),
         }
     }
-    assert_eq!(unlisted, ["InviteValueFormat", "TokenExchangeLimits"]);
+    assert_eq!(unlisted, ["TokenExchangeLimits"]);
 }
 
 fn fields_of(src: &str) -> Vec<String> {

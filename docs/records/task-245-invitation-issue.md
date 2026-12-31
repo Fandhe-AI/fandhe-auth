@@ -217,3 +217,5 @@ spec は固定先の submodule に上の 2 決定が無いため、spec repo の
 - `t718-items.md` の表の `invitation` は実数（9 表 53 件）に直した。
 
 追記（#8212）: `task-245-invitation-list.md`。公開・結線の条件は #2328・#8213。
+
+追記: #8322（43 文字固定）。

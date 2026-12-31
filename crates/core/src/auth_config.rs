@@ -392,7 +392,7 @@ impl AuthConfig {
         self
     }
 
-    /// 届けるコードの長さを設定する（`AMTH-8`・`LIFE-63`）。6 未満は検査で拒否される。
+    /// 届けるコードの長さを設定する（`AMTH-8`・`LIFE-63`）。6〜10 の外は検査で拒否される。
     #[must_use]
     pub fn with_delivered_code_length(mut self, value: u8) -> Self {
         self.delivered_code_length = value;
