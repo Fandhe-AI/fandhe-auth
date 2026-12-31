@@ -2,6 +2,7 @@
 //!
 //! 変異は公開しない。網羅の一覧はここでは作らない。
 
+mod bundle;
 mod mock;
 mod row_mutants;
 
