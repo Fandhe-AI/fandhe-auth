@@ -10,10 +10,12 @@ use super::authenticate::presented;
 use super::{SessionIssuanceReadBack, SessionRevocationReadBack, SessionValueHashSource};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, PresentedSession, PrincipalId, Recorded, SessionLineageId, SessionRecord,
-    SessionRenewal, SessionRevocation, SessionStore, StoreError,
+    ChangeKind, PresentedSession, PrincipalId, Recorded, SessionId, SessionLineageId,
+    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation,
+    SessionScopeAssignment, SessionStore, StoreError,
 };
 use std::future::Future;
+use std::time::Duration;
 
 // 回数・時刻は試験の値で、要件の値ではない。時計は読まない（AUDB-16）。
 // 記録は時刻で数えるので、ほかの表と重ならない帯を使い、操作ごとに違う値にする。
@@ -23,8 +25,11 @@ const TAG: u8 = 0x6A;
 const SUCCESS_BASE: i64 = 2_000_000_000;
 const REJECTED_BASE: i64 = 2_100_000_000;
 const STEP: i64 = 1_000;
-/// 行の寿命。24 時間の上限より短い（SESS-18）。
-const LIFETIME: i64 = 3_600_000;
+/// 行の寿命。無操作の期限（`SEED_IDLE_TIMEOUT`）より短くし、期限の拒否が絶対期限だけで決まるようにする（SESS-19）。
+const LIFETIME: i64 = 3_300_000;
+/// 無操作の期限だけが切れる行の長さ。[`LIFETIME`] より短くする。
+const SHORT_IDLE: Duration = Duration::from_secs(600);
+const SHORT_IDLE_MS: i64 = 600_000;
 
 /// 再認証の完了の記録の試験専用の読み返し（仮称・人の確認待ち・観測専用）。既定の実装は置かない（HOST-23）。
 pub trait SessionReauthRecordReadBack: Send + Sync {
@@ -37,6 +42,7 @@ pub trait SessionReauthRecordReadBack: Send + Sync {
 
 /// 再認証の完了の記録の契約のケース表（SESS-12・AAUD-36）。
 /// [0] 成功 1 回につき記録が 1 件、[1] 拒否される入れ替えは記録を残さない。
+/// [1] は、無操作の期限だけが切れた行への再認証の記録とスコープの保存も見る（HOST-11・SESS-19）。
 pub fn session_renewal_record_cases<S>() -> Vec<Case<S>>
 where
     S: SessionStore
@@ -67,6 +73,26 @@ async fn login<S: SessionStore + SessionValueHashSource>(
     n: u8,
     created_at_ms: i64,
 ) -> Result<PresentedSession, String> {
+    let p = insert(
+        store,
+        case,
+        n,
+        created_at_ms,
+        crate::contract::SEED_IDLE_TIMEOUT,
+    )
+    .await?;
+    assign_standard_scope(store, &p, created_at_ms).await?;
+    Ok(p)
+}
+
+/// スコープを保存しない行を置く。
+async fn insert<S: SessionStore + SessionValueHashSource>(
+    store: &S,
+    case: u8,
+    n: u8,
+    created_at_ms: i64,
+    idle: Duration,
+) -> Result<PresentedSession, String> {
     let p = value(case, n)?;
     let mark = vec![TAG, case, n];
     let record = SessionRecord::at_login(
@@ -75,7 +101,7 @@ async fn login<S: SessionStore + SessionValueHashSource>(
         store.session_value_hash(&p),
         created_at_ms,
         created_at_ms + LIFETIME,
-        crate::contract::SEED_IDLE_TIMEOUT,
+        idle,
         created_at_ms,
     )
     .map_err(|_| "record".to_owned())?;
@@ -83,8 +109,18 @@ async fn login<S: SessionStore + SessionValueHashSource>(
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await
         .map_err(|_| "setup insert not ok".to_owned())?;
-    assign_standard_scope(store, &p, created_at_ms).await?;
     Ok(p)
+}
+
+async fn id_of<S: SessionStore>(
+    store: &S,
+    value: &PresentedSession,
+    at_ms: i64,
+) -> Result<SessionId, String> {
+    match store.authenticate_session(value, at_ms).await {
+        Ok(Some(a)) => Ok(a.session().clone()),
+        _ => Err("setup: value not accepted".to_owned()),
+    }
 }
 
 async fn renew<S: SessionStore + SessionValueHashSource>(
@@ -145,6 +181,56 @@ where
     Ok(())
 }
 
+/// 無操作の期限だけが切れた行（絶対期限の内）への操作は、拒否して記録を残さない（`SESS-19`・HOST-11）。
+async fn idle_rejections_leave_no_record<S>(
+    store: &S,
+    old: &PresentedSession,
+    new: &PresentedSession,
+    scoped: SessionId,
+    unscoped: SessionId,
+) -> Result<(), String>
+where
+    S: SessionStore
+        + SessionValueHashSource
+        + SessionReauthRecordReadBack
+        + SessionRevocationReadBack
+        + SessionIssuanceReadBack,
+{
+    let at_ms = REJECTED_BASE + SHORT_IDLE_MS;
+    let renewed = renew(store, old, new, at_ms).await;
+    refused_without_record(store, "idle renew", renewed, at_ms).await?;
+
+    let at_ms = at_ms + STEP;
+    let change = Recorded::new(
+        SessionReauthentication::new(scoped, at_ms),
+        ChangeKind::Reauthentication,
+    );
+    let recorded = store.record_session_reauthentication(change).await;
+    refused_without_record(store, "idle reauthentication", recorded, at_ms).await?;
+
+    let at_ms = at_ms + STEP;
+    let change = SessionScopeAssignment::standard(unscoped, at_ms);
+    let change = Recorded::new(change, ChangeKind::Issuance);
+    let assigned = store.assign_session_scope(change).await;
+    refused_without_record(store, "idle scope", assigned, at_ms).await
+}
+
+async fn refused_without_record<S>(
+    store: &S,
+    stage: &str,
+    result: Result<(), StoreError>,
+    at_ms: i64,
+) -> Result<(), String>
+where
+    S: SessionReauthRecordReadBack + SessionRevocationReadBack + SessionIssuanceReadBack,
+{
+    if !matches!(result, Err(StoreError::Rejected(_))) {
+        return Err(format!("{stage}: not rejected"));
+    }
+    expect_reauth(store, stage, at_ms, 0).await?;
+    expect_no_other_records(store, stage, at_ms).await
+}
+
 fn one_record<S>(store: &S) -> CaseFuture<'_>
 where
     S: SessionStore
@@ -194,10 +280,12 @@ where
         let used = login(store, CASE, 0, REJECTED_BASE).await?;
         let taken = login(store, CASE, 1, REJECTED_BASE).await?;
         let revoked = login(store, CASE, 2, REJECTED_BASE).await?;
-        let revoked_id = match store.authenticate_session(&revoked, REJECTED_BASE).await {
-            Ok(Some(a)) => a.session().clone(),
-            _ => return Err("setup: value not accepted".to_owned()),
-        };
+        let revoked_id = id_of(store, &revoked, REJECTED_BASE).await?;
+        let idle = insert(store, CASE, 3, REJECTED_BASE, SHORT_IDLE).await?;
+        assign_standard_scope(store, &idle, REJECTED_BASE).await?;
+        let idle_id = id_of(store, &idle, REJECTED_BASE).await?;
+        let unscoped = insert(store, CASE, 4, REJECTED_BASE, SHORT_IDLE).await?;
+        let unscoped_id = id_of(store, &unscoped, REJECTED_BASE).await?;
         let revocation = SessionRevocation::new(revoked_id, REJECTED_BASE + STEP);
         store
             .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
@@ -230,6 +318,6 @@ where
             }
             expect_reauth(store, stage, at_ms, 0).await?;
         }
-        Ok(())
+        idle_rejections_leave_no_record(store, &idle, &fresh, idle_id, unscoped_id).await
     })
 }

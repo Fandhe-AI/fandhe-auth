@@ -52,6 +52,14 @@ enum Mode {
     RecordOnly,
     /// 成否不明を返す。
     Unknown,
+    /// 絶対期限だけが理由の拒否のときにだけ記録を書く（無操作の期限の拒否が先）。
+    RecordsOnAbsoluteExpiry,
+    /// 無操作の期限だけが理由の拒否で、値の入れ替えが記録を書く。
+    RenewRecordsOnIdle,
+    /// 同じく、再認証の記録が記録だけを書く。
+    ReauthRecordsOnIdle,
+    /// 同じく、スコープの保存が記録だけを書く。
+    AssignRecordsOnIdle,
 }
 
 struct Row {
@@ -59,6 +67,8 @@ struct Row {
     hash: [u8; 32],
     principal: Vec<u8>,
     expires: i64,
+    active: i64,
+    idle: i64,
     revoked: bool,
 }
 
@@ -98,7 +108,44 @@ fn unused() -> std::future::Ready<Result<(), StoreError>> {
     ready(Err(StoreError::Unknown))
 }
 
+impl Row {
+    /// 絶対期限の内で、無操作の期限だけが切れている。
+    fn idle_only_expired(&self, at_ms: i64) -> bool {
+        at_ms >= self.active.saturating_add(self.idle) && at_ms < self.expires
+    }
+
+    fn live(&self, at_ms: i64) -> bool {
+        !self.revoked && at_ms < self.active.saturating_add(self.idle) && at_ms < self.expires
+    }
+}
+
 impl Fake {
+    /// ID の行の再認証の記録とスコープの保存。拒否は `Expired`。
+    fn write_by_id(
+        &self,
+        id: &SessionId,
+        at: i64,
+        kinds: &[ChangeKind],
+        broken: Mode,
+        scope: Option<SessionScope>,
+    ) -> Result<(), StoreError> {
+        let mut s = self.state.lock().unwrap();
+        let Some(i) = s.rows.iter().position(|r| id_of(r.hash) == id.expose()) else {
+            return Err(expired());
+        };
+        if !s.rows[i].live(at) {
+            if self.mode == broken && s.rows[i].idle_only_expired(at) {
+                s.records.extend(kinds.iter().map(|k| (*k, at)));
+            }
+            return Err(expired());
+        }
+        match scope {
+            Some(scope) => s.rows[i].standard = scope == SessionScope::Standard,
+            None => s.records.extend(kinds.iter().map(|k| (*k, at))),
+        }
+        Ok(())
+    }
+
     fn new(mode: Mode) -> Self {
         Self {
             mode,
@@ -118,10 +165,14 @@ impl Fake {
             return Err(StoreError::Unknown);
         }
         let mut s = self.state.lock().unwrap();
-        let target = s
+        let found = s
             .rows
             .iter()
-            .position(|r| r.hash == old && !r.revoked && at < r.expires && r.standard);
+            .position(|r| r.hash == old && !r.revoked && r.standard);
+        let target = found.filter(|&i| {
+            let r = &s.rows[i];
+            at < r.active.saturating_add(r.idle) && at < r.expires
+        });
         let rejection = match target {
             None => Some(expired()),
             Some(_) if s.rows.iter().any(|r| r.hash == new) => {
@@ -130,7 +181,15 @@ impl Fake {
             Some(_) => None,
         };
         if let Some(e) = rejection {
-            if mode == Mode::RejectedRecords {
+            let absolute_only = found.is_some_and(|i| {
+                let r = &s.rows[i];
+                at < r.active.saturating_add(r.idle) && at >= r.expires
+            });
+            let idle_only = found.is_some_and(|i| s.rows[i].idle_only_expired(at));
+            if mode == Mode::RejectedRecords
+                || (mode == Mode::RenewRecordsOnIdle && idle_only)
+                || (mode == Mode::RecordsOnAbsoluteExpiry && absolute_only)
+            {
                 s.records.extend(kinds.iter().map(|k| (*k, at)));
             }
             return Err(e);
@@ -217,6 +276,8 @@ impl SessionStore for Fake {
             hash: r.value_hash().expose(),
             principal: r.principal().as_bytes().to_vec(),
             expires: r.expires_at_ms(),
+            active: r.last_active_at_ms(),
+            idle: r.idle_timeout_ms(),
             revoked: false,
         });
         ready(Ok(()))
@@ -288,26 +349,32 @@ impl SessionStore for Fake {
 
     fn record_session_reauthentication(
         &self,
-        _: Recorded<SessionReauthentication>,
+        reauthentication: Recorded<SessionReauthentication>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        unused()
+        let (change, records) = reauthentication.into_parts();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
+        ready(self.write_by_id(
+            change.id(),
+            change.at_ms(),
+            &kinds,
+            Mode::ReauthRecordsOnIdle,
+            None,
+        ))
     }
 
     fn assign_session_scope(
         &self,
         assignment: Recorded<SessionScopeAssignment>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        let (change, _) = assignment.into_parts();
-        let out = self
-            .state
-            .lock()
-            .unwrap()
-            .rows
-            .iter_mut()
-            .find(|r| id_of(r.hash) == change.id().expose())
-            .map(|r| r.standard = change.scope() == SessionScope::Standard)
-            .ok_or_else(expired);
-        ready(out)
+        let (change, records) = assignment.into_parts();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
+        ready(self.write_by_id(
+            change.id(),
+            change.at_ms(),
+            &kinds,
+            Mode::AssignRecordsOnIdle,
+            Some(change.scope()),
+        ))
     }
 
     fn session_authentication(
@@ -358,6 +425,10 @@ const EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::RejectedRecords, &[1]),
     (Mode::RecordOnly, &[0, 1]),
     (Mode::Unknown, &[0, 1]),
+    (Mode::RecordsOnAbsoluteExpiry, &[1]),
+    (Mode::RenewRecordsOnIdle, &[1]),
+    (Mode::ReauthRecordsOnIdle, &[1]),
+    (Mode::AssignRecordsOnIdle, &[1]),
 ];
 
 #[test]
