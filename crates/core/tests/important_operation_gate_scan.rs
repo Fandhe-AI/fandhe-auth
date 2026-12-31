@@ -19,7 +19,7 @@ struct Entry {
     writes: &'static [&'static str],
 }
 
-const ENTRIES: [Entry; 7] = [
+const ENTRIES: [Entry; 8] = [
     Entry {
         file: "passkey_add.rs",
         function: "start_passkey_add",
@@ -66,10 +66,16 @@ const ENTRIES: [Entry; 7] = [
         gates: &["resolve_session(", "check_recent_auth("],
         writes: &["run_admin_operation_recorded("],
     },
+    Entry {
+        file: "reinvite_issue.rs",
+        function: "issue_reinvite_with_session",
+        gates: &["resolve_session(", "check_recent_auth("],
+        writes: &["run_admin_operation_recorded("],
+    },
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 38] = [
+const SITES: [(&str, &str, usize); 40] = [
     // 操作中のセッションの条件。関門の後の値からだけ作り、作る箇所を増やさない（もう 1 件は個別失効の公開の口）。
     ("ActingSessionCondition::new", "reauth_gate.rs", 1),
     (
@@ -128,6 +134,9 @@ const SITES: [(&str, &str, usize); 38] = [
         "invitation_revoke.rs",
         1,
     ),
+    // 再招待の発行の入口（監査の操作の対応と、関門の後の 1 か所）。
+    ("AdminOperation::Reinvite", "host_authorizer/audit.rs", 1),
+    ("AdminOperation::Reinvite", "reinvite_issue.rs", 1),
     ("revoke_invitation", "db_contract/invitation.rs", 1),
     ("revoke_invitation", "invitation_revoke.rs", 1),
     // 監査の操作の語。
@@ -158,7 +167,7 @@ const SITES: [(&str, &str, usize); 38] = [
     ("RecoveryConfirmationAccepted", "recovery_code_redeem.rs", 4),
 ];
 
-const GATED_FILES: [&str; 8] = [
+const GATED_FILES: [&str; 9] = [
     "reauth_gate.rs",
     "reauth_gate/window.rs",
     "passkey_add.rs",
@@ -167,6 +176,7 @@ const GATED_FILES: [&str; 8] = [
     "contact_change.rs",
     "invitation_issue.rs",
     "invitation_revoke.rs",
+    "reinvite_issue.rs",
 ];
 
 const SWITCHES: [&str; 6] = [
