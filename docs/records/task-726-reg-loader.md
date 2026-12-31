@@ -249,3 +249,5 @@ let registrations = load_registrations(&config, limits, entries)?;
 ## 人の判定
 
 未記入。
+
+2026-12-31 追記（#3563）: 表の `client_secret_post` の項目は `allow_post` になり、真は `RejectedValue`（詳細は `TASK-305` の記録）。

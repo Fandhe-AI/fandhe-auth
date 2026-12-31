@@ -22,6 +22,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` の `client_registry::load_registrations` が受ける登録の項目に、任意の `allow_post`（`Flag`。`client_secret_post` の許可。`OCL-19`）を足した（`TASK-305`・#3563。名前は仮称）。省略は偽で、真はプロファイルによらず拒否する。
+  移行: 不要。省略した登録の結果は変わらず、真を書いた登録は今までどおり読み込めない。
 - **破壊的変更**: `fandhe-auth-db-tests` の `exchange_notice_cases` を 3 件から 6 件にした（交換の後の値の入れ替え・交換と失効の同時・本人の失効と本人の全セッションの失効）。交換で始めた系列が有効 0 件になり、回転で増えた分を含む `jti` が全件記録されること（`revoke_session_with_notice` と本人単位の 2 つの失効）、値の入れ替えの後の交換の宛先も見る。失効は、同時のもの以外、コードと refresh の期限内と期限の後の両方で出す（系列と `jti` は期限内だけで見る）。型の条件に `TokenStore` と `RefreshReuseReadBack` を足した（`suite::token` は以前から求めている。`SESS-31`・`RVPG-1`・`RVPG-3`・`AUDB-11`・`AUDB-18`・`AUDB-47`・`LIB-12`・#8307）。
   移行: 交換が残した宛先を、値の入れ替えの後も同じセッションのものとして扱う（入れ替え前の `SessionId` の値で引かない）。同時に成立した交換の宛先と系列を、失効が取りこぼさない（例: 宛先と系列を読む前にセッションに印を付ける。方法は問わない）。本人の 2 つの失効も同じ宛先を読む。宛先は、コードや refresh の期限で消さず、値の入れ替えの後の交換の分も残す。3 つの失効はどれも、契約の説明のとおり、そのセッションの系列を同じ単位で失効させ、回転で消費した分を含む `jti` の全件を記録する。この表が `jti` を見るのは期限内の分だけで、期限の切れた分の記録を省いてよいという意味ではない。未消費の行を残すかは未決で、この表では見ない（#8256）。`exchange_notice_cases` を直接流す型は `TokenStore` と `RefreshReuseReadBack` も実装する。
 - **破壊的変更**: `fandhe-auth-db-tests` に、成否が分からない消費の契約ケース 5 件を流す任意の入口 `suite::pending_start_store_faults`・`pending_start_store_faults_report`、報告 `PendingStartFaultReport`、`contract::pending_start_store` の環境の trait `PendingStartFaultEnvironment`・`PendingFault`（`LateCommit` も同じ場所から引ける）を足した（`OCL-49`・`LIB-12`・#8097。名前と件数は仮称。`D-2026-12-30-3` の (3)(e)・`D-2026-12-30-13` の (3)(k)）。13 件の合否は変わらない。13 件の報告の表示には、この入口が含まれないことを示す 1 行が増える。

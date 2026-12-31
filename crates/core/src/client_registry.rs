@@ -124,6 +124,7 @@ pub(crate) const CLIENT_REGISTRATION_ITEM_NAMES: &[&str] = &[
     "introspect_audiences",
     "client_name",
     "stateless_verification_only",
+    "allow_post",
 ];
 
 /// クライアント識別子。文字種・長さの検査は持たない（`OCL-41`。TASK-315 の #2146・#2148）。
@@ -234,7 +235,7 @@ pub(crate) enum ClientType {
 
 /// トークンエンドポイントのクライアント認証方式（`OCL-17`・`OCL-18`・`OCL-19`）。
 ///
-/// `client_secret_post` は入れない（`OCL-19`。扱いは TASK-305）。
+/// `client_secret_post` は入れない（`OCL-19`）。登録ごとの許可の項目は `allow_post` で、今は真の値を拒否する。
 /// `#[non_exhaustive]` は付けない。認証方式が広がる変更を、組込み先のビルドで気づけるようにするため（〔提案〕）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum TokenEndpointAuthMethod {
@@ -269,6 +270,7 @@ pub(crate) struct ClientRegistration {
     introspect_audiences: BTreeSet<String>,
     client_name: ClientName,
     stateless_verification_only: bool,
+    allow_post: bool,
 }
 
 impl ClientRegistration {
@@ -375,6 +377,10 @@ impl ClientRegistration {
     pub(crate) fn stateless_verification_only(&self) -> bool {
         self.stateless_verification_only
     }
+    /// `client_secret_post` を許すか（`OCL-19`）。読み込みは真を拒否するので、読み込んだ登録では偽。
+    pub(crate) fn allow_post(&self) -> bool {
+        self.allow_post
+    }
     /// introspection を許す audience（`OCL-57`・`OCL-58`。省略は空）。
     #[cfg_attr(
         not(test),
@@ -464,6 +470,7 @@ mod tests {
             stateless_verification_only: false,
             introspect_audiences: BTreeSet::new(),
             client_name: ClientName(format!("Client {id}")),
+            allow_post: false,
         }
     }
 
@@ -540,6 +547,7 @@ mod tests {
         assert!(c.id_token_alg().is_none());
         assert!(c.introspect_audiences().is_empty());
         assert!(!c.first_party_rp() && !c.dpop_required() && !c.stateless_verification_only());
+        assert!(!c.allow_post());
         assert_eq!(
             c.sector_identifier().map(SectorId::as_str),
             Some("d.example")
