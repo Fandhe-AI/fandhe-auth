@@ -4,7 +4,7 @@
 //! 交換で始まる系列の `jti` の記録で、系列の通知と outbox の総数は見ない（#8256）。
 //! 失効は `revoke_session_with_notice` と本人単位の 2 口で行う。同時のもの以外は、偶数の試行をコードと refresh の期限内、奇数の試行を
 //! その期限の後・セッションの期限の前に置く。宛先は両方で見て、系列（有効 0 件・渡した `jti` の全件の記録。行の有無は問わない。#8256）は
-//! 期限内だけで見る。期限の切れた分を記録せず片付ける保存先は、安全に関わらない違いなので落とさない。
+//! 期限内だけで見る。期限の切れた分の `jti` を記録しない保存先は、この表では分からない（契約は全件の記録を求める）。
 //! 同時のケースは交換が成立した回数の下限を置かず、1 度も成立しない保存先も合格する。自分の端末の個別失効・passkey の削除・ログインでの入れ替え・
 //! 復旧の完了の後の宛先と、本人単位の `keep_session` は見ない（#8311）。回転と値の入れ替えは 1 回だけで、アクセストークンの `jti` は見ない。
 //! 交換の拒否は、失効と同時のもの以外のセッションが無効・通常のスコープでないためのものを見ない。
@@ -242,25 +242,26 @@ where
             let stage = format!("established attempt {n} {}", revocation_time(n).1);
             let session = open(store, 0xD0, n).await?;
             let control = open_sibling(store, 0xD0, 0xD1, n).await?;
-            let r0 = issue_and_exchange(store, &session, (0xD0, LETTER_CLIENT, n), &stage).await?;
             for (role, client) in [
+                (0xD0, LETTER_CLIENT),
                 (0xD2, LETTER_CLIENT),
-                (0xD3, SECOND_CLIENT),
                 (0xD5, UPPER_CLIENT),
             ] {
                 issue_and_exchange(store, &session, (role, client, n), &stage).await?;
             }
+            // 交換が 1 件だけのクライアントを回転させる。回転したクライアントの宛先を落とす形を見分ける。
+            let r0 = issue_and_exchange(store, &session, (0xD3, SECOND_CLIENT, n), &stage).await?;
             issue_to(store, &session, 0xD4, UNEXCHANGED_CLIENT, n).await?;
             issue_and_exchange(store, &control, (0xD1, CONTROL_CLIENT, n), &stage).await?;
             let r1 = Refresh::numbered(TAG, 0xF8, n);
-            rotate_once(store, LETTER_CLIENT, &r0, &r1, &stage).await?;
+            rotate_once(store, SECOND_CLIENT, &r0, &r1, &stage).await?;
             revoke(store, &session, n, &stage).await?;
             let want = [LETTER_CLIENT, SECOND_CLIENT, UPPER_CLIENT];
             expect_recipients(store, &session, &want, &stage).await?;
             expect_recipients(store, &control, &[], &format!("control {stage}")).await?;
             if revocation_time(n).2 {
                 expect_ended(store, &[&r0, &r1], &stage).await?;
-                for role in [0xD2, 0xD3, 0xD5] {
+                for role in [0xD0, 0xD2, 0xD5] {
                     expect_ended(store, &[&Refresh::numbered(TAG, role, n)], &stage).await?;
                 }
             }

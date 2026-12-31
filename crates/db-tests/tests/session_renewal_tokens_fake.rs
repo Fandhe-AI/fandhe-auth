@@ -182,8 +182,10 @@ enum Mode {
     PrincipalNotifiesOnePerSession,
     /// 正しい形の対照。失効が未消費の refresh の行を消す（`jti` は記録する）。
     DeletesUnconsumedRows,
-    /// 正しい形の対照。失効が、期限の切れた refresh の `jti` を記録しない。
+    /// この表では見分けない形。失効が、期限の切れた refresh の `jti` を記録しない（契約は全件の記録を求める）。
     SkipsExpiredJti,
+    /// セッションの失効だけが、系列がどれも回転したクライアントへ通知しない。
+    RevocationDropsRotatedRecipient,
 }
 
 struct Session {
@@ -339,6 +341,17 @@ impl State {
             .filter(|(_, _, c)| live(c))
             .map(|(_, _, c)| (row, c.clone()))
             .collect()
+    }
+
+    /// クライアントの系列があり、そのどれもが回転済み。
+    fn only_rotated(&self, row: usize, client: &[u8]) -> bool {
+        let owned = self.owned_lineages(row);
+        let mut mine = owned
+            .into_iter()
+            .filter(|&n| self.lineages[n].client == client)
+            .peekable();
+        mine.peek().is_some()
+            && mine.all(|n| self.tokens.values().any(|t| t.lineage == n && t.consumed))
     }
 
     /// 行に属する系列の番号。
@@ -1137,7 +1150,10 @@ impl RevocationStore for Fake {
         let owned = listed.unwrap_or_else(|| st.owned_lineages(row));
         let record = self.mode != Mode::RevocationSkipsExchangeJti;
         st.end_by_revocation(&owned, self.mode, record, change.at_ms());
-        let due = stale.unwrap_or_else(|| st.due(row, live_at));
+        let mut due = stale.unwrap_or_else(|| st.due(row, live_at));
+        if self.mode == Mode::RevocationDropsRotatedRecipient {
+            due.retain(|(_, c)| !st.only_rotated(row, c));
+        }
         st.notices.extend(due);
         Ok(())
     }
@@ -1348,7 +1364,9 @@ const NOTICE_EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::DetachesLineages, &[3]),
     // 正しい形の対照: 行を残すことは求めない（#8256）。
     (Mode::DeletesUnconsumedRows, &[]),
+    // 契約は全件の記録を求めるが、この表は期限内の分だけを見る。
     (Mode::SkipsExpiredJti, &[]),
+    (Mode::RevocationDropsRotatedRecipient, &[0]),
 ];
 
 #[test]
