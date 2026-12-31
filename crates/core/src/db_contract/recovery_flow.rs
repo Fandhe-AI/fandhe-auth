@@ -264,9 +264,17 @@ pub trait RecoveryFlowStore: Send + Sync {
     /// - 欠番と記録した番号の記録が 1 つでもあれば、`Err` にし何も変えない
     ///   （[`LedgerApplicationStore::settle_ledger_gaps`](super::LedgerApplicationStore::settle_ledger_gaps)）。
     ///
+    /// [`RecoveryCompletion::ledger_records`] が `None`（記録を示さない）ときの実装の義務（`D-2026-12-31-2` の (3)(a)）:
+    /// - 台帳の ID を登録した DB では
+    ///   [`Rejection::LedgerRecordRequired`](super::Rejection::LedgerRecordRequired) の [`StoreError::Rejected`]。
+    ///   同じトランザクションで、何も書く前に、本人・セッションの確かめより先に拒む。
+    /// - 旧い passkey が 0 件なら、空の並び（`Some`。0 件と示した）の呼び出しは拒まない。旧い passkey が残るのに
+    ///   0 件と示した呼び出しは、上の「記録の無いもの」として全体を戻して拒否する（`ORST-16`）。
+    /// - 登録した ID を読めなければ [`StoreError::Rejected`] にせず、ほかの保存の失敗と同じに返す。
+    /// - 未登録の DB では上の結果のまま。
+    ///
     /// 記録を付けない呼び出しは台帳先行（`AUDB-68`・`ORST-12`）を満たさないので、本番の復旧の完了に使わない。
-    /// 台帳の ID を登録した DB で拒否する形は次の PR（旧い passkey が 0 件なら、0 件と示した呼び出しは通す。
-    /// `D-2026-12-31-2` の (3)(a)）。TODO(#8303)
+    /// 限界: 未登録の DB では防げない。
     fn complete_recovery(
         &self,
         completion: Recorded<RecoveryCompletion>,

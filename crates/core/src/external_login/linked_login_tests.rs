@@ -213,6 +213,7 @@ fn lookup_failures() -> Vec<StoreError> {
         ActorNotAccepted,
         DifferentLedger,
         UnregisteredLedger,
+        LedgerRecordRequired,
     );
     every_store_error!(
         StoreError::Retryable => [StoreError::Retryable],
