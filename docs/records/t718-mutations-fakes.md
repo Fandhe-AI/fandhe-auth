@@ -181,3 +181,5 @@ base の後に入った表と口の変異（新しい変異は書いていない
 追記（#8243）: `ledger_backed::lineages::lineage_cases`（11 件）の変異 56 件を `M/ledger_lineages.rs` に置いた（`audb18-`。`audb68-` の件数は変わらない）。一覧は `t617-lineage-effects.md`。
 
 追記（#8261）: `M/ledger_lineages.rs` に 2 件足して 58 件。`T/ledger_store/mod.rs` の `Mode` に、記録と `keep_session` の両方があるときだけ壊れる形などを 35 件足し、`T/ledger_fake.rs` が落ちるケースを固定する。`audb68-` は 1 件足して 97 件。通知と記録の 3 件と、削除・復旧が passkey を残す 2 件は、落ちるケースが 1 件ずつ増えた。
+
+追記（#8267）: `T/principal_scope_fake.rs` に残す行があるときだけ壊れる形などを 9 件、`T/ledger_store/mod.rs` の `Mode` に 2 件足した。落ちるケースは各ファイルの試験が固定する（`M/` には足していない）。

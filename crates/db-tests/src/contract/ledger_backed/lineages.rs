@@ -536,6 +536,7 @@ async fn world<S: Lineages>(
         seeded: super::Seeded {
             flow,
             passkeys,
+            tag: (case, sub),
             session: first.clone(),
         },
         principal,
