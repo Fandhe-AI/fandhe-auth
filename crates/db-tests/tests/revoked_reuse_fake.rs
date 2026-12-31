@@ -80,6 +80,8 @@ enum Mode {
     DeletesConsumed(Op),
     /// この操作が失効させた系列の、消費済みの印を失う。
     LosesConsumedMark(Op),
+    /// 失効済みの系列の消費済みの値では、発行先のクライアントを照らさない。
+    ReuseForAnyClientWhenRevoked,
 }
 
 enum Owner {
@@ -393,7 +395,10 @@ impl TokenStore for Fake {
                 .position(|t| t.value.expose() == value)
                 .ok_or(rejected)?;
             let number = s.tokens[at].lineage;
-            if s.lineages[number].client != *change.client() {
+            let unbound = self.mode == Mode::ReuseForAnyClientWhenRevoked
+                && s.lineages[number].revoked
+                && s.tokens[at].consumed;
+            if !unbound && s.lineages[number].client != *change.client() {
                 return Err(rejected);
             }
             if s.tokens[at].consumed {
@@ -725,5 +730,20 @@ fn each_broken_operation_fails_only_its_case() {
                 "{mode:?}: {failures:?}"
             );
         }
+    }
+}
+
+// AUDB-18: 失効済みの系列で発行先を照らさない実装は、2 表の全ケースが他クライアントの再提示の段階で落ちる。
+#[test]
+fn unbound_replay_after_revocation_fails_every_case() {
+    let (executed, failures) = run(Mode::ReuseForAnyClientWhenRevoked);
+    assert_eq!(executed, OPS.len());
+    let ids: Vec<_> = failures.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, OPS.map(|(_, id)| id), "{failures:?}");
+    for (id, reason) in &failures {
+        assert_eq!(
+            reason, "attempt 0: replay by another client after revocation was not rejected",
+            "{id}"
+        );
     }
 }

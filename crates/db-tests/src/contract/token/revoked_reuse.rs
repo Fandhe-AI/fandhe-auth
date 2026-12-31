@@ -1,6 +1,7 @@
 //! 失効の操作の後も、消費済みの refresh の再提示が再利用と判定されることの契約テスト（TASK-617。AUDB-18・OPRV-44）。
 //!
-//! 流れは、系列を 2 回回転し、失効の操作を呼び、今の値の拒否と対象外の系列の回転を見て、最後に消費済みの値を出し直す。
+//! 流れは、系列を 2 回回転し、失効の操作を呼び、今の値の拒否と対象外の系列の回転を見る。消費済みの値は、別のクライアントには
+//! 拒否されることを見てから、発行先が出し直す。
 //! 期待は `TokenStore::rotate_refresh` の契約の文だけから出し、行が残るか・行数・通知の件数は問わない。
 //! `revoke_sessions_by_connection` は表を分ける（[`revoked_reuse_connection_cases`]）。この操作は系列の失効までは
 //! 約束せず、準備に [`SessionSeed`] が要り、PostgreSQL の参照実装が未実装（#5592）のため。
@@ -8,6 +9,7 @@
 //! [`exchange_lineage`](super::exchange_lineage) の表が見る。失効と回転の同時実行は見ない。
 //! 今の値の拒否は持ち主のセッション・登録の失効だけでも満たすので、系列と `jti` の失効そのものはこの表で見ない。
 //! 対象外の系列の消費済みの値と、期限の切れた消費済みの値の扱いも見ない。
+//! 台帳の記録を付けない復旧の完了（`complete_recovery`。本番では使わない）の後も見ない（追跡 #8256）。
 //! 失敗の理由は段の名前・試行・件数だけで、値・ID を出さない（SECR-23）。表の名前と id は仮称で人の確認待ち。
 //! 合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
@@ -260,6 +262,18 @@ async fn verify<S: TokenStore>(
         let out = rotate(store, current, &n.refresh()?, REFRESH_EXP, AFTER)?.await;
         if out != Ok(RefreshRotationOutcome::Rotated) {
             return Err(n.ctx("rotation of a lineage out of scope was not Rotated"));
+        }
+    }
+    // 発行先でないクライアントには、失効の後も消費済みの値を一様に拒否する（再利用の判定より先）。
+    let stranger = super::client_of(b"Token-Contract-Stranger")?;
+    for Lineage([oldest, middle, _]) in revoked {
+        for consumed in [oldest, middle] {
+            let next = n.refresh()?;
+            let out =
+                super::rotate_as(store, &stranger, consumed, &next, REFRESH_EXP, AFTER)?.await;
+            if !matches!(out, Err(StoreError::Rejected(_))) {
+                return Err(n.ctx("replay by another client after revocation was not rejected"));
+            }
         }
     }
     let mut missed = 0usize;
