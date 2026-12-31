@@ -121,6 +121,9 @@ fn amth8_errors_do_not_echo_config_values() {
     let c = AuthConfig::new().with_delivered_code_length(3);
     let e = CodeFormat::from_config(&c).unwrap_err();
     assert!(!e.to_string().contains('3'));
+    let c = AuthConfig::new().with_delivered_code_length(u8::MAX);
+    let e = CodeFormat::from_config(&c).unwrap_err();
+    assert!(!e.to_string().contains("255"));
 }
 
 /// 0..=255 を 1 回ずつ流すと、採られる 250 バイトから各数字がちょうど 25 回。

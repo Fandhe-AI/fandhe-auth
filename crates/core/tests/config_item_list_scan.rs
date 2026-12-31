@@ -1000,7 +1000,7 @@ fn public_structs_with_numeric_fields_are_all_classified() {
     );
 }
 
-/// 分類の理由は空にできず、「一覧にある」型は一覧の行を指し、「一覧に無い」型は 2 つだけ。
+/// 分類の理由は空にできず、「一覧にある」型は一覧の行を指し、「一覧に無い」型は 1 つだけ。
 #[test]
 fn struct_classes_are_backed() {
     let listed: BTreeSet<String> = all_list_ids().into_iter().collect();

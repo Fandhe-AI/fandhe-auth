@@ -348,7 +348,7 @@ fn scanner_positive_controls() {
     assert!(is_screen_like("InviteLandingPage"));
     assert!(is_screen_like("RecoveryStage"));
     assert!(!is_screen_like("InviteRecordView"));
-    assert!(!is_screen_like("InviteValueFormat"));
+    assert!(!is_screen_like("InvitationVerifyError"));
     let bad = "fn f() -> InputScreenClass { InputScreenClass::Recovery }\n";
     assert!(idents(bad).contains(&"InputScreenClass"));
     let sigs = fn_signatures("pub fn forge() -> RecoveryScreen {\n}\n");

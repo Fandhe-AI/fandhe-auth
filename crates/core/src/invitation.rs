@@ -20,6 +20,7 @@
 //! 型で防げないこと（残る限界）:
 //! - 組込み先の口が 1 回の許可を使い回すこと・常に許可する実装。
 //! - [`find_invitation`](crate::db_contract::InvitationStore::find_invitation) を直接呼んで、口を通らずに照会すること。
+//! - 保存の操作（発行・照会・消費）を直接呼ぶと、43 文字の形の検査も掛からないこと。
 //! - 組込み先が検証より前にハンドルを照会して応答を変えること（`LIFE-13`。順序は組込み先の責任）。
 //!
 //! 開始したブラウザへの結び付け（`TASK-246` の 4/6）: 完了のときに結び付けの値を開始の state と照らす検査は `binding`（`LIFE-9`）。
@@ -97,15 +98,15 @@ use crate::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
 use crate::db_contract::{InvitationStore, PresentedInvitation};
 use crate::uniform_failure::UniformFailure;
 
-/// 招待の値の乱数部のバイト数（256 ビット。`SECR-34`・`D-2026-12-31-3` の (3)(o)）。
+/// 招待の値の乱数部のバイト数（256 ビット。`D-2026-12-31-3` の (3)(o)。`SECR-34` が求めるのは 128 ビット以上）。
 pub(crate) const INVITATION_VALUE_BYTES: usize = 32;
 
 /// 招待の値の文字数。乱数部を詰めなしの base64url にした長さ。
 pub(crate) const INVITATION_VALUE_CHARS: usize = 43;
 const _: () = assert!((INVITATION_VALUE_BYTES * 8).div_ceil(6) == INVITATION_VALUE_CHARS);
 
-/// 「不正な形」の判定。43 文字の base64url の字種だけを受ける。末尾の文字の余りのビットは見ない
-/// （発行していない値は照会で見つからない）。
+/// 「不正な形」の判定。43 文字の base64url の字種だけを受ける。末尾の余りの 2 ビットは見ない。
+/// 参照実装は提示された文字列のままハッシュするので、同じ 32 バイトを指す別の文字列は照会で見つからない。
 fn has_invitation_shape(value: &str) -> bool {
     value.len() == INVITATION_VALUE_CHARS
         && value
@@ -522,7 +523,7 @@ mod tests {
         }
     }
 
-    // SECR-34・D-2026-12-31-3 の (3)(o): 形の検査は 43 文字の base64url の字種だけを通す。
+    // D-2026-12-31-3 の (3)(o): 形の検査は 43 文字の base64url の字種だけを通す。
     #[test]
     fn shape_is_exactly_43_base64url_characters() {
         let valid = runtime_value(5);
@@ -534,5 +535,9 @@ mod tests {
         for c in ['+', '/', '=', ' ', '.', '%'] {
             assert!(!has_invitation_shape(&with_char_replaced(c)));
         }
+        // 長さが 43 バイトでも、ASCII の外の字は拒む。
+        let non_ascii = format!("{}\u{3042}", &valid[..40]);
+        assert_eq!(non_ascii.len(), 43);
+        assert!(!has_invitation_shape(&non_ascii));
     }
 }

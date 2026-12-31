@@ -115,7 +115,7 @@ pub use validate::{ConfigError, ConfigErrorKind, ValidConfig};
 const DEFAULT_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// メール・SMS で届けるコードの長さの既定値（6 桁）。出典は `AMTH-8` の 2026-12-19 の追記と `LIFE-63`
-/// （`D-2026-12-19-5` の (3)(c)）。型を `u8` にするのは表せる範囲を絞るためで、上限の値を決めたわけではない。
+/// （`D-2026-12-19-5` の (3)(c)）。受ける範囲（6〜10）は `CodeFormat::from_config` が検査する。
 const DEFAULT_DELIVERED_CODE_LENGTH: u8 = 6;
 
 /// 届けるコードの文字集合の既定値（数字だけ。同上）。
