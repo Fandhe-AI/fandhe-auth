@@ -2013,6 +2013,7 @@ fn audb68_broken_effects_fail_only_the_state_table() {
             vec![FX_AGAIN, FX_RACE, FX_SKIP],
         ),
         (Mode::EffectsLowersTime, vec![FX_AGAIN]),
+        (Mode::EffectsCollapsesBatchPerTarget, vec![FX_AGAIN]),
     ] {
         assert_eq!(failed_ids(&effects_report(mode)), ids, "{mode:?}");
         application_report(mode).assert_clean();

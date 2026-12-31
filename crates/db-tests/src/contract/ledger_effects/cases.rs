@@ -204,6 +204,31 @@ pub(super) fn again_keeps_state<
             expect_no_skip(&report, ctx)?;
             expect_same(store, &targets, &first, ctx).await?;
         }
+        // 同じ対象の別の記録が後の呼び出しで届いても、最初の時刻は動かない（1 回の並びを畳む実装を見分ける）。
+        let again: Vec<LedgerChange> = changes
+            .iter()
+            .take(head)
+            .filter(|c| {
+                matches!(
+                    c.target(),
+                    LedgerTarget::Credential(_) | LedgerTarget::SigningKey(_)
+                )
+            })
+            .cloned()
+            .collect();
+        let mut after = all.last().map(LedgerRecord::seq);
+        for (step, ctx) in [(1, "later call"), (-1_000, "later call, earlier time")] {
+            let records = appended_by(store, after, &again, step).await?;
+            let report = reapply(store, after, &records, ctx).await?;
+            expect_no_skip(&report, ctx)?;
+            let last = records.last().map(LedgerRecord::seq);
+            // 記録が適用されないままの合格を作らない（AUDB-6）。
+            if last.is_none() || report.applied_seq() < last {
+                return Err(format!("{ctx}: not applied"));
+            }
+            expect_same(store, &targets, &first, ctx).await?;
+            after = last;
+        }
         Ok(())
     })
 }

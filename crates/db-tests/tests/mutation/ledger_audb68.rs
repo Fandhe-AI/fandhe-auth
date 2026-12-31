@@ -176,7 +176,7 @@ const CODES_LEFT: &str = "the recovery codes are not replaced by the new set";
 const OTHER_CHANGED: &str = "another principal was changed";
 const CHANGED_BY_REFUSAL: &str = "a refused operation changed the state";
 
-const ROWS: [Row; 106] = [
+const ROWS: [Row; 107] = [
     row(
         Part::A,
         Table::Tombstone,
@@ -1285,6 +1285,17 @@ const ROWS: [Row; 106] = [
             &[KEPT_TIME],
         ),
         &[(KEPT_TIME, "recovery, same record: the removal time moved")],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsCollapsesBatchPerTarget,
+        (
+            "audb68-effects-collapses-batch-per-target",
+            Shape::RewritesEffectTime,
+            &[FX_AGAIN],
+        ),
+        &[(FX_AGAIN, "later call: the state or a time changed")],
     ),
     row(
         Part::E,

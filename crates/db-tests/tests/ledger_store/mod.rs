@@ -397,6 +397,8 @@ pub(crate) enum Mode {
     EffectsReapplyMovesRemovalTime,
     /// 復旧の完了が置いた失効の時刻を、再適用で書き直す。
     EffectsReapplyMovesRecoveryTime,
+    /// 1 回の並びを credential と鍵ごとに番号が最小の 1 件へ畳み、番号で重複を除かずに時刻を上書きする（通常の操作の時刻は残す）。
+    EffectsCollapsesBatchPerTarget,
     /// 対照。番号の順に届かない記録では、番号が最小の記録の時刻に合わせる（契約は未定）。
     EffectsAlignsToOldestRecord,
     /// 飛ばしたと報告しながら本人へ適用する。

@@ -190,7 +190,9 @@ fn write(state: &mut State, mode: Mode, record: &LedgerRecord, fresh: bool, race
                 || (mode == Mode::EffectsReapplyMovesRemovalTime
                     && effects.removed.get(key) == Some(&false))
                 || (mode == Mode::EffectsReapplyMovesRecoveryTime
-                    && effects.removed.get(key) == Some(&true));
+                    && effects.removed.get(key) == Some(&true))
+                || (mode == Mode::EffectsCollapsesBatchPerTarget
+                    && effects.credential_from.contains_key(key));
             let from = effects.credential_from.get(key).copied();
             if let Some(slot) = effects.credentials.get_mut(key)
                 && reapply_time(mode, slot, from, record, fresh, rewrite)
@@ -200,7 +202,9 @@ fn write(state: &mut State, mode: Mode, record: &LedgerRecord, fresh: bool, race
         }
         LedgerTarget::SigningKey(id) => {
             let key = id.as_str();
-            let rewrite = mode == Mode::EffectsRewritesKeyTime;
+            let rewrite = mode == Mode::EffectsRewritesKeyTime
+                || (mode == Mode::EffectsCollapsesBatchPerTarget
+                    && effects.key_from.contains_key(key));
             let from = effects.key_from.get(key).copied();
             if let Some(slot) = effects.keys.get_mut(key)
                 && reapply_time(mode, slot, from, record, fresh, rewrite)
@@ -228,6 +232,9 @@ fn drops_in_batch(mode: Mode, batch: &[LedgerRecord], record: &LedgerRecord) -> 
             .filter(move |r| r.seq() != record.seq() && (r.seq() > record.seq()) == newer)
     };
     match mode {
+        Mode::EffectsCollapsesBatchPerTarget => {
+            per_kind && others(false).any(|r| r.target() == record.target())
+        }
         Mode::EffectsFirstPerKind => per_kind && others(false).any(|r| same_kind(&r)),
         Mode::EffectsLastPerKind => per_kind && others(true).any(|r| same_kind(&r)),
         Mode::EffectsPicksLatestBeforeActor => {
