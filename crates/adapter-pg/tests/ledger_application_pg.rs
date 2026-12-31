@@ -930,6 +930,58 @@ async fn retirement_is_kept_when_the_key_row_is_missing() {
     );
 }
 
+/// AUDB-68: 退役済みの鍵への別の記録の再適用は、最初の退役の時刻を動かさない（`D-2026-12-31-3` の (3)(r)）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn a_later_retirement_record_keeps_the_first_retirement_time() {
+    let env = env().await;
+    prepare_rows(&env.admin).await;
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    // 通常の切替で退役済みの鍵の形。時刻はどの記録の時刻（番号の 10 倍）とも違う。
+    exec(
+        &env.admin,
+        "INSERT INTO signing_keys (kid, alg, state, retired_at) VALUES ('k3', 'ES256', 'retired', 5)",
+    )
+    .await;
+    let retire = |seq, kid: &str| {
+        let kid = SigningKeyId::new(kid.to_owned()).expect("key");
+        record(seq, LedgerChange::signing_key_retirement(kid))
+    };
+    let first = batch(0, vec![retire(1, "k1"), retire(2, "k3")]);
+    assert_eq!(seq_of(&reapply(&store, &first).await), 2);
+    // 番号は後で、時刻は最初の記録より小さい（書き手の時計のずれ）。
+    let kid = SigningKeyId::new("k1".to_owned()).expect("key");
+    let early = LedgerRecord::new(
+        ROWS_LEDGER,
+        LedgerSeq::new(3).expect("seq"),
+        LedgerChange::signing_key_retirement(kid),
+        Some(LedgerActor::Principal(principal())),
+        1,
+        Some(LedgerWriterId::new([7; 16])),
+    );
+    assert_eq!(seq_of(&reapply(&store, &batch(2, vec![early])).await), 3);
+    let later = batch(3, vec![retire(4, "k1"), retire(5, "k3")]);
+    assert_eq!(seq_of(&reapply(&store, &later).await), 5);
+    for (label, sql) in [
+        (
+            "retired by reapplication",
+            "SELECT count(*) FROM signing_keys WHERE kid = 'k1' AND retired_at = 10",
+        ),
+        (
+            "retired before reapplication",
+            "SELECT count(*) FROM signing_keys WHERE kid = 'k3' AND retired_at = 5",
+        ),
+        // 行の無い鍵では、この表だけが退役の時刻を持つ。
+        (
+            "kept retirement",
+            "SELECT count(*) FROM signing_key_ledger_states \
+                WHERE kid = convert_to('k1', 'UTF8') AND retired_at = 10 AND seq = 4",
+        ),
+    ] {
+        assert_eq!(number(&env.admin, sql).await, 1, "{label}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn each_kind_writes_its_own_column_and_the_writer() {
