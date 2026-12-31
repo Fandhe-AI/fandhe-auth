@@ -123,6 +123,25 @@ impl AuthenticatorId {
     }
 }
 
+/// 窓（タブ）の handle。ドライバが返した値を検証して持つ。
+///
+/// `Debug` は値を出さない（SECR-11。窓の操作に使う値のため）。
+#[derive(Clone, PartialEq, Eq)]
+pub struct WindowHandle(String);
+
+impl fmt::Debug for WindowHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("WindowHandle").field(&REDACTED).finish()
+    }
+}
+
+impl WindowHandle {
+    /// 検証して作る。英数字・`-`・`_` 以外を含む値は拒否する。
+    pub fn new(raw: &str) -> Result<Self, E2eError> {
+        validated_id(raw).map(Self)
+    }
+}
+
 /// 登録で得た credential ID（base64url）。認証の `allowCredentials` に渡すための不透明な値。
 ///
 /// WebAuthn では秘密値でなく外に出る識別子だが、ログ・結果に出さない方針（SECR-11・SECR-23）で `Debug` は固定の文字列。
@@ -629,6 +648,39 @@ impl WebDriverSession {
                 HttpMethod::Post,
                 &self.path(&format!("/element/{}/click", element.0)),
                 Some(&json!({})),
+            )
+            .map(|_| ())
+    }
+
+    /// 現在の窓（タブ）の handle。
+    pub fn current_window(&self) -> Result<WindowHandle, E2eError> {
+        let v = self
+            .client
+            .request(HttpMethod::Get, &self.path("/window"), None)?;
+        WindowHandle::new(v.as_str().ok_or_else(failed)?)
+    }
+
+    /// 新しいタブを開いて handle を返す。現在の窓は切り替わらない。
+    /// 応答の `type` が `tab` でなければ `CommandFailed`（別の種類の窓を黙って受けない）。
+    pub fn new_tab(&self) -> Result<WindowHandle, E2eError> {
+        let v = self.client.request(
+            HttpMethod::Post,
+            &self.path("/window/new"),
+            Some(&json!({ "type": "tab" })),
+        )?;
+        if v.get("type").and_then(Value::as_str) != Some("tab") {
+            return Err(failed());
+        }
+        WindowHandle::new(v.get("handle").and_then(Value::as_str).ok_or_else(failed)?)
+    }
+
+    /// 以後の命令の対象を、指定した窓にする。handle は JSON の値として渡す（A03）。
+    pub fn switch_to_window(&self, window: &WindowHandle) -> Result<(), E2eError> {
+        self.client
+            .request(
+                HttpMethod::Post,
+                &self.path("/window"),
+                Some(&json!({ "handle": window.0 })),
             )
             .map(|_| ())
     }

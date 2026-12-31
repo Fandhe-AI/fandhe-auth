@@ -11,25 +11,22 @@ use core::task::{Context, Poll, Waker};
 use fandhe_auth_core::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
 use fandhe_auth_core::db_contract::{PresentedInvitation, PrincipalId};
 use fandhe_auth_core::invitation::{
-    InvitationVerifyError, InviteRecord, InviteRecordView, InviteUseState, InviteValueFormat,
-    VerifiedInvitation, verify_invitation,
+    InvitationVerifyError, InviteRecord, InviteRecordView, InviteUseState, VerifiedInvitation,
+    verify_invitation,
 };
 use fandhe_auth_secret::SecretString;
 use invitation_fixed_store::Fixed;
 
 const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-fn format() -> InviteValueFormat {
-    InviteValueFormat::new(16, 64).unwrap()
-}
-
 /// 試験用の決定的な生成（乱数 crate を足さない）。
 fn valid_value(i: usize) -> SecretString {
-    let len = 16 + (i % 40);
-    let s: String = (0..len)
-        .map(|k| ALPHABET[(i * 31 + k * 7 + k * k) % ALPHABET.len()] as char)
-        .collect();
-    SecretString::new(s)
+    SecretString::new(
+        format!("{i:08}")
+            + &(0..35)
+                .map(|k| ALPHABET[(i * 31 + k * 7 + k * k) % ALPHABET.len()] as char)
+                .collect::<String>(),
+    )
 }
 
 fn found(state: InviteUseState, exp: i64) -> InviteRecord {
@@ -62,9 +59,8 @@ fn verify(
     now: i64,
 ) -> Result<VerifiedInvitation, InvitationVerifyError> {
     let presented = value.and_then(|v| PresentedInvitation::new(v.clone()));
-    let format = format();
     let store = Fixed(*record);
-    run(verify_invitation(gate, &store, presented, &format, now))
+    run(verify_invitation(gate, &store, presented, now))
 }
 
 fn start(

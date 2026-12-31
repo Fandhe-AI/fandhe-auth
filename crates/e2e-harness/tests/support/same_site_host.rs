@@ -357,14 +357,14 @@ impl Drop for SameSiteHost {
     }
 }
 
-struct Resp {
-    status: &'static str,
+pub(super) struct Resp {
+    pub(super) status: &'static str,
     // `state`・Cookie の値を含むヘッダの行。展開は送信の直前だけ（SECR-30・SECR-33）。
-    extra: Vec<SecretString>,
-    body: String,
+    pub(super) extra: Vec<SecretString>,
+    pub(super) body: String,
 }
 
-fn empty(status: &'static str) -> Resp {
+pub(super) fn empty(status: &'static str) -> Resp {
     Resp {
         status,
         extra: vec![],
@@ -372,7 +372,7 @@ fn empty(status: &'static str) -> Resp {
     }
 }
 
-fn page(status: &'static str, inner: &str) -> Resp {
+pub(super) fn page(status: &'static str, inner: &str) -> Resp {
     Resp {
         status,
         extra: vec![],
@@ -382,7 +382,7 @@ fn page(status: &'static str, inner: &str) -> Resp {
     }
 }
 
-fn redirect(location: SecretString) -> Resp {
+pub(super) fn redirect(location: SecretString) -> Resp {
     Resp {
         status: "303 See Other",
         extra: vec![location],
@@ -390,7 +390,7 @@ fn redirect(location: SecretString) -> Resp {
     }
 }
 
-fn header<'a>(head: &'a str, name: &str) -> Vec<&'a str> {
+pub(super) fn header<'a>(head: &'a str, name: &str) -> Vec<&'a str> {
     head.split("\r\n")
         .skip(1)
         .filter_map(|l| {
@@ -635,7 +635,7 @@ fn gate(sh: &Shared, method: &str, path: &str, head: &str) -> bool {
     decide(&sh.policy, &req) == CsrfGateDecision::Allow
 }
 
-fn site(head: &str) -> Site {
+pub(super) fn site(head: &str) -> Site {
     match header(head, "sec-fetch-site").as_slice() {
         ["same-origin"] => Site::SameOrigin,
         ["cross-site"] => Site::Cross,

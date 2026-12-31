@@ -50,7 +50,7 @@ fn each_unset_required_item_is_refused() {
 #[test]
 fn out_of_range_values_are_refused() {
     use ConfigErrorKind::{NotAllowed, TooLarge, TooLong, TooShort, TooSmall};
-    let cases: [(Setter, &str, ConfigErrorKind); 7] = [
+    let cases: [(Setter, &str, ConfigErrorKind); 8] = [
         (
             |c| c.with_session_absolute_lifetime(HOUR * 25),
             "session_absolute_lifetime",
@@ -66,6 +66,11 @@ fn out_of_range_values_are_refused() {
             |c| c.with_delivered_code_length(5),
             "delivered_code_length",
             TooShort,
+        ),
+        (
+            |c| c.with_delivered_code_length(11),
+            "delivered_code_length",
+            TooLong,
         ),
         (
             |c| c.with_delivered_code_alphabet("abc"),
