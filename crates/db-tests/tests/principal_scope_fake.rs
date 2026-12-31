@@ -129,6 +129,8 @@ enum Mode {
     UnstoredKeepAccepts,
     /// (n39) 残す行が保存先に無い値のとき、失効済みの認証手段への 2 回目だけを受け付ける。
     UnstoredKeepAcceptsRevoked,
+    /// (n40) 残す行が認証手段の持ち主の未失効のセッションのとき、他人の認証手段の削除を受け付ける。
+    OwnerKeepAcceptsOtherCredential,
 }
 
 /// 準備で置くセッションの、操作の時刻から無操作の期限までの残り（試験の値。1 時間の 1 分前）。
@@ -564,7 +566,7 @@ impl Fake {
         }
     }
 
-    /// (n34)(n35)(n36)(n38)(n39) 状態を変えずに受け付ける形かどうか。
+    /// (n34)(n35)(n36)(n38)(n39)(n40) 状態を変えずに受け付ける形かどうか。
     fn accepts_despite_keep(
         &self,
         principal: &[u8],
@@ -585,6 +587,12 @@ impl Fake {
             Mode::KeptAcceptsRevokedCredential => live && own.is_some_and(|e| e.2),
             Mode::UnstoredKeepAccepts => unstored && !own.is_some_and(|e| !e.2),
             Mode::UnstoredKeepAcceptsRevoked => unstored && own.is_some_and(|e| e.2),
+            Mode::OwnerKeepAcceptsOtherCredential => {
+                own.is_none()
+                    && s.credentials
+                        .iter()
+                        .any(|e| e.1 == cred && s.is_live(&e.0, keep))
+            }
             _ => false,
         })
     }
@@ -1041,6 +1049,11 @@ fn credential_delete_negative_controls_are_caught() {
             Mode::KeptAcceptsRevokedCredential,
             vec![twice],
             vec![all, rejected, keep],
+        ),
+        (
+            Mode::OwnerKeepAcceptsOtherCredential,
+            vec![rejected],
+            vec![all, twice, keep],
         ),
         (
             Mode::KeptRejectionRevokes,

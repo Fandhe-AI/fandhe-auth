@@ -199,8 +199,8 @@ CR=`interrupted-recorded-removal-keeps-lineages`、CK=`interrupted-recorded-kept
 
 上の文は記録した時点のもので、書き換えない。以下の決め方と「見ない」は Claude の案で、利用者が改められる。
 
-- 記録なしの表: `credential-delete-rejected` は `keep_session` の 3 通り（なし・有効・保存先に無い値）、`credential-delete-twice` は 1 回目の有無と 2 回目の 3 通りの 6 組で流す。件数は 5 のまま。壊した形は `tests/principal_scope_fake.rs` の 6 つ。うち 5 つは #8267 の前の 5 件に全部合格した。6 つ目（保存先に無い値の 2 回目だけを受け付ける形）は、2 回目が有無の 4 組だった途中の版の 5 件に全部合格した。
-- 基本の表: `KEEPING` に別の本人の有効なセッションを足した（4 通り）。足した壊した形 `RecordedForeignKeepRemovalAcceptsForeign` は、足す前の表に全部合格し、今の表は `refused-removal-keeps-numbers` で落とす。
+- 記録なしの表: `credential-delete-rejected` は `keep_session` の 3 通り（なし・有効・保存先に無い値）、`credential-delete-twice` は 1 回目の有無と 2 回目の 3 通りの 6 組で流す。他人の passkey の拒否は、持ち主の有効なセッションを `keep_session` にした形でも流す（壊した形 `OwnerKeepAcceptsOtherCredential` は、足す前の 5 件に全部合格した）。件数は 5 のまま。壊した形は `tests/principal_scope_fake.rs` の 6 つ。うち 5 つは #8267 の前の 5 件に全部合格した。6 つ目（保存先に無い値の 2 回目だけを受け付ける形）は、2 回目が有無の 4 組だった途中の版の 5 件に全部合格した。
+- 基本の表: `KEEPING` に別の本人の有効なセッションを足した（4 通り）。足した壊した形 `RecordedForeignKeepRemovalAcceptsForeign` は、足す前の表に全部合格し、今の表は `refused-removal-keeps-numbers` で落とす。他人の passkey の拒否は、持ち主の有効なセッションを残す形でも流す（`RecordedOwnerKeepRemovalAcceptsForeign`。足す前の表に全部合格し、同じケースで落ちる）。
 - 注入点の拡大（`BeforeCommit` だけの形を全部の点へ）: 試して戻した。`ledger_fake` が条件を超え、`tests/mutation` の期待も 1 件合わなくなった。
 
 足す条件（Claude の案）は「`ledger_fake` と `mutation` の時間の増加の合計が、足すもの 1 つにつき 5 秒以内」など。10 コアの手元で負荷が 13〜31 あり、壁時計は同じ版でも 9〜47 秒と揺れたので、CPU の user 時間（秒）で比べた。
@@ -213,10 +213,10 @@ CR=`interrupted-recorded-removal-keeps-lineages`、CK=`interrupted-recorded-kept
 
 試さずに見ないままにしたもの:
 
-- 記録なしの表の、別の本人のセッションを `keep_session` にした拒否と、他人の・未知の passkey に失効済みのセッションを渡した拒否。
+- 記録なしの表の、未知の passkey に別の本人のセッションを渡した拒否と、他人の・未知の passkey に失効済みのセッションを渡した拒否。
 - 基本の表の失効済みの `keep_session`: 失効の印だけを立てる口が表の型の境界に無い。
 - ほかの拒否の後の系列: 壊れる向きは失効の側で権限は残らず、読む口を足す変更に対して得るものが小さい。
 - 手前に未適用の記録があるときの条件の掛け合わせ: 単独の条件は今の表が見ている。
 
 ほかに、`revocation::credential_delete` の途中の失敗（`AUDB-47/credential-delete-injection`）は `keep_session` なしだけのままで、#8267 の一覧の外。
-PostgreSQL の参照実装は、`principal_scope_pg`（12 件）と `ledger_backed_ops_pg`（16 件）を手元で流して合格した（CI では流れない。合格は組込み先の合格に数えない）。2026-12-31 に、2 回目の組を広げた後の `principal_scope_pg` も流して 12 件が合格した。
+PostgreSQL の参照実装は、`principal_scope_pg`（12 件）と `ledger_backed_ops_pg`（16 件）を手元で流して合格した（CI では流れない。合格は組込み先の合格に数えない）。2026-12-31 に、2 回目の組を広げた後の `principal_scope_pg` も流して 12 件が合格した。持ち主のセッションを残す形を足した後も、2 つを流して合格した。

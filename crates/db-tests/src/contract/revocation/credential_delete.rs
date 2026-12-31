@@ -326,6 +326,7 @@ fn twice<S: Stores>(store: &S) -> CaseFuture<'_> {
 
 /// 本人に属さない・未知の認証手段の指定は拒否され、認証手段もセッションも系列も通知も記録も変わらない。
 /// `keep_session` が無い・本人の有効なセッション・保存先に無い値の 3 通りで流す。
+/// 他人の認証手段は、その持ち主の有効なセッションを `keep_session` にした形でも流す。
 fn rejected<S: Stores>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let unstored = SessionId::new(random_hex()).ok_or("unstored session")?;
@@ -349,6 +350,14 @@ fn rejected<S: Stores>(store: &S) -> CaseFuture<'_> {
                     check(store, &fx, op_at, &want_clean(), &label).await?;
                 }
             }
+            // 認可の主語を `keep_session` の持ち主から取る保存先を通さない。
+            let label = format!("{label} other owner keep");
+            let owner_keep = Some(&fx.sessions(1)[0]);
+            let r = delete(store, fx.principal(0), fx.credential(1), owner_keep, op_at).await;
+            if !is_rejected(&r) {
+                return Err(format!("{label}: not rejected"));
+            }
+            check(store, &fx, op_at, &want_clean(), &label).await?;
         }
         Ok(())
     })

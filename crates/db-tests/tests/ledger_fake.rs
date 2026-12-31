@@ -1364,6 +1364,10 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
             vec![REMOVAL_REFUSED],
         ),
         (
+            Mode::RecordedOwnerKeepRemovalAcceptsForeign,
+            vec![REMOVAL_REFUSED],
+        ),
+        (
             Mode::RecordedKeptRemovalAcceptsMissing,
             vec![REMOVAL_REFUSED, REFUSED_CHANGES],
         ),

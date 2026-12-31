@@ -7,7 +7,7 @@
 //! - 欠番の記録と同時に出す 2 件は、成功が高々一方であることを 2 通りの順で見る。
 //! - 成功した操作の対象の passkey は失効し、記録を添えない削除は拒否される（拒否の扱いは契約の仮置き）。
 //! - 記録を添えた削除のケースは、`keep_session` なし・本人の有効なセッション（`seeded` で置いた値）・保存先に
-//!   無い値・別の本人の有効なセッションの 4 通りで流す。
+//!   無い値・別の本人の有効なセッションの 4 通りで流す。他人の passkey の拒否は、持ち主のセッションを残す形でも流す。
 //! - 台帳の適用の表（`ledger_application::cases`）と境界を分け、資格情報の操作を持つ型だけが流す。
 //! - 期待する適用済みの番号は、直前の番号から続く記録の所まで。欠番のある台帳では進まないことを期待する。
 //!   そのため、番号を 2 つ以上飛ばして採る台帳では、番号を進めない実装を見つけられない。
@@ -253,8 +253,19 @@ async fn remove_recorded<S: Backed>(
     record: &LedgerRecord,
     kept: Keep,
 ) -> Result<Result<(), StoreError>, String> {
-    let principal = owner.flow.principal().ok_or("principal")?;
     let keep = keep_of(store, owner, kept, record.seq()).await?;
+    revoke_recorded(store, owner, id, record, keep).await
+}
+
+/// 追記済みの `record` と `keep` を添えて、`owner` が `id` の passkey を削除する。
+async fn revoke_recorded<S: Backed>(
+    store: &S,
+    owner: &Seeded,
+    id: CredentialId,
+    record: &LedgerRecord,
+    keep: Option<SessionId>,
+) -> Result<Result<(), StoreError>, String> {
+    let principal = owner.flow.principal().ok_or("principal")?;
     let mut result = Err(StoreError::Retryable);
     for _ in 0..RETRIES {
         let change =
@@ -525,35 +536,47 @@ fn removal_stops_before_unapplied<S: Backed>(store: &S) -> CaseFuture<'_> {
 }
 
 /// AUDB-68: 他人の passkey と、保存先に無い passkey の削除は拒否され、どちらの番号も変わらない。
+/// 他人の passkey は、その持ち主の有効なセッションを `keep_session` にした形でも流す。
 fn refused_removal<S: Backed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        for kept in KEEPING {
-            for missing in [false, true] {
-                lag_confirmed(store).await?;
-                let base = applied(store).await?;
-                let owner = seeded(store, CASE_REMOVAL_REFUSED, 0, base).await?;
-                let mut target = seeded(store, CASE_REMOVAL_REFUSED, 1, base).await?;
-                if missing {
-                    // どの本人にも置かない ID（`seeded` が置くのは末尾が 0 と 1 の 2 件）。
-                    let number = base.map_or(0, LedgerSeq::get);
-                    let text = format!("audb68-backed-missing-{number}");
-                    target.passkeys[0] =
-                        CredentialId::new(text.into_bytes()).ok_or("credential id")?;
+        // `None` は対象の持ち主のセッションを残す形（他人の passkey の拒否だけで流す）。
+        let shapes = KEEPING
+            .into_iter()
+            .flat_map(|kept| [(Some(kept), false), (Some(kept), true)])
+            .chain([(None, false)]);
+        for (kept, missing) in shapes {
+            lag_confirmed(store).await?;
+            let base = applied(store).await?;
+            let owner = seeded(store, CASE_REMOVAL_REFUSED, 0, base).await?;
+            let mut target = seeded(store, CASE_REMOVAL_REFUSED, 1, base).await?;
+            if missing {
+                // どの本人にも置かない ID（`seeded` が置くのは末尾が 0 と 1 の 2 件）。
+                let number = base.map_or(0, LedgerSeq::get);
+                let text = format!("audb68-backed-missing-{number}");
+                target.passkeys[0] = CredentialId::new(text.into_bytes()).ok_or("credential id")?;
+            }
+            let before = numbers(store).await?;
+            let result = match kept {
+                Some(kept) => remove(store, &owner, &target, base, kept).await?.0,
+                None => {
+                    let [id, _] = target.passkeys.clone();
+                    let change = LedgerChange::credential_removal(id.clone());
+                    let [record] = appended(store, base, [change]).await?;
+                    let keep = Some(target.session.clone());
+                    revoke_recorded(store, &owner, id, &record, keep).await?
                 }
-                let before = numbers(store).await?;
-                let (result, _) = remove(store, &owner, &target, base, kept).await?;
-                if !matches!(result, Err(StoreError::Rejected(_))) {
-                    let what = if missing {
-                        "a missing"
-                    } else {
-                        "another principal's"
-                    };
-                    return Err(format!("removing {what} passkey was not rejected"));
-                }
-                expect_untouched(store, before).await?;
-                if !missing {
-                    expect_live(store, &target, 0).await?;
-                }
+            };
+            if !matches!(result, Err(StoreError::Rejected(_))) {
+                let what = if missing {
+                    "a missing"
+                } else {
+                    "another principal's"
+                };
+                return Err(format!("removing {what} passkey was not rejected"));
+            }
+            expect_untouched(store, before).await?;
+            if !missing {
+                expect_live(store, &target, 0).await?;
             }
         }
         Ok(())
