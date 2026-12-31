@@ -58,6 +58,8 @@ struct Row {
     expires_at_ms: i64,
     idle_ms: i64,
     last_active_at_ms: i64,
+    /// 記録を書いた回数。
+    writes: usize,
 }
 
 #[cfg(test)]
@@ -66,6 +68,11 @@ impl Row {
         !self.revoked
             && now_ms < self.expires_at_ms
             && now_ms < self.last_active_at_ms + self.idle_ms
+    }
+
+    fn record(&mut self, now_ms: i64) {
+        self.last_active_at_ms = now_ms;
+        self.writes += 1;
     }
 }
 
@@ -89,6 +96,7 @@ impl Store {
                 expires_at_ms: AT + 24 * HOUR_MS,
                 idle_ms: HOUR_MS,
                 last_active_at_ms: AT,
+                writes: 0,
             }),
             fault: Mutex::new(None),
             authenticate_error: None,
@@ -105,6 +113,10 @@ impl Store {
 
     fn last_active(&self) -> i64 {
         self.row.lock().unwrap().last_active_at_ms
+    }
+
+    fn writes(&self) -> usize {
+        self.row.lock().unwrap().writes
     }
 
     fn touches(&self) -> usize {
@@ -157,7 +169,7 @@ impl SessionStore for Store {
         if let Some(Fault::FailOnce { error, applied }) = *fault {
             *fault = None;
             if applied {
-                row.last_active_at_ms = now_ms;
+                row.record(now_ms);
             }
             return Err(error);
         }
@@ -167,7 +179,7 @@ impl SessionStore for Store {
         if now_ms < row.last_active_at_ms + interval.as_millis() {
             return Ok(SessionTouchOutcome::Thinned);
         }
-        row.last_active_at_ms = now_ms;
+        row.record(now_ms);
         Ok(SessionTouchOutcome::Recorded)
     }
 
@@ -285,6 +297,33 @@ fn sess_20_the_record_lags_the_last_request_by_at_most_the_interval() {
         thinned += u32::from(lag > 0);
     }
     assert!(thinned > 0 && store.last_active() > AT, "both outcomes");
+}
+
+// SESS-20: T_touch の窓（半開）に 1,000 件の要求が来ても、書き込みは 1 回以内。
+#[test]
+fn sess_20_a_thousand_requests_in_one_interval_write_at_most_once() {
+    let config = config(None);
+    // (記録から窓の始まりまで, 窓の中の書き込み回数)
+    for (offset, expected) in [(60_000, 1), (30_000, 1), (0, 0)] {
+        let start = AT + offset;
+        let times: Vec<i64> = (0..1_000).map(|k| start + k * 59_999 / 999).collect();
+        assert_eq!(times.last(), Some(&(start + 59_999)), "whole window");
+        let store = Store::new();
+        for &now in &times {
+            assert!(request(&store, &config, now).is_ok(), "success");
+        }
+        let record = times.iter().copied().find(|&t| t >= AT + 60_000);
+        let record = if expected == 0 { Some(AT) } else { record };
+        assert_eq!(store.writes(), expected, "offset {offset}");
+        assert_eq!(Some(store.last_active()), record, "offset {offset}");
+        assert_eq!(store.touches(), 1_000, "offset {offset}");
+
+        // 対照: 次の窓の要求は書くので、回数の数え方は増える。
+        if offset == 60_000 {
+            assert!(request(&store, &config, start + 60_000).is_ok());
+            assert_eq!(store.writes(), 2);
+        }
+    }
 }
 
 // SESS-19・SESS-21: 確認の後・更新の前に失効・期限切れになった要求は、ログインしていない扱い。
