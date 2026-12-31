@@ -64,6 +64,8 @@ spec への記録は `D-2026-12-31-3` の (3)(v)(w)。
 
 - 「T_touch の間」は半開 `[t0, t0 + T_touch)` と読んだ（Claude の読み）。ちょうど T_touch 後の要求は書くためである。
 - 時刻の列は `t0 + k * 59_999 / 999`（k = 0..1000）。件数と時刻は試験の値で、要件の値ではない。
+- 両端を含めて 1 分と数えると、ちょうど T_touch 後の要求も書くので 2 回になりうる。ちょうどで書く形は `D-2026-12-28-1` の (3)(d) による。
+- 要求は 1 件ずつ順番に流した。時刻は引数で渡し、DB の時計は使わない。1,000 件の同時の要求は流していない。同時の延長は、既存の 8 並列の試験（`session_touch_pg`・契約テストの `concurrent_single_write`）が見る。
 
 | 試験 | 窓の始まり | 書き込み（期待と実測） |
 | --- | --- | --- |
@@ -81,6 +83,7 @@ spec への記録は `D-2026-12-31-3` の (3)(v)(w)。
 
 流した確かめ（終了コード）:
 
+- 下の結果は `main` を取り込む前の版のもの（流したコミットの番号は記録していない）。取り込みの後の `3e4b9471b` では 2 つの `cargo test` だけを流し直し、`fandhe-auth-core --lib` は 0（3258 件合格・1 件除外）、`session_touch_pg`（Docker）は 0（1 件合格）。`make` の検査は流し直していない。
 - `cargo test --locked -p fandhe-auth-core --lib`: 0（3251 件合格・1 件除外）
 - `cargo test --locked -p fandhe-auth-adapter-pg --test session_touch_pg -- --ignored`: 0（1 件合格）
 - `make lint`・`make secret-scan`: 0
