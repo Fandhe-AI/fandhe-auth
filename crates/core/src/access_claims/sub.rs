@@ -85,6 +85,8 @@ impl fmt::Debug for SubMacPortFailed {
 /// `sub` の導出に使う HMAC-SHA-256 の口。既定の実装は置かない（`HOST-23`）。
 ///
 /// 実装が守ること: HMAC-SHA-256 であること。鍵は全インスタンスで共有すること（`SECR-9`・TASK-334）。
+/// 鍵は認証 DB と同じ保存面（DB・バックアップ・復元後の DB）に、KEK で包んだ形でも置かない（`SECR-9`）。
+/// ほかの用途の鍵と兼ねない（`sid` の導出の鍵とは同じでもよい）。
 /// 鍵が無いときは `Err` を返し、乱数や仮の鍵で `Ok` を返さないこと（`CLM-11`・`CLM-15`）。
 /// 入力・鍵・出力をログに出さないこと（`SECR-23`）。
 pub(crate) trait SubMacPort: Send + Sync {

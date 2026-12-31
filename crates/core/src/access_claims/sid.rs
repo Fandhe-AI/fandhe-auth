@@ -67,6 +67,8 @@ impl fmt::Debug for SidMacPortFailed {
 
 /// 組込み先が実装する鍵つき MAC の口。既定の実装は置かない（HOST-23）。
 /// - 実装: HMAC-SHA-256。鍵は全インスタンスで共有する導出の鍵（SECR-9・TASK-334）。
+/// - 鍵は認証 DB と同じ保存面（DB・バックアップ・復元後の DB）に、KEK で包んだ形でも置かない（SECR-9）。
+///   ほかの用途の鍵と兼ねない（`sub` の導出の鍵とは同じでもよい）。
 /// - 鍵の材料は口の中に留める（SECR-5）。無いときは `Err` を返し、乱数の鍵や仮の鍵で `Ok` を返さない（CLM-11・CLM-15）。
 /// - 入力・鍵・出力をログに出さない（SECR-23）。
 pub(crate) trait SidMacPort: Send + Sync {
