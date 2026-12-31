@@ -49,3 +49,5 @@
 - `crates/db-tests/tests/ledger_store/lineages.rs` の `Row`・`Owner`・`Lineage`・`Lineages`（台帳の偽の実装の refresh の系列。`Row` は値を `SecretString` で持ち、`Owner` はセッションの `SessionId` を持つ。`Lineage`・`Lineages` はそれらを入れる。非公開か試験専用で `Debug` は実装しない。#8243・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/ledger_backed/lineages.rs` の `Lineage`・`World`（非公開。`Lineage` は refresh の今の値と消費済みの値を `SecretString` で持ち、`World` は `SessionId` と `Lineage` を持つ試験専用の入れ物。`Debug` は実装しない。#8243・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/token/session_idle.rs` の `Pending`（非公開。`NewAuthCode`・`IssuedTokenSet`・`Refresh`・`SessionId` を持つ試験専用の入れ物。`Debug` は実装しない。#8096・SECR-10・SECR-29・SECR-32）
+- `crates/db-tests/src/contract/token/revoked_reuse.rs` の `Lineage`・`Login`（非公開。`Lineage` は refresh の値を持つ `Refresh` を 3 件、`Login` は `PresentedSession` と `SessionId` を持つ試験専用の入れ物。`Debug` は実装しない。値は実行時に作る。TASK-617・#8259・SECR-10・SECR-29・SECR-32）
+- `crates/db-tests/tests/revoked_reuse_fake.rs` の `Session`・`Owner`・`Lineage`・`Token`・`State`・`Fake`（`Token` は refresh の値、`Session` は `SessionId` と識別子を `SecretString` を包む型で持ち、ほかはそれらを入れる試験専用の模擬の保存先。非公開で `Debug` は実装しない。TASK-617・#8259・SECR-10・SECR-29・SECR-32）
