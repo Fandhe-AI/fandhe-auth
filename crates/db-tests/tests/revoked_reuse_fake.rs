@@ -82,10 +82,20 @@ enum Mode {
     LosesConsumedMark(Op),
 }
 
-#[derive(PartialEq)]
 enum Owner {
-    Session(String),
+    Session(SessionId),
     Agent(AgentRegistrationId),
+}
+
+impl Owner {
+    /// `SessionId` は等値比較を持たないので、比較の直前にだけ取り出す。
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Session(a), Self::Session(b)) => a.expose() == b.expose(),
+            (Self::Agent(a), Self::Agent(b)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 struct Session {
@@ -185,7 +195,7 @@ impl State {
         let mut owners = Vec::new();
         for s in self.sessions.iter_mut().filter(|s| session(s)) {
             s.revoked = true;
-            owners.push(Owner::Session(s.id.expose().to_owned()));
+            owners.push(Owner::Session(s.id.clone()));
         }
         for (id, _, revoked) in self.agents.iter_mut().filter(|(id, p, _)| agent(id, p)) {
             *revoked = true;
@@ -193,7 +203,7 @@ impl State {
         }
         let mut ended = Vec::new();
         for (number, lineage) in self.lineages.iter_mut().enumerate() {
-            if owners.contains(&lineage.owner) {
+            if owners.iter().any(|o| o.same(&lineage.owner)) {
                 lineage.revoked = true;
                 ended.push(number);
             }
@@ -418,7 +428,7 @@ impl SessionOwnedRefreshSeed for Fake {
         client: &AuthCodeClientId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.done(|s| {
-            let owner = Owner::Session(session.expose().to_owned());
+            let owner = Owner::Session(session.clone());
             s.add_lineage(owner, client, first);
             Ok(())
         })

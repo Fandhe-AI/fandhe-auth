@@ -4,7 +4,7 @@
 //! 期待は `TokenStore::rotate_refresh` の契約の文だけから出し、行が残るか・行数・通知の件数は問わない。
 //! `revoke_sessions_by_connection` は表を分ける（[`revoked_reuse_connection_cases`]）。この操作は系列の失効までは
 //! 約束せず、準備に [`SessionSeed`] が要り、PostgreSQL の参照実装が未実装（#5592）のため。
-//! 系列 1 本の失効は `lineage_revocation_cases`・`ADB-10/reuse`、認可コードの再提示は
+//! 系列 1 本の失効は `ledger_backed::lineages::lineage_cases`、認可コードの再提示は
 //! [`exchange_lineage`](super::exchange_lineage) の表が見る。失効と回転の同時実行は見ない。
 //! 失敗の理由は段の名前・試行・件数だけで、値・ID を出さない（SECR-23）。表の名前と id は仮称で人の確認待ち。
 //! 合格は組込み先の合格にも確定にも数えない（ACPT-7）。
