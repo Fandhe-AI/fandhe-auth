@@ -19,7 +19,7 @@ use fandhe_auth_core::external_login::{ConnectionId, PluginError, PluginId, Reau
 use fandhe_auth_core::host_authorizer::{
     ActorId, AdminAction, AuthorizeError, Decision, ResourceId, authorize_admin_action,
 };
-use fandhe_auth_core::invitation::{InviteValueFormat, verify_invitation};
+use fandhe_auth_core::invitation::verify_invitation;
 use fandhe_auth_core::outbound_http::{ConnectionOutbound, OutboundAllowlist, OutboundError};
 use fandhe_auth_core::pending_authz_display::{PendingAuthzDisplay, pending_authz_display};
 use fandhe_auth_core::ports::{Rng, RngError};
@@ -225,7 +225,7 @@ pub fn flow_with_gate(
     .map_err(|denied| Stop::Authz(denied.to_string()))?;
 
     // 招待の検証。招待は試験の準備として保存先に置く。
-    let invite = plain();
+    let invite = format!("{}{}", plain(), &plain()[..11]);
     let presented = || PresentedInvitation::new(secret(&invite));
     let contact = Contact::new("invitee@example.invalid".to_owned()).expect("contact");
     let seeded = presented().expect("invitation");
@@ -233,15 +233,8 @@ pub fn flow_with_gate(
         .store()
         .seed_invitation_with_contact(&seeded, &contact, invite_expires_at_ms))
     .expect("seed");
-    let format = InviteValueFormat::new(1, 128).unwrap();
-    let _verified = run(verify_invitation(
-        gate,
-        host.store(),
-        presented(),
-        &format,
-        now_ms,
-    ))
-    .map_err(|_| Stop::Invite)?;
+    let _verified = run(verify_invitation(gate, host.store(), presented(), now_ms))
+        .map_err(|_| Stop::Invite)?;
 
     pending_step(host.store(), now_ms)?;
 

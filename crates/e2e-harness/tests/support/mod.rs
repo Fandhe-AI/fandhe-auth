@@ -28,6 +28,8 @@ pub mod same_site_host;
 pub mod same_site_record;
 #[cfg(unix)]
 pub mod sso_host;
+#[cfg(unix)]
+pub mod two_tabs_host;
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};

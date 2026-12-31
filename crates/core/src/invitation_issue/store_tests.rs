@@ -10,6 +10,8 @@ use super::{
     InvitationIssueRequest, InvitationStoreIssueError, InvitationWriteError, IssuedInvitation,
     NewInvitation, issue_and_store_invitation, lifetime::InvitationLifetime,
 };
+use crate::attempt_gate::AttemptDecision;
+use crate::attempt_gate::fake::{FakeAttemptGate, Injected as GateInjected};
 use crate::auth_config::AuthConfig;
 use crate::auth_event_sink::AuthEvent;
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected as SinkInjected};
@@ -23,7 +25,7 @@ use crate::host_authorizer::fake::{ALL_FAILURES, FakeHostAuthorizer, Injected};
 use crate::host_authorizer::{
     ActorId, AdminAction, AuthorizeError, Decision, HostAuthorizer, ResourceId,
 };
-use crate::invitation::InviteRecord;
+use crate::invitation::{InviteRecord, check_value_reason};
 use crate::ports::{Clock, Rng, RngError};
 use crate::reauth_gate::fake_tests::{AUTH_AT, FRESH, FakeSessions, WINDOW, presented, refusals};
 use crate::session_value::completion_tests::block_on;
@@ -229,6 +231,9 @@ fn a_successful_issue_returns_the_stored_value_once() {
     for (value, issuance) in values.iter().zip(received.iter()) {
         assert!(value.expose() == issuance.invitation().secret().expose());
         assert!(value.expose().len() == 43);
+        // 発行した値は受け取りの形の検査を通る。
+        let gate = FakeAttemptGate::always(GateInjected::Respond(AttemptDecision::Allow));
+        assert!(block_on(check_value_reason(&gate, Some(value))).is_ok());
         assert!(
             value
                 .expose()

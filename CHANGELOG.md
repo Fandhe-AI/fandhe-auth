@@ -9,11 +9,17 @@
 
 ### Changed
 
+- **破壊的変更**: 届けるコードの桁数 `AuthConfig::delivered_code_length` は 6〜10 桁だけを受ける（既定は 6。`D-2026-12-31-3` の (3)(n)・#8322）。11 以上は `AuthConfig::validate` が `delivered_code_length` の `TooLong` で拒否する。
+  移行: 11 以上を設定していた組込み先は 6〜10 にする。入力欄の桁数もそれに合わせる。
 - **破壊的変更**: 台帳の ID を登録した DB では、台帳の記録を添えない passkey の削除（`ledger_entry()` が `None`）と、記録を示さない復旧の完了（`ledger_records()` が `None`）を拒否する契約にした（`AUDB-68`・`D-2026-12-31-2` の (3)(a)・#8303）。`db_contract::Rejection` に `LedgerRecordRequired` を足した（名前は仮称で、最初の版の公開の前に人が確定する。#8304）。復旧で旧い passkey が 0 件なら「0 件」と示せば通す。未登録の DB は今のままで、この拒否では防げない。`fandhe-auth-db-tests` は系列の表に 7 件を足し、`contract::ledger_backed::cases` の型は `RecoveryFlowReadBack` も要る。系列の表（`lineage_cases`）と `suite` の台帳の記録を添える操作の入口の型は、試験の準備の境界 `LedgerIdUnreadableSeed`（仮称。最初の版の公開の前に人が確定する。#8304）も要る。
   移行: 保存先の実装は、記録の無いこの 2 つの操作で、何も書く前に同じトランザクションの中で台帳の ID を読み、登録があれば `LedgerRecordRequired` を返す（読めなければ保存の失敗を返す）。登録した DB を使う呼び出し元は、台帳へ追記した記録を添える（復旧で旧い passkey が無いときは空の一覧を添える）。記録なしでこの 2 つを呼ぶ契約テストの `factory` は、ID を登録していない保存先を返す。台帳の記録を添える操作の表を流す組込み先は、`LedgerIdUnreadableSeed` を実装する（ID・番号・本人の状態を書き換えずに、ID を読めなくして戻す）。
+- **破壊的変更**: 台帳の再適用で初めて失効・退役させた passkey・署名鍵の時刻を、台帳の記録の時刻とする契約にした（`AUDB-68`・`D-2026-12-31-3` の (3)(r)・#8252）。同じ対象の番号が後の記録（時刻が小さいときも）や、通常の操作で失効済みの対象では動かさない。`fandhe-auth-db-tests` の `ledger_effects::cases` が時刻の一致を見るようになり、`ledger_backed::effects::effect_cases` に 1 件を足した。この表と `suite::ledger_backed` の型は `LedgerEffectReadBack` も要る。
+  移行: 再適用の時刻や丸めた時刻を書いている保存先は、記録の `at_ms` をそのまま書き、既にある時刻を上書きしない。記録を添える操作の表を流す組込み先は `LedgerEffectReadBack` を実装する（`suite::ledger_effects` を流していれば同じ実装を使える）。`read_ledger_credential_revoked_at` は、再適用だけでなく通常の削除と復旧の完了が置いた失効の時刻も返す。同じ対象の記録が番号の順に届かないときの時刻は未定で、契約テストは固定しない。
 
 ### Removed
 
+- **破壊的変更**: `fandhe-auth-core` の `invitation::InviteValueFormat`（`new`）を削除し、`invitation::verify_invitation` から引数 `format` を除いた。招待の値は 43 文字の base64url（256 ビット。詰めなし）だけを受け、長さは設定できない（`D-2026-12-31-3` の (3)(o)・#8322）。
+  移行: `InviteValueFormat` を作る行と `verify_invitation` に渡していた引数を消す。招待の値を自分で作って保存先に入れている組込み先（試験の準備を含む）は、43 文字の base64url にする。それ以外の長さの招待は検証を通らないので、古い招待を取り消してから発行し直す（消費の操作は形を見ないので、行は残る）。
 - **破壊的変更**: `fandhe-auth-plugin-oidc` の接続ごとの値（`ConnectionAlg`・`ConnectionIssuer`・`ConnectionClientId`・`ConnectionKeySource`・`ConnectionTokenClient`）は、登録の検査を通った接続（`ValidConnection`）からだけ作る。各型の `new` と `JwksUri` の `new` は公開から外し、型 `TokenEndpoint`・`RedirectUri`・`JwksUriLimits` は公開の名前から外した（`PLG-42`・#8202）。URL と ID の長さの上限は登録の検査が持つ値になる。署名方式は接続に登録した 1 つになる。
   移行: 接続を `ConnectionRegistry` の `load` か `load_next` で登録し、`connection` で引いた値を各型の `from_valid` に渡す。`JwksUriLimits` で渡していた長さの上限は無くなり、置き換えは無い。
 - **破壊的変更**: `fandhe-auth-plugin-oidc` の `ConnectionAlg` は接続 ID も持つようになり、`SignatureInput` の `new` から接続 ID の引数を外した（`alg` が持つ接続 ID を使う）。同じ名前の方式でも、接続が違えば等しくない（`PLG-8`・`PLG-21`・#8202）。
@@ -27,6 +33,9 @@
 
 ### Added
 
+- `fandhe-auth-core` の `AdminActionEventDetail::reason_code` の語に `self_target` を足した（操作者自身を対象にした再招待の拒否。`LIFE-40`・`TASK-263`・#1862。仮称。互換を保つ追加）。
+- **破壊的変更**: `fandhe-auth-core` の `client_registry::load_registrations` が受ける登録の項目に、任意の `allow_post`（`Flag`。`client_secret_post` の許可。`OCL-19`）を足した（`TASK-305`・#3563。名前は仮称）。省略は偽で、真はプロファイルによらず拒否する。
+  移行: 不要。省略した登録の結果は変わらない。`allow_post` を書いた登録は、これまで値によらず `UnknownItem`（`item()` は `None`）で拒否していたが、偽は受理し、真は `RejectedValue`（`item()` は `allow_post`）で拒否する。
 - **破壊的変更**: `fandhe-auth-db-tests` の `exchange_notice_cases` を 3 件から 6 件にした（交換の後の値の入れ替え・交換と失効の同時・本人の失効と本人の全セッションの失効）。交換で始めた系列が有効 0 件になり、回転で増えた分を含む `jti` が全件記録されること（`revoke_session_with_notice` と本人単位の 2 つの失効）、値の入れ替えの後の交換の宛先も見る。失効は、同時のもの以外、コードと refresh の期限内と期限の後の両方で出す（系列と `jti` は期限内だけで見る）。型の条件に `TokenStore` と `RefreshReuseReadBack` を足した（`suite::token` は以前から求めている。`SESS-31`・`RVPG-1`・`RVPG-3`・`AUDB-11`・`AUDB-18`・`AUDB-47`・`LIB-12`・#8307）。
   移行: 交換が残した宛先を、値の入れ替えの後も同じセッションのものとして扱う（入れ替え前の `SessionId` の値で引かない）。同時に成立した交換の宛先と系列を、失効が取りこぼさない（例: 宛先と系列を読む前にセッションに印を付ける。方法は問わない）。本人の 2 つの失効も同じ宛先を読む。宛先は、コードや refresh の期限で消さず、値の入れ替えの後の交換の分も残す。3 つの失効はどれも、契約の説明のとおり、そのセッションの系列を同じ単位で失効させ、回転で消費した分を含む `jti` の全件を記録する。この表が `jti` を見るのは期限内の分だけで、期限の切れた分の記録を省いてよいという意味ではない。未消費の行を残すかは未決で、この表では見ない（#8256）。`exchange_notice_cases` を直接流す型は `TokenStore` と `RefreshReuseReadBack` も実装する。
 - **破壊的変更**: `fandhe-auth-db-tests` に、成否が分からない消費の契約ケース 5 件を流す任意の入口 `suite::pending_start_store_faults`・`pending_start_store_faults_report`、報告 `PendingStartFaultReport`、`contract::pending_start_store` の環境の trait `PendingStartFaultEnvironment`・`PendingFault`（`LateCommit` も同じ場所から引ける）を足した（`OCL-49`・`LIB-12`・#8097。名前と件数は仮称。`D-2026-12-30-3` の (3)(e)・`D-2026-12-30-13` の (3)(k)）。13 件の合否は変わらない。13 件の報告の表示には、この入口が含まれないことを示す 1 行が増える。
@@ -204,7 +213,7 @@
 - `fandhe-auth-core` に module `client_registry` を公開した。検査済みの設定を必須にした登録の読み込みの入口 `load_registrations` と、型 `RegistrationEntry`・`RegistrationValue`・`LoadedRegistrations`（件数だけ）・`RegistrationLoadError`・`RegistrationLoadErrorKind`・`RegistrationLifetimeLimits`・上限の 3 型（`TASK-726`・`SESS-25`・`OCL-7`。名前は仮称）。
   `Ok` が保証しない検査があり（入口の rustdoc）、後から検査や必須の項目を足すと、`Ok` だった登録が拒否になる破壊的変更になりうる。
 - **破壊的変更**: `fandhe-auth-core` の招待の検証を、公開の関数 `invitation::verify_invitation` の 1 本にまとめた（試行の制限の口 → 形の検査 → 照会 → 判定。`TASK-815`・`HOST-26`・`D-2026-12-27-1` の (3)(f)）。`check_invite_value`・`decide_invite_start` と型 `InviteValueChecked`・`InviteStartAccepted` は、併存の期間を置かず削除した。結果は検証した値を持つ `VerifiedInvitation`、誤りは `InvitationVerifyError`（`Invalid`・`LookupFailed`）。照会の操作 `InvitationStore::find_invitation`（必須のメソッド。既定の実装は置かない）と、契約テストの表 `contract::invitation::lookup::lookup_cases`（5 件。名前は仮称で人の確認待ち。`suite::invitation` にも入る）を足した。
-  移行: 2 段の呼び出しを `verify_invitation(gate, store, presented, format, now_ms)` に置き換える。`InvitationStore` の実装は必須のメソッド `find_invitation` を契約の doc のとおりに実装する（実装しないとコンパイルできない。固定の誤りを返すだけの実装は `suite::invitation` が不合格になる）。包むだけの実装は転送する。口の許可の使い回しと `find_invitation` の直接の呼び出しは、型では防げない。
+  移行: 2 段の呼び出しを `verify_invitation(gate, store, presented, now_ms)` に置き換える（引数 `format` は #8322 で除いた）。`InvitationStore` の実装は必須のメソッド `find_invitation` を契約の doc のとおりに実装する（実装しないとコンパイルできない。固定の誤りを返すだけの実装は `suite::invitation` が不合格になる）。包むだけの実装は転送する。口の許可の使い回しと `find_invitation` の直接の呼び出しは、型では防げない。
 - `fandhe-auth-minimal-host` に、設定と登録の両方を検査する `MinimalHost::with_registrations`・`registration_count` と誤りの型 `HostBuildError` を追加した（`TASK-726`）。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract::SessionRecord::at_login`・`at_login_without_active_auth` に無操作の期限の長さ `idle_timeout` の引数が増え、保存する列に `idle_timeout`、誤りに `IdleTimeoutTooLong`・`IdleTimeoutTooShort` が増えた。`SessionStore` の実装には、行にこの長さ（ミリ秒）を保存し、`authenticate_session` で「現在 < 最終操作の時刻 + 行の長さ」も求める義務が増える（`TASK-224`・`SESS-19`・`SESS-24`・`D-2026-12-25-3`・`D-2026-12-22-10`）。照会以外の操作（`touch_session` など）の条件はまだ変えていない。設定を短くしても既存のセッションには当たらないので、急ぐ場合は失効を使う。
   移行: 呼び出し側は `AuthConfig::session_idle_timeout()` の値を渡す。実装側は列を追加して作成時の値を書き、照会の条件を足す。値の無い行を無期限として扱わない。呼び出し側が認証の後に `touch_session` を呼ばないと、操作中のセッションも作成から無操作の期限（最長 1 時間）で切れる。復旧セッションの行の長さは `RecoveryStart` が持たない。参照実装は「絶対期限 − 作成時刻」（最小 1）と上限（1 時間）の小さい方を書く。実装側も上限を超える長さを書かない。
