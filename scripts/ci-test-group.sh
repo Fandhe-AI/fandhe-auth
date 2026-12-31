@@ -69,7 +69,8 @@ all_targets() {
 
 # group_targets <1|2> <一覧>: 一覧のうち組に入る行を出す。
 group_targets() {
-  printf '%s\n' "$2" | awk -v group="$1" -v names="${GROUP2_TESTS}" '
+  # BSD awk（macOS）は -v の値の改行を拒むので、空白に替えてから渡す。
+  printf '%s\n' "$2" | awk -v group="$1" -v names="$(printf '%s' "${GROUP2_TESTS}" | tr '\n' ' ')" '
     BEGIN { n = split(names, a, /[ \n]+/); for (i = 1; i <= n; i++) if (a[i] != "") g2[a[i]] = 1 }
     { in2 = ($1 == "test" && ($3 in g2)); if ((group == 2) == in2) print }'
 }
