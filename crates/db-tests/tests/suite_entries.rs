@@ -100,11 +100,30 @@ fn the_scanner_reads_multi_line_and_where_signatures() {
 }
 
 /// コメントでない行で `contract::port` の部品を使うか。`pending_port` などの別名は数えない。
+///
+/// 直の指定に加え、`use` の文は複数行やまとめた形でも読む。`port` と、`contract` か `super` の
+/// 両方の語があれば数える（余分に数えた場合は一覧との不一致で落ちる）。
 fn uses_port_parts(source: &str) -> bool {
-    source
+    let code: String = source
         .lines()
         .filter(|l| !l.trim_start().starts_with("//"))
-        .any(|l| l.contains("crate::contract::port::"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if code.contains("contract::port::") || code.contains("super::port::") {
+        return true;
+    }
+    code.split(';').any(|statement| {
+        let mut tokens = statement.split_whitespace();
+        if !tokens.any(|t| t == "use") {
+            return false;
+        }
+        let tree = tokens.collect::<Vec<_>>().join(" ");
+        let has = |name: &str| {
+            tree.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|word| word == name)
+        };
+        has("port") && (has("contract") || has("super"))
+    })
 }
 
 /// `dir` の下で依存ポートの部品を使う、最上位の module の名前を集める。
@@ -152,8 +171,24 @@ fn the_port_scanner_skips_comments_and_other_port_modules() {
     assert!(uses_port_parts(
         "use crate::contract::port::{Broken, guard};"
     ));
-    assert!(!uses_port_parts("//! see [`crate::contract::port::guard`]"));
-    assert!(!uses_port_parts(
-        "use fandhe_auth_client::pending_port::{PendingContext};"
-    ));
+    for source in [
+        "use crate::contract::{port::guard, join_all};",
+        "use crate::contract::{\n    join_all,\n    port::{Broken, guard},\n};",
+        "use crate::{contract::{port}};",
+        "use crate::contract::port;",
+        "use crate::contract::port as parts;",
+        "use super::port::guard;",
+        "pub(crate) use super::{join_all, port::guard};",
+    ] {
+        assert!(uses_port_parts(source), "{source}");
+    }
+    for source in [
+        "//! see [`crate::contract::port::guard`]",
+        "use fandhe_auth_client::pending_port::{PendingContext};",
+        "use crate::contract::{pending_port, join_all};",
+        "use super::pending_port::guard;",
+        "use std::net::port;",
+    ] {
+        assert!(!uses_port_parts(source), "{source}");
+    }
 }
