@@ -15,7 +15,7 @@ use fandhe_auth_core::db_contract::{Contact, PresentedInvitation, PrincipalId};
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_core::host_authorizer::{
     ActorId, AdminAction, AdminActionDenied, AuthorizeError, Decision, HostAuthorizer, ResourceId,
-    authorize_admin_action,
+    authorize_admin_action_recorded,
 };
 use fandhe_auth_core::invitation::verify_invitation;
 use fandhe_auth_core::outbound_http::{
@@ -48,8 +48,10 @@ fn host(now_ms: i64, seed: u64, authz: Result<Decision, AuthorizeError>) -> Mini
 fn admin_allowed(host: &MinimalHost) -> bool {
     let actor = ActorId::new("actor-1").unwrap();
     let resource = ResourceId::new("res-1").unwrap();
-    run(authorize_admin_action(
+    run(authorize_admin_action_recorded(
         host.ports().authorizer(),
+        host.ports().sink(),
+        host.ports().clock(),
         &actor,
         AdminAction::Invite,
         &resource,
