@@ -46,7 +46,7 @@
 //!   招待の消費と再適用の同時、途中で失敗した再適用は見ない。実装の側で試験する。
 //! - `ledger_raw_records`: 適用しなかったことは、番号と接続の 2 つの一覧で見る（本人・資格情報・鍵の状態は、
 //!   読んだ記録を差し替える形で `ledger_effects` が見る）。警報の送出は見ない（#2132・#2135）。
-//! - `ledger_effects`: 失効・退役の時刻が記録の時刻と等しいこと、セッション・refresh の失効と通知（#7896）、
+//! - `ledger_effects`: 番号の順に届かない記録でどの記録の時刻にするか（契約は未定）、セッション・refresh の失効と通知（#7896）、
 //!   対象の ID の型が無い 4 種類（#1583）、途中の状態、削除済みの本人の連絡先の再確認の印、
 //!   削除の後の API Key のまとめての失効で番号が進むことは見ない。
 //!   `ledger_effects`・`ledger_invitations` は `ledger_candidate` の後、`ledger_raw_records` の前に流す
@@ -471,6 +471,7 @@ contracts! {
             + RecoveryFlowSeed + RecoveryFlowReadBack + RecoveryFlowInterruptedComplete
             + PrincipalInterruptedRevoke + TokenStore + SessionOwnedRefreshSeed
             + AgentLineageSeed + RefreshReuseReadBack + SessionRevocationMarkSeed + AgentRevocationMarkSeed + LedgerIdUnreadableSeed
+            + LedgerEffectReadBack
     ] {
         ledger_backed::cases,
         ledger_backed::effects::effect_cases,
