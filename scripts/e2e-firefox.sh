@@ -18,4 +18,5 @@ source "${DIR}/lib.sh"
 
 reject_args "$(basename "$0")" "$@"
 log "requires a Firefox + geckodriver pair with WebDriver virtual authenticator support (recorded as working: Firefox 156-158 + geckodriver 0.37.1); see the header of this script"
+# 最初の失敗で止まる。SameSite の比較は Firefox で有効の条件を満たさず失敗する（#8323）ので、Chrome と違い最後に置く。
 run_e2e "e2e-firefox" geckodriver firefox_registration firefox_authentication firefox_conformance_login firefox_invite_start firefox_invite_register firefox_sso_sub_sid firefox_csrf_attack_env firefox_nojs firefox_state_cookie_two_tabs firefox_state_cookie_same_site

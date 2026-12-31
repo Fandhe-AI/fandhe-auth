@@ -3,6 +3,7 @@
 //! loopback の 2 役: `Rp`（`localhost`。開始・戻り・観測）と `Op`（`127.0.0.1`。認証側の代わり）。
 //! `Set-Cookie` の属性は client の対照表の `Lax` の行から読む。client の開始・照合のコードは通らず、
 //! 7 個の上限・1 回限りの使用・期限も模さない。要求の値は応答に反映しない。
+//! `state` も模さない。戻りの URL は秘密でない開始の番号だけを持つ（SECR-25）。
 //! 結果は〔仮想〕で、実機・Safari・https に数えない（ACPT-7・ACPT-8）。
 #![allow(dead_code)]
 
@@ -41,7 +42,7 @@ pub fn order_name(order: [usize; 2]) -> &'static str {
 /// `/callback` への 1 要求の観測。値は持たない。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ReturnSeen {
-    /// `state` が指す開始の番号。知らない `state` は `None`。
+    /// 戻りの URL が指す開始の番号。知らない番号は `None`。
     pub entry: Option<usize>,
     pub cookie: CookieKind,
     /// もう一方の開始の Cookie が正しい値で付いていたか。
@@ -89,7 +90,6 @@ impl Outcome {
 
 /// 1 回の開始で作る値。`Debug` は実装しない。
 struct Entry {
-    state: SecretString,
     name: String,
     value: SecretString,
     authorize: usize,
@@ -289,7 +289,6 @@ fn start(sh: &Shared) -> Resp {
     )));
     resp.extra.push(set_cookie);
     t.entries.push(Entry {
-        state: SecretString::new(rand_hex(16)),
         name,
         value,
         authorize: 0,
@@ -317,14 +316,13 @@ fn authorize(sh: &Shared, query: &str) -> Resp {
 
 fn proceed(sh: &Shared, query: &str) -> Resp {
     let mut t = sh.table.lock().expect("lock");
-    let Some((_, e)) = requested(&mut t, query) else {
+    let Some((i, e)) = requested(&mut t, query) else {
         return empty("400 Bad Request");
     };
     e.proceed += 1;
     redirect(SecretString::new(format!(
-        "Location: {}/callback?state={}",
-        sh.origin(Role::Rp),
-        e.state.expose()
+        "Location: {}/callback?entry={i}",
+        sh.origin(Role::Rp)
     )))
 }
 
@@ -346,12 +344,10 @@ fn classify(e: &Entry, head: &str) -> CookieKind {
     }
 }
 
-/// `state` が指す開始の Cookie が一致するときだけ成立させ、その名前だけの消去を付ける。
+/// 番号が指す開始の Cookie が一致するときだけ成立させ、その名前だけの消去を付ける。
 fn callback(sh: &Shared, query: &str, head: &str) -> Resp {
     let mut t = sh.table.lock().expect("lock");
-    let entry = query
-        .strip_prefix("state=")
-        .and_then(|state| t.entries.iter().position(|e| e.state.expose() == state));
+    let entry = requested(&mut t, query).map(|(i, _)| i);
     let cookie = entry.map_or(CookieKind::Absent, |i| classify(&t.entries[i], head));
     let other_attached = t
         .entries
@@ -377,7 +373,7 @@ fn callback(sh: &Shared, query: &str, head: &str) -> Resp {
     resp
 }
 
-/// 件数と分類だけの記録。Cookie の名前・値・`state`・URL・ポート・窓の handle は出さない（SECR-11・SECR-23）。
+/// 件数と分類だけの記録。Cookie の名前・値・URL・ポート・窓の handle は出さない（SECR-11・SECR-23）。
 /// 形式の名前とキーは仮。途中で止まっても `completed: false` の記録を `Drop` で残す。
 pub struct TwoTabsRecord {
     browser: Browser,

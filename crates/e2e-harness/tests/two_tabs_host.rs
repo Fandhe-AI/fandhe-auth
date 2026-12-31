@@ -92,15 +92,13 @@ fn begin(env: &TwoTabsHost) -> Started {
     }
 }
 
-/// 認証側を通った戻りの先（`/callback?...`）。
-/// `state` を含むので秘密値の型で返す。展開は送信の直前だけ。
-fn return_path(env: &TwoTabsHost, s: &Started) -> SecretString {
+/// 認証側を通った戻りの先（`/callback?entry=…`）。開始の番号だけで秘密値を含まない。
+fn return_path(env: &TwoTabsHost, s: &Started) -> String {
     let back = get(env, Role::Op, &s.continue_path, &[]);
-    SecretString::new(
-        location(&back)
-            .strip_prefix(&env.origin(Role::Rp))
-            .expect("returns to rp"),
-    )
+    location(&back)
+        .strip_prefix(&env.origin(Role::Rp))
+        .expect("returns to rp")
+        .to_string()
 }
 
 fn callback(env: &TwoTabsHost, path: &str, pairs: &[&str]) -> String {
@@ -135,7 +133,7 @@ fn flow(env: &TwoTabsHost, order: [usize; 2]) -> [Started; 2] {
     let mut jar: Vec<&str> = tabs.iter().map(Started::pair).collect();
     for i in order {
         let path = return_path(env, &tabs[i]);
-        assert_cleared_only(&callback(env, path.expose(), &jar), &tabs[i]);
+        assert_cleared_only(&callback(env, &path, &jar), &tabs[i]);
         jar.retain(|p| *p != tabs[i].pair());
     }
     assert!(jar.is_empty(), "cookies left in the jar");
@@ -155,20 +153,20 @@ fn csrf49_two_overlapping_starts_both_complete_in_either_order() {
 }
 
 #[test]
-fn csrf49_a_state_does_not_complete_with_the_other_tabs_cookie() {
+fn csrf49_a_return_does_not_complete_with_the_other_tabs_cookie() {
     let env = TwoTabsHost::start();
     let a = begin(&env);
     let b = begin(&env);
     let path_a = return_path(&env, &a);
     let path_b = return_path(&env, &b);
-    assert_rejected(&callback(&env, path_a.expose(), &[b.pair()]));
-    assert_rejected(&callback(&env, path_a.expose(), &[]));
+    assert_rejected(&callback(&env, &path_a, &[b.pair()]));
+    assert_rejected(&callback(&env, &path_a, &[]));
     let wrong = format!("{}=0", a.name());
-    assert_rejected(&callback(&env, path_a.expose(), &[&wrong]));
-    assert_rejected(&callback(&env, path_a.expose(), &[a.pair(), &wrong]));
-    assert_rejected(&callback(&env, "/callback?state=0", &[a.pair(), b.pair()]));
-    assert_cleared_only(&callback(&env, path_a.expose(), &[a.pair(), b.pair()]), &a);
-    assert_cleared_only(&callback(&env, path_b.expose(), &[b.pair()]), &b);
+    assert_rejected(&callback(&env, &path_a, &[&wrong]));
+    assert_rejected(&callback(&env, &path_a, &[a.pair(), &wrong]));
+    assert_rejected(&callback(&env, "/callback?entry=9", &[a.pair(), b.pair()]));
+    assert_cleared_only(&callback(&env, &path_a, &[a.pair(), b.pair()]), &a);
+    assert_cleared_only(&callback(&env, &path_b, &[b.pair()]), &b);
 }
 
 #[test]
@@ -187,7 +185,7 @@ fn unknown_requests_are_rejected_and_values_are_not_reflected() {
         assert!(headers(&r, "Location").is_empty());
         assert!(!r.contains("zzmarker"));
     }
-    let r = get(&env, Role::Rp, "/callback?state=zzmarker", &[]);
+    let r = get(&env, Role::Rp, "/callback?entry=zzmarker", &[]);
     assert_rejected(&r);
     assert!(!r.contains("zzmarker"));
     assert!(r.contains("form-action 'self'\r\n"));
@@ -304,7 +302,7 @@ fn record_counts_missing_and_undriven_runs_as_failed() {
 }
 
 #[test]
-fn record_has_no_cookie_state_request_url_or_port() {
+fn record_has_no_cookie_request_url_or_port() {
     let env = TwoTabsHost::start();
     let tabs = flow(&env, [0, 1]);
     let mut record = TwoTabsRecord::new(Browser::Chrome, 1);
