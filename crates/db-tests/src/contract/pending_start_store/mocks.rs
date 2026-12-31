@@ -11,8 +11,8 @@ use fandhe_auth_client::pending_port::{
 };
 use fandhe_auth_secret::SecretString;
 
-use super::cases::{PASSED_TIME_ONLY, store_cases};
-use super::harness::{PendingCase, PendingCx, PendingDrive};
+use super::cases::{PASSED_TIME_ONLY, gone, store_cases};
+use super::harness::{PendingCase, PendingCx, PendingDrive, PendingSeen};
 use super::{EnvironmentFailed, ExpiredRowDeletion, PendingStartStoreEnvironment};
 use crate::contract::plugin::inspect::same;
 use crate::contract::session_token_store::{POLL_BOUND, UnconfirmedReason, Verdict, poll_advance};
@@ -807,4 +807,20 @@ fn a_report_without_a_case_or_with_an_untolerated_unconfirmed_is_a_problem() {
     assert!(std::panic::catch_unwind(|| report.assert_clean()).is_err());
     report.set_outcomes(Vec::new());
     assert!(std::panic::catch_unwind(|| report.assert_clean()).is_err());
+}
+
+/// 期限が実際の時刻より前でなければ、宣言した保存先でも `NotFound` を認めない。
+#[test]
+fn not_found_is_not_excused_before_the_expiry() {
+    let mock = PendingMock::automatic(600, 0);
+    let drive = PendingDrive {
+        advance: &poll_advance,
+        limit: POLL_BOUND,
+    };
+    let cx = PendingCx::new(&mock, drive, margin(600));
+    for expires_at in [NOW, NOW + 1] {
+        assert!(!gone(&cx, expires_at, PendingSeen::NotFound));
+    }
+    assert!(!cx.accepted_not_found.get());
+    assert!(gone(&cx, NOW - 1, PendingSeen::NotFound));
 }

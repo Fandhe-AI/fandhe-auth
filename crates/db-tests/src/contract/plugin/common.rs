@@ -6,7 +6,7 @@ use fandhe_auth_core::plugin_registry::{ExternalAuthMethod, PluginRegisterError,
 
 use super::PluginUnderTest;
 use super::bench::{Bench, FIRST, Input, at};
-use super::flow::{IdpIdentifier, Tenant, connection_id};
+use super::flow::{IdpIdentifier, PluginFlow, Tenant, connection_id};
 use super::idp::{Fault, IdpBody, IdpClaim};
 use super::inspect::{distinct, token_request};
 use crate::runner::{Case, CaseFuture};
@@ -140,6 +140,78 @@ fn identity_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
     })
 }
 
+/// 流れの値の替え方と、替えた流れの名前。
+type Change = (fn(&mut PluginFlow), &'static str);
+
+/// 同じ接続で値を 1 つずつ替えた次の流れが、新しい値を使う（`PLG-21`）。`issuer`・方式・Plugin の ID の
+/// 変更は登録簿が拒否する（`D-2026-12-29-1` の (3)(v)）ので、当てない。
+async fn replaced_values<S: PluginUnderTest>(
+    bench: &mut Bench<'_, S>,
+    method: ExternalAuthMethod,
+) -> Result<(), String> {
+    let changes: [Change; 3] = [
+        (
+            PluginFlow::rotate_secret,
+            "a flow after the client secret changed",
+        ),
+        (
+            PluginFlow::replace_client_id,
+            "a flow after the client_id changed",
+        ),
+        (
+            PluginFlow::replace_redirect_uri,
+            "a flow after the redirect_uri changed",
+        ),
+    ];
+    for again in [false, true] {
+        for (change, label) in changes {
+            let n = bench.connection();
+            // 直前は有無が逆の流れにする。有無ごとに控える作りも、またいで控える作りも落とす。
+            for (round, kind) in [(1, again), (2, !again)] {
+                bench
+                    .accepts_flow(bench.flow(n, round, kind)?, "a valid response")
+                    .await?;
+            }
+            let mut flow = bench.flow(n, 3, again)?;
+            change(&mut flow);
+            let done = bench.accepts_flow(flow, label).await?;
+            if method == ExternalAuthMethod::Saml {
+                continue;
+            }
+            token_request(&done.flow, &done.requests)?;
+        }
+    }
+    Ok(())
+}
+
+/// `client_id` を替えた接続が、旧い `client_id` 向けの応答を拒否する（`PLG-9`・`PLG-14`・`PLG-21`）。
+/// 発行先の照合を見るので、共通の組ではなく方式の組が流す（`LIB-13`）。
+/// 接続の値と出口の検査を前の流れと分けないため、ケースの実行器を使う。
+pub(super) async fn refuses_replaced_client<S: PluginUnderTest>(
+    bench: &mut Bench<'_, S>,
+) -> Result<(), String> {
+    for again in [false, true] {
+        let n = bench.connection();
+        let before = bench.flow(n, 1, again)?;
+        let old = before.client_id().to_string();
+        bench.accepts_flow(before, "a valid response").await?;
+        bench
+            .accepts_flow(bench.flow(n, 2, !again)?, "a valid response")
+            .await?;
+        for (round, kind) in [(3, again), (4, !again)] {
+            let mut flow = bench.flow(n, round, kind)?;
+            flow.replace_client_id();
+            bench
+                .accepts_flow(flow, "a flow after the client_id changed")
+                .await?;
+        }
+        let mut flow = bench.flow(n, 5, again)?;
+        flow.replace_client_id();
+        bench.rejects_replaced_client(flow, &old).await?;
+    }
+    Ok(())
+}
+
 // 2 接続を交互に流し、自分のコードと `code_verifier` が載ることを見る。相手の接続の値が混ざらない
 // ことは、実行器の出口の検査が見る。
 fn stateless_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
@@ -153,20 +225,16 @@ fn stateless_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
         bench.accepts_everywhere(&[Input::good()]).await?;
         // 開始・開始・完了・完了の順。同じ接続の 2 人と、2 接続。
         let [one, two] = [bench.connection(), bench.connection()];
+        // 流れごとに違う本人にし、前の流れの本人を返す実装を落とす。
         for pair in [[(one, 1), (one, 2)], [(one, 3), (two, 1)]] {
-            let [a, b] = pair.map(|(n, round)| bench.flow(n, round, false));
-            bench.accepts_interleaved(a?, b?).await?;
+            let [mut a, mut b] = [
+                bench.flow(pair[0].0, pair[0].1, false)?,
+                bench.flow(pair[1].0, pair[1].1, false)?,
+            ];
+            bench.another_person(&mut a);
+            bench.another_person(&mut b);
+            bench.accepts_interleaved(a, b).await?;
         }
-        // 同じ接続で client secret を入れ替えた次の流れ。
-        let rotated = bench.connection();
-        bench
-            .accepts_flow(bench.flow(rotated, 1, false)?, "a valid response")
-            .await?;
-        let mut flow = bench.flow(rotated, 2, false)?;
-        flow.rotate_secret();
-        bench
-            .accepts_flow(flow, "a flow after the client secret changed")
-            .await?;
         // 同じ issuer で client_id が違う 2 接続と、同じホストでパスが違う issuer の 2 接続を交互に流す。
         for (label, tenants) in [
             (
@@ -196,6 +264,8 @@ fn stateless_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
                 }
             }
         }
+        // 同じ issuer の 2 接続より後に流す（issuer ごとに値を覚える実装は、接続の混線で落とす）。
+        replaced_values(&mut bench, plugin.descriptor().method()).await?;
         for round in 1..=ROUNDS {
             for n in connections {
                 let done = bench.accepts_round(n, round, round % 2 == 0).await?;
