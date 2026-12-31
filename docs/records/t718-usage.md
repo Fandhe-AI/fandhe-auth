@@ -22,7 +22,7 @@ fandhe-auth-db-tests = "=<版>"
 ```
 
 - 版は、版の番号と `Cargo.lock` の `checksum` で識別する（`D-2026-12-25-1` の (3)(a)）。crate の中の `.cargo_vcs_info.json` の commit は補助にだけ使う。
-- checksum の取り出し例。0 行は「調べられなかった」と扱う（path の依存には checksum が無い）。
+- checksum の取り出し例。0 行は「調べられなかった」と扱う（path の依存には checksum が無い）。使う `fandhe-auth-*` の crate の数だけ行が出ることを照らす。行が無い crate は、checksum で識別できていない。
 
 ```bash
 awk '/^\[\[package\]\]/{n="";v=""} /^name = /{n=$3} /^version = /{v=$3} /^checksum = /{if(n ~ /^"fandhe-auth-/)print n,v,$3}' Cargo.lock
@@ -36,6 +36,7 @@ awk '/^\[\[package\]\]/{n="";v=""} /^name = /{n=$3} /^version = /{v=$3} /^checks
 2. `fandhe_auth_db_tests::suite` の `<契約>` か `<契約>_report` を呼ぶ。`<契約>` は不合格か 0 件で試験を失敗させる。`<契約>_report` は件数の報告を返すので、`assert_clean` を必ず呼ぶ。
 3. 不合格・0 件は試験の失敗として扱う。期待を緩めない（`AUDB-6`）。
 4. `cargo test --locked` で流す。5 章で本番と比べる組込み先は、`cargo test --locked -p "$PROD_CRATE" --features "$PROD_FEATURES"` で流す。本番が既定の feature を切るなら `--no-default-features` も足す（5 章と同じ指定）。
+5. `cargo test` の終了コード 0 だけで、流したと扱わない。`#[ignore]`・名前の絞り込み・`cfg` で外れた試験と、完了まで進めていない非同期の入口は、何も流さずに成功する。DB などが要って `#[ignore]` を付けた試験は `-- --include-ignored` を付けて流す。出力の passed・ignored・filtered out の件数と、入口を呼ぶ試験の名前を照らし、流れていない入口は「流していない」と記録する。
 
 準備用の trait は `db-tests` のものなので、本番の型ではなく、試験側の包みの型に実装する。
 非同期の入口は、使う実行環境の `block_on` などで完了まで進める。
@@ -44,7 +45,7 @@ awk '/^\[\[package\]\]/{n="";v=""} /^name = /{n=$3} /^version = /{v=$3} /^checks
 
 ### 3.1 保存先
 
-実装した契約の入口を全部流す。入口が流す表は `suite::TABLES`、表はあるがケースが 0 件で流さないものは `suite::EMPTY_TABLES`（`rate_limit` は入口も無い）。表は呼び出し側で選べない。
+実装した契約の入口を全部流す。入口が流す表は `suite::TABLES`、表はあるがケースが 0 件で流さないものは `suite::EMPTY_TABLES`（`rate_limit` は入口も無い）。表は呼び出し側で選べない。`client` の口（`session_token_store`・`session_logout_store`・`pending_start_store`・`pending_seal_port`）は `TABLES` に載らないので、下の表で照らす。
 
 | 対象 | 入口（`suite::…`） | 注意 |
 |---|---|---|
@@ -75,7 +76,7 @@ SAML の方式の組は 0 件で、SAML の Plugin は合格にならない（`T
 
 ### 3.3 依存ポート
 
-`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http` を流す。試験側の口と限界は [t718-port-suite.md](./t718-port-suite.md)、別に確かめる項目は [t718-usage-limits.md](./t718-usage-limits.md) の 4 章。`AuthEventSink` の入口は無い。
+`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http` を流す。試験側の口と限界は [t718-port-suite.md](./t718-port-suite.md)、別に確かめる項目は [t718-usage-limits.md](./t718-usage-limits.md) の 4 章。`AuthEventSink`・`AttemptGate` と、`client`・`plugin-oidc` の通信の口の入口は無い。
 
 ### 3.4 例
 
@@ -124,19 +125,19 @@ test_="$(list normal,build,dev)" || { echo "cannot inspect" >&2; exit 2; }
 for c in $TARGET_CRATES; do
   printf '%s\n' "$prod" | awk -v c="$c" '$1 == c { f = 1 } END { exit !f }' || { echo "cannot inspect: $c" >&2; exit 2; }
 done
-diff_="$(LC_ALL=C comm -23 <(printf '%s\n' "$prod") <(printf '%s\n' "$test_"))" || exit 2
+diff_="$(LC_ALL=C comm -3 <(printf '%s\n' "$prod") <(printf '%s\n' "$test_"))" || exit 2
 if [ -n "$diff_" ]; then echo "mismatch: $(printf '%s\n' "$diff_" | awk '{print $1}' | tr '\n' ' ')"; exit 1; fi
 echo "match: $(printf '%s\n' "$prod" | wc -l)"
 ```
 
-- 合格は終了コード 0。1 は本番側の行が試験側に無い（止めて原因を調べる）。2 は調べられなかった（`PROD_DEFAULT_FEATURES` が `on`・`off` 以外か未指定、対象の指定が空、対象の行が 0 行、直接の dev 依存に契約テストが無い、を含む）。
+- 合格は終了コード 0。1 は、本番側と試験側の行が違う（どちらか片方にだけある版・feature を含む。止めて原因を調べる）。2 は調べられなかった（`PROD_DEFAULT_FEATURES` が `on`・`off` 以外か未指定、対象の指定が空、対象の行が 0 行、直接の dev 依存に契約テストが無い、を含む）。
 - 契約テストを本番と別の crate や別の workspace で流す構成は、この手順では比べられない（一致を確かめたと扱わない）。workspace を分けているときは、少なくとも両方の `Cargo.lock` の版と checksum を比べる（feature の一致は確かめられない）。
 - `cargo tree` の出力には手元のパスが入ることがあるので、そのまま記録や公開の場に貼らない。
 - 限界: CI に入れなければ効かない。流した実装が本番と同じであることは、型では防げない。
 
 ## 6. 記録すること
 
-版の番号・checksum・実行日・コマンド・終了コード・件数・不合格のケースの ID・流した入口と流さなかった入口。判定の欄は人が書く。
+版の番号・checksum・実行日・コマンド・終了コード・件数（「確かめられない」の件数と名前、宣言した組を含む。合格に数えない）・不合格のケースの ID・流した入口と流さなかった入口。判定の欄は人が書く。
 本体の版を上げる前に、契約テストを流し直す。
 
 ## 7. 変異（検知力の根拠）
