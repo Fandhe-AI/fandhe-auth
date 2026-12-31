@@ -3,8 +3,8 @@
 use super::public_key::*;
 use crate::signing_alg::SigningAlg;
 
-fn point(first: u8, rest: u8) -> [u8; ES256_POINT_LEN] {
-    let mut p = [rest; ES256_POINT_LEN];
+fn point(first: u8, rest: u8) -> [u8; 65] {
+    let mut p = [rest; 65];
     p[0] = first;
     p
 }

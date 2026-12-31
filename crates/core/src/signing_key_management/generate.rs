@@ -10,7 +10,7 @@ use crate::dpop::thumbprint::Sha256Port;
 use crate::signing_alg::SigningAlg;
 
 use super::kid::derive_kid;
-use super::public_key::{ES256_POINT_LEN, SigningPublicKey};
+use super::public_key::SigningPublicKey;
 
 /// 保管先が鍵を指すための不透明な参照。秘密ではないが、ログには出さない。
 pub(crate) struct SigningKeyRef(String);
@@ -35,7 +35,7 @@ impl fmt::Debug for SigningKeyRef {
 /// ES256 の鍵の生成で口が返すもの。
 pub(crate) struct GeneratedEs256Parts {
     /// 非圧縮の点 `0x04‖x‖y`。
-    pub(crate) point: [u8; ES256_POINT_LEN],
+    pub(crate) point: [u8; 65],
     pub(crate) key_ref: SigningKeyRef,
 }
 

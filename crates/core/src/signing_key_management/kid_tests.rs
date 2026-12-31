@@ -21,7 +21,7 @@ impl Sha256Port for Recording {
 }
 
 fn es_key(x: u8, y: u8) -> SigningPublicKey {
-    let mut p = [0x04; ES256_POINT_LEN];
+    let mut p = [0x04; 65];
     p[1..33].fill(x);
     p[33..].fill(y);
     SigningPublicKey::es256(p).expect("point")

@@ -2,7 +2,7 @@
 
 use super::generate::*;
 use super::kid::derive_kid;
-use super::public_key::{ES256_POINT_LEN, PublicKeyView};
+use super::public_key::PublicKeyView;
 use super::test_support::{RingSha, TestKeyVault};
 use crate::rs256_sign::Rs256SignPort;
 use crate::signing_alg::SigningAlg;
@@ -65,7 +65,7 @@ fn each_generation_gives_a_new_kid_and_reference() {
 /// 固定の出力を返す口。`None` は口の失敗。
 #[derive(Default)]
 struct Stub {
-    point: Option<[u8; ES256_POINT_LEN]>,
+    point: Option<[u8; 65]>,
     rsa: Option<(Vec<u8>, Vec<u8>)>,
 }
 
@@ -97,7 +97,7 @@ fn port_failure_or_malformed_output_gives_no_key() {
         (
             SigningAlg::Es256,
             Stub {
-                point: Some([0x02; ES256_POINT_LEN]),
+                point: Some([0x02; 65]),
                 ..Stub::default()
             },
         ),

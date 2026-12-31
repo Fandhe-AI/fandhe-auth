@@ -7,9 +7,6 @@ use core::fmt;
 use crate::rs256_sign::modulus_is_acceptable;
 use crate::signing_alg::SigningAlg;
 
-/// P-256 の非圧縮の点 `0x04‖x‖y` の長さ。
-pub(crate) const ES256_POINT_LEN: usize = 65;
-
 /// 公開鍵の形が受け入れられない。理由の細目を運ばない（`AGCR-27`）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PublicKeyRejected;
@@ -21,14 +18,14 @@ impl fmt::Debug for PublicKeyRejected {
 }
 
 enum Material {
-    Es256 { point: [u8; ES256_POINT_LEN] },
+    Es256 { point: [u8; 65] },
     Rs256 { modulus: Vec<u8>, exponent: Vec<u8> },
 }
 
 /// 公開の成分の読み取り。
 pub(crate) enum PublicKeyView<'a> {
     Es256 {
-        point: &'a [u8; ES256_POINT_LEN],
+        point: &'a [u8; 65],
     },
     /// big-endian・先頭 0 なし。
     Rs256 {
@@ -42,7 +39,7 @@ pub(crate) struct SigningPublicKey(Material);
 
 impl SigningPublicKey {
     /// 先頭が `0x04` でない点と、座標が全て 0 の点は拒否する。
-    pub(crate) fn es256(point: [u8; ES256_POINT_LEN]) -> Result<Self, PublicKeyRejected> {
+    pub(crate) fn es256(point: [u8; 65]) -> Result<Self, PublicKeyRejected> {
         if point[0] != 0x04 || point[1..].iter().all(|b| *b == 0) {
             return Err(PublicKeyRejected);
         }
