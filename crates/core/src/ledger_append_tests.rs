@@ -354,7 +354,8 @@ fn append_failures() -> Vec<StoreError> {
         | Rejection::Collision
         | Rejection::ActorNotAccepted
         | Rejection::DifferentLedger
-        | Rejection::UnregisteredLedger => StoreError::Rejected(r),
+        | Rejection::UnregisteredLedger
+        | Rejection::LedgerRecordRequired => StoreError::Rejected(r),
     };
     let rejections = [
         Rejection::AlreadyRegistered,
@@ -368,6 +369,7 @@ fn append_failures() -> Vec<StoreError> {
         Rejection::ActorNotAccepted,
         Rejection::DifferentLedger,
         Rejection::UnregisteredLedger,
+        Rejection::LedgerRecordRequired,
     ];
     let mut failures = vec![StoreError::Retryable, StoreError::Unknown];
     failures.extend(rejections.map(probe));

@@ -33,7 +33,7 @@ type Row = (
     &'static [(&'static str, &'static str)],
 );
 
-const ROWS: [Row; 70] = [
+const ROWS: [Row; 88] = [
     (
         Mode::RemovalKeepsLineages,
         "audb18-keeps-lineages",
@@ -1190,6 +1190,296 @@ const ROWS: [Row; 70] = [
             ),
         ],
     ),
+    (
+        Mode::UnrecordedPasses,
+        "audb68-unrecorded-passes",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRemovalPasses,
+        "audb68-unrecorded-removal-passes",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/removal-refused-without-record",
+            "not refused with the expected rejection",
+        )],
+    ),
+    (
+        Mode::UnrecordedRecoveryPasses,
+        "audb68-unrecorded-recovery-passes",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusalRevokes,
+        "audb68-unrecorded-refusal-revokes",
+        Shape::RecordsRefusedOperation,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "the state changed",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusalRevokesLineages,
+        "audb68-unrecorded-refusal-revokes-lineages",
+        Shape::RecordsRefusedOperation,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "lineages changed 6",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "lineages changed 6",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusalUsesRecoverySession,
+        "audb68-unrecorded-refusal-uses-recovery-session",
+        Shape::RecordsRefusedOperation,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "the state changed",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusalNotifies,
+        "audb68-unrecorded-refusal-notifies",
+        Shape::RecordsRefusedOperation,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "the state changed",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusalRecords,
+        "audb68-unrecorded-refusal-records",
+        Shape::RecordsRefusedOperation,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "the state changed",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusalMovesApplied,
+        "audb68-unrecorded-refusal-moves-applied",
+        Shape::RecordsRefusedOperation,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "a number or the registered id changed",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "a number or the registered id changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a number or the registered id changed",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusalConfirms,
+        "audb68-unrecorded-refusal-confirms",
+        Shape::ChangesUnrecordedTarget,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "a number or the registered id changed",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "a number or the registered id changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a number or the registered id changed",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedNoneAsZero,
+        "audb68-unrecorded-none-as-zero",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "the operation was refused",
+            ),
+        ],
+    ),
+    (
+        Mode::ZeroStatedRefused,
+        "audb68-unrecorded-zero-stated-refused",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/recovery-without-record-needs-zero-stated",
+            "a recovery stating zero passkeys failed",
+        )],
+    ),
+    (
+        Mode::ZeroStatedTrusted,
+        "audb68-unrecorded-zero-stated-trusted",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/recovery-stating-zero-refused-with-old-passkeys",
+            "the recovery succeeded",
+        )],
+    ),
+    (
+        Mode::UnrecordedRefusedWhileUnregistered,
+        "audb68-unrecorded-refused-while-unregistered",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "the operation was refused",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "the operation was refused",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusesAsDifferent,
+        "audb68-unrecorded-refuses-as-different",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusesAsUnregistered,
+        "audb68-unrecorded-refuses-as-unregistered",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusesAsConsumed,
+        "audb68-unrecorded-refuses-as-consumed",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedTargetCheckedFirst,
+        "audb68-unrecorded-target-checked-first",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/removal-refused-without-record",
+            "not refused with the expected rejection",
+        )],
+    ),
 ];
 
 fn lineage_table(name: &'static str, mode: Mode) -> TableRun {
@@ -1258,7 +1548,7 @@ fn every_lineage_mutant_fails_exactly_the_expected_cases() {
     let control = lineage_table("control", Mode::Correct);
     assert_eq!(
         (control.executed(), control.failed()),
-        (15, 0),
+        (21, 0),
         "{control:?}"
     );
     let mut summary = MutationSummary::default();
