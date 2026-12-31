@@ -1015,7 +1015,7 @@ const STRUCTURAL: [&str; 63] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 63] = [
+const EXTERNAL: [(&str, bool, &str); 64] = [
     (
         "IdentityLinkStore",
         false,
@@ -1065,6 +1065,11 @@ const EXTERNAL: [(&str, bool, &str); 63] = [
         "CredentialStore",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "ReinviteIssueEffect",
+        false,
+        "crate の中だけの port の trait。確認の注記は引数で受ける口で、値を欄に持たない。注記は監査の保存にだけ使う（HAPR-9）",
     ),
     (
         "InvitationIssueEffect",
