@@ -2,7 +2,7 @@
 //!
 //! 台帳を読んで作る型だけを受け渡し、番号を直接渡しては作れない。渡された台帳の実装が本物かは確かめられない。
 //! その実装が [`TombstoneLedger::read_ledger_records_after`] の契約に反する並びを返すことも、型では防げない。
-//! 読んだ台帳の ID は持つが、DB はまだ照らさないので、別の台帳の値を防ぐものは増えていない（#8234）。
+//! 読んだ台帳の ID を持ち、DB が登録した ID と照らす（[`super::LedgerApplicationStore`]）。
 
 use super::{LedgerId, LedgerPage, LedgerSeq, StoreError, TombstoneLedger};
 use std::num::NonZeroU32;
@@ -54,7 +54,7 @@ pub(super) async fn read_page(
 ///
 /// 限界:
 /// - 使われなかった番号と、記録が失われた番号は区別できない。
-/// - 読んだ台帳の ID は持つ（[`Self::ledger`]）が、DB はまだ照らさない。別の台帳から作った値を渡さないのは、
+/// - 読んだ台帳の ID（[`Self::ledger`]）を持ち、DB が登録した ID と照らす。別の台帳から作った値を渡さないのは、
 ///   引き続き呼び出し元の義務（#8234）。
 ///
 /// 呼び出し元の義務（Claude の案）: [`Self::numbers`] を運用担当の人に見せてから

@@ -22,7 +22,9 @@ const LEDGER_OPS: [&str; 3] = [
     "ledger_head",
     "read_ledger_records_after",
 ];
-const APPLICATION_OPS: [&str; 6] = [
+const APPLICATION_OPS: [&str; 8] = [
+    "register_ledger_id",
+    "registered_ledger_id",
     "applied_ledger_seq",
     "reapply_ledger_records",
     "apply_ledger_mark",

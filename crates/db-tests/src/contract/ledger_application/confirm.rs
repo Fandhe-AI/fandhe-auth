@@ -4,12 +4,12 @@
 //! - どのケースも印を 1 件足してから始めるので、空の台帳でも番号がある。
 
 use super::mark::{appended, drain, try_mark};
-use super::{RETRIES, applied, connection, expect_applied, reapply};
+use super::{RETRIES, applied, connection, expect_applied, reapply, rows};
 use crate::contract::tombstone_ledger::tag;
 use crate::runner::CaseFuture;
 use fandhe_auth_core::db_contract::{
-    CredentialId, LedgerApplicationStore, LedgerChange, LedgerSeq, LedgerSeqMatch, StoreError,
-    TombstoneLedger,
+    CredentialId, LedgerApplicationStore, LedgerChange, LedgerHead, LedgerSeq, LedgerSeqMatch,
+    StoreError, TombstoneLedger,
 };
 
 pub(crate) async fn confirmed<S: LedgerApplicationStore>(
@@ -29,15 +29,19 @@ fn unmatched(confirmed: LedgerSeq) -> LedgerSeqMatch {
 
 /// 確かめる操作を呼び、戻り値が `want` で、読み取りがそれに合うことを確かめる。`Retryable` だけやり直す。
 /// この試験では台帳が動かないので、同じ値で呼び直す。
-pub(crate) async fn expect_confirm<S: LedgerApplicationStore>(
+pub(crate) async fn expect_confirm<S: TombstoneLedger + LedgerApplicationStore>(
     store: &S,
     last: LedgerSeq,
     want: LedgerSeqMatch,
     ctx: &str,
 ) -> Result<(), String> {
+    let id = rows::prepare_ledger_id(store, store).await?;
+    let tip = LedgerHead::new(id, Some(last))
+        .tip()
+        .ok_or_else(|| format!("{ctx}: no tip"))?;
     let mut result = Err(StoreError::Retryable);
     for _ in 0..RETRIES {
-        result = store.advance_confirmed_ledger_seq(last).await;
+        result = store.advance_confirmed_ledger_seq(tip).await;
         if result != Err(StoreError::Retryable) {
             break;
         }
@@ -46,6 +50,9 @@ pub(crate) async fn expect_confirm<S: LedgerApplicationStore>(
     let stored = match want {
         LedgerSeqMatch::Matched => Some(last),
         LedgerSeqMatch::Unmatched { confirmed } => confirmed,
+        LedgerSeqMatch::DifferentLedger | LedgerSeqMatch::UnregisteredLedger => {
+            return Err(format!("{ctx}: unexpected expectation"));
+        }
     };
     if got != want || confirmed(store).await? != stored {
         return Err(format!("{ctx}: unexpected confirm result"));

@@ -5,9 +5,10 @@
 use super::{Fake, Mode, YieldOnce};
 use fandhe_auth_core::db_contract::LedgerEntryKind as Kind;
 use fandhe_auth_core::db_contract::{
-    Contact, InvitationRedemption, InvitationStore, LedgerApplicationStore, LedgerGaps, LedgerHead,
-    LedgerPage, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
-    LedgerTarget, NewLedgerEntry, PresentedInvitation, PrincipalId, Recorded, RegistrationAttempt,
+    Contact, InvitationRedemption, InvitationStore, LedgerApplicationStore, LedgerApplyError,
+    LedgerGaps, LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage, LedgerReapplyBatch,
+    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget, LedgerTip,
+    NewLedgerEntry, PresentedInvitation, PrincipalId, Recorded, RegistrationAttempt,
     RegistrationReplay, ReinvitationRedemption, Rejection, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::invitation::{InviteRecord, InviteRecordView, InviteUseState};
@@ -228,6 +229,14 @@ impl TombstoneLedger for WithInvitations {
 }
 
 impl LedgerApplicationStore for WithInvitations {
+    async fn register_ledger_id(&self, id: LedgerId) -> Result<LedgerIdRegistration, StoreError> {
+        self.ledger.register_ledger_id(id).await
+    }
+
+    async fn registered_ledger_id(&self) -> Result<Option<LedgerId>, StoreError> {
+        self.ledger.registered_ledger_id().await
+    }
+
     async fn applied_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
         self.ledger.applied_ledger_seq().await
     }
@@ -235,7 +244,7 @@ impl LedgerApplicationStore for WithInvitations {
     async fn reapply_ledger_records(
         &self,
         batch: &LedgerReapplyBatch,
-    ) -> Result<LedgerReapplyReport, StoreError> {
+    ) -> Result<LedgerReapplyReport, LedgerApplyError> {
         let report = self.ledger.reapply_ledger_records(batch).await?;
         self.revoke(batch);
         Ok(report)
@@ -245,7 +254,7 @@ impl LedgerApplicationStore for WithInvitations {
         self.ledger.apply_ledger_mark(mark).await
     }
 
-    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), StoreError> {
+    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), LedgerApplyError> {
         self.ledger.settle_ledger_gaps(gaps).await
     }
 
@@ -255,8 +264,8 @@ impl LedgerApplicationStore for WithInvitations {
 
     async fn advance_confirmed_ledger_seq(
         &self,
-        last: LedgerSeq,
+        tip: LedgerTip,
     ) -> Result<LedgerSeqMatch, StoreError> {
-        self.ledger.advance_confirmed_ledger_seq(last).await
+        self.ledger.advance_confirmed_ledger_seq(tip).await
     }
 }

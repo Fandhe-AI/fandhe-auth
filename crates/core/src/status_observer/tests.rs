@@ -164,7 +164,9 @@ fn avlb39_vocabularies_cover_the_listed_values() {
         HaltReason::GenerationUnreadable,
         HaltReason::ExternalStoreUnreachable,
         HaltReason::LedgerAhead,
+        HaltReason::LedgerIdMismatch,
+        HaltReason::LedgerIdUnregistered,
     ];
-    assert_eq!(reasons.len(), 4);
+    assert_eq!(reasons.len(), 6);
     assert_ne!(SnapshotAge::Millis(0), SnapshotAge::NoSnapshot);
 }

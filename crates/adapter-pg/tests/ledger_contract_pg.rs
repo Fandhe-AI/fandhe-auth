@@ -13,9 +13,10 @@ use fandhe_auth_adapter_pg::{
     install_revocation_schema, install_signing_key_schema, install_tombstone_ledger_schema,
 };
 use fandhe_auth_core::db_contract::{
-    CredentialId, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerGaps, LedgerHead,
-    LedgerPage, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
-    LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
+    CredentialId, LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGaps,
+    LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage, LedgerReapplyBatch,
+    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTip, LedgerWriterId,
+    NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::ledger_effects::{
     LedgerEffectReadBack, LedgerEffectSeed, LedgerPrincipalEffects, LedgerPrincipalState,
@@ -72,6 +73,14 @@ struct EffectsStore {
 }
 
 impl LedgerApplicationStore for EffectsStore {
+    async fn register_ledger_id(&self, id: LedgerId) -> Result<LedgerIdRegistration, StoreError> {
+        self.inner.register_ledger_id(id).await
+    }
+
+    async fn registered_ledger_id(&self) -> Result<Option<LedgerId>, StoreError> {
+        self.inner.registered_ledger_id().await
+    }
+
     async fn applied_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
         self.inner.applied_ledger_seq().await
     }
@@ -79,7 +88,7 @@ impl LedgerApplicationStore for EffectsStore {
     async fn reapply_ledger_records(
         &self,
         batch: &LedgerReapplyBatch,
-    ) -> Result<LedgerReapplyReport, StoreError> {
+    ) -> Result<LedgerReapplyReport, LedgerApplyError> {
         self.inner.reapply_ledger_records(batch).await
     }
 
@@ -87,7 +96,7 @@ impl LedgerApplicationStore for EffectsStore {
         self.inner.apply_ledger_mark(mark).await
     }
 
-    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), StoreError> {
+    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), LedgerApplyError> {
         self.inner.settle_ledger_gaps(gaps).await
     }
 
@@ -97,9 +106,9 @@ impl LedgerApplicationStore for EffectsStore {
 
     async fn advance_confirmed_ledger_seq(
         &self,
-        last: LedgerSeq,
+        tip: LedgerTip,
     ) -> Result<LedgerSeqMatch, StoreError> {
-        self.inner.advance_confirmed_ledger_seq(last).await
+        self.inner.advance_confirmed_ledger_seq(tip).await
     }
 }
 
@@ -317,4 +326,79 @@ async fn ledger_contract_tables_run_against_each_ledger_candidate() {
     first.close().await;
     second.close().await;
     reopened.close().await;
+}
+
+const IDENTITY_DATABASES: [(&str, &str, &str, &str); 5] = [
+    (
+        "CREATE DATABASE identity_ledger_0",
+        "identity_ledger_0",
+        "CREATE DATABASE identity_business_0",
+        "identity_business_0",
+    ),
+    (
+        "CREATE DATABASE identity_ledger_1",
+        "identity_ledger_1",
+        "CREATE DATABASE identity_business_1",
+        "identity_business_1",
+    ),
+    (
+        "CREATE DATABASE identity_ledger_2",
+        "identity_ledger_2",
+        "CREATE DATABASE identity_business_2",
+        "identity_business_2",
+    ),
+    (
+        "CREATE DATABASE identity_ledger_3",
+        "identity_ledger_3",
+        "CREATE DATABASE identity_business_3",
+        "identity_business_3",
+    ),
+    (
+        "CREATE DATABASE identity_ledger_4",
+        "identity_ledger_4",
+        "CREATE DATABASE identity_business_4",
+        "identity_business_4",
+    ),
+];
+
+/// 台帳の ID の照合の表（#8234）。ケースごとに、未登録の新しい台帳と業務の DB の組を渡す。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn ledger_identity_table_runs_on_fresh_databases() {
+    let (_running, opts) = start_instance();
+    let admin = pool(&opts, 2).await;
+    let mut pairs = Vec::new();
+    // 表の件数だけ作る。足りなければ factory が失敗する。
+    for (create_ledger, ledger_name, create_business, business_name) in IDENTITY_DATABASES {
+        exec(&admin, create_ledger).await;
+        exec(&admin, create_business).await;
+        let ledger = pool(&opts.clone().database(ledger_name), 2).await;
+        sql_ok("ledger", install_tombstone_ledger_schema(&ledger).await);
+        let business = pool(&opts.clone().database(business_name), 4).await;
+        sql_ok("revocation", install_revocation_schema(&business).await);
+        sql_ok("signing_key", install_signing_key_schema(&business).await);
+        sql_ok(
+            "ledger_application",
+            install_ledger_application_schema(&business).await,
+        );
+        pairs.push((ledger, business));
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let report = suite::ledger_identity_report("adapter-pg", || {
+        let (ledger, business) = &pairs[next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)];
+        LedgerPair::new(
+            PgTombstoneLedger::new(ledger.clone()),
+            EffectsStore {
+                inner: PgLedgerApplicationStore::new(business.clone()),
+                pool: business.clone(),
+            },
+        )
+    })
+    .await;
+    report.assert_clean();
+    assert_eq!((report.executed(), report.failed()), (5, 0));
+    for (ledger, business) in pairs {
+        ledger.close().await;
+        business.close().await;
+    }
 }

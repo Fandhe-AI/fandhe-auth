@@ -607,11 +607,22 @@ impl TombstoneLedger for Unit {
 }
 
 impl LedgerApplicationStore for Unit {
+    fn register_ledger_id(
+        &self,
+        _: LedgerId,
+    ) -> impl std::future::Future<Output = Result<LedgerIdRegistration, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn registered_ledger_id(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Option<LedgerId>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn settle_ledger_gaps(
         &self,
         _: &LedgerGaps,
-    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        std::future::ready(Err(StoreError::Unknown))
+    ) -> impl std::future::Future<Output = Result<(), LedgerApplyError>> + Send {
+        std::future::ready(Err(LedgerApplyError::Store(StoreError::Unknown)))
     }
     fn confirmed_ledger_seq(
         &self,
@@ -620,7 +631,7 @@ impl LedgerApplicationStore for Unit {
     }
     fn advance_confirmed_ledger_seq(
         &self,
-        _: LedgerSeq,
+        _: LedgerTip,
     ) -> impl std::future::Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
@@ -638,8 +649,9 @@ impl LedgerApplicationStore for Unit {
     fn reapply_ledger_records(
         &self,
         _: &LedgerReapplyBatch,
-    ) -> impl std::future::Future<Output = Result<LedgerReapplyReport, StoreError>> + Send {
-        std::future::ready(Err(StoreError::Unknown))
+    ) -> impl std::future::Future<Output = Result<LedgerReapplyReport, LedgerApplyError>> + Send
+    {
+        std::future::ready(Err(LedgerApplyError::Store(StoreError::Unknown)))
     }
 }
 

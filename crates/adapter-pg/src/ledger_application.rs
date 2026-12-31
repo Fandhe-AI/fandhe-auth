@@ -13,6 +13,8 @@
 //!   ID の SHA-256 の一意索引で持つ（失効した credential の表は hash の排他制約）。生成列は値がダンプに出ないので使わない。
 //!   `text` の `signing_keys.kid` に入らない `kid` の退役は、退役の表にだけ残す。
 //! - 行のロックは「適用した番号の行 → 対象の状態 → 番号の行」の順。番号を進める通常の操作も同じ順にする。
+//! - `ledger_id` の列は、アプリの役割に更新の権限を与えない（列ごとの権限で絞る）。登録は運用担当の役割で行う。
+//!   この参照実装は権限を分けていない。組込み先の義務。
 //!
 //! 合格は組込み先の合格に数えず、AUDB-68・ORST-5 の確定にならない（ACPT-7）。名前は仮称で人の確認待ち。
 
@@ -20,18 +22,21 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    LedgerApplicationStore, LedgerEntryKind, LedgerGaps, LedgerReapplyBatch, LedgerReapplyReport,
-    LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget, StoreError,
+    LedgerApplicationStore, LedgerApplyError, LedgerEntryKind, LedgerGaps, LedgerId,
+    LedgerIdRegistration, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq,
+    LedgerSeqMatch, LedgerTarget, LedgerTip, StoreError,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use sqlx::{PgConnection, PgPool};
 
-/// 適用済みの番号と確かめた番号（1 行だけ。確かめた番号の 0 は未確認）。初期値の投入は適用し直しても番号を戻さない。
+/// 適用済みの番号と確かめた番号（1 行だけ。確かめた番号の 0 は未確認）と、登録した台帳の ID（未登録は NULL）。初期値の投入は適用し直しても番号を戻さない。
 pub(crate) const STATE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.ledger_application_state (\
     state_id smallint PRIMARY KEY CHECK (state_id = 1), \
     applied_seq bigint NOT NULL CHECK (applied_seq >= 0), \
     confirmed_seq bigint NOT NULL DEFAULT 0, \
     CHECK (confirmed_seq >= 0 AND confirmed_seq <= applied_seq)); \
+    ALTER TABLE public.ledger_application_state \
+    ADD COLUMN IF NOT EXISTS ledger_id bytea CHECK (octet_length(ledger_id) = 16); \
     INSERT INTO public.ledger_application_state (state_id, applied_seq) VALUES (1, 0) \
     ON CONFLICT (state_id) DO NOTHING";
 
@@ -74,6 +79,10 @@ const APPLIED_SEQ: &str =
     "SELECT applied_seq FROM public.ledger_application_state WHERE state_id = 1";
 const LOCK_APPLIED_SEQ: &str =
     "SELECT applied_seq FROM public.ledger_application_state WHERE state_id = 1 FOR UPDATE";
+const LEDGER_ID: &str = "SELECT ledger_id FROM public.ledger_application_state WHERE state_id = 1";
+/// 未登録のときだけ書く。書き換える文は置かないので、登録した値は変わらない。
+const REGISTER_LEDGER_ID: &str = "UPDATE public.ledger_application_state SET ledger_id = $1 \
+    WHERE state_id = 1 AND ledger_id IS NULL";
 const CONFIRMED_SEQ: &str =
     "SELECT confirmed_seq FROM public.ledger_application_state WHERE state_id = 1";
 /// 適用済みの番号が渡された番号と等しいときだけ進め、戻さない（AUDB-70）。
@@ -406,6 +415,37 @@ async fn store_applied_seq(conn: &mut PgConnection, next: i64) -> Result<(), Sto
         .map_err(|e| classify_sqlx(&e))
 }
 
+/// 登録した台帳の ID。行が無い・長さが違う値は失敗で、未登録に倒さない。
+async fn read_ledger_id<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+) -> Result<Option<LedgerId>, StoreError> {
+    let stored: Option<Vec<u8>> = sqlx::query_scalar(LEDGER_ID)
+        .fetch_one(executor)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    stored
+        .map(|bytes| {
+            <[u8; 16]>::try_from(bytes)
+                .map(LedgerId::new)
+                .map_err(|_| StoreError::Unknown)
+        })
+        .transpose()
+}
+
+/// 並び・欠番の台帳の ID を、登録した ID と照らす。呼び出し元は、何も書く前に同じトランザクションで呼ぶ。
+/// 登録した値は書き換えないので、番号の行のロックを待たずに読んでよい。番号の行を先にロックすると
+/// 「適用した番号の行 → 対象の状態 → 番号の行」の順が崩れる。
+async fn check_ledger(conn: &mut PgConnection, ledger: LedgerId) -> Result<(), LedgerApplyError> {
+    match read_ledger_id(conn)
+        .await
+        .map_err(LedgerApplyError::Store)?
+    {
+        None => Err(LedgerApplyError::UnregisteredLedger),
+        Some(registered) if registered != ledger => Err(LedgerApplyError::DifferentLedger),
+        Some(_) => Ok(()),
+    }
+}
+
 /// `LedgerApplicationStore` の参照実装。DB の誤りコード・文・ID は外へ出さない（AUDB-5・SECR-23）。
 pub struct PgLedgerApplicationStore {
     pool: PgPool,
@@ -425,6 +465,24 @@ impl fmt::Debug for PgLedgerApplicationStore {
 }
 
 impl LedgerApplicationStore for PgLedgerApplicationStore {
+    async fn register_ledger_id(&self, id: LedgerId) -> Result<LedgerIdRegistration, StoreError> {
+        sqlx::query(REGISTER_LEDGER_ID)
+            .bind(id.to_bytes().to_vec())
+            .execute(&self.pool)
+            .await
+            .map_err(|e| classify_sqlx(&e))?;
+        // 値は書き換わらないので、書いた後の別の文の読みで結果が決まる。
+        match read_ledger_id(&self.pool).await? {
+            Some(registered) if registered == id => Ok(LedgerIdRegistration::Registered),
+            Some(_) => Ok(LedgerIdRegistration::DifferentLedger),
+            None => Err(StoreError::Unknown),
+        }
+    }
+
+    async fn registered_ledger_id(&self) -> Result<Option<LedgerId>, StoreError> {
+        read_ledger_id(&self.pool).await
+    }
+
     async fn applied_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
         // 行が無いのは失敗で、`None` に倒さない。
         let seq: i64 = sqlx::query_scalar(APPLIED_SEQ)
@@ -447,25 +505,23 @@ impl LedgerApplicationStore for PgLedgerApplicationStore {
     }
 
     /// 欠番は区分の行だけを書く。1 つでも別の区分なら全体を巻き戻す。
-    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), StoreError> {
+    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), LedgerApplyError> {
         let seqs: Vec<i64> = gaps.numbers().iter().map(|s| s.get()).collect();
-        let mut tx = self.pool.begin().await.map_err(|e| classify_sqlx(&e))?;
-        begin_ledger_backed(&mut tx).await?;
-        sqlx::query(INSERT_GAPS)
-            .bind(&seqs)
-            .execute(&mut *tx)
+        let mut tx = self
+            .pool
+            .begin()
             .await
-            .map_err(|e| classify_sqlx(&e))?;
-        let settled: i64 = sqlx::query_scalar(COUNT_GAPS)
-            .bind(&seqs)
-            .fetch_one(&mut *tx)
+            .map_err(|e| LedgerApplyError::Store(classify_sqlx(&e)))?;
+        begin_ledger_backed(&mut tx)
             .await
-            .map_err(|e| classify_sqlx(&e))?;
-        if usize::try_from(settled).ok() != Some(seqs.len()) {
-            return Err(StoreError::Unknown);
-        }
-        advance_applied(&mut tx).await?;
-        tx.commit().await.map_err(|e| classify_sqlx(&e))
+            .map_err(LedgerApplyError::Store)?;
+        check_ledger(&mut tx, gaps.ledger()).await?;
+        settle_numbers(&mut tx, &seqs)
+            .await
+            .map_err(LedgerApplyError::Store)?;
+        tx.commit()
+            .await
+            .map_err(|e| LedgerApplyError::Store(classify_sqlx(&e)))
     }
 
     async fn confirmed_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
@@ -477,13 +533,23 @@ impl LedgerApplicationStore for PgLedgerApplicationStore {
         seq_from(seq)
     }
 
-    /// 番号の行だけをロックする。誤りは全体を巻き戻し、中で再試行しない。
+    /// ロックは番号の行だけ。誤りは全体を巻き戻し、中で再試行しない。
     async fn advance_confirmed_ledger_seq(
         &self,
-        last: LedgerSeq,
+        tip: LedgerTip,
     ) -> Result<LedgerSeqMatch, StoreError> {
+        let last = tip.last();
         let mut tx = self.pool.begin().await.map_err(|e| classify_sqlx(&e))?;
         begin_ledger_backed(&mut tx).await?;
+        // 番号の行をロックしてから照らし、違う・未登録なら番号を追い付かせもしない。
+        lock_applied_seq(&mut tx).await?;
+        match read_ledger_id(&mut *tx).await? {
+            None => return Ok(LedgerSeqMatch::UnregisteredLedger),
+            Some(registered) if registered != tip.ledger() => {
+                return Ok(LedgerSeqMatch::DifferentLedger);
+            }
+            Some(_) => {}
+        }
         advance_applied(&mut tx).await?;
         // 行はロック済み。更新の件数は 2 回目の一致で 0 になるので、一致の判定に使わない。
         let applied: i64 = sqlx::query_scalar(APPLIED_SEQ)
@@ -513,65 +579,101 @@ impl LedgerApplicationStore for PgLedgerApplicationStore {
     async fn reapply_ledger_records(
         &self,
         batch: &LedgerReapplyBatch,
-    ) -> Result<LedgerReapplyReport, StoreError> {
-        let mut tx = self.pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+    ) -> Result<LedgerReapplyReport, LedgerApplyError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| LedgerApplyError::Store(classify_sqlx(&e)))?;
         sqlx::query(READ_COMMITTED)
             .execute(&mut *tx)
             .await
-            .map_err(|e| classify_sqlx(&e))?;
+            .map_err(|e| LedgerApplyError::Store(classify_sqlx(&e)))?;
+        check_ledger(&mut tx, batch.ledger()).await?;
 
-        let mut walked = Vec::new();
-        let mut skipped = Vec::new();
-        let mut connections = BTreeSet::new();
-        for record in batch.records() {
-            let seq = record.seq();
-            // 人の actor の判定は core の 1 か所だけを使う（ORST-13）。
-            let accepted = record.kind().accepts_actor(record.actor());
-            walked.push((seq.get(), !accepted));
-            if !accepted {
-                skipped.push(seq);
-                continue;
-            }
-            let effect = effect(record.kind(), record.target())?;
-            if let Effect::Connection(id, _) = effect {
-                connections.insert(id.as_str());
-            }
-            if mark_applied(&mut tx, record).await? {
-                apply(&mut tx, record, effect).await?;
-            }
-        }
-
-        let current = lock_applied_seq(&mut tx).await?;
-        // DB が `after` より前に戻っていれば、間の記録が抜けるので適用しない。
-        if batch.after().map_or(0, LedgerSeq::get) > current {
-            return Err(StoreError::Unknown);
-        }
-        let (mut next, has_skip) = advance_over_batch(current, &walked);
-        if !has_skip {
-            next = reach_applied(&mut tx, next).await?;
-        }
-        store_applied_seq(&mut tx, next).await?;
-
-        // 適用後の状態から作るので、同じ並びを渡し直しても同じ一覧になる。
-        let mut to_disable = Vec::new();
-        let mut to_reenable = Vec::new();
-        for id in connections {
-            let disabled: bool = sqlx::query_scalar(CONNECTION_STATE)
-                .bind(id.as_bytes())
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(|e| classify_sqlx(&e))?;
-            let id = ConnectionId::new(id).map_err(|_| StoreError::Unknown)?;
-            if disabled {
-                to_disable.push(id);
-            } else {
-                to_reenable.push(id);
-            }
-        }
-        tx.commit().await.map_err(|e| classify_sqlx(&e))?;
-        Ok(LedgerReapplyReport::new(seq_from(next)?, skipped)
-            .with_connection_changes(to_disable, to_reenable))
+        let report = reapply_records(&mut tx, batch)
+            .await
+            .map_err(LedgerApplyError::Store)?;
+        tx.commit()
+            .await
+            .map_err(|e| LedgerApplyError::Store(classify_sqlx(&e)))?;
+        Ok(report)
     }
+}
+
+/// 欠番の区分の書き込み。呼び出し元が台帳の ID を照らした後の同じトランザクションで呼ぶ。
+async fn settle_numbers(conn: &mut PgConnection, seqs: &[i64]) -> Result<(), StoreError> {
+    sqlx::query(INSERT_GAPS)
+        .bind(seqs)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    let settled: i64 = sqlx::query_scalar(COUNT_GAPS)
+        .bind(seqs)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    if usize::try_from(settled).ok() != Some(seqs.len()) {
+        return Err(StoreError::Unknown);
+    }
+    advance_applied(conn).await
+}
+
+/// 再適用の書き込み。呼び出し元が台帳の ID を照らした後の同じトランザクションで呼ぶ。
+async fn reapply_records(
+    conn: &mut PgConnection,
+    batch: &LedgerReapplyBatch,
+) -> Result<LedgerReapplyReport, StoreError> {
+    let mut walked = Vec::new();
+    let mut skipped = Vec::new();
+    let mut connections = BTreeSet::new();
+    for record in batch.records() {
+        let seq = record.seq();
+        // 人の actor の判定は core の 1 か所だけを使う（ORST-13）。
+        let accepted = record.kind().accepts_actor(record.actor());
+        walked.push((seq.get(), !accepted));
+        if !accepted {
+            skipped.push(seq);
+            continue;
+        }
+        let effect = effect(record.kind(), record.target())?;
+        if let Effect::Connection(id, _) = effect {
+            connections.insert(id.as_str());
+        }
+        if mark_applied(&mut *conn, record).await? {
+            apply(&mut *conn, record, effect).await?;
+        }
+    }
+
+    let current = lock_applied_seq(&mut *conn).await?;
+    // DB が `after` より前に戻っていれば、間の記録が抜けるので適用しない。
+    if batch.after().map_or(0, LedgerSeq::get) > current {
+        return Err(StoreError::Unknown);
+    }
+    let (mut next, has_skip) = advance_over_batch(current, &walked);
+    if !has_skip {
+        next = reach_applied(&mut *conn, next).await?;
+    }
+    store_applied_seq(&mut *conn, next).await?;
+
+    // 適用後の状態から作るので、同じ並びを渡し直しても同じ一覧になる。
+    let mut to_disable = Vec::new();
+    let mut to_reenable = Vec::new();
+    for id in connections {
+        let disabled: bool = sqlx::query_scalar(CONNECTION_STATE)
+            .bind(id.as_bytes())
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(|e| classify_sqlx(&e))?;
+        let id = ConnectionId::new(id).map_err(|_| StoreError::Unknown)?;
+        if disabled {
+            to_disable.push(id);
+        } else {
+            to_reenable.push(id);
+        }
+    }
+    Ok(LedgerReapplyReport::new(seq_from(next)?, skipped)
+        .with_connection_changes(to_disable, to_reenable))
 }
 
 /// 保存した番号。0 は未適用、負は壊れた値。
