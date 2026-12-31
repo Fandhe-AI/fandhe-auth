@@ -72,7 +72,10 @@ fn start_and_return(env: &SameSiteHost, config: Config) -> (String, String) {
     let started = req(env, Role::Rp, "GET", "/start", &[]);
     assert!(status(&started).contains("303"));
     let op = format!("{}/authorize", env.origin(Role::Op));
-    assert_eq!(headers(&started, "Location"), [op.as_str()]);
+    assert!(
+        headers(&started, "Location") == [op.as_str()],
+        "start did not redirect to the authorization page"
+    );
     let pair = issued(&started, config);
     let back = req(env, Role::Op, "GET", "/continue", &[]);
     let [location] = headers(&back, "Location")[..] else {

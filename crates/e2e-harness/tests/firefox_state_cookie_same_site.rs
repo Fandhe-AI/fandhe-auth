@@ -31,7 +31,7 @@ fn start() -> (
     fandhe_auth_e2e_harness::FirefoxHandle,
     fandhe_auth_e2e_harness::RunningE2e,
 ) {
-    // ドライバは空きポートの取り合いで起動直後に終了することがある。計測の前の起動だけを、合わせて 3 回まで試す。
+    // ドライバが起動直後に終了して起動に失敗することがある（原因は未確認）。計測の前の起動だけを、合わせて 3 回まで試す。
     for _ in 0..2 {
         if let Ok(started) = try_start() {
             return started;
