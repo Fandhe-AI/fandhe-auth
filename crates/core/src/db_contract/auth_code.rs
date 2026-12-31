@@ -462,6 +462,14 @@ pub trait AuthCodeStore: Send + Sync {
     ///
     /// **破壊的変更**: [`IssuedTokenSet`] は refresh を [`NewRefresh`](super::NewRefresh) で受け、交換は系列の開始と再提示での系列の失効を義務にする。
     ///
+    /// 失効の通知の宛先（SESS-31・RVPG-1）:
+    /// - 交換が成立するときは、同じ 1 つの原子的な操作で、保存済みのコードのクライアント（提示の値ではない）をそのセッションの失効の
+    ///   通知の宛先に残す（[`RevocationStore::revoke_session_with_notice`](super::RevocationStore::revoke_session_with_notice)）。
+    /// - 同じセッションで同じクライアントが何度交換しても、宛先は 1 つ。
+    /// - 拒否・失敗・成否不明では宛先を残さない。
+    ///
+    /// **破壊的変更**: 署名は同じだが、実装は交換で宛先を残す義務を負う（`LIB-12`）。
+    ///
     /// 型は原子性を縛れない。実装（組込み先）の義務で、契約テストと変異で確かめる。
     ///
     /// 未決（決める人は利用者）:

@@ -9,13 +9,17 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use fandhe_auth_core::db_contract::{
-    AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind, IssuedTokenSet,
-    NewAuthCode, NewRefresh, PresentedSession, PrincipalId, Recorded, RefreshJti, Rejection,
-    RevocationStore, SessionId, SessionLineageId, SessionReauthentication, SessionRecord,
-    SessionRenewal, SessionRevocation, SessionScopeAssignment, SessionStore, StoreError,
+    AccessTokenJti, AuthCodeClientId, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind,
+    IssuedTokenSet, NewAuthCode, NewRefresh, PresentedSession, PrincipalId, Recorded, RefreshJti,
+    Rejection, RevocationStore, SessionId, SessionLineageId, SessionReauthentication,
+    SessionRecord, SessionRenewal, SessionRevocation, SessionScopeAssignment, SessionStore,
+    StoreError,
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_db_tests::contract::session::{self, SessionStateSnapshot};
+use fandhe_auth_db_tests::contract::token::exchange_lineage::notice::{
+    ExchangeNoticeReadBack, exchange_notice_cases,
+};
 use fandhe_auth_db_tests::contract::token::exchange_lineage::{
     client_binding_exchange_cases, code_lineage_cases,
 };
@@ -29,6 +33,7 @@ use super::MemoryStore;
 use super::contract_session_tests::is_operation;
 use super::contract_tests::{block_on, run_table};
 use super::digest::{session_id_of, sha256, sha256_session, value_hash_of};
+use super::outbox::NoticeTarget;
 use super::records::Target;
 use super::refresh::LineageOwner;
 use super::session_value::{SessionRotateInjection, SessionWriteInjection};
@@ -53,6 +58,24 @@ impl MemoryStore {
             .iter()
             .filter(|c| c.kind == kind && c.at_ms == at_ms && is_operation(&c.target))
             .count())
+    }
+}
+
+impl ExchangeNoticeReadBack for MemoryStore {
+    async fn session_notice_clients(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<AuthCodeClientId>, StoreError> {
+        let key = sha256_session(session);
+        self.lock()?
+            .notices
+            .iter()
+            .filter_map(|n| match &n.target {
+                Some(NoticeTarget::SessionClient(k, client)) if *k == key => Some(client.clone()),
+                _ => None,
+            })
+            .map(|client| AuthCodeClientId::new(client).ok_or(StoreError::Unknown))
+            .collect()
     }
 }
 
@@ -170,6 +193,12 @@ fn sess_30_revoked_session_tokens() {
 #[test]
 fn audb_18_lineage_started_by_the_exchange() {
     run_table(code_lineage_cases());
+}
+
+// TASK-389: 交換したクライアントがセッションの失効の通知の宛先に残る（SESS-31・RVPG-1）。
+#[test]
+fn sess_31_exchange_notice_recipients() {
+    run_table(exchange_notice_cases());
 }
 
 #[test]
