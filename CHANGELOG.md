@@ -33,6 +33,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に、依存ポートの契約テストの報告を束ねる `suite::HostPortReports` と、定数 `suite::HOST_PORTS`・`HOST_PORTS_WITHOUT_ENTRY` を足した（`HOST-24`・`LIB-12`・`TASK-727`・#5303。名前は仮称）。`assert_clean` は、`HOST_PORTS` の報告の欠け・ポートでない契約の報告の混入・不合格か 0 件の報告があると失敗する。
+  移行: 不要。既存の入口と合否は変わらない。使う場合は、各ポートの `_report` の結果を `with` で足して `assert_clean` を呼ぶ。本体の版を上げて `HOST_PORTS` にポートが増えると、この枠を使う組込み先の合否は厳しくなる。
 - `fandhe-auth-core` の `AdminActionEventDetail::reason_code` の語に `self_target` を足した（操作者自身を対象にした再招待の拒否。`LIFE-40`・`TASK-263`・#1862。仮称。互換を保つ追加）。
 - **破壊的変更**: `fandhe-auth-core` の `client_registry::load_registrations` が受ける登録の項目に、任意の `allow_post`（`Flag`。`client_secret_post` の許可。`OCL-19`）を足した（`TASK-305`・#3563。名前は仮称）。省略は偽で、真はプロファイルによらず拒否する。
   移行: 不要。省略した登録の結果は変わらない。`allow_post` を書いた登録は、これまで値によらず `UnknownItem`（`item()` は `None`）で拒否していたが、偽は受理し、真は `RejectedValue`（`item()` は `allow_post`）で拒否する。
