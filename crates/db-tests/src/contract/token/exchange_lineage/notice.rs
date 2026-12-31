@@ -6,17 +6,19 @@
 //! 表と口の名前は仮称で人の確認待ち。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use super::{
-    BEFORE_COMMIT, CODE_EXP, Code, LETTER_CLIENT, NOW, TAG, exchange, exchanged, grant, issue_to,
-    open, set,
+    BEFORE_COMMIT, CODE_EXP, CREATED, Code, LETTER_CLIENT, NOW, SESSION_EXP, TAG, exchange,
+    exchanged, grant, issue_to, open, replayed, set,
 };
 use crate::contract::auth_code::injection::AuthCodeInterruptedExchange;
 use crate::contract::auth_code::{binding_for, recorded_issued};
-use crate::contract::session::SessionValueHashSource;
-use crate::contract::token::Refresh;
+use crate::contract::session::{SessionValueHashSource, assign_standard_scope};
+use crate::contract::token::session_renewal::{insert_record, login_record};
+use crate::contract::token::{Refresh, runtime_secret};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AuthCodeClientId, AuthCodeStore, ChangeKind, Recorded, Rejection, RevocationStore, SessionId,
-    SessionRevocation, SessionStore, StoreError,
+    AuthCodeClientId, AuthCodeStore, ChangeKind, PresentedSession, PrincipalId, Recorded,
+    Rejection, RevocationStore, SessionId, SessionLineageId, SessionRevocation, SessionStore,
+    StoreError,
 };
 use std::future::Future;
 
@@ -32,6 +34,8 @@ const EXPIRED_CLIENT: u8 = 6;
 const MISSING_KIND_CLIENT: u8 = 7;
 const DUPLICATE_CLIENT: u8 = 8;
 const INTERRUPTED_CLIENT: u8 = 9;
+/// 失効させないセッションだけが使うクライアントの種。宛先が別のセッションから混ざれば件数が合わない。
+const CONTROL_CLIENT: u8 = 10;
 
 /// 試験専用の読み出し（仮称・人の確認待ち）。観測専用で、契約の操作ではない。既定の実装は置かない（HOST-23）。
 ///
@@ -121,6 +125,26 @@ async fn expect_recipients<S: ExchangeNoticeReadBack>(
     }
 }
 
+/// `role` のセッションと同じ本人の、別のセッションを `sibling` で置く。
+async fn open_sibling<S>(store: &S, role: u8, sibling: u8, n: u32) -> Result<SessionId, String>
+where
+    S: SessionStore + SessionValueHashSource,
+{
+    let presented = PresentedSession::new(runtime_secret(TAG, sibling, n)).ok_or("presented")?;
+    let id = |role: u8| {
+        let mut id = vec![TAG, role];
+        id.extend_from_slice(&n.to_be_bytes());
+        id
+    };
+    let who = PrincipalId::new(id(role)).ok_or("principal")?;
+    let lineage = SessionLineageId::new(id(sibling)).ok_or("lineage")?;
+    let hash = store.session_value_hash(&presented);
+    let record = login_record(lineage, &who, hash, CREATED, SESSION_EXP)?;
+    let session = insert_record(store, &presented, record, n, CREATED + 1).await?;
+    assign_standard_scope(store, &presented, CREATED + 1).await?;
+    Ok(session)
+}
+
 /// 交換したクライアントに 1 件ずつ。発行だけのクライアントと、失効させないセッションには 0 件。
 fn established<S>(store: &S) -> CaseFuture<'_>
 where
@@ -134,7 +158,7 @@ where
         for n in 0..ATTEMPTS {
             let stage = format!("established attempt {n}");
             let session = open(store, 0xD0, n).await?;
-            let control = open(store, 0xD1, n).await?;
+            let control = open_sibling(store, 0xD0, 0xD1, n).await?;
             for (role, client) in [
                 (0xD0, LETTER_CLIENT),
                 (0xD2, LETTER_CLIENT),
@@ -144,7 +168,7 @@ where
                 issue_and_exchange(store, &session, (role, client, n), &stage).await?;
             }
             issue_to(store, &session, 0xD4, UNEXCHANGED_CLIENT, n).await?;
-            issue_and_exchange(store, &control, (0xD1, LETTER_CLIENT, n), &stage).await?;
+            issue_and_exchange(store, &control, (0xD1, CONTROL_CLIENT, n), &stage).await?;
             revoke(store, &session, &stage).await?;
             let want = [LETTER_CLIENT, SECOND_CLIENT, UPPER_CLIENT];
             expect_recipients(store, &session, &want, &stage).await?;
@@ -155,6 +179,7 @@ where
 }
 
 /// 不一致・期限切れ・記録の種別の欠け・refresh の重複の交換は、提示の側も保存の側も宛先にしない。
+/// 消費済みのコードの再提示は、提示の側を宛先にしない。
 fn not_established<S>(store: &S) -> CaseFuture<'_>
 where
     S: SessionStore
@@ -215,6 +240,19 @@ where
             if exchange(store, &duplicate, &taken).await? != Err(StoreError::Unknown) {
                 return Err(format!("duplicate {stage}: unexpected outcome"));
             }
+            let replay = Refresh::numbered(TAG, 0xDD, n);
+            let got = store
+                .exchange_auth_code(
+                    done.new.value(),
+                    &wrong,
+                    NOW,
+                    recorded_issued(&set(&replay)?),
+                )
+                .await;
+            if got != Err(StoreError::Rejected(Rejection::AlreadyConsumed)) {
+                return Err(format!("replay mismatch {stage}: unexpected outcome"));
+            }
+            replayed(store, &done, &replay, &stage).await?;
             revoke(store, &session, &stage).await?;
             expect_recipients(store, &session, &[LETTER_CLIENT], &stage).await?;
         }

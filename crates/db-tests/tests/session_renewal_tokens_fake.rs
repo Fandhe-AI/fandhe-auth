@@ -154,6 +154,12 @@ enum Mode {
     DuplicatesRecipient,
     /// 保存の値と別のクライアントを宛先に残す。
     RemembersOtherRecipient,
+    /// 交換の宛先を全セッションに書く。
+    RecipientOnEverySession,
+    /// 交換の宛先を同じ本人の全セッションに書く。
+    RecipientOnPrincipalSessions,
+    /// 消費済みのコードの再提示が、提示の側のクライアントを宛先に残す。
+    RecipientOnReplayPresented,
 }
 
 struct Session {
@@ -521,12 +527,30 @@ impl Fake {
 
     /// 通知の宛先を残す。正しい実装は同じ組を 1 つにする。
     fn remember(&self, st: &mut State, session: &SessionId, client: &AuthCodeClientId) {
-        let mut row = (session.expose().to_owned(), client.as_bytes().to_vec());
+        let mut client = client.as_bytes().to_vec();
         if self.mode == Mode::RemembersOtherRecipient {
-            row.1.push(0);
+            client.push(0);
         }
-        if self.mode == Mode::DuplicatesRecipient || !st.recipients.contains(&row) {
-            st.recipients.push(row);
+        let owner = st
+            .sessions
+            .iter()
+            .find(|s| id_of(s.hash) == session.expose())
+            .map(|s| s.principal.clone());
+        let others: Vec<_> = st
+            .sessions
+            .iter()
+            .filter(|s| match self.mode {
+                Mode::RecipientOnEverySession => true,
+                Mode::RecipientOnPrincipalSessions => Some(&s.principal) == owner.as_ref(),
+                _ => false,
+            })
+            .map(|s| id_of(s.hash))
+            .collect();
+        for id in others.into_iter().chain([session.expose().to_owned()]) {
+            let row = (id, client.clone());
+            if self.mode == Mode::DuplicatesRecipient || !st.recipients.contains(&row) {
+                st.recipients.push(row);
+            }
         }
     }
 
@@ -602,6 +626,10 @@ impl Fake {
             if self.mode == Mode::SecondReplayFails && ended.is_some_and(|n| st.lineages[n].revoked)
             {
                 return Err(StoreError::Unknown);
+            }
+            if self.mode == Mode::RecipientOnReplayPresented {
+                let session = stored.session.clone();
+                self.remember(st, &session, presented.client());
             }
             self.replay(st, &key);
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
@@ -1142,6 +1170,9 @@ const NOTICE_EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::RecipientLeftOnFailure, &[2]),
     (Mode::DuplicatesRecipient, &[0]),
     (Mode::RemembersOtherRecipient, &[0, 1, 2]),
+    (Mode::RecipientOnEverySession, &[0]),
+    (Mode::RecipientOnPrincipalSessions, &[0]),
+    (Mode::RecipientOnReplayPresented, &[1]),
 ];
 
 #[test]
