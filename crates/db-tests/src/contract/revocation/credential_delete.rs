@@ -267,10 +267,13 @@ enum Second {
     Absent,
     Session,
     Unstored,
+    /// 別の本人の有効なセッション。
+    Foreign,
 }
 
 /// 失効済みの認証手段への 2 回目は拒否され、印も通知も増えず、2 回目の時刻の記録は 0 件。
-/// 1 回目の `keep_session`（なし・本人 A のセッション 0）と、2 回目の `keep_session`（なし・セッション 0・保存先に無い値）の組で流す。
+/// 1 回目の `keep_session`（なし・本人 A のセッション 0）と、2 回目の `keep_session`（なし・セッション 0・保存先に無い値・
+/// 別の本人の有効なセッション）の組で流す。
 /// 2 回目の拒否は、残したセッションを失効させない。
 fn twice<S: Stores>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
@@ -282,6 +285,8 @@ fn twice<S: Stores>(store: &S) -> CaseFuture<'_> {
             ("kept then none", true, Second::Absent),
             ("none then unstored", false, Second::Unstored),
             ("kept then unstored", true, Second::Unstored),
+            ("none then foreign", false, Second::Foreign),
+            ("kept then foreign", true, Second::Foreign),
         ];
         for (i, (shape, first, second)) in pairs.into_iter().enumerate() {
             for n in 0..ATTEMPTS {
@@ -293,6 +298,7 @@ fn twice<S: Stores>(store: &S) -> CaseFuture<'_> {
                     Second::Absent => None,
                     Second::Session => Some(session),
                     Second::Unstored => Some(&unstored),
+                    Second::Foreign => Some(&fx.sessions(1)[0]),
                 };
                 let want = if first { want_kept() } else { want_deleted() };
                 delete(store, fx.principal(0), fx.credential(0), first_keep, op_at)
@@ -325,8 +331,8 @@ fn twice<S: Stores>(store: &S) -> CaseFuture<'_> {
 }
 
 /// 本人に属さない・未知の認証手段の指定は拒否され、認証手段もセッションも系列も通知も記録も変わらない。
-/// `keep_session` が無い・本人の有効なセッション・保存先に無い値の 3 通りで流す。
-/// 他人の認証手段は、その持ち主の有効なセッションを `keep_session` にした形でも流す。
+/// `keep_session` が無い・本人の有効なセッション・保存先に無い値・別の本人（他人の認証手段の持ち主）の
+/// 有効なセッションの 4 通りで流す。
 fn rejected<S: Stores>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let unstored = SessionId::new(random_hex()).ok_or("unstored session")?;
@@ -339,6 +345,8 @@ fn rejected<S: Stores>(store: &S) -> CaseFuture<'_> {
                 ("without keep", None),
                 ("live keep", Some(&fx.sessions(0)[0])),
                 ("unstored keep", Some(&unstored)),
+                // 認可の主語を `keep_session` の持ち主から取る保存先を通さない。
+                ("other owner keep", Some(&fx.sessions(1)[0])),
             ] {
                 for (target, credential) in [("other", fx.credential(1)), ("unknown", &unknown_id)]
                 {
@@ -350,14 +358,6 @@ fn rejected<S: Stores>(store: &S) -> CaseFuture<'_> {
                     check(store, &fx, op_at, &want_clean(), &label).await?;
                 }
             }
-            // 認可の主語を `keep_session` の持ち主から取る保存先を通さない。
-            let label = format!("{label} other owner keep");
-            let owner_keep = Some(&fx.sessions(1)[0]);
-            let r = delete(store, fx.principal(0), fx.credential(1), owner_keep, op_at).await;
-            if !is_rejected(&r) {
-                return Err(format!("{label}: not rejected"));
-            }
-            check(store, &fx, op_at, &want_clean(), &label).await?;
         }
         Ok(())
     })

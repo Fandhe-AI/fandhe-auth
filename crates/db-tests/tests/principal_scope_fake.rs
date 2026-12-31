@@ -131,6 +131,10 @@ enum Mode {
     UnstoredKeepAcceptsRevoked,
     /// (n40) 残す行が認証手段の持ち主の未失効のセッションのとき、他人の認証手段の削除を受け付ける。
     OwnerKeepAcceptsOtherCredential,
+    /// (n41) 残す行が別の本人の未失効のセッションのとき、失効済みの認証手段への 2 回目を受け付ける。
+    ForeignKeepAcceptsRevoked,
+    /// (n42) 同じ条件で、未知の認証手段の削除を受け付ける。
+    ForeignKeepAcceptsUnknown,
 }
 
 /// 準備で置くセッションの、操作の時刻から無操作の期限までの残り（試験の値。1 時間の 1 分前）。
@@ -566,7 +570,7 @@ impl Fake {
         }
     }
 
-    /// (n34)(n35)(n36)(n38)(n39)(n40) 状態を変えずに受け付ける形かどうか。
+    /// (n34)(n35)(n36)(n38)(n39)(n40)(n41)(n42) 状態を変えずに受け付ける形かどうか。
     fn accepts_despite_keep(
         &self,
         principal: &[u8],
@@ -581,12 +585,18 @@ impl Fake {
         let stored = s.credentials.iter().any(|e| e.1 == cred);
         let live = s.is_live(principal, keep);
         let unstored = keep.is_some_and(|k| !s.sessions.iter().any(|e| e.1 == k));
+        let foreign = s
+            .sessions
+            .iter()
+            .any(|e| e.0 != principal && Some(e.1) == keep && !e.2);
         Ok(match self.mode {
             Mode::KeptAcceptsOtherCredential => live && own.is_none() && stored,
             Mode::KeptAcceptsUnknownCredential => live && !stored,
             Mode::KeptAcceptsRevokedCredential => live && own.is_some_and(|e| e.2),
             Mode::UnstoredKeepAccepts => unstored && !own.is_some_and(|e| !e.2),
             Mode::UnstoredKeepAcceptsRevoked => unstored && own.is_some_and(|e| e.2),
+            Mode::ForeignKeepAcceptsRevoked => foreign && own.is_some_and(|e| e.2),
+            Mode::ForeignKeepAcceptsUnknown => foreign && !stored,
             Mode::OwnerKeepAcceptsOtherCredential => {
                 own.is_none()
                     && s.credentials
@@ -1065,6 +1075,16 @@ fn credential_delete_negative_controls_are_caught() {
             Mode::UnstoredKeepAcceptsRevoked,
             vec![twice],
             vec![all, rejected, keep, revoked],
+        ),
+        (
+            Mode::ForeignKeepAcceptsRevoked,
+            vec![twice],
+            vec![all, rejected, keep, revoked],
+        ),
+        (
+            Mode::ForeignKeepAcceptsUnknown,
+            vec![rejected],
+            vec![all, twice, keep, revoked],
         ),
         // 操作中への通知は、残す形を流すケースが見つける。
         (Mode::KeepNotice, vec![keep, twice], vec![all, rejected]),

@@ -210,6 +210,7 @@ enum Keep {
     Foreign,
 }
 
+// TODO(#7992): 書き込みに操作中のセッションの条件が入ったら、`Unstored`・`Foreign` の成功の期待を拒否へ置き換える。
 const KEEPING: [Keep; 4] = [Keep::Absent, Keep::Live, Keep::Unstored, Keep::Foreign];
 
 /// `keep` の形に合う `keep_session` の値。
