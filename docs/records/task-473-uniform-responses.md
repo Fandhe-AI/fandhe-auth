@@ -42,6 +42,14 @@ TASK-473 の 10 段で共有する記録。段ごとに節を足す。
 | `check_value_reason` の `admit` を形の検査の後へ移す | 終了コード 101。`limited_attempts_share_one_response` が失敗 |
 | `decide_reason` の `Consumed` を `Ok(())` にする | 終了コード 101。`invalid_invitations_share_one_response` ほか 3 件が失敗 |
 
+実行した確認は次のとおりで、いずれも終了コード 0。
+
+- `cargo test -p fandhe-auth-core --test invitation_start --locked`（13 件成功）
+- `cargo test -p fandhe-auth-core --lib invitation --locked`（131 件成功、1 件 ignored）
+- `invitation_registration_paths`・`uniform_failure_wording_scan`・`attempt_gate_scan` の試験、`cargo test -p fandhe-auth-core --doc --locked`
+- `cargo fmt --all -- --check`・`make lint`・`make check`
+- `make test`（8401 件成功、失敗 0、448 件は ignored で流していない）
+
 ### 言えないこと
 
 - 〔仮想〕の試験で、実際の HTTP は見ていない。`THRT-25` を満たした・確定にしたという記録ではない（`ACPT-7`）。
