@@ -84,6 +84,7 @@ impl PendingAuthorization {
             browser_binding,
             started_at,
             clock_tolerance: _,
+            state_cookie_same_site: _,
             expires_at,
         } = guard;
         encode(&[
@@ -146,6 +147,7 @@ impl PendingAuthorization {
                 browser_binding: BrowserBindingValue::from_opened(browser_binding)?,
                 started_at,
                 clock_tolerance: settings.clock_tolerance,
+                state_cookie_same_site: settings.state_cookie_same_site,
                 expires_at,
             },
         })

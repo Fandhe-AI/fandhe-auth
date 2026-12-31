@@ -337,7 +337,10 @@ pub(crate) async fn complete_callback<
         return CallbackOutcome::refused(rejected, None);
     }
     // 保存で見つかった `state` なので、提示の値から開始時の Cookie の名前を求める。
-    let clear = StateSetCookieValue::clear(&StateCookieName::derive(presented, sha256));
+    let clear = StateSetCookieValue::clear(
+        &StateCookieName::derive(presented, sha256),
+        settings.state_cookie_same_site,
+    );
     let now = clock.unix_seconds();
     let in_time = guard.check_time(now);
     if in_time == Err(R::RequestNotYetStarted) {
@@ -400,7 +403,10 @@ impl PendingAuthorization {
             return CallbackOutcome::refused(rejected, None);
         }
         // 名前は提示された値でなく開始時の `state` から求める。
-        let clear = StateSetCookieValue::clear(&self.state.cookie_name(sha256));
+        let clear = StateSetCookieValue::clear(
+            &self.state.cookie_name(sha256),
+            self.guard.state_cookie_same_site,
+        );
         let result = match self.guard.check_time(clock.unix_seconds()) {
             Ok(()) => {
                 self.complete_matched(params.iss, params.code, sha256, exchange, verifier)
