@@ -109,15 +109,21 @@ pub(crate) fn bit_len(modulus: &[u8]) -> usize {
     }
 }
 
+/// 受け入れる modulus の条件（SIGN-3）: 空でなく、先頭が 0 でなく（最小の符号化）、3072 bit 以上。
+///
+/// バイト長ではなくビット長で数える（3065〜3071 bit の鍵も 384 バイトになるため）。
+pub(crate) fn modulus_is_acceptable(modulus: &[u8]) -> bool {
+    modulus.first().is_some_and(|b| *b != 0) && bit_len(modulus) >= RS256_MIN_MODULUS_BITS
+}
+
 /// 口の modulus を検め、3072 bit 以上のときだけ [`Rs256SigningKey`] にする（SIGN-3）。
 ///
-/// 次は拒否する: 取得の失敗・空・先頭が 0（最小の符号化でない）・3072 bit 未満。
-/// バイト長ではなくビット長で数える（3065〜3071 bit の鍵も 384 バイトになるため）。
+/// 取得の失敗と、[`modulus_is_acceptable`] を満たさない値は拒否する。
 pub(crate) fn accept_rs256_key(
     port: &dyn Rs256SignPort,
 ) -> Result<Rs256SigningKey<'_>, Rs256KeyRejected> {
     let modulus = port.public_modulus().map_err(|_| Rs256KeyRejected)?;
-    if modulus.first().is_none_or(|b| *b == 0) || bit_len(&modulus) < RS256_MIN_MODULUS_BITS {
+    if !modulus_is_acceptable(&modulus) {
         return Err(Rs256KeyRejected);
     }
     Ok(Rs256SigningKey { port, modulus })

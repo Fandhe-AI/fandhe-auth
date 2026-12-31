@@ -168,6 +168,7 @@ fn every_reason_has_its_own_static_word() {
         (R::Host(AdminDenyReason::Timeout), "host_timeout"),
         (R::Host(AdminDenyReason::Failed), "host_failed"),
         (R::MarkMismatch, "mark_mismatch"),
+        (R::SelfTarget, "self_target"),
         (R::Approval(H::NotHumanSession), "session_not_human"),
         (R::Approval(H::ReauthRequired), "reauth_required"),
         (R::Approval(H::NotConfirmed), "not_confirmed"),

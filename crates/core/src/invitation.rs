@@ -14,12 +14,14 @@
 //! 確認コードの検証（`LIFE-16`・`IDLK-15`）は含まない。
 //!
 //! 外へ出す拒否は [`InvitationVerifyError::Invalid`] の 1 種類で理由を運ばず（`THRT-25`）、内部の理由は `pub(crate)` で
-//! 外に出さない〔提案〕。応答の同形・時間の差は `TASK-473`、表示の面の畳みは `InviteRejectReason::fold`（`UISF-31`。
-//! 結線は #5810）。時間の差の許容値は測って決める持ち越しで、推測の値を置かない（`THRT-29`）。
+//! 外に出さない〔提案〕。応答の同形は `tests/invitation_start.rs` の組込み先の模型で見る
+//! （実際の HTTP は見ない。4 つの API のまとめは #1354）。時間の差の記録は #1354。表示の面の畳みは
+//! `InviteRejectReason::fold`（`UISF-31`。結線は #5810）。時間の差の許容値は測って決める持ち越しで、推測の値を置かない（`THRT-29`）。
 //!
 //! 型で防げないこと（残る限界）:
 //! - 組込み先の口が 1 回の許可を使い回すこと・常に許可する実装。
 //! - [`find_invitation`](crate::db_contract::InvitationStore::find_invitation) を直接呼んで、口を通らずに照会すること。
+//! - 保存の操作（発行・照会・消費）を直接呼ぶと、43 文字の形の検査も掛からないこと。
 //! - 組込み先が検証より前にハンドルを照会して応答を変えること（`LIFE-13`。順序は組込み先の責任）。
 //!
 //! 開始したブラウザへの結び付け（`TASK-246` の 4/6）: 完了のときに結び付けの値を開始の state と照らす検査は `binding`（`LIFE-9`）。
@@ -47,24 +49,24 @@
 //! // 陽性対照: 口を渡せば呼べる
 //! use fandhe_auth_core::attempt_gate::AttemptGate;
 //! use fandhe_auth_core::db_contract::InvitationStore;
-//! use fandhe_auth_core::invitation::{InviteValueFormat, verify_invitation};
-//! async fn start(gate: &impl AttemptGate, store: &impl InvitationStore, format: &InviteValueFormat) {
-//!     let _ = verify_invitation(gate, store, None, format, 0).await;
+//! use fandhe_auth_core::invitation::verify_invitation;
+//! async fn start(gate: &impl AttemptGate, store: &impl InvitationStore) {
+//!     let _ = verify_invitation(gate, store, None, 0).await;
 //! }
 //! ```
 //! ```compile_fail
 //! use fandhe_auth_core::db_contract::InvitationStore;
-//! use fandhe_auth_core::invitation::{InviteValueFormat, verify_invitation};
-//! async fn start(store: &impl InvitationStore, format: &InviteValueFormat) {
-//!     let _ = verify_invitation(store, None, format, 0).await;
+//! use fandhe_auth_core::invitation::verify_invitation;
+//! async fn start(store: &impl InvitationStore) {
+//!     let _ = verify_invitation(store, None, 0).await;
 //! }
 //! ```
 //! ```compile_fail
 //! // HOST-26: `AttemptGate` を実装しない型は、口の位置に渡せない（陽性対照は上の「口を渡せば呼べる」）
 //! use fandhe_auth_core::db_contract::InvitationStore;
-//! use fandhe_auth_core::invitation::{InviteValueFormat, verify_invitation};
-//! async fn start(store: &impl InvitationStore, format: &InviteValueFormat) {
-//!     let _ = verify_invitation(&(), store, None, format, 0).await;
+//! use fandhe_auth_core::invitation::verify_invitation;
+//! async fn start(store: &impl InvitationStore) {
+//!     let _ = verify_invitation(&(), store, None, 0).await;
 //! }
 //! ```
 //! ```compile_fail
@@ -97,43 +99,20 @@ use crate::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
 use crate::db_contract::{InvitationStore, PresentedInvitation};
 use crate::uniform_failure::UniformFailure;
 
-/// 招待の値の書式（長さの範囲）。「不正な形」の判定にだけ使う。
-///
-/// 文字集合は base64url（パディングなし。英数字・`-`・`_`）に固定する〔提案〕。
-/// `Default` は置かず、本番の長さを推測で置かない。
-// TODO(TASK-245): 発行側の書式と揃えて長さの値を決める（人）。PoC-8 の値は要件の値ではない。
-#[derive(Clone, Copy)]
-pub struct InviteValueFormat {
-    min_len: usize,
-    max_len: usize,
-}
+/// 招待の値の乱数部のバイト数（256 ビット。`D-2026-12-31-3` の (3)(o)。`SECR-34` が求めるのは 128 ビット以上）。
+pub(crate) const INVITATION_VALUE_BYTES: usize = 32;
 
-impl InviteValueFormat {
-    /// 長さの下限・上限（バイト数。許す文字は ASCII だけなので文字数と同じ）から作る。
-    /// `min_len == 0` または `min_len > max_len` なら `None`（空の値を許す書式を作らない）。
-    #[must_use]
-    pub fn new(min_len: usize, max_len: usize) -> Option<Self> {
-        if min_len == 0 || min_len > max_len {
-            return None;
-        }
-        Some(Self { min_len, max_len })
-    }
+/// 招待の値の文字数。乱数部を詰めなしの base64url にした長さ。
+pub(crate) const INVITATION_VALUE_CHARS: usize = 43;
+const _: () = assert!((INVITATION_VALUE_BYTES * 8).div_ceil(6) == INVITATION_VALUE_CHARS);
 
-    fn accepts(&self, value: &str) -> bool {
-        let len = value.len();
-        len >= self.min_len
-            && len <= self.max_len
-            && value
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    }
-}
-
-impl fmt::Debug for InviteValueFormat {
-    /// 固定の文字列だけを書く（`SECR-11` に倣う）。
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("InviteValueFormat")
-    }
+/// 「不正な形」の判定。43 文字の base64url の字種だけを受ける。末尾の余りの 2 ビットは見ない。
+/// 参照実装は提示された文字列のままハッシュするので、同じ 32 バイトを指す別の文字列は照会で見つからない。
+fn has_invitation_shape(value: &str) -> bool {
+    value.len() == INVITATION_VALUE_CHARS
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// 招待の使用の状態。
@@ -232,7 +211,7 @@ impl fmt::Debug for InviteInvalid {
 }
 
 /// 内部の拒否の理由。crate の外に出さない。監査の記録への渡し方は未決で、ここでは外へ出さない。
-// TODO(TASK-473): 応答の同形・時間の差の確かめ。
+// TODO(TASK-473): 時間の差の記録（#1354）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InviteRejectReason {
     /// 前段の試行の制限が拒否した（`HOST-26`。名前は仮称）。
@@ -285,7 +264,6 @@ impl From<InviteRejectReason> for InviteInvalid {
 pub(crate) async fn check_value_reason<G: AttemptGate + ?Sized>(
     gate: &G,
     presented: Option<&SecretString>,
-    format: &InviteValueFormat,
 ) -> Result<(), InviteRejectReason> {
     // HOST-26: 値の有無・書式を見る前に 1 回だけ問う。許可はこの関数の外へ返さない。
     match gate.admit(AttemptKind::Invitation, None).await {
@@ -296,7 +274,7 @@ pub(crate) async fn check_value_reason<G: AttemptGate + ?Sized>(
         return Err(InviteRejectReason::Missing);
     };
     // SECR-16: expose は書式の検査の中だけ。値は保存・ログ・誤りに載せない。
-    if !format.accepts(secret.expose()) {
+    if !has_invitation_shape(secret.expose()) {
         return Err(InviteRejectReason::Malformed);
     }
     Ok(())
@@ -340,6 +318,7 @@ impl fmt::Debug for InvitationVerifyError {
 /// 前段の口に問い、値の形を検査し、招待を照会して、登録の開始に進めるかを決める（`LIFE-4`・`HOST-26`）。
 ///
 /// - 順序: `gate` は値の有無・書式を見る前に 1 回だけ呼ぶ。拒否・値なし・形の不正では照会しない。
+/// - 形: 43 文字の base64url（256 ビット。詰めなし）だけを受ける。長さは設定できない（`D-2026-12-31-3` の (3)(o)）。
 /// - 成功: 招待があり、未使用で、`now_ms < 期限` のときだけ（`AUDB-16`）。`now_ms` は UTC のミリ秒で、呼ぶ直前の値を渡す。
 ///   口と照会を待つ間に期限を過ぎた招待は通ることがある。消費（`redeem_invitation`）が改めて期限を見て拒否する。
 /// - 書き込みをしない。招待の消費は完了の側が行う。
@@ -354,11 +333,10 @@ pub async fn verify_invitation<G: AttemptGate + ?Sized, S: InvitationStore + ?Si
     gate: &G,
     store: &S,
     presented: Option<PresentedInvitation>,
-    format: &InviteValueFormat,
     now_ms: i64,
 ) -> Result<VerifiedInvitation, InvitationVerifyError> {
     let secret = presented.as_ref().map(PresentedInvitation::secret);
-    check_value_reason(gate, secret, format)
+    check_value_reason(gate, secret)
         .await
         .map_err(|_| InvitationVerifyError::Invalid)?;
     // 検査が通ったので presented は Some。照会には同じ値を渡し、結果もその値を持つ。
@@ -456,18 +434,14 @@ mod tests {
     mod uniform_display_tests;
     mod verify_tests;
 
-    fn format() -> InviteValueFormat {
-        InviteValueFormat::new(8, 16).unwrap()
-    }
-
     // SECR-23: 秘密値らしい固定値をコミットしないため、試験の値は実行時に組み立てる。
-    // 書式 `InviteValueFormat::new(8, 16)` の範囲（8..=16）に収める。
+    // 招待の形の 43 文字。先頭の 8 桁が `i` なので、`i` が違えば値も違う。
     fn runtime_value(i: usize) -> String {
         const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-        let len = 8 + (i % 9);
-        (0..len)
-            .map(|k| ALPHABET[(i * 31 + k * 7 + k * k) % ALPHABET.len()] as char)
-            .collect()
+        format!("{i:08}")
+            + &(0..35)
+                .map(|k| ALPHABET[(i * 31 + k * 7 + k * k) % ALPHABET.len()] as char)
+                .collect::<String>()
     }
 
     fn allow() -> FakeAttemptGate {
@@ -483,11 +457,8 @@ mod tests {
         }
     }
 
-    fn reason(
-        presented: Option<&SecretString>,
-        format: &InviteValueFormat,
-    ) -> Result<(), InviteRejectReason> {
-        run(check_value_reason(&allow(), presented, format))
+    fn reason(presented: Option<&SecretString>) -> Result<(), InviteRejectReason> {
+        run(check_value_reason(&allow(), presented))
     }
 
     // 正しい書式の値の 1 文字を差し替えて、不正な形の入力を作る。
@@ -500,11 +471,10 @@ mod tests {
     // LIFE-4: 入力の種類ごとに内部の理由が決まる。
     #[test]
     fn reasons_by_input_kind() {
-        let f = format();
-        assert_eq!(reason(None, &f).err(), Some(InviteRejectReason::Missing));
+        assert_eq!(reason(None).err(), Some(InviteRejectReason::Missing));
         let valid = runtime_value(5);
-        let too_short: String = valid.chars().take(7).collect();
-        let too_long: String = valid.chars().cycle().take(17).collect();
+        let too_short: String = valid.chars().take(42).collect();
+        let too_long: String = valid.chars().cycle().take(44).collect();
         for bad in [
             String::new(),
             too_short,
@@ -516,7 +486,7 @@ mod tests {
             with_char_replaced('\u{3042}'),
         ] {
             assert_eq!(
-                reason(Some(&SecretString::new(bad.as_str())), &f).err(),
+                reason(Some(&SecretString::new(bad.as_str()))).err(),
                 Some(InviteRejectReason::Malformed)
             );
         }
@@ -554,11 +524,21 @@ mod tests {
         }
     }
 
-    // 書式は空の値を許さない。
+    // D-2026-12-31-3 の (3)(o): 形の検査は 43 文字の base64url の字種だけを通す。
     #[test]
-    fn format_rejects_degenerate_ranges() {
-        assert!(InviteValueFormat::new(0, 4).is_none());
-        assert!(InviteValueFormat::new(5, 4).is_none());
-        assert!(InviteValueFormat::new(4, 4).is_some());
+    fn shape_is_exactly_43_base64url_characters() {
+        let valid = runtime_value(5);
+        assert!(has_invitation_shape(&valid));
+        for len in [0, 1, 42, 44, 64] {
+            let other: String = valid.chars().cycle().take(len).collect();
+            assert!(!has_invitation_shape(&other), "{len}");
+        }
+        for c in ['+', '/', '=', ' ', '.', '%'] {
+            assert!(!has_invitation_shape(&with_char_replaced(c)));
+        }
+        // 長さが 43 バイトでも、ASCII の外の字は拒む。
+        let non_ascii = format!("{}\u{3042}", &valid[..40]);
+        assert_eq!(non_ascii.len(), 43);
+        assert!(!has_invitation_shape(&non_ascii));
     }
 }

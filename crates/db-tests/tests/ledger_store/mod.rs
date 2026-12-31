@@ -385,6 +385,22 @@ pub(crate) enum Mode {
     EffectsRewritesCredentialTime,
     /// 退役の時刻を適用のたびに書き直す。
     EffectsRewritesKeyTime,
+    /// 失効・退役の時刻に、記録の時刻でなく適用した時刻（固定の値）を書く。
+    EffectsStampsApplyTime,
+    /// 失効・退役の時刻を秒へ丸める。
+    EffectsTruncatesTime,
+    /// 同じ対象の後の番号の記録で、時刻を書き直す。
+    EffectsNewerRecordMovesTime,
+    /// 番号で重複を除いた上で、時刻の小さい記録が後から適用されたら、小さい方を残す。
+    EffectsLowersTime,
+    /// 通常の削除が置いた失効の時刻を、再適用で書き直す。
+    EffectsReapplyMovesRemovalTime,
+    /// 復旧の完了が置いた失効の時刻を、再適用で書き直す。
+    EffectsReapplyMovesRecoveryTime,
+    /// 1 回の並びを credential と鍵ごとに番号が最小の 1 件へ畳み、番号で重複を除かずに時刻を上書きする（通常の操作の時刻は残す）。
+    EffectsCollapsesBatchPerTarget,
+    /// 対照。番号の順に届かない記録では、番号が最小の記録の時刻に合わせる（契約は未定）。
+    EffectsAlignsToOldestRecord,
     /// 飛ばしたと報告しながら本人へ適用する。
     EffectsAppliesSkippedPrincipal,
     /// 同じく、資格情報へ適用する。
@@ -2136,6 +2152,11 @@ impl RevocationStore for Fake {
             mode => mode,
         };
         state.lineages.removal(written, principal, keep, again);
+        let gone = !stays && self.0 != Mode::RemovalKeepsPasskey;
+        let removed = wrong.as_deref().unwrap_or(target);
+        state
+            .effects
+            .removed(removed, gone.then_some(change.at_ms()), false);
         let repeats = self.0 == Mode::RevokedRemovalRepeatsNotice
             || (recorded_keep && self.0 == Mode::RecordedKeptRemovalRepeatsNotice);
         if !again || ended || repeats {
@@ -2285,6 +2306,11 @@ impl RecoveryFlowStore for Fake {
             .or_default();
         let keeps_old = (raced && self.0 == Mode::RacedRecoveryKeepsPasskey)
             || self.0 == Mode::RecoveryKeepsPasskey;
+        let old: Vec<Vec<u8>> = own
+            .iter()
+            .filter(|(_, revoked)| !**revoked)
+            .map(|(id, _)| id.clone())
+            .collect();
         if !keeps_old && !spares {
             own.values_mut().for_each(|revoked| *revoked = true);
         }
@@ -2300,6 +2326,10 @@ impl RecoveryFlowStore for Fake {
             if let Some((_, revoked)) = own.iter_mut().find(|(id, _)| id.as_slice() != new) {
                 *revoked = false;
             }
+        }
+        let at_ms = (!keeps_old && !spares).then_some(completion.at_ms());
+        for id in old {
+            state.effects.removed(&id, at_ms, true);
         }
         let principal = completion.credential().principal().as_bytes();
         match self.0 {

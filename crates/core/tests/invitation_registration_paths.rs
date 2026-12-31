@@ -26,7 +26,7 @@ use fandhe_auth_core::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
 use fandhe_auth_core::db_contract::{PresentedInvitation, PrincipalId};
 use fandhe_auth_core::invitation::{
     InvitationVerifyError, InviteInvalid, InviteRecord, InviteRecordView, InviteUseState,
-    InviteValueFormat, VerifiedInvitation, verify_invitation,
+    VerifiedInvitation, verify_invitation,
 };
 use fandhe_auth_secret::SecretString;
 use invitation_fixed_store::Fixed;
@@ -353,24 +353,22 @@ async fn pinned_verify<G: AttemptGate + ?Sized>(
     gate: &G,
     store: &Fixed,
     presented: Option<PresentedInvitation>,
-    format: &InviteValueFormat,
     now_ms: i64,
 ) -> Result<VerifiedInvitation, InvitationVerifyError> {
-    verify_invitation(gate, store, presented, format, now_ms).await
+    verify_invitation(gate, store, presented, now_ms).await
 }
 
 // LIFE-4・HOST-26: 開始には前段の口・照会の先・招待の値が要ることを署名で固定する。
 #[test]
 fn signature_is_pinned() {
-    let format = InviteValueFormat::new(16, 64).unwrap();
     let store = Fixed(found(InviteUseState::Unused, 1));
     let v = || PresentedInvitation::new(value(0));
     // 陽性対照: 同じ値と書式は、許可の口では通る。
     let allow = FixedGate(AttemptDecision::Allow);
-    assert!(run(pinned_verify(&allow, &store, v(), &format, 0)).is_ok());
+    assert!(run(pinned_verify(&allow, &store, v(), 0)).is_ok());
     // 書式の通る値でも拒否になるので、拒否の理由は口である。
     let deny = FixedGate(AttemptDecision::Deny);
-    assert!(run(pinned_verify(&deny, &store, v(), &format, 0)).is_err());
+    assert!(run(pinned_verify(&deny, &store, v(), 0)).is_err());
 }
 
 // ---- 〔モック〕: 本人・credential の作成の口の模擬（受け入れ条件 2） ----
@@ -396,10 +394,9 @@ impl FakeRegistry {
         record: &InviteRecord,
         now: i64,
     ) -> Result<(), InvitationVerifyError> {
-        let format = InviteValueFormat::new(16, 64).unwrap();
         let presented = value.and_then(|v| PresentedInvitation::new(v.clone()));
         let store = Fixed(*record);
-        let verified = run(verify_invitation(gate, &store, presented, &format, now))?;
+        let verified = run(verify_invitation(gate, &store, presented, now))?;
         self.create(verified);
         Ok(())
     }
@@ -409,11 +406,11 @@ const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01
 
 /// SECR-23: 固定の秘密値らしい文字列を置かず、実行時に組み立てる。
 fn value(i: usize) -> SecretString {
-    let len = 16 + (i % 40);
     SecretString::new(
-        (0..len)
-            .map(|k| ALPHABET[(i * 31 + k * 7 + k * k) % ALPHABET.len()] as char)
-            .collect::<String>(),
+        format!("{i:08}")
+            + &(0..35)
+                .map(|k| ALPHABET[(i * 31 + k * 7 + k * k) % ALPHABET.len()] as char)
+                .collect::<String>(),
     )
 }
 

@@ -133,7 +133,7 @@ const RECONFIRM_CONTACT: &str = "INSERT INTO public.principal_ledger_states AS t
 /// 鍵の行の有無によらず退役を残す（再登録の拒否は TODO(#1588)。再登録の拒否は #1588 の追記で追う）。
 const KEEP_RETIRED_KEY: &str = "INSERT INTO public.signing_key_ledger_states AS t \
     (kid, retired_at, seq) VALUES ($1, $2, $3) \
-    ON CONFLICT ((sha256(kid))) DO UPDATE SET retired_at = LEAST(t.retired_at, EXCLUDED.retired_at), \
+    ON CONFLICT ((sha256(kid))) DO UPDATE SET \
     seq = GREATEST(t.seq, EXCLUDED.seq) WHERE t.kid = EXCLUDED.kid";
 const RETIRE_KEY: &str = "UPDATE signing_keys SET state = 'retired', retired_at = $2 \
     WHERE kid = $1 AND state <> 'retired'";
