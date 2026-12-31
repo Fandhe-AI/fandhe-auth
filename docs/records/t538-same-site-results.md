@@ -10,7 +10,8 @@
 - **Firefox は、結果に使える実行が無い。** 戻りの要求の `Sec-Fetch-Site` が `none` で、試験の有効の条件（`cross-site`）を満たさない。
   受け入れ条件の「両ブラウザ 10 回ずつ」は Firefox の分が満たせていない。
 - `none` は受付の応答の `Referrer-Policy: no-referrer` に従って出ることを実験で確かめた。仕様上の正しい値とは確かめられないため、
-  有効の条件は変えていない。Firefox の有効な結果は #8323 に分けた。
+  有効の条件も受付の `Referrer-Policy` も変えていない。Firefox の残りは #8323 で追う（利用者の 2026-12-31 の「推奨で進める」指示で
+  推奨を採ったもので、この点への個別の答えではない。利用者の確認待ち）。
 
 ## 版と照合
 
@@ -28,6 +29,14 @@
 `tests/support/same_site_host.rs`・`tests/support/same_site_record.rs`）。足したのは、戻りの要求の `Sec-Fetch-*` の分類の件数と、
 認証側の役が受けた要求の回数の出力、その試験。**有効の条件（`is_valid`）は変えていない。** 製品のコード・CSP・Gate も変えていない。
 
+流したコードと、この記録と一緒にコミットしたコードの照合:
+
+- Chrome の 3 回: 3 ファイルの最後の更新が 1 回目の開始より前で、その内容のままコミットした（`b15d3b958`。blob は
+  `same_site_host.rs`（受付）`7496dd14e`、`same_site_record.rs` `60033205b`、`same_site_host.rs`（試験）`2db7afb0c`）。
+- Firefox の値の測定: それより前に流した。コミットしたものとの差は、分類の列挙子の改名（`SameSite` → `SameSiteOnly`）、整形、
+  受付の試験の追加で、測定の後のコードでは流し直していない。
+- 流した後に、受付の試験（`tests/same_site_host.rs`）だけをさらに足した。受付と記録の 2 ファイルは変えていない。
+
 Chrome（ホスト）。同じコマンドを 3 回。
 
 ```bash
@@ -42,6 +51,9 @@ cargo test --jobs 2 --locked -p fandhe-auth-e2e-harness --test firefox_state_coo
 ```
 
 - 環境変数: `CARGO_TARGET_DIR` のほかは既定（`CARGO_` で始まる変数はほかに未設定）。`--jobs 2` はコマンドの引数。
+- `CARGO_TARGET_DIR` は出力先を分けるためだけに変えた（`docs/harness/e2e-usage.md` の用途）。この実行は、前例
+  （`task-524-csrf-e2e.md` の「人に伺ったこと」。答えそのものは #7614 の実行についてのもの）と同じ扱いで記録に数える。この扱いは、
+  利用者の 2026-12-31 の「推奨で進める」指示で推奨を採ったもので、この点への個別の答えではない（利用者の確認待ち）。
 - ホスト: Linux 7.0.0-48-generic、10 コア。ほかの作業のビルドと PostgreSQL の試験が同時に動いていた（load average は約 12〜22）。
 - コンテナ: `--init --rm`、CPU 3、メモリ 8 GiB、共有メモリ 2 GiB、root でない利用者、ポートの公開なし、`--privileged`・追加の権限・
   `--security-opt` なし。作業ツリーは読み取り専用。足した環境変数は `CARGO_TARGET_DIR` だけ（ほかはイメージの値）。
@@ -120,7 +132,7 @@ cargo test --jobs 2 --locked -p fandhe-auth-e2e-harness --test firefox_state_coo
 
 303 が続く形では、開始のリンクを持つ RP の役のページの `no-referrer` も効く。
 
-## 直し方（未決。この作業では選んでいない。#8323 で追う）
+## 直し方（この差分では変えない。#8323 で追う）
 
 - 受付の `Referrer-Policy` を変える: 有効の条件は変えずに `cross-site` になる。ただし、認証側や RP のページが `no-referrer` を付ける場合の
   Firefox の挙動は測らなくなる。試験用のページの安全のヘッダを変える判断も要る。
@@ -139,7 +151,8 @@ cargo test --jobs 2 --locked -p fandhe-auth-e2e-harness --test firefox_state_coo
 | 開始・別サイト・`GET` | 10/10 | 0/10 |
 | 開始・別サイト・`POST` | 0/10 | 0/10 |
 
-303 が続く戻りの `Strict` は Chrome（10/10）と違った。全ての役で `no-referrer` を外した診断でも 0/2 だった。
+303 が続く戻りの `Strict` の件数は、上の Chrome の件数（10/10）と違う。全ての役で `no-referrer` を外した診断でも 0/2 だった。
+どちらも結果に使わない実行なので、ブラウザの差の結論にはしない（#8323 の有効な実行で確かめる）。
 
 ### 先に流した実行（記録の出力を足す前のコミットのまま）
 
@@ -167,11 +180,14 @@ cargo test --jobs 2 --locked -p fandhe-auth-e2e-harness --test firefox_state_coo
 
 Firefox の分は、使える実行が無いため並べない（未確定）。
 
+この採り方を Chrome の分だけに当てると、2 つの戻りの形の両方で付いたのは `Lax` だけで、案は `Lax` になる（Claude の案で、決定ではない）。
+Firefox の分が無いため、値の確定にも、`Strict` を公開の設定に出すかの判断にも使わない。
+
 ## 残る形と未実施
 
 | 項目 | 状態 |
 | --- | --- |
-| Firefox の有効な結果（2 構成 × 8 場面 × 3 回） | 未実施（得られていない） |
+| Firefox の有効な結果（2 構成 × 8 場面 × 各 10 回） | 流したが、有効な実行が無い（#8323） |
 | 認証側の form の `POST` から直接 303 で戻る | 未実施（試験に場面が無い） |
 | 戻りの応答が 303 のときの消去 | 未実施（受付の戻りの応答は 200 と 403 だけ） |
 | 開始で古い Cookie を複数消去しながら発行する応答 | 未実施（受付は `client` のコードを通らず、場面が無い） |

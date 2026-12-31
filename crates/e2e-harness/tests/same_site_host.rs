@@ -112,6 +112,8 @@ fn csrf49_callback_clears_only_a_cookie_that_matched() {
         for (scene, expected) in [
             (Scene::ReturnScreenOk, "200"),
             (Scene::ReturnScreenReject, "403"),
+            (Scene::ReturnSilentOk, "200"),
+            (Scene::ReturnSilentReject, "403"),
         ] {
             let env = SameSiteHost::start(config, scene);
             let (pair, path) = start_and_return(&env, config);
@@ -157,9 +159,25 @@ fn silent_scene_redirects_without_a_page_and_screen_scene_shows_a_link() {
     let env = SameSiteHost::start(Config::Lax, Scene::ReturnSilentOk);
     req(&env, Role::Rp, "GET", "/start", &[]);
     assert!(status(&req(&env, Role::Op, "GET", "/authorize", &[])).contains("303"));
+    assert_eq!(
+        env.op(),
+        OpSeen {
+            authorize: 1,
+            proceed: 0,
+            returned: 1
+        }
+    );
     let env = SameSiteHost::start(Config::Lax, Scene::ReturnScreenOk);
     let page = req(&env, Role::Op, "GET", "/authorize", &[]);
     assert!(status(&page).contains("200") && page.contains("id=\"continue\""));
+    assert_eq!(
+        env.op(),
+        OpSeen {
+            authorize: 1,
+            proceed: 0,
+            returned: 0
+        }
+    );
 }
 
 #[test]
@@ -263,6 +281,11 @@ fn outcome_validity_does_not_depend_on_whether_the_cookie_was_attached() {
     let mut wrong_site = outcome(CookieKind::Match, CookieKind::Absent);
     wrong_site.site = Some(Site::SameOrigin);
     assert!(!wrong_site.is_valid(scene));
+    for site in [Site::None, Site::SameSiteOnly, Site::Absent, Site::Other] {
+        let mut o = outcome(CookieKind::Match, CookieKind::Absent);
+        o.site = Some(site);
+        assert!(!o.is_valid(scene), "{site:?}");
+    }
     for (scene, site, expected, wrong) in [
         (Scene::ReturnScreenOk, Site::Cross, None, Some(true)),
         (
