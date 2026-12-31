@@ -18,9 +18,10 @@ cargo deny --locked check --disable-fetch advisories   # bans・licenses・sourc
 cargo tree --locked --target all -e normal,build,dev -i <crate>   # rsa・native-tls・openssl・web-sys・reqwest
 ```
 
-- **advisory の確認は「実行失敗」である。** `make audit-fetch` は 2 回とも終了コード 2 で止まった（共有の cargo-audit の DB に未追跡のファイルが 3 件あり、`check-audit-config.sh no-fetch` も 2）。
-  共有の DB は消さず直さなかった。`advisory-db-and-audit-settings.md` により、手元に残った DB で得た結果は参考結果に入れない。DB の版と取得日は未記録（`TASK-679` で決める）。
-- bans・licenses・sources は advisory DB を読まないので参考結果として残す。全て参考結果で、`DPOL-18`・`DPOL-20`〜`DPOL-22`・`DPOL-24`・`DPOL-25`・`DPOL-33`・`DPOL-34` は未評価。
+- advisory の確認は、最初の測定では `make audit-fetch` が終了コード 2 で止まり（共有の cargo-audit の DB に未追跡のファイルが 3 件）、「実行失敗」だった。
+  2026-12-31 23:37 UTC に流し直し、`make audit-fetch` は終了コード 0（DB の commit は `2c08579b19db877c22036ec4984dbabc8351daa2`）。同じ版を固定した写しを作り直して 4 章の検査を流した（増える package は 4 章の一覧と一致）。
+  cargo-audit は `make audit-cfg-nofetch` の後に `cargo-audit audit --no-fetch --file Cargo.lock` で流した。
+- 全て参考結果で、`DPOL-18`・`DPOL-20`〜`DPOL-22`・`DPOL-24`・`DPOL-25`・`DPOL-33`・`DPOL-34` は未評価。
 - 動きの確認: `HostDeps` の代わりの見本（trait `Clock`・`Store`・`Sink`、`#[non_exhaustive]` の struct、3 つを引数に取る `new`）を別の crate に置き、候補ごとに独立した `[workspace]` の試しの crate から 5 章の 6 件を流した。
   試しのビルド出力は `~/.cache` の下の専用の場所に置いた（例外は 6 章の compiletest_rs の `/tmp`）。試しの crate の lock の版は、上の写しの lock に含まれる版だけだった。
 
@@ -41,16 +42,19 @@ D の `default-features = false` の構成は未確認。
 
 | 検査 | 変更前 | B | C | D | E |
 |---|---|---|---|---|---|
-| deny advisories | 実行失敗 | 実行失敗 | 実行失敗 | 実行失敗 | 実行失敗 |
+| deny advisories | 0・0 | 0・0 | 0・0 | 0・0 | 0・0 |
 | deny bans | 0・0（警告 4） | 0・0（警告 4） | 0・0（警告 4） | 0・0（警告 4） | 0・0（警告 4） |
 | deny licenses（許可リスト） | 0・0（警告 3） | 0・0（警告 3） | 0・0（警告 3） | 0・0（警告 3） | 0・0（警告 3） |
+| deny licenses（写しに `include-dev = true`） | 0・0（警告 3） | 0・0（警告 3） | 0・0（警告 3） | 0・0（警告 2） | 0・0（警告 3） |
 | deny sources | 0・0 | 0・0 | 0・0 | 0・0 | 0・0 |
-| cargo-audit | 実行失敗 | 実行失敗 | 実行失敗 | 実行失敗 | 実行失敗 |
+| cargo-audit | 0（検出・警告なし） | 0（検出・警告なし） | 0（検出・警告なし） | 0（検出・警告なし） | 0（検出・警告なし） |
 | lock の crate 数 | 223 | 223 | 234 | 265 | 246 |
 | 増える package | — | 0 | 11 | 42 | 23 |
 
 - A は依存を足さないので、変更前の列がそのまま当たる。
-- bans の警告 4 件は重複の版（`getrandom`・`hashbrown`・`syn`・`windows-sys`）で、件数は B〜E を足しても変わらない。件数は依存の重複の増え方を表さない。lock の重複（同じ名前の版が 2 つ以上）は次のとおり変わる。
+- `include-dev` の無い licenses の行は、候補の crate を見ていない。`deny.toml` は `include-dev` を置いておらず、cargo-deny 0.19.8 は dev の依存だけで届く crate を licenses の検査から外す（`TASK-673` の licenses・sources の記録の 2/6 の 6 章）。候補の許可リストの確認結果は `include-dev = true` の行で読む（写しだけを変えた）。D の写しで `MPL-2.0` を許可リストから外すと、`include-dev = true` では `colored` が拒否され、無しでは通ることも確かめた。
+- bans の重複の警告も、既定（`multiple-versions-include-dev` なし）では dev だけで届く版を数えない。写しに `multiple-versions-include-dev = true` を足すと、重複の警告は変更前・B・C が 6 件、D が 9 件、E が 8 件だった（終了コードは 0）。
+- 表の bans の警告 4 件は重複の版（`getrandom`・`hashbrown`・`syn`・`windows-sys`）で、件数は B〜E を足しても変わらない。件数は依存の重複の増え方を表さない。lock の重複（同じ名前の版が 2 つ以上）は次のとおり変わる。
   - C: 変更前と同じ。
   - D: `thiserror`・`thiserror-impl`（1.0.69 と 2.0.21）と `windows-link`（0.2.1 と 0.101.0）が新しく重複する。この 3 件は警告に出ない。
   - E: `thiserror`・`thiserror-impl`（1.0.69 と 2.0.21）が新しく重複し、警告に出ない。`windows-sys` は 0.59.0 が加わって 3 版になる（警告の一覧は 3 版だが、見出しは「found 2」のまま）。
@@ -59,11 +63,12 @@ D の `default-features = false` の構成は未確認。
 - 増える package（C）: `glob` 0.3.4・`serde_spanned` 1.1.3・`target-tuple` 1.0.2・`termcolor` 1.4.1・`toml` 1.2.3+spec-1.1.0・`toml_datetime` 1.1.3+spec-1.1.0・`toml_parser` 1.1.7+spec-1.1.0・`toml_writer` 1.2.0+spec-1.1.0・`trybuild` 1.0.128・`winapi-util` 0.1.11・`winnow` 1.0.5。
 - 増える package（D）: `addr2line` 0.27.1・`adler2` 2.0.1・`annotate-snippets` 0.11.5・`anstyle` 1.0.15・`anyhow` 1.0.105・`backtrace` 0.3.77・`bstr` 1.14.0・`camino` 1.2.6・`cargo-platform` 0.3.1・`cargo_metadata` 0.23.1・`color-eyre` 0.6.5・`color-spantrace` 0.3.0・`colored` 3.1.1・`comma` 1.0.0・`console` 0.16.8・`crossbeam-channel` 0.5.17・`encode_unicode` 1.0.0・`eyre` 0.6.14・`gimli` 0.34.1・`indenter` 0.3.4・`indicatif` 0.18.6・`levenshtein` 1.0.5・`miniz_oxide` 0.9.1・`object` 0.40.0・`owo-colors` 4.4.2・`prettydiff` 0.9.0・`regex` 1.13.2・`regex-automata` 0.4.19・`rustc-demangle` 0.1.28・`rustc_version` 0.4.1・`rustfix` 0.8.7・`semver` 1.0.28・`spanned` 0.4.1・`thiserror` 1.0.69・`thiserror-impl` 1.0.69・`tracing-error` 0.2.1・`ui_test` 0.31.1・`unicode-width` 0.2.3・`unit-prefix` 0.5.2・`valuable` 0.1.1・`web-time` 1.1.0・`windows-link` 0.101.0。
 - 増える package（E）: `aho-corasick` 1.1.5・`compiletest_rs` 0.11.2・`diff` 0.1.13・`dirs-next` 2.0.0・`dirs-sys-next` 0.1.2・`filetime` 0.2.30・`getopts` 0.2.24・`hermit-abi` 0.5.3・`miow` 0.6.1・`num_cpus` 1.17.0・`redox_users` 0.4.6・`regex` 1.13.2・`regex-automata` 0.4.19・`rustfix` 0.8.7・`term` 0.7.0・`tester` 0.9.1・`thiserror` 1.0.69・`thiserror-impl` 1.0.69・`unicode-width` 0.2.3・`winapi` 0.3.9・`winapi-i686-pc-windows-gnu` 0.4.0・`winapi-x86_64-pc-windows-gnu` 0.4.0・`windows-sys` 0.59.0。
+- ビルド時に動くコード（増える package のうち、build script を持つもの。対象の OS を問わず数えた）: C は 1（`target-tuple`）、D は 6（`anyhow`・`camino`・`color-spantrace`・`eyre`・`thiserror`・`valuable`）、E は 6（`compiletest_rs`・`filetime`・`thiserror`・`winapi` と `winapi-*` の 2 つ）。手続きマクロは D・E の `thiserror-impl`。A・B は増えない。本番の木に入らなくても、開発者の端末と CI の試験で動く。
 
 依存の常設の承認（`D-2026-12-14-1` の (3)(c)）の読み:
 
 - A は依存なし。
-- B は `third-party-host` の dev の辺が 1 本増えるだけ（既にある版、本番に入らない）で、承認の範囲と読む（Claude の読み）。道具の採用の承認（#6358）とは別である。
+- B は `third-party-host` の dev の辺が 1 本増えるだけ（既にある版、本番に入らない）で、承認の範囲と読む（Claude の読み）。道具の採用の承認（#6358）とは別である。この承認は 2027-06-14 で失効する（同 (3)(d)(e)）。足す PR に対象・理由・範囲を記録し、依存の監査は省かない（同 (3)(c)。`dependency-policy.md`）。
 - C・D・E は workspace に無い新しい crate なので対象外で、個別の承認が要る。
 
 ## 5. 動きの結果（rustc 1.100.0）
@@ -79,7 +84,7 @@ D の `default-features = false` の構成は未確認。
 | 5 | import の綴りの誤り（E0432）を 2 の期待で流す（不合格） | **合格（見分けない）** | 不合格 | 不合格 | 不合格 | 不合格 |
 | 6 | 欠けても作れる lib に変えて 2 を流す（不合格） | 不合格 | 不合格 | 不合格 | 不合格 | 不合格 |
 
-- A: 安定版では `compile_fail,E0061` の番号は照合されなかった。[rustdoc の文書](https://doc.rust-lang.org/rustdoc/unstable-features.html)は番号の指定を安定版の機能にしていない。失敗の例だけにある誤りを陽性対照が捕まえないことは、未測定の読みである。
+- A: 安定版では `compile_fail,E0061` の番号は照合されなかった。[rustdoc の文書](https://doc.rust-lang.org/rustdoc/unstable-features.html)は番号の指定を安定版の機能にしていない。同じ文書は、安定版で番号を使うと例が plain text として扱われると書く。今回の書き方（`compile_fail` が先）では doctest が流れた。番号を先に書いた `E0061,compile_fail` の例は流れなかった（rustdoc 1.100.0 で 2 例を測定。流れた試験は 1 件だけ）。A を使うなら番号を後ろに書き、doctest の件数も見る。失敗の例だけにある誤りを陽性対照が捕まえないことは、未測定の読みである。
 - C・D: 期待の写し（`.stderr`）が無い状態では不合格になった（C は `CI=true` でも同じ）。
 - E: 既定の `link_deps()` のままでは、2〜4 が E0432 で不合格になった。`extern crate` を足すと 1.98.1 では合格し、1.100.0 では E0463 で不合格だった（1.100.0 の build ディレクトリの形で rlib が見つからないと読む）。
   表の E は、試験側で rlib を探して `--extern` を渡す回り道（約 10 行）を足した結果である。
@@ -90,6 +95,9 @@ D の `default-features = false` の構成は未確認。
 |---|---|---|
 | C（`TRYBUILD=overwrite`） | **合格**（`.stderr` が E0432 に書き換わる） | 不合格 |
 | D（`--bless`） | 不合格（`//~ E0061` の注記が残る。`.stderr` は書き換わる） | 不合格 |
+
+- E: `Config` の `bless` は `ui` の形で `.stderr` を書き換える（ソースの読み）。今回は `//~` 注記の形で流したので測っていない。
+- C は `.stderr` が無いとき、crate の直下に `wip/` を作り、その中に `.gitignore` を置く。D の既定の出力先は、`CARGO_TARGET_DIR` が無ければ今のディレクトリの `target/ui` で、workspace の member では `crates/<名前>/target/ui` になりうる。ルートの `.gitignore` が除くのは `/target` だけである（ソースの読み。未測定）。
 
 ## 6. 運用の軸
 
@@ -123,12 +131,14 @@ D の `default-features = false` の構成は未確認。
 - 新しい package が増えない。
 - 照合するのはエラーコードと行だけで、1.98.1 でも同じ期待で通った。
 
+B の結果は試しのコードの性質で、コードはこの記録に残していない。#6359 の試験は次を満たし、5・6 を流し直して確かめる（Claude の案）: 見本が 0 件なら不合格にする。期待に無いエラーが 1 件でもあれば不合格にする。`cargo check` が診断を出さずに失敗したら不合格にする。期待を環境変数・引数で書き換える口を足さない。
+
 代償: 試験の本体（試しで 65 行）を自分で保つ。診断の文面の変化は見ない。`Cargo.lock` の写しの扱いが未確認。
 
 A だけでは足りない（5 を見分けない）。既にある `compile_fail` の扱いは変えない。
 
 次点は C に替える。条件は、B の自前のコードを保ちたくないと人が判断するとき、または B が core を使う形で成り立たないとき。
-C を採る場合は、CI で `TRYBUILD` を設定させないこと、`.stderr` の `editorconfig` の扱い、新しい crate の承認と advisory の確認（今は未確認）が要る。`.stderr` は 1.98.1 と 1.100.0 で 4 の見本が一致しなかった。
+C を採る場合は、CI で `TRYBUILD` を設定させないこと、`.stderr` の `editorconfig` の扱い、新しい crate の承認と、採用の時点での advisory の確認が要る。`.stderr` は 1.98.1 と 1.100.0 で 4 の見本が一致しなかった。
 
 ## 8. 判定の欄（人が記入）
 
@@ -140,6 +150,6 @@ C を採る場合は、CI で `TRYBUILD` を設定させないこと、`.stderr`
 - 版・公開日・advisory は時点の値である。
 - #8343 で契約テストの入口の形が変わりうる。
 - 各時間は 1 回の測定である。
-- C・D・E は、advisory の確認の結果が数えられない状態で試しの crate にビルドした。
+- C・D・E の試しの crate のビルドは、advisory の確認が「実行失敗」の間に行った（4 章の結果は後で流し直した分）。
 - beta は 1.100.0-beta.4 で、MSRV（1.100.0）より新しい版は測っていない。
 - この比較は `HOST-21`・`HOST-24` を満たしたことを示さない。AI の監査の合格を安全の確定として扱わない（`CG-2`）。
