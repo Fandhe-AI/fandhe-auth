@@ -1,7 +1,7 @@
 //! `state` の Cookie の名前と値の試験（`OCL-49`・`CSRF-49`）。全て偽の口〔モック〕で、ブラウザは通さない。
 //! 通っても満たしたことにならない（`ACPT-7`・`CG-2`）。失敗の表示に値を出さない。
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -402,5 +402,62 @@ fn csrf49_same_site_reaches_issued_and_clear_values() {
             name.as_str()
         );
         assert!(cleared.expose() == expected, "{word}: clear value differs");
+    }
+}
+
+// CSRF-49: ブラウザの試験が読む対照表は、実際の発行値・消去値の属性と一致する。
+#[test]
+fn csrf49_set_cookie_table_matches_issued_and_clear_values() {
+    let mut scalars = BTreeMap::new();
+    let mut attributes = BTreeMap::new();
+    for line in include_str!("set_cookie_cases.txt").lines() {
+        if line.starts_with('#') {
+            continue;
+        }
+        let (head, rest) = line.split_once(' ').expect("row");
+        match head {
+            "issue" | "clear" => {
+                let (config, suffix) = rest.split_once(' ').expect("attribute row");
+                assert!(
+                    attributes.insert((head, config), suffix).is_none(),
+                    "{line}"
+                );
+            }
+            "prefix" | "tag_chars" | "value_chars" => {
+                assert!(scalars.insert(head, rest).is_none(), "{line}");
+            }
+            _ => panic!("unknown row: {line}"),
+        }
+    }
+    assert_eq!(attributes.len(), 4);
+    let name = StateCookieName::derive(&secret("s"), &FakeSha);
+    let value = BrowserBindingValue::generate(&CountingRandom::default()).unwrap();
+    let tag = name
+        .as_str()
+        .strip_prefix(scalars["prefix"])
+        .expect("prefix");
+    assert_eq!(tag.len().to_string(), scalars["tag_chars"]);
+    assert_eq!(value.0.expose().len().to_string(), scalars["value_chars"]);
+    for (config, same_site) in [("Lax", SameSite::Lax), ("Strict", SameSite::Strict)] {
+        let issued =
+            StateSetCookieValue::issue(&name, &value, StateCookieMaxAge::default(), same_site)
+                .into_secret();
+        let expected = [
+            name.as_str(),
+            "=",
+            value.0.expose(),
+            attributes[&("issue", config)],
+        ]
+        .concat();
+        assert!(
+            issued.expose() == expected,
+            "{config}: issued value differs"
+        );
+        let cleared = StateSetCookieValue::clear(&name, same_site).into_secret();
+        let expected = [name.as_str(), "=", attributes[&("clear", config)]].concat();
+        assert!(
+            cleared.expose() == expected,
+            "{config}: clear value differs"
+        );
     }
 }

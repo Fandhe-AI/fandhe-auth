@@ -22,7 +22,7 @@ CI 独自のロジックは持たず、ローカルと同じ `make` / `scripts/`
 
 | ファイル | ジョブ（check 名） | トリガー | runs-on |
 | --- | --- | --- | --- |
-| `ci.yml` | `make check (...)` / `make build + make test` / `make lint (...)` / `secret scan (tracked files)` / `make it-db-ci (DB integration frame)` / `deps audit frame (tool install only; ...)`（5 つの検査を結線済み。TASK-680 2/6） / `make api-diff (cargo-semver-checks)` / `hook script tests (ubuntu-latest)` / `hook script tests (macos-latest)` / `hook script tests (macOS bash 3.2)` / `ci-complete` | `pull_request`（`opened` / `synchronize` / `reopened`。`edited` は持たない〔「PR タイトルの検査（`pr-title.yml`）」の節〕。job 単位の `if:` で skip するのは、例外 1 の macOS の 2 ジョブを PR で省くときだけ）・`push`（`main` のみ） | `ubuntu-latest`（`secret-scan`・`ci-complete` のみ `gha-light-public`〔「例外 3」。`check` は shellcheck が軽量 runner のメモリ上限で落ちるため `ubuntu-latest`〕、`test-hooks-macos` と `test-hooks-bash32` のみ `macos-latest`） |
+| `ci.yml` | `make check (...)` / `make build + make test` / `make test (group 2)` / `make lint (...)` / `secret scan (tracked files)` / `make it-db-ci (DB integration frame)` / `deps audit frame (tool install only; ...)`（5 つの検査を結線済み。TASK-680 2/6） / `make api-diff (cargo-semver-checks)` / `hook script tests (ubuntu-latest)` / `hook script tests (macos-latest)` / `hook script tests (macOS bash 3.2)` / `ci-complete` | `pull_request`（`opened` / `synchronize` / `reopened`。`edited` は持たない〔「PR タイトルの検査（`pr-title.yml`）」の節〕。job 単位の `if:` で skip するのは、例外 1 の macOS の 2 ジョブを PR で省くときだけ）・`push`（`main` のみ） | `ubuntu-latest`（`secret-scan`・`ci-complete` のみ `gha-light-public`〔「例外 3」。`check` は shellcheck が軽量 runner のメモリ上限で落ちるため `ubuntu-latest`〕、`test-hooks-macos` と `test-hooks-bash32` のみ `macos-latest`） |
 | `pr-title.yml` | `PR title (Conventional Commits)`（ジョブ `pr-title` の 1 つだけ） | `pull_request`（`opened` / `synchronize` / `reopened` / `edited`。`push` は持たない） | `gha-light-public`（「例外 3」） |
 | `ai-review.yml` | `ai-review / ai-review-gate`（集約。必須はこの 1 本）と、provider ごとの `ai-review / codex / *`・`ai-review / antigravity / *`・local LLM の `ai-review / local-llm / *`（Fandhe-AI/actions の `ai-review-multi.yml` を呼ぶ） | `pull_request`（base が `main`。`opened` / `synchronize` / `reopened`） | preflight・post_feedback・gate は `ubuntu-latest`（wrapper で `post-feedback-runner`・`gate-runner` に `gha-light-public` を指定してよい。「例外 3」）、review は provider ごとの self-hosted（ラベルは provider 名。local LLM は `llm`。「例外 2」） |
 | `scheduled.yml` | `scheduled frame (no checks wired; TASK-681)` | `workflow_dispatch` のみ（`schedule` は持たない。足すときに例外を見直す（TASK-681）。`pull_request`・`push` は持たない）（→ 2026-12-22: 実装の PR で変わる。「PR ごとの実行と定期の実行の振り分け」の「承認の記録」の 2026-12-22 追記） | `gha-light-public`（「例外 3」）（→ 2026-12-22: 結線後の check 名は `scheduled dependency audit`・`scheduled dependency audit notification`、トリガーは `schedule`・`workflow_dispatch`、runs-on はどちらも `ubuntu-latest`。「PR ごとの実行と定期の実行の振り分け」の「承認の記録」の 2026-12-22 の結線の追記） |
@@ -38,7 +38,7 @@ CI 独自のロジックは持たず、ローカルと同じ `make` / `scripts/`
 - required には登録しない（Claude の実装）。日付の期限は置かず、このジョブを消す・形や権限を変える・`scheduled.yml` を変えるときに見直す（利用者の決定）。
 - 範囲内の変更でも、権限の拡大と skipped の許容は `AGENTS.md` の表の区分で報告し、受け入れは人が判断する。AI の合格は安全の確定ではない（CG-2・TASK-83）。
 
-`ci.yml` の Rust のジョブ（`build-test`・`lint`・`it-db-ci`）は、toolchain を MSRV の版で入れて流す（利用者の指示、2026-11-20）。
+`ci.yml` の Rust のジョブ（`build-test`・`build-test-2`・`lint`・`it-db-ci`）は、toolchain を MSRV の版で入れて流す（利用者の指示、2026-11-20）。
 入れるのは `scripts/install-msrv.sh` で、版は `scripts/msrv.sh` が読む（ルートの `[workspace.package].rust-version` を TOML の構造どおりに読み、全 workspace メンバーの `rust-version` と一致するときだけ採る。食い違いは終了コード 2）。
 MSRV の値そのものは `.claude/rules/coding-rust.md` の「unsafe・MSRV・edition・整形」を正とし、ここには写さない。
 新しい stable での検査は無く、足すかは未定。入れ方の例外は「ジョブ・ワークフローを追加するときのチェックリスト」の 9 を参照する。
@@ -542,6 +542,7 @@ GitHub Actions のキャッシュ（`actions/cache`・`actions/setup-node` の `
 - パス: cargo の registry（index・cache）・cargo の取得元 DB・`target/`。`target/tmp`（試験の一時ファイル・記録）は保存から外す
   - 2026-12-28 の追記（上の文は記録した時点のもの）: 利用者の決定（2026-12-28 の一括の答え「推奨で」）で、`build-test` は保存の前に `cargo clean --workspace --locked --target-dir target` でこの repo の crate の生成物を消し、依存だけを保存する。版は `v3`。`lint`・`it-db-ci` は変えない
   - 2026-12-30 の追記（上の文は記録した時点のもの）: `build-test` の版は `v4`（ビルドの設定の環境変数 3 つを足したため。`D-2026-12-30-4` の (3)(a)。#8274）。`lint`・`it-db-ci` は変えない
+  - 2026-12-31 の追記（上の文は記録した時点のもの）: 利用者の決定（2026-12-31 の答え「推奨で」。#8313）で、試験を `build-test` と `build-test-2`（check 名 `make test (group 2)`）の 2 ジョブに分けた。流すコマンドが変わるので版は `v5`。「キャッシュはジョブごとに分ける」の例外として、`build-test-2` は `build-test` と同じキーを復元するだけで保存しない（同じ toolchain・lockfile で、分けると同じ中身を 2 件持つ。この形は Claude の設計）。`build-test` の 3 つの環境変数の例外は `build-test-2` に広げていない（広げるには利用者の承認が要る）。`build-test-2` を required に足すのは ruleset の変更で、利用者の指示を待つ。`ci-complete` の `needs` には入れた
 - 入れる前の計測（手元の cold ビルド）: `Compiling` は build で 33 件・test の build で 32 件、`target/` は約 780 MB、registry の index と cache は約 370 MB。
   1 件約 1.2 GB 以下 × 3 ジョブ × 1 OS で 10 GB に収まる見積もり。手元は速く CI の runner の秒数とは別で、導入後の hit の効果は未検証（main への merge 後に測る。効果が無ければ撤去を人が判定する）
 - 入れていないもの: toolchain（毎回の導入は約 10 秒）・Docker のイメージ・依存の検査の advisory DB（TASK-680・TASK-681 の結線のときに考える）。（→ 2026-12-22: 定期の監査はキャッシュの復元も保存もしない）

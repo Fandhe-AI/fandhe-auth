@@ -104,6 +104,8 @@ pub enum StoreError {
 ///         Rejection::LastLoginMethod => 6,
 ///         Rejection::Collision => 7,
 ///         Rejection::ActorNotAccepted => 8,
+///         Rejection::DifferentLedger => 9,
+///         Rejection::UnregisteredLedger => 10,
 ///     }
 /// }
 /// ```
@@ -144,6 +146,11 @@ pub enum Rejection {
     ///
     /// DB の実装ではなく core の追記の入口が返す。再試行しない（`AUDB-30`）。値を運ばない。
     ActorNotAccepted,
+    /// 台帳の記録の ID が、DB に登録した台帳の ID と違う（仮称。#8234）。運用の失敗で、利用者への応答に出さない
+    /// （THRT-25）。
+    DifferentLedger,
+    /// DB に台帳の ID が登録されていない（仮称。#8234）。扱いは [`Self::DifferentLedger`] と同じ。
+    UnregisteredLedger,
 }
 
 impl fmt::Display for Rejection {
@@ -159,6 +166,8 @@ impl fmt::Display for Rejection {
             Self::LastLoginMethod => "last login method",
             Self::Collision => "collision",
             Self::ActorNotAccepted => "actor not accepted",
+            Self::DifferentLedger => "different ledger",
+            Self::UnregisteredLedger => "unregistered ledger",
         })
     }
 }
@@ -191,7 +200,7 @@ impl std::error::Error for StoreError {}
 mod tests {
     use super::*;
 
-    fn every_rejection() -> [Rejection; 9] {
+    fn every_rejection() -> [Rejection; 11] {
         // 網羅の match: 列挙子が増えるとここでコンパイルが止まる
         let probe = |r: Rejection| match r {
             Rejection::AlreadyRegistered
@@ -202,7 +211,9 @@ mod tests {
             | Rejection::AlreadyLinked
             | Rejection::LastLoginMethod
             | Rejection::Collision
-            | Rejection::ActorNotAccepted => r,
+            | Rejection::ActorNotAccepted
+            | Rejection::DifferentLedger
+            | Rejection::UnregisteredLedger => r,
         };
         [
             probe(Rejection::AlreadyRegistered),
@@ -214,6 +225,8 @@ mod tests {
             probe(Rejection::LastLoginMethod),
             probe(Rejection::Collision),
             probe(Rejection::ActorNotAccepted),
+            probe(Rejection::DifferentLedger),
+            probe(Rejection::UnregisteredLedger),
         ]
     }
 
@@ -255,7 +268,7 @@ mod tests {
     #[test]
     fn variants_are_distinct() {
         let all = every_kind();
-        assert_eq!(all.len(), 11);
+        assert_eq!(all.len(), 13);
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
                 assert_ne!(a, b);

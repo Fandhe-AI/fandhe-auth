@@ -29,7 +29,7 @@ use super::super::tombstone_ledger::read_rest;
 use super::{
     Backed, Keep, REMOVE_AT, Seeded, at_tail, complete, complete_recorded, expect_not_a_gap,
     expect_reached, expect_refused_as_gap, lag_confirmed, ledger_last, left_unapplied, numbers,
-    reapply, remove, remove_recorded, seeded, settle_hidden, started,
+    reapply, refused_for_target, remove, remove_recorded, seeded, settle_hidden, started,
 };
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -336,7 +336,7 @@ async fn refused_removals<S: Effects>(store: &S) -> Result<(), String> {
             target.passkeys[0] = CredentialId::new(text.into_bytes()).ok_or("credential id")?;
         }
         let (result, _) = remove(store, &owner, &target, base, keep).await?;
-        if !matches!(result, Err(StoreError::Rejected(_))) {
+        if !refused_for_target(&result) {
             return Err("the removal was not rejected".to_owned());
         }
         if observe_principal(store, &holder).await? != target_before {

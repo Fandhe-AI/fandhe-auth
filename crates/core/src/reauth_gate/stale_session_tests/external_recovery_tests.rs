@@ -18,6 +18,7 @@ use crate::external_assertion::{ExternalAssertion, ExternalIdentityKey};
 use crate::ledger_append::{
     EntranceRefusal, LedgerWrite, LedgerWriteError, complete_recovery_ledger_first,
 };
+use crate::ledger_append_tests::REGISTERED;
 use crate::recovery_code_redeem::{
     RecoveryConfirmationAccepted, RecoveryRequestId, VerifiedRecoveryCode,
 };
@@ -92,6 +93,7 @@ fn recover(
     block_on(complete_recovery_ledger_first(
         LedgerWrite {
             ledger: &world.ledger,
+            application: &REGISTERED,
             at_ms: now_ms,
             writer: LedgerWriterId::new([7; 16]),
         },

@@ -15,13 +15,13 @@ impl TombstoneLedger for LostReply {
     fn append_ledger_entry(
         &self,
         entry: &NewLedgerEntry,
-    ) -> impl Future<Output = Result<LedgerSeq, StoreError>> + Send {
+    ) -> impl Future<Output = Result<LedgerReceipt, StoreError>> + Send {
         let appended = self.0.append_ledger_entry(entry);
         async move { appended.await.and(Err(StoreError::Unknown)) }
     }
 
     fn ledger_head(&self) -> impl Future<Output = Result<LedgerHead, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        self.0.ledger_head()
     }
 
     fn read_ledger_records_after(
@@ -68,6 +68,7 @@ fn violations(outcome: &Outcome, appends: u32, failure: StoreError, at: u32) -> 
 fn run<L: TombstoneLedger>(ledger: &L, changes: Vec<LedgerChange>) -> Outcome {
     let write = LedgerWrite {
         ledger,
+        application: &REGISTERED,
         at_ms: 5,
         writer: writer(),
     };
@@ -156,6 +157,7 @@ fn audb28_a_lost_append_reply_never_reaches_the_db() {
     let world = World::new(&[3], SessionScope::Standard);
     let write = LedgerWrite {
         ledger: &ledger,
+        application: &REGISTERED,
         at_ms: 5,
         writer: writer(),
     };
@@ -175,6 +177,7 @@ fn audb28_a_lost_append_reply_never_reaches_the_db() {
     let world = World::new(&[3], SessionScope::RecoveryPasskeyRegistration);
     let write = LedgerWrite {
         ledger: &ledger,
+        application: &REGISTERED,
         at_ms: 5,
         writer: writer(),
     };

@@ -461,6 +461,7 @@ fn automatic_actor_not_applied<S: TombstoneLedger + LedgerApplicationStore>(
                     .find(|r| r.seq() == target_at)
                     .ok_or_else(|| format!("{ctx}: the appended record was not read"))?;
                 *record = LedgerRecord::new(
+                    record.ledger(),
                     target_at,
                     change,
                     actor.clone(),
