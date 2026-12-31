@@ -186,6 +186,8 @@ pub enum UnconfirmedReason {
     FailureNotInduced,
     /// 遅れた確定の入口で、環境の口が書き込みを止めて後から送ることができなかった。
     LateCommitNotHeld,
+    /// 開始した値の保存の口の入口で、宣言した見込みの秒数が短く、保存先の時計の影響を分けられない。
+    SkewMarginTooShort,
 }
 
 /// 1 つのケースの結果。
