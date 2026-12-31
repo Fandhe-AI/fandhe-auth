@@ -289,7 +289,9 @@ pub(crate) fn check<S: Subject>(make: impl Fn() -> S, scenes: &[Scene]) -> Repor
             Scene::OtherKind => {
                 let other = match s.kind() {
                     AttemptKind::Invitation => AttemptKind::RecoveryCode,
-                    AttemptKind::RecoveryCode => AttemptKind::Invitation,
+                    AttemptKind::RecoveryCode | AttemptKind::ClientAuthentication => {
+                        AttemptKind::Invitation
+                    }
                 };
                 let gate = RecordingGate::new(Policy::Only(other));
                 report.progress(scene, once(&s, &gate, attempt(0, 0)), Some(false));

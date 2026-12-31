@@ -1015,7 +1015,12 @@ const STRUCTURAL: [&str; 63] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 64] = [
+const EXTERNAL: [(&str, bool, &str); 65] = [
+    (
+        "ClientSecretVerifyPort",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
     (
         "IdentityLinkStore",
         false,
@@ -2200,7 +2205,13 @@ const CARRIER_CLASSES: [(&str, &str, &str); 88] = [
     ),
 ];
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。
-const RAW_ARG_NAMES: [(&str, &str, &str, &str); 28] = [
+const RAW_ARG_NAMES: [(&str, &str, &str, &str); 29] = [
+    (
+        "authenticate_client_secret_basic",
+        "client_id",
+        "ID",
+        "提示されたクライアントの識別子（OCL-18）。登録との完全一致の検索にだけ使う",
+    ),
     (
         "check_response",
         "observed",

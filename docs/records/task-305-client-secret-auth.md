@@ -35,3 +35,49 @@
 2/6 以降の認証・照合・`client_secret_post` の受け付け・discovery は未実装。
 
 引き継ぎ: 2/6 の検証は、先に `AttemptGate` に聞き、拒否なら進まない（`D-2026-12-31-3` の (3)(b)）。4/6 で真を受ける形を足すときも、自社 RP（`OPRV-43`・`OCL-29`）・public・`private_key_jwt` の登録の真は拒否のままにする（後の 2 つは Claude の案）。
+
+## 2/6（#3564）`client_secret_basic` の認証の規則
+
+追記。上の 1/6 の文は記録した時点のもので、書き換えない。
+
+### 条件の出所
+
+- 先に `AttemptGate` に聞き、拒否なら進まない: issue #3564 の 2026-12-31 の追記（番号 230 の利用者の答え）。1 回の認証で聞くのを 1 回だけにするのは Claude の案。上の引き継ぎが引く `D-2026-12-31-3` の本文は確かめていない。
+- 照合を口に頼む形・答えの 3 列挙・`argon2` を core に足さないことなど: 同じ issue の追記（番号 346。推奨で進めた分で、利用者が最後に確認する）。上の人の判断事項 1 は、この形で進めた。`LIB-15` の判定の記録ではない。
+
+### 足したもの
+
+- `client_registry/client_secret_auth`（crate 内）: 照合の口 `ClientSecretVerifyPort`、答え `ClientSecretVerdict`、`authenticate_client_secret_basic`。名前はすべて仮称。
+- `AttemptKind::ClientAuthentication`（公開の `non_exhaustive` の列挙の末尾）。
+- 本番の呼び出し元は無い（トークンエンドポイントは未実装）。`Cargo.toml`・`Cargo.lock`・秘密値の取り出しの一覧は変えていない。
+
+### 登録に無い `client_id` と secret を使わない登録の扱い（Claude の案）
+
+- 読み込んだ登録のうち secret を使う最初の 1 件のハッシュで口を 1 回呼び、答えは捨てる。本番のソースにハッシュのリテラルを置かず、計算の強さの値も決めずに済む。
+- secret を使う登録が 0 件なら口を呼ばない。全ての要求が呼ばずに拒否されるので、`client_id` による違いは出ない。
+- 残る差: 登録ごとの m・t・p の違いによる計算時間の差、登録の線形検索の時間差。口の実装が答えを使い回す・形で早く返すと差が出る（口の契約で禁じるが、型では縛れない）。時間は測っていない。
+
+### 検証（〔モック〕）
+
+- 正しい secret で認証と認可コードの交換が 100/100 成功。拒否と誤った secret では交換の呼び出しが 0 回（`exchange_tests`）。
+- 誤った口・照合（常に一致・口を呼ばない・計算できないのに一致・代わりの答えを捨てない・対象が無いとき呼ばない）を検査で見つける（`tests`）。
+- 入口を常に拒否にした骨組みでは 11 件中 9 件が失敗した（`cargo test -p fandhe-auth-core --locked --lib client_secret_auth`。終了コード 101。実装の後に差し替えて確かめた）。
+- 本物の argon2 での確かめは未実施。
+- `make lint`・`make check`・`make test-ci-1`・`make test-ci-2` は終了コード 0。`cargo semver-checks`（`fandhe-auth-core`、`--release-type patch`）は 235 件合格。`cargo-public-api` が無い環境のため `make api-diff` は流せていない。
+- 監査用のサブエージェント（`security-auditor`）はこの作業では起動できず、実装者の OWASP 観点の自己確認だけ。
+
+### 走査の表に足した行（人の確認待ち）
+
+`free_text_judgement_scan`（`HAPR-9`）の表に 2 行を足した。走査の規則は変えていない。
+
+- `EXTERNAL`: `ClientSecretVerifyPort`（文字列を運ばない port の trait）。
+- `RAW_ARG_NAMES`: `authenticate_client_secret_basic` の `client_id`（分類 `ID`。登録との完全一致の検索にだけ使う）。
+
+### 残り・引き継ぎ
+
+- `Authorization: Basic` の復号と要求からの取り出し。core で行うと取り出しの箇所が増えるので、置き場を決める必要がある（受け手の候補は #3579・#3606）。
+- 口は同期。argon2 の計算で非同期の実行器を塞がない呼び方は、結線の段で決める。
+- 「計算できない」が続く障害は、1 種類の失敗からは見えない。監査・観測の段で扱う（`TASK-479`）。
+- 口があること・前段に問うことは、前段の制限があることを示さない（`D-2026-12-03-20` の (4)(c)(i)）。
+- `private_key_jwt` の認証も同じ `ClientAuthentication` を使うかと、名前の確定は未決。
+- 401・`invalid_client`・`WWW-Authenticate`（#3606）、誤りの要求 100 件（#3565）、`client_secret_post`（#3566）、discovery（#3567）、接続点の確認（#3568）はこの段に無い。
