@@ -11,7 +11,7 @@ use fandhe_auth_e2e_harness::{AuthenticatorKind, Browser, BrowserVersion};
 
 use super::same_site_host::{Config, CookieKind, SCENES, SameSiteHost, Scene, Site};
 
-/// 1 回の観測。`arrived` が偽なら対象の要求が届いていない（Cookie なしとは分ける）。
+/// 1 回の観測。`arrived` が偽なら、対象の要求が決まった件数で届いていない（届かない・重複。Cookie なしとは分ける）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Outcome {
     pub arrived: bool,
@@ -52,18 +52,24 @@ impl Outcome {
         o
     }
 
-    /// 測り方が壊れていないか。Cookie が付いたか・消えたかは問わない。
+    /// 測り方が壊れていないか。Cookie が付いたかと、消去を送った戻りで消えたかは問わない。
     pub fn is_valid(&self, scene: Scene) -> bool {
-        // 付かなかった回は、保存されていたことを `/probe` で確かめる。
-        let stored =
-            self.cookie == Some(CookieKind::Match) || self.probe == Some(CookieKind::Match);
+        let attached = self.cookie == Some(CookieKind::Match);
+        // 戻りでは、付いた回にだけ消去を送る。
+        let clear_ok = !scene.is_return() || self.clear_sent == attached;
+        // 消えていてよいのは、消去を送った戻りだけ。ほかは保存されていたことを `/probe` で確かめる。
+        let probe_ok = match self.probe {
+            Some(CookieKind::Match) => true,
+            Some(CookieKind::Absent) => scene.is_return() && self.clear_sent,
+            _ => false,
+        };
         self.arrived
             && self.site == Some(scene.expected_site())
             && self.cookie != Some(CookieKind::Mismatch)
             && self.state_ok
             && self.allowed == scene.expected_gate()
-            && matches!(self.probe, Some(CookieKind::Absent | CookieKind::Match))
-            && stored
+            && clear_ok
+            && probe_ok
     }
 }
 
@@ -173,6 +179,8 @@ impl SameSiteRecord {
             let _ = writeln!(o, "{}", self.row(scene));
         }
         let _ = writeln!(o, "completed: {}", self.completed);
+        let invalid: usize = self.invalid_runs().iter().map(|(_, n)| n).sum();
+        let _ = writeln!(o, "invalid_runs: {invalid}");
         let _ = writeln!(
             o,
             "note: not a pass of CSRF-49 or OCL-49; test host, no client code; not a real-device result"

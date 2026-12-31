@@ -360,7 +360,7 @@ fn send(s: &mut TcpStream, role: Role, sh: &Shared, r: Resp) {
         .map(|h| format!("{}\r\n", h.expose()))
         .collect();
     let resp = format!(
-        "HTTP/1.1 {}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n{extra}{hdrs}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 {}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nVary: Cookie\r\n{extra}{hdrs}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
         r.status,
         r.body.len(),
         r.body

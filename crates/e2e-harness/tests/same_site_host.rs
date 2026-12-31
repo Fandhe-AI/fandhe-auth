@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 
 use fandhe_auth_e2e_harness::Browser;
-use support::same_site_host::{Config, CookieKind, Role, SameSiteHost, Scene, Site, case};
+use support::same_site_host::{Config, CookieKind, Role, SCENES, SameSiteHost, Scene, Site, case};
 use support::same_site_record::{Outcome, SameSiteRecord};
 
 const ROLES: [Role; 3] = [Role::Rp, Role::Op, Role::OtherSite];
@@ -217,6 +217,7 @@ fn only_the_other_site_role_widens_form_action_and_no_page_has_script() {
         };
         assert!(csp.ends_with(&format!("form-action {target}")));
         assert!(!csp.contains("connect-src"));
+        assert!(headers(&r, "Vary") == ["Cookie"]);
         assert!(!r.contains("<script") && !r.contains("reflected-marker"));
     }
 }
@@ -274,6 +275,33 @@ fn outcome_validity_does_not_depend_on_whether_the_cookie_was_attached() {
         o.allowed = wrong;
         assert!(!o.is_valid(scene), "{scene:?}");
     }
+    // 消去を送っていない回と、消去なしで消えた開始の回も、測り方の失敗。
+    let mut unsent = outcome(CookieKind::Match, CookieKind::Match);
+    unsent.clear_sent = false;
+    assert!(!unsent.is_valid(Scene::ReturnScreenOk));
+    let mut vanished = outcome(CookieKind::Match, CookieKind::Absent);
+    vanished.site = Some(Site::SameOrigin);
+    vanished.clear_sent = false;
+    assert!(!vanished.is_valid(Scene::StartSameGet));
+}
+
+#[test]
+fn record_body_shows_how_many_runs_are_invalid() {
+    let render = |broken: bool| {
+        let mut record = SameSiteRecord::new(Browser::Chrome, Config::Lax, 1);
+        for scene in SCENES {
+            let mut o = outcome(CookieKind::Match, CookieKind::Match);
+            o.site = Some(scene.expected_site());
+            o.allowed = scene.expected_gate();
+            if broken && scene == Scene::StartSameGet {
+                o.site = Some(Site::Other);
+            }
+            record.add(scene, o);
+        }
+        record.render()
+    };
+    assert!(render(false).contains("\ninvalid_runs: 0\n"));
+    assert!(render(true).contains("\ninvalid_runs: 1\n"));
 }
 
 #[test]
@@ -298,6 +326,8 @@ fn record_counts_by_scene_and_leaves_out_values() {
         "scene_return_screen_success: runs=2 arrived=2 not_arrived=0 cookie_present=1 cookie_absent=1 cookie_mismatch=0 clear_sent=1 removed=1 remaining=0 removal_not_applicable=1\n"
     ));
     assert!(text.contains("completed: false\n"));
+    // 流れていない 7 場面の 2 回ずつが、本文にも出る。
+    assert!(text.contains("invalid_runs: 14\n"));
     let (name, value) = pair.split_once('=').expect("pair");
     let state = path.split_once("state=").expect("state").1;
     for hidden in [name, value, state, "localhost", "127.0.0.1", "http://"] {
