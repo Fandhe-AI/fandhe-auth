@@ -11,7 +11,7 @@ use super::d6_tests::q;
 use super::htu::check_htu;
 use super::iat::check_iat;
 use super::method::check_htm;
-use super::nonce_key::{NonceKey, NonceKeyError, NonceKeyProvider};
+use super::nonce_mac::{NonceMacError, NonceMacPort};
 use super::public_url::{PublicUrlError, PublicUrlResolver, RequestPath, TrustedPublicUrl};
 use super::rejection::{DpopRejection, ProofPlace};
 use super::replay::{RecordOutcome, ReplayKey, ReplayStore, ReplayStoreError, check_jti_once};
@@ -273,9 +273,9 @@ fn agcr_23_store_failures_refuse_without_retry_at_both_places() {
 
 struct Key;
 
-impl NonceKeyProvider for Key {
-    async fn current_key(&self) -> Result<NonceKey, NonceKeyError> {
-        Ok(NonceKey::new(SecretString::new("k".repeat(32))).unwrap())
+impl NonceMacPort for Key {
+    async fn mac_sha256(&self, _: &[u8]) -> Result<[u8; 32], NonceMacError> {
+        Ok([0; 32])
     }
 }
 
@@ -305,6 +305,7 @@ fn agcr_23_ports_token_replay_100_all_refused() {
         let req = ProofRequest {
             method: "POST",
             path: &path,
+            client_id: "client-a",
             site: ProofSite::TokenEndpoint,
         };
         run(ports.check_with_ports(&s, &req, limits(), &rec()))
@@ -328,6 +329,7 @@ fn agcr_23_ports_resource_replay_100_all_refused() {
         let req = ProofRequest {
             method: "GET",
             path: &path,
+            client_id: "client-a",
             site: ProofSite::Resource {
                 access_token: &tok,
                 cnf_jkt: Some(&jkt),

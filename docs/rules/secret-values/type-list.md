@@ -28,7 +28,6 @@
 - `fandhe-auth-core` の `AuthCodeValue`・`NewAuthCode`（`crates/core/src/db_contract/auth_code.rs`。公開。`SecretString` を持ち、`Debug` は固定の文字列。TASK-589・SECR-10・SECR-29・SECR-30）
 - `fandhe-auth-core` の `IssuedTokenSet`（`crates/core/src/db_contract/token.rs`。公開。refresh を `NewRefresh`（値は `SecretString`）で持ち、`Debug` は固定の文字列。TASK-589・SECR-10・SECR-29・SECR-30）
 - `fandhe-auth-core` の `NewFirstPasskeyGrant`・`FirstPasskeyGrantRedemption`（`crates/core/src/db_contract/first_passkey_grant.rs`。公開。どちらも `SessionId` を持ち、`Debug` は固定の文字列。`sid` は返す口を持つが等値比較しない。TASK-796 2/6・SECR-10・SECR-29・SECR-30）
-- `fandhe-auth-core` の `NonceKey`（`crates/core/src/dpop/nonce_key.rs`。crate 内。`SecretString` を持つ。DPoP の nonce の HMAC の鍵。`Debug` は固定の文字列。AGCR-25・SECR-9。SECR-10・SECR-29）
 - `fandhe-auth-core` の `OutboundRequest`・`OutboundResponse`（`crates/core/src/outbound_http.rs`。ヘッダの値と本文に `SecretString` を持つ。SECR-10・SECR-29）
 - `fandhe-auth-core` の `BrowserBinding`（`crates/core/src/external_login.rs`。`SecretString` を持つ）と、それを持つ `BeginRequest`（SECR-10・SECR-29）
 - `fandhe-auth-core` の `IssuedBrowserBinding`・`BindingDigest`（`crates/core/src/external_login/binding.rs`。crate 内。`SecretString` を持つ。結び付けの値の発行と比較用の保存形。`BindingDigest` は `FlowState`・`BeginOutcome` が持つ。SECR-10・SECR-29）

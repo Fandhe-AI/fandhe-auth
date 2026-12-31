@@ -8,7 +8,7 @@ use super::compact::check_compact_jwt;
 use super::iat::IatWindow;
 use super::limits::{DpopLimits, JtiRetention, LimitsError, ProofLengthLimits};
 use super::port_fakes::{
-    ConfiguredNonceKey, ConfiguredPublicUrl, MemoryReplayStore, SharedReplayStore, calls,
+    ConfiguredNonceMac, ConfiguredPublicUrl, MemoryReplayStore, SharedReplayStore, calls,
     fresh_material,
 };
 use super::public_url::RequestPath;
@@ -19,7 +19,7 @@ use crate::ports::fixed::FixedClock;
 
 const T_S: i64 = 1_700_000_000;
 
-type Ports = DpopPorts<FixedClock, SharedReplayStore, ConfiguredNonceKey, ConfiguredPublicUrl>;
+type Ports = DpopPorts<FixedClock, SharedReplayStore, ConfiguredNonceMac, ConfiguredPublicUrl>;
 
 fn lens() -> ProofLengthLimits {
     ProofLengthLimits::new(MAX, MAX_JTI)
@@ -33,7 +33,7 @@ fn instance(now_ms: i64, store: &SharedReplayStore) -> Ports {
     DpopPorts::new(
         FixedClock::new(now_ms),
         store.clone(),
-        ConfiguredNonceKey::present(fresh_material()),
+        ConfiguredNonceMac::present(fresh_material()),
         ConfiguredPublicUrl::new("https://example.test", &["/t"]),
     )
 }
@@ -43,6 +43,7 @@ fn submit(p: &Ports, i: usize) -> Result<(), PortCheckError> {
     let proof = signed(&base(i).p("iat", &(T_S + i64::from(WF)).to_string()));
     let path = RequestPath::new("/t").unwrap();
     let req = ProofRequest {
+        client_id: "client-a",
         method: "POST",
         path: &path,
         site: ProofSite::TokenEndpoint,
