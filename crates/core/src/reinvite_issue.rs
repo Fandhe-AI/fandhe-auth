@@ -1,7 +1,7 @@
 //! 本人のセッションから、管理者の再招待を発行する操作の入口（`LIFE-40`・`SESS-38`・`HOST-15`。`TASK-263` 1/10 の骨組み）。
 //!
-//! 順序は招待の発行（`invitation_issue`）と同じで「セッション → 窓の設定の検査 → 組込み先の認可 → 鮮度・人の確認 → 発行する側」。
-//! HTTP は受けず、CSRF の検査は呼び出し側が先に行う（`CSRF-1`）。本文の検査は `reinvite_entry` が持つ。
+//! 順序は「本文の検査（`reinvite_entry`）→ セッション → 窓の設定の検査 → 組込み先の認可 → 鮮度・人の確認 → 発行する側」。
+//! HTTP は受けず、CSRF の検査は呼び出し側が先に行う（`CSRF-1`）。
 //! 自己再招待の拒否はまだ無く（TODO(#1862)）、member の再招待の拒否は組込み先の認可に頼る。
 //! 発行した人の停止・降格で使えなくなることを試験で確かめるまで、公開や本番の経路につながない
 //! （招待の入口の条件〔`D-2026-12-31-3` の (3)(k)〕に揃えた Claude の案。再招待についての決定ではない）。
@@ -14,7 +14,9 @@ use crate::auth_event_sink::AuthEventSink;
 use crate::db_contract::{ActingSessionCondition, PresentedSession, PrincipalId, SessionStore};
 use crate::host_authorizer::admin_operation::{AdminOperation, AdminOperationEffect};
 use crate::host_authorizer::audit::{AdminAuditDeps, run_admin_operation_recorded};
-use crate::host_authorizer::reinvite_entry::ReinviteConfirmation;
+use crate::host_authorizer::reinvite_entry::{
+    AdminReinviteBody, ReinviteConfirmation, ReinviteEntryRejected, accept_admin_body,
+};
 use crate::host_authorizer::{ActorId, HostAuthorized, HostAuthorizer, ResourceId, principal_ref};
 use crate::invitation_issue::InvitationIssueError;
 use crate::reauth_gate::{ReauthGateRefusal, check_recent_auth, resolve_session};
@@ -29,12 +31,27 @@ pub(crate) struct ReinviteIssueRequest<'a> {
     /// 本人の有無・状態・役割・手段を失ったかは、この入口では確かめない（記録の「残り」）。
     /// 組込み先の認可は、本人の有無で答えを変えない。変えると、窓切れの拒否との差で有無が分かる（Claude の案）。
     pub(crate) target: PrincipalId,
-    /// 入口の検査を通った確認の明示と注記。
-    pub(crate) confirmation: ReinviteConfirmation,
+    /// 組込み先がデコードした本文。無い欄は `None` のまま渡し、既定値で補わない。
+    pub(crate) body: AdminReinviteBody<'a>,
     /// 判定に使う時刻（UTC ミリ秒。`AUDB-16`）。
     pub(crate) now_ms: i64,
     /// 組込み先が設定で渡す再認証の窓。未設定は拒否する。
     pub(crate) window: Option<Duration>,
+}
+
+/// 再招待の発行の拒否。値を持たない（`SECR-23`）。
+#[derive(Debug)]
+pub(crate) enum ReinviteIssueError {
+    /// 確認の明示か注記が欠けた・構造に合わない要求。組込み先は `400` に写す（`LIFE-40`・`HAPR-10`）。
+    Entry(ReinviteEntryRejected),
+    /// 関門・認可・人の確認の拒否。
+    Refused(InvitationIssueError),
+}
+
+impl From<InvitationIssueError> for ReinviteIssueError {
+    fn from(error: InvitationIssueError) -> Self {
+        Self::Refused(error)
+    }
 }
 
 /// 再招待を発行する側の口。関門・認可・人の確認を全部通ったときだけ 1 回呼ばれる。
@@ -74,23 +91,25 @@ impl<E: ReinviteIssueEffect> AdminOperationEffect for ActingReinvite<E> {
     }
 }
 
-/// 再認証・認可・人の確認を通ったときだけ、再招待の発行を `effect` に 1 回任せる。
+/// 本文の検査・再認証・認可・人の確認を通ったときだけ、再招待の発行を `effect` に 1 回任せる。
 ///
 /// - 前提: CSRF の検査は呼び出し側。
 /// - 戻り値: `effect` の結果そのまま。再試行しない。
 /// - エラー: どの拒否でも `effect` を呼ばず、セッションも失効させない（`SESS-45`）。
+///   本文の拒否はセッション・認可・監査の口も呼ばず、誰の要求でも同じになる（`HAPR-9`）。
 pub(crate) async fn issue_reinvite_with_session<S, H, K, E>(
     sessions: &S,
     deps: &AdminAuditDeps<'_, H, K>,
     request: ReinviteIssueRequest<'_>,
     effect: E,
-) -> Result<E::Output, InvitationIssueError>
+) -> Result<E::Output, ReinviteIssueError>
 where
     S: SessionStore,
     H: HostAuthorizer,
     K: AuthEventSink,
     E: ReinviteIssueEffect,
 {
+    let confirmation = accept_admin_body(request.body).map_err(ReinviteIssueError::Entry)?;
     let holder = resolve_session(sessions, request.presented, request.now_ms)
         .await
         .map_err(InvitationIssueError::Gate)?;
@@ -102,7 +121,7 @@ where
             refusal @ (ReauthGateRefusal::WindowInvalid
             | ReauthGateRefusal::SessionInvalid
             | ReauthGateRefusal::SessionStore(_)),
-        ) => return Err(InvitationIssueError::Gate(refusal)),
+        ) => return Err(InvitationIssueError::Gate(refusal).into()),
     };
     let actor = ActorId::new(principal_ref(holder.principal()))
         .map_err(|_| InvitationIssueError::Gate(ReauthGateRefusal::SessionInvalid))?;
@@ -111,16 +130,14 @@ where
         .map_err(|_| InvitationIssueError::Gate(ReauthGateRefusal::SessionInvalid))?;
     // `resolve_session` が通すのはスコープが Standard の本人のセッションだけなので、第 1 引数は真とする。
     // 資格情報の種別は型で判別できない（TODO(TASK-457)・TODO(TASK-781)）。
-    let approval = request
-        .confirmation
-        .approval_input(true, recently_authenticated);
+    let approval = confirmation.approval_input(true, recently_authenticated);
     let effect = ActingReinvite {
         effect,
         acting: holder.into_acting_session(),
         target: request.target,
-        confirmation: request.confirmation,
+        confirmation,
     };
-    run_admin_operation_recorded(
+    let output = run_admin_operation_recorded(
         deps,
         AdminOperation::Reinvite,
         &actor,
@@ -129,5 +146,6 @@ where
         effect,
     )
     .await
-    .map_err(InvitationIssueError::from_outcome)
+    .map_err(InvitationIssueError::from_outcome)?;
+    Ok(output)
 }

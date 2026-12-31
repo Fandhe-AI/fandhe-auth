@@ -1,12 +1,14 @@
-//! 再招待の発行の入口の骨組みの試験（`SESS-38`・`SESS-45`・`HOST-13`・`HOST-15`）。組込み先の認可・監査の送り先・
-//! 発行する側は〔モック〕で、充足や確定の根拠にしない（`ACPT-7`）。
+//! 再招待の発行の入口の試験（`SESS-38`・`SESS-45`・`HOST-13`・`HOST-15`・`LIFE-40`・`HAPR-8`・`HAPR-10`）。
+//! 組込み先の認可・監査の送り先・発行する側は〔モック〕で、充足や確定の根拠にしない（`ACPT-7`）。
 
 use core::future::Future;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::{ReinviteIssueEffect, ReinviteIssueRequest, issue_reinvite_with_session};
+use super::{
+    ReinviteIssueEffect, ReinviteIssueError, ReinviteIssueRequest, issue_reinvite_with_session,
+};
 use crate::auth_event_sink::SinkError;
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected as SinkInjected};
 use crate::db_contract::{ActingSessionCondition, PrincipalId};
@@ -14,7 +16,7 @@ use crate::host_authorizer::audit::AdminAuditDeps;
 use crate::host_authorizer::fake::{ALL_FAILURES, FakeHostAuthorizer, Injected};
 use crate::host_authorizer::human_approval::HumanConfirmationMethod;
 use crate::host_authorizer::reinvite_entry::{
-    AdminReinviteBody, ReinviteConfirmation, accept_admin_body,
+    AdminReinviteBody, ReinviteConfirmation, ReinviteEntryRejected,
 };
 use crate::host_authorizer::{AdminAction, Decision, HostAuthorized, principal_ref};
 use crate::invitation_issue::InvitationIssueError;
@@ -63,10 +65,31 @@ impl ReinviteIssueEffect for Recording<'_> {
 }
 
 struct Run {
-    got: Result<u8, InvitationIssueError>,
+    got: Result<u8, ReinviteIssueError>,
     host: FakeHostAuthorizer,
     sink: FakeAuthEventSink,
     received: Vec<Received>,
+}
+
+/// 本文を組み立てる唯一の箇所。
+fn body(
+    human_confirmed: Option<bool>,
+    method: Option<HumanConfirmationMethod>,
+    attestation_id: Option<&str>,
+) -> AdminReinviteBody<'_> {
+    AdminReinviteBody {
+        human_confirmed,
+        method,
+        attestation_id,
+    }
+}
+
+/// 関門・認可の拒否を取り出す。本文の拒否なら失敗させる。
+fn refused(got: Result<u8, ReinviteIssueError>) -> InvitationIssueError {
+    match got {
+        Err(ReinviteIssueError::Refused(error)) => error,
+        _ => panic!("not refused by the gate or the authorization"),
+    }
 }
 
 fn run(
@@ -77,20 +100,28 @@ fn run(
     now_ms: i64,
     window: Option<Duration>,
 ) -> Run {
+    let body = body(Some(true), Some(method), Some("tst-attestation"));
+    let target = principal(TARGET);
+    run_body(sessions, host, sink, body, target, now_ms, window)
+}
+
+fn run_body(
+    sessions: &FakeSessions,
+    host: Injected,
+    sink: SinkInjected,
+    body: AdminReinviteBody<'_>,
+    target: PrincipalId,
+    now_ms: i64,
+    window: Option<Duration>,
+) -> Run {
     let host = FakeHostAuthorizer::always(host);
     let sink = FakeAuthEventSink::always(sink);
     let received = Mutex::default();
     let presented = presented();
-    let confirmation = accept_admin_body(AdminReinviteBody {
-        human_confirmed: Some(true),
-        method: Some(method),
-        attestation_id: Some("tst-attestation"),
-    })
-    .expect("confirmation");
     let request = ReinviteIssueRequest {
         presented: &presented,
-        target: principal(TARGET),
-        confirmation,
+        target,
+        body,
         now_ms,
         window,
     };
@@ -159,7 +190,7 @@ fn a_gate_refusal_issues_nothing() {
             case.window,
         );
         let label = case.label;
-        let error = r.got.expect_err(label);
+        let error = refused(r.got);
         assert!(error.gate_refusal() == Some(case.want), "{label}");
         assert!(r.received.is_empty(), "{label}: no effect");
         let asked = usize::from(case.want == ReauthGateRefusal::ReauthRequired);
@@ -184,7 +215,7 @@ fn a_denied_operator_is_refused_without_a_reauth_prompt() {
                 now_ms,
                 WINDOW,
             );
-            let error = r.got.expect_err("denied");
+            let error = refused(r.got);
             assert!(error.gate_refusal().is_none());
             assert!(r.received.is_empty() && r.sink.calls() == 1);
         }
@@ -198,13 +229,153 @@ fn a_failed_audit_record_keeps_the_refusal() {
     let sink = SinkInjected::Fail(SinkError::Unknown);
     let method = HumanConfirmationMethod::VideoCall;
     let r = run(&sessions, ALLOW, sink, method, FRESH + 1, WINDOW);
-    let Err(InvitationIssueError::Refused {
+    let InvitationIssueError::Refused {
         reauth, recorded, ..
-    }) = r.got
+    } = refused(r.got)
     else {
         panic!("not refused after authorization");
     };
     assert!(reauth == Some(ReauthGateRefusal::ReauthRequired));
     assert!(recorded == Err(SinkError::Unknown));
     assert!(r.received.is_empty());
+}
+
+/// 欠陥を 1 種類だけ持つ本文。`i` で方法を巡回する。
+type Defect = (
+    &'static str,
+    fn(HumanConfirmationMethod) -> AdminReinviteBody<'static>,
+);
+
+const DEFECTS: [Defect; 4] = [
+    ("no flag", |m| body(None, Some(m), Some("tst-attestation"))),
+    ("no note", |_| body(Some(true), None, None)),
+    ("false flag", |m| {
+        body(Some(false), Some(m), Some("tst-attestation"))
+    }),
+    ("empty id", |m| body(Some(true), Some(m), Some(""))),
+];
+
+/// 分類ごとの件数。
+const PER_DEFECT: u8 = 100;
+
+/// `i` 件目の対象。件ごとに違い、操作者とは重ならない。
+fn target_of(i: u8) -> PrincipalId {
+    principal(TARGET + i)
+}
+
+fn is_entry_rejection(got: &Result<u8, ReinviteIssueError>) -> bool {
+    matches!(got, Err(ReinviteIssueError::Entry(ReinviteEntryRejected)))
+}
+
+fn assert_nothing_asked(r: &Run, sessions: &FakeSessions, label: &str) {
+    assert!(is_entry_rejection(&r.got), "{label}");
+    assert!(r.received.is_empty(), "{label}: no effect");
+    assert!(r.host.calls() == 0 && r.sink.calls() == 0, "{label}");
+    assert!(sessions.used.load(Ordering::SeqCst) == 0, "{label}");
+    assert!(sessions.unused.load(Ordering::SeqCst) == 0, "{label}");
+}
+
+// LIFE-40・HAPR-8・HAPR-10: 確認の明示か注記を欠く要求は、他が全部そろっていても 1 件も発行しない。
+#[test]
+fn a_missing_confirmation_or_note_issues_nothing() {
+    for (label, make) in DEFECTS {
+        let mut rejected = 0;
+        let mut issued = 0;
+        for i in 0..PER_DEFECT {
+            let sessions = FakeSessions::ok(WHO, AUTH_AT);
+            let body = make(METHODS[usize::from(i) % METHODS.len()]);
+            let r = run_body(
+                &sessions,
+                ALLOW,
+                SinkInjected::Accept,
+                body,
+                target_of(i),
+                FRESH,
+                WINDOW,
+            );
+            assert_nothing_asked(&r, &sessions, label);
+            rejected += usize::from(is_entry_rejection(&r.got));
+            issued += r.received.len();
+        }
+        assert!(rejected == usize::from(PER_DEFECT), "{label}");
+        assert!(issued == 0, "{label}");
+    }
+}
+
+// 陽性の対照: 欠陥だけを直した同じ件数の要求は、1 件につき 1 回発行する。
+#[test]
+fn the_repaired_requests_each_issue_once() {
+    let mut issued = 0;
+    for (label, _) in DEFECTS {
+        for i in 0..PER_DEFECT {
+            let sessions = FakeSessions::ok(WHO, AUTH_AT);
+            let method = METHODS[usize::from(i) % METHODS.len()];
+            let body = body(Some(true), Some(method), Some("tst-attestation"));
+            let r = run_body(
+                &sessions,
+                ALLOW,
+                SinkInjected::Accept,
+                body,
+                target_of(i),
+                FRESH,
+                WINDOW,
+            );
+            assert!(matches!(r.got, Ok(7)), "{label}");
+            assert!(r.received.len() == 1, "{label}");
+            assert!(r.received[0].1 == target_of(i), "{label}");
+            issued += r.received.len();
+        }
+    }
+    assert!(issued == DEFECTS.len() * usize::from(PER_DEFECT));
+}
+
+// HAPR-9・HAPR-10: 本文の拒否は、セッション・認可の状態によらず同じで、どの口にも問わない。
+#[test]
+fn an_entry_rejection_does_not_depend_on_the_session_or_the_authorization() {
+    for (label, make) in DEFECTS {
+        for case in refusals(WHO) {
+            let r = run_body(
+                &case.sessions,
+                ALLOW,
+                SinkInjected::Accept,
+                make(HumanConfirmationMethod::Phone),
+                principal(TARGET),
+                case.now_ms,
+                case.window,
+            );
+            assert_nothing_asked(&r, &case.sessions, label);
+        }
+        for deny in ALL_FAILURES {
+            let sessions = FakeSessions::ok(WHO, AUTH_AT);
+            let r = run_body(
+                &sessions,
+                deny,
+                SinkInjected::Accept,
+                make(HumanConfirmationMethod::Phone),
+                principal(TARGET),
+                FRESH,
+                WINDOW,
+            );
+            assert_nothing_asked(&r, &sessions, label);
+        }
+    }
+}
+
+// SECR-23: 拒否の `Debug` に注記の ID が出ない。
+#[test]
+fn an_entry_rejection_does_not_print_the_note_id() {
+    let sessions = FakeSessions::ok(WHO, AUTH_AT);
+    let body = body(None, None, Some("tst-marker-id"));
+    let r = run_body(
+        &sessions,
+        ALLOW,
+        SinkInjected::Accept,
+        body,
+        principal(TARGET),
+        FRESH,
+        WINDOW,
+    );
+    assert!(is_entry_rejection(&r.got));
+    let printed = format!("{:?}", r.got);
+    assert!(!printed.contains("tst-marker-id"));
 }

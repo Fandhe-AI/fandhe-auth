@@ -35,10 +35,10 @@ const ENTRY_TYPE_USES: [(&str, &[(&str, usize)]); 2] = [
         "src/reinvite_issue.rs",
         &[
             (
-                "use crate::host_authorizer::reinvite_entry::ReinviteConfirmation;",
+                "AdminReinviteBody, ReinviteConfirmation, ReinviteEntryRejected, accept_admin_body,",
                 1,
             ),
-            ("pub(crate) confirmation: ReinviteConfirmation,", 1),
+            ("pub(crate) body: AdminReinviteBody<'a>,", 1),
             ("confirmation: ReinviteConfirmation,", 2),
         ],
     ),
@@ -46,7 +46,7 @@ const ENTRY_TYPE_USES: [(&str, &[(&str, usize)]); 2] = [
         "src/reinvite_issue/tests.rs",
         &[
             (
-                "AdminReinviteBody, ReinviteConfirmation, accept_admin_body,",
+                "AdminReinviteBody, ReinviteConfirmation, ReinviteEntryRejected,",
                 1,
             ),
             (
@@ -54,8 +54,11 @@ const ENTRY_TYPE_USES: [(&str, &[(&str, usize)]); 2] = [
                 1,
             ),
             ("confirmation: ReinviteConfirmation,", 1),
+            (") -> AdminReinviteBody<'_> {", 1),
+            ("AdminReinviteBody {", 1),
+            ("body: AdminReinviteBody<'_>,", 1),
             (
-                "let confirmation = accept_admin_body(AdminReinviteBody {",
+                "fn(HumanConfirmationMethod) -> AdminReinviteBody<'static>,",
                 1,
             ),
         ],
@@ -1573,7 +1576,8 @@ fn scanner_entry_type_uses_are_narrow() {
         !check_entry_types_confined(&[(name.to_string(), src.to_string())]).is_empty()
     };
     let path = "src/reinvite_issue.rs";
-    let used = "use crate::host_authorizer::reinvite_entry::ReinviteConfirmation;\n";
+    let used =
+        "AdminReinviteBody, ReinviteConfirmation, ReinviteEntryRejected, accept_admin_body,\n";
     assert!(!flagged(path, used));
     assert!(flagged(path, &used.repeat(2)));
     for src in [
@@ -1582,6 +1586,9 @@ fn scanner_entry_type_uses_are_narrow() {
         "pub(crate) fn f() -> ReinviteConfirmation {\n",
         "c: AdminReinviteBody<'_>,\n",
         "c: OpsAttestInput<'_>,\n",
+        "use crate::host_authorizer::reinvite_entry::ReinviteConfirmation;\n",
+        "pub(crate) confirmation: ReinviteConfirmation,\n",
+        "pub(crate) body: AdminReinviteBody<'a>,\npub(crate) body: AdminReinviteBody<'a>,\n",
     ] {
         assert!(flagged(path, src), "{src}");
     }
