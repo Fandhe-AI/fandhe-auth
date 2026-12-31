@@ -199,7 +199,7 @@ pub struct Mock {
     first_access: Mutex<Option<SecretString>>,
     /// 開始で覚えた `code_verifier`。
     begun: Mutex<Option<SecretString>>,
-    /// 開始して完了していない流れ（接続と `state`）と、開始が重なった流れの `state`。
+    /// 開始して完了していない流れ（接続と `state` のハッシュ）と、開始が重なった流れのハッシュ。
     pending: Mutex<HashSet<(String, String)>>,
     overlapped: Mutex<HashSet<String>>,
     /// 接続ごとの、直前に通った流れの本人。
@@ -758,7 +758,7 @@ impl Mock {
             .overlapped
             .lock()
             .expect("lock")
-            .contains(flow.state().expose());
+            .contains(&s256(flow.state().expose()));
         let mut last = self.last_person.lock().expect("lock");
         let previous = last.get(&connection).cloned();
         let person = match previous {
@@ -1502,7 +1502,7 @@ impl PluginUnderTest for Mock {
         *self.begun.lock().expect("lock") = Some(flow.code_verifier().clone());
         {
             let connection = flow.connection_id().as_str().to_string();
-            let state = flow.state().expose().to_string();
+            let state = s256(flow.state().expose());
             let mut pending = self.pending.lock().expect("lock");
             if pending.iter().any(|(c, s)| *c == connection && *s != state) {
                 self.overlapped.lock().expect("lock").insert(state.clone());
@@ -1664,7 +1664,7 @@ impl PluginUnderTest for Mock {
         self.leave(&result);
         self.pending.lock().expect("lock").remove(&(
             flow.connection_id().as_str().to_string(),
-            flow.state().expose().to_string(),
+            s256(flow.state().expose()),
         ));
         if result.is_ok() {
             let mut registered = self.registered.lock().expect("lock");
