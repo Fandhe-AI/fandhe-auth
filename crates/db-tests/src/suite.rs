@@ -320,9 +320,12 @@ pub use pending_seal::{PendingSealReport, pending_seal_port, pending_seal_port_r
 
 mod pending_start;
 pub use crate::contract::pending_start_store::ExpiredRowDeletion;
+pub use pending_start::{
+    PendingStartFaultReport, PendingStartStoreReport, pending_start_store,
+    pending_start_store_faults, pending_start_store_faults_report, pending_start_store_report,
+};
 #[cfg(test)]
-pub(crate) use pending_start::pending_report;
-pub use pending_start::{PendingStartStoreReport, pending_start_store, pending_start_store_report};
+pub(crate) use pending_start::{pending_fault_report, pending_report};
 
 mod plugin;
 pub use plugin::{PluginReport, plugin, plugin_report};

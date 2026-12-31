@@ -66,7 +66,7 @@ enum Flaw {
     PurgeLimited,
 }
 
-struct PendingMockRow {
+pub(super) struct PendingMockRow {
     key: SecretString,
     /// `None` は消費済み。
     value: Option<SecretString>,
@@ -75,7 +75,7 @@ struct PendingMockRow {
 }
 
 #[derive(Default)]
-struct PendingMockRows {
+pub(super) struct PendingMockRows {
     rows: Vec<PendingMockRow>,
 }
 
@@ -94,7 +94,7 @@ impl PendingMockRows {
 
 /// 模擬の作り。`store_ahead` は保存先の時計の進み、`margin` は自動で消す模擬の見込みの秒数。
 #[derive(Clone, Copy)]
-struct PendingMock {
+pub(super) struct PendingMock {
     flaw: Flaw,
     margin: Option<i64>,
     store_ahead: i64,
@@ -103,6 +103,11 @@ struct PendingMock {
 }
 
 impl PendingMock {
+    /// 欠陥の無い模擬（失敗を起こす模擬の土台）。
+    pub(super) fn correct() -> Self {
+        PendingMock::with(Flaw::None)
+    }
+
     fn with(flaw: Flaw) -> Self {
         PendingMock {
             flaw,
@@ -125,7 +130,7 @@ impl PendingMock {
     }
 }
 
-struct PendingMockStore {
+pub(super) struct PendingMockStore {
     mock: PendingMock,
     records: Arc<Mutex<PendingMockRows>>,
     /// この口だけが持つ鍵の記録（口ごとの欠陥の模擬が使う）。
