@@ -576,5 +576,5 @@ async fn session_idle_exchange_cases_pass_on_reference_impl() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn exchange_notice_cases_pass_on_reference_impl() {
-    run_on_reference_impl(exchange_notice_cases(), 3).await;
+    run_on_reference_impl(exchange_notice_cases(), 6).await;
 }
