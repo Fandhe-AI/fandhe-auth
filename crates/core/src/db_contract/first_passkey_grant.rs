@@ -3,7 +3,8 @@
 //! 操作は `EnrollmentStore` に置く。名前・型の形は全て仮称で人の確認待ち（`ACPT-7`）。
 //! 型を置いただけで `AUDB-79` を満たしたことにはならず、満たすかは実装（組込み先）と契約テストで確かめる。
 //! 許可の識別子は秘密値ではなく、防御は結び付きの判定で行う（`IDLK-22`）。`Debug` は衛生のため値を出さない。
-//! 新しい識別子は crate 内の `generate` が `Rng` だけから作る。`new` は保存済みの値を組み立て直すための口。
+//! 新しい識別子は crate 内の `generate` が `Rng` だけから作る。`new` は保存済みの値と、消費で提示された値を型にする口で、
+//! 値の由来も長さも確かめない（空だけを拒否する）。
 //! 範囲外: 許可の規則（`TASK-759`）・受諾と JIT の発行の口（未決）・契約テスト（5/6）。
 
 use std::fmt;
@@ -41,7 +42,7 @@ impl FirstPasskeyGrantId {
         &self.0
     }
 
-    /// 新しい識別子を `Rng` だけから作る。全バイトが乱数で、時刻・本人・連番を含まない（`IDLK-22`）。
+    /// 新しい識別子を `Rng` だけから作る。全バイトが乱数で、時刻・本人・連番を含まない（`IDLK-22`・#5569）。
     ///
     /// # Errors
     ///
@@ -340,6 +341,19 @@ mod tests {
         }
     }
 
+    /// 1 回目だけ失敗する乱数。
+    struct FailsOnce(std::sync::atomic::AtomicUsize);
+
+    impl Rng for FailsOnce {
+        fn fill(&self, buf: &mut [u8]) -> Result<(), RngError> {
+            if self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                return Err(RngError::Timeout);
+            }
+            buf.fill(7);
+            Ok(())
+        }
+    }
+
     fn distinct_ids(rng: &dyn Rng) -> usize {
         (0..1_000)
             .map(|_| FirstPasskeyGrantId::generate(rng).expect("id"))
@@ -373,13 +387,20 @@ mod tests {
     }
 
     #[test]
+    fn host_2_rng_failure_is_not_retried() {
+        let rng = FailsOnce(std::sync::atomic::AtomicUsize::new(0));
+        assert_eq!(FirstPasskeyGrantId::generate(&rng), Err(RngError::Timeout));
+        assert_eq!(rng.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn idlk_22_each_issue_gets_a_distinct_id() {
         assert_eq!(distinct_ids(&FixedRng::new(1)), 1_000);
         assert_eq!(distinct_ids(&ConstantRng), 1);
     }
 
     #[test]
-    fn secr_23_generated_id_builds_records_without_leaking() {
+    fn idlk_22_generated_id_builds_records_without_leaking() {
         let id = FirstPasskeyGrantId::generate(&ScriptedRng::new(&SCRIPT)).expect("id");
         let new = NewFirstPasskeyGrant::new(
             id.clone(),
@@ -396,6 +417,13 @@ mod tests {
             PendingFirstPasskeyGrant::new(id.clone(), 42, FirstPasskeyGrantRoute::Reissue);
         assert_eq!(new.id(), &id);
         assert_eq!(pending.id(), &id);
+
+        assert_eq!(format!("{id:?}"), "FirstPasskeyGrantId(..)");
+        assert_eq!(format!("{new:?}"), "NewFirstPasskeyGrant(<redacted>)");
+        assert_eq!(
+            format!("{pending:?}"),
+            "PendingFirstPasskeyGrant { route: Reissue, .. }"
+        );
 
         let shown = format!("{id:?}{id:#?}{new:?}{new:#?}{pending:?}{pending:#?}");
         let hex: String = SCRIPT.iter().map(|b| format!("{b:02x}")).collect();
