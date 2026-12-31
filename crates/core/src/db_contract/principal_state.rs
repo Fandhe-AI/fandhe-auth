@@ -260,6 +260,8 @@ impl PrincipalResumption {
 ///
 /// 停止は同じ単位で、本人が発行した未消費の招待を使えなくし（再開しても戻さない。`D-2026-12-28-4`）、
 /// 本人の API Key・PAT をまとめて失効させる。
+/// 参照実装は失効を台帳の番号で持つため、記録の無い停止（未登録の DB）では失効を書かず、`Revocation` の記録
+/// だけが残る。上の義務との食い違いで、扱いは人の確認待ち。
 ///
 /// 同じ状態と版への同時の呼び出しで成功するのは高々 1 件。
 pub trait PrincipalStateStore: Send + Sync {
@@ -288,6 +290,9 @@ pub trait PrincipalStateStore: Send + Sync {
 mod tests {
     use super::PrincipalState::{Active, Deleted, Suspended};
     use super::*;
+    use crate::db_contract::{
+        AuthenticatedSession, LedgerChange, LedgerId, LedgerOperatorId, LedgerWriterId, SessionId,
+    };
 
     // LIFE-49・LIFE-50: 9 組の期待は手で書き、判定の関数から作らない。
     #[test]
@@ -315,6 +320,107 @@ mod tests {
             assert_eq!(is_listed_transition(from, to), listed, "{from:?} -> {to:?}");
         }
         assert_eq!(table.iter().filter(|(_, _, listed)| *listed).count(), 4);
+    }
+
+    fn principal(name: &str) -> PrincipalId {
+        PrincipalId::new(name.as_bytes().to_vec()).expect("principal id")
+    }
+
+    fn acting() -> ActingSessionCondition {
+        let session = SessionId::new("session-value-7f3a".to_owned()).expect("session id");
+        let session = AuthenticatedSession::new(session, principal("admin-0b91"));
+        ActingSessionCondition::new(session, 1_000)
+    }
+
+    fn record(change: LedgerChange, actor: Option<LedgerActor>, at_ms: i64) -> LedgerRecord {
+        let seq = LedgerSeq::new(1).expect("seq");
+        let writer = Some(LedgerWriterId::new([2; 16]));
+        LedgerRecord::new(LedgerId::new([1; 16]), seq, change, actor, at_ms, writer)
+    }
+
+    // AUDB-68: 種類・対象・時刻・操作者のどれか 1 つだけが違う記録は添えられない。
+    #[test]
+    fn audb_68_only_a_fully_matching_record_is_accepted() {
+        let target = principal("target-5c2e");
+        let by_admin = || Some(LedgerActor::Principal(principal("admin-0b91")));
+        let suspend = || LedgerChange::principal_suspension(target.clone());
+        let resume = || LedgerChange::principal_reactivation(target.clone());
+        let suspension = || PrincipalSuspension::new(target.clone(), None, acting());
+        let resumption = || PrincipalResumption::new(target.clone(), None, acting());
+
+        let good = record(suspend(), by_admin(), 1_000);
+        assert!(suspension().with_ledger_entry(good).is_some());
+        let good = record(resume(), by_admin(), 1_000);
+        assert!(resumption().with_ledger_entry(good).is_some());
+
+        let operator = LedgerOperatorId::new(b"operator".to_vec()).expect("operator id");
+        let actors = [
+            None,
+            Some(LedgerActor::Principal(principal("other-admin"))),
+            Some(LedgerActor::Operator(operator)),
+        ];
+        let other = principal("other-target");
+        let mut suspensions = vec![
+            record(resume(), by_admin(), 1_000),
+            record(
+                LedgerChange::principal_suspension(other.clone()),
+                by_admin(),
+                1_000,
+            ),
+            record(suspend(), by_admin(), 1_001),
+        ];
+        let mut resumptions = vec![
+            record(suspend(), by_admin(), 1_000),
+            record(
+                LedgerChange::principal_reactivation(other),
+                by_admin(),
+                1_000,
+            ),
+            record(resume(), by_admin(), 1_001),
+        ];
+        for actor in actors {
+            suspensions.push(record(suspend(), actor.clone(), 1_000));
+            resumptions.push(record(resume(), actor, 1_000));
+        }
+        for (row, wrong) in suspensions.into_iter().enumerate() {
+            assert!(
+                suspension().with_ledger_entry(wrong).is_none(),
+                "suspension row {row}"
+            );
+        }
+        for (row, wrong) in resumptions.into_iter().enumerate() {
+            assert!(
+                resumption().with_ledger_entry(wrong).is_none(),
+                "resumption row {row}"
+            );
+        }
+    }
+
+    // SECR-13・SECR-30: 記録を添えても添えなくても、セッションの値は `Debug` に出ない。
+    #[test]
+    fn secr_13_debug_does_not_show_the_session_value() {
+        let target = principal("target-5c2e");
+        let by_admin = Some(LedgerActor::Principal(principal("admin-0b91")));
+        let suspend = LedgerChange::principal_suspension(target.clone());
+        let resume = LedgerChange::principal_reactivation(target.clone());
+        let suspension = PrincipalSuspension::new(target.clone(), None, acting());
+        let resumption = PrincipalResumption::new(target.clone(), None, acting());
+        let mut outputs = vec![
+            format!("{suspension:?}{suspension:#?}"),
+            format!("{resumption:?}{resumption:#?}"),
+        ];
+        let suspension = suspension
+            .with_ledger_entry(record(suspend, by_admin.clone(), 1_000))
+            .expect("matching record");
+        let resumption = resumption
+            .with_ledger_entry(record(resume, by_admin, 1_000))
+            .expect("matching record");
+        outputs.push(format!("{suspension:?}{suspension:#?}"));
+        outputs.push(format!("{resumption:?}{resumption:#?}"));
+        for output in outputs {
+            assert!(!output.contains("session-value-7f3a"));
+            assert!(!output.contains("7f3a"));
+        }
     }
 
     // LIFE-49: 削除は終端。
