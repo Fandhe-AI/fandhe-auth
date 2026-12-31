@@ -27,6 +27,9 @@ use crate::provider_profile::ProviderProfile;
 
 /// secret を使う登録の `client_id`。並びの番号が、ハッシュと secret の番号になる。
 pub(super) const BASIC: [&str; 3] = ["basic-a", "basic-b", "basic-c"];
+/// secret を使う自社 RP の登録の `client_id` と、そのハッシュ・secret の番号。
+const FIRST_PARTY: &str = "first-party";
+const FIRST_PARTY_N: usize = BASIC.len();
 /// secret では認証できない提示先（未登録・public・`private_key_jwt`）。
 const NOT_SECRET: [&str; 3] = ["unknown", "public", "jwt"];
 
@@ -49,6 +52,15 @@ pub(super) fn secret(i: usize) -> SecretString {
 }
 
 fn entry(id: &str, client_type: &str, extra: Vec<(&str, V)>) -> RegistrationEntry {
+    entry_marked(false, id, client_type, extra)
+}
+
+fn entry_marked(
+    first_party: bool,
+    id: &str,
+    client_type: &str,
+    extra: Vec<(&str, V)>,
+) -> RegistrationEntry {
     let list = |v: &str| V::TextList(vec![v.to_owned()]);
     let mut items = vec![
         ("client_id", V::Text(id.to_owned())),
@@ -60,7 +72,7 @@ fn entry(id: &str, client_type: &str, extra: Vec<(&str, V)>) -> RegistrationEntr
         ("token_lifetime_secs", V::Integer(11)),
         ("declared_max_lifetime_secs", V::Integer(22)),
         ("dpop_required", V::Flag(false)),
-        ("first_party_rp", V::Flag(true)),
+        ("first_party_rp", V::Flag(first_party)),
         ("stateless_verification_only", V::Flag(false)),
     ];
     items.extend(extra);
@@ -82,6 +94,13 @@ fn load(entries: Vec<RegistrationEntry>) -> LoadedRegistrations {
     .unwrap()
 }
 
+/// secret を使う自社 RP の登録（読み込みは受理する。`OCL-29` の期待の外の構成）。
+fn first_party_basic() -> RegistrationEntry {
+    let hash = V::Secret(SecretString::new(phc_fixture(FIRST_PARTY_N)));
+    let extra = vec![method("client_secret_basic"), ("client_secret_hash", hash)];
+    entry_marked(true, FIRST_PARTY, "confidential", extra)
+}
+
 fn without_secret_clients() -> Vec<RegistrationEntry> {
     let jwk = V::TextList(vec!["jwk".to_owned()]);
     vec![
@@ -94,9 +113,10 @@ fn without_secret_clients() -> Vec<RegistrationEntry> {
     ]
 }
 
-/// secret を使わない 2 件の後ろに、使う 3 件を置く。
+/// secret を使わない 2 件と自社 RP の 1 件の後ろに、使う 3 件を置く。
 pub(super) fn registrations() -> LoadedRegistrations {
     let mut entries = without_secret_clients();
+    entries.push(first_party_basic());
     entries.extend(BASIC.iter().enumerate().map(|(i, id)| {
         let hash = V::Secret(SecretString::new(phc_fixture(i)));
         entry(
@@ -143,7 +163,7 @@ impl ClientSecretVerifyPort for FakePort {
         self.calls.fetch_add(1, Ordering::SeqCst);
         match self.answers {
             Answers::Table => {
-                let pair = (0..BASIC.len()).any(|i| {
+                let pair = (0..=FIRST_PARTY_N).any(|i| {
                     stored.expose() == phc_fixture(i) && presented.expose() == secret(i).expose()
                 });
                 if pair {
@@ -179,7 +199,9 @@ fn mutant(
     client_id: &str,
     presented: &SecretString,
 ) -> Option<String> {
-    let usable = regs.get(client_id).filter(|r| uses_client_secret(r));
+    let eligible =
+        |r: &super::super::ClientRegistration| !r.first_party_rp() && uses_client_secret(r);
+    let usable = regs.get(client_id).filter(|r| eligible(r));
     let named = |r: &super::super::ClientRegistration| r.client_id().as_str().to_owned();
     if matches!(m, Mutant::SkipPort) {
         return usable.map(named);
@@ -188,7 +210,7 @@ fn mutant(
         return None;
     }
     let stored = usable
-        .or_else(|| regs.iter().find(|r| uses_client_secret(r)))?
+        .or_else(|| regs.iter().find(|r| eligible(r)))?
         .client_secret_hash()?;
     let verdict = port.verify_client_secret(stored, presented);
     let accepted = match m {
@@ -305,6 +327,25 @@ fn ocl18_always_matching_port_does_not_admit_non_secret_clients() {
         ));
         assert_eq!(got.err(), Some(ClientAuthRejected), "{id}");
         assert_eq!(port.calls(), 1, "{id}");
+    }
+}
+
+// 自社 RP は正しい secret を出しても、口が常に一致を返しても通らない。
+#[test]
+fn ocl29_first_party_rp_is_not_authenticated_by_secret() {
+    for (regs, port_calls) in [(registrations(), 1), (load(vec![first_party_basic()]), 0)] {
+        for answers in [Answers::Table, Answers::AlwaysMatch] {
+            let port = FakePort::new(answers);
+            let got = run(authenticate_client_secret_basic(
+                &allow(),
+                &port,
+                &regs,
+                FIRST_PARTY,
+                &secret(FIRST_PARTY_N),
+            ));
+            assert_eq!(got.err(), Some(ClientAuthRejected), "{answers:?}");
+            assert_eq!(port.calls(), port_calls, "{answers:?}");
+        }
     }
 }
 

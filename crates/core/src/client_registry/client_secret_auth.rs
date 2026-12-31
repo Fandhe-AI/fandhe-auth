@@ -62,9 +62,10 @@ pub(crate) struct ClientAuthRejected;
 /// `client_id` と secret でクライアントを認証する。
 ///
 /// - 最初に前段の口へ 1 回だけ問い、拒否なら登録の検索も照合もしない（`HOST-26`）。
+/// - 自社 RP（`first_party_rp` が真）の登録は secret で認証しない（`OCL-29`）。secret を使わない登録と同じに扱う。
 /// - 未登録の `client_id` と secret を使わない登録でも、別の登録のハッシュで照合を 1 回呼び、答えは捨てる。
-/// - secret を使う登録が 1 件も無ければ照合を呼ばない。
-/// - 戻り値: secret を使う登録で照合が `Match` のときだけ `Ok`。
+/// - secret で認証できる登録が 1 件も無ければ照合を呼ばない。
+/// - 戻り値: secret で認証できる登録で照合が `Match` のときだけ `Ok`。
 pub(crate) async fn authenticate_client_secret_basic<'r, G: AttemptGate + ?Sized>(
     gate: &G,
     port: &dyn ClientSecretVerifyPort,
@@ -101,7 +102,8 @@ fn verification_input<'r>(
     client_id: &str,
 ) -> Option<(Option<&'r ClientRegistration>, &'r SecretString)> {
     fn with_hash(r: &ClientRegistration) -> Option<(&ClientRegistration, &SecretString)> {
-        if !uses_client_secret(r) {
+        // 読み込みは自社 RP の secret の登録を受理するので、ここで除く（`OCL-29`。読み込み側は #3047）。
+        if r.first_party_rp() || !uses_client_secret(r) {
             return None;
         }
         r.client_secret_hash().map(|hash| (r, hash))

@@ -49,12 +49,13 @@
 
 - `client_registry/client_secret_auth`（crate 内）: 照合の口 `ClientSecretVerifyPort`、答え `ClientSecretVerdict`、`authenticate_client_secret_basic`。名前はすべて仮称。
 - `AttemptKind::ClientAuthentication`（公開の `non_exhaustive` の列挙の末尾）。
+- 自社 RP（`first_party_rp` が真）の登録は、`client_secret_basic` でも認証しない（`OCL-29`・`OCL-18` の根拠欄。push 前のレビュー指摘で追加。自社 RP をこの印で見分けるのは Claude の案）。secret を使わない登録と同じに扱う。読み込みは今もその構成を受理する（#3047）。
 - 本番の呼び出し元は無い（トークンエンドポイントは未実装）。`Cargo.toml`・`Cargo.lock`・秘密値の取り出しの一覧は変えていない。
 
 ### 登録に無い `client_id` と secret を使わない登録の扱い（Claude の案）
 
-- 読み込んだ登録のうち secret を使う最初の 1 件のハッシュで口を 1 回呼び、答えは捨てる。本番のソースにハッシュのリテラルを置かず、計算の強さの値も決めずに済む。
-- secret を使う登録が 0 件なら口を呼ばない。全ての要求が呼ばずに拒否されるので、`client_id` による違いは出ない。
+- 読み込んだ登録のうち secret で認証できる（自社 RP でない）最初の 1 件のハッシュで口を 1 回呼び、答えは捨てる。本番のソースにハッシュのリテラルを置かず、計算の強さの値も決めずに済む。
+- secret で認証できる登録が 0 件なら口を呼ばない。全ての要求が呼ばずに拒否されるので、`client_id` による違いは出ない。
 - 残る差: 登録ごとの m・t・p の違いによる計算時間の差、登録の線形検索の時間差。口の実装が答えを使い回す・形で早く返すと差が出る（口の契約で禁じるが、型では縛れない）。時間は測っていない。
 
 ### 検証（〔モック〕）
