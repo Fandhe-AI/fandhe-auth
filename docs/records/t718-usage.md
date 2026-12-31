@@ -35,7 +35,7 @@ awk '/^\[\[package\]\]/{n="";v=""} /^name = /{n=$3} /^version = /{v=$3} /^checks
     - 3.1 の `session_token_store`・`session_logout_store`・`pending_start_store`・`pending_seal_port` と、それらの任意の入口は同期の関数で、`factory` ではなく試験側の環境の実装（`&E`）を受ける。ほかの引数（時間を進める関数・応答の上限など）は入口で違う（[t325-store-usage.md](./t325-store-usage.md)・[t538-pending-contract.md](./t538-pending-contract.md)）。
 2. `fandhe_auth_db_tests::suite` の `<契約>` か `<契約>_report` を呼ぶ。`<契約>` は不合格か 0 件で試験を失敗させる。`<契約>_report` は件数の報告を返すので、`assert_clean` を必ず呼ぶ。
 3. 不合格・0 件は試験の失敗として扱う。期待を緩めない（`AUDB-6`）。
-4. `cargo test --locked` で流す。
+4. `cargo test --locked` で流す。5 章で本番と比べる組込み先は、`cargo test --locked -p "$PROD_CRATE" --features "$PROD_FEATURES"` で流す。本番が既定の feature を切るなら `--no-default-features` も足す（5 章と同じ指定）。
 
 準備用の trait は `db-tests` のものなので、本番の型ではなく、試験側の包みの型に実装する。
 非同期の入口は、使う実行環境の `block_on` などで完了まで進める。
@@ -102,19 +102,22 @@ printf '%s\n' "$out" | awk '$1 == "fandhe-auth-db-tests" { n++ } END { print n +
 
 契約テストを流した組み立てと本番の組み立てで、本体と Plugin の版・feature が違わないかを比べる（`D-2026-12-24-8`）。コマンドの形は Claude の案。
 `TARGET_CRATES` は、本番の依存に入る本体の crate と、使う Plugin の crate を空白で区切って並べる。`bash` で流す。
-前提は、契約テストを `PROD_CRATE` の `[dev-dependencies]` で流していること。`PROD_CRATE` の直接の dev 依存に `fandhe-auth-db-tests` が無ければ、終了コード 2 にする。
+`PROD_DEFAULT_FEATURES` には、本番が既定の feature を使うなら `on`、切るなら `off` を指定する。`off` のときは 3 つの `cargo tree` すべてに `--no-default-features` を足す。
+前提は、契約テストを `PROD_CRATE` の `[dev-dependencies]` で、2 章の手順 4 の指定のまま流していること。`PROD_CRATE` の直接の dev 依存に `fandhe-auth-db-tests` が無ければ、終了コード 2 にする。
+workspace のルートで `-p` を付けずに流した場合や、別の feature の指定で流した場合は、`match` でも確かめたと扱わない。
 
 ```bash
 set -u
 set -f
 [ -n "${PROD_CRATE:-}" ] && [ -n "${PROD_FEATURES+x}" ] || { echo "cannot inspect" >&2; exit 2; }
+case "${PROD_DEFAULT_FEATURES:-}" in on) no_default="" ;; off) no_default="--no-default-features" ;; *) echo "cannot inspect: PROD_DEFAULT_FEATURES must be on or off" >&2; exit 2 ;; esac
 set -- ${TARGET_CRATES:-}
 [ "$#" -gt 0 ] || { echo "cannot inspect: no target crate" >&2; exit 2; }
 list() {
-  out="$(cargo tree --locked -p "$PROD_CRATE" -e "$1" --target all --features "$PROD_FEATURES" --prefix none --no-dedupe -f '{p}|{f}')" || return 2
+  out="$(cargo tree --locked -p "$PROD_CRATE" -e "$1" --target all --features "$PROD_FEATURES" $no_default --prefix none --no-dedupe -f '{p}|{f}')" || return 2
   printf '%s\n' "$out" | awk '{ for (i = 1; i <= split(t, a, " "); i++) if ($1 == a[i]) { print; break } }' t="$TARGET_CRATES" | LC_ALL=C sort -u
 }
-dev_="$(cargo tree --locked -p "$PROD_CRATE" -e dev --target all --features "$PROD_FEATURES" --depth 1 --prefix none)" || { echo "cannot inspect" >&2; exit 2; }
+dev_="$(cargo tree --locked -p "$PROD_CRATE" -e dev --target all --features "$PROD_FEATURES" $no_default --depth 1 --prefix none)" || { echo "cannot inspect" >&2; exit 2; }
 printf '%s\n' "$dev_" | awk '$1 == "fandhe-auth-db-tests" { f = 1 } END { exit !f }' || { echo "cannot inspect: no contract test in dev-dependencies" >&2; exit 2; }
 prod="$(list normal,build)" || { echo "cannot inspect" >&2; exit 2; }
 test_="$(list normal,build,dev)" || { echo "cannot inspect" >&2; exit 2; }
@@ -126,7 +129,7 @@ if [ -n "$diff_" ]; then echo "mismatch: $(printf '%s\n' "$diff_" | awk '{print 
 echo "match: $(printf '%s\n' "$prod" | wc -l)"
 ```
 
-- 合格は終了コード 0。1 は本番側の行が試験側に無い（止めて原因を調べる）。2 は調べられなかった（対象の指定が空、対象の行が 0 行、直接の dev 依存に契約テストが無い、を含む）。
+- 合格は終了コード 0。1 は本番側の行が試験側に無い（止めて原因を調べる）。2 は調べられなかった（`PROD_DEFAULT_FEATURES` が `on`・`off` 以外か未指定、対象の指定が空、対象の行が 0 行、直接の dev 依存に契約テストが無い、を含む）。
 - 契約テストを本番と別の crate や別の workspace で流す構成は、この手順では比べられない（一致を確かめたと扱わない）。workspace を分けているときは、少なくとも両方の `Cargo.lock` の版と checksum を比べる（feature の一致は確かめられない）。
 - `cargo tree` の出力には手元のパスが入ることがあるので、そのまま記録や公開の場に貼らない。
 - 限界: CI に入れなければ効かない。流した実装が本番と同じであることは、型では防げない。

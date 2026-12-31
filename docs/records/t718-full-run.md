@@ -53,13 +53,17 @@ AI が流した事実の記録で、判定ではない。結果は〔モック�
 |---|---|
 | 4 章の混入の確かめ | 終了コード 0、出力 `0` |
 | 同、存在しない crate 名 | 終了コード 2（調べられない） |
-| 5 章の版・feature の比較（対象は `core`・`secret`） | 終了コード 0、`match: 2` |
+| 5 章の版・feature の比較（対象は `core`・`secret`。`PROD_DEFAULT_FEATURES` は `on` と `off`） | どちらも終了コード 0、`match: 2` |
 | 同、試験側の一覧の 1 行を一時ファイル上で変える | 終了コード 1 |
 | 同、対象の指定が空・未設定、存在しない crate 名 | 終了コード 2 |
 | 4 章、`PROD_FEATURES` か `PROD_CRATE` が未指定（直した後の手順） | 終了コード 2 |
 | 5 章、`PROD_CRATE` が `fandhe-auth-core`・`fandhe-auth-client`（直接の dev 依存に契約テストが無い。直した後の手順） | 終了コード 2 |
+| 5 章、`PROD_DEFAULT_FEATURES` が未指定 | 終了コード 2 |
+| 5 章、path の crate だけの一時 workspace（本番の既定の feature が依存の feature を有効にし、dev 依存の `fandhe-auth-db-tests` という名の代役も同じ feature を有効にする）で `off` / `on` / `on`・`off` 以外 | 終了コード 1（`mismatch`）/ 0 / 2 |
 
 レビューの指摘で 4 章と 5 章の手順を直した後、上の表の確かめを直した手順で流し直し、同じ結果だった（コードは `89f3cf303` のまま）。
+
+その後、5 章に `PROD_DEFAULT_FEATURES` を足した。5 章の行は、`d3d36f3b4` にこの変更を当てた作業ツリーで流した結果である（2026-12-31）。4 章の手順は変えておらず、流し直していない。2 章の `cargo test` の指定の形は流していない（未検証）。
 
 - 未検証: checksum による識別（path の依存では 0 行になる。公開の後に確かめる）。Plugin と `client` の行の比較（第三者役では試験だけの依存で、本番側に行が無く「調べられない」になる）。
 - 混入の陰性の対照は今回は流していない（前の実測は [t325-store-usage.md](./t325-store-usage.md) の 7 章）。
