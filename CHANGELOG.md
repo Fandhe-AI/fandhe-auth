@@ -13,6 +13,8 @@
   移行: 11 以上を設定していた組込み先は 6〜10 にする。入力欄の桁数もそれに合わせる。
 - **破壊的変更**: 台帳の ID を登録した DB では、台帳の記録を添えない passkey の削除（`ledger_entry()` が `None`）と、記録を示さない復旧の完了（`ledger_records()` が `None`）を拒否する契約にした（`AUDB-68`・`D-2026-12-31-2` の (3)(a)・#8303）。`db_contract::Rejection` に `LedgerRecordRequired` を足した（名前は仮称で、最初の版の公開の前に人が確定する。#8304）。復旧で旧い passkey が 0 件なら「0 件」と示せば通す。未登録の DB は今のままで、この拒否では防げない。`fandhe-auth-db-tests` は系列の表に 7 件を足し、`contract::ledger_backed::cases` の型は `RecoveryFlowReadBack` も要る。系列の表（`lineage_cases`）と `suite` の台帳の記録を添える操作の入口の型は、試験の準備の境界 `LedgerIdUnreadableSeed`（仮称。最初の版の公開の前に人が確定する。#8304）も要る。
   移行: 保存先の実装は、記録の無いこの 2 つの操作で、何も書く前に同じトランザクションの中で台帳の ID を読み、登録があれば `LedgerRecordRequired` を返す（読めなければ保存の失敗を返す）。登録した DB を使う呼び出し元は、台帳へ追記した記録を添える（復旧で旧い passkey が無いときは空の一覧を添える）。記録なしでこの 2 つを呼ぶ契約テストの `factory` は、ID を登録していない保存先を返す。台帳の記録を添える操作の表を流す組込み先は、`LedgerIdUnreadableSeed` を実装する（ID・番号・本人の状態を書き換えずに、ID を読めなくして戻す）。
+- **破壊的変更**: 台帳の再適用で初めて失効・退役させた passkey・署名鍵の時刻を、台帳の記録の時刻とする契約にした（`AUDB-68`・`D-2026-12-31-3` の (3)(r)・#8252）。同じ対象の番号が後の記録（時刻が小さいときも）や、通常の操作で失効済みの対象では動かさない。`fandhe-auth-db-tests` の `ledger_effects::cases` が時刻の一致を見るようになり、`ledger_backed::effects::effect_cases` に 1 件を足した。この表と `suite::ledger_backed` の型は `LedgerEffectReadBack` も要る。
+  移行: 再適用の時刻や丸めた時刻を書いている保存先は、記録の `at_ms` をそのまま書き、既にある時刻を上書きしない。記録を添える操作の表を流す組込み先は `LedgerEffectReadBack` を実装する（`suite::ledger_effects` を流していれば同じ実装を使える）。`read_ledger_credential_revoked_at` は、再適用だけでなく通常の削除と復旧の完了が置いた失効の時刻も返す。同じ対象の記録が番号の順に届かないときの時刻は未定で、契約テストは固定しない。
 
 ### Removed
 
@@ -31,6 +33,7 @@
 
 ### Added
 
+- `fandhe-auth-core` の `AdminActionEventDetail::reason_code` の語に `self_target` を足した（操作者自身を対象にした再招待の拒否。`LIFE-40`・`TASK-263`・#1862。仮称。互換を保つ追加）。
 - **破壊的変更**: `fandhe-auth-core` の `client_registry::load_registrations` が受ける登録の項目に、任意の `allow_post`（`Flag`。`client_secret_post` の許可。`OCL-19`）を足した（`TASK-305`・#3563。名前は仮称）。省略は偽で、真はプロファイルによらず拒否する。
   移行: 不要。省略した登録の結果は変わらない。`allow_post` を書いた登録は、これまで値によらず `UnknownItem`（`item()` は `None`）で拒否していたが、偽は受理し、真は `RejectedValue`（`item()` は `allow_post`）で拒否する。
 - **破壊的変更**: `fandhe-auth-db-tests` の `exchange_notice_cases` を 3 件から 6 件にした（交換の後の値の入れ替え・交換と失効の同時・本人の失効と本人の全セッションの失効）。交換で始めた系列が有効 0 件になり、回転で増えた分を含む `jti` が全件記録されること（`revoke_session_with_notice` と本人単位の 2 つの失効）、値の入れ替えの後の交換の宛先も見る。失効は、同時のもの以外、コードと refresh の期限内と期限の後の両方で出す（系列と `jti` は期限内だけで見る）。型の条件に `TokenStore` と `RefreshReuseReadBack` を足した（`suite::token` は以前から求めている。`SESS-31`・`RVPG-1`・`RVPG-3`・`AUDB-11`・`AUDB-18`・`AUDB-47`・`LIB-12`・#8307）。

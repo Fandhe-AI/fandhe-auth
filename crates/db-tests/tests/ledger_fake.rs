@@ -778,7 +778,7 @@ fn backed_operations_pass_correct_forms() {
     ] {
         let report = backed_report(mode);
         report.assert_clean();
-        assert_eq!(report.executed(), 40);
+        assert_eq!(report.executed(), 41);
     }
     let shared = Arc::new(Mutex::new(State::default()));
     // 使い回した保存先では、未登録を要る 4 件だけが始めの確かめで落ちる（空振りで合格しない）。
@@ -787,7 +787,7 @@ fn backed_operations_pass_correct_forms() {
             Fake(Mode::Correct, Arc::clone(&shared))
         }));
         expect_only_unregistered_refused(&report);
-        assert_eq!(report.executed(), 40);
+        assert_eq!(report.executed(), 41);
     }
 }
 
@@ -840,6 +840,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
     const REMOVAL_INTERRUPTED: &str = "AUDB-68/interrupted-removal-changes-nothing";
     const RECOVERY_INTERRUPTED: &str = "AUDB-68/interrupted-recovery-changes-nothing";
     const REVOKED_REMOVAL: &str = "AUDB-68/revoked-passkey-removal-revokes-sessions";
+    const KEPT_TIME: &str = "AUDB-68/reapply-keeps-earlier-removal-time";
     const L_REMOVAL: &str = "AUDB-18/recorded-removal-revokes-lineages";
     const L_KEPT: &str = "AUDB-18/recorded-removal-keeps-kept-lineages";
     const L_RECOVERY: &str = "AUDB-18/recorded-recovery-revokes-lineages";
@@ -959,6 +960,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 REMOVAL_SESSIONS,
                 REMOVAL_INTERRUPTED,
                 REVOKED_REMOVAL,
+                KEPT_TIME,
                 L_REMOVAL,
                 L_KEPT,
                 L_AGAIN,
@@ -974,6 +976,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 RECOVERY_RACE,
                 RECOVERY_SESSIONS,
                 RECOVERY_INTERRUPTED,
+                KEPT_TIME,
                 L_RECOVERY,
                 L_REVOKED_SESSION,
                 L_REVOKED_AGENT,
@@ -1952,8 +1955,14 @@ fn audb68_broken_effects_fail_only_the_state_table() {
             vec![FX_LATEST, FX_AGAIN, FX_SKIP],
         ),
         (Mode::EffectsOlderStopWins, vec![FX_LATE]),
-        (Mode::EffectsRewritesCredentialTime, vec![FX_AGAIN, FX_RACE]),
-        (Mode::EffectsRewritesKeyTime, vec![FX_AGAIN, FX_RACE]),
+        (
+            Mode::EffectsRewritesCredentialTime,
+            vec![FX_AGAIN, FX_RACE, FX_SKIP],
+        ),
+        (
+            Mode::EffectsRewritesKeyTime,
+            vec![FX_AGAIN, FX_RACE, FX_SKIP],
+        ),
         (Mode::EffectsAppliesSkippedPrincipal, vec![FX_SKIP]),
         (Mode::EffectsAppliesSkippedCredential, vec![FX_SKIP]),
         (Mode::EffectsAppliesSkippedKey, vec![FX_SKIP]),
@@ -1985,9 +1994,26 @@ fn audb68_broken_effects_fail_only_the_state_table() {
             vec![FX_LATEST, FX_SKIP],
         ),
         (Mode::EffectsOneApiKeysRevocation, vec![FX_LATEST, FX_SKIP]),
-        (Mode::EffectsPicksLatestDestructive, vec![FX_SKIP]),
+        (
+            Mode::EffectsPicksLatestDestructive,
+            vec![FX_AGAIN, FX_RACE, FX_SKIP],
+        ),
         (Mode::EffectsDropsBehindSkipped, vec![FX_SKIP]),
         (Mode::EffectsTwoPerKind, vec![FX_AGAIN, FX_RACE]),
+        (
+            Mode::EffectsStampsApplyTime,
+            vec![FX_KINDS, FX_AGAIN, FX_RACE, FX_SKIP],
+        ),
+        (
+            Mode::EffectsTruncatesTime,
+            vec![FX_KINDS, FX_AGAIN, FX_RACE, FX_SKIP],
+        ),
+        (
+            Mode::EffectsNewerRecordMovesTime,
+            vec![FX_AGAIN, FX_RACE, FX_SKIP],
+        ),
+        (Mode::EffectsLowersTime, vec![FX_AGAIN]),
+        (Mode::EffectsCollapsesBatchPerTarget, vec![FX_AGAIN]),
     ] {
         assert_eq!(failed_ids(&effects_report(mode)), ids, "{mode:?}");
         application_report(mode).assert_clean();
@@ -2010,6 +2036,17 @@ fn audb68_ignoring_a_revocation_after_deletion_passes() {
     effects_report(mode).assert_clean();
     application_report(mode).assert_clean();
     raw_report(mode).assert_clean();
+}
+
+/// 番号の順に届かない記録で最小の番号の時刻に合わせる保存先は合格する（対照。どの記録の時刻にするかは未定。
+/// `D-2026-12-31-3` の (3)(r)）。
+#[test]
+fn audb68_aligning_to_the_oldest_record_passes() {
+    let mode = Mode::EffectsAlignsToOldestRecord;
+    effects_report(mode).assert_clean();
+    application_report(mode).assert_clean();
+    raw_report(mode).assert_clean();
+    backed_report(mode).assert_clean();
 }
 
 fn invitations_report(store: &WithInvitations) -> Report {
