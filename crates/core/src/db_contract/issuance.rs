@@ -161,6 +161,7 @@ pub enum IssuanceOutcome {
     /// この呼び出しで新しく発行した。
     Issued,
     /// 同じ要求 ID の発行が既に反映済み。新しい発行は 0 件で、二重の発行ではない。
+    /// 示すのは commit だけで、記録が別の保存先に届いたことは示さない（`AAUD-11`）。
     AlreadyIssued,
 }
 
@@ -241,6 +242,8 @@ pub trait IssuanceStore: Send + Sync {
     /// 二重の発行の防止は一意制約が担い、照会はそれに代わらない。再試行のループは組込み先の担当。
     ///
     /// 未決（決める人は利用者）: 名前と、戻り値を `bool` にするか結果型にするか。
+    ///
+    /// 示すのは commit だけで、記録が別の保存先に届いたことは示さない。結果から発行の成功の値を返さない（`AAUD-11`）。
     fn issuance_exists(
         &self,
         request_id: &IssuanceRequestId,
