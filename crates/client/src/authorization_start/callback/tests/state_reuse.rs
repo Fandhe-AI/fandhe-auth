@@ -585,14 +585,20 @@ fn csrf49_a_refusal_around_consuming_clears_the_issued_cookie() {
             R::StateValueRejected,
         ),
     ];
-    for (store, now, want) in cases {
+    for (case, (store, now, want)) in cases.into_iter().enumerate() {
         let flow = Flow::begin(&store, &CountingRandom::default());
         let outcome = flow.call(&store, flow.params(), now);
-        assert_eq!(outcome.result.err(), Some(want));
-        let (name, rest) = split_cookie(outcome.clear_state_cookie.unwrap());
-        assert!(name == flow.cookie_name, "{want:?}: name differs");
-        assert!(rest == CLEARED, "{want:?}: not a clear value");
-        assert_eq!(flow.ports(), (0, 0), "{want:?}");
+        assert_eq!(outcome.result.err(), Some(want), "case {case}");
+        let cleared = outcome
+            .clear_state_cookie
+            .unwrap_or_else(|| panic!("case {case} ({want:?}): no clear value"));
+        let (name, rest) = split_cookie(cleared);
+        assert!(
+            name == flow.cookie_name,
+            "case {case} ({want:?}): name differs"
+        );
+        assert!(rest == CLEARED, "case {case} ({want:?}): not a clear value");
+        assert_eq!(flow.ports(), (0, 0), "case {case} ({want:?})");
     }
 }
 
