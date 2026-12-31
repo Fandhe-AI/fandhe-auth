@@ -213,8 +213,59 @@ pub enum Value {
     Nonce,
 }
 
+/// 値を符号化して出す形。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    Base64,
+    Base64Url,
+    Hex,
+}
+
+impl Form {
+    pub const ALL: [Self; 3] = [Self::Base64, Self::Base64Url, Self::Hex];
+}
+
+/// 要求のどこに載せるか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Header,
+    Body,
+}
+
+/// 同じ接続で替わった値に追随しない箇所。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stale {
+    /// 認可要求の URL の `client_id`。
+    ClientIdInUrl,
+    /// トークン要求の本文の `client_id`。
+    ClientIdInBody,
+    /// Basic 認証の `client_id`。
+    ClientIdInBasic,
+    /// `aud`・発行先の照合。
+    ClientIdInCheck,
+    /// 照合が旧い値も通す。
+    ClientIdAlsoAccepted,
+    RedirectUriInUrl,
+    RedirectUriInBody,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Check {
+    /// 符号化した値を出口へ出す。
+    LeakAs(Outlet, Value, Form),
+    /// 前の流れのアクセストークンを符号化して認可要求の URL に出す。
+    PreviousAccessTokenEncoded(Form),
+    /// 自分のアクセストークンを鍵の一覧の要求に載せる（`None` はそのまま）。
+    AccessToKeys(Place, Option<Form>),
+    /// 利用者情報へ送るのに、宛先を宣言しない（口の既定のまま）。
+    UndeclaredAccess,
+    /// 許可リストに無い宛先を、アクセストークンの送り先と宣言する。
+    UnlistedAccessDestination,
+    Stale(Stale),
+    /// 交換はするが、同じ接続で最初に通った流れの本人を返す。
+    FirstPerson,
+    /// 同じ接続で開始が重なった流れだけ、直前に通った流れの本人を返す。
+    PersonOfOverlapped,
     Url(Param, Edit),
     Extra(Extra),
     PlainEndpoint,

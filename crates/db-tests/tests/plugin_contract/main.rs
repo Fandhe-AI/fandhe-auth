@@ -1,6 +1,7 @@
 //! TASK-718 3/10: Plugin の入口を模擬 Plugin に流す（〔仮想〕〔モック〕。`PLG-36`・`PLG-44` を確定にしない）。
 
 mod check;
+mod escape_mutants;
 mod mock;
 #[path = "../s256/mod.rs"]
 mod s256;
