@@ -11,7 +11,7 @@
   （`crates/client/src/authorization_start/callback/tests/two_tabs.rs`）が見る。
 - タブは WebDriver の New Window（`type: tab`）と Switch To Window で 2 つ作る。
 - `SameSite` は `Lax` だけ。`Strict` は #1986 の Chrome の記録で、画面を挟む戻りに Cookie が付かない。
-- 合否は、2 件とも成立することと、片方の完了がもう片方の Cookie を壊さないこと。`Sec-Fetch-Site` は件数の記録だけ。
+- 合否は、2 件とも成立することと、片方の完了がもう片方の Cookie を壊さないこと。`Sec-Fetch-Site` は件数を記録し、同じサイトと分かる値（`same-origin`・`same-site`）の戻りだけ不成立にする（`none`・無しは落とさない）。
 - 順ごとに 10 回（値はハーネスのもので、要件の値ではない）。毎回新しいセッションで、残りの `state` の Cookie は 0 個から。
 
 ## 試験
@@ -67,7 +67,7 @@ rustc 1.100.0。ビルドの出力先は作業ツリーの `target/`。
 ## 残り
 
 - Chrome・Firefox で流して結果を記録する（`make e2e-chrome`・`make e2e-firefox`）。追跡先は #1987 で、ブラウザで受け入れ条件を確かめるまで閉じない（Claude の案）。
-- Firefox は戻りの `Sec-Fetch-Site` が #1986 で `none` だった。この試験は合否に入れないが、2 タブの分を #8323 で扱うかは利用者に伺う。
+- Firefox は戻りの `Sec-Fetch-Site` が #1986 で `none` だった。この試験は `none` を不成立にしないが、2 タブの分を #8323 で扱うかは利用者に伺う。
 - 公開の口への結線（#7877）、loopback の http の `__Host-`（#1988）、https・実機・Safari。
 
 ## 人の判定
