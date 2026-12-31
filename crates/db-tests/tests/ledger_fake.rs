@@ -774,10 +774,11 @@ fn backed_operations_pass_correct_forms() {
         Mode::LineagesReversed,
         Mode::LineagesRetryEveryOther,
         Mode::LineagesDeleteUnconsumedRows,
+        Mode::ReapplyRevokesAppliedAgain,
     ] {
         let report = backed_report(mode);
         report.assert_clean();
-        assert_eq!(report.executed(), 39);
+        assert_eq!(report.executed(), 40);
     }
     let shared = Arc::new(Mutex::new(State::default()));
     // 使い回した保存先では、未登録を要る 4 件だけが始めの確かめで落ちる（空振りで合格しない）。
@@ -786,7 +787,7 @@ fn backed_operations_pass_correct_forms() {
             Fake(Mode::Correct, Arc::clone(&shared))
         }));
         expect_only_unregistered_refused(&report);
-        assert_eq!(report.executed(), 39);
+        assert_eq!(report.executed(), 40);
     }
 }
 
@@ -871,6 +872,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_RECOVERY,
                 L_REVOKED_SESSION,
                 L_REVOKED_AGENT,
+                "AUDB-68/recovery-without-record-needs-zero-stated",
             ],
         ),
         (
@@ -892,7 +894,11 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::RecoveryConfirmsFromSome,
-            vec![RECOVERY_KEEPS, RECOVERY_RACE],
+            vec![
+                RECOVERY_KEEPS,
+                RECOVERY_RACE,
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+            ],
         ),
         (
             Mode::RemovalSkipsApplied,
@@ -924,6 +930,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_REVOKED_AGENT,
                 "AUDB-68/recovery-refused-without-record",
                 "AUDB-68/recovery-stating-zero-refused-with-old-passkeys",
+                "AUDB-68/refused-without-record-when-ledger-id-unreadable",
             ],
         ),
         (Mode::RefusedRemovalMoves, vec![REMOVAL_REFUSED]),
@@ -1091,6 +1098,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_RECOVERY,
                 L_REVOKED_SESSION,
                 L_REVOKED_AGENT,
+                "AUDB-68/recovery-without-record-needs-zero-stated",
             ],
         ),
         (
@@ -1101,6 +1109,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_RECOVERY,
                 L_REVOKED_SESSION,
                 L_REVOKED_AGENT,
+                "AUDB-68/recovery-without-record-needs-zero-stated",
             ],
         ),
         (
@@ -1111,6 +1120,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_RECOVERY,
                 L_REVOKED_SESSION,
                 L_REVOKED_AGENT,
+                "AUDB-68/recovery-without-record-needs-zero-stated",
             ],
         ),
         (
@@ -1176,6 +1186,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_RECOVERY,
                 L_REVOKED_SESSION,
                 L_REVOKED_AGENT,
+                "AUDB-68/recovery-without-record-needs-zero-stated",
             ],
         ),
         (
@@ -1200,7 +1211,12 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::RecoveryKeepsLineages,
-            vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
+            vec![
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+            ],
         ),
         (
             Mode::RemovalRevokesFirstLineageOnly,
@@ -1228,7 +1244,12 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::RecoverySkipsJtiRecords,
-            vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
+            vec![
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+            ],
         ),
         (
             Mode::RemovalRecordsLatestJtiOnly,
@@ -1467,6 +1488,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_RECOVERY,
                 L_REVOKED_SESSION,
                 L_REVOKED_AGENT,
+                "AUDB-68/recovery-without-record-needs-zero-stated",
             ],
         ),
         (
@@ -1561,17 +1583,23 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 "AUDB-68/removal-refused-without-record",
                 "AUDB-68/recovery-refused-without-record",
                 "AUDB-68/recovery-without-record-needs-zero-stated",
+                "AUDB-68/removal-without-record-while-unregistered",
+                "AUDB-68/recovery-without-record-while-unregistered",
             ],
         ),
         (
             Mode::UnrecordedRemovalPasses,
-            vec!["AUDB-68/removal-refused-without-record"],
+            vec![
+                "AUDB-68/removal-refused-without-record",
+                "AUDB-68/removal-without-record-while-unregistered",
+            ],
         ),
         (
             Mode::UnrecordedRecoveryPasses,
             vec![
                 "AUDB-68/recovery-refused-without-record",
                 "AUDB-68/recovery-without-record-needs-zero-stated",
+                "AUDB-68/recovery-without-record-while-unregistered",
             ],
         ),
         (
@@ -1580,6 +1608,8 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 "AUDB-68/removal-refused-without-record",
                 "AUDB-68/recovery-refused-without-record",
                 "AUDB-68/recovery-without-record-needs-zero-stated",
+                "AUDB-68/removal-without-record-while-unregistered",
+                "AUDB-68/recovery-without-record-while-unregistered",
             ],
         ),
         (
@@ -1603,6 +1633,8 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 "AUDB-68/removal-refused-without-record",
                 "AUDB-68/recovery-refused-without-record",
                 "AUDB-68/recovery-without-record-needs-zero-stated",
+                "AUDB-68/removal-without-record-while-unregistered",
+                "AUDB-68/recovery-without-record-while-unregistered",
             ],
         ),
         (
@@ -1611,6 +1643,8 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 "AUDB-68/removal-refused-without-record",
                 "AUDB-68/recovery-refused-without-record",
                 "AUDB-68/recovery-without-record-needs-zero-stated",
+                "AUDB-68/removal-without-record-while-unregistered",
+                "AUDB-68/recovery-without-record-while-unregistered",
             ],
         ),
         (
@@ -1619,6 +1653,8 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 "AUDB-68/removal-refused-without-record",
                 "AUDB-68/recovery-refused-without-record",
                 "AUDB-68/recovery-without-record-needs-zero-stated",
+                "AUDB-68/removal-without-record-while-unregistered",
+                "AUDB-68/recovery-without-record-while-unregistered",
             ],
         ),
         (
@@ -1658,6 +1694,8 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 "AUDB-68/removal-refused-without-record",
                 "AUDB-68/recovery-refused-without-record",
                 "AUDB-68/recovery-without-record-needs-zero-stated",
+                "AUDB-68/removal-without-record-while-unregistered",
+                "AUDB-68/recovery-without-record-while-unregistered",
             ],
         ),
         (
@@ -1666,6 +1704,8 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 "AUDB-68/removal-refused-without-record",
                 "AUDB-68/recovery-refused-without-record",
                 "AUDB-68/recovery-without-record-needs-zero-stated",
+                "AUDB-68/removal-without-record-while-unregistered",
+                "AUDB-68/recovery-without-record-while-unregistered",
             ],
         ),
         (
@@ -1674,11 +1714,81 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 "AUDB-68/removal-refused-without-record",
                 "AUDB-68/recovery-refused-without-record",
                 "AUDB-68/recovery-without-record-needs-zero-stated",
+                "AUDB-68/removal-without-record-while-unregistered",
+                "AUDB-68/recovery-without-record-while-unregistered",
             ],
         ),
         (
             Mode::UnrecordedTargetCheckedFirst,
             vec!["AUDB-68/removal-refused-without-record"],
+        ),
+        (
+            Mode::UnrecordedKeptRemovalPasses,
+            vec!["AUDB-68/removal-refused-without-record"],
+        ),
+        (
+            Mode::UnrecordedPassesBeforeFirstApplied,
+            vec![
+                "AUDB-68/removal-without-record-while-unregistered",
+                "AUDB-68/recovery-without-record-while-unregistered",
+            ],
+        ),
+        (
+            Mode::UnrecordedRemembersUnregistered,
+            vec![
+                "AUDB-68/removal-without-record-while-unregistered",
+                "AUDB-68/recovery-without-record-while-unregistered",
+            ],
+        ),
+        (
+            Mode::UnrecordedForeignTargetConsumed,
+            vec!["AUDB-68/removal-refused-without-record"],
+        ),
+        (
+            Mode::TargetRefusalSaysRecordRequired,
+            vec![
+                "AUDB-68/refused-removal-keeps-numbers",
+                "AUDB-68/refused-recovery-keeps-numbers",
+                "AUDB-70/recovery-refused-at-settled-gap",
+                "AUDB-70/recovery-races-settle",
+                "AUDB-68/refused-operation-changes-nothing",
+            ],
+        ),
+        (
+            Mode::RacedRemovalKeepsPasskey,
+            vec!["AUDB-70/removal-races-settle"],
+        ),
+        (
+            Mode::RacedRecoveryKeepsPasskey,
+            vec!["AUDB-70/recovery-races-settle"],
+        ),
+        (
+            Mode::ZeroStatedKeepsSessions,
+            vec!["AUDB-68/recovery-without-record-needs-zero-stated"],
+        ),
+        (
+            Mode::ZeroStatedKeepsLineages,
+            vec!["AUDB-68/recovery-without-record-needs-zero-stated"],
+        ),
+        (
+            Mode::ZeroStatedSkipsNotice,
+            vec!["AUDB-68/recovery-without-record-needs-zero-stated"],
+        ),
+        (
+            Mode::ZeroStatedConfirms,
+            vec!["AUDB-68/recovery-without-record-needs-zero-stated"],
+        ),
+        (
+            Mode::UnreadablePasses,
+            vec!["AUDB-68/refused-without-record-when-ledger-id-unreadable"],
+        ),
+        (
+            Mode::UnreadableRejects,
+            vec!["AUDB-68/refused-without-record-when-ledger-id-unreadable"],
+        ),
+        (
+            Mode::UnreadableRevokes,
+            vec!["AUDB-68/refused-without-record-when-ledger-id-unreadable"],
         ),
     ] {
         assert_eq!(failed_ids(&backed_report(mode)), ids, "{mode:?}");

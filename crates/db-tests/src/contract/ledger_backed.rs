@@ -298,10 +298,11 @@ async fn revoke_recorded<S: Backed>(
     Ok(result)
 }
 
-/// 対象を理由にした拒否。台帳の ID の拒否は数えない。
+/// 対象を理由にした拒否。台帳の ID と、記録が要ることの拒否は数えない。
 fn refused_for_target(result: &Result<(), StoreError>) -> bool {
     matches!(result, Err(StoreError::Rejected(r))
-        if *r != Rejection::DifferentLedger && *r != Rejection::UnregisteredLedger)
+        if !matches!(r, Rejection::DifferentLedger | Rejection::UnregisteredLedger
+            | Rejection::LedgerRecordRequired))
 }
 
 /// `target` の有効な passkey の件数。
@@ -827,8 +828,8 @@ fn recovery_at_settled_gap<S: Backed>(store: &S) -> CaseFuture<'_> {
 
 /// 拒否された復旧の完了の後で、旧い passkey が残り、復旧セッションが使えることを確かめる。
 ///
-/// 片方の記録だけの完了が拒否されれば、もう片方の passkey は残っている。記録を添えない削除は
-/// 復旧セッションも失効させうるので、ここでは使わない。
+/// 片方の記録だけの完了が拒否されれば、もう片方の passkey は残っている。記録つきの削除は
+/// 復旧セッションも失効させるので、ここでは使わない。
 async fn expect_recovery_intact<S: Backed>(
     store: &S,
     fx: &Seeded,
@@ -915,6 +916,8 @@ fn removal_races_settle<S: Backed>(store: &S) -> CaseFuture<'_> {
                 (Ok(()), Ok(())) => return Err("race: both succeeded".to_owned()),
                 (_, Ok(())) => {
                     expect_numbers(store, reached(base, records), confirmed_before).await?;
+                    // 再適用が失効を埋める前に、操作そのものが失効させたことを見る。
+                    expect_one_valid(store, &fx).await?;
                     expect_not_a_gap(store, base, records).await?;
                     expect_revoked(store, &fx, &[0]).await?;
                 }
@@ -982,6 +985,8 @@ fn recovery_races_settle<S: Backed>(store: &S) -> CaseFuture<'_> {
                 (Ok(()), Ok(())) => return Err("race: both succeeded".to_owned()),
                 (_, Ok(())) => {
                     expect_numbers(store, reached(base, &records), confirmed_before).await?;
+                    // 再適用が失効を埋める前に、操作そのものが失効させたことを見る。
+                    expect_one_valid(store, &fx).await?;
                     expect_not_a_gap(store, base, &records).await?;
                     expect_revoked(store, &fx, &[0, 1]).await?;
                 }

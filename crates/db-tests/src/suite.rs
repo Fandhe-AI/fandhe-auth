@@ -54,7 +54,8 @@
 //! - `ledger_backed`: passkey の削除と復旧の完了だけを流す。並行は欠番の記録と同時に出す組だけを見る。
 //!   台帳の ID の未登録を見る 4 ケースは、`factory` が ID を登録していない新しい保存先を返すことが前提。
 //!   登録した DB は記録を示さない削除と復旧の完了を拒む（`D-2026-12-31-2` の (3)(a)）ため、記録なしでこの 2 つを呼ぶ
-//!   ほかの表も、ID を登録していない保存先を返すことが前提。ID を読めないときの扱いはどの表も見ない。
+//!   ほかの表も、ID を登録していない保存先を返すことが前提。ID を読めないときの扱いは
+//!   [`ledger_backed::lineages::LedgerIdUnreadableSeed`] で 1 ケースだけが見る。
 //!   ほかの並行・成否不明（確定したかもしれない `Unknown`）・再適用で済んだ番号でのやり直し・
 //!   再適用によるセッションの失効と、番号を 2 つ以上飛ばして採る台帳で番号を進めない実装は見ない。
 //!   記録を添えた削除・復旧の完了のセッション・系列・`jti` の失効は見るが、通知の件数、`keep_session` でない失効済みの
@@ -101,7 +102,7 @@ use crate::contract::invitation::{
 };
 use crate::contract::issuance::IssuanceStopSeed;
 use crate::contract::ledger_backed::lineages::{
-    AgentRevocationMarkSeed, SessionRevocationMarkSeed,
+    AgentRevocationMarkSeed, LedgerIdUnreadableSeed, SessionRevocationMarkSeed,
 };
 use crate::contract::ledger_effects::{LedgerEffectReadBack, LedgerEffectSeed};
 use crate::contract::ledger_invitations::LedgerInvitationSeed;
@@ -469,7 +470,7 @@ contracts! {
         TombstoneLedger + LedgerApplicationStore + RevocationStore + RecoveryFlowStore
             + RecoveryFlowSeed + RecoveryFlowReadBack + RecoveryFlowInterruptedComplete
             + PrincipalInterruptedRevoke + TokenStore + SessionOwnedRefreshSeed
-            + AgentLineageSeed + RefreshReuseReadBack + SessionRevocationMarkSeed + AgentRevocationMarkSeed
+            + AgentLineageSeed + RefreshReuseReadBack + SessionRevocationMarkSeed + AgentRevocationMarkSeed + LedgerIdUnreadableSeed
     ] {
         ledger_backed::cases,
         ledger_backed::effects::effect_cases,

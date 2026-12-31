@@ -27,7 +27,7 @@ use fandhe_auth_core::db_contract::{
     SessionScopeAssignment, SessionStore, StoreError, TokenStore, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::ledger_backed::lineages::{
-    AgentRevocationMarkSeed, SessionRevocationMarkSeed,
+    AgentRevocationMarkSeed, LedgerIdUnreadableSeed, SessionRevocationMarkSeed,
 };
 use fandhe_auth_db_tests::contract::recovery_flow::{
     CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack, RecoveryFlowSeed,
@@ -930,6 +930,29 @@ impl SessionRevocationMarkSeed for Backed {
 const MARK_AGENT_ONLY: &str = "UPDATE agent_registrations SET revoked_at_ms = $2 \
     WHERE registration_id = $1 AND revoked_at_ms IS NULL";
 
+/// 台帳の ID の列の名前を変えて読めなくする。行の値・番号はそのまま残る。
+const HIDE_LEDGER_ID: &str =
+    "ALTER TABLE public.ledger_application_state RENAME COLUMN ledger_id TO ledger_id_hidden";
+const SHOW_LEDGER_ID: &str =
+    "ALTER TABLE public.ledger_application_state RENAME COLUMN ledger_id_hidden TO ledger_id";
+
+impl LedgerIdUnreadableSeed for Backed {
+    fn make_ledger_id_unreadable(&self) -> impl Future<Output = Result<(), StoreError>> + Send {
+        alter(&self.pool, HIDE_LEDGER_ID)
+    }
+    fn restore_ledger_id(&self) -> impl Future<Output = Result<(), StoreError>> + Send {
+        alter(&self.pool, SHOW_LEDGER_ID)
+    }
+}
+
+async fn alter(pool: &PgPool, sql: &'static str) -> Result<(), StoreError> {
+    sqlx::query(sql)
+        .execute(pool)
+        .await
+        .map(|_| ())
+        .map_err(|_| StoreError::Unknown)
+}
+
 impl AgentRevocationMarkSeed for Backed {
     fn mark_agent_registration_revoked(
         &self,
@@ -1013,7 +1036,7 @@ impl RefreshReuseReadBack for Backed {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn ledger_backed_contract_table_runs() {
-    const DATABASES: [&str; 39] = [
+    const DATABASES: [&str; 40] = [
         "CREATE DATABASE ledger_backed_0",
         "CREATE DATABASE ledger_backed_1",
         "CREATE DATABASE ledger_backed_2",
@@ -1053,6 +1076,7 @@ async fn ledger_backed_contract_table_runs() {
         "CREATE DATABASE ledger_backed_36",
         "CREATE DATABASE ledger_backed_37",
         "CREATE DATABASE ledger_backed_38",
+        "CREATE DATABASE ledger_backed_39",
     ];
     let (running, admin) = setup().await;
     let mut pools = Vec::new();

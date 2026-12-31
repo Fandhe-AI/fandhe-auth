@@ -9,8 +9,8 @@
 
 ### Changed
 
-- **破壊的変更**: 台帳の ID を登録した DB では、台帳の記録を添えない passkey の削除（`ledger_entry()` が `None`）と、記録を示さない復旧の完了（`ledger_records()` が `None`）を拒否する契約にした（`AUDB-68`・`D-2026-12-31-2` の (3)(a)・#8303）。`db_contract::Rejection` に `LedgerRecordRequired` を足した（名前は仮称で、最初の版の公開の前に人が確定する。#8304）。復旧で旧い passkey が 0 件なら「0 件」と示せば通す。未登録の DB は今のままで、この拒否では防げない。`fandhe-auth-db-tests` は系列の表に 6 件を足し、`contract::ledger_backed::cases` の型は `RecoveryFlowReadBack` も要る。
-  移行: 保存先の実装は、記録の無いこの 2 つの操作で、何も書く前に同じトランザクションの中で台帳の ID を読み、登録があれば `LedgerRecordRequired` を返す（読めなければ保存の失敗を返す）。登録した DB を使う呼び出し元は、台帳へ追記した記録を添える（復旧で旧い passkey が無いときは空の一覧を添える）。記録なしでこの 2 つを呼ぶ契約テストの `factory` は、ID を登録していない保存先を返す。
+- **破壊的変更**: 台帳の ID を登録した DB では、台帳の記録を添えない passkey の削除（`ledger_entry()` が `None`）と、記録を示さない復旧の完了（`ledger_records()` が `None`）を拒否する契約にした（`AUDB-68`・`D-2026-12-31-2` の (3)(a)・#8303）。`db_contract::Rejection` に `LedgerRecordRequired` を足した（名前は仮称で、最初の版の公開の前に人が確定する。#8304）。復旧で旧い passkey が 0 件なら「0 件」と示せば通す。未登録の DB は今のままで、この拒否では防げない。`fandhe-auth-db-tests` は系列の表に 7 件を足し、`contract::ledger_backed::cases` の型は `RecoveryFlowReadBack` も要る。系列の表（`lineage_cases`）と `suite` の台帳の記録を添える操作の入口の型は、試験の準備の境界 `LedgerIdUnreadableSeed`（仮称。最初の版の公開の前に人が確定する。#8304）も要る。
+  移行: 保存先の実装は、記録の無いこの 2 つの操作で、何も書く前に同じトランザクションの中で台帳の ID を読み、登録があれば `LedgerRecordRequired` を返す（読めなければ保存の失敗を返す）。登録した DB を使う呼び出し元は、台帳へ追記した記録を添える（復旧で旧い passkey が無いときは空の一覧を添える）。記録なしでこの 2 つを呼ぶ契約テストの `factory` は、ID を登録していない保存先を返す。 台帳の記録を添える操作の表を流す組込み先は、`LedgerIdUnreadableSeed` を実装する（ID・番号・本人の状態を書き換えずに、ID を読めなくして戻す）。
 
 ### Removed
 

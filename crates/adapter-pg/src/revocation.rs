@@ -239,7 +239,8 @@ pub async fn install_revocation_schema(pool: &PgPool) -> Result<(), sqlx::Error>
     ] {
         sqlx::query(ddl).execute(pool).await?;
     }
-    // 記録を示さない削除・復旧の完了が台帳の ID を読む表（複数の文。流し直しても番号は戻らない）。
+    // 記録を示さない削除・復旧の完了が台帳の ID を読む表（複数の文）。行が残っていれば、流し直しても番号と ID は戻らない。
+    // 行が消えていれば未登録で作り直すので、試験の準備だけで使う。
     sqlx::raw_sql(crate::ledger_application::STATE_SCHEMA)
         .execute(pool)
         .await?;

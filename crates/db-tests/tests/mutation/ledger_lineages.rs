@@ -33,7 +33,7 @@ type Row = (
     &'static [(&'static str, &'static str)],
 );
 
-const ROWS: [Row; 88] = [
+const ROWS: [Row; 99] = [
     (
         Mode::RemovalKeepsLineages,
         "audb18-keeps-lineages",
@@ -73,6 +73,10 @@ const ROWS: [Row; 88] = [
             (
                 REVOKED_AGENT,
                 "combination 0: live 3, jtis without a record 4, untouched changed 0",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a lineage is still live",
             ),
         ],
     ),
@@ -222,6 +226,10 @@ const ROWS: [Row; 88] = [
             (
                 REVOKED_AGENT,
                 "combination 0: live 0, jtis without a record 4, untouched changed 0",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a lineage is still live",
             ),
         ],
     ),
@@ -1207,16 +1215,30 @@ const ROWS: [Row; 88] = [
                 "AUDB-68/recovery-without-record-needs-zero-stated",
                 "not refused with the expected rejection",
             ),
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
         ],
     ),
     (
         Mode::UnrecordedRemovalPasses,
         "audb68-unrecorded-removal-passes",
         Shape::DropsStateCondition,
-        &[(
-            "AUDB-68/removal-refused-without-record",
-            "not refused with the expected rejection",
-        )],
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+        ],
     ),
     (
         Mode::UnrecordedRecoveryPasses,
@@ -1229,6 +1251,10 @@ const ROWS: [Row; 88] = [
             ),
             (
                 "AUDB-68/recovery-without-record-needs-zero-stated",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
                 "not refused with the expected rejection",
             ),
         ],
@@ -1248,6 +1274,14 @@ const ROWS: [Row; 88] = [
             ),
             (
                 "AUDB-68/recovery-without-record-needs-zero-stated",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
                 "the state changed",
             ),
         ],
@@ -1303,6 +1337,14 @@ const ROWS: [Row; 88] = [
                 "AUDB-68/recovery-without-record-needs-zero-stated",
                 "the state changed",
             ),
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "the state changed",
+            ),
         ],
     ),
     (
@@ -1322,6 +1364,14 @@ const ROWS: [Row; 88] = [
                 "AUDB-68/recovery-without-record-needs-zero-stated",
                 "the state changed",
             ),
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "the state changed",
+            ),
         ],
     ),
     (
@@ -1339,6 +1389,14 @@ const ROWS: [Row; 88] = [
             ),
             (
                 "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a number or the registered id changed",
+            ),
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "a number or the registered id changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
                 "a number or the registered id changed",
             ),
         ],
@@ -1431,6 +1489,14 @@ const ROWS: [Row; 88] = [
                 "AUDB-68/recovery-without-record-needs-zero-stated",
                 "not refused with the expected rejection",
             ),
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
         ],
     ),
     (
@@ -1448,6 +1514,14 @@ const ROWS: [Row; 88] = [
             ),
             (
                 "AUDB-68/recovery-without-record-needs-zero-stated",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
                 "not refused with the expected rejection",
             ),
         ],
@@ -1469,6 +1543,14 @@ const ROWS: [Row; 88] = [
                 "AUDB-68/recovery-without-record-needs-zero-stated",
                 "not refused with the expected rejection",
             ),
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
         ],
     ),
     (
@@ -1478,6 +1560,117 @@ const ROWS: [Row; 88] = [
         &[(
             "AUDB-68/removal-refused-without-record",
             "not refused with the expected rejection",
+        )],
+    ),
+    (
+        Mode::UnrecordedKeptRemovalPasses,
+        "audb68-unrecorded-kept-removal-passes",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/removal-refused-without-record",
+            "not refused with the expected rejection",
+        )],
+    ),
+    (
+        Mode::UnrecordedPassesBeforeFirstApplied,
+        "audb68-unrecorded-passes-before-first-applied",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRemembersUnregistered,
+        "audb68-unrecorded-remembers-unregistered",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedForeignTargetConsumed,
+        "audb68-unrecorded-foreign-target-consumed",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/removal-refused-without-record",
+            "not refused with the expected rejection",
+        )],
+    ),
+    (
+        Mode::ZeroStatedKeepsSessions,
+        "audb68-unrecorded-zero-keeps-sessions",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/recovery-without-record-needs-zero-stated",
+            "sessions are still live after the recovery",
+        )],
+    ),
+    (
+        Mode::ZeroStatedKeepsLineages,
+        "audb68-unrecorded-zero-keeps-lineages",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/recovery-without-record-needs-zero-stated",
+            "a lineage is still live",
+        )],
+    ),
+    (
+        Mode::ZeroStatedSkipsNotice,
+        "audb68-unrecorded-zero-skips-notice",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/recovery-without-record-needs-zero-stated",
+            "the recovery recorded no notice",
+        )],
+    ),
+    (
+        Mode::ZeroStatedConfirms,
+        "audb68-unrecorded-zero-confirms",
+        Shape::ChangesUnrecordedTarget,
+        &[(
+            "AUDB-68/recovery-without-record-needs-zero-stated",
+            "a ledger number changed",
+        )],
+    ),
+    (
+        Mode::UnreadablePasses,
+        "audb68-unrecorded-unreadable-passes",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/refused-without-record-when-ledger-id-unreadable",
+            "the operation succeeded",
+        )],
+    ),
+    (
+        Mode::UnreadableRejects,
+        "audb68-unrecorded-unreadable-rejects",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/refused-without-record-when-ledger-id-unreadable",
+            "the failure was reported as a rejection",
+        )],
+    ),
+    (
+        Mode::UnreadableRevokes,
+        "audb68-unrecorded-unreadable-revokes",
+        Shape::RecordsRefusedOperation,
+        &[(
+            "AUDB-68/refused-without-record-when-ledger-id-unreadable",
+            "the state changed",
         )],
     ),
 ];
@@ -1548,7 +1741,7 @@ fn every_lineage_mutant_fails_exactly_the_expected_cases() {
     let control = lineage_table("control", Mode::Correct);
     assert_eq!(
         (control.executed(), control.failed()),
-        (21, 0),
+        (22, 0),
         "{control:?}"
     );
     let mut summary = MutationSummary::default();
