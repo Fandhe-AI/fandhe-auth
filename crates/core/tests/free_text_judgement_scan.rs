@@ -1069,7 +1069,7 @@ const EXTERNAL: [(&str, bool, &str); 64] = [
     (
         "ReinviteIssueEffect",
         false,
-        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+        "crate の中だけの port の trait。確認の注記は引数で受ける口で、値を欄に持たない。注記は監査の保存にだけ使う（HAPR-9）",
     ),
     (
         "InvitationIssueEffect",

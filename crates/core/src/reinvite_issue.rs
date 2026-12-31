@@ -3,7 +3,8 @@
 //! 順序は招待の発行（`invitation_issue`）と同じで「セッション → 窓の設定の検査 → 組込み先の認可 → 鮮度・人の確認 → 発行する側」。
 //! HTTP は受けず、CSRF の検査は呼び出し側が先に行う（`CSRF-1`）。本文の検査は `reinvite_entry` が持つ。
 //! 自己再招待の拒否はまだ無く（TODO(#1862)）、member の再招待の拒否は組込み先の認可に頼る。
-//! 発行した人の停止・降格で使えなくなることを試験で確かめるまで、公開や本番の経路につながない。
+//! 発行した人の停止・降格で使えなくなることを試験で確かめるまで、公開や本番の経路につながない
+//! （招待の入口の条件〔`D-2026-12-31-3` の (3)(k)〕に揃えた Claude の案。再招待についての決定ではない）。
 //! 名前・置き場は仮称で人の確認待ち（`LIB-15`・`ACPT-7`）。
 
 use core::future::Future;
@@ -25,6 +26,8 @@ mod tests;
 pub(crate) struct ReinviteIssueRequest<'a> {
     pub(crate) presented: &'a PresentedSession,
     /// 再招待する既存の本人。認可に問う対象もこの値から作る。
+    /// 本人の有無・状態・役割・手段を失ったかは、この入口では確かめない（記録の「残り」）。
+    /// 組込み先の認可は、本人の有無で答えを変えない。変えると、窓切れの拒否との差で有無が分かる（Claude の案）。
     pub(crate) target: PrincipalId,
     /// 入口の検査を通った確認の明示と注記。
     pub(crate) confirmation: ReinviteConfirmation,
@@ -38,6 +41,7 @@ pub(crate) struct ReinviteIssueRequest<'a> {
 ///
 /// 実装の義務: `acting` の条件を書き込みと同じ 1 つの操作の中で確かめ、不成立なら何も変えず、理由を区別しない
 /// 失敗を `Output` で返す。記録も同じ操作で書く（`HOST-11`・`SESS-38`）。
+/// 対象が無い・再招待できない状態のときも、同じ区別しない失敗にする（`THRT-25`。Claude の案）。
 /// 印の扱いは [`AdminOperationEffect`] と同じ（`HOST-16`）。
 pub(crate) trait ReinviteIssueEffect: Send {
     /// 発行の結果。

@@ -10,7 +10,7 @@
 //! 〔仮想〕の確認で、`UISF-37` などを満たした根拠や確定ではない（`ACPT-7`）。人のセキュリティレビュー（`TASK-83`）
 //! と人の観察の代わりにならない。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -29,12 +29,36 @@ const REINVITE_ENTRY_TYPES: [&str; 3] = [
     "AdminReinviteBody",
     "OpsAttestInput",
 ];
-// 入口の型を使ってよいファイル（完全なパス）と、許す型。発行の入口は検査済みの確認を受けるだけ（TASK-263）。
-const ENTRY_TYPE_USES: [(&str, &[&str]); 2] = [
-    ("src/reinvite_issue.rs", &["ReinviteConfirmation"]),
+// 入口の型を使ってよい行（完全なパス・前後の空白を除いた行・件数）。別名・再輸出・作り口・使用の追加は落ちる（TASK-263）。
+const ENTRY_TYPE_USES: [(&str, &[(&str, usize)]); 2] = [
+    (
+        "src/reinvite_issue.rs",
+        &[
+            (
+                "use crate::host_authorizer::reinvite_entry::ReinviteConfirmation;",
+                1,
+            ),
+            ("pub(crate) confirmation: ReinviteConfirmation,", 1),
+            ("confirmation: ReinviteConfirmation,", 2),
+        ],
+    ),
     (
         "src/reinvite_issue/tests.rs",
-        &["ReinviteConfirmation", "AdminReinviteBody"],
+        &[
+            (
+                "AdminReinviteBody, ReinviteConfirmation, accept_admin_body,",
+                1,
+            ),
+            (
+                "type Received = (ActingSessionCondition, PrincipalId, ReinviteConfirmation);",
+                1,
+            ),
+            ("confirmation: ReinviteConfirmation,", 1),
+            (
+                "let confirmation = accept_admin_body(AdminReinviteBody {",
+                1,
+            ),
+        ],
     ),
 ];
 // 自動の承認者・LLM を示す語。
@@ -931,13 +955,24 @@ fn check_entry_types_confined(files: &[(String, String)]) -> Vec<String> {
             v.push(format!("{name} は走査できない形: {e}"));
             continue;
         }
-        let allowed: &[&str] = ENTRY_TYPE_USES
+        let allowed: &[(&str, usize)] = ENTRY_TYPE_USES
             .iter()
             .find(|(path, _)| name == path)
-            .map_or(&[], |(_, types)| types);
-        for id in idents(&c.lines.join("\n")) {
-            if REINVITE_ENTRY_TYPES.contains(&id) && !allowed.contains(&id) {
-                v.push(format!("{name} に入口の型 {id} がある"));
+            .map_or(&[], |(_, uses)| uses);
+        let mut found: BTreeMap<&str, usize> = BTreeMap::new();
+        for line in c.lines.iter().map(|l| l.trim()) {
+            if idents(line)
+                .iter()
+                .any(|id| REINVITE_ENTRY_TYPES.contains(id))
+            {
+                *found.entry(line).or_default() += 1;
+            }
+        }
+        for (line, n) in found {
+            if !allowed.contains(&(line, n)) {
+                v.push(format!(
+                    "{name} に許可の無い入口の型の使用がある: {line}（{n} 件）"
+                ));
             }
         }
     }
@@ -1531,28 +1566,32 @@ fn scanner_reinvite_entry_positive_controls() {
     );
 }
 
-// HAPR-8: 使用箇所の許可は、完全なパスと型の組だけに効く。
+// HAPR-8: 使用箇所の許可は、完全なパス・行の形・件数だけに効く。期待は許可表から作らない。
 #[test]
 fn scanner_entry_type_uses_are_narrow() {
-    let file = |name: &str, ty: &str| {
-        (
-            name.to_string(),
-            format!("pub(crate) struct S {{\n    c: {ty},\n}}\n"),
-        )
+    let flagged = |name: &str, src: &str| {
+        !check_entry_types_confined(&[(name.to_string(), src.to_string())]).is_empty()
     };
-    let flagged = |name, ty| !check_entry_types_confined(&[file(name, ty)]).is_empty();
-    for (path, types) in ENTRY_TYPE_USES {
-        for ty in REINVITE_ENTRY_TYPES {
-            assert!(flagged(path, ty) != types.contains(&ty), "{path}: {ty}");
-        }
+    let path = "src/reinvite_issue.rs";
+    let used = "use crate::host_authorizer::reinvite_entry::ReinviteConfirmation;\n";
+    assert!(!flagged(path, used));
+    assert!(flagged(path, &used.repeat(2)));
+    for src in [
+        "pub(crate) use crate::host_authorizer::reinvite_entry::ReinviteConfirmation as C;\n",
+        "pub(crate) type C = ReinviteConfirmation;\n",
+        "pub(crate) fn f() -> ReinviteConfirmation {\n",
+        "c: AdminReinviteBody<'_>,\n",
+        "c: OpsAttestInput<'_>,\n",
+    ] {
+        assert!(flagged(path, src), "{src}");
     }
-    for path in [
+    for other in [
         "src/other.rs",
         "src/x/reinvite_issue.rs",
         "../backend/src/reinvite_issue.rs",
         "src/reinvite_issue/more.rs",
     ] {
-        assert!(flagged(path, "ReinviteConfirmation"), "{path}");
+        assert!(flagged(other, used), "{other}");
     }
 }
 
