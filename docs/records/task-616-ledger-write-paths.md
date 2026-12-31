@@ -151,3 +151,5 @@ PostgreSQL の参照実装の試験は `crates/adapter-pg/tests/ledger_backed_op
 
 rustdoc の `TODO(#862)` 2 件は、#870 の後に親が閉じても行き先が残るよう、#1590 と #7896 へ付け替えた。
 再適用の前提を満たさないときの専用の拒否の種類は、#7896 の本文に項目が無い（付け先は Claude の案。#7896 への追記は利用者の承認が要る）。
+
+2026-12-31 の追記（#8145）: `settle_ledger_gaps` は `LedgerGapSettlement`（運用担当が番号を確かめた欠番）を受ける。本番の呼び出し元は無いまま（`task-618-ledger-gaps.md`）。

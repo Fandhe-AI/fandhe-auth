@@ -2223,3 +2223,40 @@ fn broken_ledger_id_forms_fail_the_append_and_recorded_cases() {
         ]
     );
 }
+
+fn settlement_report(mode: Mode) -> Report {
+    block_on(suite::ledger_settlement_report("fake", || Fake::new(mode)))
+}
+
+#[test]
+fn audb70_settlement_record_cases_pass_correct_forms() {
+    for mode in [Mode::Correct, Mode::Gaps, Mode::RefusesUnusualAppend] {
+        let report = settlement_report(mode);
+        report.assert_clean();
+        assert_eq!(report.executed(), 3);
+        let shared = Arc::new(Mutex::new(State::default()));
+        for _ in 0..2 {
+            block_on(suite::ledger_settlement("fake", || {
+                Fake(mode, Arc::clone(&shared))
+            }));
+        }
+    }
+}
+
+#[test]
+fn audb70_broken_settlement_records_fail_the_aimed_cases() {
+    const RECORDED: &str = "AUDB-70/settlement-is-recorded";
+    const FAILURE: &str = "AUDB-70/settlement-record-failure-changes-nothing";
+    const REFUSED: &str = "AUDB-70/refused-settlement-leaves-no-record";
+    for (mode, ids) in [
+        (Mode::SettleRecordsNothing, &[RECORDED, FAILURE][..]),
+        (Mode::SettleRecordsOtherOperator, &[RECORDED, FAILURE]),
+        (Mode::SettleRecordsOtherTime, &[RECORDED, FAILURE]),
+        (Mode::SettleRecordsDropsNumbers, &[RECORDED, FAILURE]),
+        (Mode::SettleRecordsOnce, &[RECORDED]),
+        (Mode::SettleIgnoresRecordFailure, &[FAILURE]),
+        (Mode::SettleRecordsBeforeRefusing, &[FAILURE, REFUSED]),
+    ] {
+        assert_eq!(failed_ids(&settlement_report(mode)), ids, "{mode:?}");
+    }
+}

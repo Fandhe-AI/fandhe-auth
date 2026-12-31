@@ -1684,9 +1684,9 @@ mod ledger_reapply {
         install_tombstone_ledger_schema,
     };
     use fandhe_auth_core::db_contract::{
-        LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGaps, LedgerId,
-        LedgerIdRegistration, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq,
-        LedgerSeqMatch, LedgerTip, LedgerWriterId, NewLedgerEntry, RegistrationAttempt,
+        LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGapSettlement,
+        LedgerId, LedgerIdRegistration, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord,
+        LedgerSeq, LedgerSeqMatch, LedgerTip, LedgerWriterId, NewLedgerEntry, RegistrationAttempt,
         RegistrationReplay, ReinvitationRedemption, TombstoneLedger,
     };
     use fandhe_auth_core::invitation::InviteRecord;
@@ -1750,8 +1750,11 @@ mod ledger_reapply {
             self.application.apply_ledger_mark(mark).await
         }
 
-        async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), LedgerApplyError> {
-            self.application.settle_ledger_gaps(gaps).await
+        async fn settle_ledger_gaps(
+            &self,
+            settlement: &LedgerGapSettlement,
+        ) -> Result<(), LedgerApplyError> {
+            self.application.settle_ledger_gaps(settlement).await
         }
 
         async fn confirmed_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {

@@ -620,7 +620,7 @@ impl LedgerApplicationStore for Unit {
     }
     fn settle_ledger_gaps(
         &self,
-        _: &LedgerGaps,
+        _: &LedgerGapSettlement,
     ) -> impl std::future::Future<Output = Result<(), LedgerApplyError>> + Send {
         std::future::ready(Err(LedgerApplyError::Store(StoreError::Unknown)))
     }

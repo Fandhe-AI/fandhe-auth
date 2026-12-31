@@ -81,3 +81,26 @@
 - `cargo semver-checks -p <crate> --baseline-rev 3e33d45da666f038e751ec32ae6d8ae9e930eb5e --release-type minor` を流した。対象のコードは `b881a922e5210d6997bebe09f2a5f6db7f97f316` で、版の数字だけを基準の 0.0.15 に戻した一時の版で流した（`main` を取り込み直したので、取り込んだ版で流し直した。最初の結果は base `1e1a4f63`・head `03d4100b` で同じ 1 件）。
 - `fandhe-auth-core` は `trait_method_added` の 1 件だけ（`LedgerApplicationStore::settle_ledger_gaps`。意図した変更で、`CHANGELOG.md` の「破壊的変更」「移行」に対応）。`db-tests`・`secret`・`client`・`plugin-oidc` は 0 件。
 - この項を直したコミットは、この記録だけを変える。版を上げた後の `api-diff` は走る検査が 0 件で、その合格は互換を示さない。
+
+2026-12-31 の追記（#8145。上の文は記録した時点のもので、書き換えない。書いたのは Claude）:
+
+issue の 2026-12-31 の追記（番号 291。「推奨で進め、最後に利用者が確認する」扱いで、spec の決定 ID はまだ無い）に沿い、欠番を済みにする操作に、運用担当・見せた番号・監査の記録を必須にした。`AUDB-70`・`ORST-13`・`HAPR-3`・`AAUD-19`・`HOST-12` の確定でも充足の判定でもない（`ACPT-7`）。
+
+- 型: `LedgerGapSettlement::new(gaps, 見せた台帳の ID, 見せた番号, 担当, 時刻)`。台帳の ID と番号（件数・順序）が欠番と一致するときだけ `Some`。`settle_ledger_gaps` はこの値だけを受ける。担当は `LedgerOperatorId` で、管理者（`Principal`）は含めない。名前を `confirm` にしないのは、走査（`attempt_gate_scan`・`free_text_judgement_scan`）が別の意味の関数に使う語だから。
+- 契約: 上の「担当と時刻は受け取らず残さない」に代えて、次を実装の義務にした。
+
+| 場面 | 扱い |
+| --- | --- |
+| 同じ欠番の 2 回目（別の担当を含む） | 番号の結果は同じ。記録は呼び出しごとに 1 件増え、前の記録は変えない |
+| 同じ欠番を並行に 2 回、両方成功 | 記録は 2 件 |
+| 区分の食い違い・台帳の ID の違い・未登録・競合で負けた側 | `Err` で、記録は 0 件 |
+| 欠番が 0 件 | 台帳の ID を照らし、成功なら番号 0 件の記録を 1 件残す |
+| 記録を書けない | `Err` で、区分・適用済みの番号・確かめた番号のどれも変えない |
+
+- 監査の写し（`AuditStore`）には足さない。状態を変える操作の記録は操作と同じ単位で書くため。参照実装は表 `ledger_gap_settlements` に書き足すだけで、更新・削除の文は置かない。
+- 契約テスト: `ledger_settlement::cases` の 3 件（`AUDB-70/settlement-is-recorded`・`settlement-record-failure-changes-nothing`・`refused-settlement-leaves-no-record`）と、壊した偽の実装 7 形。
+- 型で防げない限界: `shown` に `gaps.numbers()` を写せば照合にならない。担当のバイト列が本当に人のものかは示せない。時刻は呼び出し元の値。同じ値を 2 回渡せる。判定の結果の固定の後に呼ぶことは呼び出し元の義務のまま。記録の書き換え・削除を防ぐ DB の権限の分離は組込み先の義務。拒否した呼び出しは記録しない。
+- 代償: 欠番が出るたびに人の作業が要り、それまで番号が止まる。
+- 本体は呼ばない（`UNWIRED` のまま）。組込み先の運用のコマンドが呼ぶ。
+- 残り: spec への記録、「適用しない」記録（#8184）、判定の結果の固定（`TASK-564`・`TASK-565`）、拒否の監査。
+- 確かめた結果（〔仮想〕。確定に数えない）: PostgreSQL の `function_privilege_pg`・`invitation_contract_pg`・`ledger_application_pg`・`ledger_backed_ops_pg`・`ledger_contract_pg`・`ledger_first_pg`・`type_roundtrip_pg`（`--ignored --test-threads=2`）は計 73 件が合格。独立の監査は流していない。

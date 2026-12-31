@@ -108,6 +108,7 @@ use crate::contract::ledger_backed::lineages::{
 use crate::contract::ledger_effects::{LedgerEffectReadBack, LedgerEffectSeed};
 use crate::contract::ledger_invitations::LedgerInvitationSeed;
 use crate::contract::ledger_raw_records::LedgerRawAppend;
+use crate::contract::ledger_settlement::{LedgerSettlementReadBack, LedgerSettlementRecordFailure};
 use crate::contract::outbound_http::OutboundHttpProbe;
 use crate::contract::principal::profile::{PrincipalProfileReadBack, PrincipalWriteInterrupted};
 use crate::contract::principal::{PrincipalContactProbe, PrincipalSeed};
@@ -147,9 +148,9 @@ use crate::contract::type_roundtrip::TypeRoundTrip;
 use crate::contract::{
     audit, auth_code, clock, credential, device_request, enrollment, external, host_authorizer,
     identity_link, invitation, issuance, ledger_application, ledger_backed, ledger_effects,
-    ledger_identity, ledger_invitations, ledger_raw_records, outbound_http, pending_authz,
-    principal, recovery_code, recovery_flow, revocation, rng, secret_provider, session,
-    signing_key, token, tombstone_ledger, type_roundtrip, webauthn_state,
+    ledger_identity, ledger_invitations, ledger_raw_records, ledger_settlement, outbound_http,
+    pending_authz, principal, recovery_code, recovery_flow, revocation, rng, secret_provider,
+    session, signing_key, token, tombstone_ledger, type_roundtrip, webauthn_state,
 };
 use crate::runner::{TableRun, run_cases};
 use fandhe_auth_core::db_contract::{
@@ -501,6 +502,13 @@ contracts! {
         TombstoneLedger + LedgerApplicationStore + LedgerRawAppend
     ] {
         ledger_raw_records::cases,
+    }
+
+    fn ledger_settlement / ledger_settlement_report where [
+        TombstoneLedger + LedgerApplicationStore + LedgerSettlementReadBack
+            + LedgerSettlementRecordFailure
+    ] {
+        ledger_settlement::cases,
     }
 
     fn outbound_http / outbound_http_report where [OutboundHttpProbe] {

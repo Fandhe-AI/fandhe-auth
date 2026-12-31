@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    LedgerApplicationStore, LedgerApplyError, LedgerEntryKind, LedgerGaps, LedgerId,
+    LedgerApplicationStore, LedgerApplyError, LedgerEntryKind, LedgerGapSettlement, LedgerId,
     LedgerIdRegistration, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq,
     LedgerSeqMatch, LedgerTarget, LedgerTip, Rejection, StoreError,
 };
@@ -74,6 +74,16 @@ pub(crate) const SIGNING_KEY_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.s
     CREATE UNIQUE INDEX IF NOT EXISTS signing_key_ledger_states_id_key \
     ON public.signing_key_ledger_states ((sha256(kid)))";
 
+/// 欠番の操作の監査の記録（`AUDB-70`・`HOST-12`）。この実装は書き足すだけで、更新も削除もしない。
+pub(crate) const SETTLEMENT_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.ledger_gap_settlements (\
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
+    operator_id bytea NOT NULL CHECK (octet_length(operator_id) > 0), \
+    at_ms bigint NOT NULL, \
+    ledger_id bytea NOT NULL CHECK (octet_length(ledger_id) = 16), \
+    seqs bigint[] NOT NULL)";
+
+const INSERT_SETTLEMENT: &str = "INSERT INTO public.ledger_gap_settlements \
+    (operator_id, at_ms, ledger_id, seqs) VALUES ($1, $2, $3, $4)";
 const READ_COMMITTED: &str = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
 const APPLIED_SEQ: &str =
     "SELECT applied_seq FROM public.ledger_application_state WHERE state_id = 1";
@@ -164,6 +174,7 @@ pub async fn install_ledger_application_schema(pool: &PgPool) -> Result<(), sqlx
     sqlx::raw_sql(APPLIED_SCHEMA).execute(pool).await?;
     sqlx::raw_sql(PRINCIPAL_SCHEMA).execute(pool).await?;
     sqlx::raw_sql(SIGNING_KEY_SCHEMA).execute(pool).await?;
+    sqlx::raw_sql(SETTLEMENT_SCHEMA).execute(pool).await?;
     sqlx::raw_sql(CONNECTION_SCHEMA)
         .execute(pool)
         .await
@@ -538,9 +549,12 @@ impl LedgerApplicationStore for PgLedgerApplicationStore {
         tx.commit().await.map_err(|e| store(classify_sqlx(&e)))
     }
 
-    /// 欠番は区分の行だけを書く。1 つでも別の区分なら全体を巻き戻す。
-    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), LedgerApplyError> {
-        let seqs: Vec<i64> = gaps.numbers().iter().map(|s| s.get()).collect();
+    /// 欠番は区分の行と監査の記録を書く。1 つでも別の区分か、記録を書けなければ全体を巻き戻す。
+    async fn settle_ledger_gaps(
+        &self,
+        settlement: &LedgerGapSettlement,
+    ) -> Result<(), LedgerApplyError> {
+        let seqs: Vec<i64> = settlement.numbers().iter().map(|s| s.get()).collect();
         let mut tx = self
             .pool
             .begin()
@@ -549,10 +563,18 @@ impl LedgerApplicationStore for PgLedgerApplicationStore {
         begin_ledger_backed(&mut tx)
             .await
             .map_err(LedgerApplyError::Store)?;
-        check_ledger(&mut tx, gaps.ledger()).await?;
+        check_ledger(&mut tx, settlement.ledger()).await?;
         settle_numbers(&mut tx, &seqs)
             .await
             .map_err(LedgerApplyError::Store)?;
+        sqlx::query(INSERT_SETTLEMENT)
+            .bind(settlement.operator().as_bytes())
+            .bind(settlement.at_ms())
+            .bind(settlement.ledger().to_bytes().to_vec())
+            .bind(&seqs)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| LedgerApplyError::Store(classify_sqlx(&e)))?;
         tx.commit()
             .await
             .map_err(|e| LedgerApplyError::Store(classify_sqlx(&e)))

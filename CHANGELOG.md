@@ -9,6 +9,8 @@
 
 ### Changed
 
+- **破壊的変更**: 台帳の欠番を済みにする `LedgerApplicationStore::settle_ledger_gaps` は、`&LedgerGaps` の代わりに `&LedgerGapSettlement` を受ける。運用担当の識別子（`LedgerOperatorId`）と、見せて確かめた台帳の ID・番号が欠番と一致するときだけ作れる。実装は、成功のたびに担当・時刻・台帳の ID・番号の監査の記録を番号と同じトランザクションで残し、書けなければ何も変えない（`AUDB-70`・`HOST-12`・#8145。名前と形は Claude の案で、人の確認待ち）。`fandhe-auth-db-tests` に表 `ledger_settlement::cases`（`suite::ledger_settlement`）を足した。
+  移行: 保存先の実装は引数を `&LedgerGapSettlement` に変え、記録を番号と同じトランザクションで書く。呼び出し元は欠番を運用担当に見せ、確かめた番号と担当の識別子から `LedgerGapSettlement::new` で値を作る。新しい表を流す組込み先は、試験専用の口 `LedgerSettlementReadBack`・`LedgerSettlementRecordFailure` を実装する。
 - **破壊的変更**: 届けるコードの桁数 `AuthConfig::delivered_code_length` は 6〜10 桁だけを受ける（既定は 6。`D-2026-12-31-3` の (3)(n)・#8322）。11 以上は `AuthConfig::validate` が `delivered_code_length` の `TooLong` で拒否する。
   移行: 11 以上を設定していた組込み先は 6〜10 にする。入力欄の桁数もそれに合わせる。
 - **破壊的変更**: 台帳の ID を登録した DB では、台帳の記録を添えない passkey の削除（`ledger_entry()` が `None`）と、記録を示さない復旧の完了（`ledger_records()` が `None`）を拒否する契約にした（`AUDB-68`・`D-2026-12-31-2` の (3)(a)・#8303）。`db_contract::Rejection` に `LedgerRecordRequired` を足した（名前は仮称で、最初の版の公開の前に人が確定する。#8304）。復旧で旧い passkey が 0 件なら「0 件」と示せば通す。未登録の DB は今のままで、この拒否では防げない。`fandhe-auth-db-tests` は系列の表に 7 件を足し、`contract::ledger_backed::cases` の型は `RecoveryFlowReadBack` も要る。系列の表（`lineage_cases`）と `suite` の台帳の記録を添える操作の入口の型は、試験の準備の境界 `LedgerIdUnreadableSeed`（仮称。最初の版の公開の前に人が確定する。#8304）も要る。
