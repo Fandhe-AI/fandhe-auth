@@ -58,6 +58,8 @@
 | D3 | 発行者は localhost だが、`redirect_uri` に localhost でない http がある（`127.0.0.1`・`[::1]` を含む） | `-14`（読みと案）・`OPRV-8` の追記 |
 | D4 | 発行者は localhost だが、`backchannel_logout_uri`・`jwks_uri`・自社 RP の受け口に localhost でない http がある | `-17`（決定と読み）・`OCL-13`・`OCL-31`・`OCL-42` の追記 |
 | D5 | PKCE を任意にした登録か、`client_secret_post` を許した登録がある | 案（`OPRV-73` の `-14` の追記。元の行に開発での (c)(d) の扱いは無い） |
+| D6 | `backchannel_logout_uri` か自社 RP の受け口がユーザー情報を含む（localhost の `http` の URL でも拒否） | `OCL-13`・`OCL-42`（行） |
+| D7 | `redirect_uri` が http でも https でもない（P6 と同じ。独自の scheme、scheme 無し、解釈できない値） | 案（P6 は開発でも掛かる。開発が許すのは scheme を `http` にすることだけ） |
 
 今の結果:
 
@@ -65,8 +67,10 @@
 - D2・D3: URL と `redirect_uri` の検査が無い。
 - D4: `backchannel_logout_uri` は拒否する（開発の構成は試験でだけ作れる）。`jwks_uri` と受け口は欄が無い。
 - D5: P7・P8 と同じ。
+- D6: `backchannel_logout_uri` は、localhost の http でもユーザー情報を拒否する（`judge_dev_http`）。受け口は欄が無い。
+- D7: 検査が無い。
 
-実装の受け持ちは、表 1 の同じ項目の issue と #3570・#3571。`05-tasks.md` の `TASK-779` の `D-2026-12-12-14` の扱いは、D1 と D2〜D4 の形を拒否の試験に足すとしている。
+実装の受け持ちは、表 1 の同じ項目の issue と #3570・#3571。`05-tasks.md` の `TASK-779` の `D-2026-12-12-14` の扱いは、D1 と D2・D3 の形を拒否の試験に足すとしている。D4〜D7 の開発の構成の拒否の試験を足すという扱いの文は無い（`-17` の扱いが足すのは本番の試験）。#5768 の負の試験に含める（案）。
 
 ## 表 3: 受け入れる対照（拒否しすぎの検出に使う）
 
@@ -104,7 +108,7 @@
 | 条件（要約） | 対応 |
 | --- | --- |
 | 条件の一覧がある | 表 1〜4 |
-| `OPRV-73` に沿う | (a)=P1〜P3、(b)=P4〜P6、(c)=P7、(d)=P8、2026-12-12 の追記=D1〜D5・P9〜P11 |
+| `OPRV-73` に沿う | (a)=P1〜P3、(b)=P4〜P6、(c)=P7、(d)=P8、2026-12-12 の追記=D1〜D5・P9〜P11（開発でも同じ拒否は D6・D7 にも書いた） |
 | https でないものと loopback を含む | P1〜P6・P9〜P11。loopback は P5・D1d・D1e・D3 |
 
 ## 確かめた手順
