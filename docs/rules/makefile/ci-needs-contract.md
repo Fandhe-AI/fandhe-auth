@@ -7,3 +7,5 @@
 2026-12-24 追記（上の文は記録した時点のもので、書き換えない）: `scheduled-liveness` ジョブ（#7724。その PR で入る）に限り、ジョブ単位の `permissions` の `{ actions: read, contents: read }` の 1 行と、step の `env:` の `GH_TOKEN` を認める。`ci-complete` の正規形は、このジョブの skipped を `pull_request` のときだけ許容する。根拠（利用者の決定。2026-12-24。#7724 の issuecomment-8022618313）・範囲・見直しは `.claude/rules/github-actions.md` の同日の追記。後から足す運用の記述（移した原文ではない）: `scripts/check-ci-complete.sh` の許可リスト・正規形は、`ci.yml` にジョブを足す PR（#7724）で同時に直し、`make ci-needs` の合格を確かめる。
 
 2026-12-30 追記（上の文は記録した時点のもので、書き換えない）: `build-test` ジョブに限り、step の `env:` の `CARGO_PROFILE_DEV_DEBUG: line-tables-only`・`CARGO_PROFILE_TEST_DEBUG: line-tables-only`・`CARGO_INCREMENTAL: "0"` を、行が `scripts/check-ci-complete.sh` の `bt_env` と完全一致するときだけ認める（`D-2026-12-30-4` の (3)(a)。#8274）。同じ変更で、このジョブのキャッシュの版は `v4` になった。後から足す運用の記述（移した原文ではない）。
+
+2026-12-31 追記（#8313）: `build-test` のキャッシュの版は `v5`。`build-test-2` は同じキーを復元するだけで、環境変数の例外は当てない。
