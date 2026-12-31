@@ -62,6 +62,7 @@ impl AdminOperation {
 
     /// 操作者自身を対象にできない操作か。認可が許可しても関門が拒否する（`LIFE-40`）。
     /// wildcard を使わず、追加時に見直しを強いる。
+    // TODO(#1874)・TODO(#1882): 停止・削除の自己対象の拒否（`LIFE-39`・`LIFE-49`）はまだ無い。
     pub(crate) const fn forbids_self_target(self) -> bool {
         match self {
             Self::Reinvite => true,
@@ -486,13 +487,15 @@ mod tests {
         }
     }
 
-    // ほかの操作は、操作者と対象が同じでも通る。
+    // 本人を対象にしない操作は、識別子の文字列が操作者と同じでも通る。
+    // 停止・再開・削除はここで固定しない（停止・削除の拒否は TODO(#1874)・TODO(#1882)）。
     #[test]
-    fn other_operations_allow_a_self_target() {
-        for op in OPS {
-            if op.action() == AdminAction::Reinvite {
-                continue;
-            }
+    fn operations_without_a_principal_target_ignore_equal_identifiers() {
+        for op in [
+            AdminOperation::Invite,
+            AdminOperation::InviteAdministrator,
+            AdminOperation::RevokeInvitation,
+        ] {
             assert_eq!(run_on_self(op, ALLOW, FULL(), 0), (1, None), "{op:?}");
         }
     }

@@ -88,7 +88,7 @@ member の再招待と管理者の自己再招待を、件数の試験で確か�
   - 外向きは区別しない 1 種類（`HOST-15`）。監査の理由の語は `self_target`、列挙子は `SelfTarget`。
 - 比較は `actor` と `resource` の文字列の一致。再招待の入口が両方を `principal_ref` で作ることが前提で、
   別の形の `resource` を渡すと一致しない。
-- 対象は `Reinvite` だけ。ほかの 6 操作で自分を対象にしたときの扱いは決まっていないので、動きを変えていない。
+- 対象は `Reinvite` だけ。停止・削除の自己対象の拒否（`LIFE-39`・`LIFE-49`。`D-2026-10-17-14` の (2)）は #1874・#1882 で入れる。この段では動きを変えていない。
 - member の拒否は組込み先の認可に任せる。core は役割を照会しない。試験は認可の模擬が拒否すれば発行しないことまでで、
   組込み先の判定は確かめていない。
 
@@ -102,18 +102,19 @@ member の再招待と管理者の自己再招待を、件数の試験で確か�
 | 同じ模擬で別の本人への再招待は 1 件につき 1 回発行（対照） | `LIFE-40` | `life_40_an_administrator_reinvites_another_principal` |
 
 関門の単体の試験は `admin_operation.rs` の `life_40_self_reinvite_is_refused_before_the_approval_judgement`・
-`self_reinvite_without_authorization_stays_a_host_refusal`・`other_operations_allow_a_self_target`。
+`self_reinvite_without_authorization_stays_a_host_refusal`・`operations_without_a_principal_target_ignore_equal_identifiers`。
 
 ### 変異の確認（コミットしない）
 
 検査の文を外す・人の承認の判定の後へ移す、の 2 つは、自己再招待の件数の試験と関門の単体の試験が落ちた。
-`forbids_self_target` を全操作で真にすると `other_operations_allow_a_self_target` が落ちた。
+`forbids_self_target` を全操作で真にすると `operations_without_a_principal_target_ignore_equal_identifiers` が落ちた。
 走査の許可表は変えていない。
 
 ### 残り
 
 - 発行した管理者が権限を失った後の無効化は #8333。再認証が古い管理者の件数試験は #1863、発行の監査は #1864、通知は #1865、2 名の承認は #1867・#1868
-- 公開の認可の口は #7881、運用コマンドの再招待は `TASK-265`
+- 公開の認可の口は #7881。公開の `authorize_admin_action` は自己再招待を拒否しない（拒否は crate 内の関門だけ）。口を作り直すときに `LIFE-40` の拒否も通す
+- 運用コマンドの再招待は `TASK-265`
 - 対象が管理者か・全ての手段を失ったか・本人がいるかの確認は、持つ側が未定（決める人は利用者。2/10 の「残り」と同じ）
-- ほかの操作で自分を対象にしたときの扱いは未決で、今の動きを変えていない
+- 停止・削除の自己対象の拒否は #1874・#1882（決まっているが未実装）
 - 検査の順序、列挙子 `SelfTarget`・語 `self_target` は仮称で人の確認待ち
