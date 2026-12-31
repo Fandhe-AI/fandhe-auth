@@ -1,17 +1,20 @@
 //! 入れ替えの後の refresh と発行済みトークンのケース（`session_renewal_token_cases`。TASK-219 3/8。SESS-12）と、
 //! 失効の前後を比べるケース（`session_revoked_token_cases`。TASK-232 1/4・2/4・3/4。SESS-30）の検知力と、
 //! 持ち主のスコープと回転のケース（`session_scope_cases`）の検知力と、
-//! 交換で始まる系列のケース（`code_lineage_cases`。TASK-594）の検知力を、試験専用の偽の実装で確かめる。
+//! 交換で始まる系列のケース（`code_lineage_cases`。TASK-594）と、交換したクライアントの通知の宛先のケース（`exchange_notice_cases`。
+//! TASK-389）の検知力を、試験専用の偽の実装で確かめる。
 //! 値は摘要だけを持つ。合格は組込み先の合格にも `SESS-12`・`SESS-30` の確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
-    AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeStore, AuthCodeValue,
-    AuthenticatedSession, ChangeKind, IssuedTokenSet, NewAuthCode, NewRefresh, PresentedSession,
-    PrincipalId, PrincipalSessionSummary, Recorded, RefreshJti, RefreshLineageRevocation,
-    RefreshRotation, RefreshRotationOutcome, Rejection, SessionAuthentication, SessionId,
-    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
-    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, SessionTouchInterval,
-    SessionTouchOutcome, SessionValueHash, StoreError, TokenStore,
+    AgentRegistrationRevocation, AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeStore,
+    AuthCodeValue, AuthenticatedSession, ChangeKind, CredentialRevocation, IssuedTokenSet,
+    LeasedOutboxNotice, NewAuthCode, NewRefresh, OutboxEntryId, OutboxSenderId, PresentedSession,
+    PrincipalId, PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation,
+    Recorded, RefreshJti, RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome,
+    Rejection, RevocationStore, SessionAuthentication, SessionId, SessionOriginRevocation,
+    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
+    SessionScopeAssignment, SessionStore, SessionTouchInterval, SessionTouchOutcome,
+    SessionValueHash, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::auth_code::injection::{
     AuthCodeInterruptedExchange, ExchangeInjection,
@@ -19,6 +22,9 @@ use fandhe_auth_db_tests::contract::auth_code::injection::{
 use fandhe_auth_db_tests::contract::auth_code::{AuthCodeIssuedReadBack, IssuedCounts};
 use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
+use fandhe_auth_db_tests::contract::token::exchange_lineage::notice::{
+    ExchangeNoticeReadBack, exchange_notice_cases,
+};
 use fandhe_auth_db_tests::contract::token::exchange_lineage::{
     client_binding_exchange_cases, code_lineage_cases,
 };
@@ -31,6 +37,7 @@ use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::{HashMap, HashSet};
 use std::future::{Future, ready};
 use std::hash::{DefaultHasher, Hasher};
+use std::num::NonZeroU32;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
@@ -131,6 +138,18 @@ enum Mode {
     IgnoresClientCase,
     /// 提示の末尾の空白を落として比べる。
     TrimsClient,
+    /// 交換が通知の宛先を残さない。
+    ForgetsRecipient,
+    /// 不一致の交換が、提示の側のクライアントを宛先に残す。
+    RecipientOnMismatchPresented,
+    /// 不一致の交換が、保存の側のクライアントを宛先に残す。
+    RecipientOnMismatchStored,
+    /// 途中の失敗が宛先だけを残す。
+    RecipientLeftOnFailure,
+    /// 同じクライアントを交換のたびに重ねて残す。
+    DuplicatesRecipient,
+    /// 保存の値と別のクライアントを宛先に残す。
+    RemembersOtherRecipient,
 }
 
 struct Session {
@@ -200,6 +219,10 @@ struct State {
     codes: HashMap<[u8; 32], Code>,
     /// 再提示が写し取った、これから失効させる行。
     snapshot: Option<Vec<[u8; 32]>>,
+    /// セッションの失効の通知の宛先（`SessionId` の文字列とクライアント）。
+    recipients: Vec<(String, Vec<u8>)>,
+    /// 記録したクライアント宛の通知。
+    notices: Vec<(String, Vec<u8>)>,
 }
 
 impl State {
@@ -492,6 +515,17 @@ impl Fake {
         Ok(())
     }
 
+    /// 通知の宛先を残す。正しい実装は同じ組を 1 つにする。
+    fn remember(&self, st: &mut State, session: &SessionId, client: &AuthCodeClientId) {
+        let mut row = (session.expose().to_owned(), client.as_bytes().to_vec());
+        if self.mode == Mode::RemembersOtherRecipient {
+            row.1.push(0);
+        }
+        if self.mode == Mode::DuplicatesRecipient || !st.recipients.contains(&row) {
+            st.recipients.push(row);
+        }
+    }
+
     /// コードの再提示の失効。
     fn replay(&self, st: &mut State, key: &[u8; 32]) {
         let Some(code) = st.codes.get_mut(key) else {
@@ -572,8 +606,15 @@ impl Fake {
             && presented.redirect_uri() == Some(grant.redirect_uri())
             && presented.pkce() == Some(grant.pkce());
         if !matches {
-            if self.mode == Mode::LineageOnMismatch {
-                self.start_lineage(st, &session, grant.client(), first);
+            match self.mode {
+                Mode::LineageOnMismatch => {
+                    self.start_lineage(st, &session, grant.client(), first);
+                }
+                Mode::RecipientOnMismatchPresented => {
+                    self.remember(st, &session, presented.client());
+                }
+                Mode::RecipientOnMismatchStored => self.remember(st, &session, grant.client()),
+                _ => {}
             }
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
         }
@@ -600,6 +641,9 @@ impl Fake {
             stored.lineage = lineage;
             stored.first_jti = first.jti().as_bytes().to_vec();
         }
+        if self.mode != Mode::ForgetsRecipient {
+            self.remember(st, &session, grant.client());
+        }
         Ok(grant)
     }
 
@@ -616,6 +660,11 @@ impl Fake {
             return StoreError::Unknown;
         };
         match (self.mode, at) {
+            (Mode::RecipientLeftOnFailure, ExchangeInjection::AfterIssue) => {
+                let session = stored.session.clone();
+                let client = stored.grant.client().clone();
+                self.remember(st, &session, &client);
+            }
             (Mode::LineageLeftOnFailure, ExchangeInjection::AfterLineageStart) => {
                 let session = stored.session.clone();
                 let client = stored.grant.client().clone();
@@ -870,6 +919,89 @@ impl RefreshReuseReadBack for Fake {
     }
 }
 
+impl RevocationStore for Fake {
+    fn revoke_session_with_notice(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (change, _) = revocation.into_parts();
+        let id = change.id().expose().to_owned();
+        let mut guard = self.state.lock().unwrap();
+        let st = &mut *guard;
+        let found = st
+            .sessions
+            .iter_mut()
+            .find(|s| id_of(s.hash) == id && s.live(change.at_ms()));
+        let out = found.map(|s| s.revoked = true).ok_or_else(expired);
+        if out.is_ok() {
+            let due = st.recipients.iter().filter(|(s, _)| *s == id).cloned();
+            st.notices.extend(due);
+        }
+        ready(out)
+    }
+
+    fn lease_outbox_notice(
+        &self,
+        _: &OutboxSenderId,
+        _: i64,
+        _: NonZeroU32,
+    ) -> impl Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+
+    fn complete_outbox_notice(
+        &self,
+        _: &OutboxEntryId,
+        _: i64,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+
+    fn revoke_principal_with_notice(
+        &self,
+        _: Recorded<PrincipalRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+
+    fn revoke_principal_sessions_with_notice(
+        &self,
+        _: Recorded<PrincipalSessionsRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+
+    fn revoke_credential_with_notice(
+        &self,
+        _: Recorded<CredentialRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+
+    fn revoke_agent_registration_with_notice(
+        &self,
+        _: Recorded<AgentRegistrationRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+}
+
+impl ExchangeNoticeReadBack for Fake {
+    fn session_notice_clients(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<Vec<AuthCodeClientId>, StoreError>> + Send {
+        let st = self.state.lock().unwrap();
+        let out = st
+            .notices
+            .iter()
+            .filter(|(s, _)| s == session.expose())
+            .map(|(_, c)| AuthCodeClientId::new(c.clone()).ok_or(StoreError::Unknown))
+            .collect();
+        ready(out)
+    }
+}
+
 impl AuthCodeStore for Fake {
     fn issue_auth_code(
         &self,
@@ -976,6 +1108,60 @@ fn run_scope(mode: Mode) -> TableRun {
 
 fn run_lineage(mode: Mode) -> TableRun {
     block_on(run_cases("fake", || Fake::new(mode), &code_lineage_cases()))
+}
+
+fn run_notice(mode: Mode) -> TableRun {
+    block_on(run_cases(
+        "fake",
+        || Fake::new(mode),
+        &exchange_notice_cases(),
+    ))
+}
+
+/// 通知の宛先の表（3 件。表の順）の期待。値は不合格になるケースの位置。
+const NOTICE_EXPECTED: &[(Mode, &[usize])] = &[
+    (Mode::Correct, &[]),
+    (Mode::ForgetsRecipient, &[0, 1, 2]),
+    (Mode::RecipientOnMismatchPresented, &[1]),
+    (Mode::RecipientOnMismatchStored, &[1]),
+    (Mode::RecipientLeftOnFailure, &[2]),
+    (Mode::DuplicatesRecipient, &[0]),
+    (Mode::RemembersOtherRecipient, &[0, 1, 2]),
+];
+
+#[test]
+fn each_broken_store_is_detected_by_the_exchange_notice_cases() {
+    for (mode, want) in NOTICE_EXPECTED {
+        let r = run_notice(*mode);
+        assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
+        let failed: Vec<_> = r
+            .outcomes()
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.failure().is_some())
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(failed, *want, "{mode:?}");
+    }
+}
+
+/// 宛先を残さない・不一致でも残す実装は、交換で始まる系列の表を通る（宛先の表でだけ見つかる）。
+#[test]
+fn recipient_faults_pass_the_code_lineage_cases() {
+    for mode in [
+        Mode::ForgetsRecipient,
+        Mode::RecipientOnMismatchPresented,
+        Mode::RecipientOnMismatchStored,
+    ] {
+        let r = run_lineage(mode);
+        assert_eq!((r.executed(), r.failed()), (6, 0), "{mode:?}");
+        let r = block_on(run_cases(
+            "fake",
+            || Fake::new(mode),
+            &client_binding_exchange_cases(),
+        ));
+        assert_eq!((r.executed(), r.failed()), (1, 0), "{mode:?}");
+    }
 }
 
 /// 交換で始まる系列の表（6 件。表の順）の期待。値は不合格になるケースの位置。
@@ -1190,7 +1376,13 @@ fn failure_reasons_carry_no_values() {
     let scope = SCOPE_EXPECTED.iter().map(|(mode, _)| run_scope(*mode));
     let renewal = EXPECTED.iter().map(|(mode, _)| run(*mode));
     let lineage = LINEAGE_EXPECTED.iter().map(|(mode, _)| run_lineage(*mode));
-    for r in renewal.chain(revoked).chain(scope).chain(lineage) {
+    let notice = NOTICE_EXPECTED.iter().map(|(mode, _)| run_notice(*mode));
+    for r in renewal
+        .chain(revoked)
+        .chain(scope)
+        .chain(lineage)
+        .chain(notice)
+    {
         for o in r.outcomes() {
             let Some(reason) = o.failure() else { continue };
             seen += 1;

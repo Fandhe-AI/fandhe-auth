@@ -25,6 +25,9 @@ use fandhe_auth_core::db_contract::{
 use std::future::Future;
 use std::pin::Pin;
 
+/// 交換したクライアントが失効の通知の宛先に残る表（SESS-31・RVPG-1。TASK-389）。
+pub mod notice;
+
 /// このケース群の印。
 const TAG: u8 = 0xA1;
 /// 発行先の表の jti の印と試行回数。
