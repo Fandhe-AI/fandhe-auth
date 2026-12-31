@@ -129,9 +129,9 @@ async fn rotate(pool: &PgPool, from: &str, to: &str) -> Result<RefreshRotationOu
         .await
 }
 
-/// 系列・持ち主・refresh・refresh の記録・通知・発行物・認可コードの記録の行数。
-async fn row_counts(pool: &PgPool) -> [i64; 7] {
-    let mut out = [0; 7];
+/// 系列・持ち主・refresh・refresh の記録・通知・発行物・認可コードの記録・通知の宛先の行数。
+async fn row_counts(pool: &PgPool) -> [i64; 8] {
+    let mut out = [0; 8];
     let queries = [
         "SELECT count(*) FROM refresh_lineages",
         "SELECT count(*) FROM refresh_lineage_owners",
@@ -140,6 +140,7 @@ async fn row_counts(pool: &PgPool) -> [i64; 7] {
         "SELECT count(*) FROM outbox_notices",
         "SELECT count(*) FROM auth_code_issued_tokens",
         "SELECT count(*) FROM auth_code_change_records",
+        "SELECT count(*) FROM session_token_clients",
     ];
     for (slot, sql) in out.iter_mut().zip(queries) {
         *slot = sqlx::query_scalar(sql)
@@ -339,6 +340,17 @@ async fn exchange_racing_a_session_revocation_leaves_no_active_refresh() {
         );
         assert_eq!(revoked, Ok(()), "trial {n}");
         let (stored, active, records, _) = lineage_state(&pool, &first).await;
+        // 交換が先に成立したら、失効はその宛先への通知を 1 件書く（SESS-31）。
+        let notices: i64 = sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM revocation_notice_targets t ",
+            "JOIN auth_sessions s ON s.row_id = t.session_row_id ",
+            "WHERE s.session_id_sha256 = $1",
+        ))
+        .bind(sha256(code.session.expose()))
+        .fetch_one(&pool)
+        .await
+        .expect("notices");
+        assert_eq!(notices, i64::from(exchanged.is_ok()), "trial {n}");
         match exchanged {
             Ok(_) => assert_eq!((stored, active, records), (1, 0, 1), "trial {n}"),
             Err(StoreError::Rejected(Rejection::Expired)) => assert_eq!(stored, 0, "trial {n}"),

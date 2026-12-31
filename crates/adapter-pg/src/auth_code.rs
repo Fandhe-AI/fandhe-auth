@@ -163,6 +163,12 @@ const INSERT_OWNER: &str = "INSERT INTO refresh_lineage_owners (lineage_id, sess
     SELECT $1, s.row_id FROM auth_codes c \
     JOIN auth_sessions s ON s.session_id_sha256 = c.session_id_sha256 WHERE c.code_sha256 = $2";
 
+/// 失効の通知の宛先は、保存済みのコードのクライアントとセッション（提示の値は使わない。SESS-31・RVPG-1）。同じ組は 1 行。
+const INSERT_SESSION_CLIENT: &str = "INSERT INTO session_token_clients (session_row_id, client_id) \
+    SELECT s.row_id, c.client_id FROM auth_codes c \
+    JOIN auth_sessions s ON s.session_id_sha256 = c.session_id_sha256 WHERE c.code_sha256 = $1 \
+    ON CONFLICT (session_row_id, client_id) DO NOTHING";
+
 /// 消費済みのコードの発行物を失効させる。冪等で、最初の失効の時刻を保つ。時刻は `$2` だけ（AUDB-16）。
 const REVOKE_ISSUED: &str = "UPDATE auth_code_issued_tokens i \
     SET revoked_at_ms = COALESCE(i.revoked_at_ms, $2) \
@@ -207,6 +213,14 @@ fn refresh_sha256(issued: &IssuedTokenSet) -> Vec<u8> {
 /// 発行物の挿入の行数。1 以外は成功に倒さない（AUDB-28）。
 fn issued_from_rows(rows_affected: u64) -> Result<(), StoreError> {
     inserted_from_rows(rows_affected)
+}
+
+/// 通知の宛先の挿入の行数。0 は登録済み（セッションの行は持ち主の挿入で確認済み）、1 は追加。
+fn session_client_rows(rows_affected: u64) -> Result<(), StoreError> {
+    match rows_affected {
+        0 | 1 => Ok(()),
+        _ => Err(StoreError::Unknown),
+    }
 }
 
 /// 失効の行数。0 は未失効（分類へ）、1 は失効済み、2 以上は不変条件の破れで `Unknown`。
@@ -506,6 +520,12 @@ async fn exchange_statements(
             .await
             .map_err(|e| db_err(&e))?;
         issued_from_rows(r.rows_affected())?;
+        let r = sqlx::query(INSERT_SESSION_CLIENT)
+            .bind(a.code_hash)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| db_err(&e))?;
+        session_client_rows(r.rows_affected())?;
         inject(a.stop, Point::Issued)?;
         write_record(tx, a, INSERT_ISSUANCE_RECORD, "issuance").await?;
         inject(a.stop, Point::IssueRecorded)?;
@@ -722,6 +742,7 @@ mod tests {
             REVOKE_ISSUED,
             ISSUED_SCHEMA,
             INSERT_OWNER,
+            INSERT_SESSION_CLIENT,
         ] {
             let l = sql.to_lowercase();
             for clock in ["now(", "current_timestamp", "clock_timestamp"] {
