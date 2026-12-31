@@ -6,6 +6,9 @@
 //! 見ない範囲:
 //! - `factory` が返す実装が本番と同じであること（自己申告）。
 //! - [`HOST_PORTS_WITHOUT_ENTRY`] のポート。
+//! - `HOST-24` が挙げない公開の口（`AttemptGate`〔`HOST-26`。試行の制限〕、`client` の `RefreshRequestPort`・
+//!   `RefreshRevocationPort`、`plugin-oidc` の `JwksFetch`）。入口が無く、[`HOST_PORTS_WITHOUT_ENTRY`] にも入らない（#8343）。
+//!   常に許可を返す `AttemptGate` でも、この束は合格する。
 //! - 各ポートの契約テストの限界と、全ポートを束ねた並行。
 
 use super::Report;
@@ -56,11 +59,15 @@ impl HostPortReports {
     }
 
     /// 全ての報告の不合格の件数。
+    ///
+    /// 空の束でも 0 で、0 は合格を意味しない。合否は [`HostPortReports::assert_clean`] で見る。
     pub fn failed(&self) -> usize {
         self.reports.iter().map(Report::failed).sum()
     }
 
     /// [`HOST_PORTS`] のうち、報告が無いポート。
+    ///
+    /// 報告の不合格・0 件・混入は見ない。空の戻り値は合格を意味せず、合否は [`HostPortReports::assert_clean`] で見る。
     pub fn missing(&self) -> Vec<&'static str> {
         HOST_PORTS
             .iter()

@@ -154,6 +154,52 @@ fn every_port_contract_is_listed_as_a_host_port() {
     assert_eq!(listed.len(), HOST_PORTS.len());
 }
 
+/// 依存ポートでない契約。新しい契約は、ここか `HOST_PORTS` のどちらかに足す。
+const NOT_HOST_PORTS: &[&str] = &[
+    "audit",
+    "auth_code",
+    "credential",
+    "device_request",
+    "enrollment",
+    "external",
+    "identity_link",
+    "invitation",
+    "issuance",
+    "ledger_application",
+    "ledger_backed",
+    "ledger_effects",
+    "ledger_identity",
+    "ledger_invitations",
+    "ledger_raw_records",
+    "pairwise_id",
+    "pending_authz",
+    "plugin",
+    "principal",
+    "rate_limit",
+    "recovery_code",
+    "recovery_flow",
+    "revocation",
+    "session",
+    "signing_key",
+    "token",
+    "tombstone_ledger",
+    "type_roundtrip",
+    "webauthn_state",
+];
+
+/// 部品を使わないポートの契約も、分類しないと落とす。
+#[test]
+fn every_contract_is_classified_as_a_host_port_or_not() {
+    let contracts: BTreeSet<_> = TABLES
+        .iter()
+        .chain(EMPTY_TABLES)
+        .map(|(contract, _)| *contract)
+        .collect();
+    let classified: BTreeSet<_> = HOST_PORTS.iter().chain(NOT_HOST_PORTS).copied().collect();
+    assert_eq!(contracts, classified);
+    assert_eq!(classified.len(), HOST_PORTS.len() + NOT_HOST_PORTS.len());
+}
+
 #[test]
 fn host_ports_have_tables_and_ports_without_entry_have_none() {
     let contracts: BTreeSet<_> = TABLES.iter().map(|(contract, _)| *contract).collect();
