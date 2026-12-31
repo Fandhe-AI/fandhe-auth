@@ -65,3 +65,4 @@
 - 上げる前（`cargo semver-checks --release-type minor`）: base `3a1c74634042f3766adf004d110dfbf307b02d1d`、head `eedc8d94e7d638e78cc60c7143ec96d61363e454`。`core` は 2 件（`LedgerApplyError` の `non_exhaustive` と、`LedgerRecord::new` の引数の数）で、どちらも意図した変更。ほか 4 crate は 0 件。
 - 検査に出ない破壊的変更: `append_ledger_entry` の戻りが `LedgerReceipt`、`apply_ledger_mark` の誤りが `LedgerApplyError` になった。
 - 0.0.24 から 0.0.25 に上げた（番号 219。`D-2026-12-31-1` の (3)(d)）。
+- 上げた後の差分検査: base は同じ、head `5064acd795073441125e514e9cb48a5eb02b404a`。結果は上げる前と同じ。この後のコミットは、この文書だけを変える。
