@@ -142,8 +142,9 @@ run_group() {
   require_cmd jq
   cd "${ROOT_DIR}"
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/ci-test-group.XXXXXX")" || die2 "cannot create a temporary directory"
-  # shellcheck disable=SC2064 # 今の tmp の値で後始末を登録する
-  trap "rm -rf -- '${tmp}'" EXIT
+  # trap 本文にパスを埋め込まない（TMPDIR 由来の文字がシェルコードとして解釈されるのを避ける）。
+  CI_TEST_GROUP_TMP="${tmp}"
+  trap 'rm -rf -- "${CI_TEST_GROUP_TMP:-}"' EXIT
   cargo metadata --locked --no-deps --format-version 1 > "${tmp}/metadata.json" || die2 "cargo metadata failed"
   want="$(plan "${group}" "${tmp}/metadata.json")" || exit 2
 

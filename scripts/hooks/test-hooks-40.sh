@@ -118,10 +118,10 @@ tg_run "no argument is a usage error" 2 "usage"
 # ---- 流す経路（偽の cargo）: 選択の並び・doctest の回数・cargo の失敗の伝わり ----
 cat > "${tg_dir}/bin/cargo" << 'FAKE'
 #!/bin/bash
-if [ "$1" = metadata ]; then cat "${TG_DIR}/ok.json"; exit 0; fi
+if [ "$1" = metadata ]; then cat "${TG_DIR}/${TG_META:-ok.json}"; exit 0; fi
 echo "$*" >> "${TG_DIR}/calls"
 case " $* " in
-  *" --doc "*) cat "${TG_DIR}/doc.log" ;;
+  *" --doc "*) cat "${TG_DIR}/doc.log"; exit "${TG_DOC_RC:-${TG_RC:-0}}" ;;
   *) cat "${TG_DIR}/run.log" ;;
 esac
 exit "${TG_RC:-0}"
@@ -143,6 +143,10 @@ else
 fi
 tg_fake 1 101
 if [ "${tg_rc}" -eq 101 ]; then pass "ci-test-group: a cargo failure is not hidden by tee"; else fail "ci-test-group: a cargo failure is not hidden by tee" "rc=${tg_rc}: ${tg_out}"; fi
+TG_DOC_RC=101 tg_fake 1 0
+if [ "${tg_rc}" -eq 101 ]; then pass "ci-test-group: a doctest-only failure is not hidden"; else fail "ci-test-group: a doctest-only failure is not hidden" "rc=${tg_rc}: ${tg_out}"; fi
+TG_META=bin.json tg_fake 1 0
+if [ "${tg_rc}" -eq 2 ] && [ ! -s "${tg_dir}/calls" ]; then pass "ci-test-group: an unsupported target stops before any test runs"; else fail "ci-test-group: an unsupported target stops before any test runs" "rc=${tg_rc}: ${tg_out}"; fi
 printf '%s\n' "${g2}" | tg_log > "${tg_dir}/run.log"
 tg_fake 2 0
 tg_calls_want="test --workspace --locked --color never$(for n in ${tg_heavy}; do printf ' --test %s' "${n}"; done)"
