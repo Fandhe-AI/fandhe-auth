@@ -37,6 +37,8 @@
 | Rust | rustc 1.100.0（コンテナの中） | 同上 |
 
 コードはコミット `bf24efb03640a79854a95358eb2c07caf5baf000`（作業ツリーを読み取り専用で渡した）。host の形ごとに 1 回ずつ流した。
+計測の後に、無効の条件を 1 つ足した（1 回目に無く、消去の後に付いた回）。足した後のコードでは流し直していない。
+今回の 4 つの結果は `not_sent: 0` で、どれもこの条件に当たらない。
 末尾の `<kind>` は表の `host_kind`。
 
 ```bash
@@ -48,7 +50,9 @@ cargo test --jobs 2 --locked -p fandhe-auth-e2e-harness --test firefox_state_coo
   ポートの公開なし、`--privileged`・追加の権限・`--security-opt` なし。ネットワークは Docker の既定（crate の取得）。
 - 足した環境変数は、出力先を分けるための `CARGO_HOME`・`CARGO_TARGET_DIR` だけ（`/tmp` の外）。
 - `firefox --version` で `Sandbox: CanCreateUserNamespace() clone() failure: EPERM` が出た。検証を外す引数・pref・feature は足していない。
-- ホスト: Linux 7.0.0-48-generic、10 コア。ほかの作業が同時に動いていた（load average は約 40〜65）。
+- ホスト: Linux 7.0.0-48-generic、10 コア。ほかの作業が同時に動いていた。
+- 計測は 2026-12-31 20:17〜20:21 UTC、壊し方の確認は 20:20〜20:24 UTC。イメージの ID は `eee02127b21d`（手元で作ったもの）。
+- load average（1 分）は、計測の直前と途中で約 49〜65、壊し方の確認の直後で約 98。
 - `make e2e-firefox` の全体は流していない。
 
 ## 測り方が変化を拾うかの確認
@@ -91,6 +95,9 @@ cargo test --jobs 2 --locked -p fandhe-auth-e2e-harness --test firefox_state_coo
 
 - 属性を弱めた対照（`Secure` なし・接頭辞なし）を置いていないため、Cookie が付かない結果が出たときに `Secure` と `__Host-` の
   どちらが原因かは切り分けられない。
+- 必ず付くはずの対照も無いため、`not_sent` だけが出た結果は、ブラウザが Cookie を全く保存しない場合と区別できない。
+  全ての回が `not_sent` でも試験は終了コード 0 になる。終了コードを「使える」と読まない。
+- 試験はブラウザの起動を合わせて 3 回まで黙って試し直す。起動の失敗があったかは出力に出ないので分からない。
 - loopback でない http は測っていない。
 - 版・配布の形が変われば結果も変わりうる。
 - コンテナの中の Firefox と、利用者の手元の Firefox が同じ挙動とは確かめていない。

@@ -172,13 +172,17 @@ fn missing_repeated_reordered_and_mismatched_requests_are_invalid() {
         probe(CookieKind::Absent),
     ];
     assert!(is_valid(true, &good));
-    let breaks: [fn(&mut Vec<Step>); 6] = [
+    let breaks: [fn(&mut Vec<Step>); 7] = [
         |s| s.truncate(3),
         |s| s.insert(2, s[1]),
         |s| s.swap(1, 2),
         |s| s.clear(),
         |s| s[1] = probe(CookieKind::Mismatch),
         |s| s[3] = probe(CookieKind::Mismatch),
+        |s| {
+            s[1] = probe(CookieKind::Absent);
+            s[3] = probe(CookieKind::Match);
+        },
     ];
     for (i, broken) in breaks.iter().enumerate() {
         let mut s = good.clone();

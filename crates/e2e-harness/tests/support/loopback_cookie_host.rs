@@ -318,7 +318,7 @@ fn handle(mut s: TcpStream, _slot: Slot, responder: &Responder) {
 }
 
 /// 有効な回は、操作を最後まで流せ、要求の列が開始・確認・消去・確認で、値の不一致が無い回。
-/// Cookie が付いたか・消えたかは有効の条件に入れない。
+/// Cookie が付いたか・消えたかは有効の条件に入れない。ただし 1 回目に無く、消去の後に付いた回は無効。
 pub fn is_valid(driven: bool, steps: &[Step]) -> bool {
     driven
         && matches!(
@@ -328,7 +328,9 @@ pub fn is_valid(driven: bool, steps: &[Step]) -> bool {
                 Step::Probe { main: first, .. },
                 Step::Clear,
                 Step::Probe { main: second, .. },
-            ] if *first != CookieKind::Mismatch && *second != CookieKind::Mismatch
+            ] if *first != CookieKind::Mismatch
+                && *second != CookieKind::Mismatch
+                && (*first, *second) != (CookieKind::Absent, CookieKind::Match)
         )
 }
 
