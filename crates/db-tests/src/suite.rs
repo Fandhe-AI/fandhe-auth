@@ -47,7 +47,7 @@
 //!   招待の消費と再適用の同時、途中で失敗した再適用は見ない。実装の側で試験する。
 //! - `ledger_raw_records`: 適用しなかったことは、番号と接続の 2 つの一覧で見る（本人・資格情報・鍵の状態は、
 //!   読んだ記録を差し替える形で `ledger_effects` が見る）。警報の送出は見ない（#2132・#2135）。
-//! - `ledger_effects`: 失効・退役の時刻が記録の時刻と等しいこと、セッション・refresh の失効と通知（#7896）、
+//! - `ledger_effects`: 番号の順に届かない記録でどの記録の時刻にするか（契約は未定）、セッション・refresh の失効と通知（#7896）、
 //!   対象の ID の型が無い 4 種類（#1583）、途中の状態、削除済みの本人の連絡先の再確認の印、
 //!   削除の後の API Key のまとめての失効で番号が進むことは見ない。
 //!   `ledger_effects`・`ledger_invitations` は `ledger_candidate` の後、`ledger_raw_records` の前に流す
@@ -62,6 +62,7 @@
 //!   記録を添えた削除・復旧の完了のセッション・系列・`jti` の失効は見るが、通知の件数、`keep_session` でない失効済みの
 //!   セッションの系列の削除での扱い、確定の後に系列だけを別に失効させる形、失効と記録の時刻の値と記録の二重、
 //!   削除・復旧と回転の同時実行（追跡 #8256）、アクセストークンの `jti` は見ない。ログアウトなどの後の再利用の判定は `token` の表が見る。
+//!   通常の切替で退役済みの署名鍵の時刻が再適用で動かないことは見ない（契約の義務なので、実装の側で試験する）。
 //!
 //! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code` と `token` の
 //! 表は通常のスコープの行を置くこと（交換と回転はスコープを条件にする）を前提にする。
@@ -484,6 +485,7 @@ contracts! {
             + RecoveryFlowSeed + RecoveryFlowReadBack + RecoveryFlowInterruptedComplete
             + PrincipalInterruptedRevoke + TokenStore + SessionOwnedRefreshSeed
             + AgentLineageSeed + RefreshReuseReadBack + SessionRevocationMarkSeed + AgentRevocationMarkSeed + LedgerIdUnreadableSeed
+            + LedgerEffectReadBack
     ] {
         ledger_backed::cases,
         ledger_backed::effects::effect_cases,

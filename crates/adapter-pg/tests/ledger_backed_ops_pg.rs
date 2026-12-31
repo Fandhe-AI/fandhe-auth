@@ -24,10 +24,13 @@ use fandhe_auth_core::db_contract::{
     PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RecoveryCodeId, RecoveryCompletion,
     RecoveryFlowStore, RecoveryStart, RefreshJti, RefreshLineageRevocation, RefreshRotation,
     RefreshRotationOutcome, Rejection, RevocationStore, SessionId, SessionRevocation,
-    SessionScopeAssignment, SessionStore, StoreError, TokenStore, TombstoneLedger,
+    SessionScopeAssignment, SessionStore, SigningKeyId, StoreError, TokenStore, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::ledger_backed::lineages::{
     AgentRevocationMarkSeed, LedgerIdUnreadableSeed, SessionRevocationMarkSeed,
+};
+use fandhe_auth_db_tests::contract::ledger_effects::{
+    LedgerEffectReadBack, LedgerPrincipalEffects, LedgerPrincipalState,
 };
 use fandhe_auth_db_tests::contract::recovery_flow::{
     CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack, RecoveryFlowSeed,
@@ -1032,11 +1035,66 @@ impl RefreshReuseReadBack for Backed {
     }
 }
 
+type PrincipalRow = (Option<String>, Option<i64>, bool);
+
+/// 読み返し（試験専用。`ledger_contract_pg.rs` と同じ問い合わせ）。
+impl LedgerEffectReadBack for Backed {
+    async fn read_ledger_principal_effects(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<LedgerPrincipalEffects, StoreError> {
+        let row: Option<PrincipalRow> = sqlx::query_as(
+            "SELECT state, api_keys_revoked_seq, contact_reconfirm_seq IS NOT NULL FROM principal_ledger_states WHERE principal_id = $1",
+        )
+        .bind(principal.as_bytes())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|_| StoreError::Unknown)?;
+        let (state, api_keys, contact) = row.unwrap_or((None, None, false));
+        let state = match state.as_deref() {
+            None | Some("active") => LedgerPrincipalState::Active,
+            Some("suspended") => LedgerPrincipalState::Suspended,
+            Some("deleted") => LedgerPrincipalState::Deleted,
+            Some(_) => return Err(StoreError::Unknown),
+        };
+        Ok(LedgerPrincipalEffects {
+            state,
+            api_keys_revoked_through: api_keys.and_then(LedgerSeq::new),
+            contact_needs_reconfirmation: contact,
+        })
+    }
+
+    async fn read_ledger_credential_revoked_at(
+        &self,
+        credential: &CredentialId,
+    ) -> Result<Option<i64>, StoreError> {
+        sqlx::query_scalar(
+            "SELECT revoked_at_ms FROM credential_revocations WHERE credential_id = $1",
+        )
+        .bind(credential.as_bytes())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|_| StoreError::Unknown)
+    }
+
+    // 行が無ければ `Err`（退役していないと読まない）。
+    async fn read_ledger_signing_key_retired_at(
+        &self,
+        kid: &SigningKeyId,
+    ) -> Result<Option<i64>, StoreError> {
+        sqlx::query_scalar("SELECT retired_at FROM signing_keys WHERE kid = $1")
+            .bind(kid.as_str())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|_| StoreError::Unknown)
+    }
+}
+
 /// ケースごとに新しいデータベースを使い、確かめた番号の未確認の出発点も流す。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn ledger_backed_contract_table_runs() {
-    const DATABASES: [&str; 40] = [
+    const DATABASES: [&str; 41] = [
         "CREATE DATABASE ledger_backed_0",
         "CREATE DATABASE ledger_backed_1",
         "CREATE DATABASE ledger_backed_2",
@@ -1077,6 +1135,7 @@ async fn ledger_backed_contract_table_runs() {
         "CREATE DATABASE ledger_backed_37",
         "CREATE DATABASE ledger_backed_38",
         "CREATE DATABASE ledger_backed_39",
+        "CREATE DATABASE ledger_backed_40",
     ];
     let (running, admin) = setup().await;
     let mut pools = Vec::new();
