@@ -50,7 +50,10 @@ D の `default-features = false` の構成は未確認。
 | 増える package | — | 0 | 11 | 42 | 23 |
 
 - A は依存を足さないので、変更前の列がそのまま当たる。
-- bans の警告 4 件は重複の版（`getrandom`・`hashbrown`・`syn`・`windows-sys`）で、C・D・E の行の内容は変更前と同じ。
+- bans の警告 4 件は重複の版（`getrandom`・`hashbrown`・`syn`・`windows-sys`）で、件数は B〜E を足しても変わらない。件数は依存の重複の増え方を表さない。lock の重複（同じ名前の版が 2 つ以上）は次のとおり変わる。
+  - C: 変更前と同じ。
+  - D: `thiserror`・`thiserror-impl`（1.0.69 と 2.0.21）と `windows-link`（0.2.1 と 0.101.0）が新しく重複する。この 3 件は警告に出ない。
+  - E: `thiserror`・`thiserror-impl`（1.0.69 と 2.0.21）が新しく重複し、警告に出ない。`windows-sys` は 0.59.0 が加わって 3 版になる（警告の一覧は 3 版だが、見出しは「found 2」のまま）。
 - `rsa`・`native-tls`・`openssl`・`reqwest` は C・D・E を足した木で「did not match any packages」、`web-sys` は「nothing to print」。B では引いていない（package が増えない）。
 - C・D・E は本番の木（`-e normal,build`）に現れなかった。
 - 増える package（C）: `glob` 0.3.4・`serde_spanned` 1.1.3・`target-tuple` 1.0.2・`termcolor` 1.4.1・`toml` 1.2.3+spec-1.1.0・`toml_datetime` 1.1.3+spec-1.1.0・`toml_parser` 1.1.7+spec-1.1.0・`toml_writer` 1.2.0+spec-1.1.0・`trybuild` 1.0.128・`winapi-util` 0.1.11・`winnow` 1.0.5。
@@ -97,7 +100,7 @@ D の `default-features = false` の構成は未確認。
 | 試しに書いた試験の行数 | 0 | 65 | 6 | 10 | 31 |
 | 初回／2 回目の秒（各 1 回） | 0.5／0.3 | 4.1／0.6 | 14.7／0.5 | 11.0／0.3 | 6.6／0.4 |
 | 1.98.1（見本の `rust-version` を下げて測定） | 合格 | 合格 | 4 の `.stderr` が不一致 | 4 の `.stderr` が不一致 | 回り道が panic（素の形＋`extern crate` は合格） |
-| beta（1.100.0-beta.4） | 合格 | 合格 | 合格 | 合格 | 合格 |
+| 1.100.0-beta.4（測定に使った 1.100.0 の先行版） | 合格 | 合格 | 合格 | 合格 | 合格 |
 | ビルド出力の場所 | 未確認（rustdoc の一時の置き場） | `CARGO_TARGET_TMPDIR` | target の下の `tests/trybuild` | target の下の `ui` | **既定は `/tmp`**（`build_base` は設定で変えられる。設定した形は未確認） |
 
 - 全候補: `CARGO_NET_OFFLINE=true` で通り、`Cargo.lock` は書き換わらなかった。時間は見本 4 件の小さな crate の値で、本体に依存する形は未確認（試験ジョブの制限は 25 分）。
@@ -118,7 +121,7 @@ D の `default-features = false` の構成は未確認。
 
 - 5・6 の両方を不合格にした。期待は見本の注記だけで、環境変数や引数で上書きする経路を持たない。
 - 新しい package が増えない。
-- 照合するのはエラーコードと行だけで、1.98.1 と beta でも同じ期待で通った。
+- 照合するのはエラーコードと行だけで、1.98.1 でも同じ期待で通った。
 
 代償: 試験の本体（試しで 65 行）を自分で保つ。診断の文面の変化は見ない。`Cargo.lock` の写しの扱いが未確認。
 
