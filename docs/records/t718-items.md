@@ -155,6 +155,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
   - 追記（#8176）: `ledger_backed` の入口は 2 表 17 件（`effects::effect_cases` の 5 件を足した。`task-617-mutations.md`）。
   - 追記（#8189）: 表 `ledger_effects::cases`（`suite::ledger_effects`。1 表 6 件）と `ledger_invitations::cases`（`suite::ledger_invitations`。1 表 5 件。監査の指摘の直しで停止だけのケースを足した）を足した。`ledger_fake` の偽の実装と PostgreSQL 参照実装で流す。
   - 追記（#8243）: `ledger_backed` の入口は 3 表 28 件（`lineages::lineage_cases` の 11 件を足した。`t617-lineage-effects.md`）。（→ 追記（#8261）: 3 表 29 件。`effects::effect_cases` に 1 件足した）
+  - 追記（#8259）: `suite::token` に `contract/token/revoked_reuse.rs` の 2 表 8 件を足した（`t617-reuse-after-revocation.md`）。
 - 1/10 で #5232 に割り当てた「照会の契約の公開、照合の試験」のうち、照合の試験は `t718-replay.md` のとおり足した。招待の照会の口の公開はしていない（`crates/core/src/invitation.rs` の `TODO(TASK-584)` の人の判断待ち）。追跡先は親 #5230。
 - 追記（#7982・`D-2026-12-27-1` の (3)(f)。上の文は記録した時点のもの）: 照会の操作 `InvitationStore::find_invitation` と表 `contract::invitation::lookup`（5 件）を足した。上の表の `invitation` は実数（5 表 29 件）に直した。`LIFE-4` のケース表の移設の残りは、上の追跡のまま。
 - 追記（#1725・`TASK-245` 2/8。上の文は記録した時点のもの）: 表 `contract::invitation::issue::issue_contact_cases`（4 件）を足した。上の表の `invitation` は実数（6 表 33 件）に直した。

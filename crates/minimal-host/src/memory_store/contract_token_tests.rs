@@ -196,6 +196,16 @@ fn audb_48_session_validity() {
 }
 
 #[test]
+fn audb_18_reuse_after_revocation() {
+    run_table(token::revoked_reuse::revoked_reuse_cases());
+}
+
+#[test]
+fn audb_18_reuse_after_connection_revocation() {
+    run_table(token::revoked_reuse::revoked_reuse_connection_cases());
+}
+
+#[test]
 fn audb_55_agent_reuse() {
     run_table(agent_reuse::agent_reuse_cases());
 }
