@@ -309,6 +309,12 @@ pub use ledger::{LedgerCandidateReport, ledger_candidate, ledger_candidate_repor
 mod pairwise_id;
 pub use pairwise_id::{pairwise_id, pairwise_id_report};
 
+mod pending_start;
+pub use crate::contract::pending_start_store::ExpiredRowDeletion;
+#[cfg(test)]
+pub(crate) use pending_start::pending_report;
+pub use pending_start::{PendingStartStoreReport, pending_start_store, pending_start_store_report};
+
 mod plugin;
 pub use plugin::{PluginReport, plugin, plugin_report};
 
