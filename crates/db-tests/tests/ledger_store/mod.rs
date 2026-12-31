@@ -503,6 +503,10 @@ pub(crate) enum Mode {
     RecordedKeptRemovalRevokesWrongPasskey,
     /// 記録と `keep_session` を付けた削除が、別の本人の passkey を受け付ける。
     RecordedKeptRemovalAcceptsForeign,
+    /// 記録があり `keep_session` が別の本人の有効なセッションのとき、別の本人の passkey を受け付ける。
+    RecordedForeignKeepRemovalAcceptsForeign,
+    /// 記録があり `keep_session` が削除の対象の持ち主の有効なセッションのとき、その passkey の削除を受け付ける。
+    RecordedOwnerKeepRemovalAcceptsForeign,
     /// 記録と `keep_session` を付けた削除が、どこにも無い passkey を受け付ける。
     RecordedKeptRemovalAcceptsMissing,
     /// 記録と `keep_session` を付けた削除が、未適用の記録を越えて記録の番号へ飛ぶ。
@@ -1669,17 +1673,31 @@ impl RevocationStore for Fake {
             .credentials
             .values()
             .any(|own| own.contains_key(target));
-        let accepts = match self.0 {
-            Mode::RecordedKeptRemovalAcceptsForeign => recorded_live && elsewhere,
-            Mode::RecordedKeptRemovalAcceptsMissing => recorded_live && !elsewhere,
-            Mode::RecordedUnknownKeepRemovalAcceptsForeign => recorded_unknown && elsewhere,
-            _ => false,
-        };
         let holder = state
             .credentials
             .iter()
             .find(|(_, own)| own.contains_key(target))
             .map(|(owner, _)| owner.clone());
+        let accepts = match self.0 {
+            Mode::RecordedKeptRemovalAcceptsForeign => recorded_live && elsewhere,
+            Mode::RecordedKeptRemovalAcceptsMissing => recorded_live && !elsewhere,
+            Mode::RecordedForeignKeepRemovalAcceptsForeign => {
+                !records.is_empty()
+                    && !live_keep
+                    && !unknown_keep
+                    && keep_value.is_some()
+                    && elsewhere
+            }
+            Mode::RecordedOwnerKeepRemovalAcceptsForeign => {
+                !records.is_empty()
+                    && holder.as_deref().is_some_and(|owner| {
+                        owner != principal
+                            && keep_value.is_some_and(|id| state.lineages.live_session(id, owner))
+                    })
+            }
+            Mode::RecordedUnknownKeepRemovalAcceptsForeign => recorded_unknown && elsewhere,
+            _ => false,
+        };
         let wrong = (recorded_live && self.0 == Mode::RecordedKeptRemovalRevokesWrongPasskey)
             .then(|| state.credentials.get(change.principal().as_bytes()))
             .flatten()

@@ -116,6 +116,10 @@ enum Mode {
     ReplayRevokesSessionLineages,
     /// コードの再提示が系列に印を付けず、その時点の refresh の行だけを（後で）失効させる。
     ReplayRevokesRowSnapshot,
+    /// コードの再提示が系列を失効させ、消費済みの refresh の行を消す。
+    ReplayDropsConsumedRows,
+    /// コードの再提示が系列を失効させ、消費済みの印を失う。
+    ReplayLosesConsumedMark,
     /// 成立しない交換が系列を残す。
     LineageOnMismatch,
     /// 途中の失敗が系列だけを残す。
@@ -560,6 +564,17 @@ impl Fake {
                     .filter_map(|c| c.lineage)
                     .collect();
                 owned.into_iter().for_each(|n| st.end_lineage(n));
+            }
+            Mode::ReplayDropsConsumedRows => {
+                st.end_lineage(n);
+                st.tokens.retain(|_, t| t.lineage != n || !t.consumed);
+            }
+            Mode::ReplayLosesConsumedMark => {
+                st.end_lineage(n);
+                st.tokens
+                    .values_mut()
+                    .filter(|t| t.lineage == n)
+                    .for_each(|t| t.consumed = false);
             }
             _ => st.end_lineage(n),
         }
@@ -1172,6 +1187,9 @@ const LINEAGE_EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::ReplayKeepsLineage, &[1, 3, 5]),
     (Mode::ReplayRevokesFirstOnly, &[1, 3, 5]),
     (Mode::ReplayRecordsFirstOnly, &[1, 5]),
+    // 行を消す形は、行の件数の確かめでも落ちる。印だけを失う形は再提示の確かめでだけ落ちる（AUDB-18）。
+    (Mode::ReplayDropsConsumedRows, &[1, 5]),
+    (Mode::ReplayLosesConsumedMark, &[1]),
     (Mode::ReplayRevokesRowSnapshot, &[5]),
     (Mode::SecondReplayFails, &[1]),
     (Mode::ReplayRevokesSessionLineages, &[1]),

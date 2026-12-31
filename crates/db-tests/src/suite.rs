@@ -56,7 +56,7 @@
 //!   再適用によるセッションの失効と、番号を 2 つ以上飛ばして採る台帳で番号を進めない実装は見ない。
 //!   記録を添えた削除・復旧の完了のセッション・系列・`jti` の失効は見るが、通知の件数、`keep_session` でない失効済みの
 //!   セッションの系列の削除での扱い、確定の後に系列だけを別に失効させる形、失効と記録の時刻の値と記録の二重、
-//!   削除・復旧と回転の同時実行（追跡 #8256）、アクセストークンの `jti`、ログアウトなどの後の再利用の判定（追跡 #8259）は見ない。
+//!   削除・復旧と回転の同時実行（追跡 #8256）、アクセストークンの `jti` は見ない。ログアウトなどの後の再利用の判定は `token` の表が見る。
 //!
 //! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code` と `token` の
 //! 表は通常のスコープの行を置くこと（交換と回転はスコープを条件にする）を前提にする。
@@ -597,7 +597,8 @@ contracts! {
             + AgentLineageSeed + AgentReuseReadBack + AgentReuseInterrupted + SessionStore
             + SessionValueHashSource + SessionExpirySeed + SessionOwnedRefreshSeed
             + AuthCodeStore + AuthCodeIssuedReadBack + AuthCodeInterruptedExchange
-            + SessionRecoveryScopeSeed + RevocationStore + ExchangeNoticeReadBack
+            + SessionRecoveryScopeSeed + RevocationStore + CredentialStore + SessionSeed
+            + ExchangeNoticeReadBack
     ] {
         token::rotation_cases,
         token::reuse_cases,
@@ -616,6 +617,8 @@ contracts! {
         token::exchange_lineage::client_binding_exchange_cases,
         token::exchange_lineage::notice::exchange_notice_cases,
         token::client_binding::client_binding_agent_cases,
+        token::revoked_reuse::revoked_reuse_cases,
+        token::revoked_reuse::revoked_reuse_connection_cases,
     }
 
     fn tombstone_ledger / tombstone_ledger_report where [TombstoneLedger] {

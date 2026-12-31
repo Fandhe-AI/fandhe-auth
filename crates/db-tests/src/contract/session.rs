@@ -102,6 +102,8 @@ pub fn cases<S: SessionStore>() -> Vec<Case<S>> {
 /// 既定の実装は置かない（HOST-23）。
 ///
 /// 置く行の無操作の期限の長さは上限（1 時間）以下にし、ケースが認証の通りを期待する時刻で切れないようにする（`SESS-19`）。
+/// `token` の入口の表（`revoked_reuse_connection_cases`）は、置いた行を持ち主にして refresh を回転する。その入口に渡す型では、
+/// 通常のスコープかスコープ未保存（後から割り当てられる）にし、表の時刻で無操作の期限も絶対期限も切れないようにする。
 pub trait SessionSeed: Send + Sync {
     /// 未失効のセッションを 1 件保存する（確立の手段 `origin` と本人つき）。
     fn seed_session(

@@ -1,23 +1,29 @@
 //! 入れ替えの後の refresh と発行済みトークンの契約ケース（TASK-219 3/8。SESS-12）と、
 //! 失効の前後を比べる契約ケース（TASK-232 1/4・2/4・3/4。SESS-30）と、持ち主のスコープと回転の契約ケース（LIFE-29）を PostgreSQL 参照実装に流す。
 //! 交換したクライアントの通知の宛先のケース（TASK-389。SESS-31）も流す。
+//! 失効の操作の後の再利用の判定のケース（`revoked_reuse_cases`。TASK-617）も流す。接続 ID の失効の表は
+//! 参照実装が未実装（#5592）のため流さない。
 //! Docker が要るので `#[ignore]`。参照実装での合格で、組込み先の合格にも `SESS-12`・`SESS-30` の確定にも数えない（ACPT-7）。
 
 mod common;
 
 use fandhe_auth_adapter_pg::{
-    AuthCodeFault, PgAuthCodeStore, PgRevocationStore, PgSessionStore, PgTokenStore,
-    install_auth_code_schema, install_session_schema, install_token_schema,
+    AuthCodeFault, PgAuthCodeStore, PgCredentialStore, PgRevocationStore, PgSessionStore,
+    PgTokenStore, install_auth_code_schema, install_revocation_schema, install_schema,
+    install_session_schema, install_token_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationRevocation, AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeStore,
-    AuthCodeValue, AuthenticatedSession, CredentialRevocation, IssuedTokenSet, LeasedOutboxNotice,
-    NewAuthCode, NewRefresh, OutboxEntryId, OutboxSenderId, PresentedSession, PrincipalId,
+    AgentRegistrationId, AgentRegistrationRevocation, AuthCodeBinding, AuthCodeClientId,
+    AuthCodeGrant, AuthCodeStore, AuthCodeValue, AuthenticatedSession, CredentialAddition,
+    CredentialId, CredentialName, CredentialRevocation, CredentialStore, IssuedTokenSet,
+    LeasedOutboxNotice, NewAuthCode, NewCredential, NewRefresh, OutboxEntryId, OutboxSenderId,
+    OwnSessionRevocation, OwnSessionRevoked, PresentedSession, PrincipalHandle, PrincipalId,
     PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation, Recorded,
     RefreshJti, RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, RevocationStore,
     SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
     SessionRecord, SessionRenewal, SessionRevocation, SessionScopeAssignment, SessionStore,
-    SessionTouchInterval, SessionTouchOutcome, SessionValueHash, StoreError, TokenStore,
+    SessionTouchInterval, SessionTouchOutcome, SessionValueHash, StoreError, StoredCredential,
+    TokenStore,
 };
 use fandhe_auth_db_tests::contract::{
     auth_code::{
@@ -25,8 +31,10 @@ use fandhe_auth_db_tests::contract::{
         injection::{AuthCodeInterruptedExchange, ExchangeInjection},
     },
     session::SessionValueHashSource,
+    token::agent_reuse::AgentLineageSeed,
     token::exchange_lineage::notice::{ExchangeNoticeReadBack, exchange_notice_cases},
     token::exchange_lineage::{client_binding_exchange_cases, code_lineage_cases},
+    token::revoked_reuse::revoked_reuse_cases,
     token::session_idle::session_idle_exchange_cases,
     token::session_renewal::session_renewal_token_cases,
     token::session_revoked_tokens::session_revoked_token_cases,
@@ -39,7 +47,6 @@ use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::future::Future;
-use std::num::NonZeroU32;
 
 /// 孤児規則のための包み。契約の操作は参照実装へ委譲し、読み返しは表を数える。
 struct Store {
@@ -47,6 +54,7 @@ struct Store {
     tokens: PgTokenStore,
     revocation: PgRevocationStore,
     codes: PgAuthCodeStore,
+    credentials: PgCredentialStore,
     pool: PgPool,
 }
 
@@ -57,6 +65,7 @@ impl Store {
             tokens: PgTokenStore::new(pool.clone()),
             revocation: PgRevocationStore::new(pool.clone()),
             codes: PgAuthCodeStore::new(pool.clone()),
+            credentials: PgCredentialStore::new(pool.clone()),
             pool: pool.clone(),
         }
     }
@@ -104,6 +113,14 @@ impl SessionStore for Store {
         record: Recorded<SessionRecord>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.inner.insert_session(record)
+    }
+
+    fn rotate_session_with_notice(
+        &self,
+        presented: &PresentedSession,
+        record: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.rotate_session_with_notice(presented, record)
     }
 
     fn renew_session_value(
@@ -194,63 +211,6 @@ impl TokenStore for Store {
     }
 }
 
-impl RevocationStore for Store {
-    fn lease_outbox_notice(
-        &self,
-        sender: &OutboxSenderId,
-        now_ms: i64,
-        lease_ms: NonZeroU32,
-    ) -> impl Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send {
-        self.revocation
-            .lease_outbox_notice(sender, now_ms, lease_ms)
-    }
-
-    fn complete_outbox_notice(
-        &self,
-        entry_id: &OutboxEntryId,
-        now_ms: i64,
-    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
-        self.revocation.complete_outbox_notice(entry_id, now_ms)
-    }
-
-    fn revoke_session_with_notice(
-        &self,
-        revocation: Recorded<SessionRevocation>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.revocation.revoke_session_with_notice(revocation)
-    }
-
-    fn revoke_principal_with_notice(
-        &self,
-        revocation: Recorded<PrincipalRevocation>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.revocation.revoke_principal_with_notice(revocation)
-    }
-
-    fn revoke_principal_sessions_with_notice(
-        &self,
-        revocation: Recorded<PrincipalSessionsRevocation>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.revocation
-            .revoke_principal_sessions_with_notice(revocation)
-    }
-
-    fn revoke_credential_with_notice(
-        &self,
-        revocation: Recorded<CredentialRevocation>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.revocation.revoke_credential_with_notice(revocation)
-    }
-
-    fn revoke_agent_registration_with_notice(
-        &self,
-        revocation: Recorded<AgentRegistrationRevocation>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.revocation
-            .revoke_agent_registration_with_notice(revocation)
-    }
-}
-
 impl ExchangeNoticeReadBack for Store {
     async fn session_notice_clients(
         &self,
@@ -288,6 +248,145 @@ impl AuthCodeStore for Store {
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         self.codes
             .exchange_auth_code(code, presented, now_ms, issued)
+    }
+}
+
+impl AgentLineageSeed for Store {
+    fn seed_agent(
+        &self,
+        registration: &AgentRegistrationId,
+        principal: &PrincipalId,
+        client_id: &[u8],
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation
+            .seed_agent_registration(registration, principal, client_id)
+    }
+
+    fn seed_agent_lineage(
+        &self,
+        registration: &AgentRegistrationId,
+        first: &NewRefresh,
+        client: &AuthCodeClientId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation
+            .seed_agent_lineage(registration, first, client)
+    }
+
+    /// このファイルが流す表は呼ばない。
+    async fn revoke_lineage_only(&self, _: &RefreshJti, _: i64) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+}
+
+impl RevocationStore for Store {
+    fn lease_outbox_notice(
+        &self,
+        sender: &OutboxSenderId,
+        now_ms: i64,
+        lease_ms: std::num::NonZeroU32,
+    ) -> impl Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send {
+        self.revocation
+            .lease_outbox_notice(sender, now_ms, lease_ms)
+    }
+
+    fn complete_outbox_notice(
+        &self,
+        entry_id: &OutboxEntryId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        self.revocation.complete_outbox_notice(entry_id, now_ms)
+    }
+
+    fn revoke_session_with_notice(
+        &self,
+        r: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation.revoke_session_with_notice(r)
+    }
+
+    fn revoke_own_session_with_notice(
+        &self,
+        r: Recorded<OwnSessionRevocation>,
+    ) -> impl Future<Output = Result<OwnSessionRevoked, StoreError>> + Send {
+        self.revocation.revoke_own_session_with_notice(r)
+    }
+
+    fn revoke_principal_with_notice(
+        &self,
+        r: Recorded<PrincipalRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation.revoke_principal_with_notice(r)
+    }
+
+    fn revoke_principal_sessions_with_notice(
+        &self,
+        r: Recorded<PrincipalSessionsRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation.revoke_principal_sessions_with_notice(r)
+    }
+
+    fn revoke_credential_with_notice(
+        &self,
+        r: Recorded<CredentialRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation.revoke_credential_with_notice(r)
+    }
+
+    fn revoke_agent_registration_with_notice(
+        &self,
+        r: Recorded<AgentRegistrationRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation.revoke_agent_registration_with_notice(r)
+    }
+}
+
+impl CredentialStore for Store {
+    fn register_credential(
+        &self,
+        credential: &NewCredential,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.credentials.register_credential(credential)
+    }
+
+    fn register_additional_credential(
+        &self,
+        addition: &CredentialAddition,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.credentials.register_additional_credential(addition)
+    }
+
+    fn list_credentials(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<StoredCredential>, StoreError>> + Send {
+        self.credentials.list_credentials(principal)
+    }
+
+    fn update_sign_count(
+        &self,
+        principal: &PrincipalId,
+        credential_id: &CredentialId,
+        sign_count: u32,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.credentials
+            .update_sign_count(principal, credential_id, sign_count)
+    }
+
+    fn find_principal_by_handle(
+        &self,
+        handle: &PrincipalHandle,
+    ) -> impl Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+        self.credentials.find_principal_by_handle(handle)
+    }
+
+    fn rename_credential(
+        &self,
+        principal: &PrincipalId,
+        credential_id: &CredentialId,
+        name: &CredentialName,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.credentials
+            .rename_credential(principal, credential_id, name)
     }
 }
 
@@ -414,6 +513,10 @@ async fn run_on_reference_impl(cases: Vec<Case<Store>>, want: usize) {
     install_session_schema(&pool).await.expect("session schema");
     install_token_schema(&pool).await.expect("token schema");
     install_auth_code_schema(&pool).await.expect("code schema");
+    install_schema(&pool).await.expect("credential schema");
+    install_revocation_schema(&pool)
+        .await
+        .expect("revocation schema");
 
     let report = run_cases("adapter-pg", || Store::new(&pool), &cases).await;
     // 0 件を合格と読まない（AUDB-6）。
@@ -432,6 +535,12 @@ async fn run_on_reference_impl(cases: Vec<Case<Store>>, want: usize) {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn session_renewal_token_cases_pass_on_reference_impl() {
     run_on_reference_impl(session_renewal_token_cases(), 3).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn revoked_reuse_cases_pass_on_reference_impl() {
+    run_on_reference_impl(revoked_reuse_cases(), 7).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
