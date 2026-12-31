@@ -12,17 +12,32 @@ use fandhe_auth_e2e_harness::{
 };
 use support::same_site_host::{Config, scene};
 
-fn start() -> (
-    fandhe_auth_e2e_harness::FirefoxHandle,
-    fandhe_auth_e2e_harness::RunningE2e,
-) {
+fn try_start() -> Result<
+    (
+        fandhe_auth_e2e_harness::FirefoxHandle,
+        fandhe_auth_e2e_harness::RunningE2e,
+    ),
+    fandhe_auth_e2e_harness::E2eError,
+> {
     let c = GeckoDriverComponent::new(GeckoDriverConfig::new("geckodriver"));
     let h = c.handle();
     let r = E2eHarness::start(
         E2eConfig::new(PasskeyOperation::Registration, Browser::Firefox).with(Box::new(c)),
-    )
-    .expect("start");
-    (h, r)
+    )?;
+    Ok((h, r))
+}
+
+fn start() -> (
+    fandhe_auth_e2e_harness::FirefoxHandle,
+    fandhe_auth_e2e_harness::RunningE2e,
+) {
+    // ドライバは空きポートの取り合いで起動直後に終了することがある。計測の前の起動だけを、合わせて 3 回まで試す。
+    for _ in 0..2 {
+        if let Ok(started) = try_start() {
+            return started;
+        }
+    }
+    try_start().expect("start")
 }
 
 #[test]

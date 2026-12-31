@@ -21,6 +21,8 @@ use super::{HEADER_DEADLINE, MAX_HEADER_BYTES, SAFETY_HEADERS, Slot, host_is_exa
 const CASES: &str =
     include_str!("../../../client/src/authorization_start/state_cookie/set_cookie_cases.txt");
 const MAX_BODY_BYTES: usize = 4 * 1024;
+/// 応答と観測を待つ期限。負荷の高い環境向けの試験の安全上の値で、要件の値ではない。
+const WAIT_DEADLINE: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Config {
@@ -275,9 +277,9 @@ impl SameSiteHost {
         self.shared.probes.lock().expect("lock").clone()
     }
 
-    /// 条件が成り立つまで最大 5 秒（試験の安全上の値）待つ。
+    /// 条件が成り立つまで最大 [`WAIT_DEADLINE`] 待つ。
     pub fn wait_until(&self, cond: impl Fn(&Self) -> bool) -> bool {
-        let end = Instant::now() + Duration::from_secs(5);
+        let end = Instant::now() + WAIT_DEADLINE;
         while !cond(self) {
             if Instant::now() >= end {
                 return false;
@@ -518,12 +520,6 @@ fn callback(sh: &Shared, query: &str, head: &str) -> Resp {
             .is_some_and(|v| v == p.state.expose())
     });
     let used = state_ok && cookie == CookieKind::Match;
-    sh.returns.lock().expect("lock").push(ReturnSeen {
-        site: site(head),
-        cookie,
-        state_ok,
-        cleared: used,
-    });
     let status = if used && !sh.scene.later_reject() {
         "200 OK"
     } else {
@@ -537,6 +533,13 @@ fn callback(sh: &Shared, query: &str, head: &str) -> Resp {
             case(&format!("clear {}", sh.config.word()))
         )));
     }
+    sh.returns.lock().expect("lock").push(ReturnSeen {
+        site: site(head),
+        cookie,
+        state_ok,
+        // 応答に消去の行を実際に付けたか。
+        cleared: !resp.extra.is_empty(),
+    });
     resp
 }
 
@@ -597,21 +600,23 @@ fn classify(sh: &Shared, head: &str) -> CookieKind {
 /// ブラウザでの 2 構成の比較。各回は新しい受付と新しいブラウザのセッションで流す。
 pub mod scene {
     use std::ops::Deref;
+    use std::time::{Duration, Instant};
 
     use fandhe_auth_e2e_harness::{Browser, BrowserVersion, DriverHandle};
 
     use super::super::same_site_record::{Outcome, SameSiteRecord};
-    use super::{Config, Role, SCENES, SameSiteHost, Scene};
+    use super::{Config, Role, SCENES, SameSiteHost, Scene, WAIT_DEADLINE};
 
     /// 場面ごとの回数。
     pub const RUNS: usize = 10;
 
     fn wait_page(h: &DriverHandle, css: &str) -> bool {
-        for _ in 0..50 {
+        let end = Instant::now() + WAIT_DEADLINE;
+        while Instant::now() < end {
             if h.find_elements_css(css).is_ok_and(|v| !v.is_empty()) {
                 return true;
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(100));
         }
         false
     }
