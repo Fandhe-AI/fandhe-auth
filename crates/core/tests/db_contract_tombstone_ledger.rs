@@ -5,10 +5,10 @@
 //! 〔仮想〕の確認で、AUDB-68 を確定にせず（ACPT-7・CG-2）、人のセキュリティレビュー（TASK-83）の代わりにならない。
 
 use fandhe_auth_core::db_contract::{
-    CredentialId, LedgerActor, LedgerChange, LedgerEntryError, LedgerEntryKind, LedgerHead,
-    LedgerId, LedgerOperatorId, LedgerPage, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord,
-    LedgerSeq, LedgerTarget, LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError,
-    TombstoneLedger,
+    CredentialId, LedgerActor, LedgerApplyError, LedgerChange, LedgerEntryError, LedgerEntryKind,
+    LedgerHead, LedgerId, LedgerOperatorId, LedgerPage, LedgerReapplyBatch, LedgerReapplyReport,
+    LedgerReceipt, LedgerRecord, LedgerSeq, LedgerTarget, LedgerWriterId, NewLedgerEntry,
+    PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use std::fs;
@@ -62,7 +62,7 @@ fn seq_starts_at_one_and_is_ordered() {
 struct Rows(Vec<LedgerRecord>);
 
 impl TombstoneLedger for Rows {
-    async fn append_ledger_entry(&self, _: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+    async fn append_ledger_entry(&self, _: &NewLedgerEntry) -> Result<LedgerReceipt, StoreError> {
         Err(StoreError::Unknown)
     }
     async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
@@ -75,6 +75,12 @@ impl TombstoneLedger for Rows {
     ) -> Result<LedgerPage, StoreError> {
         Ok(LedgerPage::new(LedgerId::new([1; 16]), self.0.clone()))
     }
+}
+
+/// [`Rows`] と同じ台帳の ID の記録。
+fn row(change: LedgerChange, n: i64, actor: Option<LedgerActor>) -> LedgerRecord {
+    let seq = LedgerSeq::new(n).unwrap();
+    LedgerRecord::new(LedgerId::new([1; 16]), seq, change, actor, n, None)
 }
 
 /// 外からは台帳の読み取りを通して作る。
@@ -152,7 +158,7 @@ fn stored_rows_can_be_rebuilt_from_outside() {
     let records: Vec<LedgerRecord> = changes()
         .into_iter()
         .zip(1..)
-        .map(|(change, n)| LedgerRecord::new(LedgerSeq::new(n).unwrap(), change, None, n, None))
+        .map(|(change, n)| row(change, n, None))
         .collect();
     let batch = batch_of(records);
     assert_eq!(batch.records().len(), 10);
@@ -160,6 +166,48 @@ fn stored_rows_can_be_rebuilt_from_outside() {
         assert_eq!((r.actor(), r.writer()), (None, None));
         assert!(!r.kind().accepts_actor(r.actor()));
     }
+}
+
+// 追記の結果と記録の組から作った記録は、台帳の ID・番号と、渡した内容を持つ（#8234）。
+#[test]
+fn audb68_record_from_a_receipt_keeps_the_ledger_and_the_entry() {
+    let writer = LedgerWriterId::new([1; 16]);
+    let actor = LedgerActor::Principal(PrincipalId::new(vec![1]).unwrap());
+    let ledger = LedgerId::new([3; 16]);
+    let seq = LedgerSeq::new(9).unwrap();
+    for change in changes() {
+        let entry = NewLedgerEntry::new(change.clone(), actor.clone(), 5, writer).unwrap();
+        let record = LedgerRecord::from_entry(LedgerReceipt::new(ledger, seq), &entry);
+        assert_eq!((record.ledger(), record.seq()), (ledger, seq));
+        assert_eq!((record.change(), record.at_ms()), (&change, 5));
+        assert_eq!(
+            (record.actor(), record.writer()),
+            (Some(&actor), Some(writer))
+        );
+    }
+}
+
+/// 適用の誤りの文は固定の英文で、互いに違う（#8234）。
+#[test]
+fn ledger_apply_error_messages_are_fixed_and_distinct() {
+    let texts = [
+        LedgerApplyError::DifferentLedger,
+        LedgerApplyError::UnregisteredLedger,
+        LedgerApplyError::Store(StoreError::Unknown),
+    ]
+    .map(|e| {
+        let e: &dyn std::error::Error = &e;
+        assert!(e.source().is_none());
+        e.to_string()
+    });
+    assert_eq!(
+        texts,
+        [
+            "ledger does not match the registered ledger",
+            "no ledger is registered",
+            "ledger application failed",
+        ]
+    );
 }
 
 #[test]
@@ -178,9 +226,10 @@ fn audb70_mark_is_built_refused_and_rebuilt_from_outside() {
     let err = NewLedgerEntry::new(change.clone(), LedgerActor::AutomaticRecord, 5, writer);
     assert_eq!(err, Err(LedgerEntryError::AutomaticMarkRequired));
 
-    let row =
-        |n, actor| LedgerRecord::new(LedgerSeq::new(n).unwrap(), change.clone(), actor, n, None);
-    let records = vec![row(1, Some(mark)), row(2, None)];
+    let records = vec![
+        row(change.clone(), 1, Some(mark)),
+        row(change.clone(), 2, None),
+    ];
     let batch = batch_of(records);
     let accepted: Vec<bool> = batch
         .records()

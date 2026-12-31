@@ -1,7 +1,7 @@
 //! 台帳の ID の照合のケース（表は親の module）。
 
 use super::super::ledger_application::confirm::confirmed;
-use super::super::ledger_application::mark::{appended, drain};
+use super::super::ledger_application::mark::{appended, drain, try_mark};
 use super::super::ledger_application::settle::Hidden;
 use super::super::ledger_application::{applied, reapply};
 use super::super::ledger_effects::{LedgerEffectReadBack, LedgerEffectSeed, LedgerPrincipalState};
@@ -9,8 +9,8 @@ use crate::contract::{join_all, yield_once};
 use crate::runner::CaseFuture;
 use fandhe_auth_core::db_contract::{
     LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGaps, LedgerHead, LedgerId,
-    LedgerIdRegistration, LedgerPage, LedgerReapplyBatch, LedgerRecord, LedgerSeq, LedgerSeqMatch,
-    LedgerTip, NewLedgerEntry, PrincipalId, StoreError, TombstoneLedger,
+    LedgerIdRegistration, LedgerPage, LedgerReapplyBatch, LedgerReceipt, LedgerRecord, LedgerSeq,
+    LedgerSeqMatch, LedgerTip, NewLedgerEntry, PrincipalId, StoreError, TombstoneLedger,
 };
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -26,8 +26,12 @@ struct Retagged<'a, S> {
 }
 
 impl<S: TombstoneLedger> TombstoneLedger for Retagged<'_, S> {
-    async fn append_ledger_entry(&self, entry: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
-        self.inner.append_ledger_entry(entry).await
+    async fn append_ledger_entry(
+        &self,
+        entry: &NewLedgerEntry,
+    ) -> Result<LedgerReceipt, StoreError> {
+        let receipt = self.inner.append_ledger_entry(entry).await?;
+        Ok(LedgerReceipt::new(self.id, receipt.seq()))
     }
 
     async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
@@ -41,7 +45,19 @@ impl<S: TombstoneLedger> TombstoneLedger for Retagged<'_, S> {
         limit: NonZeroU32,
     ) -> Result<LedgerPage, StoreError> {
         let read = self.inner.read_ledger_records_after(after, limit).await?;
-        Ok(LedgerPage::new(self.id, read.into_records()))
+        // 台帳の記録も同じ別の ID にする（ページと記録の ID が違う形は読み取りの誤りになる）。
+        let records = read.into_records().into_iter().map(|r| {
+            let actor = r.actor().cloned();
+            LedgerRecord::new(
+                self.id,
+                r.seq(),
+                r.change().clone(),
+                actor,
+                r.at_ms(),
+                r.writer(),
+            )
+        });
+        Ok(LedgerPage::new(self.id, records.collect()))
     }
 }
 
@@ -177,6 +193,42 @@ async fn expect_registered<S: LedgerApplicationStore>(
     Ok(())
 }
 
+/// `Retryable` を除いて、印の適用が `want` の誤りになる。
+async fn expect_mark_refused<S: LedgerApplicationStore>(
+    store: &S,
+    mark: &LedgerRecord,
+    want: LedgerApplyError,
+) -> Result<(), String> {
+    let retryable = LedgerApplyError::Store(StoreError::Retryable);
+    let mut got = Err(retryable);
+    for _ in 0..RETRIES {
+        got = store.apply_ledger_mark(mark).await;
+        if got != Err(retryable) {
+            break;
+        }
+        yield_once().await;
+    }
+    if got != Err(want) {
+        return Err("mark: not refused for the ledger id".to_owned());
+    }
+    Ok(())
+}
+
+/// 手前の記録だけを適用すると番号はそこで止まり（拒んだ印の番号の行が残れば先へ進む）、次に正しい ID の印が通る。
+async fn expect_mark_applies<S: TombstoneLedger + LedgerApplicationStore + LedgerEffectReadBack>(
+    store: &S,
+    records: &[LedgerRecord; 2],
+    principal: &PrincipalId,
+) -> Result<(), String> {
+    let [change, mark] = records;
+    expect_applies(store, std::slice::from_ref(change), principal).await?;
+    try_mark(store, mark)
+        .await
+        .map_err(|_| "control: the mark was refused".to_owned())?;
+    // 欠番のある台帳では印だけでは番号が届かないので、全部の再適用の後に末尾を確かめる。
+    expect_applies(store, records, principal).await
+}
+
 /// 本人を 1 件置き、その本人の停止と印を追記する。戻り値は記録と本人。
 async fn prepared<S: TombstoneLedger + LedgerEffectSeed>(
     store: &S,
@@ -230,7 +282,7 @@ async fn expect_applies<S: TombstoneLedger + LedgerApplicationStore + LedgerEffe
     Ok(())
 }
 
-/// 未登録の間は、再適用・欠番の記録・番号の比較を拒み、何も変えない。
+/// 未登録の間は、再適用・欠番の記録・印の適用・番号の比較を拒み、何も変えない。
 pub(super) fn missing_id_is_refused<
     S: TombstoneLedger + LedgerApplicationStore + LedgerEffectSeed + LedgerEffectReadBack,
 >(
@@ -241,6 +293,8 @@ pub(super) fn missing_id_is_refused<
         let (records, principal) = prepared(store).await?;
         let values = values(store, &records).await?;
         expect_values_refused(store, &values, LedgerApplyError::UnregisteredLedger).await?;
+        let [_, mark] = &records;
+        expect_mark_refused(store, mark, LedgerApplyError::UnregisteredLedger).await?;
         if advance(store, values.tip).await? != LedgerSeqMatch::UnregisteredLedger {
             return Err("confirm: not refused for the ledger id".to_owned());
         }
@@ -249,7 +303,7 @@ pub(super) fn missing_id_is_refused<
         if register(store, values.tip.ledger()).await? != LedgerIdRegistration::Registered {
             return Err("register: refused".to_owned());
         }
-        expect_applies(store, &records, &principal).await?;
+        expect_mark_applies(store, &records, &principal).await?;
         if advance(store, values.tip).await? != LedgerSeqMatch::Matched {
             return Err("control: the number was not confirmed".to_owned());
         }
@@ -278,12 +332,30 @@ pub(super) fn other_ledger_is_refused<
         };
         let theirs = values(&other, &records).await?;
         expect_values_refused(store, &theirs, LedgerApplyError::DifferentLedger).await?;
+        let [_, mark] = &records;
+        let [_, their_mark] = &records.clone().map(|r| {
+            let actor = r.actor().cloned();
+            LedgerRecord::new(
+                other.id,
+                r.seq(),
+                r.change().clone(),
+                actor,
+                r.at_ms(),
+                r.writer(),
+            )
+        });
+        expect_mark_refused(store, their_mark, LedgerApplyError::DifferentLedger).await?;
         if advance(store, theirs.tip).await? != LedgerSeqMatch::DifferentLedger {
             return Err("confirm: not refused for the ledger id".to_owned());
         }
         expect_nothing_written(store, &principal, "other ledger").await?;
         expect_registered(store, Some(ours), "other ledger").await?;
-        expect_applies(store, &records, &principal).await?;
+        expect_mark_applies(store, &records, &principal).await?;
+        // 適用済みの番号の印でも、別の台帳の ID は拒む。
+        expect_mark_refused(store, their_mark, LedgerApplyError::DifferentLedger).await?;
+        if applied(store).await? != Some(mark.seq()) {
+            return Err("mark: a refused mark moved a number".to_owned());
+        }
         // 適用済みの番号が台帳の番号と等しくても、別の台帳の値では確かめない。
         if advance(store, theirs.tip).await? != LedgerSeqMatch::DifferentLedger
             || confirmed(store).await?.is_some()

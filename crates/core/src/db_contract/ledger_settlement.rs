@@ -28,7 +28,8 @@ impl std::fmt::Display for LedgerEvidenceError {
 
 impl std::error::Error for LedgerEvidenceError {}
 
-/// `after` の後を 1 回読み、狭義の昇順・`after` より後・`limit` 件以下であることを確かめて返す。
+/// `after` の後を 1 回読み、狭義の昇順・`after` より後・`limit` 件以下で、各記録の台帳の ID がページの ID と
+/// 同じであることを確かめて返す。
 pub(super) async fn read_page(
     ledger: &impl TombstoneLedger,
     after: Option<LedgerSeq>,
@@ -44,7 +45,8 @@ pub(super) async fn read_page(
         (r.seq().get() > last).then_some(r.seq().get())
     });
     let too_many = u32::try_from(records.len()).map_or(true, |n| n > limit.get());
-    if ascending.is_none() || too_many {
+    let foreign = records.iter().any(|r| r.ledger() != read.ledger());
+    if ascending.is_none() || too_many || foreign {
         return Err(LedgerEvidenceError::InconsistentRead);
     }
     Ok(read)
@@ -127,7 +129,9 @@ impl LedgerGaps {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db_contract::{LedgerChange, LedgerHead, LedgerRecord, NewLedgerEntry, PrincipalId};
+    use crate::db_contract::{
+        LedgerChange, LedgerHead, LedgerReceipt, LedgerRecord, NewLedgerEntry, PrincipalId,
+    };
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
@@ -145,7 +149,10 @@ mod tests {
     struct Rows(Option<Vec<LedgerRecord>>);
 
     impl TombstoneLedger for Rows {
-        async fn append_ledger_entry(&self, _: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+        async fn append_ledger_entry(
+            &self,
+            _: &NewLedgerEntry,
+        ) -> Result<LedgerReceipt, StoreError> {
             Err(StoreError::Unknown)
         }
         async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
@@ -170,7 +177,10 @@ mod tests {
     }
 
     fn rows(seqs: &[i64]) -> Rows {
-        let row = |&n| LedgerRecord::new(seq(n), LedgerChange::contact_change(id()), None, 0, None);
+        let row = |&n| {
+            let change = LedgerChange::contact_change(id());
+            LedgerRecord::new(LedgerId::new([1; 16]), seq(n), change, None, 0, None)
+        };
         Rows(Some(seqs.iter().map(row).collect()))
     }
 
@@ -198,6 +208,18 @@ mod tests {
         let max = i64::MAX;
         assert_eq!(gaps(&rows(&[max]), max - 2, 9), Ok((vec![max - 1], max)));
         assert_eq!(gaps(&rows(&[]), max, 9), Ok((vec![], max)));
+    }
+
+    #[test]
+    fn audb68_a_record_of_another_ledger_is_an_inconsistent_read() {
+        let change = LedgerChange::contact_change(id());
+        let other = LedgerRecord::new(LedgerId::new([2; 16]), seq(2), change, None, 0, None);
+        let mut ledger = rows(&[1]);
+        ledger.0.get_or_insert_default().push(other);
+        assert_eq!(
+            gaps(&ledger, 0, 9),
+            Err(LedgerEvidenceError::InconsistentRead)
+        );
     }
 
     #[test]

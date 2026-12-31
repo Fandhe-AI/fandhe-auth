@@ -36,7 +36,7 @@ impl TombstoneLedger for HeldReply {
     fn append_ledger_entry(
         &self,
         entry: &NewLedgerEntry,
-    ) -> impl Future<Output = Result<LedgerSeq, StoreError>> + Send {
+    ) -> impl Future<Output = Result<LedgerReceipt, StoreError>> + Send {
         let appended = self.inner.append_ledger_entry(entry);
         let held = self.inner.calls() == self.hold_at;
         async move {
@@ -53,7 +53,7 @@ impl TombstoneLedger for HeldReply {
     }
 
     fn ledger_head(&self) -> impl Future<Output = Result<LedgerHead, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        self.inner.ledger_head()
     }
 
     fn read_ledger_records_after(
@@ -207,7 +207,13 @@ fn audb28_entrances_do_not_update_while_the_append_is_unanswered() {
     assert_eq!(ledger.inner.calls(), 1, "recovery");
 
     let (ledger, marks) = (HeldReply::at(1), Marks::default());
-    let held = append_automatic_mark(write(&ledger), &marks);
+    let write = LedgerWrite {
+        ledger: &ledger,
+        application: &marks,
+        at_ms: 5,
+        writer: writer(),
+    };
+    let held = append_automatic_mark(write);
     let seen = abandon(held, || marks.applied.lock().unwrap().len());
     assert_eq!(violations(&seen), [], "mark");
     assert_eq!(ledger.inner.calls(), 1, "mark");

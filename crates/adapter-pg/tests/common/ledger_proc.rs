@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use fandhe_auth_adapter_pg::PgTombstoneLedger;
 use fandhe_auth_core::db_contract::{
-    LedgerHead, LedgerPage, LedgerSeq, NewLedgerEntry, StoreError, TombstoneLedger,
+    LedgerHead, LedgerPage, LedgerReceipt, LedgerSeq, NewLedgerEntry, StoreError, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::consume_once::CONNECTIONS_PER_PROCESS;
 use fandhe_auth_db_tests::contract::tombstone_ledger::race::{
@@ -64,7 +64,10 @@ struct Gated {
 }
 
 impl TombstoneLedger for Gated {
-    async fn append_ledger_entry(&self, entry: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+    async fn append_ledger_entry(
+        &self,
+        entry: &NewLedgerEntry,
+    ) -> Result<LedgerReceipt, StoreError> {
         // `planned_entry` の `at_ms` は追記の index で、やり直しでも変わらない。
         while entry.at_ms() >= i64::from(self.pause_at) && !self.resumed.load(Ordering::SeqCst) {
             pause(10).await;

@@ -111,11 +111,14 @@ fn trait_is_implementable_and_callable_from_outside() {
 /// 復旧の記録は、狭義の昇順・重複なし・新しい passkey を含まない・人の actor のものだけ（`ORST-16`）。
 #[test]
 fn orst16_completion_accepts_only_well_formed_ledger_records() {
-    use fandhe_auth_core::db_contract::{LedgerActor, LedgerChange, LedgerRecord, LedgerSeq};
+    use fandhe_auth_core::db_contract::{
+        LedgerActor, LedgerChange, LedgerId, LedgerRecord, LedgerSeq,
+    };
     let id = |n| CredentialId::new(vec![n]).expect("cid");
     let record = |seq, change| {
         let actor = Some(LedgerActor::Principal(principal()));
-        LedgerRecord::new(LedgerSeq::new(seq).expect("seq"), change, actor, 5, None)
+        let seq = LedgerSeq::new(seq).expect("seq");
+        LedgerRecord::new(LedgerId::new([1; 16]), seq, change, actor, 5, None)
     };
     let removal = |seq, n| record(seq, LedgerChange::recovery_credential_removal(id(n)));
     let base =
@@ -129,6 +132,7 @@ fn orst16_completion_accepts_only_well_formed_ledger_records() {
     let new_passkey =
         LedgerChange::recovery_credential_removal(credential().credential_id().clone());
     let without_actor = LedgerRecord::new(
+        LedgerId::new([1; 16]),
         LedgerSeq::new(1).expect("seq"),
         LedgerChange::recovery_credential_removal(id(2)),
         None,
@@ -144,12 +148,20 @@ fn orst16_completion_accepts_only_well_formed_ledger_records() {
         vec![record(1, LedgerChange::principal_deletion(principal()))],
         vec![without_actor],
         vec![LedgerRecord::new(
+            LedgerId::new([1; 16]),
             LedgerSeq::new(1).expect("seq"),
             LedgerChange::automatic_mark(),
             Some(LedgerActor::AutomaticMark),
             5,
             None,
         )],
+        // 台帳の ID が混ざる組（#8234）。
+        vec![removal(1, 2), {
+            let change = LedgerChange::recovery_credential_removal(id(4));
+            let actor = Some(LedgerActor::Principal(principal()));
+            let seq = LedgerSeq::new(3).expect("seq");
+            LedgerRecord::new(LedgerId::new([2; 16]), seq, change, actor, 5, None)
+        }],
     ];
     for records in refused {
         assert!(base().with_ledger_records(records).is_none());

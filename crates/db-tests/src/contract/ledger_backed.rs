@@ -11,6 +11,8 @@
 //! - 台帳の適用の表（`ledger_application::cases`）と境界を分け、資格情報の操作を持つ型だけが流す。
 //! - 期待する適用済みの番号は、直前の番号から続く記録の所まで。欠番のある台帳では進まないことを期待する。
 //!   そのため、番号を 2 つ以上飛ばして採る台帳では、番号を進めない実装を見つけられない。
+//! - 表は運用担当の役で台帳の ID を登録する。台帳の ID の拒否のケースは [`lineages::lineage_cases`] にあり、
+//!   未登録のケースは `factory` が ID を登録していない保存先を返すことが前提。
 //! - ケースの間にほかの書き手が追記・適用をしないことが前提。不合格の理由は固定の文言だけ（SECR-23）。
 //!
 //! セッションの失効・途中の失敗・失効済みの passkey の削除は [`effects::effect_cases`]（境界が違うので分ける）。
@@ -29,7 +31,7 @@ use super::recovery_flow::{RecoveryFlowFixture, RecoveryFlowSeed};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialId, CredentialRevocation, LedgerApplicationStore, LedgerApplyError,
-    LedgerChange, LedgerRecord, LedgerSeq, LedgerSeqMatch, Recorded, RecoveryFlowStore,
+    LedgerChange, LedgerRecord, LedgerSeq, LedgerSeqMatch, Recorded, RecoveryFlowStore, Rejection,
     RevocationStore, SessionId, StoreError, TombstoneLedger,
 };
 
@@ -181,6 +183,8 @@ async fn seeded<S: Backed>(
         .seed_recovery_flow(plan)
         .await
         .map_err(|_| "seed failed".to_owned())?;
+    // 記録を添えた操作の前に、運用担当の役で台帳の ID を登録する（AUDB-68）。
+    super::ledger_application::rows::prepare_ledger_id(store, store).await?;
     Ok(Seeded {
         flow,
         passkeys,
@@ -283,6 +287,12 @@ async fn revoke_recorded<S: Backed>(
         }
     }
     Ok(result)
+}
+
+/// 対象を理由にした拒否。台帳の ID の拒否は数えない。
+fn refused_for_target(result: &Result<(), StoreError>) -> bool {
+    matches!(result, Err(StoreError::Rejected(r))
+        if *r != Rejection::DifferentLedger && *r != Rejection::UnregisteredLedger)
 }
 
 /// 失効したはずの `target` の `index` 件目の passkey を、記録を添えずに削除して拒否されることを確かめる。
@@ -569,7 +579,7 @@ fn refused_removal<S: Backed>(store: &S) -> CaseFuture<'_> {
                     revoke_recorded(store, &owner, id, &record, keep).await?
                 }
             };
-            if !matches!(result, Err(StoreError::Rejected(_))) {
+            if !refused_for_target(&result) {
                 let what = if missing {
                     "a missing"
                 } else {
@@ -798,7 +808,7 @@ async fn expect_recovery_intact<S: Backed>(
     for one in &probes {
         let one = std::slice::from_ref(one);
         let result = complete_recorded(store, fx, session, one).await?;
-        if !matches!(result, Err(StoreError::Rejected(_))) {
+        if !refused_for_target(&result) {
             return Err("a refused recovery revoked an old passkey".to_owned());
         }
     }

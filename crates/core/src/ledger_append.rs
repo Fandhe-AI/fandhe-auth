@@ -1,6 +1,6 @@
 //! 台帳へ書く経路の 1 つの入口（`AUDB-68`・`ORST-9`・`ORST-12`。名前・置き場は仮称で人の確認待ち。crate 内）。
 //!
-//! 順序は [`write_ledger_first`] だけが決める: 判定 → 台帳へ追記 → DB の更新。
+//! 順序は [`write_ledger_first`] だけが決める: 判定 → 台帳の ID の照合 → 台帳へ追記 → DB の更新。
 //! 台帳へ追記する呼び出しと、台帳の記録を伴う DB の操作は、本番ではこの module だけに置く
 //! （`tests/ledger_write_paths_scan.rs` が走査する）。
 //!
@@ -14,10 +14,10 @@ use std::future::Future;
 
 use crate::db_contract::{
     AuthenticatedSession, ChangeKind, CredentialId, CredentialRevocation, CredentialStore,
-    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerEntryError, LedgerRecord, LedgerSeq,
-    LedgerWriterId, NewCredential, NewLedgerEntry, NewRecoveryCode, Recorded, RecoveryCompletion,
-    RecoveryFlowStore, Rejection, RevocationStore, SessionScope, SessionStore, StoreError,
-    StoredCredential, TombstoneLedger,
+    LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerEntryError,
+    LedgerId, LedgerRecord, LedgerSeq, LedgerWriterId, NewCredential, NewLedgerEntry,
+    NewRecoveryCode, Recorded, RecoveryCompletion, RecoveryFlowStore, Rejection, RevocationStore,
+    SessionScope, SessionStore, StoreError, StoredCredential, TombstoneLedger,
 };
 
 /// 失敗した段。ID・値を持たない（`SECR-23`）。
@@ -25,7 +25,8 @@ use crate::db_contract::{
 pub(crate) enum LedgerWriteError<R> {
     /// 判定の拒否。台帳も DB も呼んでいない（読み取りを除く）。
     Refused(R),
-    /// 台帳へ書けなかった（actor の拒否を含む）。DB は更新していない。
+    /// 台帳へ書けなかった（actor の拒否、台帳の ID の拒否と読み取りの失敗を含む）。DB は更新していない。
+    /// 台帳の ID が追記の戻りで違った場合は、書けた記録が台帳に残る。
     Ledger(StoreError),
     /// 台帳に書けた後の DB の更新の失敗。台帳が先行する（`ORST-10`）。この module の入口で再適用が反映するのは
     /// 旧い passkey の失効だけで、セッションの失効と新しい passkey の登録は反映しない。TODO(#7896)・TODO(#1582)
@@ -43,9 +44,11 @@ pub(crate) enum EntranceRefusal {
     Read(StoreError),
 }
 
-/// 1 回の操作の台帳の書き先・時刻（UTC ミリ秒）・書き手の ID。
-pub(crate) struct LedgerWrite<'a, L> {
+/// 1 回の操作の台帳の書き先・適用先の DB・時刻（UTC ミリ秒）・書き手の ID。
+pub(crate) struct LedgerWrite<'a, L, A> {
     pub(crate) ledger: &'a L,
+    /// 登録した台帳の ID を読み、印を適用する口。
+    pub(crate) application: &'a A,
     pub(crate) at_ms: i64,
     pub(crate) writer: LedgerWriterId,
 }
@@ -54,22 +57,27 @@ pub(crate) struct LedgerWrite<'a, L> {
 ///
 /// - 前提: `actor` が認証済みであること、`judge` が本人と対象を確かめることは呼び出し元が保証する。
 /// - `judge` が `Err` なら何も書かない。actor の規則に 1 件でも反すれば 1 件も追記しない（`AUDB-30`）。
+/// - 追記する記録があれば、追記の前に、DB に登録した台帳の ID と台帳の先頭の ID を毎回読んで照らす（控えない）。
+///   違う・未登録・読めなければ 1 件も追記しない。追記の戻りの ID が登録した ID と違えば、続きの追記と `update` を
+///   しない。記録が 0 件なら読まない。DB の側の照合はこれで省かない（読みと追記の間の入れ替わりは防げない）。
 /// - 追記が 1 件でも失敗したら `update` を呼ばない。再試行・補償の削除はしない（`AUDB-28`）。
 /// - `update` は、追記した記録を番号順に受けて 1 回だけ呼ばれる。
-pub(crate) async fn write_ledger_first<L, R, T, J, U, F>(
-    write: LedgerWrite<'_, L>,
+pub(crate) async fn write_ledger_first<L, A, R, T, J, U, F>(
+    write: LedgerWrite<'_, L, A>,
     actor: Option<LedgerActor>,
     judge: J,
     update: U,
 ) -> Result<T, LedgerWriteError<R>>
 where
     L: TombstoneLedger,
+    A: LedgerApplicationStore,
     J: Future<Output = Result<Vec<LedgerChange>, R>>,
     U: FnOnce(Vec<LedgerRecord>) -> F,
     F: Future<Output = Result<T, StoreError>>,
 {
     let LedgerWrite {
         ledger,
+        application,
         at_ms,
         writer,
     } = write;
@@ -81,26 +89,61 @@ where
             .ok_or(LedgerEntryError::HumanActorRequired)
             .map_err(refused)
             .map_err(LedgerWriteError::Ledger)?;
-        let entry = NewLedgerEntry::new(change.clone(), actor.clone(), at_ms, writer)
+        let entry = NewLedgerEntry::new(change, actor, at_ms, writer)
             .map_err(refused)
             .map_err(LedgerWriteError::Ledger)?;
-        entries.push((change, actor, entry));
+        entries.push(entry);
     }
     let mut records = Vec::with_capacity(entries.len());
-    for (change, actor, entry) in entries {
-        let seq = ledger
-            .append_ledger_entry(&entry)
+    if !entries.is_empty() {
+        let registered = check_before_append(ledger, application)
             .await
             .map_err(LedgerWriteError::Ledger)?;
-        records.push(LedgerRecord::new(
-            seq,
-            change,
-            Some(actor),
-            at_ms,
-            Some(writer),
-        ));
+        for entry in entries {
+            let receipt = ledger
+                .append_ledger_entry(&entry)
+                .await
+                .map_err(LedgerWriteError::Ledger)?;
+            if receipt.ledger() != registered {
+                return Err(LedgerWriteError::Ledger(StoreError::Rejected(
+                    Rejection::DifferentLedger,
+                )));
+            }
+            records.push(LedgerRecord::from_entry(receipt, &entry));
+        }
     }
     update(records).await.map_err(LedgerWriteError::Update)
+}
+
+/// 追記の前の照合。台帳の ID と DB に登録した ID が同じなら、登録した ID を返す。
+async fn check_before_append<L, A>(ledger: &L, application: &A) -> Result<LedgerId, StoreError>
+where
+    L: TombstoneLedger,
+    A: LedgerApplicationStore,
+{
+    let Some(registered) = application.registered_ledger_id().await? else {
+        return Err(StoreError::Rejected(Rejection::UnregisteredLedger));
+    };
+    if ledger.ledger_head().await?.ledger() != registered {
+        return Err(StoreError::Rejected(Rejection::DifferentLedger));
+    }
+    Ok(registered)
+}
+
+/// 印の適用の誤りを、入口の誤りの型にする。知らない種類は成否不明にする。
+///
+/// この file は別の crate にも取り込まれるので、`match` でなく `if let` と `==` で書く
+/// （`non_exhaustive` の型の `_` の腕が、core では余り、取り込み先では要る）。
+fn apply_failure(error: LedgerApplyError) -> StoreError {
+    if let LedgerApplyError::Store(e) = error {
+        e
+    } else if error == LedgerApplyError::DifferentLedger {
+        StoreError::Rejected(Rejection::DifferentLedger)
+    } else if error == LedgerApplyError::UnregisteredLedger {
+        StoreError::Rejected(Rejection::UnregisteredLedger)
+    } else {
+        StoreError::Unknown
+    }
 }
 
 /// 自動の印を 1 件追記して通し番号を 1 つ使い、DB に適用済みと記録する入口（`AUDB-70`・`ORST-21`）。
@@ -108,7 +151,8 @@ where
 /// - 前提（呼び出し元の義務）: `AuthConfig::ledger_mark_interval` ごとに 1 回呼ぶ（検査を通した設定）。
 ///   `Err` を握りつぶさず、`Unknown` をそのまま繰り返さない（`AUDB-28`）。
 /// - 変更と actor は固定で、呼び出し元は指定できない。
-/// - [`LedgerWriteError::Ledger`] は台帳に書けず DB を呼んでいない。[`LedgerWriteError::Update`] は台帳だけが
+/// - [`LedgerWriteError::Ledger`] は追記の段の失敗で、DB を更新していない（追記の戻りの ID が違えば記録は残る）。
+///   [`LedgerWriteError::Update`] は台帳だけが
 ///   先行した失敗で、このサービスが見た失敗として扱う（`ORST-13`）。
 /// - `Ok` は適用済みの番号が返した番号に達したことを示さない。達したかは
 ///   [`LedgerApplicationStore::applied_ledger_seq`] で見る。
@@ -116,8 +160,7 @@ where
 ///   解消しない（失敗した番号を返す形は TODO(#2128)）。
 /// - 追記の結果が分からないときの読み直しは無い。TODO(#2128)
 pub(crate) async fn append_automatic_mark<L, A>(
-    write: LedgerWrite<'_, L>,
-    application: &A,
+    write: LedgerWrite<'_, L, A>,
 ) -> Result<LedgerSeq, LedgerWriteError<Infallible>>
 where
     L: TombstoneLedger,
@@ -125,9 +168,13 @@ where
 {
     let judge = async { Ok(vec![LedgerChange::automatic_mark()]) };
     let actor = Some(LedgerActor::AutomaticMark);
+    let application = write.application;
     write_ledger_first(write, actor, judge, |mut records| async move {
         let record = records.pop().ok_or(StoreError::Unknown)?;
-        application.apply_ledger_mark(&record).await?;
+        application
+            .apply_ledger_mark(&record)
+            .await
+            .map_err(apply_failure)?;
         Ok(record.seq())
     })
     .await
@@ -148,8 +195,11 @@ where
 /// - **外へつながない**: 追記の後に DB の更新が失敗し、再適用が passkey を失効させると、本人の他のセッションと
 ///   refresh の系列は残る（再適用は印だけ。`SESS-33`）。以後の再試行は本人の一覧に無いので
 ///   [`EntranceRefusal::Denied`] で、残りの失効に届かない。TODO(#7896)
-pub(crate) async fn remove_credential_ledger_first<L, S, C, R>(
-    write: LedgerWrite<'_, L>,
+/// - **外へつながない**: 台帳の ID が違う・未登録・読めない間は削除を拒むが、ログインと発行はまだ止まらない。
+///   盗まれた passkey を消せないまま、その passkey でログインできる状態になりうる。止める仕組み（`TASK-549`）が
+///   入るまで入口をつながない（`D-2026-12-31-2` の (3)(b)）。TODO(#1573)
+pub(crate) async fn remove_credential_ledger_first<L, A, S, C, R>(
+    write: LedgerWrite<'_, L, A>,
     sessions: &S,
     credentials: &C,
     revocations: &R,
@@ -158,6 +208,7 @@ pub(crate) async fn remove_credential_ledger_first<L, S, C, R>(
 ) -> Result<(), LedgerWriteError<EntranceRefusal>>
 where
     L: TombstoneLedger,
+    A: LedgerApplicationStore,
     S: SessionStore,
     C: CredentialStore,
     R: RevocationStore,
@@ -204,8 +255,12 @@ where
 /// - 旧い passkey 1 件につき 1 記録。途中の追記の失敗では、書けた記録が台帳に残る。TODO(#1582)
 /// - 再適用は旧い passkey の印だけで、セッションは失効させない。復旧セッションが有効な間の再試行は
 ///   旧い passkey が 0 件でも通って失効まで行うが、通るまでセッションは残る。TODO(#7896)
-pub(crate) async fn complete_recovery_ledger_first<L, S, C, F>(
-    write: LedgerWrite<'_, L>,
+/// - **外へつながない**: 台帳の ID が違う・未登録・読めない間は、旧い passkey が残る人の復旧の完了を拒む（0 件なら
+///   照らさずに通る）が、ログインと発行はまだ止まらない。
+///   盗まれた passkey を消せないまま、その passkey でログインできる状態になりうる。止める仕組み（`TASK-549`）が
+///   入るまで入口をつながない（`D-2026-12-31-2` の (3)(b)）。TODO(#1573)
+pub(crate) async fn complete_recovery_ledger_first<L, A, S, C, F>(
+    write: LedgerWrite<'_, L, A>,
     sessions: &S,
     credentials: &C,
     flow: &F,
@@ -215,6 +270,7 @@ pub(crate) async fn complete_recovery_ledger_first<L, S, C, F>(
 ) -> Result<(), LedgerWriteError<EntranceRefusal>>
 where
     L: TombstoneLedger,
+    A: LedgerApplicationStore,
     S: SessionStore,
     C: CredentialStore,
     F: RecoveryFlowStore,

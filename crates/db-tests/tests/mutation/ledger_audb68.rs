@@ -175,7 +175,29 @@ const CODES_LEFT: &str = "the recovery codes are not replaced by the new set";
 const OTHER_CHANGED: &str = "another principal was changed";
 const CHANGED_BY_REFUSAL: &str = "a refused operation changed the state";
 
-const ROWS: [Row; 97] = [
+const ROWS: [Row; 99] = [
+    row(
+        Part::A,
+        Table::Tombstone,
+        Mode::AppendReturnsFixedId,
+        (
+            "audb68-append-returns-fixed-ledger-id",
+            Shape::DropsField,
+            &[READ_BACK],
+        ),
+        &[(READ_BACK, "append returned another ledger id")],
+    ),
+    row(
+        Part::A,
+        Table::Tombstone,
+        Mode::AppendReturnsIdPerCall,
+        (
+            "audb68-append-returns-id-per-call",
+            Shape::DropsField,
+            &[READ_BACK],
+        ),
+        &[(READ_BACK, "append returned another ledger id")],
+    ),
     row(
         Part::A,
         Table::Tombstone,

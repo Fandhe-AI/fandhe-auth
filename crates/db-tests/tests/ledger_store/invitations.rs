@@ -7,8 +7,8 @@ use fandhe_auth_core::db_contract::LedgerEntryKind as Kind;
 use fandhe_auth_core::db_contract::{
     Contact, InvitationRedemption, InvitationStore, LedgerApplicationStore, LedgerApplyError,
     LedgerGaps, LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget, LedgerTip,
-    NewLedgerEntry, PresentedInvitation, PrincipalId, Recorded, RegistrationAttempt,
+    LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget,
+    LedgerTip, NewLedgerEntry, PresentedInvitation, PrincipalId, Recorded, RegistrationAttempt,
     RegistrationReplay, ReinvitationRedemption, Rejection, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::invitation::{InviteRecord, InviteRecordView, InviteUseState};
@@ -211,7 +211,10 @@ impl InvitationStore for WithInvitations {
 }
 
 impl TombstoneLedger for WithInvitations {
-    async fn append_ledger_entry(&self, entry: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+    async fn append_ledger_entry(
+        &self,
+        entry: &NewLedgerEntry,
+    ) -> Result<LedgerReceipt, StoreError> {
         self.ledger.append_ledger_entry(entry).await
     }
 
@@ -250,7 +253,7 @@ impl LedgerApplicationStore for WithInvitations {
         Ok(report)
     }
 
-    async fn apply_ledger_mark(&self, mark: &LedgerRecord) -> Result<(), StoreError> {
+    async fn apply_ledger_mark(&self, mark: &LedgerRecord) -> Result<(), LedgerApplyError> {
         self.ledger.apply_ledger_mark(mark).await
     }
 

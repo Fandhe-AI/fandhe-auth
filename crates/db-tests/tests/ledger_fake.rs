@@ -6,15 +6,15 @@ mod ledger_store;
 
 use fandhe_auth_core::db_contract::{
     LedgerActor, LedgerApplicationStore, LedgerChange, LedgerHead, LedgerId, LedgerIdRegistration,
-    LedgerPage, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerWriterId, NewLedgerEntry,
-    StoreError, TombstoneLedger,
+    LedgerPage, LedgerReceipt, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerWriterId,
+    NewLedgerEntry, StoreError, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
 use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
 use fandhe_auth_db_tests::contract::tombstone_ledger::distinct::DistinctLedgers;
 use fandhe_auth_db_tests::suite::{self, LedgerCandidateReport, Report};
 use ledger_store::invitations::{Broken, WithInvitations};
-use ledger_store::{Fake, Identity, Mode, State, YieldOnce, change_of};
+use ledger_store::{Fake, Identity, Mode, State, YieldOnce, change_of, retag};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -90,8 +90,13 @@ impl Handle {
 }
 
 impl TombstoneLedger for Handle {
-    async fn append_ledger_entry(&self, entry: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
-        self.ledger.append_ledger_entry(entry).await
+    async fn append_ledger_entry(
+        &self,
+        entry: &NewLedgerEntry,
+    ) -> Result<LedgerReceipt, StoreError> {
+        let receipt = self.ledger.append_ledger_entry(entry).await?;
+        let id = self.id.unwrap_or(receipt.ledger());
+        Ok(LedgerReceipt::new(id, receipt.seq()))
     }
 
     async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
@@ -107,7 +112,8 @@ impl TombstoneLedger for Handle {
     ) -> Result<LedgerPage, StoreError> {
         let page = self.ledger.read_ledger_records_after(after, limit).await?;
         let id = self.id.unwrap_or(page.ledger());
-        Ok(LedgerPage::new(id, page.into_records()))
+        let records = page.into_records().iter().map(|r| retag(id, r)).collect();
+        Ok(LedgerPage::new(id, records))
     }
 }
 
@@ -156,13 +162,32 @@ fn one_store_shared_by_all_cases_passes_repeatedly() {
     }
 }
 
+/// 台帳の ID を登録していない保存先を要るケース。
+const UNREGISTERED_BACKED: [&str; 2] = [
+    "AUDB-68/removal-refused-while-unregistered",
+    "AUDB-68/recovery-refused-while-unregistered",
+];
+
+/// 未登録を要る 2 件だけが、始めの確かめの理由で落ちる。
+fn expect_only_unregistered_refused(report: &Report) {
+    let failures: Vec<_> = report
+        .tables()
+        .iter()
+        .flat_map(|(_, run)| run.outcomes())
+        .filter_map(|o| o.failure().map(|why| (o.id(), why)))
+        .collect();
+    let why = "precondition: the store already has a ledger id";
+    assert_eq!(failures, UNREGISTERED_BACKED.map(|id| (id, why)));
+}
+
 /// 偽の実装の注入は位置で結果を変えないので、表が全ての位置を呼ぶことをここで見る。
 #[test]
 fn effect_cases_call_every_injection_point() {
     let shared = Arc::new(Mutex::new(State::default()));
-    block_on(suite::ledger_backed("fake", || {
+    let report = block_on(suite::ledger_backed_report("fake", || {
         Fake(Mode::Correct, Arc::clone(&shared))
     }));
+    expect_only_unregistered_refused(&report);
     let state = shared.lock().expect("lock");
     let removal = [
         "AfterCredentialMark",
@@ -197,11 +222,12 @@ fn audb70_mark_is_stored_and_read_back() {
         LedgerWriterId::new([1; 16]),
     )
     .expect("entry");
-    let seq = block_on(fake.append_ledger_entry(&entry)).expect("append");
+    let receipt = block_on(fake.append_ledger_entry(&entry)).expect("append");
     let limit = NonZeroU32::new(2).expect("limit");
     let read = block_on(fake.read_ledger_records_after(None, limit)).expect("read");
     let want = LedgerRecord::new(
-        seq,
+        receipt.ledger(),
+        receipt.seq(),
         LedgerChange::automatic_mark(),
         Some(LedgerActor::AutomaticMark),
         1,
@@ -214,7 +240,16 @@ fn audb70_mark_is_stored_and_read_back() {
 #[test]
 fn audb70_pair_passes_the_mark_to_the_application_store() {
     let pair = LedgerPair::new(Fake::new(Mode::Correct), Fake::new(Mode::Correct));
+    // 印の適用と番号の比較の前に、台帳の ID を登録する（組が適用側へ渡すことも見る）。
+    let id = block_on(pair.ledger_head()).expect("head").ledger();
+    assert_eq!(block_on(pair.registered_ledger_id()), Ok(None));
+    assert_eq!(
+        block_on(pair.register_ledger_id(id)),
+        Ok(LedgerIdRegistration::Registered)
+    );
+    assert_eq!(block_on(pair.registered_ledger_id()), Ok(Some(id)));
     let mark = LedgerRecord::new(
+        id,
         LedgerSeq::new(1).expect("seq"),
         LedgerChange::automatic_mark(),
         Some(LedgerActor::AutomaticMark),
@@ -225,14 +260,6 @@ fn audb70_pair_passes_the_mark_to_the_application_store() {
     assert_eq!(block_on(pair.applied_ledger_seq()), Ok(LedgerSeq::new(1)));
     assert_eq!(block_on(pair.confirmed_ledger_seq()), Ok(None));
     let one = LedgerSeq::new(1);
-    // 番号の比較の前に、台帳の ID を登録する（組が適用側へ渡すことも見る）。
-    let id = block_on(pair.ledger_head()).expect("head").ledger();
-    assert_eq!(block_on(pair.registered_ledger_id()), Ok(None));
-    assert_eq!(
-        block_on(pair.register_ledger_id(id)),
-        Ok(LedgerIdRegistration::Registered)
-    );
-    assert_eq!(block_on(pair.registered_ledger_id()), Ok(Some(id)));
     let tip = LedgerHead::new(id, one).tip().expect("tip");
     let confirmed = block_on(pair.advance_confirmed_ledger_seq(tip));
     assert_eq!(confirmed, Ok(LedgerSeqMatch::Matched));
@@ -486,7 +513,10 @@ fn audb68_read_then_write_races_fail_only_the_concurrent_case() {
 struct KeyedLedger(Mutex<BTreeMap<i64, LedgerRecord>>, Identity);
 
 impl TombstoneLedger for KeyedLedger {
-    async fn append_ledger_entry(&self, entry: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+    async fn append_ledger_entry(
+        &self,
+        entry: &NewLedgerEntry,
+    ) -> Result<LedgerReceipt, StoreError> {
         YieldOnce(false).await;
         let change = change_of(entry)?;
         // 採番と追記は 1 回のロックで行う。
@@ -494,9 +524,16 @@ impl TombstoneLedger for KeyedLedger {
         let seq = records.keys().next_back().map_or(101, |last| last + 2);
         let number = LedgerSeq::new(seq).ok_or(StoreError::Unknown)?;
         let actor = Some(entry.actor().clone());
-        let record = LedgerRecord::new(number, change, actor, entry.at_ms(), Some(entry.writer()));
+        let record = LedgerRecord::new(
+            self.1.0,
+            number,
+            change,
+            actor,
+            entry.at_ms(),
+            Some(entry.writer()),
+        );
         records.insert(seq, record);
-        Ok(number)
+        Ok(LedgerReceipt::new(self.1.0, number))
     }
 
     async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
@@ -536,7 +573,14 @@ impl LedgerRawAppend for KeyedLedger {
         let mut records = self.0.lock().expect("lock");
         let seq = records.keys().next_back().map_or(101, |last| last + 2);
         let number = LedgerSeq::new(seq).ok_or(StoreError::Unknown)?;
-        let record = LedgerRecord::new(number, change.clone(), actor.cloned(), at_ms, writer);
+        let record = LedgerRecord::new(
+            self.1.0,
+            number,
+            change.clone(),
+            actor.cloned(),
+            at_ms,
+            writer,
+        );
         records.insert(seq, record);
         Ok(number)
     }
@@ -731,13 +775,16 @@ fn backed_operations_pass_correct_forms() {
     ] {
         let report = backed_report(mode);
         report.assert_clean();
-        assert_eq!(report.executed(), 29);
+        assert_eq!(report.executed(), 33);
     }
     let shared = Arc::new(Mutex::new(State::default()));
+    // 使い回した保存先では、未登録を要る 2 件だけが始めの確かめで落ちる（空振りで合格しない）。
     for _ in 0..2 {
-        block_on(suite::ledger_backed("fake", || {
+        let report = block_on(suite::ledger_backed_report("fake", || {
             Fake(Mode::Correct, Arc::clone(&shared))
         }));
+        expect_only_unregistered_refused(&report);
+        assert_eq!(report.executed(), 33);
     }
 }
 
@@ -856,6 +903,8 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_KEPT,
                 L_AGAIN,
                 L_REVOKED_KEEP,
+                "AUDB-68/removal-refused-for-other-ledger",
+                "AUDB-68/removal-refused-while-unregistered",
             ],
         ),
         (
@@ -867,6 +916,8 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 RECOVERY_INTERRUPTED,
                 L_RECOVERY,
                 L_REVOKED_SESSION,
+                "AUDB-68/recovery-refused-for-other-ledger",
+                "AUDB-68/recovery-refused-while-unregistered",
                 L_REVOKED_AGENT,
             ],
         ),
@@ -1764,6 +1815,24 @@ fn broken_ledger_identity_forms_fail_only_the_aimed_cases() {
             Mode::ReapplyWritesThenRefusesId,
             vec![ID_UNREGISTERED, ID_OTHER],
         ),
+        (Mode::MarkIgnoresLedgerId, vec![ID_UNREGISTERED, ID_OTHER]),
+        (
+            Mode::RecordedRefusalLeavesRow,
+            vec![ID_UNREGISTERED, ID_OTHER],
+        ),
+        (
+            Mode::RecordedRefusalMovesApplied,
+            vec![ID_UNREGISTERED, ID_OTHER],
+        ),
+        (
+            Mode::RecordedRefusalConfirms,
+            vec![ID_UNREGISTERED, ID_OTHER],
+        ),
+        (Mode::RecordedSwapsRefusals, vec![ID_UNREGISTERED, ID_OTHER]),
+        (Mode::RecordedUnregisteredPasses, vec![ID_UNREGISTERED]),
+        (Mode::RecordedSkipsDoneNumber, vec![ID_OTHER]),
+        (Mode::RecordedRefusesAsConsumed, vec![ID_OTHER]),
+        (Mode::RecordedRefusesAsUnknown, vec![ID_OTHER]),
         (Mode::OtherLedgerIsUnmatched, vec![ID_OTHER]),
         (Mode::OtherLedgerConfirms, vec![ID_OTHER]),
         (Mode::ConfirmAtOrBelowApplied, vec![ID_BEHIND]),
@@ -1799,7 +1868,37 @@ fn broken_ledger_identity_forms_pass_the_application_table() {
         Mode::ReapplyWritesThenRefusesId,
         Mode::OtherLedgerIsUnmatched,
         Mode::OtherLedgerConfirms,
+        Mode::MarkIgnoresLedgerId,
+        Mode::RecordedRefusalLeavesRow,
+        Mode::RecordedRefusalMovesApplied,
+        Mode::RecordedRefusalConfirms,
+        Mode::RecordedSwapsRefusals,
+        Mode::RecordedUnregisteredPasses,
+        Mode::RecordedSkipsDoneNumber,
+        Mode::RecordedRefusesAsConsumed,
+        Mode::RecordedRefusesAsUnknown,
     ] {
         assert!(failed_ids(&application_report(mode)).is_empty(), "{mode:?}");
     }
+}
+
+// 追記の戻りの台帳の ID の壊れ方と、拒否の前に失効させる形は、狙いのケースで落ちる（AUDB-68）。
+#[test]
+fn broken_ledger_id_forms_fail_the_append_and_recorded_cases() {
+    for mode in [Mode::AppendReturnsFixedId, Mode::AppendReturnsIdPerCall] {
+        assert_eq!(
+            failed_ids(&ledger_report(mode)),
+            ["AUDB-68/append-read-back"],
+            "{mode:?}"
+        );
+    }
+    assert_eq!(
+        failed_ids(&backed_report(Mode::RecordedRefusalRevokes)),
+        [
+            "AUDB-68/removal-refused-for-other-ledger",
+            "AUDB-68/removal-refused-while-unregistered",
+            "AUDB-68/recovery-refused-for-other-ledger",
+            "AUDB-68/recovery-refused-while-unregistered",
+        ]
+    );
 }

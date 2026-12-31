@@ -4,6 +4,7 @@
 //! - 印の操作は欠番を越えないので、印の番号が直後の番号でなければ番号は変わらないことを期待する。
 //! - 番号と接続の一覧だけで確かめる（本人・資格情報の状態は [`crate::contract::ledger_effects`] が見る）。
 
+use super::settle::as_store;
 use super::{
     RETRIES, applied, connection, expect_applied, expect_lists, reapply, reapply_batch, rest_batch,
 };
@@ -49,16 +50,23 @@ pub(super) fn altered(
     actor: Option<LedgerActor>,
     writer: Option<LedgerWriterId>,
 ) -> LedgerRecord {
-    LedgerRecord::new(record.seq(), change, actor, record.at_ms(), writer)
+    LedgerRecord::new(
+        record.ledger(),
+        record.seq(),
+        change,
+        actor,
+        record.at_ms(),
+        writer,
+    )
 }
 
-pub(super) async fn try_mark<S: LedgerApplicationStore>(
+pub(in crate::contract) async fn try_mark<S: LedgerApplicationStore>(
     store: &S,
     record: &LedgerRecord,
 ) -> Result<(), StoreError> {
     let mut result = Err(StoreError::Retryable);
     for _ in 0..RETRIES {
-        result = store.apply_ledger_mark(record).await;
+        result = as_store(store.apply_ledger_mark(record).await);
         if result != Err(StoreError::Retryable) {
             break;
         }

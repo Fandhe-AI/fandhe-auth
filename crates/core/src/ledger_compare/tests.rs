@@ -10,7 +10,8 @@ use super::LedgerStopReason::{
 use super::*;
 use crate::db_contract::{
     LedgerApplyError, LedgerGaps, LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage,
-    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerTip, NewLedgerEntry, StoreError,
+    LedgerReapplyBatch, LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerTip,
+    NewLedgerEntry, StoreError,
 };
 use std::future::{Future, ready};
 use std::num::NonZeroU32;
@@ -180,7 +181,7 @@ impl TombstoneLedger for World {
     fn append_ledger_entry(
         &self,
         _: &NewLedgerEntry,
-    ) -> impl Future<Output = Result<LedgerSeq, StoreError>> + Send {
+    ) -> impl Future<Output = Result<LedgerReceipt, StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }
 
@@ -236,8 +237,8 @@ impl LedgerApplicationStore for World {
     fn apply_ledger_mark(
         &self,
         _: &LedgerRecord,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+    ) -> impl Future<Output = Result<(), LedgerApplyError>> + Send {
+        ready(Err(LedgerApplyError::Store(StoreError::Unknown)))
     }
 
     fn settle_ledger_gaps(

@@ -14,7 +14,8 @@ use crate::contract::{join_all, yield_once};
 use crate::runner::CaseFuture;
 use fandhe_auth_core::db_contract::{
     LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGaps, LedgerHead, LedgerPage,
-    LedgerReapplyReport, LedgerRecord, LedgerSeq, NewLedgerEntry, StoreError, TombstoneLedger,
+    LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq, NewLedgerEntry, StoreError,
+    TombstoneLedger,
 };
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -32,7 +33,10 @@ pub(crate) struct Hidden<'a, S> {
 }
 
 impl<S: TombstoneLedger> TombstoneLedger for Hidden<'_, S> {
-    async fn append_ledger_entry(&self, entry: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+    async fn append_ledger_entry(
+        &self,
+        entry: &NewLedgerEntry,
+    ) -> Result<LedgerReceipt, StoreError> {
         self.inner.append_ledger_entry(entry).await
     }
 
@@ -501,7 +505,7 @@ pub(super) fn races_mark<S: TombstoneLedger + LedgerApplicationStore>(store: &S)
                 if settling {
                     Box::pin(async move { as_store(store.settle_ledger_gaps(gaps).await) })
                 } else {
-                    Box::pin(store.apply_ledger_mark(target))
+                    Box::pin(async move { as_store(store.apply_ledger_mark(target).await) })
                 }
             };
             let (settled, marked) = race(attempt, settle_first).await?;

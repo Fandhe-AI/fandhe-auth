@@ -2,8 +2,8 @@
 //! 偽の台帳はメモリ実装（TASK-716）でも DB の実装でもなく、`tests/` の中だけに置く。
 
 use fandhe_auth_core::db_contract::{
-    LedgerChange, LedgerEntryKind, LedgerHead, LedgerId, LedgerPage, LedgerRecord, LedgerSeq,
-    LedgerTarget, LedgerWriterId, NewLedgerEntry, StoreError, TombstoneLedger,
+    LedgerChange, LedgerEntryKind, LedgerHead, LedgerId, LedgerPage, LedgerReceipt, LedgerRecord,
+    LedgerSeq, LedgerTarget, LedgerWriterId, NewLedgerEntry, StoreError, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::tombstone_ledger::race::{
     AppendEvent, LedgerRaceTally, ProcessAppends, judge_ledger_race, planned_entry, run_appenders,
@@ -129,6 +129,7 @@ fn change_of(entry: &NewLedgerEntry) -> Result<LedgerChange, StoreError> {
 
 fn record_of(seq: LedgerSeq, entry: &NewLedgerEntry) -> Result<LedgerRecord, StoreError> {
     Ok(LedgerRecord::new(
+        LEDGER_ID,
         seq,
         change_of(entry)?,
         Some(entry.actor().clone()),
@@ -138,7 +139,10 @@ fn record_of(seq: LedgerSeq, entry: &NewLedgerEntry) -> Result<LedgerRecord, Sto
 }
 
 impl TombstoneLedger for Fake {
-    async fn append_ledger_entry(&self, entry: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+    async fn append_ledger_entry(
+        &self,
+        entry: &NewLedgerEntry,
+    ) -> Result<LedgerReceipt, StoreError> {
         YieldOnce(false).await;
         let seq = if self.0 == Mode::SplitSeq {
             let next = self.state().counter + 1;
@@ -163,6 +167,7 @@ impl TombstoneLedger for Fake {
             && let Some(previous) = state.records.last_mut()
         {
             *previous = LedgerRecord::new(
+                previous.ledger(),
                 previous.seq(),
                 change_of(entry)?,
                 previous.actor().cloned(),
@@ -171,7 +176,7 @@ impl TombstoneLedger for Fake {
             );
         }
         state.records.push(record);
-        Ok(number)
+        Ok(LedgerReceipt::new(LEDGER_ID, number))
     }
 
     async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
