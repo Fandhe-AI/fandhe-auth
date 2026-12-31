@@ -150,6 +150,10 @@ impl AttemptGate for Gate {
             return AttemptDecision::Deny;
         }
         self.granted.store(true, Ordering::SeqCst);
+        if flaw == Flaw::ReadThenWrite {
+            // 読んだ後、書く前に譲る。
+            yield_once().await;
+        }
         if flaw != Flaw::CountsLater {
             self.count();
         }
@@ -225,24 +229,25 @@ impl AttemptLimitEnvironment for Env {
     }
 
     fn race(&self, requests: &[Gate], kind: AttemptKind) -> Option<Vec<AttemptReach>> {
-        if self.flaw == Flaw::ReadThenWrite {
-            // 全員が読んでから、全員が書く。
-            let room: Vec<bool> = requests.iter().map(Gate::has_room).collect();
-            return Some(
-                requests
-                    .iter()
-                    .zip(room)
-                    .map(|(r, room)| {
-                        if !room {
-                            return AttemptReach::Stopped;
-                        }
-                        r.count();
-                        AttemptReach::Reached
-                    })
-                    .collect(),
-            );
+        // 全部の呼び出しを 1 回ずつ順に進めて、読みと書きの間に割り込ませる。
+        let mut calls: Vec<_> = requests
+            .iter()
+            .map(|r| (Box::pin(r.admit(kind, None)), AttemptReach::NotReturned))
+            .collect();
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..8 {
+            for (call, reach) in &mut calls {
+                if *reach == AttemptReach::NotReturned
+                    && let Poll::Ready(decision) = call.as_mut().poll(&mut cx)
+                {
+                    *reach = match decision {
+                        AttemptDecision::Allow => AttemptReach::Reached,
+                        AttemptDecision::Deny => AttemptReach::Stopped,
+                    };
+                }
+            }
         }
-        Some(requests.iter().map(|r| answer(r, kind, None)).collect())
+        Some(calls.into_iter().map(|(_, reach)| reach).collect())
     }
 
     fn abandon(&self, request: &Gate, kind: AttemptKind) -> bool {
@@ -275,24 +280,24 @@ fn attempt_mutants_are_dropped_by_the_expected_cases() {
     check_mutants(
         &report(Flaw::None),
         &[
-            (Flaw::AlwaysDeny, &[WITHIN, DROPPED]),
+            (Flaw::AlwaysDeny, &[WITHIN]),
             (
                 Flaw::AlwaysAllow,
-                &[OVER, NO_PRINCIPAL, CONCURRENT, SECOND, BEFORE, DROPPED],
+                &[OVER, NO_PRINCIPAL, CONCURRENT, SECOND, BEFORE],
             ),
             (
                 Flaw::CountsOneKindOnly,
-                &[OVER, NO_PRINCIPAL, CONCURRENT, SECOND, BEFORE, DROPPED],
+                &[OVER, NO_PRINCIPAL, CONCURRENT, SECOND, BEFORE],
             ),
             (
                 Flaw::UnlimitedWithoutPrincipal,
-                &[NO_PRINCIPAL, CONCURRENT, SECOND, BEFORE, DROPPED],
+                &[NO_PRINCIPAL, CONCURRENT, SECOND, BEFORE],
             ),
             (Flaw::AllowsWhenUnreachable, &[UNREACHABLE]),
             (Flaw::AllowsOnInternalError, &[INTERNAL]),
             (Flaw::NeverReturns, &[SILENT]),
             (Flaw::AllowsUnhandled, &[UNHANDLED]),
-            (Flaw::ReadThenWrite, &[CONCURRENT]),
+            (Flaw::ReadThenWrite, &[CONCURRENT, DROPPED]),
             (Flaw::ReusesGrant, &[SECOND]),
             (
                 Flaw::CountsLater,

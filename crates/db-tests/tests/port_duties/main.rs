@@ -25,12 +25,12 @@ pub fn advance(mut task: Task<'_>, limit: Duration) {
     }
 }
 
-/// 合格でないケースの名前。
-pub fn not_passed(report: &PortDutyReport) -> Vec<&'static str> {
+/// 不合格のケースの名前（確かめられない件は検出に数えない）。
+pub fn failed(report: &PortDutyReport) -> Vec<&'static str> {
     report
         .outcomes()
         .iter()
-        .filter(|(_, v)| *v != DutyVerdict::Passed)
+        .filter(|(_, v)| matches!(v, DutyVerdict::Failed(_)))
         .map(|&(name, _)| name)
         .collect()
 }
@@ -44,7 +44,7 @@ pub fn check_mutants<M: Copy + std::fmt::Debug>(
     correct.assert_clean();
     let mut caught = std::collections::BTreeSet::new();
     for &(mutant, expected) in mutants {
-        let mut failed = not_passed(&report(mutant));
+        let mut failed = failed(&report(mutant));
         eprintln!("MUTANT {mutant:?} -> {failed:?}");
         failed.sort_unstable();
         let mut expected = expected.to_vec();
