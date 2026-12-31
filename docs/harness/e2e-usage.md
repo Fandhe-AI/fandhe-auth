@@ -176,3 +176,12 @@ chromedriver が無ければ失敗する。Chrome の起動 flag は `--headless
 1 target で 20 回）。記録は標準出力の `format: fandhe-auth-e2e-state-cookie-two-tabs-record/1`。`driven` は操作を最後まで
 流せた回、`both_complete` は 2 件とも成立して互いの Cookie を壊さなかった回。`failed_runs` が 0 でなければ失敗にする。
 形と限界は `docs/records/t538-two-tabs.md` を見る。
+
+## loopback の http の `__Host-` の Cookie（TASK-538）
+
+`make e2e-chrome`・`make e2e-firefox` が `*_state_cookie_loopback` を流す（host の形 4 つを 10 回ずつ。ブラウザの起動は
+1 target で 40 回）。形は `localhost`・`rp.localhost`・`127.0.0.1`・`[::1]` で、1 つだけ流すときは試験名で絞る。
+記録は標準出力の `format: fandhe-auth-e2e-state-cookie-loopback-record/1`（形の名前は `host_kind`）。
+`stored_and_sent`・`not_sent`・`cleared`・`remaining_after_clear` は観測の件数で、合否ではない。`control_sent` は
+`Path` だけを変えた `__Host-` の対照が付いた回。`invalid_runs` が 0 でない記録は結果に使わない。
+結果と限界は `docs/records/t538-loopback-host-prefix.md` を見る。
