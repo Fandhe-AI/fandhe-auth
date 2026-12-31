@@ -16,7 +16,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help scan-report jwt-accept doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps core-deps secret-deps core-calls db-deps sign-deps plugin-sdk db-writes storage-api sql-embed secret-expose set-cookie console-iso ops-impl no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions deny-expiry deny-settings crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids pid-exits audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing spec-count spec-check
+.PHONY: help scan-report jwt-accept doctor setup check test-hooks secret-scan scan-canary build test test-ci-1 test-ci-2 fmt lint crate-deps lib-deps core-deps secret-deps core-calls db-deps sign-deps plugin-sdk db-writes storage-api sql-embed secret-expose set-cookie console-iso ops-impl no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions deny-expiry deny-settings crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids pid-exits audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing spec-count spec-check
 
 help: ## このヘルプを表示する（Make 非依存の一覧: scripts/help.sh）
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36mmake %-11s\033[0m %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -41,12 +41,18 @@ secret-scan: ## 追跡ファイル全体の秘密情報の混入検査（検査�
 scan-canary: ## secret-scan の陰性対照（ダミーで検出器が 1 を返し、集計行が期待と完全に一致し、ダミー値が出ないことを確かめる。何も変更しない）。直接: scripts/secret-scan-canary.sh
 	@scripts/secret-scan-canary.sh
 
-# build・test は暫定の名前（人が確定する）。CI の build-test ジョブがこの 2 つを呼ぶ（TASK-6）。--all-features は付けない（DPOL-31）。
+# build・test は暫定の名前（人が確定する）。CI は build-test が build と test-ci-1、build-test-2 が test-ci-2 を呼ぶ（TASK-6・#8313）。--all-features は付けない（DPOL-31）。
 build: ## workspace 全体をビルドする（Cargo.lock の外を解決しない）。直接: cargo build --workspace --locked
 	@cargo build --workspace --locked
 
-test: ## workspace 全体の試験を流す（CI の build-test ジョブと同じ契約）。直接: cargo test --workspace --locked
+test: ## workspace 全体の試験を流す（CI は同じ試験を test-ci-1・test-ci-2 に分けて流す）。直接: cargo test --workspace --locked
 	@cargo test --workspace --locked
+
+test-ci-1: ## CI の試験の組 1（下の組 2 以外の全部と doctest）を流し、ちょうど 1 回ずつ流れたことを確かめる。直接: scripts/ci-test-group.sh 1
+	@scripts/ci-test-group.sh 1
+
+test-ci-2: ## CI の試験の組 2（名指しの重い統合試験）を流し、ちょうど 1 回ずつ流れたことを確かめる。直接: scripts/ci-test-group.sh 2
+	@scripts/ci-test-group.sh 2
 
 fmt: ## rustfmt で整形を適用する（ソースを書き換える）。直接: cargo fmt --all
 	@cargo fmt --all

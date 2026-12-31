@@ -24,6 +24,8 @@ cat <<'EOF'
   scan-canary scripts/secret-scan-canary.sh   secret-scan の陰性対照（ダミーで検出器が 1 を返し、集計行が期待と完全に一致し、ダミー値が出ないことを確かめる。何も変更しない）
   build       cargo build --workspace --locked   workspace 全体をビルドする（--locked。--all-features は使わない）
   test        cargo test --workspace --locked    workspace 全体の試験を流す
+  test-ci-1   scripts/ci-test-group.sh 1     CI の試験の組 1（組 2 以外の全部と doctest）を流し、ちょうど 1 回ずつ流れたことを照合する（名前は暫定）
+  test-ci-2   scripts/ci-test-group.sh 2     CI の試験の組 2（名指しの重い統合試験）を流し、同じく照合する（名前は暫定）
   fmt         cargo fmt --all                rustfmt で整形を適用する（ソースを書き換える）
   lint        scripts/lint.sh                rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend・JWT の feature の検査（ssl-roots・ssl-direct・jwt-backend・jwt-features。rsa-absent は cargo-deny が要るため CI の別 step）+ ライセンスの例外 2 件（r-efi・libfuzzer-sys）の前提の検査（license-exceptions）+ deny.toml の設定の値の検査（deny-settings）+ 認証コアの禁止の依存の検査（core-deps）+ 秘密値の型の crate の依存と参照の検査（secret-deps）+ 署名鍵の部品の HTTP の枠組みへの依存の検査（sign-deps）+ 本体と共通部品の接続先ごとの SDK への依存の検査（plugin-sdk）（ソースは変更しない）
   crate-deps  scripts/check-crate-deps.sh    crate 間の依存の向きの検査（許可表との照合）

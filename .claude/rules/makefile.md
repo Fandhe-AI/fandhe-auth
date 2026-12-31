@@ -60,7 +60,8 @@ description: >
 | `secret-scan` | `scripts/hooks/secret-scan.sh --tracked` | 検査のみ。追跡ファイル全体の秘密情報の混入を規則表で検査し、規則 ID ごとの件数・合計・ファイル名だけを出す（値は出さない）。0 件で 0・検出で 1・検査不能で 2。CI の `secret scan (tracked files)` ジョブは `scripts/secret-scan-ci.sh` 経由で本検出器を呼ぶ（#51。TASK-6）。名前は暫定 |
 | `scan-canary` | `scripts/secret-scan-canary.sh` | 契約の本文は `docs/rules/makefile/scan-canary-contract.md` に原文のまま移した（context 予算）。このターゲット・スクリプトを変える前に読む |
 | `build` | `cargo build --workspace --locked`（直書き） | ソースを変更しない。`--locked` で `Cargo.lock` の外を解決しない。`--all-features` は付けない（DPOL-31）。CI の `build-test` ジョブと同一（TASK-6）。名前は暫定 |
-| `test` | `cargo test --workspace --locked`（直書き） | ソースを変更しない。`--locked`・`--all-features` なし。CI の `build-test` ジョブと同一（TASK-6）。名前は暫定 |
+| `test` | `cargo test --workspace --locked`（直書き） | ソースを変更しない。`--locked`・`--all-features` なし。CI は同じ試験を `test-ci-1`・`test-ci-2` に分けて流す（TASK-6・#8313）。名前は暫定 |
+| `test-ci-1`・`test-ci-2` | `scripts/ci-test-group.sh 1`・`2` | CI の試験の 2 分割（#8313）。組 2 は `GROUP2_TESTS` に名指しした統合試験、組 1 は残りの全部と doctest。流した対象が一覧と 1 対 1 であることを確かめる（0 合格・1 不一致・2 検査不能）。`jq` が要る。詳細は `docs/records/ci-test-time.md`。名前は暫定 |
 | `fmt` | `cargo fmt --all`（直書き） | rustfmt を適用する（ソースを書き換える唯一の make ターゲット） |
 | `lint` | `scripts/lint.sh` | 検査のみ。`cargo fmt --check`・clippy `-D warnings`・`crate-deps`・`no-vendored`・`lib-deps`・`db-deps`（末尾。TASK-663 4/4）・`ssl-roots`・`ssl-direct`・`jwt-backend`（末尾。TASK-665 5/6）・`jwt-features`（末尾。669 4/4）・`core-deps`（末尾。TASK-659 5/8）・`secret-deps`・`sign-deps`・`plugin-sdk`（末尾）。CI の `lint` ジョブと同一（TASK-6） |
 | `crate-deps` | `scripts/check-crate-deps.sh` | 検査のみ。crate 間の依存の向きを許可表と照合する。表に無い member・辺は失敗（fail-closed） |

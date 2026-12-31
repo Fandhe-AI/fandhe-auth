@@ -147,7 +147,7 @@ crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` に
 - `--all-features` でビルド・試験をしません（`DPOL-31`）
 - crate を足すときは次の 3 つを同じ変更で行い、いずれも利用者の確認を経ます。`Cargo.toml` の members、
   `scripts/check-crate-deps.sh` の許可表、`LIB-15` の基準の記録。許可表に無い member があると検査は失敗します（fail-closed）
-- `make build`・`make test` は CI の `build-test` ジョブで流します。`make lint` は CI の `lint` ジョブで流します（TASK-6）
+- CI では、`make build` と試験の組 1（`make test-ci-1`）を `build-test` ジョブで、組 2（`make test-ci-2`）を `build-test-2` ジョブで流します（`make test` と同じ試験を 2 つに分けた形。名前は暫定）。`make lint` は CI の `lint` ジョブで流します（TASK-6）
 - ターゲット名 `build`・`test` は暫定で、人が確定します
 
 確認した結果は `docs/records/task-3-build-check.md` に残しています（判定は人が記録します）。
@@ -198,6 +198,7 @@ crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` に
 | `make load-trial` | `scripts/load-trial.sh` | 計測・負荷のハーネスの小さな試し実行 `trial_run`（Docker 不要・stub が相手・負荷の記録の本文を標準出力に出す・0 件は失敗。結果は〔仮想〕。CI では流さない〔同じ試験は `make test` に入っている〕。名前は暫定。手順は `docs/harness/load.md`） |
 | `make scan-report` | `scripts/scan-report.sh` | 試験の後処理の走査（検出力の対照つき。TASK-500 5/6）の結果の要約だけを出す。固定の語彙と件数だけで、要約が揃わなければ失敗。CI の `build-test` でも流す。走査は発見的で、`AAUD-30`・`AAUD-31` の確定ではない。名前は暫定 |
 | `make jwt-accept` | `scripts/jwt-accept.sh` | 下流を接続する前の受け入れ試験（client の偽の口〔モック〕と core の発行経路）を流し、件数だけを出す。0 件一致は失敗。CI では専用の step を持たず、同じ試験が `make test` で流れる。`SIGN-48`・`SIGN-51` の確定ではない。名前は暫定 |
+| `make test-ci-1`・`make test-ci-2` | `scripts/ci-test-group.sh 1`・`2` | CI の試験を 2 組に分けて流す。組 2 は名指しの重い統合試験、組 1 は残りの全部と doctest。流した対象がその組の一覧と 1 対 1 でなければ失敗。`jq` が要る。ローカルでは `make test` が全部を流す。名前は暫定 |
 | `make ci-timing` | `scripts/ci-timing.sh report` | CI のジョブごとの実行時間の記録を取る（GitHub の REST の GET だけ。gh の認証・jq・ネットワークが要る。CI 外。形式と読み方は `docs/records/task-6-ci-timing.md`。名前は暫定） |
 | `make spec-count` | `scripts/spec-status-count.sh` | spec の 04-behavior の振る舞いの行を数え、README のステータスサマリーの表と突き合わせる（一致は材料で判定ではない。読むだけ。spec 未取得なら 2。make check・CI には入れない）（`TASK-74` 4/6・`ACPT-7`。spec の取得が要る。CI 外。名前は暫定） |
 | `make spec-check` | `scripts/spec-status-check.sh` | spec の 04-behavior の確定の根拠・仮想の合格・確定の記録を数える全行の検査（該当ありは 1・検査不能は 2。読むだけ。変更の検査は直接 `scripts/spec-status-check.sh --base <base> <head>`。結果は材料で判定ではない。CI 外）（`TASK-74` 5/6・`ACPT-7`。spec の取得が要る。名前は暫定） |
