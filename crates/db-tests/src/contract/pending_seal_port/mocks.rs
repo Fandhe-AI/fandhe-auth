@@ -1,6 +1,6 @@
 //! 暗号の口の正しい模擬と、欠陥ごとに不合格の件が決まることの確かめ。模擬の合格は確定の根拠にしない（ACPT-7）。
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use fandhe_auth_client::pending_port::{
@@ -10,7 +10,7 @@ use fandhe_auth_secret::SecretString;
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 
-use super::harness::{base64, shows, synthetic, visible_forms};
+use super::harness::{base64, changed_forms, shows, synthetic, visible_forms};
 use super::{EnvironmentFailed, PendingSealEnvironment, seal_cases};
 use crate::contract::session_token_store::Verdict;
 use crate::suite::pending_seal_report;
@@ -23,6 +23,10 @@ enum SealFlaw {
     TruncatesLong,
     /// 末尾の半端な文字を捨てて復号する。
     IgnoresAppended,
+    /// 長さの欄が示す分だけ読み、後ろを読まない。
+    IgnoresTrailingBytes,
+    /// 1 回失敗した後は全部を断る。関連データは先頭 64 バイトしか認証しない。
+    StopsAfterFailure,
     /// 関連データの先頭 64 バイトだけを認証する。
     ContextPrefixOnly,
     KeyIgnored,
@@ -78,6 +82,7 @@ impl SealMock {
             key: LessSafeKey::new(key),
             known: Arc::clone(&self.known),
             counter: AtomicU64::new(0),
+            failed: AtomicBool::new(false),
         })
     }
 }
@@ -99,6 +104,7 @@ struct SealMockPort {
     key: LessSafeKey,
     known: Arc<Mutex<Vec<Vec<u8>>>>,
     counter: AtomicU64,
+    failed: AtomicBool,
 }
 
 impl SealMockPort {
@@ -118,7 +124,9 @@ impl SealMockPort {
     /// 認証する関連データ。
     fn aad(&self, context: &[u8], clear: &[u8]) -> Vec<u8> {
         match self.flaw {
-            SealFlaw::ContextPrefixOnly => context[..context.len().min(64)].to_vec(),
+            SealFlaw::ContextPrefixOnly | SealFlaw::StopsAfterFailure => {
+                context[..context.len().min(64)].to_vec()
+            }
             SealFlaw::KnownContext => Vec::new(),
             _ => [context, clear].concat(),
         }
@@ -162,13 +170,35 @@ impl PendingSealPort for SealMockPort {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(context.to_vec());
-        let clear = u32::try_from(plain.len()).map_err(|_| PendingSealFailed)?;
+        let counted = if self.flaw == SealFlaw::IgnoresTrailingBytes {
+            hidden.len()
+        } else {
+            plain.len()
+        };
+        let clear = u32::try_from(counted).map_err(|_| PendingSealFailed)?;
         let bytes = [&nonce[..], &clear.to_be_bytes(), &plain, &hidden].concat();
         let text: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         Ok(SealedPending::new(SecretString::new(text)))
     }
 
     fn open(
+        &self,
+        context: &PendingContext,
+        sealed: &SealedPending,
+    ) -> Result<SecretString, PendingSealFailed> {
+        if self.flaw == SealFlaw::StopsAfterFailure && self.failed.load(Ordering::Relaxed) {
+            return Err(PendingSealFailed);
+        }
+        let opened = self.open_value(context, sealed);
+        if opened.is_err() {
+            self.failed.store(true, Ordering::Relaxed);
+        }
+        opened
+    }
+}
+
+impl SealMockPort {
+    fn open_value(
         &self,
         context: &PendingContext,
         sealed: &SealedPending,
@@ -192,9 +222,12 @@ impl PendingSealPort for SealMockPort {
         let (nonce, rest) = bytes.split_at_checked(NONCE_LEN).ok_or(PendingSealFailed)?;
         let (clear, rest) = rest.split_at_checked(4).ok_or(PendingSealFailed)?;
         let clear = u32::from_be_bytes(clear.try_into().map_err(|_| PendingSealFailed)?);
-        let (plain, hidden) = rest
-            .split_at_checked(usize::try_from(clear).map_err(|_| PendingSealFailed)?)
-            .ok_or(PendingSealFailed)?;
+        let len = usize::try_from(clear).map_err(|_| PendingSealFailed)?;
+        let (plain, hidden) = if self.flaw == SealFlaw::IgnoresTrailingBytes {
+            (&rest[..0], rest.get(..len).ok_or(PendingSealFailed)?)
+        } else {
+            rest.split_at_checked(len).ok_or(PendingSealFailed)?
+        };
         let mut hidden = hidden.to_vec();
         let opened = self
             .key
@@ -227,6 +260,16 @@ const BROKEN: &[(SealFlaw, &[&str])] = &[
     (SealFlaw::AlwaysFails, &ALL),
     (SealFlaw::TruncatesLong, &["seal round trip"]),
     (SealFlaw::IgnoresAppended, &["sealed change"]),
+    (SealFlaw::IgnoresTrailingBytes, &["sealed change"]),
+    (
+        SealFlaw::StopsAfterFailure,
+        &[
+            "sealed change",
+            "context change",
+            "other key",
+            "mixed pairs",
+        ],
+    ),
     (SealFlaw::ContextPrefixOnly, &["context change"]),
     (SealFlaw::KeyIgnored, &["other key"]),
     (SealFlaw::KeyPerInstance, &["same key other instance"]),
@@ -285,6 +328,17 @@ fn removing_a_case_lets_its_broken_port_pass() {
 #[should_panic(expected = "failed: sealed differs")]
 fn a_failed_report_panics() {
     pending_seal_report("mock", &SealMock::new(SealFlaw::FixedNonce)).assert_clean();
+}
+
+#[test]
+fn a_changed_lowercase_hex_value_stays_lowercase_hex() {
+    let original = "0123456789abcdef";
+    let value = SecretString::new(original.to_owned());
+    for changed in changed_forms(&value) {
+        let text = changed.expose();
+        assert!(text != original);
+        assert!(text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    }
 }
 
 /// 前に何バイトあっても、base64・base64url の平文は「見える」になる。

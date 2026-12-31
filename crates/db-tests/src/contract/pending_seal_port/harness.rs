@@ -23,7 +23,7 @@ pub(super) fn context(text: String) -> PendingContext {
 }
 
 /// `value`（暗号文か、試験が作った合成の関連データ）を書き換えた形の全部。各位置の 1 文字の置き換え・全ての
-/// 長さへの切り詰め（空を含む）・先頭の 1 文字の欠け・末尾と先頭への追加。
+/// 長さへの切り詰め（空を含む）・先頭の 1 文字の欠け・末尾と先頭への `0` の 1〜4 文字の追加。
 /// 読んだ中身はこの関数の外へ出さず、書き換えた形だけを秘密値の型に入れて返す。
 pub(super) fn changed_forms(value: &SecretString) -> impl Iterator<Item = SecretString> + '_ {
     let text = value.expose();
@@ -33,8 +33,9 @@ pub(super) fn changed_forms(value: &SecretString) -> impl Iterator<Item = Secret
             .map(|(i, c)| match (i == at, c) {
                 (false, c) => c,
                 // 16 進（大小の区別なし）でも、base64 の末尾の余りのビットを見ない復号でも、違う値になる文字。
+                // 小文字の 16 進は小文字の 16 進のままにし、数字の位置も認証まで届かせる。
                 (true, 'A'..='Z' | 'a'..='v') => '0',
-                (true, _) => 'A',
+                (true, _) => 'a',
             })
             .collect::<String>()
     });
@@ -42,9 +43,15 @@ pub(super) fn changed_forms(value: &SecretString) -> impl Iterator<Item = Secret
         .char_indices()
         .map(move |(end, _)| text[..end].to_owned());
     let headless = text.chars().skip(1).collect();
+    // 1 文字だけでは、半端な文字を捨てる復号で、後ろを読まない欠陥が隠れる。
+    let added = (1..=4).flat_map(move |n| {
+        let extra = "0".repeat(n);
+        [format!("{text}{extra}"), format!("{extra}{text}")]
+    });
     changed
         .chain(cut)
-        .chain([headless, format!("{text}A"), format!("A{text}")])
+        .chain([headless])
+        .chain(added)
         .map(SecretString::new)
 }
 

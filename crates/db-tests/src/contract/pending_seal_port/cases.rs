@@ -19,6 +19,8 @@ const CONTEXT_LENGTH: usize = 200;
 const PAIRS: usize = 100;
 const ENVIRONMENT: &str = "environment failed";
 const UNCHANGED: &str = "the unchanged value did not open";
+/// 途中から全部を断る口は、書き換えの確かめを素通りする。後で元の値を開き直して見分ける。
+const STOPPED: &str = "the unchanged value did not open after the refused ones";
 
 pub(crate) type PendingSealCase<E> = (&'static str, fn(&E) -> Result<(), &'static str>);
 
@@ -71,6 +73,7 @@ fn sealed_change<E: PendingSealEnvironment>(env: &E) -> Result<(), &'static str>
                 .all(|changed| !opens(&port, &context, &SealedPending::new(changed))),
             "a changed sealed value was opened",
         )?;
+        ensure(opens(&port, &context, &sealed), STOPPED)?;
     }
     Ok(())
 }
@@ -84,7 +87,8 @@ fn context_change<E: PendingSealEnvironment>(env: &E) -> Result<(), &'static str
         changed_forms(own.as_secret())
             .all(|changed| !opens(&port, &PendingContext::from_secret(changed), &sealed)),
         "a value was opened with a changed context",
-    )
+    )?;
+    ensure(opens(&port, &own, &sealed), STOPPED)
 }
 
 fn other_key<E: PendingSealEnvironment>(env: &E) -> Result<(), &'static str> {
@@ -103,6 +107,10 @@ fn other_key<E: PendingSealEnvironment>(env: &E) -> Result<(), &'static str> {
     ensure(
         !opens(&other, &context, &sealed) && !opens(&own, &context, &foreign),
         "a value sealed with another key was opened",
+    )?;
+    ensure(
+        opens(&own, &context, &sealed) && opens(&other, &context, &foreign),
+        STOPPED,
     )
 }
 
@@ -164,5 +172,9 @@ fn mixed_pairs<E: PendingSealEnvironment>(env: &E) -> Result<(), &'static str> {
     ensure(
         !opens(&port, &second, &first_sealed) && !opens(&port, &first, &second_sealed),
         "a value was opened with the context of another value",
+    )?;
+    ensure(
+        opens(&port, &first, &first_sealed) && opens(&port, &second, &second_sealed),
+        STOPPED,
     )
 }

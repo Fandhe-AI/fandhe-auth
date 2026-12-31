@@ -23,7 +23,7 @@
 ### Added
 
 - **破壊的変更**: `fandhe-auth-db-tests` に、`PendingSealPort` の契約ケース 8 件を流す `suite` の入口 `pending_seal_port`・`pending_seal_port_report`、報告 `PendingSealReport`、`contract::pending_seal_port` の環境の trait `PendingSealEnvironment` を足した（`OCL-49`・`LIB-12`・#8097。名前と件数は仮称。`D-2026-12-30-13` の (3)(k)）。往復・暗号文と関連データの書き換え・別の鍵・別のインスタンス・平文が見えないこと・2 回の暗号化の違い・別の組の関連データを見る（`D-2026-12-30-11` の (3)(c)・`D-2026-12-30-3` の (3)(c)）。合格しても分からないことは入口の説明に書く。
-  移行: 既存のコードの変更は要らない。`PendingSealPort` を実装する組込み先は、試験の型に `PendingSealEnvironment`（同じ鍵の別インスタンスと、別の鍵の口を開く）を実装して入口を流す。暗号文の 1 文字の置き換え・切り詰め・追加で `open` が成功する実装、同じ値の暗号化が同じ結果になる実装、暗号文に平文の断片がそのまま・16 進・base64 で現れる実装は不合格になる。
+  移行: 既存のコードの変更は要らない。`PendingSealPort` を実装する組込み先は、試験の型に `PendingSealEnvironment`（同じ鍵の別インスタンスと、別の鍵の口を開く）を実装して入口を流す。暗号文の 1 文字の置き換え・切り詰め・追加で `open` が成功する実装、同じ値の暗号化が同じ結果になる実装、暗号文に平文の断片がそのまま・16 進・base64 で現れる実装、失敗の後に元の値も開けなくなる実装は不合格になる。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract` の `SessionStore` の実装の義務を足した。`record_session_reauthentication`・`renew_session_value`・`assign_session_scope` は無操作の期限（`now_ms < last_active_at + 行の無操作の期限`。ちょうどは期限切れ）が切れた行を `Expired` で拒否して何も変えず、`session_authentication` は `None` を返し、`list_principal_sessions` はその行を出さない。スコープの保存は、切れた行なら保存済みでも `AlreadyRegistered` でなく `Expired` にする。型と署名は変わらない。失効の操作（`rotate_session_with_notice` の旧い行の失効を含む）には条件を足さない（`SESS-19`・`D-2026-12-27-2`・#8096・`LIB-12`）。
   移行: 実装する型は、未失効・絶対期限を見ているのと同じ 1 つの操作の条件に無操作の期限を足す（先に読んでから書かない。期限の和を表せない行は成立させない）。呼び出し側は、拒否されたらログインし直させる。
 - **破壊的変更**: `fandhe-auth-db-tests` の `reauthentication_cases` に 3 件（計 7 件）、`session_renewal_cases` と `session_list_cases` に各 1 件（各 6 件）の無操作の期限のケースを足した。`reauthentication_cases` は型の条件に `SessionValueHashSource` を足した。
