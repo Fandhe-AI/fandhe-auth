@@ -498,6 +498,7 @@ fn attempt(
             };
             match block_on(delete_passkey_with_session(
                 &world.ledger,
+                &crate::ledger_append_tests::REGISTERED,
                 &world.model,
                 world,
                 world,

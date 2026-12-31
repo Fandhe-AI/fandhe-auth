@@ -6,6 +6,8 @@
 //! 台帳の再適用は認証手段の印だけでセッションを失効させないので、解けるまで入口を外へつながない。TODO(#7896)
 //! DB の更新は操作中のセッションの有効性を確かめないので、解けるまで入口を外へつながず、本番の経路へ結線しない。
 //! TODO(#7965)
+//! 台帳の ID が違う・未登録・読めない間は削除を拒むが、ログインと発行はまだ止まらない。止める仕組み（`TASK-549`）が入るまで入口をつながない
+//! （`D-2026-12-31-2` の (3)(b)）。TODO(#1573)
 //! 再認証をしていなくても、ログインの `auth_time` が窓の内なら通る（`SESS-40`・検討中）。
 //! エージェントの登録への影響は `TASK-234` の対象外（`AGCR-41`。追跡は `TASK-437`）。
 //! HTTP は受けず、CSRF の検査も持たない。呼び出し側は `csrf_gate` の `decide` が `Allow` を返した要求だけを通す（`CSRF-1`・`CSRF-2`）。
@@ -15,8 +17,8 @@
 use std::time::Duration;
 
 use crate::db_contract::{
-    CredentialId, CredentialStore, LedgerWriterId, PresentedSession, RevocationStore, SessionStore,
-    StoreError, TombstoneLedger,
+    CredentialId, CredentialStore, LedgerApplicationStore, LedgerWriterId, PresentedSession,
+    RevocationStore, SessionStore, StoreError, TombstoneLedger,
 };
 use crate::ledger_append::{
     EntranceRefusal, LedgerWrite, LedgerWriteError, remove_credential_ledger_first,
@@ -47,7 +49,8 @@ pub(crate) enum PasskeyDeleteError {
     Denied,
     /// 台帳の入口の読み取りの失敗。台帳にも書いていない。
     Read(StoreError),
-    /// 台帳へ追記できなかった。DB は更新していない。
+    /// 台帳の入口が追記の段で止めた。DB は更新していない。追記の戻りの台帳の ID が違ったときや応答を失ったときは、
+    /// 記録が台帳に残りうるので、「書いていない」と扱わない。
     Ledger(StoreError),
     /// 台帳に書けた後の DB の更新の失敗。この時点では削除済みとも未削除とも扱わない。
     ///
@@ -79,8 +82,9 @@ fn failed(error: LedgerWriteError<EntranceRefusal>) -> PasskeyDeleteError {
 ///   だが、決定の向き（拒否する。`D-2026-12-26-1` の (3)(l)）とは違う。解けるまで外へつながず、結線しない。
 ///   TODO(#7965)
 /// - エラー: `Err` は削除済みと扱わない。再試行しない（`AUDB-28`・`AUDB-30`）。
-pub(crate) async fn delete_passkey_with_session<L, S, C, R>(
+pub(crate) async fn delete_passkey_with_session<L, A, S, C, R>(
     ledger: &L,
+    application: &A,
     sessions: &S,
     credentials: &C,
     revocations: &R,
@@ -88,6 +92,7 @@ pub(crate) async fn delete_passkey_with_session<L, S, C, R>(
 ) -> Result<(), PasskeyDeleteError>
 where
     L: TombstoneLedger,
+    A: LedgerApplicationStore,
     S: SessionStore,
     C: CredentialStore,
     R: RevocationStore,
@@ -105,6 +110,7 @@ where
     // TODO(TASK-614): 最後の 1 つの拒否は契約の側で原子的に行う。一覧の件数を読んで判定しない。
     let write = LedgerWrite {
         ledger,
+        application,
         at_ms: now_ms,
         writer,
     };

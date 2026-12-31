@@ -15,8 +15,8 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{
     CredentialId, LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGaps,
     LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTip, LedgerWriterId,
-    NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
+    LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTip,
+    LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::ledger_effects::{
     LedgerEffectReadBack, LedgerEffectSeed, LedgerPrincipalEffects, LedgerPrincipalState,
@@ -37,7 +37,10 @@ struct RawAppendLedger {
 }
 
 impl TombstoneLedger for RawAppendLedger {
-    async fn append_ledger_entry(&self, entry: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+    async fn append_ledger_entry(
+        &self,
+        entry: &NewLedgerEntry,
+    ) -> Result<LedgerReceipt, StoreError> {
         self.inner.append_ledger_entry(entry).await
     }
 
@@ -92,7 +95,7 @@ impl LedgerApplicationStore for EffectsStore {
         self.inner.reapply_ledger_records(batch).await
     }
 
-    async fn apply_ledger_mark(&self, mark: &LedgerRecord) -> Result<(), StoreError> {
+    async fn apply_ledger_mark(&self, mark: &LedgerRecord) -> Result<(), LedgerApplyError> {
         self.inner.apply_ledger_mark(mark).await
     }
 

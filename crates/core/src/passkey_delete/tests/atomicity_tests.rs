@@ -207,6 +207,7 @@ fn the_entry_writes_nothing_to_the_session_store() {
     };
     let got = block_on(delete_passkey_with_session(
         &store.ledger,
+        &crate::ledger_append_tests::REGISTERED,
         &sessions,
         &store,
         &store,

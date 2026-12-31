@@ -13,12 +13,13 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, Contact, ContactRegistration, CredentialId,
     InvitationIssuance, InvitationListLimit, InvitationListPosition, InvitationRedemption,
-    InvitationRevocation, InvitationStore, LedgerHead, LedgerPage, OpenInvitationList,
-    PresentedInvitation, PresentedSession, PrincipalId, PrincipalRole, PrincipalSessionSummary,
-    PrincipalStore, Recorded, RegistrationBinding, Rejection, RoleAssignment,
-    SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
-    SessionRecord, SessionRenewal, SessionRevocation, SessionScopeAssignment, SessionStore,
-    SessionTouchInterval, SessionTouchOutcome, SessionValueHash, StoreError, WebauthnStateId,
+    InvitationRevocation, InvitationStore, LedgerHead, LedgerPage, LedgerReceipt,
+    OpenInvitationList, PresentedInvitation, PresentedSession, PrincipalId, PrincipalRole,
+    PrincipalSessionSummary, PrincipalStore, Recorded, RegistrationBinding, Rejection,
+    RoleAssignment, SessionAuthentication, SessionId, SessionOriginRevocation,
+    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation,
+    SessionScopeAssignment, SessionStore, SessionTouchInterval, SessionTouchOutcome,
+    SessionValueHash, StoreError, WebauthnStateId,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -1705,7 +1706,7 @@ mod ledger_reapply {
         async fn append_ledger_entry(
             &self,
             entry: &NewLedgerEntry,
-        ) -> Result<LedgerSeq, StoreError> {
+        ) -> Result<LedgerReceipt, StoreError> {
             self.ledger.append_ledger_entry(entry).await
         }
 
@@ -1745,7 +1746,7 @@ mod ledger_reapply {
             self.application.reapply_ledger_records(batch).await
         }
 
-        async fn apply_ledger_mark(&self, mark: &LedgerRecord) -> Result<(), StoreError> {
+        async fn apply_ledger_mark(&self, mark: &LedgerRecord) -> Result<(), LedgerApplyError> {
             self.application.apply_ledger_mark(mark).await
         }
 
@@ -1859,6 +1860,7 @@ mod ledger_reapply {
 
     fn record(seq: i64, change: LedgerChange) -> LedgerRecord {
         LedgerRecord::new(
+            crate::ledger_rows::ROWS_LEDGER,
             LedgerSeq::new(seq).expect("seq"),
             change,
             Some(LedgerActor::Principal(issuer())),

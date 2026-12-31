@@ -13,7 +13,9 @@ use fandhe_auth_core::db_contract::{
 use sqlx::PgPool;
 
 use crate::credential;
-use crate::ledger_application::{advance_applied, begin_ledger_backed, mark_applied};
+use crate::ledger_application::{
+    advance_applied, begin_ledger_backed, check_record_ledgers, mark_applied,
+};
 use crate::recovery_code::{
     classify_sqlx, consume_recovery_code_in, finish, install_recovery_code_schema, lock_principal,
     revoke_for_reissue, sha256, store_reissued,
@@ -360,6 +362,7 @@ async fn complete_statements(
     let records = completion.ledger_records();
     if let Some(records) = records {
         begin_ledger_backed(tx).await?;
+        check_record_ledgers(tx, records).await?;
         for record in records {
             mark_applied(tx, record).await?;
         }

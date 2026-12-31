@@ -6,7 +6,8 @@ use super::RETRIES;
 use crate::contract::yield_once;
 use fandhe_auth_core::db_contract::{
     LedgerApplicationStore, LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage,
-    LedgerReapplyBatch, LedgerRecord, LedgerSeq, NewLedgerEntry, StoreError, TombstoneLedger,
+    LedgerReapplyBatch, LedgerReceipt, LedgerRecord, LedgerSeq, NewLedgerEntry, StoreError,
+    TombstoneLedger,
 };
 use std::num::NonZeroU32;
 
@@ -52,7 +53,7 @@ pub(in crate::contract) async fn prepare_ledger_id<
 struct Rows<'a>(&'a [LedgerRecord], LedgerId);
 
 impl TombstoneLedger for Rows<'_> {
-    async fn append_ledger_entry(&self, _: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+    async fn append_ledger_entry(&self, _: &NewLedgerEntry) -> Result<LedgerReceipt, StoreError> {
         Err(StoreError::Unknown)
     }
 

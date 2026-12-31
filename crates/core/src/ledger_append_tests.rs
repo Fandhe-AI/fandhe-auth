@@ -7,8 +7,8 @@ use crate::auth_config::AuthConfig;
 use crate::db_contract::{
     AgentRegistrationRevocation, AuthenticatedSession, ChangeRecord, CredentialName,
     LeasedOutboxNotice, LedgerApplyError, LedgerEntryKind, LedgerHead, LedgerId,
-    LedgerIdRegistration, LedgerOperatorId, LedgerPage, LedgerSeq, LedgerSeqMatch, LedgerTip,
-    OutboxEntryId, OutboxSenderId, PresentedSession, PrincipalHandle, PrincipalId,
+    LedgerIdRegistration, LedgerOperatorId, LedgerPage, LedgerReceipt, LedgerSeq, LedgerSeqMatch,
+    LedgerTip, OutboxEntryId, OutboxSenderId, PresentedSession, PrincipalHandle, PrincipalId,
     PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation, RecoveryCodeId,
     RecoveryStart, SessionAuthentication, SessionId, SessionOriginRevocation,
     SessionReauthentication, SessionRecord, SessionRevocation, SessionScopeAssignment,
@@ -39,6 +39,9 @@ use std::time::Duration;
 mod ledger_first_tests;
 
 #[cfg(test)]
+mod ledger_identity_tests;
+
+#[cfg(test)]
 mod ledger_ahead_tests;
 
 #[cfg(test)]
@@ -48,6 +51,18 @@ mod ledger_pending_tests;
 mod world_writes_tests;
 
 const MAX_ATTEMPTS: u32 = 3;
+
+/// 模擬の台帳の ID。
+pub(crate) const TEST_LEDGER: LedgerId = LedgerId::new([7; 16]);
+
+/// [`TEST_LEDGER`] を登録済みの、模擬の適用先の DB。
+pub(crate) static REGISTERED: Marks = Marks {
+    failure: None,
+    refusal: None,
+    registered: None,
+    applied: Mutex::new(Vec::new()),
+    lookups: Mutex::new(0),
+};
 
 fn block_on<F: Future>(f: F) -> F::Output {
     let mut f = pin!(f);
@@ -65,6 +80,11 @@ pub(crate) struct CountingLedger {
     failure: Option<StoreError>,
     /// `failure` を返し始める呼び出しの番号。0 は最初から。
     failure_from: u32,
+    /// 先頭の読みが返す ID か失敗。`None` は [`TEST_LEDGER`]。
+    head: Option<Result<LedgerId, StoreError>>,
+    /// 追記の戻りの ID（呼び出しの順。尽きたら [`TEST_LEDGER`]）。
+    receipts: Vec<LedgerId>,
+    heads: Mutex<u32>,
     calls: Mutex<u32>,
     entries: Mutex<Vec<NewLedgerEntry>>,
 }
@@ -91,7 +111,7 @@ impl TombstoneLedger for CountingLedger {
     fn append_ledger_entry(
         &self,
         entry: &NewLedgerEntry,
-    ) -> impl Future<Output = Result<LedgerSeq, StoreError>> + Send {
+    ) -> impl Future<Output = Result<LedgerReceipt, StoreError>> + Send {
         let call = {
             let mut calls = self.calls.lock().unwrap();
             *calls += 1;
@@ -102,13 +122,17 @@ impl TombstoneLedger for CountingLedger {
             None => {
                 let mut entries = self.entries.lock().unwrap();
                 entries.push(entry.clone());
-                Ok(LedgerSeq::new(entries.len() as i64).unwrap())
+                let seq = LedgerSeq::new(entries.len() as i64).unwrap();
+                let id = self.receipts.get(call as usize - 1).copied();
+                Ok(LedgerReceipt::new(id.unwrap_or(TEST_LEDGER), seq))
             }
         })
     }
 
     fn ledger_head(&self) -> impl Future<Output = Result<LedgerHead, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        *self.heads.lock().unwrap() += 1;
+        let id = self.head.unwrap_or(Ok(TEST_LEDGER));
+        ready(id.map(|id| LedgerHead::new(id, None)))
     }
 
     fn read_ledger_records_after(
@@ -130,6 +154,7 @@ async fn append_ledger_change<L: TombstoneLedger>(
 ) -> Result<LedgerSeq, StoreError> {
     let write = LedgerWrite {
         ledger,
+        application: &REGISTERED,
         at_ms,
         writer,
     };
@@ -327,7 +352,9 @@ fn append_failures() -> Vec<StoreError> {
         | Rejection::AlreadyLinked
         | Rejection::LastLoginMethod
         | Rejection::Collision
-        | Rejection::ActorNotAccepted => StoreError::Rejected(r),
+        | Rejection::ActorNotAccepted
+        | Rejection::DifferentLedger
+        | Rejection::UnregisteredLedger => StoreError::Rejected(r),
     };
     let rejections = [
         Rejection::AlreadyRegistered,
@@ -339,6 +366,8 @@ fn append_failures() -> Vec<StoreError> {
         Rejection::LastLoginMethod,
         Rejection::Collision,
         Rejection::ActorNotAccepted,
+        Rejection::DifferentLedger,
+        Rejection::UnregisteredLedger,
     ];
     let mut failures = vec![StoreError::Retryable, StoreError::Unknown];
     failures.extend(rejections.map(probe));
@@ -661,9 +690,10 @@ impl RecoveryFlowStore for World {
     }
 }
 
-fn write<L>(ledger: &L) -> LedgerWrite<'_, L> {
+fn write<L>(ledger: &L) -> LedgerWrite<'_, L, Marks> {
     LedgerWrite {
         ledger,
+        application: &REGISTERED,
         at_ms: 5,
         writer: writer(),
     }
@@ -1041,11 +1071,15 @@ fn audb30_every_entry_error_is_refused_as_actor() {
     }
 }
 
-/// 印の適用の呼び出しを記録する保存先。`failure` があれば返す。
+/// 登録した台帳の ID を返し、印の適用の呼び出しを記録する保存先。`refusal` か `failure` があれば返す。
 #[derive(Default)]
-struct Marks {
+pub(crate) struct Marks {
     failure: Option<StoreError>,
+    refusal: Option<LedgerApplyError>,
+    /// 登録した ID の読みの結果。`None` は [`TEST_LEDGER`] を登録済み。
+    registered: Option<Result<Option<LedgerId>, StoreError>>,
     applied: Mutex<Vec<LedgerRecord>>,
+    lookups: Mutex<u32>,
 }
 
 impl LedgerApplicationStore for Marks {
@@ -1058,7 +1092,8 @@ impl LedgerApplicationStore for Marks {
     fn registered_ledger_id(
         &self,
     ) -> impl Future<Output = Result<Option<LedgerId>, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        *self.lookups.lock().unwrap() += 1;
+        ready(self.registered.unwrap_or(Ok(Some(TEST_LEDGER))))
     }
     fn applied_ledger_seq(
         &self,
@@ -1076,9 +1111,10 @@ impl LedgerApplicationStore for Marks {
     fn apply_ledger_mark(
         &self,
         mark: &LedgerRecord,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+    ) -> impl Future<Output = Result<(), LedgerApplyError>> + Send {
         self.applied.lock().unwrap().push(mark.clone());
-        ready(self.failure.map_or(Ok(()), Err))
+        let failure = self.failure.map(LedgerApplyError::Store);
+        ready(self.refusal.or(failure).map_or(Ok(()), Err))
     }
 
     fn settle_ledger_gaps(
@@ -1109,10 +1145,11 @@ fn mark_at<A: LedgerApplicationStore>(
 ) -> Result<LedgerSeq, LedgerWriteError<Infallible>> {
     let write = LedgerWrite {
         ledger,
+        application,
         at_ms,
         writer: writer(),
     };
-    block_on(append_automatic_mark(write, application))
+    block_on(append_automatic_mark(write))
 }
 
 // 周期を回すのは組込み先。ここで確かめるのは 1 回の呼び出しが印 1 件と番号 1 つになることだけで、

@@ -16,8 +16,8 @@ use std::num::NonZeroU32;
 
 use fandhe_auth_core::db_contract::{
     CredentialId, LedgerActor, LedgerChange, LedgerEntryKind, LedgerHead, LedgerId,
-    LedgerOperatorId, LedgerPage, LedgerRecord, LedgerSeq, LedgerTarget, LedgerWriterId,
-    NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
+    LedgerOperatorId, LedgerPage, LedgerReceipt, LedgerRecord, LedgerSeq, LedgerTarget,
+    LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -60,20 +60,26 @@ const INSERT_IDENTITY: &str = "INSERT INTO public.tombstone_ledger_identity (ide
 /// 採番の行のロックは commit まで続くため、commit の順と番号の順がそろう。
 /// 作成と `PUBLIC` からの取り消しは同じ定数で流し、実行できる隙間を作らない（AUDB-80）。
 pub(crate) const APPEND_SCHEMA: &str = "CREATE OR REPLACE FUNCTION public.append_tombstone_ledger(\
-    text, text, bytea, text, bytea, bigint, bytea) RETURNS bigint \
+    text, text, bytea, text, bytea, bigint, bytea) RETURNS TABLE (seq bigint, ledger bytea) \
     LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$ \
-    WITH n AS (\
+    WITH i AS (\
+        SELECT id FROM public.tombstone_ledger_identity WHERE identity_row = 1), \
+    n AS (\
         UPDATE public.tombstone_ledger_counter SET last_seq = last_seq + 1 \
-        WHERE ledger_id = 1 AND last_seq < 9223372036854775807 \
-        RETURNING last_seq) \
-    INSERT INTO public.tombstone_ledger_records \
+        WHERE ledger_id = 1 AND last_seq < 9223372036854775807 AND EXISTS (SELECT 1 FROM i) \
+        RETURNING last_seq), \
+    r AS (\
+        INSERT INTO public.tombstone_ledger_records \
         (seq, kind, target_kind, target_id, actor_kind, actor_id, at_ms, writer) \
-    SELECT last_seq, $1, $2, $3, $4, $5, $6, $7 FROM n \
-    RETURNING seq $$; \
+        SELECT last_seq, $1, $2, $3, $4, $5, $6, $7 FROM n \
+        RETURNING seq) \
+    SELECT r.seq, i.id FROM r, i $$; \
     REVOKE EXECUTE ON FUNCTION public.append_tombstone_ledger(\
     text, text, bytea, text, bytea, bigint, bytea) FROM PUBLIC";
 
-const APPEND: &str = "SELECT public.append_tombstone_ledger($1, $2, $3, $4, $5, $6, $7)";
+/// 番号と台帳の ID を、追記と同じ 1 文で返す。ID の行が無ければ何も足さず、行が返らない。
+const APPEND: &str =
+    "SELECT seq, ledger FROM public.append_tombstone_ledger($1, $2, $3, $4, $5, $6, $7)";
 
 /// ID と最後の番号を 1 文で読む。ID の行が無ければ行が返らない。
 const HEAD: &str = "SELECT i.id, (SELECT max(seq) FROM public.tombstone_ledger_records) \
@@ -92,8 +98,9 @@ pub async fn install_tombstone_ledger_schema(pool: &PgPool) -> Result<(), sqlx::
     // 複数の文を持つ定数があるので `raw_sql` で流す。
     sqlx::raw_sql(COUNTER_SCHEMA).execute(pool).await?;
     sqlx::raw_sql(RECORDS_SCHEMA).execute(pool).await?;
-    sqlx::raw_sql(APPEND_SCHEMA).execute(pool).await?;
+    // 追記の関数は ID の表を読むので、表を先に作る。
     sqlx::raw_sql(IDENTITY_SCHEMA).execute(pool).await?;
+    sqlx::raw_sql(APPEND_SCHEMA).execute(pool).await?;
     let mut id = [0; 16];
     SystemRandom::new()
         .fill(&mut id)
@@ -239,7 +246,7 @@ fn actor_from(kind: Option<&str>, id: Option<Vec<u8>>) -> Result<Option<LedgerAc
 }
 
 /// 読めない行は落とさず誤りにする。
-fn record_from(row: Row) -> Result<LedgerRecord, StoreError> {
+fn record_from(ledger: LedgerId, row: Row) -> Result<LedgerRecord, StoreError> {
     let seq = LedgerSeq::new(row.seq).ok_or(StoreError::Unknown)?;
     let change = change_from(&row.kind, &row.target_kind, row.target_id);
     let change = change.ok_or(StoreError::Unknown)?;
@@ -251,12 +258,16 @@ fn record_from(row: Row) -> Result<LedgerRecord, StoreError> {
         }
         None => None,
     };
-    Ok(LedgerRecord::new(seq, change, actor, row.at_ms, writer))
+    Ok(LedgerRecord::new(
+        ledger, seq, change, actor, row.at_ms, writer,
+    ))
 }
 
-/// 関数が返した番号。NULL は採番できていない（上限か採番の行の欠け）ので成功にしない。
-fn appended_seq(seq: Option<i64>) -> Result<LedgerSeq, StoreError> {
-    seq.and_then(LedgerSeq::new).ok_or(StoreError::Unknown)
+/// 関数が返した番号と台帳の ID。行が無いのは採番できていない（上限か、採番の行・ID の行の欠け）ので成功にしない。
+fn appended(row: Option<(i64, Vec<u8>)>) -> Result<LedgerReceipt, StoreError> {
+    let (seq, id) = row.ok_or(StoreError::Unknown)?;
+    let seq = LedgerSeq::new(seq).ok_or(StoreError::Unknown)?;
+    Ok(LedgerReceipt::new(ledger_id(id)?, seq))
 }
 
 /// 番号の一意制約の違反は採番の行が壊れた兆候で契約の結果ではないので、`Unknown` に倒す（AUDB-28）。
@@ -295,11 +306,14 @@ impl fmt::Debug for PgTombstoneLedger {
 
 impl TombstoneLedger for PgTombstoneLedger {
     /// 自動 commit の 1 文で送り、応答を最後まで読んでから成功にする。中で再試行しない。
-    async fn append_ledger_entry(&self, entry: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+    async fn append_ledger_entry(
+        &self,
+        entry: &NewLedgerEntry,
+    ) -> Result<LedgerReceipt, StoreError> {
         let kind = kind_text(entry.kind())?;
         let (target_kind, target_id) = target_columns(entry.target())?;
         let (actor_kind, actor_id) = actor_columns(entry.actor())?;
-        let seq: Option<i64> = sqlx::query_scalar(APPEND)
+        let row: Option<(i64, Vec<u8>)> = sqlx::query_as(APPEND)
             .bind(kind)
             .bind(target_kind)
             .bind(target_id)
@@ -307,10 +321,10 @@ impl TombstoneLedger for PgTombstoneLedger {
             .bind(actor_id)
             .bind(entry.at_ms())
             .bind(entry.writer().to_bytes().to_vec())
-            .fetch_one(&self.pool)
+            .fetch_optional(&self.pool)
             .await
             .map_err(|e| classify_sqlx(&e))?;
-        appended_seq(seq)
+        appended(row)
     }
 
     async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
@@ -334,14 +348,14 @@ impl TombstoneLedger for PgTombstoneLedger {
             .await
             .map_err(|e| classify_sqlx(&e))?;
         // 行が無いのは ID の行の欠け。空の台帳と読まない。
-        let id = rows.first().ok_or(StoreError::Unknown)?.0.clone();
+        let id = ledger_id(rows.first().ok_or(StoreError::Unknown)?.0.clone())?;
         let mut records = Vec::with_capacity(rows.len());
         for columns in rows {
             if let Some(row) = Row::from_columns(columns)? {
-                records.push(record_from(row)?);
+                records.push(record_from(id, row)?);
             }
         }
-        Ok(LedgerPage::new(ledger_id(id)?, records))
+        Ok(LedgerPage::new(id, records))
     }
 }
 
@@ -395,18 +409,22 @@ mod tests {
                     NewLedgerEntry::new(change.clone(), actor.clone(), 7, writer).expect("entry");
                 let (target_kind, target_id) = target_columns(entry.target()).expect("target");
                 let (actor_kind, actor_id) = actor_columns(entry.actor()).expect("actor");
-                let record = record_from(Row {
-                    seq: 5,
-                    kind: kind_text(entry.kind()).expect("kind").to_owned(),
-                    target_kind: target_kind.to_owned(),
-                    target_id,
-                    actor_kind: Some(actor_kind.to_owned()),
-                    actor_id,
-                    at_ms: entry.at_ms(),
-                    writer: Some(entry.writer().to_bytes().to_vec()),
-                })
+                let record = record_from(
+                    lid(),
+                    Row {
+                        seq: 5,
+                        kind: kind_text(entry.kind()).expect("kind").to_owned(),
+                        target_kind: target_kind.to_owned(),
+                        target_id,
+                        actor_kind: Some(actor_kind.to_owned()),
+                        actor_id,
+                        at_ms: entry.at_ms(),
+                        writer: Some(entry.writer().to_bytes().to_vec()),
+                    },
+                )
                 .expect("record");
                 let want = LedgerRecord::new(
+                    lid(),
                     LedgerSeq::new(5).expect("seq"),
                     change.clone(),
                     Some(actor.clone()),
@@ -418,19 +436,26 @@ mod tests {
         }
     }
 
+    fn lid() -> LedgerId {
+        LedgerId::new([1; 16])
+    }
+
     #[test]
     fn audb70_mark_round_trips_without_a_target() {
         let mark = LedgerChange::automatic_mark();
         let (target_kind, target_id) = target_columns(mark.target()).expect("target");
         assert_eq!((target_kind, &target_id), ("none", &None));
-        let record = record_from(Row {
-            kind: kind_text(mark.kind()).expect("kind").to_owned(),
-            target_kind: target_kind.to_owned(),
-            target_id,
-            actor_kind: Some("automatic_mark".to_owned()),
-            actor_id: None,
-            ..row()
-        })
+        let record = record_from(
+            lid(),
+            Row {
+                kind: kind_text(mark.kind()).expect("kind").to_owned(),
+                target_kind: target_kind.to_owned(),
+                target_id,
+                actor_kind: Some("automatic_mark".to_owned()),
+                actor_id: None,
+                ..row()
+            },
+        )
         .expect("record");
         assert_eq!(record.kind(), LedgerEntryKind::Mark);
         assert_eq!(record.target(), &LedgerTarget::NoTarget);
@@ -444,12 +469,15 @@ mod tests {
             (Some("automatic_mark"), Some(LedgerActor::AutomaticMark)),
             (Some("automatic_record"), Some(LedgerActor::AutomaticRecord)),
         ] {
-            let record = record_from(Row {
-                actor_kind: kind.map(str::to_owned),
-                actor_id: None,
-                writer: None,
-                ..row()
-            })
+            let record = record_from(
+                lid(),
+                Row {
+                    actor_kind: kind.map(str::to_owned),
+                    actor_id: None,
+                    writer: None,
+                    ..row()
+                },
+            )
             .expect("record");
             assert_eq!(record.actor(), want.as_ref());
             assert_eq!(record.writer(), None);
@@ -458,7 +486,7 @@ mod tests {
 
     #[test]
     fn unreadable_rows_are_errors() {
-        assert!(record_from(row()).is_ok());
+        assert!(record_from(lid(), row()).is_ok());
         let text = |s: &str| s.to_owned();
         let cases = [
             Row { seq: 0, ..row() },
@@ -539,7 +567,11 @@ mod tests {
             },
         ];
         for (i, case) in cases.into_iter().enumerate() {
-            assert_eq!(record_from(case), Err(StoreError::Unknown), "case {i}");
+            assert_eq!(
+                record_from(lid(), case),
+                Err(StoreError::Unknown),
+                "case {i}"
+            );
         }
     }
 
@@ -557,9 +589,12 @@ mod tests {
             StoreError::Retryable
         );
         assert_eq!(classify_sqlx(&sqlx::Error::PoolClosed), StoreError::Unknown);
-        assert_eq!(appended_seq(None), Err(StoreError::Unknown));
-        assert_eq!(appended_seq(Some(0)), Err(StoreError::Unknown));
-        assert_eq!(appended_seq(Some(1)).map(LedgerSeq::get), Ok(1));
+        let id = || vec![1; 16];
+        for row in [None, Some((0, id())), Some((1, vec![1; 15]))] {
+            assert_eq!(appended(row), Err(StoreError::Unknown));
+        }
+        let receipt = appended(Some((1, id()))).expect("receipt");
+        assert_eq!((receipt.ledger(), receipt.seq().get()), (lid(), 1));
     }
 
     #[test]

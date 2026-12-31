@@ -232,11 +232,15 @@ fn getters_return_inputs() {
 /// 台帳の記録は、passkey の削除で対象が一致し、人の actor のものだけを添えられる（`AUDB-68`・`ORST-4`）。
 #[test]
 fn audb68_credential_revocation_accepts_only_its_own_ledger_record() {
-    use fandhe_auth_core::db_contract::{LedgerActor, LedgerChange, LedgerRecord, LedgerSeq};
+    use fandhe_auth_core::db_contract::{
+        LedgerActor, LedgerChange, LedgerId, LedgerRecord, LedgerSeq,
+    };
     let id = |n| CredentialId::new(vec![n]).unwrap();
     let base = || CredentialRevocation::new(pid(1), id(2), None, 42);
-    let record =
-        |change, actor| LedgerRecord::new(LedgerSeq::new(1).unwrap(), change, actor, 42, None);
+    let record = |change, actor| {
+        let seq = LedgerSeq::new(1).unwrap();
+        LedgerRecord::new(LedgerId::new([1; 16]), seq, change, actor, 42, None)
+    };
     let human = Some(LedgerActor::Principal(pid(1)));
     let own = record(LedgerChange::credential_removal(id(2)), human.clone());
     assert!(base().ledger_entry().is_none());
