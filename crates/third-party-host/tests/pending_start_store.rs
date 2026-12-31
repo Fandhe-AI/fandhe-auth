@@ -19,7 +19,7 @@ use fandhe_auth_db_tests::contract::pending_start_store::{
 };
 use fandhe_auth_db_tests::suite::{
     ExpiredRowDeletion, Verdict, pending_start_store_report,
-    pending_start_store_unconfirmed_consume,
+    pending_start_store_unconfirmed_consume_report,
 };
 
 /// 応答 1 回の上限。
@@ -40,7 +40,8 @@ struct Store {
     table: Table,
     /// わざと入れる欠陥: 消費の判定と変更を、別の区間にする。
     split_consume: bool,
-    /// 試験の環境が仕掛ける失敗。
+    /// 試験の環境が仕掛ける失敗。この保存先には接続の層が無いので、口の中に直接書いている。
+    /// 実際の組込み先では写さず、接続・送信の層で起こし、本番の口が失敗を `Err` に直す所を通す。本番の口にこの欄は足さない。
     faults: Mutex<Faults>,
 }
 
@@ -281,7 +282,7 @@ fn a_split_consume_is_caught() {
 /// 失敗を起こせる組込み先だけが流す任意の入口（上の 13 件とは別）。
 #[test]
 fn the_third_party_store_passes_the_optional_fault_cases() {
-    pending_start_store_unconfirmed_consume(
+    let report = pending_start_store_unconfirmed_consume_report(
         "third-party",
         &Host {
             split_consume: false,
@@ -289,4 +290,8 @@ fn the_third_party_store_passes_the_optional_fault_cases() {
         advance,
         LIMIT,
     );
+    report.assert_clean();
+    assert_eq!(report.executed(), 5);
+    // 合否には出ないので、止めた更新を実際に送ったことをここで見る。
+    assert!(report.late_write_observed());
 }

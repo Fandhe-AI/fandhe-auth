@@ -41,12 +41,19 @@ enum Shape {
     DisconnectedPeekNotFound,
     DisconnectedPeekPending,
     DisconnectedPeekUsed,
+    DisconnectedPeekMarks,
+    KeepsValueAfterFailedCommit,
+    KeepsValueAfterLoss,
+    KeepsPeekAfterLoss,
+    LateWriteAloneRevives,
     // 以下は環境の欠け（失敗が起きていない）。
     NeverInjects,
     BeforeForAfter,
     AfterForBefore,
     DropsHeldWrite,
     SentWithoutHolding,
+    /// 送った後も、止めた更新が残っていると答える。
+    HeldStaysReported,
     /// 送らずに `Sent` を返す（見つからない限界）。
     SentWithoutSending,
 }
@@ -58,6 +65,8 @@ struct PendingFaultState {
     /// 後から届いた更新が戻した値（欠陥の模擬）。
     revived: Option<SealedPending>,
     last: Option<SealedPending>,
+    /// 止めた更新を 1 度は送った。
+    sent: bool,
 }
 
 struct PendingFaultStore {
@@ -66,6 +75,8 @@ struct PendingFaultStore {
     state: Arc<Mutex<PendingFaultState>>,
     /// この口の次の呼び出しへの仕掛け。
     armed: Mutex<Option<PendingFault>>,
+    /// 失敗した呼び出しの値を、この口が覚える（欠陥の模擬）。
+    kept: Mutex<Option<SealedPending>>,
 }
 
 fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -85,6 +96,14 @@ impl PendingFaultStore {
         })
     }
 
+    /// 未使用の行の値を、この口に覚える。
+    async fn keep(&self, key: &PendingStartKey) -> Result<(), PendingStoreFailed> {
+        if let PendingPeek::Pending(sealed) = self.inner.peek(key).await? {
+            *lock(&self.kept) = Some(sealed);
+        }
+        Ok(())
+    }
+
     async fn faulty_consume(
         &self,
         fault: PendingFault,
@@ -99,9 +118,16 @@ impl PendingFaultStore {
                     self.inner.consume_once(key, now).await?;
                     Err(PendingStoreFailed)
                 }
+                KeepsValueAfterFailedCommit => {
+                    self.keep(key).await?;
+                    Err(PendingStoreFailed)
+                }
                 _ => Err(PendingStoreFailed),
             },
             PendingFault::AfterCommit => {
+                if matches!(self.shape, KeepsValueAfterLoss | KeepsPeekAfterLoss) {
+                    self.keep(key).await?;
+                }
                 let committed = self.inner.consume_once(key, now).await?;
                 match self.shape {
                     ValueWhenReplyLost => Ok(committed),
@@ -121,7 +147,7 @@ impl PendingFaultStore {
                         Err(PendingStoreFailed)
                     }
                     _ => {
-                        if self.shape == LateWriteRevives
+                        if matches!(self.shape, LateWriteRevives | LateWriteAloneRevives)
                             && let PendingPeek::Pending(sealed) = self.inner.peek(key).await?
                         {
                             lock(&self.state).last = Some(sealed);
@@ -160,6 +186,11 @@ impl PendingStartStore for PendingFaultStore {
             .take_if(|fault| *fault == PendingFault::Disconnected)
             .is_some();
         if !disconnected {
+            if self.shape == Shape::KeepsPeekAfterLoss
+                && let Some(sealed) = lock(&self.kept).clone()
+            {
+                return Ok(PendingPeek::Pending(sealed));
+            }
             return self.inner.peek(key).await;
         }
         match self.shape {
@@ -167,6 +198,10 @@ impl PendingStartStore for PendingFaultStore {
             Shape::DisconnectedPeekUsed => Ok(PendingPeek::Consumed),
             // 手元の写しから答える形。
             Shape::DisconnectedPeekPending => self.inner.peek(key).await,
+            Shape::DisconnectedPeekMarks => {
+                self.inner.consume_once(key, 0).await?;
+                Err(PendingStoreFailed)
+            }
             _ => Err(PendingStoreFailed),
         }
     }
@@ -180,6 +215,15 @@ impl PendingStartStore for PendingFaultStore {
         let revived = lock(&self.state).revived.take();
         if let Some(sealed) = revived {
             return Ok(PendingConsume::Consumed(sealed));
+        }
+        if matches!(
+            self.shape,
+            Shape::KeepsValueAfterFailedCommit | Shape::KeepsValueAfterLoss
+        ) {
+            let kept = lock(&self.kept).take();
+            if let Some(sealed) = kept {
+                return Ok(PendingConsume::Consumed(sealed));
+            }
         }
         match armed {
             Some(fault) => self.faulty_consume(fault, key, now_unix_secs).await,
@@ -230,6 +274,7 @@ impl PendingStartStoreEnvironment for PendingFaultMock {
             inner: self.inner.open(&records.rows).await?,
             state: Arc::clone(&records.state),
             armed: Mutex::default(),
+            kept: Mutex::default(),
         })
     }
 
@@ -262,9 +307,16 @@ impl PendingStartFaultEnvironment for PendingFaultMock {
         if self.shape == Shape::SentWithoutHolding {
             return Ok(LateCommit::Sent);
         }
-        let Some((key, now)) = lock(&store.state).held.take() else {
-            return Ok(LateCommit::NothingHeld);
+        let held = lock(&store.state).held.take();
+        let Some((key, now)) = held else {
+            let stale = self.shape == Shape::HeldStaysReported && lock(&store.state).sent;
+            return Ok(if stale {
+                LateCommit::Sent
+            } else {
+                LateCommit::NothingHeld
+            });
         };
+        lock(&store.state).sent = true;
         match self.shape {
             Shape::Fenced | Shape::SentWithoutSending => {}
             _ => {
@@ -273,7 +325,11 @@ impl PendingStartFaultEnvironment for PendingFaultMock {
                     .consume_once(&key, now)
                     .await
                     .map_err(|PendingStoreFailed| EnvironmentFailed)?;
-                let used = matches!(written, PendingConsume::AlreadyConsumed);
+                let used = match self.shape {
+                    // 止めた更新が単独で効いた時だけ戻す。
+                    Shape::LateWriteAloneRevives => matches!(written, PendingConsume::Consumed(_)),
+                    _ => matches!(written, PendingConsume::AlreadyConsumed),
+                };
                 let mut state = lock(&store.state);
                 let last = state.last.take();
                 if used {
@@ -324,7 +380,8 @@ fn an_environment_that_does_not_send_is_only_visible_in_the_report() {
     let report = report(Shape::SentWithoutSending);
     report.assert_clean();
     assert!(!report.late_write_observed());
-    assert!(report.to_string().contains("late write observed: false"));
+    let text = report.to_string();
+    assert!(text.contains("late write observed: false (information only, not a verdict"));
 }
 
 const BEFORE: &str = "fail before commit";
@@ -349,11 +406,17 @@ const BROKEN: &[(Shape, &[&str])] = &[
     (Shape::DisconnectedPeekNotFound, &[PEEK]),
     (Shape::DisconnectedPeekPending, &[PEEK]),
     (Shape::DisconnectedPeekUsed, &[PEEK]),
+    (Shape::DisconnectedPeekMarks, &[PEEK]),
+    (Shape::KeepsValueAfterFailedCommit, &[BEFORE]),
+    (Shape::KeepsValueAfterLoss, &[LOST]),
+    (Shape::KeepsPeekAfterLoss, &[LOST]),
+    (Shape::LateWriteAloneRevives, &[LATE]),
     (Shape::NeverInjects, &[BEFORE, LOST, LATE, CONSUME, PEEK]),
     (Shape::BeforeForAfter, &[LOST]),
     (Shape::AfterForBefore, &[BEFORE]),
     (Shape::DropsHeldWrite, &[LATE]),
     (Shape::SentWithoutHolding, &[LATE]),
+    (Shape::HeldStaysReported, &[LATE]),
 ];
 
 #[test]

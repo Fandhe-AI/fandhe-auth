@@ -34,6 +34,9 @@ pub enum PendingFault {
 /// 守る条件（型では保証できない）:
 /// - [`fail_next`](Self::fail_next) は、渡した口の次の 1 回だけに掛ける。[`PendingFault::Disconnected`] は次の
 ///   `consume_once` か `peek`、ほかは次の `consume_once`。別の口と、その次の呼び出しには掛けない。
+///   口が呼び出しの中で自動でやり直すなら、その呼び出しが終わるまで全部の送信に掛ける（[`PendingFault::HeldCommit`] は
+///   全部を止め、`commit_held` で全部を送る）。[`PendingFault::AfterCommit`] だけは、最初に確定した 1 回でよい。
+///   送信 1 回だけを失敗させると、やり直しで正しく成功した口も不合格になる。
 /// - 失敗は、本番の口が失敗を扱う所より内側で起こす。口の外で結果を差し替えるだけだと、口の中の扱いを
 ///   確かめたことにならない（契約テストでは分からない）。
 /// - [`PendingFault::HeldCommit`] は、行の lock やトランザクションを持ったまま止めない。
@@ -108,7 +111,8 @@ impl<S: PendingStartStore> Pair<'_, S> {
         ensure(
             self.consume(entry)? == PendingAnswer::Used
                 && self.faulty_consume(entry)? == PendingAnswer::Used
-                && self.other.answer_peek(entry)? == PendingAnswer::Used,
+                && self.other.answer_peek(entry)? == PendingAnswer::Used
+                && self.faulty.answer_peek(entry)? == PendingAnswer::Used,
             reason,
         )
     }

@@ -54,6 +54,11 @@
 //!   （報告の `late write observed` が `false` になる。後から書かない保存先も同じ）。
 //! - 失敗の後に返る値が、保存した値と同じか（この 5 件は値を比べない）。
 //! - `put`・`purge_expired` の失敗、期限切れ・使用済みの行への失敗、失敗が続くときの振る舞い。
+//! - `BeforeCommit` と `Disconnected` を取り違えた環境（どちらも `Err` で行が変わらず、結果では区別できない）。
+//!
+//! 5 件で、正しい保存先でも落ちる条件:
+//! - 返事を失った後に、自分の更新だったことを読み直して確かめ、値を返す口（2 回目に値を返さない決まりに合わせて断る）。
+//! - 1 回の失敗の後、同じ口が `Err` を返し続ける作り（失敗の後も、同じ口が使用済みと答えることを求める）。
 //!
 //! 同期の lock を保ったまま譲り、別の呼び出しが poll の中でその lock を待つ口は、試験が止まる（始めた
 //! ケースの名前を標準エラーに出す）。呼び出しは、合格する実装で 1 回の実行につき 1,100 回あまり。
@@ -362,7 +367,11 @@ impl fmt::Display for PendingStartFaultReport {
             self.executed(),
             self.failed(),
         )?;
-        writeln!(f, "  late write observed: {}", self.late_write_observed)?;
+        writeln!(
+            f,
+            "  late write observed: {} (information only, not a verdict; false also when nothing was sent or the case stopped early)",
+            self.late_write_observed
+        )?;
         for &(name, verdict) in &self.outcomes {
             match verdict {
                 Verdict::Failed(reason) => writeln!(f, "  failed: {name}: {reason}")?,
