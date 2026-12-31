@@ -377,7 +377,9 @@ fn finish_error(error: StoreError) -> RegisterFinishError {
         | Rejection::Collision
         | Rejection::ActorNotAccepted
         | Rejection::DifferentLedger
-        | Rejection::UnregisteredLedger => RegisterFinishError::Internal,
+        | Rejection::UnregisteredLedger
+        | Rejection::MissingLedgerEntry
+        | Rejection::StateMismatch => RegisterFinishError::Internal,
     }
 }
 

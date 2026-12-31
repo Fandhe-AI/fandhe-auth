@@ -19,7 +19,7 @@ struct Entry {
     writes: &'static [&'static str],
 }
 
-const ENTRIES: [Entry; 7] = [
+const ENTRIES: [Entry; 9] = [
     Entry {
         file: "passkey_add.rs",
         function: "start_passkey_add",
@@ -66,10 +66,43 @@ const ENTRIES: [Entry; 7] = [
         gates: &["resolve_session(", "check_recent_auth("],
         writes: &["run_admin_operation_recorded("],
     },
+    Entry {
+        file: "principal_state_change.rs",
+        function: "suspend_principal_with_session",
+        gates: &["resolve_session(", "check_recent_auth("],
+        writes: &["run_admin_operation_recorded("],
+    },
+    Entry {
+        file: "principal_state_change.rs",
+        function: "resume_principal_with_session",
+        gates: &["resolve_session(", "check_recent_auth("],
+        writes: &["run_admin_operation_recorded("],
+    },
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 38] = [
+const SITES: [(&str, &str, usize); 50] = [
+    // 本人の停止と再開の操作、保存の契約（宣言）、台帳先行の入口の呼び出し。
+    ("AdminOperation::Suspend", "host_authorizer/audit.rs", 2),
+    ("AdminOperation::Suspend", "principal_state_change.rs", 1),
+    ("AdminOperation::Resume", "host_authorizer/audit.rs", 1),
+    ("AdminOperation::Resume", "principal_state_change.rs", 1),
+    ("suspend_principal", "db_contract/principal_state.rs", 1),
+    ("suspend_principal", "ledger_append.rs", 1),
+    ("resume_principal", "db_contract/principal_state.rs", 1),
+    ("resume_principal", "ledger_append.rs", 1),
+    ("suspend_principal_ledger_first", "ledger_append.rs", 1),
+    (
+        "suspend_principal_ledger_first",
+        "principal_state_change.rs",
+        2,
+    ),
+    ("resume_principal_ledger_first", "ledger_append.rs", 1),
+    (
+        "resume_principal_ledger_first",
+        "principal_state_change.rs",
+        2,
+    ),
     // 操作中のセッションの条件。関門の後の値からだけ作り、作る箇所を増やさない（もう 1 件は個別失効の公開の口）。
     ("ActingSessionCondition::new", "reauth_gate.rs", 1),
     (
@@ -158,7 +191,7 @@ const SITES: [(&str, &str, usize); 38] = [
     ("RecoveryConfirmationAccepted", "recovery_code_redeem.rs", 4),
 ];
 
-const GATED_FILES: [&str; 8] = [
+const GATED_FILES: [&str; 9] = [
     "reauth_gate.rs",
     "reauth_gate/window.rs",
     "passkey_add.rs",
@@ -167,6 +200,7 @@ const GATED_FILES: [&str; 8] = [
     "contact_change.rs",
     "invitation_issue.rs",
     "invitation_revoke.rs",
+    "principal_state_change.rs",
 ];
 
 const SWITCHES: [&str; 6] = [
@@ -344,6 +378,10 @@ fn sess_38_the_gate_cannot_be_switched_off() {
         ),
         (
             "invitation_revoke.rs",
+            "pub(crate) human_confirmed: bool,".to_owned(),
+        ),
+        (
+            "principal_state_change.rs",
             "pub(crate) human_confirmed: bool,".to_owned(),
         ),
     ];

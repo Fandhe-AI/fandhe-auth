@@ -106,6 +106,8 @@ pub enum StoreError {
 ///         Rejection::ActorNotAccepted => 8,
 ///         Rejection::DifferentLedger => 9,
 ///         Rejection::UnregisteredLedger => 10,
+///         Rejection::MissingLedgerEntry => 11,
+///         Rejection::StateMismatch => 12,
 ///     }
 /// }
 /// ```
@@ -151,6 +153,11 @@ pub enum Rejection {
     DifferentLedger,
     /// DB に台帳の ID が登録されていない（仮称。#8234）。扱いは [`Self::DifferentLedger`] と同じ。
     UnregisteredLedger,
+    /// 台帳の ID を登録した DB で、台帳の記録を伴わない状態の変更を呼んだ（仮称。`D-2026-12-31-2` の (3)(a)）。
+    MissingLedgerEntry,
+    /// 本人の状態か版が期待と違う（本人の不在を含む。仮称。`LIFE-50`・`LIFE-55`）。存在の手掛かりになるので
+    /// 利用者への応答に出さない（THRT-25）。
+    StateMismatch,
 }
 
 impl fmt::Display for Rejection {
@@ -168,6 +175,8 @@ impl fmt::Display for Rejection {
             Self::ActorNotAccepted => "actor not accepted",
             Self::DifferentLedger => "different ledger",
             Self::UnregisteredLedger => "unregistered ledger",
+            Self::MissingLedgerEntry => "missing ledger entry",
+            Self::StateMismatch => "state mismatch",
         })
     }
 }
@@ -200,7 +209,7 @@ impl std::error::Error for StoreError {}
 mod tests {
     use super::*;
 
-    fn every_rejection() -> [Rejection; 11] {
+    fn every_rejection() -> [Rejection; 13] {
         // 網羅の match: 列挙子が増えるとここでコンパイルが止まる
         let probe = |r: Rejection| match r {
             Rejection::AlreadyRegistered
@@ -213,7 +222,9 @@ mod tests {
             | Rejection::Collision
             | Rejection::ActorNotAccepted
             | Rejection::DifferentLedger
-            | Rejection::UnregisteredLedger => r,
+            | Rejection::UnregisteredLedger
+            | Rejection::MissingLedgerEntry
+            | Rejection::StateMismatch => r,
         };
         [
             probe(Rejection::AlreadyRegistered),
@@ -227,6 +238,8 @@ mod tests {
             probe(Rejection::ActorNotAccepted),
             probe(Rejection::DifferentLedger),
             probe(Rejection::UnregisteredLedger),
+            probe(Rejection::MissingLedgerEntry),
+            probe(Rejection::StateMismatch),
         ]
     }
 
@@ -268,7 +281,7 @@ mod tests {
     #[test]
     fn variants_are_distinct() {
         let all = every_kind();
-        assert_eq!(all.len(), 13);
+        assert_eq!(all.len(), 15);
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
                 assert_ne!(a, b);
