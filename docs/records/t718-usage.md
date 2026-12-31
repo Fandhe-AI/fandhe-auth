@@ -56,7 +56,7 @@ awk '/^\[\[package\]\]/{n="";v=""} /^name = /{n=$3} /^version = /{v=$3} /^checks
 | 開始した値の保存の口 | `pending_start_store` | `pending_start_store_faults` は、保存の失敗を起こせるときの任意の入口 |
 | 開始した値の暗号の口 | `pending_seal_port` | |
 
-- 更新の保存の口の手順は [t325-store-usage.md](./t325-store-usage.md) を引く。
+- 更新の保存の口の手順は [t325-store-usage.md](./t325-store-usage.md) を引く。別に確かめる項目は [t718-usage-limits.md](./t718-usage-limits.md) の 2.2。
 - 開始の値の保存と暗号の口は [t538-pending-contract.md](./t538-pending-contract.md) を引く。
 - 前提（`SessionExpirySeed` のスコープの有無など）は `crates/db-tests/src/suite.rs` の冒頭の説明に従う。
 
@@ -75,7 +75,7 @@ SAML の方式の組は 0 件で、SAML の Plugin は合格にならない（`T
 
 ### 3.3 依存ポート
 
-`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http` を流す。試験側の口と限界は [t718-port-suite.md](./t718-port-suite.md)。`AuthEventSink` の入口は無い。
+`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http` を流す。試験側の口と限界は [t718-port-suite.md](./t718-port-suite.md)、別に確かめる項目は [t718-usage-limits.md](./t718-usage-limits.md) の 4 章。`AuthEventSink` の入口は無い。
 
 ### 3.4 例
 
