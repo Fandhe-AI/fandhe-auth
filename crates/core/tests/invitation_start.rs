@@ -334,12 +334,19 @@ fn response_kinds(cases: &[Case], respond: impl Fn(&Case, bool) -> Response) -> 
         .collect()
 }
 
-// THRT-25・LIFE-4: 招待の状態とハンドルの有無によらず、失敗の応答は 401 `invite_invalid` の 1 種類。
+// THRT-25・LIFE-4: 招待の状態によらず、失敗の応答は 401 `invite_invalid` の 1 種類。
+// ハンドルの有無で変わらないのは、模型が成功の後にだけ読む作りによる（組込み先の順序は見ない）。
 #[test]
 fn invalid_invitations_share_one_response() {
-    let kinds = response_kinds(&rejected_cases(), |c, taken| {
-        respond(AttemptDecision::Allow, c, taken)
-    });
+    let cases = rejected_cases();
+    let count = |r: InviteRecord| cases.iter().filter(|c| c.record == r).count();
+    assert_eq!(cases.len(), 700);
+    assert_eq!(cases.iter().filter(|c| c.value.is_none()).count(), 100);
+    assert_eq!(count(InviteRecord::NotFound), 100);
+    assert_eq!(count(found(InviteUseState::Consumed, i64::MAX)), 100);
+    assert_eq!(count(found(InviteUseState::Revoked, i64::MAX)), 100);
+    assert_eq!(count(found(InviteUseState::Unused, 1_000)), 200);
+    let kinds = response_kinds(&cases, |c, taken| respond(AttemptDecision::Allow, c, taken));
     assert_eq!(kinds, BTreeSet::from([INVITE_INVALID]));
 }
 
