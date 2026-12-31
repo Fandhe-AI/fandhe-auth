@@ -97,9 +97,14 @@ cargo test --jobs 2 --locked -p fandhe-auth-e2e-harness --test firefox_state_coo
 
 ## 残り
 
-| 項目 | 状態 |
-| --- | --- |
-| Chrome の 4 つの host の形（`make e2e-chrome` の `chrome_state_cookie_loopback`） | 未実施 |
-| Safari・実機・https | 未実施 |
-| 属性を弱めた対照を足すか | 人の判断（未記入） |
-| 上の表の扱いの案の採否 | 人の判断（未記入） |
+| 項目 | 状態 | 追跡先 |
+| --- | --- | --- |
+| Chrome の 4 つの host の形（`make e2e-chrome` の `chrome_state_cookie_loopback`） | 未実施 | #1988（専用の issue は無い） |
+| Safari・実機・https の `state` の Cookie | 未実施 | #1988（下の注） |
+| 属性を弱めた対照を足すか | 人の判断（未記入） | #1988 |
+| 上の表の扱いの案の採否 | 人の判断（未記入） | #1988 |
+
+追跡先を #1988 とするのは Claude の案で、上の項目が残る間は #1988 を閉じない。
+
+注: spec の `TASK-199` は Safari の `http://localhost` を `TASK-206` で扱うと書くが、`TASK-206` は移管済みで、issue の #2254 も閉じている。
+`TASK-77`（#4518。`ACPT-9`）は Safari の認証 Cookie の確認で、`state` の Cookie は含まない。
