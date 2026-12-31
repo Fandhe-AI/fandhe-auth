@@ -32,7 +32,7 @@ awk '/^\[\[package\]\]/{n="";v=""} /^name = /{n=$3} /^version = /{v=$3} /^checks
 
 1. 入口に渡すものを用意する。渡すものは入口で違う。
     - 3.1 の core の保存の契約と台帳、3.2 の Plugin、3.3 の依存ポートは、非同期の入口に `factory` を渡す。保存先の `factory` は、呼ぶたびに ID を登録していない新しい保存先を返す。
-    - 3.1 の `session_…`・`pending_…` の入口は同期の関数で、`factory` ではなく試験側の環境の実装（`&E`）を受ける。ほかの引数（時間を進める関数・応答の上限など）は入口で違う（[t325-store-usage.md](./t325-store-usage.md)・[t538-pending-contract.md](./t538-pending-contract.md)）。
+    - 3.1 の `session_token_store`・`session_logout_store`・`pending_start_store`・`pending_seal_port` と、それらの任意の入口は同期の関数で、`factory` ではなく試験側の環境の実装（`&E`）を受ける。ほかの引数（時間を進める関数・応答の上限など）は入口で違う（[t325-store-usage.md](./t325-store-usage.md)・[t538-pending-contract.md](./t538-pending-contract.md)）。
 2. `fandhe_auth_db_tests::suite` の `<契約>` か `<契約>_report` を呼ぶ。`<契約>` は不合格か 0 件で試験を失敗させる。`<契約>_report` は件数の報告を返すので、`assert_clean` を必ず呼ぶ。
 3. 不合格・0 件は試験の失敗として扱う。期待を緩めない（`AUDB-6`）。
 4. `cargo test --locked` で流す。
