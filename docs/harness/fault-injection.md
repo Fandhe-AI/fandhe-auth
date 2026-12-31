@@ -281,7 +281,7 @@ note: ...
 
 ### 実行の方法
 
-- `make test`: workspace 全体を流す。試し実行の主試験を含むが、記録の本文は出ない（cargo は成功した試験の標準出力を捕まえる）。CI の build-test ジョブと同じ契約。
+- `make test`: workspace 全体を流す。試し実行の主試験を含むが、記録の本文は出ない（cargo は成功した試験の標準出力を捕まえる）。CI は 2 組に分けて流す。
 - `make fault-trial`（`scripts/fault-trial.sh`）: 本文を出す専用の試験（`#[ignore]` の `print_checked_fault_record_bodies`）だけを `--ignored --exact` で流し、基準線と注入ありの 2 つの本文を標準出力に出す。引数は受けない（誤用は終了コード 2）。
   - 成功（終了コード 0）は、集計行が合格 1 件（無視 0 件）で、開始行・終了行がそれぞれちょうど 1 件・開始行が終了行より前・区画に記録の形式の行が 2 件・`run_mode: baseline` と `run_mode: fault` が 1 件ずつ（baseline が先）のときだけ。区画の中身だけが標準出力に出る。
   - それ以外は固定の文言を標準エラーに出して終了コード 1。捕捉した出力は再掲しない。子の標準エラーは捨て、`RUST_TEST_NOCAPTURE` は子へ渡さない（`SECR-23`）。診断が要るときは `env -u RUST_TEST_NOCAPTURE cargo test -p fandhe-auth-it-harness --test fault_trial --locked` を直接流す。

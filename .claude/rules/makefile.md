@@ -60,7 +60,8 @@ description: >
 | `secret-scan` | `scripts/hooks/secret-scan.sh --tracked` | 検査のみ。追跡ファイル全体の秘密情報の混入を規則表で検査し、規則 ID ごとの件数・合計・ファイル名だけを出す（値は出さない）。0 件で 0・検出で 1・検査不能で 2。CI の `secret scan (tracked files)` ジョブは `scripts/secret-scan-ci.sh` 経由で本検出器を呼ぶ（#51。TASK-6）。名前は暫定 |
 | `scan-canary` | `scripts/secret-scan-canary.sh` | 契約の本文は `docs/rules/makefile/scan-canary-contract.md` に原文のまま移した（context 予算）。このターゲット・スクリプトを変える前に読む |
 | `build` | `cargo build --workspace --locked`（直書き） | ソースを変更しない。`--locked` で `Cargo.lock` の外を解決しない。`--all-features` は付けない（DPOL-31）。CI の `build-test` ジョブと同一（TASK-6）。名前は暫定 |
-| `test` | `cargo test --workspace --locked`（直書き） | ソースを変更しない。`--locked`・`--all-features` なし。CI の `build-test` ジョブと同一（TASK-6）。名前は暫定 |
+| `test` | `cargo test --workspace --locked`（直書き） | ソースを変更しない。`--locked`・`--all-features` なし。CI は同じ試験を `test-ci-1`・`test-ci-2` に分けて流す（TASK-6・#8313）。名前は暫定 |
+| `test-ci-1`・`test-ci-2` | `scripts/ci-test-group.sh 1`・`2` | CI の試験の 2 分割（#8313）。組 2 は `GROUP2_TESTS` に名指しした統合試験、組 1 は残りの全部と doctest。流した対象が一覧と 1 対 1 であることを確かめる（0 合格・1 不一致・2 検査不能）。`jq` が要る。詳細は `docs/records/ci-test-time.md`。名前は暫定 |
 | `fmt` | `cargo fmt --all`（直書き） | rustfmt を適用する（ソースを書き換える唯一の make ターゲット） |
 | `lint` | `scripts/lint.sh` | 検査のみ。`cargo fmt --check`・clippy `-D warnings`・`crate-deps`・`no-vendored`・`lib-deps`・`db-deps`（末尾。TASK-663 4/4）・`ssl-roots`・`ssl-direct`・`jwt-backend`（末尾。TASK-665 5/6）・`jwt-features`（末尾。669 4/4）・`core-deps`（末尾。TASK-659 5/8）・`secret-deps`・`sign-deps`・`plugin-sdk`（末尾）。CI の `lint` ジョブと同一（TASK-6） |
 | `crate-deps` | `scripts/check-crate-deps.sh` | 検査のみ。crate 間の依存の向きを許可表と照合する。表に無い member・辺は失敗（fail-closed） |
@@ -102,7 +103,7 @@ description: >
 | `e2e-chrome` | `scripts/e2e-chrome.sh` | ハーネス（`crates/e2e-harness`）の Chrome の仮想 authenticator の E2E（`#[ignore]`）の明示の入口。chromedriver 必須・CI 外（TASK-6）。結果は〔仮想〕で実機・Safari に数えない。名前は暫定 |
 | `e2e-firefox` | `scripts/e2e-firefox.sh` | ハーネス（`crates/e2e-harness`）の Firefox の仮想 authenticator の E2E（`#[ignore]`）の明示の入口。geckodriver・Firefox 必須・CI 外（TASK-6）。結果は〔仮想〕で実機・Safari に数えない。名前は暫定 |
 | `load-trial` | `scripts/load-trial.sh` | 契約の本文は `docs/rules/makefile/load-trial-contract.md` に原文のまま移した（context 予算）。`load-trial` の入口・出力・終了の扱いを変える前に読む |
-| `scan-report` | `scripts/scan-report.sh` | 試験の後処理の走査（`trial_run` の `post_scan`。検出力の対照つき）の要約だけを出す入口（TASK-500 5/6）。専用の `#[ignore]` の試験を `--ignored --exact` で選び、区画が 1 つで形式・`exit: 0`・対照合格の行があるときだけ 0。専用の `TMPDIR` を作り終了時に消す。CI の `build-test` が `make test` の直後に流す。名前は暫定 |
+| `scan-report` | `scripts/scan-report.sh` | 試験の後処理の走査（`trial_run` の `post_scan`。検出力の対照つき）の要約だけを出す入口（TASK-500 5/6）。専用の `#[ignore]` の試験を `--ignored --exact` で選び、区画が 1 つで形式・`exit: 0`・対照合格の行があるときだけ 0。専用の `TMPDIR` を作り終了時に消す。CI の `build-test` が `make test-ci-1` の直後に流す。名前は暫定 |
 | `jwt-accept` | `scripts/jwt-accept.sh` | 契約は `docs/rules/makefile/jwt-accept-contract.md` |
 | `ci-timing` | `scripts/ci-timing.sh report` | 読み取りのみ（GitHub の REST の GET だけ。`gh api` に `-f`・`-F`・`-X`・`--input` を渡さない）。gh の認証・jq・ネットワーク必須・CI 外。許可した列（runner の名前・step・URL・ブランチ名と jobs API の `labels` の欄は出さない。ジョブ名に含まれる matrix の値は出る）だけを集計し、0 件の取得は失敗（TASK-6 9/10・#56）。名前は暫定 |
 | `fault-trial` | `scripts/fault-trial.sh` | ハーネス（`crates/it-harness` の `fault`）の試し実行（`fault_trial`）の明示の入口。Docker 不要・CI 外（TASK-13 8/8）。一致 0 件は失敗（AUDB-6 の向き）。記録は試験の一時ディレクトリに書かれ成功時に消えるため、`--show-output` で基準線と注入ありの 2 つの本文を標準出力に出す。本文は試験が行ごとの許可リストで照合した後に固定の開始行・終了行で挟んで出し、入口は集計行が合格 1 件（無視 0 件）かつ区画がちょうど 1 件で、記録の形式の行が 2 件・`run_mode` の baseline と fault が 1 件ずつ（baseline が先）のときだけ区画の中身を出して 0 を返す（不一致のときは捕捉した出力を再掲せず固定の文言だけを出して 1。`RUST_TEST_NOCAPTURE` は子プロセスへ渡さない）。stub の結果を実物に数えない（`A-2026-10-28-9`）。名前は暫定 |

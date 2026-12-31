@@ -9,7 +9,7 @@
 | client | `cargo test -p fandhe-auth-client --locked --lib -- downstream_` | 薄い検証部。解析と署名は偽物〔モック〕 |
 | core | `cargo test -p fandhe-auth-core --locked --lib -- issued_tokens` | core の発行経路の実署名のトークン → core の `jws_verify` |
 
-CI では専用の step を持たない。同じ試験は `build-test` の `make test` で流れる。
+CI では専用の step を持たない。同じ試験は `build-test` の `make test-ci-1` で流れる。
 
 ## 合格の条件
 

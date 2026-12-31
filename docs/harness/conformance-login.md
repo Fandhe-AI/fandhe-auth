@@ -153,7 +153,7 @@ PoC-6 の (a') を一般化する。ホスト名・ポート・セレクタ・�
 - 置いたもの: `crates/e2e-harness/tests/prod_build_scan.rs`。本番 6 crate を既定の feature で release ビルドし、推移の依存を含む成果物に、
   ハーネスの部品名・試験用ログインの語・試験専用 crate の名前が 0 件であることを確かめる。ハーネス自身の成果物で同じ走査が印を検出する（陽性対照）。
   workspace のメンバーが本番・試験専用のどちらかに分類済みであることも確かめ、分類漏れ・成果物の欠け・ビルド失敗は失敗にする。
-- 流し方: `make test`（CI の build-test に入る）。単独は `cargo test --locked -p fandhe-auth-e2e-harness --test prod_build_scan`。外す引数・環境変数は無い。
+- 流し方: `make test`（CI では `build-test-2` の組 2 で流れる）。単独は `cargo test --locked -p fandhe-auth-e2e-harness --test prod_build_scan`。外す引数・環境変数は無い。
 - 結果は件数の照合で、`DPOL-27` の確定の範囲を広げない。判定は人が行う（ACPT-7）。
 - 受け入れ条件 2（仮想 authenticator の結果を実機に数えない）: 型と `tests/scope.rs`・`tests/run_record.rs` の既存の試験が守る。新しい型・分岐は足していない。
 - 分担: feature・`cfg`・環境変数の走査は `TASK-676`、試験用ログインを feature で足す手順は `TASK-677`。ここでは `DPOL-28`・`DPOL-29` を満たしたと書かない。
