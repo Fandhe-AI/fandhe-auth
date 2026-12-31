@@ -147,7 +147,7 @@ const ERRS: [(StatusSourceError, &str); 2] = [
     (StatusSourceError::Timeout, "timeout"),
 ];
 
-const REASONS: [(HaltReason, &str); 4] = [
+const REASONS: [(HaltReason, &str); 6] = [
     (HaltReason::GenerationMismatch, "generation-mismatch"),
     (HaltReason::GenerationUnreadable, "generation-unreadable"),
     (
@@ -155,6 +155,8 @@ const REASONS: [(HaltReason, &str); 4] = [
         "external-store-unreachable",
     ),
     (HaltReason::LedgerAhead, "ledger-ahead"),
+    (HaltReason::LedgerIdMismatch, "ledger-id-mismatch"),
+    (HaltReason::LedgerIdUnregistered, "ledger-id-unregistered"),
 ];
 
 // 列挙子が増えたらここで落ち、上の表の見直しを強いる。
@@ -171,7 +173,9 @@ fn enums_covered(stage: Stage, err: StatusSourceError, reason: HaltReason, e: Si
         HaltReason::GenerationMismatch
         | HaltReason::GenerationUnreadable
         | HaltReason::ExternalStoreUnreachable
-        | HaltReason::LedgerAhead => REASONS.iter().any(|(x, _)| *x == reason),
+        | HaltReason::LedgerAhead
+        | HaltReason::LedgerIdMismatch
+        | HaltReason::LedgerIdUnregistered => REASONS.iter().any(|(x, _)| *x == reason),
     };
     let sink_ok = match e {
         SinkError::Retryable | SinkError::Unknown | SinkError::Timeout => {

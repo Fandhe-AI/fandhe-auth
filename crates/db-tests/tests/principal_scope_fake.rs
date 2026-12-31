@@ -117,6 +117,24 @@ enum Mode {
     KeepIdleByIdOnly,
     /// (n33) 残す行が無い呼び出しでも、本人の行が期限切れなら拒否する。
     RefusesWithoutKeep,
+    /// (n34) 残す行が本人の未失効のセッションのとき、他人の認証手段の削除を受け付ける。
+    KeptAcceptsOtherCredential,
+    /// (n35) 同じ条件で、未知の認証手段の削除を受け付ける。
+    KeptAcceptsUnknownCredential,
+    /// (n36) 同じ条件で、失効済みの認証手段への 2 回目を受け付ける。
+    KeptAcceptsRevokedCredential,
+    /// (n37) 同じ条件で、拒否しながら本人のほかのセッションを失効させる。
+    KeptRejectionRevokes,
+    /// (n38) 残す行が保存先に無い値のとき、本人の未失効でない認証手段の削除を受け付ける。
+    UnstoredKeepAccepts,
+    /// (n39) 残す行が保存先に無い値のとき、失効済みの認証手段への 2 回目だけを受け付ける。
+    UnstoredKeepAcceptsRevoked,
+    /// (n40) 残す行が認証手段の持ち主の未失効のセッションのとき、他人の認証手段の削除を受け付ける。
+    OwnerKeepAcceptsOtherCredential,
+    /// (n41) 残す行が別の本人の未失効のセッションのとき、失効済みの認証手段への 2 回目を受け付ける。
+    ForeignKeepAcceptsRevoked,
+    /// (n42) 同じ条件で、未知の認証手段の削除を受け付ける。
+    ForeignKeepAcceptsUnknown,
 }
 
 /// 準備で置くセッションの、操作の時刻から無操作の期限までの残り（試験の値。1 時間の 1 分前）。
@@ -168,6 +186,15 @@ struct State {
     records: Vec<i64>,
     /// (印, 無操作の期限が切れる時刻)。
     idle_until: Vec<(u64, i64)>,
+}
+
+impl State {
+    /// `keep` が本人の未失効のセッションか。
+    fn is_live(&self, principal: &[u8], keep: Option<u64>) -> bool {
+        self.sessions
+            .iter()
+            .any(|e| e.0 == principal && Some(e.1) == keep && !e.2)
+    }
 }
 
 struct Fake {
@@ -480,6 +507,9 @@ impl Fake {
         let keep = c.keep_session().map(key);
         {
             let p = c.principal().as_bytes();
+            if self.accepts_despite_keep(p, cred, keep)? {
+                return Ok(());
+            }
             let found = {
                 let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
                 match s.credentials.iter_mut().find(|e| e.0 == p && e.1 == cred) {
@@ -514,6 +544,13 @@ impl Fake {
                         let _ = revoke_all(self);
                     }
                     if let Ok(mut s) = self.state.lock() {
+                        if self.mode == Mode::KeptRejectionRevokes && s.is_live(p, keep) {
+                            for e in s.sessions.iter_mut() {
+                                if e.0 == p && Some(e.1) != keep {
+                                    e.2 = true;
+                                }
+                            }
+                        }
                         if self.mode == Mode::RejectedStillRecords {
                             s.records.push(c.at_ms());
                         }
@@ -531,6 +568,43 @@ impl Fake {
                 }
             }
         }
+    }
+
+    /// (n34)(n35)(n36)(n38)(n39)(n40)(n41)(n42) 状態を変えずに受け付ける形かどうか。
+    fn accepts_despite_keep(
+        &self,
+        principal: &[u8],
+        cred: u64,
+        keep: Option<u64>,
+    ) -> Result<bool, StoreError> {
+        let s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+        let own = s
+            .credentials
+            .iter()
+            .find(|e| e.0 == principal && e.1 == cred);
+        let stored = s.credentials.iter().any(|e| e.1 == cred);
+        let live = s.is_live(principal, keep);
+        let unstored = keep.is_some_and(|k| !s.sessions.iter().any(|e| e.1 == k));
+        let foreign = s
+            .sessions
+            .iter()
+            .any(|e| e.0 != principal && Some(e.1) == keep && !e.2);
+        Ok(match self.mode {
+            Mode::KeptAcceptsOtherCredential => live && own.is_none() && stored,
+            Mode::KeptAcceptsUnknownCredential => live && !stored,
+            Mode::KeptAcceptsRevokedCredential => live && own.is_some_and(|e| e.2),
+            Mode::UnstoredKeepAccepts => unstored && !own.is_some_and(|e| !e.2),
+            Mode::UnstoredKeepAcceptsRevoked => unstored && own.is_some_and(|e| e.2),
+            Mode::ForeignKeepAcceptsRevoked => foreign && own.is_some_and(|e| e.2),
+            Mode::ForeignKeepAcceptsUnknown => foreign && !stored,
+            Mode::OwnerKeepAcceptsOtherCredential => {
+                own.is_none()
+                    && s.credentials
+                        .iter()
+                        .any(|e| e.1 == cred && s.is_live(&e.0, keep))
+            }
+            _ => false,
+        })
     }
 
     /// (n29)(n30) 残したセッションの時刻だけを変える。
@@ -970,8 +1044,50 @@ fn credential_delete_negative_controls_are_caught() {
         (Mode::CredentialRevokesAgent, vec![all], vec![rejected]),
         (Mode::RejectedStillRevokes, vec![rejected], vec![all]),
         (Mode::CredentialRepeat, vec![twice], vec![all, rejected]),
-        // 操作中への通知は、残す形のケースだけが見つける。
-        (Mode::KeepNotice, vec![keep], vec![all, twice, rejected]),
+        // 残す行があるときだけの拒否の欠けは、残す形を流す拒否と 2 回目が見つける。
+        (
+            Mode::KeptAcceptsOtherCredential,
+            vec![rejected],
+            vec![all, twice, keep],
+        ),
+        (
+            Mode::KeptAcceptsUnknownCredential,
+            vec![rejected],
+            vec![all, twice, keep],
+        ),
+        (
+            Mode::KeptAcceptsRevokedCredential,
+            vec![twice],
+            vec![all, rejected, keep],
+        ),
+        (
+            Mode::OwnerKeepAcceptsOtherCredential,
+            vec![rejected],
+            vec![all, twice, keep],
+        ),
+        (
+            Mode::KeptRejectionRevokes,
+            vec![rejected],
+            vec![all, twice, keep],
+        ),
+        (Mode::UnstoredKeepAccepts, vec![rejected, twice], vec![all]),
+        (
+            Mode::UnstoredKeepAcceptsRevoked,
+            vec![twice],
+            vec![all, rejected, keep, revoked],
+        ),
+        (
+            Mode::ForeignKeepAcceptsRevoked,
+            vec![twice],
+            vec![all, rejected, keep, revoked],
+        ),
+        (
+            Mode::ForeignKeepAcceptsUnknown,
+            vec![rejected],
+            vec![all, twice, keep, revoked],
+        ),
+        // 操作中への通知は、残す形を流すケースが見つける。
+        (Mode::KeepNotice, vec![keep, twice], vec![all, rejected]),
         (Mode::KeepLineage, vec![keep], vec![all, rejected]),
         (Mode::NoSessionNotices, vec![all, keep], vec![rejected]),
         (Mode::NoLineageNotices, vec![all, keep], vec![rejected]),

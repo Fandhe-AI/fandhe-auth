@@ -8,9 +8,10 @@
 use super::ledger_effects::{LedgerEffectReadBack, LedgerEffectSeed, LedgerPrincipalEffects};
 use super::ledger_raw_records::LedgerRawAppend;
 use fandhe_auth_core::db_contract::{
-    CredentialId, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerGaps, LedgerHead,
-    LedgerPage, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
-    LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
+    CredentialId, LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGaps,
+    LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage, LedgerReapplyBatch,
+    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTip, LedgerWriterId,
+    NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
 };
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -74,6 +75,19 @@ impl<L: LedgerRawAppend, A: Send + Sync> LedgerRawAppend for LedgerPair<L, A> {
 }
 
 impl<L: Send + Sync, A: LedgerApplicationStore> LedgerApplicationStore for LedgerPair<L, A> {
+    fn register_ledger_id(
+        &self,
+        id: LedgerId,
+    ) -> impl Future<Output = Result<LedgerIdRegistration, StoreError>> + Send {
+        self.application.register_ledger_id(id)
+    }
+
+    fn registered_ledger_id(
+        &self,
+    ) -> impl Future<Output = Result<Option<LedgerId>, StoreError>> + Send {
+        self.application.registered_ledger_id()
+    }
+
     fn applied_ledger_seq(
         &self,
     ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
@@ -83,7 +97,7 @@ impl<L: Send + Sync, A: LedgerApplicationStore> LedgerApplicationStore for Ledge
     fn reapply_ledger_records(
         &self,
         batch: &LedgerReapplyBatch,
-    ) -> impl Future<Output = Result<LedgerReapplyReport, StoreError>> + Send {
+    ) -> impl Future<Output = Result<LedgerReapplyReport, LedgerApplyError>> + Send {
         self.application.reapply_ledger_records(batch)
     }
 
@@ -98,7 +112,7 @@ impl<L: Send + Sync, A: LedgerApplicationStore> LedgerApplicationStore for Ledge
     fn settle_ledger_gaps(
         &self,
         gaps: &LedgerGaps,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+    ) -> impl Future<Output = Result<(), LedgerApplyError>> + Send {
         self.application.settle_ledger_gaps(gaps)
     }
 
@@ -110,9 +124,9 @@ impl<L: Send + Sync, A: LedgerApplicationStore> LedgerApplicationStore for Ledge
 
     fn advance_confirmed_ledger_seq(
         &self,
-        last: LedgerSeq,
+        tip: LedgerTip,
     ) -> impl Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
-        self.application.advance_confirmed_ledger_seq(last)
+        self.application.advance_confirmed_ledger_seq(tip)
     }
 }
 

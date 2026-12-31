@@ -182,4 +182,6 @@ base の後に入った表と口の変異（新しい変異は書いていない
 
 追記（#8261）: `M/ledger_lineages.rs` に 2 件足して 58 件。`T/ledger_store/mod.rs` の `Mode` に、記録と `keep_session` の両方があるときだけ壊れる形などを 35 件足し、`T/ledger_fake.rs` が落ちるケースを固定する。`audb68-` は 1 件足して 97 件。通知と記録の 3 件と、削除・復旧が passkey を残す 2 件は、落ちるケースが 1 件ずつ増えた。
 
-追記（#8259）: `token::revoked_reuse` の 2 表の変異 16 通りを `T/revoked_reuse_fake.rs` に、認可コードの再提示の 2 通りを `T/session_renewal_tokens_fake.rs` に置いた。
+追記（#8267）: `T/principal_scope_fake.rs` に残す行があるときだけ壊れる形などを 9 件、`T/ledger_store/mod.rs` の `Mode` に 2 件足した。落ちるケースは各ファイルの試験が固定する（`M/` には足していない）。
+
+追記（#8259）: `contract/token/revoked_reuse.rs` の 2 表の変異 16 通りと、失効済みの系列で発行先を照らさない形 1 通りを `T/revoked_reuse_fake.rs` に、認可コードの再提示の 2 通りを `T/session_renewal_tokens_fake.rs` に置いた。`M/agent_reuse_audb55.rs` に、巻き込んで失効させる系列の消費済みの印を失う形を 1 件足した（`AUDB-55` の集計には数えない）。

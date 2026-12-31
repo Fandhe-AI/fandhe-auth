@@ -140,6 +140,10 @@ pub(crate) enum HaltReason {
     ExternalStoreUnreachable,
     /// `ledger_ahead`。
     LedgerAhead,
+    /// `ledger_id_mismatch`。台帳の ID が登録した ID と違う（`D-2026-12-30-6` の (3)(e)）。
+    LedgerIdMismatch,
+    /// `ledger_id_unregistered`。台帳の ID が DB に登録されていない。
+    LedgerIdUnregistered,
 }
 
 /// 止めた操作の種別（`AVLB-15`〜`AVLB-18`）。
