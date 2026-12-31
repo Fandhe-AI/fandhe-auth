@@ -8,13 +8,12 @@ use std::time::Duration;
 use fandhe_auth_secret::SecretString;
 
 use super::completion_tests::{
-    CREATED_AT, Model, OFFSETS, RingSha, attempt_reauthentication, authenticated_at, block_on,
-    grant_standard, person, presented, probe, renew_by_reauthentication,
+    CREATED_AT, Model, OFFSETS, Request, attempt_reauthentication, authenticated_at,
+    grant_standard, probe, probe_idle, renew_by_reauthentication, run_with_idle,
 };
 use super::lifetime::SessionAbsoluteLifetime;
-use super::{ActiveAuthentication, CompletedLogin, SessionAuthError, complete_login_session};
+use super::{ActiveAuthentication, SessionAuthError};
 use crate::auth_config::AuthConfig;
-use crate::db_contract::SessionLineageId;
 use crate::ports::fixed::FixedRng;
 
 const HOUR: Duration = Duration::from_secs(3_600);
@@ -52,24 +51,20 @@ fn create(
     at_ms: i64,
     config: &AuthConfig,
 ) -> SecretString {
-    let login = CompletedLogin {
-        lineage: SessionLineageId::new(vec![seed]).expect("lineage"),
-        principal: person(1),
-        completed_at_ms: at_ms,
-        now_ms: at_ms,
-        active_authentication: ActiveAuthentication::Verified,
-        lifetime: lifetime(config),
-        idle_timeout: config.session_idle_timeout(),
-    };
-    let old = old.map(presented);
     let rng = FixedRng::new(u64::from(seed));
-    block_on(complete_login_session(
+    run_with_idle(
         model,
-        &rng,
-        &RingSha,
-        old.as_ref(),
-        login,
-    ))
+        old,
+        ActiveAuthentication::Verified,
+        config.session_idle_timeout(),
+        Request {
+            rng: &rng,
+            lineage: seed,
+            principal: 1,
+            at_ms,
+            lifetime: lifetime(config),
+        },
+    )
     .expect("completed")
 }
 
@@ -299,20 +294,6 @@ fn a_store_applying_the_idle_change_to_existing_expiries_is_detected() {
         assert_eq!(got.old_accepted, accepted, "{case}");
         assert_eq!(got.unexpected, 0, "{case}");
     }
-}
-
-/// [`probe`] の、最後の操作の時刻を進めない形（無操作の期限の境目を見る）。
-fn probe_idle(model: &Model, value: &SecretString, deadline: i64) -> (Vec<i64>, usize) {
-    let mut accepted = Vec::new();
-    let mut unexpected = 0;
-    for offset in OFFSETS {
-        match authenticated_at(model, value, deadline + offset) {
-            Ok(principal) if principal == person(1) => accepted.push(offset),
-            Err(SessionAuthError::Invalid) => {}
-            _ => unexpected += 1,
-        }
-    }
-    (accepted, unexpected)
 }
 
 /// 変更の前に作った行と後に作った行の、無操作の期限の長さと照会の結果。
