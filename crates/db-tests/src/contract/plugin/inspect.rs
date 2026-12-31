@@ -168,7 +168,7 @@ fn plain(value: &str) -> SecretString {
 }
 
 /// `part` に `value` があるか。値どうしの突き合わせはこの関数だけで行う。
-fn contains(part: &SecretString, value: &SecretString) -> bool {
+pub(crate) fn contains(part: &SecretString, value: &SecretString) -> bool {
     part.expose().contains(value.expose())
 }
 
