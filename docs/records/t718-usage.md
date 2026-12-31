@@ -1,0 +1,134 @@
+# TASK-718 10/10 契約テストの使い方（組込み先と Plugin の作者向け。#5240）
+
+根拠は `LIB-11`・`LIB-12`・`LIB-13`。手順の書き方とコマンドの形は Claude の案で、決定は ID で引く。名前はすべて仮称。
+契約テストの合格は、行の「確定」にも充足の根拠にもしない（`ACPT-7`・`CG-2`）。
+**この合格だけで本番に使わない。** 見ない範囲と、別に確かめる項目は [t718-usage-limits.md](./t718-usage-limits.md) にある。
+適合性の下限と、通すための手順（`TASK-801`・#5383）はこの文書に書かない。
+
+## 1. 使える時期と取得
+
+**最初の公開までは、この手順は実行できない**（`D-2026-12-25-1` の (3)(a)）。
+
+- 取得は crates.io。git 依存は使わない（`DPOL-25`）。
+- 契約テストの crate `fandhe-auth-db-tests` は `[dev-dependencies]` に置く。通常の依存に入れない。
+- `fandhe-auth-db-tests` と本体の crate（`fandhe-auth-core` など）は、同じ版に `=` で固定する（`D-2026-12-24-10`）。契約テストの組の表の版は別に照らさない。
+
+```toml
+[dependencies]
+fandhe-auth-core = "=<版>"
+
+[dev-dependencies]
+fandhe-auth-db-tests = "=<版>"
+```
+
+- 版は、版の番号と `Cargo.lock` の `checksum` で識別する（`D-2026-12-25-1` の (3)(a)）。crate の中の `.cargo_vcs_info.json` の commit は補助にだけ使う。
+- checksum の取り出し例。0 行は「調べられなかった」と扱う（path の依存には checksum が無い）。
+
+```bash
+awk '/^\[\[package\]\]/{n="";v=""} /^name = /{n=$3} /^version = /{v=$3} /^checksum = /{if(n ~ /^"fandhe-auth-/)print n,v,$3}' Cargo.lock
+```
+
+## 2. 流し方（共通）
+
+1. 契約ごとに factory を用意する。`factory` は、呼ぶたびに ID を登録していない新しい保存先を返す。
+2. `fandhe_auth_db_tests::suite` の `<契約>` か `<契約>_report` を呼ぶ。`<契約>` は不合格か 0 件で試験を失敗させる。`<契約>_report` は件数の報告を返すので、`assert_clean` を必ず呼ぶ。
+3. 不合格・0 件は試験の失敗として扱う。期待を緩めない（`AUDB-6`）。
+4. `cargo test --locked` で流す。
+
+準備用の trait は `db-tests` のものなので、本番の型ではなく、試験側の包みの型に実装する。
+非同期の入口は、使う実行環境の `block_on` などで完了まで進める。
+
+## 3. 種類ごと
+
+### 3.1 保存先
+
+実装した契約の入口を全部流す。入口が流す表は `suite::TABLES`、表はあるがケースが 0 件で流さないものは `suite::EMPTY_TABLES`（`rate_limit` は入口も無い）。表は呼び出し側で選べない。
+
+| 対象 | 入口（`suite::…`） | 注意 |
+|---|---|---|
+| core の保存の契約 | `audit`・`auth_code`・`credential`・`device_request`・`enrollment`・`external`・`identity_link`・`invitation`・`issuance`・`pending_authz`・`principal`・`recovery_code`・`recovery_flow`・`revocation`・`session`・`signing_key`・`token`・`webauthn_state`・`type_roundtrip`・`pairwise_id` | 実装した分を全部流す |
+| 台帳の保存先の候補 | `ledger_candidate` | 台帳の 2 つの契約（`tombstone_ledger`・`ledger_application`）をまとめて流す |
+| 台帳の残り | `distinct_ledgers`・`ledger_identity`・`ledger_backed`・`ledger_effects`・`ledger_invitations`・`ledger_raw_records` | `distinct_ledgers`・`ledger_identity` は `ledger_candidate` に入らない。`ledger_effects`・`ledger_invitations` は `ledger_candidate` の後、`ledger_raw_records` の前に流す（後者は番号が止まった状態で終わる） |
+| `client` の更新の保存の口 | `session_token_store` | `session_token_store_interleaved` は模擬専用。`session_late_commit_store` は、保存の失敗と遅れを起こせるときに使う任意の入口 |
+| ログアウトの保存の口 | `session_logout_store` | `SessionLogoutStore` を実装するなら流す義務がある。流し忘れは機械では気付けない |
+| 開始した値の保存の口 | `pending_start_store` | `pending_start_store_faults` は、保存の失敗を起こせるときの任意の入口 |
+| 開始した値の暗号の口 | `pending_seal_port` | |
+
+- 更新の保存の口の手順は [t325-store-usage.md](./t325-store-usage.md) を引く。
+- 開始の値の保存と暗号の口は [t538-pending-contract.md](./t538-pending-contract.md) を引く。
+- 前提（`SessionExpirySeed` のスコープの有無など）は `crates/db-tests/src/suite.rs` の冒頭の説明に従う。
+
+### 3.2 外部ログイン Plugin
+
+共通の組と方式の組の両方を流す（`LIB-12`・`PLG-44`）。`suite::plugin_report` は、記述子の方式に割り当てた組を両方流す。
+
+1. `suite::plugin_report` で報告を作る。
+2. 登録の前に `PluginReport::assert_clean_for(&descriptor, core_version)` を呼ぶ。
+    - `descriptor` は、登録に渡すものそのもの。
+    - `core_version` は、組込み先が登録先と決めた本体の版。`report.core_version()` を渡すと照合にならない。
+3. 失敗したら登録しない。本体の登録の口は合否を見ないので、呼び出し側で止める。
+4. 登録する組み立てを変えるたびに流し直す。
+
+SAML の方式の組は 0 件で、SAML の Plugin は合格にならない（`TASK-745`）。組の割り当てと形は [t718-plugin-suite.md](./t718-plugin-suite.md)。
+
+### 3.3 依存ポート
+
+`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http` を流す。試験側の口と限界は [t718-port-suite.md](./t718-port-suite.md)。`AuthEventSink` の入口は無い。
+
+### 3.4 例
+
+`crates/third-party-host/tests/` の `contracts.rs`（保存の一部）・`plugin_contract.rs`・`port_contract.rs`・`session_token_store.rs`・`pending_start_store.rs`・`pending_seal_port.rs` が、crate の外から公開の口だけで流す形の例である。
+
+## 4. 本番の依存に契約テストが混ざらないことの確かめ（CI に入れる）
+
+本番の組み立ての crate ごとに、本番と同じ feature、全 target、通常とビルドの依存で調べる（`D-2026-12-24-9`・`D-2026-12-24-10`）。
+`--all-features` は使わない。本番が既定の feature を切るなら `--no-default-features` も足す。この節を手順の正とする。
+スクリプトのファイルに書いて `bash` で流す。
+
+```bash
+out="$(cargo tree --locked -p "$PROD_CRATE" -e normal,build --target all --features "$PROD_FEATURES" --prefix none)" || { echo "cannot inspect" >&2; exit 2; }
+case "$out" in "$PROD_CRATE v"*) ;; *) echo "cannot inspect" >&2; exit 2 ;; esac
+printf '%s\n' "$out" | awk '$1 == "fandhe-auth-db-tests" { n++ } END { print n + 0; exit (n > 0) }' || exit 1
+```
+
+- 合格は、終了コード 0 で出力が `0`。1 は混入、2 は調べられなかった（失敗・空の出力を 0 件と読まない）。
+- 陰性の対照: 試験の依存を一時的に通常の依存へ移すと終了コード 1 になる。確かめたら戻す。
+- 限界: CI に入れなければ効かない。ソースの写しと、別名の再公開は見えない。
+
+## 5. 試験と本番で版と feature の解決が同じかの比較
+
+契約テストを流した組み立てと本番の組み立てで、本体と Plugin の版・feature が違わないかを比べる（`D-2026-12-24-8`）。コマンドの形は Claude の案。
+`TARGET_CRATES` は、本番の依存に入る本体の crate と、使う Plugin の crate を空白で区切って並べる。`bash` で流す。
+
+```bash
+set -u
+list() {
+  out="$(cargo tree --locked -p "$PROD_CRATE" -e "$1" --target all --features "$PROD_FEATURES" --prefix none --no-dedupe -f '{p}|{f}')" || return 2
+  printf '%s\n' "$out" | awk '{ for (i = 1; i <= split(t, a, " "); i++) if ($1 == a[i]) { print; break } }' t="$TARGET_CRATES" | LC_ALL=C sort -u
+}
+prod="$(list normal,build)" || { echo "cannot inspect" >&2; exit 2; }
+test_="$(list normal,build,dev)" || { echo "cannot inspect" >&2; exit 2; }
+for c in $TARGET_CRATES; do
+  printf '%s\n' "$prod" | awk -v c="$c" '$1 == c { f = 1 } END { exit !f }' || { echo "cannot inspect: $c" >&2; exit 2; }
+done
+diff_="$(LC_ALL=C comm -23 <(printf '%s\n' "$prod") <(printf '%s\n' "$test_"))" || exit 2
+if [ -n "$diff_" ]; then echo "mismatch: $(printf '%s\n' "$diff_" | awk '{print $1}' | tr '\n' ' ')"; exit 1; fi
+echo "match: $(printf '%s\n' "$prod" | wc -l)"
+```
+
+- 合格は終了コード 0。1 は本番側の行が試験側に無い（止めて原因を調べる）。2 は調べられなかった（対象の行が 0 行を含む）。
+- 契約テストを流す workspace と本番の workspace を分けているときは、両方の `Cargo.lock` の版と checksum も比べる。
+- `cargo tree` の出力には手元のパスが入ることがあるので、そのまま記録や公開の場に貼らない。
+- 限界: CI に入れなければ効かない。流した実装が本番と同じであることは、型では防げない。
+
+## 6. 記録すること
+
+版の番号・checksum・実行日・コマンド・終了コード・件数・不合格のケースの ID・流した入口と流さなかった入口。判定の欄は人が書く。
+本体の版を上げる前に、契約テストを流し直す。
+
+## 7. 変異（検知力の根拠）
+
+契約を壊した実装（変異）は公開しない。渡すのは変異の一覧と検知の結果だけである（`D-2026-12-25-1` の (3)(b)(c)）。
+組込み先は、ケースが空でないこと（落とすべき実装を落とすこと）を自分の環境では確かめられない。
+一覧と結果は [t718-mutations.md](./t718-mutations.md)・[t718-mutations-plugin-port.md](./t718-mutations-plugin-port.md)・[t718-mutations-fakes.md](./t718-mutations-fakes.md) と、`t718-detect-storage.md`・`t718-detect-plugin.md`・`t718-detect-port.md`。
+検知できなかった形と確かめていない範囲は [t718-undetected.md](./t718-undetected.md)。
