@@ -29,7 +29,7 @@ use crate::thin_verifier::{ExpectedIssuer, IatFutureTolerance};
 use provider_metadata::{ProviderMetadataSource, VerifiedMetadata, is_https_url};
 use request_values::{CodeVerifier, Nonce, RandomSource, RequestState, Sha256Port, code_challenge};
 use state_cookie::{
-    BrowserBindingValue, StateCookieMaxAge, StateSetCookieValue, state_cookies_to_clear,
+    BrowserBindingValue, SameSite, StateCookieMaxAge, StateSetCookieValue, state_cookies_to_clear,
 };
 
 /// 設定の不正。値は運ばない。
@@ -43,7 +43,7 @@ pub(crate) enum SettingsRejected {
     StateCookieMaxAge,
 }
 
-/// RP の登録の設定。登録の値は全て必須で、既定値を持つのは `state` の Cookie の有効時間だけ。
+/// RP の登録の設定。登録の値は全て必須で、既定値を持つのは `state` の Cookie の有効時間と `SameSite` だけ。
 #[derive(Debug, Clone)]
 pub(crate) struct AuthorizationSettings {
     issuer: ExpectedIssuer,
@@ -52,6 +52,8 @@ pub(crate) struct AuthorizationSettings {
     scopes: Vec<String>,
     /// `state` の Cookie の有効時間。`Max-Age` と、開始した値の期限の両方に使う。
     state_cookie_max_age: StateCookieMaxAge,
+    /// `state` の Cookie の発行と消去の `SameSite`。
+    state_cookie_same_site: SameSite,
     /// 開始した台より遅れた時計で受けるコールバックの許容幅。
     clock_tolerance: IatFutureTolerance,
 }
@@ -103,6 +105,7 @@ impl AuthorizationSettings {
             redirect_uri,
             scopes,
             state_cookie_max_age: StateCookieMaxAge::default(),
+            state_cookie_same_site: SameSite::default(),
             clock_tolerance,
         })
     }
@@ -121,6 +124,16 @@ impl AuthorizationSettings {
         self.state_cookie_max_age =
             StateCookieMaxAge::new(secs).ok_or(SettingsRejected::StateCookieMaxAge)?;
         Ok(self)
+    }
+
+    /// `state` の Cookie の `SameSite` を切り替える（`CSRF-49`）。既定は Lax。
+    ///
+    /// Strict は比較のためだけに crate の中で選べる。公開の設定に出すかは未決（`D-2026-12-31-1` の (3)(a)）。
+    /// Strict では、別サイトから始まる開始と、サイトをまたぐ戻りに Cookie が付かない見込みで、
+    /// 戻りは正しいものも拒まれる（ブラウザでは未確認）。
+    pub(crate) fn with_state_cookie_same_site(mut self, same_site: SameSite) -> Self {
+        self.state_cookie_same_site = same_site;
+        self
     }
 }
 
@@ -176,6 +189,8 @@ pub(crate) struct CallbackGuard {
     /// 開始の時刻（UNIX 秒）。これより `clock_tolerance` を越えて前の時刻では受けない。
     started_at: i64,
     clock_tolerance: IatFutureTolerance,
+    /// 消去値の `SameSite`。保存せず、読み戻しでは受けた側の設定の値になる。
+    state_cookie_same_site: SameSite,
     /// 期限（UNIX 秒）。この時刻ちょうどからは受けない。
     expires_at: i64,
 }
@@ -259,8 +274,9 @@ impl AuthorizationStarter {
     /// - 返る `set_cookies` は全部、別々の `Set-Cookie` として足す。上書き（`HeaderMap::insert` など）や
     ///   一部だけの付与では、発行だけが残っても動くので、上限が効かないことに気付けない。
     /// - 開始の入口は、`SameSite=Lax` のとき、GET か CSRF の検査を通した POST にする。別サイトからの POST では
-    ///   Cookie が送られないのに応答の Cookie は保存されうるので、数が足りず上限が効かない。`Strict` に切り替える
-    ///   （#1984）と、別サイトからの GET の開始でも Cookie が送られず、数が 0 に見えて上限が効かない。
+    ///   Cookie が送られないのに応答の Cookie は保存されうるので、数が足りず上限が効かない。
+    /// - `Strict`（crate の中の比較用）では、別サイトからの GET の開始でも Cookie が送られない見込みで、数が 0 に
+    ///   見える。1 回の開始で消す上限（20 個）と、7 個までの上限の両方が効かない。
     /// - 7 個は、同じホスト（ポートは区別しない）でこの部品を使うアプリの合計（`D-2026-12-30-5` の (3)(b)）。
     ///   片方のアプリの開始が、もう片方の途中のログインを消すことがある。
     /// - 2 つのタブの同時開始は、残っている `state` の Cookie が 5 個以下なら両方成立する（同 (3)(c)）。
@@ -290,7 +306,7 @@ impl AuthorizationStarter {
         let mut set_cookies: Vec<StateSetCookieValue> = state_cookies_to_clear(cookie_headers)
             .iter()
             .filter(|name| name.as_str() != issued.as_str())
-            .map(StateSetCookieValue::clear)
+            .map(|name| StateSetCookieValue::clear(name, self.settings.state_cookie_same_site))
             .collect();
         set_cookies.push(state_cookie);
         let context = self.settings.pending_context(&key);
@@ -334,6 +350,7 @@ impl AuthorizationStarter {
             &state.cookie_name(sha256),
             &browser_binding,
             self.settings.state_cookie_max_age,
+            self.settings.state_cookie_same_site,
         );
         let scope = self.settings.scopes.join(" ");
         let url = authorization_url(
@@ -363,6 +380,7 @@ impl AuthorizationStarter {
                     browser_binding,
                     started_at,
                     clock_tolerance: self.settings.clock_tolerance,
+                    state_cookie_same_site: self.settings.state_cookie_same_site,
                     expires_at,
                 },
             },
