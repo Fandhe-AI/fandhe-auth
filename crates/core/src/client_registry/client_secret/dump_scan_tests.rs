@@ -20,7 +20,7 @@ use crate::provider_profile::ProviderProfile;
 use crate::signing_alg::SigningAlg;
 
 const PER_KIND: usize = 100;
-const FIELDS: usize = 18;
+const FIELDS: usize = 19;
 /// これ未満の針は偶然の一致を招くので、走査を成立させない（`AUDB-6`）。
 const MIN_NEEDLE: usize = 16;
 const SEP: &str = "--";
@@ -172,6 +172,7 @@ fn dump_registrations<'a>(regs: impl Iterator<Item = &'a ClientRegistration>) ->
             introspect_audiences,
             client_name,
             stateless_verification_only,
+            allow_post,
         } = reg;
         let ty = match client_type {
             ClientType::Public => "public",
@@ -242,6 +243,7 @@ fn dump_registrations<'a>(regs: impl Iterator<Item = &'a ClientRegistration>) ->
                 "stateless_verification_only",
                 stateless_verification_only.to_string(),
             ),
+            ("allow_post", allow_post.to_string()),
         ];
         assert_eq!(lines.len(), FIELDS);
         for (k, v) in lines {
