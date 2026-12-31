@@ -27,6 +27,7 @@
 
 ### Added
 
+- 発行の記録が別の保存先に届いてから成功を返す構成向けに、`AuthConfig` の待つ上限（`with_issuance_transfer_wait`。既定 5 秒、範囲 1〜30 秒。範囲外は `validate` が拒否）と、後送りの契約 `db_contract::IssuanceRecordTransfer`、`fandhe-auth-db-tests` の `suite::issuance_transfer` を足した（`AAUD-11`・TASK-483 2/6・#1966。名前は仮称で人の確認待ち）。方式は強制しない。既存のコードの変更は要らず、新しい設定は転送を待つ実装だけが読む。
 - **破壊的変更**: `fandhe-auth-core` の `client_registry::load_registrations` が受ける登録の項目に、任意の `allow_post`（`Flag`。`client_secret_post` の許可。`OCL-19`）を足した（`TASK-305`・#3563。名前は仮称）。省略は偽で、真はプロファイルによらず拒否する。
   移行: 不要。省略した登録の結果は変わらない。`allow_post` を書いた登録は、これまで値によらず `UnknownItem`（`item()` は `None`）で拒否していたが、偽は受理し、真は `RejectedValue`（`item()` は `allow_post`）で拒否する。
 - **破壊的変更**: `fandhe-auth-db-tests` の `exchange_notice_cases` を 3 件から 6 件にした（交換の後の値の入れ替え・交換と失効の同時・本人の失効と本人の全セッションの失効）。交換で始めた系列が有効 0 件になり、回転で増えた分を含む `jti` が全件記録されること（`revoke_session_with_notice` と本人単位の 2 つの失効）、値の入れ替えの後の交換の宛先も見る。失効は、同時のもの以外、コードと refresh の期限内と期限の後の両方で出す（系列と `jti` は期限内だけで見る）。型の条件に `TokenStore` と `RefreshReuseReadBack` を足した（`suite::token` は以前から求めている。`SESS-31`・`RVPG-1`・`RVPG-3`・`AUDB-11`・`AUDB-18`・`AUDB-47`・`LIB-12`・#8307）。
