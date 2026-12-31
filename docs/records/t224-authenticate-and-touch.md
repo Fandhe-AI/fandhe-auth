@@ -139,7 +139,7 @@ spec への記録は `D-2026-12-31-3` の (3)(v)(w)。
 
 ### 流した確かめ（終了コード）
 
-試験のコミット `39c38c334` の内容で流した。`make check` はこの記録のコミットの後にも流し直す。
+試験のコミット `39c38c334` の内容で流した。
 
 - `cargo fmt --all --check`・`cargo clippy --locked`（core・db-tests・adapter-pg、`--all-targets -- -D warnings`）: 0
 - `cargo test --locked -p fandhe-auth-core --lib`: 0（3267 件合格・1 件除外）
