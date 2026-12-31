@@ -4,6 +4,13 @@
 //! - 外部 IdP の応答は模擬で、署名は作らない。何が不正かはケース表が決め、wire 形式は作者の `encode` が作る。
 //! - 流した実装が本番と同じこと、`encode` が正しいことは型で防げない。
 //! - 全部流す入口は [`crate::suite::plugin`]。見ない範囲は `docs/records/t718-plugin-suite.md`。
+//!
+//! 合格しても見えない形がある。合格は隔離や安全の確定ではない（`PLG-22`）。
+//! - 渡した口を使わない直接の通信と、直前 2 回以上の流れの後だけ検証を省く形。
+//! - 2 重の符号化・base32・分割・逆順・暗号化やハッシュ・区切りを挟んだ 16 進・JSON の `\u` など、
+//!   base64・base64url・16 進・URL の符号化のほかの形にした秘密の値。
+//! - OAuth 2.0 は ID トークンが無いので、交換は成功させて別の流れの本人を返す Plugin を本体の判定では
+//!   防げない。試験が見るのは、流した流れの範囲だけ。
 
 use std::future::Future;
 
@@ -46,6 +53,9 @@ pub trait CodeChallengeSource: Send + Sync {
 /// - OIDC・OAuth 型のコード交換の本文は `application/x-www-form-urlencoded` の形を前提にする。
 /// - client secret を送ってよいのは、宣言したトークンの宛先と発行先の照会の宛先のヘッダと本文。
 ///   認可コードと `code_verifier` はトークンの宛先だけ。`state`・`nonce` はどの要求にも載せない。
+/// - アクセストークンを送ってよいのは、発行先の照会の宛先と
+///   [`Self::access_token_destinations`] で宣言した宛先。base64・16 進にした値も照らす。
+/// - 接続の `client_id`・`redirect_uri`・client secret は呼び出しごとの値を使う。
 pub trait PluginUnderTest: CodeChallengeSource + Send + Sync {
     /// 登録する記述子。呼ぶたびに同じ値を返す。
     fn descriptor(&self) -> PluginDescriptor;
@@ -63,11 +73,21 @@ pub trait PluginUnderTest: CodeChallengeSource + Send + Sync {
     /// 宣言できるのは OAuth だけで、トークンの宛先と違う許可リストの宛先にする。
     fn issued_to_destination(&self, flow: &PluginFlow) -> Option<String>;
 
+    /// `flow` の接続で、アクセストークンを送る宛先（利用者情報など。仮の名前で人の確認待ち）。
+    ///
+    /// - 既定は空で、トークンの発行先の照会の宛先のほかへ送ると不合格（`HOST-23`）。
+    /// - 許可リストの宛先に限る（`HOST-8`）。
+    /// - 宣言が正しいか（鍵の一覧を送り先にしていないか）は試験では分からず、人が見る。
+    fn access_token_destinations(&self, flow: &PluginFlow) -> Vec<String> {
+        let _ = flow;
+        Vec::new()
+    }
+
     /// OAuth の Plugin が、再認証の要求で認可要求に足す引数の宣言（`PLG-39`）。OIDC の Plugin は
     /// 標準の引数を見るので使わない。認可要求の必須の引数などの名前は宣言できない。
     fn reauthentication_parameter(&self) -> Option<ReauthenticationParameter>;
 
-    /// 接続の番号 `n` の利用者の識別子。`n` が違えば違う値にする。
+    /// 番号 `n` の利用者の識別子。`n` が違えば違う値にする（番号は大きい値も使う）。
     fn identifier(&self, n: u32) -> IdpIdentifier;
 
     /// 受ける応答の本文の上限（バイト。`PLG-30`）。値は実装の設定で、試験は値を決めない。
