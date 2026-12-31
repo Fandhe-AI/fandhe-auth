@@ -46,10 +46,13 @@ impl SigningPublicKey {
         Ok(Self(Material::Es256 { point }))
     }
 
-    /// modulus は 3072 bit 以上で先頭 0 なし（`SIGN-3`）、exponent は空と先頭 0 を拒否する。
-    /// `e` の値の範囲と modulus の上限は未決（`docs/records/task-348-key-management.md` の 7 節）。
+    /// modulus は 3072 bit 以上で先頭 0 なし（`SIGN-3`）。exponent は空・先頭 0・1・偶数を拒否する
+    /// （1 の鍵の署名は秘密鍵なしで作れる）。残る `e` の値の範囲と modulus の上限は未決（`docs/records/task-348-key-management.md` の 7 節）。
     pub(crate) fn rs256(modulus: Vec<u8>, exponent: Vec<u8>) -> Result<Self, PublicKeyRejected> {
-        if !modulus_is_acceptable(&modulus) || exponent.first().is_none_or(|b| *b == 0) {
+        let odd_above_one = exponent.first().is_some_and(|b| *b != 0)
+            && exponent.last().is_some_and(|b| b & 1 == 1)
+            && exponent != [1];
+        if !modulus_is_acceptable(&modulus) || !odd_above_one {
             return Err(PublicKeyRejected);
         }
         Ok(Self(Material::Rs256 { modulus, exponent }))
