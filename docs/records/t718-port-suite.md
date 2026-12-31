@@ -108,3 +108,25 @@
 ## 追記（2026-12-31。操作の数）
 
 「限界」の「操作は 9 つ」は記録した時点の数で、今の `HostAuthorizerProbe` の説明（`crates/db-tests/src/contract/host_authorizer.rs`）では 11 である。
+
+## 追記（2026-12-31。#8343 の 4 つの口）
+
+書いたのは Claude で、決定ではない。名前は仮称。
+
+設計:
+
+- 4 つの入口は `suite::PortDutyReport` を返す。実行 0 件・不合格・確かめられない件があると `assert_clean` が失敗する。
+- `AttemptGate`・`AttemptDecision` は `db-tests` の公開の署名に出さない（`attempt_gate_scan` の規則を変えないため）。環境が口を呼び、`AttemptReach` を返す。この写しは自己申告である。
+- `db-tests` は `plugin-oidc` に依存しないので、`JwksFetch` は `JwksFetchUnderTest` に包んで受ける。
+- 更新と失効の口は、模擬の Provider を環境が持つ。受けた要求の URL と本文は環境が返し、値の有無は入口が `inspect::contains` で突き合わせる。
+- 走査の表に足した行: `attempt_gate_scan` の「契約テストの部品」に 5 行、`free_text_judgement_scan` の外部の型に 2 行と生の文字列の引数に 4 行。
+- `db-contract` の W1 が署名の方式の名前を SQLSTATE のコードと読むので、`jwks_fetch` の接続の設定では名前を組み立てている。
+
+伺う項目（doc に無いか、読みが分かれるので、確定と読まない）:
+
+1. `JwksFetch` の転送の応答を `InvalidResponse` と期待した（義務 6 の「受けられない形の応答」と読んだ）。
+2. `JwksFetch` の 5xx を `IdpUnavailable` と期待した（義務 6 の「通信の失敗」と読んだ）。
+3. 「proposed:」の 3 ケース（試行の制限）は、doc で人の確認待ちの案の義務を見る。
+4. 更新の口の 400・401・429・`invalid_client` は、`NotConsumed` も通す（消費の前かは機械で分からない）。
+5. 失効の口の再試行の回数の上限は doc に無く、応答の上限の内に戻ることだけを見る。
+

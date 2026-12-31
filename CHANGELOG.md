@@ -31,6 +31,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に、組込み先が実装する 4 つの口の契約テストの入口を足した。`suite::attempt_limit`（`AttemptGate`）・`jwks_fetch`（`JwksFetch`）・`refresh_request`（`RefreshRequestPort`）・`refresh_revocation`（`RefreshRevocationPort`）と、各 `_report`・環境の trait・`PortDutyReport`（名前は仮称。`TASK-718`・#8343）。
+  移行: これらの口を実装する組込み先は、対応する入口を流す。今までの契約テストに合格していた実装が、新しい入口では不合格になりうる（使い方は `docs/records/t718-usage.md` の 3.3）。
+
 - **破壊的変更**: `fandhe-auth-core` の `client_registry::load_registrations` が受ける登録の項目に、任意の `allow_post`（`Flag`。`client_secret_post` の許可。`OCL-19`）を足した（`TASK-305`・#3563。名前は仮称）。省略は偽で、真はプロファイルによらず拒否する。
   移行: 不要。省略した登録の結果は変わらない。`allow_post` を書いた登録は、これまで値によらず `UnknownItem`（`item()` は `None`）で拒否していたが、偽は受理し、真は `RejectedValue`（`item()` は `allow_post`）で拒否する。
 - **破壊的変更**: `fandhe-auth-db-tests` の `exchange_notice_cases` を 3 件から 6 件にした（交換の後の値の入れ替え・交換と失効の同時・本人の失効と本人の全セッションの失効）。交換で始めた系列が有効 0 件になり、回転で増えた分を含む `jti` が全件記録されること（`revoke_session_with_notice` と本人単位の 2 つの失効）、値の入れ替えの後の交換の宛先も見る。失効は、同時のもの以外、コードと refresh の期限内と期限の後の両方で出す（系列と `jti` は期限内だけで見る）。型の条件に `TokenStore` と `RefreshReuseReadBack` を足した（`suite::token` は以前から求めている。`SESS-31`・`RVPG-1`・`RVPG-3`・`AUDB-11`・`AUDB-18`・`AUDB-47`・`LIB-12`・#8307）。

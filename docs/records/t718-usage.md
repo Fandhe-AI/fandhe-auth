@@ -78,6 +78,17 @@ SAML の方式の組は 0 件で、SAML の Plugin は合格にならない（`T
 
 `clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http` を流す。試験側の口と限界は [t718-port-suite.md](./t718-port-suite.md)、別に確かめる項目は [t718-usage-limits.md](./t718-usage-limits.md) の 4 章。`AuthEventSink`・`AttemptGate` と、`client`・`plugin-oidc` の通信の口の入口は無い。
 
+2026-12-31 追記（#8343。上の「入口は無い」のうち `AttemptGate` と通信の口の分は記録した時点のもので、書き換えない）: 次の入口を足した（名前は仮称）。使い方の例は `crates/third-party-host/tests/port_duties/`。`AuthEventSink` の入口は今も無い。
+
+| 口 | 入口 | 実装する試験側の trait |
+|---|---|---|
+| `AttemptGate` | `suite::attempt_limit` | `AttemptLimitEnvironment` |
+| `JwksFetch` | `suite::jwks_fetch` | `JwksFetchUnderTest`（検査済みの接続と口を受けて、本番の実装を 1 回呼ぶ） |
+| `RefreshRequestPort` | `suite::refresh_request` | `RefreshRequestEnvironment`（模擬の Provider） |
+| `RefreshRevocationPort` | `suite::refresh_revocation` | `RefreshRevocationEnvironment`（模擬の Provider） |
+
+`jwks_fetch`・`refresh_request`・`refresh_revocation` には、future を進める関数と呼び出し 1 回の上限の時間も渡す。上限は、口の実装の打ち切り時間より長くする。各入口の `_report` は、ケースごとの結果と確かめていないことを返す。
+
 ### 3.4 例
 
 `crates/third-party-host/tests/` の `contracts.rs`（保存の一部）・`plugin_contract.rs`・`port_contract.rs`・`session_token_store.rs`・`pending_start_store.rs`・`pending_seal_port.rs` が、crate の外から公開の口だけで流す形の例である。
