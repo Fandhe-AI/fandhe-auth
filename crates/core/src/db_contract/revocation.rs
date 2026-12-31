@@ -613,6 +613,7 @@ pub trait RevocationStore: Send + Sync {
     ///   その新しいセッションも失効しうる。
     ///
     /// 記録を付けない呼び出しは台帳先行（`AUDB-68`・`ORST-12`）を満たさないので、本番の削除に使わない。
+    /// 台帳の ID を登録した DB で拒否する形は次の PR（`D-2026-12-31-2` の (3)(a)）。TODO(#8303)
     fn revoke_credential_with_notice(
         &self,
         revocation: Recorded<CredentialRevocation>,

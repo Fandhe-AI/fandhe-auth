@@ -33,7 +33,7 @@ type Row = (
     &'static [(&'static str, &'static str)],
 );
 
-const ROWS: [Row; 69] = [
+const ROWS: [Row; 70] = [
     (
         Mode::RemovalKeepsLineages,
         "audb18-keeps-lineages",
@@ -1046,7 +1046,16 @@ const ROWS: [Row; 69] = [
         Mode::RecordedSkipsDoneNumber,
         "audb68-recorded-skips-done-number",
         Shape::DropsStateCondition,
-        &[(REMOVAL_OTHER_LEDGER, "an applied number was not checked")],
+        &[
+            (REMOVAL_OTHER_LEDGER, "an applied number was not checked"),
+            (RECOVERY_OTHER_LEDGER, "an applied number was not checked"),
+        ],
+    ),
+    (
+        Mode::RecoverySkipsDoneNumber,
+        "audb68-recovery-skips-done-number",
+        Shape::DropsStateCondition,
+        &[(RECOVERY_OTHER_LEDGER, "an applied number was not checked")],
     ),
     (
         Mode::RecordedRefusalLeavesRow,

@@ -151,7 +151,8 @@ fn apply_failure(error: LedgerApplyError) -> StoreError {
 /// - 前提（呼び出し元の義務）: `AuthConfig::ledger_mark_interval` ごとに 1 回呼ぶ（検査を通した設定）。
 ///   `Err` を握りつぶさず、`Unknown` をそのまま繰り返さない（`AUDB-28`）。
 /// - 変更と actor は固定で、呼び出し元は指定できない。
-/// - [`LedgerWriteError::Ledger`] は台帳に書けず DB を呼んでいない。[`LedgerWriteError::Update`] は台帳だけが
+/// - [`LedgerWriteError::Ledger`] は追記の段の失敗で、DB を更新していない（追記の戻りの ID が違えば記録は残る）。
+///   [`LedgerWriteError::Update`] は台帳だけが
 ///   先行した失敗で、このサービスが見た失敗として扱う（`ORST-13`）。
 /// - `Ok` は適用済みの番号が返した番号に達したことを示さない。達したかは
 ///   [`LedgerApplicationStore::applied_ledger_seq`] で見る。
@@ -194,6 +195,9 @@ where
 /// - **外へつながない**: 追記の後に DB の更新が失敗し、再適用が passkey を失効させると、本人の他のセッションと
 ///   refresh の系列は残る（再適用は印だけ。`SESS-33`）。以後の再試行は本人の一覧に無いので
 ///   [`EntranceRefusal::Denied`] で、残りの失効に届かない。TODO(#7896)
+/// - **外へつながない**: 台帳の ID が違う・未登録・読めない間は削除を拒むが、ログインと発行はまだ止まらない。
+///   盗まれた passkey を消せないまま、その passkey でログインできる状態になりうる。止める仕組み（`TASK-549`）が
+///   入るまで入口をつながない（`D-2026-12-31-2` の (3)(b)）。TODO(#1573)
 pub(crate) async fn remove_credential_ledger_first<L, A, S, C, R>(
     write: LedgerWrite<'_, L, A>,
     sessions: &S,
@@ -251,6 +255,9 @@ where
 /// - 旧い passkey 1 件につき 1 記録。途中の追記の失敗では、書けた記録が台帳に残る。TODO(#1582)
 /// - 再適用は旧い passkey の印だけで、セッションは失効させない。復旧セッションが有効な間の再試行は
 ///   旧い passkey が 0 件でも通って失効まで行うが、通るまでセッションは残る。TODO(#7896)
+/// - **外へつながない**: 台帳の ID が違う・未登録・読めない間は復旧の完了を拒むが、ログインと発行はまだ止まらない。
+///   盗まれた passkey を消せないまま、その passkey でログインできる状態になりうる。止める仕組み（`TASK-549`）が
+///   入るまで入口をつながない（`D-2026-12-31-2` の (3)(b)）。TODO(#1573)
 pub(crate) async fn complete_recovery_ledger_first<L, A, S, C, F>(
     write: LedgerWrite<'_, L, A>,
     sessions: &S,

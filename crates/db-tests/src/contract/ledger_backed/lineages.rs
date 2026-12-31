@@ -1384,7 +1384,7 @@ async fn refused_for_ledger_id<S: Lineages>(
         .map_err(|_| format!("{ctx}: control: the operation failed"))?;
     expect_reached(store, base, &records).await?;
     // 適用済みの番号の記録でも、別の台帳の ID は拒む。
-    if registered && !recovery {
+    if registered {
         let result = recorded(store, &world, &session, recovery, &sent).await?;
         if result != Err(StoreError::Rejected(want)) {
             return Err(format!("{ctx}: an applied number was not checked"));

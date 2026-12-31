@@ -223,6 +223,8 @@ fn orst12_the_site_builds_records_from_receipts_only() {
     let site = strip(src);
     assert_eq!(site.matches("LedgerRecord::from_entry(").count(), 1);
     assert_eq!(site.matches("LedgerRecord::new").count(), 0);
+    // 戻りを作り直して別の ID を付ける形も置かない。
+    assert_eq!(site.matches("LedgerReceipt::new").count(), 0);
 }
 
 /// 自己試験: 合成した違反を検出し、定義・コメント・文字列・試験の module は数えない。

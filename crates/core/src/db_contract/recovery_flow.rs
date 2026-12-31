@@ -255,15 +255,17 @@ pub trait RecoveryFlowStore: Send + Sync {
     /// - 失効させた passkey に記録の無いものが 1 件でもある、または記録の対象が本人のものでなければ、
     ///   全体を戻して拒否する（`ORST-16`）。
     /// - 記録が 1 件以上あれば、記録の台帳の ID（[`LedgerRecord::ledger`]）を DB に登録した ID と、同じ
-    ///   トランザクションで何も書く前に照らす（済んだ番号でも照らす）。違えば
+    ///   トランザクションで、何も書く前に、本人・セッションの確かめより先に照らす（済んだ番号でも照らす）。違えば
     ///   [`Rejection::DifferentLedger`](super::Rejection::DifferentLedger)、未登録なら
     ///   [`Rejection::UnregisteredLedger`](super::Rejection::UnregisteredLedger) の [`StoreError::Rejected`]。
+    ///   登録した ID を読めなければ [`StoreError::Rejected`] にせず、ほかの保存の失敗と同じに返す。
     ///   記録が 0 件なら照らさない。
     /// - 番号を記録できない実装は、何も変えずに [`StoreError::Unknown`] を返す。
     /// - 欠番と記録した番号の記録が 1 つでもあれば、`Err` にし何も変えない
     ///   （[`LedgerApplicationStore::settle_ledger_gaps`](super::LedgerApplicationStore::settle_ledger_gaps)）。
     ///
     /// 記録を付けない呼び出しは台帳先行（`AUDB-68`・`ORST-12`）を満たさないので、本番の復旧の完了に使わない。
+    /// 台帳の ID を登録した DB で拒否する形は次の PR（`D-2026-12-31-2` の (3)(a)）。TODO(#8303)
     fn complete_recovery(
         &self,
         completion: Recorded<RecoveryCompletion>,

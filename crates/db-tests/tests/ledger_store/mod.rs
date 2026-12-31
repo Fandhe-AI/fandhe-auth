@@ -625,6 +625,8 @@ pub(crate) enum Mode {
     RecordedUnregisteredPasses,
     /// 適用済みの番号の記録は、台帳の ID を照らさない。
     RecordedSkipsDoneNumber,
+    /// 適用済みの番号の記録は、復旧の完了だけ台帳の ID を照らさない。
+    RecoverySkipsDoneNumber,
     /// 台帳の ID で拒みながら、番号の行を残す。
     RecordedRefusalLeavesRow,
     /// 台帳の ID で拒みながら、本人の passkey とセッションを失効させる。
@@ -1002,8 +1004,9 @@ impl Fake {
         let done = records
             .iter()
             .all(|r| state.done.contains_key(&r.seq().get()));
-        if records.is_empty() || self.0 == site || (self.0 == Mode::RecordedSkipsDoneNumber && done)
-        {
+        let skips_done = self.0 == Mode::RecordedSkipsDoneNumber
+            || (self.0 == Mode::RecoverySkipsDoneNumber && site == Mode::RecoveryIgnoresLedgerId);
+        if records.is_empty() || self.0 == site || (skips_done && done) {
             return Ok(());
         }
         let refusal = match state.registered {

@@ -168,6 +168,18 @@ const UNREGISTERED_BACKED: [&str; 2] = [
     "AUDB-68/recovery-refused-while-unregistered",
 ];
 
+/// 未登録を要る 2 件だけが、始めの確かめの理由で落ちる。
+fn expect_only_unregistered_refused(report: &Report) {
+    let failures: Vec<_> = report
+        .tables()
+        .iter()
+        .flat_map(|(_, run)| run.outcomes())
+        .filter_map(|o| o.failure().map(|why| (o.id(), why)))
+        .collect();
+    let why = "precondition: the store already has a ledger id";
+    assert_eq!(failures, UNREGISTERED_BACKED.map(|id| (id, why)));
+}
+
 /// 偽の実装の注入は位置で結果を変えないので、表が全ての位置を呼ぶことをここで見る。
 #[test]
 fn effect_cases_call_every_injection_point() {
@@ -175,7 +187,7 @@ fn effect_cases_call_every_injection_point() {
     let report = block_on(suite::ledger_backed_report("fake", || {
         Fake(Mode::Correct, Arc::clone(&shared))
     }));
-    assert_eq!(failed_ids(&report), UNREGISTERED_BACKED);
+    expect_only_unregistered_refused(&report);
     let state = shared.lock().expect("lock");
     let removal = [
         "AfterCredentialMark",
@@ -771,7 +783,7 @@ fn backed_operations_pass_correct_forms() {
         let report = block_on(suite::ledger_backed_report("fake", || {
             Fake(Mode::Correct, Arc::clone(&shared))
         }));
-        assert_eq!(failed_ids(&report), UNREGISTERED_BACKED);
+        expect_only_unregistered_refused(&report);
         assert_eq!(report.executed(), 33);
     }
 }
