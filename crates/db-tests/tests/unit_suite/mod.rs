@@ -92,6 +92,7 @@ use fandhe_auth_db_tests::contract::revocation::principal_scope::PrincipalScopeR
 use fandhe_auth_db_tests::contract::revocation::principal_scope::PrincipalScopeSeed;
 use fandhe_auth_db_tests::contract::revocation::principal_scope::PrincipalScopeState;
 use fandhe_auth_db_tests::contract::session::OwnRevocationInterleavedChange;
+use fandhe_auth_db_tests::contract::token::exchange_lineage::notice::ExchangeNoticeReadBack;
 use fandhe_auth_db_tests::contract::tombstone_ledger::distinct::DistinctLedgers;
 use fandhe_auth_db_tests::contract::type_roundtrip::TypeRoundTrip;
 use fandhe_auth_db_tests::suite::{self, Report};
@@ -155,6 +156,17 @@ impl AuthCodeInterruptedExchange for Unit {
         _: Recorded<&IssuedTokenSet>,
         _: ExchangeInjection,
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl ExchangeNoticeReadBack for Unit {
+    fn session_notice_clients(
+        &self,
+        _: &fandhe_auth_core::db_contract::SessionId,
+    ) -> impl Future<
+        Output = Result<Vec<fandhe_auth_core::db_contract::AuthCodeClientId>, StoreError>,
+    > + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }

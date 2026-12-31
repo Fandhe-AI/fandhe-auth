@@ -1449,6 +1449,8 @@ fn token_client_binding_tables_are_complete_and_unknown_is_a_failure() {
     assert_eq!((report.executed(), report.failed()), (1, 1));
     let (report, _) = run(contract::token::client_binding::client_binding_agent_cases());
     assert_eq!((report.executed(), report.failed()), (1, 1));
+    let (report, _) = run(contract::token::exchange_lineage::notice::exchange_notice_cases());
+    assert_eq!((report.executed(), report.failed()), (3, 3));
     let (report, _) = run(contract::token::session_idle::session_idle_exchange_cases());
     assert_eq!((report.executed(), report.failed()), (6, 6));
 }

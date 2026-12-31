@@ -29,7 +29,8 @@
 //!   復旧の開始と完了・passkey の削除が切れた行を拒むかは見ない（#8096・#7992）。成立した書き込みが最後の操作の時刻を進めるかも見ない。
 //! - `auth_code`: 期限の後・セッション無効の後の再提示の失効（契約の doc で未決）、セッション無効のコードへの不一致の提示、
 //!   不一致で消費した後の再度の不一致。
-//! - `token`: 交換で始まる系列は、再提示の失効の通知の件数と、セッションの失効での `jti` の記録と通知を見ない。
+//! - `token`: 交換で始まる系列は、再提示の失効の通知の件数と、セッションの失効での `jti` の記録と系列の通知を見ない
+//!   （交換したクライアント宛のセッションの通知は `exchange_notice_cases` が見る）。
 //!   回転と無操作の期限では、拒否・再利用のときの発行の記録と通知の件数を見ない。再利用が同じセッションの別の系列を失効させるかは
 //!   見ない（契約の文が決めていない。#8256）。再提示と回転の同時は
 //!   1 タスクからだけ出す。
@@ -135,6 +136,7 @@ use crate::contract::session::{
 };
 use crate::contract::token::agent_reuse::injection::AgentReuseInterrupted;
 use crate::contract::token::agent_reuse::{AgentLineageSeed, AgentReuseReadBack};
+use crate::contract::token::exchange_lineage::notice::ExchangeNoticeReadBack;
 use crate::contract::token::session_validity::SessionOwnedRefreshSeed;
 use crate::contract::token::{RefreshInterruptedRotate, RefreshReuseReadBack, RefreshSeed};
 use crate::contract::type_roundtrip::TypeRoundTrip;
@@ -319,9 +321,12 @@ pub use pending_seal::{PendingSealReport, pending_seal_port, pending_seal_port_r
 
 mod pending_start;
 pub use crate::contract::pending_start_store::ExpiredRowDeletion;
+pub use pending_start::{
+    PendingStartFaultReport, PendingStartStoreReport, pending_start_store,
+    pending_start_store_faults, pending_start_store_faults_report, pending_start_store_report,
+};
 #[cfg(test)]
-pub(crate) use pending_start::pending_report;
-pub use pending_start::{PendingStartStoreReport, pending_start_store, pending_start_store_report};
+pub(crate) use pending_start::{pending_fault_report, pending_report};
 
 mod plugin;
 pub use plugin::{PluginReport, plugin, plugin_report};
@@ -603,6 +608,7 @@ contracts! {
             + SessionValueHashSource + SessionExpirySeed + SessionOwnedRefreshSeed
             + AuthCodeStore + AuthCodeIssuedReadBack + AuthCodeInterruptedExchange
             + SessionRecoveryScopeSeed + RevocationStore + CredentialStore + SessionSeed
+            + ExchangeNoticeReadBack
     ] {
         token::rotation_cases,
         token::reuse_cases,
@@ -619,6 +625,7 @@ contracts! {
         token::exchange_lineage::code_lineage_cases,
         token::client_binding::client_binding_cases,
         token::exchange_lineage::client_binding_exchange_cases,
+        token::exchange_lineage::notice::exchange_notice_cases,
         token::client_binding::client_binding_agent_cases,
         token::revoked_reuse::revoked_reuse_cases,
         token::revoked_reuse::revoked_reuse_connection_cases,
