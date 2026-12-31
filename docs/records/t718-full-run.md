@@ -43,9 +43,24 @@ AI が流した事実の記録で、判定ではない。結果は〔モック�
 
 `crates/minimal-host/tests/outbound_contract.rs` の `cutting_at_the_initial_value_despite_a_longer_setting_is_detected` と `ignoring_the_time_limit_is_detected` の 2 件が落ちた。
 どちらも打ち切り時間に頼る変異の試験で、期待は変えていない。同じ commit で流し直すと合格した。
-流し直しの直後の計算機の負荷（1 分の平均）は 20 前後で、時間の揺れと読める（Claude の読みで、原因は確かめていない）。
+計算機の負荷（1 分の平均）は、落ちた回の直後が約 17、合格した流し直しの直後が約 21 だった。原因は調べていない。
 
-## 4. 流していないもの・見ないもの
+## 4. 手順のコマンドの確かめ
+
+[t718-usage.md](./t718-usage.md) のコマンドを、`fandhe-auth-third-party-host` を本番に見立てて流した（`cargo tree` は `--locked`）。
+
+| 確かめ | 結果 |
+|---|---|
+| 4 章の混入の確かめ | 終了コード 0、出力 `0` |
+| 同、存在しない crate 名 | 終了コード 2（調べられない） |
+| 5 章の版・feature の比較（対象は `core`・`secret`） | 終了コード 0、`match: 2` |
+| 同、試験側の一覧の 1 行を一時ファイル上で変える | 終了コード 1 |
+| 同、対象の指定が空・未設定、存在しない crate 名 | 終了コード 2 |
+
+- 未検証: checksum による識別（path の依存では 0 行になる。公開の後に確かめる）。Plugin と `client` の行の比較（第三者役では試験だけの依存で、本番側に行が無く「調べられない」になる）。
+- 混入の陰性の対照は今回は流していない（前の実測は [t325-store-usage.md](./t325-store-usage.md) の 7 章）。
+
+## 5. 流していないもの・見ないもの
 
 - 入口 `suite::audit` を通した実装は無い（試験は、全部が不合格になる対照だけ。PostgreSQL の参照実装は表ごとに流す）。
 - `suite::EMPTY_TABLES` の表と、`rate_limit` の加算の分割は、ケースが 0 件。
@@ -55,7 +70,7 @@ AI が流した事実の記録で、判定ではない。結果は〔モック�
 
 残りは `t718-undetected.md` と #8318 ほか（[t718-usage-limits.md](./t718-usage-limits.md)）。
 
-## 5. 判定
+## 6. 判定
 
 判定の欄は人が記入し、AI は埋めない（`ACPT-7`）。
 

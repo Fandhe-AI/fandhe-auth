@@ -102,6 +102,10 @@ printf '%s\n' "$out" | awk '$1 == "fandhe-auth-db-tests" { n++ } END { print n +
 
 ```bash
 set -u
+set -f
+[ -n "${PROD_CRATE:-}" ] && [ -n "${PROD_FEATURES+x}" ] || { echo "cannot inspect" >&2; exit 2; }
+set -- ${TARGET_CRATES:-}
+[ "$#" -gt 0 ] || { echo "cannot inspect: no target crate" >&2; exit 2; }
 list() {
   out="$(cargo tree --locked -p "$PROD_CRATE" -e "$1" --target all --features "$PROD_FEATURES" --prefix none --no-dedupe -f '{p}|{f}')" || return 2
   printf '%s\n' "$out" | awk '{ for (i = 1; i <= split(t, a, " "); i++) if ($1 == a[i]) { print; break } }' t="$TARGET_CRATES" | LC_ALL=C sort -u
@@ -116,7 +120,7 @@ if [ -n "$diff_" ]; then echo "mismatch: $(printf '%s\n' "$diff_" | awk '{print 
 echo "match: $(printf '%s\n' "$prod" | wc -l)"
 ```
 
-- 合格は終了コード 0。1 は本番側の行が試験側に無い（止めて原因を調べる）。2 は調べられなかった（対象の行が 0 行を含む）。
+- 合格は終了コード 0。1 は本番側の行が試験側に無い（止めて原因を調べる）。2 は調べられなかった（対象の指定が空、対象の行が 0 行を含む）。
 - 契約テストを流す workspace と本番の workspace を分けているときは、両方の `Cargo.lock` の版と checksum も比べる。
 - `cargo tree` の出力には手元のパスが入ることがあるので、そのまま記録や公開の場に貼らない。
 - 限界: CI に入れなければ効かない。流した実装が本番と同じであることは、型では防げない。
@@ -128,7 +132,7 @@ echo "match: $(printf '%s\n' "$prod" | wc -l)"
 
 ## 7. 変異（検知力の根拠）
 
-契約を壊した実装（変異）は公開しない。渡すのは変異の一覧と検知の結果だけである（`D-2026-12-25-1` の (3)(b)(c)）。
+契約を壊した実装（変異）は公開しない。渡すのは変異の一覧と検知の結果だけである（`D-2026-12-25-1` の (3)(b)）。見ない範囲は手順に書く（同 (3)(c)）。
 組込み先は、ケースが空でないこと（落とすべき実装を落とすこと）を自分の環境では確かめられない。
 一覧と結果は [t718-mutations.md](./t718-mutations.md)・[t718-mutations-plugin-port.md](./t718-mutations-plugin-port.md)・[t718-mutations-fakes.md](./t718-mutations-fakes.md) と、`t718-detect-storage.md`・`t718-detect-plugin.md`・`t718-detect-port.md`。
 検知できなかった形と確かめていない範囲は [t718-undetected.md](./t718-undetected.md)。
