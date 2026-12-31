@@ -320,8 +320,7 @@ mod pending_start;
 pub use crate::contract::pending_start_store::ExpiredRowDeletion;
 pub use pending_start::{
     PendingStartFaultReport, PendingStartStoreReport, pending_start_store,
-    pending_start_store_report, pending_start_store_unconfirmed_consume,
-    pending_start_store_unconfirmed_consume_report,
+    pending_start_store_faults, pending_start_store_faults_report, pending_start_store_report,
 };
 #[cfg(test)]
 pub(crate) use pending_start::{pending_fault_report, pending_report};

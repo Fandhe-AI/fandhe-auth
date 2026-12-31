@@ -18,8 +18,7 @@ use fandhe_auth_db_tests::contract::pending_start_store::{
     PendingStartStoreEnvironment,
 };
 use fandhe_auth_db_tests::suite::{
-    ExpiredRowDeletion, Verdict, pending_start_store_report,
-    pending_start_store_unconfirmed_consume_report,
+    ExpiredRowDeletion, Verdict, pending_start_store_faults_report, pending_start_store_report,
 };
 
 /// 応答 1 回の上限。
@@ -282,7 +281,7 @@ fn a_split_consume_is_caught() {
 /// 失敗を起こせる組込み先だけが流す任意の入口（上の 13 件とは別）。
 #[test]
 fn the_third_party_store_passes_the_optional_fault_cases() {
-    let report = pending_start_store_unconfirmed_consume_report(
+    let report = pending_start_store_faults_report(
         "third-party",
         &Host {
             split_consume: false,

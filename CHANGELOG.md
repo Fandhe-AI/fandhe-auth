@@ -22,7 +22,7 @@
 
 ### Added
 
-- **破壊的変更**: `fandhe-auth-db-tests` に、成否が分からない消費の契約ケース 5 件を流す任意の入口 `suite::pending_start_store_unconfirmed_consume`・`pending_start_store_unconfirmed_consume_report`、報告 `PendingStartFaultReport`、`contract::pending_start_store` の環境の trait `PendingStartFaultEnvironment`・`PendingFault`（`LateCommit` も同じ場所から引ける）を足した（`OCL-49`・`LIB-12`・#8097。名前と件数は仮称。`D-2026-12-30-3` の (3)(e)・`D-2026-12-30-13` の (3)(k)）。13 件の合否は変わらない。13 件の報告の表示には、この入口が含まれないことを示す 1 行が増える。
+- **破壊的変更**: `fandhe-auth-db-tests` に、成否が分からない消費の契約ケース 5 件を流す任意の入口 `suite::pending_start_store_faults`・`pending_start_store_faults_report`、報告 `PendingStartFaultReport`、`contract::pending_start_store` の環境の trait `PendingStartFaultEnvironment`・`PendingFault`（`LateCommit` も同じ場所から引ける）を足した（`OCL-49`・`LIB-12`・#8097。名前と件数は仮称。`D-2026-12-30-3` の (3)(e)・`D-2026-12-30-13` の (3)(k)）。13 件の合否は変わらない。13 件の報告の表示には、この入口が含まれないことを示す 1 行が増える。
   移行: 保存の失敗を起こせない組込み先は何も要らない（入口の説明の 4 項目をコードで確かめる）。流す場合は、試験の環境に `PendingStartFaultEnvironment` を実装して入口を呼ぶ。
 - **破壊的変更**: `fandhe-auth-db-tests` の外部ログイン Plugin の契約テストが見る形を増やした（`PLG-21`・`PLG-38`・`HOST-8`・`LIB-12`・`TASK-743`・#8229）。base64・base64url・16 進にした秘密の値、宣言していない宛先へ送るアクセストークン、同じ接続で替えた `client_id`・`redirect_uri` への追随漏れと旧い `client_id` 向けの応答の受理、別の流れの本人を返す形を不合格にする。`PluginUnderTest` に `access_token_destinations`（既定は空。名前は仮称で人の確認待ち）を足した。`identifier` に渡す番号は、接続の番号だけでなく、流れごとに変えた利用者の番号（1,000,000 以上）にもなる。
   移行: 利用者情報などへアクセストークンを送る Plugin は `access_token_destinations` で許可リストの中の宛先を宣言する。接続の `client_id`・`redirect_uri` を最初の値で覚えない。`identifier` は、`u32` のどの番号でも、番号が違えば違う値を返す。

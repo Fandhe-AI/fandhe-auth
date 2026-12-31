@@ -3,7 +3,7 @@
 //! future を進める関数・応答 1 回の上限の時間・期限の過ぎた行の消し方の宣言を渡す。名前は仮称。
 //!
 //! 保存の失敗を起こせる組込み先は、[`PendingStartFaultEnvironment`] も実装して任意の 5 件を流せる
-//! （[`crate::suite::pending_start_store_unconfirmed_consume`]）。
+//! （[`crate::suite::pending_start_store_faults`]）。
 //!
 //! 合否は口の戻り値だけで決め、不合格の理由は固定の文にする。鍵と値は実行ごとに作る合成値で、
 //! 実の資格情報を使わない（SECR-23〜SECR-27）。合格は確定の根拠にしない（ACPT-7）。

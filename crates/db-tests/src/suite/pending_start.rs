@@ -38,7 +38,7 @@
 //!
 //! # 成否が分からない消費の入口（任意）
 //!
-//! [`pending_start_store_unconfirmed_consume`] の 5 件は、保存の失敗を起こせる組込み先だけが流す
+//! [`pending_start_store_faults`] の 5 件は、保存の失敗を起こせる組込み先だけが流す
 //! （`D-2026-12-30-3` の (3)(e)）。流さなくても 13 件の合否は変わらない。報告の型は別で、13 件の報告は
 //! この 5 件を流したかを示さない。流すかどうかによらず、次の 4 つは組込み先がコードで確かめる
 //! （`D-2026-12-30-11` の (3)(b)）。
@@ -405,8 +405,8 @@ pub(crate) fn pending_fault_report<E: PendingStartFaultEnvironment>(
     }
 }
 
-/// 5 件を流して報告を返す。引数は [`pending_start_store_unconfirmed_consume`] と同じ。
-pub fn pending_start_store_unconfirmed_consume_report<E: PendingStartFaultEnvironment>(
+/// 5 件を流して報告を返す。引数は [`pending_start_store_faults`] と同じ。
+pub fn pending_start_store_faults_report<E: PendingStartFaultEnvironment>(
     implementation: &'static str,
     environment: &E,
     advance: impl Fn(Task<'_>, Duration),
@@ -426,17 +426,12 @@ pub fn pending_start_store_unconfirmed_consume_report<E: PendingStartFaultEnviro
 /// # Panics
 ///
 /// [`PendingStartFaultReport::assert_clean`] の条件。
-pub fn pending_start_store_unconfirmed_consume<E: PendingStartFaultEnvironment>(
+pub fn pending_start_store_faults<E: PendingStartFaultEnvironment>(
     implementation: &'static str,
     environment: &E,
     advance: impl Fn(Task<'_>, Duration),
     response_limit: Duration,
 ) {
-    pending_start_store_unconfirmed_consume_report(
-        implementation,
-        environment,
-        advance,
-        response_limit,
-    )
-    .assert_clean();
+    pending_start_store_faults_report(implementation, environment, advance, response_limit)
+        .assert_clean();
 }
