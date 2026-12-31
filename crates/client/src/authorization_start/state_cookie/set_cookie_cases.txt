@@ -1,0 +1,9 @@
+# `state` の Cookie の `Set-Cookie` の値の対照表（CSRF-49）。client の試験と e2e-harness のブラウザ試験が同じ表を読む。
+# 形: issue／clear の行は <種類> <構成> <名前と値の後ろの全部>。ほかは <項目> <値>。
+prefix __Host-fandhe-state-
+tag_chars 12
+value_chars 32
+issue Lax ; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600
+issue Strict ; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=600
+clear Lax ; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0
+clear Strict ; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0

@@ -158,3 +158,12 @@ chromedriver が無ければ失敗する。Chrome の起動 flag は `--headless
 - 環境の有無で自動に飛ばす分岐は作らない（`DPOL-30`〜`32`）。ブラウザの起動 flag（`--disable-*` 等）は `DPOL-30` の走査語に掛かる。
 - geckodriver の Virtual Authenticator の安定性は `02-poc-plan.md` の確認状況を 3/6 の懸念として引く。
 - ドライバの起動は引数を配列で渡しシェルを通さない。通信はループバックのドライバと試験用 origin だけにする（A03・A10）。
+
+## `state` の Cookie の `SameSite` の 2 構成の比較（TASK-538）
+
+`make e2e-chrome`・`make e2e-firefox` が `*_state_cookie_same_site` を流す（構成ごとに 8 場面を 10 回ずつ。
+ブラウザの起動は 1 target で 160 回）。記録は標準出力の `format: fandhe-auth-e2e-state-cookie-same-site-record/1` で、
+ファイルには残さない。`cookie_present`・`removed`・`remaining` は観測の件数で、合否ではない。`not_arrived` は対象の
+要求が決まった件数で届かなかった回（重複して届いた回を含む）で、`cookie_absent` と分ける。`completed: false` は
+途中で止まった記録。`invalid_runs` は、測り方が壊れた回と足りない回の合計。0 でない記録は、`completed: true` でも
+結果に使わない。形と限界は `docs/records/t538-same-site.md` の #1985 の節を見る。

@@ -2,12 +2,12 @@
 #
 # ローカル（`make check`）・Git hooks（lefthook.yml）・CI が同じコマンド契約を共有する。
 # CI 側で独自のチェックを定義せず、scripts/ の実体を呼ぶ（make スキルの「入口は複数でも
-# 実処理の定義は一つ」）。Rust のビルドと試験は build-test ジョブ、整形と lint は lint ジョブ、秘密情報の検査は secret-scan ジョブ、DB の結合試験の枠と関数の実行権限の点検は it-db-ci ジョブで流す（TASK-6）。
+# 実処理の定義は一つ」）。Rust のビルドと試験は build-test・build-test-2 の 2 ジョブ（試験を 2 組に分ける。#8313）、整形と lint は lint ジョブ、秘密情報の検査は secret-scan ジョブ、DB の結合試験の枠と関数の実行権限の点検は it-db-ci ジョブで流す（TASK-6）。
 # 依存の検査（cargo-deny・cargo-audit）の枠は deps-audit ジョブで、道具の導入・監査の対象の commit の取得・5 つの検査の実行を置く（TASK-6 6/10・TASK-680 2/6）。
 # 公開 API の差分検査（make api-diff）は api-diff ジョブで流す（TASK-717 3/8。基準は PR の base の先端〔暫定〕）。
 # 言語固有のジョブを足すときは、必ず ci-complete の needs にも追加すること。
 # ジョブ・発火条件の追加・変更時は .claude/rules/github-actions.md に従う。
-# Rust の 3 ジョブは依存と target/ をキャッシュする（保存は main の push だけ。#55）。
+# Rust のジョブは依存と target/ をキャッシュする（保存は main の push だけ。#55）。
 # 本ファイルは PR ごとの系統（pull_request・main への push）。定期の実行の系統は scheduled.yml にある（TASK-6 7/10。#54）。
 # PR タイトルの検査だけは pr-title.yml にある（edited で走らせ直すため。利用者の決定 2026-11-30）。
 #
@@ -199,14 +199,15 @@ jobs:
       - name: test-hooks with macOS system bash 3.2
         run: /bin/bash scripts/hooks/test-hooks.sh
 
-  # Rust の workspace のビルドと試験（TASK-6）。ローカルの `make build`・`make test` と同じ契約。
+  # Rust の workspace のビルドと試験（TASK-6）。ローカルの `make build`・`make test` と同じ試験を、build-test（組 1）と build-test-2（組 2）に
+  # 分けて流す（#8313。分け方と「ちょうど 1 回」の照合は scripts/ci-test-group.sh）。
   # --locked で Cargo.lock の外を解決しない。--all-features は付けない（DPOL-31）。
   # toolchain は MSRV の版（Cargo.toml の rust-version）を rustup で入れて使う。MSRV の値は D-2026-11-20-12、
   # CI を MSRV で流すのは利用者の指示（2026-11-20）。新しい stable での検査はしていない（足すかは未定）。
   # rust-toolchain.toml の有無は未定（決める TASK は spec に無い）。キャッシュは下記。
   # キャッシュ（#55。.claude/rules/github-actions.md の「キャッシュ方針」）: actions/cache の restore と save を分け、
   # 保存は main への push だけにする（PR は復元だけ）。キーは ジョブ名・版セグメント・OS・rustc -vV のハッシュ・ルートの Cargo.lock のハッシュ。
-  # 版セグメント（版はジョブごと。build-test は v4、ほかは v1）を上げる条件: ルートの Cargo.toml の [profile]・RUSTFLAGS や CARGO_PROFILE_* の env・.cargo/config.toml・rust-toolchain.toml の
+  # 版セグメント（版はジョブごと。build-test は v5〔build-test-2 は同じキーを復元するだけ〕、ほかは v1）を上げる条件: ルートの Cargo.toml の [profile]・RUSTFLAGS や CARGO_PROFILE_* の env・.cargo/config.toml・rust-toolchain.toml の
   # 追加と変更、各ジョブが流す cargo のコマンドとフラグの変更。上げるときは restore-keys の版も同時に上げる。
   # 部分復元のあとの保存で古い成果物が混ざって 1 件が見積もりを大きく超えたときも版を上げる。target/tmp（試験の一時ファイル・記録）は保存の前に消して保存しない。
   # build-test は、この repo の crate（workspace のメンバー）のビルド結果も保存の前に消し、依存だけを保存する（利用者の決定。2026-12-28 の一括の答え「推奨で」）。
@@ -248,9 +249,9 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-build-test-v4-${{ runner.os }}-${{ steps.rustc.outputs.hash }}-${{ hashFiles('Cargo.lock') }}
+          key: cargo-build-test-v5-${{ runner.os }}-${{ steps.rustc.outputs.hash }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            cargo-build-test-v4-${{ runner.os }}-${{ steps.rustc.outputs.hash }}-
+            cargo-build-test-v5-${{ runner.os }}-${{ steps.rustc.outputs.hash }}-
 
       # ビルドを軽くする（debuginfo は行番号だけ・incremental なし。D-2026-12-30-4）。値は check-ci-complete.sh が固定する。
       - name: make build
@@ -260,12 +261,12 @@ jobs:
           CARGO_INCREMENTAL: "0"
         run: make build
 
-      - name: make test
+      - name: make test-ci-1
         env:
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
           CARGO_PROFILE_TEST_DEBUG: line-tables-only
           CARGO_INCREMENTAL: "0"
-        run: make test
+        run: make test-ci-1
 
       - name: make scan-report
         env:
@@ -295,6 +296,52 @@ jobs:
             ~/.cargo/git/db/
             target/
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  # 試験の組 2（#8313）。build-test と同じ commit・toolchain・キーで、名指しの重い統合試験だけをビルドして流す。必須チェックの名前
+  # `make build + make test` は build-test が持ち続ける。キャッシュは build-test が main で保存したものを復元するだけで、保存しない
+  # （同じ中身を二重に保存しないため、このジョブだけキーをジョブごとに分けない。docs/records/ci-test-time.md）。
+  # build-test の 3 つの環境変数（CARGO_PROFILE_*・CARGO_INCREMENTAL）はこのジョブに置いていない（許可の例外は build-test に限る。D-2026-12-30-4）。
+  # このため依存はこのジョブで作り直す。置くには利用者の承認が要る。
+  build-test-2:
+    name: "make test (group 2)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install MSRV toolchain
+        run: scripts/install-msrv.sh
+
+      - name: Show Rust toolchain versions
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain
+          rustc -vV
+          cargo -V
+
+      - name: Compute toolchain hash for cache key
+        id: rustc
+        run: |
+          set -euo pipefail
+          echo "hash=$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cargo cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-build-test-v5-${{ runner.os }}-${{ steps.rustc.outputs.hash }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-build-test-v5-${{ runner.os }}-${{ steps.rustc.outputs.hash }}-
+
+      - name: make test-ci-2
+        run: make test-ci-2
 
   # Rust の整形の差分検査と lint（TASK-6）。ローカルの `make lint` と同じ契約で、rustfmt の差分・
   # clippy の警告（-D warnings）・crate 間の依存の向きの検査・vendored の検査（DPOL-13）・JWT の backend の検査（DPOL-17）・rsa の検査（DPOL-18。別 step）のどれかが非 0 なら失敗する。
@@ -694,6 +741,7 @@ jobs:
       - test-hooks-macos
       - test-hooks-bash32
       - build-test
+      - build-test-2
       - lint
       - it-db-ci
       - secret-scan

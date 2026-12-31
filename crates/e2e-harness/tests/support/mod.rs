@@ -23,6 +23,10 @@ pub mod nojs_record;
 #[cfg(unix)]
 pub mod passkey;
 #[cfg(unix)]
+pub mod same_site_host;
+#[cfg(unix)]
+pub mod same_site_record;
+#[cfg(unix)]
 pub mod sso_host;
 
 use std::io::{Read, Write};
