@@ -103,8 +103,8 @@ impl SessionRow {
 
     /// 無操作の期限内か（ちょうどは期限切れ。`SESS-19`）。和を表せなければ拒否する。
     ///
-    /// 認証・延長・refresh の回転・認可コードの交換・重要な操作が使う。残りの操作と一覧（#8096）にも足すと決まっていて、
-    /// 失効される側には足さないので、[`Self::valid`] に混ぜない。
+    /// 認証・延長・refresh の回転・認可コードの交換・重要な操作・再認証・値の入れ替え・スコープの保存・
+    /// 認証時刻の読み取り・本人の一覧が使う。失効の操作には足さないので、[`Self::valid`] に混ぜない。
     pub(super) fn within_idle_timeout(&self, now_ms: i64) -> bool {
         self.last_active_at_ms
             .checked_add(self.idle_timeout_ms)
@@ -198,7 +198,9 @@ impl MemoryStore {
             let row = s
                 .sessions
                 .get_mut(&key)
-                .filter(|r| r.valid(assignment.at_ms()))
+                .filter(|r| {
+                    r.valid(assignment.at_ms()) && r.within_idle_timeout(assignment.at_ms())
+                })
                 .ok_or_else(|| rejected(Rejection::Expired))?;
             if row.scope.is_some() {
                 return Err(rejected(Rejection::AlreadyRegistered));
@@ -328,7 +330,7 @@ impl SessionStore for MemoryStore {
                 .lock()?
                 .sessions
                 .get(&key)
-                .filter(|r| r.valid(now_ms))
+                .filter(|r| r.valid(now_ms) && r.within_idle_timeout(now_ms))
                 .map(|r| SessionAuthentication::new(r.auth_time_ms, r.scope)))
         })
     }
@@ -354,7 +356,11 @@ impl SessionStore for MemoryStore {
             Ok(state
                 .sessions
                 .iter()
-                .filter(|(_, r)| r.principal.as_ref() == Some(principal) && r.valid(now_ms))
+                .filter(|(_, r)| {
+                    r.principal.as_ref() == Some(principal)
+                        && r.valid(now_ms)
+                        && r.within_idle_timeout(now_ms)
+                })
                 .map(|(key, r)| {
                     let summary = PrincipalSessionSummary::new(
                         r.created_at_ms,

@@ -440,7 +440,7 @@ impl AuthConfig {
     ///
     /// - 値は行を作るときに行へ書き、判定は行の値で行う。変更は後に作るセッションだけに当たる（`SESS-24`）。
     /// - 短くしても既にあるセッションにはすぐ効かない。急ぐときは失効を使う。
-    /// - 延長（`touch_session`）は行の値の期限を過ぎた行を拒否する。refresh の回転とほかの操作はまだ見ない。
+    /// - 行の値の期限が切れた行を拒む操作は、各 store の契約が定める（復旧の開始と完了などは、まだ見ない。#8096）。
     #[must_use]
     pub fn with_session_idle_timeout(mut self, value: Duration) -> Self {
         self.session_idle_timeout = value;

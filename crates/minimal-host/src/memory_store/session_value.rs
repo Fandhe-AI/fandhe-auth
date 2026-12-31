@@ -38,7 +38,7 @@ pub enum SessionWriteInjection {
     AfterRecord,
 }
 
-/// 再認証の対象の行。有効でスコープに通常を保存したものだけ（`LIFE-29`・`AUDB-49`）。
+/// 再認証の対象の行。有効で無操作の期限の内にあり、スコープに通常を保存したものだけ（`LIFE-29`・`AUDB-49`・`SESS-19`）。
 fn reauthenticable(
     state: &mut State,
     key: Digest,
@@ -47,7 +47,11 @@ fn reauthenticable(
     state
         .sessions
         .get_mut(&key)
-        .filter(|r| r.valid(at_ms) && r.scope == Some(SessionScope::Standard))
+        .filter(|r| {
+            r.valid(at_ms)
+                && r.within_idle_timeout(at_ms)
+                && r.scope == Some(SessionScope::Standard)
+        })
         .ok_or_else(|| rejected(Rejection::Expired))
 }
 

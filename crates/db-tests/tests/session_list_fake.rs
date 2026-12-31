@@ -1,6 +1,8 @@
 //! 一覧のケース（`session_list_cases`）を、試験専用の偽の実装で確かめる（TASK-231 1/8・3/8。SESS-37・SESS-36・SESS-29）。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
+mod idle_fake;
+
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, AuthenticatedSession, CredentialRevocation, LeasedOutboxNotice,
     OutboxEntryId, OutboxSenderId, OwnSessionRevocation, OwnSessionRevoked, PresentedSession,
@@ -13,6 +15,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
+use idle_fake::{IDLE_FAULTS, Idle, IdleClock};
 use std::future::{Future, ready};
 use std::hash::{DefaultHasher, Hasher};
 use std::num::NonZeroU32;
@@ -34,6 +37,8 @@ fn block_on<F: Future>(fut: F) -> F::Output {
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Correct,
+    /// 一覧で、無操作の期限の条件を壊す。
+    Idle(Idle),
     ListsRevoked,
     ListsExpired,
     /// `now_ms == expires_at` を有効と扱う。
@@ -104,6 +109,7 @@ struct Row {
     revoked: bool,
     handle: Option<SessionHandle>,
     rotated: bool,
+    clock: IdleClock,
 }
 
 fn row(r: &SessionRecord) -> Row {
@@ -116,6 +122,7 @@ fn row(r: &SessionRecord) -> Row {
         revoked: false,
         handle: r.handle().cloned(),
         rotated: false,
+        clock: IdleClock::new(r.idle_timeout_ms(), r.last_active_at_ms()),
     }
 }
 
@@ -259,9 +266,25 @@ impl SessionStore for Fake {
         now_ms: i64,
     ) -> impl Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send {
         let mode = self.mode;
-        let rows = self.rows.lock().unwrap();
+        let fault = match mode {
+            Mode::Idle(fault) => fault,
+            _ => Idle::Checked,
+        };
+        let mut rows = self.rows.lock().unwrap();
+        // 一覧に出る候補の行だけに当てる。期限内かは行ごとに 1 回だけ見る。
+        let within: Vec<bool> = rows
+            .iter_mut()
+            .map(|x| {
+                x.principal != principal.as_bytes()
+                    || x.revoked
+                    || now_ms >= x.expires
+                    || x.clock.admits(fault, now_ms)
+            })
+            .collect();
         let mut listed: Vec<&Row> = rows
             .iter()
+            .zip(&within)
+            .filter_map(|(x, ok)| ok.then_some(x))
             .filter(|x| mode == Mode::NoPrincipalFilter || x.principal == principal.as_bytes())
             .filter(|x| mode == Mode::ListsRevoked || !x.revoked)
             .filter(|x| match mode {
@@ -372,6 +395,7 @@ impl SessionStore for Fake {
                         continue;
                     }
                     x.active = x.active.max(now_ms);
+                    x.clock.last_active_at_ms = x.active;
                     if mode == Mode::TouchWritesCreated {
                         x.created = now_ms;
                     }
@@ -544,7 +568,7 @@ fn carries_fragment(reason: &str, handles: &[String]) -> bool {
 /// 不合格になったケースの位置（表の順）。
 fn failed_at(mode: Mode) -> Vec<usize> {
     let r = run(mode);
-    assert_eq!(r.executed(), 5, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 6, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes()
         .iter()
         .enumerate()
@@ -575,27 +599,27 @@ fn treating_the_expiry_instant_as_valid_is_detected() {
 
 #[test]
 fn listing_other_principals_is_detected() {
-    assert_eq!(failed_at(Mode::NoPrincipalFilter), vec![0, 1, 2, 3, 4]);
+    assert_eq!(failed_at(Mode::NoPrincipalFilter), vec![0, 1, 2, 3, 4, 5]);
 }
 
 #[test]
 fn dropping_a_valid_session_is_detected() {
-    assert_eq!(failed_at(Mode::DropsOne), vec![0, 1, 2, 3, 4]);
+    assert_eq!(failed_at(Mode::DropsOne), vec![0, 1, 2, 3, 4, 5]);
 }
 
 #[test]
 fn marking_every_row_is_detected() {
-    assert_eq!(failed_at(Mode::MarksAll), vec![0, 1, 2, 3]);
+    assert_eq!(failed_at(Mode::MarksAll), vec![0, 1, 2, 3, 5]);
 }
 
 #[test]
 fn marking_no_row_is_detected() {
-    assert_eq!(failed_at(Mode::MarksNone), vec![1, 2, 3]);
+    assert_eq!(failed_at(Mode::MarksNone), vec![1, 2, 3, 5]);
 }
 
 #[test]
 fn marking_the_first_row_without_a_match_is_detected() {
-    assert_eq!(failed_at(Mode::MarksFirstWithoutMatch), vec![0, 1, 2, 3]);
+    assert_eq!(failed_at(Mode::MarksFirstWithoutMatch), vec![0, 1, 2, 3, 5]);
 }
 
 #[test]
@@ -615,7 +639,7 @@ fn revoking_others_that_reaches_other_principals_is_detected() {
 
 #[test]
 fn indeterminate_list_is_a_failure() {
-    assert_eq!(failed_at(Mode::ListUnknown), vec![0, 1, 2, 3, 4]);
+    assert_eq!(failed_at(Mode::ListUnknown), vec![0, 1, 2, 3, 4, 5]);
 }
 
 #[test]
@@ -632,20 +656,23 @@ fn wrong_item_times_are_detected() {
 
 #[test]
 fn wrong_touch_is_detected() {
-    for mode in [
+    // [5] は延長した行を場面に使うので、延長が書かれないか失敗する壊し方も落ちる。
+    let got: Vec<_> = [
         Mode::TouchNoop,
         Mode::TouchesAllOwn,
         Mode::TouchesOtherPrincipals,
         Mode::TouchWritesCreated,
         Mode::TouchUnknown,
-    ] {
-        assert_eq!(failed_at(mode), vec![3]);
-    }
+    ]
+    .into_iter()
+    .map(failed_at)
+    .collect();
+    assert_eq!(got, [vec![3, 5], vec![3], vec![3], vec![3], vec![3, 5]]);
 }
 
 #[test]
 fn marking_the_most_recently_active_row_is_detected() {
-    assert_eq!(failed_at(Mode::MarksNewestActive), vec![1, 2, 3]);
+    assert_eq!(failed_at(Mode::MarksNewestActive), vec![1, 2, 3, 5]);
 }
 
 /// 不合格の理由の段まで見て、別の理由で落ちたことを合格と読まない。
@@ -771,4 +798,14 @@ fn a_handle_fragment_in_a_reason_is_detected() {
     let short = format!("after renewal: got {}", &handle[5..5 + FRAGMENT - 1]);
     assert!(!carries_fragment(&short, &given));
     assert!(!carries_fragment("after renewal: unexpected rows", &given));
+}
+
+/// 無操作の期限の条件（`SESS-19`）を壊すと、足したケースだけが落ちる。
+#[test]
+fn breaking_the_idle_condition_is_detected() {
+    let got: Vec<_> = IDLE_FAULTS
+        .into_iter()
+        .map(|fault| (fault, failed_at(Mode::Idle(fault))))
+        .collect();
+    assert_eq!(got, IDLE_FAULTS.map(|fault| (fault, vec![5])));
 }
