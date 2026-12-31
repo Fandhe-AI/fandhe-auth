@@ -502,7 +502,7 @@ impl Model {
     }
 
     /// 行が持つ無操作の期限の長さ。
-    fn idle_timeout_of(&self, value: &SecretString) -> i64 {
+    pub(super) fn idle_timeout_of(&self, value: &SecretString) -> i64 {
         let id = Self::presented_row(&presented(value));
         let rows = self.rows.lock().unwrap();
         let row = rows.iter().find(|r| r.id.expose() == id.expose());
@@ -522,6 +522,13 @@ impl Model {
     pub(super) fn shift_expiries(&self, delta_ms: i64) {
         for r in self.rows.lock().unwrap().iter_mut() {
             r.expires_at_ms += delta_ms;
+        }
+    }
+
+    /// 全ての行の無操作の期限の長さを `delta_ms` ずらす（設定の変更を既存の行に当てる保存先の陰性対照）。
+    pub(super) fn shift_idle_timeouts(&self, delta_ms: i64) {
+        for r in self.rows.lock().unwrap().iter_mut() {
+            r.idle_timeout_ms += delta_ms;
         }
     }
 
