@@ -40,7 +40,7 @@ macro_rules! row {
 /// 表の名前と、その表を 2 つの形で流す関数。
 type Table = (&'static str, fn() -> Row);
 
-/// 流す表の一覧（固定）。
+/// 流す表の一覧（固定）。`db-tests` に表を足しても、ここには自動では入らない。流せる表なら手で足し、配列の長さも直す。
 fn contract_tables() -> [Table; 16] {
     [
         row!("session::insertion_cases", session::insertion_cases),
