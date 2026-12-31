@@ -12,7 +12,7 @@ use subtle::ConstantTimeEq;
 use super::base64url;
 use super::nonce_mac::NonceMacPort;
 
-/// 時刻の区切りの長さ（AGCR-25・D-2026-10-17-49 の初期値）。引数や設定で変える口は置かない。
+/// 時刻の区切りの長さ。`D-2026-10-17-49` の (1) の決定（初期値。AGCR-25）。引数や設定で変える口は置かない（設定に出すかは #1299）。
 pub(crate) const NONCE_STEP_MS: i64 = 60_000;
 
 /// 用途の語。ほかの HMAC の入力と混ざらないよう分ける（〔提案〕）。
@@ -25,17 +25,14 @@ pub(crate) enum NonceError {
     InvalidInput,
     /// 口が計算できない。拒否に倒す。
     Unavailable,
+    /// 提示された値が、今と 1 つ前のどちらの区切りの値とも違う。拒否。
+    Mismatch,
 }
 
-/// 提示された nonce の判定。
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NonceVerdict {
-    Accepted,
-    Rejected,
-}
-
-/// 発行する nonce。応答でクライアントに渡す値（秘密値の型で包まない扱いは人の確認待ち）。`Debug` は固定の文字列。
+/// 発行する nonce。`Debug` は固定の文字列。
+///
+/// 秘密値の型で包まない（人の確認待ち）。クライアントに渡して proof で返させる値で（RFC 9449 の 8 章）、持つだけでは権限にならず、
+/// 守るのは HMAC の鍵。
 pub(crate) struct IssuedDpopNonce(String);
 
 impl IssuedDpopNonce {
@@ -78,19 +75,20 @@ impl NonceRequest {
         encoded_mac(port, &self.current).await.map(IssuedDpopNonce)
     }
 
-    /// 今の区切りと比べ、違うときだけ 1 つ前と比べる。計算できなければ `Err` で、受け付けない。
+    /// 今の区切りと比べ、違うときだけ 1 つ前と比べる。
+    /// `Ok` は一致だけで、不一致は `Mismatch`、計算できなければ `Unavailable`。
     pub(crate) async fn verify_nonce<N: NonceMacPort>(
         &self,
         port: &N,
         presented: &str,
-    ) -> Result<NonceVerdict, NonceError> {
+    ) -> Result<(), NonceError> {
         for input in [&self.current, &self.previous] {
             let expected = encoded_mac(port, input).await?;
             if bool::from(expected.as_bytes().ct_eq(presented.as_bytes())) {
-                return Ok(NonceVerdict::Accepted);
+                return Ok(());
             }
         }
-        Ok(NonceVerdict::Rejected)
+        Err(NonceError::Mismatch)
     }
 }
 

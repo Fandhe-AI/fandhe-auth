@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::nonce::{NONCE_STEP_MS, NonceError, NonceRequest, NonceVerdict};
+use super::nonce::{NONCE_STEP_MS, NonceError, NonceRequest};
 use super::nonce_mac::{NonceMacError, NonceMacPort};
 use super::port_fakes::{ConfiguredNonceMac, calls, fresh_material};
 use super::test_support::run;
@@ -26,7 +26,7 @@ fn verify<N: NonceMacPort>(
     client: &str,
     now: i64,
     presented: &str,
-) -> Result<NonceVerdict, NonceError> {
+) -> Result<(), NonceError> {
     let req = NonceRequest::new(client, now).expect("input");
     run(req.verify_nonce(p, presented))
 }
@@ -69,11 +69,7 @@ fn agcr_25_accepts_current_and_previous_step() {
     let nonce = issue(&p, CLIENT, START);
     assert_eq!(nonce.len(), 43);
     for dt in [0, NONCE_STEP_MS - 1, NONCE_STEP_MS, 2 * NONCE_STEP_MS - 1] {
-        assert_eq!(
-            verify(&p, CLIENT, START + dt, &nonce),
-            Ok(NonceVerdict::Accepted),
-            "{dt}"
-        );
+        assert_eq!(verify(&p, CLIENT, START + dt, &nonce), Ok(()), "{dt}");
     }
     // 区切りの終わりに発行した値も次の区切りの終わりまで通る。
     let late = issue(&p, CLIENT, START + NONCE_STEP_MS - 1);
@@ -87,7 +83,7 @@ fn agcr_25_rejects_other_steps() {
     for now in [START + 2 * NONCE_STEP_MS, START - 1] {
         assert_eq!(
             verify(&p, CLIENT, now, &nonce),
-            Ok(NonceVerdict::Rejected),
+            Err(NonceError::Mismatch),
             "{now}"
         );
     }
@@ -97,7 +93,7 @@ fn agcr_25_rejects_other_steps() {
 fn agcr_25_rejects_other_client_key_and_altered_value() {
     let p = port();
     let nonce = issue(&p, CLIENT, START);
-    let rejected = Ok(NonceVerdict::Rejected);
+    let rejected = Err(NonceError::Mismatch);
     assert_eq!(verify(&p, "client-b", START, &nonce), rejected);
     assert_eq!(verify(&port(), CLIENT, START, &nonce), rejected);
     let first = if nonce.starts_with('A') { "B" } else { "A" };
@@ -110,6 +106,13 @@ fn agcr_25_rejects_other_client_key_and_altered_value() {
     ] {
         assert_eq!(verify(&p, CLIENT, START, &altered), rejected, "{altered}");
     }
+    // どの位置の 1 文字の違いも拒否する（一部だけを比べる実装を通さない）。
+    for i in 0..nonce.len() {
+        let mut altered = nonce.clone().into_bytes();
+        altered[i] = if altered[i] == b'A' { b'B' } else { b'A' };
+        let altered = String::from_utf8(altered).expect("ascii");
+        assert_eq!(verify(&p, CLIENT, START, &altered), rejected, "{i}");
+    }
 }
 
 #[test]
@@ -118,10 +121,7 @@ fn agcr_25_is_stateless_across_instances() {
     let a = ConfiguredNonceMac::present(material.clone());
     let b = ConfiguredNonceMac::present(material);
     let nonce = issue(&a, CLIENT, START);
-    assert_eq!(
-        verify(&b, CLIENT, START, &nonce),
-        Ok(NonceVerdict::Accepted)
-    );
+    assert_eq!(verify(&b, CLIENT, START, &nonce), Ok(()));
 }
 
 #[test]
@@ -174,14 +174,14 @@ fn agcr_25_port_calls_are_bounded() {
         CLIENT,
         START,
     );
-    for (now, presented, expected) in [
-        (START, nonce.as_str(), 1),
-        (START + NONCE_STEP_MS, nonce.as_str(), 2),
-        (START, "x", 2),
+    for (now, presented, expected, result) in [
+        (START, nonce.as_str(), 1, Ok(())),
+        (START + NONCE_STEP_MS, nonce.as_str(), 2, Ok(())),
+        (START, "x", 2, Err(NonceError::Mismatch)),
     ] {
         let p = ConfiguredNonceMac::present(material.clone());
         let count = p.calls();
-        assert!(verify(&p, CLIENT, now, presented).is_ok());
+        assert_eq!(verify(&p, CLIENT, now, presented), result);
         assert_eq!(calls(&count), expected);
     }
     let p = port();
@@ -199,7 +199,7 @@ fn agcr_25_extreme_times_do_not_panic() {
     let p = port();
     for now in [i64::MIN, -1, 0, i64::MAX] {
         let nonce = issue(&p, CLIENT, now);
-        assert_eq!(verify(&p, CLIENT, now, &nonce), Ok(NonceVerdict::Accepted));
+        assert_eq!(verify(&p, CLIENT, now, &nonce), Ok(()));
     }
 }
 

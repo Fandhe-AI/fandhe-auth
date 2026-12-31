@@ -36,6 +36,7 @@ pub(super) enum Violation {
     FailureMasked,
     WrongFailure,
     KeyMismatch,
+    InputIgnored,
     MissingAccepted,
     UnresolvableAccepted,
     PathIgnored,
@@ -152,12 +153,16 @@ fn mac_of<N: NonceMacPort>(n: &N) -> Result<[u8; 32], Violation> {
     run(n.mac_sha256(NONCE_INPUT)).map_err(|_| Violation::WrongFailure)
 }
 
-/// N1・N2: 同じ入力には、全インスタンス・並行の呼び出しで同じ MAC が返る（同じ鍵。AGCR-25）。
+/// N1・N2: 同じ入力には、全インスタンス・並行の呼び出しで同じ MAC が返り（同じ鍵。AGCR-25）、別の入力には別の MAC が返る。
 fn check_nonce_present<N: NonceMacPort>(mk: impl Fn() -> N) -> Verdict {
     let (a, b) = (mk(), mk());
     let reference = mac_of(&a)?;
     if mac_of(&b)? != reference {
         return Err(Violation::KeyMismatch);
+    }
+    let other = run(a.mac_sha256(b"contract-input-2")).map_err(|_| Violation::WrongFailure)?;
+    if other == reference {
+        return Err(Violation::InputIgnored);
     }
     let same = race(THREADS, || (0..ROUNDS).all(|_| mac_of(&a) == Ok(reference)));
     if same.iter().all(|ok| *ok) {
@@ -410,8 +415,21 @@ impl NonceMacPort for MutMac {
     }
 }
 
+/// 入力を読まず、常に同じ値を返す口。
+struct ConstantMac;
+
+impl NonceMacPort for ConstantMac {
+    async fn mac_sha256(&self, _: &[u8]) -> Result<[u8; 32], NonceMacError> {
+        Ok([0; 32])
+    }
+}
+
 #[test]
 fn agcr_25_mutants_of_nonce_mac_port_are_detected() {
+    assert_eq!(
+        check_nonce_present(|| ConstantMac),
+        Err(Violation::InputIgnored)
+    );
     let per_instance = || MutMac {
         per_instance: Some(fresh_material()),
         placeholder_on_missing: false,
