@@ -15,9 +15,8 @@ use crate::db_contract::{ActingSessionCondition, PrincipalId};
 use crate::host_authorizer::audit::AdminAuditDeps;
 use crate::host_authorizer::fake::{ALL_FAILURES, FakeHostAuthorizer, Injected};
 use crate::host_authorizer::human_approval::HumanConfirmationMethod;
-use crate::host_authorizer::reinvite_entry::{
-    AdminReinviteBody, ReinviteConfirmation, ReinviteEntryRejected,
-};
+use crate::host_authorizer::reinvite_entry::ReinviteEntryRejected;
+use crate::host_authorizer::reinvite_entry::{AdminReinviteBody, ReinviteConfirmation};
 use crate::host_authorizer::{AdminAction, Decision, HostAuthorized, principal_ref};
 use crate::invitation_issue::InvitationIssueError;
 use crate::ports::Clock;
@@ -246,13 +245,27 @@ type Defect = (
     fn(HumanConfirmationMethod) -> AdminReinviteBody<'static>,
 );
 
-const DEFECTS: [Defect; 4] = [
+/// 65 文字。
+const TOO_LONG: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0";
+
+const DEFECTS: [Defect; 9] = [
     ("no flag", |m| body(None, Some(m), Some("tst-attestation"))),
     ("no note", |_| body(Some(true), None, None)),
     ("false flag", |m| {
         body(Some(false), Some(m), Some("tst-attestation"))
     }),
     ("empty id", |m| body(Some(true), Some(m), Some(""))),
+    ("no method", |_| {
+        body(Some(true), None, Some("tst-attestation"))
+    }),
+    ("no id", |m| body(Some(true), Some(m), None)),
+    ("bad character", |m| {
+        body(Some(true), Some(m), Some("tst attestation"))
+    }),
+    ("control character", |m| {
+        body(Some(true), Some(m), Some("tst-attestation\n"))
+    }),
+    ("too long", |m| body(Some(true), Some(m), Some(TOO_LONG))),
 ];
 
 /// 分類ごとの件数。
@@ -302,7 +315,7 @@ fn a_missing_confirmation_or_note_issues_nothing() {
     }
 }
 
-// 陽性の対照: 欠陥だけを直した同じ件数の要求は、1 件につき 1 回発行する。
+// 陽性の対照: 欠陥の無い本文なら、同じ件数の要求が 1 件につき 1 回発行する。
 #[test]
 fn the_repaired_requests_each_issue_once() {
     let mut issued = 0;

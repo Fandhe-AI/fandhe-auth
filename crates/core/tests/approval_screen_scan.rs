@@ -35,7 +35,7 @@ const ENTRY_TYPE_USES: [(&str, &[(&str, usize)]); 2] = [
         "src/reinvite_issue.rs",
         &[
             (
-                "AdminReinviteBody, ReinviteConfirmation, ReinviteEntryRejected, accept_admin_body,",
+                "use crate::host_authorizer::reinvite_entry::{AdminReinviteBody, ReinviteConfirmation};",
                 1,
             ),
             ("pub(crate) body: AdminReinviteBody<'a>,", 1),
@@ -46,7 +46,7 @@ const ENTRY_TYPE_USES: [(&str, &[(&str, usize)]); 2] = [
         "src/reinvite_issue/tests.rs",
         &[
             (
-                "AdminReinviteBody, ReinviteConfirmation, ReinviteEntryRejected,",
+                "use crate::host_authorizer::reinvite_entry::{AdminReinviteBody, ReinviteConfirmation};",
                 1,
             ),
             (
@@ -1577,11 +1577,14 @@ fn scanner_entry_type_uses_are_narrow() {
     };
     let path = "src/reinvite_issue.rs";
     let used =
-        "AdminReinviteBody, ReinviteConfirmation, ReinviteEntryRejected, accept_admin_body,\n";
+        "use crate::host_authorizer::reinvite_entry::{AdminReinviteBody, ReinviteConfirmation};\n";
     assert!(!flagged(path, used));
     assert!(flagged(path, &used.repeat(2)));
     for src in [
         "pub(crate) use crate::host_authorizer::reinvite_entry::ReinviteConfirmation as C;\n",
+        "pub(crate) use crate::host_authorizer::reinvite_entry::{AdminReinviteBody, ReinviteConfirmation};\n",
+        "AdminReinviteBody, ReinviteConfirmation, ReinviteEntryRejected, accept_admin_body,\n",
+        "pub use crate::host_authorizer::reinvite_entry::{\n    AdminReinviteBody, ReinviteConfirmation,\n};\n",
         "pub(crate) type C = ReinviteConfirmation;\n",
         "pub(crate) fn f() -> ReinviteConfirmation {\n",
         "c: AdminReinviteBody<'_>,\n",

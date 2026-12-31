@@ -40,29 +40,31 @@ crate 内の入口 `reinvite_issue::issue_reinvite_with_session` を置いた。
   本文の検査を最初に置くので、結果は送った本人の入力だけで決まる（`HAPR-9`）。セッション・認可・監査の口は呼ばない。
 - 本文の拒否は `ReinviteIssueError::Entry`（値を持たない 1 種類）で、組込み先が `400` に写す。関門・認可の拒否は `Refused`。
 - 認可を問う前の拒否なので、拒否の監査は書かない。
+  - 本文の不備が、古い再認証や認可の拒否と重なったときは、本文の拒否だけを返す（`SESS-45` の専用のエラーは返さない）。
+  - 監査の理由の語 `not_confirmed`・`method_missing` は、この入口からは出ない。管理操作の拒否を監査に残す決定
+    （`D-2026-12-22-7` の (3)(n)）に本文の拒否を含めるかは未決で、決める人は利用者。
 
 ### 行と試験の対応（〔モック〕）
 
 | 見た振る舞い | 参照 | 試験（`reinvite_issue/tests.rs`） |
 | --- | --- | --- |
-| フラグなし・注記なし・フラグが偽・ID が空の各 100 件で、発行側の口・認可・監査・セッションの照会が 0 回 | `LIFE-40`・`HAPR-8`・`HAPR-10` | `a_missing_confirmation_or_note_issues_nothing` |
-| 欠陥だけを直した 400 件は 1 件につき 1 回発行する（対照） | `LIFE-40` | `the_repaired_requests_each_issue_once` |
+| フラグなし・注記なし・フラグが偽・ID が空・方法だけなし・ID だけなし・ID の文字の集合の外・制御文字・65 文字の各 100 件で、発行側の口・認可・監査・セッションの照会が 0 回 | `LIFE-40`・`HAPR-8`・`HAPR-10` | `a_missing_confirmation_or_note_issues_nothing` |
+| 欠陥の無い本文を欠陥の表と同じ件数だけ流すと、1 件につき 1 回発行する（対照） | `LIFE-40` | `the_repaired_requests_each_issue_once` |
 | セッション・認可の状態が違っても同じ拒否 | `HAPR-9` | `an_entry_rejection_does_not_depend_on_the_session_or_the_authorization` |
 | 拒否の `Debug` に注記の ID が出ない | `SECR-23` | `an_entry_rejection_does_not_print_the_note_id` |
 
 受け入れ条件の 200 件は、フラグなし 100 件と注記なし（方法と ID の両方が無い）100 件と読んだ（Claude の読み）。
-フラグが偽・ID が空の 200 件は足す向き。
+残りの 700 件（フラグが偽・ID が空・方法だけなし・ID だけなし・構造に合わない ID の 3 種）は足す向き。
 
 ### 走査の許可表
 
 `approval_screen_scan` の `ENTRY_TYPE_USES` は、`reinvite_issue.rs` の旧い `use` の行と確認の欄の行を消し、
-複数行の `use` の行と本文の欄の行に替えた。`tests.rs` は、本文を組み立てる補助関数と欠陥の表の行に替えた。
+1 行の `use` の行と本文の欄の行に替えた。`tests.rs` は、本文を組み立てる補助関数と欠陥の表の行に替えた。
 許可はファイルと行の形と件数のままで、広げていない。許可表を変える PR は人が行を確かめる。
 
 ### 残り
 
 - `400` への写しの実行は組込み先で、本体では未検証（#1861 で入口の検査と件数試験は入った）
-- 文字の集合の外・65 文字以上・制御文字の ID と、方法だけを欠く本文の、発行の入口での件数は未実施（`reinvite_entry.rs` の検査の単体の試験はある）
 - member・自己再招待の拒否（#1862）
 - 再認証が古い場合の件数試験（#1863）
 - `reinvite_issued` の保存（#1864）、通知の記録（#1865）、2 名の承認（#1867・#1868）

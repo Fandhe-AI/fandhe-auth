@@ -1,4 +1,4 @@
-//! 本人のセッションから、管理者の再招待を発行する操作の入口（`LIFE-40`・`SESS-38`・`HOST-15`。`TASK-263` 1/10 の骨組み）。
+//! 本人のセッションから、管理者の再招待を発行する操作の入口（`LIFE-40`・`SESS-38`・`HOST-15`。`TASK-263` 2/10 まで）。
 //!
 //! 順序は「本文の検査（`reinvite_entry`）→ セッション → 窓の設定の検査 → 組込み先の認可 → 鮮度・人の確認 → 発行する側」。
 //! HTTP は受けず、CSRF の検査は呼び出し側が先に行う（`CSRF-1`）。
@@ -14,9 +14,8 @@ use crate::auth_event_sink::AuthEventSink;
 use crate::db_contract::{ActingSessionCondition, PresentedSession, PrincipalId, SessionStore};
 use crate::host_authorizer::admin_operation::{AdminOperation, AdminOperationEffect};
 use crate::host_authorizer::audit::{AdminAuditDeps, run_admin_operation_recorded};
-use crate::host_authorizer::reinvite_entry::{
-    AdminReinviteBody, ReinviteConfirmation, ReinviteEntryRejected, accept_admin_body,
-};
+use crate::host_authorizer::reinvite_entry::{AdminReinviteBody, ReinviteConfirmation};
+use crate::host_authorizer::reinvite_entry::{ReinviteEntryRejected, accept_admin_body};
 use crate::host_authorizer::{ActorId, HostAuthorized, HostAuthorizer, ResourceId, principal_ref};
 use crate::invitation_issue::InvitationIssueError;
 use crate::reauth_gate::{ReauthGateRefusal, check_recent_auth, resolve_session};
