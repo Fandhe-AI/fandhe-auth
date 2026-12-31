@@ -143,6 +143,10 @@ const ROWS: [Row; 99] = [
                 REVOKED_AGENT,
                 "combination 0: live 2, jtis without a record 3, untouched changed 0",
             ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a lineage is still live",
+            ),
         ],
     ),
     (
@@ -161,6 +165,10 @@ const ROWS: [Row; 99] = [
             (
                 REVOKED_AGENT,
                 "combination 0: live 2, jtis without a record 3, untouched changed 0",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a lineage is still live",
             ),
         ],
     ),
@@ -295,6 +303,10 @@ const ROWS: [Row; 99] = [
             (
                 REVOKED_AGENT,
                 "combination 0: live 3, jtis without a record 4, untouched changed 0",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a lineage is still live",
             ),
         ],
     ),
@@ -478,6 +490,10 @@ const ROWS: [Row; 99] = [
                 REVOKED_AGENT,
                 "combination 0: live 1, jtis without a record 1, untouched changed 0",
             ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a lineage is still live",
+            ),
         ],
     ),
     (
@@ -496,6 +512,10 @@ const ROWS: [Row; 99] = [
             (
                 REVOKED_AGENT,
                 "combination 0: live 2, jtis without a record 3, untouched changed 0",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a lineage is still live",
             ),
         ],
     ),

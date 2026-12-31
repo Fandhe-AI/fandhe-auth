@@ -1228,11 +1228,21 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::RecoveryRevokesFirstLineageOnly,
-            vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
+            vec![
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+            ],
         ),
         (
             Mode::RecoveryRevokesLastLineageOnly,
-            vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
+            vec![
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+            ],
         ),
         (
             Mode::RemovalKeepsOtherClientLineages,
@@ -1261,7 +1271,12 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::RecoveryKeepsAgentLineages,
-            vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
+            vec![
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+            ],
         ),
         (
             Mode::RemovalRevokesAgentLineages,
@@ -1300,11 +1315,21 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::RecoveryRevokesFirstRegistrationOnly,
-            vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
+            vec![
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+            ],
         ),
         (
             Mode::RecoveryRevokesLastRegistrationOnly,
-            vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
+            vec![
+                L_RECOVERY,
+                L_REVOKED_SESSION,
+                L_REVOKED_AGENT,
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+            ],
         ),
         (Mode::RemovalSparesRevokedKeepLineages, vec![L_REVOKED_KEEP]),
         (

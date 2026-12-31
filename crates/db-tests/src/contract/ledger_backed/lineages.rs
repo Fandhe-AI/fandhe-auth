@@ -20,7 +20,7 @@
 //!   `contract/token/` の `revoked_reuse.rs` と `exchange_lineage.rs` の表が見る（台帳の記録を付けない復旧の完了の後は見ない。追跡 #8256）。
 //! - 記録を添えない削除・復旧の完了は、登録した DB で拒まれ何も変えないこと、未登録の DB で成功すること、ID を読めなければ
 //!   拒否でない失敗になることを見る（`D-2026-12-31-2` の (3)(a)）。見ないもの: 確かめを書き込みと別のトランザクションで行う形、
-//!   登録済みの ID を覚える形、呼び出しと同時の ID の登録。
+//!   登録済みの ID を覚える形（読めないケースで落ちることはあるが、狙って見てはいない）、呼び出しと同時の ID の登録。
 //! - 前提はケースの間にほかの書き手がいないこと。不合格の理由は固定の文言と件数だけで、値・ID を出さない（SECR-23）。
 //!
 //! 合格は上の ID の確定にならない（ACPT-7）。
@@ -104,6 +104,9 @@ pub trait AgentRevocationMarkSeed: Send + Sync {
 /// 既定の実装は置かない（HOST-23）。
 ///
 /// どちらも登録した ID・2 つの番号・本人の状態を書き換えない。読めない間の操作の書き込みは、戻した後も残る。
+/// 本番の DB に向けて実装・実行しない。ID の読み取りだけを失敗させ、保存先の全体を失敗させない（全体が失敗すると、
+/// 通す実装も合格する）。この準備では、行が 0 件のときに未登録とみなして通す実装を見つけられない。
+/// その形は、実装の側の試験かコードで確かめる。
 pub trait LedgerIdUnreadableSeed: Send + Sync {
     /// 記録を示さない削除・復旧の完了が、登録した台帳の ID を読めない状態にする。
     fn make_ledger_id_unreadable(&self) -> impl Future<Output = Result<(), StoreError>> + Send;
@@ -1713,6 +1716,8 @@ fn recovery_needs_zero_stated<S: Lineages>(store: &S) -> CaseFuture<'_> {
         let owner = Owner::Session(0);
         let session = Some(&seeded.session);
         let lineage = seed_lineage(store, owner, session, None, History::Fresh, 0).await?;
+        let histories: [&[History]; 2] = [&[History::Fresh], &[History::Rotated]];
+        let (agents, _) = seed_agent_lineages(store, &principal, Owner::Agent, histories).await?;
         let session = started(store, &seeded).await?;
         let before = untouched(store, &principal).await?;
         if before.state.valid_credentials != 0 || before.state.active_recovery_sessions == 0 {
@@ -1728,9 +1733,11 @@ fn recovery_needs_zero_stated<S: Lineages>(store: &S) -> CaseFuture<'_> {
             .map_err(|_| format!("{ctx}: a recovery stating zero passkeys failed"))?;
         let seen = observe_state(store, &principal).await?;
         expect_recovered_counts(&seen, &before.state).map_err(|why| format!("{ctx}: {why}"))?;
-        let effects = effects_of(store, &lineage).await?;
-        if effects.active != 0 || effects.revoked_records != lineage.jtis.len() {
-            return Err(format!("{ctx}: a lineage is still live"));
+        for lineage in std::iter::once(&lineage).chain(&agents) {
+            let effects = effects_of(store, lineage).await?;
+            if effects.active != 0 || effects.revoked_records != lineage.jtis.len() {
+                return Err(format!("{ctx}: a lineage is still live"));
+            }
         }
         if numbers(store).await? != before.numbers {
             return Err(format!("{ctx}: a ledger number changed"));
