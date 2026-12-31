@@ -29,6 +29,7 @@ async fn appended<S: TombstoneLedger>(
 }
 
 /// `step` は番号が 1 進むごとの時刻の差。負なら、後の記録ほど時刻が小さい（書き手の時計のずれ）。
+/// 先頭の記録も起点からずらす（先頭だけ時刻が小さくならない抜けを作らない）。
 async fn appended_by<S: TombstoneLedger>(
     store: &S,
     after: Option<LedgerSeq>,
@@ -36,7 +37,7 @@ async fn appended_by<S: TombstoneLedger>(
     step: i64,
 ) -> Result<Vec<LedgerRecord>, String> {
     let person = principal_actor()?;
-    for (change, n) in changes.iter().zip(0_i64..) {
+    for (change, n) in changes.iter().zip(1_i64..) {
         let at_ms = BASE_AT_MS + n * step;
         let actor = if *change == LedgerChange::automatic_mark() {
             LedgerActor::AutomaticMark
