@@ -102,7 +102,7 @@ fn synthetic(len: usize) -> SecretString {
 }
 
 /// 実行ごと・呼び出しごとに違う、長さ `len` の 16 進の文字列。
-fn synthetic_text(len: usize) -> String {
+pub(crate) fn synthetic_text(len: usize) -> String {
     static SERIAL: AtomicU64 = AtomicU64::new(0);
     let mut text = String::with_capacity(len + 16);
     while text.len() < len {
