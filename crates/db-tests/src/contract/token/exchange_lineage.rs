@@ -409,7 +409,8 @@ where
 }
 
 /// コードの再提示は、回転で増えた分も含めて系列を全部失効させ、同じセッションの別の系列には触れない。
-/// 失効済みの系列への 2 回目の再提示も同じ拒否にする。失効の通知の件数はここでは読まない（扱いは仮置き）。
+/// 失効済みの系列への 2 回目の再提示も同じ拒否にし、消費済みの refresh の再提示は再利用と判定する。
+/// 失効の通知の件数はここでは読まない（扱いは仮置き）。
 fn code_replay<S>(store: &S) -> CaseFuture<'_>
 where
     S: SessionStore
@@ -455,6 +456,16 @@ where
                 refused(store, latest, &rf(10), &stage).await?;
                 expect_issued(store, &control, (1, 1, 1), &stage).await?;
                 rotated(store, &other, &rf(11), &stage).await?;
+                // AUDB-18: 失効の後も、消費済みの値の再提示は再利用と判定する。最後に出す。
+                for (k, old) in (13..).zip(&lineage[..usize::from(rotations)]) {
+                    if rotate(store, old, &rf(k), TOKEN_EXP, NOW)?.await
+                        != Ok(RefreshRotationOutcome::ReuseDetected)
+                    {
+                        return Err(format!(
+                            "{stage}: replay of a consumed value was not detected"
+                        ));
+                    }
+                }
             }
         }
         Ok(())

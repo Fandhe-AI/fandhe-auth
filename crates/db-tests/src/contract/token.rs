@@ -9,6 +9,7 @@
 //! 持ち主が通常のスコープでない系列の回転の拒否は [`session_scope`]（LIFE-29。TASK-232 残り）。
 //! 認可コードの交換で始まる系列の表は [`exchange_lineage`]（AUDB-10・AUDB-18。TASK-594）。
 //! 発行先のクライアントだけが回転・失効できる表は [`client_binding`]（OPRV-53。TASK-286）。
+//! 失効の操作の後の再利用の判定の表は [`revoked_reuse`]（AUDB-18・OPRV-44。TASK-617）。
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -23,6 +24,7 @@ pub mod agent_reuse;
 pub mod client_binding;
 pub mod concurrent;
 pub mod exchange_lineage;
+pub mod revoked_reuse;
 pub mod session_idle;
 pub mod session_renewal;
 pub mod session_revoked_tokens;
