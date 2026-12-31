@@ -101,3 +101,5 @@ RP 向け crate（`fandhe-auth-client`）の `state` の Cookie の `SameSite` �
 
 - 各 10 回の記録と値の案（#1986）、公開の設定に出すか、値の確定（人）。
 - Firefox での実行。
+
+追記（2026-12-31。#1986）: 2 構成をブラウザに流した結果は `t538-same-site-results.md` を見る（Firefox は結果に使える実行が無い）。上の文は記録した時点のもので、書き換えない。

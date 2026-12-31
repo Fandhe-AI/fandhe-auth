@@ -126,9 +126,57 @@ const ROLES: [Role; 3] = [Role::Rp, Role::Op, Role::OtherSite];
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Site {
     SameOrigin,
+    SameSiteOnly,
     Cross,
     None,
+    Absent,
+    /// 知らない値と、同名のヘッダが 2 件以上。
     Other,
+}
+
+/// `Sec-Fetch-Mode` の分類。値そのものは持たない。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FetchMode {
+    Navigate,
+    Cors,
+    NoCors,
+    SameOrigin,
+    Websocket,
+    Absent,
+    Other,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FetchDest {
+    Document,
+    Empty,
+    Iframe,
+    Absent,
+    Other,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FetchUser {
+    True,
+    False,
+    Absent,
+    Other,
+}
+
+/// 戻りの要求の `Sec-Fetch-Mode`・`-Dest`・`-User`（`-Site` は [`ReturnSeen::site`]）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FetchMeta {
+    pub mode: FetchMode,
+    pub dest: FetchDest,
+    pub user: FetchUser,
+}
+
+/// 認証側の役が 1 回の観測の中で受けた要求と、返した戻りの数。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct OpSeen {
+    pub authorize: usize,
+    pub proceed: usize,
+    pub returned: usize,
 }
 
 /// 最初に発行した Cookie が要求に付いたか。値は持たない。
@@ -156,6 +204,7 @@ pub struct ReturnSeen {
     pub cookie: CookieKind,
     pub state_ok: bool,
     pub cleared: bool,
+    pub meta: FetchMeta,
 }
 
 /// 対照表の行（`issue`・`clear` は構成つき）。
@@ -189,6 +238,7 @@ struct Shared {
     starts: Mutex<Vec<StartSeen>>,
     returns: Mutex<Vec<ReturnSeen>>,
     probes: Mutex<Vec<CookieKind>>,
+    op: Mutex<OpSeen>,
 }
 
 impl Shared {
@@ -227,6 +277,7 @@ impl SameSiteHost {
             starts: Mutex::default(),
             returns: Mutex::default(),
             probes: Mutex::default(),
+            op: Mutex::default(),
         });
         let stop = Arc::new(AtomicBool::new(false));
         let threads = ls
@@ -275,6 +326,10 @@ impl SameSiteHost {
 
     pub fn probes(&self) -> Vec<CookieKind> {
         self.shared.probes.lock().expect("lock").clone()
+    }
+
+    pub fn op(&self) -> OpSeen {
+        *self.shared.op.lock().expect("lock")
     }
 
     /// 条件が成り立つまで最大 [`WAIT_DEADLINE`] 待つ。
@@ -443,12 +498,21 @@ fn route(sh: &Shared, role: Role, method: &str, target: &str, head: &str) -> Res
             sh.probes.lock().expect("lock").push(seen);
             page("200 OK", "<p id=\"probed\">probed</p>")
         }
-        (Role::Op, "GET", "/authorize") if sh.scene.silent() => back_to_rp(sh),
-        (Role::Op, "GET", "/authorize") => page(
-            "200 OK",
-            "<a id=\"continue\" href=\"/continue\">continue</a>",
-        ),
-        (Role::Op, "GET", "/continue") => back_to_rp(sh),
+        (Role::Op, "GET", "/authorize") => {
+            sh.op.lock().expect("lock").authorize += 1;
+            if sh.scene.silent() {
+                back_to_rp(sh)
+            } else {
+                page(
+                    "200 OK",
+                    "<a id=\"continue\" href=\"/continue\">continue</a>",
+                )
+            }
+        }
+        (Role::Op, "GET", "/continue") => {
+            sh.op.lock().expect("lock").proceed += 1;
+            back_to_rp(sh)
+        }
         (Role::OtherSite, "GET", "/") => page(
             "200 OK",
             &format!(
@@ -464,6 +528,7 @@ fn back_to_rp(sh: &Shared) -> Resp {
     let Some(p) = pending.as_ref() else {
         return empty("400 Bad Request");
     };
+    sh.op.lock().expect("lock").returned += 1;
     redirect(SecretString::new(format!(
         "Location: {}/callback?state={}",
         sh.origin(Role::Rp),
@@ -539,6 +604,7 @@ fn callback(sh: &Shared, query: &str, head: &str) -> Resp {
         state_ok,
         // 応答に消去の行を実際に付けたか。
         cleared: !resp.extra.is_empty(),
+        meta: fetch_meta(head),
     });
     resp
 }
@@ -573,8 +639,37 @@ fn site(head: &str) -> Site {
     match header(head, "sec-fetch-site").as_slice() {
         ["same-origin"] => Site::SameOrigin,
         ["cross-site"] => Site::Cross,
+        ["same-site"] => Site::SameSiteOnly,
         ["none"] => Site::None,
+        [] => Site::Absent,
         _ => Site::Other,
+    }
+}
+
+fn fetch_meta(head: &str) -> FetchMeta {
+    FetchMeta {
+        mode: match header(head, "sec-fetch-mode").as_slice() {
+            ["navigate"] => FetchMode::Navigate,
+            ["cors"] => FetchMode::Cors,
+            ["no-cors"] => FetchMode::NoCors,
+            ["same-origin"] => FetchMode::SameOrigin,
+            ["websocket"] => FetchMode::Websocket,
+            [] => FetchMode::Absent,
+            _ => FetchMode::Other,
+        },
+        dest: match header(head, "sec-fetch-dest").as_slice() {
+            ["document"] => FetchDest::Document,
+            ["empty"] => FetchDest::Empty,
+            ["iframe"] => FetchDest::Iframe,
+            [] => FetchDest::Absent,
+            _ => FetchDest::Other,
+        },
+        user: match header(head, "sec-fetch-user").as_slice() {
+            ["?1"] => FetchUser::True,
+            ["?0"] => FetchUser::False,
+            [] => FetchUser::Absent,
+            _ => FetchUser::Other,
+        },
     }
 }
 
