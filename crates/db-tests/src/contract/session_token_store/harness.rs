@@ -93,7 +93,7 @@ pub(crate) struct Drive<'a> {
 
 impl Drive<'_> {
     /// 上限の `times` 倍まで進める。完了しなければ `None`。
-    pub(super) fn run<F: Future>(&self, fut: F, times: u32) -> Option<F::Output> {
+    pub(crate) fn run<F: Future>(&self, fut: F, times: u32) -> Option<F::Output> {
         let mut pending = Pending::new(fut);
         pending.advance(*self, times);
         pending.out

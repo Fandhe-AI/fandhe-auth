@@ -55,6 +55,7 @@ pub mod host_authorizer;
 pub mod identity_link;
 pub mod invitation;
 pub mod issuance;
+pub mod jwks_fetch;
 pub mod ledger_application;
 pub mod ledger_backed;
 pub mod ledger_effects;

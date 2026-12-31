@@ -331,6 +331,10 @@ pub use pending_start::{
 #[cfg(test)]
 pub(crate) use pending_start::{pending_fault_report, pending_report};
 
+mod port_duty;
+pub use crate::contract::jwks_fetch::JwksFetchUnderTest;
+pub use port_duty::{DutyVerdict, PortDutyReport, jwks_fetch, jwks_fetch_report};
+
 mod plugin;
 pub use plugin::{PluginReport, plugin, plugin_report};
 
