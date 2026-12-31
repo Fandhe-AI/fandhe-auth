@@ -221,9 +221,9 @@ async fn keep_of<S: Backed>(
 ) -> Result<Option<SessionId>, String> {
     Ok(match keep {
         Keep::Foreign => {
-            // ケースの番号の最上位ビットを立てて別の本人にし、記録の番号で試行を分ける。
+            // 枝の番号の最上位ビットを立てて別の本人にする（ケースの番号は変えず、他の表の ID と重ねない）。
             let (case, sub) = owner.tag;
-            Some(seeded(store, case | 0x80, sub, Some(record)).await?.session)
+            Some(seeded(store, case, sub | 0x80, Some(record)).await?.session)
         }
         Keep::Absent => None,
         Keep::Live => Some(owner.session.clone()),
