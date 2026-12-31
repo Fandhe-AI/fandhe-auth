@@ -1,4 +1,5 @@
-//! member の再招待と管理者の自己再招待が、件数で成功 0 になることの試験（`LIFE-40`・`HOST-15`・`SESS-45`）。
+//! member の再招待・管理者の自己再招待・再認証が古い管理者の再招待が、件数で成功 0 になることの試験
+//! （`LIFE-40`・`HOST-15`・`SESS-38`・`SESS-45`）。
 //! 認可・監査の送り先・発行する側は〔モック〕で、充足や確定の根拠にしない（`ACPT-7`）。
 //! member の結果は「認可が拒否すれば発行しない」ことまでで、組込み先の役割の判定は確かめていない。
 
@@ -67,6 +68,15 @@ impl Tally {
             ..Self::default()
         }
     }
+
+    /// 全件に再認証を促し、発行せず、1 件につき監査が 1 件の形。
+    fn all_reauth() -> Self {
+        Self {
+            reauth: TRIALS,
+            uniform: 0,
+            ..Self::all_refused(0)
+        }
+    }
 }
 
 /// 1 件の要求。
@@ -110,9 +120,10 @@ fn tally(attempt: impl Fn(u8) -> Attempt, reason: &str) -> Tally {
         )) {
             Ok(_) => tally.succeeded += 1,
             Err(ReinviteIssueError::Refused(InvitationIssueError::Refused {
-                reauth: Some(_),
+                reauth: Some(refusal),
+                recorded: Ok(()),
                 ..
-            })) => tally.reauth += 1,
+            })) if is_dedicated(refusal) => tally.reauth += 1,
             Err(ReinviteIssueError::Refused(InvitationIssueError::Refused {
                 reauth: None,
                 refused,
@@ -150,6 +161,7 @@ fn session(who: u8, freshness: &str) -> (FakeSessions, i64) {
     match freshness {
         "recent" => (sessions, FRESH),
         "stale" => (sessions, FRESH + 1),
+        "past" => (sessions, FRESH + 2),
         "no origin" => (
             FakeSessions {
                 info: Ok(Some((None, Some(SessionScope::Standard)))),
@@ -158,6 +170,20 @@ fn session(who: u8, freshness: &str) -> (FakeSessions, i64) {
             FRESH,
         ),
         _ => panic!("unknown freshness"),
+    }
+}
+
+/// 件ごとに別の管理者が、別の本人を対象にする。
+fn other_reinvite(freshness: &str) -> impl Fn(u8) -> Attempt + '_ {
+    move |i| {
+        let who = i + 1;
+        let (sessions, now_ms) = session(who, freshness);
+        Attempt {
+            sessions,
+            admin: who,
+            target: OTHER,
+            now_ms,
+        }
     }
 }
 
@@ -226,18 +252,7 @@ fn life_40_a_member_self_reinvite_stays_a_host_denial() {
 // 陽性の対照: 同じ模擬で対象が別の本人なら、100 件とも 1 回ずつ発行し、拒否の監査は無い。
 #[test]
 fn life_40_an_administrator_reinvites_another_principal() {
-    let got = tally(
-        |i| {
-            let (sessions, now_ms) = session(i + 1, "recent");
-            Attempt {
-                sessions,
-                admin: i + 1,
-                target: OTHER,
-                now_ms,
-            }
-        },
-        "",
-    );
+    let got = tally(other_reinvite("recent"), "");
     let n = TRIALS as usize;
     let want = Tally {
         succeeded: TRIALS,
@@ -246,4 +261,26 @@ fn life_40_an_administrator_reinvites_another_principal() {
         ..Tally::default()
     };
     assert_eq!(got, want);
+}
+
+// LIFE-40・SESS-38・SESS-45: 再認証が古い管理者は、ちょうど窓の 100 件と窓を 1 ms 過ぎた 100 件で
+// 1 件も発行せず、全件が専用のエラーになる。
+#[test]
+fn life_40_an_administrator_with_a_stale_authentication_never_reinvites() {
+    let (mut succeeded, mut issued, mut reauth) = (0, 0, 0);
+    for freshness in ["stale", "past"] {
+        let got = tally(other_reinvite(freshness), "reauth_required");
+        assert_eq!(got, Tally::all_reauth(), "{freshness}");
+        succeeded += got.succeeded;
+        issued += got.issued;
+        reauth += got.reauth;
+    }
+    assert_eq!((succeeded, issued, reauth), (0, 0, 2 * TRIALS));
+}
+
+// LIFE-40・SESS-45: 鮮度の起点が無いセッションの管理者も、同じく 1 件も発行しない。
+#[test]
+fn life_40_an_administrator_without_an_origin_never_reinvites() {
+    let got = tally(other_reinvite("no origin"), "reauth_required");
+    assert_eq!(got, Tally::all_reauth());
 }
