@@ -18,6 +18,23 @@
 | 不合格の判定 | `host_ports.rs` の 2 件、`bundle.rs` の 4 件 |
 | `HOST_PORTS` の `rng` の行 | `bundle.rs` の 2 件、`suite_entries.rs` の 1 件 |
 
+## 2/6 時刻・乱数・秘密（#5304）
+
+- 代替アダプター: `minimal-host` の束（`tests/port_contract.rs`）に `clock`（2 件）・`rng`・`secret_provider` が載った。欠けは `host_authorizer`（#5306）と `outbound_http`（#5305）。
+- 束の `HostPortReports::assert_clean` は欠けがある間は呼べないので、報告ごとに `Report::assert_clean` を呼ぶ。不合格の件数が 0 かを見る形と違い、表なし・0 件の表も不合格にする。
+- 限界: 応答なしは包みが `Timeout` に写すだけで、実時間の打ち切りは見ない。`FixedRng` は予測できる値で、合格しても本番に使わない。結果は〔モック〕で、どの行も確定にしない（`ACPT-7`・`CG-2`）。
+
+### 検知力の確かめ（一時の変更。コミットしていない）
+
+束の試験の結果。どれも終了コード 101 で落ちた。
+
+| 一時の変更 | 落ちた箇所 |
+|---|---|
+| `rng_report` を束から外す | `missing()` の照合（`rng` が欠けに出る） |
+| `secret_provider_report` を束から外す | `missing()` の照合（`secret_provider` が欠けに出る） |
+| `HostRng::another` が同じ種を返す | `rng` の報告の `HOST-25/distinct-instances` |
+| 応答なしを `Unavailable` に写す | `secret_provider` の報告の `HOST-24/no-response` |
+
 ## 残り
 
 - 代替アダプターを束に載せる: 乱数・秘密（#5304）、外向き通信・イベント（#5305）、認可（#5306）。全ポートの並行（#5307）、結果の記録（#5308）。
@@ -26,3 +43,4 @@
 - `D-2026-11-21-12` が `TASK-727` に送った、欠けた構成のコンパイル失敗の試験の道具（`D-2026-11-21-8`）は、#5303〜#5308 のどれにも書かれていない。
 - 走査（`suite_entries.rs`）は字面だけを見る。直の指定（`contract::port::`・`super::port::`）と、まとめた形を含む `use` の文は数えるが、`use crate::contract::*;` や `contract` の別名を経た使い方は見つけない。`contract::port` の部品を使わないポートの契約も数えない。
 - 全ての契約は `HOST_PORTS` か `NOT_HOST_PORTS`（`suite_entries.rs`）への分類を求める。ポートを `NOT_HOST_PORTS` に入れる誤りと、`TABLES`・`EMPTY_TABLES` に載らない形の入口は見つけない。
+- 2026-12-31 の追記（上の行は記録した時点のもの）: 乱数・秘密は束に載せた（#5304）。
