@@ -45,7 +45,7 @@
 
 - `csrf_attack_env.rs` の置き換えは、`GET /` に限らず攻撃元の役が `send` で返す応答に掛かる。
 - `/post-source` の送り先と、`csrf_attack_env.rs` の同一サイト役の送り先は、別サイトではなく、同じサイトの別 origin である。問いの前置きは「『別のサイト』を演じるページに限り」だが、条件 1 が 2 つのファイルを名指ししているので、この 2 つも範囲に入ると読む（Claude の読み）。
-- `csrf_attack_env.rs` のブラウザなしの試験は `#[ignore]` でなく、CI の `make test` でも動く。#1985 の枝の `same_site_host.rs` のブラウザなしの試験も同じ形で、マージの後は CI で動く。CI の計算機も含めることは、番号 224 の答えによる。`conformance.rs` を使う試験は `#[ignore]` で、CI では流さない。
+- `csrf_attack_env.rs` のブラウザなしの試験は `#[ignore]` でなく、CI の `make test` でも動く。#1985 の枝の `same_site_host.rs` のブラウザなしの試験も同じ形で、マージの後は CI で動く。CI の計算機も含めることは、番号 224 の答えによる。含めるのはこの 2 つだけと狭く読む（示した今の状態と、認めない場合の案が挙げたのはこの 2 つ。Claude の読み）。`conformance.rs` を使う試験は `#[ignore]` で、CI では流さない。CI で流すときは、その前に利用者に伺う（Claude の案）。
 - `OtherSite` は #1985 の枝（`faf53ec8c`。マージ前）で読んだ。`form-action` は `Rp`（`localhost`）の origin 1 つだけで、`'self'` は置き換える。form は `/start` への 1 つ、script は無く、待ち受けは `127.0.0.1` の空きポート。置き換えはこの役の全ての応答に掛かる。マージの時に変わっていないかを #1985 の PR で確かめる。
 
 ## 停止条件（Claude の案。利用者には示していない）
