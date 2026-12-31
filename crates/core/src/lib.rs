@@ -35,6 +35,7 @@
 //! passkey の操作を始めてよいかの判定は `passkey_start` に置く（仮称・crate 内・人の確認待ち。`UISF-7` の本体の部分。TASK-774 4/8）。
 //! passkey の state の種類と本人を持つ型は `passkey_state` に置く（仮称・crate 内・人の確認待ち。TASK-190 1/8・2/8 で state の保存と `state_id` だけを返す処理、3/8 で一度だけの消費と期限の判定、追記 1/2 で login/finish の種類の照合を追加）。
 //! 未使用の招待の取り消しと一覧の入口は `invitation_revoke` に置く（仮称・crate 内・人の確認待ち）。
+//! 管理者の再招待の発行の入口は `reinvite_issue` に置く（骨組み。仮称・crate 内・人の確認待ち。TASK-263 1/10）。
 //! `SESS-38` の 5 操作の残りの入口は `passkey_add`・`recovery_code_reissue`・`contact_change`・`invitation_issue` に置き、共通の関門を通す（仮称・crate 内・人の確認待ち。TASK-236 4/8）。
 //! 復旧コード 8 本の生成は `recovery_code_issue` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-256 2/6）。
 //! 復旧コードの検証と消費は `recovery_code_redeem` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-256 3/6）。
@@ -360,6 +361,14 @@ pub mod recovery_input;
 mod recovery_means;
 pub mod recovery_notice;
 pub mod recovery_screen;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no production caller yet"
+    )
+)]
+mod reinvite_issue;
 pub mod return_to;
 pub mod rp_config;
 #[cfg_attr(
