@@ -253,10 +253,15 @@ fn passed_time_only<E: PendingStartStoreEnvironment>(cx: &PendingCx<'_, E>) -> P
     )
 }
 
-/// 宣言した保存先だけは、期限の過ぎた行の `NotFound` を認める。
-fn gone<E>(cx: &PendingCx<'_, E>, seen: PendingSeen) -> bool {
+/// 宣言した保存先だけは、期限の過ぎた行の `NotFound` を認める。期限が実際の時刻より前でなければ認めない。
+pub(super) fn gone<E: PendingStartStoreEnvironment>(
+    cx: &PendingCx<'_, E>,
+    expires_at: i64,
+    seen: PendingSeen,
+) -> bool {
     let accepted = seen == PendingSeen::NotFound
-        && matches!(cx.expired_rows, ExpiredRowDeletion::Automatic { .. });
+        && matches!(cx.expired_rows, ExpiredRowDeletion::Automatic { .. })
+        && expires_at < cx.env.now_unix_secs();
     if accepted {
         cx.accepted_not_found.set(true);
     }
@@ -269,7 +274,7 @@ fn expired_peek<E: PendingStartStoreEnvironment>(cx: &PendingCx<'_, E>) -> Pendi
     port.stored(&entry, expires_at)?;
     let seen = port.peek(&entry)?;
     ensure(
-        seen == PendingSeen::Pending || gone(cx, seen),
+        seen == PendingSeen::Pending || gone(cx, expires_at, seen),
         "peek did not return the value of an expired row that was not purged",
     )?;
     // 自動で消す保存先は行が無いことがあるので、片付けだけの宣言でだけ見る。
@@ -285,7 +290,7 @@ fn expired_peek<E: PendingStartStoreEnvironment>(cx: &PendingCx<'_, E>) -> Pendi
     }
     let seen = port.consume(&entry, cx.env.now_unix_secs())?;
     ensure(
-        seen == PendingSeen::Expired || gone(cx, seen),
+        seen == PendingSeen::Expired || gone(cx, expires_at, seen),
         "consume_once on an expired row was not Expired",
     )?;
     Ok(())

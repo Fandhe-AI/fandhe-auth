@@ -16,7 +16,7 @@ use std::num::NonZeroU32;
 use fandhe_auth_client::pending_port::PendingStartStore;
 
 pub(crate) use cases::{PASSED_TIME_ONLY, store_cases};
-pub(crate) use harness::{PendingCx, PendingDrive, run};
+pub(crate) use harness::{PendingCx, PendingDrive, run, synthetic_text};
 
 pub use crate::contract::session_token_store::{EnvironmentFailed, Task};
 

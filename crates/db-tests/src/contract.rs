@@ -63,6 +63,7 @@ pub mod outbound_http;
 pub mod pairwise_id;
 mod pause;
 pub mod pending_authz;
+pub mod pending_seal_port;
 pub mod pending_start_store;
 /// 外部ログイン Plugin の契約テスト（DB の契約ではない。`PLG-36`・`PLG-44`）。
 pub mod plugin;
