@@ -167,7 +167,7 @@ const INSERT_OWNER: &str = "INSERT INTO refresh_lineage_owners (lineage_id, sess
 const INSERT_SESSION_CLIENT: &str = "INSERT INTO session_token_clients (session_row_id, client_id) \
     SELECT s.row_id, c.client_id FROM auth_codes c \
     JOIN auth_sessions s ON s.session_id_sha256 = c.session_id_sha256 WHERE c.code_sha256 = $1 \
-    ON CONFLICT (session_row_id, client_id) DO NOTHING";
+    ON CONFLICT (session_row_id, (sha256(client_id))) DO NOTHING";
 
 /// 消費済みのコードの発行物を失効させる。冪等で、最初の失効の時刻を保つ。時刻は `$2` だけ（AUDB-16）。
 const REVOKE_ISSUED: &str = "UPDATE auth_code_issued_tokens i \

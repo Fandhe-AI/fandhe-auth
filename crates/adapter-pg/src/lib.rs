@@ -155,6 +155,7 @@ mod ddl_time_columns {
         recovery_code::RECORDS_SCHEMA,
         revocation::OUTBOX_SCHEMA,
         revocation::SCHEMA_SESSION_CLIENTS,
+        revocation::SCHEMA_SESSION_CLIENTS_KEY,
         revocation::SCHEMA_CREDENTIAL_REVOCATIONS,
         revocation::SCHEMA_AGENT_REGISTRATIONS,
         revocation::SCHEMA_CHANGE_RECORDS,

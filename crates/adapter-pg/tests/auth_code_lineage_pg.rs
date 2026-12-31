@@ -10,10 +10,10 @@ use fandhe_auth_adapter_pg::{
     install_auth_code_schema, install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AccessTokenJti, AuthCodeBinding, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue,
-    ChangeKind, IssuedTokenSet, NewAuthCode, NewRefresh, PresentedRefresh, Recorded, RefreshJti,
-    RefreshRotation, RefreshRotationOutcome, Rejection, RevocationStore, SessionId,
-    SessionRevocation, StoreError, TokenStore,
+    AccessTokenJti, AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeGrantId,
+    AuthCodeStore, AuthCodeValue, ChangeKind, IssuedTokenSet, NewAuthCode, NewRefresh,
+    PresentedRefresh, Recorded, RefreshJti, RefreshRotation, RefreshRotationOutcome, Rejection,
+    RevocationStore, SessionId, SessionRevocation, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
@@ -22,7 +22,7 @@ use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
 /// 交換で始まる系列の発行先（[`seed`] のコードのクライアント）。
-fn client() -> fandhe_auth_core::db_contract::AuthCodeClientId {
+fn client() -> AuthCodeClientId {
     let id = AuthCodeGrantId::new(vec![1; 16]).expect("grant id");
     test_grant(id, 1).expect("grant").client().clone()
 }
@@ -64,12 +64,16 @@ struct Seeded {
 }
 
 async fn seed(pool: &PgPool) -> Seeded {
+    let grant = test_grant(AuthCodeGrantId::new(vec![1; 16]).expect("grant id"), 1).expect("grant");
+    seed_grant(pool, grant).await
+}
+
+async fn seed_grant(pool: &PgPool, grant: AuthCodeGrant) -> Seeded {
     let session = SessionId::new(rand_secret()).expect("session");
     PgSessionStore::new(pool.clone())
         .seed_standard_session(&session, 100, 90, 10_000)
         .await
         .expect("seed session");
-    let grant = test_grant(AuthCodeGrantId::new(vec![1; 16]).expect("grant id"), 1).expect("grant");
     // `AuthCodeValue` は写せないので、発行に渡す分と交換に使う分を同じ値から作る。
     let raw = rand_secret();
     let value = AuthCodeValue::new(SecretString::new(raw.clone())).expect("value");
@@ -166,6 +170,34 @@ async fn lineage_state(pool: &PgPool, value: &str) -> (i64, i64, i64, i64) {
     .fetch_one(pool)
     .await
     .expect("lineage state")
+}
+
+/// クライアント ID に長さの上限は無いので、btree の索引に入らない長さでも交換が成立し、通知の宛先に残る（SESS-31）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn exchange_with_a_long_client_id_keeps_the_notice_client() {
+    let (running, pool) = start().await;
+    // 圧縮で縮まないように、実行時の乱数を並べる。
+    let long: String = (0..128).map(|_| rand_secret()).collect();
+    let base = test_grant(AuthCodeGrantId::new(vec![1; 16]).expect("grant id"), 1).expect("grant");
+    let grant = AuthCodeGrant::new(
+        base.id().clone(),
+        AuthCodeClientId::new(long.clone().into_bytes()).expect("client id"),
+        base.redirect_uri().clone(),
+        base.pkce().clone(),
+        base.scope().clone(),
+        base.auth_time_ms(),
+    );
+    let code = seed_grant(&pool, grant).await;
+    let ok = exchange(&pool, &code, &set_of(refresh(&rand_secret())), NOW).await;
+    assert_eq!(ok, Ok(code.grant.clone()));
+    let kept: Vec<Vec<u8>> = sqlx::query_scalar("SELECT client_id FROM session_token_clients")
+        .fetch_all(&pool)
+        .await
+        .expect("clients");
+    assert_eq!(kept, [long.into_bytes()]);
+    pool.close().await;
+    running.stop().expect("stops");
 }
 
 #[tokio::test(flavor = "multi_thread")]

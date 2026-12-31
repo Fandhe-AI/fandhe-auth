@@ -152,13 +152,13 @@
 - PostgreSQL の全対象（`--all-features` なし・1 ファイルずつ。#8291 を取り込む前の main を基点にした版）: `fandhe-auth-it-harness` は終了コード 0。`fandhe-auth-adapter-pg` の 125 ファイルのうち 123 が終了コード 0。`ops_registry_pg`（590 秒）と `refresh_concurrent_ratio_pg`（280 秒）は時間の上限で打ち切り、未検証（どちらも認可コードの交換を呼ばない）。
 - #8291 を取り込んだ後（コミット `e3defb6bc`）の再実行: 認可コードの口を使う 21 ファイルは全て終了コード 0（`session_renewal_tokens_pg` と `auth_code_lineage_pg` は `--all-features`。`ledger_backed_ops_pg` は 1 回目がハーネスの起動の失敗〔`StartFailed`〕で、流し直して 16 件が合格）。ほかのファイルは再実行していない。
 - 限界:
-  - 参照実装の `session_token_clients` の一意の制約は btree なので、非常に長いクライアント ID は索引の上限を超えて書けず、交換が `Unknown` になると読んでいる（未検証）。`AuthCodeClientId` に長さの上限は無い。表の形は変えていない（本番の表は組込み先が持つ）。
-  - 同じクライアントの同時の交換と、長いクライアント ID は試験で流していない。
+  - 同じクライアントの同時の交換は試験で流していない。
+- 長いクライアント ID（2026-12-31 追記。レビューの指摘の直し）: `AuthCodeClientId` に長さの上限は無いので、参照実装の `session_token_clients` の一意性を btree の `(session_row_id, client_id)` から `(session_row_id, sha256(client_id))` の式の一意索引へ変えた（本番の表は組込み先が持つ）。`auth_code_lineage_pg` に約 8KB の ID の交換を足した。直す前の制約に戻すと交換が `Unknown` で不合格、直した後は合格した。
+- 上の直しと main の取り込み（#8294・#8301）の後の再実行: `crates/adapter-pg/tests` のうち、認可コードの口・失効の表の準備・`session_token_clients` のどれかを名指しする 40 ファイル（`--all-features -- --ignored`・1 ファイルずつ）は全て合格した。それ以外のファイルは再実行していない。
+
+版: 上げていない。`cargo semver-checks -p <crate> --baseline-rev <origin/main> --release-type minor` は `core`・`db-tests`・`client`・`secret`・`plugin-oidc` の全てで 0 件（終了コード 0）。`make api-diff` は `cargo-public-api` が手元に無く終了コード 2 で、署名の変化は未検証。`suite::token`・`token_report` の型の条件の追加は、この検査に出なかったが、`CHANGELOG.md` では破壊的変更に数えた（版を上げるかは人の確認待ち）。
 
 通知なしの `revoke_session` の後のコードの再提示（契約・試験の期待・実装は変えていない）:
 
 - 事実: PostgreSQL の参照実装はセッションだけに印を付けるので、再提示が系列を失効させ、`jti` の記録と系列の通知を書く。メモリの保存先は `revoke_session` の時点で系列にも印を付けて `jti` を記録し（系列の通知は書かない）、再提示では何も書かない（どちらもコードを読んだもので、この差を流す試験は無い）。
 - 案（Claude の案で、決定ではない）: PostgreSQL の側に揃える。理由は、失効の記録と通知が失われないため。決める人は利用者で、#8256 と合わせて伺う。
-
-
-版: 上げていない。`cargo semver-checks -p <crate> --baseline-rev <origin/main> --release-type minor` は `core`・`db-tests`・`client`・`secret`・`plugin-oidc` の全てで 0 件（終了コード 0）。`make api-diff` は `cargo-public-api` が手元に無く終了コード 2 で、署名の変化は未検証。`suite::token`・`token_report` の型の条件の追加は、この検査に出なかったが、`CHANGELOG.md` では破壊的変更に数えた（版を上げるかは人の確認待ち）。
