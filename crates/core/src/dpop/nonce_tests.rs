@@ -3,13 +3,15 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::nonce::{NONCE_STEP_MS, NonceError, NonceRequest};
+use super::limits::{INITIAL_NONCE_STEP_MS, LimitsError, NonceStep};
+use super::nonce::{NonceError, NonceRequest};
 use super::nonce_mac::{NonceMacError, NonceMacPort};
 use super::port_fakes::{ConfiguredNonceMac, calls, fresh_material};
 use super::test_support::run;
 
+const STEP_MS: i64 = INITIAL_NONCE_STEP_MS;
 /// 区切りの始まりの時刻。
-const START: i64 = 28_333_334 * NONCE_STEP_MS;
+const START: i64 = 28_333_334 * STEP_MS;
 const CLIENT: &str = "client-a";
 
 fn port() -> ConfiguredNonceMac {
@@ -17,8 +19,12 @@ fn port() -> ConfiguredNonceMac {
 }
 
 fn issue<N: NonceMacPort>(p: &N, client: &str, now: i64) -> String {
-    let req = NonceRequest::new(client, now).expect("input");
-    run(req.issue(p)).expect("issue").as_str().to_string()
+    let req = NonceRequest::new(client, now, NonceStep::initial()).expect("input");
+    run(req.issue(p))
+        .expect("issue")
+        .value()
+        .expose()
+        .to_string()
 }
 
 fn verify<N: NonceMacPort>(
@@ -27,7 +33,7 @@ fn verify<N: NonceMacPort>(
     now: i64,
     presented: &str,
 ) -> Result<(), NonceError> {
-    let req = NonceRequest::new(client, now).expect("input");
+    let req = NonceRequest::new(client, now, NonceStep::initial()).expect("input");
     run(req.verify_nonce(p, presented))
 }
 
@@ -68,11 +74,11 @@ fn agcr_25_accepts_current_and_previous_step() {
     let p = port();
     let nonce = issue(&p, CLIENT, START);
     assert_eq!(nonce.len(), 43);
-    for dt in [0, NONCE_STEP_MS - 1, NONCE_STEP_MS, 2 * NONCE_STEP_MS - 1] {
+    for dt in [0, STEP_MS - 1, STEP_MS, 2 * STEP_MS - 1] {
         assert_eq!(verify(&p, CLIENT, START + dt, &nonce), Ok(()), "{dt}");
     }
     // 区切りの終わりに発行した値も次の区切りの終わりまで通る。
-    let late = issue(&p, CLIENT, START + NONCE_STEP_MS - 1);
+    let late = issue(&p, CLIENT, START + STEP_MS - 1);
     assert_eq!(late, nonce);
 }
 
@@ -80,7 +86,7 @@ fn agcr_25_accepts_current_and_previous_step() {
 fn agcr_25_rejects_other_steps() {
     let p = port();
     let nonce = issue(&p, CLIENT, START);
-    for now in [START + 2 * NONCE_STEP_MS, START - 1] {
+    for now in [START + 2 * STEP_MS, START - 1] {
         assert_eq!(
             verify(&p, CLIENT, now, &nonce),
             Err(NonceError::Mismatch),
@@ -141,7 +147,7 @@ fn agcr_25_mac_input_is_length_prefixed() {
 fn agcr_25_port_failure_is_never_accepted() {
     let good = port();
     let nonce = issue(&good, CLIENT, START);
-    let req = NonceRequest::new(CLIENT, START).unwrap();
+    let req = NonceRequest::new(CLIENT, START, NonceStep::initial()).unwrap();
     for failing in [
         ConfiguredNonceMac::missing(),
         ConfiguredNonceMac::unavailable(),
@@ -161,7 +167,7 @@ fn agcr_25_port_failure_is_never_accepted() {
         seen: AtomicUsize::new(0),
     };
     assert_eq!(
-        verify(&flaky, CLIENT, START + NONCE_STEP_MS, &nonce),
+        verify(&flaky, CLIENT, START + STEP_MS, &nonce),
         Err(NonceError::Unavailable)
     );
 }
@@ -176,7 +182,7 @@ fn agcr_25_port_calls_are_bounded() {
     );
     for (now, presented, expected, result) in [
         (START, nonce.as_str(), 1, Ok(())),
-        (START + NONCE_STEP_MS, nonce.as_str(), 2, Ok(())),
+        (START + STEP_MS, nonce.as_str(), 2, Ok(())),
         (START, "x", 2, Err(NonceError::Mismatch)),
     ] {
         let p = ConfiguredNonceMac::present(material.clone());
@@ -189,9 +195,43 @@ fn agcr_25_port_calls_are_bounded() {
     issue(&p, CLIENT, START);
     assert_eq!(calls(&count), 1);
     assert_eq!(
-        NonceRequest::new("", START).err(),
+        NonceRequest::new("", START, NonceStep::initial()).err(),
         Some(NonceError::InvalidInput)
     );
+}
+
+#[test]
+fn agcr_25_step_out_of_range_is_rejected() {
+    for ms in [i64::MIN, -1, 0, INITIAL_NONCE_STEP_MS + 1, i64::MAX] {
+        assert_eq!(
+            NonceStep::from_millis(ms),
+            Err(LimitsError::NonceStepOutOfRange),
+            "{ms}"
+        );
+    }
+    for ms in [1, INITIAL_NONCE_STEP_MS] {
+        assert!(NonceStep::from_millis(ms).is_ok(), "{ms}");
+    }
+}
+
+#[test]
+fn agcr_25_rejects_value_of_another_step_length() {
+    let p = port();
+    let nonce = issue(&p, CLIENT, START);
+    let half = NonceStep::from_millis(STEP_MS / 2).expect("step");
+    let req = NonceRequest::new(CLIENT, START, half).expect("input");
+    assert_eq!(run(req.verify_nonce(&p, &nonce)), Err(NonceError::Mismatch));
+}
+
+#[test]
+fn agcr_25_smallest_step_at_the_minimum_time_fails_closed() {
+    let step = NonceStep::from_millis(1).expect("step");
+    assert_eq!(
+        NonceRequest::new(CLIENT, i64::MIN, step).err(),
+        Some(NonceError::InvalidInput)
+    );
+    assert!(NonceRequest::new(CLIENT, i64::MIN + 1, step).is_ok());
+    assert!(NonceRequest::new(CLIENT, i64::MAX, step).is_ok());
 }
 
 #[test]
@@ -205,7 +245,7 @@ fn agcr_25_extreme_times_do_not_panic() {
 
 #[test]
 fn agcr_27_nonce_debug_hides_the_value() {
-    let req = NonceRequest::new(CLIENT, START).unwrap();
+    let req = NonceRequest::new(CLIENT, START, NonceStep::initial()).unwrap();
     let issued = run(req.issue(&port())).unwrap();
     for text in [format!("{issued:?}"), format!("{issued:#?}")] {
         assert_eq!(text, "IssuedDpopNonce(..)");

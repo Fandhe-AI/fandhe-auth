@@ -75,3 +75,4 @@
 - `fandhe-auth-client` の `RenewedTokens`（`crates/client/src/refresh_coalesce/session_refresh.rs`。公開。更新で得たアクセストークンと refresh を `SecretString` で持つ。`Debug` は固定の文字列で、`Display`・`PartialEq`・`Serialize` は実装しない。同じ入口 `SessionRefresher::run` の結果はアクセストークンを `SecretString` で運ぶ。同じファイルの公開の `StoredRefresh` は `Current` で保存中の refresh を `SecretString` で運び、`Debug`・`Display`・`PartialEq`・`Clone`・`Serialize` は実装しない。TASK-325 1/8・SECR-10・SECR-29・SECR-30。型の名前は仮称で、一覧に含めるかは人の判断待ち〔ACPT-7〕）
 - 外部ログインの根拠の `nonce` を持つ型は `./type-list-evidence.md`。
 - `fandhe-auth-core` の `CompleteInput`（`crates/core/src/external_login/complete.rs`。crate 内。Plugin の完了の操作へ `ConnectionSecrets`・認可コード（`SecretString`）・`CodeVerifier` を借りて渡す。`Debug` を実装しない。#7788・SECR-10・SECR-29・SECR-30）
+- `fandhe-auth-core` の `IssuedDpopNonce`（`dpop/nonce.rs`。nonce を `SecretString` で持ち、`Debug` は固定の文字列。TASK-429・SECR-10・SECR-29。秘密値扱いは暫定で人の判断待ち〔ACPT-7〕）

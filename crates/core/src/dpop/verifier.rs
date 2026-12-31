@@ -168,7 +168,7 @@ where
             check_ath(signed, access_token, sha)?;
             check_cnf_jkt(signed, *cnf_jkt, sha)?;
         }
-        let nonce = NonceRequest::new(request.client_id, now_ms)
+        let nonce = NonceRequest::new(request.client_id, now_ms, limits.nonce_step())
             .map_err(|_| PortCheckError::NonceUnavailable)?;
         Ok((nonce, record_proof_jti(signed, sha, &self.replay, now_ms)))
     }

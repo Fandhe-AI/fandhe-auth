@@ -6,7 +6,7 @@
 use super::claims::check_required_claims;
 use super::compact::check_compact_jwt;
 use super::iat::IatWindow;
-use super::limits::{DpopLimits, JtiRetention, LimitsError, ProofLengthLimits};
+use super::limits::{DpopLimits, JtiRetention, LimitsError, NonceStep, ProofLengthLimits};
 use super::port_fakes::{
     ConfiguredNonceMac, ConfiguredPublicUrl, MemoryReplayStore, SharedReplayStore, calls,
     fresh_material,
@@ -23,6 +23,15 @@ type Ports = DpopPorts<FixedClock, SharedReplayStore, ConfiguredNonceMac, Config
 
 fn lens() -> ProofLengthLimits {
     ProofLengthLimits::new(MAX, MAX_JTI)
+}
+
+/// `DpopLimits::new` を試験の初期値の区切りで呼ぶ。
+fn build(
+    w: IatWindow,
+    retention: JtiRetention,
+    lengths: ProofLengthLimits,
+) -> Result<DpopLimits, LimitsError> {
+    DpopLimits::new(w, retention, lengths, NonceStep::initial())
 }
 
 fn span() -> u64 {
@@ -56,10 +65,10 @@ fn agcr_26_retention_below_window_is_rejected_at_the_boundary() {
     let w = window();
     let s = w.acceptance_span_ms();
     assert_eq!(s, (u64::from(WP) + u64::from(WF)) * 1000);
-    assert!(DpopLimits::new(w, JtiRetention::from_millis(s), lens()).is_ok());
-    assert!(DpopLimits::new(w, JtiRetention::from_millis(s + 1), lens()).is_ok());
+    assert!(build(w, JtiRetention::from_millis(s), lens()).is_ok());
+    assert!(build(w, JtiRetention::from_millis(s + 1), lens()).is_ok());
     assert_eq!(
-        DpopLimits::new(w, JtiRetention::from_millis(s - 1), lens()).unwrap_err(),
+        build(w, JtiRetention::from_millis(s - 1), lens()).unwrap_err(),
         LimitsError::RetentionShorterThanWindow
     );
 }
@@ -68,23 +77,23 @@ fn agcr_26_retention_below_window_is_rejected_at_the_boundary() {
 fn agcr_26_past_side_alone_is_not_enough() {
     let w = window();
     let past_only = JtiRetention::from_millis(u64::from(WP) * 1000);
-    assert!(DpopLimits::new(w, past_only, lens()).is_err());
+    assert!(build(w, past_only, lens()).is_err());
 }
 
 #[test]
 fn agcr_26_zero_retention_and_extreme_window() {
-    assert!(DpopLimits::new(IatWindow::new(1, 0), JtiRetention::from_millis(0), lens()).is_err());
-    assert!(DpopLimits::new(IatWindow::new(0, 0), JtiRetention::from_millis(0), lens()).is_ok());
+    assert!(build(IatWindow::new(1, 0), JtiRetention::from_millis(0), lens()).is_err());
+    assert!(build(IatWindow::new(0, 0), JtiRetention::from_millis(0), lens()).is_ok());
     let w = IatWindow::new(u32::MAX, u32::MAX);
     assert!(
-        DpopLimits::new(
+        build(
             w,
             JtiRetention::from_millis(w.acceptance_span_ms() - 1),
             lens()
         )
         .is_err()
     );
-    assert!(DpopLimits::new(w, JtiRetention::from_millis(w.acceptance_span_ms()), lens()).is_ok());
+    assert!(build(w, JtiRetention::from_millis(w.acceptance_span_ms()), lens()).is_ok());
 }
 
 #[test]
@@ -176,11 +185,11 @@ fn agcr_26_initial_declares_the_spec_values() {
 #[test]
 fn agcr_26_initial_satisfies_the_retention_relation() {
     let l = DpopLimits::initial();
-    let ok = DpopLimits::new(l.window(), l.retention(), l.lengths());
+    let ok = build(l.window(), l.retention(), l.lengths());
     assert!(ok.is_ok());
     let short = JtiRetention::from_millis(l.retention().as_millis() - 1);
     assert_eq!(
-        DpopLimits::new(l.window(), short, l.lengths()).unwrap_err(),
+        build(l.window(), short, l.lengths()).unwrap_err(),
         LimitsError::RetentionShorterThanWindow
     );
 }

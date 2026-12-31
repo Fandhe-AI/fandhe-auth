@@ -13,10 +13,10 @@ Issue の各段がこの文書に節を足す。判定・値の決定・「確�
 | --- | --- |
 | 口 | `NonceMacPort::mac_sha256`（非同期。失敗は `Missing`・`Unavailable`）。鍵の材料は本体に入れない |
 | MAC の入力 | 用途の語 `fandhe-auth/dpop-nonce/v1`・`client_id`・区切りの番号（`i64` の big-endian）を、各々 `u32` の big-endian の長さを前に付けて連結 |
-| 区切り | `now_ms` を 60,000 で割った商（切り下げ）。長さ 60 秒は利用者の決定 `D-2026-10-17-49` の (1)（初期値）で、定数にする（設定に出すかは #1299） |
+| 区切り | `now_ms` を区切りの長さで割った商（切り下げ）。長さは検査済みの型 `NonceStep`（`dpop/limits.rs`。仮称）で受け、0 以下と 60 秒超を拒否する（`DPOL-32`・設定の一覧の G5。上限の向きは未決で、厳しい側）。初期値 60 秒は利用者の決定 `D-2026-10-17-49` の (1) で、試験の中だけに置く。発行と検証に同じ長さを渡すのは呼ぶ側の義務（`DpopLimits` が 1 つだけ持つ） |
 | 値の形 | MAC の 32 バイトのパディングなし base64url（43 文字） |
 | 受け付ける区切り | 今と 1 つ前。未来は拒否。比較は `subtle` の定数時間 |
-| 値の型 | `IssuedDpopNonce`。秘密値の型で包まない（人の確認待ち）。クライアントに渡して proof で返させる値で（RFC 9449 の 8 章）、持つだけでは権限にならず、守るのは HMAC の鍵。`Debug` は固定の文字列 |
+| 値の型 | `IssuedDpopNonce`。値は `SecretString` で持つ（`SECR-10`・`SECR-16`）。`Debug` は固定の文字列。秘密値の扱いから外すかは人の判断で、判断が無い間は厳しい側に倒す。出力で `expose()` を呼ぶ段（#1302）は、取り出しの一覧の行と本人の承認が要る |
 | 不一致の返し方 | `verify_nonce` は一致だけを `Ok` にし、不一致は `NonceError::Mismatch`、計算できなければ `Unavailable` |
 | 名前・置き場 | `dpop/nonce_mac.rs`・`dpop/nonce.rs`。仮称 |
 
@@ -27,14 +27,15 @@ Issue の各段がこの文書に節を足す。判定・値の決定・「確�
 | 条件 | 試験（`dpop/nonce_tests.rs`） |
 | --- | --- |
 | `client_id` と 60 秒の区切りの HMAC で、状態を持たない | `agcr_25_mac_input_is_length_prefixed`・`agcr_25_is_stateless_across_instances`・`agcr_25_rejects_other_client_key_and_altered_value` |
-| 今と 1 つ前の区切りを受け付ける | `agcr_25_accepts_current_and_previous_step`・`agcr_25_rejects_other_steps` |
+| 今と 1 つ前の区切りを受け付ける | `agcr_25_accepts_current_and_previous_step`・`agcr_25_rejects_other_steps`・`agcr_25_rejects_value_of_another_step_length` |
+| 区切りの長さの検査（`DPOL-32`） | `agcr_25_step_out_of_range_is_rejected`・`agcr_25_smallest_step_at_the_minimum_time_fails_closed` |
 
 ### 走査の表
 
-`crates/core/tests/free_text_judgement_scan.rs`（`HAPR-9`）の表に 2 行足した。外の型の表に `NonceMacPort`（63 件から 64 件）、
+`crates/core/tests/free_text_judgement_scan.rs`（`HAPR-9`）の表に 2 行足した。外の型の表に `NonceMacPort`（64 件から 65 件）、
 生の文字列の引数の表に `verify_nonce` の `presented`（`OPAQUE`。28 件から 29 件）。分類は Claude の案で、検査の規則は変えていない。
 追加の範囲は、この trait の名前と、この関数のこの引数の 2 行だけ。理由は、走査が未分類の型・引数を失敗にするため。
-`presented` を専用の型で受ける形は、型の側の分類の行が要り、許可の単位が関数の引数から型に広がると読み、採っていない（Claude の読み）。
+`presented` を専用の型で受ける形は、手元で試すと走査が型の表の行を求めた（R2c）。行は減らず、許可の単位が関数の引数から型に広がると読み、採っていない（Claude の読み）。
 この 2 行の追加を人が認めた記録は無い。
 
 ### 残り
@@ -45,7 +46,7 @@ Issue の各段がこの文書に節を足す。判定・値の決定・「確�
 - proof の `nonce` の取り出し・`use_dpop_nonce`・`DPoP-Nonce`・D10（#1302）、負の試験（#1303）、要求し直しと開始の要求（#1304）
 - 複数インスタンス・再起動（#1305）。インスタンスの時計のずれで、進んだ側の発行した値が遅れた側で拒否されうる
 - DB への書き込み 0 件（#1306）、同じ `jti` の再使用（#1307）
-- 区切りの長さを設定に出すかと、設定の一覧の G5 の検査の向き（#1299）
+- 区切りの長さを組込み先の設定（`AuthConfig`）から受ける結線と、設定の一覧の G5 の検査の向き（#1299）
 - 本物の保管先での確かめは後になる（`D-2026-12-31-3`）
 
 ### 人の判定
@@ -53,5 +54,5 @@ Issue の各段がこの文書に節を足す。判定・値の決定・「確�
 | 項目 | 判定 | 判定した人 | 日付 |
 | --- | --- | --- | --- |
 | 構成の選び | | | |
-| `IssuedDpopNonce` を秘密値の型で包まない扱い | | | |
+| `IssuedDpopNonce` を秘密値として扱うか（今は型で包む） | | | |
 | 走査の表の `presented` の分類（`OPAQUE`） | | | |

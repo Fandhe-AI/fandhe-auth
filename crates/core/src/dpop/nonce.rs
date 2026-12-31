@@ -7,13 +7,12 @@
 
 use core::fmt;
 
+use fandhe_auth_secret::SecretString;
 use subtle::ConstantTimeEq;
 
 use super::base64url;
+use super::limits::NonceStep;
 use super::nonce_mac::NonceMacPort;
-
-/// 時刻の区切りの長さ。`D-2026-10-17-49` の (1) の決定（初期値。AGCR-25）。引数や設定で変える口は置かない（設定に出すかは #1299）。
-pub(crate) const NONCE_STEP_MS: i64 = 60_000;
 
 /// 用途の語。ほかの HMAC の入力と混ざらないよう分ける（〔提案〕）。
 const NONCE_PURPOSE: &[u8] = b"fandhe-auth/dpop-nonce/v1";
@@ -21,7 +20,7 @@ const NONCE_PURPOSE: &[u8] = b"fandhe-auth/dpop-nonce/v1";
 /// 失敗の種別。値も原因も運ばない（AGCR-27）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NonceError {
-    /// `client_id` が空か長すぎる。口は呼ばない。
+    /// `client_id` が空か MAC の入力の長さの欄（`u32`）に収まらない、または前の区切りの番号が表せない。口は呼ばない。
     InvalidInput,
     /// 口が計算できない。拒否に倒す。
     Unavailable,
@@ -31,12 +30,12 @@ pub(crate) enum NonceError {
 
 /// 発行する nonce。`Debug` は固定の文字列。
 ///
-/// 秘密値の型で包まない（人の確認待ち）。クライアントに渡して proof で返させる値で（RFC 9449 の 8 章）、持つだけでは権限にならず、
-/// 守るのは HMAC の鍵。
-pub(crate) struct IssuedDpopNonce(String);
+/// 秘密値の型で包む（SECR-10・SECR-16）。秘密値の扱いから外すかは人の判断で、判断が無い間は厳しい側に倒す。
+pub(crate) struct IssuedDpopNonce(SecretString);
 
 impl IssuedDpopNonce {
-    pub(crate) fn as_str(&self) -> &str {
+    #[allow(dead_code)] // TODO(#1302): `DPoP-Nonce` の出力で読む。
+    pub(crate) fn value(&self) -> &SecretString {
         &self.0
     }
 }
@@ -55,15 +54,17 @@ pub(crate) struct NonceRequest {
 
 impl NonceRequest {
     /// `client_id` は呼ぶ側が検証済みの登録の値を渡す。proof から取った値は渡さない。
-    pub(crate) fn new(client_id: &str, now_ms: i64) -> Result<Self, NonceError> {
+    /// `step` は検査済みの区切りの長さ（DPOL-32）。
+    pub(crate) fn new(client_id: &str, now_ms: i64, step: NonceStep) -> Result<Self, NonceError> {
         if client_id.is_empty() {
             return Err(NonceError::InvalidInput);
         }
-        // 除算の後なので 1 を引いてもあふれない。
-        let step = now_ms.div_euclid(NONCE_STEP_MS);
+        let current = now_ms.div_euclid(step.as_millis());
+        // 区切りが 1 ミリ秒で時刻が最小値のときは前の区切りが無い。拒否に倒す。
+        let previous = current.checked_sub(1).ok_or(NonceError::InvalidInput)?;
         Ok(Self {
-            current: mac_input(client_id, step)?,
-            previous: mac_input(client_id, step - 1)?,
+            current: mac_input(client_id, current)?,
+            previous: mac_input(client_id, previous)?,
         })
     }
 
@@ -72,7 +73,9 @@ impl NonceRequest {
         &self,
         port: &N,
     ) -> Result<IssuedDpopNonce, NonceError> {
-        encoded_mac(port, &self.current).await.map(IssuedDpopNonce)
+        encoded_mac(port, &self.current)
+            .await
+            .map(|v| IssuedDpopNonce(SecretString::new(v)))
     }
 
     /// 今の区切りと比べ、違うときだけ 1 つ前と比べる。
