@@ -52,8 +52,12 @@ const COMPLETE: &str = "UPDATE outbox_notices SET completed_at_ms = $2 WHERE ent
 /// その `sid` でトークンを交換したクライアント。通知 1 件の単位（SESS-31・RVPG-1）。
 pub(crate) const SCHEMA_SESSION_CLIENTS: &str = "CREATE TABLE IF NOT EXISTS session_token_clients (\
     session_row_id bigint NOT NULL REFERENCES auth_sessions (row_id), \
-    client_id bytea NOT NULL CHECK (octet_length(client_id) > 0), \
-    UNIQUE (session_row_id, client_id))";
+    client_id bytea NOT NULL CHECK (octet_length(client_id) > 0))";
+
+/// 同じ組は 1 行。一意性は `client_id` の SHA-256 で持つ（長い ID は btree の索引に入らず、交換が失敗するため）。
+pub(crate) const SCHEMA_SESSION_CLIENTS_KEY: &str = "CREATE UNIQUE INDEX IF NOT EXISTS \
+    session_token_clients_session_client_sha256_key \
+    ON session_token_clients (session_row_id, (sha256(client_id)))";
 
 /// 一意性は hash の排他制約で持つ。長い ID は btree の主キーに入らず、台帳の再適用が失敗するため（AUDB-68）。
 /// 排他制約は列の指定で競合の対象にできないので、書く側は名前で指定する（`ON CONFLICT ON CONSTRAINT`。`DO NOTHING` だけ）。
@@ -220,6 +224,7 @@ pub async fn install_revocation_schema(pool: &PgPool) -> Result<(), sqlx::Error>
         OUTBOX_SCHEMA,
         session::SCHEMA_SESSION_PRINCIPALS,
         SCHEMA_SESSION_CLIENTS,
+        SCHEMA_SESSION_CLIENTS_KEY,
         SCHEMA_CREDENTIAL_REVOCATIONS,
         SCHEMA_AGENT_REGISTRATIONS,
         SCHEMA_CHANGE_RECORDS,

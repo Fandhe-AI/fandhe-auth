@@ -44,7 +44,7 @@ const WRAP: &str = "値を型に入れるだけで、照合しない（Claude �
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 215] = [
+pub const TABLE: [(&str, &str, &str, Kind, &str); 216] = [
     ("core/src/invitation.rs", "VerifiedInvitation", "invitation", Kind::Accessor, VERIFIED),
     ("core/src/db_contract/invitation.rs", "InvitationStore", "find_invitation", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
@@ -211,6 +211,7 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 215] = [
     ("db-tests/src/contract/ledger_invitations.rs", "LedgerInvitationSeed", "seed_ledger_invitation", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/pairwise_id/race.rs", "", "judge_single_insert", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/pairwise_id/race.rs", "", "judge_processes", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/token/exchange_lineage/notice.rs", "", "exchange_notice_cases", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/tombstone_ledger/race.rs", "", "judge_ledger_race", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/plugin.rs", "PluginUnderTest", "begin", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/plugin.rs", "PluginUnderTest", "complete", Kind::Contract, CONTRACT),
