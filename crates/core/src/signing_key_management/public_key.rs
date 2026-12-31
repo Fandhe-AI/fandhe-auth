@@ -47,7 +47,7 @@ impl SigningPublicKey {
     }
 
     /// modulus は 3072 bit 以上で先頭 0 なし（`SIGN-3`）、exponent は空と先頭 0 を拒否する。
-    /// `e` の値の範囲と modulus の上限は TODO(#436)。
+    /// `e` の値の範囲と modulus の上限は未決（`docs/records/task-348-key-management.md` の 7 節）。
     pub(crate) fn rs256(modulus: Vec<u8>, exponent: Vec<u8>) -> Result<Self, PublicKeyRejected> {
         if !modulus_is_acceptable(&modulus) || exponent.first().is_none_or(|b| *b == 0) {
             return Err(PublicKeyRejected);

@@ -20,8 +20,8 @@ use crate::signing_key_management::test_support::{CountingRs256, RingSha, TestKe
 
 /// ES256 の 1 区画の件数（`SIGN-1` の操作の回数）。
 const ES_PER_KIND: usize = 1000;
-/// RS256 の 1 区画の件数。試験の時間のため `SIGN-2` の 1,000 回より少ない（TODO(TASK-348): 1,000 回は 5/8 #1186）。
-const RS_PER_KIND: usize = 100;
+/// RS256 の 1 区画の件数（`SIGN-2` の操作の回数）。
+const RS_PER_KIND: usize = 1000;
 const KINDS: [TokenKind; 3] = [TokenKind::Id, TokenKind::Access, TokenKind::Logout];
 const ISS: &str = "https://issuer.example.test";
 const AUD: &str = "client-value-a";
