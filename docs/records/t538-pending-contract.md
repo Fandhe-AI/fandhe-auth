@@ -119,11 +119,12 @@
 | fail before commit | `BeforeCommit` | `Err`。行は未使用のままで、その後の消費はちょうど 1 回 |
 | reply lost | `AfterCommit` | 値を返さない（`Err` か `AlreadyConsumed`）。行は使用済みで、どの口も値を返さない |
 | late commit | `HeldCommit` | `Err`。通す前の行は未使用で、別の呼び出しが 1 回受け取る。通した後はどの口も値を返さない |
-| disconnected consume | `Disconnected` | `Err`。行は未使用のままで、その後に消費できる |
+| disconnected consume | `Disconnected` | `Err`。行は未使用のままで、その後の消費はちょうど 1 回 |
 | disconnected peek | `Disconnected` | `Err`（`Pending`・`Consumed`・`NotFound` にしない）。行は未使用のまま |
 
 - 失敗が起きていないことは、戻り値・別の口の読み戻し・`commit_held` の答えで見て、不合格にする。
-- 失敗を仕掛けた口は、その後は消費済みでも `Err` でもよい（同じ口の復旧は求めない。`AUDB-6`）。値と `NotFound` は不合格。
+- 失敗を仕掛けた口は、その後は消費済みでも `Err` でもよい（同じ口の復旧は、口の契約 `pending_port` に無いので求めない。
+  安全の条件は緩めていない）。値と `NotFound` は不合格。
   消費済みと答えることは、正常な別の口に求める。late commit の単独で通す場面は、新しい口で流す。
 - late commit は、止めた書き込みだけを通す場面も流し、行が使用済みになったかを報告の `late write observed` に出す。
   合否には使わない（後から届く書き込みを保存先が断る形も正しい）。
@@ -132,7 +133,7 @@
 
 ### 壊した模擬と対照
 
-`contract/pending_start_store/fault_mocks.rs` が、模擬の欠陥 21 種（失敗した口が以後 `NotFound` と答える形は fail before commit・reply lost・late commit の 3 件、ほかは
+`contract/pending_start_store/fault_mocks.rs` が、模擬の欠陥 21 種（失敗した口が以後 `NotFound` と答える形は fail before commit・reply lost・late commit・disconnected consume の 4 件、ほかは
 1 件だけで落ちる）と環境の欠け 6 種（1 件以上。
 何も仕掛けない環境は 5 件全部）の不合格の件の集合を固定する。正しい形の対照は、返事が無ければ `Err`、送り直して
 `AlreadyConsumed`、後から届く書き込みを断る、失敗した口が以後ずっと `Err`、の 4 つ。`crates/third-party-host/tests/pending_start_store.rs` は公開の口だけで流す例。
@@ -143,8 +144,11 @@
   起こすのは各 1 回で、同時の呼び出しと重ねない。
 - 送らずに `Sent` を返す環境は合否では分からない（`late write observed` が `false` になる）。
 - 失敗の後に返る値が、保存した値と同じか。
-- `put`・`purge_expired` の失敗、期限切れ・使用済みの行への失敗。
+- `put`・`purge_expired` の失敗、期限切れ・使用済みの行への失敗、失敗が続くときの振る舞い。
 - `BeforeCommit` と `Disconnected` を取り違えた環境（どちらも `Err` で行が変わらず、結果では区別できない）。
+- 失敗を仕掛けた口が、その後に使えるようになるか（`Err` を返し続けても合格）。一度 `Err` を返した後の呼び出しで、
+  覚えた値や `NotFound` を返す形と、同じ口で 2 回続けて失敗したときだけ出る欠陥。
+- 環境が、次の 1 回だけでなくその口を失敗させ続ける形（口の側の欠陥が環境の `Err` に隠れる）。
 
 正しい保存先でも落ちる条件:
 

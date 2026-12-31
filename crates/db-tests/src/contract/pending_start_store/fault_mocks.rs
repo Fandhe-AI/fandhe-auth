@@ -439,7 +439,7 @@ const BROKEN: &[(Shape, &[&str])] = &[
     (Shape::KeepsValueAfterLoss, &[LOST]),
     (Shape::KeepsPeekAfterLoss, &[LOST]),
     (Shape::LateWriteAloneRevives, &[LATE]),
-    (Shape::NotFoundAfterFailure, &[BEFORE, LOST, LATE]),
+    (Shape::NotFoundAfterFailure, &[BEFORE, LOST, LATE, CONSUME]),
     (Shape::NeverInjects, &[BEFORE, LOST, LATE, CONSUME, PEEK]),
     (Shape::BeforeForAfter, &[LOST]),
     (Shape::AfterForBefore, &[BEFORE]),

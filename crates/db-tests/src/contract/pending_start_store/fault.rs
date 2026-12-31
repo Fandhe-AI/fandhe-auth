@@ -108,8 +108,8 @@ impl<S: PendingStartStore> Pair<'_, S> {
         self.faulty.answer_consume(entry, self.now())
     }
 
-    /// 正常な別の口は消費済みと答える。失敗を仕掛けた口は、消費済みか `Err` でよい（同じ口の復旧は求めない。
-    /// `AUDB-6`）。値と「見つからない」は返さない。
+    /// 正常な別の口は消費済みと答える。失敗を仕掛けた口は、消費済みか `Err` でよい（同じ口の復旧は、
+    /// 口の契約 `pending_port` に無いので求めない）。値と「見つからない」は返さない。
     fn used(&self, entry: &SyntheticRow, reason: &'static str) -> PendingOutcome {
         let refused = |answer| matches!(answer, PendingAnswer::Used | PendingAnswer::Failure);
         ensure(
@@ -242,7 +242,8 @@ fn disconnected_consume<E: PendingStartFaultEnvironment>(cx: &PendingCx<'_, E>) 
         pair.other.answer_peek(&entry)? == PendingAnswer::Value
             && pair.consume(&entry)? == PendingAnswer::Value,
         DISCONNECT_CHANGED,
-    )
+    )?;
+    pair.used(&entry, DISCONNECT_CHANGED)
 }
 
 fn disconnected_peek<E: PendingStartFaultEnvironment>(cx: &PendingCx<'_, E>) -> PendingOutcome {
