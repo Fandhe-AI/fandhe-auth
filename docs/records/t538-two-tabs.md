@@ -63,7 +63,7 @@ rustc 1.100.0。ビルドの出力先は作業ツリーの `target/`。
 
 ## 残り
 
-- Chrome・Firefox で流して結果を記録する（`make e2e-chrome`・`make e2e-firefox`）。
+- Chrome・Firefox で流して結果を記録する（`make e2e-chrome`・`make e2e-firefox`）。追跡先は #1987 で、ブラウザで受け入れ条件を確かめるまで閉じない（Claude の案）。
 - Firefox は戻りの `Sec-Fetch-Site` が #1986 で `none` だった。この試験は合否に入れないが、2 タブの分を #8323 で扱うかは利用者に伺う。
 - 公開の口への結線（#7877）、loopback の http の `__Host-`（#1988）、https・実機・Safari。
 
