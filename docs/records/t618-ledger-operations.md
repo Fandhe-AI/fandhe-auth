@@ -56,4 +56,12 @@
 - 試験は不合格 0。`core` 4518 件合格（除外 1）、`db-tests` 1286 件、`minimal-host` 394 件（除外 5）、`adapter-pg` 305 件（除外 378）。
 - PostgreSQL の参照実装は、台帳・復旧・失効に関わる 15 対象 100 件が合格、不合格 0。
 - 復旧だけ済んだ番号の照合を省く壊した形は、期待を足す前の表に合格し、足した後は `AUDB-68/recovery-refused-for-other-ledger` で落ちる。
-- PostgreSQL の全対象と版を上げた後の結果: 版を上げた後に main が書く。
+- PostgreSQL の参照実装の全対象（126 対象。`2d2fb9304` を取り込んだ `7ea085bf1`）: 合格 376、不合格 2。不合格は `refresh_deadlock_absorb_repro_pg` と `refresh_deadlock_free_pg` で、どちらも「直す前の形ならデッドロックが起きる」ことを見る対照が 0 件だった。直した形の 64 並列 100 回のデッドロックは 0 件。
+- 上の 2 件を、`main`（`539e58439` に `db-tests` の追加だけを足した `ea41bef5e`）とこの変更で交互に 3 回ずつ流した。`refresh_deadlock_free_pg` は `main` が 3 回中 2 回、この変更も 3 回中 2 回の不合格。`refresh_deadlock_absorb_repro_pg` は `main` が 3 回中 1 回、この変更は 0 回。`main` でも同じ対照が落ちるので、この変更によるものではないと読む（記録者の読み）。試験は変えていない。
+- その後、低い指摘 3 件を直し（`847f80d7e`）、main の `3a1c74634` を取り込んだ（`eedc8d94e`）。台帳・復旧・失効・セッション・発行に関わる 44 対象を流し直し、207 件すべて合格。うち `tombstone_ledger_pg` の 1 件は 1 回目に DB の容器の起動に失敗し（`StartFailed`）、この対象だけを流し直して 4 件とも合格した。残りの対象は、取り込みの後には流していない。
+
+## 版の上げと差分検査
+
+- 上げる前（`cargo semver-checks --release-type minor`）: base `3a1c74634042f3766adf004d110dfbf307b02d1d`、head `eedc8d94e7d638e78cc60c7143ec96d61363e454`。`core` は 2 件（`LedgerApplyError` の `non_exhaustive` と、`LedgerRecord::new` の引数の数）で、どちらも意図した変更。ほか 4 crate は 0 件。
+- 検査に出ない破壊的変更: `append_ledger_entry` の戻りが `LedgerReceipt`、`apply_ledger_mark` の誤りが `LedgerApplyError` になった。
+- 0.0.24 から 0.0.25 に上げた（番号 219。`D-2026-12-31-1` の (3)(d)）。
