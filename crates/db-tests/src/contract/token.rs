@@ -8,6 +8,7 @@
 //! セッションの失効の前後で発行物を比べる表は [`session_revoked_tokens`]（SESS-30。TASK-232 1/4・2/4・3/4）。
 //! 持ち主が通常のスコープでない系列の回転の拒否は [`session_scope`]（LIFE-29。TASK-232 残り）。
 //! 認可コードの交換で始まる系列の表は [`exchange_lineage`]（AUDB-10・AUDB-18。TASK-594）。
+//! 交換したクライアントが失効の通知の宛先に残る表は [`exchange_lineage::notice`]（SESS-31・RVPG-1。TASK-389）。
 //! 発行先のクライアントだけが回転・失効できる表は [`client_binding`]（OPRV-53。TASK-286）。
 //! 失効の操作の後の再利用の判定の表は [`revoked_reuse`]（AUDB-18・OPRV-44。TASK-617）。
 

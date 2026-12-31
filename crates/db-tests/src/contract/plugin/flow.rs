@@ -33,8 +33,10 @@ pub struct PluginFlow {
     pub(super) redirect_uri: String,
     /// この流れのトークンの応答のアクセストークン。
     pub(super) access_token: SecretString,
-    /// 同じ接続で入れ替える前の client secret（入れ替えた流れだけ）。
-    pub(super) retired_secret: Option<SecretString>,
+    /// 利用者の番号。模擬 IdP はこの番号の識別子を返す。
+    pub(super) person: u32,
+    /// 同じ接続で替える前の値と項目の名前（替えた流れだけ）。
+    pub(super) retired: Option<(&'static str, SecretString)>,
 }
 
 /// 接続の番号から作る印。桁をそろえ、ある接続の値が別の接続の値の一部にならないようにする。
@@ -88,7 +90,8 @@ impl PluginFlow {
             authorization_endpoint: format!("https://{tag}.idp.invalid/authorize"),
             redirect_uri: format!("https://app.invalid/callback/{tag}"),
             access_token: marker("at"),
-            retired_secret: None,
+            person: n,
+            retired: None,
         })
     }
 
@@ -98,7 +101,21 @@ impl PluginFlow {
         let connection = self.connection_id.clone();
         let secrets = ConnectionSecrets::new(connection, SecretString::new(fresh));
         let old = std::mem::replace(&mut self.secrets, secrets);
-        self.retired_secret = Some(old.client_secret().clone());
+        self.retired = Some(("client secret", old.client_secret().clone()));
+    }
+
+    /// 同じ接続の client_id を替えた後の流れにする。新しい値は、旧い値を部分文字列に含まない。
+    pub(super) fn replace_client_id(&mut self) {
+        let fresh = format!("client2-{}", tag(self.n));
+        let old = std::mem::replace(&mut self.client_id, fresh);
+        self.retired = Some(("client_id", SecretString::new(old)));
+    }
+
+    /// 同じ接続の `redirect_uri` を替えた後の流れにする。
+    pub(super) fn replace_redirect_uri(&mut self) {
+        let fresh = format!("https://app.invalid/callback2/{}", tag(self.n));
+        let old = std::mem::replace(&mut self.redirect_uri, fresh);
+        self.retired = Some(("redirect_uri", SecretString::new(old)));
     }
 
     /// issuer と、そこから決まる認可の口を、接続 `pair` の組のホストの `tenant` に置き換える。
@@ -252,7 +269,7 @@ impl ReauthenticationParameter {
     }
 }
 
-/// 外部 IdP が返す識別子の値と型。作者が接続の番号ごとに違う値を宣言する（`PLG-15`）。
+/// 外部 IdP が返す識別子の値と型。作者が利用者の番号ごとに違う値を宣言する（`PLG-15`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdpIdentifier {
     /// 文字列の識別子（OIDC の `sub` など）。

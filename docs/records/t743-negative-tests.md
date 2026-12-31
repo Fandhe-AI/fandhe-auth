@@ -79,7 +79,7 @@ TASK-743 の `-registration-check` の記録（同じディレクトリ）から
 
 - (4): `ExternalSubject` は不透明な値で、本体はメールかどうかを見分けない。件数の試験は無い。近い既存の試験は `SubjectSource` の `compile_fail` の例、`plg15_every_method_source_pair_has_explicit_outcome`、`plg43_2_each_oauth_item_mismatch_is_never_accepted`、`db-tests` の `PLG-15/identity`。この件数は #8232 が追う。
 - SAML 型: Plugin も接続も登録できず照合も無い（`D-2026-12-19-12`）。正しい組が通る対照を作れないので、入口の件数の試験は置かない。流せるのは契約テストの共通の組だけで、`broken_saml_mocks_fail_the_common_cases` が 5 通りの壊し方で落ちることを見る（行の件数には数えない）。この 5 通り（壊す確かめ・ケース・理由）は、#8228 で入った `crates/db-tests/tests/plugin_contract/spec_mutants.rs` の `common_mutants_of_the_saml_mock_fail`（SAML 型の共通の組の変異 72 件）にも含まれる。入口の件数は #5741 が追う（#6381 は SAML の登録の拒否の issue で、この件数は含まない）。
-- OAuth 2.0 の既知の限界（Plugin が 1 回の呼び出しの中で交換し、別の流れの値を今の呼び出しの印で作り直す形は通る。`evidence_match.rs` の限界の節）は、拒否を期待する試験を書いていない。この限界は #8229 が追う。
+- OAuth 2.0 の既知の限界（Plugin が 1 回の呼び出しの中で交換し、別の流れの値を今の呼び出しの印で作り直す形は通る。`evidence_match.rs` の限界の節）は、拒否を期待する試験を書いていない。この限界は #8229 が追う。→ 2026-12-31: #8229 で公開の説明（README・rustdoc）に書いた。本体では防げない（`PLG-22`）。
 - 完了の途中の限界: 接続の状態の確認は Plugin を呼ぶ前の 1 回だけである。確かめた後、Plugin が外部と通信している間に接続が無効化されると、ログインは成功しうる。(6) の試験が見るのは確認より前の無効化だけ。この競合は #5527 が追う（公開の前の条件は #8217）。
 
 ### `PLG-43` の操作 (3)
