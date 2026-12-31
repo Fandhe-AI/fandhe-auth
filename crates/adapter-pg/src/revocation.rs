@@ -19,7 +19,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::ledger_application::{
-    advance_applied, begin_ledger_backed, check_record_ledgers, mark_applied,
+    advance_applied, begin_ledger_backed, check_record_ledgers, mark_applied, refuse_unrecorded,
 };
 use crate::session::RotationStop;
 use crate::{credential, invitation, session, token};
@@ -239,6 +239,11 @@ pub async fn install_revocation_schema(pool: &PgPool) -> Result<(), sqlx::Error>
     ] {
         sqlx::query(ddl).execute(pool).await?;
     }
+    // 記録を示さない削除・復旧の完了が台帳の ID を読む表（複数の文）。行が残っていれば、流し直しても番号と ID は戻らない。
+    // 行が消えていれば未登録で作り直すので、試験の準備だけで使う。
+    sqlx::raw_sql(crate::ledger_application::STATE_SCHEMA)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -1304,6 +1309,8 @@ async fn revoke_credential_statements(
         // 台帳の ID が違う・未登録・記録済みの書き手が違えば、何も書かずに誤りを返す。
         check_record_ledgers(tx, [record]).await?;
         mark_applied(tx, record).await?;
+    } else {
+        refuse_unrecorded(tx).await?;
     }
     // 未知・他人のもの・失効済みは同じ拒否（THRT-25）。
     let marked: Vec<Vec<u8>> = sqlx::query_scalar(REVOKE_CREDENTIAL)

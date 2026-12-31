@@ -14,7 +14,7 @@ use sqlx::PgPool;
 
 use crate::credential;
 use crate::ledger_application::{
-    advance_applied, begin_ledger_backed, check_record_ledgers, mark_applied,
+    advance_applied, begin_ledger_backed, check_record_ledgers, mark_applied, refuse_unrecorded,
 };
 use crate::recovery_code::{
     classify_sqlx, consume_recovery_code_in, finish, install_recovery_code_schema, lock_principal,
@@ -366,6 +366,8 @@ async fn complete_statements(
         for record in records {
             mark_applied(tx, record).await?;
         }
+    } else {
+        refuse_unrecorded(tx).await?;
     }
     lock_principal(tx, principal).await?;
     stage_mark_used(
