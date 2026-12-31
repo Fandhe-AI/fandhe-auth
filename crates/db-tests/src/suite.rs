@@ -333,9 +333,14 @@ pub(crate) use pending_start::{pending_fault_report, pending_report};
 
 mod port_duty;
 pub use crate::contract::attempt_limit::{AttemptFault, AttemptLimitEnvironment, AttemptReach};
+pub use crate::contract::client_port::ProviderReply;
 pub use crate::contract::jwks_fetch::JwksFetchUnderTest;
+pub use crate::contract::refresh_request::RefreshRequestEnvironment;
+pub use crate::contract::refresh_revocation::RefreshRevocationEnvironment;
 pub use port_duty::{
-    DutyVerdict, PortDutyReport, attempt_limit, attempt_limit_report, jwks_fetch, jwks_fetch_report,
+    DutyVerdict, PortDutyReport, attempt_limit, attempt_limit_report, jwks_fetch,
+    jwks_fetch_report, refresh_request, refresh_request_report, refresh_revocation,
+    refresh_revocation_report,
 };
 
 mod plugin;

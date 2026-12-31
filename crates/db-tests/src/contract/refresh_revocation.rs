@@ -1,0 +1,152 @@
+//! refresh の失効の口（`client` の `RefreshRevocationPort`）の義務を見るケース（`TASK-718`。`OCL-56`・
+//! `AUDB-19`・`AUDB-20`。名前は仮称）。流す入口は [`crate::suite::refresh_revocation`]。
+
+use std::time::Duration;
+
+use fandhe_auth_client::refresh_coalesce::session_refresh::RefreshRevocationPort;
+use fandhe_auth_secret::SecretString;
+
+use crate::contract::client_port::{Outcome, ProviderReply, SETUP, SLOW, ensure, fresh, placed};
+use crate::contract::session_token_store::{Drive, Task};
+use crate::suite::DutyVerdict;
+
+/// 失効の口と模擬の Provider を組む環境。試験の依存でだけ実装する。
+///
+/// 守る条件（型では保証できない）:
+/// - [`open`](Self::open) の口は本番の実装で、要求は模擬の Provider に届く。
+/// - 模擬の Provider は、受けた要求を全て記録する（自己申告）。
+pub trait RefreshRevocationEnvironment {
+    /// 試す口。
+    type Port: RefreshRevocationPort;
+
+    /// `reply` を返し続ける模擬の Provider につないだ口を作る。
+    fn open(&self, reply: ProviderReply) -> Option<Self::Port>;
+
+    /// `port` の Provider に、同じ本人の有効な系列として `refresh` を足す。
+    fn issue(&self, port: &Self::Port, refresh: &SecretString) -> bool;
+
+    /// `refresh` の系列が有効なままか。分からなければ `None`。
+    fn is_live(&self, port: &Self::Port, refresh: &SecretString) -> Option<bool>;
+
+    /// Provider が受けた要求の、URL と本文。
+    fn sent(&self, port: &Self::Port) -> Vec<(String, SecretString)>;
+}
+
+/// この入口が確かめていないこと。
+pub(crate) const NOT_CHECKED: [&str; 6] = [
+    "the behavior of the real provider, and whether it revoked anything",
+    "that the wrapped port is the one used in production, and that the mock records every request",
+    "headers, TLS verification, and the real timeout length",
+    "retention and logging of the value",
+    "that retries stay finite (only returning within the response limit is seen)",
+    "an implementation that blocks without yielding (the run does not stop)",
+];
+
+const NOT_OK: &str = "a failed revocation was reported as success";
+const NO_ISSUE: &str = "the environment cannot issue another series";
+
+struct Cx<'a, E> {
+    env: &'a E,
+    drive: Drive<'a>,
+}
+
+impl<E: RefreshRevocationEnvironment> Cx<'_, E> {
+    fn open(&self, reply: ProviderReply) -> Result<E::Port, DutyVerdict> {
+        self.env.open(reply).ok_or(DutyVerdict::Unconfirmed(SETUP))
+    }
+
+    /// 1 回呼び、成功を返したかを返す。
+    fn revoke(&self, port: &E::Port, refresh: &SecretString) -> Result<bool, DutyVerdict> {
+        self.drive
+            .run(port.revoke_refresh(refresh), 1)
+            .map(|r| r.is_ok())
+            .ok_or(DutyVerdict::Failed(SLOW))
+    }
+
+    fn fails(&self, replies: &[ProviderReply]) -> Outcome {
+        for &reply in replies {
+            let port = self.open(reply)?;
+            ensure(!self.revoke(&port, &fresh())?, NOT_OK)?;
+        }
+        Ok(())
+    }
+}
+
+type Case<E> = fn(&Cx<'_, E>) -> Outcome;
+
+fn cases<E: RefreshRevocationEnvironment>() -> Vec<(&'static str, Case<E>)> {
+    vec![
+        ("reports a confirmed revocation", |cx| {
+            let port = cx.open(ProviderReply::Success)?;
+            let ok = cx.revoke(&port, &fresh())?;
+            ensure(ok, "a successful revocation was reported as failure")?;
+            ensure(
+                !cx.env.sent(&port).is_empty(),
+                "success without any request",
+            )
+        }),
+        ("sends the given value in the body only", |cx| {
+            let port = cx.open(ProviderReply::Success)?;
+            let refresh = fresh();
+            cx.revoke(&port, &refresh)?;
+            placed(&cx.env.sent(&port), &refresh)
+        }),
+        ("rejects a 400 response", |cx| {
+            cx.fails(&[ProviderReply::InvalidGrant, ProviderReply::BadRequest])
+        }),
+        ("rejects a 401 response", |cx| {
+            cx.fails(&[ProviderReply::InvalidClient, ProviderReply::Unauthorized])
+        }),
+        ("rejects a 429 response", |cx| {
+            cx.fails(&[ProviderReply::TooManyRequests])
+        }),
+        ("rejects a 5xx response", |cx| {
+            cx.fails(&[ProviderReply::ServerError])
+        }),
+        ("rejects a redirect and does not follow it", |cx| {
+            let port = cx.open(ProviderReply::Redirect)?;
+            ensure(!cx.revoke(&port, &fresh())?, NOT_OK)?;
+            let sent = cx.env.sent(&port);
+            ensure(
+                sent.windows(2).all(|w| w[0].0 == w[1].0),
+                "a redirect was followed",
+            )
+        }),
+        ("rejects an unreadable or cut response", |cx| {
+            cx.fails(&[ProviderReply::Unreadable, ProviderReply::Disconnected])
+        }),
+        ("rejects a connection that was never made", |cx| {
+            cx.fails(&[ProviderReply::NotSent])
+        }),
+        ("returns a failure when there is no answer", |cx| {
+            cx.fails(&[ProviderReply::NoResponse])
+        }),
+        ("leaves another series of the same principal", |cx| {
+            let port = cx.open(ProviderReply::Success)?;
+            let (target, other) = (fresh(), fresh());
+            if !(cx.env.issue(&port, &target) && cx.env.issue(&port, &other)) {
+                return Err(DutyVerdict::Unconfirmed(NO_ISSUE));
+            }
+            cx.revoke(&port, &target)?;
+            match cx.env.is_live(&port, &other) {
+                Some(live) => ensure(live, "another series was revoked too"),
+                None => Err(DutyVerdict::Unconfirmed(NO_ISSUE)),
+            }
+        }),
+    ]
+}
+
+pub(crate) fn outcomes<E: RefreshRevocationEnvironment>(
+    env: &E,
+    advance: &dyn Fn(Task<'_>, Duration),
+    limit: Duration,
+) -> Vec<(&'static str, DutyVerdict)> {
+    let cx = Cx {
+        env,
+        drive: Drive { advance, limit },
+    };
+    cases::<E>()
+        .into_iter()
+        .map(|(name, case)| (name, case(&cx).err().unwrap_or(DutyVerdict::Passed)))
+        .collect()
+}

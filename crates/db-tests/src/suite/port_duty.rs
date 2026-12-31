@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use crate::contract::attempt_limit::{self, AttemptLimitEnvironment};
 use crate::contract::jwks_fetch::{self, JwksFetchUnderTest};
+use crate::contract::refresh_request::{self, RefreshRequestEnvironment};
+use crate::contract::refresh_revocation::{self, RefreshRevocationEnvironment};
 use crate::contract::session_token_store::Task;
 
 /// 1 件の結果。理由は固定の文。
@@ -153,6 +155,64 @@ pub fn attempt_limit_report<E: AttemptLimitEnvironment>(
 /// [`PortDutyReport::assert_clean`] の条件。
 pub fn attempt_limit<E: AttemptLimitEnvironment>(implementation: &'static str, environment: &E) {
     attempt_limit_report(implementation, environment).assert_clean();
+}
+
+/// 失効の口（`RefreshRevocationPort`）の義務を流して報告を返す。引数は [`refresh_revocation`] と同じ。
+pub fn refresh_revocation_report<E: RefreshRevocationEnvironment>(
+    implementation: &'static str,
+    environment: &E,
+    advance: impl Fn(Task<'_>, Duration),
+    response_limit: Duration,
+) -> PortDutyReport {
+    let outcomes = refresh_revocation::outcomes(environment, &advance, response_limit);
+    let not_checked = refresh_revocation::NOT_CHECKED.to_vec();
+    PortDutyReport::new("refresh revocation", implementation, outcomes, not_checked)
+}
+
+/// 失効の口（`RefreshRevocationPort`）の義務を流し、問題があれば試験を失敗させる（`HOST-24`・`LIB-13`）。
+///
+/// `advance` は future を完了か上限の時間まで進める関数、`response_limit` は呼び出し 1 回の上限。
+/// 口の実装の打ち切り時間より長くする。
+///
+/// # Panics
+///
+/// [`PortDutyReport::assert_clean`] の条件。
+pub fn refresh_revocation<E: RefreshRevocationEnvironment>(
+    implementation: &'static str,
+    environment: &E,
+    advance: impl Fn(Task<'_>, Duration),
+    response_limit: Duration,
+) {
+    refresh_revocation_report(implementation, environment, advance, response_limit).assert_clean();
+}
+
+/// 更新の口（`RefreshRequestPort`）の義務を流して報告を返す。引数は [`refresh_request`] と同じ。
+pub fn refresh_request_report<E: RefreshRequestEnvironment>(
+    implementation: &'static str,
+    environment: &E,
+    advance: impl Fn(Task<'_>, Duration),
+    response_limit: Duration,
+) -> PortDutyReport {
+    let outcomes = refresh_request::outcomes(environment, &advance, response_limit);
+    let not_checked = refresh_request::NOT_CHECKED.to_vec();
+    PortDutyReport::new("refresh request", implementation, outcomes, not_checked)
+}
+
+/// 更新の口（`RefreshRequestPort`）の義務を流し、問題があれば試験を失敗させる（`HOST-24`・`LIB-13`）。
+///
+/// `advance` は future を完了か上限の時間まで進める関数、`response_limit` は呼び出し 1 回の上限。
+/// 口の実装の打ち切り時間より長くする。
+///
+/// # Panics
+///
+/// [`PortDutyReport::assert_clean`] の条件。
+pub fn refresh_request<E: RefreshRequestEnvironment>(
+    implementation: &'static str,
+    environment: &E,
+    advance: impl Fn(Task<'_>, Duration),
+    response_limit: Duration,
+) {
+    refresh_request_report(implementation, environment, advance, response_limit).assert_clean();
 }
 
 #[cfg(test)]

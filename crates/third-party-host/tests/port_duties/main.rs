@@ -2,6 +2,7 @@
 //! 模擬の合格は確定の根拠にしない（`ACPT-7`）。
 
 mod attempts;
+mod clients;
 mod jwks;
 
 use std::task::{Context, Poll, Waker};

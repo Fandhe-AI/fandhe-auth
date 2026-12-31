@@ -1015,7 +1015,17 @@ const STRUCTURAL: [&str; 63] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 64] = [
+const EXTERNAL: [(&str, bool, &str); 66] = [
+    (
+        "RefreshRequestEnvironment",
+        false,
+        "試験の準備の口の trait。引数は模擬の答えの列挙と合成値だけで、実装は試験の型が持つ",
+    ),
+    (
+        "RefreshRevocationEnvironment",
+        false,
+        "試験の準備の口の trait。引数は模擬の答えの列挙と合成値だけで、実装は試験の型が持つ",
+    ),
     (
         "IdentityLinkStore",
         false,
@@ -2200,7 +2210,31 @@ const CARRIER_CLASSES: [(&str, &str, &str); 88] = [
     ),
 ];
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。
-const RAW_ARG_NAMES: [(&str, &str, &str, &str); 28] = [
+const RAW_ARG_NAMES: [(&str, &str, &str, &str); 32] = [
+    (
+        "refresh_request",
+        "implementation",
+        "PUBLIC",
+        "契約テストの報告に出す実装の名前（`&'static str`。試験の入口で、判定に使わない）",
+    ),
+    (
+        "refresh_request_report",
+        "implementation",
+        "PUBLIC",
+        "契約テストの報告に出す実装の名前（`&'static str`。試験の入口で、判定に使わない）",
+    ),
+    (
+        "refresh_revocation",
+        "implementation",
+        "PUBLIC",
+        "契約テストの報告に出す実装の名前（`&'static str`。試験の入口で、判定に使わない）",
+    ),
+    (
+        "refresh_revocation_report",
+        "implementation",
+        "PUBLIC",
+        "契約テストの報告に出す実装の名前（`&'static str`。試験の入口で、判定に使わない）",
+    ),
     (
         "check_response",
         "observed",

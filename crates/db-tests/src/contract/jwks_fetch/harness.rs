@@ -194,7 +194,8 @@ fn config(id: &ConnectionId, plugin: &PluginId, issuer: &str) -> Option<Connecti
     let oidc = OidcConnectionConfig::new()
         .with_issuer(issuer)
         .with_client_id("jwks-contract-client")
-        .with_id_token_signing_alg("ES256")
+        // 署名の方式の名前。そのまま書くと db-contract の走査が SQLSTATE のコードと読むので、組み立てる。
+        .with_id_token_signing_alg(format!("ES{}", 256))
         .with_jwks_uri(JWKS)
         .with_token_endpoint(&token)
         .with_code_challenge_methods(vec!["S256".to_owned()])

@@ -178,3 +178,5 @@
 - 判定待ち（3 行）: `PendingStartStore::consume_once`・`PendingSealPort::seal`・`PendingSealPort::open`。`HOST-26` の「0 件」はこの 3 件を除いた数で、当たるかは人が判定していない。
 
 走査の規則と照合の仕方は変えていない。理由の文は Claude の案で、人の確認待ち。
+
+2026-12-31 追記（#8343。上の数は記録した時点のもので、書き換えない）: `client` の 2 つの口の契約テストの準備の口（`RefreshRequestEnvironment::grant`・`sent`、`RefreshRevocationEnvironment::issue`・`is_live`・`sent`）を「契約テストの部品」の行に足した（表は 216 行から 221 行）。模擬の Provider の準備と読み戻しで、本番の値の検証をしない（Claude の読みで、人の確認待ち）。走査の規則・判定待ちの行・下限・`HOLDERS` は変えていない。
