@@ -773,7 +773,7 @@ struct Revoked {
     sessions: Vec<i64>,
     /// 失効した登録の（登録 ID, クライアント ID）。
     agents: Vec<(Vec<u8>, Vec<u8>)>,
-    /// 新しく失効した系列の ID（系列ごとに通知 1 件。仮置き）。
+    /// 新しく失効した系列の ID（系列ごとに通知 1 件。`D-2026-12-31-3` の (3)(s)）。
     lineages: Vec<i64>,
 }
 

@@ -1,11 +1,13 @@
 //! 記録を添えた passkey の削除・復旧の完了の、セッションと refresh の系列・`jti` の失効（`AUDB-18`・`AUDB-68`・`ORST-16`。仮称）。
 //!
 //! - 系列の数 × 消費・期限切れ・回転してから失効済み × 発行先の組を機械的に作る。登録は 2 件で、系列の発行先は登録のクライアント。
-//! - 期待は操作と持ち主だけから出す（`targeted`）。削除は `keep_session` 以外の本人のセッションと系列を失効させ、
-//!   残すセッションとその系列、登録に属する系列は変えない。失効済みの `keep_session` は残す対象にならない
+//! - 期待は操作と持ち主だけから出す（`targeted`）。削除は `keep_session` 以外の本人のセッション（失効済みを含む。
+//!   `D-2026-12-31-3` の (3)(t)）と系列を失効させ、残すセッションとその系列、登録に属する系列は変えない。
+//!   失効済みの `keep_session` は残す対象にならない
 //!   （`RevocationStore::revoke_credential_with_notice` の doc）。復旧の完了は本人のセッション（失効済みを含む）と
-//!   登録の系列を全部失効させる（`RecoveryFlowStore::complete_recovery` の doc。LIFE-32）。失効済みのセッション・登録の
-//!   復旧の 2 ケースは、仮置きの文を「失効済みの持ち主も含む」と読む期待で、#8256 の答えで変わりうる。
+//!   登録の系列を全部失効させる（`RecoveryFlowStore::complete_recovery` の doc。LIFE-32）。復旧で失効済みの
+//!   持ち主を含むのは、推奨で進めた扱い（利用者の最後の確認の前で、spec の決定ではない）。
+//! - 系列の通知は、新しく失効した系列ごとに 1 件増え、ほかの系列は増えないことを見る（同 (3)(s)）。
 //! - 成功の後は本人の有効な passkey の数、失効したのが指定した passkey であること、適用済みの番号が記録まで進み確かめた番号が
 //!   変わらないことを見る。削除は通知と変更の記録が増えたことも見る（件数は決めない）。復旧の完了は `effects` と同じ確かめを使う。
 //!   失効させるものの無い削除のやり直しは、通知を足さないことを見る。
@@ -14,10 +16,10 @@
 //! - セッションは読み返しの件数で見て、残った 1 件が `keep_session` であることは系列の回転で見る。別の本人は変えない。
 //! - 失効は置いた `jti` の全件の記録で見て、残った値の回転が拒否されることでも見る。失効した系列の消費済みの値は
 //!   再利用と判定されることを最後に見る（`TokenStore::rotate_refresh` の doc）。未消費の行を消すかは契約に無いので問わない。
-//! - 見ないもの: 通知の件数、`keep_session` でない失効済みのセッションの系列の削除での扱い、確定の後に系列だけを
-//!   別に失効させる形、回転と記録つきの削除・復旧の同時実行、残したセッションの作成時刻と絶対期限（`SESS-34`。読む口が
-//!   この表の境界に無い）（追跡 #8256）。ほかの失効操作の後の消費済みの値の再利用の判定は
-//!   `contract/token/` の `revoked_reuse.rs` と `exchange_lineage.rs` の表が見る（台帳の記録を付けない復旧の完了の後は見ない。追跡 #8256）。
+//! - 見ないもの: 通知の宛先と中身。確定の後に系列だけを別に失効させる形と、残したセッションの作成時刻と絶対期限
+//!   （`SESS-34`。読む口がこの表の境界に無い）（追跡 #8364）。回転と記録つきの削除・復旧の同時実行（追跡 #1563）。
+//!   系列の失効と `jti` の記録の時刻の値と二重（追跡 #8304）。ほかの失効操作の後の消費済みの値の再利用の判定は
+//!   `contract/token/` の `revoked_reuse.rs` と `exchange_lineage.rs` の表が見る（台帳の記録を付けない復旧の完了の後は見ない。追跡 #8364）。
 //! - 記録を添えない削除・復旧の完了は、登録した DB で拒まれ何も変えないこと、未登録の DB で成功すること、ID を読めなければ
 //!   拒否でない失敗になることを見る（`D-2026-12-31-2` の (3)(a)）。見ないもの: 確かめを書き込みと別のトランザクションで行う形、
 //!   登録済みの ID を覚える形（読めないケースで落ちることはあるが、狙って見てはいない）、呼び出しと同時の ID の登録。
@@ -114,6 +116,18 @@ pub trait LedgerIdUnreadableSeed: Send + Sync {
     fn restore_ledger_id(&self) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
+/// 試験の読み返し専用（仮称。#8304）。契約の操作ではない。既定の実装は置かない（HOST-23）。
+pub trait RefreshLineageNoticeReadBack: Send + Sync {
+    /// 渡した `jti` の系列を宛先とする通知の数。
+    /// - 同じ系列への二重の通知も数え、送信済みも含める。
+    /// - 未消費の行を消す保存先でも、消した後に同じ系列を数えられる形で実装する。
+    /// - 失効の印や `jti` の記録から数を作らず、保存した通知の記録そのものを数える（通知を書かない保存先を見つけるため）。
+    fn count_lineage_notices(
+        &self,
+        jtis: &[RefreshJti],
+    ) -> impl Future<Output = Result<usize, StoreError>> + Send;
+}
+
 /// 系列のケース表が要る境界をまとめた名前。
 trait Lineages:
     Backed
@@ -127,6 +141,7 @@ trait Lineages:
     + AgentRevocationMarkSeed
     + RefreshReuseReadBack
     + LedgerIdUnreadableSeed
+    + RefreshLineageNoticeReadBack
 {
 }
 impl<S> Lineages for S where
@@ -141,6 +156,7 @@ impl<S> Lineages for S where
         + AgentRevocationMarkSeed
         + RefreshReuseReadBack
         + LedgerIdUnreadableSeed
+        + RefreshLineageNoticeReadBack
 {
 }
 
@@ -160,7 +176,8 @@ pub fn lineage_cases<
         + AgentLineageSeed
         + AgentRevocationMarkSeed
         + RefreshReuseReadBack
-        + LedgerIdUnreadableSeed,
+        + LedgerIdUnreadableSeed
+        + RefreshLineageNoticeReadBack,
 >() -> Vec<Case<S>> {
     vec![
         Case {
@@ -202,6 +219,10 @@ pub fn lineage_cases<
         Case {
             id: "AUDB-18/interrupted-recorded-revoked-passkey-removal-keeps-lineages",
             run: interrupted_again_removal::<S>,
+        },
+        Case {
+            id: "AUDB-18/recorded-removal-revokes-revoked-session-lineages",
+            run: revoked_session_removal::<S>,
         },
         Case {
             id: "AUDB-68/removal-refused-for-other-ledger",
@@ -651,6 +672,25 @@ async fn effects_of<S: Lineages>(
     Err("lineage read back failed".to_owned())
 }
 
+/// 系列ごとの通知の数（`world.lineages` の順）。
+async fn lineage_notices<S: Lineages>(store: &S, world: &World) -> Result<Vec<usize>, String> {
+    let mut counts = Vec::new();
+    'lineages: for lineage in &world.lineages {
+        for _ in 0..RETRIES {
+            match store.count_lineage_notices(&lineage.jtis).await {
+                Ok(count) => {
+                    counts.push(count);
+                    continue 'lineages;
+                }
+                Err(StoreError::Retryable) => crate::contract::yield_once().await,
+                Err(_) => break,
+            }
+        }
+        return Err("lineage notice read back failed".to_owned());
+    }
+    Ok(counts)
+}
+
 /// 系列が操作の前の状態のときの件数。
 fn before_effects(lineage: &Lineage) -> RefreshReuseEffects {
     let stored = lineage.jtis.len();
@@ -761,6 +801,8 @@ struct LineagePreState {
     /// （適用済み, 確かめた）の番号。
     numbers: (Option<LedgerSeq>, Option<LedgerSeq>),
     records: Vec<LedgerRecord>,
+    /// 系列ごとの通知の数。
+    lineage_notices: Vec<usize>,
 }
 
 async fn pre_state<S: Lineages>(
@@ -772,6 +814,7 @@ async fn pre_state<S: Lineages>(
         state: observe_state(store, &world.principal).await?,
         numbers: numbers(store).await?,
         records,
+        lineage_notices: lineage_notices(store, world).await?,
     })
 }
 
@@ -851,6 +894,8 @@ async fn expect_after<S: Lineages>(
             "{ctx}: live {live}, jtis without a record {unrecorded}, untouched changed {changed}"
         ));
     }
+    // 系列の数は回転の前に読み、判定は最後に置く（ほかの不合格の理由を先に出す）。
+    let noticed = lineage_notices(store, world).await?;
     let kept = usize::from(matches!(op, Op::Remove(Some(_))));
     expect_sessions(store, world, (kept, 0), ctx).await?;
     expect_state(store, world, op, done, ctx).await?;
@@ -886,6 +931,31 @@ async fn expect_after<S: Lineages>(
     if unnoticed != 0 {
         return Err(format!(
             "{ctx}: consumed values not detected as reuse {unnoticed}"
+        ));
+    }
+    expect_lineage_notices(world, op, done, &noticed, ctx)
+}
+
+/// 新しく失効した系列は通知が 1 件増え、ほかの系列は増えない（`D-2026-12-31-3` の (3)(s)）。
+/// 期限切れで未失効の系列も新しい失効に数える（Claude の案）。
+fn expect_lineage_notices(
+    world: &World,
+    op: Op,
+    done: &LineagePreState,
+    noticed: &[usize],
+    ctx: &str,
+) -> Result<(), String> {
+    let (mut missing, mut extra) = (0, 0);
+    let counts = done.lineage_notices.iter().zip(noticed);
+    for (lineage, (&before, &after)) in world.lineages.iter().zip(counts) {
+        let newly = targeted(op, lineage.owner) && lineage.history != History::Revoked;
+        let expected = before + usize::from(newly);
+        missing += expected.saturating_sub(after);
+        extra += after.saturating_sub(expected);
+    }
+    if missing + extra != 0 {
+        return Err(format!(
+            "{ctx}: lineage notices missing {missing}, extra {extra}"
         ));
     }
     Ok(())
@@ -1170,6 +1240,37 @@ fn revoked_keep_removal<S: Lineages>(store: &S) -> CaseFuture<'_> {
             let done = remove(store, &world, op, base).await?;
             expect_after(store, &world, op, &done, &ctx).await?;
             expect_targets_revoked(store, &world, op, &ctx).await?;
+        }
+        Ok(())
+    })
+}
+
+/// 削除は、`keep_session` に渡していない失効済みのセッションに残る系列も失効させる
+/// （`D-2026-12-31-3` の (3)(t)）。
+fn revoked_session_removal<S: Lineages>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let ops = [
+            Op::Remove(None),
+            Op::Remove(Some(1)),
+            Op::RemoveKeepingForeign,
+            Op::RemoveKeepingUnknown,
+        ];
+        for (op_at, op) in (0_u8..).zip(ops) {
+            for (at, specs) in (0_u8..).zip(scenarios()) {
+                at_tail(store).await?;
+                let base = applied(store).await?;
+                let ctx = format!("operation {op_at}, combination {at}");
+                let sub = 64 + op_at * 16 + at;
+                let mut world = world(store, CASE_REMOVAL, sub, base, &specs).await?;
+                // 番号 1 を残す形でも、削除が新しく失効させる通常のセッションが残るように 1 件足す。
+                let spare = add_session(store, &world.seeded.flow).await?;
+                world.sessions.push(spare);
+                mark_first_session(store, &world, &ctx).await?;
+                open_recovery(store, &world, world.sessions.len() - 1, &ctx).await?;
+                let done = remove(store, &world, op, base).await?;
+                expect_after(store, &world, op, &done, &ctx).await?;
+                expect_targets_revoked(store, &world, op, &ctx).await?;
+            }
         }
         Ok(())
     })

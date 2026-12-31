@@ -417,7 +417,7 @@ async fn concurrent_reapply_records_each_number_once() {
 
 /// 書き込みを数える、試験専用の表と trigger。表の名前と操作だけを残し、ID は入れない。
 /// 効果の表と適用済みの記録の表は追加・更新・削除を数える。番号の行は追加・削除と、番号が減った更新だけを数える。
-/// 通知とセッションの表は数えない（今の再適用は書かない。#7896 の答えで書くようになれば足す）。
+/// 通知とセッションの表は数えない（今の再適用は書かない。#8324 で書くようになれば足す）。
 const COUNT_WRITES: [&str; 11] = [
     "CREATE TABLE public.ledger_write_log (relation text NOT NULL, op text NOT NULL)",
     "CREATE FUNCTION public.ledger_count_write() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN \

@@ -619,7 +619,7 @@ fn a_failed_deletion_stays_a_failure_without_retry() {
 
 // 限界を固定する試験で、望ましい振る舞いではない（`SESS-33`）。追記の後に DB が失敗し、再適用が passkey の
 // 印だけを付けると、入口からの再試行は拒否になり、本人のセッションが残る。再適用は模擬が行を書き換えて表す。
-// TODO(#7896): 解いたらこの期待を置き換える。
+// TODO(#8324): 解いたらこの期待を置き換える。
 #[test]
 fn a_retry_after_reapply_is_denied_and_sessions_remain() {
     let model = Model::default();
