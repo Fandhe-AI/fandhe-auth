@@ -2,8 +2,8 @@
 //!
 //! - 表は業務の DB に置く。台帳の DB とは別。
 //! - 呼び出し元の義務: 復元か書き込みの失敗かの判定の結果か、運用担当の記録を固定する前に再適用を呼ばない（ORST-13）。
-//! - 本人の状態の表を読むのは今は招待の発行・消費・照会・取り消し（[`crate::invitation`]）だけで、API Key・連絡先・接続・退役した鍵の
-//!   表は、まだどの認証・発行・鍵の登録の経路からも読まれない。
+//! - 本人の状態の表を読むのは今は招待の発行・消費・照会・取り消し（[`crate::invitation`]）と停止・再開
+//!   （`crate::principal_state`）だけで、API Key・連絡先・接続・退役した鍵の表は、まだどの認証・発行・鍵の登録の経路からも読まれない。
 //!   読む経路の追跡先（割り当ては Claude の読み）: 本人の状態のほかの経路 TODO(#2327)、API Key TODO(#5668)、
 //!   連絡先 TODO(#1732)、接続 TODO(#5537)、退役した鍵 TODO(#1588)（再登録の拒否は #1588 の追記で追う）。
 //!   また、停止・削除・passkey の削除（復旧での全削除を含む）の適用で、既存のセッション・refresh・エージェントの
@@ -447,7 +447,7 @@ async fn store_applied_seq(conn: &mut PgConnection, next: i64) -> Result<(), Sto
 }
 
 /// 登録した台帳の ID。行が無い・長さが違う値は失敗で、未登録に倒さない。
-pub(crate) async fn read_ledger_id<'e>(
+async fn read_ledger_id<'e>(
     executor: impl sqlx::PgExecutor<'e>,
 ) -> Result<Option<LedgerId>, StoreError> {
     let stored: Option<Vec<u8>> = sqlx::query_scalar(LEDGER_ID)

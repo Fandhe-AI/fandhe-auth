@@ -7,7 +7,7 @@
 use crate::invitation::kind_name;
 use crate::ledger_application::{
     REVOKE_API_KEYS, advance_applied, begin_ledger_backed, check_record_ledgers, classify_sqlx,
-    mark_applied, read_ledger_id,
+    mark_applied, refuse_unrecorded,
 };
 use crate::session::{require_acting_session, session_id_sha256};
 use fandhe_auth_core::db_contract::{
@@ -101,10 +101,7 @@ impl PgPrincipalStateStore {
         begin_ledger_backed(&mut tx).await?;
         match change.record {
             Some(record) => check_record_ledgers(&mut tx, [record]).await?,
-            None if read_ledger_id(&mut *tx).await?.is_some() => {
-                return Err(StoreError::Rejected(Rejection::LedgerRecordRequired));
-            }
-            None => {}
+            None => refuse_unrecorded(&mut tx).await?,
         }
         if let Some(record) = change.record {
             mark_applied(&mut tx, record).await?;

@@ -8,6 +8,7 @@ use super::{
     resume_principal_with_session, suspend_principal_with_session,
 };
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected as SinkInjected};
+use crate::db_contract::SessionScope;
 use crate::db_contract::{
     ChangeKind, LedgerSeq, PrincipalId, PrincipalResumption, PrincipalState,
     PrincipalStateSnapshot, PrincipalStateStore, PrincipalSuspension, Recorded, Rejection,
@@ -53,6 +54,8 @@ struct States {
     admin: PrincipalState,
     target: Option<PrincipalState>,
     failure: Option<StoreError>,
+    /// この本人の状態の読み取りだけを失敗させる。
+    unreadable: Option<u8>,
     reads: Mutex<u32>,
     written: Mutex<Vec<Written>>,
 }
@@ -63,6 +66,7 @@ impl States {
             admin: Active,
             target,
             failure: None,
+            unreadable: None,
             reads: Mutex::new(0),
             written: Mutex::new(Vec::new()),
         }
@@ -85,6 +89,9 @@ impl PrincipalStateStore for States {
         who: &PrincipalId,
     ) -> impl Future<Output = Result<Option<PrincipalStateSnapshot>, StoreError>> + Send {
         *self.reads.lock().unwrap() += 1;
+        if self.unreadable.map(principal).as_ref() == Some(who) {
+            return std::future::ready(Err(StoreError::Unknown));
+        }
         let state = if *who == principal(ADMIN) {
             Some(self.admin)
         } else if *who == principal(TARGET) {
@@ -328,6 +335,45 @@ fn life_50_unlisted_or_unknown_targets_look_the_same() {
             env.states.admin = admin;
             let got = env.run(to, &Call::new());
             assert!(matches!(got, Err(PrincipalStateChangeError::Denied)));
+            assert!(env.untouched());
+        }
+    }
+}
+
+// HOST-12・AUDB-49: 関門の後に失効したセッションは、判定の中の再確認で拒み、何も書かない。
+#[test]
+fn host_12_a_session_lost_after_the_gate_writes_nothing() {
+    let recovery = Some(SessionScope::RecoveryPasskeyRegistration);
+    for (to, from) in CASES {
+        for later in [Ok(None), Ok(Some((Some(AUTH_AT), recovery)))] {
+            let env = Env::new(Some(from));
+            let mut call = Call::new();
+            call.sessions.later_info = Some(later);
+            let got = env.run(to, &call);
+            assert!(matches!(
+                got,
+                Err(PrincipalStateChangeError::Gate(
+                    ReauthGateRefusal::SessionInvalid
+                ))
+            ));
+            assert_eq!(*env.states.reads.lock().unwrap(), 0);
+            assert!(env.untouched());
+        }
+    }
+}
+
+// AUDB-28: 操作者・対象の状態を読めないときは `NotApplied` で、何も書かない。
+#[test]
+fn audb28_a_failed_state_read_writes_nothing() {
+    for (to, from) in CASES {
+        for unreadable in [ADMIN, TARGET] {
+            let mut env = Env::new(Some(from));
+            env.states.unreadable = Some(unreadable);
+            let got = env.run(to, &Call::new());
+            assert!(matches!(
+                got,
+                Err(PrincipalStateChangeError::NotApplied(StoreError::Unknown))
+            ));
             assert!(env.untouched());
         }
     }
