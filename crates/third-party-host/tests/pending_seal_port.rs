@@ -3,6 +3,8 @@
 //! - 本体の公開 API と試験の依存（`ring`）だけで書く。`client` は試験だけの依存なので、実装は `src/` に置かない。
 //! - 鍵は実行ごとに作る。模擬の合格は確定の根拠にしない（ACPT-7）。
 
+use std::sync::Arc;
+
 use fandhe_auth_client::pending_port::{
     PendingContext, PendingSealFailed, PendingSealPort, SealedPending,
 };
@@ -15,7 +17,7 @@ use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 
 struct Cipher {
-    key: LessSafeKey,
+    key: Arc<LessSafeKey>,
     /// わざと入れる欠陥: 関連データを認証しない。
     drop_context: bool,
 }
@@ -90,31 +92,37 @@ impl PendingSealPort for Cipher {
 }
 
 struct Host {
-    key: [u8; 32],
-    other: [u8; 32],
+    key: Arc<LessSafeKey>,
+    other: Arc<LessSafeKey>,
     drop_context: bool,
 }
 
 impl Host {
     fn new(drop_context: bool) -> Self {
-        let random = || {
-            let mut key = [0; 32];
-            assert!(SystemRandom::new().fill(&mut key).is_ok(), "no randomness");
-            key
+        // 鍵の材料は欄に持たず、すぐ `ring` の鍵の型にする（`SECR-30`）。
+        let fresh = || {
+            let mut bytes = [0; 32];
+            assert!(
+                SystemRandom::new().fill(&mut bytes).is_ok(),
+                "no randomness"
+            );
+            let Ok(key) = UnboundKey::new(&AES_256_GCM, &bytes) else {
+                panic!("no key");
+            };
+            Arc::new(LessSafeKey::new(key))
         };
         Host {
-            key: random(),
-            other: random(),
+            key: fresh(),
+            other: fresh(),
             drop_context,
         }
     }
 
-    fn cipher(&self, key: &[u8; 32]) -> Result<Cipher, EnvironmentFailed> {
-        let key = UnboundKey::new(&AES_256_GCM, key).map_err(|_| EnvironmentFailed)?;
-        Ok(Cipher {
-            key: LessSafeKey::new(key),
+    fn cipher(&self, key: &Arc<LessSafeKey>) -> Cipher {
+        Cipher {
+            key: Arc::clone(key),
             drop_context: self.drop_context,
-        })
+        }
     }
 }
 
@@ -122,11 +130,11 @@ impl PendingSealEnvironment for Host {
     type Port = Cipher;
 
     fn open_port(&self) -> Result<Cipher, EnvironmentFailed> {
-        self.cipher(&self.key)
+        Ok(self.cipher(&self.key))
     }
 
     fn open_other_key(&self) -> Result<Cipher, EnvironmentFailed> {
-        self.cipher(&self.other)
+        Ok(self.cipher(&self.other))
     }
 }
 

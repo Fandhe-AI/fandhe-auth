@@ -47,20 +47,28 @@ fn random<const N: usize>() -> [u8; N] {
     out
 }
 
+/// 鍵の材料は欄に持たず、すぐ `ring` の鍵の型にする（`SECR-30`）。
+fn fresh_key() -> Arc<LessSafeKey> {
+    let Ok(key) = UnboundKey::new(&AES_256_GCM, &random::<32>()) else {
+        panic!("no key");
+    };
+    Arc::new(LessSafeKey::new(key))
+}
+
 struct SealMock {
     flaw: SealFlaw,
-    key: [u8; 32],
-    other: [u8; 32],
-    known: Arc<Mutex<Vec<Vec<u8>>>>,
+    key: Arc<LessSafeKey>,
+    other: Arc<LessSafeKey>,
+    known: Arc<Mutex<Vec<SecretString>>>,
 }
 
 impl SealMock {
     fn new(flaw: SealFlaw) -> Self {
-        let key = random();
+        let key = fresh_key();
         let other = if flaw == SealFlaw::KeyIgnored {
-            key
+            Arc::clone(&key)
         } else {
-            random()
+            fresh_key()
         };
         SealMock {
             flaw,
@@ -70,20 +78,19 @@ impl SealMock {
         }
     }
 
-    fn mock_port(&self, key: [u8; 32]) -> Result<SealMockPort, EnvironmentFailed> {
+    fn mock_port(&self, key: &Arc<LessSafeKey>) -> SealMockPort {
         let key = if self.flaw == SealFlaw::KeyPerInstance {
-            random()
+            fresh_key()
         } else {
-            key
+            Arc::clone(key)
         };
-        let key = UnboundKey::new(&AES_256_GCM, &key).map_err(|_| EnvironmentFailed)?;
-        Ok(SealMockPort {
+        SealMockPort {
             flaw: self.flaw,
-            key: LessSafeKey::new(key),
+            key,
             known: Arc::clone(&self.known),
             counter: AtomicU64::new(0),
             failed: AtomicBool::new(false),
-        })
+        }
     }
 }
 
@@ -91,18 +98,18 @@ impl PendingSealEnvironment for SealMock {
     type Port = SealMockPort;
 
     fn open_port(&self) -> Result<SealMockPort, EnvironmentFailed> {
-        self.mock_port(self.key)
+        Ok(self.mock_port(&self.key))
     }
 
     fn open_other_key(&self) -> Result<SealMockPort, EnvironmentFailed> {
-        self.mock_port(self.other)
+        Ok(self.mock_port(&self.other))
     }
 }
 
 struct SealMockPort {
     flaw: SealFlaw,
-    key: LessSafeKey,
-    known: Arc<Mutex<Vec<Vec<u8>>>>,
+    key: Arc<LessSafeKey>,
+    known: Arc<Mutex<Vec<SecretString>>>,
     counter: AtomicU64,
     failed: AtomicBool,
 }
@@ -151,7 +158,8 @@ impl PendingSealPort for SealMockPort {
         if self.flaw == SealFlaw::AlwaysFails {
             return Err(PendingSealFailed);
         }
-        let context = context.as_secret().expose().as_bytes();
+        let written = context.as_secret().expose();
+        let context = written.as_bytes();
         let mut plain = plaintext.expose().as_bytes().to_vec();
         if self.flaw == SealFlaw::TruncatesLong {
             plain.truncate(2000);
@@ -169,7 +177,7 @@ impl PendingSealPort for SealMockPort {
         self.known
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(context.to_vec());
+            .push(SecretString::new(written.to_owned()));
         let counted = if self.flaw == SealFlaw::IgnoresTrailingBytes {
             hidden.len()
         } else {
@@ -205,7 +213,9 @@ impl SealMockPort {
     ) -> Result<SecretString, PendingSealFailed> {
         let context = context.as_secret().expose().as_bytes();
         let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.flaw == SealFlaw::KnownContext && !known.iter().any(|old| old == context) {
+        if self.flaw == SealFlaw::KnownContext
+            && !known.iter().any(|old| old.expose().as_bytes() == context)
+        {
             return Err(PendingSealFailed);
         }
         drop(known);
