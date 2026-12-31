@@ -174,8 +174,8 @@ fn a_missing_or_unlisted_declaration_of_the_access_token_fails() {
 
 #[test]
 fn mutants_that_keep_a_replaced_value_fail() {
-    // 再認証を要求する流れでだけ追随しない作りも落とす。
-    for when in [When::Always, When::Again] {
+    // 再認証を要求する流れでだけ、また直前と有無が逆の流れでだけ追随しない作りも落とす。
+    for when in [When::Always, When::Again, When::OtherSuccess] {
         rows_fail(&stale_rows(), when);
     }
 }

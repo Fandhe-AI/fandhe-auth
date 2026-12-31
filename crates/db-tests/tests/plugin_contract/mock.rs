@@ -354,8 +354,16 @@ impl Mock {
 
     /// `at` の箇所で、接続の最初の値を使い続ける壊れ方。
     fn held(&self, at: Stale, flow: &PluginFlow, value: String) -> String {
-        let connection = flow.connection_id().as_str().to_string();
-        self.keeps(Check::Stale(at), connection, value)
+        let check = Check::Stale(at);
+        if !matches!(self.mode, Mode::Skip(skipped, _) if skipped == check) {
+            return value;
+        }
+        // 省かない場面の流れでも覚える。覚えた値は、省く場面でだけ使う。
+        let key = format!("{check:?} {}", flow.connection_id().as_str());
+        let mut kept = self.kept.lock().expect("lock");
+        let first = kept.entry(key).or_insert_with(|| value.clone()).clone();
+        drop(kept);
+        if self.skips(check) { first } else { value }
     }
 
     /// `client_id` と照らす値。旧い値も通す壊れ方では、`got` が旧い値ならそれを返す。

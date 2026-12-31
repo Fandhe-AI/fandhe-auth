@@ -166,10 +166,13 @@ async fn replaced_values<S: PluginUnderTest>(
     for again in [false, true] {
         for (change, label) in changes {
             let n = bench.connection();
-            bench
-                .accepts_flow(bench.flow(n, 1, again)?, "a valid response")
-                .await?;
-            let mut flow = bench.flow(n, 2, again)?;
+            // 直前は有無が逆の流れにする。有無ごとに控える作りも、またいで控える作りも落とす。
+            for (round, kind) in [(1, again), (2, !again)] {
+                bench
+                    .accepts_flow(bench.flow(n, round, kind)?, "a valid response")
+                    .await?;
+            }
+            let mut flow = bench.flow(n, 3, again)?;
             change(&mut flow);
             let done = bench.accepts_flow(flow, label).await?;
             if method == ExternalAuthMethod::Saml {
@@ -192,12 +195,17 @@ pub(super) async fn refuses_replaced_client<S: PluginUnderTest>(
         let before = bench.flow(n, 1, again)?;
         let old = before.client_id().to_string();
         bench.accepts_flow(before, "a valid response").await?;
-        let mut flow = bench.flow(n, 2, again)?;
-        flow.replace_client_id();
         bench
-            .accepts_flow(flow, "a flow after the client_id changed")
+            .accepts_flow(bench.flow(n, 2, !again)?, "a valid response")
             .await?;
-        let mut flow = bench.flow(n, 3, again)?;
+        for (round, kind) in [(3, again), (4, !again)] {
+            let mut flow = bench.flow(n, round, kind)?;
+            flow.replace_client_id();
+            bench
+                .accepts_flow(flow, "a flow after the client_id changed")
+                .await?;
+        }
+        let mut flow = bench.flow(n, 5, again)?;
         flow.replace_client_id();
         bench.rejects_replaced_client(flow, &old).await?;
     }
