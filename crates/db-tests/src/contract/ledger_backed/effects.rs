@@ -201,7 +201,7 @@ pub(super) async fn expect_untouched<S: RecoveryFlowReadBack>(
 }
 
 /// 削除の後は、残る passkey が 1 件で、本人のセッションが無い。
-/// `before` があれば、通知と変更の記録が増えたことも見る（件数は契約の doc で仮置き）。
+/// `before` があれば、通知と変更の記録が増えたことも見る（系列の通知の数は `lineages` の表が見る）。
 async fn expect_removed<S: Effects>(
     store: &S,
     owner: &Seeded,

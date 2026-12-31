@@ -874,7 +874,7 @@ pub trait TombstoneLedger: Send + Sync {
 /// 通常の操作に渡す記録には、台帳に書いた書き手の ID をそのまま渡す。記録済みの番号と書き手の ID が食い違うと
 /// `Unknown` にする実装（PostgreSQL の参照実装）では、その番号を含む並びは全体が毎回 `Unknown` になり、
 /// 自動では解消しない。起きるのは、台帳と DB が本当に食い違う場合と、組込み先が書き手の ID を省いた記録を
-/// 通常の操作に渡し、後で ID のある台帳の行を再適用した場合。解き方は未決。TODO(#7896)・TODO(#2128)
+/// 通常の操作に渡し、後で ID のある台帳の行を再適用した場合。解き方は未決。TODO(#8325)・TODO(#2128)
 ///
 /// 通常の操作は、記録を添えた操作（[`super::CredentialRevocation::with_ledger_entry`]・
 /// [`super::RecoveryCompletion::with_ledger_records`]）で、状態の更新と同じトランザクションで番号を進める。
@@ -945,7 +945,7 @@ pub trait LedgerApplicationStore: Send + Sync {
     /// - 適用と同じトランザクションで、適用済みの番号が [`LedgerReapplyBatch::after`] 以上であることを確かめる
     ///   （`None` は最小）。満たさなければ何も適用せず、番号も進めず、`Err` を返す（fail-closed。DB が `after` より
     ///   前に戻ると、間の失効・削除が抜けるため）。今の誤りの値は [`StoreError::Unknown`]。
-    ///   専用の拒否の種類を足すかは未決（決める人は利用者）。TODO(#7896)
+    ///   専用の拒否の種類を足すかは未決（決める人は利用者）。TODO(#8325)
     ///   `Err` の後にそのまま自動で再適用せず、下の判定の前提からやり直す（Claude の案）。
     ///   [`StoreError::Retryable`] だけは別で、全体が巻き戻っているので、同じ `batch` を最初から上限つきで
     ///   呼び直してよい。尽きたら失敗として扱い、発行を再開しない（Claude の案）。

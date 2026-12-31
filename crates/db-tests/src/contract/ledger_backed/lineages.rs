@@ -121,6 +121,7 @@ pub trait RefreshLineageNoticeReadBack: Send + Sync {
     /// 渡した `jti` の系列を宛先とする通知の数。
     /// - 同じ系列への二重の通知も数え、送信済みも含める。
     /// - 未消費の行を消す保存先でも、消した後に同じ系列を数えられる形で実装する。
+    /// - 失効の印や `jti` の記録から数を作らず、保存した通知の記録そのものを数える（通知を書かない保存先を見つけるため）。
     fn count_lineage_notices(
         &self,
         jtis: &[RefreshJti],
