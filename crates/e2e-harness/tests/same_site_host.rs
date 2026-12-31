@@ -253,6 +253,27 @@ fn outcome_validity_does_not_depend_on_whether_the_cookie_was_attached() {
     let mut missing = outcome(CookieKind::Absent, CookieKind::Match);
     missing.arrived = false;
     assert!(!missing.is_valid(scene));
+    // `Sec-Fetch-Site` と Gate の結果が想定と違う回も、測り方の失敗。
+    let mut wrong_site = outcome(CookieKind::Match, CookieKind::Absent);
+    wrong_site.site = Some(Site::SameOrigin);
+    assert!(!wrong_site.is_valid(scene));
+    for (scene, site, expected, wrong) in [
+        (Scene::ReturnScreenOk, Site::Cross, None, Some(true)),
+        (
+            Scene::StartSamePost,
+            Site::SameOrigin,
+            Some(true),
+            Some(false),
+        ),
+        (Scene::StartCrossPost, Site::Cross, Some(false), Some(true)),
+    ] {
+        let mut o = outcome(CookieKind::Match, CookieKind::Match);
+        o.site = Some(site);
+        o.allowed = expected;
+        assert!(o.is_valid(scene), "{scene:?}");
+        o.allowed = wrong;
+        assert!(!o.is_valid(scene), "{scene:?}");
+    }
 }
 
 #[test]
