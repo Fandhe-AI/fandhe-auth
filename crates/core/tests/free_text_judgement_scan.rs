@@ -1015,7 +1015,7 @@ const STRUCTURAL: [&str; 63] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 65] = [
+const EXTERNAL: [(&str, bool, &str); 66] = [
     (
         "ClientSecretVerifyPort",
         false,
@@ -1208,6 +1208,11 @@ const EXTERNAL: [(&str, bool, &str); 65] = [
     ),
     (
         "RegistrationVerifyPort",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "NonceMacPort",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
     ),
@@ -2302,6 +2307,12 @@ const RAW_ARG_NAMES: [(&str, &str, &str, &str); 30] = [
         "DPoP の鍵の thumbprint（公開鍵から導く値）",
     ),
     ("check_header_count", "values", "PUBLIC", "ヘッダの値の並び"),
+    (
+        "verify_nonce",
+        "presented",
+        "OPAQUE",
+        "提示された DPoP の nonce。期待する値との一致だけを見る（AGCR-25）",
+    ),
     (
         "check_compact_jwt",
         "value",
