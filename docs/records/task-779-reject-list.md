@@ -142,7 +142,7 @@
 
 2026-12-31 追記（#3563。上の文は `ad9858075` を読んだ時点のもので、書き換えない）: P8・D5 の `client_secret_post` の項目は `allow_post` として足した。真は、本番でも開発でも、項目名つきの `RejectedValue` で拒否する。行を満たした記録ではない（`ACPT-7`）。
 
-2026-12-31 追記（#8340。上の文は記録した時点のもので、書き換えない）:
+2027-01-01 追記（#8340。上の文は記録した時点のもので、書き換えない）:
 
 - `backchannel_logout_uri` の登録の検査は、フラグメント（`#` 以降。空の `#` だけも）つきの URL を、本番でも開発でも `Fragment`（`must not contain a fragment`）で拒否する。`%23` はこの理由では拒否しない。他の理由で拒否する値の理由は変えない。根拠は OpenID Connect Back-Channel Logout 1.0 の 2.2（https://openid.net/specs/openid-connect-backchannel-1_0.html ）の「The back-channel logout URI MUST NOT include a fragment component.」。
 - 試験を直した理由: `https://rp.example/#a@b` は、authority の外の `@` をユーザー情報と読まない確かめとして受け入れを期待していた。今はフラグメントつきを拒否するので、受け入れの一覧から外し、`Fragment` の拒否の一覧へ移した。

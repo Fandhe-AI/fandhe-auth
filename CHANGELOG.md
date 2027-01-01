@@ -9,7 +9,7 @@
 
 ### Changed
 
-- **破壊的変更**: クライアントの登録の読み込み（`load_registrations`）は、フラグメント（`#` 以降。空の `#` だけも）つきの `backchannel_logout_uri` を拒否する（OpenID Connect Back-Channel Logout 1.0 の 2.2・`OCL-13`・#8340）。今まで受け付けていた値も拒否になり、1 件でも拒否すると全体の読み込みが失敗する。`%23` はこの理由では拒否しない。`redirect_uris` の扱いは変えていない。
+- **破壊的変更**: クライアントの登録の読み込み（`load_registrations`）は、フラグメント（`#` 以降。空の `#` だけも）つきの `backchannel_logout_uri` を拒否する（根拠は OpenID Connect Back-Channel Logout 1.0 の 2.2。登録の検査の行 `OCL-13` にフラグメントの条件は無い。#8340）。今まで受け付けていた値も拒否になり、1 件でも拒否すると全体の読み込みが失敗する。`%23` はこの理由では拒否しない。`redirect_uris` の扱いは変えていない。
   移行: 登録の `backchannel_logout_uri` から `#` 以降を取り除く。
 - **破壊的変更**: 届けるコードの桁数 `AuthConfig::delivered_code_length` は 6〜10 桁だけを受ける（既定は 6。`D-2026-12-31-3` の (3)(n)・#8322）。11 以上は `AuthConfig::validate` が `delivered_code_length` の `TooLong` で拒否する。
   移行: 11 以上を設定していた組込み先は 6〜10 にする。入力欄の桁数もそれに合わせる。

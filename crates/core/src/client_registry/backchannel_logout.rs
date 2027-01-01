@@ -119,7 +119,8 @@ fn judge_dev_http(rest: &str) -> Result<(), BackchannelLogoutReason> {
     }
 }
 
-/// scheme・host などの判定を通った URL だけを、フラグメントの有無で拒否する。`#` は区切りとしてしか現れない。
+/// scheme・host などの判定を通った URL だけを、フラグメントの有無で拒否する。
+/// scheme と authority は `#` を含めないので、残る最初の `#` は必ずフラグメントの始まりになる。
 fn judge(raw: &str, profile: ProviderProfile) -> Result<(), BackchannelLogoutReason> {
     judge_url(raw, profile)?;
     if raw.contains('#') {
