@@ -464,6 +464,7 @@ mod docker {
         REQUIRED, assert_detected_in_table, bytea_field, extract_values, representative,
         scan_values, value_bytes,
     };
+    use common::dump_catalog::{catalog_tables, containers_without_dumped_rows, copied_tables};
     use common::dump_lines::differing_lines;
     use common::idle::wait_sessions_gone;
     use common::issuance_stop::run_issuance_child;
@@ -471,7 +472,6 @@ mod docker {
     use common::ops_run::{connect, run_operations};
     use common::storage_dump::PER_KIND;
     use fandhe_auth_it_harness::{Database, DatabaseConfig, DumpError, Harness, HarnessConfig};
-    use sqlx::PgPool;
     use std::collections::BTreeSet;
 
     /// 子の試験名。argv にこの名前があるときだけ子として動く。
@@ -622,41 +622,6 @@ mod docker {
         assert_archive_is_unscannable(&run.registry, archive);
 
         assert_kek_and_password_absent(&run.registry, &bytes, &catalog);
-    }
-
-    /// `COPY` の本体を持つ表の集合。
-    fn copied_tables(dump: &[u8]) -> BTreeSet<String> {
-        let rows = table_rows(dump).expect("copy blocks");
-        rows.into_iter().map(|t| t.0).collect()
-    }
-
-    /// システム以外のスキーマの通常の表（`schema.table`）。
-    async fn catalog_tables(pool: &PgPool) -> BTreeSet<String> {
-        sqlx::query_scalar(concat!(
-            "SELECT n.nspname::text || '.' || c.relname::text FROM pg_class c ",
-            "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r' ",
-            "AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'"
-        ))
-        .fetch_all(pool)
-        .await
-        .expect("catalog")
-        .into_iter()
-        .collect()
-    }
-
-    /// ダンプの表の行に値が出ない入れ物（マテリアライズドビュー・外部表・保存される生成列・ラージオブジェクト）の数。
-    async fn containers_without_dumped_rows(pool: &PgPool) -> i64 {
-        sqlx::query_scalar(concat!(
-            "SELECT count(*) + (SELECT count(*) FROM pg_largeobject_metadata) FROM pg_class c ",
-            "JOIN pg_namespace n ON n.oid = c.relnamespace ",
-            "LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 ",
-            "AND NOT a.attisdropped AND a.attgenerated <> '' ",
-            "WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_' ",
-            "AND (c.relkind IN ('m', 'f') OR a.attname IS NOT NULL)"
-        ))
-        .fetch_one(pool)
-        .await
-        .expect("catalog")
     }
 
     /// 全ての表の行に KEK と DB パスワードが無く、同じ行に足せば検知される（4/8。SECR-6）。
