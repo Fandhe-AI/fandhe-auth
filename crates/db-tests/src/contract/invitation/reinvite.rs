@@ -3,7 +3,8 @@
 //! 発行は条件・発行者・対象・値の重複を書き込みと同じ操作で確かめ、拒否では何も変えない。発行者が停止・削除・降格・
 //! 役割なしになった後の再招待は、元へ戻しても使えない（`D-2026-12-31-3` の (3)(l)）。
 //! 見ないもの: 同じ対象の旧い再招待の失効（#2312）、台帳の再適用と再招待、口を正しい位置に挟まない実装、
-//! 期限の和を表せない時刻の行（入力の型が作れない）。
+//! 期限の和を表せない時刻の行（入力の型が作れない）、消費の時点で発行者の状態・役割を見ない実装（失格の時点の
+//! 失効が正しければ、この表は落とさない）、発行者の状態が読めないときの `Unknown`。
 //! 参照実装・偽の実装の合格は、組込み先の合格にも行の確定にも数えない（`ACPT-7`）。
 //! 失敗の理由は段の名前だけで、ID・再招待の値を出さない（`SECR-23`）。
 
@@ -31,6 +32,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// 本人を作る準備のケースの番号（親の表の番号と重ねない）。
 const TARGETS: u8 = 0xC0;
@@ -62,7 +64,10 @@ pub trait ReinvitationInterruptedIssue: Send + Sync {
 
 /// 試験専用の、発行と消費の途中に操作を割り込ませる口（仮称）。既定の実装は置かない（`HOST-23`）。
 ///
-/// 割り込ませ方は [`crate::contract::acting_change`] の doc に従う。
+/// 割り込ませ方は [`crate::contract::acting_change`] の doc に従う。ただし発行への発行者の停止・削除・降格・役割なしは、
+/// 変化が発行より後に並ぶ保存先が `change_committed_first = false` を返してよい。表は、発行が成功して 1 行と記録が残り、
+/// その行が失格の間も元へ戻した後も使えないことを見る。
+/// 申告の順は、割り込ませる操作の中で変化の確定の直後に行を読んで確かめる。ほかの割り込みと消費では `false` は不合格。
 pub trait ReinvitationInterleaved: Send + Sync {
     /// 発行を呼び、確認の後・書き込みの確定の前に `change` を確定させる。
     fn issue_reinvitation_with_interleaved_change<'a>(
@@ -490,7 +495,6 @@ where
         let absent = principal(83, 2)?;
         let suspended = create_principal(store, case, 0, 0).await?;
         let deleted = create_principal(store, case, 1, 0).await?;
-        let prior = issued(store, &admin, &suspended, "prior").await?;
         change(store, &suspended, IssuerChange::Suspend, "suspend").await?;
         change(store, &deleted, IssuerChange::Delete, "delete").await?;
         for (stage, target) in [
@@ -508,7 +512,6 @@ where
             }
         }
         change(store, &suspended, IssuerChange::Resume, "resume").await?;
-        redeemable(store, &prior, case, 1, &suspended, "prior").await?;
         issued(store, &admin, &suspended, "after resume").await?;
         Ok(())
     })
@@ -565,6 +568,8 @@ where
         let first = create_principal(store, case, 0, 0).await?;
         let second = create_principal(store, case, 1, 0).await?;
         let value = issued(store, &admin, &first, "first").await?;
+        // 別の対象の旧い再招待。値の重複の拒否で失効しないことを末尾で見る。
+        let older = issued(store, &admin, &second, "older").await?;
         let before = counts(store, &admin.who, &value).await?;
         for (stage, target) in [("other target", &second), ("same target", &first)] {
             if issue(store, &admin, target, &value).await? != refused(Rejection::AlreadyRegistered)
@@ -575,7 +580,8 @@ where
                 return Err(format!("{stage}: something changed"));
             }
         }
-        redeemable(store, &value, case, 1, &first, "original").await
+        redeemable(store, &value, case, 1, &first, "original").await?;
+        redeemable(store, &older, case, 2, &second, "older").await
     })
 }
 
@@ -776,8 +782,12 @@ where
             let before = counts(store, &admin.who, &value).await?;
             // 口が待つまで変化が始まらない形にする（呼んだ時点で効果が出る実装でも順が崩れない）。
             let (admin_ref, target_ref) = (&admin, &target);
+            let shown = presented(&value)?;
+            // 変化の確定の直後の行数。順の自己申告を表の側で確かめる。
+            let rows_at_change = AtomicUsize::new(usize::MAX);
+            let (shown_ref, observed) = (&shown, &rows_at_change);
             let operation: InterleavedOperation<'_> = Box::pin(async move {
-                match cut {
+                let changed = match cut {
                     Cut::Session => {
                         let revocation = SessionRevocation::new(admin_ref.id.clone(), CREATED);
                         store
@@ -786,7 +796,11 @@ where
                     }
                     Cut::Issuer(to) => store.change_issuer(&admin_ref.who, to).await,
                     Cut::Target(to) => store.change_issuer(target_ref, to).await,
-                }
+                };
+                changed?;
+                let rows = store.count_reinvitation_rows(shown_ref).await?;
+                observed.store(rows, Ordering::SeqCst);
+                Ok(())
             });
             let one = issuance(&admin.id, &admin.who, NOW, &target, &value)?;
             let got = store
@@ -794,7 +808,41 @@ where
                 .await
                 .map_err(|_| format!("{stage}: setup: interleave failed"))?;
             if !got.change_committed_first {
-                return Err(format!("{stage}: injection not effective"));
+                // 発行が先に並んだ形。書いた再招待は、失格の間も元へ戻した後も使えない。
+                let Cut::Issuer(to) = cut else {
+                    return Err(format!("{stage}: injection not effective"));
+                };
+                // 発行が先なら、変化が確定した時点で行がある。無ければ、申告の順が違うか変化が走っていない。
+                if rows_at_change.load(Ordering::SeqCst) != 1 {
+                    return Err(format!(
+                        "{stage}: issue first: not written before the change"
+                    ));
+                }
+                if got.outcome != Ok(())
+                    || counts(store, &admin.who, &value).await? != (before.0 + 1, 1)
+                {
+                    return Err(format!("{stage}: issue first: not issued"));
+                }
+                let restore = DISQUALIFICATIONS
+                    .iter()
+                    .find(|(d, _)| *d == to)
+                    .and_then(|(_, r)| *r);
+                for back in std::iter::once(None).chain(restore.map(Some)) {
+                    if let Some(back) = back {
+                        change(store, &admin.who, back, &stage).await?;
+                    }
+                    if redeem(store, &value, case, n, NOW).await?
+                        != refused_id(Rejection::AlreadyConsumed)
+                    {
+                        return Err(format!("{stage}: usable after the later change"));
+                    }
+                }
+                // 対照。元へ戻した後の新しい発行は使える（削除は戻せない）。
+                if restore.is_some() {
+                    let fresh = issued(store, &admin, &target, &stage).await?;
+                    redeemable(store, &fresh, case, 100 + n, &target, &stage).await?;
+                }
+                continue;
             }
             if counts(store, &admin.who, &value).await? != (before.0, 0) {
                 return Err(format!("{stage}: written after the change"));

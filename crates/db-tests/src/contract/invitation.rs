@@ -862,6 +862,7 @@ async fn concurrent_variants<S: InvitationStore + InvitationContactSeed + Invita
 
 /// 試験の準備専用の再招待の保存（仮称）。再招待の発行の契約の操作ではない（発行は TASK-263）。
 /// 結び付ける本人は呼び出し側が先に用意する。既定の実装は置かない（HOST-23）。
+/// 義務: 発行した本人は、実装が有効な管理者を用意して再招待に結び付ける（無いと消費できない）。
 pub trait ReinvitationSeed: Send + Sync {
     /// 未消費の再招待を、`principal` に結び付けて 1 件保存する。
     fn seed_reinvitation(

@@ -3,7 +3,8 @@
 //! 陰性対照は、発行でセッションの条件・無操作の期限・発行者の資格・対象の有無・対象の状態を見ない、確認と書き込みを分ける、
 //! 対象の失敗だけ別の理由を返す、同じ値を上書きする、種別を見ない、行と記録を別々に書く実装と、消費で発行者を見ない・
 //! 状態だけ見る・役割だけ見る・消費の時点だけ見る・確認と消費を分ける・発行者なしを通す・発行者を期限より先に見る・
-//! 期限ちょうどを通す実装。偽の実装はメモリ実装でも DB の実装でもなく、合格は組込み先の合格にも確定にも数えない（`ACPT-7`）。
+//! 期限ちょうどを通す実装。発行が先に並ぶ形は、正しい実装と、後の失格が取りこぼす実装・順を偽る実装を流す。
+//! 値の重複の拒否で別の対象の再招待を失効させる実装も流す。偽の実装はメモリ実装でも DB の実装でもなく、合格は組込み先の合格にも確定にも数えない（`ACPT-7`）。
 
 mod idle_fake;
 
@@ -39,6 +40,7 @@ use idle_fake::{IDLE_FAULTS, Idle, IdleClock};
 use std::future::{Future, ready};
 use std::hash::{BuildHasher, DefaultHasher, Hasher, RandomState};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
 /// 偽の実装の future はすぐに終わるので、上限つきで回して無限待ちにしない。
@@ -80,7 +82,19 @@ enum Mode {
     AllowsMissingIssuer,
     ChecksIssuerBeforeExpiry,
     PassesAtExpiry,
+    /// 発行者の変化の口で発行が先に並ぶ。後の失格は書いた行も使えなくする（正しい実装）。
+    IssueFirst,
+    /// 発行が先に並び、後の失格が並行して書かれた行を取りこぼす。
+    IssueFirstStopMissesNew,
+    /// 削除の割り込みだけ、削除の後に書いて「発行が先」と返す。
+    LiesOrderOnDelete,
+    /// 別の対象との値の重複の拒否で、指定した対象の旧い再招待を失効させる。
+    DuplicateRevokesOtherTarget,
 }
+
+/// 発行の割り込みの呼び出しは表の順で、発行者の停止・削除・降格・役割なしは 2〜5 回目。
+const ISSUER_CUTS: std::ops::RangeInclusive<usize> = 1..=4;
+const ISSUER_DELETE_CUT: usize = 2;
 
 struct Session {
     hash: SessionValueHash,
@@ -123,6 +137,7 @@ struct Tables {
 struct Fake {
     mode: Mode,
     tables: Mutex<Tables>,
+    issue_cuts: AtomicUsize,
 }
 
 fn unknown<T: Send>() -> impl Future<Output = Result<T, StoreError>> + Send {
@@ -231,6 +246,18 @@ impl Fake {
             .iter()
             .any(|r| r.secret.expose() == secret.expose())
         {
+            if self.mode == Mode::DuplicateRevokesOtherTarget {
+                let target = issuance.target().as_bytes();
+                let elsewhere = t
+                    .reinvitations
+                    .iter()
+                    .any(|r| r.secret.expose() == secret.expose() && r.target != target);
+                for r in &mut t.reinvitations {
+                    if elsewhere && !r.consumed && r.target == target {
+                        r.revoked = true;
+                    }
+                }
+            }
             return Err(rejected(Rejection::AlreadyRegistered));
         }
         let who = issuance.acting_session().principal().as_bytes().to_vec();
@@ -563,7 +590,27 @@ impl ReinvitationInterleaved for Fake {
         change: InterleavedOperation<'a>,
     ) -> Result<InterleavedOutcome<()>, StoreError> {
         let (issuance, records) = issuance.into_parts();
-        let outcome = if self.mode == Mode::IssueSplitsCheck {
+        let call = self.issue_cuts.fetch_add(1, Ordering::Relaxed);
+        let issue_first = matches!(self.mode, Mode::IssueFirst | Mode::IssueFirstStopMissesNew)
+            && ISSUER_CUTS.contains(&call);
+        if issue_first {
+            let outcome = self.issue(&issuance, &kinds(&records));
+            change.await?;
+            if self.mode == Mode::IssueFirstStopMissesNew {
+                let secret = issuance.reinvitation().secret();
+                for r in &mut self.tables.lock().unwrap().reinvitations {
+                    if r.secret.expose() == secret.expose() {
+                        r.revoked = false;
+                    }
+                }
+            }
+            return Ok(InterleavedOutcome {
+                change_committed_first: false,
+                outcome,
+            });
+        }
+        let lies = self.mode == Mode::LiesOrderOnDelete && call == ISSUER_DELETE_CUT;
+        let outcome = if self.mode == Mode::IssueSplitsCheck || lies {
             let checked = self.check_issue(&mut self.tables.lock().unwrap(), &issuance);
             change.await?;
             checked.and_then(|()| {
@@ -578,7 +625,7 @@ impl ReinvitationInterleaved for Fake {
             self.issue(&issuance, &kinds(&records))
         };
         Ok(InterleavedOutcome {
-            change_committed_first: true,
+            change_committed_first: !lies,
             outcome,
         })
     }
@@ -778,6 +825,7 @@ fn failed(mode: Mode) -> Vec<&'static str> {
     let fake = || Fake {
         mode,
         tables: Mutex::default(),
+        issue_cuts: AtomicUsize::new(0),
     };
     let table = reinvite_cases::<Fake>();
     let run = block_on(run_cases("fake", fake, &table));
@@ -785,6 +833,7 @@ fn failed(mode: Mode) -> Vec<&'static str> {
     run.outcomes()
         .iter()
         .filter(|o| o.failure().is_some())
+        .inspect(|o| println!("{mode:?}: {} {:?}", o.id(), o.failure()))
         .map(|o| o.id())
         .collect()
 }
@@ -843,6 +892,23 @@ fn broken_redemption_is_detected() {
     for (mode, want) in cases {
         assert_eq!(failed(mode), want, "{mode:?}");
     }
+}
+
+#[test]
+fn issue_first_order_is_accepted() {
+    assert_eq!(failed(Mode::IssueFirst), Vec::<&str>::new());
+}
+
+#[test]
+fn broken_issue_first_and_duplicate_are_detected() {
+    let cases: [(Mode, &[&str]); 3] = [
+        (Mode::IssueFirstStopMissesNew, &[ISSUE_CUT]),
+        (Mode::LiesOrderOnDelete, &[ISSUE_CUT]),
+        (Mode::DuplicateRevokesOtherTarget, &[OVERWRITE]),
+    ];
+    let got = cases.map(|(mode, _)| (mode, failed(mode)));
+    let want = cases.map(|(mode, ids)| (mode, ids.to_vec()));
+    assert_eq!(got, want);
 }
 
 /// `Saturating` は期限の和を表せない行でだけ違う。その行は再招待の入力が作れないので、この表は見ない。

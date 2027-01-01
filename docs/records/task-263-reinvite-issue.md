@@ -188,13 +188,15 @@ member の再招待と管理者の自己再招待を、件数の試験で確か�
 
 | 見た振る舞い | 参照 | 試験 |
 | --- | --- | --- |
-| 発行して受諾でき、1 回だけで、期限ちょうどは拒否 | `LIFE-40` | `reinvite_cases` の `reinvite-issue-then-redeem` |
+| 発行して受諾でき、1 回だけで、期限ちょうどは拒否 | `LIFE-40`・`LIFE-17`・`AUDB-16` | `reinvite_cases` の `reinvite-issue-then-redeem` |
 | 操作中のセッションの条件・無操作の期限 | `SESS-38`・`SESS-19` | `reinvite-issue-condition`・`reinvite-issue-acting-idle` |
 | 対象なし・停止・削除は同じ拒否 | `THRT-25` | `reinvite-issue-target` |
 | 失格の操作者は発行できない | `LIFE-40` | `reinvite-issue-operator-disqualified` |
 | 値を上書きしない・種別の不備・記録の失敗で何も残らない | `AUDB-15`・`HOST-12`・`AUDB-2` | `reinvite-issue-no-overwrite`・`reinvite-issue-bad-kinds`・`reinvite-issue-injection` |
+| 値の重複の拒否は、別の対象の旧い再招待を失効させない | `AUDB-15` | `reinvite-issue-no-overwrite` |
 | 発行者の失格の後は受諾できず、戻しても同じ。発行者の無い行は拒否 | `LIFE-40` | `reinvite-redeem-issuer-disqualified`・`reinvite-redeem-without-issuer` |
 | 途中の失効・発行者の変化が先に確定したら成功を残さない | `SESS-38`・`LIFE-40` | `reinvite-issue-interleaved`・`reinvite-redeem-interleaved` |
+| 発行が先に並んだら、書いた再招待は失格の間も元へ戻した後も使えない（削除は戻さない） | `LIFE-40` | `reinvite-issue-interleaved` |
 | 保存の値と返す平文の一致・43 文字の正準形・乱数と保存の失敗 | `SECR-34`・`HOST-2`・`AUDB-28` | `reinvite_issue/tests/store_tests.rs` |
 | 形が違う値は保存先に渡す型を作れない | — | `wrong_shape_is_refused_by_the_type`（`db_contract_reinvitation.rs`） |
 | 新しい発行が同じ対象の旧い再招待を失効させる（メモリ実装だけ） | `LIFE-40` | `life_40_new_reinvitation_revokes_the_previous_one` |
@@ -206,12 +208,19 @@ member の再招待と管理者の自己再招待を、件数の試験で確か�
 - 参照のメモリ実装を 1 つずつ壊した（コミットしない）。発行者の確認を外すと `reinvite-redeem-without-issuer`、
   セッションの条件を外すと `reinvite-issue-condition`・`reinvite-issue-acting-idle`・`reinvite-issue-interleaved`、
   失格の時点の失効を外すと `reinvite-redeem-issuer-disqualified` が落ちた。
+- 同じ模擬に足した形（独立の監査の指摘の後）。発行が先に並ぶ正しい実装は全ケースに合格する。後の失格が並行して
+  書かれた行を取りこぼす実装と、削除の後に書いて「発行が先」と偽る実装は `reinvite-issue-interleaved` で、
+  値の重複の拒否で別の対象の旧い再招待を失効させる実装は `reinvite-issue-no-overwrite` で落ちる。
+- 発行が先の形の順は、割り込ませる操作の中で変化の確定の直後に行数を読んで確かめる（Claude の案）。
+  削除は戻せず、失格の間の拒否は消費の時点の確認でも出るので、削除で行を取りこぼす実装はこの形では落ちない。
+- 見ていないもの: 同じ対象への同時の発行で使える再招待が 1 件以下（契約の文だけ）。操作中のセッションの失効と
+  対象の停止・削除は、発行が先に並ぶ保存先を不合格にする（緩めていない）。
 
 ### 走査の表の変更（人が行を確かめる）
 
 `approval_screen_scan` の `confirmation: ReinviteConfirmation,` の件数を 2 から 3 にした。ほかに
 `attempt_gate_scan`・`important_operation_gate_scan`・`free_text_judgement_scan`（試験の準備の口 2 件を「運ばない」に分類）・
-`recovery_means_scan`・`registration_finish_no_external_notice` などの固定の表に行を足した。期待は緩めていない。
+`recovery_means_scan`・`registration_finish_no_external_notice` などの固定の表に行を足した。見張る語を足した表のほかに、許す件数・場所・分類を増やした表がある（`approval_screen_scan`・`attempt_gate_scan`・`free_text_judgement_scan`・`registration_finish_no_external_notice`・`db_contract_classify`）。人が行を確かめる。
 
 ### 公開 API の検査
 

@@ -206,8 +206,10 @@ struct StoreReinvite<'a, I> {
 }
 
 impl<I: InvitationStore> StoreReinvite<'_, I> {
+    /// 認可の印を受け、関門を通らない呼び出しを型で作れなくする（`HOST-16`）。
     async fn write(
         self,
+        _: &HostAuthorized<'_>,
         acting: ActingSessionCondition,
         target: PrincipalId,
     ) -> Result<(), ReinvitationWriteError> {
@@ -237,14 +239,14 @@ impl<I: InvitationStore> ReinviteIssueEffect for StoreReinvite<'_, I> {
 
     fn apply(
         self,
-        _: &HostAuthorized<'_>,
+        mark: &HostAuthorized<'_>,
         acting: ActingSessionCondition,
         target: PrincipalId,
         confirmation: ReinviteConfirmation,
     ) -> impl Future<Output = Self::Output> + Send {
         // TODO(#1864): 注記を監査に載せる。それまで注記は保存先にも監査にも渡らない。
         let _ = confirmation;
-        self.write(acting, target)
+        self.write(mark, acting, target)
     }
 }
 

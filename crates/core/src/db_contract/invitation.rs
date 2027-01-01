@@ -1009,6 +1009,8 @@ pub trait InvitationStore: Send + Sync {
     ///   （発行者の無い行の拒否は Claude の案）。状態が読めないとき・未知の値は [`StoreError::Unknown`]。
     ///   消費済み・失効済みの行は期限を過ぎても `AlreadyConsumed`。未失効で期限切れの行は、発行者を確かめるより先に
     ///   `Expired`（Claude の案）。
+    ///   運用コマンドの再招待（`TASK-265`）の扱いは未決。発行者の無い行や仮の発行者の行をこの操作に通さず、
+    ///   着手の前に利用者に伺う。
     /// - 停止・削除・降格（役割の行を無くすことを含む）の操作の義務: 同じ単位で、その本人が発行した未消費の再招待を
     ///   使えなくする。解除や復帰の後も使えないままにする。消費の時点の状態の確認だけでは足りない。
     ///   停止の操作（[`super::PrincipalStateStore::suspend_principal`]）はこの義務を負う。
@@ -1083,6 +1085,10 @@ pub trait InvitationStore: Send + Sync {
     /// - 記録は [`ChangeKind::AdministratorReinvitationIssuance`](super::ChangeKind::AdministratorReinvitationIssuance) がちょうど 1 件で、記録の対象は
     ///   発行した本人（Claude の案）。欠け・余分・別の種別は何も書かず [`StoreError::Unknown`]。
     /// - 時刻は `acting.at_ms()` だけを使う（AUDB-16）。`Unknown` は成功と読まず、そのまま繰り返さない（AUDB-28）。
+    /// - 並行の義務: 操作中のセッションの失効、発行した本人の停止・削除・降格（役割の行を無くすことを含む）、対象の
+    ///   停止・削除がこの操作の確定より前に確定したら、成功を残さない。この操作が先に確定したら、後から確定する
+    ///   発行した本人の停止・削除・降格は、この操作が書いた再招待も使えなくし、解除や復帰の後も戻さない。
+    ///   同じ対象への発行を同時に出しても、使える再招待は 1 件以下（最後の文は Claude の案）。
     /// - 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。`HOST-23`）。
     fn issue_reinvitation(
         &self,
