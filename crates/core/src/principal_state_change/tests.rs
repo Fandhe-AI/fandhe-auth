@@ -1,16 +1,17 @@
-//! 停止・再開の入口の試験。台帳・保存先・認可は〔モック〕で、充足や確定の根拠にしない（`ACPT-7`・`CG-2`）。
+//! 停止・再開・削除の入口の試験。台帳・保存先・認可は〔モック〕で、充足や確定の根拠にしない（`ACPT-7`・`CG-2`）。
 
 use core::future::Future;
 use std::sync::Mutex;
 
 use super::{
-    PrincipalStateChangeError, PrincipalStateChangeRequest, PrincipalStateDeps,
+    OwnPrincipalDeleteRequest, PrincipalStateChangeError, PrincipalStateChangeRequest,
+    PrincipalStateDeps, delete_own_principal_with_session, delete_principal_with_session,
     resume_principal_with_session, suspend_principal_with_session,
 };
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected as SinkInjected};
 use crate::db_contract::SessionScope;
 use crate::db_contract::{
-    ChangeKind, LedgerSeq, PrincipalId, PrincipalResumption, PrincipalState,
+    ChangeKind, LedgerSeq, PrincipalDeletion, PrincipalId, PrincipalResumption, PrincipalState,
     PrincipalStateSnapshot, PrincipalStateStore, PrincipalSuspension, Recorded, Rejection,
     StoreError,
 };
@@ -132,6 +133,20 @@ impl PrincipalStateStore for States {
             with_record: change.ledger_entry().is_some(),
         }))
     }
+
+    fn delete_principal(
+        &self,
+        deletion: Recorded<PrincipalDeletion>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (change, records) = deletion.into_parts();
+        std::future::ready(self.keep(Written {
+            to: Deleted,
+            target: change.principal().clone(),
+            version: change.expected_version(),
+            kinds: records.iter().map(|r| r.kind()).collect(),
+            with_record: change.ledger_entry().is_some(),
+        }))
+    }
 }
 
 struct Env {
@@ -191,7 +206,14 @@ impl Env {
             now_ms: call.now_ms,
             window: call.window,
         };
-        if to == Suspended {
+        if to == Deleted {
+            block_on(delete_principal_with_session(
+                &call.sessions,
+                &audit,
+                deps,
+                request,
+            ))
+        } else if to == Suspended {
             block_on(suspend_principal_with_session(
                 &call.sessions,
                 &audit,
@@ -208,13 +230,47 @@ impl Env {
         }
     }
 
+    /// 本人の削除。認可の口を受け取らない。
+    fn run_own(&self, call: &Call) -> Result<(), PrincipalStateChangeError> {
+        let deps = PrincipalStateDeps {
+            ledger: &self.ledger,
+            application: &REGISTERED,
+            states: &self.states,
+            writer: crate::db_contract::LedgerWriterId::new([9; 16]),
+        };
+        let presented = presented();
+        let request = OwnPrincipalDeleteRequest {
+            presented: &presented,
+            now_ms: call.now_ms,
+            window: call.window,
+        };
+        block_on(delete_own_principal_with_session(
+            &call.sessions,
+            deps,
+            request,
+        ))
+    }
+
     fn untouched(&self) -> bool {
         self.ledger.calls() == 0 && self.states.written.lock().unwrap().is_empty()
     }
 }
 
-/// 2 つの操作の（変更先, 変更元）。
-const CASES: [(PrincipalState, PrincipalState); 2] = [(Suspended, Active), (Active, Suspended)];
+/// 管理者の操作の（変更先, 変更元）。
+const CASES: [(PrincipalState, PrincipalState); 4] = [
+    (Suspended, Active),
+    (Active, Suspended),
+    (Deleted, Active),
+    (Deleted, Suspended),
+];
+
+fn kinds_of(to: PrincipalState) -> Vec<ChangeKind> {
+    match to {
+        Suspended => vec![ChangeKind::Suspension, ChangeKind::Revocation],
+        Active => vec![ChangeKind::Resumption],
+        _ => vec![ChangeKind::Deletion, ChangeKind::Revocation],
+    }
+}
 
 // LIFE-49・AUDB-68: 成功は台帳に 1 件書き、読んだ版と記録を添えて 1 回だけ保存する。
 #[test]
@@ -227,23 +283,18 @@ fn life_49_an_allowed_change_is_written_once_with_its_record() {
         let (actor, action, resource) = &requests[0];
         assert!(actor.as_str() == principal_ref(&principal(ADMIN)));
         assert!(resource.as_str() == principal_ref(&principal(TARGET)));
-        let want = if to == Suspended {
-            AdminAction::Suspend
-        } else {
-            AdminAction::Resume
+        let want = match to {
+            Suspended => AdminAction::Suspend,
+            Active => AdminAction::Resume,
+            _ => AdminAction::Delete,
         };
         assert!(*action == want);
         assert_eq!(env.ledger.entries().len(), 1);
-        let kinds = if to == Suspended {
-            vec![ChangeKind::Suspension, ChangeKind::Revocation]
-        } else {
-            vec![ChangeKind::Resumption]
-        };
         let expected = Written {
             to,
             target: principal(TARGET),
             version: version(),
-            kinds,
+            kinds: kinds_of(to),
             with_record: true,
         };
         assert_eq!(*env.states.written.lock().unwrap(), vec![expected]);
@@ -326,8 +377,13 @@ fn host_14_a_refused_change_writes_nothing() {
 #[test]
 fn life_50_unlisted_or_unknown_targets_look_the_same() {
     for (to, from) in CASES {
-        let other = if from == Active { Suspended } else { Active };
-        for target in [None, Some(other), Some(Deleted)] {
+        // 削除は有効と停止中のどちらからも表にある。
+        let other = match (to, from) {
+            (Deleted, _) => None,
+            (_, Active) => Some(Suspended),
+            _ => Some(Active),
+        };
+        for target in [None, other, Some(Deleted)] {
             let env = Env::new(target);
             let got = env.run(to, &Call::new());
             assert!(matches!(got, Err(PrincipalStateChangeError::Denied)));
@@ -414,4 +470,96 @@ fn audb28_a_failure_after_the_append_is_unconfirmed_and_not_retried() {
             assert_eq!(env.states.written.lock().unwrap().len(), 1);
         }
     }
+}
+
+// LIFE-49・AUDB-68: 本人の削除は認可を問わず、自分を対象に台帳へ 1 件書いて 1 回だけ保存する。
+#[test]
+fn life_49_a_principal_deletes_itself_once() {
+    let env = Env::new(None);
+    assert!(env.run_own(&Call::new()).is_ok());
+    assert!(env.host.requests().is_empty());
+    assert_eq!(env.ledger.entries().len(), 1);
+    let expected = Written {
+        to: Deleted,
+        target: principal(ADMIN),
+        version: version(),
+        kinds: kinds_of(Deleted),
+        with_record: true,
+    };
+    assert_eq!(*env.states.written.lock().unwrap(), vec![expected]);
+}
+
+// LIFE-54・SESS-38: 本人の削除も、窓の外は状態を読まずに再認証を促す。関門の拒否は何も書かない。
+#[test]
+fn life_54_a_stale_principal_cannot_delete_itself() {
+    for case in refusals(ADMIN) {
+        let env = Env::new(None);
+        let call = Call {
+            sessions: case.sessions,
+            now_ms: case.now_ms,
+            window: case.window,
+            ..Call::new()
+        };
+        assert!(
+            matches!(env.run_own(&call), Err(PrincipalStateChangeError::Gate(g)) if g == case.want),
+            "{}",
+            case.label
+        );
+        assert_eq!(*env.states.reads.lock().unwrap(), 0, "{}", case.label);
+        assert!(env.untouched(), "{}", case.label);
+    }
+}
+
+// LIFE-49・THRT-25: 停止中・削除済みの本人は、自分を削除できない。
+#[test]
+fn life_49_a_stopped_principal_cannot_delete_itself() {
+    for state in [Suspended, Deleted] {
+        let mut env = Env::new(None);
+        env.states.admin = state;
+        let got = env.run_own(&Call::new());
+        assert!(matches!(got, Err(PrincipalStateChangeError::Denied)));
+        assert!(env.untouched());
+    }
+}
+
+// HOST-12・AUDB-28: 関門の後の失効と、読み取り・追記・保存の失敗を区別し、再試行しない。
+#[test]
+fn audb28_a_failed_self_deletion_is_classified_and_not_retried() {
+    let env = Env::new(None);
+    let mut call = Call::new();
+    call.sessions.later_info = Some(Ok(None));
+    assert!(matches!(
+        env.run_own(&call),
+        Err(PrincipalStateChangeError::Gate(
+            ReauthGateRefusal::SessionInvalid
+        ))
+    ));
+    assert!(env.untouched());
+
+    let mut env = Env::new(None);
+    env.states.unreadable = Some(ADMIN);
+    assert!(matches!(
+        env.run_own(&Call::new()),
+        Err(PrincipalStateChangeError::NotApplied(StoreError::Unknown))
+    ));
+    assert!(env.untouched());
+
+    let mut env = Env::new(None);
+    env.ledger = CountingLedger::failing(StoreError::Unknown);
+    assert!(matches!(
+        env.run_own(&Call::new()),
+        Err(PrincipalStateChangeError::NotApplied(StoreError::Unknown))
+    ));
+    assert!(env.states.written.lock().unwrap().is_empty());
+
+    let mut env = Env::new(None);
+    env.states.failure = Some(StoreError::Retryable);
+    assert!(matches!(
+        env.run_own(&Call::new()),
+        Err(PrincipalStateChangeError::Unconfirmed(
+            StoreError::Retryable
+        ))
+    ));
+    assert_eq!(env.ledger.entries().len(), 1);
+    assert_eq!(env.states.written.lock().unwrap().len(), 1);
 }
