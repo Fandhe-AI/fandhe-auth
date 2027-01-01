@@ -315,6 +315,8 @@ async fn a_disqualification_outside_read_committed_is_refused() {
             let got = write_issuer_change(&mut tx, who, change).await;
             assert!(got.is_err(), "{change:?} {isolation}");
         }
+        // 陽性対照: 同じ変化は READ COMMITTED では書ける（上の失敗は分離レベルによる）。
+        assert_eq!(apply(&pool, acting.principal(), change).await, Ok(()));
     }
     pool.close().await;
     running.stop().expect("stops");
