@@ -8,10 +8,13 @@
 `AuthConfig::validate` は未設定を通し、値があるときに形を検査する（空文字も拒否する）。未設定の拒否は、発行者を使う側の
 `Issuer::from_config`（`Unset`）が持つ（#5317 のコメントの番号 321。利用者の指示「今後の確認は推奨で進めてください」に
 よる推奨での進行で、個別の答えではない）。`ValidConfig` があることは、発行者が設定済みであることを意味しない。
+この時点で `Issuer::from_config` を呼ぶ本番のコードは `validate` だけで、発行・検証への結線は後の段である。未設定や既定値での
+穴埋めを、結線の側で止める試験はまだ無い（固定値の走査は #5321）。
 
 ## 広げた許可の表
 
-足すのは下の 4 行だけで、検査の規則は変えない。利用者が 2027-01-01 に認めた（番号 351。所在は
+足すのは下の 4 行だけで、検査の規則は変えない。利用者が 2027-01-01 に、ほかの番号と合わせた一括の答え「推奨で」で認めた
+（番号 351。範囲は示した文まで。表の「理由」「見逃し得る形」の書き方は Claude の案。所在は
 https://github.com/Fandhe-AI/fandhe-auth/issues/5317#issuecomment-8272971961 ）。
 
 - 理由: 発行者の URL は公開する値で、形は別の検査と試験で見る。
@@ -28,6 +31,12 @@ https://github.com/Fandhe-AI/fandhe-auth/issues/5317#issuecomment-8272971961 ）
 | `free_text_judgement_scan.rs` の `CARRIER_CLASSES` | `Issuer`（`PUBLIC`） | `VerifyIssuer::from_issuer` の引数が、文字列を運ぶ型 `Issuer` を受ける（R2c） | 型の名前だけで照合する。別の module や crate に同じ名前の文字列の型ができても通る。分類と中身の対応は照合しない |
 | 同じファイルの `RAW_ARG_NAMES` | （`with_provider_issuer`, `value`, `PUBLIC`） | 生の文字列の引数なので、行が無いと R2c に当たる | 関数名と引数名だけで照合する。同じ名前の関数と引数なら、別の型や crate でも中身によらず通る |
 | `config_boundary_points.rs` の除外 | `provider_issuer` | 大小の境界を持たない | 後で長さなどの境界を足しても、境界の表に無いことに気づけない。形の拒否は `auth_config_validate.rs` と `issuer/tests.rs` が見る |
+
+上の 4 行のほかに、番号 321 の扱いに合わせて次も変えた。番号 351 の範囲には入っていない（推奨で進めた分で、最後に利用者が確認する）。
+
+- `auth_config_validate.rs` の `UNSET_ALLOWED`（`provider_issuer` の 1 件）: `host_held_items_have_no_default` の期待を「`REQUIRED` と
+  一致」から「`REQUIRED` との和と一致」に変えた（緩める向き）。ここへ名前を足すと、未設定の拒否を書き忘れた欄も試験を通る。
+- `host_value_copy_scan.rs` の `HOST_VALUE_SETTERS`: `with_provider_issuer` を走査の対象に足した（厳しくする向き）。
 
 ## 値が表示に出る範囲
 
@@ -48,4 +57,5 @@ https://github.com/Fandhe-AI/fandhe-auth/issues/5317#issuecomment-8272971961 ）
 ## 人の確認待ち
 
 - 分類 `PUBLIC` と理由の文は Claude の案。
+- 大文字の host・既定のポート（`:443`）・path の `%2F` などは、正規化せずに受ける。完全一致で比べるので、別の表記の同じ URL は一致しない。
 - 欄を `IssuerSetting` で包んで `Debug` の値を伏せた扱いと、型の名前（仮称）。

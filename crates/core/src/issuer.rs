@@ -12,7 +12,8 @@ use crate::url_syntax::{char_ok, host_ok, is_dot_segment, percent_encoding_ok};
 /// 規則の細部は〔提案〕で、人の確認待ち。
 /// `http://localhost` も拒否する。開発プロファイルで緩める結線（`OPRV-73`）は #3570・TASK-273 の残り。
 ///
-/// 発行・検証の本番の経路は、生の文字列でなくこの型から値を取る。`&str` を受ける口の置き換えは、発行の結線の段で行う。
+/// 発行・検証の本番の経路は、生の文字列でなくこの型から値を取る。今は `&str` を受ける口が残り、機械では止めていない。
+/// TODO(#5316): `&str` を受ける口を、発行の結線の段でこの型に置き換える。
 #[derive(Debug)]
 pub(crate) struct Issuer(String);
 

@@ -294,7 +294,8 @@ impl AuthConfig {
     /// 自社の Provider の発行者の識別子 `iss`（`DPOL-48`）を設定する。外部 IdP の issuer ではない。既定値は無い。
     ///
     /// - 形は https で末尾 `/` なし。この関数では拒否せず、[`AuthConfig::validate`] が不正な形（空文字を含む）を拒否する。
-    /// - 未設定は `validate` を通る（Provider を使わない場合は設定しない）。発行者を使う側が未設定を拒否する。
+    /// - 未設定は `validate` を通る（Provider を使わない場合は設定しない）。未設定の拒否は発行者を使う側が持つ約束で、
+    ///   発行・検証への結線はまだ無い。Provider を使う組込み先は [`AuthConfig::provider_issuer`] が `Some` かを自分でも確かめる。
     /// - 秘密を渡さない。`AuthConfig` と [`ValidConfig`] の `Debug` はこの値を出さない（[`AuthConfig::provider_issuer`] は返す）。
     /// - 名前は仮称で人の確認待ち。
     #[must_use]
