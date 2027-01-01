@@ -32,8 +32,8 @@ Issue の各段がこの文書に節を足す。判定・値の決定・「確�
 
 ### 走査の表
 
-`crates/core/tests/free_text_judgement_scan.rs`（`HAPR-9`）の表に 2 行足した。外の型の表に `NonceMacPort`（64 件から 65 件）、
-生の文字列の引数の表に `verify_nonce` の `presented`（`OPAQUE`。28 件から 29 件）。分類は Claude の案で、検査の規則は変えていない。
+`crates/core/tests/free_text_judgement_scan.rs`（`HAPR-9`）の表に 2 行足した。外の型の表に `NonceMacPort`、
+生の文字列の引数の表に `verify_nonce` の `presented`（`OPAQUE`）。分類は Claude の案で、検査の規則は変えていない。
 追加の範囲は、この trait の名前と、この関数のこの引数の 2 行だけ。理由は、走査が未分類の型・引数を失敗にするため。
 `presented` を専用の型で受ける形は、手元で試すと走査が型の表の行を求めた（R2c）。行は減らず、許可の単位が関数の引数から型に広がると読み、採っていない（Claude の読み）。
 
@@ -49,7 +49,7 @@ Issue の各段がこの文書に節を足す。判定・値の決定・「確�
 ### 鍵を使う口の表
 
 `crates/core/tests/key_port_scan/table.rs`（`TASK-509` 5/8）は、表と実物が過不足なく一致することを求める。
-無くなった `NonceKeyProvider` の行を外し、`NonceMacPort` の行を「計算を頼む」の群に置いた（18 行のまま。区分は案で人の確認待ち）。
+無くなった `NonceKeyProvider` の行を外し、`NonceMacPort` の行を「計算を頼む」の群に置いた（1 行ずつの入れ替えで、行の数は変わらない。区分は案で人の確認待ち）。
 DPoP の nonce の HMAC の鍵は口の実装の中にあり、本体へは出ない。本体は MAC の入力を渡し、32 バイトの結果を受ける。
 
 ### 残り
