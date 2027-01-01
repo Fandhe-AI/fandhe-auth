@@ -9,6 +9,8 @@
 
 ### Changed
 
+- **破壊的変更**: 台帳の欠番を済みにする `LedgerApplicationStore::settle_ledger_gaps` は、`&LedgerGaps` の代わりに `&LedgerGapSettlement` を受ける。運用担当の識別子（`LedgerOperatorId`）と、見せて確かめた台帳の ID・番号が欠番と一致するときだけ作れる。実装は、成功のたびに担当・時刻・台帳の ID・番号の監査の記録を番号と同じトランザクションで残し、書けなければ何も変えない（`AUDB-70`・`HOST-12`・#8145。名前と形は Claude の案で、人の確認待ち）。`fandhe-auth-db-tests` に表 `ledger_settlement::cases`（`suite::ledger_settlement`）を足した。
+  移行: 保存先の実装は引数を `&LedgerGapSettlement` に変え、記録を番号と同じトランザクションで書く。呼び出し元は欠番を運用担当に見せ、確かめた番号と担当の識別子から `LedgerGapSettlement::new` で値を作る。新しい表を流す組込み先は、試験専用の口 `LedgerSettlementReadBack`・`LedgerSettlementRecordFailure` を実装する。PostgreSQL の参照実装（`fandhe-auth-adapter-pg`。試験専用）は新しい表 `public.ledger_gap_settlements` に監査の記録を書く。既存の DB では、`install_ledger_application_schema` を流し直すか、表を作って書き込む役割に権限（`INSERT`。読み返すなら `SELECT` も）を付ける。
 - **破壊的変更**: `fandhe-auth-core` の公開の認可の口 `host_authorizer::authorize_admin_action` を公開から外し、監査の送り先と時計を必ず受け取る `authorize_admin_action_recorded` に置き換えた（拒否を監査へ 1 件送る。`HOST-12`・`HOST-13`・`HOST-15`・`D-2026-12-25-3` の (3)(i)・#7881。名前は仮称）。再招待（`AdminAction::Reinvite`）で操作者と対象が同じ文字列なら、認可が許可しても拒否する（`LIFE-40`）。`AdminActionEventDetail::operation` の語に `api_key_issue`・`api_key_revoke`・`api_key_scope_delegate` を足した（仮称）。
   移行: `authorize_admin_action` の代わりに `authorize_admin_action_recorded` を呼び、`AuthEventSink` と `Clock` を渡す。`Err` は `into_parts()` で拒否と記録の成否に分ける。成否は利用者への応答に出さない。再招待では操作者と対象を同じ形の本人の内部 ID で渡し、操作者自身を対象にした再招待は行えないものとして扱う。公開の口から API Key の操作を問うた拒否は `ApiKeyRejected` でなく `AdminActionRejected` になるので、監視は両方を見る。
 - **破壊的変更**: クライアントの登録の読み込み（`load_registrations`）は、フラグメント（`#` 以降。空の `#` だけも）つきの `backchannel_logout_uri` を拒否する（根拠は OpenID Connect Back-Channel Logout 1.0 の 2.2。登録の検査の行 `OCL-13` にフラグメントの条件は無い。#8340）。今まで受け付けていた値も拒否になり、1 件でも拒否すると全体の読み込みが失敗する。`%23` はこの理由では拒否しない。`redirect_uris` の扱いは変えていない。
@@ -435,6 +437,8 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に、自社の Provider の発行者の識別子の任意の欄 `provider_issuer`（名前は仮称）を足した。既定値は無い。`validate` は未設定を通し、値があるときは、https でない・末尾 `/` がある・`?` `#` `@` を含むなどの形（空文字を含む）を拒否する（`DPOL-48`・`TASK-780`）。設定の型の変更なので印を付ける。
+  移行: この欄を設定しない組込み先に作業は無い。発行者を使うときは `with_provider_issuer` で URL を設定する。
 - `fandhe-auth-core` の登録の読み込み（この変更の時点では crate 内。公開の入口は Added の `load_registrations` で、同じ検査が掛かる）で、「自社 RP 向け」の印も「ステートレス検証のみ」の印も無い登録にも寿命の上限 L を掛けるようにした（`TASK-726`・`OCL-10`）。L を超える登録が 1 件でもあると、これまで受理していた設定でも読み込み全体が拒否に変わる。L ちょうどは受理する。
   移行: 該当する登録の寿命を L 以内にする。例外の対象の登録は「ステートレス検証のみ」の印を付け、例外の上限以内にする（印は検査を避ける目的で付けるものではない）。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerReapplyBatch::rest_from_ledger` が、初めに `TombstoneLedger::last_ledger_seq` を読み、その番号の記録で読み終えるようになった（`TASK-618`・`AUDB-68`・`D-2026-12-30-1` の (3)(g)。#8234）。署名は変えていない。追記が続いていても読み終わる。最後の番号の記録に届く前に記録が尽きる、その番号の記録が無い、その番号が `after` より前（台帳が空で `after` がある場合を含む）の場合は `LedgerEvidenceError::InconsistentRead`。最後の番号を読めなければ `LedgerEvidenceError::Read`。

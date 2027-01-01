@@ -609,6 +609,7 @@ fn all_reports() -> Vec<Report> {
         block_on(suite::ledger_identity_report("unit", || Unit)),
         block_on(suite::ledger_invitations_report("unit", || Unit)),
         block_on(suite::ledger_raw_records_report("unit", || Unit)),
+        block_on(suite::ledger_settlement_report("unit", || Unit)),
         block_on(suite::outbound_http_report("unit", || Unit)),
         block_on(suite::pairwise_id_report("unit", || Unit)),
         block_on(suite::pending_authz_report("unit", || Unit)),
@@ -817,7 +818,7 @@ impl fandhe_auth_core::db_contract::LedgerApplicationStore for Unit {
     }
     fn settle_ledger_gaps(
         &self,
-        _: &fandhe_auth_core::db_contract::LedgerGaps,
+        _: &fandhe_auth_core::db_contract::LedgerGapSettlement,
     ) -> impl Future<Output = Result<(), fandhe_auth_core::db_contract::LedgerApplyError>> + Send
     {
         std::future::ready(Err(fandhe_auth_core::db_contract::LedgerApplyError::Store(
@@ -1047,5 +1048,31 @@ impl fandhe_auth_db_tests::contract::outbound_http::OutboundHttpProbe for Unit {
     }
     fn wait_limit(&self) -> impl Future<Output = ()> + Send {
         std::future::ready(())
+    }
+}
+
+impl fandhe_auth_db_tests::contract::ledger_settlement::LedgerSettlementReadBack for Unit {
+    fn read_ledger_settlements(
+        &self,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Vec<fandhe_auth_db_tests::contract::ledger_settlement::LedgerSettlementEntry>,
+            StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl fandhe_auth_db_tests::contract::ledger_settlement::LedgerSettlementRecordFailure for Unit {
+    fn settle_ledger_gaps_failing_record(
+        &self,
+        _: &fandhe_auth_core::db_contract::LedgerGapSettlement,
+    ) -> impl std::future::Future<
+        Output = Result<(), fandhe_auth_core::db_contract::LedgerApplyError>,
+    > + Send {
+        std::future::ready(Err(
+            fandhe_auth_core::db_contract::LedgerApplyError::UnregisteredLedger,
+        ))
     }
 }

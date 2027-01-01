@@ -21,6 +21,11 @@ pub const TABLE: [(&str, &str, &[&str]); 19] = [
         "LowEntropyMacPort",
         &["mac_sha256"],
     ),
+    (
+        "core/src/dpop/nonce_mac.rs",
+        "NonceMacPort",
+        &["mac_sha256"],
+    ),
     ("core/src/es256_sign.rs", "Es256SignPort", &["sign_es256"]),
     (
         "core/src/rs256_sign.rs",
@@ -48,11 +53,6 @@ pub const TABLE: [(&str, &str, &[&str]); 19] = [
         &["derive"],
     ),
     // 秘密の値を渡す（鍵か、秘密値の型の値を受け渡す）。
-    (
-        "core/src/dpop/nonce_key.rs",
-        "NonceKeyProvider",
-        &["current_key"],
-    ),
     (
         "core/src/secret_provider.rs",
         "SecretProvider",
