@@ -24,7 +24,7 @@ pub(crate) enum ClientSecretVerdict {
 
 /// クライアントが secret を提示した方式。登録の値ではない（登録の方式に `client_secret_post` は無い。`OCL-19`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PresentedMethod {
+pub(super) enum PresentedMethod {
     Basic,
     Post,
 }
@@ -129,6 +129,20 @@ async fn authenticate_presented<'r, G: AttemptGate + ?Sized>(
     }
 }
 
+/// その登録が、提示の方式の secret で認証できる形か。認証の判定と discovery の載せ方が同じ判定を使う。
+pub(super) fn secret_method_usable(reg: &ClientRegistration, method: PresentedMethod) -> bool {
+    // 読み込みは自社 RP の secret の登録を受理するので、ここで除く（`OCL-29`。読み込み側は #3047）。
+    if reg.first_party_rp() || !uses_client_secret(reg) {
+        return false;
+    }
+    // post は登録が許すクライアントだけ（`OCL-19`）。basic は `allow_post` によらない。
+    // 網羅的な match: 方式が増えたらビルドが失敗して判定の見直しに気づく。
+    match method {
+        PresentedMethod::Basic => true,
+        PresentedMethod::Post => reg.allow_post(),
+    }
+}
+
 /// 照合の対象と、口に渡すハッシュ。
 ///
 /// 対象が無いときのハッシュは別の登録のもので、対象を `None` にして組で返す
@@ -142,17 +156,7 @@ fn verification_input<'r>(
         r: &ClientRegistration,
         method: PresentedMethod,
     ) -> Option<(&ClientRegistration, &SecretString)> {
-        // 読み込みは自社 RP の secret の登録を受理するので、ここで除く（`OCL-29`。読み込み側は #3047）。
-        if r.first_party_rp() || !uses_client_secret(r) {
-            return None;
-        }
-        // post は登録が許すクライアントだけ（`OCL-19`）。basic は `allow_post` によらない。
-        // 網羅的な match: 方式が増えたらビルドが失敗して判定の見直しに気づく。
-        let permitted = match method {
-            PresentedMethod::Basic => true,
-            PresentedMethod::Post => r.allow_post(),
-        };
-        if !permitted {
+        if !secret_method_usable(r, method) {
             return None;
         }
         r.client_secret_hash().map(|hash| (r, hash))
@@ -171,6 +175,8 @@ fn verification_input<'r>(
 
 #[cfg(test)]
 mod exchange_tests;
+#[cfg(test)]
+mod metadata_tests;
 #[cfg(test)]
 mod post_tests;
 #[cfg(test)]

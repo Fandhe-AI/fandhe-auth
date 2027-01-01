@@ -64,7 +64,7 @@ fn session(fx: &RecoveryFlowFixture) -> Option<SessionId> {
 }
 
 /// 開始の成功の事後条件（使用済み +1・未使用 -1・復旧セッション +1・変更の記録が増える）の違反を項目名で返す。
-/// 記録の件数は種別の扱いが未決なので固定しない（HOST-11）。
+/// 記録の件数は固定しない（種別は今あるものだけを使う。`D-2026-12-31-3` の (3)(y)。HOST-11）。
 pub(super) fn started_state(
     before: &RecoveryObservation,
     after: &RecoveryObservation,

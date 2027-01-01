@@ -43,3 +43,44 @@
 - 特別用途の TLD の下位の扱い（`task-197-rp-config.md` から引き継ぐ。人が決める）。
 - `PKEY-40` は検討中のまま。
 - 受ける段（Claude の案）: 公開の範囲と置き場・表示名の欄は、#5449（8/8。使い方の文書）の着手の前に利用者へ伺う。`PKEY-17` と `PKEY-18` の食い違いは #5443・#5444 で伺う。特別用途の TLD の下位の扱いは #5443 で伺う。`webauthn-rs` 側の検査の確かめは、passkey の実装の TASK で行う。
+
+## 2/8: RP ID の検査の確認と負の試験（#5443）
+
+### 位置づけ
+
+- 基準のコミットは `cbd7cbbe4`（`origin/main`）、spec の pin は `30fab29`。
+- RP ID の検査は `TASK-197` の PR で入っていた。この段は判定を変えず、試験 4 本を足し、`RpConfigRejected` の説明の 1 文を直した。
+- 事実の記録で、判定・「確定」への変更は人が行う（`ACPT-7`）。`PKEY-40` は検討中のまま。
+
+### 受け入れ条件と根拠
+
+| 受け入れ条件 | 根拠（`rp_config::tests`） |
+|---|---|
+| 不正な RP ID の拒否（本番） | `production_rejects_rp_id_that_is_not_a_bare_dns_name`・`production_rp_id_length_boundaries`、既存の `production_rejects_malformed_rp_id`・`production_rejects_hex_ipv4_forms`・`production_rejects_localhost_rp_id`・`production_rejects_localhost_subdomain_rp_id`・`production_rejects_public_suffix_rp_ids` |
+| 不正な RP ID の拒否（開発） | `development_rejects_malformed_rp_id`・`development_rejects_production_rp_ids_with_any_origin`、既存の `development_rejects_alternate_rp_id_spellings` |
+| `PKEY-17` に沿う | 一部だけ。下の「`PKEY-17` との対応」（対照 1 組が不一致。足りるかの判定は人が行う） |
+| 試験が通る | 下の「実行したコマンド」 |
+
+### `PKEY-17` との対応
+
+組の対応は `task-197-rp-config.md` と既存の試験による。
+
+- 開発の区分で拒否する 2 組と、本番で受理する対照 1 組は一致する。
+- 本番で origin が `localhost` の対照 1 組は不一致で、`PKEY-18`・`PKEY-40` (b) に合わせて拒否のまま（`production_keeps_rejecting_localhost_origin_pair`）。`PKEY-17` を全部満たしたとは扱わない。
+
+### 実行したコマンド（どれも終了コード 0）
+
+- `cargo test -p fandhe-auth-core --lib rp_config`: 変更の前は 39 件、後は 43 件で失敗 0
+- `cargo test -p fandhe-auth-core --test rp_profile`: 3 件、失敗 0
+- `cargo test -p fandhe-auth-core --test config_item_list_scan`: 14 件、失敗 0
+- `cargo test -p fandhe-auth-core --doc rp_config`: 失敗 0
+- `make build`・`make lint`・`make check`
+- `make test-ci-1`（8302 件が通り、失敗 0）・`make test-ci-2`（371 件が通り、失敗 0）
+
+試験が効くことは、判定を一時的に 2 通り変えて確かめ、戻した（コミットしていない）。全長 253 の条件を外すと `production_rp_id_length_boundaries` が落ち、開発の区分の RP ID の比較を外すと足した開発の区分の試験 2 本を含む 9 件が落ちた。
+
+### 残り
+
+- 人が決める。まだ伺えていない。`PKEY-17` と `PKEY-18` の食い違い（本番で origin が `localhost` の組）。#5444 へ引き継ぐ。答えが出るまで拒否を緩めない。
+- 人が決める。まだ伺えていない。特別用途の TLD の下位の扱い。今は 1 ラベルの名前を拒否し、`example.test` のような下位は受理する。答えが出るまで変えない。受け先は #5444 とする（Claude の案）。1/8 で #5443 で伺うとした分も、ここで #5444 に移す。
+- `webauthn-rs` 側の検査の確かめと公開の範囲は、1/8 の記録のとおり。
