@@ -40,7 +40,7 @@ const SCANNED: [&str; 6] = [
 /// K1 だけから除くファイルの接頭辞。K2 は除かない。
 const K1_EXCLUDED: &str = "db-tests/";
 /// 鍵の語。名前を `_` と大文字の境目で分けた語の単位で照合する。
-const KEY_WORDS: [&str; 19] = [
+const KEY_WORDS: [&str; 22] = [
     "key",
     "keys",
     "mac",
@@ -60,6 +60,9 @@ const KEY_WORDS: [&str; 19] = [
     "vault",
     "keystore",
     "password",
+    "private",
+    "pkcs8",
+    "pem",
 ];
 
 /// trait 1 つ。メソッド名は整列する。
@@ -212,6 +215,7 @@ fn a_new_key_port_is_rejected() {
         "pub trait ZzPort { fn fetch(&self) -> Passkeys; }",
         "pub trait ZzAuthenticatorPort { fn load(&self) -> Vec<u8>; }",
         "pub trait ZzPort { fn load_authenticators(&self) -> Vec<u8>; }",
+        "pub trait ZzPort { fn load_private(&self) -> Vec<u8>; }",
     ] {
         assert_only(&with_added(src), "K1 core/src/zz_added.rs +Zz");
     }
