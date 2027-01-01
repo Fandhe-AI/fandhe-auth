@@ -215,8 +215,8 @@ member の再招待と管理者の自己再招待を、件数の試験で確か�
 
 ### 公開 API の検査
 
-`make api-diff` は道具（`cargo-public-api`）が無く流せていない（未検証）。`cargo semver-checks`（`core`・`db-tests`、
-比較の相手は `79cd2bbc2`）は版上げ不要の判定で、版は上げていない。`suite::invitation` の境界が増えたのは破壊的変更だが、
+`ChangeKind::AdministratorReinvitationIssuance` は列挙の末尾に足した（途中に足すと既存の列挙子の番号が変わり、差分検査に落ちる）。
+版は上げていない。差分検査の結果は PR の本文に書く。`suite::invitation` の境界が増えたのは破壊的変更だが、
 この道具は見つけないので、`!` と `CHANGELOG.md` で示す。
 
 ### 残り

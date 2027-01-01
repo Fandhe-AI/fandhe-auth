@@ -242,7 +242,7 @@ impl<I: InvitationStore> ReinviteIssueEffect for StoreReinvite<'_, I> {
         target: PrincipalId,
         confirmation: ReinviteConfirmation,
     ) -> impl Future<Output = Self::Output> + Send {
-        // TODO(#1864): 注記を監査に載せる。それまでは保存に届かない。
+        // TODO(#1864): 注記を監査に載せる。それまで注記は保存先にも監査にも渡らない。
         let _ = confirmation;
         self.write(acting, target)
     }
