@@ -182,6 +182,7 @@ Claude の読み・案で、判定ではない。規則 1 の確認の記録に�
 ### 構成
 
 - 試験は `crates/adapter-pg/tests/issuance_transfer_stop_pg.rs`。業務の DB と保存先は別の PostgreSQL インスタンスで、保存先の主体は追記と読み取りだけ。
+- 主体は、管理者の接続に `role` を指定して模したもので、別の資格情報ではない。拒否を確かめたのは `UPDATE`・`DELETE` だけ。
 - 突き合わせは ID・経路・時刻を比べる（`common/transfer_store.rs` の `reconcile`）。
 - signal の試験は、同じ子が 3 件を順に発行し、3 件目で止める。点ごとに `SIGTERM`・`SIGKILL` × 交換・回転で各 50 回。
 
@@ -217,9 +218,12 @@ Claude の読み・案で、判定ではない。規則 1 の確認の記録に�
 - 手元で `exchange_auth_code` を一時的に変えて、交換の遅れ・停止の試験が失敗することを確かめた（変更は戻した）。
   - `await_receipt` を呼ばない: 注入の前の対照（成功を返した発行の記録が保存先にある）の assert で失敗した。
   - `await_receipt` の結果を捨てる: 注入の下の assert（期待は `Err(Unknown)`、結果は `Ok`）で失敗した。
+- 指摘を直した後の実行（コミット `bcc7b1f15`、rustc 1.100.0）: `cargo test -p fandhe-auth-adapter-pg --locked --test issuance_transfer_stop_pg -- --ignored --exact <試験名> --nocapture` を試験ごとに流した。交換・回転の遅れ・停止の 2 件、記録の失敗の 2 件、signal の 4 件、`sink_is_append_only_and_does_not_overwrite` は各 1 件成功・終了コード 0。`reconcile_counts_missing_extra_and_mismatched` は `--ignored` を `--include-ignored` に替えて 1 件成功・終了コード 0。signal の 4 件の件数は上の表と同じだった。この版では、注入の下の所要時間が上限以上かつ上限 + 3 秒未満であることも見る。転送の待ちを外す確かめは、この版では流し直していない。
 
 ### 受け入れ条件との対応と、見ていないこと
 
 - 停止と失敗を注入する自動試験と、commit 済みの一覧の取得（`committed_issuances`）を置いた。
 - 見ていないこと: 実際の復元と照合（5/6）、並行の発行と停止の組み合わせ、実物の追記専用の保存先、`AAUD-2` の項目を写しに足すこと。
 - `AAUD-11` は検討中のまま。参照実装の結果は確定に数えない（`ACPT-7`・`CG-2`）。
+- ほかに見ていないこと: 子に signal の handler は無く、`SIGTERM` も既定の終了だけを見た（組込み先の graceful な停止は範囲外）。保存先の停止は、追記の待ち・バックエンドの終了・経路の切断で代え、インスタンス自体は止めていない。後送りの途中の停止は見ていない。転送の待ちを外す確かめは交換の遅れ・停止の試験だけで行い、回転と signal の試験では行っていない。
+- 1/6 の申し送りの「書き込みの長いトランザクションで転送元が行を返さない」点は、2/6 で位置を使わず、自分の記録を直接送る形にしたので、この段では試験していない（Claude の読み）。
