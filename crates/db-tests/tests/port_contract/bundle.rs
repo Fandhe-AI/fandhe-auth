@@ -7,8 +7,8 @@ use fandhe_auth_db_tests::suite::{self, HOST_PORTS, HostPortReports, Report};
 
 use crate::block_on;
 use crate::mock::{
-    AuthorizerMode, ClockMode, HttpMode, PANIC_MARK, RngMode, SecretMode, TestAuthorizer,
-    TestClock, TestHttp, TestRng, TestSecrets,
+    AuthorizerMode, ClockMode, HttpMode, PANIC_MARK, RngMode, SecretMode, SinkMode, TestAuthorizer,
+    TestClock, TestHttp, TestRng, TestSecrets, TestSink,
 };
 
 fn clock(mode: ClockMode) -> Report {
@@ -19,9 +19,12 @@ fn rng(mode: RngMode) -> Report {
     block_on(suite::rng_report("bundle", || TestRng::new(mode)))
 }
 
-/// 正しい実装の報告を、5 ポートの分だけ作る。
+/// 正しい実装の報告を、6 ポートの分だけ作る。
 fn sound() -> Vec<Report> {
     vec![
+        block_on(suite::auth_event_sink_report("bundle", || {
+            TestSink::new(SinkMode::Sound)
+        })),
         block_on(suite::clock_report("bundle", || FixedClock::new(1_000))),
         block_on(suite::host_authorizer_report("bundle", || {
             TestAuthorizer::new(AuthorizerMode::Sound)
@@ -125,6 +128,9 @@ fn host24_bundle_requires_every_report_of_the_same_port_to_pass() {
 #[test]
 fn host24_bundle_failure_message_hides_secrets_ids_urls_and_panics() {
     let message = failure_of(&bundle([
+        block_on(suite::auth_event_sink_report("bundle", || {
+            TestSink::new(SinkMode::Panics)
+        })),
         clock(ClockMode::Panics),
         block_on(suite::host_authorizer_report("bundle", || {
             TestAuthorizer::new(AuthorizerMode::Panics)

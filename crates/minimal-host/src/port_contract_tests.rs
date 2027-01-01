@@ -11,12 +11,16 @@ use std::pin::pin;
 use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 
+use fandhe_auth_core::auth_event_sink::{AuthEvent, AuthEventSink, SinkError};
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_core::host_authorizer::{
     ActorId, AdminAction, AuthorizeError, Decision, HostAuthorizer, ResourceId,
 };
 use fandhe_auth_core::ports::{Rng, RngError};
 use fandhe_auth_core::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
+use fandhe_auth_db_tests::contract::auth_event_sink::{
+    AuthEventSinkProbe, RecordedRejection, SinkOutcome,
+};
 use fandhe_auth_db_tests::contract::host_authorizer::{
     AuthorizerOutcome, DecisionScope, HostAuthorizerProbe,
 };
@@ -26,7 +30,7 @@ use fandhe_auth_db_tests::contract::secret_provider::{SecretFault, SecretProvide
 use fandhe_auth_db_tests::suite::{self, HostPortReports};
 
 use crate::outbound::port_contract_tests::PortOutbound;
-use crate::{FixedAuthorizer, FixedClock, FixedRng, SourceClock, StubSecrets};
+use crate::{FixedAuthorizer, FixedClock, FixedRng, MemorySink, SourceClock, StubSecrets};
 use fandhe_auth_secret::SecretString;
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -175,6 +179,45 @@ impl HostAuthorizerProbe for Authorizer {
     }
 }
 
+/// 応答なしは、この包みが `Timeout` の失敗に写す。読み戻しは代替が積んだ事象から作る。
+struct Sink(MemorySink);
+
+impl AuthEventSink for Sink {
+    fn record(&self, ev: AuthEvent) -> impl Future<Output = Result<(), SinkError>> + Send {
+        self.0.record(ev)
+    }
+}
+
+impl AuthEventSinkProbe for Sink {
+    async fn inject(&self, outcome: SinkOutcome) -> Result<(), ProbeFailed> {
+        self.0.set_result(match outcome {
+            SinkOutcome::Accept => Ok(()),
+            SinkOutcome::Fail(e) => Err(e),
+            SinkOutcome::NoResponse => Err(SinkError::Timeout),
+        });
+        Ok(())
+    }
+
+    async fn recorded(&self) -> Result<Vec<RecordedRejection>, ProbeFailed> {
+        self.0
+            .events()
+            .iter()
+            .map(|event| match event {
+                AuthEvent::AdminActionRejected { detail, .. } => Ok(RecordedRejection {
+                    operation: detail.operation().to_owned(),
+                    reason_code: detail.reason_code().to_owned(),
+                    at_ms: detail.at_ms(),
+                }),
+                _ => Err(ProbeFailed),
+            })
+            .collect()
+    }
+
+    fn wait_limit(&self) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+}
+
 #[test]
 fn lib7_host24_substitute_authorizer_passes_the_port_contract() {
     block_on(suite::host_authorizer("minimal-host", Authorizer::default));
@@ -183,8 +226,12 @@ fn lib7_host24_substitute_authorizer_passes_the_port_contract() {
 /// 枠に載せたポートだけが欠けから消える。全ポートは載せていないので、束の `assert_clean` は呼ばず報告ごとに見る。
 /// ポートを載せる段は、`missing` の期待を減らす（`HOST-24`）。
 #[test]
-fn lib7_host24_substitute_clock_rng_and_secrets_go_into_the_port_bundle() {
+fn lib7_host24_substitute_ports_go_into_the_port_bundle() {
     let bundle = HostPortReports::new()
+        .with(block_on(suite::auth_event_sink_report(
+            "minimal-host",
+            || Sink(MemorySink::new(Ok(()))),
+        )))
         .with(block_on(suite::clock_report("minimal-host", || {
             FixedClock::new(1_000)
         })))
@@ -216,6 +263,7 @@ fn lib7_host24_substitute_clock_rng_and_secrets_go_into_the_port_bundle() {
     assert_eq!(
         loaded,
         [
+            ("auth_event_sink", "minimal-host"),
             ("clock", "minimal-host"),
             ("clock", "minimal-host-source"),
             ("rng", "minimal-host"),
