@@ -17,6 +17,7 @@ impl fmt::Debug for PublicKeyRejected {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 enum Material {
     Es256 { point: [u8; 65] },
     Rs256 { modulus: Vec<u8>, exponent: Vec<u8> },
@@ -35,6 +36,7 @@ pub(crate) enum PublicKeyView<'a> {
 }
 
 /// 形を検めた公開鍵。欄は非公開で、作れるのは [`SigningPublicKey::es256`]・[`SigningPublicKey::rs256`] だけ。
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SigningPublicKey(Material);
 
 impl SigningPublicKey {

@@ -16,6 +16,7 @@ use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, Interl
 use fandhe_auth_db_tests::contract::credential::additional::{
     CredentialInterleavedAddition, additional_cases,
 };
+use fandhe_auth_db_tests::contract::credential::delete_condition::delete_condition_cases;
 use fandhe_auth_db_tests::contract::credential::deleted_login::deleted_login_cases;
 use fandhe_auth_db_tests::contract::credential::lifecycle::{
     CredentialLifecycleSeed, CredentialLifecycleWriteWatch, WatchWindow, lifecycle_cases,
@@ -93,10 +94,41 @@ enum Fault {
     StaysRetryable,
     /// `SessionId` を変えず、値の入れ替えの後の追加は書かずに成功を返す。
     DropsWriteAfterRenewal,
+    /// 削除が操作中のセッションの条件を全部見ない。
+    DeleteIgnoresSession,
+    /// 削除が失効の印を見ない。
+    DeleteIgnoresRevoked,
+    /// 削除が期限を見ない。
+    DeleteIgnoresExpiry,
+    /// 削除がスコープを見ない。
+    DeleteIgnoresScope,
+    /// 削除がセッションの本人を照合しない。
+    DeleteIgnoresOwner,
+    /// 削除が認証手段に印を付けてから拒否する。
+    DeleteWritesThenRefuses,
+    /// 削除が条件を読んでから割り込みを挟み、見直さずに書く。
+    DeleteSplitsCheckAndWrite,
+    /// 削除の無操作の期限の条件を壊す。
+    DeleteIdle(Idle),
     /// 追加の無操作の期限の条件を壊す。
     Idle(Idle),
     /// 無操作の期限だけより先に重複を見る。
     AddChecksDuplicateBeforeIdle,
+}
+
+/// 1 回だけ実行を譲る。確認と書き込みを分けた偽の実装で、ほかの削除を割り込ませる。
+struct YieldOnce(bool);
+
+impl Future for YieldOnce {
+    type Output = ();
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            return Poll::Ready(());
+        }
+        self.0 = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
 }
 
 struct Row {
@@ -176,6 +208,59 @@ impl Fake {
                     && (fault == Fault::AddIgnoresScope || s.scope == Some(SessionScope::Standard))
                     && s.idle.admits(idle, acting.at_ms())
             })
+    }
+
+    /// 削除の操作中のセッションの条件（`SESS-38`。`fault` で外せる）。
+    fn delete_session_holds(&self, g: &mut Inner, c: &CredentialRevocation) -> bool {
+        let fault = self.fault;
+        let acting = c.acting();
+        let idle = match fault {
+            Fault::DeleteIdle(idle) => idle,
+            _ => Idle::Checked,
+        };
+        fault == Fault::DeleteIgnoresSession
+            || g.sessions.iter_mut().any(|s| {
+                s.id.expose() == acting.session().expose()
+                    && (fault == Fault::DeleteIgnoresOwner
+                        || s.principal == c.principal().as_bytes())
+                    && (fault == Fault::DeleteIgnoresRevoked || !s.revoked)
+                    && (fault == Fault::DeleteIgnoresExpiry || acting.at_ms() < s.expires)
+                    && (fault == Fault::DeleteIgnoresScope
+                        || s.scope == Some(SessionScope::Standard))
+                    && s.idle.admits(idle, acting.at_ms())
+            })
+    }
+
+    /// 認証手段に印を付け、残す 1 件を除く本人のセッションを失効させる。
+    fn end_credential(&self, g: &mut Inner, c: &CredentialRevocation) -> Result<(), StoreError> {
+        let id = c.credential_id().as_bytes();
+        let owned = g
+            .rows
+            .iter()
+            .any(|r| r.id == id && r.principal == c.principal().as_bytes());
+        if !owned || g.revoked.contains(id) {
+            return Err(rejected(Rejection::AlreadyConsumed));
+        }
+        let ids: Vec<Vec<u8>> = match self.fault {
+            Fault::RevokeDoesNothing => Vec::new(),
+            Fault::RevokeHidesAll => g
+                .rows
+                .iter()
+                .filter(|r| r.principal == c.principal().as_bytes())
+                .map(|r| r.id.clone())
+                .collect(),
+            _ => vec![id.to_vec()],
+        };
+        g.revoked.extend(ids);
+        let keep = c.keep_session();
+        for s in &mut g.sessions {
+            if s.principal == c.principal().as_bytes()
+                && keep.is_none_or(|k| s.id.expose() != k.expose())
+            {
+                s.revoked = true;
+            }
+        }
+        Ok(())
     }
 
     /// `held` があれば、条件を見直さずにその値を使う。
@@ -457,28 +542,21 @@ impl RevocationStore for Fake {
         r: Recorded<CredentialRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (c, _) = r.into_parts();
-        let mut g = self.lock();
-        let owned = g.rows.iter().any(|r| {
-            r.id == c.credential_id().as_bytes() && r.principal == c.principal().as_bytes()
-        });
-        let id = c.credential_id().as_bytes();
-        let res = if !owned || g.revoked.contains(id) {
-            Err(rejected(Rejection::AlreadyConsumed))
-        } else {
-            let ids: Vec<Vec<u8>> = match self.fault {
-                Fault::RevokeDoesNothing => Vec::new(),
-                Fault::RevokeHidesAll => g
-                    .rows
-                    .iter()
-                    .filter(|r| r.principal == c.principal().as_bytes())
-                    .map(|r| r.id.clone())
-                    .collect(),
-                _ => vec![id.to_vec()],
-            };
-            g.revoked.extend(ids);
-            Ok(())
-        };
-        ready(res)
+        async move {
+            let held = (self.fault == Fault::DeleteSplitsCheckAndWrite)
+                .then(|| self.delete_session_holds(&mut self.lock(), &c));
+            if held.is_some() {
+                YieldOnce(false).await;
+            }
+            let mut g = self.lock();
+            if !held.unwrap_or_else(|| self.delete_session_holds(&mut g, &c)) {
+                if self.fault == Fault::DeleteWritesThenRefuses {
+                    g.revoked.insert(c.credential_id().as_bytes().to_vec());
+                }
+                return Err(rejected(Rejection::AlreadyConsumed));
+            }
+            self.end_credential(&mut g, &c)
+        }
     }
     fn revoke_agent_registration_with_notice(
         &self,
@@ -687,6 +765,58 @@ fn an_addition_that_breaks_the_idle_condition_is_caught() {
     for idle in IDLE_FAULTS {
         let got = failed_additions(Fault::Idle(idle));
         assert_eq!(got, vec![IDLE], "{idle:?}");
+    }
+}
+
+fn failed_deletes(fault: Fault) -> Vec<&'static str> {
+    let cases = delete_condition_cases::<Fake>();
+    assert_eq!(cases.len(), 4);
+    let mut failed = Vec::new();
+    for case in cases {
+        let id = case.id;
+        let report = block_on(run_cases("fake", || Fake::new(fault), &[case]));
+        assert_eq!(report.executed(), 1);
+        if report.failed() == 1 {
+            failed.push(id);
+        }
+    }
+    failed
+}
+
+// SESS-38・AUDB-2: 削除の条件を見ない・一部だけ見る・拒否して一部を書く・分けた実装が落ちる。
+#[test]
+fn a_delete_that_breaks_the_acting_session_condition_is_caught() {
+    const INVALID: &str = "SESS-38/delete-invalid-session-is-refused";
+    const IDLE: &str = "SESS-19/delete-acting-idle";
+    const AFTER: &str = "SESS-38/delete-after-revoked-by-a-delete";
+    const CONCURRENT: &str = "SESS-38/delete-concurrent-sessions";
+    assert_eq!(failed_deletes(Fault::None), Vec::<&str>::new());
+    for (fault, want) in [
+        (
+            Fault::DeleteIgnoresSession,
+            vec![INVALID, IDLE, AFTER, CONCURRENT],
+        ),
+        (
+            Fault::DeleteIgnoresRevoked,
+            vec![INVALID, AFTER, CONCURRENT],
+        ),
+        (Fault::DeleteIgnoresExpiry, vec![INVALID]),
+        (Fault::DeleteIgnoresScope, vec![INVALID]),
+        (Fault::DeleteIgnoresOwner, vec![INVALID]),
+        (
+            Fault::DeleteWritesThenRefuses,
+            vec![INVALID, IDLE, AFTER, CONCURRENT],
+        ),
+        (Fault::DeleteSplitsCheckAndWrite, vec![CONCURRENT]),
+    ] {
+        assert_eq!(failed_deletes(fault), want);
+    }
+    for idle in IDLE_FAULTS {
+        assert_eq!(
+            failed_deletes(Fault::DeleteIdle(idle)),
+            vec![IDLE],
+            "{idle:?}"
+        );
     }
 }
 

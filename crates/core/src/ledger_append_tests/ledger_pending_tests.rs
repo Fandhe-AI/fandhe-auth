@@ -144,8 +144,8 @@ async fn remove_held(
     ledger: &HeldReply,
     world: &World,
 ) -> Result<(), LedgerWriteError<EntranceRefusal>> {
-    let holder = holder();
-    remove_credential_ledger_first(write(ledger), world, world, world, &holder, cid(3)).await
+    let acting = ActingSessionCondition::new(holder(), 5);
+    remove_credential_ledger_first(write(ledger), world, world, world, acting, cid(3)).await
 }
 
 async fn recover_held(

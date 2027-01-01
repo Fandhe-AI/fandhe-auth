@@ -28,6 +28,7 @@ use crate::session_value::completion_tests::block_on;
 use crate::uniform_failure::{RecoveryFailureReason, UniformFailure};
 
 mod reissue_tests;
+mod response_tests;
 
 macro_rules! assert_not_impl {
     ($t:ty: $($bound:tt)+) => {

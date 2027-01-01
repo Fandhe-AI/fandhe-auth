@@ -308,7 +308,7 @@
 //!     fn apply_ledger_mark(&self, _: &LedgerRecord) -> impl std::future::Future<Output = Result<(), LedgerApplyError>> + Send {
 //!         std::future::ready(Err(LedgerApplyError::UnregisteredLedger))
 //!     }
-//!     fn settle_ledger_gaps(&self, _: &LedgerGaps) -> impl std::future::Future<Output = Result<(), LedgerApplyError>> + Send {
+//!     fn settle_ledger_gaps(&self, _: &LedgerGapSettlement) -> impl std::future::Future<Output = Result<(), LedgerApplyError>> + Send {
 //!         std::future::ready(Err(LedgerApplyError::UnregisteredLedger))
 //!     }
 //!     fn confirmed_ledger_seq(&self) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
@@ -449,7 +449,7 @@ pub use ledger_entry::{
     LedgerActor, LedgerChange, LedgerEntryError, LedgerId, LedgerOperatorId, LedgerTarget,
     LedgerWriterId,
 };
-pub use ledger_settlement::{LedgerEvidenceError, LedgerGaps};
+pub use ledger_settlement::{LedgerEvidenceError, LedgerGapSettlement, LedgerGaps};
 pub use pairwise_id::{
     ObtainOutcome, ObtainedSid, ObtainedSub, PairwiseIdStore, PairwiseSector, PairwiseSectorKind,
     PairwiseSid, PairwiseSidKey, PairwiseSub, PairwiseSubKey, SidClientId, SidLineage,
@@ -475,9 +475,10 @@ pub use recovery_code::{
 };
 pub use recovery_flow::{RecoveryCompletion, RecoveryFlowStore, RecoveryStart};
 pub use revocation::{
-    AgentRegistrationId, AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice,
-    OutboxEntryId, OutboxJti, OutboxSenderId, OwnSessionRevocation, OwnSessionRevoked,
-    PrincipalRevocation, PrincipalSessionsRevocation, RevocationStore, outbox_lease_expires_at_ms,
+    ActingSessionAfter, AgentRegistrationId, AgentRegistrationRevocation, CredentialRevocation,
+    LeasedOutboxNotice, OutboxEntryId, OutboxJti, OutboxSenderId, OwnSessionRevocation,
+    OwnSessionRevoked, PrincipalRevocation, PrincipalSessionsRevocation, RevocationStore,
+    outbox_lease_expires_at_ms,
 };
 pub(crate) use revocation::{OutboxLeaseError, outbox_lease_ms};
 pub use session::{

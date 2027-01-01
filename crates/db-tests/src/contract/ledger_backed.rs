@@ -8,8 +8,8 @@
 //! - 成功した操作の対象の passkey は失効する。有効な件数の読み返しと、対象への記録つきの削除をもう一度出して
 //!   件数が変わらないことで見る（台帳の ID を登録した DB では、記録を添えない削除は拒否されるため）。
 //!   拒否された操作の後は、有効な件数が準備した 2 件のままであることを見る。
-//! - 記録を添えた削除のケースは、`keep_session` なし・本人の有効なセッション（`seeded` で置いた値）・保存先に
-//!   無い値・別の本人の有効なセッションの 4 通りで流す。他人の passkey の拒否は、持ち主のセッションを残す形でも流す。
+//! - 記録を添えた削除のケースは、操作中のセッション（本人の有効な通常のもの）を残さない形と残す形の 2 通りで
+//!   流す。操作中のセッションが無効な削除は拒否する（`SESS-38`。`D-2026-12-26-1` の (3)(l)）。
 //! - 台帳の適用の表（`ledger_application::cases`）と境界を分け、資格情報の操作を持つ型だけが流す。
 //! - 期待する適用済みの番号は、直前の番号から続く記録の所まで。欠番のある台帳では進まないことを期待する。
 //!   そのため、番号を 2 つ以上飛ばして採る台帳では、番号を進めない実装を見つけられない。
@@ -32,10 +32,12 @@ use super::ledger_application::{applied, reapply};
 use super::recovery_flow::{RecoveryFlowFixture, RecoveryFlowReadBack, RecoveryFlowSeed};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, CredentialRevocation, LedgerApplicationStore, LedgerApplyError,
-    LedgerChange, LedgerRecord, LedgerSeq, LedgerSeqMatch, Recorded, RecoveryFlowStore, Rejection,
+    ActingSessionAfter, ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialId,
+    CredentialRevocation, LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerRecord,
+    LedgerSeq, LedgerSeqMatch, PrincipalId, Recorded, RecoveryFlowStore, Rejection,
     RevocationStore, SessionId, StoreError, TombstoneLedger,
 };
+use std::future::Future;
 
 pub mod effects;
 pub mod lineages;
@@ -44,6 +46,8 @@ pub mod lineages;
 const RETRIES: usize = 20;
 /// 削除の時刻（固定。AUDB-16）。
 const REMOVE_AT: i64 = 1_010;
+/// 使えないセッションで削除する時刻。期限を過去の時刻から数えられる大きさの試験の値。
+const UNUSABLE_AT: i64 = 10_000_000;
 /// ケースごとの ID の先頭の印。
 const CASE_REMOVAL_CONFIRMED: u8 = 0x3A;
 const CASE_REMOVAL_APPLIED: u8 = 0x3B;
@@ -57,6 +61,33 @@ const CASE_REMOVAL_SETTLED: u8 = 0x59;
 const CASE_RECOVERY_SETTLED: u8 = 0x5B;
 const CASE_REMOVAL_RACED: u8 = 0x5C;
 const CASE_RECOVERY_RACED: u8 = 0x5D;
+const CASE_REMOVAL_ACTING: u8 = 0x5E;
+
+/// 1 点だけが理由で使えないセッションの種類（名前は仮称）。ほかの条件は全て満たす。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UnusableSession {
+    /// `at_ms` が絶対期限ちょうど。無操作の期限の内で、`at_ms - 1` の削除は成立する。
+    AbsoluteExpiry,
+    /// `at_ms` が無操作の期限ちょうど。絶対期限の内で、`at_ms - 1` の削除は成立する。
+    IdleExpiry,
+    /// 復旧の passkey 登録のスコープ。失効も期限切れもしていない。
+    RecoveryScope,
+}
+
+/// 準備専用（仮称）: 記録つきの削除に渡す、使えないセッションを 1 本置く。既定の実装は置かない（HOST-23）。
+pub trait UnusableSessionSeed: Send + Sync {
+    /// `who` の失効していないセッションを、`at_ms` の時点で `kind` だけが理由で使えない形に置き、ID を返す。
+    /// 呼ぶたびに新しい予測できない ID で行を保存し、`who` に結び付ける。保存せずに ID だけを返さない。
+    /// 期限の 2 種類は別の行にし、もう一方の期限を `at_ms` より後に置く。同じ時刻に置いた誤りは、表では見つからない。
+    /// 知らない `kind` は `Err` にする。成否不明は `Err`（AUDB-28）。
+    fn seed_unusable_session(
+        &self,
+        who: &PrincipalId,
+        kind: UnusableSession,
+        at_ms: i64,
+    ) -> impl Future<Output = Result<SessionId, StoreError>> + Send;
+}
 
 /// 記録を添えた通常の操作のケース表が要る境界をまとめた名前。
 trait Backed:
@@ -85,7 +116,8 @@ pub fn cases<
         + RevocationStore
         + RecoveryFlowStore
         + RecoveryFlowSeed
-        + RecoveryFlowReadBack,
+        + RecoveryFlowReadBack
+        + UnusableSessionSeed,
 >() -> Vec<Case<S>> {
     vec![
         Case {
@@ -103,6 +135,10 @@ pub fn cases<
         Case {
             id: "AUDB-68/refused-removal-keeps-numbers",
             run: refused_removal::<S>,
+        },
+        Case {
+            id: "AUDB-68/removal-refused-for-acting-session",
+            run: removal_refused_for_acting::<S>,
         },
         Case {
             id: "AUDB-70/recovery-keeps-confirmed",
@@ -166,8 +202,6 @@ struct Seeded {
     passkeys: [CredentialId; 2],
     /// 保存先に置いた通常のセッション。[`RecoveryFlowFixture::plan`] は呼ぶたびに違う値を作るので持っておく。
     session: SessionId,
-    /// 入れ物の ID を分ける値（ケースと枝）。
-    tag: (u8, u8),
 }
 
 /// 本人・passkey 2 件・コードを入れた入れ物を作る。`sub` と直前の番号で ID を分ける。
@@ -198,7 +232,6 @@ async fn seeded<S: Backed>(
         flow,
         passkeys,
         session,
-        tag: (case, sub),
     })
 }
 
@@ -213,38 +246,20 @@ fn reached(base: Option<LedgerSeq>, records: &[LedgerRecord]) -> Option<LedgerSe
     LedgerSeq::new(number)
 }
 
-/// 削除に渡す `keep_session` の形。
-#[derive(Clone, Copy)]
-enum Keep {
-    Absent,
-    /// `seeded` が置いた、本人の有効な通常のセッション。
-    Live,
-    /// 保存先に無い値（残す対象にならない）。
-    Unstored,
-    /// 別の本人の有効な通常のセッション（残す対象にならない）。
-    Foreign,
-}
+/// 成功した削除の後の、操作中のセッションの扱いの 2 通り。
+const AFTERS: [ActingSessionAfter; 2] = [ActingSessionAfter::Revoke, ActingSessionAfter::Keep];
 
-// TODO(#7992): 書き込みに操作中のセッションの条件が入ったら、`Unstored`・`Foreign` の成功の期待を拒否へ置き換える。
-const KEEPING: [Keep; 4] = [Keep::Absent, Keep::Live, Keep::Unstored, Keep::Foreign];
-
-/// `keep` の形に合う `keep_session` の値。
-async fn keep_of<S: Backed>(
-    store: &S,
-    owner: &Seeded,
-    keep: Keep,
-    record: LedgerSeq,
-) -> Result<Option<SessionId>, String> {
-    Ok(match keep {
-        Keep::Foreign => {
-            // 枝の番号の最上位ビットを立てて別の本人にする（ケースの番号は変えず、他の表の ID と重ねない）。
-            let (case, sub) = owner.tag;
-            Some(seeded(store, case, sub | 0x80, Some(record)).await?.session)
-        }
-        Keep::Absent => None,
-        Keep::Live => Some(owner.session.clone()),
-        Keep::Unstored => Some(SessionId::new(random_hex()).ok_or("unknown session")?),
-    })
+/// 本人の有効な通常のセッションをもう 1 本置く（先の削除で失効しうるので、確かめの削除は別の値で出す）。
+async fn another_session<S: Backed>(store: &S, owner: &Seeded) -> Result<SessionId, String> {
+    let mut plan = owner.flow.plan().ok_or("plan")?;
+    plan.credentials = Vec::new();
+    plan.codes = Vec::new();
+    let session = plan.other_session.clone();
+    store
+        .seed_recovery_flow(plan)
+        .await
+        .map_err(|_| "seeding another session failed".to_owned())?;
+    Ok(session)
 }
 
 /// `owner` が、`target` の 1 件目の passkey を、その記録を添えて削除する。
@@ -253,7 +268,7 @@ async fn remove<S: Backed>(
     owner: &Seeded,
     target: &Seeded,
     after: Option<LedgerSeq>,
-    kept: Keep,
+    kept: ActingSessionAfter,
 ) -> Result<(Result<(), StoreError>, Vec<LedgerRecord>), String> {
     let [id, _] = target.passkeys.clone();
     let [record] = appended(store, after, [LedgerChange::credential_removal(id.clone())]).await?;
@@ -261,33 +276,47 @@ async fn remove<S: Backed>(
     Ok((result, vec![record]))
 }
 
-/// 追記済みの `record` を添えて、`owner` が `id` の passkey を削除する。
+/// 追記済みの `record` を添えて、`owner` が自分のセッションで `id` の passkey を削除する。
 async fn remove_recorded<S: Backed>(
     store: &S,
     owner: &Seeded,
     id: CredentialId,
     record: &LedgerRecord,
-    kept: Keep,
+    kept: ActingSessionAfter,
 ) -> Result<Result<(), StoreError>, String> {
-    let keep = keep_of(store, owner, kept, record.seq()).await?;
-    revoke_recorded(store, owner, id, record, keep).await
+    revoke_recorded(store, owner, id, record, &owner.session, kept).await
 }
 
-/// 追記済みの `record` と `keep` を添えて、`owner` が `id` の passkey を削除する。
+/// 追記済みの `record` を添えて、`owner` の本人として操作中のセッション `acting` で `id` の passkey を削除する。
 async fn revoke_recorded<S: Backed>(
     store: &S,
     owner: &Seeded,
     id: CredentialId,
     record: &LedgerRecord,
-    keep: Option<SessionId>,
+    acting: &SessionId,
+    after: ActingSessionAfter,
+) -> Result<Result<(), StoreError>, String> {
+    revoke_recorded_at(store, owner, id, record, acting, after, REMOVE_AT).await
+}
+
+/// [`revoke_recorded`] の、削除の時刻を選ぶ形。
+async fn revoke_recorded_at<S: Backed>(
+    store: &S,
+    owner: &Seeded,
+    id: CredentialId,
+    record: &LedgerRecord,
+    acting: &SessionId,
+    after: ActingSessionAfter,
+    at_ms: i64,
 ) -> Result<Result<(), StoreError>, String> {
     let principal = owner.flow.principal().ok_or("principal")?;
     let mut result = Err(StoreError::Retryable);
     for _ in 0..RETRIES {
-        let change =
-            CredentialRevocation::new(principal.clone(), id.clone(), keep.clone(), REMOVE_AT)
-                .with_ledger_entry(record.clone())
-                .ok_or("the record was not accepted")?;
+        let session = AuthenticatedSession::new(acting.clone(), principal.clone());
+        let condition = ActingSessionCondition::new(session, at_ms);
+        let change = CredentialRevocation::new(condition, id.clone(), after)
+            .with_ledger_entry(record.clone())
+            .ok_or("the record was not accepted")?;
         result = store
             .revoke_credential_with_notice(Recorded::new(change, ChangeKind::Revocation))
             .await;
@@ -341,7 +370,9 @@ async fn expect_revoked<S: Backed>(
         let after = Some(ledger_last(store).await?);
         let change = LedgerChange::credential_removal(id.clone());
         let [record] = appended(store, after, [change]).await?;
-        let result = revoke_recorded(store, target, id, &record, None).await?;
+        let acting = another_session(store, target).await?;
+        let revoke = ActingSessionAfter::Revoke;
+        let result = revoke_recorded(store, target, id, &record, &acting, revoke).await?;
         let answered = result.is_ok() || refused_for_target(&result);
         if !answered || valid_passkeys(store, target).await? != 1 {
             return Err(not_revoked());
@@ -353,7 +384,8 @@ async fn expect_revoked<S: Backed>(
 /// `target` の 1 件目の passkey を、末尾に追記した記録を添えて削除し、成功することを確かめる。
 async fn remove_one<S: Backed>(store: &S, target: &Seeded) -> Result<(), String> {
     let after = Some(ledger_last(store).await?);
-    let (result, _) = remove(store, target, target, after, Keep::Absent).await?;
+    let revoke = ActingSessionAfter::Revoke;
+    let (result, _) = remove(store, target, target, after, revoke).await?;
     result.map_err(|_| "removal failed".to_owned())
 }
 
@@ -484,7 +516,7 @@ async fn removed<S: Backed>(
     store: &S,
     case: u8,
     sub: u8,
-    kept: Keep,
+    kept: ActingSessionAfter,
 ) -> Result<(Option<LedgerSeq>, Vec<LedgerRecord>), String> {
     let base = applied(store).await?;
     let fx = seeded(store, case, sub, base).await?;
@@ -534,7 +566,7 @@ async fn expect_reached<S: Backed>(
 /// AUDB-70: 削除の成功は確かめた番号を変えない。出発点は、表を流す前の値と、確かめた直後の値。
 fn removal_keeps_confirmed<S: Backed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        for kept in KEEPING {
+        for kept in AFTERS {
             at_tail(store).await?;
             let before = confirmed(store).await?;
             removed(store, CASE_REMOVAL_CONFIRMED, 0, kept).await?;
@@ -550,7 +582,7 @@ fn removal_keeps_confirmed<S: Backed>(store: &S) -> CaseFuture<'_> {
 /// AUDB-68: 削除の成功で、適用済みの番号が記録の番号まで進み、対象は失効している。
 fn removal_advances_applied<S: Backed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        for kept in KEEPING {
+        for kept in AFTERS {
             at_tail(store).await?;
             let base = applied(store).await?;
             let fx = seeded(store, CASE_REMOVAL_APPLIED, 0, base).await?;
@@ -566,7 +598,7 @@ fn removal_advances_applied<S: Backed>(store: &S) -> CaseFuture<'_> {
 /// AUDB-68: 手前に未適用の記録がある削除は成功し、適用済みの番号はそれを越えない。
 fn removal_stops_before_unapplied<S: Backed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        for kept in KEEPING {
+        for kept in AFTERS {
             at_tail(store).await?;
             let base = applied(store).await?;
             let fx = seeded(store, CASE_REMOVAL_AHEAD, 0, base).await?;
@@ -583,11 +615,11 @@ fn removal_stops_before_unapplied<S: Backed>(store: &S) -> CaseFuture<'_> {
 }
 
 /// AUDB-68: 他人の passkey と、保存先に無い passkey の削除は拒否され、どちらの番号も変わらない。
-/// 他人の passkey は、その持ち主の有効なセッションを `keep_session` にした形でも流す。
+/// 他人の passkey は、その持ち主の有効なセッションを操作中のセッションとして添えた形でも流す。
 fn refused_removal<S: Backed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        // `None` は対象の持ち主のセッションを残す形（他人の passkey の拒否だけで流す）。
-        let shapes = KEEPING
+        // `None` は対象の持ち主のセッションを添える形（他人の passkey の拒否だけで流す）。
+        let shapes = AFTERS
             .into_iter()
             .flat_map(|kept| [(Some(kept), false), (Some(kept), true)])
             .chain([(None, false)]);
@@ -609,8 +641,8 @@ fn refused_removal<S: Backed>(store: &S) -> CaseFuture<'_> {
                     let [id, _] = target.passkeys.clone();
                     let change = LedgerChange::credential_removal(id.clone());
                     let [record] = appended(store, base, [change]).await?;
-                    let keep = Some(target.session.clone());
-                    revoke_recorded(store, &owner, id, &record, keep).await?
+                    let keep = ActingSessionAfter::Keep;
+                    revoke_recorded(store, &owner, id, &record, &target.session, keep).await?
                 }
             };
             if !refused_for_target(&result) {
@@ -624,6 +656,133 @@ fn refused_removal<S: Backed>(store: &S) -> CaseFuture<'_> {
             expect_untouched(store, before).await?;
             if !missing {
                 expect_live(store, &target).await?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// 操作中のセッションが本人の有効なものでない形。
+#[derive(Clone, Copy)]
+enum BadActing {
+    /// 保存先に無い値。
+    Unstored,
+    /// 別の本人の有効な通常のセッション。
+    Foreign,
+    /// 先の削除で失効した本人のセッション。
+    Revoked,
+    /// 1 点だけが理由で使えない本人のセッション。
+    Unusable(UnusableSession),
+}
+
+/// `owner` の本人の、`kind` だけが理由で [`UNUSABLE_AT`] に使えないセッションを置く。
+async fn unusable_session<S: Backed + UnusableSessionSeed>(
+    store: &S,
+    owner: &Seeded,
+    kind: UnusableSession,
+) -> Result<SessionId, String> {
+    let principal = owner.flow.principal().ok_or("principal")?;
+    let before = recovery_sessions(store, &principal).await?;
+    let id = store
+        .seed_unusable_session(&principal, kind, UNUSABLE_AT)
+        .await
+        .map_err(|_| "seeding an unusable session failed".to_owned())?;
+    // 復旧のスコープは期限で確かめられないので、行が保存されたことを件数で見る。
+    if kind == UnusableSession::RecoveryScope
+        && recovery_sessions(store, &principal).await? != before + 1
+    {
+        return Err("seeding did not store a recovery-scope session".to_owned());
+    }
+    Ok(id)
+}
+
+async fn recovery_sessions<S: Backed>(store: &S, who: &PrincipalId) -> Result<usize, String> {
+    let seen = store.observe_recovery(who).await;
+    let seen = seen.map_err(|_| "state read back failed".to_owned())?;
+    Ok(seen.active_recovery_sessions)
+}
+
+/// SESS-38・AUDB-68: 本人の passkey でも、操作中のセッションが無効な記録つきの削除は拒否し、番号も件数も
+/// 変えない。拒否された記録は台帳に残り、再適用（操作中のセッションが無い経路）で passkey が失効する。
+fn removal_refused_for_acting<S: Backed + UnusableSessionSeed>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let shapes = [
+            BadActing::Unstored,
+            BadActing::Foreign,
+            BadActing::Revoked,
+            BadActing::Unusable(UnusableSession::AbsoluteExpiry),
+            BadActing::Unusable(UnusableSession::IdleExpiry),
+            BadActing::Unusable(UnusableSession::RecoveryScope),
+        ];
+        for (sub, shape) in (0u8..).zip(shapes) {
+            for after in AFTERS {
+                lag_confirmed(store).await?;
+                let mut base = applied(store).await?;
+                let owner = seeded(store, CASE_REMOVAL_ACTING, sub, base).await?;
+                let [first, second] = owner.passkeys.clone();
+                let mut id = first;
+                let mut valid = 2;
+                let acting = match shape {
+                    BadActing::Unstored => SessionId::new(random_hex()).ok_or("session")?,
+                    BadActing::Foreign => {
+                        // 枝の番号の最上位ビットを立てて別の本人にする。
+                        let other = seeded(store, CASE_REMOVAL_ACTING, sub | 0x80, base).await?;
+                        other.session
+                    }
+                    BadActing::Revoked => {
+                        let revoke = ActingSessionAfter::Revoke;
+                        let (done, _) = remove(store, &owner, &owner, base, revoke).await?;
+                        done.map_err(|_| "first removal failed".to_owned())?;
+                        // 番号の飛ぶ台帳では適用済みが末尾に届かないので、末尾まで進め直す。
+                        base = at_tail(store).await?;
+                        id = second;
+                        valid = 1;
+                        owner.session.clone()
+                    }
+                    BadActing::Unusable(kind) => unusable_session(store, &owner, kind).await?,
+                };
+                let at_ms = match shape {
+                    BadActing::Unusable(_) => UNUSABLE_AT,
+                    _ => REMOVE_AT,
+                };
+                if valid_passkeys(store, &owner).await? != valid {
+                    return Err("the first removal did not revoke the passkey".to_owned());
+                }
+                let before = numbers(store).await?;
+                let change = LedgerChange::credential_removal(id.clone());
+                let [record] = appended(store, base, [change]).await?;
+                let result =
+                    revoke_recorded_at(store, &owner, id, &record, &acting, after, at_ms).await?;
+                if result != Err(StoreError::Rejected(Rejection::AlreadyConsumed)) {
+                    return Err("an invalid acting session was not refused".to_owned());
+                }
+                expect_untouched(store, before).await?;
+                if valid_passkeys(store, &owner).await? != valid {
+                    return Err("a refused operation revoked the passkey".to_owned());
+                }
+                let record = std::slice::from_ref(&record);
+                let report = reapply(store, base, record, "refused removal").await?;
+                if report.halted_at_skipped().is_some() {
+                    return Err("the reapply of the refused removal halted".to_owned());
+                }
+                if valid_passkeys(store, &owner).await? != valid - 1 {
+                    return Err("reapplying did not revoke the passkey".to_owned());
+                }
+                // 期限の 2 種類は、1 ミリ秒前なら成立することで、狙いの 1 点だけで拒まれたことを確かめる。
+                if let BadActing::Unusable(
+                    UnusableSession::AbsoluteExpiry | UnusableSession::IdleExpiry,
+                ) = shape
+                {
+                    let [_, rest] = owner.passkeys.clone();
+                    let after_ms = UNUSABLE_AT - 1;
+                    let last = Some(ledger_last(store).await?);
+                    let change = LedgerChange::credential_removal(rest.clone());
+                    let [record] = appended(store, last, [change]).await?;
+                    let done =
+                        revoke_recorded_at(store, &owner, rest, &record, &acting, after, after_ms)
+                            .await?;
+                    done.map_err(|_| "the session was unusable before its deadline".to_owned())?;
+                }
             }
         }
         Ok(())
@@ -724,7 +883,7 @@ fn removal_at_settled_gap<S: Backed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         for (unapplied_before, kept) in [false, true]
             .into_iter()
-            .flat_map(|u| KEEPING.map(|k| (u, k)))
+            .flat_map(|u| AFTERS.map(|k| (u, k)))
         {
             lag_confirmed(store).await?;
             let base = applied(store).await?;
@@ -885,7 +1044,7 @@ fn removal_races_settle<S: Backed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         for (settle_first, kept) in [true, false]
             .into_iter()
-            .flat_map(|s| KEEPING.map(|k| (s, k)))
+            .flat_map(|s| AFTERS.map(|k| (s, k)))
         {
             lag_confirmed(store).await?;
             let (base, confirmed_before) = numbers(store).await?;
@@ -898,8 +1057,9 @@ fn removal_races_settle<S: Backed>(store: &S) -> CaseFuture<'_> {
             let [mark] = appended(store, Some(record.seq()), mark).await?;
             let gaps = gaps_hiding(store, base, &[record.seq()]).await?;
             let principal = fx.flow.principal().ok_or("principal")?;
-            let keep = keep_of(store, &fx, kept, record.seq()).await?;
-            let change = CredentialRevocation::new(principal, id, keep, REMOVE_AT)
+            let session = AuthenticatedSession::new(fx.session.clone(), principal);
+            let condition = ActingSessionCondition::new(session, REMOVE_AT);
+            let change = CredentialRevocation::new(condition, id, kept)
                 .with_ledger_entry(record.clone())
                 .ok_or("the record was not accepted")?;
             let attempt = |settling| -> Attempt<'_, ()> {

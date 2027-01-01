@@ -288,6 +288,17 @@ impl RecoveryFlowStore for Unit {
     }
 }
 
+impl fandhe_auth_db_tests::contract::ledger_backed::UnusableSessionSeed for Unit {
+    fn seed_unusable_session(
+        &self,
+        _: &PrincipalId,
+        _: fandhe_auth_db_tests::contract::ledger_backed::UnusableSession,
+        _: i64,
+    ) -> impl Future<Output = Result<SessionId, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 impl RecoveryFlowSeed for Unit {
     fn seed_recovery_flow(
         &self,
@@ -588,6 +599,7 @@ fn all_reports() -> Vec<Report> {
     vec![
         block_on(suite::audit_report("unit", || Unit)),
         block_on(suite::auth_code_report("unit", || Unit)),
+        block_on(suite::auth_event_sink_report("unit", || Unit)),
         block_on(suite::clock_report("unit", || Unit)),
         block_on(suite::credential_report("unit", || Unit)),
         block_on(suite::device_request_report("unit", || Unit)),
@@ -608,6 +620,7 @@ fn all_reports() -> Vec<Report> {
         block_on(suite::ledger_identity_report("unit", || Unit)),
         block_on(suite::ledger_invitations_report("unit", || Unit)),
         block_on(suite::ledger_raw_records_report("unit", || Unit)),
+        block_on(suite::ledger_settlement_report("unit", || Unit)),
         block_on(suite::outbound_http_report("unit", || Unit)),
         block_on(suite::pairwise_id_report("unit", || Unit)),
         block_on(suite::pending_authz_report("unit", || Unit)),
@@ -816,7 +829,7 @@ impl fandhe_auth_core::db_contract::LedgerApplicationStore for Unit {
     }
     fn settle_ledger_gaps(
         &self,
-        _: &fandhe_auth_core::db_contract::LedgerGaps,
+        _: &fandhe_auth_core::db_contract::LedgerGapSettlement,
     ) -> impl Future<Output = Result<(), fandhe_auth_core::db_contract::LedgerApplyError>> + Send
     {
         std::future::ready(Err(fandhe_auth_core::db_contract::LedgerApplyError::Store(
@@ -984,6 +997,37 @@ impl fandhe_auth_db_tests::contract::host_authorizer::HostAuthorizerProbe for Un
     }
 }
 
+impl fandhe_auth_core::auth_event_sink::AuthEventSink for Unit {
+    async fn record(
+        &self,
+        _: fandhe_auth_core::auth_event_sink::AuthEvent,
+    ) -> Result<(), fandhe_auth_core::auth_event_sink::SinkError> {
+        Err(fandhe_auth_core::auth_event_sink::SinkError::Unknown)
+    }
+}
+
+impl fandhe_auth_db_tests::contract::auth_event_sink::AuthEventSinkProbe for Unit {
+    fn inject(
+        &self,
+        _: fandhe_auth_db_tests::contract::auth_event_sink::SinkOutcome,
+    ) -> impl Future<Output = Result<(), ProbeFailed>> + Send {
+        std::future::ready(Ok(()))
+    }
+    fn recorded(
+        &self,
+    ) -> impl Future<
+        Output = Result<
+            Vec<fandhe_auth_db_tests::contract::auth_event_sink::RecordedRejection>,
+            ProbeFailed,
+        >,
+    > + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+    fn wait_limit(&self) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+}
+
 impl OutboundHttp for Unit {
     async fn send(
         &self,
@@ -1015,5 +1059,31 @@ impl fandhe_auth_db_tests::contract::outbound_http::OutboundHttpProbe for Unit {
     }
     fn wait_limit(&self) -> impl Future<Output = ()> + Send {
         std::future::ready(())
+    }
+}
+
+impl fandhe_auth_db_tests::contract::ledger_settlement::LedgerSettlementReadBack for Unit {
+    fn read_ledger_settlements(
+        &self,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Vec<fandhe_auth_db_tests::contract::ledger_settlement::LedgerSettlementEntry>,
+            StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl fandhe_auth_db_tests::contract::ledger_settlement::LedgerSettlementRecordFailure for Unit {
+    fn settle_ledger_gaps_failing_record(
+        &self,
+        _: &fandhe_auth_core::db_contract::LedgerGapSettlement,
+    ) -> impl std::future::Future<
+        Output = Result<(), fandhe_auth_core::db_contract::LedgerApplyError>,
+    > + Send {
+        std::future::ready(Err(
+            fandhe_auth_core::db_contract::LedgerApplyError::UnregisteredLedger,
+        ))
     }
 }

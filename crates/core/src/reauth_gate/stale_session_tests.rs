@@ -510,7 +510,7 @@ fn attempt(
                     PasskeyDeleteError::Denied
                     | PasskeyDeleteError::Read(_)
                     | PasskeyDeleteError::Ledger(_)
-                    | PasskeyDeleteError::Delete(_),
+                    | PasskeyDeleteError::Unconfirmed(_),
                 ) => panic!("{operation:?}: not the gate"),
             }
         }

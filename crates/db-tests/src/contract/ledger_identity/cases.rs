@@ -2,15 +2,16 @@
 
 use super::super::ledger_application::confirm::confirmed;
 use super::super::ledger_application::mark::{appended, drain, try_mark};
-use super::super::ledger_application::settle::Hidden;
+use super::super::ledger_application::settle::{Hidden, approved};
 use super::super::ledger_application::{applied, reapply};
 use super::super::ledger_effects::{LedgerEffectReadBack, LedgerEffectSeed, LedgerPrincipalState};
 use crate::contract::{join_all, yield_once};
 use crate::runner::CaseFuture;
 use fandhe_auth_core::db_contract::{
-    LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGaps, LedgerHead, LedgerId,
-    LedgerIdRegistration, LedgerPage, LedgerReapplyBatch, LedgerReceipt, LedgerRecord, LedgerSeq,
-    LedgerSeqMatch, LedgerTip, NewLedgerEntry, PrincipalId, StoreError, TombstoneLedger,
+    LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGapSettlement, LedgerGaps,
+    LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage, LedgerReapplyBatch, LedgerReceipt,
+    LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTip, NewLedgerEntry, PrincipalId, StoreError,
+    TombstoneLedger,
 };
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -20,9 +21,9 @@ const RETRIES: usize = 20;
 const PAGE: u32 = 100;
 
 /// 別の ID を返す形で台帳を見せる（別の台帳を読んで作った値の代わり）。
-struct Retagged<'a, S> {
-    inner: &'a S,
-    id: LedgerId,
+pub(in crate::contract) struct Retagged<'a, S> {
+    pub(in crate::contract) inner: &'a S,
+    pub(in crate::contract) id: LedgerId,
 }
 
 impl<S: TombstoneLedger> TombstoneLedger for Retagged<'_, S> {
@@ -64,7 +65,7 @@ impl<S: TombstoneLedger> TombstoneLedger for Retagged<'_, S> {
 /// 台帳から作った、適用の操作に渡す値。並びと欠番は、中身のある形と無い形の 2 つずつ。
 struct LedgerIdentityValues {
     batches: [LedgerReapplyBatch; 2],
-    gaps: [LedgerGaps; 2],
+    gaps: [LedgerGapSettlement; 2],
     tip: LedgerTip,
 }
 
@@ -109,7 +110,7 @@ async fn values<L: TombstoneLedger>(
     }
     Ok(LedgerIdentityValues {
         batches: [full, empty],
-        gaps: [some, none],
+        gaps: [approved(some, 1, 1)?, approved(none, 1, 1)?],
         tip,
     })
 }
