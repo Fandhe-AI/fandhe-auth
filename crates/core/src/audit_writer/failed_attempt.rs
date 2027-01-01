@@ -254,6 +254,7 @@ mod tests {
     #[test]
     fn a_refused_acting_write_is_not_recorded_as_reuse() {
         // SESS-38・THRT-25: 同じ使用済みの値でも、条件つきの書き込みの拒否は再利用の検知にしない。
+        // 本番の分類は未配線で、下の分類は doc の約束の例示（docs/records/task-236-write-condition.md の 4.3）。
         type Written = Result<(), RecoveryCodeReissueError>;
         let db = Db::new(Ok(()));
         let w = AuditWriter::new(db.clone());
