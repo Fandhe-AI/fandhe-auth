@@ -31,7 +31,8 @@ pub type InterleavedOperation<'a> =
 /// non_exhaustive を付けない理由: 口の実装（crate の外）が組み立てる。
 #[derive(Debug)]
 pub struct InterleavedOutcome<T> {
-    /// 割り込ませた操作が、書き込みより先に確定した。`false` は注入が効かなかったことで、不合格にする。
+    /// 割り込ませた操作が、書き込みより先に確定した。`false` は注入が効かなかったことで、不合格にする
+    /// （例外は `ReinvitationInterleaved` の発行への発行者の変化だけ。その doc に従う）。
     pub change_committed_first: bool,
     /// 書き込みの操作の結果。
     pub outcome: Result<T, StoreError>,

@@ -39,7 +39,7 @@ const ENTRY_TYPE_USES: [(&str, &[(&str, usize)]); 2] = [
                 1,
             ),
             ("pub(crate) body: AdminReinviteBody<'a>,", 1),
-            ("confirmation: ReinviteConfirmation,", 2),
+            ("confirmation: ReinviteConfirmation,", 3),
         ],
     ),
     (
