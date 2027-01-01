@@ -9,10 +9,10 @@ use fandhe_auth_core::db_contract::{
     InvitationStore, LedgerApplicationStore, LedgerApplyError, LedgerEntryKind, LedgerGaps,
     LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage, LedgerReapplyBatch,
     LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget,
-    LedgerTip, NewLedgerEntry, PresentedInvitation, PrincipalId, PrincipalResumption,
-    PrincipalState, PrincipalStateSnapshot, PrincipalStateStore, PrincipalSuspension, Recorded,
-    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection, SessionId,
-    StoreError, TombstoneLedger,
+    LedgerTip, NewLedgerEntry, PresentedInvitation, PrincipalDeletion, PrincipalId,
+    PrincipalResumption, PrincipalState, PrincipalStateSnapshot, PrincipalStateStore,
+    PrincipalSuspension, Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption,
+    Rejection, SessionId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::invitation::InviteRecord;
 use fandhe_auth_db_tests::contract::ledger_invitations::LedgerInvitationSeed;
@@ -92,7 +92,7 @@ struct Call<'a> {
     expected_version: Option<LedgerSeq>,
     acting: &'a ActingSessionCondition,
     record: Option<&'a LedgerRecord>,
-    from: PrincipalState,
+    from: &'static [PrincipalState],
     to: PrincipalState,
 }
 
@@ -137,14 +137,14 @@ impl WithStates {
                 _ => continue,
             };
             person.version = Some(record.seq());
-            if person.state == PrincipalState::Suspended {
+            if person.state != PrincipalState::Active {
                 person.keys_revoked = Some(record.seq());
             }
         }
     }
 
     fn matches(&self, person: &Person, call: &Call<'_>) -> bool {
-        let from = person.state == call.from
+        let from = call.from.contains(&person.state)
             || (self.broken == Broken::ResumesDeleted
                 && call.to == PrincipalState::Active
                 && person.state == PrincipalState::Deleted);
@@ -171,8 +171,8 @@ impl WithStates {
             (None, Some(_)) if self.broken == Broken::PassesWithoutRecord => {}
             (None, None) if self.broken == Broken::SuspendsWithoutLedger => {}
             (None, Some(_)) => return Some(Rejection::LedgerRecordRequired),
-            // 停止は失効を台帳の番号で持つので、記録が無ければ ID の登録によらず拒む（`HOST-11`）。
-            (None, None) if call.to == PrincipalState::Suspended => {
+            // 停止と削除は失効を台帳の番号で持つので、記録が無ければ ID の登録によらず拒む（`HOST-11`）。
+            (None, None) if call.to != PrincipalState::Active => {
                 return Some(Rejection::LedgerRecordRequired);
             }
             _ => {}
@@ -240,7 +240,7 @@ impl WithStates {
         person.state = call.to;
         person.version = call.record.map(LedgerRecord::seq);
         person.records.extend_from_slice(kinds);
-        if call.to == PrincipalState::Suspended
+        if call.to != PrincipalState::Active
             && self.broken != Broken::KeepsApiKeys
             && let Some(record) = call.record
         {
@@ -256,7 +256,7 @@ impl WithStates {
                 state.move_applied(std::slice::from_ref(record));
             }
         }
-        if call.to == PrincipalState::Suspended && self.broken != Broken::KeepsInvitations {
+        if call.to != PrincipalState::Active && self.broken != Broken::KeepsInvitations {
             self.inner.revoke_issuer(call.principal);
         }
         Ok(())
@@ -287,7 +287,7 @@ impl PrincipalStateStore for WithStates {
             expected_version: change.expected_version(),
             acting: change.acting(),
             record: change.ledger_entry(),
-            from: PrincipalState::Active,
+            from: &[PrincipalState::Active],
             to: PrincipalState::Suspended,
         };
         self.transition(call, &kinds).await
@@ -304,8 +304,25 @@ impl PrincipalStateStore for WithStates {
             expected_version: change.expected_version(),
             acting: change.acting(),
             record: change.ledger_entry(),
-            from: PrincipalState::Suspended,
+            from: &[PrincipalState::Suspended],
             to: PrincipalState::Active,
+        };
+        self.transition(call, &kinds).await
+    }
+
+    async fn delete_principal(
+        &self,
+        change: Recorded<PrincipalDeletion>,
+    ) -> Result<(), StoreError> {
+        let (change, records) = change.into_parts();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
+        let call = Call {
+            principal: change.principal(),
+            expected_version: change.expected_version(),
+            acting: change.acting(),
+            record: change.ledger_entry(),
+            from: &[PrincipalState::Active, PrincipalState::Suspended],
+            to: PrincipalState::Deleted,
         };
         self.transition(call, &kinds).await
     }

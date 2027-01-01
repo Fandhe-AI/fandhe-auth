@@ -35,6 +35,8 @@ pub enum ChangeKind {
     Suspension,
     /// 停止中の本人の再開（`LIFE-49`）。名前は仮称で人の確認待ち（#1870）。
     Resumption,
+    /// 本人の削除（`LIFE-49`）。削除に伴う失効は別に [`ChangeKind::Revocation`] で記録する。名前は仮称で人の確認待ち。
+    Deletion,
 }
 
 /// 1 件の記録。`Recorded` からだけ得られる。

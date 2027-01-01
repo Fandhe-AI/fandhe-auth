@@ -14,8 +14,8 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, LedgerActor, LedgerApplicationStore,
     LedgerChange, LedgerIdRegistration, LedgerReceipt, LedgerRecord, LedgerSeq, LedgerWriterId,
-    NewLedgerEntry, PrincipalId, PrincipalResumption, PrincipalStateSnapshot, PrincipalStateStore,
-    PrincipalSuspension, Recorded, SessionId, StoreError, TombstoneLedger,
+    NewLedgerEntry, PrincipalDeletion, PrincipalId, PrincipalResumption, PrincipalStateSnapshot,
+    PrincipalStateStore, PrincipalSuspension, Recorded, SessionId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::principal_state::PrincipalStateSeed;
 use fandhe_auth_db_tests::suite;
@@ -61,6 +61,14 @@ impl PrincipalStateStore for LedgerInvitations {
     ) -> Result<(), StoreError> {
         PgPrincipalStateStore::new(self.pool.clone())
             .resume_principal(change)
+            .await
+    }
+    async fn delete_principal(
+        &self,
+        change: Recorded<PrincipalDeletion>,
+    ) -> Result<(), StoreError> {
+        PgPrincipalStateStore::new(self.pool.clone())
+            .delete_principal(change)
             .await
     }
 }
@@ -145,6 +153,7 @@ impl PrincipalStateSeed for LedgerInvitations {
             .map(|kind| match kind.as_str() {
                 "suspension" => Ok(ChangeKind::Suspension),
                 "resumption" => Ok(ChangeKind::Resumption),
+                "deletion" => Ok(ChangeKind::Deletion),
                 "revocation" => Ok(ChangeKind::Revocation),
                 _ => Err(StoreError::Unknown),
             })

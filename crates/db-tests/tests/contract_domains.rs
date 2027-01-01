@@ -112,6 +112,14 @@ impl fandhe_auth_core::db_contract::PrincipalStateStore for Unit {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
+    fn delete_principal(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::PrincipalDeletion,
+        >,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
 }
 
 impl PrincipalStateSeed for Unit {

@@ -10,7 +10,7 @@ use super::{
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected as SinkInjected};
 use crate::db_contract::SessionScope;
 use crate::db_contract::{
-    ChangeKind, LedgerSeq, PrincipalId, PrincipalResumption, PrincipalState,
+    ChangeKind, LedgerSeq, PrincipalDeletion, PrincipalId, PrincipalResumption, PrincipalState,
     PrincipalStateSnapshot, PrincipalStateStore, PrincipalSuspension, Recorded, Rejection,
     StoreError,
 };
@@ -123,6 +123,20 @@ impl PrincipalStateStore for States {
         let (change, records) = resumption.into_parts();
         std::future::ready(self.keep(Written {
             to: Active,
+            target: change.principal().clone(),
+            version: change.expected_version(),
+            kinds: records.iter().map(|r| r.kind()).collect(),
+            with_record: change.ledger_entry().is_some(),
+        }))
+    }
+
+    fn delete_principal(
+        &self,
+        deletion: Recorded<PrincipalDeletion>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (change, records) = deletion.into_parts();
+        std::future::ready(self.keep(Written {
+            to: Deleted,
             target: change.principal().clone(),
             version: change.expected_version(),
             kinds: records.iter().map(|r| r.kind()).collect(),
