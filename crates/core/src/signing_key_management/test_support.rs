@@ -1,9 +1,14 @@
 //! 試験専用の代替の保管。鍵は実行時に作り、固定値を置かない。`Debug` は実装しない。
 
 use std::cell::{Cell, RefCell};
+use std::future::Future;
+use std::pin::pin;
 use std::rc::Rc;
+use std::sync::Mutex;
+use std::task::{Context, Poll, Waker};
 
 use super::generate::*;
+use super::store::*;
 use crate::dpop::thumbprint::Sha256Port;
 use crate::jws_issue::issued_tokens::AwsLcRs256;
 use crate::jws_issue::test_support::RingEs256;
@@ -101,5 +106,86 @@ impl SigningKeyGeneratePort for TestKeyVault {
             exponent: EXPONENT.to_vec(),
             key_ref,
         })
+    }
+}
+
+/// 公開の成分だけを連番で返す口。署名はしないので、秘密の材料は作らない。
+#[derive(Default)]
+pub(crate) struct SerialPort(Cell<u8>);
+
+impl SerialPort {
+    fn next(&self) -> (u8, SigningKeyRef) {
+        let n = self.0.get() + 1;
+        self.0.set(n);
+        let key_ref = SigningKeyRef::new(format!("serial-{n}")).expect("ref");
+        (n, key_ref)
+    }
+}
+
+impl SigningKeyGeneratePort for SerialPort {
+    fn generate_es256(&self) -> Result<GeneratedEs256Parts, SigningKeyGeneratePortFailed> {
+        let (n, key_ref) = self.next();
+        let mut point = [n; 65];
+        point[0] = 0x04;
+        Ok(GeneratedEs256Parts { point, key_ref })
+    }
+
+    fn generate_rs256(&self) -> Result<GeneratedRs256Parts, SigningKeyGeneratePortFailed> {
+        let (n, key_ref) = self.next();
+        // 3072 bit・奇数。
+        let mut modulus = vec![0xff; 384];
+        modulus[1] = n;
+        Ok(GeneratedRs256Parts {
+            modulus,
+            exponent: EXPONENT.to_vec(),
+            key_ref,
+        })
+    }
+}
+
+/// メモリ上の保存の口。`fail` を立てると `load`・`save` が失敗する。
+#[derive(Default)]
+pub(crate) struct MemoryRingPort {
+    pub(crate) records: Mutex<Vec<SigningKeyRecord>>,
+    pub(crate) fail: bool,
+}
+
+fn by_kid(records: &[SigningKeyRecord]) -> Vec<&SigningKeyRecord> {
+    let mut sorted: Vec<_> = records.iter().collect();
+    sorted.sort_by(|a, b| a.kid.as_str().cmp(b.kid.as_str()));
+    sorted
+}
+
+impl SigningKeyRingPort for MemoryRingPort {
+    async fn load(&self) -> Result<Vec<SigningKeyRecord>, SigningKeyRingPortFailed> {
+        if self.fail {
+            return Err(SigningKeyRingPortFailed);
+        }
+        Ok(self.records.lock().expect("lock").clone())
+    }
+
+    async fn save(
+        &self,
+        before: &[SigningKeyRecord],
+        after: &[SigningKeyRecord],
+    ) -> Result<(), SigningKeySaveError> {
+        if self.fail {
+            return Err(SigningKeySaveError::Failed);
+        }
+        let mut current = self.records.lock().expect("lock");
+        if by_kid(&current) != by_kid(before) {
+            return Err(SigningKeySaveError::Conflict);
+        }
+        *current = after.to_vec();
+        Ok(())
+    }
+}
+
+/// 待たない Future を 1 回で解く。
+pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
+    let mut cx = Context::from_waker(Waker::noop());
+    match pin!(future).poll(&mut cx) {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("pending"),
     }
 }
