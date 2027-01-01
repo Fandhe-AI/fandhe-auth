@@ -94,6 +94,7 @@
 - 発見的な走査で、別名・マクロ経由・ほかの module の補助関数の中の書き込みは見えない。人のレビュー（`TASK-83`）の代わりにならない。
 - 連絡先は条件つきの値を `ContactChangeEffect` に渡すところまで。招待は `invitation_issue.rs` の保存の実装（`StoreIssue`）まで見るが、`InvitationIssueEffect` の別の実装は見ない。
 - 保存の実装が条件を守るかは契約テストが見る。
+- 削除は台帳先行で、追記の前は事前確認だけである。追記の後に DB が条件の不成立で拒否すると記録は台帳に残り、再適用で適用される（`ledger_append.rs` の `remove_credential_ledger_first` の doc・#1573）。走査は `write_ledger_first` の件数を固定するだけで、これは見ない。
 
 ### 3.2 操作ごと
 
@@ -102,7 +103,7 @@
 | 操作 | 契約の操作と入力の型 | 契約テスト | 実装（メモリ／PostgreSQL と試験） | 残り |
 | --- | --- | --- | --- | --- |
 | passkey の追加（#7990） | `register_additional_credential`・`CredentialAddition` | `credential/additional.rs` | `credential.rs`／`src/credential.rs`・`credential_additional_pg.rs` | 通知 #2498・監査の記録 #2451 |
-| passkey の削除（#7992・#8390） | `revoke_credential_with_notice`・`CredentialRevocation` | `credential/additional/delete_condition.rs`・`revocation/credential_delete.rs` | `session.rs`／`src/revocation.rs`・`credential_additional_pg.rs` | #8324・#1573（済むまで入口を外へつながない）・`TASK-614` |
+| passkey の削除（#7992・#8390） | `revoke_credential_with_notice`・`CredentialRevocation` | `credential/additional/delete_condition.rs`・`revocation/credential_delete.rs` | `session.rs`／`src/revocation.rs`・`credential_additional_pg.rs`・`principal_scope_pg.rs` | #8324・#1573（済むまで入口を外へつながない）・`TASK-614` |
 | 復旧コードの発行（#7991） | `reissue_recovery_codes`・`RecoveryCodeReissue` | `recovery_code/acting_session.rs` | `flow.rs`／`src/recovery_code.rs`・`recovery_code_contract_pg.rs`・`recovery_code_session_race_pg.rs` | この操作に固有の残りは挙げない |
 | 連絡先の変更（#7989） | 契約の操作は無い・`ContactChange`（`contact_change.rs`） | 無い | 無い | 保存の契約と実装は `TASK-253`（#1732。#1734〜#1736） |
 | 招待の発行（#7989） | `issue_invitation`・`InvitationIssuance` | `invitation/issue.rs` | `identity.rs`／`src/invitation.rs`・`invitation_contract_pg.rs` | 降格で招待が使えなくなる確かめ #8213 |
