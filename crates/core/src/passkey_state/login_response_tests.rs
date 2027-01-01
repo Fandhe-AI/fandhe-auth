@@ -205,7 +205,19 @@ fn reason_dependent_mapping_is_detected() {
         };
         Response { status: 401, body }
     }
-    assert_eq!(all_kinds(split).len(), 2);
+    assert_eq!(
+        all_kinds(split),
+        BTreeSet::from([
+            Response {
+                status: 401,
+                body: r#"{"error":"state_invalid"}"#,
+            },
+            Response {
+                status: 401,
+                body: r#"{"error":"assertion_invalid"}"#,
+            },
+        ])
+    );
 
     // 未登録の側だけ本文が変わる写し方は、登録済みとの差として現れる。
     fn split_unknown(reason: LoginFailureReason) -> Response {
