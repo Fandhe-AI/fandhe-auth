@@ -10,6 +10,8 @@ use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{IssuanceRecordTransfer, Rejection, StoreError};
 
 /// トークンを発行する経路。
+///
+/// non_exhaustive を付けない理由: 試験側の口が全ての経路の値を用意する（足し忘れをコンパイルで落とす）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferRoute {
     /// 認可コードの交換。

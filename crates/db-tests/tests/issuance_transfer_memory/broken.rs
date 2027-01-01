@@ -20,4 +20,8 @@ pub enum Fault {
     WriteTwice,
     /// 自分の記録でなく「保存先の最大の位置 >= 業務の側の位置」で判定する。
     JudgeByPosition,
+    /// 結果が不明だった値の再提示が成功する。
+    SucceedOnReplayAfterUnknown,
+    /// 保存先の停止中は、消費済みの拒否が `Unknown` に化ける。
+    RejectionAsUnknownWhileDown,
 }

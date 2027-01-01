@@ -50,20 +50,36 @@ fn broken_stores_fail_the_expected_cases() {
         (Fault::SendBeforeCommit, "AAUD-11/record-failure"),
         (Fault::WriteTwice, "AAUD-11/success-after-receipt"),
     ] {
-        let table = cases::<MemoryIssuance>();
-        let run = block_on(run_cases(
-            "broken",
-            || MemoryIssuance::broken(fault),
-            &table,
-        ));
-        let failed: Vec<&str> = run
-            .outcomes()
-            .iter()
-            .filter(|o| o.failure().is_some())
-            .map(|o| o.id())
-            .collect();
+        let failed = failed_cases(fault);
         assert!(failed.contains(&expected), "{fault:?}: {failed:?}");
     }
+    // この 2 つは、対象のケースだけが落ちる（そのケースの最後の判定に届く）。
+    for (fault, only) in [
+        (
+            Fault::SucceedOnReplayAfterUnknown,
+            "AAUD-11/no-success-after-timeout",
+        ),
+        (
+            Fault::RejectionAsUnknownWhileDown,
+            "AAUD-11/rejection-while-sink-down",
+        ),
+    ] {
+        assert_eq!(failed_cases(fault), [only], "{fault:?}");
+    }
+}
+
+fn failed_cases(fault: Fault) -> Vec<&'static str> {
+    let table = cases::<MemoryIssuance>();
+    let run = block_on(run_cases(
+        "broken",
+        || MemoryIssuance::broken(fault),
+        &table,
+    ));
+    run.outcomes()
+        .iter()
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
+        .collect()
 }
 
 /// 復元で業務の側だけが戻る。戻った後の発行は新しい ID になり、保存先の古い記録を自分の分と読まない。

@@ -26,6 +26,8 @@ struct State {
     sink: Vec<(u64, String)>,
     down: bool,
     ids: u64,
+    /// commit の後に `Unknown` を返した値の番号。
+    unknown: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -79,6 +81,13 @@ impl MemoryIssuance {
         let mut s = self.lock();
         let index = usize::try_from(prepared).map_err(|_| StoreError::Unknown)?;
         if *s.business.consumed.get(index).ok_or(StoreError::Unknown)? {
+            if self.fault == Some(Fault::SucceedOnReplayAfterUnknown) && s.unknown.contains(&index)
+            {
+                return Ok(());
+            }
+            if self.fault == Some(Fault::RejectionAsUnknownWhileDown) && s.down {
+                return Err(StoreError::Unknown);
+            }
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
         }
         s.ids += 1;
@@ -105,7 +114,10 @@ impl MemoryIssuance {
             Some(Fault::SucceedOnTimeout) => Ok(()),
             Some(Fault::TimeoutAsRetryable) => Err(StoreError::Retryable),
             Some(Fault::TimeoutAsRejected) => Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
-            _ => Err(StoreError::Unknown),
+            _ => {
+                s.unknown.push(index);
+                Err(StoreError::Unknown)
+            }
         }
     }
 }
