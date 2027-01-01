@@ -50,16 +50,18 @@
 `bash scripts/check-db-contract.sh` の終了コードは 0。出力は、群 A の対象 332 ファイル、W1（範囲の中の語）0 件、走査の誤り 0 件、
 X1 4 件、X2 0 件。対象の件数は `git ls-files` の件数と一致する。
 
-ここでは「直書き」を、範囲の中（コメントでも `#[cfg(test)]` でもないコード）に語の一覧の語が出る箇所と読む
-（Claude の読みで、決定ではない）。この読みでの直書きは **0 件**（332 ファイル）。一覧に当たる記述は次の X1 の 4 件だけで、
-3 行にある。W1・X2 の行は無い。
+`AUDB-3` の追記は、コメントと `#[cfg(test)]` の当たりも「直書き」と数えている。そこで直書きの箇所は、範囲の中と外を分けて示す。
 
-| 箇所 | 語 | 分類 | 種別 | 直書き |
+- 範囲の中（W1）: **0 件**（332 ファイル）。
+- 範囲の外（X1・X2）: 3 行の 4 件。全て X1（コメント）で、X2 は 0 件。spec の数えた 4 件と同じ種類（範囲の外の当たり）だが、
+  別の記述である（5 節）。
+
+| 箇所 | 語 | 分類 | 種別 | 範囲 |
 | --- | --- | --- | --- | --- |
-| `crates/db-tests/src/lib.rs:7` | `sqlx` | crate の根 | コメント | いいえ |
-| `crates/db-tests/src/lib.rs:7` | `sqlstate` | crate の根 | コメント | いいえ |
-| `crates/db-tests/src/runner.rs:5` | `sqlx` | (B) | コメント | いいえ |
-| `crates/db-tests/tests/mutation/credential_m1_1.rs:63` | `INSERT` | (B) | コメント | いいえ |
+| `crates/db-tests/src/lib.rs:7` | `sqlx` | crate の根 | コメント | 外 |
+| `crates/db-tests/src/lib.rs:7` | `sqlstate` | crate の根 | コメント | 外 |
+| `crates/db-tests/src/runner.rs:5` | `sqlx` | (B) | コメント | 外 |
+| `crates/db-tests/tests/mutation/credential_m1_1.rs:63` | `INSERT` | (B) | コメント | 外 |
 
 ### 5. spec の「直書き 4 件」との対応
 
