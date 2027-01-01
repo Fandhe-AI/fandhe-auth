@@ -184,11 +184,12 @@ S1 は型の経路の根の許可の一覧との照合、S2 は禁止の表と�
 
 ### 実行の結果
 
-実行した commit は `8212458f9`（base は `d7c7014b2`）。道具は `cargo-public-api` 0.53.0 と nightly 1.102.0（2026-11-20）。
+実行した commit は `db89a5063`（base は `d7c7014b2`）。道具は `cargo-public-api` 0.53.0 と nightly 1.102.0（2026-11-20）。
 
 ```
 self-test tool-pass: exit=0 expected=0
 self-test tool-db-type: exit=1 expected=1
+self-test tool-hidden: exit=1 expected=1
 self-test passed
 S2: check-core-deps.sh exit=0
 S5: check-test-paths.sh exit=0
@@ -201,12 +202,13 @@ result: no active entry; the OPRV-74 scan is not done (exit 2)
 
 ### 違反を入れた確かめ
 
-実物のコードに 1 件ずつ入れて流し、毎回戻した（戻した後の `crates`・`Cargo.toml`・`Cargo.lock` の差分は無い）。
+同じ commit の実物のコードに 1 件ずつ入れて流し、毎回戻した（戻した後の `crates`・`Cargo.toml`・`Cargo.lock` の差分は無い）。
 
 | 入れたもの | 出た規則 | 終了コード |
 | --- | --- | --- |
 | `signing_alg`（母数の中）に公開の `authorize` | S6 | 1 |
 | `csrf_gate`（母数の外）に公開の `token_endpoint` | S6 | 1 |
+| `csrf_gate` に `#[doc(hidden)]` を付けた公開の `token_endpoint` | S6 | 1 |
 | 公開の関数の引数に `sqlx` の型（名前が `sqlx` の見本の crate を依存に足し、lock を `--offline` で更新） | S1・S2 | 1 |
 | core の `Cargo.toml` に `[features]` | S5 | 1 |
 | 公開の列挙子 `Colocated` | S5 | 1 |
@@ -226,6 +228,7 @@ S3・S4 は `active` の口が無いので、実物では確かめられない�
 
 ### 残り
 
+- `#[doc(hidden)]` の公開項目は、既定の一覧に出ず合格側に倒れるので、入口が rustdoc の `--document-hidden-items`（unstable）で一覧に含める（案）。道具を通した見本 `tool-hidden` が、含まれなくなった変化を見る。回帰試験の偽の cargo は本物の出力の形を示さない。判定部だけを別の一覧で流すと、この指定は掛からない。
 - 対象の crate は `fandhe-auth-core` だけで、対応表の crate 欄はほかの値を検査不能にする。別の crate の渡し方（S1 の許す crate・S2・直接の呼び出しの走査）は、`LIB-15` の判定の後に足す。
 - `active` の引数の欄は、依存や設定の引数が無ければ空にする（`-` は検査不能）。型引数は境界が無いと解けないので検査不能にする。
 - 口の公開と `active` への変更は、各口の持ち主の issue の PR が同じ変更で行う。
