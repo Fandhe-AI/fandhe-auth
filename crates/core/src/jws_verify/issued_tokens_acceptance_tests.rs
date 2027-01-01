@@ -84,7 +84,7 @@ pub(super) fn audience(set: &IssuedSet, kind: TokenKind) -> &'static str {
 /// 方式・種別・`iss`・`aud` を発行側の値で固定した検証の設定。
 fn config(set: &IssuedSet, of: &IssuedToken, aud: &str) -> VerifierConfig {
     VerifierConfig::new(
-        VerifyIssuer::new(set.iss).expect("iss"),
+        VerifyIssuer::new(set.iss.as_str()).expect("iss"),
         VerifyAudience::new(aud).expect("aud"),
         of.kind,
         of.alg,
