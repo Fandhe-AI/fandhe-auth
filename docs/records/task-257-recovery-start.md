@@ -79,3 +79,8 @@ Claude の見積もり（`D-2026-12-09-2` の (3)(T-03)・`D-2026-12-22-10` の 
 | `cargo test -p fandhe-auth-adapter-pg --locked --features fault-injection --test recovery_flow_contract_pg --test recovery_flow_pg --test recovery_start_concurrent_pg -- --ignored` | 0 |
 | `cargo semver-checks -p fandhe-auth-core --baseline-rev bf3054e4a --release-type patch` | 0 |
 | `make api-diff`（`cargo-public-api` が手元に無く未検証） | 2 |
+
+この後、コメントと型の一覧だけを直し、`cargo fmt --all -- --check`・`make lint`・`cargo test -p fandhe-auth-core --locked`・
+`make check` を流し直した（いずれも終了コード 0）。ほかのコマンドは流し直していない。
+
+セキュリティの確認は、実装した担当自身が OWASP Top 10 の観点で差分を見たもので、`security-auditor` の独立した監査ではない。

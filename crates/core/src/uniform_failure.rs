@@ -278,7 +278,7 @@ pub(crate) enum RecoveryFailureReason {
     not(test),
     expect(
         dead_code,
-        reason = "kept crate-private until the wiring exists (TASK-773 follow-up, #5810, #6236); nothing calls these methods yet"
+        reason = "kept crate-private until the wiring exists (TASK-773 follow-up, #5810, #6236); no production caller yet"
     )
 )]
 impl RecoveryFailureReason {
