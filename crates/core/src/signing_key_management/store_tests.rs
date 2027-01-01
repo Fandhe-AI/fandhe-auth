@@ -132,14 +132,25 @@ fn restore_rejects_broken_records() {
             "{alg:?}"
         );
 
-        // kid の重複（同じ状態どうし・退役と待機）。
-        let mut retired = good.clone();
+        // kid の重複（同じ状態どうし・退役と待機）。参照は分けて、kid の検査だけに掛ける。
+        let mut twin = good.clone();
+        twin.key_ref = other.key_ref.clone();
+        let mut retired = twin.clone();
         retired.phase = Retired;
-        for pair in [
-            vec![good.clone(), good.clone()],
-            vec![retired.clone(), good.clone()],
-        ] {
+        for pair in [vec![good.clone(), twin], vec![retired, good.clone()]] {
             assert_eq!(load(&MemoryRingPort::stored(pair)), rejected, "{alg:?}");
+        }
+
+        // kid は違い、鍵の参照だけが同じ（退役を含む）。
+        for phase in [Standby, Retired] {
+            let mut shared = other.clone();
+            shared.key_ref = good.key_ref.clone();
+            shared.phase = phase;
+            assert_eq!(
+                load(&MemoryRingPort::stored(vec![good.clone(), shared])),
+                rejected,
+                "{alg:?}"
+            );
         }
 
         let two_active = vec![record(alg, &port, Active), record(alg, &port, Active)];
@@ -155,7 +166,7 @@ fn restore_rejects_broken_records() {
 }
 
 #[test]
-fn audb24_concurrent_switch_keeps_the_first_write() {
+fn audb24_save_from_a_stale_ring_is_a_conflict() {
     let serial = SerialPort::default();
     for alg in SigningAlg::ALL {
         let [k0, k1, k2] = std::array::from_fn(|_| generate(alg, &serial));
@@ -176,6 +187,12 @@ fn audb24_concurrent_switch_keeps_the_first_write() {
             Err(SigningKeySaveError::Conflict),
             "{alg:?}"
         );
+        // before だけを読み直して古い after を使い回すと、状態の巻き戻しになるので拒む。
+        assert_eq!(
+            block_on(save_ring(&port, &first, &second)),
+            Err(SigningKeySaveError::Rejected),
+            "{alg:?}"
+        );
         let now = load(&port).expect("load");
         assert!(now == first, "{alg:?}");
         assert_eq!(now.active(alg), Some(k1.registration()), "{alg:?}");
@@ -185,7 +202,7 @@ fn audb24_concurrent_switch_keeps_the_first_write() {
 }
 
 #[test]
-fn sign23_save_rejects_dropped_rows_and_revived_keys() {
+fn sign23_save_rejects_dropped_rows_and_backward_changes() {
     for alg in SigningAlg::ALL {
         let (ring, sets, serial) = all_phases(&[alg]);
         let [retired, _, _, standby] = &sets[0];
@@ -196,20 +213,33 @@ fn sign23_save_rejects_dropped_rows_and_revived_keys() {
             rest.retain(|r| &r.kid != kid(key));
             load(&MemoryRingPort::stored(rest)).expect("load")
         };
-        // 行は全て残し、退役した鍵だけを待機へ戻す。
-        let mut revived = records.clone();
-        for record in &mut revived {
-            if &record.kid == kid(retired) {
-                record.phase = Standby;
+        // 行は全て残し、退役した鍵だけを戻す。有効へ戻す形は、今の有効な鍵を猶予中にして読み込めるようにする。
+        let revived = [Standby, Active, Superseded].map(|phase| {
+            let mut revived = records.clone();
+            for record in &mut revived {
+                if &record.kid == kid(retired) {
+                    record.phase = phase;
+                } else if phase == Active && record.phase == Active {
+                    record.phase = Superseded;
+                }
+            }
+            load(&MemoryRingPort::stored(revived)).expect("load")
+        });
+        // 同じ kid のまま鍵の参照を差し替える。
+        let mut swapped = records.clone();
+        for record in &mut swapped {
+            if &record.kid == kid(standby) {
+                record.key_ref = SigningKeyRef::new("other-ref".into()).expect("ref");
             }
         }
-        let revived = load(&MemoryRingPort::stored(revived)).expect("load");
-        for after in [
+        let swapped = load(&MemoryRingPort::stored(swapped)).expect("load");
+        let broken = [
             SigningKeyRing::default(),
             without(retired),
             without(standby),
-            revived,
-        ] {
+            swapped,
+        ];
+        for after in broken.into_iter().chain(revived) {
             assert_eq!(
                 block_on(save_ring(&port, &ring, &after)),
                 Err(SigningKeySaveError::Rejected),

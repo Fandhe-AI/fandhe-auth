@@ -40,6 +40,16 @@ impl SigningKeyPhase {
             Self::Retired => false,
         }
     }
+
+    /// 進む順。状態を戻す保存を拒むのに使う（`SIGN-29`）。
+    pub(super) fn order(self) -> u8 {
+        match self {
+            Self::Standby => 0,
+            Self::Active => 1,
+            Self::Superseded => 2,
+            Self::Retired => 3,
+        }
+    }
 }
 
 /// 理由の細目を運ばない（`AGCR-27`）。
@@ -184,8 +194,9 @@ impl SigningKeyRing {
     /// 保存値を検めて集まりを組み立てる。1 件でも外れたら全体を拒否し、理由は返さない（`AGCR-27`）。
     ///
     /// - 検めること: `kid` が公開鍵から導いた値（`SIGN-24`）・`kid` の重複が無い（`SIGN-23`・`SIGN-25`）・
-    ///   方式ごとの `Active` は 1 本以下（`AUDB-24`）。
-    /// - 検めないこと: `since_ms` の未来・`Active` の欠け・署名の口と公開鍵の対応。
+    ///   鍵の参照の重複が無い（生成の口の契約。`HOST-23`）・方式ごとの `Active` は 1 本以下（`AUDB-24`）。
+    /// - 検めないこと: `since_ms` の未来・`Active` の欠け・署名の口と公開鍵の対応・
+    ///   状態や時刻や参照（重複しない値へ）の書き換え・行の欠け。
     pub(super) fn restore(records: Vec<SigningKeyRecord>, sha: &dyn Sha256Port) -> Option<Self> {
         let mut ring = Self::default();
         for record in records {
@@ -194,6 +205,7 @@ impl SigningKeyRing {
                 record.phase == SigningKeyPhase::Active && ring.active(alg).is_some();
             if derive_kid(&record.public_key, sha).as_ref() != Some(&record.kid)
                 || ring.entry(&record.kid).is_some()
+                || ring.entries.iter().any(|e| e.key_ref == record.key_ref)
                 || active_taken
             {
                 return None;

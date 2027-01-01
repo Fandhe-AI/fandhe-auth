@@ -37,11 +37,12 @@ impl fmt::Debug for SigningKeyRingPortFailed {
 /// 保存できなかった。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SigningKeySaveError {
-    /// 今の保存値が前の値と違い、何も変えていない。読み直してやり直す。
+    /// 今の保存値が前の値と違い、何も変えていない。読み直した集まりから `after` も作り直す
+    /// （前に作った `after` を使い回すと、先に成功した切替が消える）。
     Conflict,
     /// 成否が分からない場合を含む。成功と読まず、読み直して確かめる。
     Failed,
-    /// 次の値が前の値の行を落とすか、退役を戻す。口は呼んでいない。
+    /// 次の値が前の値の行を落とすか、状態を戻すか、鍵を差し替える。口は呼んでいない。
     Rejected,
 }
 
@@ -59,7 +60,11 @@ pub(crate) enum SigningKeyLoadError {
 /// 実装の契約（型では縛れない）:
 /// - `load` は退役を含む全件を返す。一部しか読めない・状態の値が分からない・公開鍵の形が壊れているときは
 ///   `Err`。空や一部を `Ok` で返さない。
+/// - `load` は確定済みの最新の値を 1 つの時点で読む。遅れうる複製や控えから返さない（`SIGN-23`）。
 /// - `save` は、今の保存値が `before` と同じときだけ `after` にする。比較と書き込みは 1 つの原子的な操作（`AUDB-24`）。
+/// - `save` の比較は `before` が空でも効かせる。`kid` の一意と方式ごとの `Active` が 1 本以下であることは、
+///   保存先の条件でも守る（`AUDB-24`）。
+/// - `save` は `Rejected` を返さない（[`save_ring`] だけが返す）。成否が分からないときは `Failed` を返す。
 /// - 並びに意味は無い。行を物理削除しない（`SIGN-23`）。
 /// - 接続・SQL・DB の誤りの詳細を出さない。秘密の材料を受け渡さない。時計を読まない。
 pub(crate) trait SigningKeyRingPort: Send + Sync {
@@ -88,8 +93,8 @@ pub(crate) async fn load_ring<P: SigningKeyRingPort>(
 
 /// `before` から作った `after` を保存する。保存値が `before` から変わっていれば `Conflict`。
 ///
-/// `after` は `before` の `kid` を全て持ち、退役した鍵は退役のままでなければ `Rejected`（`SIGN-23`）。
-/// 他の状態の移り方は検めない。
+/// `after` は `before` の行を全て持ち、各行は同じままか、公開鍵と鍵の参照が同じで状態が先へ進んだ行で
+/// なければ `Rejected`（`SIGN-23`・`SIGN-29`）。飛び越しと時刻の前後は検めない。
 pub(crate) async fn save_ring<P: SigningKeyRingPort>(
     port: &P,
     before: &SigningKeyRing,
@@ -97,7 +102,10 @@ pub(crate) async fn save_ring<P: SigningKeyRingPort>(
 ) -> Result<(), SigningKeySaveError> {
     let kept = before.entries().iter().all(|old| {
         after.entry(old.key().kid()).is_some_and(|new| {
-            old.phase() != SigningKeyPhase::Retired || new.phase() == SigningKeyPhase::Retired
+            new == old
+                || (new.public_key() == old.public_key()
+                    && new.key_ref() == old.key_ref()
+                    && new.phase().order() > old.phase().order())
         })
     });
     if !kept {
