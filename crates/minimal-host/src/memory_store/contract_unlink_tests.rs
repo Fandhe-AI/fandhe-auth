@@ -4,14 +4,16 @@ use std::sync::Barrier;
 use std::thread;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, CredentialRevocation, CredentialStore, EnrollmentStore,
-    ExternalIdentityKey, ExternalIdentityLink, ExternalIdentityUnlink, FirstPasskeyGrantId,
-    FirstPasskeyGrantRedemption, IdentityLinkStore, IdentityUnlinkOutcome, NewCredential,
-    NewFirstPasskeyGrant, PrincipalId, Recorded, Rejection, RevocationStore, SessionId, StoreError,
+    ActingSessionAfter, ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialId,
+    CredentialRevocation, CredentialStore, EnrollmentStore, ExternalIdentityKey,
+    ExternalIdentityLink, ExternalIdentityUnlink, FirstPasskeyGrantId, FirstPasskeyGrantRedemption,
+    IdentityLinkStore, IdentityUnlinkOutcome, NewCredential, NewFirstPasskeyGrant, PrincipalId,
+    Recorded, Rejection, RevocationStore, SessionId, StoreError,
 };
 use fandhe_auth_core::external_assertion::{AssertionIssuer, ConnectionId, ExternalSubject};
 use fandhe_auth_db_tests::contract::enrollment::EnrollmentSeed;
 use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkConditionSeed;
+use fandhe_auth_db_tests::contract::session::ActingSessionSeed;
 
 use super::MemoryStore;
 use super::contract_tests::block_on;
@@ -77,8 +79,12 @@ fn idlk_8_unlink_does_not_count_revoked_passkey() {
     // 陽性対照: 失効の前は、同じ形の解除が成立する。
     assert_eq!(unlink(&store, &p, &k), Ok(IdentityUnlinkOutcome::Unlinked));
     link_active(&store, &p, &k);
+    let session = block_on(store.seed_acting_session(&p, 1_700_000_000_000)).expect("session");
+    let current = AuthenticatedSession::new(session, p.clone());
+    let acting = ActingSessionCondition::new(current, 1_700_000_000_000);
+    let keep = ActingSessionAfter::Keep;
     block_on(store.revoke_credential_with_notice(Recorded::new(
-        CredentialRevocation::new(p.clone(), id, None, 1_700_000_000_000),
+        CredentialRevocation::new(acting, id, keep),
         ChangeKind::Revocation,
     )))
     .expect("revoke");

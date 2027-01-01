@@ -7,15 +7,16 @@ mod common;
 use common::rand_secret;
 use fandhe_auth_adapter_pg::{
     PgCredentialStore, PgEnrollmentStore, PgInvitationStore, PgPrincipalStore, PgRecoveryCodeStore,
-    PgRecoveryFlowStore, PgRevocationStore, install_invitation_schema,
+    PgRecoveryFlowStore, PgRevocationStore, PgSessionStore, install_invitation_schema,
     install_recovery_flow_schema, install_revocation_schema,
 };
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialEnrollment, CredentialId, CredentialName, CredentialRevocation,
-    CredentialStore, EnrollmentStore, InvitationStore, NewCredential, NewRecoveryCode,
-    PresentedRecoveryCode, PresentedReinvitation, PrincipalId, PrincipalRevocation,
-    PrincipalSessionsRevocation, Recorded, RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore,
-    RecoveryStart, ReinvitationRedemption, RevocationStore, SessionId, StoreError,
+    ActingSessionAfter, ActingSessionCondition, AuthenticatedSession, ChangeKind,
+    CredentialEnrollment, CredentialId, CredentialName, CredentialRevocation, CredentialStore,
+    EnrollmentStore, InvitationStore, NewCredential, NewRecoveryCode, PresentedRecoveryCode,
+    PresentedReinvitation, PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
+    RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, ReinvitationRedemption,
+    RevocationStore, SessionId, StoreError,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
@@ -58,6 +59,30 @@ fn pid(b: u8) -> PrincipalId {
 
 fn cid(b: u8) -> CredentialId {
     CredentialId::new(vec![b; 16]).expect("cid")
+}
+
+/// 本人 `p` の操作中にする通常のスコープのセッションを置く。
+async fn acting_session(pool: &PgPool, p: u8) -> AuthenticatedSession {
+    let sid = SessionId::new(rand_secret()).expect("sid");
+    PgSessionStore::new(pool.clone())
+        .seed_standard_session(&sid, 1, 1, 1_000_000)
+        .await
+        .expect("session");
+    PgRevocationStore::new(pool.clone())
+        .seed_session_principal(&sid, &pid(p))
+        .await
+        .expect("owner");
+    AuthenticatedSession::new(sid, pid(p))
+}
+
+/// 操作中のセッションを残す削除の入力。
+fn removal(
+    current: &AuthenticatedSession,
+    target: CredentialId,
+    at_ms: i64,
+) -> CredentialRevocation {
+    let acting = ActingSessionCondition::new(current.clone(), at_ms);
+    CredentialRevocation::new(acting, target, ActingSessionAfter::Keep)
 }
 
 async fn state(pool: &PgPool, p: u8) -> Result<Option<CredentialEnrollment>, StoreError> {
@@ -175,8 +200,9 @@ async fn enrolled_never_reverts_through_any_write_operation() {
 
     // 唯一の credential を失効させる。有効な passkey が 0 件でも登録済みのまま（IDLK-25）。
     assert_eq!(listed(&pool, 1).await, 1);
+    let acting1 = acting_session(&pool, 1).await;
     assert_eq!(
-        rev.revoke_credential_with_notice(rec(CredentialRevocation::new(pid(1), cid(1), None, 20)))
+        rev.revoke_credential_with_notice(rec(removal(&acting1, cid(1), 20)))
             .await,
         Ok(())
     );
@@ -237,14 +263,10 @@ async fn enrolled_never_reverts_through_any_write_operation() {
         .await
         .expect("complete");
     assert_eq!(state(&pool, 2).await, ENR);
+    let acting2 = acting_session(&pool, 2).await;
     assert_eq!(
-        rev.revoke_credential_with_notice(rec(CredentialRevocation::new(
-            pid(2),
-            cid(0x22),
-            None,
-            50
-        )))
-        .await,
+        rev.revoke_credential_with_notice(rec(removal(&acting2, cid(0x22), 50)))
+            .await,
         Ok(())
     );
     assert_eq!(listed(&pool, 2).await, 0);
@@ -263,8 +285,9 @@ async fn enrollment_changes_do_not_spill_to_other_principals() {
     seed_not_enrolled(&pool, 2).await.expect("seed");
     seed_principal(&pool, 1).await;
     register(&pool, 1, 1).await.expect("register");
+    let acting1 = acting_session(&pool, 1).await;
     assert_eq!(
-        rev.revoke_credential_with_notice(rec(CredentialRevocation::new(pid(1), cid(1), None, 20)))
+        rev.revoke_credential_with_notice(rec(removal(&acting1, cid(1), 20)))
             .await,
         Ok(())
     );
@@ -307,9 +330,11 @@ async fn concurrent_writes_never_revert_enrollment() {
         })
     };
 
+    let acting1 = acting_session(&pool, 1).await;
     let mut writers = Vec::new();
     for i in 0..6u8 {
         let pool = pool.clone();
+        let acting1 = acting1.clone();
         writers.push(tokio::spawn(async move {
             let rev = PgRevocationStore::new(pool.clone());
             // (登録の成功, 失効の成功, 想定外の失敗) の件数。競合による Retryable・Rejected は想定内。
@@ -320,12 +345,7 @@ async fn concurrent_writes_never_revert_enrollment() {
                 reg_ok += u32::from(r.is_ok());
                 unexpected += u32::from(is_unexpected(&r));
                 let r = rev
-                    .revoke_credential_with_notice(rec(CredentialRevocation::new(
-                        pid(1),
-                        cid(c),
-                        None,
-                        100,
-                    )))
+                    .revoke_credential_with_notice(rec(removal(&acting1, cid(c), 100)))
                     .await;
                 rev_ok += u32::from(r.is_ok());
                 unexpected += u32::from(is_unexpected(&r));

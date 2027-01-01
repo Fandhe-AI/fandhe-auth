@@ -288,6 +288,17 @@ impl RecoveryFlowStore for Unit {
     }
 }
 
+impl fandhe_auth_db_tests::contract::ledger_backed::UnusableSessionSeed for Unit {
+    fn seed_unusable_session(
+        &self,
+        _: &PrincipalId,
+        _: fandhe_auth_db_tests::contract::ledger_backed::UnusableSession,
+        _: i64,
+    ) -> impl Future<Output = Result<SessionId, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 impl RecoveryFlowSeed for Unit {
     fn seed_recovery_flow(
         &self,
