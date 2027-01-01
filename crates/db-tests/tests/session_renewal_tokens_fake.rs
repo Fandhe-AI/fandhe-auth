@@ -1362,7 +1362,7 @@ const NOTICE_EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::PrincipalRevocationSkipsJti, &[5]),
     (Mode::PrincipalNotifiesOnePerSession, &[5]),
     (Mode::DetachesLineages, &[3]),
-    // 正しい形の対照: 行を残すことは求めない（#8256）。
+    // 正しい形の対照: 行を残すことは求めない（#8304）。
     (Mode::DeletesUnconsumedRows, &[]),
     // 契約は全件の記録を求めるが、この表は期限内の分だけを見る。
     (Mode::SkipsExpiredJti, &[]),
