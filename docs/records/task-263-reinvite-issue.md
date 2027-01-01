@@ -163,3 +163,62 @@ member の再招待と管理者の自己再招待を、件数の試験で確か�
 ## 追記（2026-12-31。#7881。上の文は記録した時点のもので、書き換えない）
 
 上の「公開の認可の口は #7881」の残りは、監査の送り先を受け取る `authorize_admin_action_recorded` で扱った。この口も自己再招待を拒否する（`LIFE-40`。文字列の一致）。本番の結線の残りは `TASK-263`。詳細は `task-725-host-authorizer.md` の同じ日の追記。
+
+## 追記（2027-01-01。#8333: 発行の保存の契約・値の生成・契約テスト。上の文は記録した時点のもので、書き換えない）
+
+どの行も満たした・確定にするものではない（`ACPT-7`）。名前・置き場・順序は、決定 ID を添えたもの以外は Claude の案で、人の確認待ち。
+試験は全て〔仮想〕〔モック〕で、PG の実装では流していない。
+
+### 入れたもの
+
+- 契約: `ReinvitationIssuance`（期限は作った時刻から 24 時間の固定。`LIFE-17`）と `InvitationStore::issue_reinvitation`
+  （既定は未対応の誤り。`HOST-23`）。記録の種別は `ChangeKind::AdministratorReinvitationIssuance`
+  （型の名前と同じ語にすると `HOST-26` の走査が当たるので、別の名前にした）。
+- 消費の義務: 管理者の再招待にも招待と同じ発行者の規則を当てる（`D-2026-12-31-3` の (3)(l)。利用者の決定）。
+  発行者の無い行は拒否する（案）。運用コマンドの再招待の扱いは契約に書いていない（`TASK-265`）。
+- 台帳の再適用で、停止・削除した本人が発行した未消費の再招待も使えなくする義務を足した（契約の文だけ。表は無い）。
+- crate の中の入口 `issue_and_store_reinvitation`。公開・本番の経路にはつないでいない。監査に注記を載せるまで（#1864）つながない。
+- 参照のメモリ実装と、`suite::invitation` に結線した `reinvite_cases`。
+
+### 行と試験の対応
+
+| 見た振る舞い | 参照 | 試験 |
+| --- | --- | --- |
+| 発行して受諾でき、1 回だけで、期限ちょうどは拒否 | `LIFE-40` | `reinvite_cases` の `reinvite-issue-then-redeem` |
+| 操作中のセッションの条件・無操作の期限 | `SESS-38`・`SESS-19` | `reinvite-issue-condition`・`reinvite-issue-acting-idle` |
+| 対象なし・停止・削除は同じ拒否 | `THRT-25` | `reinvite-issue-target` |
+| 失格の操作者は発行できない | `LIFE-40` | `reinvite-issue-operator-disqualified` |
+| 値を上書きしない・種別の不備・記録の失敗で何も残らない | `AUDB-15`・`HOST-12`・`AUDB-2` | `reinvite-issue-no-overwrite`・`reinvite-issue-bad-kinds`・`reinvite-issue-injection` |
+| 発行者の失格の後は受諾できず、戻しても同じ。発行者の無い行は拒否 | `LIFE-40` | `reinvite-redeem-issuer-disqualified`・`reinvite-redeem-without-issuer` |
+| 途中の失効・発行者の変化が先に確定したら成功を残さない | `SESS-38`・`LIFE-40` | `reinvite-issue-interleaved`・`reinvite-redeem-interleaved` |
+| 保存の値と返す平文の一致・43 文字の正準形・乱数と保存の失敗 | `SECR-34`・`HOST-2`・`AUDB-28` | `reinvite_issue/tests/store_tests.rs` |
+| 新しい発行が同じ対象の旧い再招待を失効させる（メモリ実装だけ） | `LIFE-40` | `life_40_new_reinvitation_revokes_the_previous_one` |
+
+### 変異の確認
+
+- `crates/db-tests/tests/reinvite_issue_fake.rs`: 壊した模擬が、名指しのケースで落ちる。無操作の期限の壊し方のうち
+  期限の和の飽和は、入力の型で作れない行にしか差が出ないので入れていない。
+- 参照のメモリ実装を 1 つずつ壊した（コミットしない）。発行者の確認を外すと `reinvite-redeem-without-issuer`、
+  セッションの条件を外すと `reinvite-issue-condition`・`reinvite-issue-acting-idle`・`reinvite-issue-interleaved`、
+  失格の時点の失効を外すと `reinvite-redeem-issuer-disqualified` が落ちた。
+
+### 走査の表の変更（人が行を確かめる）
+
+`approval_screen_scan` の `confirmation: ReinviteConfirmation,` の件数を 2 から 3 にした。ほかに
+`attempt_gate_scan`・`important_operation_gate_scan`・`free_text_judgement_scan`（試験の準備の口 2 件を「運ばない」に分類）・
+`recovery_means_scan`・`registration_finish_no_external_notice` などの固定の表に行を足した。期待は緩めていない。
+
+### 公開 API の検査
+
+`make api-diff` は道具（`cargo-public-api`）が無く流せていない（未検証）。`cargo semver-checks`（`core`・`db-tests`、
+比較の相手は `79cd2bbc2`）は版上げ不要の判定で、版は上げていない。`suite::invitation` の境界が増えたのは破壊的変更だが、
+この道具は見つけないので、`!` と `CHANGELOG.md` で示す。
+
+### 残り
+
+- `adapter-pg` は発行が未対応で、消費も発行者を見ない（契約との差）。#8334 の前に再招待の入口を公開しない
+- 台帳の再適用と再招待の表（#8334 の側）。旧い再招待の失効の契約テストは #2312
+- 実際の停止・降格の操作は契約に無い（#8213・#2327）。試験の口で起こした変化だけを見た
+- 監査 `reinvite_issued` と注記は #1864、通知は #1865、2 名の承認は #1867・#1868、運用コマンドは `TASK-265`
+- `PresentedReinvitation` を 43 文字だけに限る検査は入れていない（着手の前に利用者に確かめる）
+- 対象が管理者か・全ての手段を失ったかは、この操作では見ない（持つ側は未定で、決める人は利用者）

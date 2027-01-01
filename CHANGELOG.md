@@ -9,6 +9,8 @@
 
 ### Changed
 
+- **破壊的変更**: 管理者の再招待の発行の保存の契約を足した（`TASK-263`・#8333・`LIFE-40`・`SESS-38`。名前は仮称）。`db_contract::ReinvitationIssuance` と `InvitationStore::issue_reinvitation`（既定は未対応の誤り）、`ChangeKind::AdministratorReinvitationIssuance`。`redeem_reinvitation` の義務を足し、発行者が停止・削除されていない管理者でない再招待は受け付けず、失格の後に戻しても使えないままにする（`D-2026-12-31-3` の (3)(l)）。台帳の再適用でも、停止・削除した本人が発行した未消費の再招待を使えなくする。`fandhe-auth-db-tests` の `suite::invitation` に `reinvite_cases` を足し、型の境界が増えた。参照のメモリ実装は対応した。PG の実装はまだ対応していない（#8334）。
+  移行: 保存先の実装は、消費と同じ操作の中で発行者を確かめ、停止・削除・降格・役割の削除と同じ単位で、その本人が発行した未消費の再招待を使えなくする。発行者の無い行は拒否する。`suite::invitation` を流す組込み先は `ReinvitationIssueReadBack`・`ReinvitationInterruptedIssue`・`ReinvitationInterleaved`・`ReinvitationWithoutIssuerSeed` を実装する。
 - **破壊的変更**: `fandhe-auth-core` の公開の認可の口 `host_authorizer::authorize_admin_action` を公開から外し、監査の送り先と時計を必ず受け取る `authorize_admin_action_recorded` に置き換えた（拒否を監査へ 1 件送る。`HOST-12`・`HOST-13`・`HOST-15`・`D-2026-12-25-3` の (3)(i)・#7881。名前は仮称）。再招待（`AdminAction::Reinvite`）で操作者と対象が同じ文字列なら、認可が許可しても拒否する（`LIFE-40`）。`AdminActionEventDetail::operation` の語に `api_key_issue`・`api_key_revoke`・`api_key_scope_delegate` を足した（仮称）。
   移行: `authorize_admin_action` の代わりに `authorize_admin_action_recorded` を呼び、`AuthEventSink` と `Clock` を渡す。`Err` は `into_parts()` で拒否と記録の成否に分ける。成否は利用者への応答に出さない。再招待では操作者と対象を同じ形の本人の内部 ID で渡し、操作者自身を対象にした再招待は行えないものとして扱う。公開の口から API Key の操作を問うた拒否は `ApiKeyRejected` でなく `AdminActionRejected` になるので、監視は両方を見る。
 - **破壊的変更**: クライアントの登録の読み込み（`load_registrations`）は、フラグメント（`#` 以降。空の `#` だけも）つきの `backchannel_logout_uri` を拒否する（根拠は OpenID Connect Back-Channel Logout 1.0 の 2.2。登録の検査の行 `OCL-13` にフラグメントの条件は無い。#8340）。今まで受け付けていた値も拒否になり、1 件でも拒否すると全体の読み込みが失敗する。`%23` はこの理由では拒否しない。`redirect_uris` の扱いは変えていない。
