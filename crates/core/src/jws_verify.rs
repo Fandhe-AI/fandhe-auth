@@ -412,6 +412,8 @@ mod parse_panic_tests;
 mod provider_token_bulk_tests;
 #[cfg(test)]
 mod provider_token_claim_shape_tests;
+#[cfg(test)]
+mod reloaded_key_tests;
 mod signature_stage;
 #[cfg(test)]
 mod signature_stage_tests;

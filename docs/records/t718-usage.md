@@ -80,6 +80,8 @@ SAML の方式の組は 0 件で、SAML の Plugin は合格にならない（`T
 
 2026-12-31 追記（`TASK-727`・#5303。上の文は記録した時点のもので、書き換えない。名前は仮称）: 流し忘れを防ぐには、各ポートの `<ポート>_report` の結果を `suite::HostPortReports` の `with` で足して `assert_clean` を呼ぶ。`suite::HOST_PORTS` の報告が欠ければ失敗する。例は `crates/third-party-host/tests/port_contract.rs`。
 
+2027-01-01 追記（`TASK-727`・#5305。上の文は記録した時点のもので、書き換えない。名前は仮称）: `AuthEventSink` の入口 `suite::auth_event_sink` が入った（試験側の口は `AuthEventSinkProbe`）。見る事象は `AdminActionRejected` の 1 種だけである。
+
 ### 3.4 例
 
 `crates/third-party-host/tests/` の `contracts.rs`（保存の一部）・`plugin_contract.rs`・`port_contract.rs`・`session_token_store.rs`・`pending_start_store.rs`・`pending_seal_port.rs` が、crate の外から公開の口だけで流す形の例である。
