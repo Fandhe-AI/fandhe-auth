@@ -63,6 +63,11 @@ impl SessionValueHash {
         Self(super::hex32::encode(bytes))
     }
 
+    /// 小文字 16 進の値を、秘密値の型のまま取り出す（`expose` を呼ばない）。
+    pub(super) fn into_hex(self) -> SecretString {
+        self.0
+    }
+
     /// 値を明示的に取り出す唯一の経路（SECR-16）。保存の列に入れる直前・比較の直前だけで呼ぶ。
     pub fn expose(&self) -> [u8; 32] {
         super::hex32::decode(&self.0)

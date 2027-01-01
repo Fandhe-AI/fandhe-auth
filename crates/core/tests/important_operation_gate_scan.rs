@@ -183,7 +183,7 @@ const SITES: [(&str, &str, usize); 46] = [
     ),
     ("find_recovery_code_owner", "recovery_code_redeem.rs", 1),
     // 確認コードの印。作る口を足すときに件数が変わる。
-    ("RecoveryConfirmationAccepted", "recovery_code_redeem.rs", 4),
+    ("RecoveryConfirmationAccepted", "recovery_code_redeem.rs", 5),
 ];
 
 const GATED_FILES: [&str; 10] = [
