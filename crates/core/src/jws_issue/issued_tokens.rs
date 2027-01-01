@@ -27,6 +27,7 @@ use crate::access_claims::sub::issuance_tests::RingSubMac;
 use crate::access_claims::sub::{SubjectSector, derive_sub};
 use crate::auth_config::AuthConfig;
 use crate::db_contract::{OutboxJti, PrincipalId};
+use crate::issuer::Issuer;
 use crate::logout_token::{
     LogoutTokenClaimParts, LogoutTokenClaims, LogoutTokenLifetime, issue_logout_token,
 };
@@ -87,7 +88,7 @@ pub(crate) struct IssuedToken {
 /// 発行した束と、検証の設定に使う値。
 pub(crate) struct IssuedSet {
     pub(crate) jwks: TestJwks,
-    pub(crate) iss: &'static str,
+    pub(crate) iss: String,
     /// アクセストークンの `aud`。
     pub(crate) api_audience: &'static str,
     /// ID トークンと Logout Token の `aud`。
@@ -101,9 +102,20 @@ pub(crate) fn issue_provider_tokens(per_cell: usize) -> IssuedSet {
     issue_provider_tokens_at(per_cell, ISSUED_AT)
 }
 
-/// 3 種 × 2 方式 × `per_cell` 件を、登録の方式で鍵を選ぶ経路（ES256 は指定なし）で発行する。
-/// `issued_at` は秒で、トークン内の時刻と期限はすべてここから作る。
+/// 固定の発行者（`ISS`）で [`issue_provider_tokens_for`] を呼ぶ。
 pub(crate) fn issue_provider_tokens_at(per_cell: usize, issued_at: u64) -> IssuedSet {
+    let issuer = Issuer::parse(ISS).expect("issuer");
+    issue_provider_tokens_for(&issuer, per_cell, issued_at)
+}
+
+/// 3 種 × 2 方式 × `per_cell` 件を、登録の方式で鍵を選ぶ経路（ES256 は指定なし）で発行する。
+/// `iss` は `issuer` の値。`issued_at` は秒で、トークン内の時刻と期限はすべてここから作る。
+/// 鍵は呼ぶたびに同じ `kid` で作り直す。
+pub(crate) fn issue_provider_tokens_for(
+    issuer: &Issuer,
+    per_cell: usize,
+    issued_at: u64,
+) -> IssuedSet {
     let es = RingEs256::new();
     let rs = AwsLcRs256::new();
     let rs_key = accept_rs256_key(&rs).expect("3072 bit modulus");
@@ -150,7 +162,7 @@ pub(crate) fn issue_provider_tokens_at(per_cell: usize, issued_at: u64) -> Issue
             let sid = derive_sid(&lineage, CLIENT_ID, &sid_mac).expect("sid");
             let jti = new_access_jti(&rng).expect("rng");
             let claims = AccessTokenClaims::from_draft(AccessTokenClaimsDraft {
-                iss: Some(ISS),
+                iss: Some(issuer.as_str()),
                 sub: Some(sub.as_str()),
                 aud: Some(&[API_AUDIENCE]),
                 iat: Some(issued_at),
@@ -185,7 +197,7 @@ pub(crate) fn issue_provider_tokens_at(per_cell: usize, issued_at: u64) -> Issue
 
             let logout_jti = OutboxJti::new(format!("logout-jti-{n}").into_bytes()).expect("jti");
             let logout_claims = LogoutTokenClaims::new(LogoutTokenClaimParts {
-                iss: ISS,
+                iss: issuer.as_str(),
                 sub: sub.as_str(),
                 aud: CLIENT_ID,
                 jti: &logout_jti,
@@ -206,7 +218,7 @@ pub(crate) fn issue_provider_tokens_at(per_cell: usize, issued_at: u64) -> Issue
     }
     IssuedSet {
         jwks,
-        iss: ISS,
+        iss: issuer.as_str().to_owned(),
         api_audience: API_AUDIENCE,
         client_id: CLIENT_ID,
         issued_at,

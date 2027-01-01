@@ -21,7 +21,7 @@ struct Entry {
     writes: &'static [&'static str],
 }
 
-const ENTRIES: [Entry; 10] = [
+const ENTRIES: [Entry; 12] = [
     Entry {
         file: "passkey_add.rs",
         function: "start_passkey_add",
@@ -81,6 +81,19 @@ const ENTRIES: [Entry; 10] = [
         writes: &["run_admin_operation_recorded("],
     },
     Entry {
+        file: "principal_state_change.rs",
+        function: "delete_principal_with_session",
+        gates: &["resolve_session(", "check_recent_auth("],
+        writes: &["run_admin_operation_recorded("],
+    },
+    // 本人の削除は認可を問わないので、再認証の関門が書き込みの前の唯一の判定になる。
+    Entry {
+        file: "principal_state_change.rs",
+        function: "delete_own_principal_with_session",
+        gates: &["require_fresh("],
+        writes: &["delete_principal_ledger_first("],
+    },
+    Entry {
         file: "reinvite_issue.rs",
         function: "issue_reinvite_with_session",
         gates: &["resolve_session(", "check_recent_auth("],
@@ -89,8 +102,17 @@ const ENTRIES: [Entry; 10] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 50] = [
-    // 本人の停止と再開の操作、保存の契約（宣言）、台帳先行の入口の呼び出し。
+const SITES: [(&str, &str, usize); 55] = [
+    // 本人の停止・再開・削除の操作、保存の契約（宣言）、台帳先行の入口の呼び出し。
+    ("AdminOperation::Delete", "principal_state_change.rs", 1),
+    ("delete_principal", "db_contract/principal_state.rs", 1),
+    ("delete_principal", "ledger_append.rs", 1),
+    ("delete_principal_ledger_first", "ledger_append.rs", 1),
+    (
+        "delete_principal_ledger_first",
+        "principal_state_change.rs",
+        3,
+    ),
     ("AdminOperation::Suspend", "principal_state_change.rs", 1),
     ("AdminOperation::Resume", "principal_state_change.rs", 1),
     ("suspend_principal", "db_contract/principal_state.rs", 1),

@@ -254,7 +254,7 @@ fn with_resigner(f: impl FnOnce(&[(&IssuedToken, &str)], &Resigner<'_>)) {
     let rs_reg = registered(RS_KID, SigningAlg::Rs256);
     let set = IssuedSet {
         jwks: test_jwks_with_modulus(&es, es_reg.kid(), rs_reg.kid(), rs_key.public_modulus()),
-        iss: source.iss,
+        iss: source.iss.clone(),
         api_audience: source.api_audience,
         client_id: source.client_id,
         // ペイロードの期限は元の発行のまま。

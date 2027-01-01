@@ -497,6 +497,14 @@ impl PrincipalStateStore for Bridge {
             &records,
         ))
     }
+
+    // この入口の試験は停止と再開だけを見る。削除の入口からの通しは #8417。
+    fn delete_principal(
+        &self,
+        _: Recorded<crate::db_contract::PrincipalDeletion>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Err(self.fail()))
+    }
 }
 
 /// 入口を 1 回呼び、結果を 1 語にする。

@@ -93,6 +93,12 @@ impl PrincipalStateStore for Unit {
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
+    fn delete_principal(
+        &self,
+        _: Recorded<PrincipalDeletion>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
 }
 impl WebauthnStateStore for Unit {
     fn issue_webauthn_state(
