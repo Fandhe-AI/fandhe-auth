@@ -133,3 +133,6 @@
 - 削除は戻せない。追記の後に DB が拒否・失敗した削除の記録も、再適用で効く。停止と競合して拒否した本人の削除も同じ。入口は crate の中だけで、外へはつながない（#2122・#8324・#8325）。
 - 表（`suite::principal_state`）は 28 件から 46 件。偽の実装に壊した形を 3 つ足した（停止中からの削除を拒む・削除済みをもう一度削除する・未登録の DB で記録なしの削除を通す）。ケースを足す前の 28 件では 3 つとも合格し、足した後は狙いのケースだけで落ちる。台帳の ID を照らさない形と記録なしで通す形は、削除のケースでも落ちる。
 - PostgreSQL の試験は `principal_state_pg.rs`（表の 46 件と、確定の時点の失敗）と `ledger_first_pg.rs`（追記の失敗と応答の喪失）に削除を足した。削除とほかの操作の重なり、入口からの通しは試していない（#8385）。
+- 版を 0.0.28 から 0.0.29 に上げた（必須メソッドの追加）。差分検査は `cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor` で、base `a450aa71c5ca2b51809363d9abd0cd6bdc9f1a5a`、head `b2018b5711bb629db0ff47f8b489d9c1dcdf8fe0`。`core` は `trait_method_added`（`delete_principal`）の 1 件、`db-tests`・`secret`・`client`・`plugin-oidc` は 0 件。この後のコミットは、この文書だけを変える。`make api-diff` は手元に `cargo-public-api` が無く流していない。
+- PostgreSQL の試験: 版を上げる前の `479b7df39` より後の内容（`83b29a481` に版の上げを足したもの）で adapter-pg の 130 対象を 1 つずつ流し、126 対象が合格した。`auth_code_contract_pg` は 1 件がコンテナの起動の失敗（`StartFailed`）で落ち、流し直して 7 件とも合格した。`refresh_deadlock_repro_pg`・`refresh_deadlock_absorb_repro_pg` は修正前の形のデッドロックが再現せず不合格（負荷に左右される対照。#8347）。`ops_registry_pg` は 2 件のうち 1 件が 9 分を超えて終わらず未検証。`it-harness` の 6 件は合格。`principal_state_pg`・`ledger_first_pg` は head の内容でも合格した。
+
