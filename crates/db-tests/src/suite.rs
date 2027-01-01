@@ -23,7 +23,8 @@
 //! - `principal`: 保存した時刻（AUDB-16）。連絡先の変種は大文字小文字の違いだけを見る（招待の発行を含むほかの変種は #1734）。
 //! - `invitation`: 再送の照合の表は、照会の失敗を `None` に倒さず `Err` で返すこと
 //!   （LIFE-11。失敗を起こす口が無い）、記録の同時の呼び出しと途中の失敗での原子性、
-//!   応答時間の差（TASK-473）を見ない。
+//!   応答時間の差（TASK-473）を見ない。再招待は、台帳の再適用で使えなくすることと、同じ対象の旧い再招待の
+//!   失効（#2312）を見ない。
 //! - `session`: 無操作の期限（`SESS-19`）は認証の照会と延長（refresh の回転とコードの交換は `token`、重要な操作は各領域の表）で確かめる。
 //!   端末の失効の 2 操作の操作している側は、個別失効の表で確かめる。
 //!   再認証の記録・スコープの保存・認証時刻の読み取り・値の入れ替え・本人の一覧は、認証セッションの表で確かめる。
@@ -99,6 +100,10 @@ use crate::contract::invitation::issue::{
 use crate::contract::invitation::issuer::{
     InvitationInterleavedIssuerChange, InvitationIssuerChange, InvitationIssuerSeed,
     InvitationWithoutIssuerSeed,
+};
+use crate::contract::invitation::reinvite::{
+    ReinvitationInterleaved, ReinvitationInterruptedIssue, ReinvitationIssueReadBack,
+    ReinvitationWithoutIssuerSeed,
 };
 use crate::contract::invitation::revoke::{
     InvitationInterleavedInvitationRevocation, InvitationInterruptedInvitationRevocation,
@@ -472,7 +477,8 @@ contracts! {
             + PrincipalStore + PrincipalSeed + PrincipalProfileReadBack
             + InvitationIssuerSeed + InvitationIssuerChange + InvitationInterleavedIssuerChange
             + InvitationWithoutIssuerSeed + InvitationInterleavedInvitationRevocation
-            + InvitationInterruptedInvitationRevocation
+            + InvitationInterruptedInvitationRevocation + ReinvitationIssueReadBack
+            + ReinvitationInterruptedIssue + ReinvitationInterleaved + ReinvitationWithoutIssuerSeed
     ] {
         invitation::cases,
         invitation::issue::issue_cases,
@@ -483,6 +489,7 @@ contracts! {
         invitation::lookup::lookup_cases,
         invitation::issuer::issuer_cases,
         invitation::revoke::revoke_cases,
+        invitation::reinvite::reinvite_cases,
     }
 
     fn issuance / issuance_report where [IssuanceStore + RevocationStore + IssuanceStopSeed] {

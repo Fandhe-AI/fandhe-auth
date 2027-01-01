@@ -15,8 +15,8 @@ use fandhe_auth_core::db_contract::{
     NewFirstPasskeyGrant, ObtainOutcome, ObtainedSid, ObtainedSub, OpenInvitationList,
     PairwiseIdStore, PairwiseSector, PairwiseSid, PairwiseSidKey, PairwiseSub, PairwiseSubKey,
     PendingFirstPasskeyGrant, PresentedInvitation, PrincipalId, PrincipalStore, Recorded,
-    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection, RoleAssignment,
-    SessionId, SidClientId, SidLineageKind, StoreError,
+    RegistrationAttempt, RegistrationReplay, ReinvitationIssuance, ReinvitationRedemption,
+    Rejection, RoleAssignment, SessionId, SidClientId, SidLineageKind, StoreError,
 };
 use fandhe_auth_core::invitation::InviteRecord;
 
@@ -407,6 +407,13 @@ impl InvitationStore for MemoryStore {
         now_ms: i64,
     ) -> Result<OpenInvitationList, StoreError> {
         self.open_invitations(limit, position, now_ms)
+    }
+
+    async fn issue_reinvitation(
+        &self,
+        issuance: Recorded<ReinvitationIssuance>,
+    ) -> Result<(), StoreError> {
+        self.issue_again(issuance, false)
     }
 
     async fn redeem_reinvitation(

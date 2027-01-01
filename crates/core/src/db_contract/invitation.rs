@@ -5,11 +5,12 @@
 
 use std::fmt;
 use std::future::Future;
+use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
 
 use crate::auth_config::MAX_INVITATION_TTL;
-use crate::invitation::InviteRecord;
+use crate::invitation::{InviteRecord, has_invitation_shape};
 
 use super::{
     ActingSessionCondition, Contact, CredentialId, InvitationHandle, InvitationListLimit,
@@ -438,12 +439,15 @@ impl fmt::Debug for OpenInvitation {
 pub struct PresentedReinvitation(SecretString);
 
 impl PresentedReinvitation {
-    /// 空なら `None`。
+    /// 招待と同じ 43 文字の base64url（詰めなし）でなければ、理由を区別せず `None`（#8333。人の確認待ち）。
+    ///
+    /// 末尾の余りの 2 ビットは見ない。
     pub fn new(secret: SecretString) -> Option<Self> {
-        if secret.expose().is_empty() {
-            None
-        } else {
+        // SECR-16: expose は形の検査の中だけ。
+        if has_invitation_shape(secret.expose()) {
             Some(Self(secret))
+        } else {
+            None
         }
     }
 
@@ -492,6 +496,124 @@ impl ReinvitationRedemption {
 impl fmt::Debug for ReinvitationRedemption {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("ReinvitationRedemption(<redacted>)")
+    }
+}
+
+/// 管理者が発行する再招待の有効期間（`LIFE-17`。設定の対象外〔`D-2026-12-28-1` の (3)(l)〕。招待の期間とは別の値）。
+const REINVITATION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// 管理者の再招待の発行 1 回分の入力（仮称）。欄は private。`Debug` は固定の文字列（SECR-11）。
+///
+/// 発行した本人と時刻は `acting` からだけ取り、期限は「発行の時刻 + 24 時間」（`LIFE-17`）で、どちらも引数で渡せない。
+/// `Clone`・`PartialEq` は実装しない。
+///
+/// ```
+/// use fandhe_auth_core::db_contract::{
+///     ActingSessionCondition, ChangeKind, PresentedReinvitation, PrincipalId, Recorded,
+///     ReinvitationIssuance,
+/// };
+/// fn f(a: ActingSessionCondition, t: PrincipalId, r: PresentedReinvitation) {
+///     if let Some(one) = ReinvitationIssuance::new(a, t, r) {
+///         let _ = Recorded::new(one, ChangeKind::AdministratorReinvitationIssuance);
+///     }
+/// }
+/// ```
+///
+/// 期限を渡す口は無い。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::{
+///     ActingSessionCondition, PresentedReinvitation, PrincipalId, ReinvitationIssuance,
+/// };
+/// fn f(a: ActingSessionCondition, t: PrincipalId, r: PresentedReinvitation) {
+///     let _ = ReinvitationIssuance::new(a, t, r, 20);
+/// }
+/// ```
+///
+/// 発行した本人を渡す口も無い。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::{
+///     ActingSessionCondition, PresentedReinvitation, PrincipalId, ReinvitationIssuance,
+/// };
+/// fn f(a: ActingSessionCondition, t: PrincipalId, r: PresentedReinvitation, by: PrincipalId) {
+///     let _ = ReinvitationIssuance::new(a, t, r, by);
+/// }
+/// ```
+///
+/// 構造体リテラルでは作れない。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::{
+///     ActingSessionCondition, PresentedReinvitation, PrincipalId, ReinvitationIssuance,
+/// };
+/// fn f(acting: ActingSessionCondition, target: PrincipalId, reinvitation: PresentedReinvitation) {
+///     let _ = ReinvitationIssuance { acting, target, reinvitation, expires_at_ms: 20 };
+/// }
+/// ```
+///
+/// 記録で包まない素の入力は渡せない。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::{InvitationStore, ReinvitationIssuance};
+/// async fn f(s: &impl InvitationStore, i: ReinvitationIssuance) {
+///     let _ = s.issue_reinvitation(i).await;
+/// }
+/// ```
+pub struct ReinvitationIssuance {
+    acting: ActingSessionCondition,
+    target: PrincipalId,
+    reinvitation: PresentedReinvitation,
+    expires_at_ms: i64,
+}
+
+impl ReinvitationIssuance {
+    /// 操作中のセッションの条件・再招待する本人・再招待の値から作る。
+    ///
+    /// 対象が操作者自身（`LIFE-40`）と、期限の和が桁あふれするときは `None`。
+    /// 値の形は [`PresentedReinvitation::new`] が見る。
+    pub fn new(
+        acting: ActingSessionCondition,
+        target: PrincipalId,
+        reinvitation: PresentedReinvitation,
+    ) -> Option<Self> {
+        if target == *acting.principal() {
+            return None;
+        }
+        let ttl_ms = i64::try_from(REINVITATION_TTL.as_millis()).ok()?;
+        let expires_at_ms = acting.at_ms().checked_add(ttl_ms)?;
+        Some(Self {
+            acting,
+            target,
+            reinvitation,
+            expires_at_ms,
+        })
+    }
+
+    /// 書き込みの条件にする操作中のセッション。本人が発行した本人になる。
+    pub fn acting_session(&self) -> &ActingSessionCondition {
+        &self.acting
+    }
+
+    /// 再招待する既存の本人。
+    pub fn target(&self) -> &PrincipalId {
+        &self.target
+    }
+
+    /// 発行する再招待の値。
+    pub fn reinvitation(&self) -> &PresentedReinvitation {
+        &self.reinvitation
+    }
+
+    /// 期限（UTC の Unix ミリ秒）。
+    pub fn expires_at_ms(&self) -> i64 {
+        self.expires_at_ms
+    }
+}
+
+impl fmt::Debug for ReinvitationIssuance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ReinvitationIssuance(<redacted>)")
     }
 }
 
@@ -838,8 +960,9 @@ pub trait InvitationStore: Send + Sync {
     ///   台帳の再適用（[`super::LedgerApplicationStore::reapply_ledger_records`]）も停止・削除を適用するので、この義務を負う。
     ///   管理者が使う停止の操作（[`super::PrincipalStateStore::suspend_principal`]）も同じ義務を負う。
     ///   削除・降格の操作は今の契約に無く、足すときに同じ義務を当てる（追跡先は未定）。
-    /// - 発行した本人がいない招待: 再招待は別の行と別の操作（[`Self::redeem_reinvitation`]）で、この確認を当てない。
-    ///   bootstrap の招待は今の契約に無く、作るときは発行者の無い行をこの操作に通さず、別の契約で扱う。
+    /// - 管理者の再招待にも同じ規則を当てる（`D-2026-12-31-3` の (3)(l)）。別の行と別の操作で、確認は
+    ///   [`Self::redeem_reinvitation`] が持つ。
+    /// - 発行した本人がいない招待: bootstrap の招待は今の契約に無く、作るときは発行者の無い行をこの操作に通さず、別の契約で扱う。
     /// - 本人 ID または credential ID が既にあれば [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)
     ///   を返す（AUDB-8・AUDB-30）。上書き・付け替えはしない。
     /// - 原子性: 成功なら全部が残り、拒否（`Rejected`）で確定したときは既存の状態を一切変えず、部分的に残る行は 0 件。
@@ -880,11 +1003,23 @@ pub trait InvitationStore: Send + Sync {
     ///   上書き・付け替えはしない（AUDB-8・AUDB-30）。
     /// - 拒否で確定したときは既存の状態を一切変えない。`Unknown` は成功と読まず、そのまま繰り返さない（AUDB-28）。
     ///   同じ再招待を同時に出しても、成功はちょうど 1 件。
+    /// - 発行した本人の確認（`D-2026-12-31-3` の (3)(l)）: 再招待の行の発行者（[`Self::issue_reinvitation`] が保存する）が
+    ///   停止・削除されていない `Administrator` かを、消費と同じ原子的な操作の中で読む。満たさないとき・役割の行が
+    ///   無いとき・発行者の無い行は [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) で、何も変えない
+    ///   （発行者の無い行の拒否は Claude の案）。状態が読めないとき・未知の値は [`StoreError::Unknown`]。
+    ///   消費済み・失効済みの行は期限を過ぎても `AlreadyConsumed`。未失効で期限切れの行は、発行者を確かめるより先に
+    ///   `Expired`（Claude の案）。
+    ///   運用コマンドの再招待（`TASK-265`）の扱いは未決。発行者の無い行や仮の発行者の行をこの操作に通さず、
+    ///   着手の前に利用者に伺う。
+    /// - 停止・削除・降格（役割の行を無くすことを含む）の操作の義務: 同じ単位で、その本人が発行した未消費の再招待を
+    ///   使えなくする。解除や復帰の後も使えないままにする。消費の時点の状態の確認だけでは足りない。
+    ///   停止の操作（[`super::PrincipalStateStore::suspend_principal`]）はこの義務を負う。
+    /// - 並行の義務: 発行者の停止・削除・降格がこの操作の確定より前に確定したら、成功を残さない。
     /// - トランザクション・接続・ロック・DB の誤りコード・問い合わせ文・秘密値を引数・戻り値・誤りに出さない
     ///   （AUDB-3・AUDB-5・DPOL-37・SECR-23）。
     ///
     /// この操作に含めないもの: 旧い passkey の全削除、旧いセッション・refresh の失効と通知（LIFE-41・LIFE-34・LIFE-60）、
-    /// 認証セッションの発行、再招待の発行と旧い再招待の失効（TASK-263・TASK-264）、停止中の本人の拒否（TASK-267）。
+    /// 認証セッションの発行、再招待の発行（[`Self::issue_reinvitation`]）、停止中の本人の拒否（TASK-267）。
     /// この操作だけで LIFE-41 を満たしたと読まない。
     ///
     /// 登録状態の保存（`IDLK-21`・`AUDB-79`）: credential の保存と同じ原子的な単位で、登録状態を未登録のときだけ登録済みへ進める条件付き更新を行う。確定した拒否・ロールバックでは登録状態を変えない。`Unknown` は credential と登録状態が一体で反映済みかもしれない（`AUDB-28`）。
@@ -931,6 +1066,39 @@ pub trait InvitationStore: Send + Sync {
         &self,
         replay: &RegistrationReplay,
     ) -> impl Future<Output = Result<Option<PrincipalId>, StoreError>> + Send;
+
+    /// 管理者の再招待を 1 件発行して保存する（LIFE-40・SESS-38）。
+    ///
+    /// 契約:
+    /// - 判定の順は「記録の種別 → 操作中のセッションの条件 → 発行した本人が停止・削除されていない管理者か → 対象 →
+    ///   値の重複」。全部の判定と書き込みと `Recorded` の記録を 1 つの原子的な操作で行う。読んでから書く 2 往復にしない
+    ///   （AUDB-2・HOST-11・HOST-12）。
+    /// - 操作中のセッションの条件（定義は [`ActingSessionCondition`]）の不成立・発行した本人の失格・対象がいない・対象が
+    ///   停止中か削除済みは区別せず [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) を返し、行・記録・
+    ///   旧い再招待を変えない（THRT-25）。この種類を使うのは Claude の案。
+    /// - 対象が管理者か、全ての手段を失ったかは、この操作では見ない（どちらを持つ側が見るかは未定。決める人は利用者）。
+    /// - 値の重複は [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)。上書きしない。
+    /// - 保存するのは値の鍵なし SHA-256 だけ（SECR-1・SECR-34）。発行した本人（`acting_session().principal()`）も行に
+    ///   保存する。平文と発行した本人の ID は戻り値・誤り・ログに出さない（SECR-23）。
+    /// - 同じ操作で、同じ対象の未消費の旧い再招待を、発行した本人によらず全部使えなくする。失敗した発行は旧い再招待を
+    ///   変えない。
+    /// - 記録は [`ChangeKind::AdministratorReinvitationIssuance`](super::ChangeKind::AdministratorReinvitationIssuance) がちょうど 1 件で、記録の対象は
+    ///   発行した本人（Claude の案）。欠け・余分・別の種別は何も書かず [`StoreError::Unknown`]。
+    /// - 時刻は `acting.at_ms()` だけを使う（AUDB-16）。`Unknown` は成功と読まず、そのまま繰り返さない（AUDB-28）。
+    /// - 並行の義務: 操作中のセッションの失効、発行した本人の停止・削除・降格（役割の行を無くすことを含む）、対象の
+    ///   停止・削除がこの操作の確定より前に確定したら、成功を残さない。この操作が先に確定したら、後から確定する
+    ///   発行した本人の停止・削除・降格は、この操作が書いた再招待も使えなくし、解除や復帰の後も戻さない。
+    ///   同じ対象への発行を同時に出しても、使える再招待は 1 件以下（最後の文は Claude の案）。
+    /// - 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。`HOST-23`）。
+    fn issue_reinvitation(
+        &self,
+        issuance: Recorded<ReinvitationIssuance>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            let _ = issuance;
+            Err(StoreError::unsupported())
+        }
+    }
 
     /// 招待を 1 件発行して保存する（LIFE-7・SESS-38）。
     ///
