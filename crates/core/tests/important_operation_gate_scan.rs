@@ -75,7 +75,7 @@ const ENTRIES: [Entry; 8] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 40] = [
+const SITES: [(&str, &str, usize); 36] = [
     // 操作中のセッションの条件。関門の後の値からだけ作り、作る箇所を増やさない（もう 1 件は個別失効の公開の口）。
     ("ActingSessionCondition::new", "reauth_gate.rs", 1),
     (
@@ -108,13 +108,7 @@ const SITES: [(&str, &str, usize); 40] = [
     ("revoke_credential_with_notice", "ledger_append.rs", 1),
     ("remove_credential_ledger_first", "ledger_append.rs", 1),
     ("remove_credential_ledger_first", "passkey_delete.rs", 2),
-    ("AdminOperation::Invite", "host_authorizer/audit.rs", 1),
     ("AdminOperation::Invite", "invitation_issue.rs", 1),
-    (
-        "AdminOperation::InviteAdministrator",
-        "host_authorizer/audit.rs",
-        1,
-    ),
     (
         "AdminOperation::InviteAdministrator",
         "invitation_issue.rs",
@@ -126,16 +120,10 @@ const SITES: [(&str, &str, usize); 40] = [
     // 招待の取り消しの入口と、保存の契約（宣言と、関門の後の 1 か所の呼び出し）。
     (
         "AdminOperation::RevokeInvitation",
-        "host_authorizer/audit.rs",
-        1,
-    ),
-    (
-        "AdminOperation::RevokeInvitation",
         "invitation_revoke.rs",
         1,
     ),
-    // 再招待の発行の入口（監査の操作の対応と、関門の後の 1 か所）。
-    ("AdminOperation::Reinvite", "host_authorizer/audit.rs", 1),
+    // 再招待の発行の入口（関門の後の 1 か所）。
     ("AdminOperation::Reinvite", "reinvite_issue.rs", 1),
     ("revoke_invitation", "db_contract/invitation.rs", 1),
     ("revoke_invitation", "invitation_revoke.rs", 1),
