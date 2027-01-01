@@ -54,6 +54,14 @@ struct Lineage {
     notices: usize,
 }
 
+/// セッションが使えない理由。数は、その時刻ちょうどから期限切れになる時刻。
+#[derive(Clone, Copy)]
+pub(crate) enum Unfit {
+    Expired(i64),
+    Idle(i64),
+    Scope,
+}
+
 /// 途中で止めた操作の形。
 #[derive(Clone, Copy)]
 pub(crate) struct Cut {
@@ -67,6 +75,7 @@ pub(crate) struct Cut {
 pub(crate) struct Lineages {
     /// (セッションの ID, 本人, 失効)。
     sessions: Vec<(SessionId, Vec<u8>, bool)>,
+    unfit: Vec<(SessionId, Unfit)>,
     /// (登録の ID, 本人, クライアント)。置いた順。
     agents: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
     /// 失効の印を立てた登録。
@@ -96,6 +105,21 @@ impl Lineages {
         self.sessions.push((id.clone(), principal.to_vec(), false));
     }
 
+    /// 使えないセッションを置く。
+    pub(crate) fn unusable(&mut self, id: &SessionId, principal: &[u8], unfit: Unfit) {
+        self.session(id, principal);
+        self.unfit.push((id.clone(), unfit));
+    }
+
+    /// `at_ms` の時点でそのセッションが使えない理由。
+    pub(crate) fn unfit(&self, id: &str, at_ms: i64) -> Option<Unfit> {
+        let (_, unfit) = self.unfit.iter().find(|(known, _)| known.expose() == id)?;
+        match unfit {
+            Unfit::Expired(at) | Unfit::Idle(at) if at_ms < *at => None,
+            _ => Some(*unfit),
+        }
+    }
+
     /// 置いたセッションの (本人, 失効)。
     fn session_of(&self, id: &str) -> Option<(&[u8], bool)> {
         self.sessions
@@ -118,6 +142,22 @@ impl Lineages {
     /// 保存したセッションか。
     pub(crate) fn known_session(&self, id: &str) -> bool {
         self.session_of(id).is_some()
+    }
+
+    /// 本人の系列を 1 件でも持つか。
+    pub(crate) fn has_lineages(&self, principal: &[u8]) -> bool {
+        !self.owned(principal, None, true).is_empty()
+    }
+
+    /// 本人のセッションか（失効済みを含む）。
+    pub(crate) fn own_session(&self, id: &str, principal: &[u8]) -> bool {
+        self.session_of(id)
+            .is_some_and(|(owner, _)| owner == principal)
+    }
+
+    /// 失効済みのセッションか。
+    pub(crate) fn revoked_session(&self, id: &str) -> bool {
+        self.session_of(id).is_some_and(|(_, revoked)| revoked)
     }
 
     /// 本人の未失効のセッションか。

@@ -20,12 +20,13 @@ use super::{Refresh, T, client, rotate, runtime_secret};
 use crate::contract::session::{SessionSeed, SessionValueHashSource, assign_standard_scope};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, AgentRegistrationRevocation, ChangeKind, CredentialId,
-    CredentialRevocation, CredentialStore, NewCredential, OwnSessionRevocation, OwnSessionRevoked,
-    PresentedSession, PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
-    RefreshRotationOutcome, RevocationStore, SessionHandle, SessionId, SessionLineageId,
-    SessionOrigin, SessionOriginRevocation, SessionRevocation, SessionScopeAssignment,
-    SessionStore, StoreError, TokenStore,
+    ActingSessionAfter, ActingSessionCondition, AgentRegistrationId, AgentRegistrationRevocation,
+    AuthenticatedSession, ChangeKind, CredentialId, CredentialRevocation, CredentialStore,
+    NewCredential, OwnSessionRevocation, OwnSessionRevoked, PresentedSession, PrincipalId,
+    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RefreshRotationOutcome,
+    RevocationStore, SessionHandle, SessionId, SessionLineageId, SessionOrigin,
+    SessionOriginRevocation, SessionRevocation, SessionScopeAssignment, SessionStore, StoreError,
+    TokenStore,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 
@@ -509,15 +510,17 @@ where
                 owned(store, n, &second.id, 2, &mut revoked).await?;
                 owned(store, n, &stranger.id, 1, &mut kept).await?;
                 agent(store, n, &who, 1, &mut kept).await?;
-                let keep_session = if keep {
+                let (acting, after) = if keep {
                     let staying = login(store, n, &who).await?;
                     owned(store, n, &staying.id, 1, &mut kept).await?;
-                    Some(staying.id)
+                    (staying.id, ActingSessionAfter::Keep)
                 } else {
-                    None
+                    (first.id.clone(), ActingSessionAfter::Revoke)
                 };
 
-                let change = CredentialRevocation::new(who, credential, keep_session, REVOKED_AT);
+                let session = AuthenticatedSession::new(acting, who);
+                let acting = ActingSessionCondition::new(session, REVOKED_AT);
+                let change = CredentialRevocation::new(acting, credential, after);
                 store
                     .revoke_credential_with_notice(revocation(change))
                     .await

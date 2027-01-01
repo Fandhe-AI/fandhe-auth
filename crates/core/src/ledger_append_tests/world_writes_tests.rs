@@ -5,9 +5,9 @@
 
 use super::*;
 use crate::db_contract::{
-    ActingSessionCondition, AgentRegistrationId, CredentialAddition, OwnSessionRevocation,
-    PresentedRecoveryCode, PrincipalSessionsRevocation as SessionsRevocation, SessionHandle,
-    SessionLineageId, SessionOrigin, SessionRenewal, SessionValueHash,
+    ActingSessionAfter, ActingSessionCondition, AgentRegistrationId, CredentialAddition,
+    OwnSessionRevocation, PresentedRecoveryCode, PrincipalSessionsRevocation as SessionsRevocation,
+    SessionHandle, SessionLineageId, SessionOrigin, SessionRenewal, SessionValueHash,
 };
 
 /// `World` が数える書き込みの操作の数。
@@ -108,7 +108,8 @@ fn audb68_world_counts_every_write() {
     let _ = block_on(world.revoke_own_session_with_notice(revoked(own)));
     one_more("revoke_own_session_with_notice");
     // モックは本人と残すセッションを照合する。
-    let credential = CredentialRevocation::new(principal(), cid(3), Some(session_id()), 5);
+    let acting = ActingSessionCondition::new(holder(), 5);
+    let credential = CredentialRevocation::new(acting, cid(3), ActingSessionAfter::Keep);
     let _ = block_on(world.revoke_credential_with_notice(revoked(credential)));
     one_more("revoke_credential_with_notice");
     let agent = AgentRegistrationId::new(vec![1]).unwrap();

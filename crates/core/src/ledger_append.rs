@@ -13,13 +13,13 @@ use std::convert::Infallible;
 use std::future::Future;
 
 use crate::db_contract::{
-    ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialId, CredentialRevocation,
-    CredentialStore, LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange,
-    LedgerEntryError, LedgerId, LedgerRecord, LedgerSeq, LedgerWriterId, NewCredential,
-    NewLedgerEntry, NewRecoveryCode, PrincipalId, PrincipalResumption, PrincipalState,
-    PrincipalStateStore, PrincipalSuspension, Recorded, RecoveryCompletion, RecoveryFlowStore,
-    Rejection, RevocationStore, SessionId, SessionScope, SessionStore, StoreError,
-    StoredCredential, TombstoneLedger, is_listed_transition,
+    ActingSessionAfter, ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialId,
+    CredentialRevocation, CredentialStore, LedgerActor, LedgerApplicationStore, LedgerApplyError,
+    LedgerChange, LedgerEntryError, LedgerId, LedgerRecord, LedgerSeq, LedgerWriterId,
+    NewCredential, NewLedgerEntry, NewRecoveryCode, PrincipalId, PrincipalResumption,
+    PrincipalState, PrincipalStateStore, PrincipalSuspension, Recorded, RecoveryCompletion,
+    RecoveryFlowStore, Rejection, RevocationStore, SessionId, SessionScope, SessionStore,
+    StoreError, StoredCredential, TombstoneLedger, is_listed_transition,
 };
 
 /// 失敗した段。ID・値を持たない（`SECR-23`）。
@@ -183,15 +183,19 @@ where
     .await
 }
 
-/// passkey の削除の入口。本人と actor は `holder` からだけ取る。
+/// passkey の削除の入口。本人と actor は `acting` からだけ取る。時刻も `acting` の時刻を使う（`write.at_ms` は読まない）。
 ///
 /// - 前提（呼び出し元の義務）: 直近の再認証（`SESS-38`）と CSRF の確認を済ませる。ここでは確かめない。
 ///   本番の呼び出し元は `passkey_delete` の `delete_passkey_with_session`（再認証を確かめる削除の入口）だけにする。
 /// - 拒否: 通常のスコープの有効なセッションでなければ [`EntranceRefusal::SessionInvalid`]。
 ///   本人の passkey でなければ [`EntranceRefusal::Denied`]（他の本人と未知は区別しない）。
-/// - **外へつながない**: DB の更新は操作中のセッションの有効性を確かめない。判定の後に失効したセッションの
-///   削除も成立し、他のセッションを失効させる（決定の向きは拒否。`D-2026-12-26-1` の (3)(l)）。TODO(#7965)
-/// - 操作中（`holder`）のセッションを残し、本人の他の全セッションを失効させる（`SESS-34`・検討中）。
+/// - 操作中のセッションの条件: 追記の前に確かめ、DB の更新も同じ操作の中で [`ActingSessionCondition`] を確かめる
+///   （`D-2026-12-26-1` の (3)(l)）。追記の後に DB が拒否すると [`LedgerWriteError::Update`] で、記録は台帳に残る。
+///   「同じ本人」は、`acting` が照会の結果であること（呼び出し元の義務）と DB の更新で確かめる。
+/// - **外へつながない**: 同じ本人の 2 つのセッションからの並行の削除では、後の削除が追記の後に DB で拒否されうる。
+///   適用済みの番号が記録の手前で止まり、再適用まで台帳が先になる（`ORST-10` では全体の発行が止まる）。
+///   1 人の利用者が繰り返し起こせるので、発行の停止をつなぐ前に扱いを決める。TODO(#1573)
+/// - 操作中（`acting`）のセッションを残し、本人の他の全セッションを失効させる（`SESS-34`・検討中）。
 /// - **外へつながない**: 最後の 1 つの保護（`AUDB-66`）が無く、passkey が 1 件の本人の単発の削除も通る。
 ///   拒否は追記の前に要る。DB の側だけの拒否では記録が台帳に残り（拒否された操作の記録は 0 件の期待を
 ///   満たせない）、再適用で最後の passkey が消えうる。TODO(#2238)
@@ -206,7 +210,7 @@ pub(crate) async fn remove_credential_ledger_first<L, A, S, C, R>(
     sessions: &S,
     credentials: &C,
     revocations: &R,
-    holder: &AuthenticatedSession,
+    acting: ActingSessionCondition,
     credential_id: CredentialId,
 ) -> Result<(), LedgerWriteError<EntranceRefusal>>
 where
@@ -216,10 +220,13 @@ where
     C: CredentialStore,
     R: RevocationStore,
 {
-    let at_ms = write.at_ms;
+    // 追記の前の確認・台帳の記録・DB の確認の時刻を 1 つにする。
+    let at_ms = acting.at_ms();
+    let write = LedgerWrite { at_ms, ..write };
+    let holder = AuthenticatedSession::new(acting.session().clone(), acting.principal().clone());
+    let holder = &holder;
     let principal = holder.principal();
     let target = credential_id.clone();
-    let keep = holder.session().clone();
     let judge = async move {
         if !in_scope(sessions, holder, at_ms, SessionScope::Standard).await? {
             return Err(EntranceRefusal::SessionInvalid);
@@ -233,7 +240,7 @@ where
     let actor = Some(LedgerActor::Principal(principal.clone()));
     write_ledger_first(write, actor, judge, |mut records| async move {
         let record = records.pop().ok_or(StoreError::Unknown)?;
-        let change = CredentialRevocation::new(principal.clone(), credential_id, Some(keep), at_ms)
+        let change = CredentialRevocation::new(acting, credential_id, ActingSessionAfter::Keep)
             .with_ledger_entry(record)
             .ok_or(StoreError::Unknown)?;
         revocations
