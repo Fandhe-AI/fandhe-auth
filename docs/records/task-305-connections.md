@@ -12,7 +12,7 @@
 | `THRT-20` の単位（`client_id`・送信元） | 口の引数には無く、要求ごとに作る口の実装が持つ（`AttemptKind::ClientAuthentication` の doc） | `db-tests` の `contract/attempt_limit.rs` は単位ごとの計数を確かめない（`NOT_CHECKED`） | 本体では数えない（#3562 の番号 230・280） | 組込み先 |
 | `THRT-20` の数える量 | 行は認証の失敗を数える。`admit` は検証の前に試行を 1 回問うだけで、認証の結果を口へ返す道は無い | なし | 成功した試行も数に入りうる（未決） | #3554 |
 | `THRT-21` | 前段の拒否も認証の誤りも `ClientAuthRejected` の 1 種類。見分けは下の案 A | `thrt21_*` | 実際の応答・`Retry-After`・説明の字句は無い | #3557・#3609 |
-| `OPRV-41` | 認証が通らなければ交換の口を呼ばない | `ocl4_client_authentication_errors_issue_nothing_100` ほか | 認証なし・assertion の誤り・形式の誤りは未試験 | #3608（assertion の認証を作る段も要る） |
+| `OPRV-41` | 認証が通らなければ交換の口を呼ばない | `ocl4_client_authentication_errors_issue_nothing_100` ほか | 認証なし・assertion の誤り・形式の誤りは未試験。refresh の更新の側は接続・試験とも無い | #3608（assertion の認証を作る段も要る）。refresh の更新の側は未定 |
 | `OPRV-42` の 401・`invalid_client` | 失敗は理由も値も持たないので、誤りの種類で応答を分けられない | `oprv42_client_auth_errors_map_to_one_response` | HTTP の応答は無い | #3606 |
 | `OPRV-42` の `WWW-Authenticate` | 失敗は提示の方式を持たない。どちらの認証の関数を呼んだかで呼び出し側が知る | なし | `Authorization` の試みかは呼び出し側が持つ | #3607 |
 | `OPRV-42` の 400 が 0 件 | 取り出しの失敗（base64・文字の境界・資格情報なし・方式の併用）は認証の関数に届かない | なし（模型に 400 の経路が無いので、根拠にしない） | 取り出しの失敗も同じ 401 にそろえる。このとき前段へ問うかは未決 | #3606・#3610 |
