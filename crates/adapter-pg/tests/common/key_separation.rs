@@ -85,19 +85,34 @@ pub fn stand_ins(uses: &[KeyUse]) -> ValueRegistry {
 
 /// `key_use` の段に登録した鍵。
 pub fn key_of(registry: &ValueRegistry, key_use: KeyUse) -> Vec<u8> {
+    key_in_stage(registry, key_use.label())
+}
+
+/// 段の名前が `label` の最初の 1 件。
+pub fn key_in_stage(registry: &ValueRegistry, label: &str) -> Vec<u8> {
     registry
         .entries()
         .iter()
-        .find(|e| e.stage().as_str() == key_use.label())
+        .find(|e| e.stage().as_str() == label)
         .and_then(|e| unhex(e.hex_value().expose()))
-        .expect("key of use")
+        .expect("key of stage")
 }
 
 /// `key_use` の段・種類・`form` の形の検知がある。
 pub fn detected(checked: &CheckedScan, key_use: KeyUse, form: Form) -> bool {
+    detected_in_stage(checked, key_use.label(), key_use.kind(), form)
+}
+
+/// 段の名前・種類・`form` の形の検知がある。
+pub fn detected_in_stage(
+    checked: &CheckedScan,
+    label: &str,
+    kind: RegistryKind,
+    form: Form,
+) -> bool {
     checked.main.detections.iter().any(|d| {
-        d.stage == key_use.label()
-            && d.secret_kind == key_use.kind()
+        d.stage == label
+            && d.secret_kind == kind
             && d.form == form
             && d.detail == Detail::Primary
             && !d.wrapped
@@ -140,9 +155,19 @@ impl OutputScan {
 /// プレーンの出力 1 つを 2 通りで走査する。列の値を取り出せない出力は `None`。
 /// 全ての用途の登録がそろわなければ検査不能になる。
 pub fn scan_output(registry: &ValueRegistry, output: &[u8]) -> Option<OutputScan> {
+    let stages = KeyUse::ALL.iter().map(|u| u.stage()).collect();
+    scan_output_expecting(registry, output, stages)
+}
+
+/// [`scan_output`] の、期待する段を呼び出し元が渡す形。
+pub fn scan_output_expecting(
+    registry: &ValueRegistry,
+    output: &[u8],
+    expected_stages: Vec<StageLabel>,
+) -> Option<OutputScan> {
     let values = extract_values(output)?;
     let plan = ScanPlan {
-        expected_stages: KeyUse::ALL.iter().map(|u| u.stage()).collect(),
+        expected_stages,
         expected_surfaces: vec![SurfaceKind::DbDump],
         registry_path: None,
     };

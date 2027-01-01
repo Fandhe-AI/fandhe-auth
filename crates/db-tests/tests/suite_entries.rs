@@ -176,6 +176,7 @@ const NOT_HOST_PORTS: &[&str] = &[
     "pending_authz",
     "plugin",
     "principal",
+    "principal_state",
     "rate_limit",
     "recovery_code",
     "recovery_flow",

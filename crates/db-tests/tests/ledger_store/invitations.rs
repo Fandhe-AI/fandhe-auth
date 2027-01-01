@@ -82,6 +82,14 @@ impl WithInvitations {
         Ok(())
     }
 
+    /// 発行者の招待を使えなくする（停止の操作と同じ単位で呼ぶ）。
+    pub(crate) fn revoke_issuer(&self, issuer: &PrincipalId) {
+        let mut book = self.book.lock().expect("lock");
+        for invitation in &mut book.invitations {
+            invitation.usable &= invitation.issuer != *issuer;
+        }
+    }
+
     fn revoke(&self, batch: &LedgerReapplyBatch) {
         let mut book = self.book.lock().expect("lock");
         let newest = book.applied.last().copied();
