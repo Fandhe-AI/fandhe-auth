@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # OIDC Provider の公開 API の走査（OPRV-74 の静的な期待。TASK-779）。定義は docs/records/task-779-api-scan.md。
 # 判定は provider-api-lib.sh（S1・S3〜S6）、対応表は provider-api-entries.txt。S2 は check-core-deps.sh、feature の cfg と環境変数（S5）は check-test-paths.sh の合否を使う。
-# 一覧は cargo-public-api の `-sss`（既定の feature）。実行のたびに自己試験と、道具を通した見本（合格と違反の各 1 件）を先に流す。
+# 一覧は cargo-public-api の `-sss`（既定の feature。rustdoc の `--document-hidden-items` で `doc(hidden)` の公開項目も含める）。
+# 実行のたびに自己試験と、道具を通した見本（合格 1 件と、違反の型・`doc(hidden)` の口の 2 件）を先に流す。
 # 検査を外す引数・環境変数・例外の一覧は作らない（DPOL-30〜32）。出力は crate 名・経路・規則の id・件数だけ（道具の生の出力・絶対パスは出さない）。
 # 終了コード: 0 合格 / 1 違反か自己試験の異常 / 2 検査不能（道具の欠けを含む）、または違反は 0 件だが active の口が 0 件（result の行で区別する）。
 set -euo pipefail
@@ -45,7 +46,9 @@ log "$(printf '%s' "${v%%$'\n'*}" | tr -cd "[:alnum:]. -")"
 # list_for <crate のディレクトリ> <package>: 一覧を sort して標準出力へ。道具の標準エラーは捨てる。
 list_for() {
   local out
-  out="$(cd "$1" && cargo public-api -sss -p "$2" 2>/dev/null)" || return 1
+  # `doc(hidden)` の公開項目は既定の一覧に出ず合格側に倒れるので含める。CARGO_ENCODED_RUSTDOCFLAGS は RUSTDOCFLAGS より優先されるので外す。
+  out="$(cd "$1" && unset CARGO_ENCODED_RUSTDOCFLAGS &&
+    RUSTDOCFLAGS="-Z unstable-options --document-hidden-items" cargo public-api -sss -p "$2" 2>/dev/null)" || return 1
   printf '%s\n' "${out}" | sort
 }
 
@@ -54,15 +57,15 @@ mkdir -p "${WORK}/selftest" || die2 "cannot create work dir"
 provider_api_selftest "${WORK}/selftest" || exit 1
 
 # 道具を通した見本（一覧の形が道具の版で変わったことを見つける。引数名を出す形への変化も見るため、引数は名前つきで書く）。DB ドライバーの型は path 依存の見本の sqlx（ネットワーク不要）。
-# tool_case <名前> <引数に足す型。無ければ空> <期待の終了コード> <期待の S1 の件数>
+# tool_case <名前> <引数に足す型。無ければ空> <期待の終了コード> <期待の S1 の件数> <期待の S6 の件数> <provider に足すソース。無ければ空>
 tool_case() {
-  local name="$1" db="$2" want="$3" s1="$4" fx="${WORK}/$1" p=fandhe_auth_core::provider out rc=0 k deps
+  local name="$1" db="$2" want="$3" s1="$4" s6="$5" extra="$6" fx="${WORK}/$1" p=fandhe_auth_core::provider out rc=0 k deps
   mkdir -p "${fx}/sqlx/src" "${fx}/c/src" || die2 "cannot write fixture"
   printf '[package]\nname = "sqlx"\nversion = "0.0.1"\nedition = "2021"\n' >"${fx}/sqlx/Cargo.toml"
   printf 'pub struct P;\n' >"${fx}/sqlx/src/lib.rs"
   printf '[workspace]\n[package]\nname = "fandhe-auth-core"\nversion = "0.0.1"\nedition = "2021"\n[dependencies]\nsqlx = { path = "../sqlx" }\n' >"${fx}/c/Cargo.toml"
-  printf 'pub mod provider {\n    pub struct Req;\n    pub struct Resp;\n    pub struct Cfg;\n    pub fn token(req: Req, cfg: &Cfg%s) -> Resp { Resp }\n}\n' \
-    "${db:+, db: ${db}}" >"${fx}/c/src/lib.rs"
+  printf 'pub mod provider {\n    pub struct Req;\n    pub struct Resp;\n    pub struct Cfg;\n    pub fn token(req: Req, cfg: &Cfg%s) -> Resp { Resp }\n    %s\n}\n' \
+    "${db:+, db: ${db}}" "${extra}" >"${fx}/c/src/lib.rs"
   deps="cfg:&${p}::Cfg${db:+ ;; dep:${db}}"
   {
     printf 'token|core|%s::token|%s::Req|%s::Resp|%s|active|#1|OPRV-74\n' "${p}" "${p}" "${p}" "${deps}"
@@ -76,13 +79,14 @@ tool_case() {
     die2 "self-test ${name}: cargo public-api failed"
   out="$(provider_api_judge "${fx}/table" "${fx}/classes" "${fx}/list" "${fx}/c/Cargo.toml")" || rc=$?
   log "self-test ${name}: exit=${rc} expected=${want}"
-  if [ "${rc}" != "${want}" ] || [[ "${out}" != *"S1=${s1} S3=0 S4=0 S5=0 S6=0 errors=0 active=1"* ]]; then
+  if [ "${rc}" != "${want}" ] || [[ "${out}" != *"S1=${s1} S3=0 S4=0 S5=0 S6=${s6} errors=0 active=1"* ]]; then
     echo "error: self-test ${name} mismatch (detector abnormal)" >&2
     exit 1
   fi
 }
-tool_case tool-pass "" 0 0
-tool_case tool-db-type "sqlx::P" 1 1
+tool_case tool-pass "" 0 0 0 ""
+tool_case tool-db-type "sqlx::P" 1 1 0 ""
+tool_case tool-hidden "" 1 0 1 "#[doc(hidden)] pub fn token_endpoint() {}"
 log "self-test passed"
 
 # ---- 実物 ----

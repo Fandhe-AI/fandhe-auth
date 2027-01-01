@@ -5,6 +5,7 @@
 # 出力の最後は `summary: S1=.. S3=.. S4=.. S5=.. S6=.. errors=.. active=.. pending=..`（分類段の失敗時は summary を出さず 2）。
 # 終了コード: 0 合格 / 1 違反 / 2 検査不能、または active の口が 0 件（fail-closed。errors=0 で区別する）。
 # 限界: 別名・マクロの生成・応答の意味・語に当たらない名前は見えない。合否は人のレビューの代わりにならない（ACPT-7・CG-2）。
+# 判定部は渡された一覧だけを見る。`doc(hidden)` の公開項目を一覧に含めるのは入口（check-provider-api.sh の list_for）。
 
 _provider_api_py() {
   cat <<'PY'

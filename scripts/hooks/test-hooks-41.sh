@@ -56,6 +56,11 @@ db=""
 grep -q 'sqlx::P' src/lib.rs && db=", sqlx::P"
 printf '%s\n' "pub mod fandhe_auth_core" "pub mod ${p}" "pub struct ${p}::Cfg" "pub struct ${p}::Req" "pub struct ${p}::Resp" \
   "pub fn ${p}::token(${p}::Req, &${p}::Cfg${db}) -> ${p}::Resp"
+# 本物と同じく、doc(hidden) の項目は指定があるときだけ出す。
+case "${RUSTDOCFLAGS:-}" in
+  *--document-hidden-items*) grep -q 'doc(hidden)' src/lib.rs && echo "pub fn ${p}::token_endpoint()" ;;
+esac
+exit 0
 EOT
 printf '#!/usr/bin/env bash\nexit 0\n' > "${tree}/bin/cargo-public-api"
 # 偽の awk: FAKE_AWK_RC があるときだけ、実物の一覧（core.txt）の分類で何も出さず FAKE_AWK_RC で終わる。ほかは本物を呼ぶ。
@@ -105,12 +110,22 @@ PATH="${tree}/bin:${PATH}" "${HOOK_BASH}" "${tree}/scripts/check-provider-api.sh
 if [ "${rc}" -eq 2 ]; then pass "provider-api: an argument -> 2"; else fail "provider-api: an argument -> 2" "got ${rc}"; fi
 
 # ---- 本物の対応表の形（一覧は合成なので S6 だけが出て、検査不能の誤りは 0 件） ----
-rc=0
-out="$(provider_api_judge "${HOOKS_DIR}/../provider-api-entries.txt" "${tree}/scripts/lib-api-classes.txt" "${tree}/list.pending" "${tree}/crates/core/Cargo.toml")" || rc=$?
-if [ "${rc}" -eq 1 ] && [[ "${out}" == *"errors=0 active=0 pending=7" ]]; then
-  pass "provider-api: the entry table is well-formed (7 pending entries)"
-else
-  fail "provider-api: the entry table is well-formed (7 pending entries)" "got rc=${rc}: ${out##*$'\n'}"
-fi
+# 件数は固定しない（口の持ち主の PR が行を active にする）。active と pending の和が口の行の数と合うことを見る。
+# table_shape <名前> <対応表>
+table_shape() {
+  local name="$1" table="$2" rows out rc=0
+  rows="$(awk -F'|' '!/^#/ && NF == 9 { n++ } END { print n + 0 }' "${table}")"
+  out="$(provider_api_judge "${table}" "${tree}/scripts/lib-api-classes.txt" "${tree}/list.pending" "${tree}/crates/core/Cargo.toml")" || rc=$?
+  if [ "${rc}" -eq 1 ] && [[ "${out##*$'\n'}" =~ errors=0\ active=([0-9]+)\ pending=([0-9]+)$ ]] &&
+    [ "$((BASH_REMATCH[1] + BASH_REMATCH[2]))" -eq "${rows}" ]; then
+    pass "provider-api: ${name}"
+  else
+    fail "provider-api: ${name}" "got rc=${rc} rows=${rows}: ${out##*$'\n'}"
+  fi
+}
+table_shape "the entry table is well-formed" "${HOOKS_DIR}/../provider-api-entries.txt"
+sed -e '/^token|/s/.*/token|core|fandhe_auth_core::provider::token|fandhe_auth_core::provider::Req|fandhe_auth_core::provider::Resp||active|#1|OPRV-74/' \
+  "${HOOKS_DIR}/../provider-api-entries.txt" > "${tree}/table.activated"
+table_shape "the entry table stays well-formed after an entry turns active" "${tree}/table.activated"
 
 finish "part 41"
