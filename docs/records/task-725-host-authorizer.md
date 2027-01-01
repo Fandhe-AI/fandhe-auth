@@ -209,13 +209,13 @@
 
 `HOST-15`・`LIFE-40` を満たした記録でも「確定」でもない（`ACPT-7`）。
 
-変異の確認（コミットしない。`host_authorizer_fail_closed` の 8 件のうち落ちた数）: 送信を省く 5、自己対象の検査を外す 3、送信の失敗で印を返す 4、操作の語を 1 つに畳む 5。戻した後は全て通る。
+変異の確認（コミットしない。`host_authorizer_fail_closed` の 9 件のうち落ちた数。head `ea142c411` で流した）: 送信を省く 5、自己対象の検査を外す 3、送信の失敗のときに印を返す 2、送信の後に成否によらず印を返す 4、操作の語を 1 つに畳む 5。戻した後は全て通る。
 
 残りと限界:
 
 - 自己対象の比較は文字列の一致。crate の外からは本体の内部の形への変換を使えないので、`actor` と `resource` の形が違うと検出できない。
 - 停止・削除の自己対象の拒否は無い（#1874・#1882）。`HostAuthorizer::authorize` の直接の呼び出しは型で止められない。
-- 拒否の記録に操作者・対象の識別子を載せるかは未決（決める人は利用者。伺う時期は #7881 の PR をマージする前。Claude の案）。今は載せない。
+- 拒否の記録に操作者・対象の識別子を載せるかは未決（決める人は利用者。伺う時期は #7881 の PR をマージする前。Claude の案）。今は載せない。先の決定 `D-2026-12-22-7` の (3)(n) は識別子を `HOST-13` の範囲に限る。これを「載せてよい上限」と読んだのは Claude の読みで、「載せる」と読む余地がある。
 - security-auditor の監査はこの作業では流していない。
 
 流したコマンド（base `92e18b1da`・版を上げる前の head `fda9ee87b`。版は 0.0.26 から 0.0.27）:
@@ -227,3 +227,12 @@
 | `make api-diff` | 2 | 未検証（`cargo-public-api` が無い） |
 | `make test-ci-1`・`make test-ci-2` | 0 | 8465 passed・0 failed・457 ignored（`make test` は時間の上限で打ち切ったので数えない） |
 | `make build`・`make lint`・`make check`・`make pid-exits`・`make audit-ids`・`make core-calls` | 0 | 失敗 0 |
+
+`main` の取り込みの後に流し直した（base `109e53c0c347ac1ba474c5c87907241ef1912d3f`・head `ea142c411c8c61c944c4c0a257472f9c770481e8`。この後のコミットは記録だけで、`crates/` と `Cargo.toml` は変えていない）。出たのは `authorize_admin_action` の撤去の 1 件だけ。
+
+| コマンド | 終了コード | 結果 |
+|---|---|---|
+| `cargo semver-checks -p fandhe-auth-core --baseline-rev 109e53c0c347ac1ba474c5c87907241ef1912d3f --release-type minor` | 100 | `function_missing` 1 件（`host_authorizer::authorize_admin_action`）。207 pass・1 fail |
+| 同じ形で `-p fandhe-auth-client`・`fandhe-auth-secret`・`fandhe-auth-db-tests`・`fandhe-auth-plugin-oidc` | 0 | 各 208 pass。更新は不要 |
+| `make build`・`make lint`・`make check`・`make pid-exits`・`make audit-ids`・`make core-calls`・`make secret-scan` | 0 | 失敗 0 |
+| `make test-ci-1`・`make test-ci-2` | 0 | 8470 passed・0 failed・457 ignored |
