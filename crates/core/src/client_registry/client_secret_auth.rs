@@ -1,7 +1,8 @@
-//! `client_secret_basic` の登録を持つクライアントの認証（`OCL-18`・`HOST-26`・`SECR-8`。TASK-305 2/6）。
+//! `client_secret_basic` の登録を持つクライアントの認証（`OCL-18`・`OCL-19`・`HOST-26`・`SECR-8`。TASK-305）。
 //!
 //! 照合の計算は口 [`ClientSecretVerifyPort`] に頼み、core は argon2 に依存せず、秘密値を取り出さない。
-//! 受けるのは復号済みの `client_id` と secret で、`Authorization` ヘッダは扱わない。本番の呼び出し元は無い。
+//! 受けるのは復号済みの `client_id` と secret で、ヘッダと要求の本文は扱わない。本番の呼び出し元は無い。
+//! `client_secret_post` の提示は、登録の `allow_post` が真のクライアントだけを通す。
 //! 名前はすべて仮称。形と残る差は `docs/records/` の `TASK-305` の記録。
 
 use fandhe_auth_secret::SecretString;
@@ -21,6 +22,13 @@ pub(crate) enum ClientSecretVerdict {
     Unavailable,
 }
 
+/// クライアントが secret を提示した方式。登録の値ではない（登録の方式に `client_secret_post` は無い。`OCL-19`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PresentedMethod {
+    Basic,
+    Post,
+}
+
 /// argon2id の照合の口。既定の実装は置かない（`HOST-23`）。
 ///
 /// 実装が守ること:
@@ -37,7 +45,7 @@ pub(crate) trait ClientSecretVerifyPort: Send + Sync {
     ) -> ClientSecretVerdict;
 }
 
-/// 認証を通ったクライアント。[`authenticate_client_secret_basic`] だけが作る。
+/// 認証を通ったクライアント。この module の認証の関数だけが作る。
 pub(crate) struct AuthenticatedClient<'r> {
     registration: &'r ClientRegistration,
 }
@@ -59,13 +67,13 @@ impl std::fmt::Debug for AuthenticatedClient<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ClientAuthRejected;
 
-/// `client_id` と secret でクライアントを認証する。
+/// `client_secret_basic` で提示された `client_id` と secret でクライアントを認証する。
 ///
 /// - 最初に前段の口へ 1 回だけ問い、拒否なら登録の検索も照合もしない（`HOST-26`）。
 /// - 自社 RP（`first_party_rp` が真）の登録は secret で認証しない（`OCL-29`）。secret を使わない登録と同じに扱う。
 /// - 未登録の `client_id` と secret を使わない登録でも、別の登録のハッシュで照合を 1 回呼び、答えは捨てる。
-/// - secret で認証できる登録が 1 件も無ければ照合を呼ばない。
-/// - 戻り値: secret で認証できる登録で照合が `Match` のときだけ `Ok`。
+/// - 提示の方式で認証できる登録が 1 件も無ければ照合を呼ばない。
+/// - 戻り値: その方式で認証できる登録で照合が `Match` のときだけ `Ok`。
 pub(crate) async fn authenticate_client_secret_basic<'r, G: AttemptGate + ?Sized>(
     gate: &G,
     port: &dyn ClientSecretVerifyPort,
@@ -73,12 +81,40 @@ pub(crate) async fn authenticate_client_secret_basic<'r, G: AttemptGate + ?Sized
     client_id: &str,
     presented: &SecretString,
 ) -> Result<AuthenticatedClient<'r>, ClientAuthRejected> {
+    let method = PresentedMethod::Basic;
+    authenticate_presented(gate, port, registrations, client_id, presented, method).await
+}
+
+/// `client_secret_post` で提示された資格情報でクライアントを認証する（`OCL-19`・`OPRV-43`）。本番の呼び出し元は無い。
+///
+/// [`authenticate_client_secret_basic`] の規則に加えて、登録の `allow_post` が真のクライアントだけを通す。
+/// 公開の読み込みは真を拒否するので、読み込んだ登録では必ず失敗し、照合も呼ばない。
+async fn authenticate_client_secret_post<'r, G: AttemptGate + ?Sized>(
+    gate: &G,
+    port: &dyn ClientSecretVerifyPort,
+    registrations: &'r LoadedRegistrations,
+    client_id: &str,
+    presented: &SecretString,
+) -> Result<AuthenticatedClient<'r>, ClientAuthRejected> {
+    let method = PresentedMethod::Post;
+    authenticate_presented(gate, port, registrations, client_id, presented, method).await
+}
+
+/// 提示の方式ごとの認証の共通部。前段への問いと照合の呼び出しはここだけに置く。
+async fn authenticate_presented<'r, G: AttemptGate + ?Sized>(
+    gate: &G,
+    port: &dyn ClientSecretVerifyPort,
+    registrations: &'r LoadedRegistrations,
+    client_id: &str,
+    presented: &SecretString,
+    method: PresentedMethod,
+) -> Result<AuthenticatedClient<'r>, ClientAuthRejected> {
     match gate.admit(AttemptKind::ClientAuthentication, None).await {
         AttemptDecision::Allow => {}
         AttemptDecision::Deny => return Err(ClientAuthRejected),
     }
     let (target, stored) =
-        verification_input(registrations, client_id).ok_or(ClientAuthRejected)?;
+        verification_input(registrations, client_id, method).ok_or(ClientAuthRejected)?;
     match (target, port.verify_client_secret(stored, presented)) {
         (Some(registration), ClientSecretVerdict::Match) => {
             Ok(AuthenticatedClient { registration })
@@ -100,24 +136,42 @@ pub(crate) async fn authenticate_client_secret_basic<'r, G: AttemptGate + ?Sized
 fn verification_input<'r>(
     registrations: &'r LoadedRegistrations,
     client_id: &str,
+    method: PresentedMethod,
 ) -> Option<(Option<&'r ClientRegistration>, &'r SecretString)> {
-    fn with_hash(r: &ClientRegistration) -> Option<(&ClientRegistration, &SecretString)> {
+    fn with_hash(
+        r: &ClientRegistration,
+        method: PresentedMethod,
+    ) -> Option<(&ClientRegistration, &SecretString)> {
         // 読み込みは自社 RP の secret の登録を受理するので、ここで除く（`OCL-29`。読み込み側は #3047）。
         if r.first_party_rp() || !uses_client_secret(r) {
             return None;
         }
+        // post は登録が許すクライアントだけ（`OCL-19`）。basic は `allow_post` によらない。
+        // 網羅的な match: 方式が増えたらビルドが失敗して判定の見直しに気づく。
+        let permitted = match method {
+            PresentedMethod::Basic => true,
+            PresentedMethod::Post => r.allow_post(),
+        };
+        if !permitted {
+            return None;
+        }
         r.client_secret_hash().map(|hash| (r, hash))
     }
-    match registrations.get(client_id).and_then(with_hash) {
+    match registrations
+        .get(client_id)
+        .and_then(|r| with_hash(r, method))
+    {
         Some((registration, hash)) => Some((Some(registration), hash)),
         None => registrations
             .iter()
-            .find_map(with_hash)
+            .find_map(|r| with_hash(r, method))
             .map(|(_, hash)| (None, hash)),
     }
 }
 
 #[cfg(test)]
 mod exchange_tests;
+#[cfg(test)]
+mod post_tests;
 #[cfg(test)]
 mod tests;
