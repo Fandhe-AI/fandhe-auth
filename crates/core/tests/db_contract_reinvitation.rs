@@ -11,8 +11,9 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PresentedReinvitation,
-    PrincipalId, Recorded, ReinvitationRedemption, Rejection, StoreError,
+    ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialId, InvitationRedemption,
+    InvitationStore, PresentedReinvitation, PrincipalId, Recorded, ReinvitationIssuance,
+    ReinvitationRedemption, Rejection, SessionId, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -256,4 +257,52 @@ fn debug_is_redacted() {
     let r = ReinvitationRedemption::new(p, CredentialId::new(vec![1]).unwrap());
     assert!(!format!("{r:?}").contains(&v));
     assert!(PresentedReinvitation::new(SecretString::new("")).is_none());
+}
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
+
+fn issuance(by: u8, target: u8, at_ms: i64) -> Option<ReinvitationIssuance> {
+    let acting = ActingSessionCondition::new(
+        AuthenticatedSession::new(
+            SessionId::new(gen_secret("s")).unwrap(),
+            PrincipalId::new(vec![by]).unwrap(),
+        ),
+        at_ms,
+    );
+    ReinvitationIssuance::new(
+        acting,
+        PrincipalId::new(vec![target]).unwrap(),
+        PresentedReinvitation::new(SecretString::new(gen_secret("r"))).unwrap(),
+    )
+}
+
+/// LIFE-17・LIFE-40: 期限は発行から 24 時間。自分あてと、期限が表せない時刻は作れない。
+#[test]
+fn issuance_expiry_and_self_target() {
+    let one = issuance(2, 1, 5).unwrap();
+    assert_eq!(one.expires_at_ms(), 5 + DAY_MS);
+    assert!(one.target() == &PrincipalId::new(vec![1]).unwrap());
+    assert!(issuance(1, 1, 5).is_none());
+    assert!(issuance(2, 1, i64::MAX - DAY_MS).is_some());
+    assert!(issuance(2, 1, i64::MAX - DAY_MS + 1).is_none());
+}
+
+/// SECR-11・SECR-23: 発行の入力の `Debug` は固定の文字列。
+#[test]
+fn issuance_debug_is_redacted() {
+    let one = issuance(2, 1, 5).unwrap();
+    assert_eq!(format!("{one:?}"), "ReinvitationIssuance(<redacted>)");
+}
+
+/// 上書きしない保存先の再招待の発行は、何も書かず未対応の誤り（HOST-23）。
+#[test]
+fn default_reinvitation_issue_is_unsupported() {
+    let m = Mem::seeded(&gen_secret("r"), Some(1));
+    let before = m.snapshot();
+    let got = block_on(m.issue_reinvitation(Recorded::new(
+        issuance(2, 1, 5).unwrap(),
+        ChangeKind::AdministratorReinvitationIssuance,
+    )));
+    assert!(matches!(got, Err(StoreError::Unknown)));
+    assert_eq!(m.snapshot(), before);
 }

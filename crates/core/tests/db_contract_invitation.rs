@@ -351,13 +351,15 @@ fn no_standalone_principal_creation_in_contract() {
             }
         }
     }
-    // TASK-610 2/8・TASK-245 1/8: 再招待の消費と招待の発行（どちらも本人を作らない）と、入力の取り出し口、読み取りだけの照会（#7982）が加わる。本人を単独で作る口は上で拒否している。
+    // TASK-610 2/8・TASK-245 1/8: 再招待の消費と招待の発行（どちらも本人を作らない）と、入力の取り出し口、読み取りだけの照会（#7982）と、再招待の発行とその入力の取り出し口（TASK-263。本人を作らない）が加わる。本人を単独で作る口は上で拒否している。
     assert_eq!(
         invit,
         vec![
             "reinvitation".to_string(),
+            "reinvitation".to_string(),
             "redeem_invitation".to_string(),
             "redeem_reinvitation".to_string(),
+            "issue_reinvitation".to_string(),
             "issue_invitation".to_string(),
             "find_invitation".to_string(),
             "revoke_invitation".to_string(),

@@ -173,7 +173,7 @@ pub fn error_from(name: &str) -> Option<StoreError> {
     }
 }
 
-const KINDS: [(&str, ChangeKind); 9] = [
+const KINDS: [(&str, ChangeKind); 10] = [
     ("issuance", ChangeKind::Issuance),
     ("revocation", ChangeKind::Revocation),
     ("link", ChangeKind::Link),
@@ -188,6 +188,10 @@ const KINDS: [(&str, ChangeKind); 9] = [
     (
         "administrator_invitation_issuance",
         ChangeKind::AdministratorInvitationIssuance,
+    ),
+    (
+        "administrator_reinvitation_issuance",
+        ChangeKind::AdministratorReinvitationIssuance,
     ),
 ];
 

@@ -128,6 +128,7 @@ fn violations(imp: Impl) -> usize {
         ChangeKind::FirstPasskeyGrantConsumption,
         ChangeKind::Reauthentication,
         ChangeKind::AdministratorInvitationIssuance,
+        ChangeKind::AdministratorReinvitationIssuance,
     ];
     let mut bad = 0;
     for fail in [
