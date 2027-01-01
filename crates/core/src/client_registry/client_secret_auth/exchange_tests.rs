@@ -332,7 +332,8 @@ fn ocl18_wrong_secret_issues_nothing_100_of_100() {
     assert_eq!(tally, NOTHING_ISSUED);
 }
 
-// 同じ要求でも、口が常に一致を返すと発行が数に出る。
+// 口が常に一致を返すと、対象の登録がある要求（誤った secret の 25 件と basic どうしの 13 件）は発行が数に出る。
+// 対象の登録が無い要求は、口の答えを捨てるので 0 件のまま。
 #[test]
 fn ocl4_counter_detects_issuance_with_always_matching_port() {
     let issued = KINDS.map(|kind| {
