@@ -13,7 +13,7 @@ use fandhe_auth_db_tests::suite::{
 };
 use fandhe_auth_secret::SecretString;
 
-use crate::{LIMIT, advance, check_mutants};
+use crate::{LIMIT, advance, check_mutants, failed, is_unclean, unconfirmed};
 
 const TOKEN_URL: &str = "https://provider.example/token";
 const ELSEWHERE: &str = "https://elsewhere.example/token";
@@ -337,6 +337,33 @@ fn revoke_report(flaw: Revoke) -> PortDutyReport {
     refresh_revocation_report("mock revocation port", &RevokeEnv(flaw), advance, LIMIT)
 }
 
+/// 成功の場面だけ要求が届き、失敗の場面では届かない環境。
+struct FailureScenesUnreached(Revoke);
+
+impl RefreshRevocationEnvironment for FailureScenesUnreached {
+    type Port = Port<Revoke>;
+
+    fn open(&self, reply: ProviderReply) -> Option<Self::Port> {
+        let reply = match reply {
+            ProviderReply::Success => reply,
+            _ => ProviderReply::NotSent,
+        };
+        RevokeEnv(self.0).open(reply)
+    }
+
+    fn issue(&self, port: &Self::Port, refresh: &SecretString) -> bool {
+        RevokeEnv(self.0).issue(port, refresh)
+    }
+
+    fn is_live(&self, port: &Self::Port, refresh: &SecretString) -> Option<bool> {
+        RevokeEnv(self.0).is_live(port, refresh)
+    }
+
+    fn sent(&self, port: &Self::Port) -> Vec<(String, SecretString)> {
+        port.sent()
+    }
+}
+
 #[test]
 fn request_mutants_are_dropped_by_the_expected_cases() {
     use Request as F;
@@ -414,4 +441,20 @@ fn revocation_mutants_are_dropped_by_the_expected_cases() {
         ],
         revoke_report,
     );
+}
+
+// 失敗の場面が届かないと、どの実装も失敗を返す。合格に数えない。
+#[test]
+fn audb_19_unreached_failure_scenes_are_unconfirmed() {
+    for flaw in [Revoke::None, Revoke::OkOn400, Revoke::FollowsRedirect] {
+        let env = FailureScenesUnreached(flaw);
+        let report = refresh_revocation_report("unreached provider", &env, advance, LIMIT);
+        assert_eq!(
+            unconfirmed(&report),
+            [R400, R401, R429, R5XX, REDIRECT, UNREADABLE, NO_ANSWER],
+            "{flaw:?}"
+        );
+        assert!(failed(&report).is_empty(), "{flaw:?}");
+        assert!(is_unclean(&report), "{flaw:?}");
+    }
 }

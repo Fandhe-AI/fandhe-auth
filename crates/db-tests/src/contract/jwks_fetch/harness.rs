@@ -22,7 +22,8 @@ use crate::contract::session_token_store::Drive;
 // 2 つの接続は同じ `jwks_uri` を持つ（接続の取り違えが送信に現れるようにする）。
 const JWKS: &str = "https://idp.example/jwks";
 const EXTRA: &str = "https://idp.example/other";
-const KEYS: &str = r#"{"keys":[{"kty":"EC","kid":"k1"}]}"#;
+// 座標は P-256 の基点（公開の定数。資格情報ではない）。
+const KEYS: &str = r#"{"keys":[{"kty":"EC","kid":"k1","crv":"P-256","x":"axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY","y":"T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"}]}"#;
 
 /// 模擬の応答。
 pub(super) struct Reply(Result<(u16, String), OutboundError>);
@@ -38,7 +39,7 @@ impl Reply {
 
     pub(super) fn keys_naming_another_url() -> Self {
         Self::body(&format!(
-            r#"{{"jwks_uri":"{EXTRA}","keys":[{{"kty":"EC","kid":"k1","x5u":"{EXTRA}"}}]}}"#
+            r#"{{"jwks_uri":"{EXTRA}","keys":[{{"kty":"EC","kid":"k1","crv":"P-256","x":"axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY","y":"T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU","x5u":"{EXTRA}"}}]}}"#
         ))
     }
 

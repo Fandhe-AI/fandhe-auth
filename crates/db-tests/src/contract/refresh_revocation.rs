@@ -31,15 +31,17 @@ pub trait RefreshRevocationEnvironment {
     /// `refresh` の系列が有効なままか。分からなければ `None`。
     fn is_live(&self, port: &Self::Port, refresh: &SecretString) -> Option<bool>;
 
-    /// Provider が受けた要求の、URL と本文。
+    /// 失効の要求を受ける宛先と、その転送先が受けた要求の、URL と本文。
+    /// discovery など、値を送らない別の宛先への要求は含めない。値を含む要求は、宛先によらず全て含める。
     fn sent(&self, port: &Self::Port) -> Vec<(String, SecretString)>;
 }
 
 /// この入口が確かめていないこと。
-pub(crate) const NOT_CHECKED: [&str; 7] = [
+pub(crate) const NOT_CHECKED: [&str; 8] = [
     "the behavior of the real provider, and whether it revoked anything",
     "that the wrapped port is the one used in production, and that the mock records every request",
     "headers, TLS verification, and the real timeout length",
+    "a value placed in the URL in an encoded form (only the raw value is searched)",
     "retention and logging of the value",
     "that retries stay finite (only returning within the response limit is seen)",
     "an implementation that blocks without yielding (the run does not stop)",
@@ -48,6 +50,7 @@ pub(crate) const NOT_CHECKED: [&str; 7] = [
 
 const NOT_OK: &str = "a failed revocation was reported as success";
 const NO_ISSUE: &str = "the environment cannot issue or observe a series";
+const NO_REQUEST: &str = "the provider received no request in this scene";
 
 struct Cx<'a, E> {
     env: &'a E,
@@ -67,16 +70,22 @@ impl<E: RefreshRevocationEnvironment> Cx<'_, E> {
             .ok_or(DutyVerdict::Failed(SLOW))
     }
 
-    /// 失敗を返し、送り直しを含むどの要求でも値を URL に載せないこと。
-    fn rejected(&self, port: &E::Port) -> Outcome {
+    /// 失敗を返し、送り直しを含むどの要求でも値を URL に載せないこと。要求が届かない場面は、確かめられない。
+    fn rejected(&self, reply: ProviderReply) -> Result<E::Port, DutyVerdict> {
+        let port = self.open(reply)?;
         let refresh = fresh();
-        ensure(!self.revoke(port, &refresh)?, NOT_OK)?;
-        not_in_url(&self.env.sent(port), &refresh)
+        ensure(!self.revoke(&port, &refresh)?, NOT_OK)?;
+        let sent = self.env.sent(&port);
+        if reply != ProviderReply::NotSent && sent.is_empty() {
+            return Err(DutyVerdict::Unconfirmed(NO_REQUEST));
+        }
+        not_in_url(&sent, &refresh)?;
+        Ok(port)
     }
 
     fn fails(&self, replies: &[ProviderReply]) -> Outcome {
         for &reply in replies {
-            self.rejected(&self.open(reply)?)?;
+            self.rejected(reply)?;
         }
         Ok(())
     }
@@ -122,8 +131,7 @@ fn cases<E: RefreshRevocationEnvironment>() -> Vec<(&'static str, Case<E>)> {
             cx.fails(&[ProviderReply::ServerError])
         }),
         ("rejects a redirect and does not follow it", |cx| {
-            let port = cx.open(ProviderReply::Redirect)?;
-            cx.rejected(&port)?;
+            let port = cx.rejected(ProviderReply::Redirect)?;
             ensure(same_url(&cx.env.sent(&port)), "a redirect was followed")
         }),
         ("rejects an unreadable or cut response", |cx| {

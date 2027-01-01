@@ -26,6 +26,7 @@ pub enum DutyVerdict {
 }
 
 /// 1 つの口の報告。欄は非公開。
+#[must_use = "read the outcomes or call assert_clean"]
 #[derive(Debug, Clone)]
 pub struct PortDutyReport {
     contract: &'static str,

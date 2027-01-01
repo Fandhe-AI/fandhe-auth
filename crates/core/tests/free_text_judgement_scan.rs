@@ -1015,7 +1015,7 @@ const STRUCTURAL: [&str; 63] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 68] = [
+const EXTERNAL: [(&str, bool, &str); 70] = [
     (
         "ClientSecretVerifyPort",
         false,

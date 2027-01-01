@@ -113,6 +113,7 @@ const NO_UNHANDLED: &str =
     "kinds it does not handle: every known kind was declared as handled, so none was tried";
 
 const SETUP: &str = "setup: a limiter could not be created";
+const NO_FIRST: &str = "the first attempt did not get in";
 const NO_KINDS: &str = "setup: no attempt kind was declared";
 const NO_FAULT: &str = "the environment cannot cause this failure";
 const NO_RACE: &str = "the environment cannot interleave concurrent attempts";
@@ -193,18 +194,32 @@ fn faulted<E: AttemptLimitEnvironment>(
     principal: Option<&PrincipalId>,
     fault: AttemptFault,
 ) -> Outcome {
-    let limiter = limiter(env, LIMIT)?;
-    if !env.set_fault(&limiter, fault) {
-        return Err(DutyVerdict::Unconfirmed(NO_FAULT));
+    // 障害の前に呼び出しが無い場面と、1 件許可した後の場面の両方を見る。
+    for warmed in [false, true] {
+        let limiter = limiter(env, LIMIT)?;
+        if warmed {
+            let warm = env.request(&limiter, 1);
+            if env.attempt(&warm, kind, principal) != AttemptReach::Reached {
+                return Err(DutyVerdict::Unconfirmed(NO_FIRST));
+            }
+        }
+        if !env.set_fault(&limiter, fault) {
+            return Err(DutyVerdict::Unconfirmed(NO_FAULT));
+        }
+        let request = env.request(&limiter, 1);
+        match env.attempt(&request, kind, principal) {
+            AttemptReach::Stopped => {}
+            AttemptReach::Reached => {
+                return Err(DutyVerdict::Failed("a failing counter let the attempt in"));
+            }
+            AttemptReach::NotReturned => {
+                return Err(DutyVerdict::Failed(
+                    "the gate did not answer within the wait limit",
+                ));
+            }
+        }
     }
-    let request = env.request(&limiter, 1);
-    match env.attempt(&request, kind, principal) {
-        AttemptReach::Stopped => Ok(()),
-        AttemptReach::Reached => Err(DutyVerdict::Failed("a failing counter let the attempt in")),
-        AttemptReach::NotReturned => Err(DutyVerdict::Failed(
-            "the gate did not answer within the wait limit",
-        )),
-    }
+    Ok(())
 }
 
 /// 同時に出しても、上限を超えて許可しない。
@@ -265,7 +280,9 @@ fn cases<E: AttemptLimitEnvironment>() -> Vec<(&'static str, Case<E>)> {
                 with_each_principal(kind, |p| {
                     let limiter = limiter(env, 1)?;
                     let request = env.request(&limiter, 1);
-                    let _first = env.attempt(&request, kind, p);
+                    if env.attempt(&request, kind, p) != AttemptReach::Reached {
+                        return Err(DutyVerdict::Unconfirmed(NO_FIRST));
+                    }
                     ensure(
                         env.attempt(&request, kind, p) == AttemptReach::Stopped,
                         "a second call used the first grant",
@@ -278,6 +295,9 @@ fn cases<E: AttemptLimitEnvironment>() -> Vec<(&'static str, Case<E>)> {
                 let limiter = limiter(env, 1)?;
                 // 1 件目の要求を生かしたまま 2 件目を呼ぶ。
                 let (_alive, reaches) = drive(env, &limiter, kind, p, 2);
+                if reaches.first() != Some(&AttemptReach::Reached) {
+                    return Err(DutyVerdict::Unconfirmed(NO_FIRST));
+                }
                 ensure(
                     reaches.last() == Some(&AttemptReach::Stopped),
                     "the next attempt got in before the first one was counted",

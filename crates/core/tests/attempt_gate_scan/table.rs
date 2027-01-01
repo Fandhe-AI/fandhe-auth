@@ -44,7 +44,7 @@ const WRAP: &str = "値を型に入れるだけで、照合しない（Claude �
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 232] = [
+pub static TABLE: [(&str, &str, &str, Kind, &str); 232] = [
     ("core/src/invitation.rs", "VerifiedInvitation", "invitation", Kind::Accessor, VERIFIED),
     ("core/src/db_contract/invitation.rs", "InvitationStore", "find_invitation", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),

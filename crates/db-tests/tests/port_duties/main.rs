@@ -35,6 +35,21 @@ pub fn failed(report: &PortDutyReport) -> Vec<&'static str> {
         .collect()
 }
 
+/// 確かめられないケースの名前。
+pub fn unconfirmed(report: &PortDutyReport) -> Vec<&'static str> {
+    report
+        .outcomes()
+        .iter()
+        .filter(|(_, v)| matches!(v, DutyVerdict::Unconfirmed(_)))
+        .map(|&(name, _)| name)
+        .collect()
+}
+
+/// `assert_clean` が失敗するか。
+pub fn is_unclean(report: &PortDutyReport) -> bool {
+    std::panic::catch_unwind(|| report.assert_clean()).is_err()
+}
+
 /// 変異 × 落ちたケースを照合し、全てのケースに落とす変異があることを確かめる。
 pub fn check_mutants<M: Copy + std::fmt::Debug>(
     correct: &PortDutyReport,

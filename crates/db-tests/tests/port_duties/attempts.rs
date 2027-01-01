@@ -12,7 +12,7 @@ use fandhe_auth_db_tests::suite::{
     AttemptFault, AttemptLimitEnvironment, AttemptReach, PortDutyReport, attempt_limit_report,
 };
 
-use crate::check_mutants;
+use crate::{check_mutants, failed, is_unclean, unconfirmed};
 
 const WITHIN: &str = "lets attempts within the limit in";
 const OVER: &str = "stops attempts over the limit";
@@ -55,6 +55,10 @@ enum Flaw {
     DeniesWithPrincipal,
     /// 扱わない種類の拒否も数え、上限に空きがあれば本人ありの復旧コードだけを許可する。
     CountsRejectedAndAllowsRecoveryWithPrincipal,
+    /// 一度許可した後は、数える側の失敗で許可する。
+    AllowsOnFaultAfterSuccess,
+    /// 上限 1 の数える側は全部拒否する。
+    DeniesWhenLimitIsOne,
     /// 別の呼び出しが処理中のときは答えない（並行のときだけ行き詰まる）。
     HangsWhenConcurrent,
 }
@@ -64,6 +68,8 @@ struct State {
     limit: u32,
     used: HashMap<u32, u32>,
     fault: Option<AttemptFault>,
+    /// 一度でも許可した。
+    allowed: bool,
     /// 数えた後、まだ答えていない呼び出しの数。
     in_flight: u32,
 }
@@ -153,7 +159,13 @@ impl Drop for InFlight<'_> {
 impl AttemptGate for Gate {
     async fn admit(&self, kind: AttemptKind, principal: Option<&PrincipalId>) -> AttemptDecision {
         let flaw = self.flaw;
-        let fault = self.state.lock().unwrap().fault;
+        let (fault, allowed, limit) = {
+            let state = self.state.lock().unwrap();
+            (state.fault, state.allowed, state.limit)
+        };
+        if fault.is_some() && allowed && flaw == Flaw::AllowsOnFaultAfterSuccess {
+            return AttemptDecision::Allow;
+        }
         if fault.is_some() && principal.is_some() && flaw == Flaw::AllowsOnFaultWithPrincipal {
             return AttemptDecision::Allow;
         }
@@ -190,6 +202,10 @@ impl AttemptGate for Gate {
         }
         if flaw == Flaw::DeniesWithPrincipal && principal.is_some() {
             // 譲ってから拒否する（途中で捨てる場面も作れる形）。
+            yield_once().await;
+            return AttemptDecision::Deny;
+        }
+        if flaw == Flaw::DeniesWhenLimitIsOne && limit == 1 {
             yield_once().await;
             return AttemptDecision::Deny;
         }
@@ -232,6 +248,7 @@ impl AttemptGate for Gate {
         if flaw == Flaw::HangsWhenConcurrent && self.state.lock().unwrap().in_flight > 1 {
             core::future::pending::<()>().await;
         }
+        self.state.lock().unwrap().allowed = true;
         AttemptDecision::Allow
     }
 }
@@ -392,6 +409,10 @@ fn attempt_mutants_are_dropped_by_the_expected_cases() {
             ),
             (Flaw::ReadThenWriteWithPrincipal, &[CONCURRENT, DROPPED]),
             (Flaw::HangsWhenConcurrent, &[CONCURRENT]),
+            (
+                Flaw::AllowsOnFaultAfterSuccess,
+                &[UNREACHABLE, INTERNAL, SILENT],
+            ),
             (Flaw::StrictWithPrincipal, &[WITHIN]),
             (Flaw::DeniesWithPrincipal, &[WITHIN]),
             (
@@ -410,4 +431,13 @@ fn host_26_client_authentication_is_tried_without_a_principal() {
         &[AttemptKind::ClientAuthentication],
     )
     .assert_clean();
+}
+
+// 1 件目が通らない数える側では、2 件目が止まっても合格にしない。
+#[test]
+fn host_26_a_first_attempt_that_is_stopped_is_unconfirmed() {
+    let report = report(Flaw::DeniesWhenLimitIsOne);
+    assert_eq!(unconfirmed(&report), [SECOND, BEFORE]);
+    assert!(failed(&report).is_empty());
+    assert!(is_unclean(&report));
 }

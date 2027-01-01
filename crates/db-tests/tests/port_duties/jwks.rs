@@ -6,7 +6,7 @@ use fandhe_auth_core::outbound_http::{
 };
 use fandhe_auth_db_tests::suite::{JwksFetchUnderTest, jwks_fetch_report};
 
-use crate::{LIMIT, advance, check_mutants};
+use crate::{LIMIT, advance, check_mutants, failed, is_unclean, unconfirmed};
 
 const MAX: usize = 4096;
 
@@ -17,6 +17,8 @@ const EXACT: &str = "accepts a body of exactly the limit";
 const OVER: &str = "rejects a body one byte over the limit";
 const TIMEOUT: &str = "reports a timeout as unavailable";
 const UNREACHABLE: &str = "reports a connection failure as unavailable";
+const TLS: &str = "reports a TLS failure as unavailable";
+const DENIED: &str = "reports a denied destination as unavailable";
 const SERVER: &str = "reports a 5xx response as unavailable";
 const STATUS: &str = "rejects a non-success status";
 const BROKEN: &str = "rejects a broken body";
@@ -40,15 +42,18 @@ enum Flaw {
     BrokenIsSuccess,
     EmptyIsSuccess,
     IgnoresConnection,
+    TlsIsSuccess,
+    DeniedIsSuccess,
     /// 壊した形ではない。失敗のとき、同じ `jwks_uri` へ 1 回送り直す。
     RetriesSameUrl,
 }
 
-struct Fetcher(Flaw);
+/// 2 つ目は、申告する本文の上限。
+struct Fetcher(Flaw, usize);
 
 impl JwksFetchUnderTest for Fetcher {
     fn max_body_len(&self) -> usize {
-        MAX
+        self.1
     }
 
     async fn fetch<H: OutboundHttp>(
@@ -56,7 +61,7 @@ impl JwksFetchUnderTest for Fetcher {
         connection: &ValidConnection,
         outbound: &ConnectionOutbound<'_, H>,
     ) -> Result<(), PluginError> {
-        let flaw = self.0;
+        let (flaw, max) = (self.0, self.1);
         if flaw == Flaw::SkipsTheOutbound {
             return Ok(());
         }
@@ -86,6 +91,8 @@ impl JwksFetchUnderTest for Fetcher {
                 return Err(PluginError::InvalidResponse);
             }
             Err(_) if flaw == Flaw::SwallowsErrors => return Ok(()),
+            Err(OutboundError::Tls) if flaw == Flaw::TlsIsSuccess => return Ok(()),
+            Err(OutboundError::Denied) if flaw == Flaw::DeniedIsSuccess => return Ok(()),
             Err(OutboundError::Timeout) if flaw == Flaw::TimeoutIsInvalid => {
                 return Err(PluginError::InvalidResponse);
             }
@@ -109,8 +116,8 @@ impl JwksFetchUnderTest for Fetcher {
         let body = response.body().expose();
         let over = match flaw {
             Flaw::IgnoresLimit => false,
-            Flaw::StrictLimit => body.len() >= MAX,
-            _ => body.len() > MAX,
+            Flaw::StrictLimit => body.len() >= max,
+            _ => body.len() > max,
         };
         if over {
             return Err(PluginError::InvalidResponse);
@@ -129,7 +136,7 @@ impl JwksFetchUnderTest for Fetcher {
 }
 
 fn report(flaw: Flaw) -> fandhe_auth_db_tests::suite::PortDutyReport {
-    jwks_fetch_report("mock fetcher", &Fetcher(flaw), advance, LIMIT)
+    jwks_fetch_report("mock fetcher", &Fetcher(flaw, MAX), advance, LIMIT)
 }
 
 // 回数は義務に無いので、同じ宛先への送り直しは落とさない。
@@ -152,6 +159,8 @@ fn jwks_mutants_are_dropped_by_the_expected_cases() {
                     EXACT,
                     TIMEOUT,
                     UNREACHABLE,
+                    TLS,
+                    DENIED,
                     SERVER,
                     BROKEN,
                     EMPTY,
@@ -167,6 +176,8 @@ fn jwks_mutants_are_dropped_by_the_expected_cases() {
                     OVER,
                     TIMEOUT,
                     UNREACHABLE,
+                    TLS,
+                    DENIED,
                     SERVER,
                     STATUS,
                     BROKEN,
@@ -178,7 +189,12 @@ fn jwks_mutants_are_dropped_by_the_expected_cases() {
             (Flaw::FollowsRedirect, &[NO_REDIRECT]),
             (Flaw::IgnoresLimit, &[OVER]),
             (Flaw::StrictLimit, &[EXACT]),
-            (Flaw::SwallowsErrors, &[NO_REDIRECT, TIMEOUT, UNREACHABLE]),
+            (
+                Flaw::SwallowsErrors,
+                &[NO_REDIRECT, TIMEOUT, UNREACHABLE, TLS, DENIED],
+            ),
+            (Flaw::TlsIsSuccess, &[TLS]),
+            (Flaw::DeniedIsSuccess, &[DENIED]),
             (Flaw::TimeoutIsInvalid, &[TIMEOUT]),
             (Flaw::UnavailableIsInvalid, &[UNREACHABLE]),
             (Flaw::ServerErrorIsInvalid, &[SERVER]),
@@ -189,4 +205,20 @@ fn jwks_mutants_are_dropped_by_the_expected_cases() {
         ],
         report,
     );
+}
+
+// 申告する上限が 256 なら全ケースを流せ、本文の URL をたどる形が落ちる。
+#[test]
+fn host_8_the_smallest_declared_limit_runs_every_case() {
+    let at = |flaw| jwks_fetch_report("small limit", &Fetcher(flaw, 256), advance, LIMIT);
+    at(Flaw::None).assert_clean();
+    assert_eq!(failed(&at(Flaw::FollowsBodyUrl)), [BODY_URL]);
+}
+
+#[test]
+fn host_8_a_limit_below_256_does_not_pass_the_body_url_case() {
+    let env = Fetcher(Flaw::FollowsBodyUrl, 100);
+    let report = jwks_fetch_report("too small limit", &env, advance, LIMIT);
+    assert!(unconfirmed(&report).contains(&BODY_URL));
+    assert!(is_unclean(&report));
 }

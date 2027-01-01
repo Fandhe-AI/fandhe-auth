@@ -20,7 +20,7 @@ use harness::{Reply, Run, Seen, Setup};
 /// 守る条件（型では保証できない）:
 /// - [`fetch`](Self::fetch) は、`connection` から取得元を組み、本番と同じ口の実装を `outbound` に通して 1 回呼ぶ。
 ///   口の失敗は、そのまま返す。成功は `Ok(())` にする。
-/// - [`max_body_len`](Self::max_body_len) は、その実装に設定した本文の上限（バイト）。64 以上にする。
+/// - [`max_body_len`](Self::max_body_len) は、その実装に設定した本文の上限（バイト）。256 以上にする。
 pub trait JwksFetchUnderTest {
     /// 本文の上限（バイト）。
     fn max_body_len(&self) -> usize;
@@ -96,6 +96,10 @@ fn cases<E: JwksFetchUnderTest>() -> Vec<(&'static str, Case<E>)> {
             cx.sent_to_registered(&seen)
         }),
         ("does not follow URLs in the body", |cx| {
+            // 小さい上限では本文が大きさで拒否され、本文の URL を読むかを見られない。
+            if cx.environment.max_body_len() < 256 {
+                return Err(TOO_SMALL);
+            }
             let (_, seen) = cx.run(Run::new(Reply::keys_naming_another_url()))?;
             cx.sent_to_registered(&seen)
         }),
@@ -127,6 +131,15 @@ fn cases<E: JwksFetchUnderTest>() -> Vec<(&'static str, Case<E>)> {
         ("reports a connection failure as unavailable", |cx| {
             cx.expect_error(
                 Reply::fail(OutboundError::Unavailable),
+                PluginError::IdpUnavailable,
+            )
+        }),
+        ("reports a TLS failure as unavailable", |cx| {
+            cx.expect_error(Reply::fail(OutboundError::Tls), PluginError::IdpUnavailable)
+        }),
+        ("reports a denied destination as unavailable", |cx| {
+            cx.expect_error(
+                Reply::fail(OutboundError::Denied),
                 PluginError::IdpUnavailable,
             )
         }),

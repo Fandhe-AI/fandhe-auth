@@ -91,6 +91,8 @@ SAML の方式の組は 0 件で、SAML の Plugin は合格にならない（`T
 | `RefreshRequestPort` | `suite::refresh_request` | `RefreshRequestEnvironment`（模擬の Provider） |
 | `RefreshRevocationPort` | `suite::refresh_revocation` | `RefreshRevocationEnvironment`（模擬の Provider） |
 
+`abandon` か `set_fault` ができない実装では、その件が「確かめられない」になり、`attempt_limit` は失敗する。これは実装の不合格を意味しない。`attempt_limit_report` の結果に、その件名と理由を記録し、合格に数えない。
+
 `jwks_fetch`・`refresh_request`・`refresh_revocation` には、future を進める関数と呼び出し 1 回の上限の時間も渡す。上限は、口の実装の打ち切り時間より長くする。各入口の `_report` は、ケースごとの結果と確かめていないことを返す。
 
 ### 3.4 例

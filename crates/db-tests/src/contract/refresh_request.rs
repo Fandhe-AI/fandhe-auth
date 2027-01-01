@@ -34,15 +34,17 @@ pub trait RefreshRequestEnvironment {
     /// `presented` を受けたら `next` を返すように、`port` の Provider を設定する。
     fn grant(&self, port: &Self::Port, presented: &SecretString, next: &RenewedTokens) -> bool;
 
-    /// Provider が受けた要求の、URL と本文。
+    /// 更新の要求を受ける宛先と、その転送先が受けた要求の、URL と本文。
+    /// discovery など、値を送らない別の宛先への要求は含めない。値を含む要求は、宛先によらず全て含める。
     fn sent(&self, port: &Self::Port) -> Vec<(String, SecretString)>;
 }
 
 /// この入口が確かめていないこと。
-pub(crate) const NOT_CHECKED: [&str; 9] = [
+pub(crate) const NOT_CHECKED: [&str; 10] = [
     "the behavior of the real provider, and whether it consumed the value",
     "that the wrapped port is the one used in production, and that the mock records every request",
     "headers, TLS verification, the HTTP client's own resends, and the real timeout length",
+    "a value placed in the URL in an encoded form (only the raw value is searched)",
     "a resend after a connection that was never made (AUDB-19): the send-once case leaves out the unsent scene",
     "retention and logging of the values",
     "that a NotConsumed answer to a 4xx was confirmed to precede consumption",

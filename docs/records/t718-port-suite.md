@@ -126,7 +126,7 @@
 - `AttemptGate`・`AttemptDecision` は `db-tests` の公開の署名に出さない（`attempt_gate_scan` の規則を変えないため）。環境が口を呼び、`AttemptReach` を返す。この写しは自己申告である。
 - `db-tests` は `plugin-oidc` に依存しないので、`JwksFetch` は `JwksFetchUnderTest` に包んで受ける。
 - 更新と失効の口は、模擬の Provider を環境が持つ。受けた要求の URL と本文は環境が返し、値の有無は入口が `inspect::contains`、返った組の一致は `inspect::same` で突き合わせる。
-- 走査の表に足した行: `attempt_gate_scan` の「契約テストの部品」に 5 行、`free_text_judgement_scan` の外部の型に 2 行と生の文字列の引数に 4 行。
+- 走査の表に足した行: `attempt_gate_scan` の「契約テストの部品」に 5 行、`free_text_judgement_scan` の外部の型に 2 行と生の文字列の引数に 4 行。利用者が認めた（番号 381。#8343 のコメント）。
 - `db-contract` の W1 が署名の方式の名前を SQLSTATE のコードと読むので、`jwks_fetch` の接続の設定では名前を組み立てている。
 
 伺う項目（doc に無いか、読みが分かれるので、確定と読まない）:
@@ -139,7 +139,7 @@
 6. 更新の口の転送の応答は `Unavailable` を期待した（口の doc は、失敗の理由を名指ししていない。消費の前と確かめていない応答を利用不可と読んだ）。
 7. 試行の制限の「上限内は通す」は doc の義務に無い。常に拒否する環境がほかのケースを素通りするのを止めるために残した。
 8. `JwksFetch` の要求の回数・メソッド・本文は doc の義務に無いので見ない。宛先が登録した `jwks_uri` だけであることを見る。これらを義務に足すか。
-9. 秘密値の比較の関数の新しい使用（`contract/client_port.rs` の `placed` が `inspect::contains`、`same_tokens` が `inspect::same`）は、利用者の承認をまだ得ていない（`SECR-16`）。比べるのは実行時に作る合成値と模擬の Provider が受けた本文・URL・返った組で、外へ出るのは真偽だけである。マージの前に伺う。失効の口の失敗の応答のケースも、同じ `inspect::contains` の呼び出し（`not_in_url`）で URL を見る（呼び出しの式は増やしていない）。承認を伺う範囲にこれも含める。
+9. 秘密値の比較の関数の新しい使用は、利用者の承認をまだ得ていない（`SECR-16`）。マージの前に伺う。範囲は次のとおり。使うファイルは `crates/db-tests/src/contract/client_port.rs` の 1 つ。比較の関数を直接呼ぶ関数は 3 つ、呼び出しの式は 4 つ。`inspect::contains` が 2（`not_in_url` に 1、`placed` に 1）、`inspect::same` が 2（`same_tokens` に 2）。3 つとも crate の中だけの関数で、比べるのは実行ごとの合成値と、模擬の Provider が受けた URL・本文、または返った組。外へ出るのは真偽（固定の理由の文）だけ。
 10. 試行の制限が単位を分けて数えること（ある単位が上限でも別の単位は通す）は、doc に義務が無いのでケースを足していない。単位を無視する実装も合格する（`not_checked` に出る）。義務に足すか。
 
 取り込みの追記（main を取り込んだ後。書いたのは Claude で、決定ではない）:
