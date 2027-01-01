@@ -1,4 +1,4 @@
-//! 本人の状態・遷移の表と、停止・再開の保存の契約（`LIFE-49`・`LIFE-50`・`LIFE-55`。名前・置き場は仮称で人の確認待ち。#1870）。
+//! 本人の状態・遷移の表と、停止・再開・削除の保存の契約（`LIFE-49`・`LIFE-50`・`LIFE-55`。名前・置き場は仮称で人の確認待ち。#1870）。
 //!
 //! 表は状態の組だけの判定で、操作者の権限・再認証・監査を含まない。表にあることは操作の許可ではない。
 //! 停止に伴うセッションの失効とログインの拒否は含まない。TODO(#2328)
@@ -70,7 +70,7 @@ impl PrincipalStateSnapshot {
     }
 }
 
-/// 停止と再開の入力に共通する欄。
+/// 停止・再開・削除の入力に共通する欄。
 #[derive(Debug)]
 struct StateChange {
     principal: PrincipalId,
@@ -242,21 +242,81 @@ impl PrincipalResumption {
     }
 }
 
+/// 本人の削除 1 件の入力（仮称）。欄は private で、時刻は操作中のセッションの条件が持つ。
+///
+/// 期待する状態は有効か停止中。操作者は本人のセッションからだけ取る。
+/// passkey などの削除と墓標は含まない。TODO(#2349)
+#[derive(Debug)]
+pub struct PrincipalDeletion(StateChange);
+
+impl PrincipalDeletion {
+    /// 対象・読んだ版・操作中のセッションの条件から作る。
+    #[must_use]
+    pub fn new(
+        principal: PrincipalId,
+        expected_version: Option<LedgerSeq>,
+        acting: ActingSessionCondition,
+    ) -> Self {
+        Self(StateChange::new(principal, expected_version, acting))
+    }
+
+    /// 台帳に先に書いた記録を添える。
+    ///
+    /// 種類が本人の削除でない・対象が違う・時刻が [`Self::at_ms`] と違う・actor が操作中のセッションの本人で
+    /// ない記録は `None`。
+    #[must_use]
+    pub fn with_ledger_entry(self, record: LedgerRecord) -> Option<Self> {
+        self.0
+            .with_record(record, LedgerEntryKind::PrincipalDeletion)
+            .map(Self)
+    }
+
+    /// 添えた台帳の記録。
+    #[must_use]
+    pub fn ledger_entry(&self) -> Option<&LedgerRecord> {
+        self.0.ledger_record.as_ref()
+    }
+
+    /// 対象の本人。
+    #[must_use]
+    pub fn principal(&self) -> &PrincipalId {
+        &self.0.principal
+    }
+
+    /// 読んだ版。保存された版と同じときだけ変える。
+    #[must_use]
+    pub fn expected_version(&self) -> Option<LedgerSeq> {
+        self.0.expected_version
+    }
+
+    /// 操作中のセッションの条件。
+    #[must_use]
+    pub fn acting(&self) -> &ActingSessionCondition {
+        &self.0.acting
+    }
+
+    /// 削除の時刻（UTC ミリ秒）。
+    #[must_use]
+    pub fn at_ms(&self) -> i64 {
+        self.0.acting.at_ms()
+    }
+}
+
 /// 本人の状態の保存の契約（仮称。`LIFE-49`・`LIFE-55`・`AUDB-68`）。
 ///
-/// 停止・再開の実装の義務。1 つの原子的な操作で次を順に確かめて書き、1 つでも満たさなければ何も変えずに
+/// 停止・再開・削除の実装の義務。1 つの原子的な操作で次を順に確かめて書き、1 つでも満たさなければ何も変えずに
 /// `Err` にする（`AUDB-2`・`HOST-12`）。
 ///
 /// 1. 記録を添えた入力は、記録の台帳の ID を登録した ID と照らす（未登録は
 ///    [`Rejection::UnregisteredLedger`](super::Rejection::UnregisteredLedger)、違えば
-///    [`Rejection::DifferentLedger`](super::Rejection::DifferentLedger)）。記録の無い停止は、台帳の ID の
+///    [`Rejection::DifferentLedger`](super::Rejection::DifferentLedger)）。記録の無い停止と削除は、台帳の ID の
 ///    登録によらず [`Rejection::LedgerRecordRequired`](super::Rejection::LedgerRecordRequired) にする
-///    （API Key・PAT の失効を台帳の番号で表すので、記録が無いと表せない。`HOST-11`。番号 362 の推奨で
-///    進めた扱いで、人の確認待ち。#1870）。記録の無い再開は、ID を登録した DB では同じ拒否にし、未登録の
+///    （API Key・PAT の失効を台帳の番号で表すので、記録が無いと表せない。`HOST-11`。停止は番号 362 の推奨で
+///    進めた扱いで、削除にも当てるのは Claude の案。どちらも人の確認待ち）。記録の無い再開は、ID を登録した DB では同じ拒否にし、未登録の
 ///    DB では通す（番号 292。#1870。この DB は復元で状態が戻るのを防げない）。
 /// 2. 操作中のセッションの条件（[`ActingSessionCondition`]）。あわせて、その本人が停止中でも削除済みでも
 ///    ないこと。不成立は理由を区別しない拒否。
-/// 3. 対象の本人がいて、状態が期待（停止は有効、再開は停止中）で、版が
+/// 3. 対象の本人がいて、状態が期待（停止は有効、再開は停止中、削除は有効か停止中）で、版が
 ///    `expected_version` と同じこと。版があって記録を添えた入力は、記録の番号が版より大きいことも要る
 ///    （`LIFE-55`）。違えば [`Rejection::StateMismatch`](super::Rejection::StateMismatch)。
 /// 4. 状態を変え、版を記録の番号にし、渡された全ての種別を記録し、記録があれば適用済みの番号に含める。
@@ -267,8 +327,15 @@ impl PrincipalResumption {
 /// 本人の API Key・PAT をまとめて失効させる。セッションの失効とログインの拒否は、この操作では起きない。
 /// TODO(#2328)
 ///
+/// 削除は終端で、招待と再招待の無効化と API Key・PAT の失効は停止と同じ（台帳の再適用の削除と同じ結果）。
+/// セッション・refresh の失効は起きない。TODO(#2328)・TODO(#2349)
+///
+/// 再招待の無効化は契約の文だけで、契約テストの表は無い。TODO(#8334)
+/// 台帳へ追記した後にこの操作が拒否・失敗した削除の記録は台帳に残り、再適用で効く。削除は戻せない。
+/// TODO(#2122)・TODO(#8324)・TODO(#8325)
+///
 /// API Key・PAT の失効は、この操作では番号を残すだけである。鍵の検証がこの番号を見て拒否する契約はまだ無く、
-/// 停止の前に発行した鍵は、それが入るまで通りうる。TODO(#5668)
+/// 停止か削除の前に発行した鍵は、それが入るまで通りうる。TODO(#5668)
 ///
 /// 同じ状態と版への同時の呼び出しで成功するのは高々 1 件。
 pub trait PrincipalStateStore: Send + Sync {
@@ -292,6 +359,14 @@ pub trait PrincipalStateStore: Send + Sync {
     fn resume_principal(
         &self,
         resumption: Recorded<PrincipalResumption>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// 有効か停止中の本人を削除済みにする。台帳の記録を添えない入力は拒否する。
+    ///
+    /// この操作だけではセッションの失効もログインの拒否も起きない。TODO(#2328)
+    fn delete_principal(
+        &self,
+        deletion: Recorded<PrincipalDeletion>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
@@ -369,7 +444,11 @@ mod tests {
         let resume = || LedgerChange::principal_reactivation(target.clone());
         let suspension = || PrincipalSuspension::new(target.clone(), None, acting());
         let resumption = || PrincipalResumption::new(target.clone(), None, acting());
+        let delete = || LedgerChange::principal_deletion(target.clone());
+        let deletion = || PrincipalDeletion::new(target.clone(), None, acting());
 
+        let good = record(delete(), by_admin(), 1_000);
+        assert!(deletion().with_ledger_entry(good).is_some());
         let good = record(suspend(), by_admin(), 1_000);
         assert!(suspension().with_ledger_entry(good).is_some());
         let good = record(resume(), by_admin(), 1_000);
@@ -394,15 +473,27 @@ mod tests {
         let mut resumptions = vec![
             record(suspend(), by_admin(), 1_000),
             record(
-                LedgerChange::principal_reactivation(other),
+                LedgerChange::principal_reactivation(other.clone()),
                 by_admin(),
                 1_000,
             ),
             record(resume(), by_admin(), 1_001),
         ];
+        let mut deletions = vec![
+            record(suspend(), by_admin(), 1_000),
+            record(LedgerChange::principal_deletion(other), by_admin(), 1_000),
+            record(delete(), by_admin(), 1_001),
+        ];
         for actor in actors {
             suspensions.push(record(suspend(), actor.clone(), 1_000));
-            resumptions.push(record(resume(), actor, 1_000));
+            resumptions.push(record(resume(), actor.clone(), 1_000));
+            deletions.push(record(delete(), actor, 1_000));
+        }
+        for (row, wrong) in deletions.into_iter().enumerate() {
+            assert!(
+                deletion().with_ledger_entry(wrong).is_none(),
+                "deletion row {row}"
+            );
         }
         for (row, wrong) in suspensions.into_iter().enumerate() {
             assert!(
@@ -428,16 +519,23 @@ mod tests {
         let resume = LedgerChange::principal_reactivation(target.clone());
         let suspension = PrincipalSuspension::new(target.clone(), None, acting_as(&value));
         let resumption = PrincipalResumption::new(target.clone(), None, acting_as(&value));
+        let delete = LedgerChange::principal_deletion(target.clone());
+        let deletion = PrincipalDeletion::new(target.clone(), None, acting_as(&value));
         let mut outputs = vec![
             format!("{suspension:?}{suspension:#?}"),
             format!("{resumption:?}{resumption:#?}"),
+            format!("{deletion:?}{deletion:#?}"),
         ];
         let suspension = suspension
             .with_ledger_entry(record(suspend, by_admin.clone(), 1_000))
             .expect("matching record");
         let resumption = resumption
-            .with_ledger_entry(record(resume, by_admin, 1_000))
+            .with_ledger_entry(record(resume, by_admin.clone(), 1_000))
             .expect("matching record");
+        let deletion = deletion
+            .with_ledger_entry(record(delete, by_admin, 1_000))
+            .expect("matching record");
+        outputs.push(format!("{deletion:?}{deletion:#?}"));
         outputs.push(format!("{suspension:?}{suspension:#?}"));
         outputs.push(format!("{resumption:?}{resumption:#?}"));
         for output in outputs {

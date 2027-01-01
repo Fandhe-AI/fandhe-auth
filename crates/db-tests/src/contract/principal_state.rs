@@ -1,10 +1,10 @@
-//! 領域「本人の停止と再開」の契約テストの本体（`PrincipalStateStore`。`LIFE-49`・`LIFE-50`・`LIFE-55`・`AUDB-68`）。
+//! 領域「本人の停止・再開・削除」の契約テストの本体（`PrincipalStateStore`。`LIFE-49`・`LIFE-50`・`LIFE-55`・`AUDB-68`）。
 //!
 //! - 台帳・適用先・本人の状態・招待を同じ業務の DB に持つ 1 つの型で受ける。
 //! - 前提: `factory` は呼ぶたびに台帳の ID を登録していない新しい保存先を返す。
 //! - 本人とセッションの ID は実行ごとに乱数で作り、不合格の理由には段と固定の文言だけを出す（`SECR-23`・`SECR-26`）。
 //! - 時刻と期限は試験の値。
-//! - 見ないもの: 停止と同じ単位であること（操作の途中の失敗）、API Key・PAT の個々の値の拒否（失効は番号で見る）、
+//! - 見ないもの: 停止・削除と同じ単位であること（操作の途中の失敗）、API Key・PAT の個々の値の拒否（失効は番号で見る）、
 //!   セッションの失効、複数プロセスからの同時実行、操作中のセッションの有効の条件の各項目。実装の側で試験する。
 //!
 //! 合格は各行の確定にならない（`ACPT-7`）。名前は仮称で人の確認待ち（#1870）。
@@ -21,12 +21,14 @@ use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, InvitationStore, LedgerActor,
     LedgerApplicationStore, LedgerChange, LedgerId, LedgerReceipt, LedgerRecord, LedgerSeq,
-    PrincipalId, PrincipalResumption, PrincipalState, PrincipalStateSnapshot, PrincipalStateStore,
-    PrincipalSuspension, Recorded, Rejection, SessionId, StoreError, TombstoneLedger,
+    PrincipalDeletion, PrincipalId, PrincipalResumption, PrincipalState, PrincipalStateSnapshot,
+    PrincipalStateStore, PrincipalSuspension, Recorded, Rejection, SessionId, StoreError,
+    TombstoneLedger,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
 
+mod deletion;
 mod outcome;
 use outcome::{concurrent, invitations, key_revocation, stale_version, stops_before_unapplied};
 
@@ -92,58 +94,179 @@ impl<S> PrincipalStateContract for S where
 {
 }
 
+/// 表の行が呼ぶ操作。
+#[derive(Clone, Copy, PartialEq)]
+enum Op {
+    Suspend,
+    Resume,
+    Delete,
+}
+
+impl Op {
+    /// 台帳に書く変更。
+    fn change(self, target: &PrincipalId) -> LedgerChange {
+        match self {
+            Self::Suspend => LedgerChange::principal_suspension(target.clone()),
+            Self::Resume => LedgerChange::principal_reactivation(target.clone()),
+            Self::Delete => LedgerChange::principal_deletion(target.clone()),
+        }
+    }
+
+    /// 成功の後の状態。
+    fn state(self) -> PrincipalState {
+        match self {
+            Self::Suspend => PrincipalState::Suspended,
+            Self::Resume => PrincipalState::Active,
+            Self::Delete => PrincipalState::Deleted,
+        }
+    }
+
+    /// 成功で残る変更の記録の種別。
+    fn kinds(self) -> &'static [ChangeKind] {
+        match self {
+            Self::Suspend => &[ChangeKind::Suspension, ChangeKind::Revocation],
+            Self::Resume => &[ChangeKind::Resumption],
+            Self::Delete => &[ChangeKind::Deletion, ChangeKind::Revocation],
+        }
+    }
+
+    /// 招待の無効化と API Key・PAT の失効を伴うか。
+    fn revokes(self) -> bool {
+        self != Self::Resume
+    }
+}
+
+/// ケースを操作ごとに実体化する型の目印。
+trait Operation {
+    const OP: Op;
+}
+
+/// 往復の相手を持つ操作。
+trait Toggle: Operation {
+    type Opposite: Toggle;
+}
+
+struct Suspend;
+struct Resume;
+struct Delete;
+
+impl Operation for Suspend {
+    const OP: Op = Op::Suspend;
+}
+impl Operation for Resume {
+    const OP: Op = Op::Resume;
+}
+impl Operation for Delete {
+    const OP: Op = Op::Delete;
+}
+impl Toggle for Suspend {
+    type Opposite = Resume;
+}
+impl Toggle for Resume {
+    type Opposite = Suspend;
+}
+
 macro_rules! case {
     ($id:literal, $run:expr) => {
         Case { id: $id, run: $run }
     };
 }
 
-/// 本人の停止と再開の契約のケース表。
+/// 本人の停止・再開・削除の契約のケース表。
 pub fn cases<S: PrincipalStateContract>() -> Vec<Case<S>> {
     vec![
-        case!("LIFE-49/suspend", success::<S, false>),
-        case!("LIFE-49/resume", success::<S, true>),
-        case!("AUDB-68/suspend-other-ledger", other_ledger::<S, false>),
-        case!("AUDB-68/resume-other-ledger", other_ledger::<S, true>),
+        case!("LIFE-49/suspend", success::<S, Suspend>),
+        case!("LIFE-49/resume", success::<S, Resume>),
+        case!("AUDB-68/suspend-other-ledger", other_ledger::<S, Suspend>),
+        case!("AUDB-68/resume-other-ledger", other_ledger::<S, Resume>),
         case!(
             "AUDB-68/suspend-record-unregistered",
-            unregistered::<S, false>
+            unregistered::<S, Suspend>
         ),
         case!(
             "AUDB-68/resume-record-unregistered",
-            unregistered::<S, true>
+            unregistered::<S, Resume>
         ),
-        case!("AUDB-68/suspend-missing-record", missing_record::<S, false>),
-        case!("AUDB-68/resume-missing-record", missing_record::<S, true>),
-        case!("AUDB-68/suspend-no-ledger", no_ledger::<S, false>),
-        case!("AUDB-68/resume-no-ledger", no_ledger::<S, true>),
-        case!("LIFE-50/suspend-wrong-state", wrong_state::<S, false>),
-        case!("LIFE-50/resume-wrong-state", wrong_state::<S, true>),
-        case!("LIFE-55/suspend-stale-version", stale_version::<S, false>),
-        case!("LIFE-55/resume-stale-version", stale_version::<S, true>),
-        case!("LIFE-50/suspend-deleted", deleted::<S, false>),
-        case!("LIFE-50/resume-deleted", deleted::<S, true>),
+        case!(
+            "AUDB-68/suspend-missing-record",
+            missing_record::<S, Suspend>
+        ),
+        case!("AUDB-68/resume-missing-record", missing_record::<S, Resume>),
+        case!("AUDB-68/suspend-no-ledger", no_ledger::<S, Suspend>),
+        case!("AUDB-68/resume-no-ledger", no_ledger::<S, Resume>),
+        case!("LIFE-50/suspend-wrong-state", wrong_state::<S, Suspend>),
+        case!("LIFE-50/resume-wrong-state", wrong_state::<S, Resume>),
+        case!("LIFE-55/suspend-stale-version", stale_version::<S, Suspend>),
+        case!("LIFE-55/resume-stale-version", stale_version::<S, Resume>),
+        case!("LIFE-50/suspend-deleted", deleted::<S, Suspend>),
+        case!("LIFE-50/resume-deleted", deleted::<S, Resume>),
         case!(
             "AUDB-68/suspend-unapplied-before",
-            stops_before_unapplied::<S, false>
+            stops_before_unapplied::<S, Suspend>
         ),
         case!(
             "AUDB-68/resume-unapplied-before",
-            stops_before_unapplied::<S, true>
+            stops_before_unapplied::<S, Resume>
         ),
-        case!("SESS-45/suspend-dead-session", dead_session::<S, false>),
-        case!("SESS-45/resume-dead-session", dead_session::<S, true>),
+        case!("SESS-45/suspend-dead-session", dead_session::<S, Suspend>),
+        case!("SESS-45/resume-dead-session", dead_session::<S, Resume>),
         case!(
             "LIFE-49/suspend-by-stopped-actor",
-            stopped_actor::<S, false>
+            stopped_actor::<S, Suspend>
         ),
-        case!("LIFE-49/resume-by-stopped-actor", stopped_actor::<S, true>),
-        case!("LIFE-50/suspend-unknown", unknown_principal::<S, false>),
-        case!("LIFE-50/resume-unknown", unknown_principal::<S, true>),
-        case!("LIFE-55/suspend-concurrent", concurrent::<S, false>),
-        case!("LIFE-55/resume-concurrent", concurrent::<S, true>),
+        case!(
+            "LIFE-49/resume-by-stopped-actor",
+            stopped_actor::<S, Resume>
+        ),
+        case!("LIFE-50/suspend-unknown", unknown_principal::<S, Suspend>),
+        case!("LIFE-50/resume-unknown", unknown_principal::<S, Resume>),
+        case!("LIFE-55/suspend-concurrent", concurrent::<S, Suspend>),
+        case!("LIFE-55/resume-concurrent", concurrent::<S, Resume>),
         case!("LIFE-49/suspend-drops-invitations", invitations::<S>),
         case!("HOST-11/suspend-revokes-api-keys", key_revocation::<S>),
+        case!("LIFE-49/delete", success::<S, Delete>),
+        case!(
+            "LIFE-49/delete-from-suspended",
+            deletion::from_suspended::<S>
+        ),
+        case!("LIFE-49/delete-self", deletion::own::<S>),
+        case!("AUDB-68/delete-other-ledger", other_ledger::<S, Delete>),
+        case!(
+            "AUDB-68/delete-record-unregistered",
+            unregistered::<S, Delete>
+        ),
+        case!("AUDB-68/delete-missing-record", missing_record::<S, Delete>),
+        case!("AUDB-68/delete-no-ledger", no_ledger::<S, Delete>),
+        case!(
+            "AUDB-68/delete-unapplied-before",
+            stops_before_unapplied::<S, Delete>
+        ),
+        case!("LIFE-55/delete-stale-version", deletion::stale_version::<S>),
+        case!("LIFE-55/delete-concurrent", concurrent::<S, Delete>),
+        case!("LIFE-50/delete-deleted", deleted::<S, Delete>),
+        case!("LIFE-50/after-delete", deletion::terminal::<S>),
+        case!("LIFE-50/delete-unknown", unknown_principal::<S, Delete>),
+        case!("SESS-45/delete-dead-session", dead_session::<S, Delete>),
+        case!(
+            "LIFE-49/delete-by-stopped-actor",
+            stopped_actor::<S, Delete>
+        ),
+        case!(
+            "LIFE-49/delete-by-removed-actor",
+            deletion::removed_actor::<S>
+        ),
+        case!(
+            "LIFE-49/delete-by-stopped-self",
+            deletion::stopped_self::<S>
+        ),
+        case!(
+            "LIFE-49/delete-drops-invitations",
+            deletion::invitations::<S>
+        ),
+        case!(
+            "HOST-11/delete-revokes-api-keys",
+            deletion::key_revocation::<S>
+        ),
     ]
 }
 
@@ -169,22 +292,14 @@ async fn member<S: PrincipalStateContract>(store: &S) -> Result<PrincipalId, Str
     Ok(id)
 }
 
-fn change(resume: bool, target: &PrincipalId) -> LedgerChange {
-    if resume {
-        LedgerChange::principal_reactivation(target.clone())
-    } else {
-        LedgerChange::principal_suspension(target.clone())
-    }
-}
-
 /// 台帳に 1 件追記して、その記録を作る。
 async fn record<S: TombstoneLedger>(
     store: &S,
     by: &Admin,
     target: &PrincipalId,
-    resume: bool,
+    op: Op,
 ) -> Result<LedgerRecord, String> {
-    appended(store, by, change(resume, target)).await
+    appended(store, by, op.change(target)).await
 }
 
 /// 台帳に 1 件追記して、その記録を作る。
@@ -201,10 +316,17 @@ async fn appended<S: TombstoneLedger>(
     Ok(LedgerRecord::from_entry(receipt, &new))
 }
 
-/// 停止か再開を 1 回呼ぶ。`Retryable` だけをやり直す。
+/// 操作の種別を全部添えた入力。
+fn recorded<C>(input: C, op: Op) -> Recorded<C> {
+    let (first, rest) = op.kinds().split_at(1);
+    rest.iter()
+        .fold(Recorded::new(input, first[0]), |r, k| r.with_kind(*k))
+}
+
+/// 操作を 1 回呼ぶ。`Retryable` だけをやり直す。
 async fn call<S: PrincipalStateStore>(
     store: &S,
-    resume: bool,
+    op: Op,
     session: &AuthenticatedSession,
     target: &PrincipalId,
     version: Option<LedgerSeq>,
@@ -215,25 +337,34 @@ async fn call<S: PrincipalStateStore>(
     for _ in 0..RETRIES {
         let acting = ActingSessionCondition::new(session.clone(), at_ms);
         let refused = || "the input did not accept its own record".to_owned();
-        result = if resume {
-            let mut input = PrincipalResumption::new(target.clone(), version, acting);
-            if let Some(record) = record {
-                input = input
-                    .with_ledger_entry(record.clone())
-                    .ok_or_else(refused)?;
+        result = match op {
+            Op::Resume => {
+                let mut input = PrincipalResumption::new(target.clone(), version, acting);
+                if let Some(record) = record {
+                    input = input
+                        .with_ledger_entry(record.clone())
+                        .ok_or_else(refused)?;
+                }
+                store.resume_principal(recorded(input, op)).await
             }
-            let recorded = Recorded::new(input, ChangeKind::Resumption);
-            store.resume_principal(recorded).await
-        } else {
-            let mut input = PrincipalSuspension::new(target.clone(), version, acting);
-            if let Some(record) = record {
-                input = input
-                    .with_ledger_entry(record.clone())
-                    .ok_or_else(refused)?;
+            Op::Suspend => {
+                let mut input = PrincipalSuspension::new(target.clone(), version, acting);
+                if let Some(record) = record {
+                    input = input
+                        .with_ledger_entry(record.clone())
+                        .ok_or_else(refused)?;
+                }
+                store.suspend_principal(recorded(input, op)).await
             }
-            let recorded =
-                Recorded::new(input, ChangeKind::Suspension).with_kind(ChangeKind::Revocation);
-            store.suspend_principal(recorded).await
+            Op::Delete => {
+                let mut input = PrincipalDeletion::new(target.clone(), version, acting);
+                if let Some(record) = record {
+                    input = input
+                        .with_ledger_entry(record.clone())
+                        .ok_or_else(refused)?;
+                }
+                store.delete_principal(recorded(input, op)).await
+            }
         };
         if result != Err(StoreError::Retryable) {
             break;
@@ -278,20 +409,20 @@ async fn prepare<S: PrincipalStateContract>(
     store: &S,
     by: &Admin,
     target: &PrincipalId,
-    resume: bool,
+    op: Op,
     ledger: bool,
 ) -> Result<(), String> {
-    if !resume {
+    if op != Op::Resume {
         return Ok(());
     }
     if !ledger {
         let seed = || store.seed_state_suspension(target);
         return retrying("setup: suspension", seed).await;
     }
-    let appended = record(store, by, target, false).await?;
+    let appended = record(store, by, target, Op::Suspend).await?;
     let done = call(
         store,
-        false,
+        Op::Suspend,
         &by.session,
         target,
         None,
@@ -306,20 +437,20 @@ async fn prepare<S: PrincipalStateContract>(
 struct Ready {
     by: Admin,
     target: PrincipalId,
-    /// 停止の操作だけ、対象が発行した招待を置く。
+    /// 招待を無効化する操作だけ、対象が発行した招待を置く。
     invitation: Option<SecretString>,
 }
 
-async fn ready<S: PrincipalStateContract>(store: &S, resume: bool) -> Result<Ready, String> {
+async fn ready<S: PrincipalStateContract>(store: &S, op: Op) -> Result<Ready, String> {
     prepare_ledger_id(store, store).await?;
     drain(store).await?;
     let by = admin(store).await?;
     let target = member(store).await?;
-    let invitation = match resume {
-        true => None,
-        false => Some(unused_value(store, &target).await?),
+    let invitation = match op.revokes() {
+        true => Some(unused_value(store, &target).await?),
+        false => None,
     };
-    prepare(store, &by, &target, resume, true).await?;
+    prepare(store, &by, &target, op, true).await?;
     Ok(Ready {
         by,
         target,
@@ -351,29 +482,21 @@ fn is(rejection: Rejection) -> impl Fn(StoreError) -> bool {
     move |e| e == StoreError::Rejected(rejection)
 }
 
-fn success<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFuture<'_> {
+fn success<S: PrincipalStateContract, O: Operation>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        let ready = ready(store, RESUME).await?;
+        let ready = ready(store, O::OP).await?;
         let Ready { by, target, .. } = &ready;
         let (_, mut records, _, _) = seen(store, target).await?;
         let version = version_of(&seen(store, target).await?);
-        let new = record(store, by, target, RESUME).await?;
-        let done = call(store, RESUME, &by.session, target, version, Some(&new), NOW).await?;
+        let new = record(store, by, target, O::OP).await?;
+        let done = call(store, O::OP, &by.session, target, version, Some(&new), NOW).await?;
         done.map_err(|_| "the call failed".to_owned())?;
         let after = seen(store, target).await?;
-        let state = match RESUME {
-            true => PrincipalState::Active,
-            false => PrincipalState::Suspended,
-        };
-        expect_state(&after, state, "after the call")?;
+        expect_state(&after, O::OP.state(), "after the call")?;
         if version_of(&after) != Some(new.seq()) {
             return Err("the version is not the record number".to_owned());
         }
-        match RESUME {
-            true => records.push(format!("{:?}", ChangeKind::Resumption)),
-            false => records
-                .extend([ChangeKind::Suspension, ChangeKind::Revocation].map(|k| format!("{k:?}"))),
-        }
+        records.extend(O::OP.kinds().iter().map(|k| format!("{k:?}")));
         records.sort();
         if after.1 != records {
             return Err("the change records differ".to_owned());
@@ -385,11 +508,11 @@ fn success<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFutu
     })
 }
 
-fn other_ledger<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFuture<'_> {
+fn other_ledger<S: PrincipalStateContract, O: Operation>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        let ready = ready(store, RESUME).await?;
+        let ready = ready(store, O::OP).await?;
         let before = seen(store, &ready.target).await?;
-        let new = record(store, &ready.by, &ready.target, RESUME).await?;
+        let new = record(store, &ready.by, &ready.target, O::OP).await?;
         let mut bytes = new.ledger().to_bytes();
         bytes[0] ^= 1;
         let foreign = LedgerRecord::new(
@@ -402,7 +525,7 @@ fn other_ledger<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> Cas
         );
         let result = call(
             store,
-            RESUME,
+            O::OP,
             &ready.by.session,
             &ready.target,
             version_of(&before),
@@ -415,25 +538,25 @@ fn other_ledger<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> Cas
     })
 }
 
-fn unregistered<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFuture<'_> {
+fn unregistered<S: PrincipalStateContract, O: Operation>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let by = admin(store).await?;
         let target = member(store).await?;
-        let invitation = match RESUME {
-            true => None,
-            false => Some(unused_value(store, &target).await?),
+        let invitation = match O::OP.revokes() {
+            true => Some(unused_value(store, &target).await?),
+            false => None,
         };
-        prepare(store, &by, &target, RESUME, false).await?;
+        prepare(store, &by, &target, O::OP, false).await?;
         let ready = Ready {
             by,
             target,
             invitation,
         };
         let before = seen(store, &ready.target).await?;
-        let new = record(store, &ready.by, &ready.target, RESUME).await?;
+        let new = record(store, &ready.by, &ready.target, O::OP).await?;
         let result = call(
             store,
-            RESUME,
+            O::OP,
             &ready.by.session,
             &ready.target,
             version_of(&before),
@@ -446,13 +569,13 @@ fn unregistered<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> Cas
     })
 }
 
-fn missing_record<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFuture<'_> {
+fn missing_record<S: PrincipalStateContract, O: Operation>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        let ready = ready(store, RESUME).await?;
+        let ready = ready(store, O::OP).await?;
         let before = seen(store, &ready.target).await?;
         let result = call(
             store,
-            RESUME,
+            O::OP,
             &ready.by.session,
             &ready.target,
             version_of(&before),
@@ -465,16 +588,16 @@ fn missing_record<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> C
     })
 }
 
-/// 台帳の ID を登録していない DB の記録の無い呼び出し。停止は拒否して何も変えず、再開は通して版は無いまま。
-fn no_ledger<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFuture<'_> {
+/// 台帳の ID を登録していない DB の記録の無い呼び出し。再開でない操作は拒否して何も変えず、再開は通して版は無いまま。
+fn no_ledger<S: PrincipalStateContract, O: Operation>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let by = admin(store).await?;
         let target = member(store).await?;
-        let invitation = match RESUME {
-            true => None,
-            false => Some(unused_value(store, &target).await?),
+        let invitation = match O::OP.revokes() {
+            true => Some(unused_value(store, &target).await?),
+            false => None,
         };
-        prepare(store, &by, &target, RESUME, false).await?;
+        prepare(store, &by, &target, O::OP, false).await?;
         let ready = Ready {
             by,
             target,
@@ -482,8 +605,8 @@ fn no_ledger<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFu
         };
         let Ready { by, target, .. } = &ready;
         let before = seen(store, target).await?;
-        let result = call(store, RESUME, &by.session, target, None, None, NOW).await?;
-        if !RESUME {
+        let result = call(store, O::OP, &by.session, target, None, None, NOW).await?;
+        if O::OP != Op::Resume {
             let expected = is(Rejection::LedgerRecordRequired);
             return expect_unchanged(store, &ready, &before, result, expected).await;
         }
@@ -497,19 +620,19 @@ fn no_ledger<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFu
     })
 }
 
-fn wrong_state<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFuture<'_> {
+fn wrong_state<S: PrincipalStateContract, O: Toggle>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         // 変更先の状態にいる対象へ、同じ操作をもう一度呼ぶ。
-        let ready = ready(store, !RESUME).await?;
+        let ready = ready(store, <O::Opposite as Operation>::OP).await?;
         let ready = Ready {
             invitation: None,
             ..ready
         };
         let before = seen(store, &ready.target).await?;
-        let new = record(store, &ready.by, &ready.target, RESUME).await?;
+        let new = record(store, &ready.by, &ready.target, O::OP).await?;
         let result = call(
             store,
-            RESUME,
+            O::OP,
             &ready.by.session,
             &ready.target,
             version_of(&before),
@@ -523,22 +646,22 @@ fn wrong_state<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> Case
 }
 
 /// 保存先に無いセッションと、期限の切れたセッションを拒否する。
-fn dead_session<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFuture<'_> {
+fn dead_session<S: PrincipalStateContract, O: Operation>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        let ready = ready(store, RESUME).await?;
+        let ready = ready(store, O::OP).await?;
         let before = seen(store, &ready.target).await?;
         let unknown = SessionId::new(random_hex()).ok_or("session id")?;
         let unknown = AuthenticatedSession::new(unknown, ready.by.id.clone());
         for (session, at_ms) in [(&unknown, NOW), (&ready.by.session, EXPIRES)] {
             let actor = LedgerActor::Principal(ready.by.id.clone());
-            let new = entry(change(RESUME, &ready.target), actor, at_ms)?;
+            let new = entry(O::OP.change(&ready.target), actor, at_ms)?;
             let seq = append(store, &new).await?;
             let head = retrying("ledger head", || store.ledger_head()).await?;
             let new = LedgerRecord::from_entry(LedgerReceipt::new(head.ledger(), seq), &new);
             let version = version_of(&before);
             let result = call(
                 store,
-                RESUME,
+                O::OP,
                 session,
                 &ready.target,
                 version,
@@ -560,15 +683,15 @@ fn dead_session<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> Cas
     })
 }
 
-/// 停止中の管理者のセッションが残っていても、停止・再開は通らない。
-fn stopped_actor<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFuture<'_> {
+/// 停止中の管理者のセッションが残っていても、停止・再開・削除は通らない。
+fn stopped_actor<S: PrincipalStateContract, O: Operation>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        let ready = ready(store, RESUME).await?;
+        let ready = ready(store, O::OP).await?;
         let second = admin(store).await?;
-        let new = record(store, &second, &ready.by.id, false).await?;
+        let new = record(store, &second, &ready.by.id, Op::Suspend).await?;
         let done = call(
             store,
-            false,
+            Op::Suspend,
             &second.session,
             &ready.by.id,
             None,
@@ -578,10 +701,10 @@ fn stopped_actor<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> Ca
         .await?;
         done.map_err(|_| "setup: suspending the actor failed".to_owned())?;
         let before = seen(store, &ready.target).await?;
-        let new = record(store, &ready.by, &ready.target, RESUME).await?;
+        let new = record(store, &ready.by, &ready.target, O::OP).await?;
         let result = call(
             store,
-            RESUME,
+            O::OP,
             &ready.by.session,
             &ready.target,
             version_of(&before),
@@ -594,7 +717,7 @@ fn stopped_actor<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> Ca
     })
 }
 
-fn unknown_principal<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFuture<'_> {
+fn unknown_principal<S: PrincipalStateContract, O: Operation>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         prepare_ledger_id(store, store).await?;
         drain(store).await?;
@@ -608,10 +731,10 @@ fn unknown_principal<S: PrincipalStateContract, const RESUME: bool>(store: &S) -
         if before.0.is_some() {
             return Err("an unknown principal has a state".to_owned());
         }
-        let new = record(store, &ready.by, &ready.target, RESUME).await?;
+        let new = record(store, &ready.by, &ready.target, O::OP).await?;
         let result = call(
             store,
-            RESUME,
+            O::OP,
             &ready.by.session,
             &ready.target,
             None,
@@ -624,10 +747,10 @@ fn unknown_principal<S: PrincipalStateContract, const RESUME: bool>(store: &S) -
     })
 }
 
-/// 削除は再適用で反映する。削除済みの本人は停止も再開もできない（`LIFE-50`）。
-fn deleted<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFuture<'_> {
+/// 削除は再適用で反映する。削除済みの本人はどの操作もできない（`LIFE-50`）。
+fn deleted<S: PrincipalStateContract, O: Operation>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        let ready = ready(store, RESUME).await?;
+        let ready = ready(store, O::OP).await?;
         // 削除の適用で招待は使えなくなるので、招待は見ない。
         let ready = Ready {
             invitation: None,
@@ -640,10 +763,10 @@ fn deleted<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFutu
         let _report = reapply(store, after, &[deletion], "setup: deletion").await?;
         let before = seen(store, &ready.target).await?;
         expect_state(&before, PrincipalState::Deleted, "setup: deletion")?;
-        let new = record(store, &ready.by, &ready.target, RESUME).await?;
+        let new = record(store, &ready.by, &ready.target, O::OP).await?;
         let result = call(
             store,
-            RESUME,
+            O::OP,
             &ready.by.session,
             &ready.target,
             version_of(&before),

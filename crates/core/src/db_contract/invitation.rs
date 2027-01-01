@@ -958,8 +958,9 @@ pub trait InvitationStore: Send + Sync {
     /// - 停止・削除・降格（役割の行を無くすことを含む）の操作の義務: 同じ単位で、その本人が発行した未消費の招待を使えなくする。
     ///   停止の解除や役割の戻しの後も使えないままにする（拒否は取り消し済みと同じ）。消費の時点の状態の確認だけでは足りない。
     ///   台帳の再適用（[`super::LedgerApplicationStore::reapply_ledger_records`]）も停止・削除を適用するので、この義務を負う。
-    ///   管理者が使う停止の操作（[`super::PrincipalStateStore::suspend_principal`]）も同じ義務を負う。
-    ///   削除・降格の操作は今の契約に無く、足すときに同じ義務を当てる（追跡先は未定）。
+    ///   停止と削除の操作（[`super::PrincipalStateStore::suspend_principal`]・
+    ///   [`super::PrincipalStateStore::delete_principal`]）も同じ義務を負う。
+    ///   降格の操作は今の契約に無く、足すときに同じ義務を当てる（追跡先は未定）。
     /// - 管理者の再招待にも同じ規則を当てる（`D-2026-12-31-3` の (3)(l)）。別の行と別の操作で、確認は
     ///   [`Self::redeem_reinvitation`] が持つ。
     /// - 発行した本人がいない招待: bootstrap の招待は今の契約に無く、作るときは発行者の無い行をこの操作に通さず、別の契約で扱う。
@@ -1013,7 +1014,8 @@ pub trait InvitationStore: Send + Sync {
     ///   着手の前に利用者に伺う。
     /// - 停止・削除・降格（役割の行を無くすことを含む）の操作の義務: 同じ単位で、その本人が発行した未消費の再招待を
     ///   使えなくする。解除や復帰の後も使えないままにする。消費の時点の状態の確認だけでは足りない。
-    ///   停止の操作（[`super::PrincipalStateStore::suspend_principal`]）はこの義務を負う。
+    ///   停止と削除の操作（[`super::PrincipalStateStore::suspend_principal`]・
+    ///   [`super::PrincipalStateStore::delete_principal`]）はこの義務を負う。
     /// - 並行の義務: 発行者の停止・削除・降格がこの操作の確定より前に確定したら、成功を残さない。
     /// - トランザクション・接続・ロック・DB の誤りコード・問い合わせ文・秘密値を引数・戻り値・誤りに出さない
     ///   （AUDB-3・AUDB-5・DPOL-37・SECR-23）。
