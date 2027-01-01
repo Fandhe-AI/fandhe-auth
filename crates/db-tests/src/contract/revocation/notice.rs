@@ -10,9 +10,10 @@
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, AgentRegistrationRevocation, ChangeKind, CredentialId,
-    CredentialRevocation, PrincipalId, PrincipalRevocation, Recorded, Rejection, RevocationStore,
-    SessionId, SessionRevocation, StoreError,
+    ActingSessionAfter, ActingSessionCondition, AgentRegistrationId, AgentRegistrationRevocation,
+    AuthenticatedSession, ChangeKind, CredentialId, CredentialRevocation, PrincipalId,
+    PrincipalRevocation, Recorded, Rejection, RevocationStore, SessionId, SessionRevocation,
+    StoreError,
 };
 use std::fmt;
 use std::future::Future;
@@ -152,6 +153,7 @@ fn expected(kind: RevocationTargetKind) -> RevocationEffects {
 /// 試験の準備専用（仮称）。束を置く。契約の操作ではない。既定の実装は置かない（HOST-23）。
 pub trait RevocationNoticeSeed: Send + Sync {
     /// 束の対象を保存する。成否不明（`Unknown`）も `Err` で、成功に数えない（AUDB-28）。
+    /// セッションは本人の通常のスコープで、`at_ms` の時点で有効にする（認証手段の失効の操作中に使う）。
     fn seed_notice_fixture(
         &self,
         fixture: &NoticeFixture,
@@ -254,6 +256,16 @@ fn rec<C>(c: C) -> Recorded<C> {
     Recorded::new(c, ChangeKind::Revocation)
 }
 
+/// 0 番のセッションを操作中にして残す認証手段の失効。
+fn keeping_credential(fx: &NoticeFixture) -> CredentialRevocation {
+    let session = AuthenticatedSession::new(fx.sessions[0].clone(), fx.principal.clone());
+    CredentialRevocation::new(
+        ActingSessionCondition::new(session, fx.at_ms),
+        fx.credential.clone(),
+        ActingSessionAfter::Keep,
+    )
+}
+
 async fn revoke<S: RevocationStore>(
     store: &S,
     fx: &NoticeFixture,
@@ -269,12 +281,7 @@ async fn revoke<S: RevocationStore>(
             store.revoke_principal_with_notice(rec(r)).await
         }
         RevocationTargetKind::Credential => {
-            let r = CredentialRevocation::new(
-                fx.principal.clone(),
-                fx.credential.clone(),
-                Some(fx.sessions[0].clone()),
-                fx.at_ms,
-            );
+            let r = keeping_credential(fx);
             store.revoke_credential_with_notice(rec(r)).await
         }
         RevocationTargetKind::AgentRegistration => {
@@ -304,12 +311,7 @@ async fn interrupted<S: RevocationInterruptedRevoke>(
                 .await
         }
         RevocationTargetKind::Credential => {
-            let r = CredentialRevocation::new(
-                fx.principal.clone(),
-                fx.credential.clone(),
-                Some(fx.sessions[0].clone()),
-                fx.at_ms,
-            );
+            let r = keeping_credential(fx);
             store
                 .revoke_credential_with_notice_interrupted(rec(r), at)
                 .await

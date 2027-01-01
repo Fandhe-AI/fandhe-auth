@@ -17,7 +17,8 @@ use super::principal_scope::{
 };
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialRevocation, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
+    ActingSessionAfter, ActingSessionCondition, AuthenticatedSession, ChangeKind,
+    CredentialRevocation, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
     RevocationStore, StoreError,
 };
 use std::future::Future;
@@ -312,17 +313,22 @@ pub(super) async fn interrupted<S: Stores>(
                 .await
         }
         Op::Credential => {
-            let r = CredentialRevocation::new(
-                fx.principal(0).clone(),
-                fx.credential(0).clone(),
-                None,
-                at_ms,
-            );
+            let r = revoking_credential(fx, at_ms);
             store
                 .revoke_credential_interrupted(Recorded::new(r, ChangeKind::Revocation), at)
                 .await
         }
     }
+}
+
+/// 操作中のセッションも残さない認証手段の失効。
+fn revoking_credential(fx: &PrincipalScopeFixture, at_ms: i64) -> CredentialRevocation {
+    let session = AuthenticatedSession::new(fx.sessions(0)[0].clone(), fx.principal(0).clone());
+    CredentialRevocation::new(
+        ActingSessionCondition::new(session, at_ms),
+        fx.credential(0).clone(),
+        ActingSessionAfter::Revoke,
+    )
 }
 
 pub(super) async fn finish<S: Stores>(
@@ -349,12 +355,7 @@ pub(super) async fn finish<S: Stores>(
                 .await
         }
         Op::Credential => {
-            let r = CredentialRevocation::new(
-                fx.principal(0).clone(),
-                fx.credential(0).clone(),
-                None,
-                at_ms,
-            );
+            let r = revoking_credential(fx, at_ms);
             store
                 .revoke_credential_with_notice(Recorded::new(r, ChangeKind::Revocation))
                 .await

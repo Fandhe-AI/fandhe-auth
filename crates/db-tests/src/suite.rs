@@ -27,7 +27,8 @@
 //! - `session`: 無操作の期限（`SESS-19`）は認証の照会と延長（refresh の回転とコードの交換は `token`、重要な操作は各領域の表）で確かめる。
 //!   端末の失効の 2 操作の操作している側は、個別失効の表で確かめる。
 //!   再認証の記録・スコープの保存・認証時刻の読み取り・値の入れ替え・本人の一覧は、認証セッションの表で確かめる。
-//!   復旧の開始と完了・passkey の削除が切れた行を拒むかは見ない（#8096・#7992）。成立した書き込みが最後の操作の時刻を進めるかも見ない。
+//!   passkey の削除は `credential::delete_condition` と `ledger_backed` の操作中の拒否のケースで確かめる。
+//!   復旧の開始と完了が切れた行を拒むかは見ない（#8096）。成立した書き込みが最後の操作の時刻を進めるかも見ない。
 //! - `auth_code`: 期限の後・セッション無効の後の再提示の失効（契約の doc で未決）、セッション無効のコードへの不一致の提示、
 //!   不一致で消費した後の再度の不一致。
 //! - `token`: 交換で始まる系列は、再提示の失効の通知の件数と、系列の通知を見ない（#8364）。セッションの失効での `jti` の記録は、
@@ -134,6 +135,7 @@ use crate::contract::revocation::principal_notice::{PrincipalNoticeReadBack, Pri
 use crate::contract::revocation::principal_scope::{PrincipalScopeReadBack, PrincipalScopeSeed};
 use crate::contract::rng::RngProbe;
 use crate::contract::secret_provider::SecretProviderProbe;
+use crate::contract::session::ActingSessionSeed;
 use crate::contract::session::{
     OwnRevocationInterleavedChange, SessionExpirySeed, SessionLineageSeed, SessionNoticeTargetSeed,
     SessionPausedTouch, SessionPresentedSeed, SessionReauthRecordReadBack, SessionRecordFailure,
@@ -411,6 +413,7 @@ contracts! {
         credential::cases,
         credential::additional::additional_cases,
         credential::counter_race::counter_race_cases,
+        credential::delete_condition::delete_condition_cases,
         credential::deleted_login::deleted_login_cases,
         credential::lifecycle::lifecycle_cases,
     }
@@ -422,7 +425,7 @@ contracts! {
 
     fn enrollment / enrollment_report where [
         GrantStore + EnrollmentStore + CredentialStore + RevocationStore + EnrollmentSeed
-            + FirstPasskeyGrantInterrupted
+            + FirstPasskeyGrantInterrupted + ActingSessionSeed
     ] {
         enrollment::cases,
         enrollment::grant::grant_cases,
@@ -487,6 +490,7 @@ contracts! {
             + PrincipalInterruptedRevoke + TokenStore + SessionOwnedRefreshSeed
             + AgentLineageSeed + RefreshReuseReadBack + SessionRevocationMarkSeed + AgentRevocationMarkSeed + LedgerIdUnreadableSeed
             + RefreshLineageNoticeReadBack + LedgerEffectReadBack
+            + ledger_backed::UnusableSessionSeed
     ] {
         ledger_backed::cases,
         ledger_backed::effects::effect_cases,

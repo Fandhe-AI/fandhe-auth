@@ -9,6 +9,8 @@
 
 ### Changed
 
+- **破壊的変更**: passkey の削除の書き込みに、操作中のセッションの有効性の条件を足した（`SESS-38`・`SESS-19`・`AUDB-2`・`D-2026-12-26-1` の (3)(l)・#7992。名前と形は仮置き）。`db_contract::CredentialRevocation::new` は `(ActingSessionCondition, CredentialId, ActingSessionAfter)` を受け、本人・時刻・残すセッションは条件から取る（`keep_session` に別の値は渡せない）。満たさない削除は `Rejected` の `AlreadyConsumed` で何も変えない。crate の中の削除の入口（公開していない）も条件を受け、台帳へ書いた後の DB の拒否を「結果を確かめられない」に入れる。
+  移行: 呼び出し元は認証の照会で得たセッションと時刻で条件を作る。保存先の実装は、削除と同じトランザクションの中で、未失効・絶対期限の内・無操作の期限の内・通常のスコープ・同じ本人を確かめる。`fandhe-auth-db-tests` は `credential::delete_condition` の表を足し、削除を呼ぶ表は有効な操作中のセッションを要る。`enrollment`・`lifecycle`・`deleted_login` の表の型は `contract::session::ActingSessionSeed`（仮称）も要る（`SessionStore` と `SessionValueHashSource` を実装する型はそのまま満たす）。`contract::ledger_backed::cases`・系列の表（`lineage_cases`）・`suite` の台帳の記録を添える操作の入口の型は、試験の準備の境界 `ledger_backed::UnusableSessionSeed`（仮称）も要る。保存先に無い値・別の本人のセッションを残す指定の削除が成功する期待は、拒否に置き換えた。失効の通知の表の準備（`seed_notice_fixture`）は、束のセッションを本人の通常のスコープで `at_ms` の時点に有効にする。
 - **破壊的変更**: 届けるコードの桁数 `AuthConfig::delivered_code_length` は 6〜10 桁だけを受ける（既定は 6。`D-2026-12-31-3` の (3)(n)・#8322）。11 以上は `AuthConfig::validate` が `delivered_code_length` の `TooLong` で拒否する。
   移行: 11 以上を設定していた組込み先は 6〜10 にする。入力欄の桁数もそれに合わせる。
 - **破壊的変更**: 台帳の ID を登録した DB では、台帳の記録を添えない passkey の削除（`ledger_entry()` が `None`）と、記録を示さない復旧の完了（`ledger_records()` が `None`）を拒否する契約にした（`AUDB-68`・`D-2026-12-31-2` の (3)(a)・#8303）。`db_contract::Rejection` に `LedgerRecordRequired` を足した（名前は仮称で、最初の版の公開の前に人が確定する。#8304）。復旧で旧い passkey が 0 件なら「0 件」と示せば通す。未登録の DB は今のままで、この拒否では防げない。`fandhe-auth-db-tests` は系列の表に 7 件を足し、`contract::ledger_backed::cases` の型は `RecoveryFlowReadBack` も要る。系列の表（`lineage_cases`）と `suite` の台帳の記録を添える操作の入口の型は、試験の準備の境界 `LedgerIdUnreadableSeed`（仮称。最初の版の公開の前に人が確定する。#8304）も要る。

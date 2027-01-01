@@ -18,6 +18,7 @@ use fandhe_auth_core::db_contract::{
     StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
+use fandhe_auth_db_tests::contract::ledger_backed::{UnusableSession, UnusableSessionSeed};
 use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
 use fandhe_auth_db_tests::contract::recovery_flow::{
     CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack, RecoveryFlowSeed,
@@ -709,6 +710,26 @@ pub(crate) enum Mode {
     UnrecordedTargetCheckedFirst,
     /// `keep_session` を渡した記録なしの削除だけを通す。
     UnrecordedKeptRemovalPasses,
+    /// 削除が操作中のセッションの条件を見ない。
+    ActingIgnored,
+    /// 保存先に無い操作中のセッションを通す。
+    ActingUnstoredPasses,
+    /// 別の本人の有効なセッションを通す。
+    ActingForeignPasses,
+    /// 失効済みの本人のセッションを通す。
+    ActingRevokedPasses,
+    /// 記録つきの削除だけ、操作中の絶対期限・無操作の期限・スコープのどれか 1 つを見ない。
+    RecordedRemovalSkipsExpiry,
+    RecordedRemovalSkipsIdle,
+    RecordedRemovalSkipsScope,
+    /// 操作中のセッションで拒んだ削除が、記録の番号を済みにする。
+    ActingRefusalSettles,
+    /// 同じく、本人のセッションを失効させる。
+    ActingRefusalEndsSessions,
+    /// 同じく、本人の系列を失効させる。
+    ActingRefusalRevokesLineages,
+    /// 同じく、通知を書く。
+    ActingRefusalNotifies,
     /// 登録済みかを適用済みの番号の有無で見て、番号が無ければ記録なしの操作を通す。
     UnrecordedPassesBeforeFirstApplied,
     /// 未登録を覚えて、登録の後も記録なしの操作を通す。
@@ -2034,6 +2055,68 @@ impl RevocationStore for Fake {
             }
             return Err(StoreError::Unknown);
         }
+        // 操作中のセッションの条件（`SESS-38`）。失効・本人の違い・保存先に無い値は、何も変えずに拒む。
+        let acting = change.acting().session().expose();
+        let unfit = state.lineages.unfit(acting, change.at_ms());
+        let skipped = !records.is_empty()
+            && matches!(
+                (self.0, unfit),
+                (
+                    Mode::RecordedRemovalSkipsExpiry,
+                    Some(lineages::Unfit::Expired(_))
+                ) | (
+                    Mode::RecordedRemovalSkipsIdle,
+                    Some(lineages::Unfit::Idle(_))
+                ) | (
+                    Mode::RecordedRemovalSkipsScope,
+                    Some(lineages::Unfit::Scope)
+                )
+            );
+        if !state.lineages.live_session(acting, principal) || (unfit.is_some() && !skipped) {
+            let known = state.lineages.known_session(acting);
+            let kept_given = keep_value.is_some();
+            // 残す指定の値が無効なときの扱いを壊す形は、条件を見ない形でもある。
+            // 系列の扱いだけを壊す形は、系列を持つ本人でだけ現れる。
+            let lineage_only = matches!(
+                self.0,
+                Mode::RemovalSparesRevokedKeepLineages
+                    | Mode::RevokedKeptRemovalKeepsLineages
+                    | Mode::RemovalUnknownKeepSkipsLineages
+                    | Mode::RemovalForeignKeepSkipsLineages
+                    | Mode::RevokedRemovalWithoutKeptDoesNothing
+            ) && state.lineages.has_lineages(principal);
+            let other = matches!(
+                self.0,
+                Mode::RecordedForeignKeepRemovalAcceptsForeign
+                    | Mode::RecordedOwnerKeepRemovalAcceptsForeign
+                    | Mode::RecordedUnknownKeepRemovalAcceptsForeign
+                    | Mode::RecordedUnknownKeepRemovalKeepsPasskey
+            );
+            let skips = kept_given && (lineage_only || other);
+            let passes = match self.0 {
+                Mode::ActingIgnored => true,
+                Mode::ActingUnstoredPasses => !known,
+                Mode::ActingForeignPasses => known && !state.lineages.revoked_session(acting),
+                Mode::ActingRevokedPasses => state.lineages.own_session(acting, principal),
+                _ => skips,
+            };
+            if !passes {
+                match self.0 {
+                    Mode::ActingRefusalSettles => state.mark_done(&records),
+                    Mode::ActingRefusalEndsSessions => {
+                        state.end_sessions(principal, false);
+                    }
+                    Mode::ActingRefusalRevokesLineages => {
+                        state
+                            .lineages
+                            .removal(Mode::Correct, principal, None, false);
+                    }
+                    Mode::ActingRefusalNotifies => state.notices += 1,
+                    _ => {}
+                }
+                return Err(REFUSED);
+            }
+        }
         let target = change.credential_id().as_bytes();
         let elsewhere = state
             .credentials
@@ -2384,6 +2467,33 @@ impl RecoveryFlowStore for Fake {
             state.confirmed = state.applied;
         }
         Ok(())
+    }
+}
+
+impl UnusableSessionSeed for Fake {
+    fn seed_unusable_session(
+        &self,
+        who: &PrincipalId,
+        kind: UnusableSession,
+        at_ms: i64,
+    ) -> impl Future<Output = Result<SessionId, StoreError>> + Send {
+        let unfit = match kind {
+            UnusableSession::AbsoluteExpiry => Some(lineages::Unfit::Expired(at_ms)),
+            UnusableSession::IdleExpiry => Some(lineages::Unfit::Idle(at_ms)),
+            UnusableSession::RecoveryScope => Some(lineages::Unfit::Scope),
+            _ => None,
+        };
+        let seeded = unfit.ok_or(StoreError::Unknown).and_then(|unfit| {
+            let value = RandomState::new().hash_one(at_ms);
+            let id = SessionId::new(format!("unfit-{value:016x}")).ok_or(StoreError::Unknown)?;
+            self.1
+                .lock()
+                .expect("state")
+                .lineages
+                .unusable(&id, who.as_bytes(), unfit);
+            Ok(id)
+        });
+        std::future::ready(seeded)
     }
 }
 

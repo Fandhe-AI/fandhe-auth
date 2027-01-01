@@ -162,7 +162,10 @@ fn a_failed_session_step_leaves_both_in_place() {
         let s = log_in(&model, 0);
         let store = Credentials::new(&model);
         let got = delete(&model, &store, &s.current, TARGET.1, FRESH, WINDOW);
-        assert!(got == Err(PasskeyDeleteError::Delete(error)), "{got:?}");
+        assert!(
+            got == Err(PasskeyDeleteError::Unconfirmed(error)),
+            "{got:?}"
+        );
         assert!(!target_revoked(&store), "credential stays");
         assert!(all_live(&model, &s), "sessions stay");
         assert!(both_or_neither(&model, &store, &s), "consistent");
@@ -195,7 +198,10 @@ fn a_rejected_deletion_ends_no_session() {
 fn the_entry_writes_nothing_to_the_session_store() {
     let model = Model::default();
     let _row = logged_in(&model);
-    let store = Credentials::new(&model);
+    let store = Credentials {
+        sessions_elsewhere: true,
+        ..Credentials::new(&model)
+    };
     let sessions = FakeSessions::ok(TARGET.0, AUTH_AT);
     let value = fake_presented();
     let request = PasskeyDeleteRequest {
@@ -227,7 +233,7 @@ fn a_lost_reply_is_not_reported_as_success() {
         ..Credentials::new(&model)
     };
     let got = delete(&model, &store, &s.current, TARGET.1, FRESH, WINDOW);
-    let want = PasskeyDeleteError::Delete(StoreError::Unknown);
+    let want = PasskeyDeleteError::Unconfirmed(StoreError::Unknown);
     assert!(got == Err(want), "{got:?}");
     assert!(target_revoked(&store), "applied");
     assert!(both_or_neither(&model, &store, &s), "consistent");

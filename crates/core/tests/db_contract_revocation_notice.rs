@@ -10,6 +10,9 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::{
+    ActingSessionAfter, ActingSessionCondition, AuthenticatedSession,
+};
+use fandhe_auth_core::db_contract::{
     AgentRegistrationId, AgentRegistrationRevocation, ChangeKind, CredentialId,
     CredentialRevocation, PrincipalId, PrincipalRevocation, Recorded, Rejection, RevocationStore,
     SessionId, SessionRevocation, StoreError,
@@ -110,6 +113,12 @@ fn pid(b: u8) -> PrincipalId {
     PrincipalId::new(vec![b]).unwrap()
 }
 
+/// 本人 `owner` の操作中のセッション `session` の条件。
+fn acting(owner: u8, session: &str, at_ms: i64) -> ActingSessionCondition {
+    let session = SessionId::new(session).unwrap();
+    ActingSessionCondition::new(AuthenticatedSession::new(session, pid(owner)), at_ms)
+}
+
 #[test]
 fn four_operations_are_callable() {
     let m = Mock::default();
@@ -117,10 +126,9 @@ fn four_operations_are_callable() {
     let p = Recorded::new(PrincipalRevocation::new(pid(1), 1), ChangeKind::Revocation);
     block_on(m.revoke_principal_with_notice(p)).unwrap();
     let c = CredentialRevocation::new(
-        pid(1),
+        acting(1, "keep", 1),
         CredentialId::new(vec![9]).unwrap(),
-        Some(SessionId::new("keep").unwrap()),
-        1,
+        ActingSessionAfter::Keep,
     );
     block_on(m.revoke_credential_with_notice(Recorded::new(c, ChangeKind::Revocation))).unwrap();
     let a = AgentRegistrationRevocation::new(AgentRegistrationId::new(vec![7]).unwrap(), 1);
@@ -178,10 +186,9 @@ fn new_types_do_not_print_values() {
     let id = AgentRegistrationId::new(vec![0xAB, 0xCD]).unwrap();
     assert_eq!(format!("{id:?}"), "AgentRegistrationId(..)");
     let c = CredentialRevocation::new(
-        pid(0xAB),
+        acting(0xAB, "secretvalue", 5),
         CredentialId::new(vec![0xCD]).unwrap(),
-        Some(SessionId::new("secretvalue").unwrap()),
-        5,
+        ActingSessionAfter::Keep,
     );
     let d = format!("{c:?}");
     assert!(!d.contains("secretvalue") && !d.contains("171") && !d.contains("205"));
@@ -192,10 +199,9 @@ fn all_four_revocation_types_debug_as_placeholder() {
     let s = SessionRevocation::new(SessionId::new("secretvalue").unwrap(), 987_654);
     let p = PrincipalRevocation::new(pid(0xAB), 987_654);
     let c = CredentialRevocation::new(
-        pid(0xAB),
+        acting(0xAB, "secretvalue", 987_654),
         CredentialId::new(vec![0xCD]).unwrap(),
-        None,
-        987_654,
+        ActingSessionAfter::Revoke,
     );
     let a = AgentRegistrationRevocation::new(
         AgentRegistrationId::new(vec![0xAB, 0xCD]).unwrap(),
@@ -218,7 +224,8 @@ fn all_four_revocation_types_debug_as_placeholder() {
 
 #[test]
 fn getters_return_inputs() {
-    let c = CredentialRevocation::new(pid(1), CredentialId::new(vec![2]).unwrap(), None, 42);
+    let id = CredentialId::new(vec![2]).unwrap();
+    let c = CredentialRevocation::new(acting(1, "s", 42), id, ActingSessionAfter::Revoke);
     assert_eq!(c.principal().as_bytes(), &[1]);
     assert_eq!(c.credential_id().as_bytes(), &[2]);
     assert!(c.keep_session().is_none());
@@ -236,7 +243,7 @@ fn audb68_credential_revocation_accepts_only_its_own_ledger_record() {
         LedgerActor, LedgerChange, LedgerId, LedgerRecord, LedgerSeq,
     };
     let id = |n| CredentialId::new(vec![n]).unwrap();
-    let base = || CredentialRevocation::new(pid(1), id(2), None, 42);
+    let base = || CredentialRevocation::new(acting(1, "s", 42), id(2), ActingSessionAfter::Revoke);
     let record = |change, actor| {
         let seq = LedgerSeq::new(1).unwrap();
         LedgerRecord::new(LedgerId::new([1; 16]), seq, change, actor, 42, None)

@@ -10,11 +10,13 @@
 //!
 //! 失敗の文は段の名前だけで、ID・ハンドル・名前・state の本体を出さない（SECR-23〜27）。
 
+use crate::contract::session::ActingSessionSeed;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, CredentialName, CredentialRevocation, CredentialStore, NewCredential,
-    PrincipalHandle, PrincipalId, Recorded, Rejection, RevocationStore, StoreError,
-    StoredCredential, WebauthnState, WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,
+    ActingSessionAfter, ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialId,
+    CredentialName, CredentialRevocation, CredentialStore, NewCredential, PrincipalHandle,
+    PrincipalId, Recorded, Rejection, RevocationStore, StoreError, StoredCredential, WebauthnState,
+    WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,
 };
 use std::future::Future;
 
@@ -63,7 +65,8 @@ pub fn lifecycle_cases<
         + WebauthnStateStore
         + RevocationStore
         + CredentialLifecycleSeed
-        + CredentialLifecycleWriteWatch,
+        + CredentialLifecycleWriteWatch
+        + ActingSessionSeed,
 >() -> Vec<Case<S>> {
     vec![Case {
         id: "AUDB-45/lifecycle",
@@ -173,7 +176,8 @@ fn lifecycle<
         + WebauthnStateStore
         + RevocationStore
         + CredentialLifecycleSeed
-        + CredentialLifecycleWriteWatch,
+        + CredentialLifecycleWriteWatch
+        + ActingSessionSeed,
 >(
     store: &S,
 ) -> CaseFuture<'_> {
@@ -339,21 +343,24 @@ fn lifecycle<
 
         // 6. 削除（失効）。
         // TODO(TASK-614): 最後の 1 つを守る削除。TODO(TASK-201): 失効後の更新の拒否は契約の約束にない。
-        let revoke = async |who: &PrincipalId, id: &CredentialId| {
+        // 操作中のセッションは残す（後の拒否が、セッションでなく認証手段の条件で起きるようにする）。
+        let seeded = store.seed_acting_session(&p, NOW_MS).await;
+        let session = seeded.map_err(|_| "stage acting-session".to_owned())?;
+        let current = AuthenticatedSession::new(session, p.clone());
+        let revoke = async |id: &CredentialId| {
             watched(store, WatchWindow::Revocation, || {
+                let acting = ActingSessionCondition::new(current.clone(), NOW_MS);
+                let keep = ActingSessionAfter::Keep;
                 store.revoke_credential_with_notice(Recorded::new(
-                    CredentialRevocation::new(who.clone(), id.clone(), None, NOW_MS),
+                    CredentialRevocation::new(acting, id.clone(), keep),
                     ChangeKind::Revocation,
                 ))
             })
             .await
         };
-        stage(revoke(&p, &c2).await?.is_ok(), "revoke")?;
-        stage(is_rejected(&revoke(&p, &c2).await?), "revoke-twice")?;
-        stage(
-            is_rejected(&revoke(&p, &c3).await?),
-            "revoke-other-principal",
-        )?;
+        stage(revoke(&c2).await?.is_ok(), "revoke")?;
+        stage(is_rejected(&revoke(&c2).await?), "revoke-twice")?;
+        stage(is_rejected(&revoke(&c3).await?), "revoke-other-principal")?;
         let list = w!(store, ReadOnly, store.list_credentials(&p))
             .map_err(|_| "stage list-p4".to_owned())?;
         stage(
