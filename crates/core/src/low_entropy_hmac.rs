@@ -55,7 +55,7 @@ impl fmt::Debug for LowEntropyMacPortFailed {
 
 /// 低エントロピーの値の HMAC-SHA-256 の口。既定の実装は置かない（`HOST-23`）。
 ///
-/// 実装が守ること: HMAC-SHA-256 であること。鍵は `SECR-9` の保管先から得て、認証 DB と同じ保存面に置かず、全インスタンスで共有すること。
+/// 実装が守ること: HMAC-SHA-256 であること。鍵は `SECR-9` の保管先から得て、認証 DB と同じ保存面に置かず（KEK で包んだ形も置かないのは仮の読み）、全インスタンスで共有すること。
 /// 鍵が無いときは `Err` を返し、乱数・仮の鍵・鍵なしのハッシュで `Ok` を返さないこと。
 /// 入力・鍵・出力をログに出さないこと（`SECR-23`）。
 pub(crate) trait LowEntropyMacPort: Send + Sync {
