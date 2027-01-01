@@ -44,7 +44,7 @@ const WRAP: &str = "値を型に入れるだけで、照合しない（Claude �
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 227] = [
+pub static TABLE: [(&str, &str, &str, Kind, &str); 232] = [
     ("core/src/invitation.rs", "VerifiedInvitation", "invitation", Kind::Accessor, VERIFIED),
     ("core/src/db_contract/invitation.rs", "InvitationStore", "find_invitation", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
@@ -250,6 +250,11 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 227] = [
     ("db-tests/src/contract/type_roundtrip.rs", "", "judge_kind", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/type_roundtrip.rs", "", "judge_roundtrip", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/recovery_flow.rs", "RecoveryFlowInterruptedComplete", "complete_recovery_interrupted", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/refresh_request.rs", "RefreshRequestEnvironment", "grant", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/refresh_request.rs", "RefreshRequestEnvironment", "sent", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/refresh_revocation.rs", "RefreshRevocationEnvironment", "is_live", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/refresh_revocation.rs", "RefreshRevocationEnvironment", "issue", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/refresh_revocation.rs", "RefreshRevocationEnvironment", "sent", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/revocation.rs", "OutboxSendTally", "complete_false", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/revocation.rs", "OutboxSenderOutcome", "complete_false", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/revocation/principal_scope.rs", "PrincipalScopeFixture", "refresh_secret", Kind::Contract, CONTRACT),
