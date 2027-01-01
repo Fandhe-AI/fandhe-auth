@@ -104,3 +104,5 @@ issue の 2026-12-31 の追記（番号 291。「推奨で進め、最後に利�
 - 本体は呼ばない（`UNWIRED` のまま）。組込み先の運用のコマンドが呼ぶ。
 - 残り: spec への記録、「適用しない」記録（#8184）、判定の結果の固定（`TASK-564`・`TASK-565`）、拒否の監査。
 - 確かめた結果（〔仮想〕。確定に数えない）: PostgreSQL の `function_privilege_pg`・`invitation_contract_pg`・`ledger_application_pg`・`ledger_backed_ops_pg`・`ledger_contract_pg`・`ledger_first_pg`・`type_roundtrip_pg`（`--ignored --test-threads=2`）は計 73 件が合格。独立の監査は流していない。
+- `main`（`92e18b1da`）を取り込んだ後の手元の結果: workspace の全 package の試験（package に分けて流した）は不合格 0、`make lint`・`make secret-scan`・`make check` の各 target は終了コード 0。
+- 版は上げていない。`cargo semver-checks -p <crate> --baseline-rev 92e18b1da1d37f0243a89b15312e5156df70b19c --release-type minor`（head `98dc33df1774fad8ae66430ffa99c87c193c511e`）は `core`・`secret`・`client`・`db-tests`・`plugin-oidc` とも 0 件。trait のメソッドの引数の型の変更は検出されないが、実際は破壊的変更。`make api-diff` は `cargo-public-api` が無い環境のため流していない。
