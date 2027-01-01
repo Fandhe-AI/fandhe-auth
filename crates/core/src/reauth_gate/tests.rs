@@ -108,18 +108,66 @@ fn sess39_unusable_window_is_refused_with_or_without_an_origin() {
     }
 }
 
-// LIFE-29・AUDB-49: 復旧とスコープ未保存は、起点の有無より先に「セッションが無効」。
+fn recovery(auth_time: Option<i64>) -> FakeInfo {
+    Ok(Some((
+        auth_time,
+        Some(SessionScope::RecoveryPasskeyRegistration),
+    )))
+}
+
+// LIFE-29・AUDB-49: スコープ未保存は、起点の有無より先に「セッションが無効」。
 #[test]
-fn life29_restricted_sessions_are_invalid_with_or_without_an_origin() {
-    for scope in [None, Some(SessionScope::RecoveryPasskeyRegistration)] {
-        for auth_time in [None, Some(NOW)] {
-            let s = sessions(Ok(Some((auth_time, scope))));
+fn life29_unscoped_sessions_are_invalid_with_or_without_an_origin() {
+    for auth_time in [None, Some(NOW)] {
+        let s = sessions(Ok(Some((auth_time, None))));
+        assert!(matches!(
+            judge(&s, NOW, window()),
+            Err(ReauthGateRefusal::SessionInvalid)
+        ));
+    }
+}
+
+// LIFE-29・SESS-45: 復旧セッションは、起点・窓の内外・窓の設定の不正によらず 403 の同じ種類。
+#[test]
+fn life29_recovery_sessions_are_refused_with_403_whatever_the_freshness() {
+    let over = DEFAULT_REAUTH_WINDOW + Duration::from_nanos(1);
+    let origins = [
+        None,
+        Some(NOW),
+        Some(NOW - W + 1),
+        Some(NOW - W),
+        Some(NOW + 1),
+    ];
+    for auth_time in origins {
+        for w in [window(), None, Some(Duration::ZERO), Some(over)] {
+            let s = sessions(recovery(auth_time));
             assert!(matches!(
-                judge(&s, NOW, window()),
-                Err(ReauthGateRefusal::SessionInvalid)
+                judge(&s, NOW, w),
+                Err(ReauthGateRefusal::RecoverySession)
             ));
+            let out = outward(&s, NOW, w);
+            let ReauthGateRejection::RecoverySession(e) = out else {
+                panic!("recovery kind expected: {auth_time:?} {w:?}");
+            };
+            assert_eq!(e.status(), 403);
+            assert_eq!(dedicated(out), None);
         }
     }
+}
+
+// SECR-23・AAUD-42: 出力は固定の文字列。
+#[test]
+fn life29_the_recovery_refusal_prints_fixed_text() {
+    let s = sessions(recovery(Some(NOW)));
+    let ReauthGateRejection::RecoverySession(e) = outward(&s, NOW, window()) else {
+        panic!("recovery kind expected");
+    };
+    assert_eq!(
+        e.to_string(),
+        "a recovery session cannot perform this operation"
+    );
+    assert_eq!(format!("{e:?}"), "RecoverySessionRefused");
+    assert!(std::error::Error::source(&e).is_none());
 }
 
 #[test]
@@ -156,7 +204,9 @@ fn outward(s: &FakeSessions, now: i64, window: Option<Duration>) -> ReauthGateRe
 fn dedicated(rejection: ReauthGateRejection) -> Option<(u16, &'static str)> {
     match rejection {
         ReauthGateRejection::ReauthRequired(e) => Some((e.status(), e.code())),
-        ReauthGateRejection::SessionInvalid | ReauthGateRejection::Unavailable => None,
+        ReauthGateRejection::RecoverySession(_)
+        | ReauthGateRejection::SessionInvalid
+        | ReauthGateRejection::Unavailable => None,
     }
 }
 
@@ -182,10 +232,8 @@ fn sess45_other_refusals_never_get_the_dedicated_error() {
         ..FakeSessions::ok(1, NOW)
     };
     let mut invalid = vec![unknown, sessions(Ok(None))];
-    for scope in [None, Some(SessionScope::RecoveryPasskeyRegistration)] {
-        for auth_time in [None, Some(NOW)] {
-            invalid.push(sessions(Ok(Some((auth_time, scope)))));
-        }
+    for auth_time in [None, Some(NOW)] {
+        invalid.push(sessions(Ok(Some((auth_time, None)))));
     }
     for s in invalid {
         let out = outward(&s, NOW, window());

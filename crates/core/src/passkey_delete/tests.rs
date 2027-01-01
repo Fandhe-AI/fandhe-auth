@@ -586,12 +586,17 @@ fn an_unusable_session_is_refused() {
             Unusable::Expired => EXPIRY,
             _ => FRESH,
         };
+        // LIFE-29: 復旧セッションは、未知・失効と分けた理由で拒否する。
+        let want = match kind {
+            Unusable::Recovery => ReauthGateRefusal::RecoverySession,
+            _ => ReauthGateRefusal::SessionInvalid,
+        };
         assert_untouched(
             &model,
             &value,
             now_ms,
             WINDOW,
-            PasskeyDeleteError::Gate(ReauthGateRefusal::SessionInvalid),
+            PasskeyDeleteError::Gate(want),
             &format!("{kind:?}"),
         );
     }

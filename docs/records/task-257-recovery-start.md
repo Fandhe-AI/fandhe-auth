@@ -84,3 +84,50 @@ Claude の見積もり（`D-2026-12-09-2` の (3)(T-03)・`D-2026-12-22-10` の 
 | `make api-diff`（`cargo-public-api` が手元に無く未検証） | 2 |
 
 セキュリティの確認は、実装した担当自身が OWASP Top 10 の観点で差分を見たもので、`security-auditor` の独立した監査ではない。
+
+## #1746 復旧セッションの用途の制限
+
+〔モック〕の試験による記録。`LIFE-29`・`LIFE-28`・`IRUI-15`・`SESS-38`・`SESS-45` の確定の範囲を広げた・満たしたという記録ではない（`ACPT-7`・`CG-2`）。
+
+### 形
+
+拒否そのものは前からあり、この段で足したのは 403 を出せる種類。`reauth_gate::resolve_session` が復旧のスコープを内部の理由 `RecoverySession` にし、
+`fold()` が状態コード 403 の `ReauthGateRejection::RecoverySession` にする。スコープ未保存・未知・失効は `SessionInvalid` のまま。
+API Key の操作は外向き 1 種類と監査の語を保つため、`SessionInvalid` へ写す。復旧セッションが成立するのは復旧の完了
+（`ledger_append::complete_recovery_ledger_first`）。`session_logout::revoke_current_session` はスコープを見ず自分のセッションを終わらせる。
+`session_value::authenticate_and_touch_session` は復旧セッションも認証する（スコープは保証しない）。
+
+### 試験
+
+| 観点 | 試験 |
+| --- | --- |
+| 起点・窓・窓の設定の不正によらず 403、固定の出力 | `reauth_gate/tests.rs` の `life29_…` |
+| 追加・再発行・削除・連絡先・招待の入口で成功 0 件・状態不変 | `recovery_use_tests::life_29_a_recovery_session_never_succeeds` |
+| 同じ復旧セッションで完了が成立し、通常のセッションは拒否 | `…::life_29_the_same_recovery_session_completes_the_recovery` |
+| 陰性対照（復旧のスコープを通常と読む保存先） | `…::the_tally_reports_a_store_that_widens_the_recovery_scope` |
+
+### 書き換えによる確かめ
+
+1 か所ずつ壊し、`cargo test -p fandhe-auth-core --lib --locked` が終了コード 101 になることを見た（壊した形は残していない）。
+
+| 壊し方 | 落ちた試験の数 |
+| --- | --- |
+| `resolve_session` が復旧のスコープを通す | 22 |
+| 復旧を `SessionInvalid` に戻す | 15 |
+| スコープ未保存を `RecoverySession` にする | 12 |
+| 403 を 401 にする | 3 |
+| `fold()` が `ReauthRequired` に写す | 6 |
+| 復旧の完了が通常のスコープを求める | 16 |
+
+### 限界と人の確認待ち
+
+- 本体は HTTP を受けない。403 は種類が持つ値で、応答として出すのは組込み先。Cookie 経由と直接の区別は core に無いので、
+  `LIFE-29` の経路別の件数を満たしたという記録ではない。画面側の直接の要求の確認は #4537。
+- 名前（`RecoverySession`・`RecoverySessionRefused`）と、403 に添えるコードの語（`TASK-34`。置いていない）。
+
+### 申し送り
+
+- #1748: 復旧セッションで登録を始める入口と、そのための state の種類（`PKEY-14`）はまだ無い。
+- #1747: 連絡先の変更の拒否が復旧の制限によることは `RecoverySession` で確かめられる。
+- セッションの一覧と他のセッションの失効は、復旧セッションを拒むが 403 の種類を持たない。分けるかは未決。
+- 承認の画面の `session_valid` に、復旧セッションを真で渡さない前提がある（`TASK-177`・`TASK-238`）。

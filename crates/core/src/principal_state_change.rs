@@ -206,6 +206,7 @@ fn approval(
         Err(
             refusal @ (ReauthGateRefusal::WindowInvalid
             | ReauthGateRefusal::SessionInvalid
+            | ReauthGateRefusal::RecoverySession
             | ReauthGateRefusal::SessionStore(_)),
         ) => return Err(PrincipalStateChangeError::Gate(refusal)),
     };
