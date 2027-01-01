@@ -88,4 +88,5 @@
   - `cargo test --locked --no-fail-fast -p fandhe-auth-core -p fandhe-auth-db-tests -p fandhe-auth-minimal-host -p fandhe-auth-third-party-host`: 合格 6408、不合格 0、除外 7。
   - `cargo test --locked -p fandhe-auth-adapter-pg --test <対象> -- --ignored --test-threads=2`: `principal_state_pg` 2 件、`ledger_first_pg` 3 件、`ledger_application_pg` 29 件、`ledger_backed_ops_pg` 17 件、`invitation_contract_pg` 15 件、`principal_scope_pg` 12 件が合格。
   - `make check`・`make secret-expose` は合格。
+- `main`（`79cd2bbc2`）を取り込んだ後の `c3ef930d6` で流した結果: `cargo test --locked` の workspace 全体は合格 8508・不合格 0・除外 461、`make lint`・`make secret-scan`・`make secret-expose` と `make check` の 16 種は終了コード 0、公開 API の差分検査（5 crate、base `79cd2bbc2`）は 0 件。PostgreSQL の試験を全対象で流した結果は PR に書く。
 - 合格はどの行の確定にもならない。
