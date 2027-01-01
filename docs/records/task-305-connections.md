@@ -8,7 +8,7 @@
 
 | ID | 今の接続点 | 試験（〔モック〕） | 残る差 | 受け手 |
 |---|---|---|---|---|
-| `HOST-26`・`THRT-20`（移管済み。実行は組込み先） | `authenticate_presented` が、登録の検索と照合の前に `admit(ClientAuthentication, None)` を 1 回問う。拒否なら進まない | `host_26_*`、`thrt21_denied_requests_map_to_one_response_before_verification` | 口があることは、前段の制限があることを示さない | 組込み先 |
+| `HOST-26`・`THRT-20`（`THRT-20` は移管済み。実行は組込み先） | `authenticate_presented` が、登録の検索と照合の前に `admit(ClientAuthentication, None)` を 1 回問う。拒否なら進まない | `host_26_*`、`thrt21_denied_requests_map_to_one_response_before_verification` | 口があることは、前段の制限があることを示さない | 組込み先 |
 | `THRT-20` の単位（`client_id`・送信元） | 口の引数には無く、要求ごとに作る口の実装が持つ（`AttemptKind::ClientAuthentication` の doc） | `db-tests` の `contract/attempt_limit.rs` は単位ごとの計数を確かめない（`NOT_CHECKED`） | 本体では数えない（#3562 の番号 230・280） | 組込み先 |
 | `THRT-20` の数える量 | 行は認証の失敗を数える。`admit` は検証の前に試行を 1 回問うだけで、認証の結果を口へ返す道は無い | なし | 成功した試行も数に入りうる（未決） | #3554 |
 | `THRT-21` | 前段の拒否も認証の誤りも `ClientAuthRejected` の 1 種類。見分けは下の案 A | `thrt21_*` | 実際の応答・`Retry-After`・説明の字句は無い | #3557・#3609 |
