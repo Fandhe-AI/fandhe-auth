@@ -114,6 +114,8 @@ pub(crate) enum LoadFailure {
     RejectedBackchannelLogoutUri(BackchannelLogoutRejected),
     /// 寿命の検査を通らない（`OCL-7`・`OCL-9`・`OCL-10`・`SESS-25`）。項目名と理由だけを持つ。
     RejectedLifetime(LifetimeLimitRejected),
+    /// `allow_post` が真（`OCL-19`・`OPRV-73`）。
+    ClientSecretPostNotAllowed,
     /// 登録ではなく設定の側の失敗。項目名だけを持つ。
     InvalidConfig(&'static str),
 }
@@ -166,6 +168,7 @@ impl RegistrationLoadError {
             | LoadFailure::InvalidConfig(n) => Some(n),
             LoadFailure::UnknownItem(_) => None,
             LoadFailure::RepeatedClientId => Some("client_id"),
+            LoadFailure::ClientSecretPostNotAllowed => Some("allow_post"),
             LoadFailure::RejectedItem(r) => Some(r.item()),
             LoadFailure::RejectedCombination(r) => Some(r.item()),
             LoadFailure::RejectedClientSecretForm(r) => Some(r.item()),
@@ -186,7 +189,8 @@ impl RegistrationLoadError {
             LoadFailure::RepeatedClientId => Kind::RepeatedClientId,
             LoadFailure::RejectedItem(_)
             | LoadFailure::RejectedClientSecretForm(_)
-            | LoadFailure::RejectedBackchannelLogoutUri(_) => Kind::RejectedValue,
+            | LoadFailure::RejectedBackchannelLogoutUri(_)
+            | LoadFailure::ClientSecretPostNotAllowed => Kind::RejectedValue,
             LoadFailure::RejectedCombination(_) => Kind::RejectedCombination,
             LoadFailure::RejectedLifetime(_) => Kind::ExceedsLifetimeLimit,
             LoadFailure::InvalidConfig(_) => Kind::InvalidConfig,
@@ -215,6 +219,9 @@ impl std::fmt::Display for RegistrationLoadError {
                 u.position()
             ),
             LoadFailure::RepeatedClientId => f.write_str("duplicate client_id"),
+            LoadFailure::ClientSecretPostNotAllowed => {
+                f.write_str("rejected item allow_post: client_secret_post is not allowed")
+            }
             LoadFailure::RejectedItem(r) => write!(f, "rejected item {r}"),
             LoadFailure::RejectedCombination(r) => write!(f, "rejected combination {r}"),
             LoadFailure::RejectedClientSecretForm(r) => write!(f, "rejected item {r}"),
@@ -321,13 +328,14 @@ impl std::fmt::Debug for LoadedRegistrations {
 ///
 /// | 項目名 | 種類 | 値 |
 /// | --- | --- | --- |
-/// | `backchannel_logout_uri` | `Text` | バックチャネルログアウトの宛先の https の URI |
+/// | `backchannel_logout_uri` | `Text` | バックチャネルログアウトの宛先の https の URI。フラグメント（`#`）つきは不可 |
 /// | `id_token_alg` | `Alg` | [`SigningAlg`]。`Text` は拒否する |
 /// | `token_endpoint_auth_method` | `Text` | `"private_key_jwt"` か `"client_secret_basic"` |
 /// | `verification_keys` | `TextList` | 公開鍵の JWK の文字列の一覧 |
 /// | `client_secret_hash` | `Secret` | client secret の argon2id の PHC 文字列（`$argon2id$v=19$m=…,t=…,p=…$salt$hash`）。平文は不可 |
 /// | `sector_identifier` | `Text` | sector の識別子 |
 /// | `introspect_audiences` | `TextList` | introspection の宛先の一覧 |
+/// | `allow_post` | `Flag` | `client_secret_post` の許可（`OCL-19`）。省略は偽。本番では許さないので、真を書いた登録は拒否する |
 ///
 /// これ以外の項目（`jwks_uri` など）を書いた登録は拒否する。
 ///
@@ -421,6 +429,10 @@ fn convert_and_check(
         check_credentials(&reg).map_err(|r| wrap(LoadFailure::RejectedCombination(r)))?;
         check_client_secret_storage(&reg)
             .map_err(|r| wrap(LoadFailure::RejectedClientSecretForm(r)))?;
+        // `profile` は見ない。開発の区分でも拒否は外さない（`OCL-19`・`OPRV-73`）。
+        if reg.allow_post() {
+            return Err(wrap(LoadFailure::ClientSecretPostNotAllowed));
+        }
         check_backchannel_logout_uri(&reg, profile)
             .map_err(|r| wrap(LoadFailure::RejectedBackchannelLogoutUri(r)))?;
         check_lifetime_limit(&reg, limits.common)
@@ -585,6 +597,7 @@ fn convert(entry: RegistrationEntry) -> Result<ClientRegistration, LoadFailure> 
         first_party_rp: s.req("first_party_rp", flag)?,
         stateless_verification_only: s.req("stateless_verification_only", flag)?,
         introspect_audiences: set(s.opt("introspect_audiences", list)?.unwrap_or_default()),
+        allow_post: s.opt("allow_post", flag)?.unwrap_or(false),
     })
 }
 

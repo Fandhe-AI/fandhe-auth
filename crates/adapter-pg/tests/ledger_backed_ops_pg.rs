@@ -24,10 +24,14 @@ use fandhe_auth_core::db_contract::{
     PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RecoveryCodeId, RecoveryCompletion,
     RecoveryFlowStore, RecoveryStart, RefreshJti, RefreshLineageRevocation, RefreshRotation,
     RefreshRotationOutcome, Rejection, RevocationStore, SessionId, SessionRevocation,
-    SessionScopeAssignment, SessionStore, StoreError, TokenStore, TombstoneLedger,
+    SessionScopeAssignment, SessionStore, SigningKeyId, StoreError, TokenStore, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::ledger_backed::lineages::{
-    AgentRevocationMarkSeed, SessionRevocationMarkSeed,
+    AgentRevocationMarkSeed, LedgerIdUnreadableSeed, RefreshLineageNoticeReadBack,
+    SessionRevocationMarkSeed,
+};
+use fandhe_auth_db_tests::contract::ledger_effects::{
+    LedgerEffectReadBack, LedgerPrincipalEffects, LedgerPrincipalState,
 };
 use fandhe_auth_db_tests::contract::recovery_flow::{
     CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack, RecoveryFlowSeed,
@@ -930,6 +934,29 @@ impl SessionRevocationMarkSeed for Backed {
 const MARK_AGENT_ONLY: &str = "UPDATE agent_registrations SET revoked_at_ms = $2 \
     WHERE registration_id = $1 AND revoked_at_ms IS NULL";
 
+/// 台帳の ID の列の名前を変えて読めなくする。行の値・番号はそのまま残る。
+const HIDE_LEDGER_ID: &str =
+    "ALTER TABLE public.ledger_application_state RENAME COLUMN ledger_id TO ledger_id_hidden";
+const SHOW_LEDGER_ID: &str =
+    "ALTER TABLE public.ledger_application_state RENAME COLUMN ledger_id_hidden TO ledger_id";
+
+impl LedgerIdUnreadableSeed for Backed {
+    fn make_ledger_id_unreadable(&self) -> impl Future<Output = Result<(), StoreError>> + Send {
+        alter(&self.pool, HIDE_LEDGER_ID)
+    }
+    fn restore_ledger_id(&self) -> impl Future<Output = Result<(), StoreError>> + Send {
+        alter(&self.pool, SHOW_LEDGER_ID)
+    }
+}
+
+async fn alter(pool: &PgPool, sql: &'static str) -> Result<(), StoreError> {
+    sqlx::query(sql)
+        .execute(pool)
+        .await
+        .map(|_| ())
+        .map_err(|_| StoreError::Unknown)
+}
+
 impl AgentRevocationMarkSeed for Backed {
     fn mark_agent_registration_revoked(
         &self,
@@ -1009,11 +1036,81 @@ impl RefreshReuseReadBack for Backed {
     }
 }
 
+impl RefreshLineageNoticeReadBack for Backed {
+    async fn count_lineage_notices(&self, jtis: &[RefreshJti]) -> Result<usize, StoreError> {
+        let ids: Vec<Vec<u8>> = jtis.iter().map(|j| j.as_bytes().to_vec()).collect();
+        let count: i64 = sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM refresh_lineage_notice_targets WHERE lineage_id IN ",
+            "(SELECT lineage_id FROM refresh_tokens WHERE jti = ANY($1))"
+        ))
+        .bind(ids)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|_| StoreError::Unknown)?;
+        usize::try_from(count).map_err(|_| StoreError::Unknown)
+    }
+}
+
+type PrincipalRow = (Option<String>, Option<i64>, bool);
+
+/// 読み返し（試験専用。`ledger_contract_pg.rs` と同じ問い合わせ）。
+impl LedgerEffectReadBack for Backed {
+    async fn read_ledger_principal_effects(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<LedgerPrincipalEffects, StoreError> {
+        let row: Option<PrincipalRow> = sqlx::query_as(
+            "SELECT state, api_keys_revoked_seq, contact_reconfirm_seq IS NOT NULL FROM principal_ledger_states WHERE principal_id = $1",
+        )
+        .bind(principal.as_bytes())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|_| StoreError::Unknown)?;
+        let (state, api_keys, contact) = row.unwrap_or((None, None, false));
+        let state = match state.as_deref() {
+            None | Some("active") => LedgerPrincipalState::Active,
+            Some("suspended") => LedgerPrincipalState::Suspended,
+            Some("deleted") => LedgerPrincipalState::Deleted,
+            Some(_) => return Err(StoreError::Unknown),
+        };
+        Ok(LedgerPrincipalEffects {
+            state,
+            api_keys_revoked_through: api_keys.and_then(LedgerSeq::new),
+            contact_needs_reconfirmation: contact,
+        })
+    }
+
+    async fn read_ledger_credential_revoked_at(
+        &self,
+        credential: &CredentialId,
+    ) -> Result<Option<i64>, StoreError> {
+        sqlx::query_scalar(
+            "SELECT revoked_at_ms FROM credential_revocations WHERE credential_id = $1",
+        )
+        .bind(credential.as_bytes())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|_| StoreError::Unknown)
+    }
+
+    // 行が無ければ `Err`（退役していないと読まない）。
+    async fn read_ledger_signing_key_retired_at(
+        &self,
+        kid: &SigningKeyId,
+    ) -> Result<Option<i64>, StoreError> {
+        sqlx::query_scalar("SELECT retired_at FROM signing_keys WHERE kid = $1")
+            .bind(kid.as_str())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|_| StoreError::Unknown)
+    }
+}
+
 /// ケースごとに新しいデータベースを使い、確かめた番号の未確認の出発点も流す。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn ledger_backed_contract_table_runs() {
-    const DATABASES: [&str; 33] = [
+    const DATABASES: [&str; 42] = [
         "CREATE DATABASE ledger_backed_0",
         "CREATE DATABASE ledger_backed_1",
         "CREATE DATABASE ledger_backed_2",
@@ -1047,6 +1144,15 @@ async fn ledger_backed_contract_table_runs() {
         "CREATE DATABASE ledger_backed_30",
         "CREATE DATABASE ledger_backed_31",
         "CREATE DATABASE ledger_backed_32",
+        "CREATE DATABASE ledger_backed_33",
+        "CREATE DATABASE ledger_backed_34",
+        "CREATE DATABASE ledger_backed_35",
+        "CREATE DATABASE ledger_backed_36",
+        "CREATE DATABASE ledger_backed_37",
+        "CREATE DATABASE ledger_backed_38",
+        "CREATE DATABASE ledger_backed_39",
+        "CREATE DATABASE ledger_backed_40",
+        "CREATE DATABASE ledger_backed_41",
     ];
     let (running, admin) = setup().await;
     let mut pools = Vec::new();
@@ -1279,4 +1385,72 @@ async fn recovery_stopped_after_append_leaves_the_ledger_ahead_until_reapplied()
     assert_eq!(last, done);
     expect_revoked(&pool, &[cid(1, 10), cid(1, 11)]).await;
     drop(running);
+}
+
+/// AUDB-68: 台帳の ID を読めないときは、記録を添えない削除と完了を、拒否の種類にせず保存の失敗にして何も変えない。
+/// 状態の行を消して読めなくする。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn record_less_operations_fail_when_the_ledger_id_is_unreadable() {
+    let (running, pool) = setup().await;
+    seed(&pool, 1).await;
+    let sid = start(&pool, 1).await;
+    sqlx::query("DELETE FROM ledger_application_state")
+        .execute(&pool)
+        .await
+        .expect("delete");
+    let before = snapshot_without_state(&pool).await;
+
+    let change = CredentialRevocation::new(pid(1), cid(1, 10), None, T0 + 1);
+    let removed = PgRevocationStore::new(pool.clone())
+        .revoke_credential_with_notice(Recorded::new(change, ChangeKind::Revocation))
+        .await;
+    let new_code = NewRecoveryCode::new(
+        RecoveryCodeId::new(vec![201, 1]).expect("id"),
+        SecretString::new(rand_secret()),
+    )
+    .expect("new code");
+    let input = RecoveryCompletion::new(
+        sid,
+        NewCredential::new(pid(1), cid(1, 50)),
+        vec![new_code],
+        T0 + 10,
+    )
+    .expect("completion");
+    let completed = PgRecoveryFlowStore::new(pool.clone())
+        .complete_recovery(
+            Recorded::new(input, ChangeKind::Revocation).with_kind(ChangeKind::Issuance),
+        )
+        .await;
+
+    for result in [removed, completed] {
+        assert!(
+            matches!(result, Err(ref e) if !matches!(e, StoreError::Rejected(_))),
+            "{result:?}"
+        );
+    }
+    assert_eq!(snapshot_without_state(&pool).await, before);
+    drop(running);
+}
+
+/// [`snapshot`] から状態の行の読み取りを除いた件数。
+async fn snapshot_without_state(pool: &PgPool) -> Vec<i64> {
+    let mut v = Vec::new();
+    for sql in [
+        "SELECT count(*) FROM ledger_applied_records",
+        "SELECT count(*) FROM credentials",
+        "SELECT count(*) FROM credential_revocations",
+        "SELECT count(*) FROM auth_sessions WHERE revoked_at_ms IS NOT NULL",
+        "SELECT count(*) FROM revocation_change_records",
+        "SELECT count(*) FROM outbox_notices",
+        "SELECT count(*) FROM recovery_codes WHERE revoked",
+    ] {
+        v.push(
+            sqlx::query_scalar(sql)
+                .fetch_one(pool)
+                .await
+                .expect("count"),
+        );
+    }
+    v
 }

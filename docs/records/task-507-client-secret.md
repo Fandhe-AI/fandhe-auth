@@ -67,3 +67,5 @@ salt・hash は詰めなしの B64 で、長さ mod 4 が 1 は拒否。salt は
 - 走査: #699（4/4）
 - 自社 RP の secret の禁止（`OCL-29`）: TASK-309 / #3048
 - `client_secret_post`・`allow_post`: TASK-305
+
+2026-12-31 追記（#3563。上の文は記録した時点のもので、書き換えない）: 項目 `allow_post` が増え、ダンプの走査は 19 欄になった。秘密を持つ列は `client_secret_hash` だけのまま。

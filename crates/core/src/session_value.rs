@@ -10,9 +10,11 @@
 //! 引き継ぐ再認証で値を替える入口は `reauthenticate_session`（TASK-219 1/8。`SESS-12`）。
 //! 絶対期限の長さの検査と期限の計算は `lifetime`（TASK-223。`SESS-18`）。
 //! 無操作の期限で数える操作の定義は `operation`（TASK-224。`SESS-19`）。
+//! 要求の認証と時刻の更新をまとめた入口は `authenticate_and_touch`（TASK-224 5/8。`SESS-20`）。
 //! 復旧で入ったセッションは引き継ぐ形の対象外で、保存先の書き込みが通常のスコープだけを受ける（`SESS-12` の (6)・`LIFE-29`）。
 //! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。型を置いただけで `SESS-2`・`SECR-34` を満たしたことにはならない（`ACPT-7`）。
 
+pub(crate) mod authenticate_and_touch;
 pub(crate) mod lifetime;
 pub(crate) mod operation;
 
@@ -417,6 +419,9 @@ async fn create_login_session<S: SessionStore>(
 mod tests;
 
 #[cfg(test)]
+mod authenticate_and_touch_tests;
+
+#[cfg(test)]
 pub(crate) mod completion_tests;
 
 #[cfg(test)]
@@ -445,6 +450,9 @@ mod reauth_expiry_tests;
 
 #[cfg(test)]
 mod config_change_tests;
+
+#[cfg(test)]
+mod clock_skew_tests;
 
 #[cfg(test)]
 mod unauthenticated_status_tests;

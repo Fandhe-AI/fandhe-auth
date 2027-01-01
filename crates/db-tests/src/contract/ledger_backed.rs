@@ -5,7 +5,9 @@
 //! - 拒否された操作は、どちらの番号も変えず、後の確かめる操作で番号が進む記録も残さない。
 //! - 欠番として済みにした番号の記録を添えた操作は `Err` になり、対象・復旧セッション・2 つの番号を変えない。
 //! - 欠番の記録と同時に出す 2 件は、成功が高々一方であることを 2 通りの順で見る。
-//! - 成功した操作の対象の passkey は失効し、記録を添えない削除は拒否される（拒否の扱いは契約の仮置き）。
+//! - 成功した操作の対象の passkey は失効する。有効な件数の読み返しと、対象への記録つきの削除をもう一度出して
+//!   件数が変わらないことで見る（台帳の ID を登録した DB では、記録を添えない削除は拒否されるため）。
+//!   拒否された操作の後は、有効な件数が準備した 2 件のままであることを見る。
 //! - 記録を添えた削除のケースは、`keep_session` なし・本人の有効なセッション（`seeded` で置いた値）・保存先に
 //!   無い値・別の本人の有効なセッションの 4 通りで流す。他人の passkey の拒否は、持ち主のセッションを残す形でも流す。
 //! - 台帳の適用の表（`ledger_application::cases`）と境界を分け、資格情報の操作を持つ型だけが流す。
@@ -27,7 +29,7 @@ use super::ledger_application::settle::{
     Attempt, Hidden, as_store, gaps_hiding, race, settle, settle_once,
 };
 use super::ledger_application::{applied, reapply};
-use super::recovery_flow::{RecoveryFlowFixture, RecoveryFlowSeed};
+use super::recovery_flow::{RecoveryFlowFixture, RecoveryFlowReadBack, RecoveryFlowSeed};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialId, CredentialRevocation, LedgerApplicationStore, LedgerApplyError,
@@ -58,7 +60,12 @@ const CASE_RECOVERY_RACED: u8 = 0x5D;
 
 /// 記録を添えた通常の操作のケース表が要る境界をまとめた名前。
 trait Backed:
-    TombstoneLedger + LedgerApplicationStore + RevocationStore + RecoveryFlowStore + RecoveryFlowSeed
+    TombstoneLedger
+    + LedgerApplicationStore
+    + RevocationStore
+    + RecoveryFlowStore
+    + RecoveryFlowSeed
+    + RecoveryFlowReadBack
 {
 }
 impl<S> Backed for S where
@@ -67,6 +74,7 @@ impl<S> Backed for S where
         + RevocationStore
         + RecoveryFlowStore
         + RecoveryFlowSeed
+        + RecoveryFlowReadBack
 {
 }
 
@@ -76,7 +84,8 @@ pub fn cases<
         + LedgerApplicationStore
         + RevocationStore
         + RecoveryFlowStore
-        + RecoveryFlowSeed,
+        + RecoveryFlowSeed
+        + RecoveryFlowReadBack,
 >() -> Vec<Case<S>> {
     vec![
         Case {
@@ -289,48 +298,72 @@ async fn revoke_recorded<S: Backed>(
     Ok(result)
 }
 
-/// 対象を理由にした拒否。台帳の ID の拒否は数えない。
+/// 対象を理由にした拒否。台帳の ID と、記録が要ることの拒否は数えない。
 fn refused_for_target(result: &Result<(), StoreError>) -> bool {
     matches!(result, Err(StoreError::Rejected(r))
-        if *r != Rejection::DifferentLedger && *r != Rejection::UnregisteredLedger)
+        if !matches!(r, Rejection::DifferentLedger | Rejection::UnregisteredLedger
+            | Rejection::LedgerRecordRequired))
 }
 
-/// 失効したはずの `target` の `index` 件目の passkey を、記録を添えずに削除して拒否されることを確かめる。
-async fn expect_revoked<S: Backed>(store: &S, target: &Seeded, index: usize) -> Result<(), String> {
-    let id = target.passkeys.get(index).ok_or("passkey")?;
+/// `target` の有効な passkey の件数。
+async fn valid_passkeys<S: Backed>(store: &S, target: &Seeded) -> Result<usize, String> {
     let principal = target.flow.principal().ok_or("principal")?;
-    let mut result = Err(StoreError::Retryable);
-    for _ in 0..RETRIES {
-        let change = CredentialRevocation::new(principal.clone(), id.clone(), None, REMOVE_AT);
-        result = store
-            .revoke_credential_with_notice(Recorded::new(change, ChangeKind::Revocation))
-            .await;
-        if result != Err(StoreError::Retryable) {
-            break;
-        }
-    }
-    if matches!(result, Err(StoreError::Rejected(_))) {
+    store
+        .observe_recovery(&principal)
+        .await
+        .map(|seen| seen.valid_credentials)
+        .map_err(|_| "passkey count: read back failed".to_owned())
+}
+
+/// 有効な passkey が 1 件だけであることを、副作用なしで確かめる。どれが失効したかは [`expect_revoked`] が見る。
+async fn expect_one_valid<S: Backed>(store: &S, target: &Seeded) -> Result<(), String> {
+    if valid_passkeys(store, target).await? == 1 {
         Ok(())
     } else {
         Err("the passkey was not revoked by the operation".to_owned())
     }
 }
 
-/// `target` の `index` 件目の passkey が残っていることを、記録を添えない削除の成功で確かめる。
-async fn expect_live<S: Backed>(store: &S, target: &Seeded, index: usize) -> Result<(), String> {
-    let id = target.passkeys.get(index).ok_or("passkey")?;
-    let principal = target.flow.principal().ok_or("principal")?;
-    let mut result = Err(StoreError::Retryable);
-    for _ in 0..RETRIES {
-        let change = CredentialRevocation::new(principal.clone(), id.clone(), None, REMOVE_AT);
-        result = store
-            .revoke_credential_with_notice(Recorded::new(change, ChangeKind::Revocation))
-            .await;
-        if result != Err(StoreError::Retryable) {
-            break;
+/// `indexes` 件目の passkey が失効したことを確かめる。有効な件数が 1 件で、対象への記録つきの削除を
+/// もう一度出しても変わらないこと（残っていた passkey を指せば件数が減る）。
+/// 失効済みへの削除が成功することは、ここでは求めない（専用のケースが見る）。
+///
+/// 削除は台帳の追記・番号の適用・セッションと系列の失効を起こすので、それらの確かめの後に呼ぶ。
+async fn expect_revoked<S: Backed>(
+    store: &S,
+    target: &Seeded,
+    indexes: &[usize],
+) -> Result<(), String> {
+    let not_revoked = || "the passkey was not revoked by the operation".to_owned();
+    expect_one_valid(store, target).await?;
+    for &index in indexes {
+        let id = target.passkeys.get(index).ok_or("passkey")?.clone();
+        let after = Some(ledger_last(store).await?);
+        let change = LedgerChange::credential_removal(id.clone());
+        let [record] = appended(store, after, [change]).await?;
+        let result = revoke_recorded(store, target, id, &record, None).await?;
+        let answered = result.is_ok() || refused_for_target(&result);
+        if !answered || valid_passkeys(store, target).await? != 1 {
+            return Err(not_revoked());
         }
     }
-    result.map_err(|_| "a refused operation revoked the passkey".to_owned())
+    Ok(())
+}
+
+/// `target` の 1 件目の passkey を、末尾に追記した記録を添えて削除し、成功することを確かめる。
+async fn remove_one<S: Backed>(store: &S, target: &Seeded) -> Result<(), String> {
+    let after = Some(ledger_last(store).await?);
+    let (result, _) = remove(store, target, target, after, Keep::Absent).await?;
+    result.map_err(|_| "removal failed".to_owned())
+}
+
+/// 拒否された操作の後で、準備した 2 件の passkey がどちらも残っていることを確かめる。
+async fn expect_live<S: Backed>(store: &S, target: &Seeded) -> Result<(), String> {
+    if valid_passkeys(store, target).await? == 2 {
+        Ok(())
+    } else {
+        Err("a refused operation revoked the passkey".to_owned())
+    }
 }
 
 /// 確かめた番号を適用済みの番号より小さくする。拒まれた操作が確かめた番号を動かせば見える状態にする。
@@ -524,7 +557,7 @@ fn removal_advances_applied<S: Backed>(store: &S) -> CaseFuture<'_> {
             let (result, records) = remove(store, &fx, &fx, base, kept).await?;
             result.map_err(|_| "removal failed".to_owned())?;
             expect_reached(store, base, &records).await?;
-            expect_revoked(store, &fx, 0).await?;
+            expect_revoked(store, &fx, &[0]).await?;
         }
         Ok(())
     })
@@ -541,8 +574,9 @@ fn removal_stops_before_unapplied<S: Backed>(store: &S) -> CaseFuture<'_> {
             let (result, _) = remove(store, &fx, &fx, skipped, kept).await?;
             result.map_err(|_| "removal failed".to_owned())?;
             // 残りの再適用が失効を埋める前に、操作そのものが失効させたことを見る。
-            expect_revoked(store, &fx, 0).await?;
+            expect_one_valid(store, &fx).await?;
             expect_stopped(store, base).await?;
+            expect_revoked(store, &fx, &[0]).await?;
         }
         Ok(())
     })
@@ -589,7 +623,7 @@ fn refused_removal<S: Backed>(store: &S) -> CaseFuture<'_> {
             }
             expect_untouched(store, before).await?;
             if !missing {
-                expect_live(store, &target, 0).await?;
+                expect_live(store, &target).await?;
             }
         }
         Ok(())
@@ -619,8 +653,7 @@ fn recovery_advances_applied<S: Backed>(store: &S) -> CaseFuture<'_> {
         let (result, records) = complete(store, &fx, &session, base, 2).await?;
         result.map_err(|_| "recovery finish failed".to_owned())?;
         expect_reached(store, base, &records).await?;
-        expect_revoked(store, &fx, 0).await?;
-        expect_revoked(store, &fx, 1).await
+        expect_revoked(store, &fx, &[0, 1]).await
     })
 }
 
@@ -634,9 +667,9 @@ fn recovery_stops_before_unapplied<S: Backed>(store: &S) -> CaseFuture<'_> {
         let skipped = left_unapplied(store, CASE_RECOVERY_AHEAD, base).await?;
         let (result, _) = complete(store, &fx, &session, skipped, 2).await?;
         result.map_err(|_| "recovery finish failed".to_owned())?;
-        expect_revoked(store, &fx, 0).await?;
-        expect_revoked(store, &fx, 1).await?;
-        expect_stopped(store, base).await
+        expect_one_valid(store, &fx).await?;
+        expect_stopped(store, base).await?;
+        expect_revoked(store, &fx, &[0, 1]).await
     })
 }
 
@@ -721,9 +754,11 @@ fn removal_at_settled_gap<S: Backed>(store: &S) -> CaseFuture<'_> {
             if let Some(front) = &front {
                 let result = reapplied(store, base, vec![front.clone(), record]).await?;
                 expect_refused_as_gap(store, result, before).await?;
-                expect_live(store, &other, 0).await?;
+                expect_live(store, &other).await?;
+                // ほかの本人の削除を 1 件成功させ、下の確かめで `fx` に及ばないことも見る。
+                remove_one(store, &other).await?;
             }
-            expect_live(store, &fx, 0).await?;
+            expect_live(store, &fx).await?;
             // 次のケースの読み直しに欠番の番号を含めないよう、手前の記録を適用して番号を越えさせる。
             if let Some(front) = &front {
                 expect_not_a_gap(store, base, std::slice::from_ref(front)).await?;
@@ -793,8 +828,8 @@ fn recovery_at_settled_gap<S: Backed>(store: &S) -> CaseFuture<'_> {
 
 /// 拒否された復旧の完了の後で、旧い passkey が残り、復旧セッションが使えることを確かめる。
 ///
-/// 片方の記録だけの完了が拒否されれば、もう片方の passkey は残っている。記録を添えない削除は
-/// 復旧セッションも失効させうるので、ここでは使わない。
+/// 片方の記録だけの完了が拒否されれば、もう片方の passkey は残っている。記録つきの削除は
+/// 復旧セッションも失効させるので、ここでは使わない。
 async fn expect_recovery_intact<S: Backed>(
     store: &S,
     fx: &Seeded,
@@ -881,8 +916,10 @@ fn removal_races_settle<S: Backed>(store: &S) -> CaseFuture<'_> {
                 (Ok(()), Ok(())) => return Err("race: both succeeded".to_owned()),
                 (_, Ok(())) => {
                     expect_numbers(store, reached(base, records), confirmed_before).await?;
-                    expect_revoked(store, &fx, 0).await?;
+                    // 再適用が失効を埋める前に、操作そのものが失効させたことを見る。
+                    expect_one_valid(store, &fx).await?;
                     expect_not_a_gap(store, base, records).await?;
+                    expect_revoked(store, &fx, &[0]).await?;
                 }
                 (settled, Err(_)) => {
                     if settled.is_err() {
@@ -892,7 +929,7 @@ fn removal_races_settle<S: Backed>(store: &S) -> CaseFuture<'_> {
                     }
                     let want = LedgerSeq::new(mark.seq().get() - 1);
                     expect_numbers(store, want, confirmed_before).await?;
-                    expect_live(store, &fx, 0).await?;
+                    expect_live(store, &fx).await?;
                 }
             }
         }
@@ -948,9 +985,10 @@ fn recovery_races_settle<S: Backed>(store: &S) -> CaseFuture<'_> {
                 (Ok(()), Ok(())) => return Err("race: both succeeded".to_owned()),
                 (_, Ok(())) => {
                     expect_numbers(store, reached(base, &records), confirmed_before).await?;
-                    expect_revoked(store, &fx, 0).await?;
-                    expect_revoked(store, &fx, 1).await?;
+                    // 再適用が失効を埋める前に、操作そのものが失効させたことを見る。
+                    expect_one_valid(store, &fx).await?;
                     expect_not_a_gap(store, base, &records).await?;
+                    expect_revoked(store, &fx, &[0, 1]).await?;
                 }
                 (settled, Err(_)) => {
                     if settled.is_err() {

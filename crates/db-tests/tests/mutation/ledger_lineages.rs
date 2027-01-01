@@ -20,6 +20,8 @@ const CUT_KEPT: &str = "AUDB-18/interrupted-recorded-kept-removal-keeps-lineages
 const REVOKED_AGENT: &str = "AUDB-18/recorded-recovery-revokes-revoked-registration-lineages";
 const CUT_AGAIN: &str = "AUDB-18/interrupted-recorded-revoked-passkey-removal-keeps-lineages";
 
+const ENDED: &str = "AUDB-18/recorded-removal-revokes-revoked-session-lineages";
+
 const REMOVAL_OTHER_LEDGER: &str = "AUDB-68/removal-refused-for-other-ledger";
 const REMOVAL_UNREGISTERED: &str = "AUDB-68/removal-refused-while-unregistered";
 const RECOVERY_OTHER_LEDGER: &str = "AUDB-68/recovery-refused-for-other-ledger";
@@ -33,7 +35,7 @@ type Row = (
     &'static [(&'static str, &'static str)],
 );
 
-const ROWS: [Row; 70] = [
+const ROWS: [Row; 106] = [
     (
         Mode::RemovalKeepsLineages,
         "audb18-keeps-lineages",
@@ -55,6 +57,10 @@ const ROWS: [Row; 70] = [
                 REVOKED_KEEP,
                 "combination 1: live 1, jtis without a record 1, untouched changed 0",
             ),
+            (
+                ENDED,
+                "operation 0, combination 1: live 1, jtis without a record 1, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -73,6 +79,10 @@ const ROWS: [Row; 70] = [
             (
                 REVOKED_AGENT,
                 "combination 0: live 3, jtis without a record 4, untouched changed 0",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a lineage is still live",
             ),
         ],
     ),
@@ -97,6 +107,10 @@ const ROWS: [Row; 70] = [
                 REVOKED_KEEP,
                 "combination 5: live 1, jtis without a record 3, untouched changed 0",
             ),
+            (
+                ENDED,
+                "operation 0, combination 5: live 1, jtis without a record 3, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -120,6 +134,10 @@ const ROWS: [Row; 70] = [
                 REVOKED_KEEP,
                 "combination 5: live 2, jtis without a record 3, untouched changed 0",
             ),
+            (
+                ENDED,
+                "operation 0, combination 5: live 2, jtis without a record 3, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -139,6 +157,10 @@ const ROWS: [Row; 70] = [
                 REVOKED_AGENT,
                 "combination 0: live 2, jtis without a record 3, untouched changed 0",
             ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a lineage is still live",
+            ),
         ],
     ),
     (
@@ -157,6 +179,10 @@ const ROWS: [Row; 70] = [
             (
                 REVOKED_AGENT,
                 "combination 0: live 2, jtis without a record 3, untouched changed 0",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a lineage is still live",
             ),
         ],
     ),
@@ -181,6 +207,10 @@ const ROWS: [Row; 70] = [
                 REVOKED_KEEP,
                 "combination 5: live 1, jtis without a record 2, untouched changed 0",
             ),
+            (
+                ENDED,
+                "operation 0, combination 5: live 1, jtis without a record 2, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -204,6 +234,10 @@ const ROWS: [Row; 70] = [
                 REVOKED_KEEP,
                 "combination 1: live 0, jtis without a record 1, untouched changed 0",
             ),
+            (
+                ENDED,
+                "operation 0, combination 1: live 0, jtis without a record 1, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -222,6 +256,10 @@ const ROWS: [Row; 70] = [
             (
                 REVOKED_AGENT,
                 "combination 0: live 0, jtis without a record 4, untouched changed 0",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a lineage is still live",
             ),
         ],
     ),
@@ -246,6 +284,10 @@ const ROWS: [Row; 70] = [
                 REVOKED_KEEP,
                 "combination 2: live 0, jtis without a record 1, untouched changed 0",
             ),
+            (
+                ENDED,
+                "operation 0, combination 2: live 0, jtis without a record 1, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -269,6 +311,10 @@ const ROWS: [Row; 70] = [
                 REVOKED_KEEP,
                 "combination 1: live 1, jtis without a record 0, untouched changed 0",
             ),
+            (
+                ENDED,
+                "operation 0, combination 1: live 1, jtis without a record 0, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -287,6 +333,10 @@ const ROWS: [Row; 70] = [
             (
                 REVOKED_AGENT,
                 "combination 0: live 3, jtis without a record 4, untouched changed 0",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a lineage is still live",
             ),
         ],
     ),
@@ -309,6 +359,10 @@ const ROWS: [Row; 70] = [
                 "combination 0: live 0, jtis without a record 0, untouched changed 3",
             ),
             (CUT_AGAIN, "AfterCredentialMark: lineages changed 3"),
+            (
+                ENDED,
+                "operation 0, combination 0: live 0, jtis without a record 0, untouched changed 3",
+            ),
         ],
     ),
     (
@@ -322,6 +376,10 @@ const ROWS: [Row; 70] = [
             ),
             (
                 AGAIN,
+                "operation 1, combination 5: live 0, jtis without a record 0, untouched changed 1",
+            ),
+            (
+                ENDED,
                 "operation 1, combination 5: live 0, jtis without a record 0, untouched changed 1",
             ),
         ],
@@ -345,6 +403,10 @@ const ROWS: [Row; 70] = [
                 "combination 0: live 0, jtis without a record 0, untouched changed 2",
             ),
             (CUT_AGAIN, "AfterCredentialMark: lineages changed 2"),
+            (
+                ENDED,
+                "operation 0, combination 0: live 0, jtis without a record 0, untouched changed 2",
+            ),
         ],
     ),
     (
@@ -428,6 +490,10 @@ const ROWS: [Row; 70] = [
                 REVOKED_KEEP,
                 "combination 1: live 0, jtis without a record 1, untouched changed 0",
             ),
+            (
+                ENDED,
+                "operation 0, combination 1: live 0, jtis without a record 1, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -451,6 +517,10 @@ const ROWS: [Row; 70] = [
                 REVOKED_KEEP,
                 "combination 2: live 0, jtis without a record 1, untouched changed 0",
             ),
+            (
+                ENDED,
+                "operation 0, combination 2: live 0, jtis without a record 1, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -470,6 +540,10 @@ const ROWS: [Row; 70] = [
                 REVOKED_AGENT,
                 "combination 0: live 1, jtis without a record 1, untouched changed 0",
             ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a lineage is still live",
+            ),
         ],
     ),
     (
@@ -488,6 +562,10 @@ const ROWS: [Row; 70] = [
             (
                 REVOKED_AGENT,
                 "combination 0: live 2, jtis without a record 3, untouched changed 0",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a lineage is still live",
             ),
         ],
     ),
@@ -530,6 +608,10 @@ const ROWS: [Row; 70] = [
                 REVOKED_KEEP,
                 "combination 6: live 2, jtis without a record 4, untouched changed 0",
             ),
+            (
+                ENDED,
+                "operation 0, combination 6: live 2, jtis without a record 4, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -543,6 +625,10 @@ const ROWS: [Row; 70] = [
             ),
             (
                 AGAIN,
+                "operation 1, combination 6: live 0, jtis without a record 0, untouched changed 1",
+            ),
+            (
+                ENDED,
                 "operation 1, combination 6: live 0, jtis without a record 0, untouched changed 1",
             ),
         ],
@@ -587,6 +673,10 @@ const ROWS: [Row; 70] = [
                 REVOKED_KEEP,
                 "combination 0: revoked lineages not refused 0, untouched lineages refused 3",
             ),
+            (
+                ENDED,
+                "operation 0, combination 0: revoked lineages not refused 0, untouched lineages refused 3",
+            ),
         ],
     ),
     (
@@ -600,6 +690,10 @@ const ROWS: [Row; 70] = [
             ),
             (
                 AGAIN,
+                "operation 2, combination 1: live 1, jtis without a record 1, untouched changed 0",
+            ),
+            (
+                ENDED,
                 "operation 2, combination 1: live 1, jtis without a record 1, untouched changed 0",
             ),
         ],
@@ -657,6 +751,10 @@ const ROWS: [Row; 70] = [
                 AGAIN,
                 "operation 3, combination 1: live 1, jtis without a record 1, untouched changed 0",
             ),
+            (
+                ENDED,
+                "operation 3, combination 1: live 1, jtis without a record 1, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -688,6 +786,10 @@ const ROWS: [Row; 70] = [
             (
                 REVOKED_KEEP,
                 "combination 2: consumed values not detected as reuse 1",
+            ),
+            (
+                ENDED,
+                "operation 0, combination 2: consumed values not detected as reuse 1",
             ),
         ],
     ),
@@ -746,6 +848,10 @@ const ROWS: [Row; 70] = [
                 REVOKED_KEEP,
                 "combination 0: live sessions 1, recovery sessions 1",
             ),
+            (
+                ENDED,
+                "operation 1, combination 0: live sessions 2, recovery sessions 1",
+            ),
         ],
     ),
     (
@@ -759,6 +865,10 @@ const ROWS: [Row; 70] = [
             ),
             (
                 AGAIN,
+                "operation 1, combination 0: live sessions 0, recovery sessions 0",
+            ),
+            (
+                ENDED,
                 "operation 1, combination 0: live sessions 0, recovery sessions 0",
             ),
         ],
@@ -775,6 +885,10 @@ const ROWS: [Row; 70] = [
             (
                 AGAIN,
                 "operation 1, combination 0: a removal with nothing to revoke added a notice",
+            ),
+            (
+                ENDED,
+                "operation 1, combination 5: revoked lineages not refused 0, untouched lineages refused 1",
             ),
         ],
     ),
@@ -827,6 +941,10 @@ const ROWS: [Row; 70] = [
                 "combination 4: consumed values not detected as reuse 1",
             ),
             (
+                ENDED,
+                "operation 0, combination 4: consumed values not detected as reuse 1",
+            ),
+            (
                 REVOKED_AGENT,
                 "combination 4: consumed values not detected as reuse 1",
             ),
@@ -840,6 +958,7 @@ const ROWS: [Row; 70] = [
             (REMOVAL, "operation 1, combination 0: valid passkeys 2"),
             (KEPT, "operation 0, combination 0: valid passkeys 2"),
             (REVOKED_KEEP, "combination 0: valid passkeys 2"),
+            (ENDED, "operation 1, combination 0: valid passkeys 2"),
         ],
     ),
     (
@@ -862,6 +981,10 @@ const ROWS: [Row; 70] = [
             (
                 REVOKED_KEEP,
                 "combination 0: the applied seq is not at the last contiguous record",
+            ),
+            (
+                ENDED,
+                "operation 1, combination 0: the applied seq is not at the last contiguous record",
             ),
         ],
     ),
@@ -886,6 +1009,10 @@ const ROWS: [Row; 70] = [
                 REVOKED_KEEP,
                 "combination 0: the operation moved the confirmed seq",
             ),
+            (
+                ENDED,
+                "operation 1, combination 0: the operation moved the confirmed seq",
+            ),
         ],
     ),
     (
@@ -909,6 +1036,10 @@ const ROWS: [Row; 70] = [
                 REVOKED_KEEP,
                 "combination 0: notice added false, record added true",
             ),
+            (
+                ENDED,
+                "operation 1, combination 0: notice added false, record added true",
+            ),
         ],
     ),
     (
@@ -931,6 +1062,10 @@ const ROWS: [Row; 70] = [
             (
                 REVOKED_KEEP,
                 "combination 0: notice added true, record added false",
+            ),
+            (
+                ENDED,
+                "operation 1, combination 0: notice added true, record added false",
             ),
         ],
     ),
@@ -1190,6 +1325,684 @@ const ROWS: [Row; 70] = [
             ),
         ],
     ),
+    (
+        Mode::UnrecordedPasses,
+        "audb68-unrecorded-passes",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRemovalPasses,
+        "audb68-unrecorded-removal-passes",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRecoveryPasses,
+        "audb68-unrecorded-recovery-passes",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusalRevokes,
+        "audb68-unrecorded-refusal-revokes",
+        Shape::RecordsRefusedOperation,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "the state changed",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusalRevokesLineages,
+        "audb68-unrecorded-refusal-revokes-lineages",
+        Shape::RecordsRefusedOperation,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "lineages changed 6",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "lineages changed 6",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusalUsesRecoverySession,
+        "audb68-unrecorded-refusal-uses-recovery-session",
+        Shape::RecordsRefusedOperation,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "the state changed",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusalNotifies,
+        "audb68-unrecorded-refusal-notifies",
+        Shape::RecordsRefusedOperation,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "the state changed",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusalRecords,
+        "audb68-unrecorded-refusal-records",
+        Shape::RecordsRefusedOperation,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "the state changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "the state changed",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusalMovesApplied,
+        "audb68-unrecorded-refusal-moves-applied",
+        Shape::RecordsRefusedOperation,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "a number or the registered id changed",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "a number or the registered id changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a number or the registered id changed",
+            ),
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "a number or the registered id changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "a number or the registered id changed",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusalConfirms,
+        "audb68-unrecorded-refusal-confirms",
+        Shape::ChangesUnrecordedTarget,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "a number or the registered id changed",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "a number or the registered id changed",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "a number or the registered id changed",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedNoneAsZero,
+        "audb68-unrecorded-none-as-zero",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "the operation was refused",
+            ),
+        ],
+    ),
+    (
+        Mode::ZeroStatedRefused,
+        "audb68-unrecorded-zero-stated-refused",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/recovery-without-record-needs-zero-stated",
+            "a recovery stating zero passkeys failed",
+        )],
+    ),
+    (
+        Mode::ZeroStatedTrusted,
+        "audb68-unrecorded-zero-stated-trusted",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/recovery-stating-zero-refused-with-old-passkeys",
+            "the recovery succeeded",
+        )],
+    ),
+    (
+        Mode::UnrecordedRefusedWhileUnregistered,
+        "audb68-unrecorded-refused-while-unregistered",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "the operation was refused",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "the operation was refused",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusesAsDifferent,
+        "audb68-unrecorded-refuses-as-different",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusesAsUnregistered,
+        "audb68-unrecorded-refuses-as-unregistered",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRefusesAsConsumed,
+        "audb68-unrecorded-refuses-as-consumed",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/removal-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-refused-without-record",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-needs-zero-stated",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedTargetCheckedFirst,
+        "audb68-unrecorded-target-checked-first",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/removal-refused-without-record",
+            "not refused with the expected rejection",
+        )],
+    ),
+    (
+        Mode::UnrecordedKeptRemovalPasses,
+        "audb68-unrecorded-kept-removal-passes",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/removal-refused-without-record",
+            "not refused with the expected rejection",
+        )],
+    ),
+    (
+        Mode::UnrecordedPassesBeforeFirstApplied,
+        "audb68-unrecorded-passes-before-first-applied",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedRemembersUnregistered,
+        "audb68-unrecorded-remembers-unregistered",
+        Shape::DropsStateCondition,
+        &[
+            (
+                "AUDB-68/removal-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+            (
+                "AUDB-68/recovery-without-record-while-unregistered",
+                "not refused with the expected rejection",
+            ),
+        ],
+    ),
+    (
+        Mode::UnrecordedForeignTargetConsumed,
+        "audb68-unrecorded-foreign-target-consumed",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/removal-refused-without-record",
+            "not refused with the expected rejection",
+        )],
+    ),
+    (
+        Mode::ZeroStatedKeepsSessions,
+        "audb68-unrecorded-zero-keeps-sessions",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/recovery-without-record-needs-zero-stated",
+            "sessions are still live after the recovery",
+        )],
+    ),
+    (
+        Mode::ZeroStatedKeepsLineages,
+        "audb68-unrecorded-zero-keeps-lineages",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/recovery-without-record-needs-zero-stated",
+            "a lineage is still live",
+        )],
+    ),
+    (
+        Mode::ZeroStatedSkipsNotice,
+        "audb68-unrecorded-zero-skips-notice",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/recovery-without-record-needs-zero-stated",
+            "the recovery recorded no notice",
+        )],
+    ),
+    (
+        Mode::ZeroStatedConfirms,
+        "audb68-unrecorded-zero-confirms",
+        Shape::ChangesUnrecordedTarget,
+        &[(
+            "AUDB-68/recovery-without-record-needs-zero-stated",
+            "a ledger number changed",
+        )],
+    ),
+    (
+        Mode::UnreadablePasses,
+        "audb68-unrecorded-unreadable-passes",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/refused-without-record-when-ledger-id-unreadable",
+            "the operation succeeded",
+        )],
+    ),
+    (
+        Mode::UnreadableRejects,
+        "audb68-unrecorded-unreadable-rejects",
+        Shape::DropsStateCondition,
+        &[(
+            "AUDB-68/refused-without-record-when-ledger-id-unreadable",
+            "the failure was reported as a rejection",
+        )],
+    ),
+    (
+        Mode::UnreadableRevokes,
+        "audb68-unrecorded-unreadable-revokes",
+        Shape::RecordsRefusedOperation,
+        &[(
+            "AUDB-68/refused-without-record-when-ledger-id-unreadable",
+            "the state changed",
+        )],
+    ),
+    (
+        Mode::RemovalSkipsRevokedSessionLineages,
+        "audb18-removal-skips-revoked-session",
+        Shape::SkipsLineageRevocation,
+        &[(
+            ENDED,
+            "operation 0, combination 1: live 1, jtis without a record 1, untouched changed 0",
+        )],
+    ),
+    (
+        Mode::LineageNoticeOncePerOperation,
+        "audb18-lineage-notice-once-per-operation",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                REMOVAL,
+                "operation 0, combination 5: lineage notices missing 2, extra 0",
+            ),
+            (
+                KEPT,
+                "operation 0, combination 5: lineage notices missing 1, extra 0",
+            ),
+            (
+                RECOVERY,
+                "combination 0: lineage notices missing 2, extra 0",
+            ),
+            (
+                AGAIN,
+                "operation 0, combination 5: lineage notices missing 2, extra 0",
+            ),
+            (
+                REVOKED_KEEP,
+                "combination 5: lineage notices missing 2, extra 0",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 0: lineage notices missing 2, extra 0",
+            ),
+            (
+                ENDED,
+                "operation 0, combination 5: lineage notices missing 2, extra 0",
+            ),
+            (
+                REVOKED_AGENT,
+                "combination 0: lineage notices missing 2, extra 0",
+            ),
+        ],
+    ),
+    (
+        Mode::LineageNoticeTwicePerLineage,
+        "audb18-lineage-notice-twice",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                REMOVAL,
+                "operation 0, combination 1: lineage notices missing 0, extra 1",
+            ),
+            (
+                KEPT,
+                "operation 0, combination 5: lineage notices missing 0, extra 2",
+            ),
+            (
+                RECOVERY,
+                "combination 0: lineage notices missing 0, extra 3",
+            ),
+            (
+                AGAIN,
+                "operation 0, combination 1: lineage notices missing 0, extra 1",
+            ),
+            (
+                REVOKED_KEEP,
+                "combination 1: lineage notices missing 0, extra 1",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 0: lineage notices missing 0, extra 3",
+            ),
+            (
+                ENDED,
+                "operation 0, combination 1: lineage notices missing 0, extra 1",
+            ),
+            (
+                REVOKED_AGENT,
+                "combination 0: lineage notices missing 0, extra 3",
+            ),
+        ],
+    ),
+    (
+        Mode::LineageNoticePerJti,
+        "audb18-lineage-notice-per-jti",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                REMOVAL,
+                "operation 0, combination 2: lineage notices missing 0, extra 1",
+            ),
+            (
+                KEPT,
+                "operation 0, combination 5: lineage notices missing 0, extra 1",
+            ),
+            (
+                RECOVERY,
+                "combination 0: lineage notices missing 0, extra 1",
+            ),
+            (
+                AGAIN,
+                "operation 0, combination 2: lineage notices missing 0, extra 1",
+            ),
+            (
+                REVOKED_KEEP,
+                "combination 2: lineage notices missing 0, extra 1",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 0: lineage notices missing 0, extra 1",
+            ),
+            (
+                ENDED,
+                "operation 0, combination 2: lineage notices missing 0, extra 1",
+            ),
+            (
+                REVOKED_AGENT,
+                "combination 0: lineage notices missing 0, extra 1",
+            ),
+        ],
+    ),
+    (
+        Mode::LineageNoticeForRevokedToo,
+        "audb18-lineage-notice-for-revoked",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                REMOVAL,
+                "operation 0, combination 4: lineage notices missing 0, extra 1",
+            ),
+            (
+                KEPT,
+                "operation 0, combination 6: lineage notices missing 0, extra 1",
+            ),
+            (
+                RECOVERY,
+                "combination 4: lineage notices missing 0, extra 1",
+            ),
+            (
+                AGAIN,
+                "operation 0, combination 4: lineage notices missing 0, extra 1",
+            ),
+            (
+                REVOKED_KEEP,
+                "combination 4: lineage notices missing 0, extra 1",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 4: lineage notices missing 0, extra 1",
+            ),
+            (
+                ENDED,
+                "operation 0, combination 4: lineage notices missing 0, extra 1",
+            ),
+            (
+                REVOKED_AGENT,
+                "combination 4: lineage notices missing 0, extra 1",
+            ),
+        ],
+    ),
+    (
+        Mode::RecoveryDropsRegistrationLineageNotices,
+        "audb18-recovery-drops-registration-notices",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                RECOVERY,
+                "combination 0: lineage notices missing 3, extra 0",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 0: lineage notices missing 3, extra 0",
+            ),
+            (
+                REVOKED_AGENT,
+                "combination 0: lineage notices missing 3, extra 0",
+            ),
+        ],
+    ),
+    (
+        Mode::LineageNoticeSkipsRevokedSession,
+        "audb18-lineage-notice-skips-revoked-session",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                REVOKED_KEEP,
+                "combination 1: lineage notices missing 1, extra 0",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 1: lineage notices missing 1, extra 0",
+            ),
+            (
+                ENDED,
+                "operation 0, combination 1: lineage notices missing 1, extra 0",
+            ),
+        ],
+    ),
 ];
 
 fn lineage_table(name: &'static str, mode: Mode) -> TableRun {
@@ -1258,7 +2071,7 @@ fn every_lineage_mutant_fails_exactly_the_expected_cases() {
     let control = lineage_table("control", Mode::Correct);
     assert_eq!(
         (control.executed(), control.failed()),
-        (15, 0),
+        (23, 0),
         "{control:?}"
     );
     let mut summary = MutationSummary::default();

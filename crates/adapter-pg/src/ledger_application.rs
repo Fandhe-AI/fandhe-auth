@@ -7,7 +7,7 @@
 //!   読む経路の追跡先（割り当ては Claude の読み）: 本人の状態のほかの経路 TODO(#2327)、API Key TODO(#5668)、
 //!   連絡先 TODO(#1732)、接続 TODO(#5537)、退役した鍵 TODO(#1588)（再登録の拒否は #1588 の追記で追う）。
 //!   また、停止・削除・passkey の削除（復旧での全削除を含む）の適用で、既存のセッション・refresh・エージェントの
-//!   登録を失効させることを定めていない（未決。TODO(#7896)）。それらが使えるまま残るうちや、読む経路の無い種類が
+//!   登録を失効させることを定めていない（未決。TODO(#8324)）。それらが使えるまま残るうちや、読む経路の無い種類が
 //!   あるうちは、呼び出し元は `Ok` を理由に発行を再開しない（`ORST-5`・`ORST-7`・`AUDB-47`・`LIFE-32`・`SESS-33`）。
 //! - ID の受理の範囲は台帳（`bytea`。長さの上限なし）に合わせる。適用先の ID の列は `bytea` にし、一意性は
 //!   ID の SHA-256 の一意索引で持つ（失効した credential の表は hash の排他制約）。生成列は値がダンプに出ないので使わない。
@@ -133,7 +133,7 @@ const RECONFIRM_CONTACT: &str = "INSERT INTO public.principal_ledger_states AS t
 /// 鍵の行の有無によらず退役を残す（再登録の拒否は TODO(#1588)。再登録の拒否は #1588 の追記で追う）。
 const KEEP_RETIRED_KEY: &str = "INSERT INTO public.signing_key_ledger_states AS t \
     (kid, retired_at, seq) VALUES ($1, $2, $3) \
-    ON CONFLICT ((sha256(kid))) DO UPDATE SET retired_at = LEAST(t.retired_at, EXCLUDED.retired_at), \
+    ON CONFLICT ((sha256(kid))) DO UPDATE SET \
     seq = GREATEST(t.seq, EXCLUDED.seq) WHERE t.kid = EXCLUDED.kid";
 const RETIRE_KEY: &str = "UPDATE signing_keys SET state = 'retired', retired_at = $2 \
     WHERE kid = $1 AND state <> 'retired'";
@@ -364,6 +364,15 @@ pub(crate) async fn check_record_ledgers<'a>(
         }
     }
     Ok(())
+}
+
+/// 記録を示さない通常の操作を、台帳の ID を登録した DB では拒む（`D-2026-12-31-2` の (3)(a)）。
+/// 何も書く前に、書き込みと同じトランザクションで呼ぶ。ID を読めなければ、その保存の失敗を返す（未登録とみなさない）。
+pub(crate) async fn refuse_unrecorded(conn: &mut PgConnection) -> Result<(), StoreError> {
+    match read_ledger_id(conn).await? {
+        Some(_) => Err(StoreError::Rejected(Rejection::LedgerRecordRequired)),
+        None => Ok(()),
+    }
 }
 
 /// 番号を適用済みとして記録する。`false` は同じ書き手で適用済み（再適用か通常の操作が先）。

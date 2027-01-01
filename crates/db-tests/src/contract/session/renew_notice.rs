@@ -243,7 +243,7 @@ where
             e.records, e.notices
         ));
     }
-    // 系列の通知の数え方は仮置きなので、総数は固定しない。
+    // 系列の通知はここで数えないので、総数は固定しない。
     if drain(store, "control", case, DRAIN_LIMIT).await? == 0 {
         return Err("control: no notice to send".to_owned());
     }

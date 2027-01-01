@@ -247,7 +247,9 @@ pub trait RecoveryFlowStore: Send + Sync {
     /// 完了の成功の後は、同じ本人の旧いコードをどれも受理せず、完了と同時に走った開始の復旧セッションも有効なまま残さない。
     /// 登録状態の保存（`IDLK-21`・`AUDB-79`）: credential の保存と同じ原子的な単位で、登録状態を未登録のときだけ登録済みへ進める条件付き更新を行う。確定した拒否・ロールバックでは登録状態を変えない。`Unknown` は credential と登録状態が一体で反映済みかもしれない（`AUDB-28`）。
     /// 登録状態の保存（`IDLK-21`・`IDLK-25`）: credential を取り除いても登録状態は変えない（登録済みのまま。件数から導かない）。
-    /// 系列（仮置き・人の確認待ち）: 本人のセッションと登録に属する未失効の系列も同じ単位で失効させ、`jti` の全件を記録する（LIFE-32・AUDB-18）。
+    /// 系列: 本人のセッションと登録（どちらも失効済みを含む）に属する未失効の系列も同じ単位で失効させ、
+    /// `jti` の全件を記録する（LIFE-32・AUDB-18）。系列の通知は新しく失効した系列ごとに 1 件（`D-2026-12-31-3` の (3)(s)）。
+    /// 失効済みの持ち主を含むのは推奨で進めた扱い（利用者の最後の確認の前で、spec の決定ではない）。
     ///
     /// [`RecoveryCompletion::ledger_records`] が `Some` のときの実装の義務:
     /// - 状態の更新・番号の 1 件ずつの記録・適用済みの番号の前進を同じトランザクションにし、失敗したら全部戻す。
@@ -264,9 +266,17 @@ pub trait RecoveryFlowStore: Send + Sync {
     /// - 欠番と記録した番号の記録が 1 つでもあれば、`Err` にし何も変えない
     ///   （[`LedgerApplicationStore::settle_ledger_gaps`](super::LedgerApplicationStore::settle_ledger_gaps)）。
     ///
+    /// [`RecoveryCompletion::ledger_records`] が `None`（記録を示さない）ときの実装の義務（`D-2026-12-31-2` の (3)(a)）:
+    /// - 台帳の ID を登録した DB では
+    ///   [`Rejection::LedgerRecordRequired`](super::Rejection::LedgerRecordRequired) の [`StoreError::Rejected`]。
+    ///   同じトランザクションで、何も書く前に、本人・セッションの確かめより先に拒む。
+    /// - 旧い passkey が 0 件なら、空の並び（`Some`。0 件と示した）の呼び出しは拒まない。旧い passkey が残るのに
+    ///   0 件と示した呼び出しは、上の「記録の無いもの」として全体を戻して拒否する（`ORST-16`）。
+    /// - 登録した ID を読めなければ [`StoreError::Rejected`] にせず、ほかの保存の失敗と同じに返す。
+    /// - 未登録の DB では上の結果のまま。
+    ///
     /// 記録を付けない呼び出しは台帳先行（`AUDB-68`・`ORST-12`）を満たさないので、本番の復旧の完了に使わない。
-    /// 台帳の ID を登録した DB で拒否する形は次の PR（旧い passkey が 0 件なら、0 件と示した呼び出しは通す。
-    /// `D-2026-12-31-2` の (3)(a)）。TODO(#8303)
+    /// 限界: 未登録の DB では防げない。
     fn complete_recovery(
         &self,
         completion: Recorded<RecoveryCompletion>,

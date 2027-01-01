@@ -13,10 +13,14 @@ use std::sync::Arc;
 use super::admin_operation::{
     AdminOperation, AdminOperationEffect, AdminOperationRefusal, AdminOperationRefused,
 };
-use super::audit::{AdminAuditDeps, rejection_event, run_admin_operation_recorded};
+use super::audit::{
+    AdminAuditDeps, authorize_admin_action_recorded, rejection_event, run_admin_operation_recorded,
+};
 use super::fake::{FakeHostAuthorizer, Injected as HostInjected};
 use super::human_approval::{HumanApprovalInput, HumanApprovalRefusal, HumanConfirmationMethod};
-use super::{ActorId, AdminDenyReason, AuthorizeError, Decision, HostAuthorized, ResourceId};
+use super::{
+    ActorId, AdminAction, AdminDenyReason, AuthorizeError, Decision, HostAuthorized, ResourceId,
+};
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected};
 use crate::auth_event_sink::{AdminActionEventDetail, AttemptOutcome, AuthEvent, SinkError};
 use crate::ports::Clock;
@@ -168,6 +172,7 @@ fn every_reason_has_its_own_static_word() {
         (R::Host(AdminDenyReason::Timeout), "host_timeout"),
         (R::Host(AdminDenyReason::Failed), "host_failed"),
         (R::MarkMismatch, "mark_mismatch"),
+        (R::SelfTarget, "self_target"),
         (R::Approval(H::NotHumanSession), "session_not_human"),
         (R::Approval(H::ReauthRequired), "reauth_required"),
         (R::Approval(H::NotConfirmed), "not_confirmed"),
@@ -341,4 +346,53 @@ fn recorded_gate_future_is_send() {
         input(true, true, true, true),
         Counting(Arc::new(AtomicUsize::new(0))),
     ));
+}
+
+#[test]
+fn public_entry_future_is_send() {
+    fn assert_send<T: Send>(_: &T) {}
+    let host = FakeHostAuthorizer::always(ALLOW);
+    let sink = FakeAuthEventSink::always(Injected::Accept);
+    let clock = CountingClock::default();
+    let actor = ActorId::new(ACTOR).unwrap();
+    let resource = ResourceId::new(RESOURCE).unwrap();
+    assert_send(&authorize_admin_action_recorded(
+        &host,
+        &sink,
+        &clock,
+        &actor,
+        AdminAction::Invite,
+        &resource,
+    ));
+}
+
+#[test]
+fn public_entry_event_carries_no_actor_or_resource() {
+    let host = FakeHostAuthorizer::always(HOST_FAILURES[0].0);
+    let sink = FakeAuthEventSink::always(Injected::Accept);
+    let clock = CountingClock::default();
+    let actor = ActorId::new(ACTOR).unwrap();
+    let resource = ResourceId::new(RESOURCE).unwrap();
+    let got = poll_n(
+        authorize_admin_action_recorded(
+            &host,
+            &sink,
+            &clock,
+            &actor,
+            AdminAction::Delete,
+            &resource,
+        ),
+        16,
+    );
+    assert!(matches!(got, Some(Err(_))));
+    let events = sink.received();
+    let d = detail(&events[0]);
+    let mut outputs = d.field_bytes();
+    for text in [format!("{:?}", events[0]), format!("{d:#?}")] {
+        outputs.push(text.into_bytes());
+    }
+    assert!(!leaks(&outputs));
+    // 陽性対照: 混ぜれば検知する。
+    outputs.push(format!("x {RESOURCE}").into_bytes());
+    assert!(leaks(&outputs));
 }

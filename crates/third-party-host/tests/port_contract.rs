@@ -30,7 +30,7 @@ use fandhe_auth_db_tests::contract::outbound_http::{OutboundHttpProbe, OutboundO
 use fandhe_auth_db_tests::contract::port::ProbeFailed;
 use fandhe_auth_db_tests::contract::rng::RngProbe;
 use fandhe_auth_db_tests::contract::secret_provider::{SecretFault, SecretProviderProbe};
-use fandhe_auth_db_tests::suite;
+use fandhe_auth_db_tests::suite::{self, HostPortReports};
 use fandhe_auth_secret::SecretString;
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -272,11 +272,25 @@ impl OutboundHttpProbe for HostHttp {
     }
 }
 
+/// 5 ポートの報告を束ねる。1 つでも流し忘れれば `assert_clean` が失敗する。
 #[test]
 fn lib11_host24_port_implementations_run_the_suites() {
-    block_on(suite::clock("third-party", || HostClock(AtomicI64::new(0))));
-    block_on(suite::rng("third-party", HostRng::new));
-    block_on(suite::secret_provider("third-party", HostSecrets::default));
-    block_on(suite::host_authorizer("third-party", HostAdmin::default));
-    block_on(suite::outbound_http("third-party", HostHttp::default));
+    HostPortReports::new()
+        .with(block_on(suite::clock_report("third-party", || {
+            HostClock(AtomicI64::new(0))
+        })))
+        .with(block_on(suite::rng_report("third-party", HostRng::new)))
+        .with(block_on(suite::secret_provider_report(
+            "third-party",
+            HostSecrets::default,
+        )))
+        .with(block_on(suite::host_authorizer_report(
+            "third-party",
+            HostAdmin::default,
+        )))
+        .with(block_on(suite::outbound_http_report(
+            "third-party",
+            HostHttp::default,
+        )))
+        .assert_clean();
 }

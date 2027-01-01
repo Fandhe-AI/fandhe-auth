@@ -10,7 +10,7 @@
 //! 〔仮想〕の確認で、`UISF-37` などを満たした根拠や確定ではない（`ACPT-7`）。人のセキュリティレビュー（`TASK-83`）
 //! と人の観察の代わりにならない。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -23,11 +23,46 @@ const ADMIN_OPERATION: &str = "src/host_authorizer/admin_operation.rs";
 const REINVITE_ENTRY: &str = "src/host_authorizer/reinvite_entry.rs";
 // HAPR-8: 再招待の確認の明示を受ける入口の名前（固定）。この 2 件だけ。
 const REINVITE_ENTRIES: [&str; 2] = ["accept_admin_body", "accept_ops_attest"];
-// 入口の型。発行の結線（TASK-263）で使う箇所は、決まった時点でこの走査の許可に足す。
+// 入口の型。入口のファイルの外で使ってよい箇所は [`ENTRY_TYPE_USES`] に足す。
 const REINVITE_ENTRY_TYPES: [&str; 3] = [
     "ReinviteConfirmation",
     "AdminReinviteBody",
     "OpsAttestInput",
+];
+// 入口の型を使ってよい行（完全なパス・前後の空白を除いた行・件数）。別名・再輸出・作り口・使用の追加は落ちる（TASK-263）。
+const ENTRY_TYPE_USES: [(&str, &[(&str, usize)]); 2] = [
+    (
+        "src/reinvite_issue.rs",
+        &[
+            (
+                "use crate::host_authorizer::reinvite_entry::{AdminReinviteBody, ReinviteConfirmation};",
+                1,
+            ),
+            ("pub(crate) body: AdminReinviteBody<'a>,", 1),
+            ("confirmation: ReinviteConfirmation,", 2),
+        ],
+    ),
+    (
+        "src/reinvite_issue/tests.rs",
+        &[
+            (
+                "use crate::host_authorizer::reinvite_entry::{AdminReinviteBody, ReinviteConfirmation};",
+                1,
+            ),
+            (
+                "type Received = (ActingSessionCondition, PrincipalId, ReinviteConfirmation);",
+                1,
+            ),
+            ("confirmation: ReinviteConfirmation,", 1),
+            (") -> AdminReinviteBody<'_> {", 1),
+            ("AdminReinviteBody {", 1),
+            ("body: AdminReinviteBody<'_>,", 1),
+            (
+                "fn(HumanConfirmationMethod) -> AdminReinviteBody<'static>,",
+                1,
+            ),
+        ],
+    ),
 ];
 // 自動の承認者・LLM を示す語。
 const AUTO_APPROVER_WORDS: [&str; 8] = [
@@ -909,7 +944,7 @@ fn check_reinvite_entry(src: &str) -> Vec<String> {
     v
 }
 
-// HAPR-8: 入口の型は入口のファイルの外に現れない（他の経路から確認を作らせない）。
+// HAPR-8: 入口の型は、入口のファイルと許可した使用箇所の外に現れない（他の経路から確認を作らせない）。
 fn check_entry_types_confined(files: &[(String, String)]) -> Vec<String> {
     let mut v = Vec::new();
     for (name, src) in files {
@@ -923,9 +958,24 @@ fn check_entry_types_confined(files: &[(String, String)]) -> Vec<String> {
             v.push(format!("{name} は走査できない形: {e}"));
             continue;
         }
-        for id in idents(&c.lines.join("\n")) {
-            if REINVITE_ENTRY_TYPES.contains(&id) {
-                v.push(format!("{name} に入口の型 {id} がある"));
+        let allowed: &[(&str, usize)] = ENTRY_TYPE_USES
+            .iter()
+            .find(|(path, _)| name == path)
+            .map_or(&[], |(_, uses)| uses);
+        let mut found: BTreeMap<&str, usize> = BTreeMap::new();
+        for line in c.lines.iter().map(|l| l.trim()) {
+            if idents(line)
+                .iter()
+                .any(|id| REINVITE_ENTRY_TYPES.contains(id))
+            {
+                *found.entry(line).or_default() += 1;
+            }
+        }
+        for (line, n) in found {
+            if !allowed.contains(&(line, n)) {
+                v.push(format!(
+                    "{name} に許可の無い入口の型の使用がある: {line}（{n} 件）"
+                ));
             }
         }
     }
@@ -1517,6 +1567,42 @@ fn scanner_reinvite_entry_positive_controls() {
         .is_empty(),
         "判定の側に確認の型を足した変異"
     );
+}
+
+// HAPR-8: 使用箇所の許可は、完全なパス・行の形・件数だけに効く。期待は許可表から作らない。
+#[test]
+fn scanner_entry_type_uses_are_narrow() {
+    let flagged = |name: &str, src: &str| {
+        !check_entry_types_confined(&[(name.to_string(), src.to_string())]).is_empty()
+    };
+    let path = "src/reinvite_issue.rs";
+    let used =
+        "use crate::host_authorizer::reinvite_entry::{AdminReinviteBody, ReinviteConfirmation};\n";
+    assert!(!flagged(path, used));
+    assert!(flagged(path, &used.repeat(2)));
+    for src in [
+        "pub(crate) use crate::host_authorizer::reinvite_entry::ReinviteConfirmation as C;\n",
+        "pub(crate) use crate::host_authorizer::reinvite_entry::{AdminReinviteBody, ReinviteConfirmation};\n",
+        "AdminReinviteBody, ReinviteConfirmation, ReinviteEntryRejected, accept_admin_body,\n",
+        "pub use crate::host_authorizer::reinvite_entry::{\n    AdminReinviteBody, ReinviteConfirmation,\n};\n",
+        "pub(crate) type C = ReinviteConfirmation;\n",
+        "pub(crate) fn f() -> ReinviteConfirmation {\n",
+        "c: AdminReinviteBody<'_>,\n",
+        "c: OpsAttestInput<'_>,\n",
+        "use crate::host_authorizer::reinvite_entry::ReinviteConfirmation;\n",
+        "pub(crate) confirmation: ReinviteConfirmation,\n",
+        "pub(crate) body: AdminReinviteBody<'a>,\npub(crate) body: AdminReinviteBody<'a>,\n",
+    ] {
+        assert!(flagged(path, src), "{src}");
+    }
+    for other in [
+        "src/other.rs",
+        "src/x/reinvite_issue.rs",
+        "../backend/src/reinvite_issue.rs",
+        "src/reinvite_issue/more.rs",
+    ] {
+        assert!(flagged(other, used), "{other}");
+    }
 }
 
 // 陰性対照と読み方の対照: 通るべき形を誤って拒まない。

@@ -285,6 +285,7 @@ fn secret_column_inventory(r: ClientRegistration) -> usize {
         introspect_audiences: _,
         client_name: _,
         stateless_verification_only: _,
+        allow_post: _,
     } = r;
     usize::from(client_secret_hash.is_none())
 }

@@ -215,3 +215,6 @@ PostgreSQL の参照実装は「最終操作の時刻 + 行の長さ」が `bigi
 - 残り: #2954（期限切れ後の refresh の拒否。重なりは人が確かめる）・#8096（交換・一覧・再認証などほかの操作）・本番の経路への結線。この段で `SESS-19`・`SESS-20` を確定にしない（`ACPT-7`）。
 
 - 認可コードの交換と重要な操作の無操作の期限（#8096 の 1 つ目）は `t224-idle-other-ops.md`。
+- 確認と時刻の更新をまとめた crate 内の入口（5/8・#1136）は `t224-authenticate-and-touch.md`。
+- 絶対期限を延ばさないことなどの試験（7/8・#1138）は `t224-authenticate-and-touch.md`。
+- T_touch の見直しの条件（8/8・#1139）は `t224-authenticate-and-touch.md`。

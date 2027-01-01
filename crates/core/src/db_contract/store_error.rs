@@ -106,6 +106,7 @@ pub enum StoreError {
 ///         Rejection::ActorNotAccepted => 8,
 ///         Rejection::DifferentLedger => 9,
 ///         Rejection::UnregisteredLedger => 10,
+///         Rejection::LedgerRecordRequired => 11,
 ///     }
 /// }
 /// ```
@@ -151,6 +152,9 @@ pub enum Rejection {
     DifferentLedger,
     /// DB に台帳の ID が登録されていない（仮称。#8234）。扱いは [`Self::DifferentLedger`] と同じ。
     UnregisteredLedger,
+    /// 台帳の ID を登録した DB に、台帳の記録を示さない passkey の削除・復旧の完了を出した
+    /// （仮称。#8303。名前は最初の版の公開の前に人が確定する。#8304）。扱いは [`Self::DifferentLedger`] と同じ。
+    LedgerRecordRequired,
 }
 
 impl fmt::Display for Rejection {
@@ -168,6 +172,7 @@ impl fmt::Display for Rejection {
             Self::ActorNotAccepted => "actor not accepted",
             Self::DifferentLedger => "different ledger",
             Self::UnregisteredLedger => "unregistered ledger",
+            Self::LedgerRecordRequired => "ledger record required",
         })
     }
 }
@@ -200,7 +205,7 @@ impl std::error::Error for StoreError {}
 mod tests {
     use super::*;
 
-    fn every_rejection() -> [Rejection; 11] {
+    fn every_rejection() -> [Rejection; 12] {
         // 網羅の match: 列挙子が増えるとここでコンパイルが止まる
         let probe = |r: Rejection| match r {
             Rejection::AlreadyRegistered
@@ -213,7 +218,8 @@ mod tests {
             | Rejection::Collision
             | Rejection::ActorNotAccepted
             | Rejection::DifferentLedger
-            | Rejection::UnregisteredLedger => r,
+            | Rejection::UnregisteredLedger
+            | Rejection::LedgerRecordRequired => r,
         };
         [
             probe(Rejection::AlreadyRegistered),
@@ -227,6 +233,7 @@ mod tests {
             probe(Rejection::ActorNotAccepted),
             probe(Rejection::DifferentLedger),
             probe(Rejection::UnregisteredLedger),
+            probe(Rejection::LedgerRecordRequired),
         ]
     }
 
@@ -268,7 +275,7 @@ mod tests {
     #[test]
     fn variants_are_distinct() {
         let all = every_kind();
-        assert_eq!(all.len(), 13);
+        assert_eq!(all.len(), 14);
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
                 assert_ne!(a, b);

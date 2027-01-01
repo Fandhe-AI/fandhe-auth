@@ -95,5 +95,5 @@ pub use virtual_authenticator::{Protocol, Transport, VirtualAuthenticatorOptions
 pub use webauthn_error::WebAuthnErrorName;
 pub use webdriver::{
     AuthenticatorId, CredentialRef, CredentialSummary, CurrentUrl, ElementRef, WebDriverClient,
-    WebDriverSession,
+    WebDriverSession, WindowHandle,
 };

@@ -6,14 +6,14 @@
 //! 口の形は `D-2026-11-21-8`（HOST-21 の追記）に従い、特定のランタイムに依存しない（DPOL-1）。`actor`・`resource` は
 //! 不透明な識別子で、組込み先の組織・所属の型を含まない（LIB-3）。
 //!
-//! 誤りを拒否へ畳む処理は [`authorize_admin_action`]（HOST-15。#5286）。
+//! 誤りを拒否へ畳み、拒否を監査へ送る公開の口は [`authorize_admin_action_recorded`]（`HOST-12`・`HOST-13`・`HOST-15`・`LIFE-40`）。
 //!
 //! 人の承認を `Allow` だけで通さない判定は `human_approval`（HOST-16・HAPR-1。#5287。crate 内のみ）。
 //!
 //! 管理者の 6 操作（招待・管理者の招待・再招待・停止・再開・削除）の関門は `admin_operation`（HAPR-20。#5699。crate 内のみ）。
 //! 使い方と行・試験の対応は `docs/records/` の TASK-789 の記録（#5702。ファイル名の頭は `task-789-appr` で、`docs/records/` で 1 件だけに当たる）。
 //!
-//! 上の関門の拒否を監査へ渡す道は `audit`（`HOST-13`・`HOST-15`。crate 内のみ。公開するのは欄の型だけ）。
+//! 拒否を監査へ渡す道は `audit`（`HOST-13`・`HOST-15`）。公開するのは上の口と欄の型だけで、関門の側は crate 内のみ。
 //!
 //! 再招待の注記の型と検証は `reinvite_attestation`（HAPR-10。#550。crate 内のみ。判定の関数には渡さない）。
 //!
@@ -31,18 +31,36 @@
 //!
 //! 組込み先は [`HostAuthorizer`] を実装する。判定できないときは `Ok(Decision::Allow)` を返さず `Err` を返し、
 //! 期限は組込み先が持って超えたら [`AuthorizeError::Timeout`] を返す（HOST-14・HOST-15）。
-//! 本体は管理操作で `authorize` を直接呼ばず [`authorize_admin_action`] を通し、[`HostAuthorized`] の印を受けたときだけ
-//! 次の判定へ進む。拒否は理由を区別しない 1 種類の [`AdminActionDenied`] になる。`Allow` は人の承認を代えない（HOST-16）。
+//! 管理操作では `authorize` を直接呼ばず（型では止められない）[`authorize_admin_action_recorded`] を通し、[`HostAuthorized`] の印を
+//! 受けたときだけ次へ進む。拒否は理由を区別しない 1 種類の [`AdminActionDenied`] になる。`Allow` は人の承認を代えない（HOST-16）。
 //! 読み違えの注意と行・試験の対応は `docs/records/task-725-host-authorizer.md`。
 //!
 //! ```
 //! use core::future::Future;
 //! use core::pin::pin;
 //! use core::task::{Context, Poll, Waker};
+//! use fandhe_auth_core::auth_event_sink::{AuthEvent, AuthEventSink, SinkError};
 //! use fandhe_auth_core::host_authorizer::{
 //!     ActorId, AdminAction, AuthorizeError, Decision, HostAuthorizer, ResourceId,
-//!     authorize_admin_action,
+//!     authorize_admin_action_recorded,
 //! };
+//! use fandhe_auth_core::ports::Clock;
+//!
+//! struct MySink;
+//!
+//! impl AuthEventSink for MySink {
+//!     async fn record(&self, _: AuthEvent) -> Result<(), SinkError> {
+//!         Ok(()) // 記録先へ書き、書けなければ `Err` を返す。
+//!     }
+//! }
+//!
+//! struct MyClock;
+//!
+//! impl Clock for MyClock {
+//!     fn now(&self) -> i64 {
+//!         0 // 現在の UTC ミリ秒。
+//!     }
+//! }
 //!
 //! struct MyAuthorizer;
 //!
@@ -71,13 +89,25 @@
 //! }
 //!
 //! let res = ResourceId::new("res-1").unwrap();
+//! let allowed = |actor: &ActorId, action| {
+//!     match run(authorize_admin_action_recorded(&MyAuthorizer, &MySink, &MyClock, actor, action, &res)) {
+//!         Ok(mark) => {
+//!             assert_eq!(mark.actor(), actor);
+//!             true
+//!         }
+//!         Err(outcome) => {
+//!             // 記録の成否は利用者への応答に出さない。
+//!             let (_denied, recorded) = outcome.into_parts();
+//!             assert_eq!(recorded, Ok(()));
+//!             false
+//!         }
+//!     }
+//! };
 //! let ok = ActorId::new("actor-1").unwrap();
-//! let mark = run(authorize_admin_action(&MyAuthorizer, &ok, AdminAction::Invite, &res)).unwrap();
-//! assert_eq!(mark.actor().as_str(), "actor-1");
-//! assert!(run(authorize_admin_action(&MyAuthorizer, &ok, AdminAction::Delete, &res)).is_err());
+//! assert!(allowed(&ok, AdminAction::Invite));
+//! assert!(!allowed(&ok, AdminAction::Delete));
 //! for other in ["actor-2", "actor-3"] {
-//!     let a = ActorId::new(other).unwrap();
-//!     assert!(run(authorize_admin_action(&MyAuthorizer, &a, AdminAction::Invite, &res)).is_err());
+//!     assert!(!allowed(&ActorId::new(other).unwrap(), AdminAction::Invite));
 //! }
 //! ```
 //!
@@ -191,8 +221,9 @@ pub(crate) mod reinvite_attestation;
     )
 )]
 pub(crate) mod reinvite_entry;
-pub(crate) use decide::AdminDenyReason;
-pub use decide::{AdminActionDenied, HostAuthorized, authorize_admin_action};
+pub use audit::authorize_admin_action_recorded;
+pub use decide::{AdminActionDenied, HostAuthorized};
+pub(crate) use decide::{AdminDenyReason, authorize_admin_action};
 
 /// 操作する本人の不透明な識別子。空文字だけを拒否し、正規化しない（LIB-3）。
 ///
@@ -254,9 +285,9 @@ pub(crate) fn principal_ref(p: &PrincipalId) -> String {
 pub enum AdminAction {
     /// 招待。
     Invite,
-    /// 再招待。
+    /// 再招待。操作者自身を対象にした要求は、認可が許可しても [`authorize_admin_action_recorded`] が拒否する（`LIFE-40`）。
     Reinvite,
-    /// 停止。
+    /// 停止。操作者自身を対象にした要求は、この口ではまだ拒否されない（`LIFE-39`・`LIFE-49`。#1874・#1882）。認可の側で拒否する。
     Suspend,
     /// API Key の発行。
     IssueApiKey,
@@ -265,7 +296,7 @@ pub enum AdminAction {
     // 判別値を変えないため、既存の列挙子の後ろに足す（cargo-semver-checks の enum_no_repr_variant_discriminant_changed）。
     /// 再開。
     Resume,
-    /// 削除。
+    /// 削除。操作者自身を対象にした要求は、この口ではまだ拒否されない（`LIFE-39`・`LIFE-49`。#1874・#1882）。認可の側で拒否する。
     Delete,
     /// `actor` が、`resource`（API Key の scope の要素の文字列。内部 ID ではない）の権限を今持つか（`AMTH-19`）。
     ///
@@ -277,6 +308,32 @@ pub enum AdminAction {
     RevokeInvitation,
     /// 未使用の招待の一覧の読み取り。名前は仮称で人の確認待ち。
     ListInvitations,
+}
+
+impl AdminAction {
+    /// 操作者自身を対象にできない操作か。認可が許可しても拒否する（`LIFE-40`）。
+    /// wildcard を使わず、追加時に見直しを強いる。
+    // TODO(#1874)・TODO(#1882): 停止・削除の自己対象の拒否（`LIFE-39`・`LIFE-49`）はまだ無い。
+    pub(crate) const fn forbids_self_target(self) -> bool {
+        match self {
+            Self::Reinvite => true,
+            Self::Invite
+            | Self::Suspend
+            | Self::IssueApiKey
+            | Self::RevokeApiKey
+            | Self::Resume
+            | Self::Delete
+            | Self::DelegateApiKeyScope
+            | Self::InviteAdministrator
+            | Self::RevokeInvitation
+            | Self::ListInvitations => false,
+        }
+    }
+}
+
+/// 自己対象を禁じる操作で、操作者と対象が同じか。比較は文字列の一致。
+fn is_forbidden_self_target(action: AdminAction, actor: &ActorId, resource: &ResourceId) -> bool {
+    action.forbids_self_target() && actor.as_str() == resource.as_str()
 }
 
 /// 認可の判定。2 値に閉じる。
@@ -297,7 +354,7 @@ pub enum Decision {
 /// 認可の呼び出しの失敗の種別。欄・`source`・文字列を持たない（SECR-23）。
 ///
 /// 外向きの応答に出さず、認可の拒否と区別しない同じ形にする。本体はどの種別も拒否として扱う
-/// （HOST-15。畳み込みは [`authorize_admin_action`]）。集合は〔提案〕。
+/// （HOST-15。畳み込みは [`authorize_admin_action_recorded`]）。集合は〔提案〕。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AuthorizeError {

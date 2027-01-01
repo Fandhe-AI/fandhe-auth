@@ -16,7 +16,7 @@ use crate::dpop::base64url;
 use crate::dpop::{Es256VerifyPort, SignatureRejected, UNCOMPRESSED_POINT_LEN};
 use crate::es256_sign::ES256_SIGNATURE_LEN;
 use crate::jws_issue::TokenKind;
-use crate::rs256_sign::{RS256_MIN_MODULUS_BITS, bit_len};
+use crate::rs256_sign::modulus_is_acceptable;
 use crate::signing_alg::SigningAlg;
 
 /// 鍵の集合・鍵の作成を拒んだ区分。入力の値は運ばない。
@@ -79,7 +79,7 @@ impl VerifyKey {
         modulus: Vec<u8>,
         exponent: Vec<u8>,
     ) -> Result<Self, VerifyKeyRejected> {
-        if modulus.first().is_none_or(|b| *b == 0) || bit_len(&modulus) < RS256_MIN_MODULUS_BITS {
+        if !modulus_is_acceptable(&modulus) {
             return Err(VerifyKeyRejected::ModulusInvalid);
         }
         if exponent.first().is_none_or(|b| *b == 0) {
