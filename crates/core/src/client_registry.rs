@@ -36,7 +36,7 @@
 // エージェント用クライアントの試験用の登録の入力は `agent_clients`（TASK-301。`OCL-12`）。
 // DPoP 必須の登録で証明の無い要求を拒否する判定（`OCL-12`。TASK-301 4/4）は `dpop_requirement`。証明の検証には繋げていない。
 // client secret を使う登録の判定（`SECR-8`・`OCL-18`。TASK-507 1/4）と、保存値が argon2id の PHC 文字列の形かの検査（2/4）は `client_secret`。
-// `client_secret_basic` の認証の規則と照合の口（`OCL-18`。TASK-305 2/6）は `client_secret_auth`。
+// client secret の認証の規則（basic と、`allow_post` が真の登録の post。`OCL-18`・`OCL-19`。TASK-305）と照合の口は `client_secret_auth`。
 // 整合検査の入力の型・(A)(B) の検知・仮称 `check_consistency` は `consistency`（TASK-790。`OCL-62`）。
 
 mod backchannel_logout;
@@ -387,6 +387,7 @@ impl ClientRegistration {
         self.stateless_verification_only
     }
     /// `client_secret_post` を許すか（`OCL-19`）。読み込みは真を拒否するので、読み込んだ登録では偽。
+    /// この値を見る方式の判定は `client_secret_auth`。
     pub(crate) fn allow_post(&self) -> bool {
         self.allow_post
     }
