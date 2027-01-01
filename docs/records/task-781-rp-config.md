@@ -167,9 +167,11 @@ port の両端（1・65535）の受理は `production_accepts_origin_port_bounda
 
 ### `PKEY-24` との対応
 
-この repo で確かめたのは、localhost の特例を開発の区分に限る検査だけである。ブラウザでの登録・ログインと Cookie の部分、拒否したときに起動しない実行は組込み先の担当で、未確認。
+この段で確かめたのは、localhost の特例を開発の区分に限る検査だけである。ブラウザでの登録・ログインと Cookie の保存・送信は未確認で、この repo では `TASK-199`（#1805。子の #1811・#1812）が追う（Cookie の確認の置き場は組込み先へ移す予定だが、受け先の記録までは今の行が有効）。拒否したときに起動しない実行は組込み先の担当で、未確認。
 
 ### 実行したコマンド（どれも終了コード 0）
+
+この節の一覧と下の表は `40e99b54a` の時点のもの。後の流し直しは節の末尾の段落による。
 
 - `cargo test -p fandhe-auth-core --lib rp_config`: 変更の前は 50 件、後は 52 件で失敗 0
 - `cargo test -p fandhe-auth-core --test rp_profile`: 3 件、失敗 0
@@ -187,7 +189,9 @@ port の両端（1・65535）の受理は `production_accepts_origin_port_bounda
 | http の拒否を先頭の origin だけに当てる | 足した 2 本 |
 | 本番の分岐の先頭で、開発の条件を満たす設定を受理する | `no_config_is_accepted_by_both_profiles` |
 
+`a0b48deb9`（`main` の取り込みと、3 件の許可リスト・`https` の IP を試験に足した後）で、上の `cargo test` の 4 つ（`--lib rp_config` は 52 件）と `make build`・`make lint`・`make check` を流し直し、どれも終了コード 0 だった。`make test-ci-1`・`make test-ci-2` と上の表の 4 通りは流し直しておらず、先端の全体の結果は PR の CI による。同じ版で、RP ID の suffix の判定を許可リストの先頭 2 件だけに当てる変え方をすると `production_rejects_allow_list_with_one_localhost_or_ip_origin` が落ちることを確かめ、戻した（コミットしていない）。
+
 ### 残り
 
-- `webauthn-rs` 側の検査は未検証。
+- `webauthn-rs` 側の RP ID と origin の検査は未検証。#1766 が追う（`PKEY-18` の「ライブラリの検査」）。
 - `RpConfig`・`validate`・`RpConfigRejected` の公開の範囲と表示名の欄は、#5449 の着手の前に利用者へ伺う。
