@@ -27,6 +27,7 @@ use crate::recovery_code_issue::generate_recovery_codes;
 use crate::session_value::completion_tests::block_on;
 use crate::uniform_failure::{RecoveryFailureReason, UniformFailure};
 
+mod entry_tests;
 mod reissue_tests;
 mod response_tests;
 
