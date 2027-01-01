@@ -14,6 +14,7 @@ pub mod replay;
 pub mod issue;
 pub mod issuer;
 mod list_pages;
+pub mod reinvite;
 pub mod revoke;
 
 use super::{StoreFuture, join_all};

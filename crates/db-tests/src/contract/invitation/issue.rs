@@ -562,7 +562,7 @@ async fn login<S: SessionStore + SessionValueHashSource + InvitationIssuerSeed>(
     login_until(store, who, SESSION_EXPIRES).await
 }
 
-async fn login_until<S: SessionStore + SessionValueHashSource + InvitationIssuerSeed>(
+pub(super) async fn login_until<S: SessionStore + SessionValueHashSource + InvitationIssuerSeed>(
     store: &S,
     who: PrincipalId,
     expires_at_ms: i64,
