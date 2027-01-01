@@ -1375,4 +1375,94 @@ mod tests {
         assert!(ok.validate(RpProfile::Production).is_ok());
         assert!(!format!("{ok:?}").contains("auth.example.test"));
     }
+
+    // PKEY-24・PKEY-40: 1 つの設定が開発と本番の両方で受理される組は無い（組の選びは本体の設計）。
+    #[test]
+    fn no_config_is_accepted_by_both_profiles() {
+        let rp_ids = [
+            "localhost",
+            "x.localhost",
+            "auth.example.test",
+            "example.com",
+            "com",
+        ];
+        let origins = [
+            "http://localhost",
+            "https://localhost:18201",
+            "https://x.localhost",
+            "https://auth.example.test",
+            "https://app.auth.example.test",
+            "http://auth.example.test",
+            "https://example.com",
+            "https://app.com",
+            "http://127.0.0.1",
+        ];
+        // 許可リストは 1 件の全部と、異なる 2 件の順序つきの全部。
+        let mut lists: Vec<Vec<&str>> = origins.iter().map(|o| vec![*o]).collect();
+        for a in origins {
+            lists.extend(origins.iter().filter(|b| **b != a).map(|b| vec![a, *b]));
+        }
+
+        let (mut total, mut dev_ok, mut prod_ok) = (0, 0, 0);
+        for rp_id in rp_ids {
+            for list in &lists {
+                let cfg = RpConfig::new(rp_id, list.iter().copied());
+                let dev = outcome(cfg.validate(RpProfile::Development));
+                let prod = outcome(cfg.validate(RpProfile::Production));
+                total += 1;
+                if dev.is_ok() {
+                    dev_ok += 1;
+                    assert_eq!(
+                        prod,
+                        Err(RejectReason::ProductionRpIdLocalhost),
+                        "{rp_id} {list:?}"
+                    );
+                }
+                if prod.is_ok() {
+                    prod_ok += 1;
+                    assert_eq!(
+                        dev,
+                        Err(RejectReason::DevelopmentRpIdNotLocalhost),
+                        "{rp_id} {list:?}"
+                    );
+                }
+            }
+        }
+        // 受理が 0 件のまま通らないように、件数も固定する。
+        assert_eq!((total, dev_ok, prod_ok), (405, 4, 5));
+    }
+
+    // PKEY-18・PKEY-19・PKEY-24・PKEY-40: 本番の許可リストに localhost・IP の origin が 1 件混ざれば、位置によらず全体を拒否する
+    // （位置の組と、IP の origin を形式不正とする扱いは本体の設計）。
+    #[test]
+    fn production_rejects_allow_list_with_one_localhost_or_ip_origin() {
+        use RejectReason::*;
+        let good = "https://auth.example.test";
+        let sub = "https://app.auth.example.test";
+        assert_eq!(outcome(prod("auth.example.test", &[good])), Ok(()));
+        assert_eq!(outcome(prod("auth.example.test", &[good, sub])), Ok(()));
+        for (bad, expected) in [
+            ("http://localhost", ProductionOriginNotHttps),
+            ("http://localhost:8080", ProductionOriginNotHttps),
+            ("https://localhost", ProductionRpIdNotOriginSuffix),
+            ("http://127.0.0.1:8080", ProductionOriginMalformed),
+            ("http://[::1]:8080", ProductionOriginMalformed),
+            ("https://127.0.0.1", ProductionOriginMalformed),
+            ("https://[::1]:8443", ProductionOriginMalformed),
+        ] {
+            for origins in [
+                vec![bad],
+                vec![bad, good],
+                vec![good, bad],
+                vec![good, bad, sub],
+                vec![good, sub, bad],
+            ] {
+                assert_eq!(
+                    outcome(prod("auth.example.test", &origins)),
+                    Err(expected),
+                    "{origins:?}"
+                );
+            }
+        }
+    }
 }
