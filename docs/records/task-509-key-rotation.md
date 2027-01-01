@@ -50,6 +50,8 @@
 
 記録を足した後にも `make check`・`make secret-scan` を流し、終了コード 0 だった。
 
+上の表の後に `origin/main` を merge した（commit `5016988c7`）。merge の後は `cargo test -p fandhe-auth-core --locked --lib access_claims`（116 件合格）、上の 4 つの統合試験（30 件合格）、`make lint`（終了コード 0）を流し直した。`make check`・`make test-ci-1`・`make test-ci-2` は流し直していない。
+
 検出力の確認（手元で一時的に入れて失敗を確かめ、戻した）:
 
 - 保存を見る流れで読み取りを飛ばすと、更新と喪失の 2 件が落ちる。
