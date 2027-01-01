@@ -20,7 +20,11 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 const SINK_ROLE: &str = "issuance_sink_writer";
 
 const SINK_DDL: [&str; 3] = [
-    "CREATE TABLE issuance_record_copies (record_id uuid PRIMARY KEY, route text NOT NULL, at_ms bigint NOT NULL)",
+    concat!(
+        "CREATE TABLE issuance_record_copies (record_id uuid PRIMARY KEY, route text NOT NULL, ",
+        "at_ms bigint NOT NULL, principal_id bytea NOT NULL, client_id bytea NOT NULL, ",
+        "lineage_id uuid NOT NULL)",
+    ),
     "CREATE ROLE issuance_sink_writer NOLOGIN",
     "GRANT INSERT, SELECT ON issuance_record_copies TO issuance_sink_writer",
 ];
@@ -31,6 +35,9 @@ pub struct Copied {
     pub id: String,
     pub route: String,
     pub at_ms: i64,
+    pub principal: Vec<u8>,
+    pub client: Vec<u8>,
+    pub lineage: String,
 }
 
 /// 業務の DB の記録と保存先の写しの突き合わせの結果（ID の集合）。
@@ -53,10 +60,8 @@ impl Difference {
 
 /// 中身の比較はここだけに置く。
 pub fn reconcile(committed: &[Copied], stored: &[Copied]) -> Difference {
-    let index = |list: &[Copied]| -> BTreeMap<String, (String, i64)> {
-        list.iter()
-            .map(|c| (c.id.clone(), (c.route.clone(), c.at_ms)))
-            .collect()
+    let index = |list: &[Copied]| -> BTreeMap<String, Copied> {
+        list.iter().map(|c| (c.id.clone(), c.clone())).collect()
     };
     let (committed, stored) = (index(committed), index(stored));
     let mut diff = Difference::default();
@@ -75,9 +80,18 @@ pub fn reconcile(committed: &[Copied], stored: &[Copied]) -> Difference {
     diff
 }
 
-fn copied(rows: Vec<(String, String, i64)>) -> Vec<Copied> {
+type StoredRow = (String, String, i64, Vec<u8>, Vec<u8>, String);
+
+fn copied(rows: Vec<StoredRow>) -> Vec<Copied> {
     rows.into_iter()
-        .map(|(id, route, at_ms)| Copied { id, route, at_ms })
+        .map(|(id, route, at_ms, principal, client, lineage)| Copied {
+            id,
+            route,
+            at_ms,
+            principal,
+            client,
+            lineage,
+        })
         .collect()
 }
 
@@ -88,12 +102,23 @@ fn route_name(route: IssuanceRoute) -> &'static str {
     }
 }
 
-/// 業務の DB の commit 済みの発行の記録の全件。
+/// 業務の DB の commit 済みの発行の記録の全件。本人を引けない記録は、空の値で返して食い違いにする。
+/// 本番の写しの文は使わず、試験の側の文で読む。
 pub async fn committed_issuances(pool: &PgPool) -> Vec<Copied> {
     copied(
         sqlx::query_as(concat!(
-            "SELECT record_id::text, 'exchange', at_ms FROM auth_code_change_records WHERE kind = 'issuance' ",
-            "UNION ALL SELECT record_id::text, 'rotation', at_ms FROM refresh_change_records WHERE kind = 'issuance'",
+            "WITH issued AS (",
+            "SELECT r.record_id, 'exchange' AS route, r.at_ms, i.lineage_id FROM auth_code_change_records r ",
+            "JOIN auth_code_issued_tokens i ON i.code_sha256 = r.code_sha256 WHERE r.kind = 'issuance' ",
+            "UNION ALL SELECT record_id, 'rotation', at_ms, lineage_id FROM refresh_change_records ",
+            "WHERE kind = 'issuance') ",
+            "SELECT x.record_id::text, x.route, x.at_ms, ",
+            "COALESCE((SELECT p.principal_id FROM refresh_lineage_owners o ",
+            "JOIN session_principals p ON p.session_row_id = o.session_row_id WHERE o.lineage_id = x.lineage_id), ",
+            "(SELECT a.principal_id FROM refresh_lineage_owners o ",
+            "JOIN agent_registrations a ON a.registration_id = o.agent_registration_id ",
+            "WHERE o.lineage_id = x.lineage_id), ''::bytea), l.client_id, l.lineage_uid::text ",
+            "FROM issued x JOIN refresh_lineages l ON l.lineage_id = x.lineage_id",
         ))
         .fetch_all(pool)
         .await
@@ -104,10 +129,13 @@ pub async fn committed_issuances(pool: &PgPool) -> Vec<Copied> {
 /// 保存先の写しの全件。
 pub async fn stored_copies(pool: &PgPool) -> Vec<Copied> {
     copied(
-        sqlx::query_as("SELECT record_id::text, route, at_ms FROM issuance_record_copies")
-            .fetch_all(pool)
-            .await
-            .expect("stored copies"),
+        sqlx::query_as(concat!(
+            "SELECT record_id::text, route, at_ms, principal_id, client_id, lineage_id::text ",
+            "FROM issuance_record_copies",
+        ))
+        .fetch_all(pool)
+        .await
+        .expect("stored copies"),
     )
 }
 
@@ -211,14 +239,21 @@ impl IssuanceRecordSink for PgSink {
     ) -> impl Future<Output = Result<(), IssuanceSinkError>> + Send {
         let id = record.record_id().to_owned();
         let (route, at_ms) = (route_name(record.route()), record.at_ms());
+        let principal = record.principal().as_bytes().to_vec();
+        let client = record.client().as_bytes().to_vec();
+        let lineage = record.lineage().to_owned();
         async move {
             let inserted = sqlx::query(concat!(
-                "INSERT INTO issuance_record_copies (record_id, route, at_ms) ",
-                "VALUES ($1::uuid, $2, $3) ON CONFLICT (record_id) DO NOTHING",
+                "INSERT INTO issuance_record_copies ",
+                "(record_id, route, at_ms, principal_id, client_id, lineage_id) ",
+                "VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid) ON CONFLICT (record_id) DO NOTHING",
             ))
             .bind(&id)
             .bind(route)
             .bind(at_ms)
+            .bind(&principal)
+            .bind(&client)
+            .bind(&lineage)
             .execute(&self.pool)
             .await
             .map_err(classify)?
@@ -226,14 +261,15 @@ impl IssuanceRecordSink for PgSink {
             if inserted == 1 {
                 return Ok(());
             }
-            let stored: (String, i64) = sqlx::query_as(
-                "SELECT route, at_ms FROM issuance_record_copies WHERE record_id = $1::uuid",
-            )
+            let stored: (String, i64, Vec<u8>, Vec<u8>, String) = sqlx::query_as(concat!(
+                "SELECT route, at_ms, principal_id, client_id, lineage_id::text ",
+                "FROM issuance_record_copies WHERE record_id = $1::uuid",
+            ))
             .bind(&id)
             .fetch_one(&self.pool)
             .await
             .map_err(classify)?;
-            if stored == (route.to_owned(), at_ms) {
+            if stored == (route.to_owned(), at_ms, principal, client, lineage) {
                 Ok(())
             } else {
                 Err(IssuanceSinkError::Conflict)

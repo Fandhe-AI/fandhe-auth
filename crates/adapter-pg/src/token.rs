@@ -18,7 +18,7 @@ use fandhe_auth_core::db_contract::{
 };
 use sqlx::PgPool;
 
-use crate::issuance_transfer::{IssuanceRecordCopy, IssuanceRoute};
+use crate::issuance_transfer::{IssuanceRecordCopy, IssuanceRoute, read_copy};
 use crate::revocation::{
     OUTBOX_SCHEMA, SCHEMA_AGENT_REGISTRATIONS, SCHEMA_LINEAGE_OWNERS, Tx,
     install_revocation_schema, new_id, revoke_registration_of_lineage,
@@ -26,10 +26,12 @@ use crate::revocation::{
 use crate::session::SCHEMA_SESSIONS;
 
 /// 系列。失効の列は #780 で表の形を変えずに済むよう今から持つ。
+/// `lineage_uid` は保存先の写しに入れる系列の ID。連番の `lineage_id` は復元で戻り、別の系列が同じ番号を持ちうる（`AAUD-11`）。
 pub(crate) const LINEAGES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_lineages (\
     lineage_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
     client_id bytea NOT NULL CHECK (octet_length(client_id) > 0), \
-    revoked_at_ms bigint)";
+    revoked_at_ms bigint, \
+    lineage_uid uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE)";
 
 /// refresh。平文・可逆な形の列を持たない（SECR-1・SECR-4）。時刻は UTC ミリ秒の整数だけ（AUDB-16）。
 pub(crate) const TOKENS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_tokens (\
@@ -402,6 +404,8 @@ struct RotateArgs<'a> {
     next_expires: i64,
     kinds: &'a [&'static str],
     now_ms: i64,
+    /// 転送する写しを読み返すか。
+    want_copy: bool,
     #[cfg(feature = "fault-injection")]
     stop: Option<RefreshFault>,
     #[cfg(feature = "fault-injection")]
@@ -436,7 +440,7 @@ impl PgTokenStore {
         rotation: Recorded<RefreshRotation>,
         at: ReuseFault,
     ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
-        let rotate = self.rotate_with(rotation, None, Some(at));
+        let rotate = self.rotate_with(rotation, false, None, Some(at));
         async move { rotate.await.map(|(outcome, _)| outcome) }
     }
 
@@ -448,7 +452,7 @@ impl PgTokenStore {
         rotation: Recorded<RefreshRotation>,
         at: RefreshFault,
     ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
-        let rotate = self.rotate_with(rotation, Some(at), None);
+        let rotate = self.rotate_with(rotation, false, Some(at), None);
         async move { rotate.await.map(|(outcome, _)| outcome) }
     }
 
@@ -499,12 +503,14 @@ impl PgTokenStore {
     }
 
     /// 回転し、新しいものを発行したら commit 済みの発行の記録の写しも返す。
+    /// 写しを作れない発行（持ち主の本人が引けない）は `Unknown` で巻き戻す。
     pub(crate) fn rotate_recorded(
         &self,
         rotation: Recorded<RefreshRotation>,
     ) -> impl std::future::Future<Output = Result<RotatedWithRecords, StoreError>> + Send {
         self.rotate_with(
             rotation,
+            true,
             #[cfg(feature = "fault-injection")]
             None,
             #[cfg(feature = "fault-injection")]
@@ -515,6 +521,7 @@ impl PgTokenStore {
     fn rotate_with(
         &self,
         rotation: Recorded<RefreshRotation>,
+        want_copy: bool,
         #[cfg(feature = "fault-injection")] stop: Option<RefreshFault>,
         #[cfg(feature = "fault-injection")] reuse_stop: Option<ReuseFault>,
     ) -> impl std::future::Future<Output = Result<RotatedWithRecords, StoreError>> + Send {
@@ -538,6 +545,7 @@ impl PgTokenStore {
                 next_expires,
                 kinds: &kinds,
                 now_ms,
+                want_copy,
                 #[cfg(feature = "fault-injection")]
                 stop,
                 #[cfg(feature = "fault-injection")]
@@ -564,7 +572,14 @@ impl TokenStore for PgTokenStore {
         &self,
         rotation: Recorded<RefreshRotation>,
     ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
-        let rotate = self.rotate_recorded(rotation);
+        let rotate = self.rotate_with(
+            rotation,
+            false,
+            #[cfg(feature = "fault-injection")]
+            None,
+            #[cfg(feature = "fault-injection")]
+            None,
+        );
         async move { rotate.await.map(|(outcome, _)| outcome) }
     }
 
@@ -729,11 +744,9 @@ async fn rotate_statements(
             .await
             .map_err(|e| classify_sqlx(&e))?;
         let [id] = <[String; 1]>::try_from(ids).map_err(|_| StoreError::Unknown)?;
-        records.push(IssuanceRecordCopy::new(
-            id,
-            IssuanceRoute::Rotation,
-            a.now_ms,
-        ));
+        if a.want_copy {
+            records.push(read_copy(tx, IssuanceRoute::Rotation, &id).await?);
+        }
     }
     #[cfg(feature = "fault-injection")]
     inject(a, RefreshFault::BeforeCommit)?;

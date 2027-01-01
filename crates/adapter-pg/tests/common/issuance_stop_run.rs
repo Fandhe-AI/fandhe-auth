@@ -24,7 +24,8 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_it_harness::fault::{FaultTimeline, InstanceFaultHandle};
 use fandhe_auth_it_harness::{
-    Database, DatabaseConfig, DatabaseEndpoint, Harness, HarnessConfig, RunningHarness,
+    BackupHandle, Database, DatabaseConfig, DatabaseEndpoint, Harness, HarnessConfig,
+    RunningHarness,
 };
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
@@ -59,8 +60,15 @@ pub(crate) const TRIALS: u32 = 50;
 pub(crate) const WAIT: Duration = Duration::from_secs(30);
 
 pub async fn start() -> (RunningHarness, PgPool, DatabaseEndpoint) {
+    let (running, pool, ep, _) = start_with_backup().await;
+    (running, pool, ep)
+}
+
+/// [`start`] と同じで、バックアップと復元の口も返す。
+pub async fn start_with_backup() -> (RunningHarness, PgPool, DatabaseEndpoint, BackupHandle) {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
+    let backup = db.backup_handle();
     let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
     let ep = handle.get().expect("endpoint");
     let opts = PgConnectOptions::new()
@@ -79,7 +87,7 @@ pub async fn start() -> (RunningHarness, PgPool, DatabaseEndpoint) {
     install_auth_code_schema(&pool).await.expect("code schema");
     install_token_schema(&pool).await.expect("token schema");
     install_stop_points(&pool).await;
-    (running, pool, ep)
+    (running, pool, ep, backup)
 }
 
 /// 1 試行の前後で比べる状態。件数だけを持つ（値・jti・ハッシュは持たない。SECR-23）。

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
+use super::idle;
 use super::issuance_stop::{
     AFTER_RETURN, CHILD_APP, EV, OpOutcome, POINTS, Route, derive, emit, hex, hold,
     install_stop_function, prepare, release, run_op, run_op_on, set_point, unhex,
@@ -17,16 +18,16 @@ use super::issuance_stop::{
 };
 use super::issuance_stop_run::{self, StopSignal, TRIALS, WAIT, assert_no_unrecorded};
 use super::transfer_store::{
-    Copied, PgSink, compare, config, connect_options, install_sink_schema, stored_copies,
-    writer_pool,
+    Copied, PgSink, committed_issuances, compare, config, connect_options, install_sink_schema,
+    stored_copies, writer_pool,
 };
 use super::{rand_secret, sha256};
-use fandhe_auth_adapter_pg::PgTransferredIssuance;
-use fandhe_auth_core::db_contract::{IssuanceRecordTransfer, StoreError};
+use fandhe_auth_adapter_pg::{PgRevocationStore, PgTransferredIssuance};
+use fandhe_auth_core::db_contract::{IssuanceRecordTransfer, PrincipalId, SessionId, StoreError};
 use fandhe_auth_it_harness::fault::{FaultTimeline, InstanceFaultHandle};
 use fandhe_auth_it_harness::{
-    Database, DatabaseConfig, DatabaseEndpoint, EndpointHandle, Harness, HarnessConfig,
-    RunningHarness,
+    BackupHandle, Database, DatabaseConfig, DatabaseEndpoint, EndpointHandle, Harness,
+    HarnessConfig, RunningHarness,
 };
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
@@ -70,11 +71,13 @@ pub struct Env {
     pub sink_writer: PgPool,
     pub sink_ep: DatabaseEndpoint,
     pub sink_handle: EndpointHandle,
+    /// 業務の DB のバックアップと復元の口。
+    backup: BackupHandle,
 }
 
 impl Env {
     pub async fn start() -> Self {
-        let (business_running, pool, ep) = issuance_stop_run::start().await;
+        let (business_running, pool, ep, backup) = issuance_stop_run::start_with_backup().await;
         let db = Database::new(DatabaseConfig::new());
         let sink_handle = db.endpoint_handle();
         let sink_running =
@@ -113,7 +116,25 @@ impl Env {
             sink_writer,
             sink_ep,
             sink_handle,
+            backup,
         }
+    }
+
+    /// 業務の DB の論理バックアップ。停止点と lock が無い時点で呼ぶ（メモリだけで持つ）。
+    pub fn backup(&self) -> Vec<u8> {
+        self.backup.backup().expect("backup")
+    }
+
+    /// 業務の DB だけを戻し、接続を張り直す。呼ぶ前に子と lock の接続を残さない。保存先は戻さない。
+    pub async fn restore(&mut self, archive: &[u8]) {
+        self.pool.close().await;
+        idle::wait_sessions_gone(&self.ep).await;
+        self.backup.restore(archive).expect("restore");
+        self.pool = PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(connect_options(&self.ep))
+            .await
+            .expect("reconnect");
     }
 
     /// 後送りを 1 回呼ぶ。
@@ -134,32 +155,65 @@ impl Env {
 
 /// `seed` の発行の記録（commit されていれば 1 件）。
 pub async fn record_of(pool: &PgPool, route: Route, seed: &str) -> Option<Copied> {
-    let (sql, name, label) = match route {
+    let (sql, label) = match route {
         Route::Exchange => (
-            "SELECT record_id::text, at_ms FROM auth_code_change_records WHERE code_sha256 = $1 AND kind = 'issuance'",
-            "exchange",
+            "SELECT record_id::text FROM auth_code_change_records WHERE code_sha256 = $1 AND kind = 'issuance'",
             "code",
         ),
         Route::Rotate => (
             concat!(
-                "SELECT r.record_id::text, r.at_ms FROM refresh_change_records r JOIN refresh_tokens t ",
+                "SELECT r.record_id::text FROM refresh_change_records r JOIN refresh_tokens t ",
                 "ON t.lineage_id = r.lineage_id WHERE t.refresh_sha256 = $1 AND r.kind = 'issuance'",
             ),
-            "rotation",
             "cur",
         ),
     };
-    let rows: Vec<(String, i64)> = sqlx::query_as(sql)
+    let ids: Vec<String> = sqlx::query_scalar(sql)
         .bind(sha256(&derive(seed, label)))
         .fetch_all(pool)
         .await
         .expect("record of issuance");
-    assert!(rows.len() <= 1, "one issuance record per input");
-    rows.into_iter().next().map(|(id, at_ms)| Copied {
-        id,
-        route: name.to_owned(),
-        at_ms,
-    })
+    assert!(ids.len() <= 1, "one issuance record per input");
+    let id = ids.into_iter().next()?;
+    let found = committed_issuances(pool)
+        .await
+        .into_iter()
+        .find(|c| c.id == id);
+    Some(found.expect("committed record"))
+}
+
+/// `seed` の入力に結び付ける本人。件ごとに違う値にする。
+pub fn principal_of(seed: &str) -> PrincipalId {
+    PrincipalId::new(sha256(&derive(seed, "principal"))).expect("principal")
+}
+
+/// [`prepare`] に加えて、系列の持ち主になるセッションに本人を結び付ける（写しは本人を要る）。
+pub async fn prepare_linked(pool: &PgPool, route: Route, seed: &str) {
+    prepare(pool, route, seed).await;
+    let principal = principal_of(seed);
+    match route {
+        Route::Exchange => {
+            let session = SessionId::new(derive(seed, "session")).expect("session");
+            PgRevocationStore::new(pool.clone())
+                .seed_session_principal(&session, &principal)
+                .await
+                .expect("seed principal");
+        }
+        Route::Rotate => {
+            let linked = sqlx::query(concat!(
+                "INSERT INTO session_principals (session_row_id, principal_id) ",
+                "SELECT o.session_row_id, $2 FROM refresh_tokens t ",
+                "JOIN refresh_lineage_owners o ON o.lineage_id = t.lineage_id WHERE t.refresh_sha256 = $1",
+            ))
+            .bind(sha256(&derive(seed, "cur")))
+            .bind(principal.as_bytes())
+            .execute(pool)
+            .await
+            .expect("seed principal")
+            .rows_affected();
+            assert_eq!(linked, 1, "one session to link");
+        }
+    }
 }
 
 /// 子の接続（止まったバックエンドを含む）を終わらせる。
@@ -357,16 +411,16 @@ impl TransferChild {
 }
 
 /// 1 試行の結果。
-struct Trial {
+pub struct Trial {
     /// 3 件目が commit されたか。
-    committed: bool,
-    returned: bool,
+    pub committed: bool,
+    pub returned: bool,
     /// commit 済みで、後送りの前に保存先へ届いていない記録の ID。
-    missing: Option<String>,
+    pub missing: Option<String>,
 }
 
 /// 同じ子で 2 件を発行した後、3 件目を `point` で止める。
-async fn trial(
+pub async fn trial(
     env: &Env,
     signal: StopSignal,
     child_name: &str,
@@ -378,7 +432,7 @@ async fn trial(
     let seed = SecretString::new(rand_secret());
     let seeds = [1, 2, 3].map(|n: u32| SecretString::new(derive(seed.expose(), &n.to_string())));
     for s in &seeds {
-        prepare(&env.pool, route, s.expose()).await;
+        prepare_linked(&env.pool, route, s.expose()).await;
         *prepared += 1;
     }
     let mut child = spawn(env, child_name, route, &seed);
@@ -497,7 +551,7 @@ async fn trial(
 /// 陰性対照: 転送の待ちを通らない発行は、突き合わせに欠け 1 件で出て、後送りで消える。
 async fn control(env: &Env, route: Route) {
     let seed = SecretString::new(rand_secret());
-    prepare(&env.pool, route, seed.expose()).await;
+    prepare_linked(&env.pool, route, seed.expose()).await;
     assert!(run_op(&env.pool, route, seed.expose()).await, "control");
     assert_eq!(
         compare(&env.pool, &env.sink_admin).await.counts(),
