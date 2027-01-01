@@ -932,7 +932,7 @@ impl RecoveryFlowStore for Model {
         ready(Ok(()))
     }
 
-    // 使用済みは失効と同じ印で表す（未決。`recovery_flow` の契約の未決の項）。
+    // 使用済みは失効と同じ印で表す（`D-2026-12-31-3` の (3)(y)）。
     fn complete_recovery(
         &self,
         completion: Recorded<RecoveryCompletion>,
