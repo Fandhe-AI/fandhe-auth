@@ -69,7 +69,7 @@ struct Env {
     serial: Arc<Mutex<u64>>,
 }
 
-/// 実行ごとに一意の番号から作る値（使い捨ての DB の中だけ。SECR-23）。
+/// 秘密でない ID（jti・grant など）に使う、実行の中で一意の番号。秘密値は `common::rand_secret` で作る。
 fn next(serial: &Mutex<u64>) -> u64 {
     let mut n = serial.lock().expect("serial");
     *n += 1;
@@ -85,7 +85,7 @@ fn bytes(tag: u8, n: u64) -> Vec<u8> {
 fn new_refresh(n: u64) -> NewRefresh {
     NewRefresh::new(
         RefreshJti::new(bytes(0xA1, n)).expect("jti"),
-        SecretString::new(format!("refresh-{n:032x}")),
+        SecretString::new(common::rand_secret()),
         TOKEN_EXPIRES_MS,
     )
     .expect("refresh")
@@ -222,11 +222,11 @@ impl IssuanceTransferProbe for Env {
         let n = next(&self.serial);
         let item = match route {
             TransferRoute::Exchange => {
-                let session = SessionId::new(format!("session-{n:032x}")).expect("session");
+                let session = SessionId::new(common::rand_secret()).expect("session");
                 PgSessionStore::new(self.pool.clone())
                     .seed_standard_session(&session, NOW_MS - 1, NOW_MS - 1, NOW_MS + 3_600_000)
                     .await?;
-                let value = SecretString::new(format!("code-{n:032x}"));
+                let value = SecretString::new(common::rand_secret());
                 let grant = test_grant(
                     AuthCodeGrantId::new(bytes(0xC3, n)).expect("grant id"),
                     0x21,
@@ -240,7 +240,7 @@ impl IssuanceTransferProbe for Env {
                 Prepared::Code { value, grant }
             }
             TransferRoute::Rotate => {
-                let value = SecretString::new(format!("seed-{n:032x}"));
+                let value = SecretString::new(common::rand_secret());
                 let client = vec![0x22; 8];
                 let first = NewRefresh::new(
                     RefreshJti::new(bytes(0xD4, n)).expect("jti"),
@@ -367,6 +367,41 @@ async fn slow_sink_is_unknown_and_backfill_is_idempotent() {
     .await;
     assert_eq!(cut.expect("back-fill returns"), Err(StoreError::Retryable));
 
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn backfill_without_a_free_connection_is_retryable() {
+    let (running, pool) = start().await;
+    let (sink, serial) = (MemorySink::default(), Arc::default());
+    let env = Env::new(&pool, &sink, &serial);
+    let item = env
+        .prepare_issuance(TransferRoute::Exchange)
+        .await
+        .expect("prepare");
+    assert_eq!(env.issue_stopping_before_transfer(item).await, Ok(()));
+
+    // 接続の枠が 1 つの pool で、その 1 本を握っている間は記録を読めない。
+    let narrow = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_millis(500))
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("connect");
+    let blocked = Env::new(&narrow, &sink, &serial);
+    let held = narrow.acquire().await.expect("acquire");
+    assert_eq!(
+        blocked.transfer_pending_issuance_records().await,
+        Err(StoreError::Retryable)
+    );
+    assert!(sink.ids().is_empty());
+    drop(held);
+    assert_eq!(blocked.transfer_pending_issuance_records().await, Ok(()));
+    assert_eq!(sink.ids().len(), 1);
+
+    narrow.close().await;
     pool.close().await;
     running.stop().expect("stops");
 }

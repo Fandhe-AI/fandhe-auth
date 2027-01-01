@@ -3,7 +3,7 @@
 //! - 業務の commit が成功した後、自分の記録の ID と中身を保存先が受け取るまで成功を返さない。
 //!   位置や順序では判定しないので、復元で連番が戻っても古い記録を自分の分と読まない。
 //! - 上限の超過・恒久的な誤りは `Unknown`。送り直すのは記録の追記だけで、発行の操作は繰り返さない。
-//! - 後送りは追記 1 件ごとに同じ上限で打ち切り、応答の無い保存先は `Retryable` にする。
+//! - 後送りは追記 1 件ごとに同じ上限で打ち切る。応答の無い保存先と、記録の読み取りの一時的な失敗は `Retryable`。
 //! - 保存先の停止中は発行も失敗する。残った記録は [`IssuanceRecordTransfer`] を呼ぶまで届かない。
 //! - [`PgAuthCodeStore`]・[`PgTokenStore`] を直接使う形は、記録を同じ DB だけに置く構成（`AAUD-9`）で、ここを通らない。
 //!
@@ -23,6 +23,7 @@ use fandhe_auth_core::db_contract::{
 };
 use sqlx::PgPool;
 
+use crate::recovery_code::classify_sqlx;
 use crate::{PgAuthCodeStore, PgTokenStore};
 
 /// 保存先に届かないときの送り直しの間隔。
@@ -172,7 +173,14 @@ where
                 .bind(PAGE)
                 .fetch_all(&self.pool)
                 .await
-                .map_err(|_| StoreError::Unknown)?;
+                .map_err(|e| {
+                    // 食い違いを見た後の失敗は、呼び直せば解けるものに見せない。
+                    if *conflicted {
+                        StoreError::Unknown
+                    } else {
+                        classify_sqlx(&e)
+                    }
+                })?;
             let Some((last, _)) = rows.last() else {
                 return Ok(());
             };
@@ -487,6 +495,40 @@ mod tests {
             append.as_mut().poll(&mut cx),
             Poll::Ready(Err(IssuanceSinkError::Unavailable))
         );
+    }
+
+    /// 応答しない接続先への pool で、接続の枠の時間切れを起こす（Docker は要らない）。
+    #[tokio::test(flavor = "multi_thread")]
+    async fn aaud11_audb5_backfill_read_timeout_is_retryable_unless_a_conflict_was_seen() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(200))
+            .connect_lazy_with(
+                sqlx::postgres::PgConnectOptions::new_without_pgpass()
+                    .host("127.0.0.1")
+                    .port(port),
+            );
+        let minute = Duration::from_secs(60);
+        let config = fandhe_auth_core::auth_config::AuthConfig::new()
+            .with_max_partition(minute)
+            .with_first_passkey_grant_ttl(minute * 10)
+            .with_status_probe_interval(minute)
+            .with_status_snapshot_max_age(minute * 2)
+            .with_external_login_flow_ttl(minute * 5)
+            .with_outbox_lease(minute)
+            .with_rp_iat_future_tolerance(minute)
+            .with_client_assertion_max_lifetime(minute)
+            .validate()
+            .expect("config");
+        let store = PgTransferredIssuance::new(pool, Silent, &config, |_| std::future::ready(()));
+        for (seen, expected) in [(false, StoreError::Retryable), (true, StoreError::Unknown)] {
+            let mut conflicted = seen;
+            let result = store
+                .backfill(PENDING_EXCHANGE, IssuanceRoute::Exchange, &mut conflicted)
+                .await;
+            assert_eq!(result, Err(expected));
+        }
     }
 
     #[test]
