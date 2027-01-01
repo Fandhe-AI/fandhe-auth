@@ -36,7 +36,7 @@ pub const NOW_MS: i64 = 1_700_000_000_000;
 pub const EXPIRES_MS: i64 = NOW_MS + 86_400_000;
 /// 試験の advisory lock の鍵（試験の値）。
 const LOCK_KEY: i64 = 80_622_229_147_472;
-const EV: &str = "issuance-stop-event ";
+pub(crate) const EV: &str = "issuance-stop-event ";
 
 const STOP_TABLE: &str = "CREATE TABLE IF NOT EXISTS issuance_stop_points (point text PRIMARY KEY)";
 const STOP_FUNCTION: &str = "CREATE OR REPLACE FUNCTION issuance_stop() RETURNS trigger \
@@ -63,14 +63,14 @@ pub enum Route {
 }
 
 impl Route {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Route::Exchange => "exchange",
             Route::Rotate => "rotate",
         }
     }
 
-    fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         match s {
             "exchange" => Some(Route::Exchange),
             "rotate" => Some(Route::Rotate),
@@ -79,14 +79,14 @@ impl Route {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut s, b| {
         let _ = write!(s, "{b:02x}");
         s
     })
 }
 
-fn unhex(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn unhex(s: &str) -> Option<Vec<u8>> {
     if s.is_empty() || !s.len().is_multiple_of(2) || !s.is_ascii() {
         return None;
     }
@@ -243,6 +243,14 @@ pub async fn run_op_on(
 
 /// 止める仕組みの DDL を入れる。点は `set_point` で有効にするまで働かない。
 pub async fn install_stop_points(pool: &PgPool) {
+    install_stop_function(pool).await;
+    for ddl in STOP_TRIGGERS {
+        sqlx::query(ddl).execute(pool).await.expect("stop trigger");
+    }
+}
+
+/// 停止点の表と trigger 関数だけを入れる（trigger は呼び出し元が張る）。
+pub async fn install_stop_function(pool: &PgPool) {
     sqlx::query(STOP_TABLE)
         .execute(pool)
         .await
@@ -251,9 +259,6 @@ pub async fn install_stop_points(pool: &PgPool) {
         .execute(pool)
         .await
         .expect("stop fn");
-    for ddl in STOP_TRIGGERS {
-        sqlx::query(ddl).execute(pool).await.expect("stop trigger");
-    }
 }
 
 pub async fn set_point(pool: &PgPool, point: &str, on: bool) {
@@ -393,7 +398,7 @@ pub fn run_issuance_child(child_name: &str) {
 }
 
 /// 1 行を 1 回の書き込みで出して flush する（signal の直前までの行を親が読める）。
-fn emit(body: &str) {
+pub(crate) fn emit(body: &str) {
     let mut out = std::io::stdout().lock();
     let _ = out.write_all(format!("{EV}{body}\n").as_bytes());
     let _ = out.flush();
