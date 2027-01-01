@@ -16,10 +16,12 @@
 //! - セッションは読み返しの件数で見て、残った 1 件が残す操作中のセッションであることは系列の回転で見る。別の本人は変えない。
 //! - 失効は置いた `jti` の全件の記録で見て、残った値の回転が拒否されることでも見る。失効した系列の消費済みの値は
 //!   再利用と判定されることを最後に見る（`TokenStore::rotate_refresh` の doc）。未消費の行を消すかは契約に無いので問わない。
-//! - 見ないもの: 通知の宛先と中身。確定の後に系列だけを別に失効させる形と、残したセッションの作成時刻と絶対期限
-//!   （`SESS-34`。読む口がこの表の境界に無い）（追跡 #8364）。回転と記録つきの削除・復旧の同時実行（追跡 #1563）。
+//! - 記録つきの削除で残す操作中のセッションの作成時刻と絶対期限は変わらないことを見る（`SESS-34`）。
+//! - 記録を示さない復旧の完了（未登録の DB）でも、系列・消費済みの値・通知を同じように見る。
+//! - 見ないもの: 通知の宛先と中身。確定の後に系列だけを別の書き込みで失効させる形のうち、注入の口がその書き込みに
+//!   届かない作り（組込み先がコードで確かめる。`RevocationStore` の doc）。回転と記録つきの削除・復旧の同時実行（追跡 #1563）。
 //!   系列の失効と `jti` の記録の時刻の値と二重（追跡 #8304）。ほかの失効操作の後の消費済みの値の再利用の判定は
-//!   `contract/token/` の `revoked_reuse.rs` と `exchange_lineage.rs` の表が見る（台帳の記録を付けない復旧の完了の後は見ない。追跡 #8364）。
+//!   `contract/token/` の `revoked_reuse.rs` と `exchange_lineage.rs` の表が見る。
 //! - 記録を添えない削除・復旧の完了は、登録した DB で拒まれ何も変えないこと、未登録の DB で成功すること、ID を読めなければ
 //!   拒否でない失敗になることを見る（`D-2026-12-31-2` の (3)(a)）。見ないもの: 確かめを書き込みと別のトランザクションで行う形、
 //!   登録済みの ID を覚える形（読めないケースで落ちることはあるが、狙って見てはいない）、呼び出しと同時の ID の登録。
@@ -35,6 +37,7 @@ use super::super::recovery_flow::{
     CompleteInjection, POINTS, RecoveryFlowFixture, RecoveryFlowInterruptedComplete,
     RecoveryFlowReadBack,
 };
+use super::super::revocation::credential_delete::CredentialDeleteSessionTimesReadBack;
 use super::super::revocation::principal_injection::{
     CREDENTIAL_POINTS, PrincipalInterruptedRevoke, PrincipalRevokeInjection,
 };
@@ -133,6 +136,7 @@ pub trait RefreshLineageNoticeReadBack: Send + Sync {
 /// 系列のケース表が要る境界をまとめた名前。
 trait Lineages:
     Backed
+    + CredentialDeleteSessionTimesReadBack
     + RecoveryFlowReadBack
     + RecoveryFlowInterruptedComplete
     + PrincipalInterruptedRevoke
@@ -149,6 +153,7 @@ trait Lineages:
 }
 impl<S> Lineages for S where
     S: Backed
+        + CredentialDeleteSessionTimesReadBack
         + RecoveryFlowReadBack
         + RecoveryFlowInterruptedComplete
         + PrincipalInterruptedRevoke
@@ -182,7 +187,8 @@ pub fn lineage_cases<
         + RefreshReuseReadBack
         + LedgerIdUnreadableSeed
         + RefreshLineageNoticeReadBack
-        + UnusableSessionSeed,
+        + UnusableSessionSeed
+        + CredentialDeleteSessionTimesReadBack,
 >() -> Vec<Case<S>> {
     vec![
         Case {
@@ -276,6 +282,14 @@ pub fn lineage_cases<
         Case {
             id: "AUDB-68/refused-without-record-when-ledger-id-unreadable",
             run: without_record_unreadable::<S>,
+        },
+        Case {
+            id: "SESS-34/recorded-removal-keeps-acting-session-times",
+            run: kept_session_times::<S>,
+        },
+        Case {
+            id: "AUDB-18/recovery-without-record-revokes-lineages",
+            run: recovery_without_record_lineages::<S>,
         },
     ]
 }
@@ -1068,6 +1082,48 @@ fn kept_removal<S: Lineages>(store: &S) -> CaseFuture<'_> {
     })
 }
 
+/// SESS-34: 記録つきの削除で残す操作中のセッションは、作成時刻と絶対期限が変わらない。
+/// 失効済みの passkey の削除でも同じ。
+fn kept_session_times<S: Lineages>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        at_tail(store).await?;
+        let base = applied(store).await?;
+        let ctx = "first removal";
+        let first = world(store, CASE_KEPT_TIMES, 0, base, &widest()).await?;
+        open_recovery(store, &first, first.sessions.len(), ctx).await?;
+        expect_kept_times(store, &first, 0, base, ctx).await?;
+
+        let ctx = "removal of a revoked passkey";
+        let again = removed_world(store, CASE_KEPT_TIMES, 1, &widest(), ctx).await?;
+        let base = at_tail(store).await?;
+        open_recovery(store, &again, 2, ctx).await?;
+        expect_kept_times(store, &again, KEPT_AFTER_REMOVAL, base, ctx).await
+    })
+}
+
+/// `at` 番目のセッションを残す削除の前後で、その時刻が同じであることを見る。
+async fn expect_kept_times<S: Lineages>(
+    store: &S,
+    world: &World,
+    at: usize,
+    base: Option<LedgerSeq>,
+    ctx: &str,
+) -> Result<(), String> {
+    let kept = world.sessions.get(at).ok_or("session")?;
+    let failed = |_| format!("{ctx}: session times read back failed");
+    let before = store.read_session_times(kept).await.map_err(failed)?;
+    // 同じ値どうしの比べで通る準備を作らない。
+    if before.created_at_ms >= before.expires_at_ms {
+        return Err(format!("{ctx}: precondition: session times"));
+    }
+    remove(store, world, Op::Remove(Some(at)), base).await?;
+    expect_sessions(store, world, (1, 0), ctx).await?;
+    if store.read_session_times(kept).await.map_err(failed)? != before {
+        return Err(format!("{ctx}: the kept session times changed"));
+    }
+    Ok(())
+}
+
 /// 手前に未適用の記録がある成功でも、系列・セッション・通知・変更の記録は操作そのものが書く。
 /// 残りを再適用する前に見る。
 async fn behind_unapplied<S: Lineages>(store: &S, case: u8, op: Op) -> Result<(), String> {
@@ -1740,6 +1796,8 @@ const CASE_RECOVERY_STATED_ZERO: u8 = 0x1B;
 const CASE_REMOVAL_WITHOUT_RECORD_UNREGISTERED: u8 = 0x1C;
 const CASE_RECOVERY_WITHOUT_RECORD_UNREGISTERED: u8 = 0x1D;
 const CASE_WITHOUT_RECORD_UNREADABLE: u8 = 0x1E;
+const CASE_RECOVERY_WITHOUT_RECORD_LINEAGES: u8 = 0x1F;
+const CASE_KEPT_TIMES: u8 = 0x20;
 
 /// 記録を添えずに `id` の passkey の削除を呼ぶ。
 async fn remove_without_record<S: Lineages>(
@@ -2026,6 +2084,21 @@ fn recovery_without_record_unregistered<S: Lineages>(store: &S) -> CaseFuture<'_
         let result = complete_without_record(store, &world.seeded.flow, &session).await?;
         expect_record_required(result, ctx)?;
         expect_same_as(store, &world.principal, &before, ctx).await
+    })
+}
+
+/// AUDB-18: 記録を示さない復旧の完了（未登録の DB。本番では使わない）でも、記録つきと同じく系列を失効させる。
+/// 消費済みの値は再利用と判定し、新しく失効した系列ごとに通知が 1 件増える。
+fn recovery_without_record_lineages<S: Lineages>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let ctx = "lineages after a recovery without a record";
+        let world = unregistered_prepared(store, CASE_RECOVERY_WITHOUT_RECORD_LINEAGES).await?;
+        let session = open_recovery(store, &world, world.sessions.len(), ctx).await?;
+        let done = pre_state(store, &world, Vec::new()).await?;
+        complete_without_record(store, &world.seeded.flow, &session)
+            .await?
+            .map_err(|_| format!("{ctx}: the operation was refused"))?;
+        expect_after(store, &world, Op::Recover, &done, ctx).await
     })
 }
 
