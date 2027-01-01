@@ -9,12 +9,20 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` の公開の認可の口 `host_authorizer::authorize_admin_action` を公開から外し、監査の送り先と時計を必ず受け取る `authorize_admin_action_recorded` に置き換えた（拒否を監査へ 1 件送る。`HOST-12`・`HOST-13`・`HOST-15`・`D-2026-12-25-3` の (3)(i)・#7881。名前は仮称）。再招待（`AdminAction::Reinvite`）で操作者と対象が同じ文字列なら、認可が許可しても拒否する（`LIFE-40`）。`AdminActionEventDetail::operation` の語に `api_key_issue`・`api_key_revoke`・`api_key_scope_delegate` を足した（仮称）。
+  移行: `authorize_admin_action` の代わりに `authorize_admin_action_recorded` を呼び、`AuthEventSink` と `Clock` を渡す。`Err` は `into_parts()` で拒否と記録の成否に分ける。成否は利用者への応答に出さない。再招待では操作者と対象を同じ形の本人の内部 ID で渡し、操作者自身を対象にした再招待は行えないものとして扱う。公開の口から API Key の操作を問うた拒否は `ApiKeyRejected` でなく `AdminActionRejected` になるので、監視は両方を見る。
+- **破壊的変更**: クライアントの登録の読み込み（`load_registrations`）は、フラグメント（`#` 以降。空の `#` だけも）つきの `backchannel_logout_uri` を拒否する（根拠は OpenID Connect Back-Channel Logout 1.0 の 2.2。登録の検査の行 `OCL-13` にフラグメントの条件は無い。#8340）。今まで受け付けていた値も拒否になり、1 件でも拒否すると全体の読み込みが失敗する。`%23` はこの理由では拒否しない。`redirect_uris` の扱いは変えていない。
+  移行: 登録の `backchannel_logout_uri` から `#` 以降を取り除く。
 - **破壊的変更**: 届けるコードの桁数 `AuthConfig::delivered_code_length` は 6〜10 桁だけを受ける（既定は 6。`D-2026-12-31-3` の (3)(n)・#8322）。11 以上は `AuthConfig::validate` が `delivered_code_length` の `TooLong` で拒否する。
   移行: 11 以上を設定していた組込み先は 6〜10 にする。入力欄の桁数もそれに合わせる。
 - **破壊的変更**: 台帳の ID を登録した DB では、台帳の記録を添えない passkey の削除（`ledger_entry()` が `None`）と、記録を示さない復旧の完了（`ledger_records()` が `None`）を拒否する契約にした（`AUDB-68`・`D-2026-12-31-2` の (3)(a)・#8303）。`db_contract::Rejection` に `LedgerRecordRequired` を足した（名前は仮称で、最初の版の公開の前に人が確定する。#8304）。復旧で旧い passkey が 0 件なら「0 件」と示せば通す。未登録の DB は今のままで、この拒否では防げない。`fandhe-auth-db-tests` は系列の表に 7 件を足し、`contract::ledger_backed::cases` の型は `RecoveryFlowReadBack` も要る。系列の表（`lineage_cases`）と `suite` の台帳の記録を添える操作の入口の型は、試験の準備の境界 `LedgerIdUnreadableSeed`（仮称。最初の版の公開の前に人が確定する。#8304）も要る。
   移行: 保存先の実装は、記録の無いこの 2 つの操作で、何も書く前に同じトランザクションの中で台帳の ID を読み、登録があれば `LedgerRecordRequired` を返す（読めなければ保存の失敗を返す）。登録した DB を使う呼び出し元は、台帳へ追記した記録を添える（復旧で旧い passkey が無いときは空の一覧を添える）。記録なしでこの 2 つを呼ぶ契約テストの `factory` は、ID を登録していない保存先を返す。台帳の記録を添える操作の表を流す組込み先は、`LedgerIdUnreadableSeed` を実装する（ID・番号・本人の状態を書き換えずに、ID を読めなくして戻す）。
+- **破壊的変更**: `fandhe-auth-core` の `EnrollmentStore::consume_first_passkey_grant` の実装の義務を足した（`TASK-759` 3/10・`AUDB-79`・`IDLK-23`・#5570。案で人の確認待ち）。連結・接続・本人の有効・登録状態は入力で受けない。本人の行を固定した後に、消費と同じトランザクションの中で保存された行から判定し、呼び出し側が先に確かめた結果を理由に省かない。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否は人の確認待ち）。
+  移行: 上の義務を満たす。行の固定と同時の操作は、今の契約テストでは確かめない（#5576・#5526）。実装の側で試験する。
 - **破壊的変更**: 台帳の再適用で初めて失効・退役させた passkey・署名鍵の時刻を、台帳の記録の時刻とする契約にした（`AUDB-68`・`D-2026-12-31-3` の (3)(r)・#8252）。同じ対象の番号が後の記録（時刻が小さいときも）や、通常の操作で失効済みの対象では動かさない。`fandhe-auth-db-tests` の `ledger_effects::cases` が時刻の一致を見るようになり、`ledger_backed::effects::effect_cases` に 1 件を足した。この表と `suite::ledger_backed` の型は `LedgerEffectReadBack` も要る。
   移行: 再適用の時刻や丸めた時刻を書いている保存先は、記録の `at_ms` をそのまま書き、既にある時刻を上書きしない。記録を添える操作の表を流す組込み先は `LedgerEffectReadBack` を実装する（`suite::ledger_effects` を流していれば同じ実装を使える）。`read_ledger_credential_revoked_at` は、再適用だけでなく通常の削除と復旧の完了が置いた失効の時刻も返す。同じ対象の記録が番号の順に届かないときの時刻は未定で、契約テストは固定しない。
+- **破壊的変更**: passkey の削除で、`keep_session` に渡していない失効済みのセッションに残る refresh の系列も失効させる契約にした（`AUDB-47`・`AUDB-18`・`D-2026-12-31-3` の (3)(t)・#8256）。系列の失効の通知は、新しく失効した系列ごとに 1 件と定めた（同 (3)(s)）。`fandhe-auth-db-tests` は `credential_delete_cases` と `ledger_backed::lineages::lineage_cases` に 1 件ずつ足し、`lineage_cases` は系列の通知の数も見る。`lineage_cases` と `suite::ledger_backed` の型は、読み返しの境界 `RefreshLineageNoticeReadBack`（仮称。最初の版の公開の前に人が確定する。#8304）も要る。
+  移行: 削除の操作で、失効済みのセッションの未失効の系列も同じトランザクションで失効させ、`jti` を全件記録し、新しく失効した系列ごとに通知を 1 件書く。この表を流す組込み先は `RefreshLineageNoticeReadBack` を実装する（未使用の行を消す保存先は、消した後も同じ系列の通知を数えられる形にする）。復旧の完了も、本人のセッションと登録（どちらも失効済みを含む）に残る未失効の系列を失効させ、系列ごとに通知を 1 件書く（失効済みの持ち主を含むのは推奨で進めた扱いで、決定ではない）。期限切れでも未失効の系列は同じに数え（Claude の案）、既に失効済みの系列には書かない。
 
 ### Removed
 
@@ -35,6 +43,10 @@
 
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に、発行の記録の転送を待つ上限の欄 `issuance_transfer_wait`（既定 5 秒、範囲 1〜30 秒。範囲外は `validate` が拒否。`with_issuance_transfer_wait`）を足した。あわせて後送りの契約 `db_contract::IssuanceRecordTransfer` と `fandhe-auth-db-tests` の `suite::issuance_transfer` を足した（`AAUD-11`・TASK-483 2/6・#1966。名前は仮称で人の確認待ち）。方式は強制しない。
   移行: 既存のコードの変更は不要。新しい設定は、発行の記録が別の保存先に届くまで待つ実装だけが読み、`ValidConfig::config()` の `issuance_transfer_wait()` をその実装へ渡す。 待つ実装を使う呼び出し元の扱い: `Unknown` は commit 済みかもしれない。呼び出し元は渡したトークンを捨て、端末へ返さない。同じコード・refresh で呼び直すと再提示になり、系列（登録が持ち主なら登録も）が失効する。呼び直さない場合、使われない refresh は期限か失効まで DB に残る。
+- **破壊的変更**: `fandhe-auth-core` に本人の停止と再開の保存の契約 `db_contract::PrincipalStateStore` と、状態の型・遷移の表を足した(名前は仮称)。`Rejection` に `StateMismatch`(記録の無い呼び出しの拒否は `LedgerRecordRequired` を使う)、`ChangeKind` に `Suspension`・`Resumption` が増える。`fandhe-auth-db-tests` には契約の表 `suite::principal_state`(28 件。停止で API Key・PAT の失効の番号が残ることも見る)と準備と読み返しの口 `PrincipalStateSeed` を足した。台帳の記録を添えない停止は、台帳の ID の登録によらず `LedgerRecordRequired` で拒否して何も書かない(API Key・PAT の失効を台帳の番号で表すため。`HOST-11`)。記録を添えない再開は、ID を登録した DB では拒否し、未登録の DB では通す(番号 362・292。推奨で進めた扱いで、人の確認待ち。#1870)。**この操作だけではセッションの失効もログインの拒否も起きない**(TODO(#2328))。**停止が残すのは API Key・PAT の失効の番号だけ**で、鍵の検証がその番号を見て拒否する契約はまだ無く、停止の前に発行した鍵はそれが入るまで通りうる(TODO(#5668))。版のある本人への停止・再開は、記録の番号が版より大きいことも要る(`LIFE-55`)。管理者の入口は crate の中だけで、外へはつながない(`TASK-266`・#1872)。
+  移行: `Rejection`・`ChangeKind` の名前を一覧にしている箇所(保存の対応表・表の制約)に増えた分を足す。本人の状態を保存する組込み先は `PrincipalStateStore` を実装し、`suite::principal_state_report` を流す(台帳・適用先・招待の実装も同じ型に要る)。`fandhe-auth-adapter-pg`(試験用)の `principal_ledger_states` は版の無い状態を許す制約に変えたので、作り直す。
+- **破壊的変更**: `fandhe-auth-db-tests` に、依存ポートの契約テストの報告を束ねる `suite::HostPortReports` と、定数 `suite::HOST_PORTS`・`HOST_PORTS_WITHOUT_ENTRY` を足した（`HOST-24`・`LIB-12`・`TASK-727`・#5303。名前は仮称）。`assert_clean` は、`HOST_PORTS` の報告の欠け・ポートでない契約の報告の混入・不合格か 0 件の報告があると失敗する。
+  移行: 不要。既存の入口と合否は変わらない。使う場合は、各ポートの `_report` の結果を `with` で足して `assert_clean` を呼ぶ。本体の版を上げて `HOST_PORTS` にポートが増えると、この枠を使う組込み先の合否は厳しくなる。
 - `fandhe-auth-core` の `AdminActionEventDetail::reason_code` の語に `self_target` を足した（操作者自身を対象にした再招待の拒否。`LIFE-40`・`TASK-263`・#1862。仮称。互換を保つ追加）。
 - **破壊的変更**: `fandhe-auth-core` の `client_registry::load_registrations` が受ける登録の項目に、任意の `allow_post`（`Flag`。`client_secret_post` の許可。`OCL-19`）を足した（`TASK-305`・#3563。名前は仮称）。省略は偽で、真はプロファイルによらず拒否する。
   移行: 不要。省略した登録の結果は変わらない。`allow_post` を書いた登録は、これまで値によらず `UnknownItem`（`item()` は `None`）で拒否していたが、偽は受理し、真は `RejectedValue`（`item()` は `allow_post`）で拒否する。

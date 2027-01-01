@@ -139,6 +139,10 @@ DB の遮断を Host に効かせるときは、転送器 `DbFaultProxy` を挟�
 同じ 2 つの出力は、`COPY` の行を列の値へ戻し `bytea` を復号してから同じ全件を掛ける（7/8。`tests/common/backup_values.rs`。
 値の取り出しの判定だけは、Docker の要らない `tests/backup_values_scan.rs` でも確かめる）。
 
+KEK・HMAC 鍵が認証 DB と同じ保存面に無いことの検査（`SECR-9`。TASK-509 4/8）は `adapter-pg` の `tests/key_separation_pg.rs`
+（Docker）と `tests/key_separation_scan.rs`（Docker 不要）。範囲と限界は `docs/records/task-509-secret-store.md` の 8 章。
+合成の試行の passkey の鍵の走査（TASK-509 5/8）は `tests/synthetic_passkey_pg.rs`（Docker）と `tests/synthetic_passkey_scan.rs`。同じ記録の 9 章。
+
 ## CI との関係
 
 CI の runner に DB は無い。Docker を使う試験は `#[ignore]` にして `make test` から分け（「ignored」と数えられ、

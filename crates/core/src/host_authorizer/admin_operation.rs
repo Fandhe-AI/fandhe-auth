@@ -14,7 +14,7 @@ use core::future::Future;
 use super::human_approval::{HumanApprovalInput, HumanApprovalOutcome, HumanApprovalRefusal};
 use super::{
     ActorId, AdminAction, AdminDenyReason, HostAuthorized, HostAuthorizer, ResourceId,
-    authorize_admin_action,
+    authorize_admin_action, is_forbidden_self_target,
 };
 
 /// 関門を通す、状態を変える 7 つの操作。API Key の 2 操作は含めない（`api_key` が持つ）。
@@ -57,21 +57,6 @@ impl AdminOperation {
             Self::Delete => AdminAction::Delete,
             Self::InviteAdministrator => AdminAction::InviteAdministrator,
             Self::RevokeInvitation => AdminAction::RevokeInvitation,
-        }
-    }
-
-    /// 操作者自身を対象にできない操作か。認可が許可しても関門が拒否する（`LIFE-40`）。
-    /// wildcard を使わず、追加時に見直しを強いる。
-    // TODO(#1874)・TODO(#1882): 停止・削除の自己対象の拒否（`LIFE-39`・`LIFE-49`）はまだ無い。
-    pub(crate) const fn forbids_self_target(self) -> bool {
-        match self {
-            Self::Reinvite => true,
-            Self::Invite
-            | Self::Suspend
-            | Self::Resume
-            | Self::Delete
-            | Self::InviteAdministrator
-            | Self::RevokeInvitation => false,
         }
     }
 }
@@ -188,7 +173,7 @@ async fn after_authorization<E: AdminOperationEffect>(
         return Err(refuse(AdminOperationRefusal::MarkMismatch));
     }
     // 再認証で直らないので、人の承認の判定より前に拒否する（SESS-45）。
-    if op.forbids_self_target() && actor.as_str() == resource.as_str() {
+    if is_forbidden_self_target(op.action(), actor, resource) {
         return Err(refuse(AdminOperationRefusal::SelfTarget));
     }
     match super::human_approval::judge_human_approval(mark, approval) {

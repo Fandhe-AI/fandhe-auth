@@ -176,7 +176,7 @@ fn principal_after(history: &[LedgerRecord], id: &PrincipalId) -> LedgerPrincipa
 }
 
 /// 失効の番号の下限。最初の削除より後の API Key のまとめての失効は、番号を進める契約の文が無いので
-/// 数えない（削除を終端にする保存先も通す。#8252）。
+/// 数えない（削除を終端にする保存先も通す。#8304）。
 fn api_keys_floor(history: &[LedgerRecord], id: &PrincipalId) -> Option<LedgerSeq> {
     use LedgerEntryKind as K;
     let own = || {

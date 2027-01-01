@@ -18,7 +18,7 @@ use super::accepted_login::{AcceptedLogin, AcceptedUser};
 use super::complete_tests::{Call, Env};
 use super::evidence_match_tests::matching_assertion;
 use super::flow_store_tests::{presented, run};
-use super::linked_login::complete_linked_login;
+use super::linked_login::{ExternalLinkedLogin, complete_linked_login};
 use super::source_scan_tests::crate_sources;
 use crate::db_contract::{
     ExternalIdentityKey, ExternalIdentityLink, ExternalIdentityUnlink, IdentityLinkOutcome,
@@ -99,7 +99,7 @@ fn login(want: LoginOutcome) -> Result<AcceptedLogin, CompleteError> {
     }
     let once = || {
         let (request, ports) = env.parts(&call);
-        run(complete_linked_login(request, ports, &links))
+        run(complete_linked_login(request, ports, &links)).map(ExternalLinkedLogin::into_login)
     };
     let first = once();
     let result = if want == LoginOutcome::Failed {
@@ -450,13 +450,14 @@ fn plg_18_mutants_deriving_permission_from_login_are_detected() {
 }
 
 /// 許可の側の識別子。大文字小文字を区別して照らす。
-const PERMISSION_SIDE: [&str; 7] = [
+const PERMISSION_SIDE: [&str; 8] = [
     "Decision",
     "HostAuthorized",
     "HostAuthorizer",
     "AdminAction",
     "ActorId",
     "authorize_admin_action",
+    "authorize_admin_action_recorded",
     "host_authorizer",
 ];
 

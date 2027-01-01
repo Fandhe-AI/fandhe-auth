@@ -21,7 +21,7 @@ use fandhe_auth_db_tests::contract::host_authorizer::{
 use fandhe_auth_db_tests::contract::port::ProbeFailed;
 use fandhe_auth_db_tests::contract::rng::RngProbe;
 use fandhe_auth_db_tests::contract::secret_provider::{SecretFault, SecretProviderProbe};
-use fandhe_auth_db_tests::suite;
+use fandhe_auth_db_tests::suite::{self, HostPortReports};
 use fandhe_auth_minimal_host::{FixedAuthorizer, FixedClock, FixedRng, SourceClock, StubSecrets};
 use fandhe_auth_secret::SecretString;
 
@@ -170,15 +170,46 @@ impl HostAuthorizerProbe for Authorizer {
 }
 
 #[test]
-fn lib7_host24_substitutes_pass_the_port_contracts() {
-    block_on(suite::clock("minimal-host", || FixedClock::new(1_000)));
-    // ずれない源だけを流す。ずらした時計は非減少を破るので合格例にしない（`HOST-1`）。
-    block_on(suite::clock("minimal-host-source", || {
-        SourceClock::new(|| Some(1_000))
-    }));
-    block_on(suite::rng("minimal-host", || HostRng::seeded(1)));
-    block_on(suite::secret_provider("minimal-host", || {
-        Secrets(StubSecrets::new(Vec::new()))
-    }));
+fn lib7_host24_substitute_authorizer_passes_the_port_contract() {
     block_on(suite::host_authorizer("minimal-host", Authorizer::default));
+}
+
+/// 枠に載せたポートだけが欠けから消える。全ポートは載せていないので、束の `assert_clean` は呼ばず報告ごとに見る。
+/// ポートを載せる段は、`missing` の期待を減らす（`HOST-24`）。
+#[test]
+fn lib7_host24_substitute_clock_rng_and_secrets_go_into_the_port_bundle() {
+    let bundle = HostPortReports::new()
+        .with(block_on(suite::clock_report("minimal-host", || {
+            FixedClock::new(1_000)
+        })))
+        // ずれない源だけを流す。ずらした時計は非減少を破るので合格例にしない（`HOST-1`）。
+        .with(block_on(suite::clock_report("minimal-host-source", || {
+            SourceClock::new(|| Some(1_000))
+        })))
+        .with(block_on(suite::rng_report("minimal-host", || {
+            HostRng::seeded(1)
+        })))
+        .with(block_on(suite::secret_provider_report(
+            "minimal-host",
+            || Secrets(StubSecrets::new(Vec::new())),
+        )));
+    for report in bundle.reports() {
+        report.assert_clean();
+    }
+    assert_eq!(bundle.missing(), ["host_authorizer", "outbound_http"]);
+    // 同じポートの 2 件目の流し忘れと、ポートでない報告の混入は `missing` に出ないので、載せた組を照合する。
+    let loaded: Vec<_> = bundle
+        .reports()
+        .iter()
+        .map(|r| (r.contract(), r.implementation()))
+        .collect();
+    assert_eq!(
+        loaded,
+        [
+            ("clock", "minimal-host"),
+            ("clock", "minimal-host-source"),
+            ("rng", "minimal-host"),
+            ("secret_provider", "minimal-host"),
+        ]
+    );
 }

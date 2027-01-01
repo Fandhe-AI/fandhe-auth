@@ -19,7 +19,7 @@ struct Entry {
     writes: &'static [&'static str],
 }
 
-const ENTRIES: [Entry; 8] = [
+const ENTRIES: [Entry; 10] = [
     Entry {
         file: "passkey_add.rs",
         function: "start_passkey_add",
@@ -67,6 +67,18 @@ const ENTRIES: [Entry; 8] = [
         writes: &["run_admin_operation_recorded("],
     },
     Entry {
+        file: "principal_state_change.rs",
+        function: "suspend_principal_with_session",
+        gates: &["resolve_session(", "check_recent_auth("],
+        writes: &["run_admin_operation_recorded("],
+    },
+    Entry {
+        file: "principal_state_change.rs",
+        function: "resume_principal_with_session",
+        gates: &["resolve_session(", "check_recent_auth("],
+        writes: &["run_admin_operation_recorded("],
+    },
+    Entry {
         file: "reinvite_issue.rs",
         function: "issue_reinvite_with_session",
         gates: &["resolve_session(", "check_recent_auth("],
@@ -75,7 +87,26 @@ const ENTRIES: [Entry; 8] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 40] = [
+const SITES: [(&str, &str, usize); 46] = [
+    // 本人の停止と再開の操作、保存の契約（宣言）、台帳先行の入口の呼び出し。
+    ("AdminOperation::Suspend", "principal_state_change.rs", 1),
+    ("AdminOperation::Resume", "principal_state_change.rs", 1),
+    ("suspend_principal", "db_contract/principal_state.rs", 1),
+    ("suspend_principal", "ledger_append.rs", 1),
+    ("resume_principal", "db_contract/principal_state.rs", 1),
+    ("resume_principal", "ledger_append.rs", 1),
+    ("suspend_principal_ledger_first", "ledger_append.rs", 1),
+    (
+        "suspend_principal_ledger_first",
+        "principal_state_change.rs",
+        2,
+    ),
+    ("resume_principal_ledger_first", "ledger_append.rs", 1),
+    (
+        "resume_principal_ledger_first",
+        "principal_state_change.rs",
+        2,
+    ),
     // 操作中のセッションの条件。関門の後の値からだけ作り、作る箇所を増やさない（もう 1 件は個別失効の公開の口）。
     ("ActingSessionCondition::new", "reauth_gate.rs", 1),
     (
@@ -108,13 +139,7 @@ const SITES: [(&str, &str, usize); 40] = [
     ("revoke_credential_with_notice", "ledger_append.rs", 1),
     ("remove_credential_ledger_first", "ledger_append.rs", 1),
     ("remove_credential_ledger_first", "passkey_delete.rs", 2),
-    ("AdminOperation::Invite", "host_authorizer/audit.rs", 1),
     ("AdminOperation::Invite", "invitation_issue.rs", 1),
-    (
-        "AdminOperation::InviteAdministrator",
-        "host_authorizer/audit.rs",
-        1,
-    ),
     (
         "AdminOperation::InviteAdministrator",
         "invitation_issue.rs",
@@ -126,16 +151,10 @@ const SITES: [(&str, &str, usize); 40] = [
     // 招待の取り消しの入口と、保存の契約（宣言と、関門の後の 1 か所の呼び出し）。
     (
         "AdminOperation::RevokeInvitation",
-        "host_authorizer/audit.rs",
-        1,
-    ),
-    (
-        "AdminOperation::RevokeInvitation",
         "invitation_revoke.rs",
         1,
     ),
-    // 再招待の発行の入口（監査の操作の対応と、関門の後の 1 か所）。
-    ("AdminOperation::Reinvite", "host_authorizer/audit.rs", 1),
+    // 再招待の発行の入口（関門の後の 1 か所）。
     ("AdminOperation::Reinvite", "reinvite_issue.rs", 1),
     ("revoke_invitation", "db_contract/invitation.rs", 1),
     ("revoke_invitation", "invitation_revoke.rs", 1),
@@ -167,7 +186,7 @@ const SITES: [(&str, &str, usize); 40] = [
     ("RecoveryConfirmationAccepted", "recovery_code_redeem.rs", 4),
 ];
 
-const GATED_FILES: [&str; 9] = [
+const GATED_FILES: [&str; 10] = [
     "reauth_gate.rs",
     "reauth_gate/window.rs",
     "passkey_add.rs",
@@ -176,6 +195,7 @@ const GATED_FILES: [&str; 9] = [
     "contact_change.rs",
     "invitation_issue.rs",
     "invitation_revoke.rs",
+    "principal_state_change.rs",
     "reinvite_issue.rs",
 ];
 
@@ -354,6 +374,10 @@ fn sess_38_the_gate_cannot_be_switched_off() {
         ),
         (
             "invitation_revoke.rs",
+            "pub(crate) human_confirmed: bool,".to_owned(),
+        ),
+        (
+            "principal_state_change.rs",
             "pub(crate) human_confirmed: bool,".to_owned(),
         ),
     ];

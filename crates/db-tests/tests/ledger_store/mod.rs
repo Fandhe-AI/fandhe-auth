@@ -613,6 +613,20 @@ pub(crate) enum Mode {
     RemovalSparesRevokedKeepLineages,
     /// 復旧の完了が失効済みのセッションの系列を残す。
     RecoverySkipsRevokedSessionLineages,
+    /// 削除が、`keep_session` に渡していない失効済みのセッションの系列を残す。
+    RemovalSkipsRevokedSessionLineages,
+    /// 失効させた系列の通知を、1 回の操作で 1 件だけ書く。
+    LineageNoticeOncePerOperation,
+    /// 失効させた系列の通知を 2 件書く。
+    LineageNoticeTwicePerLineage,
+    /// 失効させた系列の通知を `jti` の数だけ書く。
+    LineageNoticePerJti,
+    /// 失効済みだった系列にも通知を書く。
+    LineageNoticeForRevokedToo,
+    /// 登録の系列の通知を書かない。
+    RecoveryDropsRegistrationLineageNotices,
+    /// 失効済みのセッションの系列は、失効させるが通知を書かない。
+    LineageNoticeSkipsRevokedSession,
     /// 削除がセッションごとに 1 つの発行先の系列だけ失効させる。
     RemovalRevokesOneClientPerSession,
     /// 削除が残すセッションの 2 つ目の発行先の系列を失効させる。
@@ -791,7 +805,7 @@ impl State {
     }
 
     /// 通常の操作の記録を適用済みにする。
-    fn mark_done(&mut self, records: &[LedgerRecord]) {
+    pub(crate) fn mark_done(&mut self, records: &[LedgerRecord]) {
         self.leave_rows(records);
         self.follow();
     }
@@ -806,7 +820,7 @@ impl State {
     }
 
     /// 番号の行を残さず、適用済みの番号だけを記録の番号まで動かす。
-    fn move_applied(&mut self, records: &[LedgerRecord]) {
+    pub(crate) fn move_applied(&mut self, records: &[LedgerRecord]) {
         for record in records {
             self.applied = self.applied.max(record.seq().get());
         }

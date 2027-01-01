@@ -4,13 +4,16 @@
 //! 包みは発行の直前に連結を足すだけで、期待と操作の結果は変えない。表以外の試験は包まずに流す。
 
 use std::collections::HashSet;
-use std::sync::{Barrier, Mutex};
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::{Barrier, Mutex, OnceLock};
 use std::thread;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialEnrollment, CredentialId, CredentialName, CredentialStore,
-    EnrollmentStore, ExternalIdentityKey, ExternalIdentityLink, FirstPasskeyGrantId,
-    FirstPasskeyGrantRedemption, IdentityLinkStore, NewCredential, NewFirstPasskeyGrant,
+    ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialAddition,
+    CredentialEnrollment, CredentialId, CredentialName, CredentialStore, EnrollmentStore,
+    ExternalIdentityKey, ExternalIdentityLink, FirstPasskeyGrantId, FirstPasskeyGrantRedemption,
+    IdentityLinkOutcome, IdentityLinkStore, NewCredential, NewFirstPasskeyGrant,
     PendingFirstPasskeyGrant, PrincipalHandle, PrincipalId, Recorded, Rejection, SessionId,
     StoreError, StoredCredential,
 };
@@ -26,6 +29,7 @@ use fandhe_auth_db_tests::contract::enrollment::grant::{
 
 use super::MemoryStore;
 use super::contract_tests::{block_on, run_table_with};
+use super::digest::sha256_session;
 use super::grant::{GrantConsumeStop, GrantIssueStop, GrantStatus};
 use super::records::Target;
 
@@ -101,7 +105,7 @@ impl EnrollmentStore for LinkedOnIssue {
 impl CredentialStore for LinkedOnIssue {
     async fn register_additional_credential(
         &self,
-        addition: &fandhe_auth_core::db_contract::CredentialAddition,
+        addition: &CredentialAddition,
     ) -> Result<(), StoreError> {
         self.store.register_additional_credential(addition).await
     }
@@ -282,8 +286,11 @@ fn identity() -> ExternalIdentityKey {
     )
 }
 
+/// 実行ごとに 1 つの値（固定の文字列を置かない）。同じ実行の中では同じ `sid` を返す。
 fn sid() -> SessionId {
-    SessionId::new("grant-sid".to_owned()).expect("sid")
+    static SEED: OnceLock<RandomState> = OnceLock::new();
+    let value = SEED.get_or_init(RandomState::new).hash_one(0u8);
+    SessionId::new(format!("grant-sid-{value:016x}")).expect("sid")
 }
 
 fn grant_id(n: u8) -> FirstPasskeyGrantId {
@@ -298,7 +305,16 @@ fn link_of(key: &ExternalIdentityKey, p: &PrincipalId) -> Recorded<ExternalIdent
 }
 
 fn input(n: u8, p: &PrincipalId) -> NewFirstPasskeyGrant {
-    NewFirstPasskeyGrant::new(grant_id(n), p.clone(), identity(), sid(), EXP)
+    input_bound(n, p, &identity(), &sid())
+}
+
+fn input_bound(
+    n: u8,
+    p: &PrincipalId,
+    key: &ExternalIdentityKey,
+    sid: &SessionId,
+) -> NewFirstPasskeyGrant {
+    NewFirstPasskeyGrant::new(grant_id(n), p.clone(), key.clone(), sid.clone(), EXP)
 }
 
 fn issue(store: &MemoryStore, n: u8, p: &PrincipalId) -> Result<(), StoreError> {
@@ -307,8 +323,40 @@ fn issue(store: &MemoryStore, n: u8, p: &PrincipalId) -> Result<(), StoreError> 
 }
 
 fn redemption(n: u8, p: &PrincipalId) -> FirstPasskeyGrantRedemption {
+    redemption_bound(n, p, &identity(), &sid())
+}
+
+/// 許可 `n` を、本人 `p`・鍵・`sid` を指定して提示する入力。
+fn redemption_bound(
+    n: u8,
+    p: &PrincipalId,
+    key: &ExternalIdentityKey,
+    sid: &SessionId,
+) -> FirstPasskeyGrantRedemption {
     let credential = NewCredential::new(p.clone(), CredentialId::new(vec![n]).expect("credential"));
-    FirstPasskeyGrantRedemption::new(grant_id(n), identity(), sid(), credential)
+    FirstPasskeyGrantRedemption::new(grant_id(n), key.clone(), sid.clone(), credential)
+}
+
+fn consume_bound(
+    store: &MemoryStore,
+    n: u8,
+    p: &PrincipalId,
+    key: &ExternalIdentityKey,
+    sid: &SessionId,
+) -> Result<(), StoreError> {
+    let r = Recorded::new(
+        redemption_bound(n, p, key, sid),
+        ChangeKind::FirstPasskeyGrantConsumption,
+    );
+    block_on(store.consume_first_passkey_grant(r, NOW))
+}
+
+fn key_of(connection: &str, issuer: &str, subject: &str) -> ExternalIdentityKey {
+    ExternalIdentityKey::new(
+        ConnectionId::new(connection).expect("connection"),
+        AssertionIssuer::new(issuer).expect("issuer"),
+        ExternalSubject::new(subject).expect("subject"),
+    )
 }
 
 fn consume(store: &MemoryStore, n: u8, p: &PrincipalId) -> Result<(), StoreError> {
@@ -506,4 +554,204 @@ fn grant_of_a_principal_without_row_is_unusable() {
         Err(StoreError::Rejected(Rejection::AlreadyConsumed))
     );
     assert_eq!(written(&store), before);
+}
+
+// IDLK-23・AUDB-79: 自分の有効な許可を持つ他の本人は、識別子を知っていても他人の許可を使えない。
+#[test]
+fn idlk_23_another_principal_cannot_use_the_grant() {
+    let (a, b) = (principal(1), principal(2));
+    let key_a = identity();
+    let key_b = key_of("grant-conn", "https://issuer.example", "grant-sub-b");
+    let sid_a = sid();
+    let sid_b = SessionId::new("grant-sid-b".to_owned()).expect("sid");
+    let store = seeded(&a);
+    block_on(store.seed_not_enrolled(&b)).expect("seed");
+    for (n, p, key, sid) in [(1, &a, &key_a, &sid_a), (2, &b, &key_b, &sid_b)] {
+        block_on(store.link_external_identity(link_of(key, p))).expect("link");
+        let grant = Recorded::new(
+            input_bound(n, p, key, sid),
+            ChangeKind::FirstPasskeyGrantIssuance,
+        );
+        block_on(store.issue_first_passkey_grant(grant)).expect("issue");
+    }
+    let before = written(&store);
+    for (step, key, sid) in [
+        ("own key, own sid", &key_b, &sid_b),
+        ("their key, their sid", &key_a, &sid_a),
+        ("their key, own sid", &key_a, &sid_b),
+        ("own key, their sid", &key_b, &sid_a),
+    ] {
+        assert_eq!(
+            consume_bound(&store, 1, &b, key, sid),
+            Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+            "{step}"
+        );
+        assert_eq!(written(&store), before, "{step}");
+        for p in [&a, &b] {
+            assert_eq!(
+                block_on(store.credential_enrollment(p)),
+                Ok(Some(CredentialEnrollment::NotEnrolled)),
+                "{step}"
+            );
+        }
+        let state = store.lock().expect("lock");
+        assert!(
+            state
+                .grants
+                .values()
+                .all(|r| r.status == GrantStatus::Pending),
+            "{step}"
+        );
+    }
+    assert_eq!(
+        block_on(store.find_pending_first_passkey_grant(&b, &sid_a, NOW))
+            .map(|g| g.map(|g| g.id().clone())),
+        Ok(None)
+    );
+    // 陽性対照: それぞれ自分の許可は使える。
+    assert_eq!(consume_bound(&store, 1, &a, &key_a, &sid_a), Ok(()));
+    // A が登録した後も、B には同じ拒否だけを返し、B の状態を変えない（`THRT-25`）。
+    let after_a = written(&store);
+    assert_eq!(
+        consume_bound(&store, 1, &b, &key_a, &sid_a),
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+    assert_eq!(written(&store), after_a);
+    assert_eq!(
+        block_on(store.credential_enrollment(&b)),
+        Ok(Some(CredentialEnrollment::NotEnrolled))
+    );
+    assert_eq!(consume_bound(&store, 2, &b, &key_b, &sid_b), Ok(()));
+}
+
+// IDLK-23・IDLK-22: 接続・発行者・subject の 1 つだけが違う鍵では消費できない。
+#[test]
+fn idlk_23_each_part_of_the_identity_key_is_bound() {
+    let p = principal(1);
+    let store = seeded(&p);
+    let other_connection = key_of("grant-conn-2", "https://issuer.example", "grant-sub");
+    for key in [&identity(), &other_connection] {
+        assert_eq!(
+            block_on(store.link_external_identity(link_of(key, &p))),
+            Ok(IdentityLinkOutcome::Linked)
+        );
+    }
+    let other_issuer = key_of("grant-conn", "https://issuer-2.example", "grant-sub");
+    let other_subject = key_of("grant-conn", "https://issuer.example", "grant-sub-2");
+    // 同じ接続の別の鍵は口から連結できない（`IDLK-3`）。拒否の理由を許可の結び付きだけにするため行を直接足す。
+    store
+        .atomically(|s| {
+            s.links.push((other_issuer.clone(), p.clone()));
+            s.links.push((other_subject.clone(), p.clone()));
+            Ok(())
+        })
+        .expect("links");
+    issue(&store, 1, &p).expect("issue");
+    let before = written(&store);
+    for now in [NOW, EXP] {
+        for (step, key) in [
+            ("connection", &other_connection),
+            ("issuer", &other_issuer),
+            ("subject", &other_subject),
+        ] {
+            let r = Recorded::new(
+                redemption_bound(1, &p, key, &sid()),
+                ChangeKind::FirstPasskeyGrantConsumption,
+            );
+            assert_eq!(
+                block_on(store.consume_first_passkey_grant(r, now)),
+                Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+                "{step} at {now}"
+            );
+            assert_eq!(written(&store), before, "{step} at {now}");
+        }
+    }
+    assert_eq!(found(&store, &p), Ok(Some(grant_id(1))));
+    assert_eq!(consume(&store, 1, &p), Ok(()));
+}
+
+// IDLK-22: `sid` を変えて再発行すると、旧い許可も旧い `sid` も使えず、新しい組だけが使える。
+#[test]
+fn idlk_22_reissue_with_a_new_sid_retires_the_old_binding() {
+    let p = principal(1);
+    let store = seeded(&p);
+    block_on(store.link_external_identity(link_of(&identity(), &p))).expect("link");
+    let (old, new) = (
+        sid(),
+        SessionId::new(format!(
+            "grant-sid-new-{:016x}",
+            RandomState::new().build_hasher().finish()
+        ))
+        .expect("sid"),
+    );
+    for (n, bound) in [(1, &old), (2, &new)] {
+        let grant = Recorded::new(
+            input_bound(n, &p, &identity(), bound),
+            ChangeKind::FirstPasskeyGrantIssuance,
+        );
+        block_on(store.issue_first_passkey_grant(grant)).expect("issue");
+    }
+    let before = written(&store);
+    for (step, n, bound) in [
+        ("old id, old sid", 1, &old),
+        ("old id, new sid", 1, &new),
+        ("new id, old sid", 2, &old),
+    ] {
+        assert_eq!(
+            consume_bound(&store, n, &p, &identity(), bound),
+            Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+            "{step}"
+        );
+        assert_eq!(written(&store), before, "{step}");
+    }
+    let at = |now| {
+        let r = Recorded::new(
+            redemption_bound(2, &p, &identity(), &new),
+            ChangeKind::FirstPasskeyGrantConsumption,
+        );
+        block_on(store.consume_first_passkey_grant(r, now))
+    };
+    // 期限ちょうどは拒否で未消費のまま、1 ms 前は成功する（陽性対照）。
+    assert_eq!(at(EXP), Err(StoreError::Rejected(Rejection::Expired)));
+    assert_eq!(written(&store), before);
+    assert_eq!(at(EXP - 1), Ok(()));
+}
+
+// IDLK-22・IDLK-25: 有効な許可とセッションがあっても、未登録の本人は追加の登録を使えない。
+#[test]
+fn idlk_22_a_grant_does_not_open_the_additional_registration() {
+    let p = principal(1);
+    let store = seeded(&p);
+    block_on(store.link_external_identity(link_of(&identity(), &p))).expect("link");
+    block_on(store.seed_session_with_expiry(&sid(), NOW, NOW, EXP)).expect("session");
+    store
+        .atomically(|s| {
+            let row = s.sessions.get_mut(&sha256_session(&sid()));
+            row.ok_or(StoreError::Unknown)?.principal = Some(p.clone());
+            Ok(())
+        })
+        .expect("owner");
+    issue(&store, 1, &p).expect("issue");
+    let addition = |n: u8| {
+        let acting = ActingSessionCondition::new(AuthenticatedSession::new(sid(), p.clone()), NOW);
+        CredentialAddition::new(acting, CredentialId::new(vec![n]).expect("credential"))
+    };
+    let before = written(&store);
+    assert_eq!(
+        block_on(store.register_additional_credential(&addition(7))),
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+    assert_eq!(written(&store), before);
+    assert_eq!(before.1, 0);
+    assert_eq!(found(&store, &p), Ok(Some(grant_id(1))));
+    assert_eq!(
+        block_on(store.credential_enrollment(&p)),
+        Ok(Some(CredentialEnrollment::NotEnrolled))
+    );
+    // 陽性対照: 許可で最初の登録を済ませた後は、同じセッションで追加できる。
+    assert_eq!(consume(&store, 1, &p), Ok(()));
+    assert_eq!(
+        block_on(store.register_additional_credential(&addition(7))),
+        Ok(())
+    );
 }
