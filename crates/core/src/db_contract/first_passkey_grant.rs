@@ -51,7 +51,7 @@ impl FirstPasskeyGrantId {
         not(test),
         expect(
             dead_code,
-            reason = "no production caller until the issuing entry lands (#5571)"
+            reason = "no production caller until the external login flow is wired (#8337)"
         )
     )]
     pub(crate) fn generate(rng: &dyn Rng) -> Result<Self, RngError> {
@@ -113,7 +113,8 @@ pub enum FirstPasskeyGrantRoute {
 /// 経路の欄は持たず、保存の経路は再発行に固定する。受諾・JIT の発行はこの型で行わない
 /// （招待の消費・本人の作成・連結・セッションの確立と同じ単位に入れる必要があるため）。
 /// 用途の欄も持たず、型と操作の名前が「最初の passkey の登録だけ」に固定する。
-/// 期限は絶対の時刻（ミリ秒）。長さは `AuthConfig` の設定から呼び出し側が決める（`TASK-759`）。
+/// 期限は絶対の時刻（ミリ秒）。長さは `AuthConfig` の設定から呼び出し側が決める（`TASK-759`。本体の再発行の口は
+/// crate 内の `external_login` にあり、設定と `Clock` から作る）。
 /// `Debug` は値を出さない。crate の外から構造体リテラルで作れない。
 ///
 /// ```compile_fail
