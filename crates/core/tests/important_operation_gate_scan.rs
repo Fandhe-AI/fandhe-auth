@@ -292,17 +292,29 @@ fn src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
-/// 行コメントと末尾の試験 module を除いた本番部。
+/// 行コメントと試験 module を除いた本番部。module の終わりは行頭の `}` だけの行とする
+/// （波括弧の対応は、試験の文字列の中の括弧で崩れるので数えない）。
 fn production(src: &str) -> String {
-    let code: Vec<&str> = src
+    let lines: Vec<&str> = src
         .lines()
         .filter(|l| !l.trim_start().starts_with("//"))
         .collect();
-    let code = code.join("\n");
-    match code.find("#[cfg(test)]\nmod tests {") {
-        Some(at) => code[..at].to_owned(),
-        None => code,
+    let mut kept = Vec::new();
+    let mut at = 0;
+    while at < lines.len() {
+        let module = lines[at] == "#[cfg(test)]" && lines.get(at + 1) == Some(&"mod tests {");
+        let close = module
+            .then(|| lines[at + 2..].iter().position(|l| *l == "}"))
+            .flatten();
+        match close {
+            Some(len) => at += len + 3,
+            None => {
+                kept.push(lines[at]);
+                at += 1;
+            }
+        }
     }
+    kept.join("\n")
 }
 
 fn load(rel: &str) -> String {
@@ -521,6 +533,26 @@ fn the_scan_detects_broken_copies() {
     assert!(check(&ignored, entry) == Err("gate result ignored"));
     assert!(has_switch("#[cfg(feature = \"x\")]"));
     assert!(has_switch("std::env::var(\"X\")"));
+}
+
+// 試験の module の後ろの本番のコードも走査に残る。
+#[test]
+fn the_production_part_keeps_code_after_the_test_module() {
+    let module = "#[cfg(test)]\nmod tests {\n    fn t() {\n        hidden();\n    }\n}\n";
+    let src = format!("fn a() {{ before(); }}\n{module}fn b() {{ after(); }}\n");
+    let got = production(&src);
+    assert!(count(&got, "before") == 1 && count(&got, "after") == 1);
+    assert!(count(&got, "hidden") == 0);
+    let twice = format!("{src}{module}fn c() {{ last(); }}\n");
+    let got = production(&twice);
+    assert!(count(&got, "after") == 1 && count(&got, "last") == 1);
+    assert!(count(&got, "hidden") == 0);
+    // 閉じの行が無い形は取り除かない（余分に残る側は件数の一致で落ちる）。
+    let open = "#[cfg(test)]\nmod tests {\n    hidden();\n";
+    assert!(count(&production(open), "hidden") == 1);
+    // 1 行の空の module は、後ろの行を取り除く起点にしない。
+    let empty = "#[cfg(test)]\nmod tests {}\nfn d() {\n    after();\n}\n";
+    assert!(count(&production(empty), "after") == 1);
 }
 
 /// 本番部の全ファイル（相対パスと中身）。
