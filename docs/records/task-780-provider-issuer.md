@@ -114,12 +114,14 @@ https://github.com/Fandhe-AI/fandhe-auth/issues/5317#issuecomment-8272971961 ）
 
 本体に ID トークンのペイロードの組み立てはまだ無く、使ったのは試験側の組み立てである。発行側の追随は、生成器が `Issuer` の
 値を載せたことまでしか示さない（循環）。本番のコードとして通るのは、`AccessTokenClaims` の `iss` の受け渡し、署名の経路、
-`VerifyIssuer::from_issuer`、クレームの段の `iss` の照合である。
+`VerifyIssuer::from_issuer`、クレームの段の `iss` の照合である。これらの部品も、本番の呼び出し元はまだ無い（確かめたのは
+部品の動きで、結線ではない）。
 
 ## 足したもの
 
 - 試験専用の生成器に、検査済みの `Issuer` を受ける `issue_provider_tokens_for` を足した。既定の発行者は変えていない。
 - 試験 `jws_verify::configured_issuer_tests`。本番の行は変えていない。
+- 同じファイルの `sign5_near_issuers_are_rejected_as_iss_mismatch`（前方一致・ポート・パス・表記だけが違う発行者）。
 
 ## 確かめ方と結果
 
@@ -129,6 +131,8 @@ https://github.com/Fandhe-AI/fandhe-auth/issues/5317#issuecomment-8272971961 ）
   `iss` が渡した値と完全一致する。
 - `dpol48_verifier_accepts_only_its_own_assembly_issuer`: 発行と検証の設定の 3×3。鍵は発行した側に固定する。同じ組み立ては
   4 件とも受理、違う組み立ては 4 件とも `iss_mismatch`。
+- `sign5_near_issuers_are_rejected_as_iss_mismatch`: 近い発行者を検証の設定に渡すと `iss_mismatch`。照合を一時的に、親のパスの
+  発行者を受理する・ポートを無視する・`%2f` と `%2F` を同じとする・`:443` を落とす、の 4 つに変えると落ちた（コミットしていない）。
 
 一時的に次の変異を 1 つずつ入れ、落ちることを確かめた（どれもコミットしていない）。
 
@@ -143,8 +147,8 @@ https://github.com/Fandhe-AI/fandhe-auth/issues/5317#issuecomment-8272971961 ）
 
 | 残り | 持ち主 |
 | --- | --- |
-| 本番の ID トークンの組み立てと `Issuer` の結線。できたら 1 つ目の試験を本番の組み立てに差し替える | `TASK-284`（#3591 ほか） |
+| 本番の ID トークンの組み立てと `Issuer` の結線。できたら 1 つ目の試験を本番の組み立てに差し替える | `TASK-284`（#3587） |
 | アクセストークンの追随（上の生成器の口を使える） | #5320 |
 | 固定値の走査、比較結果の記録と使い方の文書 | #5321・#5322 |
 | 生の `&str` を受ける口（`VerifyIssuer::new` など）の置き換え | #5316 の引き継ぎ |
-| 下流の検証部（`crates/client`。core に依存できない。`LIB-16`）に core のトークンを通すこと。「検証側」は core の `jws_verify` と読んだ（Claude の読み） | この段では行わない |
+| 下流の検証部（`crates/client`。core に依存できない。`LIB-16`）に core のトークンを通すこと。「検証側」は core の `jws_verify` と読んだ（Claude の読み） | 未定（引き受け先の issue を確かめていない。人が決める） |

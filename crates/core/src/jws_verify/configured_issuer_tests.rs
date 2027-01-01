@@ -123,3 +123,53 @@ fn dpol48_verifier_accepts_only_its_own_assembly_issuer() {
         }
     }
 }
+
+/// 近い発行者（前方一致・ポート・パス・表記だけの違い）を同じとみなさない。
+#[test]
+fn sign5_near_issuers_are_rejected_as_iss_mismatch() {
+    const CASES: [(&str, &[&str]); 2] = [
+        (
+            "https://two.example.test:8443/tenant",
+            &[
+                "https://two.example.test:8443",
+                "https://two.example.test:8443/tenan",
+                "https://two.example.test:8443/tenant/a",
+                "https://two.example.test:8443/other",
+                "https://two.example.test:8443/Tenant",
+                "https://two.example.test:8444/tenant",
+                "https://two.example.test/tenant",
+                "https://TWO.example.test:8443/tenant",
+            ],
+        ),
+        (
+            "https://Three.Example.test:443/Tenant%2fa",
+            &[
+                "https://three.example.test:443/Tenant%2fa",
+                "https://Three.Example.test/Tenant%2fa",
+                "https://Three.Example.test:443/Tenant%2Fa",
+                "https://Three.Example.test:443/Tenant/a",
+            ],
+        ),
+    ];
+    for (c, (issued, near)) in CASES.into_iter().enumerate() {
+        let issuer = Issuer::parse(issued).expect("issuer");
+        let set = issue_provider_tokens_for(&issuer, 1, ISSUED_AT);
+        let keys = key_set_from(&set.jwks);
+        let ports = Ports::new();
+        let mut count = 0;
+        for t in id_tokens(&set) {
+            // 対照: 発行した側の発行者なら通る。
+            let own = verify_id(&set, t, &issuer, &keys, &ports);
+            assert!(own.is_ok(), "case {c}: control");
+            for (n, value) in near.iter().enumerate() {
+                let expected = Issuer::parse(value).expect("issuer");
+                let reason = verify_id(&set, t, &expected, &keys, &ports)
+                    .err()
+                    .map(|e| e.reason());
+                assert_eq!(reason, Some("iss_mismatch"), "case {c} near {n}");
+            }
+            count += 1;
+        }
+        assert_eq!(count, SigningAlg::ALL.len(), "case {c}: count");
+    }
+}
