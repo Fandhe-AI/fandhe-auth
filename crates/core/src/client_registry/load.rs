@@ -622,6 +622,24 @@ pub(crate) mod unbound {
         let limits = RegistrationLifetimeLimits::new(common_max, first_party_max, stateless_max);
         convert_and_check(entries, profile, limits)
     }
+
+    /// 名指しした登録の `allow_post` を真にして返す。公開の読み込みが拒否する形を、試験だけで作る。
+    ///
+    /// # Panics
+    ///
+    /// `client_id` が登録に無いとき。
+    pub(crate) fn with_allow_post(
+        loaded: LoadedRegistrations,
+        client_id: &str,
+    ) -> LoadedRegistrations {
+        let mut items = loaded.items;
+        items
+            .iter_mut()
+            .find(|c| c.client_id().as_str() == client_id)
+            .expect("registered client_id")
+            .allow_post = true;
+        LoadedRegistrations { items }
+    }
 }
 
 #[cfg(test)]

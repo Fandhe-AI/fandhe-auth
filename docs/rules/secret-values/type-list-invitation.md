@@ -11,3 +11,6 @@
 - `fandhe-auth-core` の `RegistrationBinding`・`RegistrationAttempt`・`RegistrationReplay`（`crates/core/src/db_contract/invitation.rs`。公開。結び付けの値と招待を `SecretString` で持ち、`Debug` は固定の文字列。TASK-610 4/8・SECR-10・SECR-29・SECR-30）
 - `fandhe-auth-core` の `VerifiedInvitation`（`crates/core/src/invitation.rs`。公開。検証した `PresentedInvitation` を欄に持つ。`Debug` は固定の文字列で、`invitation/tests/verify_tests.rs` で値が出ないことを確かめる。#7982・SECR-10・SECR-29・SECR-30）
 - `fandhe-auth-core` の `ReinviteIssueRequest`・`ActingReinvite`（`crates/core/src/reinvite_issue.rs`。crate 内。前者は `PresentedSession` への参照と再招待の本文（注記の ID を含む）、後者は `ActingSessionCondition` と注記を欄に持つ。`Debug` は実装しない。TASK-263 1/10・SECR-10・SECR-29）
+- `fandhe-auth-core` の `ReinvitationIssuance`（`crates/core/src/db_contract/invitation.rs`。公開。`ActingSessionCondition` と `PresentedReinvitation` を欄に持つ。`Debug` は固定の文字列。#8333・SECR-10・SECR-29・SECR-30）
+- `fandhe-auth-core` の `IssuedReinvitation`・`StoreReinvite`（`crates/core/src/reinvite_issue.rs`。crate 内。前者は再招待の平文を `SecretString` で持ち、所有権を消費して 1 回だけ取り出す。`Debug` は固定の文字列。後者は受け渡し先への参照を持ち、`Debug` は実装しない。#8333・SECR-10・SECR-29・SECR-33）
+- `crates/core/src/reinvite_issue/tests/store_tests.rs` の `IssueStore`（試験専用の模擬の保存先。受けた `ReinvitationIssuance` を持つ。非公開で `Debug` は実装しない。#8333・SECR-10・SECR-29・SECR-32）

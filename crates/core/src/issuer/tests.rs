@@ -4,11 +4,13 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::access_claims::{AccessTokenClaimParts, AccessTokenClaims};
+use crate::auth_config::ConfigErrorKind;
 use crate::db_contract::OutboxJti;
 use crate::device_authorization::verification_uri::verification_uri;
 use crate::jws_verify::VerifyIssuer;
 use crate::logout_token::notice_names::SESSION_REVOKED_EVENT;
 use crate::logout_token::{LogoutTokenClaimParts, LogoutTokenClaims};
+use crate::provider_profile::ProviderProfile;
 
 const ISSUER: &str = "https://issuer.example.test";
 
@@ -55,6 +57,8 @@ fn refuses_malformed_issuers() {
         "http://issuer.example.test",
         "http://localhost:8080",
         "HTTPS://issuer.example.test",
+        "https:/issuer.example.test",
+        "https:issuer.example.test",
         "javascript:alert(1)",
         "data:text/html,x",
         "https://issuer.example.test?user_code=x",
@@ -122,6 +126,53 @@ fn without_issuer() -> AuthConfig {
         .with_outbox_lease(minute)
         .with_rp_iat_future_tolerance(minute)
         .with_client_assertion_max_lifetime(minute)
+}
+
+fn assert_issuer_rejected(issuer: &str) {
+    let error = filled(issuer).validate().unwrap_err();
+    assert_eq!(
+        (error.item(), error.kind()),
+        ("provider_issuer", ConfigErrorKind::NotAllowed),
+        "{issuer:?}"
+    );
+    // SECR-23・HOST-17: 誤りの文に設定の値を出さない。
+    assert_eq!(error.to_string(), "invalid provider_issuer: not allowed");
+}
+
+// OPRV-73 (a)・OPRV-4: https でない発行者は、localhost と IP リテラルでも起動の検査で拒否する。
+#[test]
+fn oprv73_non_https_issuer_is_rejected_by_validate() {
+    for rest in [
+        "auth.example.test",
+        "auth.example.test:8443/tenant",
+        "localhost",
+        "localhost:8080",
+        "a.localhost",
+        "LOCALHOST",
+        "127.0.0.1",
+        "203.0.113.5",
+    ] {
+        // 対照: https なら通るので、下の拒否の理由は scheme だけ。
+        assert!(filled(&format!("https://{rest}")).validate().is_ok());
+        for scheme in ["http://", "HTTP://", "ftp://", "x-app://", ""] {
+            assert_issuer_rejected(&format!("{scheme}{rest}"));
+        }
+    }
+    // `[::1]` は https でも拒否する形なので、対照を置かない。
+    assert_issuer_rejected("http://[::1]");
+}
+
+// OPRV-73・DPOL-32: 開発を明示しない設定は本番として扱う。開発を選べる形の発行者でも緩めない（結線は #3570）。
+#[test]
+fn oprv73_localhost_issuer_is_not_relaxed() {
+    for issuer in [
+        "http://localhost",
+        "http://a.localhost:8080",
+        "HTTP://LOCALHOST",
+    ] {
+        assert!(ProviderProfile::development_for_issuer(issuer).is_some());
+        assert_issuer_rejected(issuer);
+    }
 }
 
 // DPOL-48: 発行者なしでも検査は通るが、検査後の設定から発行者は取り出せない（番号 321）。

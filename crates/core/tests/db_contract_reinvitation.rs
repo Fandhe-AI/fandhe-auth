@@ -11,8 +11,9 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PresentedReinvitation,
-    PrincipalId, Recorded, ReinvitationRedemption, Rejection, StoreError,
+    ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialId, InvitationRedemption,
+    InvitationStore, PresentedReinvitation, PrincipalId, Recorded, ReinvitationIssuance,
+    ReinvitationRedemption, Rejection, SessionId, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -21,6 +22,12 @@ fn gen_secret(tag: &str) -> String {
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write(tag.as_bytes());
     format!("{tag}{:016x}", h.finish())
+}
+
+/// 再招待の値の形（43 文字の base64url）の値を実行時に作る。
+fn gen_reinvitation(tag: &str) -> String {
+    let long = format!("{}{}{}", gen_secret(tag), gen_secret(tag), gen_secret(tag));
+    long[..43].to_owned()
 }
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -167,7 +174,7 @@ fn redemption(value: &str, cred: u8) -> Recorded<ReinvitationRedemption> {
 /// AUDB-49・LIFE-5: 本人 ID は変わらず、本人は増えない。新しい credential の持ち主は既存の本人。
 #[test]
 fn success_keeps_principal_id() {
-    let v = gen_secret("r");
+    let v = gen_reinvitation("r");
     let m = Mem::seeded(&v, Some(1));
     let got = block_on(m.redeem_reinvitation(redemption(&v, 9), 0)).unwrap();
     assert_eq!(got.as_bytes(), &[1]);
@@ -180,7 +187,7 @@ fn success_keeps_principal_id() {
 /// 2 回目と、無い値・結び付いた本人が無い値は同じ拒否で、状態を変えない（THRT-25）。
 #[test]
 fn replay_and_unknown_are_uniform() {
-    let v = gen_secret("r");
+    let v = gen_reinvitation("r");
     let m = Mem::seeded(&v, Some(1));
     block_on(m.redeem_reinvitation(redemption(&v, 9), 0)).unwrap();
     let after = m.snapshot();
@@ -189,7 +196,7 @@ fn replay_and_unknown_are_uniform() {
         again,
         Err(StoreError::Rejected(Rejection::AlreadyConsumed))
     ));
-    let other = gen_secret("x");
+    let other = gen_reinvitation("x");
     let none = block_on(m.redeem_reinvitation(redemption(&other, 7), 0));
     assert!(matches!(
         none,
@@ -208,7 +215,7 @@ fn replay_and_unknown_are_uniform() {
 /// AUDB-16: ちょうどの時刻も期限切れ。1 ミリ秒前は成功。拒否は状態を変えない。
 #[test]
 fn expiry_boundary() {
-    let v = gen_secret("r");
+    let v = gen_reinvitation("r");
     for now in [EXP, EXP + 1] {
         let m = Mem::seeded(&v, Some(1));
         let before = m.snapshot();
@@ -223,7 +230,7 @@ fn expiry_boundary() {
 /// AUDB-8・AUDB-30: credential ID の衝突は拒否で、再招待は未消費のまま残る。
 #[test]
 fn credential_collision_leaves_reinvitation_unconsumed() {
-    let v = gen_secret("r");
+    let v = gen_reinvitation("r");
     let m = Mem::seeded(&v, Some(1));
     m.0.lock().unwrap().credentials.insert(vec![9], vec![1]);
     let before = m.snapshot();
@@ -239,7 +246,7 @@ fn credential_collision_leaves_reinvitation_unconsumed() {
 /// 同じ再招待を続けて出しても成功はちょうど 1 件（参照モデルの Mutex の範囲。実 DB は #841）。
 #[test]
 fn exactly_one_success() {
-    let v = gen_secret("r");
+    let v = gen_reinvitation("r");
     let m = Mem::seeded(&v, Some(1));
     let ok = (0..5u8)
         .filter(|i| block_on(m.redeem_reinvitation(redemption(&v, 10 + i), 0)).is_ok())
@@ -250,10 +257,71 @@ fn exactly_one_success() {
 /// SECR-11・SECR-23: `Debug` に値が出ない。
 #[test]
 fn debug_is_redacted() {
-    let v = gen_secret("r");
+    let v = gen_reinvitation("r");
     let p = PresentedReinvitation::new(SecretString::new(&v)).unwrap();
     assert!(!format!("{p:?}").contains(&v));
     let r = ReinvitationRedemption::new(p, CredentialId::new(vec![1]).unwrap());
     assert!(!format!("{r:?}").contains(&v));
-    assert!(PresentedReinvitation::new(SecretString::new("")).is_none());
+}
+
+/// #8333: 43 文字の base64url でない値は、保存先に渡す型を作れない。
+#[test]
+fn wrong_shape_is_refused_by_the_type() {
+    let valid = gen_reinvitation("r");
+    assert!(PresentedReinvitation::new(SecretString::new(&valid)).is_some());
+    let mut bad = vec![String::new(), valid[..42].to_owned(), format!("{valid}A")];
+    bad.extend(['+', '/', '=', ' '].map(|c| format!("{}{c}", &valid[..42])));
+    // 長さが 43 バイトでも、ASCII の外の字は拒む。
+    bad.push(format!("{}\u{3042}", &valid[..40]));
+    for value in bad {
+        assert!(PresentedReinvitation::new(SecretString::new(value)).is_none());
+    }
+}
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
+
+fn issuance(by: u8, target: u8, at_ms: i64) -> Option<ReinvitationIssuance> {
+    let acting = ActingSessionCondition::new(
+        AuthenticatedSession::new(
+            SessionId::new(gen_secret("s")).unwrap(),
+            PrincipalId::new(vec![by]).unwrap(),
+        ),
+        at_ms,
+    );
+    ReinvitationIssuance::new(
+        acting,
+        PrincipalId::new(vec![target]).unwrap(),
+        PresentedReinvitation::new(SecretString::new(gen_reinvitation("r"))).unwrap(),
+    )
+}
+
+/// LIFE-17・LIFE-40: 期限は発行から 24 時間。自分あてと、期限が表せない時刻は作れない。
+#[test]
+fn issuance_expiry_and_self_target() {
+    let one = issuance(2, 1, 5).unwrap();
+    assert_eq!(one.expires_at_ms(), 5 + DAY_MS);
+    assert!(one.target() == &PrincipalId::new(vec![1]).unwrap());
+    assert!(issuance(1, 1, 5).is_none());
+    assert!(issuance(2, 1, i64::MAX - DAY_MS).is_some());
+    assert!(issuance(2, 1, i64::MAX - DAY_MS + 1).is_none());
+}
+
+/// SECR-11・SECR-23: 発行の入力の `Debug` は固定の文字列。
+#[test]
+fn issuance_debug_is_redacted() {
+    let one = issuance(2, 1, 5).unwrap();
+    assert_eq!(format!("{one:?}"), "ReinvitationIssuance(<redacted>)");
+}
+
+/// 上書きしない保存先の再招待の発行は、何も書かず未対応の誤り（HOST-23）。
+#[test]
+fn default_reinvitation_issue_is_unsupported() {
+    let m = Mem::seeded(&gen_reinvitation("r"), Some(1));
+    let before = m.snapshot();
+    let got = block_on(m.issue_reinvitation(Recorded::new(
+        issuance(2, 1, 5).unwrap(),
+        ChangeKind::AdministratorReinvitationIssuance,
+    )));
+    assert!(matches!(got, Err(StoreError::Unknown)));
+    assert_eq!(m.snapshot(), before);
 }

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use fandhe_auth_core::recovery_screen::RecoveryPath;
 
-const RECOVERY_WORDS: [&str; 20] = [
+const RECOVERY_WORDS: [&str; 22] = [
     "RecoveryFlowStore",
     "RecoveryStart",
     "RecoveryCompletion",
@@ -22,9 +22,11 @@ const RECOVERY_WORDS: [&str; 20] = [
     "PresentedRecoveryCode",
     "PresentedReinvitation",
     "ReinvitationRedemption",
+    "ReinvitationIssuance",
     "start_recovery",
     "complete_recovery",
     "redeem_reinvitation",
+    "issue_reinvitation",
     "complete_recovery_ledger_first",
     "reissue_recovery_codes",
     "generate_recovery_codes",

@@ -4,10 +4,12 @@
 //! 入口と既存の定義の外に無いこと、関門と入口に feature・環境変数の分岐と `bool` の切り替えが無いこと。
 //! あわせて、セッションの再認証の時刻を進める関数の出現を固定する（`TASK-236` 7/8）。
 //! 復旧コードの消費に届く呼び出しの出現も固定する（`TASK-256` 3/6）。
+//! 5 操作の入口に現れる保存の操作（契約の宣言から導く）と、条件つきの値の受け渡し・型の形も固定する。
 //! 発見的な走査で（別名・マクロ経由・別の module を挟む呼び出しは見えない）、人のレビュー（`TASK-83`）の代わりにならない。
+//! 招待の `InvitationIssueEffect` の別の実装は見ない。保存の実装が条件を守るかは契約テストが見る。
 //! 正当な呼び出し箇所を足すときは期待の表を意図して更新する。許可を外す引数・環境変数は置かない。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -87,7 +89,7 @@ const ENTRIES: [Entry; 10] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 46] = [
+const SITES: [(&str, &str, usize); 50] = [
     // 本人の停止と再開の操作、保存の契約（宣言）、台帳先行の入口の呼び出し。
     ("AdminOperation::Suspend", "principal_state_change.rs", 1),
     ("AdminOperation::Resume", "principal_state_change.rs", 1),
@@ -156,6 +158,8 @@ const SITES: [(&str, &str, usize); 46] = [
     ),
     // 再招待の発行の入口（関門の後の 1 か所）。
     ("AdminOperation::Reinvite", "reinvite_issue.rs", 1),
+    ("issue_reinvitation", "db_contract/invitation.rs", 1),
+    ("issue_reinvitation", "reinvite_issue.rs", 1),
     ("revoke_invitation", "db_contract/invitation.rs", 1),
     ("revoke_invitation", "invitation_revoke.rs", 1),
     // 監査の操作の語。
@@ -182,6 +186,13 @@ const SITES: [(&str, &str, usize); 46] = [
         1,
     ),
     ("find_recovery_code_owner", "recovery_code_redeem.rs", 1),
+    // 条件の無い書き込み。core に呼び出しを置かない（宣言だけ）。
+    (
+        "revoke_unused_recovery_codes",
+        "db_contract/recovery_code.rs",
+        1,
+    ),
+    ("register_principal_contact", "db_contract/principal.rs", 1),
     // 確認コードの印。作る口を足すときに件数が変わる。
     ("RecoveryConfirmationAccepted", "recovery_code_redeem.rs", 4),
 ];
@@ -207,6 +218,75 @@ const SWITCHES: [&str; 6] = [
     "env!(",
     "option_env!",
 ];
+
+/// 5 操作の 1 件。`surface` は入口のファイルの本番部に現れてよい保存の操作の全部。
+/// `passkey_add.rs` の state の発行と消費は credential を増やさず、補助関数の中なので含めない。
+struct FinalWrite {
+    file: &'static str,
+    function: &'static str,
+    surface: &'static [(&'static str, usize)],
+    /// 書き込みの入力の型と、その宣言（と契約の操作）があるファイル。
+    input_file: &'static str,
+    input_type: &'static str,
+    /// 保存の契約が無い操作は `None`。
+    contract_op: Option<&'static str>,
+}
+
+const FINAL_WRITES: [FinalWrite; 5] = [
+    FinalWrite {
+        file: "passkey_add.rs",
+        function: "finish_passkey_add",
+        surface: &[("register_additional_credential", 1)],
+        input_file: "db_contract/credential.rs",
+        input_type: "CredentialAddition",
+        contract_op: Some("register_additional_credential"),
+    },
+    FinalWrite {
+        file: "passkey_delete.rs",
+        function: "delete_passkey_with_session",
+        // 取り込みと呼び出し。契約の書き込みは `DELETE_RELAY` が見る。
+        surface: &[("remove_credential_ledger_first", 2)],
+        input_file: "db_contract/revocation.rs",
+        input_type: "CredentialRevocation",
+        contract_op: Some("revoke_credential_with_notice"),
+    },
+    FinalWrite {
+        file: "recovery_code_reissue.rs",
+        function: "reissue_recovery_codes_with_session",
+        surface: &[("reissue_recovery_codes", 1)],
+        input_file: "db_contract/recovery_code.rs",
+        input_type: "RecoveryCodeReissue",
+        contract_op: Some("reissue_recovery_codes"),
+    },
+    FinalWrite {
+        file: "contact_change.rs",
+        function: "change_contact_with_session",
+        surface: &[],
+        input_file: "contact_change.rs",
+        input_type: "ContactChange",
+        contract_op: None,
+    },
+    FinalWrite {
+        file: "invitation_issue.rs",
+        function: "issue_invitation_with_session",
+        surface: &[("issue_invitation", 1)],
+        input_file: "db_contract/invitation.rs",
+        input_type: "InvitationIssuance",
+        contract_op: Some("issue_invitation"),
+    },
+];
+
+/// passkey の削除の書き込みが 1 段先にある台帳先行の入口と、その本体に現れてよい操作の全部。
+const DELETE_RELAY: (&str, &str, &[(&str, usize)]) = (
+    "ledger_append.rs",
+    "remove_credential_ledger_first",
+    &[
+        ("in_scope", 1),
+        ("passkeys_of", 1),
+        ("revoke_credential_with_notice", 1),
+        ("write_ledger_first", 1),
+    ],
+);
 
 fn src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
@@ -441,4 +521,273 @@ fn the_scan_detects_broken_copies() {
     assert!(check(&ignored, entry) == Err("gate result ignored"));
     assert!(has_switch("#[cfg(feature = \"x\")]"));
     assert!(has_switch("std::env::var(\"X\")"));
+}
+
+/// 本番部の全ファイル（相対パスと中身）。
+fn production_files() -> Vec<(String, String)> {
+    let root = src_dir();
+    let mut files = Vec::new();
+    rs_files(&root, &mut files);
+    files
+        .iter()
+        .filter_map(|file| {
+            let rel = file.strip_prefix(&root).expect("相対パス");
+            let rel = rel.to_str().expect("パス").replace('\\', "/");
+            (!is_test_path(&rel)).then(|| (rel.clone(), load(&rel)))
+        })
+        .collect()
+}
+
+fn fn_name(rest: &str) -> String {
+    rest.chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect()
+}
+
+/// 保存の操作の名前。`…Store`・`…Ledger` の trait の操作と、台帳先行の入口の関数。
+fn store_methods() -> BTreeSet<String> {
+    let mut methods = BTreeSet::new();
+    for (rel, src) in production_files() {
+        let mut in_store = false;
+        for line in src.lines() {
+            let head = line
+                .strip_prefix("pub trait ")
+                .or_else(|| line.strip_prefix("pub(crate) trait "));
+            if let Some(rest) = head {
+                let name = fn_name(rest);
+                let store = name.ends_with("Store") || name.ends_with("Ledger");
+                in_store = store && !line.ends_with("{}");
+            } else if line == "}" {
+                in_store = false;
+            } else if in_store {
+                let rest = line
+                    .strip_prefix("    fn ")
+                    .or_else(|| line.strip_prefix("    async fn "));
+                methods.extend(rest.map(fn_name));
+            }
+            if rel == "ledger_append.rs" {
+                // 非公開の補助関数も数える。中継の本体から呼ぶと表と食い違って落ちる。
+                let rest = line
+                    .strip_prefix("pub(crate) async fn ")
+                    .or_else(|| line.strip_prefix("async fn "));
+                methods.extend(rest.map(fn_name));
+            }
+        }
+    }
+    // 導出の空振りを合格にしない。
+    assert!(methods.len() >= 90, "{} methods", methods.len());
+    for known in [
+        "register_credential",
+        "register_additional_credential",
+        "revoke_credential_with_notice",
+        "reissue_recovery_codes",
+        "issue_invitation",
+        "register_principal_contact",
+        "remove_credential_ledger_first",
+        "check_before_append",
+        "insert_session",
+        "revoke_session",
+        "link_external_identity",
+        "complete_recovery",
+        "suspend_principal",
+        "consume_webauthn_state",
+        "append_ledger_entry",
+        "rotate_refresh",
+        "issue_api_key",
+    ] {
+        assert!(methods.contains(known), "{known}");
+    }
+    methods
+}
+
+/// `src` に現れる保存の操作と件数。
+fn surface<'a>(src: &str, methods: &'a BTreeSet<String>) -> BTreeMap<&'a str, usize> {
+    methods
+        .iter()
+        .map(|m| (m.as_str(), count(src, m)))
+        .filter(|(_, n)| *n > 0)
+        .collect()
+}
+
+/// `struct <name> {` の宣言に、条件の欄がそのままの型である。
+fn holds_condition(src: &str, name: &str) -> bool {
+    let Some(start) = src.find(&format!("struct {name} {{")) else {
+        return false;
+    };
+    let decl = &src[start..];
+    let decl = &decl[..decl.find("\n}").unwrap_or(decl.len())];
+    decl.lines()
+        .any(|l| l.trim() == "acting: ActingSessionCondition,")
+}
+
+/// 入口の本番部 `src` と、入力の型の宣言元の本番部 `input` を判定する。
+fn check_final_write(
+    src: &str,
+    input: &str,
+    write: &FinalWrite,
+    methods: &BTreeSet<String>,
+) -> Result<(), &'static str> {
+    let want: BTreeMap<&str, usize> = write.surface.iter().copied().collect();
+    if surface(src, methods) != want {
+        return Err("store surface");
+    }
+    let entry = ENTRIES
+        .iter()
+        .find(|e| e.function == write.function)
+        .ok_or("entry not listed")?;
+    let body = body(src, write.function).ok_or("entry not found")?;
+    if count(body, "into_acting_session") != 1 {
+        return Err("condition handoff count");
+    }
+    let handoff = body.find("into_acting_session()").ok_or("handoff form")?;
+    for gate in entry.gates {
+        if handoff < body.find(gate).ok_or("gate missing")? {
+            return Err("handoff before gate");
+        }
+    }
+    if !holds_condition(input, write.input_type) {
+        return Err("input type without condition");
+    }
+    if let Some(op) = write.contract_op {
+        let start = input
+            .find(&format!("fn {op}("))
+            .ok_or("contract op missing")?;
+        let signature = &input[start..];
+        let signature = &signature[..signature.find("->").ok_or("contract signature")?];
+        if count(signature, write.input_type) != 1 {
+            return Err("contract input type");
+        }
+    }
+    Ok(())
+}
+
+fn check_delete_relay(src: &str, methods: &BTreeSet<String>) -> Result<(), &'static str> {
+    let (_, function, allowed) = DELETE_RELAY;
+    let body = body(src, function).ok_or("relay not found")?;
+    let want: BTreeMap<&str, usize> = allowed.iter().copied().collect();
+    if surface(body, methods) != want {
+        return Err("relay surface");
+    }
+    Ok(())
+}
+
+#[test]
+fn sess_38_entries_use_only_conditional_writes() {
+    let methods = store_methods();
+    let mut seen = BTreeSet::new();
+    for write in &FINAL_WRITES {
+        let got = check_final_write(&load(write.file), &load(write.input_file), write, &methods);
+        assert!(got == Ok(()), "{}: {got:?}", write.function);
+        seen.insert(write.function);
+    }
+    assert!(seen.len() == 5, "{seen:?}");
+    let got = check_delete_relay(&load(DELETE_RELAY.0), &methods);
+    assert!(got == Ok(()), "{}: {got:?}", DELETE_RELAY.1);
+}
+
+// 陰性対照: 条件の無い書き込みを足した写し・置き換えた写し・条件の受け渡しと型を崩した写しを検出する。
+#[test]
+fn the_scan_detects_unconditional_writes() {
+    let methods = store_methods();
+    for write in &FINAL_WRITES {
+        let name = write.function;
+        let src = load(write.file);
+        let input = load(write.input_file);
+        let run = |src: &str, input: &str| check_final_write(src, input, write, &methods);
+
+        for method in &methods {
+            let added = format!("{src}\nfn f() {{ s.{method}(); }}");
+            let got = run(&added, &input);
+            assert!(got == Err("store surface"), "{name}: {method}: {got:?}");
+        }
+
+        let handoff = "into_acting_session()";
+        let removed = src.replace(handoff, "other()");
+        let doubled = src.replace(handoff, "into_acting_session().into_acting_session()");
+        for copy in [&removed, &doubled] {
+            assert!(
+                run(copy, &input) == Err("condition handoff count"),
+                "{name}"
+            );
+        }
+        let original = body(&removed, name).expect("body");
+        let early = format!("{{ {handoff};{}", &original[1..]);
+        let moved = removed.replace(original, &early);
+        assert!(run(&moved, &input) == Err("handoff before gate"), "{name}");
+
+        // 入口と宣言元が同じファイルのときは、両方に同じ写しを渡す。
+        let broken = |copy: String| {
+            if write.file == write.input_file {
+                run(&copy, &copy)
+            } else {
+                run(&src, &copy)
+            }
+        };
+        let field = "acting: ActingSessionCondition,";
+        let decl = format!("struct {} {{", write.input_type);
+        let at = input.find(&decl).expect("decl");
+        let (head, tail) = input.split_at(at);
+        for replacement in ["acting: Option<ActingSessionCondition>,", ""] {
+            let copy = format!("{head}{}", tail.replacen(field, replacement, 1));
+            assert!(
+                broken(copy) == Err("input type without condition"),
+                "{name}: {replacement}"
+            );
+        }
+        if let Some(op) = write.contract_op {
+            let at = input.find(&format!("fn {op}(")).expect("op");
+            let (head, tail) = input.split_at(at);
+            let copy = format!("{head}{}", tail.replacen(write.input_type, "Other", 1));
+            assert!(broken(copy) == Err("contract input type"), "{name}");
+        }
+    }
+    // 条件つきの呼び出しを、表に無い別の本物の操作へ置き換えた写し。
+    for (file, from, to) in [
+        (
+            "passkey_add.rs",
+            "register_additional_credential",
+            "register_credential",
+        ),
+        (
+            "passkey_delete.rs",
+            "remove_credential_ledger_first",
+            "suspend_principal_ledger_first",
+        ),
+        (
+            "passkey_delete.rs",
+            "remove_credential_ledger_first",
+            "revoke_principal_with_notice",
+        ),
+        (
+            "recovery_code_reissue.rs",
+            "reissue_recovery_codes",
+            "revoke_unused_recovery_codes",
+        ),
+        (
+            "invitation_issue.rs",
+            "issue_invitation",
+            "redeem_invitation",
+        ),
+    ] {
+        let write = FINAL_WRITES.iter().find(|w| w.file == file).expect("write");
+        assert!(methods.contains(to), "{to}");
+        let src = load(file);
+        let reverted = src.replace(&format!("{from}("), &format!("{to}("));
+        assert!(reverted != src, "{file}");
+        let got = check_final_write(&reverted, &load(write.input_file), write, &methods);
+        assert!(got == Err("store surface"), "{file}: {to}: {got:?}");
+    }
+    let relay = load(DELETE_RELAY.0);
+    let original = body(&relay, DELETE_RELAY.1).expect("relay");
+    for changed in [
+        original.replace(
+            "revoke_credential_with_notice",
+            "revoke_principal_with_notice",
+        ),
+        format!("{{ s.register_credential();{}", &original[1..]),
+    ] {
+        assert!(changed != original);
+        let copy = relay.replace(original, &changed);
+        assert!(check_delete_relay(&copy, &methods) == Err("relay surface"));
+    }
 }

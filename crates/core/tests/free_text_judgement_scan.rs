@@ -1042,6 +1042,16 @@ const EXTERNAL: [(&str, bool, &str); 68] = [
         "試験の準備の口の trait。引数はセッション ID だけで、実装は試験の型が持つ",
     ),
     (
+        "SessionValueHashSource",
+        false,
+        "試験の準備の口の trait。引数は提示するセッション値だけで、実装は試験の型が持つ",
+    ),
+    (
+        "InvitationIssuerSeed",
+        false,
+        "試験の準備の口の trait。引数は本人の ID だけで、実装は試験の型が持つ",
+    ),
+    (
         "RecoveryFlowStore",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
