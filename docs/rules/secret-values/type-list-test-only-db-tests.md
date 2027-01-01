@@ -59,4 +59,5 @@
 - `crates/db-tests/tests/reinvite_issue_fake.rs` の `Session`・`Reinvitation`・`Tables`・`Fake`（`Session` は `SessionId` の値を、`Reinvitation` と `Tables` の招待の欄は招待の値を `SecretString` で持つ試験専用の模擬の保存先。非公開で `Debug` は実装しない。#8333・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/principal_state.rs` の `Admin`・`Ready`（非公開。`Admin` は `AuthenticatedSession` を、`Ready` は `Admin` と招待の値を `SecretString` で持つ試験専用の入れ物。`Debug` は実装しない。TASK-266・#1872・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/tests/ledger_fake/principal_state.rs` の `Book`・`WithStates`・`Call`（`Book` はセッションの値の代わりの印と本人・期限を持ち、値は持たない。`WithStates` は `Book` と招待の模擬を持つ模擬の保存先。`Call` は `ActingSessionCondition` を借りる。`Debug` は実装しない。TASK-266・#1872・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
+- `crates/db-tests/src/contract/token/revoked_reuse/lineage_notice.rs` の `Placed`（非公開。refresh の値を持つ `Lineage` を入れる試験専用の入れ物。`Debug` は実装しない。TASK-617・#8364・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/tests/port_duties/clients.rs` の `Provider`・`Port<F>`（試験の非公開の模擬。`Provider` は受けた要求の本文・値の対応・有効な値・直近の値を、`Port<F>` はその `Provider` を持つ。値は `SecretString` で持つ。`Debug` は実装しない。`TASK-718`・#8343・SECR-10・SECR-29・SECR-32。試験専用の入れ物）

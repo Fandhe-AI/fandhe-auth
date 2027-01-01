@@ -40,6 +40,9 @@ use fandhe_auth_db_tests::contract::recovery_flow::{
     CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack, RecoveryFlowSeed,
     RecoveryObservation, RecoverySeedPlan,
 };
+use fandhe_auth_db_tests::contract::revocation::credential_delete::{
+    CredentialDeleteSessionTimes, CredentialDeleteSessionTimesReadBack,
+};
 use fandhe_auth_db_tests::contract::revocation::principal_injection::{
     PrincipalInterruptedRevoke, PrincipalRevokeInjection,
 };
@@ -1024,6 +1027,30 @@ impl SessionRevocationMarkSeed for Backed {
     }
 }
 
+const SESSION_TIMES: &str =
+    "SELECT created_at_ms, expires_at_ms FROM auth_sessions WHERE session_id_sha256 = $1";
+
+impl CredentialDeleteSessionTimesReadBack for Backed {
+    fn read_session_times(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<CredentialDeleteSessionTimes, StoreError>> + Send {
+        // 平文のセッション値は DB へ送らず、SHA-256 だけを渡す（SECR-16）。
+        let hash = ring::digest::digest(&ring::digest::SHA256, session.expose().as_bytes());
+        async move {
+            let (created_at_ms, expires_at_ms): (i64, i64) = sqlx::query_as(SESSION_TIMES)
+                .bind(hash.as_ref().to_vec())
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+            Ok(CredentialDeleteSessionTimes {
+                created_at_ms,
+                expires_at_ms,
+            })
+        }
+    }
+}
+
 /// 登録の失効の印だけを立てる文（試験専用）。
 const MARK_AGENT_ONLY: &str = "UPDATE agent_registrations SET revoked_at_ms = $2 \
     WHERE registration_id = $1 AND revoked_at_ms IS NULL";
@@ -1130,6 +1157,8 @@ impl RefreshReuseReadBack for Backed {
     }
 }
 
+/// - 前提: 系列を `refresh_tokens` の行から引くので、行を消さないこの参照実装だけに使う。行を消す保存先に
+///   写すと、通知があっても 0 件と読む。
 impl RefreshLineageNoticeReadBack for Backed {
     async fn count_lineage_notices(&self, jtis: &[RefreshJti]) -> Result<usize, StoreError> {
         let ids: Vec<Vec<u8>> = jtis.iter().map(|j| j.as_bytes().to_vec()).collect();
@@ -1204,7 +1233,7 @@ impl LedgerEffectReadBack for Backed {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn ledger_backed_contract_table_runs() {
-    const DATABASES: [&str; 43] = [
+    const DATABASES: [&str; 45] = [
         "CREATE DATABASE ledger_backed_0",
         "CREATE DATABASE ledger_backed_1",
         "CREATE DATABASE ledger_backed_2",
@@ -1248,6 +1277,8 @@ async fn ledger_backed_contract_table_runs() {
         "CREATE DATABASE ledger_backed_40",
         "CREATE DATABASE ledger_backed_41",
         "CREATE DATABASE ledger_backed_42",
+        "CREATE DATABASE ledger_backed_43",
+        "CREATE DATABASE ledger_backed_44",
     ];
     let (running, admin) = setup().await;
     let mut pools = Vec::new();
