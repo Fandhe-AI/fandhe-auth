@@ -16,3 +16,5 @@
 - `crates/adapter-pg/src/principal_state.rs` の `Transition`（非公開。`ActingSessionCondition` を借りる。`Debug` は実装しない。TASK-266・#1872・SECR-10・SECR-29）
 - `crates/adapter-pg/tests/principal_state_race_pg.rs` の `Scenario`（接続の設定〔`PgConnectOptions`。DB のパスワードを含む〕と、操作者の通常のセッション〔`AuthenticatedSession`〕を持つ試験の非公開の入れ物。`Debug` は実装しない。TASK-266・#8385・SECR-10・SECR-29）
 - `crates/adapter-pg/tests/principal_state_entry_pg.rs` の `Env`（実行時に作ったセッションの提示の値と、その ID を `SecretString` で持つ試験の非公開の入れ物。値は子のプロセスへ渡さない。`Debug` は実装しない。TASK-266・#8385・SECR-10・SECR-29）
+- `crates/adapter-pg/tests/common/transfer_stop_run.rs` の `Env`（業務の DB と保存先の接続情報〔`DatabaseEndpoint`〕と接続プールを持つ試験の入れ物。`Debug` は実装しない。TASK-483 4/6・#1968・SECR-10・SECR-29）
+- `crates/adapter-pg/tests/common/transfer_store.rs` の `PgSink`（保存先の接続プールを持つ試験の入れ物。`Debug` は実装しない。TASK-483 4/6・#1968・SECR-10・SECR-29）

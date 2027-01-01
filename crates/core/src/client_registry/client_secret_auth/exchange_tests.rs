@@ -174,7 +174,7 @@ fn host_26_denied_or_wrong_secret_writes_nothing() {
 
 /// 認証の誤りの種類。
 #[derive(Debug, Clone, Copy)]
-enum Wrong {
+pub(super) enum Wrong {
     /// 登録のある `client_id` に誤った secret。
     Secret,
     /// 一度も登録していない `client_id`。
@@ -185,7 +185,7 @@ enum Wrong {
     OtherClient,
 }
 
-const KINDS: [Wrong; 4] = [
+pub(super) const KINDS: [Wrong; 4] = [
     Wrong::Secret,
     Wrong::NoClient,
     Wrong::NotInRegistry,
@@ -210,7 +210,7 @@ fn near_spelling(id: &str, form: usize) -> String {
 /// `kind` の `k` 件目の `(提示する client_id, 提示する secret, コードの持ち主)`。
 ///
 /// 持ち主は、認証を誤って通すと発行に届く相手。secret の値は実行時に組み立てる（`SECR-23`）。
-fn bad_request(kind: Wrong, k: usize) -> (String, SecretString, &'static str) {
+pub(super) fn bad_request(kind: Wrong, k: usize) -> (String, SecretString, &'static str) {
     match kind {
         Wrong::Secret => {
             let i = k % BASIC.len();
