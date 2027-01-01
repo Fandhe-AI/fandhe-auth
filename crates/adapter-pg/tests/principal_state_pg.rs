@@ -12,10 +12,12 @@ use fandhe_auth_adapter_pg::{
     install_session_schema, install_tombstone_ledger_schema,
 };
 use fandhe_auth_core::db_contract::{
-    ActingSessionCondition, AuthenticatedSession, ChangeKind, LedgerActor, LedgerApplicationStore,
-    LedgerChange, LedgerIdRegistration, LedgerReceipt, LedgerRecord, LedgerSeq, LedgerWriterId,
-    NewLedgerEntry, PrincipalId, PrincipalResumption, PrincipalStateSnapshot, PrincipalStateStore,
-    PrincipalSuspension, Recorded, SessionId, StoreError, TombstoneLedger,
+    ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialId, InvitationStore,
+    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerIdRegistration, LedgerReceipt,
+    LedgerRecord, LedgerSeq, LedgerWriterId, NewLedgerEntry, PresentedReinvitation, PrincipalId,
+    PrincipalResumption, PrincipalStateSnapshot, PrincipalStateStore, PrincipalSuspension,
+    Recorded, ReinvitationIssuance, ReinvitationRedemption, Rejection, SessionId, StoreError,
+    TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::principal_state::PrincipalStateSeed;
 use fandhe_auth_db_tests::suite;
@@ -230,6 +232,7 @@ const IMAGE: &str = "SELECT concat_ws('|', \
     (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM public.principal_ledger_states AS t), \
     (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM public.change_records AS t), \
     (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM public.invitations AS t), \
+    (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM public.reinvitations AS t), \
     (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM public.ledger_applied_records AS t), \
     (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM public.ledger_application_state AS t))";
 
@@ -283,6 +286,75 @@ async fn call(
             Recorded::new(input, ChangeKind::Suspension).with_kind(ChangeKind::Revocation);
         store.suspend_principal(recorded).await
     }
+}
+
+/// 停止の操作は、停止した本人が発行した未消費の再招待を使えなくし、再開しても戻さない（`LIFE-40`）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn suspension_revokes_the_reinvitations_of_the_suspended_issuer() {
+    let (running, pool) = start().await;
+    install_ledger_application_schema(&pool)
+        .await
+        .expect("ledger schema");
+    install_tombstone_ledger_schema(&pool)
+        .await
+        .expect("tombstone ledger schema");
+    let store = wrap(pool.clone());
+    let id = store.ledger_head().await.expect("head").ledger();
+    let registered = store.register_ledger_id(id).await.expect("register");
+    assert_eq!(registered, LedgerIdRegistration::Registered);
+    let admin = PrincipalId::new(vec![0xA1]).expect("principal");
+    let issuer = PrincipalId::new(vec![0xC3]).expect("principal");
+    let owner = PrincipalId::new(vec![0xB2]).expect("principal");
+    store.seed_state_principal(&owner).await.expect("seed");
+    for who in [&admin, &issuer] {
+        store.invitations.seed_issuer(who).await.expect("issuer");
+    }
+    let session = store
+        .seed_state_session(&admin, EXPIRES)
+        .await
+        .expect("session");
+    let acting = store
+        .seed_state_session(&issuer, EXPIRES)
+        .await
+        .expect("session");
+
+    let value = common::rand_reinvitation();
+    let presented =
+        || PresentedReinvitation::new(SecretString::new(value.clone())).expect("reinvitation");
+    let issuance = ReinvitationIssuance::new(
+        ActingSessionCondition::new(acting, NOW),
+        owner.clone(),
+        presented(),
+    )
+    .expect("issuance");
+    let issued = store
+        .invitations
+        .issue_reinvitation(Recorded::new(
+            issuance,
+            ChangeKind::AdministratorReinvitationIssuance,
+        ))
+        .await;
+    assert_eq!(issued, Ok(()));
+
+    for resume in [false, true] {
+        let done = call(&store, &session, &admin, &issuer, resume).await;
+        assert_eq!(done, Ok(()), "resume={resume}");
+        let redemption = ReinvitationRedemption::new(
+            presented(),
+            CredentialId::new(vec![0xD4]).expect("credential"),
+        );
+        let got = store
+            .invitations
+            .redeem_reinvitation(Recorded::new(redemption, ChangeKind::Link), NOW)
+            .await;
+        assert!(
+            got == Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+            "resume={resume}"
+        );
+    }
+    pool.close().await;
+    running.stop().expect("stops");
 }
 
 /// `HOST-11`: 途中で失敗した停止・再開は何も残さない。失敗した呼び出しの記録は台帳に残る。

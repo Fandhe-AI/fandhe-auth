@@ -15,7 +15,7 @@ use fandhe_auth_core::db_contract::{
     PrincipalResumption, PrincipalState, PrincipalStateSnapshot, PrincipalStateStore,
     PrincipalSuspension, Recorded, Rejection, StoreError,
 };
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use std::fmt;
 
 /// 本人の行と状態を 1 文で読む。行が無ければ本人がいない。
@@ -29,7 +29,8 @@ const ENSURE_STATE: &str = "INSERT INTO public.principal_ledger_states (principa
 /// 操作者と対象の行を ID の順にロックする。
 const LOCK_STATES: &str = "SELECT principal_id, state FROM public.principal_ledger_states \
     WHERE principal_id = ANY($1) ORDER BY principal_id FOR UPDATE";
-const PRINCIPAL_EXISTS: &str = "SELECT EXISTS (SELECT 1 FROM principals WHERE principal_id = $1)";
+pub(crate) const PRINCIPAL_EXISTS: &str =
+    "SELECT EXISTS (SELECT 1 FROM principals WHERE principal_id = $1)";
 /// 状態と版の比較つきの更新。読んでから書かない（AUDB-2）。
 const TRANSITION: &str = "UPDATE public.principal_ledger_states SET state = $2, state_seq = $3 \
     WHERE sha256(principal_id) = sha256($1) AND principal_id = $1 \
@@ -66,13 +67,36 @@ struct Transition<'a> {
 }
 
 /// 保存した状態の名前。値なしは有効。知らない値は `Unknown`。
-fn stored_state(name: Option<&str>) -> Result<PrincipalState, StoreError> {
+pub(crate) fn stored_state(name: Option<&str>) -> Result<PrincipalState, StoreError> {
     match name {
         None | Some("active") => Ok(PrincipalState::Active),
         Some("suspended") => Ok(PrincipalState::Suspended),
         Some("deleted") => Ok(PrincipalState::Deleted),
         Some(_) => Err(StoreError::Unknown),
     }
+}
+
+/// 本人の状態の行を、無ければ置き、ID の順に `FOR UPDATE` でロックする。返すのは（ID, 状態）。
+/// `ids` は整列・重複除去の前でよい。
+pub(crate) async fn lock_states(
+    tx: &mut Transaction<'_, Postgres>,
+    mut ids: Vec<Vec<u8>>,
+) -> Result<Vec<(Vec<u8>, Option<String>)>, StoreError> {
+    let db = |e| classify_sqlx(&e);
+    ids.sort_unstable();
+    ids.dedup();
+    for id in &ids {
+        sqlx::query(ENSURE_STATE)
+            .bind(id)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+    }
+    sqlx::query_as(LOCK_STATES)
+        .bind(&ids)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)
 }
 
 /// 記録の種別名。操作の名前の種別 `required` の欠けと未知の種別は `Unknown`（HOST-11・HOST-12）。
@@ -116,21 +140,7 @@ impl PgPrincipalStateStore {
         let session = session_id_sha256(change.acting.session());
         require_acting_session(&mut tx, &session, actor, change.acting.at_ms()).await?;
 
-        let mut ids = vec![actor.to_vec(), target.to_vec()];
-        ids.sort_unstable();
-        ids.dedup();
-        for id in &ids {
-            sqlx::query(ENSURE_STATE)
-                .bind(id)
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
-        }
-        let states: Vec<(Vec<u8>, Option<String>)> = sqlx::query_as(LOCK_STATES)
-            .bind(&ids)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(db)?;
+        let states = lock_states(&mut tx, vec![actor.to_vec(), target.to_vec()]).await?;
         let (_, actor_state) = states
             .iter()
             .find(|(id, _)| id.as_slice() == actor)

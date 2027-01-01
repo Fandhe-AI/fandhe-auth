@@ -3,7 +3,8 @@
 //! 招待の消費・本人の作成・最初の credential の登録・連絡先・role・冪等の記録・記録を 1 トランザクションで書く（AUDB-53）。
 //! 発行は操作中のセッションの条件・招待の行・記録を 1 文で書く（SESS-38）。発行者の状態の行の用意と同じトランザクションで、拒否では残さない（HOST-11）。
 //! 発行と消費は発行した本人、取り消しは操作した本人が、停止・削除されていない管理者かを行をロックして確かめる（LIFE-10）。
-//! 停止・削除・降格の書き込みは、トリガーで同じトランザクション内に発行者の未消費の招待を取り消し済みにする。招待の値は鍵なしの SHA-256 だけで保存する（SECR-4）。参照実装の合格は組込み先の合格に数えず、
+//! 停止・削除・降格の書き込みは、トリガーで同じトランザクション内に発行者の未消費の招待と再招待を使えなくする。
+//! 再招待の発行の手順は `reinvitation.rs`。招待の値は鍵なしの SHA-256 だけで保存する（SECR-4）。参照実装の合格は組込み先の合格に数えず、
 //! AUDB-14 の確定の範囲を広げない（ACPT-7）。失敗の注入・同時消費の契約テストは `tests/invitation_contract_pg.rs`、変異 M6-1 は同ファイルと db-tests の `tests/mutation/invitation_m6_1.rs`（TASK-592 4/4）。
 
 use std::fmt;
@@ -12,8 +13,8 @@ use fandhe_auth_core::db_contract::{
     ChangeKind, Contact, InvitationHandle, InvitationIssuance, InvitationListLimit,
     InvitationListPosition, InvitationRedemption, InvitationRevocation, InvitationStore,
     OpenInvitation, OpenInvitationList, PresentedInvitation, PresentedReinvitation, PrincipalId,
-    PrincipalRole, Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption,
-    Rejection, SecretString, StoreError,
+    PrincipalRole, Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationIssuance,
+    ReinvitationRedemption, Rejection, SecretString, StoreError,
 };
 use fandhe_auth_core::invitation::{InviteRecord, InviteRecordView, InviteUseState};
 use sqlx::PgPool;
@@ -21,23 +22,27 @@ use sqlx::PgPool;
 use crate::credential;
 use crate::ledger_application;
 use crate::principal::{self, CONTACT_PK, CONTACT_UNIQUE, ROLE_PK};
+use crate::reinvitation;
 
 const PRINCIPAL_CONSTRAINT: &str = "principals_principal_id_key";
 const ATTEMPT_CONSTRAINT: &str = "registration_attempts_state_id_key";
 const INVITATION_CONSTRAINT: &str = "invitations_secret_sha256_key";
 const HANDLE_CONSTRAINT: &str = "invitations_handle_key";
+const REINVITATION_CONSTRAINT: &str = "reinvitations_secret_sha256_key";
 
 /// 試験の準備専用の招待に結び付ける発行者。
 const SEED_ISSUER: &[u8] = b"seed-invitation-issuer";
 
 /// 再招待。本人は行に結び付き、呼び出し側は選べない（LIFE-5）。平文・可逆な形の列は持たない（SECR-4）。
-/// `revoked` を書く契約の操作はこの段に無く（TASK-263・TASK-264）、消費の条件に入れるためだけに置く。
+/// `revoked` は、新しい発行と、発行した本人の失格で立つ。発行者の無い行は消費できない（LIFE-40）。
 pub(crate) const REINVITATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS reinvitations (\
     secret_sha256 bytea NOT NULL CHECK (octet_length(secret_sha256) = 32), \
     principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
     expires_at_ms bigint NOT NULL, \
     consumed boolean NOT NULL DEFAULT FALSE, \
     revoked boolean NOT NULL DEFAULT FALSE, \
+    issuer_principal_id bytea NULL \
+    CONSTRAINT reinvitations_issuer_nonempty CHECK (octet_length(issuer_principal_id) > 0), \
     CONSTRAINT reinvitations_secret_sha256_key PRIMARY KEY (secret_sha256))";
 
 /// 登録の冪等の記録（LIFE-11）。キーは `state`。招待・結び付けはハッシュだけで持つ（SECR-4）。
@@ -50,14 +55,15 @@ pub(crate) const ATTEMPTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS registratio
     at_ms bigint NOT NULL, \
     CONSTRAINT registration_attempts_state_id_key PRIMARY KEY (state_id))";
 
-const SEED_REINVITATION: &str =
-    "INSERT INTO reinvitations (secret_sha256, principal_id, expires_at_ms) VALUES ($1, $2, $3)";
+const SEED_REINVITATION: &str = "INSERT INTO reinvitations \
+    (secret_sha256, principal_id, expires_at_ms, issuer_principal_id) VALUES ($1, $2, $3, $4)";
 
-/// 条件付きの 1 文の消費。結び付いた本人が居るときだけ。本人の行は作らない（LIFE-5・AUDB-15）。
+/// 条件付きの 1 文の消費。結び付いた本人が居て発行者のある行だけ。本人の行は作らない（LIFE-5・AUDB-15）。
 const CONSUME_REINVITATION: &str = "UPDATE reinvitations r SET consumed = TRUE \
     WHERE r.secret_sha256 = $1 AND NOT r.consumed AND NOT r.revoked AND $2 < r.expires_at_ms \
+    AND r.issuer_principal_id IS NOT NULL \
     AND EXISTS (SELECT 1 FROM principals p WHERE p.principal_id = r.principal_id) \
-    RETURNING r.principal_id";
+    RETURNING r.principal_id, r.issuer_principal_id";
 
 /// 0 行だったときの分類専用の読み取り。同じトランザクションで行い、何も書かない。
 const CLASSIFY_REINVITATION: &str = "SELECT r.consumed, r.revoked, r.expires_at_ms, \
@@ -110,7 +116,8 @@ pub(crate) const CHANGE_RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS chang
     principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
     kind text NOT NULL CHECK (kind IN ('issuance', 'revocation', 'link', 'unlink', \
     'principal_creation', 'first_passkey_grant_issuance', 'first_passkey_grant_consumption', \
-    'administrator_invitation_issuance', 'suspension', 'resumption')))";
+    'administrator_invitation_issuance', 'suspension', 'resumption', \
+    'administrator_reinvitation_issuance')))";
 
 /// 条件・連絡先の重複・招待の挿入・記録を 1 文で書く。先に読まない（AUDB-2）。`FOR SHARE` で並行する失効・値の入れ替えと直列化し、
 /// 待った後の最新の行で条件を見直す。返すのは（条件の成否, 連絡先の重複, 書いた記録の件数）の 1 行。
@@ -178,23 +185,31 @@ const LOCK_ISSUER_STATE: &str = "SELECT state FROM public.principal_ledger_state
     WHERE sha256(principal_id) = sha256($1) AND principal_id = $1 FOR SHARE";
 /// 消費の確定まで、発行者の降格を待たせる。
 const LOCK_ISSUER_ROLE: &str = "SELECT role FROM principal_roles WHERE principal_id = $1 FOR SHARE";
-/// 招待より先に発行者の行を押さえるための読み取り。発行者の欄は書き換えない。
+/// 招待・再招待の行より先に発行者の行を押さえるための読み取り。発行者の欄は書き換えない。
 const READ_ISSUER: &str = "SELECT issuer_principal_id FROM invitations \
     WHERE secret_sha256 = $1 AND issuer_principal_id IS NOT NULL";
 
-/// 停止・削除・降格・役割の行の削除で、発行者の未消費の招待を同じトランザクションで取り消し済みにする。
-/// 元へ戻しても取り消しは戻さない。
-/// BEFORE INSERT は、番号の古い停止のように状態の行を更新しない適用も拾う。状態の行 → 招待の順は消費と揃える。
+const READ_REINVITATION_ISSUER: &str = "SELECT issuer_principal_id FROM reinvitations \
+    WHERE secret_sha256 = $1 AND issuer_principal_id IS NOT NULL";
+
+/// 停止・削除・降格・役割の行の削除で、発行者の未消費の招待と再招待を同じトランザクションで使えなくする。
+/// 元へ戻しても戻さない。
+/// BEFORE INSERT は、番号の古い停止のように状態の行を更新しない適用も拾う。状態の行 → 招待 → 再招待の順は消費と揃える。
+/// 失格の書き込みは READ COMMITTED が前提（ロックを待った後の UPDATE が、並行して確定した行を見る）。
 pub(crate) const ISSUER_LOSS_SCHEMA: &str = "\
     CREATE OR REPLACE FUNCTION revoke_invitations_of_stopped_issuer() RETURNS trigger \
     LANGUAGE plpgsql AS $$ BEGIN \
     UPDATE invitations SET revoked = TRUE \
+    WHERE issuer_principal_id = NEW.principal_id AND NOT consumed AND NOT revoked; \
+    UPDATE reinvitations SET revoked = TRUE \
     WHERE issuer_principal_id = NEW.principal_id AND NOT consumed AND NOT revoked; \
     RETURN NULL; END $$; \
     REVOKE EXECUTE ON FUNCTION revoke_invitations_of_stopped_issuer() FROM PUBLIC; \
     CREATE OR REPLACE FUNCTION revoke_invitations_of_demoted_issuer() RETURNS trigger \
     LANGUAGE plpgsql AS $$ BEGIN \
     UPDATE invitations SET revoked = TRUE \
+    WHERE issuer_principal_id = OLD.principal_id AND NOT consumed AND NOT revoked; \
+    UPDATE reinvitations SET revoked = TRUE \
     WHERE issuer_principal_id = OLD.principal_id AND NOT consumed AND NOT revoked; \
     RETURN NULL; END $$; \
     REVOKE EXECUTE ON FUNCTION revoke_invitations_of_demoted_issuer() FROM PUBLIC; \
@@ -203,6 +218,8 @@ pub(crate) const ISSUER_LOSS_SCHEMA: &str = "\
     PERFORM 1 FROM public.principal_ledger_states \
     WHERE sha256(principal_id) = sha256(NEW.principal_id) AND principal_id = NEW.principal_id FOR UPDATE; \
     UPDATE invitations SET revoked = TRUE \
+    WHERE issuer_principal_id = NEW.principal_id AND NOT consumed AND NOT revoked; \
+    UPDATE reinvitations SET revoked = TRUE \
     WHERE issuer_principal_id = NEW.principal_id AND NOT consumed AND NOT revoked; \
     RETURN NEW; END $$; \
     REVOKE EXECUTE ON FUNCTION revoke_invitations_before_stop_record() FROM PUBLIC; \
@@ -245,7 +262,8 @@ const FIND: &str = "SELECT i.consumed, i.expires_at_ms, i.contact IS NOT NULL, \
     FROM invitations i WHERE i.secret_sha256 = $1";
 
 const INSERT_PRINCIPAL: &str = "INSERT INTO principals (principal_id) VALUES ($1)";
-const INSERT_RECORD: &str = "INSERT INTO change_records (principal_id, kind) VALUES ($1, $2)";
+pub(crate) const INSERT_RECORD: &str =
+    "INSERT INTO change_records (principal_id, kind) VALUES ($1, $2)";
 const INSERT_CONTACT: &str = "INSERT INTO principal_contacts (principal_id, contact, at_ms, contact_key) \
     VALUES ($1, $2, $3, $4)";
 const INSERT_ROLE: &str =
@@ -390,18 +408,20 @@ impl PgInvitationStore {
         Ok(())
     }
 
-    /// 再招待を 1 件入れる。試験の準備専用で、再招待の発行の契約の操作ではない（発行は TASK-263）。
-    /// 結び付ける本人は呼び出し側が先に用意する。
+    /// 再招待を 1 件入れる。試験の準備専用で、再招待の発行の契約の操作ではない。
+    /// 結び付ける本人は呼び出し側が先に用意する。発行者は有効な管理者を用意して結び付ける。
     pub async fn seed_reinvitation(
         &self,
         reinvitation: &PresentedReinvitation,
         principal: &PrincipalId,
         expires_at_ms: i64,
     ) -> Result<(), StoreError> {
+        self.seed_seed_issuer().await?;
         sqlx::query(SEED_REINVITATION)
             .bind(sha256(reinvitation.secret()))
             .bind(principal.as_bytes().to_vec())
             .bind(expires_at_ms)
+            .bind(SEED_ISSUER)
             .execute(&self.pool)
             .await
             .map(|_| ())
@@ -553,6 +573,7 @@ pub(crate) fn kind_name(kind: ChangeKind) -> Option<&'static str> {
         ChangeKind::AdministratorInvitationIssuance => "administrator_invitation_issuance",
         ChangeKind::Suspension => "suspension",
         ChangeKind::Resumption => "resumption",
+        ChangeKind::AdministratorReinvitationIssuance => "administrator_reinvitation_issuance",
         _ => return None,
     })
 }
@@ -576,7 +597,7 @@ fn rejection_for(row: Option<(bool, bool, i64)>, now_ms: i64) -> Rejection {
 }
 
 /// 1 行の挿入の行数から契約の結果へ。1 以外は成功に倒さない（AUDB-28）。
-fn expect_one(rows_affected: u64) -> Result<(), StoreError> {
+pub(crate) fn expect_one(rows_affected: u64) -> Result<(), StoreError> {
     if rows_affected == 1 {
         Ok(())
     } else {
@@ -597,6 +618,7 @@ fn classify(code: Option<&str>, constraint: Option<&str>) -> StoreError {
                 | ROLE_PK
                 | INVITATION_CONSTRAINT
                 | HANDLE_CONSTRAINT
+                | REINVITATION_CONSTRAINT
                 | credential::UNIQUE_CONSTRAINT,
             ),
         ) => StoreError::Rejected(Rejection::AlreadyRegistered),
@@ -605,7 +627,7 @@ fn classify(code: Option<&str>, constraint: Option<&str>) -> StoreError {
     }
 }
 
-fn classify_sqlx(e: &sqlx::Error) -> StoreError {
+pub(crate) fn classify_sqlx(e: &sqlx::Error) -> StoreError {
     match e {
         sqlx::Error::PoolTimedOut => StoreError::Retryable,
         sqlx::Error::Database(db) => classify(db.code().as_deref(), db.constraint()),
@@ -628,6 +650,48 @@ impl InvitationStore for PgInvitationStore {
                 .await
                 .map(invite_record)
                 .map_err(|e| classify_sqlx(&e))
+        }
+    }
+    fn issue_reinvitation(
+        &self,
+        issuance: Recorded<ReinvitationIssuance>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = issuance.into_parts();
+        let acting = change.acting_session();
+        let session = crate::session::session_id_sha256(acting.session());
+        let issuer = acting.principal().as_bytes().to_vec();
+        let target = change.target().as_bytes().to_vec();
+        let at_ms = acting.at_ms();
+        let hash = sha256(change.reinvitation().secret());
+        let expires_at_ms = change.expires_at_ms();
+        let exact = matches!(
+            records.as_slice(),
+            [one] if one.kind() == ChangeKind::AdministratorReinvitationIssuance
+        );
+        async move {
+            // HOST-11・HOST-12: 記録がちょうど再招待の発行 1 件でなければ DB に触れず失敗にする。
+            if !exact {
+                return Err(StoreError::Unknown);
+            }
+            let kind = kind_name(ChangeKind::AdministratorReinvitationIssuance)
+                .ok_or(StoreError::Unknown)?;
+            let args = reinvitation::IssueArgs {
+                session: &session,
+                issuer: &issuer,
+                target: &target,
+                hash: &hash,
+                kind,
+                at_ms,
+                expires_at_ms,
+            };
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            // どの誤りでも rollback の完了を待ってから返す（AUDB-14）。
+            if let Err(e) = reinvitation::issue_statements(&mut tx, &args).await {
+                let _ = tx.rollback().await;
+                return Err(e);
+            }
+            tx.commit().await.map_err(|e| classify_sqlx(&e))
         }
     }
     fn issue_invitation(
@@ -909,13 +973,15 @@ fn inject(a: &RedeemArgs<'_>, at: InvitationFault) -> Result<(), StoreError> {
     }
 }
 
-/// 招待の行より先に発行者の行を押さえる。失格の書き込み（発行者の行 → 招待の行）と順を揃えてデッドロックを避ける。
+/// 招待・再招待の行より先に発行者の行を押さえる。失格の書き込み（発行者の行 → その行）と順を揃えて
+/// デッドロックを避ける。`read_issuer` は値のハッシュから発行者を読む文。
 /// 成否は消費の後の [`require_qualified_issuer`] が決める。
 async fn lock_issuer_first(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    read_issuer: &'static str,
     hash: &[u8],
 ) -> Result<(), StoreError> {
-    let issuer: Option<(Vec<u8>,)> = sqlx::query_as(READ_ISSUER)
+    let issuer: Option<(Vec<u8>,)> = sqlx::query_as(read_issuer)
         .bind(hash)
         .fetch_optional(&mut **tx)
         .await
@@ -935,7 +1001,7 @@ async fn lock_issuer_first(
 
 /// 発行者が、停止・削除されていない管理者のままかを、行をロックして確かめる（LIFE-10）。
 /// 失格は使えない招待と同じ拒否にし、知らない値と読めない状態は `Unknown`。
-async fn require_qualified_issuer(
+pub(crate) async fn require_qualified_issuer(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     issuer: &[u8],
 ) -> Result<(), StoreError> {
@@ -976,14 +1042,15 @@ async fn reinvitation_statements(
     kinds: &[&'static str],
     now_ms: i64,
 ) -> Result<PrincipalId, StoreError> {
-    // 文 1: 条件付きの消費。本人は再招待の行から引く。
-    let owner: Option<(Vec<u8>,)> = sqlx::query_as(CONSUME_REINVITATION)
+    lock_issuer_first(tx, READ_REINVITATION_ISSUER, hash).await?;
+    // 文 1: 条件付きの消費。本人と発行者は再招待の行から引く。
+    let consumed: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(CONSUME_REINVITATION)
         .bind(hash)
         .bind(now_ms)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?;
-    let Some((owner,)) = owner else {
+    let Some((owner, issuer)) = consumed else {
         let row: Option<(bool, bool, i64, bool)> = sqlx::query_as(CLASSIFY_REINVITATION)
             .bind(hash)
             .fetch_optional(&mut **tx)
@@ -991,6 +1058,7 @@ async fn reinvitation_statements(
             .map_err(|e| classify_sqlx(&e))?;
         return Err(StoreError::Rejected(reinvitation_rejection(row, now_ms)));
     };
+    require_qualified_issuer(tx, &issuer).await?;
     let principal = PrincipalId::new(owner).ok_or(StoreError::Unknown)?;
     // 文 2: 結び付いた本人への新しい credential の登録。
     let n = sqlx::query(credential::INSERT)
@@ -1020,7 +1088,7 @@ async fn redeem_statements(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     a: &RedeemArgs<'_>,
 ) -> Result<(), StoreError> {
-    lock_issuer_first(tx, a.hash).await?;
+    lock_issuer_first(tx, READ_ISSUER, a.hash).await?;
     // 文 1: 招待の条件付き消費。0 行なら何も書かずに捨てる（ロールバック）。
     let consumed: Vec<(String, String, Vec<u8>)> = sqlx::query_as(CONSUME)
         .bind(a.hash)
@@ -1233,6 +1301,15 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_reinvitation_value_is_already_registered() {
+        assert_eq!(
+            classify(Some("23505"), Some(REINVITATION_CONSTRAINT)),
+            StoreError::Rejected(Rejection::AlreadyRegistered)
+        );
+        assert!(REINVITATIONS_SCHEMA.contains(REINVITATION_CONSTRAINT));
+    }
+
+    #[test]
     fn duplicate_invitation_value_is_already_registered() {
         assert_eq!(
             classify(Some("23505"), Some(INVITATION_CONSTRAINT)),
@@ -1328,6 +1405,7 @@ mod tests {
     fn reinvitation_sql_never_inserts_a_principal() {
         assert!(!CONSUME_REINVITATION.contains("INSERT"));
         assert!(CONSUME_REINVITATION.contains("NOT r.revoked"));
+        assert!(CONSUME_REINVITATION.contains("r.issuer_principal_id IS NOT NULL"));
         assert!(!CLASSIFY_REINVITATION.contains("UPDATE"));
         assert!(!MATCH_ATTEMPT.contains("INSERT"));
     }
@@ -1352,6 +1430,7 @@ mod tests {
             ChangeKind::AdministratorInvitationIssuance,
             ChangeKind::Suspension,
             ChangeKind::Resumption,
+            ChangeKind::AdministratorReinvitationIssuance,
         ];
         let mut names: Vec<_> = kinds
             .iter()
