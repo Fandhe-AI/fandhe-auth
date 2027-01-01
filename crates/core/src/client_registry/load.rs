@@ -19,6 +19,7 @@ use super::lifetime_limit::{
     check_lifetime_limit, check_session_bound_lifetime, check_stateless_exception_lifetime,
     check_unmarked_lifetime,
 };
+use super::redirect_uri::{RedirectUriRejected, check_redirect_uris};
 use super::{
     CLIENT_REGISTRATION_ITEM_NAMES, ClientId, ClientName, ClientRegistration, ClientType,
     LifetimeSecs, RedirectUri, SectorId, TokenEndpointAuthMethod, VerificationKey,
@@ -110,6 +111,8 @@ pub(crate) enum LoadFailure {
     RejectedCombination(CombinationRejected),
     /// client secret の保存値が argon2id の PHC 文字列の形でない（`SECR-8`）。項目名と理由だけを持つ。
     RejectedClientSecretForm(ClientSecretFormRejected),
+    /// `redirect_uris` の検査を通らない（`OPRV-73`・`OPRV-8`）。項目名と理由だけを持つ。
+    RejectedRedirectUri(RedirectUriRejected),
     /// `backchannel_logout_uri` の検査を通らない（`OCL-13`）。項目名と理由だけを持つ。
     RejectedBackchannelLogoutUri(BackchannelLogoutRejected),
     /// 寿命の検査を通らない（`OCL-7`・`OCL-9`・`OCL-10`・`SESS-25`）。項目名と理由だけを持つ。
@@ -172,6 +175,7 @@ impl RegistrationLoadError {
             LoadFailure::RejectedItem(r) => Some(r.item()),
             LoadFailure::RejectedCombination(r) => Some(r.item()),
             LoadFailure::RejectedClientSecretForm(r) => Some(r.item()),
+            LoadFailure::RejectedRedirectUri(r) => Some(r.item()),
             LoadFailure::RejectedBackchannelLogoutUri(r) => Some(r.item()),
             LoadFailure::RejectedLifetime(r) => Some(r.item()),
         }
@@ -189,6 +193,7 @@ impl RegistrationLoadError {
             LoadFailure::RepeatedClientId => Kind::RepeatedClientId,
             LoadFailure::RejectedItem(_)
             | LoadFailure::RejectedClientSecretForm(_)
+            | LoadFailure::RejectedRedirectUri(_)
             | LoadFailure::RejectedBackchannelLogoutUri(_)
             | LoadFailure::ClientSecretPostNotAllowed => Kind::RejectedValue,
             LoadFailure::RejectedCombination(_) => Kind::RejectedCombination,
@@ -225,6 +230,7 @@ impl std::fmt::Display for RegistrationLoadError {
             LoadFailure::RejectedItem(r) => write!(f, "rejected item {r}"),
             LoadFailure::RejectedCombination(r) => write!(f, "rejected combination {r}"),
             LoadFailure::RejectedClientSecretForm(r) => write!(f, "rejected item {r}"),
+            LoadFailure::RejectedRedirectUri(r) => write!(f, "rejected item {r}"),
             LoadFailure::RejectedBackchannelLogoutUri(r) => write!(f, "rejected item {r}"),
             LoadFailure::RejectedLifetime(r) => write!(f, "rejected item {r}"),
             LoadFailure::InvalidConfig(n) => write!(f, "invalid config item {n}"),
@@ -315,7 +321,7 @@ impl std::fmt::Debug for LoadedRegistrations {
 /// | `client_id` | `Text` | 識別子。登録どうしで重複させない |
 /// | `client_name` | `Text` | 表示名。1〜64 文字の NFC。前後の空白と、制御文字などの拒否する符号位置は不可 |
 /// | `client_type` | `Text` | `"public"` か `"confidential"` |
-/// | `redirect_uris` | `TextList` | redirect URI の一覧 |
+/// | `redirect_uris` | `TextList` | https の redirect URI の一覧。loopback の http と独自 scheme は不可 |
 /// | `default_scopes` | `TextList` | 既定の scope |
 /// | `grantable_scopes` | `TextList` | 付与できる scope |
 /// | `token_lifetime_secs` | `Integer` | 寿命の秒数。1 以上 |
@@ -354,8 +360,8 @@ impl std::fmt::Debug for LoadedRegistrations {
 /// - `introspect_audiences` の検査。public クライアントが持つ登録も、登録に無い宛先を含む登録も通る（`OCL-58`）
 /// - `backchannel_logout_uri` の宛先ごとの許すネットワーク。項目が無く、範囲の無い宛先が通る（`OCL-13`）
 /// - 載せる署名方式の現行の署名鍵がそろっていること（`OCL-15`）
-/// - `redirect_uris` の中身。https でない値・ワイルドカード・任意の文字列も、空の一覧も通る
-///   （`OPRV-7`・`OPRV-8`）。書き忘れは起動時に見つからない
+/// - `redirect_uris` のうち、フラグメントつき・ユーザー情報つきの https と、host 以外の `*`（`OPRV-7`）。
+///   空の一覧も通るので、書き忘れは起動時に見つからない
 /// - 検証鍵が鍵として読めること（`OCL-17`・`OCL-23`）
 /// - 自社 RP の認証方式が `private_key_jwt` であること（`OCL-29`）
 /// - エージェント用の refresh の寿命と絶対期限（`AGCR-6`）
@@ -433,6 +439,7 @@ fn convert_and_check(
         if reg.allow_post() {
             return Err(wrap(LoadFailure::ClientSecretPostNotAllowed));
         }
+        check_redirect_uris(&reg).map_err(|r| wrap(LoadFailure::RejectedRedirectUri(r)))?;
         check_backchannel_logout_uri(&reg, profile)
             .map_err(|r| wrap(LoadFailure::RejectedBackchannelLogoutUri(r)))?;
         check_lifetime_limit(&reg, limits.common)
@@ -621,6 +628,24 @@ pub(crate) mod unbound {
     ) -> Result<LoadedRegistrations, RegistrationLoadError> {
         let limits = RegistrationLifetimeLimits::new(common_max, first_party_max, stateless_max);
         convert_and_check(entries, profile, limits)
+    }
+
+    /// 名指しした登録の `allow_post` を真にして返す。公開の読み込みが拒否する形を、試験だけで作る。
+    ///
+    /// # Panics
+    ///
+    /// `client_id` が登録に無いとき。
+    pub(crate) fn with_allow_post(
+        loaded: LoadedRegistrations,
+        client_id: &str,
+    ) -> LoadedRegistrations {
+        let mut items = loaded.items;
+        items
+            .iter_mut()
+            .find(|c| c.client_id().as_str() == client_id)
+            .expect("registered client_id")
+            .allow_post = true;
+        LoadedRegistrations { items }
     }
 }
 

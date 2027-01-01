@@ -11,7 +11,7 @@ use fandhe_auth_secret::SecretString;
 use super::super::client_secret::{phc_fixture, uses_client_secret};
 use super::{
     AuthenticatedClient, ClientAuthRejected, ClientSecretVerdict, ClientSecretVerifyPort,
-    authenticate_client_secret_basic,
+    PresentedMethod, authenticate_client_secret_basic, authenticate_client_secret_post,
 };
 use crate::attempt_gate::fake::{FakeAttemptGate, Injected};
 use crate::attempt_gate::single_use_contract::{
@@ -28,8 +28,8 @@ use crate::provider_profile::ProviderProfile;
 /// secret を使う登録の `client_id`。並びの番号が、ハッシュと secret の番号になる。
 pub(super) const BASIC: [&str; 3] = ["basic-a", "basic-b", "basic-c"];
 /// secret を使う自社 RP の登録の `client_id` と、そのハッシュ・secret の番号。
-const FIRST_PARTY: &str = "first-party";
-const FIRST_PARTY_N: usize = BASIC.len();
+pub(super) const FIRST_PARTY: &str = "first-party";
+pub(super) const FIRST_PARTY_N: usize = BASIC.len();
 /// secret では認証できない提示先（未登録・public・`private_key_jwt`）。
 const NOT_SECRET: [&str; 3] = ["unknown", "public", "jwt"];
 
@@ -56,11 +56,11 @@ pub(super) fn runtime_text(label: &str, i: usize) -> String {
     format!("{label}{i}-{:016x}", h.finish())
 }
 
-fn entry(id: &str, client_type: &str, extra: Vec<(&str, V)>) -> RegistrationEntry {
+pub(super) fn entry(id: &str, client_type: &str, extra: Vec<(&str, V)>) -> RegistrationEntry {
     entry_marked(false, id, client_type, extra)
 }
 
-fn entry_marked(
+pub(super) fn entry_marked(
     first_party: bool,
     id: &str,
     client_type: &str,
@@ -84,11 +84,11 @@ fn entry_marked(
     RegistrationEntry::new(items.into_iter().map(|(n, v)| (n.to_owned(), v)).collect())
 }
 
-fn method(name: &str) -> (&'static str, V) {
+pub(super) fn method(name: &str) -> (&'static str, V) {
     ("token_endpoint_auth_method", V::Text(name.to_owned()))
 }
 
-fn load(entries: Vec<RegistrationEntry>) -> LoadedRegistrations {
+pub(super) fn load(entries: Vec<RegistrationEntry>) -> LoadedRegistrations {
     load_registrations(
         entries,
         ProviderProfile::Production,
@@ -100,13 +100,13 @@ fn load(entries: Vec<RegistrationEntry>) -> LoadedRegistrations {
 }
 
 /// secret を使う自社 RP の登録（読み込みは受理する。`OCL-29` の期待の外の構成）。
-fn first_party_basic() -> RegistrationEntry {
+pub(super) fn first_party_basic() -> RegistrationEntry {
     let hash = V::Secret(SecretString::new(phc_fixture(FIRST_PARTY_N)));
     let extra = vec![method("client_secret_basic"), ("client_secret_hash", hash)];
     entry_marked(true, FIRST_PARTY, "confidential", extra)
 }
 
-fn without_secret_clients() -> Vec<RegistrationEntry> {
+pub(super) fn without_secret_clients() -> Vec<RegistrationEntry> {
     let jwk = V::TextList(vec!["jwk".to_owned()]);
     vec![
         entry("public", "public", vec![]),
@@ -249,7 +249,7 @@ fn violations(m: Option<Mutant>, answers: Answers) -> BTreeSet<Why> {
     // 代わりのハッシュの持ち主（先頭の basic）の正しい secret を提示する。
     cases.extend(NOT_SECRET.map(|id| (id, 0, false)));
     // 近い綴りは一致にしない。
-    cases.extend(["BASIC-A", " basic-a", "basic-a ", ""].map(|id| (id, 0, false)));
+    cases.extend(["BASIC-A", " basic-a", "basic-a ", "basic-", ""].map(|id| (id, 0, false)));
     let mut found = BTreeSet::new();
     for (id, n, ok) in cases {
         let port = FakePort::new(answers);
@@ -446,9 +446,10 @@ impl ClientSecretVerifyPort for ReachPort<'_> {
 }
 
 /// `client_id` を固定しなければ、試行の値で `BASIC` を選ぶ。
-struct ClientSubject {
-    regs: LoadedRegistrations,
-    client_id: Option<&'static str>,
+pub(super) struct ClientSubject {
+    pub(super) regs: LoadedRegistrations,
+    pub(super) client_id: Option<&'static str>,
+    pub(super) method: PresentedMethod,
 }
 
 impl Subject for ClientSubject {
@@ -471,9 +472,16 @@ impl Subject for ClientSubject {
         };
         let client_id = self.client_id.unwrap_or(BASIC[attempt.value]);
         let presented = secret(attempt.value);
-        authenticate_client_secret_basic(gate, &port, &self.regs, client_id, &presented)
-            .await
-            .is_ok()
+        let regs = &self.regs;
+        match self.method {
+            PresentedMethod::Basic => {
+                authenticate_client_secret_basic(gate, &port, regs, client_id, &presented).await
+            }
+            PresentedMethod::Post => {
+                authenticate_client_secret_post(gate, &port, regs, client_id, &presented).await
+            }
+        }
+        .is_ok()
     }
 }
 
@@ -482,6 +490,7 @@ fn host_26_verify_does_not_reuse_permission() {
     let make = || ClientSubject {
         regs: registrations(),
         client_id: None,
+        method: PresentedMethod::Basic,
     };
     let report = check(make, &ALL_SCENES);
     assert!(report.violations.is_empty(), "{:?}", report.violations);
@@ -493,6 +502,7 @@ fn host_26_unregistered_client_still_asks_first() {
     let make = || ClientSubject {
         regs: registrations(),
         client_id: Some("unknown"),
+        method: PresentedMethod::Basic,
     };
     let report = check(make, &REFUSING_SCENES);
     assert!(report.violations.is_empty(), "{:?}", report.violations);

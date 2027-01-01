@@ -10,6 +10,9 @@ use fandhe_auth_db_tests::contract::ledger_backed::lineages::{
     AgentRevocationMarkSeed, LedgerIdUnreadableSeed, RefreshLineageNoticeReadBack,
     SessionRevocationMarkSeed,
 };
+use fandhe_auth_db_tests::contract::revocation::credential_delete::{
+    CredentialDeleteSessionTimes, CredentialDeleteSessionTimesReadBack,
+};
 use fandhe_auth_db_tests::contract::token::agent_reuse::AgentLineageSeed;
 use fandhe_auth_db_tests::contract::token::session_validity::SessionOwnedRefreshSeed;
 use fandhe_auth_db_tests::contract::token::{RefreshReuseEffects, RefreshReuseReadBack};
@@ -75,6 +78,8 @@ pub(crate) struct Cut {
 pub(crate) struct Lineages {
     /// (セッションの ID, 本人, 失効)。
     sessions: Vec<(SessionId, Vec<u8>, bool)>,
+    /// (セッションの ID, 作成時刻と絶対期限)。
+    times: Vec<(SessionId, CredentialDeleteSessionTimes)>,
     unfit: Vec<(SessionId, Unfit)>,
     /// (登録の ID, 本人, クライアント)。置いた順。
     agents: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
@@ -103,6 +108,31 @@ const WHOLE: Write = Write {
 impl Lineages {
     pub(crate) fn session(&mut self, id: &SessionId, principal: &[u8]) {
         self.sessions.push((id.clone(), principal.to_vec(), false));
+        // 試験の値。
+        let times = CredentialDeleteSessionTimes {
+            created_at_ms: 1,
+            expires_at_ms: 100_000,
+        };
+        self.times.push((id.clone(), times));
+    }
+
+    pub(crate) fn times(&self, id: &str) -> Option<CredentialDeleteSessionTimes> {
+        let found = self.times.iter().find(|(known, _)| known.expose() == id);
+        found.map(|(_, times)| *times)
+    }
+
+    /// 残すセッションの時刻を書き換える（壊した形）。
+    fn shift_kept_times(&mut self, mode: Mode, keep: Option<&str>) {
+        for (id, times) in &mut self.times {
+            if Some(id.expose()) != keep {
+                continue;
+            }
+            match mode {
+                Mode::RecordedRemovalChangesKeptCreation => times.created_at_ms += 1,
+                Mode::RecordedRemovalChangesKeptExpiry => times.expires_at_ms += 1,
+                _ => {}
+            }
+        }
     }
 
     /// 使えないセッションを置く。
@@ -242,7 +272,9 @@ impl Lineages {
             let agent = matches!(lineage.owner, Owner::Agent(_));
             match mode {
                 Mode::LineageNoticeOncePerOperation if nth > 0 => lineage.notices -= 1,
-                Mode::LineageNoticeTwicePerLineage => lineage.notices += 1,
+                Mode::LineageNoticeTwicePerLineage
+                | Mode::UnrecordedRecoveryDoublesLineageNotices => lineage.notices += 1,
+                Mode::UnrecordedRecoveryDropsLineageNotices => lineage.notices -= 1,
                 Mode::LineageNoticePerJti => lineage.notices += lineage.issued.len() - 1,
                 Mode::RecoveryDropsRegistrationLineageNotices if agent => lineage.notices -= 1,
                 Mode::LineageNoticeSkipsRevokedSession if ended.contains(&at) => {
@@ -350,6 +382,7 @@ impl Lineages {
         }
         let (live, ended) = (self.unrevoked(), self.of_revoked_sessions());
         self.end_sessions(principal, keep);
+        self.shift_kept_times(mode, keep);
         if mode == Mode::RecordedRemovalKeepsWrongSession {
             self.keep_wrong(principal, keep);
         }
@@ -592,6 +625,19 @@ impl TokenStore for Fake {
             }
         }
         Ok(())
+    }
+}
+
+impl CredentialDeleteSessionTimesReadBack for Fake {
+    async fn read_session_times(
+        &self,
+        session: &SessionId,
+    ) -> Result<CredentialDeleteSessionTimes, StoreError> {
+        let state = self.state();
+        state
+            .lineages
+            .times(session.expose())
+            .ok_or(StoreError::Unknown)
     }
 }
 

@@ -95,3 +95,120 @@
 - 制限による拒否と認証の誤りは同じ失敗で返る。`THRT-21` の応答の形を本体が選ぶには見分けが要る。組込み先の口が持つ答えで見分けるか、crate 内だけで種類を分けるかを #3568 までに決める。
 - 受け手が決めて試験する点: 複数の `Authorization`、本文の `client_secret`・assertion との併用の拒否、base64 の余り、最初の `:` での分割、分割の後のパーセント符号化の戻し、空の id・secret、長さの上限、本文の `client_id` との食い違い。認証の後は、提示された値でなく `AuthenticatedClient::registration()` の `client_id` を使う。
 - 公開しない `minimal-host` の試験だけに `argon2` を足すことは、利用者が入れてよいと答えた（番号 347。所在は上と同じ）。この PR では入れず、別の PR で入れる。
+
+## 3/6（#3565）認証の誤りの要求で発行 0 件
+
+追記。上の文は記録した時点のもので、書き換えない。足したのは `client_secret_auth/exchange_tests.rs` の試験と、`client_secret_auth/tests.rs` の近い綴りの入力 1 つ（末尾を欠く `basic-`）だけで、本番コードは変えていない。
+
+### 足した試験（〔モック〕）
+
+| 試験 | 入力と期待 | 当たる ID |
+|---|---|---|
+| `ocl4_client_authentication_errors_issue_nothing_100` | 4 種類 × 25 件の 100 件で、拒否 100・交換の呼び出し 0・発行 0 | `OCL-4` |
+| `ocl18_wrong_secret_issues_nothing_100_of_100` | 誤った secret の 100 件で、同じ | `OCL-18` の否定側 |
+| `ocl4_counter_detects_issuance_with_always_matching_port` | 口が常に一致を返すと、種類順に発行が 25・0・0・13 件（数え方が発行を拾うことの確認） | 対照 |
+
+- 「発行 0 件」は、認証が通った件数・`exchange_auth_code` の呼び出し回数・コードの消費の 3 つがすべて 0 であること。
+- 各要求のコードは、認証を誤って通すと発行に届く相手に結び付ける。その後に持ち主として交換して 100 件が成功することを対照にし、0 件が空振りでないことを確かめる。
+- 全件で、前段への問いが 1 回、照合の口の呼び出しが 1 回（拒否は前段によるものでない）。
+
+### 4 種類の読み（Claude の読み）
+
+| 種類 | 提示 |
+|---|---|
+| 誤った secret | 登録のある `client_id` に、別の値・1 文字追加・末尾 1 文字欠け・空・保存のハッシュそのもの |
+| 存在しないクライアント | 一度も登録していない ID に、代わりのハッシュの持ち主の正しい secret |
+| 登録に無い `client_id` | 登録の ID に近い綴り 9 形（大文字・空白・NUL・改行・パーセント符号化など）に、元の登録の正しい secret |
+| 他のクライアントの資格情報 | A の `client_id` に B の secret。12 通りの組（basic どうし 6、public・`private_key_jwt` に basic の secret 6）を巡回して 25 件 |
+
+- 2 番目と 3 番目は、core ではどちらも登録の検索で見つからない扱いになる。分け方は表のとおり。
+- 本番の関数で通る経路は 2 つ。対象の登録があり口が不一致と答えるのが 38 件（誤った secret 25・basic どうし 13）、対象の登録が無く口の答えを捨てるのが 62 件（2 番目 25・3 番目 25・public と `private_key_jwt` 12）。
+- 誤った secret の 5 形を不一致と決めるのは代わりの口で、本番の関数は値を見ない。空やハッシュそのものを実際の照合が拒否することは確かめていない。
+- B の ID と B の secret を A のコードに使う要求は、認証が通って交換の口で拒否されるので含めない（コードとクライアントの結び付きの契約テストの担当）。
+- `OCL-18` の否定側をこの段に置くことは Claude の案。
+
+### 検証
+
+- 検出力: 本番の `client_secret_auth.rs` を一時的に 1 つずつ壊し、`exchange_tests` が終了コード 101 になることを確かめて戻した（戻した後の差分は無い）。
+  - 不一致も通す: 拒否 62・発行 38（100 件の試験）、誤った secret の試験は発行 100。
+  - 対象が無いとき代わりの登録を対象にする: 100 件の試験が発行 34、常に一致の対照が `NoClient` 25・`NotInRegistry` 9。
+  - 検索の前に `client_id` を `trim()` する: 100 件の試験が発行 9。
+- `cargo test -p fandhe-auth-core --locked --lib client_secret_auth` は 15 件合格（追加前 12 件）。
+- `make lint` と `cargo test -p fandhe-auth-core --locked --no-fail-fast`（4707 件合格・失敗 0）は終了コード 0。`make check` は計算機の負荷で 1 回では時間内に終わらず、`scripts/check.sh` の各検査を分けて流し、すべて終了コード 0。workspace 全体の `make test` は流していない。
+- 監査用のサブエージェント（`security-auditor`）・`test-writer` はこの作業では起動できず、実装者の OWASP 観点の自己確認だけ。
+
+### 残り
+
+- この試験は認証の関数と保存の口を試験の中でつないだもので、`OCL-4` を満たした・確定にする記録ではない（`ACPT-7`）。
+- HTTP の要求としての 100 件（受け手は #3568 のコメントに Claude の案として足した条件。決定ではなく、issue 本文の受け入れ条件には無い。#3579・#3606 には書かれていない）、401・`invalid_client`（#3606）、`Authorization` の復号、`client_secret_post`（#3566）、assertion の誤り（`TASK-304`・`TASK-306` 系。番号は計画から引き、原文は確かめていない）、本物の argon2 での確かめは未実施。試行の回数の計数は本体で試験しない（issue #3562 の追記）。
+- 2/6 の「走査の表に足した行」の見直しの契機「3/6 で本番へつなぐとき」: この段は本番へつないでおらず、口と引数の名前・用途も変えていないので当たらないと読む（Claude の読み）。残る契機（名前・用途の変更、2027-06-12）と、本番へつなぐ段での見直しは引き継ぐ。つなぐ段の見直しは #3568 の同じコメントに条件の案として足してある（#3579・#3606 には書かれていない）。
+
+## 4/6（#3566）`client_secret_post` は `allow_post` が真のクライアントだけ
+
+追記。上の文は記録した時点のもので、書き換えない。本番の呼び出し元は無く、公開 API は変えていない。
+
+### 進め方
+
+issue #3566 の 2027-01-01 の追記（番号 376）による。「確認は推奨で進める」という利用者の指示を受けて Claude が書いた推奨で、個別の利用者の承認ではない。利用者が最後に確認する。
+
+- `allow_post` の真の登録を作るのは試験のコードだけにする（`load` の `#[cfg(test)] mod unbound` の `with_allow_post`）。
+- 公開の読み込みは、どのプロファイルでも真を拒否したまま。
+- 実行時の口・設定・環境変数・cargo の feature は足していない。`DPOL-32` の例外は増やしていない。
+- 適合性テストの構成を何で選ぶかは決めていない。実物で流す前に利用者へ伺う（受け手は #3675 のコメント）。
+- 食い違いの確認: `D-2026-11-01-3` の (3)(イ) は `client_secret_basic`・`client_secret_post` を足さないとしている。PoC の直しの範囲の決定と読んだ（Claude の読みで、利用者の確認は未了）。後の `D-2026-12-31-3` の (3)(b) と `TASK-305` は、この作業を進める前提で書かれている。本番で post を許さない点は変わらない。
+
+### 規則と形（Claude の案。名前は仮称）
+
+- 提示の方式は module 内の列挙 `PresentedMethod`（basic・post）。登録の方式の列挙には足さない。
+- basic は今までどおり。post はそれに加えて登録の `allow_post` が真のときだけ通る（`OCL-19`・`OPRV-43`）。自社 RP・public・`private_key_jwt` は真でも通らない（`OCL-29`）。
+- 許していない方式は対象なしと同じ扱い。その方式で認証できる別の登録があれば照合を 1 回呼んで答えを捨て、無ければ呼ばない。公開の読み込みを通った登録への post は、照合を呼ばず失敗する。
+- 失敗は今までと同じ 1 種類。前段への問いと照合の呼び出しは共通の関数の 1 か所ずつ。
+- `authenticate_client_secret_post` は module 内だけにした。`free_text_judgement_scan` は `pub`・`pub(crate)` でないこの関数の引数を見ない。本番へつなぐ段（#3579・#3606・#3568）で可視性を広げるときは、表の行の追加と利用者の承認が要る。走査の表と規則は変えていない。
+
+### 検証（〔モック〕）
+
+- `post_tests`: 方式と `allow_post` の 4 通りを各 100 件（偽と post の組は拒否 100・交換の呼び出し 0・発行 0・対照 100、ほかの 3 通りは発行 100）。読み込みを通った登録・認証に secret を使わない登録への post の拒否、前段の拒否と応答なし、許可の使い回しが無いこと。
+- 先に失敗を確かめた: post の入口が `allow_post` を見ない骨組みでは 24 件中 2 件が失敗した（`cargo test -p fandhe-auth-core --locked --lib client_secret_auth`。終了コード 101。失敗は 4 通りの試験と、読み込みを通った登録の試験）。
+- 検出力: 本番コードを一時的に 1 つずつ壊し、同じコマンドが終了コード 101 になることを確かめて戻した。失敗の件数は、`allow_post` を見ない 2、対象が無いとき代わりの登録を対象にする 7、前段に問わない 17、自社 RP の除外を外す 2、basic にも `allow_post` を要求する 12。
+- 直した後の同じコマンドは 24 件合格。走査 4 本（`free_text_judgement_scan`・`key_port_scan`・`attempt_gate_scan`・`no_config_reload_scan`）は表を変えずに合格。
+- `make lint`・`make check`・`cargo test -p fandhe-auth-core --locked --no-fail-fast`（4727 件合格・失敗 0）は終了コード 0。workspace 全体の `make test` は流していない。`cargo semver-checks`（`fandhe-auth-core`、`--release-type patch`）は 235 件合格。`cargo-public-api` が無い環境のため `make api-diff` は流せていない。
+- 監査用のサブエージェント（`security-auditor`）・`core-builder`・`test-writer` はこの作業では起動できず、実装者の OWASP 観点の自己確認だけ。
+
+### 残り
+
+- この段は `OCL-19`・`OPRV-43`・`OPRV-73` を満たした・確定にする記録ではない（`ACPT-7`・`CG-2`）。許したクライアントが成功する側は、試験用の登録と代わりの口による。
+- 要求からの取り出しと `Authorization` との併用の拒否（#3579・#3606）、401・`invalid_client`（#3606）、discovery（#3567）、接続点の確認（#3568）、本番の設定の起動時の検査（#3575）、本物の argon2 での確かめは未実施。
+- post を一部のクライアントにだけ許す構成と誰にも許さない構成では、post の応答時間が違いうる。時間は測っていない。
+
+## 5/6（#3567）discovery に載せる認証方式を登録から導く
+
+追記。上の文は記録した時点のもので、書き換えない。応答の型・経路は無く、本番の呼び出し元は無い。公開 API は変えていない。
+
+### 規則と形（Claude の案。名前は仮称で、決定ではない）
+
+- 置き場は `client_registry::auth_methods_metadata` の `token_endpoint_auth_methods_supported`。登録の集合から、重複の無い名前の集合を返す。
+- secret の方式は、認証と同じ判定 `secret_method_usable` で決める（`client_secret_auth` から取り出した。認証の動きは変えていない）。自社 RP の secret は載せず（`OCL-29`）、`client_secret_post` は `allow_post` が真のときだけ（`OCL-19`）。公開の読み込みは真を拒否するので、読み込んだ登録からは出ない（`OPRV-73`）。
+- `private_key_jwt` は自社 RP を含めて載せる。public は自社 RP でなければ `none`。読み込みが拒否する組み合わせと登録 0 件は何も載せない。
+- 空集合のとき、呼び出し側は項目を省くことも空の配列を返すこともしない。省略は `client_secret_basic` の意味になり、要素 0 個の項目は応答に載せられない（RFC 8414 の 2・3.2）。呼び出し側の扱いは決めていない。
+- 認証の判定と結び付くのは secret の方式だけ。`private_key_jwt` は検証の部品が未実装（#3028）なので、それより先に応答へつながない。`none` は public の登録があることを表し、認証を通ることを表さない。
+- 自社 RP の public は載せないが、`check_public_code_exchange` は自社 RP の印を見ないので、読み込みが受理した登録は今の判定を通る。一覧の側を `OCL-29` の向きに合わせた（Claude の案）。読み込みでの拒否は #3047。
+
+### 人の判断事項
+
+public に `none` を載せること、自社 RP の public を載せないこと、post の名前を `allow_post` から導く形（代わりの案は「post の名前を一切持たない」）、空集合の扱い、名前。
+
+### 検証（〔モック〕）
+
+- 以下の件数は base の取り込み前（`cbd7cbbe4` の上）で流した結果で、取り込み後の版の件数ではない。取り込み後は CI で確かめる。
+- 先に失敗を確かめた: 登録の方式の値を写すだけの骨組みでは、`cargo test -p fandhe-auth-core --locked --lib client_registry` が終了コード 101（309 件合格・6 件失敗）。実装後は 315 件合格。
+- 検出力: 本番コードを一時的に 1 つずつ壊し、`--lib metadata_tests` が終了コード 101 になることを確かめて戻した。失敗は、自社 RP の除外を外す 3、`allow_post` を見ない 3、public の `none` を落とす 3、`uses_client_secret` を見ない 3。
+- `cargo test -p fandhe-auth-core --locked --no-fail-fast`（4755 件合格・失敗 0）と `make lint` は終了コード 0。
+- `make check` は 590 秒の打ち切りで 1 回では終わらず、打ち切りで残った 2 本（`check-console-iso.sh`・`check-principal-exits.sh`）を分けて流して終了コード 0。
+- `make test` も同じ打ち切りで 1 回では終わらず、分けて流した（失敗 0）。core 以外をまとめた実行も `it-harness` の途中で打ち切られたので、`it-harness` と、後ろの `load-harness`・`minimal-host`・`plugin-oidc`・`rp-stub`・`secret`・`third-party-host`・`trial-deps` を流し直した。前の `adapter-pg`・`backend`・`client`・`console-stub`・`db-tests`・`e2e-harness` の lib と統合の試験が終わったことは `Running` の行の順からの推定で、この 6 つの doctest は別に流した。1 コマンドとしての `make test` の完走は未確認。
+- `make api-diff` は `cargo-public-api` が無い環境のため未検証。
+- 監査用のサブエージェント（`security-auditor`）・`core-builder`・`test-writer` はこの作業では起動できず、実装者の OWASP 観点の自己確認だけ。
+
+### 残り
+
+- この段は `OCL-19`・`OPRV-43` を満たした・確定にする記録ではない（`ACPT-7`・`CG-2`）。
+- 応答への結線と空集合の扱い（#3654・#3576）、適合性テストの構成（#3675）、自社 RP の登録の拒否（#3047）、`private_key_jwt` の検証の部品（#3028）、接続点の確認（#3568）は未実施。

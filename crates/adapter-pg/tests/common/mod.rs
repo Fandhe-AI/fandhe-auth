@@ -71,6 +71,11 @@ pub fn rand_secret() -> String {
         .collect()
 }
 
+/// 再招待の値の形（43 文字の base64url の字種）のランダムな値（#8333）。
+pub fn rand_reinvitation() -> String {
+    rand_secret()[..43].to_owned()
+}
+
 /// 期待値を DB でなく Rust 側で計算する（平文を DB へ送らない）。
 pub fn sha256(value: &str) -> Vec<u8> {
     ring::digest::digest(&ring::digest::SHA256, value.as_bytes())

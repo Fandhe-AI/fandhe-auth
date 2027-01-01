@@ -18,7 +18,7 @@ use std::fmt;
 
 use super::ClientRegistration;
 use crate::provider_profile::{ProviderProfile, is_localhost_host};
-use crate::url_syntax::{self, char_ok};
+use crate::url_syntax;
 
 pub(super) const ITEM: &str = "backchannel_logout_uri";
 
@@ -74,33 +74,6 @@ impl fmt::Display for BackchannelLogoutRejected {
 
 impl std::error::Error for BackchannelLogoutRejected {}
 
-/// host。末尾のドット 1 つ（絶対形の FQDN）は有効な表記として認める。
-fn host_ok(host: &str) -> bool {
-    url_syntax::host_ok(host.strip_suffix('.').unwrap_or(host))
-}
-
-fn authority_ok(authority: &str) -> bool {
-    if authority.is_empty() || authority.contains('@') {
-        return false;
-    }
-    if let Some(inner) = authority.strip_prefix('[') {
-        let Some(close) = inner.find(']') else {
-            return false;
-        };
-        if inner[..close].parse::<core::net::Ipv6Addr>().is_err() {
-            return false;
-        }
-        return match inner[close + 1..].strip_prefix(':') {
-            Some(p) => url_syntax::port_ok(p),
-            None => close + 1 == inner.len(),
-        };
-    }
-    let Some((host, port)) = url_syntax::split_host_port(authority) else {
-        return false;
-    };
-    host_ok(host) && port.is_none_or(url_syntax::port_ok)
-}
-
 /// 開発プロファイルの http。userinfo を host の判定より前に拒否し、localhost 以外は `NotHttps`。
 fn judge_dev_http(rest: &str) -> Result<(), BackchannelLogoutReason> {
     use BackchannelLogoutReason::{Malformed, NotHttps, UserInfo};
@@ -112,7 +85,7 @@ fn judge_dev_http(rest: &str) -> Result<(), BackchannelLogoutReason> {
     if !url_syntax::split_host_port(authority).is_some_and(|(h, _)| is_localhost_host(h)) {
         return Err(NotHttps);
     }
-    if authority_ok(authority) && url_syntax::percent_encoding_ok(tail) {
+    if url_syntax::authority_ok(authority) && url_syntax::percent_encoding_ok(tail) {
         Ok(())
     } else {
         Err(Malformed)
@@ -131,15 +104,7 @@ fn judge(raw: &str, profile: ProviderProfile) -> Result<(), BackchannelLogoutRea
 
 fn judge_url(raw: &str, profile: ProviderProfile) -> Result<(), BackchannelLogoutReason> {
     use BackchannelLogoutReason::{Malformed, NotHttps, UserInfo};
-    if raw.is_empty() || !raw.bytes().all(char_ok) {
-        return Err(Malformed);
-    }
-    let (scheme, rest) = raw.split_once(':').ok_or(Malformed)?;
-    let mut sb = scheme.bytes();
-    let first_ok = sb.next().is_some_and(|b| b.is_ascii_alphabetic());
-    if !first_ok || !sb.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) {
-        return Err(Malformed);
-    }
+    let (scheme, rest) = url_syntax::split_scheme(raw).ok_or(Malformed)?;
     if scheme.eq_ignore_ascii_case("http") && profile.is_development() {
         return judge_dev_http(rest);
     }
@@ -151,7 +116,7 @@ fn judge_url(raw: &str, profile: ProviderProfile) -> Result<(), BackchannelLogou
     if url_syntax::has_userinfo(authority) {
         return Err(UserInfo);
     }
-    if authority_ok(authority) && url_syntax::percent_encoding_ok(tail) {
+    if url_syntax::authority_ok(authority) && url_syntax::percent_encoding_ok(tail) {
         Ok(())
     } else {
         Err(Malformed)

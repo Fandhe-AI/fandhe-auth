@@ -1,13 +1,14 @@
-//! RP（登録済み自社クライアント）の設定の環境区分の型（TASK-197 の 1/8）。
+//! RP（登録済み自社クライアント）の設定の環境区分の型と、設定の型・検査関数（TASK-197・TASK-781）。
 //!
-//! 本体が持つのは区分の型だけである。組込み先へ移したのは、プロファイルの設定値（`PKEY-17`）と、検査で拒否したときに
+//! 本体が持つのは区分の型 `RpProfile`（公開）と、設定の型と検査関数 `RpConfig`・`validate`・`RpConfigRejected`（crate 内）である。
+//! 組込み先へ移したのは、プロファイルの設定値（`PKEY-17`）と、検査で拒否したときに
 //! 起動しない実行（`PKEY-17`〜`PKEY-19`）である（`D-2026-10-30-1`）。本体は設定を自ら読み込まない（`PKEY-43`・`HOST-22`）。
 //! 不明な区分の値の扱い（設定の文字列の読み込みを組込み先に任せ、文字列からの変換と綴りを本体に置かない）は
 //! 2026-12-01 の利用者の決定で、spec に記録なし。
 //!
 //! 区分ごとの許可の幅（`localhost`・http の origin・公開サフィックス）の検査は、`PKEY-40` の検査関数
 //! （仮称 `RpConfig::validate(profile)`）が受け持つ。開発の区分の規則は #404（TASK-197 の 3/8）で入った。
-//! 本番の区分の規則は #405（受理の条件。下記）と #406〜#408（名前の付いた拒否。#406〜#408 は実装済み）、型の本体と公開は TASK-781（#5445）が追う。名前（`RpProfile`・`Development`・`Production`）は仮称で、spec に定めが無い（人が決める）。
+//! 本番の区分の規則は #405（受理の条件。下記）と #406〜#408（名前の付いた拒否。#406〜#408 は実装済み）、公開の範囲は未決で TASK-781 が追う。名前（`RpProfile`・`Development`・`Production`）は仮称で、spec に定めが無い（人が決める）。
 //! 根拠の行は検討中のものを含み、この型があることは各行を満たしたことを意味しない（`ACPT-7`）。
 //!
 //! # 検査の結果の契約（TASK-197 の 2/8。`PKEY-17`・`PKEY-19`・`PKEY-40`）
@@ -29,7 +30,7 @@
 //! 開発の区分で拒否する「本番の RP ID を名乗り origin が localhost の組」は、`PKEY-18`・`PKEY-40` (b) の suffix の拒否と
 //! 衝突するため本番でも拒否のまま残す（`PKEY-17` の「同じ組は本番で受理」との食い違いは人の確認待ち）。
 //! 名前（`RpConfig`・`validate`）と公開の範囲は人が決める。
-//! TODO(#5442): `RpConfig` の型の本体（表示名などの欄）と公開は TASK-781 の 1/8 が受け持つ。
+//! TODO(TASK-781): 公開の範囲（人が決める。`A-2026-10-30-6` は本体の公開を前提にする）と表示名の欄（`PKEY-43`。検査の規則は未定）。
 //! ```
 //! use fandhe_auth_core::rp_config::RpProfile;
 //!
@@ -103,7 +104,7 @@ pub(crate) enum RejectReason {
 /// 検査関数が `Err` で返す。組込み先は受付を始めずに終了する（終了コードの対応づけと起動の停止は
 /// 組込み先。根拠 `PKEY-17`・`PKEY-18`・`PKEY-19`・`D-2026-10-30-1`）。
 /// 名前・形は仮称で人の判断待ちのため crate 内にとどめる（2026-12-01 の利用者の決定）。
-/// `#[non_exhaustive]` のため作れるのは本体の検査だけである。
+/// 欄 `reason` と `new` が非公開のため、この module の外からは作れない。
 /// `Display`・`Debug` は固定の文言で、設定の値（RP ID・origin）と理由を載せない。
 /// `Display` の文言 `rp config rejected` は AI が置いた仮の文言で、人が決めたものではない。
 #[derive(Clone, PartialEq, Eq)]
@@ -112,7 +113,7 @@ pub(crate) enum RejectReason {
     not(test),
     expect(dead_code, reason = "crate-private until the check is made public")
 )]
-// TODO(#5442): 検査関数と一緒に公開の範囲を人が決める。
+// TODO(TASK-781): 検査関数と一緒に公開の範囲を人が決める。
 pub(crate) struct RpConfigRejected {
     reason: RejectReason,
 }
@@ -142,7 +143,8 @@ impl core::fmt::Display for RpConfigRejected {
 
 impl std::error::Error for RpConfigRejected {}
 
-/// RP の設定（仮称〔提案〕。型の本体は #5442）。
+/// RP の設定（仮称〔提案〕）。RP ID と origin の許可リストを持ち、環境区分は `validate` の引数で受ける。
+/// 値を決めて所有するのは組込み先（`PKEY-40`・`PKEY-43`）。
 ///
 /// `Debug` は値を出さない固定の文字列にする。
 #[cfg_attr(
@@ -471,6 +473,51 @@ mod tests {
     fn development_rejects_alternate_rp_id_spellings() {
         for rp_id in ["LOCALHOST", "localhost.", ""] {
             assert!(dev(rp_id, &["http://localhost"]).is_err(), "{rp_id:?}");
+        }
+    }
+
+    // PKEY-17・PKEY-40: localhost に似た RP ID は開発の区分で拒否する。
+    #[test]
+    fn development_rejects_malformed_rp_id() {
+        for rp_id in [
+            "127.0.0.1",
+            "[::1]",
+            "sub.localhost",
+            " localhost",
+            "localhost ",
+            "localhost:8080",
+            "http://localhost",
+        ] {
+            let own = format!("http://{rp_id}");
+            for origin in ["http://localhost", own.as_str()] {
+                assert_eq!(
+                    reason(dev(rp_id, &[origin])),
+                    RejectReason::DevelopmentRpIdNotLocalhost,
+                    "{rp_id:?} {origin:?}"
+                );
+            }
+        }
+    }
+
+    // PKEY-17: 本番の RP ID は、どの origin と組んでも開発の区分で拒否する。
+    #[test]
+    fn development_rejects_production_rp_ids_with_any_origin() {
+        for rp_id in [
+            "auth.example.test",
+            "example.com",
+            "auth.example.co.jp",
+            "foo.herokuapp.com",
+        ] {
+            let own = format!("https://{rp_id}");
+            for origin in ["http://localhost", "https://localhost:18201", own.as_str()] {
+                assert_eq!(
+                    reason(dev(rp_id, &[origin])),
+                    RejectReason::DevelopmentRpIdNotLocalhost,
+                    "{rp_id} {origin}"
+                );
+            }
+            // 陽性対照: 同じ RP ID は本番で受理される（`.test` の下位の受理は今の動きで、扱いは人の確認待ち）。
+            assert!(prod(rp_id, &[own.as_str()]).is_ok(), "{rp_id}");
         }
     }
 
@@ -874,6 +921,67 @@ mod tests {
                 "{rp_id:?}"
             );
         }
+    }
+
+    // 素の DNS 名でない RP ID は形式不正（本体の設計。PKEY-40 の行に形の定めは無い）。origin の拒否に隠れないよう 2 通りで渡す。
+    #[test]
+    fn production_rejects_rp_id_that_is_not_a_bare_dns_name() {
+        for rp_id in [
+            "https://auth.example.test",
+            "auth.example.test:443",
+            "auth.example.test/",
+            "user@auth.example.test",
+            " auth.example.test",
+            "auth.example.test ",
+            "auth.exam ple.test",
+            "auth.example.test\u{a}",
+            "auth\u{0}.example.test",
+            "*.example.test",
+            "auth_x.example.test",
+            "auth-.example.test",
+            "auth.-example.test",
+            "auth.example-.test",
+            "auth.example.test-",
+            "auth.example.123",
+            "[::1]",
+            "\u{8a8d}\u{8a3c}.example.test",
+            "auth\u{3002}example.test",
+            "auth\u{200b}.example.test",
+        ] {
+            let own = format!("https://{rp_id}");
+            for origin in ["https://auth.example.test", own.as_str()] {
+                assert_eq!(
+                    reason(prod(rp_id, &[origin])),
+                    RejectReason::ProductionRpIdMalformed,
+                    "{rp_id:?} {origin:?}"
+                );
+            }
+        }
+    }
+
+    // 全体は 253 文字、ラベルは 63 文字まで（DNS 名の上限。PKEY-40 の行に長さの定めは無い）。
+    #[test]
+    fn production_rp_id_length_boundaries() {
+        let name = |last: usize| {
+            let l = "a".repeat(63);
+            format!("{l}.{l}.{l}.{}.example.com", "b".repeat(last))
+        };
+        let (max, over) = (name(49), name(50));
+        assert_eq!((max.len(), over.len()), (253, 254));
+        assert!(prod(&max, &[format!("https://{max}").as_str()]).is_ok());
+        assert_eq!(
+            reason(prod(&over, &[format!("https://{over}").as_str()])),
+            RejectReason::ProductionRpIdMalformed
+        );
+        // 先頭でないラベルも 64 文字は拒否する。
+        let long_label = format!("auth.{}.example.com", "b".repeat(64));
+        assert_eq!(
+            reason(prod(
+                &long_label,
+                &[format!("https://{long_label}").as_str()]
+            )),
+            RejectReason::ProductionRpIdMalformed
+        );
     }
 
     #[test]
