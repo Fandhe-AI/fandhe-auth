@@ -2,7 +2,7 @@
 //!
 //! 状態は `principal_ledger_states`、本人は `principals`、変更の記録は `change_records` に持つ。停止での
 //! 未消費の招待の無効化は、招待の表の trigger が同じトランザクションで行う。API Key・PAT のまとめての失効は
-//! 番号で持つので、記録の無い停止（台帳の ID を登録していない DB）では書かない。
+//! 台帳の番号で持つので、記録の無い停止は台帳の ID の登録によらず拒否する（番号 362。人の確認待ち。#1870）。
 
 use crate::invitation::kind_name;
 use crate::ledger_application::{
@@ -101,6 +101,10 @@ impl PgPrincipalStateStore {
         begin_ledger_backed(&mut tx).await?;
         match change.record {
             Some(record) => check_record_ledgers(&mut tx, [record]).await?,
+            // 停止の失効は台帳の番号でしか書けない（HOST-11）。ID の登録によらず拒む。
+            None if change.to == "suspended" => {
+                return Err(StoreError::Rejected(Rejection::LedgerRecordRequired));
+            }
             None => refuse_unrecorded(&mut tx).await?,
         }
         if let Some(record) = change.record {

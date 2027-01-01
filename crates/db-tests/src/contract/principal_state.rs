@@ -5,9 +5,9 @@
 //! - 本人とセッションの ID は実行ごとに乱数で作り、不合格の理由には段と固定の文言だけを出す（`SECR-23`・`SECR-26`）。
 //! - 時刻と期限は試験の値。
 //! - 見ないもの: 停止と同じ単位であること（操作の途中の失敗）、API Key・PAT の個々の値の拒否（失効は番号で見る）、
-//!   記録の無い停止の鍵の失効（扱いは人の確認待ち）、セッションの失効、複数プロセスからの同時実行、操作中のセッションの有効の条件の各項目。実装の側で試験する。
+//!   セッションの失効、複数プロセスからの同時実行、操作中のセッションの有効の条件の各項目。実装の側で試験する。
 //!
-//! 合格は各行の確定にならない（`ACPT-7`）。名前は仮称で人の確認待ち。
+//! 合格は各行の確定にならない（`ACPT-7`）。名前は仮称で人の確認待ち（#1870）。
 
 use crate::contract::invitation::issue::random_hex;
 use crate::contract::ledger_application::mark::drain;
@@ -38,6 +38,13 @@ const RETRIES: usize = 20;
 pub trait PrincipalStateSeed: Send + Sync {
     /// 有効な本人を 1 人置く。
     fn seed_state_principal(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// 置いた本人を、版の無い停止中にする。停止の操作は通さない（記録の無い停止は拒否されるので、未登録の
+    /// DB の再開の準備に使う）。
+    fn seed_state_suspension(
         &self,
         principal: &PrincipalId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
@@ -254,17 +261,18 @@ async fn prepare<S: PrincipalStateContract>(
     if !resume {
         return Ok(());
     }
-    let appended = match ledger {
-        true => Some(record(store, by, target, false).await?),
-        false => None,
-    };
+    if !ledger {
+        let seed = || store.seed_state_suspension(target);
+        return retrying("setup: suspension", seed).await;
+    }
+    let appended = record(store, by, target, false).await?;
     let done = call(
         store,
         false,
         &by.session,
         target,
         None,
-        appended.as_ref(),
+        Some(&appended),
         NOW,
     )
     .await?;
@@ -434,20 +442,36 @@ fn missing_record<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> C
     })
 }
 
-/// 台帳の ID を登録していない DB では、記録の無い呼び出しを通し、版は無いまま。
+/// 台帳の ID を登録していない DB の記録の無い呼び出し。停止は拒否して何も変えず、再開は通して版は無いまま。
 fn no_ledger<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let by = admin(store).await?;
         let target = member(store).await?;
-        prepare(store, &by, &target, RESUME, false).await?;
-        let done = call(store, RESUME, &by.session, &target, None, None, NOW).await?;
-        done.map_err(|_| "the call failed".to_owned())?;
-        let after = seen(store, &target).await?;
-        let state = match RESUME {
-            true => PrincipalState::Active,
-            false => PrincipalState::Suspended,
+        let invitation = match RESUME {
+            true => None,
+            false => Some(unused_value(store, &target).await?),
         };
-        expect_state(&after, state, "after the call")?;
+        prepare(store, &by, &target, RESUME, false).await?;
+        let ready = Ready {
+            by,
+            target,
+            invitation,
+        };
+        let Ready { by, target, .. } = &ready;
+        let before = seen(store, target).await?;
+        let result = call(store, RESUME, &by.session, target, None, None, NOW).await?;
+        if !RESUME {
+            let expected = is(Rejection::LedgerRecordRequired);
+            expect_unchanged(store, &ready, &before, result, expected).await?;
+            let keys = || store.read_state_key_revocation(target);
+            return match retrying("read keys", keys).await? {
+                None => Ok(()),
+                Some(_) => Err("a refused call revoked the keys".to_owned()),
+            };
+        }
+        result.map_err(|_| "the call failed".to_owned())?;
+        let after = seen(store, target).await?;
+        expect_state(&after, PrincipalState::Active, "after the call")?;
         if version_of(&after).is_some() {
             return Err("a version appeared without a record".to_owned());
         }

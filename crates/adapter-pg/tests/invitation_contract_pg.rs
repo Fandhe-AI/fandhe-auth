@@ -1875,6 +1875,22 @@ mod ledger_reapply {
                 .map_err(|_| StoreError::Unknown)
         }
 
+        async fn seed_state_suspension(&self, principal: &PrincipalId) -> Result<(), StoreError> {
+            let changed = sqlx::query(concat!(
+                "INSERT INTO public.principal_ledger_states (principal_id, state) ",
+                "VALUES ($1, 'suspended') ON CONFLICT ((sha256(principal_id))) ",
+                "DO UPDATE SET state = 'suspended', state_seq = NULL"
+            ))
+            .bind(principal.as_bytes())
+            .execute(&self.pool)
+            .await
+            .map_err(|_| StoreError::Unknown)?;
+            match changed.rows_affected() {
+                1 => Ok(()),
+                _ => Err(StoreError::Unknown),
+            }
+        }
+
         async fn seed_state_session(
             &self,
             principal: &PrincipalId,

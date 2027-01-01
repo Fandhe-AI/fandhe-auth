@@ -115,6 +115,13 @@ impl fandhe_auth_core::db_contract::PrincipalStateStore for Unit {
 }
 
 impl PrincipalStateSeed for Unit {
+    fn seed_state_suspension(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
     fn seed_state_principal(
         &self,
         _: &fandhe_auth_core::db_contract::PrincipalId,

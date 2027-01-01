@@ -30,6 +30,8 @@ pub(crate) enum Broken {
     IgnoresLedgerId,
     /// 台帳の ID を登録した DB でも、記録の無い呼び出しを通す。
     PassesWithoutRecord,
+    /// 台帳の ID を登録していない DB で、記録の無い停止を通す。
+    SuspendsWithoutLedger,
     /// 拒みながら変更の記録を書く。
     WritesOnRefusal,
     /// 版を比べない。
@@ -113,7 +115,11 @@ impl WithStates {
             (Some(record), Some(id)) if record.ledger() != id => {
                 return Some(Rejection::DifferentLedger);
             }
-            (None, Some(_)) if self.broken != Broken::PassesWithoutRecord => {
+            (None, Some(_)) if self.broken == Broken::PassesWithoutRecord => {}
+            (None, None) if self.broken == Broken::SuspendsWithoutLedger => {}
+            (None, Some(_)) => return Some(Rejection::LedgerRecordRequired),
+            // 停止は失効を台帳の番号で持つので、記録が無ければ ID の登録によらず拒む（`HOST-11`）。
+            (None, None) if call.to == PrincipalState::Suspended => {
                 return Some(Rejection::LedgerRecordRequired);
             }
             _ => {}
@@ -256,6 +262,18 @@ impl PrincipalStateSeed for WithStates {
                 keys_revoked: None,
             },
         );
+        Ok(())
+    }
+
+    async fn seed_state_suspension(&self, principal: &PrincipalId) -> Result<(), StoreError> {
+        YieldOnce(false).await;
+        let mut book = self.book.lock().expect("lock");
+        let person = book
+            .people
+            .get_mut(principal.as_bytes())
+            .ok_or(StoreError::Unknown)?;
+        person.state = PrincipalState::Suspended;
+        person.version = None;
         Ok(())
     }
 

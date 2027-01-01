@@ -1,4 +1,4 @@
-//! 本人の状態・遷移の表と、停止・再開の保存の契約（`LIFE-49`・`LIFE-50`・`LIFE-55`。名前・置き場は仮称で人の確認待ち）。
+//! 本人の状態・遷移の表と、停止・再開の保存の契約（`LIFE-49`・`LIFE-50`・`LIFE-55`。名前・置き場は仮称で人の確認待ち。#1870）。
 //!
 //! 表は状態の組だけの判定で、操作者の権限・再認証・監査を含まない。表にあることは操作の許可ではない。
 //! 停止に伴うセッションの失効とログインの拒否は含まない。TODO(#2328)
@@ -43,7 +43,7 @@ pub const fn is_listed_transition(from: PrincipalState, to: PrincipalState) -> b
 /// 本人の状態と版。
 ///
 /// 版は最後に状態を変えた台帳の番号（`LIFE-55`）。変えていないか、台帳の ID を登録していない DB で
-/// 記録なしに変えた場合は `None`。
+/// 記録なしに再開した場合は `None`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrincipalStateSnapshot {
     state: PrincipalState,
@@ -249,9 +249,11 @@ impl PrincipalResumption {
 ///
 /// 1. 記録を添えた入力は、記録の台帳の ID を登録した ID と照らす（未登録は
 ///    [`Rejection::UnregisteredLedger`](super::Rejection::UnregisteredLedger)、違えば
-///    [`Rejection::DifferentLedger`](super::Rejection::DifferentLedger)）。記録の無い入力は、台帳の ID を
-///    登録した DB では [`Rejection::LedgerRecordRequired`](super::Rejection::LedgerRecordRequired) にする。
-///    未登録の DB の記録の無い入力は通す（この DB は復元で状態が戻るのを防げない）。
+///    [`Rejection::DifferentLedger`](super::Rejection::DifferentLedger)）。記録の無い停止は、台帳の ID の
+///    登録によらず [`Rejection::LedgerRecordRequired`](super::Rejection::LedgerRecordRequired) にする
+///    （API Key・PAT の失効を台帳の番号で表すので、記録が無いと表せない。`HOST-11`。番号 362 の推奨で
+///    進めた扱いで、人の確認待ち。#1870）。記録の無い再開は、ID を登録した DB では同じ拒否にし、未登録の
+///    DB では通す（番号 292。#1870。この DB は復元で状態が戻るのを防げない）。
 /// 2. 操作中のセッションの条件（[`ActingSessionCondition`]）。あわせて、その本人が停止中でも削除済みでも
 ///    ないこと。不成立は理由を区別しない拒否。
 /// 3. 対象の本人がいて、状態が期待（停止は有効、再開は停止中）で、版が
@@ -259,9 +261,8 @@ impl PrincipalResumption {
 /// 4. 状態を変え、版を記録の番号にし、渡された全ての種別を記録し、記録があれば適用済みの番号に含める。
 ///
 /// 停止は同じ単位で、本人が発行した未消費の招待を使えなくし（再開しても戻さない。`D-2026-12-28-4`）、
-/// 本人の API Key・PAT をまとめて失効させる。
-/// 参照実装は失効を台帳の番号で持つため、記録の無い停止（未登録の DB）では失効を書かず、`Revocation` の記録
-/// だけが残る。上の義務との食い違いで、扱いは人の確認待ち。
+/// 本人の API Key・PAT をまとめて失効させる。セッションの失効とログインの拒否は、この操作では起きない。
+/// TODO(#2328)
 ///
 /// 同じ状態と版への同時の呼び出しで成功するのは高々 1 件。
 pub trait PrincipalStateStore: Send + Sync {
@@ -273,7 +274,9 @@ pub trait PrincipalStateStore: Send + Sync {
         principal: &PrincipalId,
     ) -> impl Future<Output = Result<Option<PrincipalStateSnapshot>, StoreError>> + Send;
 
-    /// 有効な本人を停止する。
+    /// 有効な本人を停止する。台帳の記録を添えない入力は拒否する。
+    ///
+    /// この操作だけではセッションの失効もログインの拒否も起きない。TODO(#2328)
     fn suspend_principal(
         &self,
         suspension: Recorded<PrincipalSuspension>,
