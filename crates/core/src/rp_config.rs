@@ -546,7 +546,55 @@ mod tests {
             "localhost",
             "",
         ] {
-            assert!(dev("localhost", &[origin]).is_err(), "{origin:?}");
+            assert_eq!(
+                reason(dev("localhost", &[origin])),
+                RejectReason::DevelopmentOriginNotLocalhost,
+                "{origin:?}"
+            );
+        }
+    }
+
+    // PKEY-18・D-2026-12-12-16: localhost に似た host と IP の別表記は、許可リストのどの位置でも開発の区分で拒否する。
+    #[test]
+    fn development_rejects_localhost_lookalike_origins() {
+        for origin in [
+            "http://localhostx",
+            "http://localhost-x",
+            "http://localhost.example.test",
+            "http://localhost@app.example.test",
+            "http://localhost:@app.example.test",
+            "http://127.0.0.1:8080",
+            "https://127.0.0.1",
+            "http://[::1]:8080",
+            "http://127.1",
+            "http://0x7f000001",
+            "http://0.0.0.0",
+            "http://localhost:8080/",
+            "http://localhost:8080:1",
+            " http://localhost",
+            "http://localhost\u{a}",
+            "null",
+            "*",
+        ] {
+            for origins in [
+                vec![origin],
+                vec!["http://localhost", origin],
+                vec![origin, "http://localhost"],
+            ] {
+                assert_eq!(
+                    reason(dev("localhost", &origins)),
+                    RejectReason::DevelopmentOriginNotLocalhost,
+                    "{origins:?}"
+                );
+            }
+        }
+    }
+
+    // port の範囲の両端は受理（本体の設計）。
+    #[test]
+    fn development_accepts_localhost_port_boundaries() {
+        for origin in ["http://localhost:1", "http://localhost:65535"] {
+            assert!(dev("localhost", &[origin]).is_ok(), "{origin:?}");
         }
     }
 
@@ -1012,6 +1060,115 @@ mod tests {
                 RejectReason::ProductionOriginMalformed,
                 "{origin:?}"
             );
+        }
+    }
+
+    // 素の scheme・host・port でない origin は形式不正（本体の設計。PKEY-18・PKEY-40 の行に形の定めは無い）。
+    #[test]
+    fn production_rejects_origin_that_is_not_a_bare_scheme_host_port() {
+        for origin in [
+            // 空白・制御文字
+            " https://auth.example.test",
+            "\u{9}https://auth.example.test",
+            "https:// auth.example.test",
+            "https://auth.example.test\u{a}",
+            "https://auth\u{0}.example.test",
+            // scheme・host の欠け
+            "https://",
+            "https://:8443",
+            "https:auth.example.test",
+            "https:/auth.example.test",
+            "https:///auth.example.test",
+            "https://https://auth.example.test",
+            // port の周り
+            "https://auth.example.test:8443/",
+            "https://auth.example.test:8443:1",
+            "https://auth.example.test:+443",
+            "https://auth.example.test: 8443",
+            "https://auth.example.test:\u{ff18}\u{ff14}\u{ff14}\u{ff13}",
+            // userinfo・host の取り違え
+            "https://user@evil.test@auth.example.test",
+            "https://auth.example.test@evil.test",
+            "https://auth.example.test:@evil.test",
+            "https://auth.example.test\\",
+            "https://auth.example.test%2e",
+            // ワイルドカード・特別な値
+            // `\u{2a}` は `*`（`config_item_list_scan` が行内の `/*` をコメントの開きと読むため）
+            "https://\u{2a}.auth.example.test",
+            "*",
+            "null",
+            // host の文字
+            "https://\u{8a8d}\u{8a3c}.auth.example.test",
+            "https://auth\u{3002}example.test",
+            "https://a_b.auth.example.test",
+            "https://-app.auth.example.test",
+            "https://app-.auth.example.test",
+            "https://app..auth.example.test",
+            "https://.auth.example.test",
+            // 1 つの文字列に 2 つの origin
+            "https://auth.example.test,https://auth.example.test",
+            "https://auth.example.test https://auth.example.test",
+        ] {
+            assert_eq!(
+                reason(prod("auth.example.test", &[origin])),
+                RejectReason::ProductionOriginMalformed,
+                "{origin:?}"
+            );
+        }
+    }
+
+    // PKEY-18・PKEY-40: 形式不正の origin が 1 件でもあれば、位置によらず全体を拒否する。
+    #[test]
+    fn production_rejects_allow_list_with_one_malformed_origin() {
+        let good = "https://auth.example.test";
+        let bad = "https://auth.example.test/";
+        for origins in [[good, bad], [bad, good]] {
+            assert_eq!(
+                reason(prod("auth.example.test", &origins)),
+                RejectReason::ProductionOriginMalformed,
+                "{origins:?}"
+            );
+        }
+        assert!(
+            prod(
+                "auth.example.test",
+                &[good, "https://app.auth.example.test"]
+            )
+            .is_ok()
+        );
+    }
+
+    // origin の host も全体 253 文字・ラベル 63 文字まで（DNS 名の上限。PKEY-18・PKEY-40 の行に長さの定めは無い）。
+    #[test]
+    fn production_origin_host_length_boundaries() {
+        let host = |last: usize| {
+            let l = "a".repeat(63);
+            format!("{l}.{l}.{l}.{}.auth.example.test", "b".repeat(last))
+        };
+        let (max, over) = (host(43), host(44));
+        assert_eq!((max.len(), over.len()), (253, 254));
+        let check = |h: &str| prod("auth.example.test", &[format!("https://{h}").as_str()]);
+        assert!(check(&max).is_ok());
+        assert_eq!(
+            reason(check(&over)),
+            RejectReason::ProductionOriginMalformed
+        );
+        let label = |n: usize| format!("{}.auth.example.test", "b".repeat(n));
+        assert!(check(&label(63)).is_ok());
+        assert_eq!(
+            reason(check(&label(64))),
+            RejectReason::ProductionOriginMalformed
+        );
+    }
+
+    // port の範囲の両端は受理（本体の設計）。
+    #[test]
+    fn production_accepts_origin_port_boundaries() {
+        for origin in [
+            "https://auth.example.test:1",
+            "https://auth.example.test:65535",
+        ] {
+            assert!(prod("auth.example.test", &[origin]).is_ok(), "{origin:?}");
         }
     }
 
