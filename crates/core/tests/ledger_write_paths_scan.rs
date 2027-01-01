@@ -14,12 +14,13 @@ use std::path::{Path, PathBuf};
 
 const SITE: &str = "ledger_append.rs";
 const APPEND: &str = "append_ledger_entry";
-const UPDATES: [&str; 5] = [
+const UPDATES: [&str; 6] = [
     "revoke_credential_with_notice",
     "complete_recovery",
     "apply_ledger_mark",
     "suspend_principal",
     "resume_principal",
+    "delete_principal",
 ];
 
 // 台帳の ID の登録は運用の手順で人が行う。本体からの呼び出しは 0 件のまま（自動で登録しない。#8234）。
@@ -243,6 +244,7 @@ fn orst12_scan_detects_synthetic_violations() {
         "fn g(a: A) { a.apply_ledger_mark(&m); }",
         "fn g(p: P) { p.suspend_principal(x); }",
         "fn g(p: P) { PrincipalStateStore::resume_principal(p, x); }",
+        "fn g(p: P) { p.delete_principal(x); }",
         "fn g(a: A) { a.settle_ledger_gaps(&x); }",
         "fn g(a: A) { LedgerApplicationStore::settle_ledger_gaps(a, &x); }",
         "fn g(a: A) { a.reapply_ledger_records(&b); }",
