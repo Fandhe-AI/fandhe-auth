@@ -599,6 +599,7 @@ fn all_reports() -> Vec<Report> {
     vec![
         block_on(suite::audit_report("unit", || Unit)),
         block_on(suite::auth_code_report("unit", || Unit)),
+        block_on(suite::auth_event_sink_report("unit", || Unit)),
         block_on(suite::clock_report("unit", || Unit)),
         block_on(suite::credential_report("unit", || Unit)),
         block_on(suite::device_request_report("unit", || Unit)),
@@ -990,6 +991,37 @@ impl fandhe_auth_db_tests::contract::host_authorizer::HostAuthorizerProbe for Un
         _: fandhe_auth_db_tests::contract::host_authorizer::AuthorizerOutcome,
     ) -> impl Future<Output = Result<(), ProbeFailed>> + Send {
         std::future::ready(Ok(()))
+    }
+    fn wait_limit(&self) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+}
+
+impl fandhe_auth_core::auth_event_sink::AuthEventSink for Unit {
+    async fn record(
+        &self,
+        _: fandhe_auth_core::auth_event_sink::AuthEvent,
+    ) -> Result<(), fandhe_auth_core::auth_event_sink::SinkError> {
+        Err(fandhe_auth_core::auth_event_sink::SinkError::Unknown)
+    }
+}
+
+impl fandhe_auth_db_tests::contract::auth_event_sink::AuthEventSinkProbe for Unit {
+    fn inject(
+        &self,
+        _: fandhe_auth_db_tests::contract::auth_event_sink::SinkOutcome,
+    ) -> impl Future<Output = Result<(), ProbeFailed>> + Send {
+        std::future::ready(Ok(()))
+    }
+    fn recorded(
+        &self,
+    ) -> impl Future<
+        Output = Result<
+            Vec<fandhe_auth_db_tests::contract::auth_event_sink::RecordedRejection>,
+            ProbeFailed,
+        >,
+    > + Send {
+        std::future::ready(Ok(Vec::new()))
     }
     fn wait_limit(&self) -> impl Future<Output = ()> + Send {
         std::future::ready(())

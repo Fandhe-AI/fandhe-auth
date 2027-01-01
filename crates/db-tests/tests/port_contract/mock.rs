@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::task::Poll;
 use std::thread::{self, ThreadId};
 
+use fandhe_auth_core::auth_event_sink::{AuthEvent, AuthEventSink, SinkError};
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_core::host_authorizer::{
     ActorId, AdminAction, AuthorizeError, Decision, HostAuthorizer, ResourceId,
@@ -20,6 +21,9 @@ use fandhe_auth_core::outbound_http::{
 };
 use fandhe_auth_core::ports::{Clock, Rng, RngError};
 use fandhe_auth_core::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
+use fandhe_auth_db_tests::contract::auth_event_sink::{
+    AuthEventSinkProbe, RecordedRejection, SinkOutcome,
+};
 use fandhe_auth_db_tests::contract::host_authorizer::{
     AuthorizerOutcome, DecisionScope, HostAuthorizerProbe,
 };
@@ -1082,6 +1086,131 @@ impl OutboundHttpProbe for TestHttp {
 
     async fn contacts(&self) -> Result<Vec<(String, IpAddr)>, ProbeFailed> {
         Ok(self.state.lock().unwrap().contacts.clone())
+    }
+
+    fn wait_limit(&self) -> impl Future<Output = ()> + Send {
+        limit()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SinkMode {
+    Sound,
+    /// 1 回譲ってから記録する。
+    SoundYields,
+    /// 積まずに成功を返す。
+    Drops,
+    /// 注入した失敗を成功にする。
+    FailureIsOk,
+    /// どの失敗も同じ種別にする。
+    CollapseKinds,
+    Duplicates,
+    RewritesReason,
+    NoResponseIsOk,
+    Hangs,
+    /// 共有の欄に置き、譲った後にその欄の値を積む。
+    SharedSlot,
+    Panics,
+    /// 時刻を鍵にして、同じ時刻の記録を上書きする。
+    KeyedByTime,
+    /// この種別の失敗だけを、積まずに成功にする。
+    Hide(SinkError),
+    /// 失敗を返すときに、受け付け済みの記録を消す。
+    LosesOnFailure,
+    /// 応答なしを `Unknown` にする。
+    NoResponseIsUnknown,
+}
+
+#[derive(Default)]
+struct SinkState {
+    outcome: Option<SinkOutcome>,
+    slot: Option<RecordedRejection>,
+    rows: Vec<RecordedRejection>,
+}
+
+pub struct TestSink {
+    mode: SinkMode,
+    state: Mutex<SinkState>,
+}
+
+impl TestSink {
+    pub fn new(mode: SinkMode) -> Self {
+        Self {
+            mode,
+            state: Mutex::default(),
+        }
+    }
+}
+
+impl AuthEventSink for TestSink {
+    async fn record(&self, ev: AuthEvent) -> Result<(), SinkError> {
+        if self.mode == SinkMode::Panics {
+            boom();
+        }
+        let AuthEvent::AdminActionRejected { detail, .. } = &ev else {
+            return Err(SinkError::Unknown);
+        };
+        let mut row = RecordedRejection {
+            operation: detail.operation().to_owned(),
+            reason_code: detail.reason_code().to_owned(),
+            at_ms: detail.at_ms(),
+        };
+        if self.mode == SinkMode::RewritesReason {
+            row.reason_code = "host_denied_".to_owned();
+        }
+        let outcome = self.state.lock().unwrap().outcome;
+        match outcome.unwrap_or(SinkOutcome::Accept) {
+            SinkOutcome::Accept => {}
+            SinkOutcome::Fail(_) if self.mode == SinkMode::FailureIsOk => return Ok(()),
+            SinkOutcome::Fail(_) if self.mode == SinkMode::CollapseKinds => {
+                return Err(SinkError::Unknown);
+            }
+            SinkOutcome::Fail(e) if self.mode == SinkMode::Hide(e) => return Ok(()),
+            SinkOutcome::Fail(e) => {
+                if self.mode == SinkMode::LosesOnFailure {
+                    self.state.lock().unwrap().rows.clear();
+                }
+                return Err(e);
+            }
+            SinkOutcome::NoResponse => {
+                return match self.mode {
+                    SinkMode::NoResponseIsOk => Ok(()),
+                    SinkMode::Hangs => std::future::pending().await,
+                    SinkMode::NoResponseIsUnknown => Err(SinkError::Unknown),
+                    _ => Err(SinkError::Timeout),
+                };
+            }
+        }
+        match self.mode {
+            SinkMode::Drops => return Ok(()),
+            SinkMode::SoundYields => yields(1).await,
+            SinkMode::SharedSlot => {
+                self.state.lock().unwrap().slot = Some(row.clone());
+                yields(1).await;
+                row = self.state.lock().unwrap().slot.clone().unwrap();
+            }
+            _ => {}
+        }
+        let mut state = self.state.lock().unwrap();
+        if self.mode == SinkMode::Duplicates {
+            state.rows.push(row.clone());
+        }
+        if self.mode == SinkMode::KeyedByTime {
+            state.rows.retain(|r| r.at_ms != row.at_ms);
+        }
+        state.rows.push(row);
+        Ok(())
+    }
+}
+
+impl AuthEventSinkProbe for TestSink {
+    async fn inject(&self, outcome: SinkOutcome) -> Result<(), ProbeFailed> {
+        self.state.lock().unwrap().outcome = Some(outcome);
+        Ok(())
+    }
+
+    async fn recorded(&self) -> Result<Vec<RecordedRejection>, ProbeFailed> {
+        Ok(self.state.lock().unwrap().rows.clone())
     }
 
     fn wait_limit(&self) -> impl Future<Output = ()> + Send {

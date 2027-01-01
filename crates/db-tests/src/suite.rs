@@ -9,9 +9,9 @@
 //! 見つからない。適用の DB が台帳の ID を照らすことの表（[`ledger_identity`]）も `ledger_candidate` には入らない。
 //! `factory` は、呼ぶたびに ID を登録していない新しい保存先を返す。
 //!
-//! 依存ポート（`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http`）も同じ形で流す。
+//! 依存ポート（`auth_event_sink`・`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http`）も同じ形で流す。
 //! ポートの流し忘れは、各 `_report` を [`HostPortReports`] に束ねると不合格になる。
-//! 全ポートを束ねた並行と `AuthEventSink`（事象を core の外で作れない）は無い。
+//! 全ポートを束ねた並行は無い。`auth_event_sink` が見る事象の種別は 1 つだけ（[`crate::contract::auth_event_sink`]）。
 //!
 //! 見ない範囲: 表でない枠（[`crate::contract::consume_once`]・[`crate::contract::expiry_boundary`]・
 //! [`crate::contract::token::concurrent`]・[`crate::contract::pairwise_id::race`]・outbox の送信者の枠）、
@@ -77,6 +77,7 @@ use crate::contract::audit::{
 };
 use crate::contract::auth_code::injection::{AuthCodeInterruptedExchange, AuthCodeRecordReadBack};
 use crate::contract::auth_code::{AuthCodeIssuedReadBack, AuthCodePausedExchange};
+use crate::contract::auth_event_sink::AuthEventSinkProbe;
 use crate::contract::credential::additional::CredentialInterleavedAddition;
 use crate::contract::credential::lifecycle::{
     CredentialLifecycleSeed, CredentialLifecycleWriteWatch,
@@ -151,11 +152,12 @@ use crate::contract::token::session_validity::SessionOwnedRefreshSeed;
 use crate::contract::token::{RefreshInterruptedRotate, RefreshReuseReadBack, RefreshSeed};
 use crate::contract::type_roundtrip::TypeRoundTrip;
 use crate::contract::{
-    audit, auth_code, clock, credential, device_request, enrollment, external, host_authorizer,
-    identity_link, invitation, issuance, ledger_application, ledger_backed, ledger_effects,
-    ledger_identity, ledger_invitations, ledger_raw_records, ledger_settlement, outbound_http,
-    pending_authz, principal, principal_state, recovery_code, recovery_flow, revocation, rng,
-    secret_provider, session, signing_key, token, tombstone_ledger, type_roundtrip, webauthn_state,
+    audit, auth_code, auth_event_sink, clock, credential, device_request, enrollment, external,
+    host_authorizer, identity_link, invitation, issuance, ledger_application, ledger_backed,
+    ledger_effects, ledger_identity, ledger_invitations, ledger_raw_records, ledger_settlement,
+    outbound_http, pending_authz, principal, principal_state, recovery_code, recovery_flow,
+    revocation, rng, secret_provider, session, signing_key, token, tombstone_ledger,
+    type_roundtrip, webauthn_state,
 };
 use crate::runner::{TableRun, run_cases};
 use fandhe_auth_core::db_contract::{
@@ -400,6 +402,10 @@ contracts! {
         auth_code::injection::injection_cases,
         auth_code::rejection_cases,
         auth_code::session_scope_cases,
+    }
+
+    fn auth_event_sink / auth_event_sink_report where [AuthEventSinkProbe] {
+        auth_event_sink::cases,
     }
 
     fn clock / clock_report where [Clock] {
