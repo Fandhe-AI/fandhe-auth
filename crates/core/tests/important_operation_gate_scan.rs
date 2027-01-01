@@ -199,8 +199,8 @@ const SITES: [(&str, &str, usize); 55] = [
     ("of_acting_write", "passkey_delete.rs", 1),
     ("of_acting_write", "recovery_code_reissue.rs", 1),
     ("of_acting_write", "invitation_issue.rs", 1),
-    // 確認コードの印。作る口を足すときに件数が変わる。
-    ("RecoveryConfirmationAccepted", "recovery_code_redeem.rs", 4),
+    // 確認コードの印。宣言・`Debug` の 2 件・段 2 と入口の引数。作る口は無い（下の `LIFE-62` の照合）。
+    ("RecoveryConfirmationAccepted", "recovery_code_redeem.rs", 5),
 ];
 
 const GATED_FILES: [&str; 10] = [
@@ -451,6 +451,9 @@ fn sess_38_writes_have_no_other_call_site() {
         .collect();
     assert!(found == want, "{found:#?}");
     assert!(constructions(&load("contact_change.rs")) == 1);
+    // LIFE-62: 印の後に `{` が続くのは宣言と `Debug` の impl だけ。構築・印を返す関数・固有の impl を足すと落ちる。
+    let marks = load("recovery_code_redeem.rs");
+    assert!(marks.matches("RecoveryConfirmationAccepted {").count() == 2);
 }
 
 #[test]

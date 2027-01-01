@@ -13,6 +13,10 @@
 //! ポートの流し忘れは、各 `_report` を [`HostPortReports`] に束ねると不合格になる。
 //! 全ポートを束ねた並行は無い。`auth_event_sink` が見る事象の種別は 1 つだけ（[`crate::contract::auth_event_sink`]）。
 //!
+//! 試行の制限の口（`AttemptGate`）と通信の口は [`attempt_limit`]・[`jwks_fetch`]・[`refresh_request`]・
+//! [`refresh_revocation`] で流す。報告は別の型（[`PortDutyReport`]）で [`HostPortReports`] に束ねられないので、
+//! 流し忘れはどの入口でも不合格にならない。
+//!
 //! 見ない範囲: 表でない枠（[`crate::contract::consume_once`]・[`crate::contract::expiry_boundary`]・
 //! [`crate::contract::token::concurrent`]・[`crate::contract::pairwise_id::race`]・outbox の送信者の枠）、
 //! [`EMPTY_TABLES`]（0 件で実測が無い）、複数プロセスにまたがる原子性（AUDB-15）、
@@ -361,6 +365,18 @@ pub use pending_start::{
 };
 #[cfg(test)]
 pub(crate) use pending_start::{pending_fault_report, pending_report};
+
+mod port_duty;
+pub use crate::contract::attempt_limit::{AttemptFault, AttemptLimitEnvironment, AttemptReach};
+pub use crate::contract::client_port::ProviderReply;
+pub use crate::contract::jwks_fetch::JwksFetchUnderTest;
+pub use crate::contract::refresh_request::RefreshRequestEnvironment;
+pub use crate::contract::refresh_revocation::RefreshRevocationEnvironment;
+pub use port_duty::{
+    DutyVerdict, PortDutyReport, attempt_limit, attempt_limit_report, jwks_fetch,
+    jwks_fetch_report, refresh_request, refresh_request_report, refresh_revocation,
+    refresh_revocation_report,
+};
 
 mod plugin;
 pub use plugin::{PluginReport, plugin, plugin_report};
