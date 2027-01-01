@@ -679,7 +679,7 @@ fn dead_session<S: PrincipalStateContract, O: Operation>(store: &S) -> CaseFutur
     })
 }
 
-/// 停止中の管理者のセッションが残っていても、停止・再開は通らない。
+/// 停止中の管理者のセッションが残っていても、停止・再開・削除は通らない。
 fn stopped_actor<S: PrincipalStateContract, O: Operation>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let ready = ready(store, O::OP).await?;

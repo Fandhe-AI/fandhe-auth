@@ -23,7 +23,7 @@ async fn succeed<S: PrincipalStateContract>(
     Ok(new.seq())
 }
 
-/// 削除の成功で残る値。`before` は削除の直前の記録の種別。
+/// 削除の成功で残る値。`records` は削除の直前の記録の種別。
 async fn expect_deleted<S: PrincipalStateContract>(
     store: &S,
     target: &fandhe_auth_core::db_contract::PrincipalId,
