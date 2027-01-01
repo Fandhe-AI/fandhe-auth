@@ -166,7 +166,7 @@ fn audb28_a_lost_append_reply_never_reaches_the_db() {
         &world,
         &world,
         &world,
-        &holder(),
+        ActingSessionCondition::new(holder(), 5),
         cid(3),
     ));
     assert_eq!(result, Err(LedgerWriteError::Ledger(lost)));

@@ -11,10 +11,11 @@ use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, CredentialEnrollment, CredentialId, CredentialName,
     CredentialRevocation, CredentialStore, EnrollmentStore, LeasedOutboxNotice, NewCredential,
     OutboxEntryId, OutboxSenderId, PrincipalHandle, PrincipalId, PrincipalRevocation,
-    PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore, SessionRevocation,
-    StoreError, StoredCredential,
+    PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore, SessionId,
+    SessionRevocation, StoreError, StoredCredential,
 };
 use fandhe_auth_db_tests::contract::enrollment::{EnrollmentSeed, cases};
+use fandhe_auth_db_tests::contract::session::ActingSessionSeed;
 use fandhe_auth_db_tests::runner::run_cases;
 use std::num::NonZeroU32;
 use std::sync::Mutex;
@@ -84,6 +85,21 @@ impl EnrollmentStore for Store {
             (Mode::UnknownAsNotEnrolled, None) => Some(CredentialEnrollment::NotEnrolled),
             _ => stored,
         })
+    }
+}
+
+/// セッションの表を持たないので、ID を返すだけ（この実装の削除は操作中の条件を見ない）。
+impl ActingSessionSeed for Store {
+    async fn seed_acting_session(
+        &self,
+        _who: &PrincipalId,
+        _at_ms: i64,
+    ) -> Result<SessionId, StoreError> {
+        SessionId::new(format!(
+            "{:016x}",
+            std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), "enrollment")
+        ))
+        .ok_or(StoreError::Unknown)
     }
 }
 

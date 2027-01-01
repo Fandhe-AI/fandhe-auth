@@ -36,11 +36,6 @@ impl SessionHolder {
         self.session.principal()
     }
 
-    /// 確かめたセッション。続く操作が同じセッションを指すときに使う。
-    pub(crate) fn session(&self) -> &AuthenticatedSession {
-        &self.session
-    }
-
     /// 書き込みの条件。時刻は照会に使ったもの。
     ///
     /// 鮮度は確かめていない。重要な操作では [`check_recent_auth`] の後に呼ぶ。
