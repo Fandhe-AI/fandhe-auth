@@ -805,7 +805,7 @@ impl State {
     }
 
     /// 通常の操作の記録を適用済みにする。
-    fn mark_done(&mut self, records: &[LedgerRecord]) {
+    pub(crate) fn mark_done(&mut self, records: &[LedgerRecord]) {
         self.leave_rows(records);
         self.follow();
     }
@@ -820,7 +820,7 @@ impl State {
     }
 
     /// 番号の行を残さず、適用済みの番号だけを記録の番号まで動かす。
-    fn move_applied(&mut self, records: &[LedgerRecord]) {
+    pub(crate) fn move_applied(&mut self, records: &[LedgerRecord]) {
         for record in records {
             self.applied = self.applied.max(record.seq().get());
         }
