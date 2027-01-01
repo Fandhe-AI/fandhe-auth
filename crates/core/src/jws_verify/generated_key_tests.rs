@@ -2,12 +2,13 @@
 //!
 //! - 署名の段だけを見る。ペイロードは件ごとに違う最小の JSON で、クレームの段・`openidconnect`・PoC の検証部は通さない。
 //!   通っても `SIGN-1`・`SIGN-2` を満たしたことにはならない（`ACPT-7`）。
-//! - 検証の鍵の集合は公開鍵の成分から試験の側で組む。部品の公開鍵の集合ではない。
+//! - 検証の鍵は、生成した鍵を事前公開して切り替えた部品の公開鍵の集合から組む。保存と読み戻しは通らない。
 //! - 失敗の表示は固定のラベルと件数だけ（`SECR-23`）。
 
 use std::rc::Rc;
 
 use super::issued_tokens_acceptance_tests::Ports;
+use super::reloaded_key_tests::verify_keys;
 use super::signature_stage::*;
 use super::*;
 use crate::dpop::base64url;
@@ -15,7 +16,8 @@ use crate::jws_issue::test_support::RingEs256;
 use crate::jws_issue::{IssueKey, IssueKeys, issue_for_client};
 use crate::rs256_sign::{Rs256SigningKey, accept_rs256_key};
 use crate::signing_key_management::generate::{GeneratedSigningKey, generate_signing_key};
-use crate::signing_key_management::public_key::PublicKeyView;
+use crate::signing_key_management::lifecycle::SigningKeyRing;
+use crate::signing_key_management::published::PublishedKeySet;
 use crate::signing_key_management::test_support::{CountingRs256, RingSha, TestKeyVault};
 
 /// ES256 の 1 区画の件数（`SIGN-1` の操作の回数）。
@@ -53,17 +55,14 @@ impl Generated {
     }
 
     fn verify_keys(&self) -> VerifyKeySet {
-        let keys = [&self.es, &self.rs].map(|k| {
-            let kid = k.registration().kid().clone();
-            match k.public_key().view() {
-                PublicKeyView::Es256 { point } => VerifyKey::es256(kid, *point),
-                PublicKeyView::Rs256 { modulus, exponent } => {
-                    VerifyKey::rs256(kid, modulus.to_vec(), exponent.to_vec())
-                }
-            }
-            .expect("verify key")
-        });
-        VerifyKeySet::new(keys.into()).expect("key set")
+        let (es, rs) = (&self.es, &self.rs);
+        let ring = SigningKeyRing::default()
+            .publish(es, 100)
+            .and_then(|r| r.publish(rs, 100))
+            .and_then(|r| r.switch(es.registration().kid(), 110))
+            .and_then(|r| r.switch(rs.registration().kid(), 110))
+            .expect("ring");
+        verify_keys(&PublishedKeySet::from_ring(&ring))
     }
 }
 

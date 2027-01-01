@@ -390,6 +390,8 @@ mod issued_typ_acceptance_tests;
 #[cfg(test)]
 mod key_mixup_tests;
 #[cfg(test)]
+mod key_rotation_order_tests;
+#[cfg(test)]
 mod logout_claim_set_tests;
 #[cfg(test)]
 mod logout_token_delivery_tests;
