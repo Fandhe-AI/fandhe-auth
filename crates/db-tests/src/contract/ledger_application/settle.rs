@@ -13,9 +13,9 @@ use crate::contract::tombstone_ledger::{principal_actor, tag};
 use crate::contract::{join_all, yield_once};
 use crate::runner::CaseFuture;
 use fandhe_auth_core::db_contract::{
-    LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGaps, LedgerHead, LedgerPage,
-    LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq, NewLedgerEntry, StoreError,
-    TombstoneLedger,
+    LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGapSettlement, LedgerGaps,
+    LedgerHead, LedgerOperatorId, LedgerPage, LedgerReapplyReport, LedgerReceipt, LedgerRecord,
+    LedgerSeq, NewLedgerEntry, StoreError, TombstoneLedger,
 };
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -25,6 +25,21 @@ use std::pin::Pin;
 const PAGE: u32 = 1_000;
 /// 欠番の確定を繰り返す回数の上限（試験の値）。
 const ROUNDS: usize = 100;
+/// 担当の番号と時刻（試験の値）。
+const OPERATOR: u8 = 1;
+const AT: i64 = 1;
+
+/// 運用担当が番号を見て確かめた役。試験なので、欠番の番号をそのまま見せた番号にする。
+pub(crate) fn approved(
+    gaps: LedgerGaps,
+    operator: u8,
+    at_ms: i64,
+) -> Result<LedgerGapSettlement, String> {
+    let (ledger, shown) = (gaps.ledger(), gaps.numbers().to_vec());
+    LedgerOperatorId::new(vec![operator])
+        .and_then(|operator| LedgerGapSettlement::new(gaps, ledger, &shown, operator, at_ms))
+        .ok_or_else(|| "gaps: the settlement was not confirmed".to_owned())
+}
 
 /// 読み取りから記録を隠す台帳。
 pub(crate) struct Hidden<'a, S> {
@@ -70,19 +85,21 @@ pub(crate) async fn settle<L: TombstoneLedger, S: LedgerApplicationStore>(
             .await
             .map_err(|_| "gaps: the ledger read was not confirmed".to_owned())?;
         rows::prepare_ledger_id(ledger, store).await?;
+        let (numbers, through) = (gaps.numbers().len(), gaps.through());
+        let settlement = approved(gaps, OPERATOR, AT)?;
         let mut result = Err(LedgerApplyError::Store(StoreError::Retryable));
         for _ in 0..RETRIES {
-            result = store.settle_ledger_gaps(&gaps).await;
+            result = store.settle_ledger_gaps(&settlement).await;
             if result != Err(LedgerApplyError::Store(StoreError::Retryable)) {
                 break;
             }
         }
         result.map_err(|_| "gaps: settling failed".to_owned())?;
-        count += gaps.numbers().len();
-        if gaps.through() == after {
+        count += numbers;
+        if through == after {
             return Ok(count);
         }
-        after = gaps.through();
+        after = through;
     }
     Err("gaps: the ledger did not end".to_owned())
 }
@@ -124,7 +141,7 @@ fn expect_conflict(result: Result<(), LedgerApplyError>, ctx: &str) -> Result<()
 
 pub(crate) async fn settle_once<S: LedgerApplicationStore>(
     store: &S,
-    gaps: &LedgerGaps,
+    gaps: &LedgerGapSettlement,
 ) -> Result<(), LedgerApplyError> {
     let mut result = Err(LedgerApplyError::Store(StoreError::Retryable));
     for _ in 0..RETRIES {
@@ -197,6 +214,7 @@ pub(super) fn gaps_after_confirmation<S: TombstoneLedger + LedgerApplicationStor
         let gaps = LedgerGaps::from_ledger(&view, after, limit)
             .await
             .map_err(|_| "gaps: the ledger read was not confirmed".to_owned())?;
+        let gaps = approved(gaps, OPERATOR, AT)?;
         expect_conflict(
             settle_once(store, &gaps).await,
             "a gap over an applied record",
@@ -543,7 +561,7 @@ pub(super) fn races_mark<S: TombstoneLedger + LedgerApplicationStore>(store: &S)
 
 /// 末尾まで確かめた後に印を 1 件適用し、確かめた番号を適用済みの番号より小さくする。拒まれた操作が
 /// 確かめた番号を動かせば見える状態にする。戻り値は確かめた番号。
-async fn lag_confirmed<S: TombstoneLedger + LedgerApplicationStore>(
+pub(in crate::contract) async fn lag_confirmed<S: TombstoneLedger + LedgerApplicationStore>(
     store: &S,
 ) -> Result<LedgerSeq, String> {
     let previous = confirm_tail(store).await?;
@@ -558,16 +576,17 @@ pub(crate) async fn gaps_hiding<S: TombstoneLedger + LedgerApplicationStore>(
     store: &S,
     after: Option<LedgerSeq>,
     hidden: &[LedgerSeq],
-) -> Result<LedgerGaps, String> {
+) -> Result<LedgerGapSettlement, String> {
     rows::prepare_ledger_id(store, store).await?;
     let view = Hidden {
         inner: store,
         hidden: hidden.to_vec(),
     };
     let limit = NonZeroU32::new(PAGE).ok_or("page size")?;
-    LedgerGaps::from_ledger(&view, after, limit)
+    let gaps = LedgerGaps::from_ledger(&view, after, limit)
         .await
-        .map_err(|_| "gaps: the ledger read was not confirmed".to_owned())
+        .map_err(|_| "gaps: the ledger read was not confirmed".to_owned())?;
+    approved(gaps, OPERATOR, AT)
 }
 
 /// AUDB-70: 欠番を済みにしても、確かめた番号は変わらない。

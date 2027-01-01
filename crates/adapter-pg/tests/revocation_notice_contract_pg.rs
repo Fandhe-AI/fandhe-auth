@@ -11,10 +11,10 @@ use fandhe_auth_adapter_pg::{
     install_revocation_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, AgentRegistrationRevocation, ChangeKind, CredentialId,
-    CredentialRevocation, CredentialStore, LeasedOutboxNotice, NewCredential, OutboxEntryId,
-    OutboxSenderId, PrincipalId, PrincipalRevocation, Recorded, RevocationStore, SessionId,
-    SessionRevocation, StoreError,
+    ActingSessionAfter, ActingSessionCondition, AgentRegistrationId, AgentRegistrationRevocation,
+    AuthenticatedSession, ChangeKind, CredentialId, CredentialRevocation, CredentialStore,
+    LeasedOutboxNotice, NewCredential, OutboxEntryId, OutboxSenderId, PrincipalId,
+    PrincipalRevocation, Recorded, RevocationStore, SessionId, SessionRevocation, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -55,10 +55,13 @@ impl Store {
         credential: &CredentialId,
         agent: &AgentRegistrationId,
         clients: &[Vec<u8>; 3],
+        at_ms: i64,
     ) -> Result<(), StoreError> {
         self.inner.seed_principal(principal).await?;
         for (id, client) in sessions.iter().zip(&clients[..2]) {
-            self.sessions.seed_session(id, 1, 1, 80_000_000).await?;
+            self.sessions
+                .seed_standard_session(id, at_ms, at_ms, at_ms + 80_000_000)
+                .await?;
             self.inner.seed_session_principal(id, principal).await?;
             self.inner.seed_session_client(id, client).await?;
         }
@@ -141,6 +144,7 @@ impl RevocationNoticeSeed for Store {
             fx.credential(),
             fx.agent(),
             fx.client_ids(),
+            fx.at_ms(),
         )
     }
 }
@@ -330,7 +334,7 @@ async fn injection_leaves_no_partial_rows_on_postgres() {
                 let agent = AgentRegistrationId::new(id(3)).expect("agent");
                 let clients = [id(4), id(5), id(6)];
                 store
-                    .seed(&principal, &sessions, &cred, &agent, &clients)
+                    .seed(&principal, &sessions, &cred, &agent, &clients, 5)
                     .await
                     .expect("seed");
 
@@ -349,11 +353,12 @@ async fn injection_leaves_no_partial_rows_on_postgres() {
                             .await
                     }
                     2 => {
+                        let current =
+                            AuthenticatedSession::new(sessions[0].clone(), principal.clone());
                         let c = CredentialRevocation::new(
-                            principal.clone(),
+                            ActingSessionCondition::new(current, 5),
                             cred.clone(),
-                            Some(sessions[0].clone()),
-                            5,
+                            ActingSessionAfter::Keep,
                         );
                         store
                             .revoke_credential_with_notice_interrupted(rec(c), at)

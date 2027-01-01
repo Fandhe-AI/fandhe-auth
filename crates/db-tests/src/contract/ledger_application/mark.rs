@@ -74,7 +74,7 @@ pub(in crate::contract) async fn try_mark<S: LedgerApplicationStore>(
     result
 }
 
-pub(super) async fn expect_number<S: LedgerApplicationStore>(
+pub(in crate::contract) async fn expect_number<S: LedgerApplicationStore>(
     store: &S,
     want: Option<LedgerSeq>,
     ctx: &str,

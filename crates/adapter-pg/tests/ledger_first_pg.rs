@@ -22,12 +22,12 @@ use fandhe_auth_adapter_pg::{
     install_signing_key_schema, install_tombstone_ledger_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AuthenticatedSession, ChangeKind, CredentialId, CredentialStore, LedgerActor,
-    LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerHead, LedgerIdRegistration,
-    LedgerPage, LedgerReceipt, LedgerSeq, LedgerWriterId, NewCredential, NewLedgerEntry,
-    NewRecoveryCode, PresentedRecoveryCode, PrincipalId, PrincipalState, PrincipalStateStore,
-    Recorded, RecoveryCodeId, RecoveryFlowStore, RecoveryStart, SessionId, SessionScopeAssignment,
-    SessionStore, StoreError, TombstoneLedger,
+    ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialId, CredentialStore,
+    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerHead,
+    LedgerIdRegistration, LedgerPage, LedgerReceipt, LedgerSeq, LedgerWriterId, NewCredential,
+    NewLedgerEntry, NewRecoveryCode, PresentedRecoveryCode, PrincipalId, PrincipalState,
+    PrincipalStateStore, Recorded, RecoveryCodeId, RecoveryFlowStore, RecoveryStart, SessionId,
+    SessionScopeAssignment, SessionStore, StoreError, TombstoneLedger,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
@@ -70,6 +70,7 @@ const TABLES: &[(&str, &str)] = &[
     table!("invitations"),
     table!("ledger_application_state"),
     table!("ledger_applied_records"),
+    table!("ledger_gap_settlements"),
     table!("outbox_notices"),
     table!("principal_contacts"),
     table!("principal_enrollments"),
@@ -393,7 +394,7 @@ async fn audb68_passkey_removal_leaves_the_db_untouched_when_the_append_fails() 
         &sessions,
         &credentials,
         &revocations,
-        &holder,
+        ActingSessionCondition::new(holder.clone(), T0 + 1),
         cid(10),
     )
     .await;
@@ -408,7 +409,7 @@ async fn audb68_passkey_removal_leaves_the_db_untouched_when_the_append_fails() 
         &sessions,
         &credentials,
         &revocations,
-        &holder,
+        ActingSessionCondition::new(holder.clone(), T0 + 1),
         cid(10),
     )
     .await;
@@ -426,7 +427,7 @@ async fn audb68_passkey_removal_leaves_the_db_untouched_when_the_append_fails() 
         &sessions,
         &credentials,
         &revocations,
-        &holder,
+        ActingSessionCondition::new(holder.clone(), T0 + 1),
         cid(10),
     )
     .await;
