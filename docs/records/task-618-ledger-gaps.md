@@ -98,7 +98,7 @@ issue の 2026-12-31 の追記（番号 291。「推奨で進め、最後に利�
 | 記録を書けない | `Err` で、区分・適用済みの番号・確かめた番号のどれも変えない |
 
 - 監査の写し（`AuditStore`）には足さない。状態を変える操作の記録は操作と同じ単位で書くため。参照実装は表 `ledger_gap_settlements` に書き足すだけで、更新・削除の文は置かない。
-- 契約テスト: `ledger_settlement::cases` の 3 件（`AUDB-70/settlement-is-recorded`・`settlement-record-failure-changes-nothing`・`refused-settlement-leaves-no-record`）と、壊した偽の実装 7 形。
+- 契約テスト: `ledger_settlement::cases` の 3 件（`AUDB-70/settlement-is-recorded`・`settlement-record-failure-changes-nothing`・`refused-settlement-leaves-no-record`）と、壊した偽の実装 8 形。
 - 型で防げない限界: `shown` に `gaps.numbers()` を写せば照合にならない。担当のバイト列が本当に人のものかは示せない。時刻は呼び出し元の値。同じ値を 2 回渡せる。判定の結果の固定の後に呼ぶことは呼び出し元の義務のまま。記録の書き換え・削除を防ぐ DB の権限の分離は組込み先の義務。拒否した呼び出しは記録しない。
 - 代償: 欠番が出るたびに人の作業が要り、それまで番号が止まる。
 - 本体は呼ばない（`UNWIRED` のまま）。組込み先の運用のコマンドが呼ぶ。
@@ -108,4 +108,4 @@ issue の 2026-12-31 の追記（番号 291。「推奨で進め、最後に利�
 - 版は上げていない。`cargo semver-checks -p <crate> --baseline-rev 92e18b1da1d37f0243a89b15312e5156df70b19c --release-type minor`（head `98dc33df1774fad8ae66430ffa99c87c193c511e`）は `core`・`secret`・`client`・`db-tests`・`plugin-oidc` とも 0 件。trait のメソッドの引数の型の変更は検出されないが、実際は破壊的変更。`make api-diff` は `cargo-public-api` が無い環境のため流していない。
 - 名前の記録: 型の口を `confirm`、試験の補助の引数を生のバイト列にした版では、`attempt_gate_scan` の G1 と `free_text_judgement_scan` の R2b・R2c が当たった。走査の表と期待は変えず、口を `new`、補助の引数を番号にした。この口を人の確認の入口として走査の表に分類するかは、人が判断する。
 - `main`（`109e53c0c`）を取り込んだ後の `cargo semver-checks`（同じ形、head `793c1884bb8586d15b49b5925915eca455852570`）は 5 crate とも 0 件。版は上げていない。
-- `t718-mutations-fakes.md`・`t718-detect-storage.md` の件数には、今回の壊した形 7 つを足していない。
+- `t718-mutations-fakes.md`・`t718-detect-storage.md` の件数には、今回の壊した形 8 つを足していない。

@@ -164,6 +164,8 @@ pub(crate) enum Mode {
     SettleIgnoresRecordFailure,
     /// 拒否の確かめの前に記録を残す。
     SettleRecordsBeforeRefusing,
+    /// 番号を先に確定し、記録の失敗で `Err` を返す。
+    SettleWritesBeforeRecordFailure,
     /// 後から来た記録を、区分を見ずに適用済みとして飛ばす。
     LateRecordPasses,
     /// 再適用が、適用済みの番号以下の記録を区分を見ずに飛ばす。
@@ -1128,7 +1130,12 @@ impl Fake {
             return Err(LedgerApplyError::Store(StoreError::Unknown));
         }
         // 記録と番号は 1 つの単位なので、記録の失敗は番号を書く前に抜ける（巻き戻しと同じ）。
-        if record_fails && self.0 != Mode::SettleIgnoresRecordFailure {
+        if record_fails
+            && !matches!(
+                self.0,
+                Mode::SettleIgnoresRecordFailure | Mode::SettleWritesBeforeRecordFailure
+            )
+        {
             return Err(LedgerApplyError::Store(StoreError::Unknown));
         }
         for &seq in &seqs {
@@ -1144,6 +1151,9 @@ impl Fake {
         }
         if !record_fails && self.0 != Mode::SettleRecordsBeforeRefusing {
             state.record_settlement(self.0, gaps);
+        }
+        if record_fails && self.0 == Mode::SettleWritesBeforeRecordFailure {
+            return Err(LedgerApplyError::Store(StoreError::Unknown));
         }
         Ok(())
     }

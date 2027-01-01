@@ -2362,6 +2362,7 @@ fn audb70_broken_settlement_records_fail_the_aimed_cases() {
         (Mode::SettleRecordsOnce, &[RECORDED]),
         (Mode::SettleIgnoresRecordFailure, &[FAILURE]),
         (Mode::SettleRecordsBeforeRefusing, &[FAILURE, REFUSED]),
+        (Mode::SettleWritesBeforeRecordFailure, &[FAILURE]),
     ] {
         assert_eq!(failed_ids(&settlement_report(mode)), ids, "{mode:?}");
     }
