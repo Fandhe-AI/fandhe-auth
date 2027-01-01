@@ -2,16 +2,17 @@
 //! （`AUDB-14`・`AUDB-53`・`IDLK-21`・`IDLK-26`・`LIFE-10`）。
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Contact, CredentialId, InvitationHandle, InvitationIssuance, InvitationListLimit,
-    InvitationListPosition, InvitationRedemption, InvitationRevocation, OpenInvitation,
-    OpenInvitationList, PresentedInvitation, PrincipalId, PrincipalRole, Recorded, Rejection,
-    StoreError,
+    ActingSessionCondition, ChangeKind, Contact, CredentialId, InvitationHandle,
+    InvitationIssuance, InvitationListLimit, InvitationListPosition, InvitationRedemption,
+    InvitationRevocation, OpenInvitation, OpenInvitationList, PresentedInvitation, PrincipalId,
+    PrincipalRole, Recorded, Rejection, StoreError,
 };
 use fandhe_auth_core::invitation::{InviteRecord, InviteRecordView, InviteUseState};
 
 use super::credential::add_credential;
 use super::digest::{Digest, sha256, sha256_session};
 use super::records::{ChangeEntry, Target, check_kinds};
+use super::reinvitation::revoke_issued_reinvitations;
 use super::{MemoryStore, State, fail_at, rejected};
 
 /// 準備専用の招待に結び付ける発行者。
@@ -30,12 +31,38 @@ pub(super) struct InvitationRow {
 }
 
 /// 発行した本人が、停止・削除されていない管理者のままか（`LIFE-10`）。
-fn issuer_holds(state: &State, issuer: Option<&PrincipalId>) -> bool {
+pub(super) fn issuer_holds(state: &State, issuer: Option<&PrincipalId>) -> bool {
     issuer.is_some_and(|issuer| {
         !state.inactive_principals.contains(issuer)
             && state.principals.get(issuer).and_then(|p| p.role)
                 == Some(PrincipalRole::Administrator)
     })
+}
+
+/// 操作中のセッション（同じ本人・未失効・期限内・通常のスコープ）の確認（`SESS-38`）。
+///
+/// 不成立は理由を区別しない拒否。
+pub(super) fn acting_holds(
+    state: &State,
+    acting: &ActingSessionCondition,
+) -> Result<(), StoreError> {
+    state
+        .sessions
+        .get(&sha256_session(acting.session()))
+        .filter(|r| {
+            r.principal.as_ref() == Some(acting.principal())
+                && r.serves_tokens(acting.at_ms())
+                && r.within_idle_timeout(acting.at_ms())
+        })
+        .map(drop)
+        .ok_or_else(|| rejected(Rejection::AlreadyConsumed))
+}
+
+/// 準備専用の行に付ける、有効な管理者の発行者。
+pub(super) fn seed_issuer_row(state: &mut State) -> Result<PrincipalId, StoreError> {
+    let issuer = PrincipalId::new(SEED_ISSUER.to_vec()).ok_or(StoreError::Unknown)?;
+    state.principals.entry(issuer.clone()).or_default().role = Some(PrincipalRole::Administrator);
+    Ok(issuer)
 }
 
 /// 本人の行。認証手段と登録状態は別の表（[`super::credential`]）に持つ。
@@ -211,16 +238,8 @@ impl MemoryStore {
         let handle = change.handle().cloned().ok_or(StoreError::Unknown)?;
         let key = sha256(change.invitation().secret());
         let acting = change.acting_session();
-        let current = sha256_session(acting.session());
         self.atomically(|s| {
-            s.sessions
-                .get(&current)
-                .filter(|r| {
-                    r.principal.as_ref() == Some(acting.principal())
-                        && r.serves_tokens(acting.at_ms())
-                        && r.within_idle_timeout(acting.at_ms())
-                })
-                .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
+            acting_holds(s, acting)?;
             // 停止・降格の間に出した招待が、復帰の後に使えないようにする。
             if !issuer_holds(s, Some(acting.principal())) {
                 return Err(rejected(Rejection::AlreadyConsumed));
@@ -273,16 +292,8 @@ impl MemoryStore {
             return Err(StoreError::Unknown);
         }
         let acting = change.acting_session();
-        let current = sha256_session(acting.session());
         self.atomically(|s| {
-            s.sessions
-                .get(&current)
-                .filter(|r| {
-                    r.principal.as_ref() == Some(acting.principal())
-                        && r.serves_tokens(acting.at_ms())
-                        && r.within_idle_timeout(acting.at_ms())
-                })
-                .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
+            acting_holds(s, acting)?;
             if !issuer_holds(s, Some(acting.principal())) {
                 return Err(rejected(Rejection::AlreadyConsumed));
             }
@@ -364,13 +375,11 @@ impl MemoryStore {
         expires_at_ms: i64,
     ) -> Result<(), StoreError> {
         let key = sha256(invitation.secret());
-        let issuer = PrincipalId::new(SEED_ISSUER.to_vec()).ok_or(StoreError::Unknown)?;
         self.atomically(|s| {
             if s.invitations.contains_key(&key) {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
-            s.principals.entry(issuer.clone()).or_default().role =
-                Some(PrincipalRole::Administrator);
+            let issuer = seed_issuer_row(s)?;
             let row = InvitationRow {
                 expires_at_ms,
                 consumed: false,
@@ -423,6 +432,7 @@ impl MemoryStore {
                         row.revoked = true;
                     }
                 }
+                revoke_issued_reinvitations(s, issuer);
             }
             Ok(())
         })
