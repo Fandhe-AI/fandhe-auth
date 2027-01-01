@@ -65,9 +65,9 @@ X1 4 件、X2 0 件。対象の件数は `git ls-files` の件数と一致する
 | `crates/db-tests/src/runner.rs:5` | `sqlx` | (B) | コメント | 外 |
 | `crates/db-tests/tests/mutation/credential_m1_1.rs:63` | `INSERT` | (B) | コメント | 外 |
 
-### 5. spec の「直書き 4 件」との対応
+### 5. `TASK-798` の「直書き 4 件」との対応
 
-`AUDB-3` の追記と `AUDB-81` の「直書き 4 件」は、PoC の `03-poc/library-boundary-remediation/crates/db-tests/src/lib.rs`
+`TASK-798` の「内容」の「直書き 4 件」（`AUDB-3` の追記が数えた 4 件）は、PoC の `03-poc/library-boundary-remediation/crates/db-tests/src/lib.rs`
 （spec repo）の記述である。この repo の X1 の 4 件とは別物である。
 
 | PoC の行 | 記述の種類 | この repo |
@@ -104,7 +104,8 @@ X1 4 件、X2 0 件。対象の件数は `git ls-files` の件数と一致する
 | 134・136・137 | 判定と、不合格の理由の文字列 |
 | 176・242・245・281・284・288 | `#[cfg(test)]` の試験 |
 
-`AUDB-81` の「内訳の種類の名前は DB に依らない語にとどめる」に当たるかは、2/6・3/6 への論点とする。
+`AUDB-81` の行は、誤りの内訳の種類の名前を DB に依らない語にする規則を、(B) の実行されるコードに置いている。`ratio.rs` は
+(A)（3 節の Claude の読み）なので、この文のままではその規則の対象の外に読める。当たるかは判定せず、2/6・3/6 への論点とする。
 
 **小文字の SQL の形**（`git grep -niE '\b(for update|skip locked|on conflict|returning|select [a-z_*]+ from|insert into|update [a-z_]+ set|delete from|begin;)' -- crates/db-tests`）
 は終了コード 1。
