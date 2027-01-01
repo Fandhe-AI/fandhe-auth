@@ -141,3 +141,57 @@ port の両端（1・65535）の受理は `production_accepts_origin_port_bounda
 - 特別用途の TLD の下位の RP ID（`example.test` など）: 本番で受理のまま。下の出典によると、利用者は受理のままとする推奨に「推奨で」と答えた。
 - 上の 2 件の出典は #5444 のコメント（2027-01-01T15:33:09Z。利用者の判断を Claude が記録したもの） https://github.com/Fandhe-AI/fandhe-auth/issues/5444#issuecomment-8284433260 。2/8 の記録の「まだ伺えていない」と `task-197-rp-config.md` の「人の確認待ち」は、その時点の記述である。
 - `webauthn-rs` 側の検査の確かめと公開の範囲は、1/8 の記録のとおり。
+
+## 4/8: 環境区分の検査の確認と試験（#5445）
+
+### 位置づけ
+
+- 基準のコミットは `6bd533ac3`（`origin/main`）、spec の pin は `30fab29`。
+- 区分ごとの検査は `TASK-197` の PR で入っていた。この段は判定を変えず、`rp_config::tests` に試験 2 本を足した。
+- 「緩い設定」は spec の用語ではない。開発の区分だけが許すもの（RP ID が `localhost`、origin の host が `localhost`、http の origin）と、`PKEY-19` の公開サフィックスの RP ID と読んだ（Claude の読み）。
+- 事実の記録で、判定・「確定」への変更は人が行う（`ACPT-7`）。`PKEY-19`・`PKEY-40` は検討中のまま。
+
+### 受け入れ条件と根拠
+
+| 受け入れ条件 | 根拠（`rp_config::tests`） |
+|---|---|
+| 本番の区分で緩い設定を拒否する | `no_config_is_accepted_by_both_profiles`・`production_rejects_allow_list_with_one_localhost_or_ip_origin`、既存の localhost・http・公開サフィックスの試験 |
+| `PKEY-19`・`PKEY-24` に沿う | 下の 2 つの対応（足りるかの判定は人が行う） |
+| 試験が通る | 下の「実行したコマンド」 |
+
+`no_config_is_accepted_by_both_profiles` は RP ID 5 つと許可リスト 81 通りの 405 組を、1 つの設定で両方の区分にかける。受理は開発 4 組・本番 5 組で、両方で受理される組は 0 件だった。組の選びは本体の設計である。
+
+### `PKEY-19` との対応
+
+20 組の対応は `task-197-rp-config.md` のとおり。この段では、本番の正しい許可リストに localhost の origin（http と https）か IP の origin が 1 件混ざると、位置によらず全体を拒否することを足した。https の localhost は RP ID の suffix でないための拒否（`PKEY-18`・`PKEY-40` (b)）で、IP の origin を形式不正とするのは本体の設計である。
+
+### `PKEY-24` との対応
+
+この段で確かめたのは、localhost の特例を開発の区分に限る検査だけである。ブラウザでの登録・ログインと Cookie の保存・送信は未確認で、この repo では `TASK-199`（#1805。子の #1811・#1812）が追う（Cookie の確認の置き場は組込み先へ移す予定だが、受け先の記録までは今の行が有効）。拒否したときに起動しない実行は組込み先の担当で、未確認。
+
+### 実行したコマンド（どれも終了コード 0）
+
+この節の一覧と下の表は `40e99b54a` の時点のもの。後の流し直しは節の末尾の段落による。
+
+- `cargo test -p fandhe-auth-core --lib rp_config`: 変更の前は 50 件、後は 52 件で失敗 0
+- `cargo test -p fandhe-auth-core --test rp_profile`: 3 件、失敗 0
+- `cargo test -p fandhe-auth-core --test config_item_list_scan`: 14 件、失敗 0
+- `cargo test -p fandhe-auth-core --doc rp_config`: 失敗 0
+- `make build`・`make lint`・`make check`
+- `make test-ci-1`（8383 件が通り、失敗 0）・`make test-ci-2`（372 件が通り、失敗 0）
+
+試験が効くことは、判定を一時的に 4 通り変えて確かめ、戻した（コミットしていない）。
+
+| 変え方 | 落ちた試験（足した分。ほかに既存の試験も落ちた） |
+|---|---|
+| 本番の localhost の RP ID の拒否を外す | `no_config_is_accepted_by_both_profiles` |
+| 本番の http の拒否を外す | 足した 2 本 |
+| http の拒否を先頭の origin だけに当てる | 足した 2 本 |
+| 本番の分岐の先頭で、開発の条件を満たす設定を受理する | `no_config_is_accepted_by_both_profiles` |
+
+`a0b48deb9`（`main` の取り込みと、3 件の許可リスト・`https` の IP を試験に足した後）で、上の `cargo test` の 4 つ（`--lib rp_config` は 52 件）と `make build`・`make lint`・`make check` を流し直し、どれも終了コード 0 だった。`make test-ci-1`・`make test-ci-2` と上の表の 4 通りは流し直しておらず、先端の全体の結果は PR の CI による。同じ版で、RP ID の suffix の判定を許可リストの先頭 2 件だけに当てる変え方をすると `production_rejects_allow_list_with_one_localhost_or_ip_origin` が落ちることを確かめ、戻した（コミットしていない）。
+
+### 残り
+
+- `webauthn-rs` 側の RP ID と origin の検査は未検証。#1766 が追う（`PKEY-18` の「ライブラリの検査」）。
+- `RpConfig`・`validate`・`RpConfigRejected` の公開の範囲と表示名の欄は、#5449 の着手の前に利用者へ伺う。
