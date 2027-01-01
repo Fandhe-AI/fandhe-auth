@@ -25,7 +25,9 @@ const ROUTES: [TransferRoute; 2] = [TransferRoute::Exchange, TransferRoute::Rota
 /// 契約テストが使う試験専用の口。本番の実装には置かない。
 ///
 /// 発行の値は実装の側が持ち、ケースは番号で指す。`Ok(())` は「発行の成功の値を呼び出し元へ渡した」こと
-/// だけを表す。再利用の検知（`ReuseDetected`）は渡していないので `Err` を返す。
+/// だけを表す。消費済みの値の再提示と再利用の検知（`ReuseDetected`。成功の値は渡していない）は
+/// `Err(StoreError::Rejected(Rejection::AlreadyConsumed))` を返す。保存先が止まっていても変えない。
+/// 結果が不明だった発行の再提示は、`Err` であればよい。
 pub trait IssuanceTransferProbe: IssuanceRecordTransfer {
     /// 発行に使う値（認可コードか refresh）を 1 つ用意して番号を返す。
     fn prepare_issuance(

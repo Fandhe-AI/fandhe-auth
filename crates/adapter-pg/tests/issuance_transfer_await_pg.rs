@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use common::issuance_sink::MemorySink;
 use fandhe_auth_adapter_pg::{
-    AuthCodeFault, PgAuthCodeStore, PgSessionStore, PgTokenStore, PgTransferredIssuance,
-    RefreshFault, install_auth_code_schema, install_session_schema,
+    AuthCodeFault, IssuanceRoute, IssuanceSinkError, PgAuthCodeStore, PgSessionStore, PgTokenStore,
+    PgTransferredIssuance, RefreshFault, install_auth_code_schema, install_session_schema,
 };
 use fandhe_auth_core::auth_config::{AuthConfig, ValidConfig};
 use fandhe_auth_core::db_contract::{
@@ -316,9 +316,13 @@ async fn start() -> (RunningHarness, PgPool) {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn issuance_transfer_suite_passes() {
     let (running, pool) = start().await;
-    let (sink, serial) = (MemorySink::default(), Arc::default());
+    let serial = Arc::default();
 
-    suite::issuance_transfer("adapter-pg", || Env::new(&pool, &sink, &serial)).await;
+    // 保存先はケースごとに空にする。DB の未送の記録は後送りが全件送るので、ケースをまたいでも照合できる。
+    suite::issuance_transfer("adapter-pg", || {
+        Env::new(&pool, &MemorySink::default(), &serial)
+    })
+    .await;
 
     pool.close().await;
     running.stop().expect("stops");
@@ -362,6 +366,83 @@ async fn slow_sink_is_unknown_and_backfill_is_idempotent() {
     )
     .await;
     assert_eq!(cut.expect("back-fill returns"), Err(StoreError::Retryable));
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 1 つの経路の commit 済みの発行の記録の ID。
+async fn committed_of(pool: &PgPool, route: TransferRoute) -> Vec<String> {
+    let sql = match route {
+        TransferRoute::Exchange => {
+            "SELECT record_id::text FROM auth_code_change_records WHERE kind = 'issuance'"
+        }
+        TransferRoute::Rotate => {
+            "SELECT record_id::text FROM refresh_change_records WHERE kind = 'issuance'"
+        }
+    };
+    sqlx::query_scalar(sql)
+        .fetch_all(pool)
+        .await
+        .expect("records")
+}
+
+// 後送りは交換の表、回転の表の順に読む。表の中の順は乱数の ID で決まるので、経路をまたぐ順だけを使う。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn backfill_failures_are_unknown_and_a_conflict_is_not_overwritten() {
+    let (running, pool) = start().await;
+    let (sink, serial) = (MemorySink::default(), Arc::default());
+    let env = Env::new(&pool, &sink, &serial);
+    for route in [TransferRoute::Exchange, TransferRoute::Rotate] {
+        for _ in 0..2 {
+            let item = env.prepare_issuance(route).await.expect("prepare");
+            assert_eq!(env.issue_stopping_before_transfer(item).await, Ok(()));
+        }
+    }
+    let exchange = committed_of(&pool, TransferRoute::Exchange).await;
+    let rotate = committed_of(&pool, TransferRoute::Rotate).await;
+    let all = sorted(env.committed().await.expect("committed"));
+    // 保存先にだけある、同じ ID で中身の違う記録。
+    let planted = (IssuanceRoute::Exchange, -1);
+
+    // 食い違いは飛ばして残りを全部送り、最後に Unknown。
+    let sink = MemorySink::default();
+    sink.plant(&exchange[0], planted.0, planted.1);
+    let env = Env::new(&pool, &sink, &serial);
+    assert_eq!(
+        env.transfer_pending_issuance_records().await,
+        Err(StoreError::Unknown)
+    );
+    assert_eq!(sorted(sink.ids()), all);
+    assert_eq!(sink.content(&exchange[0]), Some(planted));
+
+    // 保存先に届かないだけなら Retryable、食い違いの後なら Unknown。
+    let sink = MemorySink::default();
+    sink.fail(&rotate[0], IssuanceSinkError::Unavailable);
+    let env = Env::new(&pool, &sink, &serial);
+    assert_eq!(
+        env.transfer_pending_issuance_records().await,
+        Err(StoreError::Retryable)
+    );
+    // 上の後送りで交換の記録は届いているので、仕込みは空の保存先にする。
+    let sink = MemorySink::default();
+    sink.plant(&exchange[0], planted.0, planted.1);
+    sink.fail(&rotate[0], IssuanceSinkError::Unavailable);
+    let env = Env::new(&pool, &sink, &serial);
+    assert_eq!(
+        env.transfer_pending_issuance_records().await,
+        Err(StoreError::Unknown)
+    );
+
+    // 分類できない失敗は Unknown。
+    let sink = MemorySink::default();
+    sink.fail(&exchange[0], IssuanceSinkError::Internal);
+    let env = Env::new(&pool, &sink, &serial);
+    assert_eq!(
+        env.transfer_pending_issuance_records().await,
+        Err(StoreError::Unknown)
+    );
 
     pool.close().await;
     running.stop().expect("stops");
