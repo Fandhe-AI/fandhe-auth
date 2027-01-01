@@ -7,6 +7,9 @@
 mod common;
 
 use common::client;
+use common::issuance_record_fault::{
+    CODE_POINTS, REFRESH_POINTS, install_record_faults, set_fault,
+};
 use common::issuance_same_tx::{
     auth_code_records_without_issue, auth_code_same_tx_triples, auth_code_unrecorded_issues,
     refresh_rows_and_issuance_records, refresh_tip_count, refresh_tip_same_tx_records,
@@ -31,23 +34,6 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 const TRIALS: u32 = 50;
 const NOW_MS: i64 = 1_700_000_000_000;
 const EXPIRES_MS: i64 = NOW_MS + 86_400_000;
-
-const FAULT_TABLE: &str =
-    "CREATE TABLE IF NOT EXISTS token_record_fault_points (point text PRIMARY KEY)";
-const FAULT_FUNCTION: &str = "CREATE OR REPLACE FUNCTION token_record_fault() RETURNS trigger \
-    LANGUAGE plpgsql AS $f$ BEGIN \
-    IF EXISTS (SELECT 1 FROM token_record_fault_points WHERE point = TG_ARGV[0]) THEN \
-        RAISE EXCEPTION 'injected' USING ERRCODE = 'P0001'; \
-    END IF; RETURN NEW; END $f$";
-/// 発行の記録の INSERT の前と後。発行の記録だけに当てる。
-const FAULT_TRIGGERS: [&str; 4] = [
-    "CREATE TRIGGER code_record_before BEFORE INSERT ON auth_code_change_records FOR EACH ROW WHEN (NEW.kind = 'issuance') EXECUTE FUNCTION token_record_fault('code_record_before')",
-    "CREATE TRIGGER code_record_after AFTER INSERT ON auth_code_change_records FOR EACH ROW WHEN (NEW.kind = 'issuance') EXECUTE FUNCTION token_record_fault('code_record_after')",
-    "CREATE TRIGGER refresh_record_before BEFORE INSERT ON refresh_change_records FOR EACH ROW WHEN (NEW.kind = 'issuance') EXECUTE FUNCTION token_record_fault('refresh_record_before')",
-    "CREATE TRIGGER refresh_record_after AFTER INSERT ON refresh_change_records FOR EACH ROW WHEN (NEW.kind = 'issuance') EXECUTE FUNCTION token_record_fault('refresh_record_after')",
-];
-const CODE_POINTS: [&str; 2] = ["code_record_before", "code_record_after"];
-const REFRESH_POINTS: [&str; 2] = ["refresh_record_before", "refresh_record_after"];
 
 fn id_bytes(len: usize, tag: u8, n: u32) -> Vec<u8> {
     let mut v = vec![tag; len];
@@ -75,20 +61,7 @@ async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
     install_session_schema(&pool).await.expect("session schema");
     install_auth_code_schema(&pool).await.expect("code schema");
     install_token_schema(&pool).await.expect("token schema");
-    sqlx::query(FAULT_TABLE)
-        .execute(&pool)
-        .await
-        .expect("fault table");
-    sqlx::query(FAULT_FUNCTION)
-        .execute(&pool)
-        .await
-        .expect("fault fn");
-    for ddl in FAULT_TRIGGERS {
-        sqlx::query(ddl)
-            .execute(&pool)
-            .await
-            .expect("fault trigger");
-    }
+    install_record_faults(&pool).await;
     (running, pool)
 }
 
@@ -119,19 +92,6 @@ async fn issue_code(
         .await
         .expect("issue code");
     (value, grant)
-}
-
-async fn set_fault(pool: &PgPool, point: &str, on: bool) {
-    let sql = if on {
-        "INSERT INTO token_record_fault_points (point) VALUES ($1) ON CONFLICT DO NOTHING"
-    } else {
-        "DELETE FROM token_record_fault_points WHERE point = $1"
-    };
-    sqlx::query(sql)
-        .bind(point)
-        .execute(pool)
-        .await
-        .expect("set fault");
 }
 
 async fn count(pool: &PgPool, sql: &'static str) -> i64 {

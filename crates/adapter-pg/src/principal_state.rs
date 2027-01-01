@@ -1,8 +1,8 @@
-//! `PrincipalStateStore`（本人の停止と再開）の PostgreSQL 参照実装（`LIFE-49`・`LIFE-55`・`AUDB-68`。試験専用）。
+//! `PrincipalStateStore`（本人の停止・再開・削除）の PostgreSQL 参照実装（`LIFE-49`・`LIFE-55`・`AUDB-68`。試験専用）。
 //!
-//! 状態は `principal_ledger_states`、本人は `principals`、変更の記録は `change_records` に持つ。停止での
+//! 状態は `principal_ledger_states`、本人は `principals`、変更の記録は `change_records` に持つ。停止・削除での
 //! 未消費の招待と再招待の無効化は、招待の表と一緒に入れる trigger が同じトランザクションで行う。API Key・PAT のまとめての失効は
-//! 台帳の番号で持つので、記録の無い停止は台帳の ID の登録によらず拒否する（番号 362。人の確認待ち。#1870）。
+//! 台帳の番号で持つので、記録の無い停止・削除は台帳の ID の登録によらず拒否する（人の確認待ち。#1870）。
 
 use crate::invitation::kind_name;
 use crate::ledger_application::{
@@ -11,8 +11,8 @@ use crate::ledger_application::{
 };
 use crate::session::{require_acting_session, session_id_sha256};
 use fandhe_auth_core::db_contract::{
-    ActingSessionCondition, ChangeKind, ChangeRecord, LedgerRecord, LedgerSeq, PrincipalId,
-    PrincipalResumption, PrincipalState, PrincipalStateSnapshot, PrincipalStateStore,
+    ActingSessionCondition, ChangeKind, ChangeRecord, LedgerRecord, LedgerSeq, PrincipalDeletion,
+    PrincipalId, PrincipalResumption, PrincipalState, PrincipalStateSnapshot, PrincipalStateStore,
     PrincipalSuspension, Recorded, Rejection, StoreError,
 };
 use sqlx::{PgPool, Postgres, Transaction};
@@ -34,7 +34,7 @@ pub(crate) const PRINCIPAL_EXISTS: &str =
 /// 状態と版の比較つきの更新。読んでから書かない（AUDB-2）。
 const TRANSITION: &str = "UPDATE public.principal_ledger_states SET state = $2, state_seq = $3 \
     WHERE sha256(principal_id) = sha256($1) AND principal_id = $1 \
-    AND COALESCE(state, 'active') = $4 AND state_seq IS NOT DISTINCT FROM $5 \
+    AND COALESCE(state, 'active') = ANY($4) AND state_seq IS NOT DISTINCT FROM $5 \
     AND (state_seq IS NULL OR $3::bigint IS NULL OR state_seq < $3)";
 const INSERT_RECORD: &str = "INSERT INTO change_records (principal_id, kind) VALUES ($1, $2)";
 
@@ -62,7 +62,7 @@ struct Transition<'a> {
     expected_version: Option<LedgerSeq>,
     acting: &'a ActingSessionCondition,
     record: Option<&'a LedgerRecord>,
-    from: &'static str,
+    from: &'static [&'static str],
     to: &'static str,
 }
 
@@ -99,6 +99,11 @@ pub(crate) async fn lock_states(
         .map_err(db)
 }
 
+/// 変更先が本人の API Key・PAT をまとめて失効させる状態か。
+fn revokes_keys(to: &str) -> bool {
+    matches!(to, "suspended" | "deleted")
+}
+
 /// 記録の種別名。操作の名前の種別 `required` の欠けと未知の種別は `Unknown`（HOST-11・HOST-12）。
 fn record_names(
     records: &[ChangeRecord],
@@ -126,8 +131,8 @@ impl PgPrincipalStateStore {
         begin_ledger_backed(&mut tx).await?;
         match change.record {
             Some(record) => check_record_ledgers(&mut tx, [record]).await?,
-            // 停止の失効は台帳の番号でしか書けない（HOST-11）。ID の登録によらず拒む。
-            None if change.to == "suspended" => {
+            // 鍵の失効は台帳の番号でしか書けない（HOST-11）。ID の登録によらず拒む。
+            None if revokes_keys(change.to) => {
                 return Err(StoreError::Rejected(Rejection::LedgerRecordRequired));
             }
             None => refuse_unrecorded(&mut tx).await?,
@@ -180,7 +185,7 @@ impl PgPrincipalStateStore {
                 .map_err(db)?;
         }
         if let Some(record) = change.record {
-            if change.to == "suspended" {
+            if revokes_keys(change.to) {
                 sqlx::query(REVOKE_API_KEYS)
                     .bind(target)
                     .bind(record.seq().get())
@@ -228,7 +233,7 @@ impl PrincipalStateStore for PgPrincipalStateStore {
             expected_version: change.expected_version(),
             acting: change.acting(),
             record: change.ledger_entry(),
-            from: "active",
+            from: &["active"],
             to: "suspended",
         };
         self.transition(input, &kinds).await
@@ -245,8 +250,25 @@ impl PrincipalStateStore for PgPrincipalStateStore {
             expected_version: change.expected_version(),
             acting: change.acting(),
             record: change.ledger_entry(),
-            from: "suspended",
+            from: &["suspended"],
             to: "active",
+        };
+        self.transition(input, &kinds).await
+    }
+
+    async fn delete_principal(
+        &self,
+        change: Recorded<PrincipalDeletion>,
+    ) -> Result<(), StoreError> {
+        let (change, records) = change.into_parts();
+        let kinds = record_names(&records, ChangeKind::Deletion)?;
+        let input = Transition {
+            principal: change.principal(),
+            expected_version: change.expected_version(),
+            acting: change.acting(),
+            record: change.ledger_entry(),
+            from: &["active", "suspended"],
+            to: "deleted",
         };
         self.transition(input, &kinds).await
     }
