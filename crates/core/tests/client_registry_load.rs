@@ -1,9 +1,10 @@
 //! 登録の読み込みの公開の入口の試験（公開 API だけを使う。`SESS-25`・`OCL-7`・`SECR-11`・`SECR-23`）。
+//! 本番の設定の拒否の負の試験を含む（`OPRV-73`）。
 //! 数値は試験の値で要件の値ではない。〔仮想〕の確認で、行を確定にしない（`ACPT-7`）。
 
 use std::time::Duration;
 
-use fandhe_auth_core::auth_config::{AuthConfig, ValidConfig};
+use fandhe_auth_core::auth_config::{AuthConfig, ConfigErrorKind, ValidConfig};
 use fandhe_auth_core::client_registry::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LoadedRegistrations, RegistrationEntry,
     RegistrationLifetimeLimits, RegistrationLoadError, RegistrationLoadErrorKind as Kind,
@@ -14,6 +15,10 @@ use fandhe_auth_secret::SecretString;
 const SESSION: i64 = 3_600;
 
 fn config() -> ValidConfig {
+    auth_config().validate().expect("valid config")
+}
+
+fn auth_config() -> AuthConfig {
     let m = Duration::from_secs(60);
     AuthConfig::new()
         .with_max_partition(m)
@@ -25,8 +30,6 @@ fn config() -> ValidConfig {
         .with_rp_iat_future_tolerance(m)
         .with_client_assertion_max_lifetime(m)
         .with_session_absolute_lifetime(Duration::from_secs(SESSION.unsigned_abs()))
-        .validate()
-        .expect("valid config")
 }
 
 fn limits(common: u64) -> RegistrationLifetimeLimits {
@@ -254,6 +257,169 @@ fn input_values_never_appear_in_errors_or_debug_output() {
     for out in outputs {
         assert!(!out.contains(&marker), "value leaked");
         assert!(!out.contains("7654321"), "limit leaked");
+    }
+}
+
+// 本番の設定の拒否（`OPRV-73`）。開発を明示しない公開の入口は本番で、発行者が localhost でも緩めない。
+
+const ISSUERS: [&str; 2] = ["https://issuer.example.test", "https://localhost"];
+
+/// 発行者を設定した 2 つの構成で読み、位置 0 の同じ拒否になり、`input` とその宛先が誤りに出ないことを見る。
+fn assert_rejected_in_production(
+    registration: impl Fn() -> Vec<(String, V)>,
+    item: &'static str,
+    message: &str,
+    input: Option<&str>,
+) {
+    for issuer in ISSUERS {
+        let config = auth_config()
+            .with_provider_issuer(issuer)
+            .validate()
+            .expect("valid issuer");
+        let entry = RegistrationEntry::new(registration());
+        let e = load_registrations(&config, limits(u64::MAX), vec![entry])
+            .expect_err(input.unwrap_or(item));
+        assert_eq!(
+            shape(&e),
+            (Some(0), Some(item), Kind::RejectedValue),
+            "{issuer} {input:?}"
+        );
+        assert_eq!(e.to_string(), message, "{issuer} {input:?}");
+        if let Some(input) = input {
+            let authority = input
+                .split_once("//")
+                .and_then(|(_, rest)| rest.split('/').next())
+                .filter(|a| !a.is_empty())
+                .unwrap_or(input);
+            let out = format!("{e} {e:?} {e:#?}");
+            assert!(!out.contains(input) && !out.contains(authority), "{out}");
+        }
+    }
+}
+
+fn assert_redirect_uri_rejected(uri: &str, why: &str) {
+    assert_rejected_in_production(
+        || with(items("a", 60, 60), "redirect_uris", list(&[uri])),
+        "redirect_uris",
+        &format!("registration 0: rejected item redirect_uris: {why}"),
+        Some(uri),
+    );
+}
+
+#[test]
+fn oprv73_non_https_issuer_never_yields_a_config_to_load_with() {
+    let validate = |issuer: &str| auth_config().with_provider_issuer(issuer).validate();
+    assert!(validate("https://auth.example.test").is_ok());
+    for issuer in [
+        "http://auth.example.test",
+        "http://localhost",
+        "http://localhost:8080",
+        "http://a.localhost",
+        "http://127.0.0.1",
+        "http://[::1]",
+    ] {
+        let e = validate(issuer).expect_err(issuer);
+        assert_eq!(
+            (e.item(), e.kind()),
+            ("provider_issuer", ConfigErrorKind::NotAllowed),
+            "{issuer}"
+        );
+        assert_eq!(e.to_string(), "invalid provider_issuer: not allowed");
+        assert!(!format!("{e:?}").contains(issuer), "{issuer}");
+    }
+}
+
+#[test]
+fn oprv73_non_loopback_http_redirect_uri_is_rejected_in_production() {
+    for uri in [
+        "http://app.example.com/cb",
+        "http://192.168.1.10/cb",
+        "http://203.0.113.5/cb",
+        "http://[fd00::1]/cb",
+        "http://0.0.0.0/cb",
+    ] {
+        assert_redirect_uri_rejected(uri, "must be an https URL");
+    }
+    // 2 件目の拒否は位置 1 で全体を拒否する。
+    let good = items("a", 60, 60);
+    let bad = with(
+        items("b", 60, 60),
+        "redirect_uris",
+        list(&["http://app.example.com/cb"]),
+    );
+    assert_eq!(
+        rejected(vec![good, bad]),
+        (Some(1), Some("redirect_uris"), Kind::RejectedValue)
+    );
+}
+
+#[test]
+fn oprv73_loopback_http_redirect_uri_is_rejected_in_production() {
+    for uri in [
+        "http://127.0.0.1/cb",
+        "http://127.0.0.1:8080/cb",
+        "http://[::1]/cb",
+        "http://[::1]:8080/cb",
+        "http://localhost/cb",
+        "http://localhost:8080/cb",
+        "http://a.localhost/cb",
+        "http://LOCALHOST/cb",
+    ] {
+        assert_redirect_uri_rejected(uri, "must be an https URL");
+    }
+}
+
+#[test]
+fn oprv73_redirect_uri_that_is_not_an_https_url_is_rejected_in_production() {
+    assert_redirect_uri_rejected("com.example.app:/cb", "must be an https URL");
+    for uri in [
+        "app.example/cb",
+        "https:///cb",
+        "https://app.example:65536/",
+    ] {
+        assert_redirect_uri_rejected(uri, "is not a valid URL");
+    }
+}
+
+#[test]
+fn oprv73_allow_post_is_rejected_in_production_regardless_of_the_first_party_mark() {
+    for first_party in [true, false] {
+        let registration = |allow_post: bool| {
+            let base = with(items("a", 60, 60), "first_party_rp", V::Flag(first_party));
+            with(base, "allow_post", V::Flag(allow_post))
+        };
+        assert!(load(u64::MAX, vec![registration(false)]).is_ok());
+        assert_rejected_in_production(
+            || registration(true),
+            "allow_post",
+            "registration 0: rejected item allow_post: client_secret_post is not allowed",
+            None,
+        );
+    }
+}
+
+#[test]
+fn ocl13_non_https_or_userinfo_backchannel_logout_uri_is_rejected_in_production() {
+    let registration = |uri: &str| with(items("a", 60, 60), "backchannel_logout_uri", text(uri));
+    assert!(load(u64::MAX, vec![registration("https://rp.example/bcl")]).is_ok());
+    // SECR-23: ユーザー情報つきの URL は実行時に組み立てる。
+    let userinfo = format!("{}://{}@rp.example/bcl", "https", "u:p");
+    let http = [
+        "http://localhost/bcl",
+        "http://localhost:8080/bcl",
+        "http://a.localhost/bcl",
+        "http://127.0.0.1/bcl",
+        "http://rp.example/bcl",
+    ]
+    .map(|uri| (uri, "must be an https URL"));
+    let userinfo = (userinfo.as_str(), "must not contain user information");
+    for (uri, why) in http.into_iter().chain([userinfo]) {
+        assert_rejected_in_production(
+            || registration(uri),
+            "backchannel_logout_uri",
+            &format!("registration 0: rejected item backchannel_logout_uri: {why}"),
+            Some(uri),
+        );
     }
 }
 
