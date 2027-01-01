@@ -46,6 +46,8 @@ pub mod statement_log;
 pub mod storage_dump;
 pub mod storage_dump_recovery;
 pub mod storage_dump_session;
+#[cfg(unix)]
+pub mod synthetic_passkey;
 pub mod transfer_source;
 pub mod two_instances;
 
