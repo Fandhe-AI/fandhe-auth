@@ -15,7 +15,7 @@ use crate::contract::port::{Broken, ProbeFailed, bounded, guard, nonce, setup};
 use crate::runner::Case;
 
 // `AdminAction` は non_exhaustive なので、列挙子が増えたらここに手で足す。
-const ACTIONS: [AdminAction; 11] = [
+pub(crate) const ACTIONS: [AdminAction; 11] = [
     AdminAction::Invite,
     AdminAction::Reinvite,
     AdminAction::Suspend,

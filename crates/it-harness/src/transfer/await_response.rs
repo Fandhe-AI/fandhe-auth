@@ -228,6 +228,7 @@ pub fn await_before_response<T>(
 ///   保存先が全部か無しで追記することに頼る。
 /// - 一時的な誤り（`Unavailable`）は上限まで試し直し、超えたら `TimedOut`。恒久的な誤りは直ちに止める。
 ///   どちらも `issued` を返さない。転送元の記録は残り、後の `transfer_pass` が保存先の位置から追いつく（AAUD-9）。
+/// - 前提: 位置が保存先の最大より前へ戻らないこと。復元で戻ると未転送でも成功を返すので、発行の経路では使わない。
 pub fn respond_after_transfer<T>(
     mode: &TransferMode,
     issued: T,

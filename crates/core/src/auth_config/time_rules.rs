@@ -59,6 +59,18 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
     )?;
     // 外向き通信の打ち切りも既定値（10 秒）より長い上限を持つ（30 秒。`D-2026-12-28-2`）。
     within("outbound_timeout", outbound, super::MAX_OUTBOUND_TIMEOUT)?;
+    // 転送を待つ上限は両側を持つ（`AAUD-11`）。短すぎると発行が失敗し、長すぎると応答が返らない。
+    let transfer_wait = config.issuance_transfer_wait();
+    within(
+        "issuance_transfer_wait",
+        transfer_wait,
+        super::MAX_ISSUANCE_TRANSFER_WAIT,
+    )?;
+    at_least(
+        "issuance_transfer_wait",
+        transfer_wait,
+        super::MIN_ISSUANCE_TRANSFER_WAIT,
+    )?;
     // 上限は各行の初期値で、緩める側は受けない（`SESS-19`・`SESS-20`・`SESS-39`・`PKEY-12`・`OPRV-24`）。
     within(
         "session_idle_timeout",

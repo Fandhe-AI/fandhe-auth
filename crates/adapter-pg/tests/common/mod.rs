@@ -15,6 +15,7 @@ pub mod issuance_double;
 #[cfg(unix)]
 pub mod issuance_resend_run;
 pub mod issuance_same_tx;
+pub mod issuance_sink;
 #[cfg(unix)]
 pub mod issuance_stop;
 #[cfg(unix)]
