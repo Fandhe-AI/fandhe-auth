@@ -86,7 +86,7 @@
 
 issue の 2026-12-31 の追記（番号 291。「推奨で進め、最後に利用者が確認する」扱いで、spec の決定 ID はまだ無い）に沿い、欠番を済みにする操作に、運用担当・見せた番号・監査の記録を必須にした。`AUDB-70`・`ORST-13`・`HAPR-3`・`AAUD-19`・`HOST-12` の確定でも充足の判定でもない（`ACPT-7`）。
 
-- 型: `LedgerGapSettlement::new(gaps, 見せた台帳の ID, 見せた番号, 担当, 時刻)`。台帳の ID と番号（件数・順序）が欠番と一致するときだけ `Some`。`settle_ledger_gaps` はこの値だけを受ける。担当は `LedgerOperatorId` で、管理者（`Principal`）は含めない。名前を `confirm` にしないのは、走査（`attempt_gate_scan`・`free_text_judgement_scan`）が別の意味の関数に使う語だから。
+- 型: `LedgerGapSettlement::new(gaps, 見せた台帳の ID, 見せた番号, 担当, 時刻)`。台帳の ID と番号（件数・順序）が欠番と一致するときだけ `Some`。`settle_ledger_gaps` はこの値だけを受ける。担当は `LedgerOperatorId` で、管理者（`Principal`）は含めない。名前を `confirm` にすると `attempt_gate_scan`（別の意味の動詞）と `free_text_judgement_scan`（再招待の人の確認の関数と同じ名前）に当たる。今回の口も人の確認の入口なので、走査の対象にするかは未決（下の「名前の記録」）。公開の作り口と `D-2026-12-11-5` の (3)(a)・(5)(c) の関係も人の確認待ち（追跡: #2040）。
 - 契約: 上の「担当と時刻は受け取らず残さない」に代えて、次を実装の義務にした。
 
 | 場面 | 扱い |
@@ -100,9 +100,11 @@ issue の 2026-12-31 の追記（番号 291。「推奨で進め、最後に利�
 - 監査の写し（`AuditStore`）には足さない。状態を変える操作の記録は操作と同じ単位で書くため。参照実装は表 `ledger_gap_settlements` に書き足すだけで、更新・削除の文は置かない。
 - 契約テスト: `ledger_settlement::cases` の 3 件（`AUDB-70/settlement-is-recorded`・`settlement-record-failure-changes-nothing`・`refused-settlement-leaves-no-record`）と、壊した偽の実装 8 形。
 - 型で防げない限界: `shown` に `gaps.numbers()` を写せば照合にならない。担当のバイト列が本当に人のものかは示せない。時刻は呼び出し元の値。同じ値を 2 回渡せる。判定の結果の固定の後に呼ぶことは呼び出し元の義務のまま。記録の書き換え・削除を防ぐ DB の権限の分離は組込み先の義務。拒否した呼び出しは記録しない。
-- 代償: 欠番が出るたびに人の作業が要り、それまで番号が止まる。
+- 代償: `settle_ledger_gaps` で欠番を済みにするたびに人の作業が要る。この守りが掛かるのはこの操作だけ。
+- 限界: 再適用は、台帳を正しく読んだ並びの中の欠番を、担当の確認も監査の記録も無しに越える（`D-2026-10-30-3`・`D-2026-12-29-1` の (3)(b)）。番号 291 の前提「再適用が欠番で止まり」は今の動きと合わない。再適用の側にも人の確認か記録を求めるかは未決（決める人は利用者。追跡: #2040）。
+- 限界: 監査の記録は業務の DB にあり、DB の復元で失われうる。成否不明（`StoreError::Unknown`）の `Err` では番号と記録の両方が残っていることがあり、呼び直すと記録は増える。
 - 本体は呼ばない（`UNWIRED` のまま）。組込み先の運用のコマンドが呼ぶ。
-- 残り: spec への記録、「適用しない」記録（#8184）、判定の結果の固定（`TASK-564`・`TASK-565`）、拒否の監査。
+- 残り: spec への記録、「適用しない」記録（#8184）、判定の結果の固定（`TASK-564`・`TASK-565`）、拒否の監査（#2040）。
 - 確かめた結果（〔仮想〕。確定に数えない）: PostgreSQL の `function_privilege_pg`・`invitation_contract_pg`・`ledger_application_pg`・`ledger_backed_ops_pg`・`ledger_contract_pg`・`ledger_first_pg`・`type_roundtrip_pg`（`--ignored --test-threads=2`）は計 73 件が合格。独立の監査は流していない。
 - `main`（`92e18b1da`）を取り込んだ後の手元の結果: workspace の全 package の試験（package に分けて流した）は不合格 0、`make lint`・`make secret-scan`・`make check` の各 target は終了コード 0。
 - 版は上げていない。`cargo semver-checks -p <crate> --baseline-rev 92e18b1da1d37f0243a89b15312e5156df70b19c --release-type minor`（head `98dc33df1774fad8ae66430ffa99c87c193c511e`）は `core`・`secret`・`client`・`db-tests`・`plugin-oidc` とも 0 件。trait のメソッドの引数の型の変更は検出されないが、実際は破壊的変更。`make api-diff` は `cargo-public-api` が無い環境のため流していない。
