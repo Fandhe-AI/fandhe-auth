@@ -140,6 +140,12 @@ mod tests {
         for iss in [
             "https://auth.example.com",
             "http://localhost.example.com",
+            "http://examplelocalhost",
+            "http://a.localhost.",
+            "http://192.168.1.10",
+            "https://192.168.1.10",
+            "http://0.0.0.0",
+            "http://localhost@evil.example",
             "http://127.0.0.1",
             "http://[::1]",
             "http://u@localhost",
