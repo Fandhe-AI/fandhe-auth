@@ -197,4 +197,19 @@ fn lib7_host24_substitute_clock_rng_and_secrets_go_into_the_port_bundle() {
         report.assert_clean();
     }
     assert_eq!(bundle.missing(), ["host_authorizer", "outbound_http"]);
+    // 同じポートの 2 件目の流し忘れと、ポートでない報告の混入は `missing` に出ないので、載せた組を照合する。
+    let loaded: Vec<_> = bundle
+        .reports()
+        .iter()
+        .map(|r| (r.contract(), r.implementation()))
+        .collect();
+    assert_eq!(
+        loaded,
+        [
+            ("clock", "minimal-host"),
+            ("clock", "minimal-host-source"),
+            ("rng", "minimal-host"),
+            ("secret_provider", "minimal-host"),
+        ]
+    );
 }
