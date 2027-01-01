@@ -162,6 +162,24 @@ fn the_public_entry_uses_the_production_profile() {
 }
 
 #[test]
+fn oprv8_non_https_redirect_uri_is_rejected_at_the_public_entry() {
+    for uri in [
+        "http://localhost/cb",
+        "http://127.0.0.1/cb",
+        "http://[::1]/cb",
+        "http://app.example.com/cb",
+        "com.example.app:/cb",
+    ] {
+        let e = with(items("a", 60, 60), "redirect_uris", list(&[uri]));
+        assert_eq!(
+            rejected(vec![e]),
+            (Some(0), Some("redirect_uris"), Kind::RejectedValue),
+            "{uri}"
+        );
+    }
+}
+
+#[test]
 fn ocl19_allow_post_true_is_rejected_at_the_public_entry() {
     let allowed = with(items("a", 60, 60), "allow_post", V::Flag(false));
     assert!(load(u64::MAX, vec![allowed]).is_ok());
