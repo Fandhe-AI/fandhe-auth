@@ -56,11 +56,11 @@ pub(super) fn runtime_text(label: &str, i: usize) -> String {
     format!("{label}{i}-{:016x}", h.finish())
 }
 
-fn entry(id: &str, client_type: &str, extra: Vec<(&str, V)>) -> RegistrationEntry {
+pub(super) fn entry(id: &str, client_type: &str, extra: Vec<(&str, V)>) -> RegistrationEntry {
     entry_marked(false, id, client_type, extra)
 }
 
-fn entry_marked(
+pub(super) fn entry_marked(
     first_party: bool,
     id: &str,
     client_type: &str,
@@ -84,7 +84,7 @@ fn entry_marked(
     RegistrationEntry::new(items.into_iter().map(|(n, v)| (n.to_owned(), v)).collect())
 }
 
-fn method(name: &str) -> (&'static str, V) {
+pub(super) fn method(name: &str) -> (&'static str, V) {
     ("token_endpoint_auth_method", V::Text(name.to_owned()))
 }
 

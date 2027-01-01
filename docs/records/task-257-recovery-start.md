@@ -1,0 +1,86 @@
+# TASK-257 復旧の開始の経路の記録（#1745）
+
+〔モック〕の試験による記録。`LIFE-20`・`LIFE-23`・`LIFE-62`・`THRT-25` などを満たした・確定にしたという記録ではない（`ACPT-7`・`CG-2`）。
+**停止中・削除済みの本人は拒否しない**（`LIFE-52`・`LIFE-54`。#2331）。公開・結線はしていない（`D-2026-12-31-3` の (3)(x)。公開の条件は #8321）。
+
+## 経路
+
+入口は `crates/core/src/recovery_code_redeem.rs` の非公開の `start_recovery_by_handle`（名前・置き場は仮称。`LIB-15`）。
+
+1. セッション値を作る（乱数の失敗を入力の正誤と結び付けない）
+2. ハンドルがあれば本人を 1 回引く。見つからなくても打ち切らない
+3. 段 1 `verify_recovery_code`（前段の制限を問うのはここの 1 回だけ）
+4. 時刻を読み直し、期限を「時刻 + 15 分」にする（既定かつ上限は `D-2026-12-31-3` の (3)(z)。設定が無い間の固定は Claude の案）
+5. 段 2 `start_recovery_with_verified_codes`（コードの消費と発行の 1 操作。再試行しない）
+6. 成功のときだけ平文を返す
+
+## 受け入れの観点と試験
+
+試験は `crates/core/src/recovery_code_redeem/tests/entry_tests.rs`。
+
+| 観点 | 試験 |
+| --- | --- |
+| 返した値で復旧セッションとして認証できる | `a_handle_and_a_code_start_a_recovery_session` |
+| 有効時間 15 分 | `the_session_lives_for_fifteen_minutes` |
+| 誤ったコード・確認の印では開始せずコードが減らない | `a_wrong_code_starts_nothing`・`a_wrong_confirmation_starts_nothing` |
+| ハンドルの登録の有無で拒否が変わらない | `refusals_do_not_depend_on_the_handle` |
+| 前段の拒否・乱数の失敗・照会の失敗・開始の失敗 | `a_denied_attempt_looks_up_no_code`・`a_random_failure_touches_nothing`・`a_failed_lookup_starts_nothing`・`a_failed_start_returns_no_value` |
+| 時刻の読み直し・桁あふれ | `the_time_is_read_again_before_the_start`・`an_overflowing_time_starts_nothing` |
+| 1 回だけ・誤りの `Debug` | `a_code_starts_only_once`・`the_entry_error_debug_is_fixed` |
+| 陰性対照 | `the_tally_reports_a_split_store`・`the_tally_reports_a_store_that_ignores_the_owner` |
+
+コードの使用済み化と発行が 1 操作であることの根拠は、保存先の契約テスト（`crates/db-tests/src/contract/recovery_flow/`）で、
+上の試験が示すのは開始の操作を 1 回だけ呼ぶことまで。
+
+## 書き換えによる確かめ
+
+入口を 1 か所ずつ壊し、`cargo test -p fandhe-auth-core --lib --locked recovery_code_redeem` が終了コード 101 になることを見た（壊した形は残していない）。
+
+| 壊し方 | 落ちた試験の数 |
+| --- | --- |
+| 本人が引けないとき段 1 の前で返す | 1 |
+| 時刻を段 1 の前に読む | 1 |
+| 開始の失敗でも値を返す | 2 |
+| 有効時間に 1 ms 足す | 3 |
+| 値と関係のない `SessionId` を渡す | 3 |
+
+## 工数
+
+Claude の見積もり（`D-2026-12-09-2` の (3)(T-03)・`D-2026-12-22-10` の (3)(a)）: `LIFE-62`〜`LIFE-64` の分は #6340・#6341・#6342 の 3 件 × 2h = 6h（0.75 日）。
+この段は元の 2h の枠の中とする。06 の合計には数えていない。
+
+## 限界
+
+- 〔モック〕の試験だけで、入口を PostgreSQL・`minimal-host` の保存先・実際の HTTP では流していない。
+- 確認コードは試験用の印で見た。生成・照合・送信と、最初の要求の応答を分けないこと（`LIFE-63`）は #6340。
+- ハンドルの照会は前段の制限より先に起きる（前段が本人を受け取る形のため）。
+- 応答時間の差は測っていない（`THRT-29`）。本人への通知の記録は #2498。
+- 入口は非公開なので `free_text_judgement_scan` の対象外。走査を通ったことを安全の根拠にしない。
+
+## 人の確認待ち
+
+- 入口の名前と置き場（`LIB-15`）
+- `SessionId` の導き方（値の SHA-256 の小文字 16 進は仮置き。`TASK-213`・`TASK-504`）と、契約に書くか `RecoveryStart` にハッシュを持たせるか
+- 公開の範囲を広げるとき、`free_text_judgement_scan` の表に `PrincipalHandle` の行が要る見込み（行の追加は利用者の承認）
+- `pub` にするときは、`attempt_gate_scan` の `GATED` に 1 行が要る。`RecoveryStartPorts` は型引数の境界に口の名前が無く、
+  「口を持つ公開の型は 0」の規則では検出されない。公開の形では、口の束を公開の型にしないか、境界を書いて走査に掛ける。
+
+## 申し送り
+
+- #6340: 確認の印と要求の ID の作り方、最初の要求の応答
+- #8321: 公開の条件、「人の確認待ち」の 4 点、ハンドルの照会が前段の制限より先に走ること（制限に掛からない読み取りを
+  組込み先の前段で抑える前提にするか、順を変えるか。`THRT-1`）
+- #1746: 復旧セッションの用途の制限
+
+## 流したコマンド
+
+`main` の `061c3e842` を取り込んだ後のコードで流した。semver-checks の基準も `061c3e842`。
+
+| コマンド | 終了コード |
+| --- | --- |
+| `cargo fmt --all -- --check`・`make build`・`make lint`・`make test`・`make check`・`make secret-scan` | 0 |
+| `cargo test -p fandhe-auth-adapter-pg --locked --features fault-injection --test recovery_flow_contract_pg --test recovery_flow_pg --test recovery_start_concurrent_pg -- --ignored` | 0 |
+| `cargo semver-checks -p fandhe-auth-core --baseline-rev 061c3e842 --release-type patch` | 0 |
+| `make api-diff`（`cargo-public-api` が手元に無く未検証） | 2 |
+
+セキュリティの確認は、実装した担当自身が OWASP Top 10 の観点で差分を見たもので、`security-auditor` の独立した監査ではない。

@@ -784,6 +784,8 @@ fn ocl13_dev_profile_rejects_userinfo_for_the_whole_load() {
 
 #[cfg(test)]
 mod bcl_one_per_client_tests;
+#[cfg(test)]
+mod dev_non_localhost_tests;
 
 // SECR-8・OCL-18: 保存値が PHC 文字列の形でなければ全体を拒否し、値は出さない。
 #[test]

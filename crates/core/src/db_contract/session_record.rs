@@ -41,8 +41,11 @@ impl fmt::Debug for SessionLineageId {
 
 /// セッション値のハッシュ（32 バイト。SESS-2。名前は仮称）。
 ///
-/// ハッシュだけを運び、平文は持たない。値は `SecretString`（16 進）で持ち、取り出しは [`SessionValueHash::expose`]
+/// ハッシュだけを運び、平文は持たない。値は `SecretString`（16 進）で持つ。生の値の取り出しは [`SessionValueHash::expose`]
 /// だけ（SECR-10・SECR-16。秘密値扱いは暫定で、一覧に含めるかは人の確認待ち。SECR-15・SECR-31）。
+/// 型を保ったまま移す口は `into_hex`（`db_contract` の中だけ）で、使うのは `SessionId::from_value_hash` の 1 か所。
+/// 移した先の値は `SessionId::expose` で読める。`into_hex` の呼び出しは `expose` で始まらないので
+/// `scripts/secret-expose-list.txt` には出ない。
 /// `Debug` は固定の文字列で、`Display`・`PartialEq`・`Clone` は無い（SECR-11）。
 ///
 /// ```compile_fail
@@ -63,7 +66,12 @@ impl SessionValueHash {
         Self(super::hex32::encode(bytes))
     }
 
-    /// 値を明示的に取り出す唯一の経路（SECR-16）。保存の列に入れる直前・比較の直前だけで呼ぶ。
+    /// 小文字 16 進の値を、秘密値の型のまま取り出す（`expose` を呼ばない）。
+    pub(super) fn into_hex(self) -> SecretString {
+        self.0
+    }
+
+    /// 生の値を明示的に取り出す唯一の経路（SECR-16。型を保ったまま移す口は `into_hex`）。保存の列に入れる直前・比較の直前だけで呼ぶ。
     pub fn expose(&self) -> [u8; 32] {
         super::hex32::decode(&self.0)
     }

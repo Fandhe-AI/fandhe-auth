@@ -21,6 +21,8 @@ const CUT_AGAIN: &str = "AUDB-18/interrupted-recorded-revoked-passkey-removal-ke
 
 const REFUSED_ACTING: &str = "AUDB-18/recorded-removal-refused-for-acting-session-keeps-lineages";
 const ENDED: &str = "AUDB-18/recorded-removal-revokes-revoked-session-lineages";
+const KEPT_TIMES: &str = "SESS-34/recorded-removal-keeps-acting-session-times";
+const UNRECORDED: &str = "AUDB-18/recovery-without-record-revokes-lineages";
 
 const REMOVAL_OTHER_LEDGER: &str = "AUDB-68/removal-refused-for-other-ledger";
 const REMOVAL_UNREGISTERED: &str = "AUDB-68/removal-refused-while-unregistered";
@@ -35,7 +37,7 @@ type Row = (
     &'static [(&'static str, &'static str)],
 );
 
-const ROWS: [Row; 106] = [
+const ROWS: [Row; 111] = [
     (
         Mode::RemovalKeepsLineages,
         "audb18-keeps-lineages",
@@ -79,6 +81,10 @@ const ROWS: [Row; 106] = [
             (
                 "AUDB-68/recovery-without-record-needs-zero-stated",
                 "a lineage is still live",
+            ),
+            (
+                UNRECORDED,
+                "live 7, jtis without a record 12, untouched changed 0",
             ),
         ],
     ),
@@ -149,6 +155,10 @@ const ROWS: [Row; 106] = [
                 "AUDB-68/recovery-without-record-needs-zero-stated",
                 "a lineage is still live",
             ),
+            (
+                UNRECORDED,
+                "live 6, jtis without a record 11, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -171,6 +181,10 @@ const ROWS: [Row; 106] = [
             (
                 "AUDB-68/recovery-without-record-needs-zero-stated",
                 "a lineage is still live",
+            ),
+            (
+                UNRECORDED,
+                "live 6, jtis without a record 11, untouched changed 0",
             ),
         ],
     ),
@@ -241,6 +255,10 @@ const ROWS: [Row; 106] = [
                 "AUDB-68/recovery-without-record-needs-zero-stated",
                 "a lineage is still live",
             ),
+            (
+                UNRECORDED,
+                "live 0, jtis without a record 12, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -310,6 +328,10 @@ const ROWS: [Row; 106] = [
                 "AUDB-68/recovery-without-record-needs-zero-stated",
                 "a lineage is still live",
             ),
+            (
+                UNRECORDED,
+                "live 3, jtis without a record 4, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -335,6 +357,7 @@ const ROWS: [Row; 106] = [
                 ENDED,
                 "operation 0, combination 0: live 0, jtis without a record 0, untouched changed 3",
             ),
+            (KEPT_TIMES, "lineages changed 3"),
         ],
     ),
     (
@@ -379,6 +402,7 @@ const ROWS: [Row; 106] = [
                 ENDED,
                 "operation 0, combination 0: live 0, jtis without a record 0, untouched changed 2",
             ),
+            (KEPT_TIMES, "lineages changed 2"),
         ],
     ),
     (
@@ -397,6 +421,10 @@ const ROWS: [Row; 106] = [
             (
                 REVOKED_AGENT,
                 "combination 0: live 0, jtis without a record 0, untouched changed 2",
+            ),
+            (
+                UNRECORDED,
+                "live 0, jtis without a record 0, untouched changed 2",
             ),
         ],
     ),
@@ -508,6 +536,10 @@ const ROWS: [Row; 106] = [
                 "AUDB-68/recovery-without-record-needs-zero-stated",
                 "a lineage is still live",
             ),
+            (
+                UNRECORDED,
+                "live 1, jtis without a record 1, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -530,6 +562,10 @@ const ROWS: [Row; 106] = [
             (
                 "AUDB-68/recovery-without-record-needs-zero-stated",
                 "a lineage is still live",
+            ),
+            (
+                UNRECORDED,
+                "live 2, jtis without a record 3, untouched changed 0",
             ),
         ],
     ),
@@ -609,6 +645,10 @@ const ROWS: [Row; 106] = [
             (
                 REVOKED_AGENT,
                 "combination 0: revoked lineages not refused 3, untouched lineages refused 0",
+            ),
+            (
+                UNRECORDED,
+                "revoked lineages not refused 3, untouched lineages refused 0",
             ),
         ],
     ),
@@ -748,6 +788,7 @@ const ROWS: [Row; 106] = [
                 REVOKED_AGENT,
                 "combination 0: consumed values not detected as reuse 1",
             ),
+            (UNRECORDED, "consumed values not detected as reuse 5"),
         ],
     ),
     (
@@ -782,6 +823,7 @@ const ROWS: [Row; 106] = [
                 ENDED,
                 "operation 1, combination 0: live sessions 2, recovery sessions 1",
             ),
+            (KEPT_TIMES, "live sessions 2, recovery sessions 1"),
         ],
     ),
     (
@@ -801,6 +843,7 @@ const ROWS: [Row; 106] = [
                 ENDED,
                 "operation 1, combination 0: live sessions 0, recovery sessions 0",
             ),
+            (KEPT_TIMES, "live sessions 0, recovery sessions 0"),
         ],
     ),
     (
@@ -871,6 +914,7 @@ const ROWS: [Row; 106] = [
                 REVOKED_AGENT,
                 "combination 4: consumed values not detected as reuse 1",
             ),
+            (UNRECORDED, "consumed values not detected as reuse 2"),
         ],
     ),
     (
@@ -1465,6 +1509,7 @@ const ROWS: [Row; 106] = [
                 "AUDB-68/recovery-without-record-while-unregistered",
                 "the operation was refused",
             ),
+            (UNRECORDED, "the operation was refused"),
         ],
     ),
     (
@@ -1498,6 +1543,7 @@ const ROWS: [Row; 106] = [
                 "AUDB-68/recovery-without-record-while-unregistered",
                 "the operation was refused",
             ),
+            (UNRECORDED, "the operation was refused"),
         ],
     ),
     (
@@ -1753,6 +1799,7 @@ const ROWS: [Row; 106] = [
                 REVOKED_AGENT,
                 "combination 0: lineage notices missing 2, extra 0",
             ),
+            (UNRECORDED, "lineage notices missing 8, extra 0"),
         ],
     ),
     (
@@ -1788,6 +1835,7 @@ const ROWS: [Row; 106] = [
                 REVOKED_AGENT,
                 "combination 0: lineage notices missing 0, extra 3",
             ),
+            (UNRECORDED, "lineage notices missing 0, extra 9"),
         ],
     ),
     (
@@ -1823,6 +1871,7 @@ const ROWS: [Row; 106] = [
                 REVOKED_AGENT,
                 "combination 0: lineage notices missing 0, extra 1",
             ),
+            (UNRECORDED, "lineage notices missing 0, extra 3"),
         ],
     ),
     (
@@ -1858,6 +1907,7 @@ const ROWS: [Row; 106] = [
                 REVOKED_AGENT,
                 "combination 4: lineage notices missing 0, extra 1",
             ),
+            (UNRECORDED, "lineage notices missing 0, extra 2"),
         ],
     ),
     (
@@ -1877,6 +1927,7 @@ const ROWS: [Row; 106] = [
                 REVOKED_AGENT,
                 "combination 0: lineage notices missing 3, extra 0",
             ),
+            (UNRECORDED, "lineage notices missing 3, extra 0"),
         ],
     ),
     (
@@ -1893,6 +1944,36 @@ const ROWS: [Row; 106] = [
                 "operation 0, combination 1: lineage notices missing 1, extra 0",
             ),
         ],
+    ),
+    (
+        Mode::RecordedRemovalChangesKeptCreation,
+        "audb18-removal-changes-kept-creation",
+        Shape::SkipsLineageRevocation,
+        &[(KEPT_TIMES, "the kept session times changed")],
+    ),
+    (
+        Mode::RecordedRemovalChangesKeptExpiry,
+        "audb18-removal-changes-kept-expiry",
+        Shape::SkipsLineageRevocation,
+        &[(KEPT_TIMES, "the kept session times changed")],
+    ),
+    (
+        Mode::UnrecordedRecoveryForgetsConsumed,
+        "audb18-unrecorded-recovery-forgets-consumed",
+        Shape::SkipsLineageRevocation,
+        &[(UNRECORDED, "consumed values not detected as reuse 5")],
+    ),
+    (
+        Mode::UnrecordedRecoveryDropsLineageNotices,
+        "audb18-unrecorded-recovery-drops-notices",
+        Shape::SkipsLineageRevocation,
+        &[(UNRECORDED, "lineage notices missing 9, extra 0")],
+    ),
+    (
+        Mode::UnrecordedRecoveryDoublesLineageNotices,
+        "audb18-unrecorded-recovery-doubles-notices",
+        Shape::SkipsLineageRevocation,
+        &[(UNRECORDED, "lineage notices missing 0, extra 9")],
     ),
 ];
 
@@ -1982,7 +2063,7 @@ fn every_lineage_mutant_fails_exactly_the_expected_cases() {
     let control = lineage_table("control", Mode::Correct);
     assert_eq!(
         (control.executed(), control.failed()),
-        (23, 0),
+        (25, 0),
         "{control:?}"
     );
     let mut summary = MutationSummary::default();
