@@ -1432,9 +1432,10 @@ mod tests {
         assert_eq!((total, dev_ok, prod_ok), (405, 4, 5));
     }
 
-    // PKEY-19・PKEY-24・PKEY-40: 本番の許可リストに開発用の origin が 1 件混ざれば、位置によらず全体を拒否する。
+    // PKEY-18・PKEY-19・PKEY-24・PKEY-40: 本番の許可リストに localhost・IP の origin が 1 件混ざれば、位置によらず全体を拒否する
+    // （位置の組と、IP の origin を形式不正とする扱いは本体の設計）。
     #[test]
-    fn production_rejects_allow_list_with_one_development_origin() {
+    fn production_rejects_allow_list_with_one_localhost_or_ip_origin() {
         use RejectReason::*;
         let good = "https://auth.example.test";
         assert_eq!(outcome(prod("auth.example.test", &[good])), Ok(()));

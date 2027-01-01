@@ -155,7 +155,7 @@ port の両端（1・65535）の受理は `production_accepts_origin_port_bounda
 
 | 受け入れ条件 | 根拠（`rp_config::tests`） |
 |---|---|
-| 本番の区分で緩い設定を拒否する | `no_config_is_accepted_by_both_profiles`・`production_rejects_allow_list_with_one_development_origin`、既存の localhost・http・公開サフィックスの試験 |
+| 本番の区分で緩い設定を拒否する | `no_config_is_accepted_by_both_profiles`・`production_rejects_allow_list_with_one_localhost_or_ip_origin`、既存の localhost・http・公開サフィックスの試験 |
 | `PKEY-19`・`PKEY-24` に沿う | 下の 2 つの対応（足りるかの判定は人が行う） |
 | 試験が通る | 下の「実行したコマンド」 |
 
@@ -163,7 +163,7 @@ port の両端（1・65535）の受理は `production_accepts_origin_port_bounda
 
 ### `PKEY-19` との対応
 
-20 組の対応は `task-197-rp-config.md` のとおり。この段では、本番の正しい許可リストに http の開発用の origin が 1 件混ざると、位置によらず全体を拒否することを足した。
+20 組の対応は `task-197-rp-config.md` のとおり。この段では、本番の正しい許可リストに localhost の origin（http と https）か IP の origin が 1 件混ざると、位置によらず全体を拒否することを足した。https の localhost は RP ID の suffix でないための拒否（`PKEY-18`・`PKEY-40` (b)）で、IP の origin を形式不正とするのは本体の設計である。
 
 ### `PKEY-24` との対応
 
