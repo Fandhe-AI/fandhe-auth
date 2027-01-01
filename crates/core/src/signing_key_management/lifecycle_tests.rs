@@ -201,6 +201,10 @@ fn sign23_one_active_key_and_retired_kid_is_never_reused() {
             assert_eq!(active.count(), 1, "{alg:?}");
         }
         let ring = ring.retire(kid(&keys[0]), 1_000).expect("retire");
+        assert_eq!(state(&ring, &keys[0]).map(|s| s.0), Some(Retired));
+        for k in &keys[1..3] {
+            assert_eq!(state(&ring, k).map(|s| s.0), Some(Superseded), "{alg:?}");
+        }
         let rejected = Err(SigningKeyTransitionRejected);
         assert_eq!(ring.publish(&keys[0], 2_000), rejected, "{alg:?}");
         assert_eq!(ring.switch(kid(&keys[0]), 2_000), rejected, "{alg:?}");
@@ -235,6 +239,22 @@ fn transition_time_must_be_after_the_current_state_began() {
         assert_eq!(ring.retire(kid(&k1), 201), rejected, "{alg:?}");
         assert!(ring.retire(kid(&k1), 202).is_ok(), "{alg:?}");
     }
+}
+
+#[test]
+fn transition_time_at_i64_bounds_does_not_overflow() {
+    let port = SerialPort::default();
+    let key = generate(SigningAlg::Es256, &port);
+    let rejected = Err(SigningKeyTransitionRejected);
+    let at = |ms| {
+        SigningKeyRing::default()
+            .publish(&key, ms)
+            .expect("publish")
+    };
+    assert_eq!(at(i64::MIN).switch(kid(&key), i64::MIN), rejected);
+    assert!(at(i64::MIN).switch(kid(&key), i64::MAX).is_ok());
+    assert_eq!(at(i64::MAX).switch(kid(&key), i64::MIN), rejected);
+    assert_eq!(at(i64::MAX).switch(kid(&key), i64::MAX), rejected);
 }
 
 #[test]

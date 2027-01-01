@@ -5,7 +5,8 @@
 //! `SIGN-29` の退役（公開の集合から外す）は [`SigningKeyPhase::Retired`] にあたる。
 //!
 //! 保存値から状態を組み立てる口は置かない（順序の検査を飛ばせるため。`HOST-23`）。
-//! 複数インスタンスの同時の切替はここでは防げず、DB の条件と契約が守る（`AUDB-24`・`AUDB-46`）。
+//! 複数インスタンスの同時の切替はここでは防げない。DB の条件と契約で守る（`AUDB-24`）が、
+//! 待機の鍵を昇格する操作は契約にまだ無い（`AUDB-46`。TODO(TASK-607)）。
 
 use core::fmt;
 
@@ -108,6 +109,7 @@ impl SigningKeyRing {
     }
 
     /// `Standby` の鍵へ署名を切り替える。同じ方式の `Active` は `Superseded` になる。
+    /// 事前公開の期間が経ったかは見ない（呼び出し元が守る。TODO(TASK-361)・`SIGN-30`）。
     pub(crate) fn switch(
         &self,
         kid: &SigningKeyId,
@@ -131,7 +133,8 @@ impl SigningKeyRing {
         Ok(next)
     }
 
-    /// `Superseded` の鍵を退役させる。猶予が経ったかは見ない（呼び出し元が守る）。
+    /// `Superseded` の鍵を退役させる。猶予が経ったかは見ない（呼び出し元が守る。`SIGN-31`・`SIGN-33`）。
+    /// TODO(TASK-360): 実際の検査を持つ段の候補は #2579（案。未定）。
     pub(crate) fn retire(
         &self,
         kid: &SigningKeyId,
