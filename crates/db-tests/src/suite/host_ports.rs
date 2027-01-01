@@ -5,7 +5,7 @@
 //!
 //! 見ない範囲:
 //! - `factory` が返す実装が本番と同じであること（自己申告）。
-//! - [`HOST_PORTS_WITHOUT_ENTRY`] のポート。
+//! - `auth_event_sink` の、`AuthEvent::AdminActionRejected` のほかの種別（[`crate::contract::auth_event_sink`]）。
 //! - `HOST-24` が挙げない公開の口（`AttemptGate`〔`HOST-26`。試行の制限〕、`client` の `RefreshRequestPort`・
 //!   `RefreshRevocationPort`、`plugin-oidc` の `JwksFetch`）。入口が無く、[`HOST_PORTS_WITHOUT_ENTRY`] にも入らない（#8343）。
 //!   常に許可を返す `AttemptGate` でも、この束は合格する。
@@ -17,6 +17,7 @@ use super::Report;
 ///
 /// 本体の版を上げると増えることがあり、増えればこの枠の合否は厳しくなる（`LIB-12`）。
 pub const HOST_PORTS: &[&str] = &[
+    "auth_event_sink",
     "clock",
     "host_authorizer",
     "outbound_http",
@@ -25,7 +26,7 @@ pub const HOST_PORTS: &[&str] = &[
 ];
 
 /// `HOST-24` が挙げるが、公開の入口が無いポート。この枠は確かめず、合格に数えない。
-pub const HOST_PORTS_WITHOUT_ENTRY: &[&str] = &["auth_event_sink"];
+pub const HOST_PORTS_WITHOUT_ENTRY: &[&str] = &[];
 
 /// 依存ポートの報告の束。
 ///
