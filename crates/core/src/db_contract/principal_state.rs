@@ -338,7 +338,7 @@ mod tests {
         let state = std::hash::RandomState::new();
         format!(
             "{:016x}",
-            std::hash::BuildHasher::hash_one(&state, "session")
+            std::hash::BuildHasher::hash_one(&state, "acting-admin")
         )
     }
 
