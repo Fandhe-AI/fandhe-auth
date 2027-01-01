@@ -189,14 +189,17 @@ issue #3566 の 2027-01-01 の追記（番号 376）による。「確認は推�
 - 置き場は `client_registry::auth_methods_metadata` の `token_endpoint_auth_methods_supported`。登録の集合から、重複の無い名前の集合を返す。
 - secret の方式は、認証と同じ判定 `secret_method_usable` で決める（`client_secret_auth` から取り出した。認証の動きは変えていない）。自社 RP の secret は載せず（`OCL-29`）、`client_secret_post` は `allow_post` が真のときだけ（`OCL-19`）。公開の読み込みは真を拒否するので、読み込んだ登録からは出ない（`OPRV-73`）。
 - `private_key_jwt` は自社 RP を含めて載せる。public は自社 RP でなければ `none`。読み込みが拒否する組み合わせと登録 0 件は何も載せない。
-- 空集合のとき項目を黙って省くと `client_secret_basic` の意味になる（RFC 8414）。呼び出し側の扱いは決めていない。
+- 空集合のとき、呼び出し側は項目を省くことも空の配列を返すこともしない。省略は `client_secret_basic` の意味になり、要素 0 個の項目は応答に載せられない（RFC 8414 の 2・3.2）。呼び出し側の扱いは決めていない。
+- 認証の判定と結び付くのは secret の方式だけ。`private_key_jwt` は検証の部品が未実装（#3028）なので、それより先に応答へつながない。`none` は public の登録があることを表し、認証を通ることを表さない。
+- 自社 RP の public は載せないが、`check_public_code_exchange` は自社 RP の印を見ないので、読み込みが受理した登録は今の判定を通る。一覧の側を `OCL-29` の向きに合わせた（Claude の案）。読み込みでの拒否は #3047。
 
 ### 人の判断事項
 
-public に `none` を載せること、post の名前を `allow_post` から導く形（代わりの案は「post の名前を一切持たない」）、空集合の扱い、名前。
+public に `none` を載せること、自社 RP の public を載せないこと、post の名前を `allow_post` から導く形（代わりの案は「post の名前を一切持たない」）、空集合の扱い、名前。
 
 ### 検証（〔モック〕）
 
+- 以下の件数は base の取り込み前（`cbd7cbbe4` の上）で流した結果で、取り込み後の版の件数ではない。取り込み後は CI で確かめる。
 - 先に失敗を確かめた: 登録の方式の値を写すだけの骨組みでは、`cargo test -p fandhe-auth-core --locked --lib client_registry` が終了コード 101（309 件合格・6 件失敗）。実装後は 315 件合格。
 - 検出力: 本番コードを一時的に 1 つずつ壊し、`--lib metadata_tests` が終了コード 101 になることを確かめて戻した。失敗は、自社 RP の除外を外す 3、`allow_post` を見ない 3、public の `none` を落とす 3、`uses_client_secret` を見ない 3。
 - `cargo test -p fandhe-auth-core --locked --no-fail-fast`（4755 件合格・失敗 0）と `make lint` は終了コード 0。
