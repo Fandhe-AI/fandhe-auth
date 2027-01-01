@@ -1,7 +1,9 @@
 //! 依存ポートの代替実装に、公開の契約テストを流す（`HOST-24`・`LIB-7`・`LIB-11`。〔モック〕で、確定に数えない）。
 //!
-//! 応答なしは、包みが `Timeout` の失敗に写す。確かめるのは種別の対応だけで、実時間の打ち切りではない。
-//! `OutboundHttp` の代替（`FixedHttp`・`TestOutboundClient`）は解決を差し替えられないため流さない。
+//! 応答なしは、時刻・乱数・秘密・認可・イベントでは包みが `Timeout` の失敗に写す。確かめるのは種別の対応だけで、
+//! 実時間の打ち切りではない。
+//! 外向き通信は、Plugin の口の中身を台本つきの受け口へ流す（`outbound::port_contract_tests`）。中身を crate の外へ
+//! 出さないため、この試験は `src/` に置く。`FixedHttp`・`TestOutboundClient` は解決を差し替えられないため流さない。
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -22,7 +24,9 @@ use fandhe_auth_db_tests::contract::port::ProbeFailed;
 use fandhe_auth_db_tests::contract::rng::RngProbe;
 use fandhe_auth_db_tests::contract::secret_provider::{SecretFault, SecretProviderProbe};
 use fandhe_auth_db_tests::suite::{self, HostPortReports};
-use fandhe_auth_minimal_host::{FixedAuthorizer, FixedClock, FixedRng, SourceClock, StubSecrets};
+
+use crate::outbound::port_contract_tests::PortOutbound;
+use crate::{FixedAuthorizer, FixedClock, FixedRng, SourceClock, StubSecrets};
 use fandhe_auth_secret::SecretString;
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -32,6 +36,8 @@ fn block_on<F: Future>(f: F) -> F::Output {
         if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
             return v;
         }
+        // 受け口の応答と打ち切りを待つ間、空回りしない。
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 
@@ -192,11 +198,15 @@ fn lib7_host24_substitute_clock_rng_and_secrets_go_into_the_port_bundle() {
         .with(block_on(suite::secret_provider_report(
             "minimal-host",
             || Secrets(StubSecrets::new(Vec::new())),
+        )))
+        .with(block_on(suite::outbound_http_report(
+            "minimal-host",
+            PortOutbound::start,
         )));
     for report in bundle.reports() {
         report.assert_clean();
     }
-    assert_eq!(bundle.missing(), ["host_authorizer", "outbound_http"]);
+    assert_eq!(bundle.missing(), ["host_authorizer"]);
     // 同じポートの 2 件目の流し忘れと、ポートでない報告の混入は `missing` に出ないので、載せた組を照合する。
     let loaded: Vec<_> = bundle
         .reports()
@@ -210,6 +220,7 @@ fn lib7_host24_substitute_clock_rng_and_secrets_go_into_the_port_bundle() {
             ("clock", "minimal-host-source"),
             ("rng", "minimal-host"),
             ("secret_provider", "minimal-host"),
+            ("outbound_http", "minimal-host"),
         ]
     );
 }
