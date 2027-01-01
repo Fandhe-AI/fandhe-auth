@@ -90,3 +90,11 @@
   - `make check`・`make secret-expose` は合格。
 - `main`（`79cd2bbc2`）を取り込んだ後の `c3ef930d6` で流した結果: `cargo test --locked` の workspace 全体は合格 8508・不合格 0・除外 461、`make lint`・`make secret-scan`・`make secret-expose` と `make check` の 16 種は終了コード 0、公開 API の差分検査（5 crate、base `79cd2bbc2`）は 0 件。PostgreSQL の試験を全対象で流した結果は PR に書く。
 - 合格はどの行の確定にもならない。
+
+## 追記: 削除の操作（TASK-266 の 3/8。#1873）
+
+- `PrincipalStateStore::delete_principal` も、記録を添えれば DB の書き込みの中で台帳の ID を照らす（台帳の先の照合と合わせて 2 回）。
+- 記録の無い削除は、ID を登録していない DB でも `LedgerRecordRequired` で拒否し、何も書かない。削除も API Key・PAT の失効を台帳の番号で表すため、停止の番号 362 と同じ理由を当てた（Claude の案で、人の確認待ち）。代償は、未登録の DB では削除ができないこと。
+- 削除は戻せない。追記の後に DB が拒否・失敗した削除の記録も、再適用で効く。停止と競合して拒否した本人の削除も同じ。入口は crate の中だけで、外へはつながない（#2122・#8324・#8325）。
+- 表（`suite::principal_state`）は 28 件から 46 件。偽の実装に壊した形を 3 つ足した（停止中からの削除を拒む・削除済みをもう一度削除する・未登録の DB で記録なしの削除を通す）。ケースを足す前の 28 件では 3 つとも合格し、足した後は狙いのケースだけで落ちる。台帳の ID を照らさない形と記録なしで通す形は、削除のケースでも落ちる。
+- PostgreSQL の試験は `principal_state_pg.rs`（表の 46 件と、確定の時点の失敗）と `ledger_first_pg.rs`（追記の失敗と応答の喪失）に削除を足した。削除とほかの操作の重なり、入口からの通しは試していない（#8385）。
