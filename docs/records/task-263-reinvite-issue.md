@@ -224,7 +224,24 @@ member の再招待と管理者の自己再招待を、件数の試験で確か�
 
 `approval_screen_scan` の `confirmation: ReinviteConfirmation,` の件数を 2 から 3 にした。ほかに
 `attempt_gate_scan`・`important_operation_gate_scan`・`free_text_judgement_scan`（試験の準備の口 2 件を「運ばない」に分類）・
-`recovery_means_scan`・`registration_finish_no_external_notice` などの固定の表に行を足した。見張る語を足した表のほかに、許す件数・場所・分類を増やした表がある（`approval_screen_scan`・`attempt_gate_scan`・`free_text_judgement_scan`・`registration_finish_no_external_notice`・`db_contract_classify`）。人が行を確かめる。
+`recovery_means_scan`・`registration_finish_no_external_notice` などの固定の表に行を足した。見張る語を足した表のほかに、許す件数・場所・分類を増やした表がある（`approval_screen_scan`・`attempt_gate_scan`・`free_text_judgement_scan`・`registration_finish_no_external_notice`・`db_contract_classify`）。
+
+次の 21 か所を足すことは、利用者が認めた（番号 377。2027-01-01。所在は #8333 のコメント `issuecomment-8278536102`。緩める向き）。走査の判定の規則は変えていない。
+
+| 走査 | 増えるもの | 数 |
+| --- | --- | --- |
+| `attempt_gate_scan` | 発行の操作（判定待ち）1・入力の組み立て 1・読み出し 4・契約テストの部品 5 | 11 |
+| `important_operation_gate_scan` | `issue_reinvitation` の宣言と呼び出しの場所 | 2 |
+| `approval_screen_scan` | `confirmation: ReinviteConfirmation,` の件数（2 → 3） | 1 |
+| `db_contract_classify` | `invitation.rs` の `StoreError::unsupported()` の件数（3 → 4） | 1 |
+| `free_text_judgement_scan` | 試験の準備の口 `SessionValueHashSource`・`InvitationIssuerSeed` を「運ばない」 | 2 |
+| `registration_finish_no_external_notice` | 操作名 `issue_reinvitation` と、試験の模擬の定義 | 2 |
+| `db_contract_invitation` | `issue_reinvitation` と、その入力の読み出し | 2 |
+
+- 理由: どの走査も、新しい操作と型を表に全部載せないと落ちる。再招待の発行を足す以上、載せずに済む形が無い。
+- 代償: 分類は名前で決まる。載せた操作の中身が後で変わっても、この走査は気づかない。判定待ちは 41 件から 42 件に増え、`HOST-26` の「0 件」に当たるかは人が判定していない。
+- 範囲: 上の 21 か所だけ。ほかの行を足すときは、改めて利用者に伺う。
+- `recovery_means_scan` に足した 2 語は、見張る対象を増やす向きで、この数に入れていない。
 
 ### 公開 API の検査
 
