@@ -35,9 +35,11 @@ const CORE: &str = "core/src/db_contract/pairwise_id.rs";
 const PG: &str = "adapter-pg/src/pairwise_id.rs";
 /// 試験専用のメモリ実装（`TASK-716`）。
 const MEMORY: &str = "minimal-host/src/memory_store/identity.rs";
+/// 試験専用の保存先（鍵の入れ替え・喪失の試験。`TASK-509`）。本番の口ではない。
+const ROTATION: &str = "core/src/access_claims/key_rotation_tests.rs";
 
 /// E1: 型を名指してよいファイル。
-const FILES: [&str; 9] = [
+const FILES: [&str; 10] = [
     "core/src/db_contract.rs",
     CORE,
     PG,
@@ -48,12 +50,13 @@ const FILES: [&str; 9] = [
     // 契約テストの入口（値も鍵も返さず、受けるのは実装を作る関数だけ）。
     "db-tests/src/suite/pairwise_id.rs",
     MEMORY,
+    ROTATION,
 ];
 
 const CASES: &str = "db-tests/src/contract/pairwise_id.rs";
 
 /// E2: 値か鍵を返す関数（重複は同じ名前の別の型の関数）。
-const RETURNS: [(&str, &str); 43] = [
+const RETURNS: [(&str, &str); 47] = [
     (CORE, "new"),
     (CORE, "new"),
     (CORE, "new"),
@@ -99,10 +102,14 @@ const RETURNS: [(&str, &str); 43] = [
     (MEMORY, "find_pairwise_sub"),
     (MEMORY, "obtain_pairwise_sid"),
     (MEMORY, "find_pairwise_sid"),
+    (ROTATION, "obtain_pairwise_sub"),
+    (ROTATION, "find_pairwise_sub"),
+    (ROTATION, "obtain_pairwise_sid"),
+    (ROTATION, "find_pairwise_sid"),
 ];
 
 /// E3: 値を引数に取る関数（候補の受け取り・結果の組み立て・値の型の `impl` の `self`）。
-const TAKES: [(&str, &str); 18] = [
+const TAKES: [(&str, &str); 20] = [
     (CORE, "new"),
     (CORE, "new"),
     (CORE, "obtain_pairwise_sub"),
@@ -121,10 +128,12 @@ const TAKES: [(&str, &str); 18] = [
     (PG, "obtain_pairwise_sid"),
     (MEMORY, "obtain_pairwise_sub"),
     (MEMORY, "obtain_pairwise_sid"),
+    (ROTATION, "obtain_pairwise_sub"),
+    (ROTATION, "obtain_pairwise_sid"),
 ];
 
 /// E6: 鍵か store を受ける関数（ファイルごと。順は問わず、同じ名前は個数ぶん並べる）。
-const ACCEPTS: [(&str, &str); 8] = [
+const ACCEPTS: [(&str, &str); 9] = [
     (
         CORE,
         "from_registered_sector client_id_deemed make kind as_str fmt new principal sector \
@@ -156,6 +165,10 @@ const ACCEPTS: [(&str, &str); 8] = [
     ),
     (
         MEMORY,
+        "obtain_pairwise_sub find_pairwise_sub obtain_pairwise_sid find_pairwise_sid",
+    ),
+    (
+        ROTATION,
         "obtain_pairwise_sub find_pairwise_sub obtain_pairwise_sid find_pairwise_sid",
     ),
 ];

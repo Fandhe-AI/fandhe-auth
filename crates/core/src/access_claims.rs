@@ -9,7 +9,7 @@
 //! `jti` の生成器は `jti` が持つ（#450）。形の規則と上限の残りは #3707・#3708。
 //! `sub` の導出部品は `sub`（TASK-330 2/8。#472）。形式条件の検査は `sub::format`（3/8。#473）。3×1,000 件の発行の試験は `sub::issuance_tests`（4/8。#474）。ログインをまたいだ安定性の試験は `sub::stability_tests`（5/8。#475）。
 //! JSON への直列化は `payload`（#452）。範囲外: 署名への接続、ID トークンの他のクレーム（OPRV-38）。
-//! `sid` の導出部品は `sid`（TASK-335 1/6。#487）。
+//! `sid` の導出部品は `sid`（TASK-335 1/6。#487）。`sub`・`sid` の鍵の入れ替え・喪失の部品の段の試験は `key_rotation_tests`。
 //! 3 クライアント × 1,000 件の発行の試験は `bulk_issuance_tests`（〔モック〕。#451）。
 //! 標準の scope のクレーム名を載せない検査は `standard_claims`（CLM-24。TASK-343 1/6。#494）。
 //! scope からクレームへの対応表（設定の形。CLM-25）は `scope_claim_map`（TASK-343 3/6。#496）。試験用の差し込み口は 4/6（#497）、付与済み scope からの選び出しと試験は 5/6（#498）。本番の既定（空の表）での試験は 6/6（#499）。
@@ -363,5 +363,7 @@ pub(crate) mod sub;
 
 #[cfg(test)]
 mod bulk_issuance_tests;
+#[cfg(test)]
+mod key_rotation_tests;
 #[cfg(test)]
 mod tests;
