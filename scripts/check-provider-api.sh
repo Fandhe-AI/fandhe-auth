@@ -53,7 +53,7 @@ list_for() {
 mkdir -p "${WORK}/selftest" || die2 "cannot create work dir"
 provider_api_selftest "${WORK}/selftest" || exit 1
 
-# 道具を通した見本（一覧の形が道具の版で変わったことを見つける）。DB ドライバーの型は path 依存の見本の sqlx（ネットワーク不要）。
+# 道具を通した見本（一覧の形が道具の版で変わったことを見つける。引数名を出す形への変化も見るため、引数は名前つきで書く）。DB ドライバーの型は path 依存の見本の sqlx（ネットワーク不要）。
 # tool_case <名前> <引数に足す型。無ければ空> <期待の終了コード> <期待の S1 の件数>
 tool_case() {
   local name="$1" db="$2" want="$3" s1="$4" fx="${WORK}/$1" p=fandhe_auth_core::provider out rc=0 k deps
@@ -61,8 +61,8 @@ tool_case() {
   printf '[package]\nname = "sqlx"\nversion = "0.0.1"\nedition = "2021"\n' >"${fx}/sqlx/Cargo.toml"
   printf 'pub struct P;\n' >"${fx}/sqlx/src/lib.rs"
   printf '[workspace]\n[package]\nname = "fandhe-auth-core"\nversion = "0.0.1"\nedition = "2021"\n[dependencies]\nsqlx = { path = "../sqlx" }\n' >"${fx}/c/Cargo.toml"
-  printf 'pub mod provider {\n    pub struct Req;\n    pub struct Resp;\n    pub struct Cfg;\n    pub fn token(_: Req, _: &Cfg%s) -> Resp { Resp }\n}\n' \
-    "${db:+, _: ${db}}" >"${fx}/c/src/lib.rs"
+  printf 'pub mod provider {\n    pub struct Req;\n    pub struct Resp;\n    pub struct Cfg;\n    pub fn token(req: Req, cfg: &Cfg%s) -> Resp { Resp }\n}\n' \
+    "${db:+, db: ${db}}" >"${fx}/c/src/lib.rs"
   deps="cfg:&${p}::Cfg${db:+ ;; dep:${db}}"
   {
     printf 'token|core|%s::token|%s::Req|%s::Resp|%s|active|#1|OPRV-74\n' "${p}" "${p}" "${p}" "${deps}"

@@ -2,7 +2,7 @@
 # OIDC Provider の公開 API の走査（OPRV-74 の静的な期待。TASK-779）の判定部と自己試験。定義は docs/records/task-779-api-scan.md。
 # 道具（cargo・cargo-public-api）を使わない。check-provider-api.sh と test-hooks-41.sh が source する。lib-api-lib.sh を先に source すること。
 # provider_api_judge <対応表> <区分の表> <一覧> <Cargo.toml>: S1・S3・S4・S5（名前と feature）・S6 を見る。S2 と cfg の走査は入口が持つ。
-# 出力の最後は `summary: S1=.. S3=.. S4=.. S5=.. S6=.. errors=.. active=.. pending=..`。
+# 出力の最後は `summary: S1=.. S3=.. S4=.. S5=.. S6=.. errors=.. active=.. pending=..`（分類段の失敗時は summary を出さず 2）。
 # 終了コード: 0 合格 / 1 違反 / 2 検査不能、または active の口が 0 件（fail-closed。errors=0 で区別する）。
 # 限界: 別名・マクロの生成・応答の意味・語に当たらない名前は見えない。合否は人のレビューの代わりにならない（ACPT-7・CG-2）。
 
@@ -342,8 +342,11 @@ PY
 }
 
 provider_api_judge() {
-  local table="$1" classes="$2" list="$3" manifest="$4"
-  libapi_judge "${classes}" core "${list}" | python3 -I -c "$(_provider_api_py)" "${table}" "${classes}" "${list}" "${manifest}"
+  local table="$1" classes="$2" list="$3" manifest="$4" records
+  # 分類段が失敗するか記録が空なら検査不能（summary を出さず 2）。pipe にすると記録の欠けが違反 0 件になる。
+  records="$(libapi_judge "${classes}" core "${list}")" && [ -n "${records}" ] ||
+    { echo "error: the class judge failed" >&2; return 2; }
+  printf '%s\n' "${records}" | python3 -I -c "$(_provider_api_py)" "${table}" "${classes}" "${list}" "${manifest}"
 }
 
 # provider_api_verdict <検査不能の件数> <違反の件数> <active の件数>: 全段を合わせた終了コードを出力する。

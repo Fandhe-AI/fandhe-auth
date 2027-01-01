@@ -58,6 +58,12 @@ printf '%s\n' "pub mod fandhe_auth_core" "pub mod ${p}" "pub struct ${p}::Cfg" "
   "pub fn ${p}::token(${p}::Req, &${p}::Cfg${db}) -> ${p}::Resp"
 EOT
 printf '#!/usr/bin/env bash\nexit 0\n' > "${tree}/bin/cargo-public-api"
+# 偽の awk: FAKE_AWK_RC があるときだけ、実物の一覧（core.txt）の分類で何も出さず FAKE_AWK_RC で終わる。ほかは本物を呼ぶ。
+cat > "${tree}/bin/awk" <<EOT
+#!/usr/bin/env bash
+case "\${FAKE_AWK_RC:+on} \$*" in "on "*/core.txt*) exit "\${FAKE_AWK_RC}" ;; esac
+exec "$(command -v awk)" "\$@"
+EOT
 chmod +x "${tree}/scripts/"*.sh "${tree}/bin/"*
 tree_real="$(cd "${tree}" && pwd -P)"
 
@@ -90,6 +96,8 @@ run_case "check-core-deps cannot inspect -> 2" 2 "result: cannot inspect" active
 run_case "check-test-paths violation -> 1 (S5)" 1 "S5=1" active active STUB_TARGET=check-test-paths STUB_RC=1
 run_case "check-test-paths cannot inspect -> 2" 2 "result: cannot inspect" active active STUB_TARGET=check-test-paths STUB_RC=2
 run_case "cannot inspect outranks a violation" 2 "result: cannot inspect" pending violation STUB_TARGET=check-core-deps STUB_RC=2
+run_case "a failing class judge -> 2" 2 "the class judge failed" active active FAKE_AWK_RC=2
+run_case "a class judge without records -> 2" 2 "the class judge failed" active active FAKE_AWK_RC=0
 run_case "a failing cargo -> 2" 2 "cargo public-api failed" active active FAKE_CARGO_FAIL=1
 
 rc=0
