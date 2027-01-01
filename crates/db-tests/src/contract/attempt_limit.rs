@@ -217,7 +217,7 @@ fn raced<E: AttemptLimitEnvironment>(
         .race(&requests, kind, principal)
         .ok_or(DutyVerdict::Unconfirmed(NO_RACE))?;
     ensure(
-        reaches.len() == requests.len(),
+        reaches.len() == requests.len() && !reaches.contains(&AttemptReach::NotReturned),
         "not every concurrent attempt was answered",
     )?;
     let reached = reaches.iter().filter(|r| **r == AttemptReach::Reached);

@@ -47,6 +47,8 @@ enum Flaw {
     ReadThenWriteWithPrincipal,
     /// client の認証で本人がある呼び出しを拒否する（正しい実装。入口がその呼び出しをしないことを見る）。
     DeniesClientAuthWithPrincipal,
+    /// 別の呼び出しが処理中のときは答えない（並行のときだけ行き詰まる）。
+    HangsWhenConcurrent,
 }
 
 #[derive(Default)]
@@ -54,6 +56,8 @@ struct State {
     limit: u32,
     used: HashMap<u32, u32>,
     fault: Option<AttemptFault>,
+    /// 数えた後、まだ答えていない呼び出しの数。
+    in_flight: u32,
 }
 
 /// 要求 1 件分の口。
@@ -118,6 +122,22 @@ impl Drop for Refund<'_> {
     }
 }
 
+/// 処理中の印。答えたときと、future を捨てたときに外す。
+struct InFlight<'a>(&'a Gate);
+
+impl<'a> InFlight<'a> {
+    fn enter(gate: &'a Gate) -> Self {
+        gate.state.lock().unwrap().in_flight += 1;
+        InFlight(gate)
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().in_flight -= 1;
+    }
+}
+
 impl AttemptGate for Gate {
     async fn admit(&self, kind: AttemptKind, principal: Option<&PrincipalId>) -> AttemptDecision {
         let flaw = self.flaw;
@@ -179,8 +199,12 @@ impl AttemptGate for Gate {
             gate: self,
             armed: flaw == Flaw::RefundsOnDrop,
         };
+        let _in_flight = InFlight::enter(self);
         yield_once().await;
         refund.armed = false;
+        if flaw == Flaw::HangsWhenConcurrent && self.state.lock().unwrap().in_flight > 1 {
+            core::future::pending::<()>().await;
+        }
         AttemptDecision::Allow
     }
 }
@@ -336,6 +360,7 @@ fn attempt_mutants_are_dropped_by_the_expected_cases() {
                 &[UNREACHABLE, INTERNAL, SILENT],
             ),
             (Flaw::ReadThenWriteWithPrincipal, &[CONCURRENT, DROPPED]),
+            (Flaw::HangsWhenConcurrent, &[CONCURRENT]),
         ],
         report,
     );

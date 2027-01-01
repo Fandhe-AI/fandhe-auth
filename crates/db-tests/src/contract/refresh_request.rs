@@ -39,7 +39,7 @@ pub trait RefreshRequestEnvironment {
 }
 
 /// この入口が確かめていないこと。
-pub(crate) const NOT_CHECKED: [&str; 7] = [
+pub(crate) const NOT_CHECKED: [&str; 8] = [
     "the behavior of the real provider, and whether it consumed the value",
     "that the wrapped port is the one used in production, and that the mock records every request",
     "headers, TLS verification, the HTTP client's own resends, and the real timeout length",
@@ -47,6 +47,7 @@ pub(crate) const NOT_CHECKED: [&str; 7] = [
     "that a NotConsumed answer to a 4xx was confirmed to precede consumption",
     "an implementation that blocks without yielding (the run does not stop)",
     "that the mock records what the redirect target receives (the environment reports it)",
+    "that the expected reason for a redirect (Unavailable) matches the duty: a reading awaiting human confirmation",
 ];
 
 struct Cx<'a, E> {

@@ -34,7 +34,7 @@ pub trait JwksFetchUnderTest {
 }
 
 /// この入口が確かめていないこと。
-pub(crate) const NOT_CHECKED: [&str; 8] = [
+pub(crate) const NOT_CHECKED: [&str; 9] = [
     "that the wrapped implementation is the one used in production, and that the wrapper is faithful",
     "the content of the fetched key set, and caching or retention of the document",
     "traffic sent outside the given outbound port (only sends through it are recorded)",
@@ -43,6 +43,7 @@ pub(crate) const NOT_CHECKED: [&str; 8] = [
     "a body size limit other than the declared one, and limits applied while receiving",
     "logging and Debug output of values",
     "the method, the body, and the number of requests sent to the registered jwks_uri",
+    "that the expected errors for a redirect (InvalidResponse) and a 5xx response (IdpUnavailable) match the duty: readings awaiting human confirmation",
 ];
 
 const TOO_SMALL: &str = "the declared body limit is too small to run this case";
