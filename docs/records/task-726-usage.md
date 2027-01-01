@@ -47,6 +47,8 @@
 - `rp_iat_future_tolerance`
 - `client_assertion_max_lifetime`
 
+追記（`TASK-780` 1/6。上の一覧は書き換えない）: `provider_issuer`（自社の Provider の発行者の URL。`DPOL-48`。名前は仮称）は型が `Option` だが必須ではなく、上の一覧に入れない。未設定は `validate` を通る。未設定の拒否は発行者を使う側が持つ約束で、発行・検証への結線はまだ無い。欄を足すときは、試験の `REQUIRED` か `UNSET_ALLOWED`（`auth_config_validate.rs`）のどちらに入れるかを決め、後者なら使う側で拒否する箇所も書く。
+
 ### 3.3 値と境界の調べ方
 
 - 欄ごとの既定値と境界の表は、ここに写さない。`with_*` の rustdoc、`-coverage` の 2 章、`-checks` の 13.3 を読む。
