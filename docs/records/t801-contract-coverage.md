@@ -28,7 +28,7 @@
 | S2 | `suite::auth_code`<br>`auth_code::cases`: `ADB-3` | 64 本の同時交換で成功 1 件、再提示で発行物が失効する | `M3-1`〜`M3-3` | 一部 | N20 | |
 | S3 | `suite::recovery_code`<br>`recovery_code::cases`: `ADB-4` | 64 本の同時消費（照合と消費の間の遅延を含む）で成功 1 件 | `M4-1` | あり | | |
 | S4 | `suite::device_request`<br>`device_request::cases`: `ADB-5` | 同時の承認と拒否は片方だけ、交換は 1 回だけ、逆向きの遷移は無い | `M5-1` | あり | | |
-| S5 | `suite::invitation`<br>`invitation::cases`: `ADB-6/concurrent`・`AUDB-53/concurrent` | 64 本の同時消費で本人が 1 人だけ残り、負けた招待は未消費（連絡先つきを含む） | `M6-1`、`invitation_concurrent.rs` | あり | | |
+| S5 | `suite::invitation`<br>`invitation::cases`: `ADB-6/concurrent`・`AUDB-53/concurrent` | 64 本の同時消費で本人が 1 人だけ残り、負けた招待は未消費（連絡先つきを含む） | `invitation_concurrent.rs` | あり | | |
 | S6 | `suite::token`<br>`token::rotation_cases`: `ADB-9/rotate`・`ADB-9/reject-uniform`<br>`token::reuse_cases`: `ADB-10/reuse`<br>+`token::client_binding::client_binding_cases`: `OPRV-53/client-binding/race` | 順に呼んで回転 1 回と再提示の再利用判定。別のクライアントとの同時の提示。同じクライアントの同時の提示は流さない | `M10-1`、`token_fake.rs` | 一部 | N2・N5 | |
 | S7 | `suite::enrollment`<br>`enrollment::grant::grant_cases`: `AUDB-79/concurrent-consume-exactly-one`・`AUDB-79/consume-once` | 同時消費の成功がちょうど 1 件、消費済みは使えない | `audb79-split-consume-read-then-write` | あり | | |
 | S8 | `suite::pending_authz`<br>`pending_authz::cases`: `AUDB-48/pending_find_then_resume_once` | 照会は状態を変えず、同時の再開の成功がちょうど 1 件 | `pending_authz_fake.rs` | あり | | |
@@ -40,7 +40,7 @@
 | 番号 | 入口と表: ケース ID | ケースが確かめること | 裏付け | 対応 | N | 判定 |
 |---|---|---|---|---|---|---|
 | A1 | `suite::invitation`<br>`invitation::cases`: `ADB-6/injection`・`AUDB-53/injection-retry`<br>+`invitation::issue::issue_cases`: `AUDB-2/redeem-injection` | 消費の各段の失敗で、本人・資格情報・連絡先・role・記録が残らず、再試行が成る | `M6-1` | 一部 | N19 | |
-| A2 | `suite::invitation`<br>`invitation::issue::issue_cases`: `AUDB-2/issue-injection`<br>+`invitation::reinvite::reinvite_cases`: `AUDB-2/reinvite-issue-injection`<br>+`invitation::revoke::revoke_cases`: `HOST-11/revoke-record-failure` | 発行・再招待の発行・取り消しが、記録の失敗で半端に残らない | `invitation_issue_fake.rs`・`reinvite_issue_fake.rs`（取り消しは見つけていない） | 一部 | N27 | |
+| A2 | `suite::invitation`<br>`invitation::issue::issue_cases`: `AUDB-2/issue-injection`<br>+`invitation::reinvite::reinvite_cases`: `AUDB-2/reinvite-issue-injection`<br>+`invitation::revoke::revoke_cases`: `HOST-11/revoke-record-failure` | 発行・再招待の発行・取り消しが、記録の失敗で半端に残らない | `invitation_issue_fake.rs`・`reinvite_issue_fake.rs`・`invitation_issuer_fake.rs` | 一部 | N27 | |
 | A3 | `suite::token`<br>`token::injection_cases`: `ADB-9/injection`・`ADB-9/chain` | 回転の各段の失敗で新しい値が残らず、旧い値が消費されない | `M9-1` | あり | | |
 | A4 | `suite::token`<br>`token::reuse_cases`: `ADB-10/reuse`<br>`token::agent_reuse::agent_reuse_cases`: `AUDB-55/reuse-unowned`<br>`token::agent_reuse::injection::agent_reuse_injection_cases`: `AUDB-55/reuse-injection`<br>+`token::exchange_lineage::code_lineage_notice_cases`: `AUDB-18/exchange-lineage/reuse-notices` | 再利用で系列が失効し記録が付く。失敗の注入はエージェントの系列だけ。交換で始まる系列は通知の数を見る | `M10-1`、`audb55-separate-autocommit` | 一部 | N6 | |
 | A5 | `suite::session`<br>`session::session_rotation_cases`: `AUDB-2/rotate-injection` | 値の入れ替えの途中の失敗で、旧い行の失効だけ・新しい行だけが残らない | `rotate-save-after-revoke-commit` ほか `rotate-*` | あり | | |
