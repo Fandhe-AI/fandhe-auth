@@ -27,7 +27,7 @@
 | S2 | 1 | 認可コードの交換は 1 回だけ成功する | `AUDB-10`・`AUDB-15`（確定） | `suite::auth_code` | `auth_code::cases`: `ADB-3` | 期限の後・セッション無効の後の再提示の扱い（未決） | |
 | S3 | 1 | 復旧コードの消費は 1 回だけ成功する | `AUDB-12`・`AUDB-15`（確定） | `suite::recovery_code` | `recovery_code::cases`: `ADB-4` | 共通の分だけ | |
 | S4 | 1 | デバイスコードの交換は 1 回だけ成功し、承認と拒否は片方だけが通る | `AUDB-13`・`AUDB-15`（確定） | `suite::device_request` | `device_request::cases`: `ADB-5` | 共通の分だけ | |
-| S5 | 1 | 招待の消費は 1 回だけ成功し、本人が 1 人だけできる | `AUDB-14`・`AUDB-15`（確定） | `suite::invitation` | `invitation::cases`: `ADB-6/concurrent`・`AUDB-53/concurrent` | 共通の分だけ | |
+| S5 | 1 | 招待の消費は 1 回だけ成功し、本人が 1 人だけできる | `AUDB-14`・`AUDB-15`（確定）、`AUDB-53`（検討中） | `suite::invitation` | `invitation::cases`: `ADB-6/concurrent`・`AUDB-53/concurrent` | 共通の分だけ | |
 | S6 | 1 | 発行先のクライアントが同じ refresh を提示したとき、回転は 1 回だけ成功し、ほかは再利用になる | `AUDB-19`・`AUDB-15`・`AUDB-18`（確定）、`D-2026-12-29-3` の (3)(a) | `suite::token` | `token::rotation_cases`: `ADB-9/rotate`・`ADB-9/reject-uniform`<br>`token::reuse_cases`: `ADB-10/reuse` | **同じクライアントが同じ refresh を同時に提示し、成功が 1 件で残りが再利用になることは流さない。** 挙げたケースは順に呼ぶ（別のクライアントとの同時の提示やコードの再提示との同時などは、ほかの表にある）。別のクライアントの提示は、拒否するだけで再利用とみなさない（緩める向きの決定。[t594-refresh-client-exception.md](./t594-refresh-client-exception.md)）。同時の提示の枠 `contract::token::concurrent` と `contract::consume_once` は入口が流さない | |
 | S7 | 1 | 最初の passkey の登録の許可の消費は 1 回だけ成功する | `AUDB-79`（検討中） | `suite::enrollment` | `enrollment::grant::grant_cases`: `AUDB-79/concurrent-consume-exactly-one`・`AUDB-79/consume-once` | 共通の分だけ | |
 | S8 | 2 | 保留した認可要求の再開は 1 回だけ成功する | `AUDB-48`（検討中） | `suite::pending_authz` | `pending_authz::cases`: `AUDB-48/pending_find_then_resume_once` | 共通の分だけ | |
@@ -46,7 +46,7 @@
 | A1 | 1 | 招待の消費と、本人と最初の資格情報の登録が一緒に成るか戻る | `AUDB-2`・`AUDB-14`（確定）、`AUDB-53`（検討中） | `suite::invitation` | `invitation::cases`: `ADB-6/injection`・`AUDB-53/injection-retry` | 再送の照合の表は、記録の途中の失敗での原子性を見ない（`suite.rs` の冒頭） | |
 | A2 | 1 | 招待の発行が途中の失敗で半端に残らない | `AUDB-2`（確定） | `suite::invitation` | `invitation::issue::issue_cases`: `AUDB-2/issue-injection` | 口を正しい位置に挟まない実装と、確認と書き込みを分けた実装の一部は検知しない。合格で原子性を確かめたと読まない（`contract/invitation/issue.rs` の冒頭） | |
 | A3 | 1 | refresh の回転で、旧い値の消費と新しい値の発行が一緒に成る | `AUDB-2`・`AUDB-17`（確定） | `suite::token` | `token::injection_cases`: `ADB-9/injection`・`ADB-9/chain` | 共通の分だけ | |
-| A4 | 2 | 再利用の検知で、系列・登録の失効と通知の記録が一緒に成る | `AUDB-18`（確定）、`AUDB-55`（検討中） | `suite::token` | `token::reuse_cases`: `ADB-10/reuse`<br>`token::agent_reuse::injection::agent_reuse_injection_cases`: `AUDB-55/reuse-injection` | 途中の失敗を注入するのは `AUDB-55` の表（エージェントの登録が持つ系列）だけで、`ADB-10/reuse` は注入しない | |
+| A4 | 2 | 再利用の検知で、系列・登録の失効と通知の記録が一緒に成る | `AUDB-18`（確定）、`AUDB-55`（検討中） | `suite::token` | `token::reuse_cases`: `ADB-10/reuse`<br>`token::agent_reuse::agent_reuse_cases`: `AUDB-55/reuse-unowned`<br>`token::agent_reuse::injection::agent_reuse_injection_cases`: `AUDB-55/reuse-injection` | 途中の失敗を注入するのは `AUDB-55` の表（エージェントの登録が持つ系列）だけで、`ADB-10/reuse` は注入せず、通知の記録も読まない（登録が持たない系列の通知の件数は、`AUDB-55`（検討中）の `reuse-unowned` が 1 回の再提示で見る）。認可コードの交換で始まる系列の、再提示の通知は見ない（#8364） | |
 | A5 | 1 | セッションの値の入れ替えが途中の失敗で半端に残らない | `AUDB-2`（確定） | `suite::session` | `session::session_rotation_cases`: `AUDB-2/rotate-injection` | 共通の分だけ | |
 | A6 | 2 | トークンの発行と発行の記録が一緒に成る | `AUDB-52`（検討中） | `suite::auth_code` | `auth_code::injection::injection_cases`: `ADB-3/AUDB-52/success-path`・`ADB-3/AUDB-52/replay-path` | 共通の分だけ | |
 | A7 | 2 | 復旧の開始と完了が、それぞれ 1 つの操作として成るか戻る | `AUDB-54`（検討中） | `suite::recovery_flow` | `recovery_flow::cases`: `AUDB-54/complete-injection`<br>`recovery_flow::start_cases`: `AUDB-54/start-injection` | 共通の分だけ | |
@@ -93,6 +93,8 @@
 |---|---|---|---|
 | 複数プロセス・複数インスタンスからの同時の呼び出し（S1〜S9 を含む全体） | `AUDB-15`（確定） | 枠 `contract::consume_once` はあるが入口が流さない | #8318（本文が挙げる D3。中身は [t718-usage-limits.md](./t718-usage-limits.md) の D3） |
 | 同じ refresh の同時の提示（S6） | `AUDB-19`（確定） | 枠 `contract::token::concurrent` はあるが入口が流さない | #8318（表でない枠） |
+| 認可コードの交換で始まる系列の、再利用の検知の通知（A4） | `AUDB-18`（確定） | 件数と系列の通知を見ない（`suite.rs` の冒頭） | #8364 |
+| 直列化の失敗・デッドロックを上限つきで最初からやり直しても、二重の消費が起きないこと（S1〜S6 に掛かる） | `AUDB-29`（確定） | 一部だけ。`crates/db-tests/src` のケースは `40001`・`40P01` を起こさず、分離レベルも指定しない（一部の同時のケースは `Retryable` をやり直す）。参照実装の試験は `crates/adapter-pg` にあるが、組込み先の実装は流せない。DB ごとの再試行と SQLSTATE の対応は組込み先へ移る予定で、本体に残るのは契約の部分である | この点を追う open の issue は確かめられなかった（ID の検索で当たった題を見た範囲） |
 | 試行の制限の計数の加算が落ちないこと | `AUDB-27`（確定） | `rate_limit::cases` は 0 件（`suite::EMPTY_TABLES`） | #809・#810（保留中） |
 | 自社 API Key／PAT の失効の直後の可視性 | `AUDB-77`（検討中） | `crates/db-tests/src` に無い。crate の中の契約テスト（`crates/core/src/api_key/store_contract_tests.rs`）はあるが、組込み先からは流せない | #8244 |
 | client assertion の `jti` の一度だけの使用 | `AUDB-65`（検討中） | この ID を引くファイルが `crates/` の Rust のソースに無い | #3533 |
@@ -105,6 +107,8 @@
 | 最後の 1 つの passkey の削除の拒否（原子的な判定と削除） | `AUDB-66`（検討中） | `identity_link/unlink.rs` の説明が ID に触れるだけで、この行を確かめるケースではない。`crates/core/src/passkey_delete.rs` の説明は、この拒否がまだ無いと書く | #2238 |
 | デバイスの要求と登録の状態遷移（`AUDB-13` と同じ基準） | `AUDB-51`（検討中） | `crates/db-tests/src` にケースが無い。`crates/core/src/db_contract/device_request.rs` の説明が ID に触れるだけである | #2780 |
 | 署名鍵の昇格で、署名に使う鍵が方式ごとに 1 つに保たれること | `AUDB-46`（検討中） | `crates/db-tests/src` にケースが無い。`crates/core/src/db_contract/signing_key.rs` の説明が ID に触れるだけである | #2773 |
+
+`AUDB-58`（検討中）は `AUDB-52`〜`AUDB-57` の途中の失敗の注入をまとめる行で、この一覧では個別の行（A1・A4・A6・A7 と、上の表の `AUDB-56`・`AUDB-57`）で扱う。
 
 このほかに、同時や途中の失敗を扱うが 3 性質のどれに当てるかが読みになる行がある。第 2 群に含めるかは #5384 で決める。
 `AUDB-8`（`credential::cases`）・`AUDB-22`（`revocation::outbox_lease_cases`）・`AUDB-24`（`signing_key::cases`）・`AUDB-45`（`credential::counter_race::counter_race_cases`）・
@@ -129,6 +133,7 @@
 - #8343 で入口の形が変わると、この一覧も直すことになる。
 - spec の `migration/library-boundary-map.md` の `AUDP-33` の行は点検を 3 点と書くが、`db-deployment.md` の行の本文は 4 点である。本文に従った。spec は直していない。
 - ケースの中身を全て読み直したわけではない。ID と表の名前は照合したが、項目の性質を見ているかは説明とコードの一部からの読みである。
+- 下の表の照合の後（Review の指摘の対応）に、A4 へ表と項目の組 1・ID 1（`token::agent_reuse::agent_reuse_cases` の `AUDB-55/reuse-unowned`）を足した。`suite.rs` の `suite::token` の宣言と表の関数にあることは手で確かめた。登録が持たない系列の通知を書かない形に `tests/mutation/agent_reuse_audb55.rs` の模擬を一時的に壊すと、この ID が不合格になった（壊した変更は戻した。〔モック〕）。
 - 次の照合の結果は〔モック〕で、組込み先の合格にも、行の充足・確定の根拠にも数えない（`ACPT-7`）。
 
 流した確かめ（2027-01-01。base は 1 章のとおり）:
