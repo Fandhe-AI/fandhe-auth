@@ -488,11 +488,14 @@ mod tests {
             "localhost:8080",
             "http://localhost",
         ] {
-            assert_eq!(
-                reason(dev(rp_id, &["http://localhost"])),
-                RejectReason::DevelopmentRpIdNotLocalhost,
-                "{rp_id:?}"
-            );
+            let own = format!("http://{rp_id}");
+            for origin in ["http://localhost", own.as_str()] {
+                assert_eq!(
+                    reason(dev(rp_id, &[origin])),
+                    RejectReason::DevelopmentRpIdNotLocalhost,
+                    "{rp_id:?} {origin:?}"
+                );
+            }
         }
     }
 
@@ -513,7 +516,7 @@ mod tests {
                     "{rp_id} {origin}"
                 );
             }
-            // 陽性対照: 同じ RP ID は本番で受理される。
+            // 陽性対照: 同じ RP ID は本番で受理される（`.test` の下位の受理は今の動きで、扱いは人の確認待ち）。
             assert!(prod(rp_id, &[own.as_str()]).is_ok(), "{rp_id}");
         }
     }
@@ -920,7 +923,7 @@ mod tests {
         }
     }
 
-    // PKEY-40: 素の DNS 名でない RP ID は形式不正。origin の拒否に隠れないよう 2 通りで渡す。
+    // 素の DNS 名でない RP ID は形式不正（本体の設計。PKEY-40 の行に形の定めは無い）。origin の拒否に隠れないよう 2 通りで渡す。
     #[test]
     fn production_rejects_rp_id_that_is_not_a_bare_dns_name() {
         for rp_id in [
@@ -936,6 +939,9 @@ mod tests {
             "*.example.test",
             "auth_x.example.test",
             "auth-.example.test",
+            "auth.-example.test",
+            "auth.example-.test",
+            "auth.example.test-",
             "auth.example.123",
             "[::1]",
             "\u{8a8d}\u{8a3c}.example.test",
@@ -953,7 +959,7 @@ mod tests {
         }
     }
 
-    // PKEY-40: 全体は 253 文字、ラベルは 63 文字まで。
+    // 全体は 253 文字、ラベルは 63 文字まで（DNS 名の上限。PKEY-40 の行に長さの定めは無い）。
     #[test]
     fn production_rp_id_length_boundaries() {
         let name = |last: usize| {
@@ -965,6 +971,15 @@ mod tests {
         assert!(prod(&max, &[format!("https://{max}").as_str()]).is_ok());
         assert_eq!(
             reason(prod(&over, &[format!("https://{over}").as_str()])),
+            RejectReason::ProductionRpIdMalformed
+        );
+        // 先頭でないラベルも 64 文字は拒否する。
+        let long_label = format!("auth.{}.example.com", "b".repeat(64));
+        assert_eq!(
+            reason(prod(
+                &long_label,
+                &[format!("https://{long_label}").as_str()]
+            )),
             RejectReason::ProductionRpIdMalformed
         );
     }

@@ -58,6 +58,8 @@
 |---|---|
 | 不正な RP ID の拒否（本番） | `production_rejects_rp_id_that_is_not_a_bare_dns_name`・`production_rp_id_length_boundaries`、既存の `production_rejects_malformed_rp_id`・`production_rejects_hex_ipv4_forms`・`production_rejects_localhost_rp_id`・`production_rejects_localhost_subdomain_rp_id`・`production_rejects_public_suffix_rp_ids` |
 | 不正な RP ID の拒否（開発） | `development_rejects_malformed_rp_id`・`development_rejects_production_rp_ids_with_any_origin`、既存の `development_rejects_alternate_rp_id_spellings` |
+| `PKEY-17` に沿う | 一部だけ。下の「`PKEY-17` との対応」（対照 1 組が不一致。足りるかの判定は人が行う） |
+| 試験が通る | 下の「実行したコマンド」 |
 
 ### `PKEY-17` との対応
 
@@ -77,8 +79,8 @@
 
 試験が効くことは、判定を一時的に 2 通り変えて確かめ、戻した（コミットしていない）。全長 253 の条件を外すと `production_rp_id_length_boundaries` が落ち、開発の区分の RP ID の比較を外すと足した開発の区分の試験 2 本を含む 9 件が落ちた。
 
-### 残り（人が決める。まだ伺えていない）
+### 残り
 
-- `PKEY-17` と `PKEY-18` の食い違い（本番で origin が `localhost` の組）。#5444 へ引き継ぐ。答えが出るまで拒否を緩めない。
-- 特別用途の TLD の下位の扱い。今は 1 ラベルの名前を拒否し、`example.test` のような下位は受理する。答えが出るまで変えない。受け先は #5444 とする（Claude の案）。
+- 人が決める。まだ伺えていない。`PKEY-17` と `PKEY-18` の食い違い（本番で origin が `localhost` の組）。#5444 へ引き継ぐ。答えが出るまで拒否を緩めない。
+- 人が決める。まだ伺えていない。特別用途の TLD の下位の扱い。今は 1 ラベルの名前を拒否し、`example.test` のような下位は受理する。答えが出るまで変えない。受け先は #5444 とする（Claude の案）。1/8 で #5443 で伺うとした分も、ここで #5444 に移す。
 - `webauthn-rs` 側の検査の確かめと公開の範囲は、1/8 の記録のとおり。
