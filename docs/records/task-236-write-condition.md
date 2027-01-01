@@ -84,7 +84,7 @@
 
 場所は `crates/core/tests/important_operation_gate_scan.rs`（`sess_38_entries_use_only_conditional_writes` と対照の `the_scan_detects_unconditional_writes`。表の名前は仮置き。`LIB-15`）。
 
-- 保存の操作の名前は、名が `Store`・`Ledger` で終わる trait の操作と `ledger_append.rs` の `pub(crate) async fn` から導く（書いた時点で trait 26 件・名前 109 個）。
+- 保存の操作の名前は、名が `Store`・`Ledger` で終わる trait の操作と、`ledger_append.rs` の行頭の `pub(crate) async fn`・`async fn` から導く（`main` の `b8ac0f8de` を取り込んだ版で trait 26 件〔操作の無い `RateLimitStore` を含む〕・名前 112 個）。
 - 5 操作の入口のファイルに現れる操作と件数が、表と完全に一致する。削除は台帳先行の入口 `remove_credential_ledger_first` の本体も固定する。
 - 入口の関数は `into_acting_session()` を 1 回だけ、関門の後で呼ぶ。入力の型は `acting: ActingSessionCondition` を持ち、契約の操作はその型を受ける（連絡先は契約が無いので型だけ）。
 - `start_passkey_add` は表に入れない。state の発行と消費（`WebauthnStateStore`）は補助関数の中で、credential を増やさず、条件を持たない。
@@ -92,6 +92,10 @@
 限界:
 
 - 発見的な走査で、別名・マクロ経由・ほかの module の補助関数の中の書き込みは見えない。人のレビュー（`TASK-83`）の代わりにならない。
+- 5 操作の入口のファイルと削除の中継だけを見る。新しいファイルに足した入口は、`SITES` にある語を呼ぶときだけ落ちる。
+- 契約の操作や入力の型に、条件を無視させる引数・欄を足す変更は見ない（条件の欄と型の名前が残れば通る）。
+- 行の途中のコメント・ブロックコメント・文字列の中の名前も数える。余分な名前は落ちる側だが、消した呼び出しの代わりに残すと通る。
+- 名が `Store`・`Ledger` で終わらない trait の操作は見ない。`ledger_append.rs` の `async fn` でない補助関数も見ない。
 - 連絡先は条件つきの値を `ContactChangeEffect` に渡すところまで。招待は `invitation_issue.rs` の保存の実装（`StoreIssue`）まで見るが、`InvitationIssueEffect` の別の実装は見ない。
 - 保存の実装が条件を守るかは契約テストが見る。
 - 削除は台帳先行で、追記の前は事前確認だけである。追記の後に DB が条件の不成立で拒否すると記録は台帳に残り、再適用で適用される（`ledger_append.rs` の `remove_credential_ledger_first` の doc・#1573）。走査は `write_ledger_first` の件数を固定するだけで、これは見ない。
@@ -114,13 +118,13 @@
 
 - 競合の契約テスト: 復旧コードと passkey の追加は、確認の後の失効・値の入れ替えを挟むケースが #8065（PR #8129）で入った。削除の表は形が違い、順の 2 つの削除と重ねた 2 つの削除を見る。確認と書き込みを分けた偽の実装（`DeleteSplitsCheckAndWrite`）は重ねた削除のケースで落ちる。ログアウトや値の入れ替えを確認と書き込みの間に挟む口は削除の表に無く、追加・復旧コードと同等ではない。口を足すと `db-tests` の公開の形が変わるので、ここでは足していない。
 - 外向きの種類: 書き込みの時点の拒否（`Rejected(AlreadyConsumed)`）を「セッションが無効」へ写す関数は無い（`ReauthGateRefusal::fold` は関門の拒否だけ）。本番の経路への結線の前に要る残りである。
-- 上の 2 点（削除の表の口と、拒否を写す関数）の追跡先は #7965（親。open）で、伺う時期は、5 操作を本番の経路につなぐ前（追跡先と時期は Claude の案で、決定ではない）。#7965 を閉じる前に残っていれば、別の追跡先が要る（起票は利用者の承認の後）。
+- 上の 2 点（削除の表の口と、拒否を写す関数）の追跡先は #8407（#7965 の子）で、5 操作を本番の経路へつなぐ前に済ませる（分け方と時期は Claude の案で、決定ではない）。
 
 ### 3.4 事実と未決（決める人は利用者）
 
-- `finish_passkey_add` は、条件つきの登録の前に state を消費する。登録が条件で拒否されると、本人は開始からやり直す。この扱いの良し悪しは決めていない。追跡先は #7965 で、伺う時期は、passkey の追加を本番の経路につなぐ前（Claude の案で、決定ではない。#7965 を閉じる前の扱いは 3.3 と同じ）。
+- `finish_passkey_add` は、条件つきの登録の前に state を消費する。登録が条件で拒否されると、本人は開始からやり直す。追跡先は #8407（#7965 の子）で、その本文の扱いは「推奨で進めた（番号 379。今のまま変えない。最後に利用者が確認する）」。利用者の個別の答えではない。
 - 5 操作のほかの書き込みに同じ条件を足すかは未決で、伺う時期は、その操作を公開の口か本番の経路につなぐ前（#7965）。今の入力の型は次のとおり。
-  - 条件を持つ: `OwnSessionRevocation`・`InvitationRevocation`・`PrincipalSuspension`・`PrincipalResumption`（再招待の発行の保存は open の PR #8399）。
+  - 条件を持つ: `OwnSessionRevocation`・`InvitationRevocation`・`PrincipalSuspension`・`PrincipalResumption`・`ReinvitationIssuance`（#8399）。
   - 条件を持たない: `ApiKeyStore` の発行・失効、`approve_device_request`・`deny_device_request`、`revoke_agent_registration_with_notice`、`rename_credential`、`link_external_identity`・`unlink_external_identity`、復旧の開始・完了（`RecoveryStart`・`RecoveryCompletion`。セッションのある操作かは問わず、欄の有無の事実）。この一覧は網羅ではない。
 - `SESS-38`・`SESS-45`・`AUDB-2` のステータスと確定の範囲は変えていない（`ACPT-7`）。
 
@@ -128,7 +132,9 @@
 
 2027-01-01。組込み先の合格にも確定にも数えない（`ACPT-7`）。
 
-- `cargo test -p fandhe-auth-core --locked` は終了コード 0（4720 passed・0 failed・1 ignored）。走査は 6 件。`make lint`・`make check`・`make secret-scan`（0 件）は終了コード 0。
-- 手元の変異（コミットしていない）: `recovery_code_reissue.rs` に `R::revoke_unused_recovery_codes` の参照を足すと新しい走査が落ち、既存の出現の固定（`sess_38_writes_have_no_other_call_site`）は通った。`finish_passkey_add` を `register_credential` へ戻すと新しい走査も落ちた。
+- `cargo test -p fandhe-auth-core --locked` は終了コード 0（4735 passed・0 failed・1 ignored）。走査は 6 件。`make lint`・`make check`・`make secret-scan`（0 件）は終了コード 0。
+- 手元の変異（コミットしていない）: `recovery_code_reissue.rs` に `R::revoke_unused_recovery_codes` の参照を足すと、新しい走査と、`SITES` に同じ語を足した出現の固定（`sess_38_writes_have_no_other_call_site`）が落ちた。`finish_passkey_add` を `register_credential` へ戻すと新しい走査も落ちた。
+- 手元の変異（コミットしていない）: `ledger_append.rs` に非公開の `async fn` を足して削除の中継から呼ぶと、`sess_38_entries_use_only_conditional_writes` だけが落ちた（`relay surface`）。
+- 走査はソースを実行時に読むので、上の `recovery_code_reissue.rs` と `ledger_append.rs` の変異は、組み直さずに組んである走査へ流した。
 - `src/` と契約は変えていないので、PostgreSQL の `--ignored` の試験は流していない。
 - `security-auditor` の監査は未実施（この段の実行環境に専門のサブエージェントが無い）。安全の確定ではない（`CG-2`）。

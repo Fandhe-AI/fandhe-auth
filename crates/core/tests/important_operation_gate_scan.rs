@@ -89,7 +89,7 @@ const ENTRIES: [Entry; 10] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 48] = [
+const SITES: [(&str, &str, usize); 50] = [
     // 本人の停止と再開の操作、保存の契約（宣言）、台帳先行の入口の呼び出し。
     ("AdminOperation::Suspend", "principal_state_change.rs", 1),
     ("AdminOperation::Resume", "principal_state_change.rs", 1),
@@ -186,6 +186,13 @@ const SITES: [(&str, &str, usize); 48] = [
         1,
     ),
     ("find_recovery_code_owner", "recovery_code_redeem.rs", 1),
+    // 条件の無い書き込み。core に呼び出しを置かない（宣言だけ）。
+    (
+        "revoke_unused_recovery_codes",
+        "db_contract/recovery_code.rs",
+        1,
+    ),
+    ("register_principal_contact", "db_contract/principal.rs", 1),
     // 確認コードの印。作る口を足すときに件数が変わる。
     ("RecoveryConfirmationAccepted", "recovery_code_redeem.rs", 4),
 ];
@@ -559,7 +566,10 @@ fn store_methods() -> BTreeSet<String> {
                 methods.extend(rest.map(fn_name));
             }
             if rel == "ledger_append.rs" {
-                let rest = line.strip_prefix("pub(crate) async fn ");
+                // 非公開の補助関数も数える。中継の本体から呼ぶと表と食い違って落ちる。
+                let rest = line
+                    .strip_prefix("pub(crate) async fn ")
+                    .or_else(|| line.strip_prefix("async fn "));
                 methods.extend(rest.map(fn_name));
             }
         }
@@ -574,6 +584,16 @@ fn store_methods() -> BTreeSet<String> {
         "issue_invitation",
         "register_principal_contact",
         "remove_credential_ledger_first",
+        "check_before_append",
+        "insert_session",
+        "revoke_session",
+        "link_external_identity",
+        "complete_recovery",
+        "suspend_principal",
+        "consume_webauthn_state",
+        "append_ledger_entry",
+        "rotate_refresh",
+        "issue_api_key",
     ] {
         assert!(methods.contains(known), "{known}");
     }
