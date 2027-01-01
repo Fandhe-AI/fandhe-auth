@@ -5,6 +5,7 @@
 //! 消費だけの契約の操作は呼ばない。確認コードの印の本番の作り方は無く、本番から段 2 へ届く道はまだ無い。
 //! この module は試行の制限の口を段 1 で呼ぶ。確認コードの検証は別に口を通す（`HOST-26`・`LIFE-63`）。
 //! 1 要求で 2 回になる形の扱いは #6340 で決める。
+//! 2 段をつなぐ入口 `start_recovery_by_handle` は非公開で、本番の呼び出し元は無い（公開の条件は #8321）。
 //! 拒否（`Refused`）を試験の中の模型の応答に写すと 1 種類になることは `tests/response_tests.rs` で見る（`THRT-25`。実物の応答は見ていない）。
 //! HTTP は受けない。名前・置き場は仮称で人の確認待ち（`LIB-15`・`ACPT-7`）。
 
@@ -15,16 +16,19 @@ use fandhe_auth_secret::SecretString;
 use crate::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
 use crate::auth_config::DEFAULT_DELIVERED_CODE_TTL;
 use crate::db_contract::{
-    ChangeKind, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeStore, RecoveryFlowStore,
-    RecoveryStart, SessionId, StoreError,
+    ChangeKind, CredentialStore, PresentedRecoveryCode, PrincipalHandle, PrincipalId, Recorded,
+    RecoveryCodeStore, RecoveryFlowStore, RecoveryStart, SessionId, StoreError,
 };
+use crate::dpop::thumbprint::Sha256Port;
+use crate::ports::{Clock, Rng, RngError};
 use crate::recovery_code_issue::parse_recovery_code;
-use crate::uniform_failure::RecoveryFailureReason;
+use crate::session_value::issue_session_value;
+use crate::uniform_failure::{RecoveryFailureReason, UniformFailure};
 
-/// 復旧セッションの有効時間の上限（ミリ秒。`LIFE-17` の初期値 15 分）。
+/// 復旧セッションの有効時間の既定かつ上限（ミリ秒。15 分。`LIFE-17`・`D-2026-12-31-3` の (3)(z)）。
 ///
-/// 初期値を上限として扱うのは締める側に倒した Claude の案で、向きは未決。設定の検査（#2322）を足すときも、
-/// 値を写さずにこの定数を使う。
+/// 有効時間の設定は今は無く、入口はこの定数に固定する。設定と検査（#2322）を足す場合も上限はこの定数で、
+/// 短くする向きだけを受け、値は写さない。
 pub(crate) const RECOVERY_SESSION_MAX_TTL_MS: i64 = 15 * 60 * 1_000;
 
 /// 確認コードの印の残り時間の上限（ミリ秒。`LIFE-63` の 10 分以内）。届けるコードの期限の上限の値を使う。
@@ -196,10 +200,117 @@ pub(crate) async fn start_recovery_with_verified_codes<F: RecoveryFlowStore>(
     }
     let start = RecoveryStart::new(code.code, session, expires_at_ms, now_ms)
         .ok_or(RecoveryRedeemError::InvalidExpiry)?;
-    // 消費（失効）と復旧セッションの発行を同じ単位で記録する（`HOST-11`）。消費の記録の種別は契約で未決。
+    // 消費（失効）と復旧セッションの発行を同じ単位で記録する（`HOST-11`）。種別は今あるものを使う（`D-2026-12-31-3` の (3)(y)）。
     let recorded = Recorded::new(start, ChangeKind::Revocation).with_kind(ChangeKind::Issuance);
     flow.start_recovery(recorded).await.map_err(|e| match e {
         StoreError::Rejected(_) => refused,
         StoreError::Retryable | StoreError::Unknown => RecoveryRedeemError::Start(e),
     })
+}
+
+/// 復旧の開始の入口が使う口の束（仮称）。
+struct RecoveryStartPorts<'a, G: ?Sized, C, R, F> {
+    gate: &'a G,
+    /// ハンドルの照会だけに使う。
+    principals: &'a C,
+    codes: &'a R,
+    flow: &'a F,
+    clock: &'a dyn Clock,
+    rng: &'a dyn Rng,
+    sha: &'a dyn Sha256Port,
+}
+
+/// 復旧の開始の失敗。値を持たない（`SECR-23`）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecoveryEntryError {
+    /// 前段の試行の制限が許可しなかった。
+    NotAdmitted,
+    /// 段 1・段 2 の拒否。どの段かと理由は持たない（`THRT-25`）。
+    Refused(UniformFailure),
+    /// ハンドルかコードの照会の失敗。拒否に畳まない。
+    Lookup(StoreError),
+    /// 乱数の失敗。保存先は呼んでいない（`HOST-2`）。
+    Random(RngError),
+    /// 期限を作れない（時刻の桁あふれなど）。開始は呼んでいない。
+    InvalidExpiry,
+    /// 開始の操作の失敗。`Unknown` は反映済みかもしれず、成功と読まない（`AUDB-28`）。
+    Start(StoreError),
+}
+
+impl fmt::Debug for RecoveryEntryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RecoveryEntryError(..)")
+    }
+}
+
+/// ハンドルと復旧コードから復旧セッションを始め、Cookie に載せる平文を返す（仮称。`LIFE-23`・`LIFE-62`）。
+///
+/// - 前提: CSRF の検査と Cookie の発行は呼び出し側。停止中の本人は見ない（#2331）ので公開・結線しない。
+/// - 前提: 有効時間は [`RECOVERY_SESSION_MAX_TTL_MS`] に固定し、呼び出し側は渡せない。
+/// - 戻り値: 保存先が成功を返したときだけ値。失敗・成否不明では捨てる（`AUDB-28`）。
+/// - エラー: 拒否は [`RecoveryEntryError::Refused`] の 1 種類。再試行しない（`AUDB-30`）。
+async fn start_recovery_by_handle<G, C, R, F>(
+    ports: RecoveryStartPorts<'_, G, C, R, F>,
+    handle: Option<&PrincipalHandle>,
+    presented: &SecretString,
+    request: RecoveryRequestId,
+    confirmation: RecoveryConfirmationAccepted,
+) -> Result<SecretString, RecoveryEntryError>
+where
+    G: AttemptGate + ?Sized,
+    C: CredentialStore,
+    R: RecoveryCodeStore,
+    F: RecoveryFlowStore,
+{
+    use RecoveryEntryError as E;
+
+    // 乱数の失敗をハンドル・コードの正誤と結び付けないため、最初に作る。
+    let mut issued = issue_session_value(ports.rng, ports.sha).map_err(E::Random)?;
+    // 到達しない `None` は値を作らず失敗に畳む（fail-closed）。
+    let plaintext = issued
+        .take_plaintext()
+        .ok_or(E::Random(RngError::Unavailable))?;
+    // 見つからなくても打ち切らず、段 1 へ `None` を渡す（`THRT-25`）。
+    let principal = match handle {
+        Some(handle) => ports
+            .principals
+            .find_principal_by_handle(handle)
+            .await
+            .map_err(E::Lookup)?,
+        None => None,
+    };
+    let code = verify_recovery_code(
+        ports.gate,
+        ports.codes,
+        principal.as_ref(),
+        request,
+        presented,
+    )
+    .await
+    .map_err(|e| match e {
+        RecoveryCodeVerifyError::NotAdmitted => E::NotAdmitted,
+        RecoveryCodeVerifyError::Refused(reason) => E::Refused(reason.fold()),
+        RecoveryCodeVerifyError::Lookup(e) => E::Lookup(e),
+    })?;
+    // 段 1 の間に確認の印が切れうるので、段 2 の直前に読み直す（`AUDB-16`）。
+    let now_ms = ports.clock.now();
+    let expires_at_ms = now_ms
+        .checked_add(RECOVERY_SESSION_MAX_TTL_MS)
+        .ok_or(E::InvalidExpiry)?;
+    let session = SessionId::from_value_hash(issued.into_hash());
+    start_recovery_with_verified_codes(
+        ports.flow,
+        code,
+        confirmation,
+        session,
+        expires_at_ms,
+        now_ms,
+    )
+    .await
+    .map_err(|e| match e {
+        RecoveryRedeemError::Refused(reason) => E::Refused(reason.fold()),
+        RecoveryRedeemError::InvalidExpiry => E::InvalidExpiry,
+        RecoveryRedeemError::Start(e) => E::Start(e),
+    })?;
+    Ok(plaintext)
 }

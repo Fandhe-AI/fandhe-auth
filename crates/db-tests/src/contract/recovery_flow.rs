@@ -782,7 +782,7 @@ fn pair_state(before: &RecoveryObservation, after: &RecoveryObservation) -> Vec<
 
 /// 全削除の印と失効の通知の記録が同じトランザクションで残ること（AUDB-54。通知の記録だけが欠ける状態 0 件）。
 /// 失敗の注入では印も通知も増えない。注入なしの成功では印が旧い passkey の本数、通知が 1 件以上になる。
-/// 通知の個数の厳密値は固定しない（数え方は 1/6 の未決 5）。
+/// 通知の個数の厳密値は固定しない（数え方は今の失効と同じ。`D-2026-12-31-3` の (3)(y)）。
 fn revocation_and_notice<
     S: RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowInterruptedComplete + RecoveryFlowReadBack,
 >(
