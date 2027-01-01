@@ -104,7 +104,7 @@ pub(crate) enum RejectReason {
 /// 検査関数が `Err` で返す。組込み先は受付を始めずに終了する（終了コードの対応づけと起動の停止は
 /// 組込み先。根拠 `PKEY-17`・`PKEY-18`・`PKEY-19`・`D-2026-10-30-1`）。
 /// 名前・形は仮称で人の判断待ちのため crate 内にとどめる（2026-12-01 の利用者の決定）。
-/// `#[non_exhaustive]` のため作れるのは本体の検査だけである。
+/// 欄 `reason` と `new` が非公開のため、この module の外からは作れない。
 /// `Display`・`Debug` は固定の文言で、設定の値（RP ID・origin）と理由を載せない。
 /// `Display` の文言 `rp config rejected` は AI が置いた仮の文言で、人が決めたものではない。
 #[derive(Clone, PartialEq, Eq)]
@@ -473,6 +473,48 @@ mod tests {
     fn development_rejects_alternate_rp_id_spellings() {
         for rp_id in ["LOCALHOST", "localhost.", ""] {
             assert!(dev(rp_id, &["http://localhost"]).is_err(), "{rp_id:?}");
+        }
+    }
+
+    // PKEY-17・PKEY-40: localhost に似た RP ID は開発の区分で拒否する。
+    #[test]
+    fn development_rejects_malformed_rp_id() {
+        for rp_id in [
+            "127.0.0.1",
+            "[::1]",
+            "sub.localhost",
+            " localhost",
+            "localhost ",
+            "localhost:8080",
+            "http://localhost",
+        ] {
+            assert_eq!(
+                reason(dev(rp_id, &["http://localhost"])),
+                RejectReason::DevelopmentRpIdNotLocalhost,
+                "{rp_id:?}"
+            );
+        }
+    }
+
+    // PKEY-17: 本番の RP ID は、どの origin と組んでも開発の区分で拒否する。
+    #[test]
+    fn development_rejects_production_rp_ids_with_any_origin() {
+        for rp_id in [
+            "auth.example.test",
+            "example.com",
+            "auth.example.co.jp",
+            "foo.herokuapp.com",
+        ] {
+            let own = format!("https://{rp_id}");
+            for origin in ["http://localhost", "https://localhost:18201", own.as_str()] {
+                assert_eq!(
+                    reason(dev(rp_id, &[origin])),
+                    RejectReason::DevelopmentRpIdNotLocalhost,
+                    "{rp_id} {origin}"
+                );
+            }
+            // 陽性対照: 同じ RP ID は本番で受理される。
+            assert!(prod(rp_id, &[own.as_str()]).is_ok(), "{rp_id}");
         }
     }
 
@@ -876,6 +918,55 @@ mod tests {
                 "{rp_id:?}"
             );
         }
+    }
+
+    // PKEY-40: 素の DNS 名でない RP ID は形式不正。origin の拒否に隠れないよう 2 通りで渡す。
+    #[test]
+    fn production_rejects_rp_id_that_is_not_a_bare_dns_name() {
+        for rp_id in [
+            "https://auth.example.test",
+            "auth.example.test:443",
+            "auth.example.test/",
+            "user@auth.example.test",
+            " auth.example.test",
+            "auth.example.test ",
+            "auth.exam ple.test",
+            "auth.example.test\u{a}",
+            "auth\u{0}.example.test",
+            "*.example.test",
+            "auth_x.example.test",
+            "auth-.example.test",
+            "auth.example.123",
+            "[::1]",
+            "\u{8a8d}\u{8a3c}.example.test",
+            "auth\u{3002}example.test",
+            "auth\u{200b}.example.test",
+        ] {
+            let own = format!("https://{rp_id}");
+            for origin in ["https://auth.example.test", own.as_str()] {
+                assert_eq!(
+                    reason(prod(rp_id, &[origin])),
+                    RejectReason::ProductionRpIdMalformed,
+                    "{rp_id:?} {origin:?}"
+                );
+            }
+        }
+    }
+
+    // PKEY-40: 全体は 253 文字、ラベルは 63 文字まで。
+    #[test]
+    fn production_rp_id_length_boundaries() {
+        let name = |last: usize| {
+            let l = "a".repeat(63);
+            format!("{l}.{l}.{l}.{}.example.com", "b".repeat(last))
+        };
+        let (max, over) = (name(49), name(50));
+        assert_eq!((max.len(), over.len()), (253, 254));
+        assert!(prod(&max, &[format!("https://{max}").as_str()]).is_ok());
+        assert_eq!(
+            reason(prod(&over, &[format!("https://{over}").as_str()])),
+            RejectReason::ProductionRpIdMalformed
+        );
     }
 
     #[test]
