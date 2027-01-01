@@ -9,10 +9,10 @@ use fandhe_auth_core::db_contract::{
     InvitationStore, LedgerApplicationStore, LedgerApplyError, LedgerEntryKind,
     LedgerGapSettlement, LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage,
     LedgerReapplyBatch, LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq,
-    LedgerSeqMatch, LedgerTarget, LedgerTip, NewLedgerEntry, PresentedInvitation, PrincipalId,
-    PrincipalResumption, PrincipalState, PrincipalStateSnapshot, PrincipalStateStore,
-    PrincipalSuspension, Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption,
-    Rejection, SessionId, StoreError, TombstoneLedger,
+    LedgerSeqMatch, LedgerTarget, LedgerTip, NewLedgerEntry, PresentedInvitation,
+    PrincipalDeletion, PrincipalId, PrincipalResumption, PrincipalState, PrincipalStateSnapshot,
+    PrincipalStateStore, PrincipalSuspension, Recorded, RegistrationAttempt, RegistrationReplay,
+    ReinvitationRedemption, Rejection, SessionId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::invitation::InviteRecord;
 use fandhe_auth_db_tests::contract::ledger_invitations::LedgerInvitationSeed;
@@ -40,10 +40,14 @@ pub(crate) enum Broken {
     IgnoresVersion,
     /// 操作者の状態を見ない。
     IgnoresActorState,
+    /// 停止中の操作者だけを拒み、削除済みの操作者を通す。
+    AcceptsDeletedActor,
     /// 停止で招待を残す。
     KeepsInvitations,
     /// 停止で API Key・PAT を失効させない（変更の記録は残す）。
     KeepsApiKeys,
+    /// API Key・PAT の失効を、本人を絞らずに全員へ書く。
+    RevokesEveryonesKeys,
     /// API Key・PAT の失効の番号を、空のときだけ書く。
     FillsKeySeqOnce,
     /// 手前の未適用を見ずに、適用済みの番号を記録の番号まで進める。
@@ -56,6 +60,12 @@ pub(crate) enum Broken {
     IgnoresRecordOrder,
     /// 状態を読んでから、比べ直さずに書く。
     ReadsThenWrites,
+    /// 停止中の本人の削除を拒む。
+    RefusesDeletionFromSuspended,
+    /// 削除済みの本人をもう一度削除する。
+    DeletesDeleted,
+    /// 台帳の ID を登録していない DB で、記録の無い削除を通す。
+    DeletesWithoutLedger,
 }
 
 struct Person {
@@ -92,7 +102,7 @@ struct Call<'a> {
     expected_version: Option<LedgerSeq>,
     acting: &'a ActingSessionCondition,
     record: Option<&'a LedgerRecord>,
-    from: PrincipalState,
+    from: &'static [PrincipalState],
     to: PrincipalState,
 }
 
@@ -137,17 +147,25 @@ impl WithStates {
                 _ => continue,
             };
             person.version = Some(record.seq());
-            if person.state == PrincipalState::Suspended {
+            if person.state != PrincipalState::Active {
                 person.keys_revoked = Some(record.seq());
             }
         }
     }
 
     fn matches(&self, person: &Person, call: &Call<'_>) -> bool {
-        let from = person.state == call.from
+        let deleted = person.state == PrincipalState::Deleted;
+        let listed = call.from.contains(&person.state)
             || (self.broken == Broken::ResumesDeleted
                 && call.to == PrincipalState::Active
-                && person.state == PrincipalState::Deleted);
+                && deleted)
+            || (self.broken == Broken::DeletesDeleted
+                && call.to == PrincipalState::Deleted
+                && deleted);
+        let from = listed
+            && !(self.broken == Broken::RefusesDeletionFromSuspended
+                && call.to == PrincipalState::Deleted
+                && person.state == PrincipalState::Suspended);
         let newer = match (call.record, person.version) {
             (Some(record), Some(version)) => record.seq() > version,
             _ => true,
@@ -169,10 +187,15 @@ impl WithStates {
                 return Some(Rejection::DifferentLedger);
             }
             (None, Some(_)) if self.broken == Broken::PassesWithoutRecord => {}
-            (None, None) if self.broken == Broken::SuspendsWithoutLedger => {}
+            (None, None)
+                if self.broken == Broken::SuspendsWithoutLedger
+                    && call.to == PrincipalState::Suspended => {}
+            (None, None)
+                if self.broken == Broken::DeletesWithoutLedger
+                    && call.to == PrincipalState::Deleted => {}
             (None, Some(_)) => return Some(Rejection::LedgerRecordRequired),
-            // 停止は失効を台帳の番号で持つので、記録が無ければ ID の登録によらず拒む（`HOST-11`）。
-            (None, None) if call.to == PrincipalState::Suspended => {
+            // 停止と削除は失効を台帳の番号で持つので、記録が無ければ ID の登録によらず拒む（`HOST-11`）。
+            (None, None) if call.to != PrincipalState::Active => {
                 return Some(Rejection::LedgerRecordRequired);
             }
             _ => {}
@@ -182,10 +205,10 @@ impl WithStates {
         let live = book.sessions.iter().any(|(id, owner, expires)| {
             *id == session && owner == actor && call.acting.at_ms() < *expires
         });
-        let stopped = book
-            .people
-            .get(actor)
-            .is_none_or(|p| p.state != PrincipalState::Active);
+        let stopped = book.people.get(actor).is_none_or(|p| match self.broken {
+            Broken::AcceptsDeletedActor => p.state == PrincipalState::Suspended,
+            _ => p.state != PrincipalState::Active,
+        });
         if !live || (stopped && self.broken != Broken::IgnoresActorState) {
             return Some(Rejection::AlreadyConsumed);
         }
@@ -240,7 +263,7 @@ impl WithStates {
         person.state = call.to;
         person.version = call.record.map(LedgerRecord::seq);
         person.records.extend_from_slice(kinds);
-        if call.to == PrincipalState::Suspended
+        if call.to != PrincipalState::Active
             && self.broken != Broken::KeepsApiKeys
             && let Some(record) = call.record
         {
@@ -256,7 +279,15 @@ impl WithStates {
                 state.move_applied(std::slice::from_ref(record));
             }
         }
-        if call.to == PrincipalState::Suspended && self.broken != Broken::KeepsInvitations {
+        if call.to != PrincipalState::Active
+            && self.broken == Broken::RevokesEveryonesKeys
+            && let Some(record) = call.record
+        {
+            for person in book.people.values_mut() {
+                person.keys_revoked = Some(record.seq());
+            }
+        }
+        if call.to != PrincipalState::Active && self.broken != Broken::KeepsInvitations {
             self.inner.revoke_issuer(call.principal);
         }
         Ok(())
@@ -287,7 +318,7 @@ impl PrincipalStateStore for WithStates {
             expected_version: change.expected_version(),
             acting: change.acting(),
             record: change.ledger_entry(),
-            from: PrincipalState::Active,
+            from: &[PrincipalState::Active],
             to: PrincipalState::Suspended,
         };
         self.transition(call, &kinds).await
@@ -304,8 +335,25 @@ impl PrincipalStateStore for WithStates {
             expected_version: change.expected_version(),
             acting: change.acting(),
             record: change.ledger_entry(),
-            from: PrincipalState::Suspended,
+            from: &[PrincipalState::Suspended],
             to: PrincipalState::Active,
+        };
+        self.transition(call, &kinds).await
+    }
+
+    async fn delete_principal(
+        &self,
+        change: Recorded<PrincipalDeletion>,
+    ) -> Result<(), StoreError> {
+        let (change, records) = change.into_parts();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
+        let call = Call {
+            principal: change.principal(),
+            expected_version: change.expected_version(),
+            acting: change.acting(),
+            record: change.ledger_entry(),
+            from: &[PrincipalState::Active, PrincipalState::Suspended],
+            to: PrincipalState::Deleted,
         };
         self.transition(call, &kinds).await
     }
