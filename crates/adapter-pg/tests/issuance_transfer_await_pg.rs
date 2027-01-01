@@ -354,6 +354,15 @@ async fn slow_sink_is_unknown_and_backfill_is_idempotent() {
         assert_eq!(sink.ids().len(), before + 1);
     }
 
+    // 応答しない保存先でも、後送りは上限で打ち切って返る。
+    sink.set_delay(Duration::from_secs(3600));
+    let cut = tokio::time::timeout(
+        Duration::from_secs(30),
+        env.transfer_pending_issuance_records(),
+    )
+    .await;
+    assert_eq!(cut.expect("back-fill returns"), Err(StoreError::Retryable));
+
     pool.close().await;
     running.stop().expect("stops");
 }

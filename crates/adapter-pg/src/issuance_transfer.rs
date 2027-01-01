@@ -3,6 +3,7 @@
 //! - 業務の commit が成功した後、自分の記録の ID と中身を保存先が受け取るまで成功を返さない。
 //!   位置や順序では判定しないので、復元で連番が戻っても古い記録を自分の分と読まない。
 //! - 上限の超過・恒久的な誤りは `Unknown`。送り直すのは記録の追記だけで、発行の操作は繰り返さない。
+//! - 後送りは追記 1 件ごとに同じ上限で打ち切り、応答の無い保存先は `Retryable` にする。
 //! - 保存先の停止中は発行も失敗する。残った記録は [`IssuanceRecordTransfer`] を呼ぶまで届かない。
 //! - [`PgAuthCodeStore`]・[`PgTokenStore`] を直接使う形は、記録を同じ DB だけに置く構成（`AAUD-9`）で、ここを通らない。
 //!
@@ -177,11 +178,8 @@ where
             };
             after = Some(last.clone());
             for (id, at_ms) in rows {
-                match self
-                    .sink
-                    .append(&IssuanceRecordCopy::new(id, route, at_ms))
-                    .await
-                {
+                let record = IssuanceRecordCopy::new(id, route, at_ms);
+                match append_within(&self.sink, &record, self.limit, &self.sleep).await {
                     Ok(()) => {}
                     Err(IssuanceSinkError::Conflict) => *conflicted = true,
                     Err(IssuanceSinkError::Unavailable) if !*conflicted => {
@@ -192,6 +190,32 @@ where
             }
         }
     }
+}
+
+/// 1 件の追記を `limit` で打ち切る。応答が無ければ `Unavailable`。同じ回に両方済めば受け取りを採る。
+async fn append_within<K, S, SFut>(
+    sink: &K,
+    record: &IssuanceRecordCopy,
+    limit: Duration,
+    sleep: &S,
+) -> Result<(), IssuanceSinkError>
+where
+    K: IssuanceRecordSink,
+    S: Fn(Duration) -> SFut + Send + Sync,
+    SFut: Future<Output = ()> + Send,
+{
+    let mut send = pin!(sink.append(record));
+    let mut deadline = pin!(sleep(limit));
+    poll_fn(|cx| {
+        if let Poll::Ready(sent) = send.as_mut().poll(cx) {
+            return Poll::Ready(sent);
+        }
+        deadline
+            .as_mut()
+            .poll(cx)
+            .map(|()| Err(IssuanceSinkError::Unavailable))
+    })
+    .await
 }
 
 /// `records` を全て保存先が受け取るまで待つ。`limit` を過ぎたら、受け取りと同時でも `Unknown`。
@@ -434,6 +458,35 @@ mod tests {
             assert_eq!(run(&sink), Err(StoreError::Unknown));
             assert_eq!(sink.calls.load(Ordering::SeqCst), 1);
         }
+    }
+
+    /// 応答しない保存先。
+    struct Silent;
+
+    impl IssuanceRecordSink for Silent {
+        fn append(
+            &self,
+            _: &IssuanceRecordCopy,
+        ) -> impl Future<Output = Result<(), IssuanceSinkError>> + Send {
+            std::future::pending()
+        }
+    }
+
+    #[test]
+    fn aaud11_backfill_append_to_a_silent_sink_is_cut_off_at_the_limit() {
+        let record = IssuanceRecordCopy::new("id-marker".to_owned(), IssuanceRoute::Exchange, 1);
+        let expired = |_| std::future::ready(());
+        let mut append = pin!(append_within(
+            &Silent,
+            &record,
+            Duration::from_secs(5),
+            &expired
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(
+            append.as_mut().poll(&mut cx),
+            Poll::Ready(Err(IssuanceSinkError::Unavailable))
+        );
     }
 
     #[test]
