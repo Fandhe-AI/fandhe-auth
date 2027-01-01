@@ -336,6 +336,9 @@
 //!     fn resume_principal(&self, _: Recorded<PrincipalResumption>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
+//!     fn delete_principal(&self, _: Recorded<PrincipalDeletion>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
 //! }
 //! fn assert_all<T: PrincipalStore + CredentialStore + WebauthnStateStore + AuthCodeStore + TokenStore + SessionStore + DeviceRequestStore + InvitationStore + RecoveryCodeStore + SigningKeyStore + AuditStore + RevocationStore + RateLimitStore + IssuanceStore + ExternalStore + RecoveryFlowStore + PendingAuthzStore + IdentityLinkStore + EnrollmentStore + PairwiseIdStore + TombstoneLedger + LedgerApplicationStore + PrincipalStateStore>() {}
 //! assert_all::<Unit>();
@@ -469,8 +472,8 @@ pub use principal::{
     Contact, ContactRegistration, PrincipalId, PrincipalRole, PrincipalStore, RoleAssignment,
 };
 pub use principal_state::{
-    PrincipalResumption, PrincipalState, PrincipalStateSnapshot, PrincipalStateStore,
-    PrincipalSuspension, is_listed_transition,
+    PrincipalDeletion, PrincipalResumption, PrincipalState, PrincipalStateSnapshot,
+    PrincipalStateStore, PrincipalSuspension, is_listed_transition,
 };
 pub use rate_limit::RateLimitStore;
 pub use recorded_change::{ChangeKind, ChangeRecord, Recorded};

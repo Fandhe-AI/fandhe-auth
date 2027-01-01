@@ -212,4 +212,6 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 
 保存の口（`client`）の契約テストの手順は `t325-store-usage.md`（#8152）。
 
+追記（`TASK-266` 3/8。#1873）: 表 `principal_state::cases` は削除の 19 件を足して 1 表 47 件。
+
 2026-12-31 の追記（#8145）: 入口 `suite::ledger_settlement`（1 表 3 件）を足した。欠番の操作の監査の記録を見る（`task-618-ledger-gaps.md`）。
