@@ -207,6 +207,8 @@ mod tests {
         Some((principal(), key))
     }
 
+    // PLG-18: 試験名の `user_and_evidence` は、外へ見せる面の 2 つを指す。`linked_identity` は crate 内だけの鍵
+    // （`IDLK-22`）で、`PLG-18` が置かないと定める所属・権限・組織の欄ではない。
     #[test]
     fn plg_18_result_has_only_user_and_evidence() {
         // `..` なしの分解と wildcard なしの match。欄・列挙子を足すとコンパイルが落ちる。
