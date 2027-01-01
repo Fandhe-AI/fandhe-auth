@@ -26,7 +26,7 @@ mod table;
 use std::fs;
 
 use table::TABLE;
-use units::{Unit, crate_dirs, crates_dir, production_units, read_crates, script_list, unit};
+use units::{Unit, crate_dirs, crates_dir, production_units, script_list, unit};
 
 /// 走査する crate。
 const SCANNED: [&str; 6] = [
@@ -40,9 +40,26 @@ const SCANNED: [&str; 6] = [
 /// K1 だけから除くファイルの接頭辞。K2 は除かない。
 const K1_EXCLUDED: &str = "db-tests/";
 /// 鍵の語。名前を `_` と大文字の境目で分けた語の単位で照合する。
-const KEY_WORDS: [&str; 16] = [
-    "key", "keys", "mac", "hmac", "kek", "secret", "secrets", "sign", "signer", "signing", "seal",
-    "cipher", "passkey", "vault", "keystore", "password",
+const KEY_WORDS: [&str; 19] = [
+    "key",
+    "keys",
+    "mac",
+    "hmac",
+    "kek",
+    "secret",
+    "secrets",
+    "sign",
+    "signer",
+    "signing",
+    "seal",
+    "cipher",
+    "passkey",
+    "passkeys",
+    "authenticator",
+    "authenticators",
+    "vault",
+    "keystore",
+    "password",
 ];
 
 /// trait 1 つ。メソッド名は整列する。
@@ -136,10 +153,10 @@ fn judge(all: &[&Unit], table: &[(&str, &str, &[&str])]) -> Vec<String> {
 }
 
 /// 走査する crate の本番のソース。読めなければ検査不能として落とす。
-fn real() -> Vec<Unit> {
+fn real() -> &'static [Unit] {
     let skip = script_list("TEST_ONLY_DIRS");
     assert_eq!(crate_dirs(&crates_dir(), &skip), SCANNED);
-    read_crates(&crates_dir(), &skip).unwrap_or_else(|e| panic!("{e}"))
+    units::real()
 }
 
 #[test]
@@ -189,6 +206,12 @@ fn a_new_key_port_is_rejected() {
         "pub trait ZzKeyPort { fn run(&self) -> u8; }",
         "trait ZzPort { fn load_secret(&self) -> u8; }",
         "pub trait ZzPort { fn fetch(&self) -> Result<SecretString, ()>; }",
+        // 複数形と authenticator の語（名前・メソッド名・戻り値の型）。
+        "pub trait ZzPasskeysPort { fn load(&self) -> Vec<u8>; }",
+        "pub trait ZzPort { fn load_passkeys(&self) -> Vec<u8>; }",
+        "pub trait ZzPort { fn fetch(&self) -> Passkeys; }",
+        "pub trait ZzAuthenticatorPort { fn load(&self) -> Vec<u8>; }",
+        "pub trait ZzPort { fn load_authenticators(&self) -> Vec<u8>; }",
     ] {
         assert_only(&with_added(src), "K1 core/src/zz_added.rs +Zz");
     }

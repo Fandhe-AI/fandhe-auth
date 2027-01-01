@@ -229,6 +229,8 @@ git grep -lE 'SECR-9([^0-9]|$)|AVLB-28' -- 'crates/*/src/*.rs'
 
 2027-01-01 追記（Review の指摘の修正後。上の表は記録した時点のもの）: K2 の語に `secrets`・`authenticators` を足し、K2 の対象に `db-tests` を含めた。`key_port_scan` は 8 件合格（K1 は 302 ファイル・trait 84 件・表 18 件、K2 は 477 ファイル）。
 
+2027-01-01 追記（Review の指摘の修正後）: K1 の語（`KEY_WORDS`）に `passkeys`・`authenticator`・`authenticators` を足した。`key_port_scan` は 8 件合格で、件数は上の追記と同じ（足した語で表に載る口は増えていない）。
+
 検出力の確認（手元で一時的に入れて失敗を確かめ、戻した）:
 
 - `core` の本番のソースに鍵の語を持つ trait を 1 つ足すと、`key_port_scan` が K1 で落ちる。
@@ -241,6 +243,6 @@ git grep -lE 'SECR-9([^0-9]|$)|AVLB-28' -- 'crates/*/src/*.rs'
 - K2 は構造体の欄と列挙子の名前を見ない（例: `passkey_private_key` という欄は検出しない）。
 - 走査で見つけないもの: 包んだ形・ハッシュ・暗号化・圧縮の形、鍵を分けた形・一部だけの形。
 - ログは使い捨ての DB コンテナのログだけで、組込み先のアプリのログ・前段のログは見ない。束縛値は開発の構成の `log_parameter_max_length=0` で出ないため、変異は誤りの文言で出している。
-- DB に入れた schema と物理的な残りの限界は 8.3 と同じ。
+- DB に入れた schema の組と、物理的な残りの限界は 8.3 と同じ。行数は 8.3 と違い、監査の表にはこの章の試験が行を追記して走査している（変異の前は確認用の 1 行、変異では鍵を入れた行。9.2）。`signing_key`・`pairwise_id` は表だけで、行は 0 件である。
 - Docker の試験は CI で流れない（`TASK-6`）。`key_port_scan`・`synthetic_passkey_scan` は `make test` で流れる。
 - 7 章の Q5（K7）は「本体に口を置かず、試験用の鍵を登録簿に入れて走査する」、Q6 は「本体に読む口が無いことまで」と仮に読んだ。決めるのは利用者である。
