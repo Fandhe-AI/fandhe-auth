@@ -20,13 +20,14 @@ use fandhe_auth_db_tests::contract::auth_code::injection::{
     AuthCodeInterruptedExchange, ExchangeInjection,
 };
 use fandhe_auth_db_tests::contract::auth_code::{AuthCodeIssuedReadBack, IssuedCounts};
+use fandhe_auth_db_tests::contract::ledger_backed::lineages::RefreshLineageNoticeReadBack;
 use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use fandhe_auth_db_tests::contract::token::exchange_lineage::notice::{
     ExchangeNoticeReadBack, exchange_notice_cases,
 };
 use fandhe_auth_db_tests::contract::token::exchange_lineage::{
-    client_binding_exchange_cases, code_lineage_cases,
+    client_binding_exchange_cases, code_lineage_cases, code_lineage_notice_cases,
 };
 use fandhe_auth_db_tests::contract::token::session_renewal::session_renewal_token_cases;
 use fandhe_auth_db_tests::contract::token::session_revoked_tokens::session_revoked_token_cases;
@@ -55,6 +56,18 @@ fn block_on<F: Future>(fut: F) -> F::Output {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mode {
+    /// この口は系列の通知を書かない。
+    LineageNoticeSkipped(Site),
+    /// この口は系列 1 本に通知を 2 件書く。
+    LineageNoticeDoubled(Site),
+    /// この口は失効させない系列 1 本にも通知を書く。
+    LineageNoticeOnSibling(Site),
+    /// この口は系列の数によらず通知を 1 件だけ書く。
+    LineageNoticeOncePerOperation(Site),
+    /// この口は系列の `jti` ごとに通知を書く。
+    LineageNoticePerJti(Site),
+    /// コードの 2 回目の再提示でも系列の通知を書く。
+    LineageNoticeOnSecondReplay,
     Correct,
     /// 系列の持ち主を値から導いた ID で引く（入れ替えで持ち主が見つからなくなる）。
     OwnerKeyedById,
@@ -224,6 +237,16 @@ struct Lineage {
     owner: Owner,
     client: Vec<u8>,
     revoked: bool,
+    /// この系列を宛先とする通知の数。
+    notices: usize,
+}
+
+/// 系列を失効させる口。
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Site {
+    CodeReplay,
+    Reuse,
+    SessionRevocation,
 }
 
 struct RefreshRow {
@@ -308,9 +331,61 @@ impl State {
         self.sessions[i].revoked_rotations > 1
     }
 
+    /// 系列の失効の印を立てる。新しく失効したら通知を 1 件書く。
+    fn mark_lineage(&mut self, n: usize) {
+        let lineage = &mut self.lineages[n];
+        lineage.notices += usize::from(!lineage.revoked);
+        lineage.revoked = true;
+    }
+
+    fn notice_counts(&self) -> Vec<usize> {
+        self.lineages.iter().map(|l| l.notices).collect()
+    }
+
+    /// `site` の操作が増やした通知を壊す。
+    fn distort_notices(&mut self, mode: Mode, site: Site, before: &[usize]) {
+        let newly: Vec<usize> = (0..before.len())
+            .filter(|&n| self.lineages[n].notices > before[n])
+            .collect();
+        match mode {
+            Mode::LineageNoticeSkipped(broken) if broken == site => {
+                for n in newly {
+                    self.lineages[n].notices -= 1;
+                }
+            }
+            Mode::LineageNoticeDoubled(broken) if broken == site => {
+                for n in newly {
+                    self.lineages[n].notices += 1;
+                }
+            }
+            Mode::LineageNoticeOncePerOperation(broken) if broken == site => {
+                for &n in newly.iter().skip(1) {
+                    self.lineages[n].notices -= 1;
+                }
+            }
+            Mode::LineageNoticePerJti(broken) if broken == site => {
+                for n in newly {
+                    let jtis = self.tokens.values().filter(|t| t.lineage == n).count();
+                    self.lineages[n].notices += jtis - 1;
+                }
+            }
+            Mode::LineageNoticeOnSibling(broken) if broken == site && !newly.is_empty() => {
+                if let Some(other) = self.lineages.iter_mut().rfind(|l| !l.revoked) {
+                    other.notices += 1;
+                }
+            }
+            Mode::LineageNoticeOnSecondReplay if site == Site::CodeReplay && newly.is_empty() => {
+                for l in self.lineages.iter_mut().filter(|l| l.revoked) {
+                    l.notices += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// 系列を失効させ、全部の jti を記録する。
     fn end_lineage(&mut self, n: usize) {
-        self.lineages[n].revoked = true;
+        self.mark_lineage(n);
         for t in self.tokens.values().filter(|t| t.lineage == n) {
             self.records.insert(t.jti.clone());
         }
@@ -365,15 +440,15 @@ impl State {
     fn end_by_revocation(&mut self, lineages: &[usize], mode: Mode, record: bool, at: i64) {
         for &n in lineages {
             if !record {
-                self.lineages[n].revoked = true;
+                self.mark_lineage(n);
             } else if mode == Mode::SkipsExpiredJti {
-                self.lineages[n].revoked = true;
+                self.mark_lineage(n);
                 let rows = self.tokens.values();
                 for t in rows.filter(|t| t.lineage == n && at < t.expires) {
                     self.records.insert(t.jti.clone());
                 }
             } else if mode == Mode::RecordsLatestJtiOnly {
-                self.lineages[n].revoked = true;
+                self.mark_lineage(n);
                 let rows = self.tokens.values();
                 for t in rows.filter(|t| t.lineage == n && !t.consumed) {
                     self.records.insert(t.jti.clone());
@@ -524,7 +599,9 @@ impl Fake {
             return Err(expired());
         }
         if consumed {
+            let before = st.notice_counts();
             st.end_lineage(lineage);
+            st.distort_notices(self.mode, Site::Reuse, &before);
             return Ok(RefreshRotationOutcome::ReuseDetected);
         }
         let owner_live = self.mode == Mode::RotateIgnoresRevocation || st.owner_live(lineage, now);
@@ -590,6 +667,7 @@ impl Fake {
             owner,
             client,
             revoked: false,
+            notices: 0,
         });
         st.tokens.insert(
             digest(first.secret().expose()),
@@ -726,7 +804,7 @@ impl Fake {
                 st.snapshot = Some(rows.map(|(k, _)| *k).collect());
             }
             Mode::ReplayRecordsFirstOnly => {
-                st.lineages[n].revoked = true;
+                st.mark_lineage(n);
                 st.records.insert(first);
             }
             Mode::ReplayRevokesSessionLineages => {
@@ -780,7 +858,9 @@ impl Fake {
                 let session = stored.session.clone();
                 self.remember(st, &session, presented.client());
             }
+            let before = st.notice_counts();
             self.replay(st, &key);
+            st.distort_notices(self.mode, Site::CodeReplay, &before);
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
         }
         let session = stored.session.clone();
@@ -1149,7 +1229,9 @@ impl RevocationStore for Fake {
         st.sessions[row].revoked = true;
         let owned = listed.unwrap_or_else(|| st.owned_lineages(row));
         let record = self.mode != Mode::RevocationSkipsExchangeJti;
+        let before = st.notice_counts();
         st.end_by_revocation(&owned, self.mode, record, change.at_ms());
+        st.distort_notices(self.mode, Site::SessionRevocation, &before);
         let mut due = stale.unwrap_or_else(|| st.due(row, live_at));
         if self.mode == Mode::RevocationDropsRotatedRecipient {
             due.retain(|(_, c)| !st.only_rotated(row, c));
@@ -1203,6 +1285,25 @@ impl RevocationStore for Fake {
         _: Recorded<AgentRegistrationRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         ready(Err(StoreError::Unknown))
+    }
+}
+
+impl RefreshLineageNoticeReadBack for Fake {
+    fn count_lineage_notices(
+        &self,
+        jtis: &[RefreshJti],
+    ) -> impl Future<Output = Result<usize, StoreError>> + Send {
+        let st = self.state.lock().unwrap();
+        let asked = |t: &&RefreshRow| jtis.iter().any(|j| j.as_bytes() == t.jti);
+        let mut found: Vec<usize> = st
+            .tokens
+            .values()
+            .filter(asked)
+            .map(|t| t.lineage)
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        ready(Ok(found.iter().map(|&n| st.lineages[n].notices).sum()))
     }
 }
 
@@ -1432,6 +1533,49 @@ fn each_broken_store_is_detected_by_the_code_lineage_cases() {
     for (mode, want) in LINEAGE_EXPECTED {
         let r = run_lineage(*mode);
         assert_eq!(r.executed(), 6, "0 件や欠けを合格と読まない（AUDB-6）");
+        let failed: Vec<_> = r
+            .outcomes()
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.failure().is_some())
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(failed, *want, "{mode:?}");
+    }
+}
+
+/// 交換で始まる系列の通知の数の表（3 件。表の順: コードの再提示・refresh の再利用・セッションの失効）の期待。
+const LINEAGE_NOTICE_EXPECTED: &[(Mode, &[usize])] = &[
+    (Mode::Correct, &[]),
+    (Mode::LineageNoticeSkipped(Site::CodeReplay), &[0]),
+    (Mode::LineageNoticeSkipped(Site::Reuse), &[1]),
+    (Mode::LineageNoticeSkipped(Site::SessionRevocation), &[2]),
+    (Mode::LineageNoticeDoubled(Site::CodeReplay), &[0]),
+    (Mode::LineageNoticeDoubled(Site::Reuse), &[1]),
+    (Mode::LineageNoticeDoubled(Site::SessionRevocation), &[2]),
+    (Mode::LineageNoticeOnSibling(Site::CodeReplay), &[0]),
+    (Mode::LineageNoticeOnSibling(Site::Reuse), &[1]),
+    (Mode::LineageNoticeOnSibling(Site::SessionRevocation), &[2]),
+    (Mode::LineageNoticeOnSecondReplay, &[0]),
+    // 2 本をまとめて失効させる口はセッションの失効だけ。
+    (
+        Mode::LineageNoticeOncePerOperation(Site::SessionRevocation),
+        &[2],
+    ),
+    (Mode::LineageNoticePerJti(Site::CodeReplay), &[0]),
+    (Mode::LineageNoticePerJti(Site::Reuse), &[1]),
+    (Mode::LineageNoticePerJti(Site::SessionRevocation), &[2]),
+];
+
+#[test]
+fn each_broken_store_is_detected_by_the_code_lineage_notice_cases() {
+    for (mode, want) in LINEAGE_NOTICE_EXPECTED {
+        let r = block_on(run_cases(
+            "fake",
+            || Fake::new(*mode),
+            &code_lineage_notice_cases(),
+        ));
+        assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
         let failed: Vec<_> = r
             .outcomes()
             .iter()
