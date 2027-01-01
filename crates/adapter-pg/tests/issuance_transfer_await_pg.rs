@@ -470,14 +470,18 @@ async fn backfill_failures_are_unknown_and_a_conflict_is_not_overwritten() {
         Err(StoreError::Unknown)
     );
 
-    // 分類できない失敗は Unknown。
+    // 分類できない失敗は飛ばして後ろ（次の経路の表も）を全部送り、最後に Unknown。
+    let first = sorted(exchange.clone()).remove(0);
     let sink = MemorySink::default();
-    sink.fail(&exchange[0], IssuanceSinkError::Internal);
+    sink.fail(&first, IssuanceSinkError::Internal);
     let env = Env::new(&pool, &sink, &serial);
     assert_eq!(
         env.transfer_pending_issuance_records().await,
         Err(StoreError::Unknown)
     );
+    let mut others = all.clone();
+    others.retain(|id| *id != first);
+    assert_eq!(sorted(sink.ids()), others);
 
     pool.close().await;
     running.stop().expect("stops");

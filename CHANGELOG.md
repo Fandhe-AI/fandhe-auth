@@ -34,7 +34,7 @@
 ### Added
 
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に、発行の記録の転送を待つ上限の欄 `issuance_transfer_wait`（既定 5 秒、範囲 1〜30 秒。範囲外は `validate` が拒否。`with_issuance_transfer_wait`）を足した。あわせて後送りの契約 `db_contract::IssuanceRecordTransfer` と `fandhe-auth-db-tests` の `suite::issuance_transfer` を足した（`AAUD-11`・TASK-483 2/6・#1966。名前は仮称で人の確認待ち）。方式は強制しない。
-  移行: 既存のコードの変更は不要。新しい設定は、発行の記録が別の保存先に届くまで待つ実装だけが読み、`ValidConfig::config()` の `issuance_transfer_wait()` をその実装へ渡す。
+  移行: 既存のコードの変更は不要。新しい設定は、発行の記録が別の保存先に届くまで待つ実装だけが読み、`ValidConfig::config()` の `issuance_transfer_wait()` をその実装へ渡す。 待つ実装を使う呼び出し元の扱い: `Unknown` は commit 済みかもしれない。呼び出し元は渡したトークンを捨て、端末へ返さない。同じコード・refresh で呼び直すと再提示になり、系列（登録が持ち主なら登録も）が失効する。呼び直さない場合、使われない refresh は期限か失効まで DB に残る。
 - `fandhe-auth-core` の `AdminActionEventDetail::reason_code` の語に `self_target` を足した（操作者自身を対象にした再招待の拒否。`LIFE-40`・`TASK-263`・#1862。仮称。互換を保つ追加）。
 - **破壊的変更**: `fandhe-auth-core` の `client_registry::load_registrations` が受ける登録の項目に、任意の `allow_post`（`Flag`。`client_secret_post` の許可。`OCL-19`）を足した（`TASK-305`・#3563。名前は仮称）。省略は偽で、真はプロファイルによらず拒否する。
   移行: 不要。省略した登録の結果は変わらない。`allow_post` を書いた登録は、これまで値によらず `UnknownItem`（`item()` は `None`）で拒否していたが、偽は受理し、真は `RejectedValue`（`item()` は `allow_post`）で拒否する。

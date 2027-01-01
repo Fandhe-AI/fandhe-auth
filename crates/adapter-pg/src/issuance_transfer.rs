@@ -47,7 +47,8 @@ pub enum IssuanceRoute {
     Rotation,
 }
 
-/// 保存先へ送る発行の記録の写し。jti・ハッシュ・トークンは持たない（`SECR-23`・`AAUD-30`）。
+/// 保存先へ送る発行の記録の写し。ハッシュとトークンは持たない（`SECR-23`・`AAUD-30`）。
+/// 到達を照らす印だけで、`AAUD-2` の項目は持たない（限界は記録の 2/6）。
 #[derive(Clone, PartialEq, Eq)]
 pub struct IssuanceRecordCopy {
     record_id: String,
@@ -116,6 +117,10 @@ pub trait IssuanceRecordSink: Send + Sync {
 ///
 /// 要求 ID つきの発行は記録を受けないので経路に入れず、`IssuanceStore` を実装しない。
 ///
+/// `Unknown` は commit 済みかもしれない。呼び出し元は渡したトークンを捨て、端末へ返さない。
+/// 同じコード・refresh で呼び直すと再提示になり、系列（登録が持ち主なら登録も）が失効する。
+/// 呼び直さない場合、使われない refresh は期限か失効まで DB に残る。
+///
 /// ```compile_fail
 /// use fandhe_auth_adapter_pg::{IssuanceRecordSink, PgTransferredIssuance};
 /// use fandhe_auth_core::db_contract::IssuanceStore;
@@ -159,12 +164,12 @@ where
         }
     }
 
-    /// 1 つの経路の発行の記録を全件送る。`Conflict` は飛ばして `conflicted` に残す。
+    /// 1 つの経路の発行の記録を全件送る。飛ばした失敗は `failed` に残す。
     async fn backfill(
         &self,
         sql: &'static str,
         route: IssuanceRoute,
-        conflicted: &mut bool,
+        failed: &mut bool,
     ) -> Result<(), StoreError> {
         let mut after: Option<String> = None;
         loop {
@@ -174,8 +179,8 @@ where
                 .fetch_all(&self.pool)
                 .await
                 .map_err(|e| {
-                    // 食い違いを見た後の失敗は、呼び直せば解けるものに見せない。
-                    if *conflicted {
+                    // 飛ばした失敗がある後は、呼び直せば解けるものに見せない。
+                    if *failed {
                         StoreError::Unknown
                     } else {
                         classify_sqlx(&e)
@@ -185,19 +190,36 @@ where
                 return Ok(());
             };
             after = Some(last.clone());
-            for (id, at_ms) in rows {
-                let record = IssuanceRecordCopy::new(id, route, at_ms);
-                match append_within(&self.sink, &record, self.limit, &self.sleep).await {
-                    Ok(()) => {}
-                    Err(IssuanceSinkError::Conflict) => *conflicted = true,
-                    Err(IssuanceSinkError::Unavailable) if !*conflicted => {
-                        return Err(StoreError::Retryable);
-                    }
-                    Err(_) => return Err(StoreError::Unknown),
-                }
-            }
+            let records = rows
+                .into_iter()
+                .map(|(id, at_ms)| IssuanceRecordCopy::new(id, route, at_ms));
+            send_records(&self.sink, records, self.limit, &self.sleep, failed).await?;
         }
     }
+}
+
+/// 後送りで記録を順に送る。`Conflict` と `Internal` は飛ばして `failed` に残し、`Unavailable` はそこで返す。
+async fn send_records<K, S, SFut>(
+    sink: &K,
+    records: impl Iterator<Item = IssuanceRecordCopy> + Send,
+    limit: Duration,
+    sleep: &S,
+    failed: &mut bool,
+) -> Result<(), StoreError>
+where
+    K: IssuanceRecordSink,
+    S: Fn(Duration) -> SFut + Send + Sync,
+    SFut: Future<Output = ()> + Send,
+{
+    for record in records {
+        match append_within(sink, &record, limit, sleep).await {
+            Ok(()) => {}
+            Err(IssuanceSinkError::Conflict | IssuanceSinkError::Internal) => *failed = true,
+            Err(IssuanceSinkError::Unavailable) if !*failed => return Err(StoreError::Retryable),
+            Err(IssuanceSinkError::Unavailable) => return Err(StoreError::Unknown),
+        }
+    }
+    Ok(())
 }
 
 /// 1 件の追記を `limit` で打ち切る。応答が無ければ `Unavailable`。同じ回に両方済めば受け取りを採る。
@@ -347,12 +369,12 @@ where
 {
     /// 2 つの記録の表の発行の行を全件読んで送る。行に印を付けず、消さない（呼ぶたびに全件を読む）。
     async fn transfer_pending_issuance_records(&self) -> Result<(), StoreError> {
-        let mut conflicted = false;
-        self.backfill(PENDING_EXCHANGE, IssuanceRoute::Exchange, &mut conflicted)
+        let mut failed = false;
+        self.backfill(PENDING_EXCHANGE, IssuanceRoute::Exchange, &mut failed)
             .await?;
-        self.backfill(PENDING_ROTATION, IssuanceRoute::Rotation, &mut conflicted)
+        self.backfill(PENDING_ROTATION, IssuanceRoute::Rotation, &mut failed)
             .await?;
-        if conflicted {
+        if failed {
             return Err(StoreError::Unknown);
         }
         Ok(())
@@ -499,7 +521,7 @@ mod tests {
 
     /// 応答しない接続先への pool で、接続の枠の時間切れを起こす（Docker は要らない）。
     #[tokio::test(flavor = "multi_thread")]
-    async fn aaud11_audb5_backfill_read_timeout_is_retryable_unless_a_conflict_was_seen() {
+    async fn aaud11_audb5_backfill_read_timeout_is_retryable_unless_a_failure_was_skipped() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let pool = sqlx::postgres::PgPoolOptions::new()
@@ -523,12 +545,53 @@ mod tests {
             .expect("config");
         let store = PgTransferredIssuance::new(pool, Silent, &config, |_| std::future::ready(()));
         for (seen, expected) in [(false, StoreError::Retryable), (true, StoreError::Unknown)] {
-            let mut conflicted = seen;
+            let mut failed = seen;
             let result = store
-                .backfill(PENDING_EXCHANGE, IssuanceRoute::Exchange, &mut conflicted)
+                .backfill(PENDING_EXCHANGE, IssuanceRoute::Exchange, &mut failed)
                 .await;
             assert_eq!(result, Err(expected));
         }
+    }
+
+    /// 3 件を後送りの送り方で流し、(返り, 飛ばした失敗の有無, 追記の回数) を返す。
+    fn send_three(
+        answers: &[Result<(), IssuanceSinkError>],
+    ) -> (Result<(), StoreError>, bool, usize) {
+        let sink = Scripted::new(answers, 0);
+        let pending = |_| std::future::pending::<()>();
+        let records = ["a", "b", "c"]
+            .into_iter()
+            .map(|id| IssuanceRecordCopy::new(id.to_owned(), IssuanceRoute::Exchange, 1));
+        let mut failed = false;
+        let result = {
+            let mut send = pin!(send_records(
+                &sink,
+                records,
+                Duration::from_secs(5),
+                &pending,
+                &mut failed
+            ));
+            match send.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+                Poll::Ready(result) => result,
+                Poll::Pending => panic!("send did not finish"),
+            }
+        };
+        (result, failed, sink.calls.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn aaud11_backfill_skips_permanent_failures_and_stops_when_unavailable() {
+        for error in [IssuanceSinkError::Conflict, IssuanceSinkError::Internal] {
+            assert_eq!(send_three(&[Err(error), Ok(())]), (Ok(()), true, 3));
+            assert_eq!(
+                send_three(&[Err(error), UNAVAILABLE]),
+                (Err(StoreError::Unknown), true, 2)
+            );
+        }
+        assert_eq!(
+            send_three(&[UNAVAILABLE]),
+            (Err(StoreError::Retryable), false, 1)
+        );
     }
 
     #[test]

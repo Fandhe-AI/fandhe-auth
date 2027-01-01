@@ -346,6 +346,9 @@ impl AuthConfig {
     ///
     /// - 読むのは転送の完了を待つ実装だけ。本体はタイマーを持たず（`LIB-2`）、別の方式の組込み先には効かない。
     /// - この関数では拒否しない。範囲の外（0 を含む）は [`AuthConfig::validate`] が拒否する。
+    /// - この上限を使う実装の `Unknown` は commit 済みかもしれない。呼び出し元は渡したトークンを捨て、端末へ返さない。
+    ///   同じコード・refresh で呼び直すと再提示になり、系列（登録が持ち主なら登録も）が失効する。
+    ///   呼び直さない場合、使われない refresh は期限か失効まで DB に残る。
     #[must_use]
     pub fn with_issuance_transfer_wait(mut self, value: Duration) -> Self {
         self.issuance_transfer_wait = value;
