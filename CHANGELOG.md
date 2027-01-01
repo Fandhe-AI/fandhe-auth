@@ -433,6 +433,8 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に、自社の Provider の発行者の識別子の任意の欄 `provider_issuer`（名前は仮称）を足した。既定値は無い。`validate` は未設定を通し、値があるときは、https でない・末尾 `/` がある・`?` `#` `@` を含むなどの形（空文字を含む）を拒否する（`DPOL-48`・`TASK-780`）。設定の型の変更なので印を付ける。
+  移行: この欄を設定しない組込み先に作業は無い。発行者を使うときは `with_provider_issuer` で URL を設定する。
 - `fandhe-auth-core` の登録の読み込み（この変更の時点では crate 内。公開の入口は Added の `load_registrations` で、同じ検査が掛かる）で、「自社 RP 向け」の印も「ステートレス検証のみ」の印も無い登録にも寿命の上限 L を掛けるようにした（`TASK-726`・`OCL-10`）。L を超える登録が 1 件でもあると、これまで受理していた設定でも読み込み全体が拒否に変わる。L ちょうどは受理する。
   移行: 該当する登録の寿命を L 以内にする。例外の対象の登録は「ステートレス検証のみ」の印を付け、例外の上限以内にする（印は検査を避ける目的で付けるものではない）。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerReapplyBatch::rest_from_ledger` が、初めに `TombstoneLedger::last_ledger_seq` を読み、その番号の記録で読み終えるようになった（`TASK-618`・`AUDB-68`・`D-2026-12-30-1` の (3)(g)。#8234）。署名は変えていない。追記が続いていても読み終わる。最後の番号の記録に届く前に記録が尽きる、その番号の記録が無い、その番号が `after` より前（台帳が空で `after` がある場合を含む）の場合は `LedgerEvidenceError::InconsistentRead`。最後の番号を読めなければ `LedgerEvidenceError::Read`。
