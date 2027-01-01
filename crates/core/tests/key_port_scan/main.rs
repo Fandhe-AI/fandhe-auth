@@ -1,7 +1,7 @@
 //! 鍵に関わる口（trait）の固定の表と、表に無い口が足されたら落ちる走査（`TASK-509` 5/8。`SECR-9`）。Docker 不要。
 //!
-//! 範囲は本番の crate の `src`（`#[cfg(test)]` を除く）から `db-tests` を除いたもの。`db-tests` は契約テストの部品で、
-//! 試験環境の trait が当たるため除く。外す引数・環境変数は置かない（`DPOL-30`〜`DPOL-32`）。
+//! 範囲は本番の crate の `src`（`#[cfg(test)]` を除く）。K1 だけは `db-tests` を除く。`db-tests` は契約テストの部品で、
+//! 試験環境の trait が当たるため。外す引数・環境変数は置かない（`DPOL-30`〜`DPOL-32`）。
 //! K1 名前・メソッド名・戻り値の型に鍵の語がある trait は、固定の表と過不足なく一致する。
 //! K2 passkey の鍵と読める名前の宣言は 0 件。
 //!
@@ -29,9 +29,16 @@ use table::TABLE;
 use units::{Unit, crate_dirs, crates_dir, production_units, read_crates, script_list, unit};
 
 /// 走査する crate。
-const SCANNED: [&str; 5] = ["backend", "client", "core", "plugin-oidc", "secret"];
-/// 本番の crate のうち走査から除くもの。
-const EXCLUDED: &str = "db-tests";
+const SCANNED: [&str; 6] = [
+    "backend",
+    "client",
+    "core",
+    "db-tests",
+    "plugin-oidc",
+    "secret",
+];
+/// K1 だけから除くファイルの接頭辞。K2 は除かない。
+const K1_EXCLUDED: &str = "db-tests/";
 /// 鍵の語。名前を `_` と大文字の境目で分けた語の単位で照合する。
 const KEY_WORDS: [&str; 16] = [
     "key", "keys", "mac", "hmac", "kek", "secret", "secrets", "sign", "signer", "signing", "seal",
@@ -43,6 +50,15 @@ type Port = (String, String, Vec<String>);
 
 fn has_word(name: &str, words: &[&str]) -> bool {
     lex::words(name).iter().any(|w| words.contains(&w.as_str()))
+}
+
+/// K1 の対象のファイル。
+fn k1_units<'a>(units: &[&'a Unit]) -> Vec<&'a Unit> {
+    units
+        .iter()
+        .copied()
+        .filter(|u| !u.path.starts_with(K1_EXCLUDED))
+        .collect()
 }
 
 /// 鍵の語が、trait の名前・メソッドの名前・戻り値の型のどれかにある trait。
@@ -72,10 +88,12 @@ fn key_ports(units: &[&Unit]) -> Vec<Port> {
     out
 }
 
-/// passkey の鍵と読める名前。passkey・authenticator の語と、key・private・secret の語の両方を持つ。
+/// passkey の鍵と読める名前。passkey(s)・authenticator(s) の語と、key(s)・private・secret(s) の語の両方を持つ。
 fn names_passkey_key(name: &str) -> bool {
-    has_word(name, &["passkey", "passkeys", "authenticator"])
-        && has_word(name, &["key", "keys", "private", "secret"])
+    has_word(
+        name,
+        &["passkey", "passkeys", "authenticator", "authenticators"],
+    ) && has_word(name, &["key", "keys", "private", "secret", "secrets"])
 }
 
 fn judge(all: &[&Unit], table: &[(&str, &str, &[&str])]) -> Vec<String> {
@@ -88,7 +106,7 @@ fn judge(all: &[&Unit], table: &[(&str, &str, &[&str])]) -> Vec<String> {
             ((*file).to_owned(), (*name).to_owned(), methods)
         })
         .collect();
-    for port in key_ports(&units) {
+    for port in key_ports(&k1_units(&units)) {
         match rows.iter().position(|r| *r == port) {
             Some(i) => {
                 rows.remove(i);
@@ -119,8 +137,7 @@ fn judge(all: &[&Unit], table: &[(&str, &str, &[&str])]) -> Vec<String> {
 
 /// 走査する crate の本番のソース。読めなければ検査不能として落とす。
 fn real() -> Vec<Unit> {
-    let mut skip = script_list("TEST_ONLY_DIRS");
-    skip.push(EXCLUDED.to_owned());
+    let skip = script_list("TEST_ONLY_DIRS");
     assert_eq!(crate_dirs(&crates_dir(), &skip), SCANNED);
     read_crates(&crates_dir(), &skip).unwrap_or_else(|e| panic!("{e}"))
 }
@@ -132,12 +149,15 @@ fn secr9_key_ports_match_the_fixed_table() {
     let bad = judge(&all, &TABLE);
     assert!(bad.is_empty(), "{bad:#?}");
     // 空振りの防止（書いた時点の数の約 9 割）。
-    let units = production_units(&all);
+    let scanned = production_units(&all);
+    let units = k1_units(&scanned);
+    assert!(scanned.len() > units.len(), "db-tests を走査していない");
     assert!(units.len() >= 270, "走査したファイルが少ない");
     let traits: usize = units.iter().map(|u| u.parsed.traits.len()).sum();
     assert!(traits >= 75, "走査した trait が少ない");
     println!(
-        "files={} traits={traits} ports={}",
+        "k2_files={} files={} traits={traits} ports={}",
+        scanned.len(),
         units.len(),
         key_ports(&units).len()
     );
@@ -145,7 +165,11 @@ fn secr9_key_ports_match_the_fixed_table() {
 
 /// 実物に合成のファイルを 1 つ足して判定する。
 fn with_added(src: &str) -> Vec<String> {
-    let added = unit("core/src/zz_added.rs", src).expect("合成のソース");
+    with_added_at("core/src/zz_added.rs", src)
+}
+
+fn with_added_at(path: &str, src: &str) -> Vec<String> {
+    let added = unit(path, src).expect("合成のソース");
     let real = real();
     let mut all: Vec<&Unit> = real.iter().collect();
     all.push(&added);
@@ -220,7 +244,28 @@ fn a_passkey_key_declaration_is_rejected() {
         "pub struct PasskeyPrivateKey;",
         "const AUTHENTICATOR_SECRET: u8 = 0;",
         "type PasskeyKey = Vec<u8>;",
+        "pub struct PasskeySecrets;",
+        "pub fn passkey_secrets() {}",
+        "const AUTHENTICATORS_PRIVATE: u8 = 0;",
     ] {
         assert_only(&with_added(src), "K2 core/src/zz_added.rs ");
     }
+}
+
+#[test]
+fn db_tests_is_scanned_for_passkey_names_only() {
+    const FILE: &str = "db-tests/src/zz_added.rs";
+    let bad = with_added_at(FILE, "pub struct PasskeyPrivateKey;");
+    assert_only(&bad, "K2 db-tests/src/zz_added.rs ");
+    let bad = with_added_at(FILE, "pub trait ZzKeyPort { fn run(&self); }");
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn field_and_variant_names_are_not_seen() {
+    // 限界の固定（記録の 9.4）。見えるようになったら記録を直す。
+    let bad = with_added(
+        "pub struct Zz { passkey_private_key: Vec<u8> } pub enum Yy { PasskeyPrivateKey }",
+    );
+    assert!(bad.is_empty(), "{bad:#?}");
 }

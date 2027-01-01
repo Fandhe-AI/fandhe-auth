@@ -196,9 +196,9 @@ git grep -lE 'SECR-9([^0-9]|$)|AVLB-28' -- 'crates/*/src/*.rs'
 
 ### 9.1 鍵の口の表（`crates/core/tests/key_port_scan/`。Docker 不要）
 
-- 範囲: `core`・`client`・`plugin-oidc`・`secret`・`backend` の `src`（`#[cfg(test)]` を除く）。`db-tests` は契約テストの部品で、試験環境の trait が当たるため除く。
+- 範囲: `core`・`client`・`db-tests`・`plugin-oidc`・`secret`・`backend` の `src`（`#[cfg(test)]` を除く）。K1 だけは `db-tests` を除く（契約テストの部品で、試験環境の trait が当たるため）。
 - K1: 名前・メソッド名・戻り値の型に鍵の語がある trait は、`table.rs` の表（18 件）と過不足なく一致する。語は `main.rs` の `KEY_WORDS`。
-- K2: 本番の関数・型・trait・定数の宣言名で、passkey か authenticator の語と、key・private・secret の語の両方を持つものは 0 件。
+- K2: 本番の関数・型・trait・定数の宣言名で、passkey(s) か authenticator(s) の語と、key(s)・private・secret(s) の語の両方を持つものは 0 件。
 - 表の区分は、計算を頼む・秘密の値を渡す・DB の契約と語だけが当たる口。**K7 を読む・作る・使う行は無い。**
 - 4.1・4.2 の表との差: 4.3 で除いた `SigningKeyStore`・`StateKeyPort` と、`ApiKeyStore`・`CredentialStore`・`EnrollmentStore`・`IdentityLinkStore`・`PluginBeginPort`・`SessionLogoutStore` は、語に当たるので表に載る。K7 の有無の判定は変わらない。
 
@@ -227,6 +227,8 @@ git grep -lE 'SECR-9([^0-9]|$)|AVLB-28' -- 'crates/*/src/*.rs'
 | `make lint`・`make build`・`make check`・`make secret-scan`・`make ops-impl`（`check`・`secret-scan` はこの節を足した後にも流した） | 終了コード 0 |
 | `make test-ci-1`・`make test-ci-2`（`make test` は 10 分の上限に掛かったので 2 組に分けた） | 終了コード 0（組 1 は 8105 件、組 2 は 371 件。失敗 0） |
 
+2027-01-01 追記（Review の指摘の修正後。上の表は記録した時点のもの）: K2 の語に `secrets`・`authenticators` を足し、K2 の対象に `db-tests` を含めた。`key_port_scan` は 8 件合格（K1 は 302 ファイル・trait 84 件・表 18 件、K2 は 477 ファイル）。
+
 検出力の確認（手元で一時的に入れて失敗を確かめ、戻した）:
 
 - `core` の本番のソースに鍵の語を持つ trait を 1 つ足すと、`key_port_scan` が K1 で落ちる。
@@ -235,7 +237,8 @@ git grep -lE 'SECR-9([^0-9]|$)|AVLB-28' -- 'crates/*/src/*.rs'
 ### 9.4 限界と仮に置いた読み
 
 - 本体に K7 の口も作る経路も無く、鍵は DB にも渡していないので、口 0 件と一致 0 件は今は当然の結果である。示せるのは、足されれば・漏れれば分かることまで。
-- 口の走査で見えないもの: 鍵の語を含まない名前で `Vec<u8>` などを返す口、引数の型だけに鍵が出る口、固有の関数（K2 に当たらないもの）、trait でない口（関数ポインタ・クロージャ）、マクロが作る項目、`db-tests`・試験専用の crate。
+- 口の走査で見えないもの: 鍵の語を含まない名前で `Vec<u8>` などを返す口、引数の型だけに鍵が出る口、固有の関数（K2 に当たらないもの）、trait でない口（関数ポインタ・クロージャ）、マクロが作る項目、`db-tests` の trait（K1 だけ。K2 は見る）・試験専用の crate。
+- K2 は構造体の欄と列挙子の名前を見ない（例: `passkey_private_key` という欄は検出しない）。
 - 走査で見つけないもの: 包んだ形・ハッシュ・暗号化・圧縮の形、鍵を分けた形・一部だけの形。
 - ログは使い捨ての DB コンテナのログだけで、組込み先のアプリのログ・前段のログは見ない。束縛値は開発の構成の `log_parameter_max_length=0` で出ないため、変異は誤りの文言で出している。
 - DB に入れた schema と物理的な残りの限界は 8.3 と同じ。
