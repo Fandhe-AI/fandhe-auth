@@ -154,12 +154,15 @@ git grep -lE 'SECR-9([^0-9]|$)|AVLB-28' -- 'crates/*/src/*.rs'
 
 - 代役は DB に渡していないので、0 件は当然の結果である。示せるのは、置けば検知できることまで。
 - ユーザーコードの鍵も、store に渡るのは HMAC の結果だけで鍵が DB に届く経路が無いので、この鍵の 0 件も当然の結果である。
-- 走査した DB に入れた schema は、`storage_dump::install_schemas` の 6 つ（session・token〔revocation を含む〕・auth_code・invitation・device_request・recovery_code）と signing_key・audit・pairwise_id だけである。ほかの schema（`minimal_host` が入れる credential・principal・issuance など）の表は含まない。
+- 走査した DB に入れた schema は、`storage_dump::install_schemas` の 6 つ（session・token〔revocation を含む〕・auth_code・invitation〔credentials・principals などの表を含む〕・device_request・recovery_code）と signing_key・audit・pairwise_id だけである。principal_handles・issuance・pending_authz・recovery_flow・webauthn_state・flow_state・tombstone_ledger の表と、ledger_application の表の大半（ledger_applied_records・connection_ledger_states・signing_key_ledger_states）は含まない。signing_key・audit・pairwise_id は表だけで、行は 0 件である（それらの store の書き込みは走査していない）。
 - KEK で包んだ形・ハッシュ・暗号化・圧縮の形は見つけない。「包んだ形でも置かない」は契約の文だけで、試験では確かめていない。
+- 鍵を複数の列・行に分けた形、一部だけの形、`text` の列の二重の符号化、区切り入りの 16 進は見つけない。
+- DB 単位の設定とロールの DB 別設定、DB 自体のコメント、WAL・死んだ行などの物理的な残りも見ない（`t510-db-backup-scan-stages.md` の 1/8 の「含まれないもの」と同じ）。
 - custom 形式のバックアップの本体、クラスタ共通の情報、途中で取ったバックアップは対象外である。
 - Docker の試験は CI で流れない（`TASK-6`）。
 - 本物の保管先と、鍵を読める主体は確かめていない（組込み先の担当と #2541）。
 - `sub`・`sid`・nonce などの本体の口を通した確認ではない。
+- 用途の一覧は手で保つ。`LowEntropyKind` などに用途が増えても、この試験は欠けを検知しない。足すときは `KeyUse::ALL` と 8.1 の表も直す。
 - この節の内容は、人の確認を受けていない。
 
 ### 8.4 仮に置いた読み
@@ -168,7 +171,8 @@ git grep -lE 'SECR-9([^0-9]|$)|AVLB-28' -- 'crates/*/src/*.rs'
 
 | 7 章の問い | この段で仮に置いた読み |
 | --- | --- |
-| Q1 | 行が求めていない秘密（4.2 と口の無いもの）は対象に足さない。署名鍵と `AVLB-28` (c) の鍵は扱わない |
+| Q1 | 対象は 8.1 の 9 用途。4.2 のうち `LowEntropyMacPort` の 2 用途（届けるログイン用コード・復旧の確認コード）は足す。4.2 のほかと、口が見当たらない 3 つ（`AVLB-28` (c)・`AMTH-6`・`ORST-2`）は足さない。署名鍵は扱わない |
+| 同じ保存面 | 本体の検査では、認証 DB 1 つの全体・その論理バックアップ・復元後の DB とする。`sub`・`sid` の口の doc の括弧書きもこの読みで、ほかの面に置いてよいという意味ではない（`SECR-9` の行の文ではない） |
 | Q2 | 登録は用途ごとに分ける。`sub` と `sid` の鍵は 1 本でも 2 本でもよい（試験は 2 本） |
 | Q3 | 認証 DB と別の場所に置き、全インスタンスで共有する。場所は組込み先が選ぶ |
 | Q5 | KEK・デバイスの照合の鍵の口は作らず、試験用の値を登録簿に入れて走査する |
