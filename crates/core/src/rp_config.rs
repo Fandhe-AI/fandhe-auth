@@ -1138,6 +1138,37 @@ mod tests {
         );
     }
 
+    // PKEY-18・PKEY-40 (b): RP ID が suffix でない origin が 1 件でもあれば、位置によらず全体を拒否する（位置の組は本体の設計）。
+    #[test]
+    fn production_rejects_allow_list_with_one_non_suffix_origin() {
+        for (rp_id, good, bad) in [
+            (
+                "auth.example.test",
+                "https://auth.example.test",
+                "https://other.test",
+            ),
+            (
+                "auth.example.test",
+                "https://auth.example.test",
+                "https://localhost:18201",
+            ),
+            (
+                "kawasaki.jp",
+                "https://kawasaki.jp",
+                "https://x.foo.kawasaki.jp",
+            ),
+        ] {
+            assert!(prod(rp_id, &[good]).is_ok(), "{rp_id}");
+            for origins in [[good, bad], [bad, good]] {
+                assert_eq!(
+                    reason(prod(rp_id, &origins)),
+                    RejectReason::ProductionRpIdNotOriginSuffix,
+                    "{origins:?}"
+                );
+            }
+        }
+    }
+
     // origin の host も全体 253 文字・ラベル 63 文字まで（DNS 名の上限。PKEY-18・PKEY-40 の行に長さの定めは無い）。
     #[test]
     fn production_origin_host_length_boundaries() {
