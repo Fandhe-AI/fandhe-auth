@@ -6,6 +6,7 @@ pub mod acting_change;
 #[cfg(unix)]
 pub mod backup_values;
 pub mod deadlock_absorb;
+pub mod dump_catalog;
 pub mod dump_lines;
 pub mod idle;
 pub mod issuance_double;
@@ -16,6 +17,8 @@ pub mod issuance_same_tx;
 pub mod issuance_stop;
 #[cfg(unix)]
 pub mod issuance_stop_run;
+#[cfg(unix)]
+pub mod key_separation;
 #[cfg(unix)]
 pub mod ledger_proc;
 pub mod minimal_host;

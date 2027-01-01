@@ -85,6 +85,8 @@ struct Store {
     checks: Mutex<Vec<i64>>,
     /// `touch_session` が受けた引数（時刻, 間隔）。
     touches: Mutex<Vec<(i64, SessionTouchInterval)>>,
+    /// 書いた延長で絶対期限も延ばす（陰性対照）。
+    sliding_expiry: bool,
 }
 
 #[cfg(test)]
@@ -102,7 +104,19 @@ impl Store {
             authenticate_error: None,
             checks: Mutex::new(Vec::new()),
             touches: Mutex::new(Vec::new()),
+            sliding_expiry: false,
         }
+    }
+
+    fn sliding_expiry() -> Self {
+        Self {
+            sliding_expiry: true,
+            ..Self::new()
+        }
+    }
+
+    fn expires_at(&self) -> i64 {
+        self.row.lock().unwrap().expires_at_ms
     }
 
     fn with_fault(fault: Fault) -> Self {
@@ -180,6 +194,9 @@ impl SessionStore for Store {
             return Ok(SessionTouchOutcome::Thinned);
         }
         row.record(now_ms);
+        if self.sliding_expiry {
+            row.expires_at_ms = now_ms + 24 * HOUR_MS;
+        }
         Ok(SessionTouchOutcome::Recorded)
     }
 
@@ -395,4 +412,81 @@ fn sess_19_a_refused_check_does_not_update() {
         Err(SessionAuthError::Store(StoreError::Unknown))
     ));
     assert_eq!(store.touches(), 0);
+}
+
+/// `step` ごとに要求を続け、最後の 1 件を元の絶対期限の 1 ms 前に置く。要求ごとに `check` を呼ぶ。
+fn keep_requesting(store: &Store, config: &ValidConfig, step: i64, check: impl Fn(&Store, i64)) {
+    let last = AT + 24 * HOUR_MS - 1;
+    let mut now = AT;
+    while now < last {
+        now = (now + step).min(last);
+        assert!(request(store, config, now).is_ok(), "step {step} at {now}");
+        check(store, now);
+    }
+}
+
+// SESS-19・SESS-18: 期限内の操作を続けても絶対期限は動かず、期限ちょうどからは通らない。
+#[test]
+fn sess_19_continued_requests_never_move_the_absolute_expiry() {
+    let config = config(None);
+    let expiry = AT + 24 * HOUR_MS;
+    for step in [HOUR_MS - 1, 50 * 60_000, 60_000] {
+        let store = Store::new();
+        keep_requesting(&store, &config, step, |store, now| {
+            assert_eq!(store.expires_at(), expiry, "step {step} at {now}");
+        });
+        assert!(store.writes() > 0, "the record advances: {step}");
+        for now in [expiry, expiry + 1] {
+            assert!(now < store.last_active() + HOUR_MS, "not idle: {step}");
+            let result = request(&store, &config, now);
+            assert!(matches!(result, Err(SessionAuthError::Invalid)), "{step}");
+        }
+    }
+}
+
+// SESS-19 の陰性対照: 延長で絶対期限を延ばす保存先は、期限の読み出しと期限ちょうどの要求の両方で見つかる。
+#[test]
+fn a_store_sliding_the_absolute_expiry_is_detected() {
+    let config = config(None);
+    let expiry = AT + 24 * HOUR_MS;
+    for step in [HOUR_MS - 1, 50 * 60_000, 60_000] {
+        let store = Store::sliding_expiry();
+        keep_requesting(&store, &config, step, |_, _| {});
+        assert!(store.expires_at() > expiry, "moved: {step}");
+        assert!(request(&store, &config, expiry).is_ok(), "{step}");
+    }
+}
+
+// SESS-20: 実際の最後の操作から数えて、無操作の期限 − T_touch − 1 秒は通り、無操作の期限 + 1 秒は通らない。
+// 記録は最後の操作より T_touch まで遅れうるので、その間の境目は記録した時刻が起点になる。
+#[test]
+fn sess_20_the_idle_expiry_boundaries_hold_from_the_last_request() {
+    for (touch, t_touch) in [(None, 60_000), (Some(Duration::from_secs(30)), 30_000)] {
+        let config = config(touch);
+        // (記録から最後の操作まで, 最後の操作の後の記録)
+        for (lag, record) in [(0, AT), (1, AT), (t_touch - 1, AT), (t_touch, AT + t_touch)] {
+            let last = AT + lag;
+            let used = || {
+                let store = Store::new();
+                assert!(request(&store, &config, last).is_ok(), "last request");
+                assert_eq!(store.last_active(), record, "{t_touch} {lag}");
+                store
+            };
+            let accepted = |now| request(&used(), &config, now).is_ok();
+
+            assert!(
+                accepted(last + HOUR_MS - t_touch - 1_000),
+                "{t_touch} {lag}"
+            );
+
+            let store = used();
+            let writes = store.writes();
+            let late = request(&store, &config, last + HOUR_MS + 1_000);
+            assert!(matches!(late, Err(SessionAuthError::Invalid)), "{lag}");
+            assert_eq!((store.last_active(), store.writes()), (record, writes));
+
+            assert!(accepted(record + HOUR_MS - 1), "{t_touch} {lag}");
+            assert!(!accepted(record + HOUR_MS), "{t_touch} {lag}");
+        }
+    }
 }
