@@ -154,6 +154,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
   - 追記（`TASK-617` 7/8）: 表 `ledger_raw_records::cases`（`suite::ledger_raw_records`。1 表 3 件）を足した（`task-617-ledger-raw.md`）。
   - 追記（#8176）: `ledger_backed` の入口は 2 表 17 件（`effects::effect_cases` の 5 件を足した。`task-617-mutations.md`）。
   - 追記（#8189）: 表 `ledger_effects::cases`（`suite::ledger_effects`。1 表 6 件）と `ledger_invitations::cases`（`suite::ledger_invitations`。1 表 5 件。監査の指摘の直しで停止だけのケースを足した）を足した。`ledger_fake` の偽の実装と PostgreSQL 参照実装で流す。
+  - 追記（`TASK-266` 2/8。#1872）: 表 `principal_state::cases`（`suite::principal_state`。1 表 28 件）を足した。`ledger_fake` の偽の実装と PostgreSQL 参照実装で流す。
   - 追記（#8243）: `ledger_backed` の入口は 3 表 28 件（`lineages::lineage_cases` の 11 件を足した。`t617-lineage-effects.md`）。（→ 追記（#8261）: 3 表 29 件。`effects::effect_cases` に 1 件足した）
   - 追記（#8259）: `suite::token` に `contract/token/revoked_reuse.rs` の 2 表 8 件を足した（`t617-reuse-after-revocation.md`）。
 - 1/10 で #5232 に割り当てた「照会の契約の公開、照合の試験」のうち、照合の試験は `t718-replay.md` のとおり足した。招待の照会の口の公開はしていない（`crates/core/src/invitation.rs` の `TODO(TASK-584)` の人の判断待ち）。追跡先は親 #5230。
@@ -210,3 +211,5 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 - 全部の契約テストの実行の記録: [t718-full-run.md](./t718-full-run.md)
 
 保存の口（`client`）の契約テストの手順は `t325-store-usage.md`（#8152）。
+
+2026-12-31 の追記（#8145）: 入口 `suite::ledger_settlement`（1 表 3 件）を足した。欠番の操作の監査の記録を見る（`task-618-ledger-gaps.md`）。

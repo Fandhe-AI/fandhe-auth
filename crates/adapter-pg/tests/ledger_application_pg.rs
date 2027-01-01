@@ -14,10 +14,10 @@ use fandhe_auth_adapter_pg::{
     install_revocation_schema, install_signing_key_schema, install_tombstone_ledger_schema,
 };
 use fandhe_auth_core::db_contract::{
-    CredentialId, LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGaps,
-    LedgerHead, LedgerId, LedgerIdRegistration, LedgerReapplyBatch, LedgerReapplyReport,
-    LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTip, LedgerWriterId, NewLedgerEntry,
-    PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
+    CredentialId, LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange,
+    LedgerGapSettlement, LedgerGaps, LedgerHead, LedgerId, LedgerIdRegistration, LedgerOperatorId,
+    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTip,
+    LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
@@ -1551,11 +1551,17 @@ async fn audb70_marks_and_confirmations_in_parallel_keep_the_bound() {
     );
 }
 
-async fn gaps_of(ledger: &Rows, after: i64) -> LedgerGaps {
+const SETTLEMENT_COUNT: &str = "SELECT count(*) FROM ledger_gap_settlements";
+
+/// 欠番を運用担当が確かめた役。試験なので、欠番の番号をそのまま見せた番号にする。
+async fn gaps_of(ledger: &Rows, after: i64) -> LedgerGapSettlement {
     let limit = NonZeroU32::new(100).expect("limit");
-    LedgerGaps::from_ledger(ledger, LedgerSeq::new(after), limit)
+    let gaps = LedgerGaps::from_ledger(ledger, LedgerSeq::new(after), limit)
         .await
-        .expect("gaps")
+        .expect("gaps");
+    let (id, shown) = (gaps.ledger(), gaps.numbers().to_vec());
+    let operator = LedgerOperatorId::new(b"operator".to_vec()).expect("operator");
+    LedgerGapSettlement::new(gaps, id, &shown, operator, 1).expect("confirmed")
 }
 
 fn removal(seq: i64, writer: Option<LedgerWriterId>) -> LedgerRecord {
@@ -1593,11 +1599,14 @@ async fn audb70_settled_gaps_advance_the_number_and_refuse_late_records() {
     );
     assert_eq!(changed_rows(&env.admin, &before).await, 0);
     assert_eq!(number(&env.admin, APPLIED_COUNT).await, 4);
+    // 成功の 2 回がそれぞれ記録を残し、拒否は残さない。
+    assert_eq!(number(&env.admin, SETTLEMENT_COUNT).await, 2);
     // 適用済みの番号を欠番と渡すと、ほかの番号も書かない。
     let overlapping = gaps_of(&Rows(vec![mark(7)]), 3).await;
     let result = store.settle_ledger_gaps(&overlapping).await;
     assert_eq!(result, Err(LedgerApplyError::Store(StoreError::Unknown)));
     assert_eq!(number(&env.admin, APPLIED_COUNT).await, 4);
+    assert_eq!(number(&env.admin, SETTLEMENT_COUNT).await, 2);
 }
 
 /// 台帳を正しく読んだ並びの中の飛び番は越えて進むが、欠番とは記録しない（`D-2026-10-30-3`）。
@@ -1624,6 +1633,7 @@ async fn audb70_a_gap_and_an_application_of_one_number_never_both_succeed() {
     let env = env().await;
     prepare_rows(&env.admin).await;
     let store = PgLedgerApplicationStore::new(env.admin.clone());
+    let mut succeeded = 0;
     for seq in 1..=20 {
         let gaps = gaps_of(&Rows(vec![mark(seq + 1)]), seq - 1).await;
         let record = batch(seq - 1, vec![removal(seq, None)]);
@@ -1633,6 +1643,8 @@ async fn audb70_a_gap_and_an_application_of_one_number_never_both_succeed() {
         );
         assert_ne!(settled.is_ok(), reapplied.is_ok(), "seq {seq}");
         assert_eq!(applied(&store).await, seq);
+        succeeded += i64::from(settled.is_ok());
+        assert_eq!(number(&env.admin, SETTLEMENT_COUNT).await, succeeded);
     }
 }
 
@@ -1664,6 +1676,7 @@ async fn audb70_parallel_settlements_of_the_same_gaps_both_succeed() {
             .expect("mark");
         assert_eq!(applied(&store).await, after + 5);
         assert_eq!(number(&env.admin, APPLIED_COUNT).await, after + 5);
+        assert_eq!(number(&env.admin, SETTLEMENT_COUNT).await, 2 * (round + 1));
     }
 }
 

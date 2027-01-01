@@ -33,13 +33,6 @@ fn is_ipv4_like(host: &str) -> bool {
     }
 }
 
-/// URL の実装が `.`・`..` と読んで畳む path の区切りか（`%2e` の形を含む。WHATWG URL）。
-fn is_dot_segment(segment: &str) -> bool {
-    [".", "..", "%2e", ".%2e", "%2e.", "%2e%2e"]
-        .iter()
-        .any(|dot| segment.eq_ignore_ascii_case(dot))
-}
-
 impl Destination {
     /// 登録値と要求の URL の共通の解釈。解釈できない値は `None`（fail closed）。
     ///
@@ -61,7 +54,7 @@ impl Destination {
             || is_ipv4_like(host)
             || is_localhost_host(host)
             || !url_syntax::percent_encoding_ok(path)
-            || path.split('/').any(is_dot_segment)
+            || path.split('/').any(url_syntax::is_dot_segment)
         {
             return None;
         }

@@ -26,6 +26,9 @@ pub(crate) type FakeInfo = Result<Option<(Option<i64>, Option<SessionScope>)>, S
 pub(crate) struct FakeSessions {
     pub(crate) auth: Result<Option<PrincipalId>, StoreError>,
     pub(crate) info: FakeInfo,
+    /// 2 回目以降の `session_authentication` が `info` の代わりに返す値（途中の失効の差し込み）。
+    pub(crate) later_info: Option<FakeInfo>,
+    pub(crate) info_reads: AtomicUsize,
     pub(crate) used: AtomicUsize,
     pub(crate) unused: AtomicUsize,
 }
@@ -35,6 +38,8 @@ impl FakeSessions {
         Self {
             auth: Ok(Some(principal(who))),
             info: Ok(Some((Some(auth_time_ms), Some(SessionScope::Standard)))),
+            later_info: None,
+            info_reads: AtomicUsize::new(0),
             used: AtomicUsize::new(0),
             unused: AtomicUsize::new(0),
         }
@@ -98,7 +103,10 @@ impl SessionStore for FakeSessions {
         _: i64,
     ) -> Result<Option<SessionAuthentication>, StoreError> {
         self.used.fetch_add(1, Ordering::SeqCst);
-        self.info
+        let earlier = self.info_reads.fetch_add(1, Ordering::SeqCst);
+        self.later_info
+            .filter(|_| earlier > 0)
+            .unwrap_or(self.info)
             .map(|i| i.map(|(t, s)| SessionAuthentication::new(t, s)))
     }
 

@@ -7,7 +7,7 @@
 //! adapter-pg の試験がこの file をそのまま取り込むので、`crate::` の参照は `db_contract` だけにする。
 //! 試験の module は隣の `ledger_append_tests` に置く。
 //!
-//! 残り: 本人の状態の遷移は保存の操作が無く、専用の入口も無い。TODO(#1870)
+//! 残り: 本人の削除は保存の操作が無く、専用の入口も無い。TODO(#1873)
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -16,9 +16,10 @@ use crate::db_contract::{
     ActingSessionAfter, ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialId,
     CredentialRevocation, CredentialStore, LedgerActor, LedgerApplicationStore, LedgerApplyError,
     LedgerChange, LedgerEntryError, LedgerId, LedgerRecord, LedgerSeq, LedgerWriterId,
-    NewCredential, NewLedgerEntry, NewRecoveryCode, Recorded, RecoveryCompletion,
-    RecoveryFlowStore, Rejection, RevocationStore, SessionScope, SessionStore, StoreError,
-    StoredCredential, TombstoneLedger,
+    NewCredential, NewLedgerEntry, NewRecoveryCode, PrincipalId, PrincipalResumption,
+    PrincipalState, PrincipalStateStore, PrincipalSuspension, Recorded, RecoveryCompletion,
+    RecoveryFlowStore, Rejection, RevocationStore, SessionId, SessionScope, SessionStore,
+    StoreError, StoredCredential, TombstoneLedger, is_listed_transition,
 };
 
 /// 失敗した段。ID・値を持たない（`SECR-23`）。
@@ -30,7 +31,8 @@ pub(crate) enum LedgerWriteError<R> {
     /// 台帳の ID が追記の戻りで違った場合は、書けた記録が台帳に残る。
     Ledger(StoreError),
     /// 台帳に書けた後の DB の更新の失敗。台帳が先行する（`ORST-10`）。この module の入口で再適用が反映するのは
-    /// 旧い passkey の失効だけで、セッションの失効と新しい passkey の登録は反映しない。TODO(#8324)・TODO(#1582)
+    /// 旧い passkey の失効と、本人の停止・再開（停止は API Key・PAT の失効の番号を含む）で、セッションの失効と
+    /// 新しい passkey の登録は反映しない。TODO(#8324)・TODO(#1582)
     Update(StoreError),
 }
 
@@ -318,6 +320,154 @@ where
         flow.complete_recovery(recorded).await
     })
     .await
+}
+
+/// 停止の入口。操作者は `acting` の本人で、台帳へ先に書く。
+///
+/// - 前提（呼び出し元の義務）: 組込み先の認可・再認証の鮮度・人の確認・CSRF の確認を済ませる。ここでは確かめない。
+///   本番の呼び出し元は `principal_state_change` の入口だけにする。
+/// - 拒否: 操作中のセッションが通常のスコープで有効でなければ [`EntranceRefusal::SessionInvalid`]。操作者が有効な
+///   本人でない・対象がいない・遷移が表に無い・`acting` の時刻が `write.at_ms` と違う場合は区別せず
+///   [`EntranceRefusal::Denied`]。どれも追記しない（`LIFE-50`）。
+/// - [`LedgerWriteError::Update`] は台帳に記録が残った失敗で、記録は再適用で反映されうる。ここでは再試行も
+///   補償もしない。DB が拒否した再開の記録が、再適用で停止を取り消す余地がある。TODO(#2122)・TODO(#8324)・TODO(#8325)
+/// - **外へつながない**: セッションの失効とログインの拒否を伴わない。TODO(#2328)
+pub(crate) async fn suspend_principal_ledger_first<L, A, S, P>(
+    write: LedgerWrite<'_, L, A>,
+    sessions: &S,
+    states: &P,
+    acting: ActingSessionCondition,
+    target: PrincipalId,
+) -> Result<(), LedgerWriteError<EntranceRefusal>>
+where
+    L: TombstoneLedger,
+    A: LedgerApplicationStore,
+    S: SessionStore,
+    P: PrincipalStateStore,
+{
+    let at_ms = write.at_ms;
+    let actor = acting.principal().clone();
+    let current = acting.session().clone();
+    let acted_at_ms = acting.at_ms();
+    // 判定で読んだ版。更新の入力に渡す。
+    let version = std::sync::OnceLock::new();
+    let judge = async {
+        let by = (&actor, &current, acted_at_ms);
+        let to = PrincipalState::Suspended;
+        let read = transition_source(sessions, states, by, &target, to, at_ms).await?;
+        version.get_or_init(|| read);
+        Ok(vec![LedgerChange::principal_suspension(target.clone())])
+    };
+    let target_id = target.clone();
+    let version = &version;
+    write_ledger_first(
+        write,
+        Some(LedgerActor::Principal(actor.clone())),
+        judge,
+        |mut records| async move {
+            let record = records.pop().ok_or(StoreError::Unknown)?;
+            let expected = version.get().copied().ok_or(StoreError::Unknown)?;
+            let change = PrincipalSuspension::new(target_id, expected, acting)
+                .with_ledger_entry(record)
+                .ok_or(StoreError::Unknown)?;
+            // 停止は API Key・PAT のまとめての失効を兼ねる（`HOST-11`）。
+            let recorded =
+                Recorded::new(change, ChangeKind::Suspension).with_kind(ChangeKind::Revocation);
+            states.suspend_principal(recorded).await
+        },
+    )
+    .await
+}
+
+/// 再開の入口。前提・拒否・台帳の扱いは [`suspend_principal_ledger_first`] と同じ。
+///
+/// - **外へつながない**: 追記の後に DB が拒否した再開の記録は、番号が最後の停止より大きければ、再適用で
+///   停止を取り消す。停止中の本人への停止は拒否されるので、停止だけでは上書きできない。
+///   TODO(#2122)・TODO(#8324)・TODO(#8325)
+pub(crate) async fn resume_principal_ledger_first<L, A, S, P>(
+    write: LedgerWrite<'_, L, A>,
+    sessions: &S,
+    states: &P,
+    acting: ActingSessionCondition,
+    target: PrincipalId,
+) -> Result<(), LedgerWriteError<EntranceRefusal>>
+where
+    L: TombstoneLedger,
+    A: LedgerApplicationStore,
+    S: SessionStore,
+    P: PrincipalStateStore,
+{
+    let at_ms = write.at_ms;
+    let actor = acting.principal().clone();
+    let current = acting.session().clone();
+    let acted_at_ms = acting.at_ms();
+    let version = std::sync::OnceLock::new();
+    let judge = async {
+        let by = (&actor, &current, acted_at_ms);
+        let to = PrincipalState::Active;
+        let read = transition_source(sessions, states, by, &target, to, at_ms).await?;
+        version.get_or_init(|| read);
+        Ok(vec![LedgerChange::principal_reactivation(target.clone())])
+    };
+    let target_id = target.clone();
+    let version = &version;
+    write_ledger_first(
+        write,
+        Some(LedgerActor::Principal(actor.clone())),
+        judge,
+        |mut records| async move {
+            let record = records.pop().ok_or(StoreError::Unknown)?;
+            let expected = version.get().copied().ok_or(StoreError::Unknown)?;
+            let change = PrincipalResumption::new(target_id, expected, acting)
+                .with_ledger_entry(record)
+                .ok_or(StoreError::Unknown)?;
+            let recorded = Recorded::new(change, ChangeKind::Resumption);
+            states.resume_principal(recorded).await
+        },
+    )
+    .await
+}
+
+/// 停止・再開の判定。操作中のセッション、操作者の状態、対象の状態と遷移の表の順に見て、対象の版を返す。
+async fn transition_source<S, P>(
+    sessions: &S,
+    states: &P,
+    (actor, session, acted_at_ms): (&PrincipalId, &SessionId, i64),
+    target: &PrincipalId,
+    to: PrincipalState,
+    at_ms: i64,
+) -> Result<Option<LedgerSeq>, EntranceRefusal>
+where
+    S: SessionStore,
+    P: PrincipalStateStore,
+{
+    if acted_at_ms != at_ms {
+        return Err(EntranceRefusal::Denied);
+    }
+    let auth = sessions
+        .session_authentication(session, at_ms)
+        .await
+        .map_err(EntranceRefusal::Read)?;
+    if auth.and_then(|a| a.scope()) != Some(SessionScope::Standard) {
+        return Err(EntranceRefusal::SessionInvalid);
+    }
+    let own = states
+        .principal_state(actor)
+        .await
+        .map_err(EntranceRefusal::Read)?;
+    // 停止はセッションをまだ失効させないので、停止中の管理者をここで止める。
+    if own.map(|s| s.state()) != Some(PrincipalState::Active) {
+        return Err(EntranceRefusal::Denied);
+    }
+    let found = states
+        .principal_state(target)
+        .await
+        .map_err(EntranceRefusal::Read)?
+        .ok_or(EntranceRefusal::Denied)?;
+    if !is_listed_transition(found.state(), to) {
+        return Err(EntranceRefusal::Denied);
+    }
+    Ok(found.version())
 }
 
 /// 有効なセッションの保存済みのスコープが `want` のときだけ真。失効と未保存は偽（`AUDB-49`・`LIFE-29`）。

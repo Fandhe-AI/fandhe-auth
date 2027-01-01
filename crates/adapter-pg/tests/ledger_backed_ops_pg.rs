@@ -18,14 +18,15 @@ use fandhe_auth_core::db_contract::{
     ActingSessionAfter, ActingSessionCondition, AgentRegistrationId, AgentRegistrationRevocation,
     AuthCodeClientId, AuthenticatedSession, ChangeKind, CredentialId, CredentialRevocation,
     CredentialStore, LeasedOutboxNotice, LedgerActor, LedgerApplicationStore, LedgerApplyError,
-    LedgerChange, LedgerGaps, LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage,
-    LedgerReapplyBatch, LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq,
-    LedgerSeqMatch, LedgerTip, LedgerWriterId, NewCredential, NewLedgerEntry, NewRecoveryCode,
-    NewRefresh, OutboxEntryId, OutboxSenderId, PresentedRecoveryCode, PrincipalId,
-    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RecoveryCodeId, RecoveryCompletion,
-    RecoveryFlowStore, RecoveryStart, RefreshJti, RefreshLineageRevocation, RefreshRotation,
-    RefreshRotationOutcome, Rejection, RevocationStore, SessionId, SessionRevocation,
-    SessionScopeAssignment, SessionStore, SigningKeyId, StoreError, TokenStore, TombstoneLedger,
+    LedgerChange, LedgerGapSettlement, LedgerGaps, LedgerHead, LedgerId, LedgerIdRegistration,
+    LedgerOperatorId, LedgerPage, LedgerReapplyBatch, LedgerReapplyReport, LedgerReceipt,
+    LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTip, LedgerWriterId, NewCredential,
+    NewLedgerEntry, NewRecoveryCode, NewRefresh, OutboxEntryId, OutboxSenderId,
+    PresentedRecoveryCode, PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
+    RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, RefreshJti,
+    RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, Rejection, RevocationStore,
+    SessionId, SessionRevocation, SessionScopeAssignment, SessionStore, SigningKeyId, StoreError,
+    TokenStore, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::ledger_backed::lineages::{
     AgentRevocationMarkSeed, LedgerIdUnreadableSeed, RefreshLineageNoticeReadBack,
@@ -677,6 +678,9 @@ async fn audb70_a_settlement_and_a_removal_of_one_number_never_both_succeed() {
         )
         .await
         .expect("gaps");
+        let (ledger, shown) = (gaps.ledger(), gaps.numbers().to_vec());
+        let operator = LedgerOperatorId::new(b"operator".to_vec()).expect("operator");
+        let gaps = LedgerGapSettlement::new(gaps, ledger, &shown, operator, 1).expect("gaps");
         let target = removal(n, cid(n, 10), removal_record(seq, n, 10));
         let (settled, removed) = tokio::join!(
             application.settle_ledger_gaps(&gaps),
@@ -762,9 +766,9 @@ impl LedgerApplicationStore for Backed {
     }
     fn settle_ledger_gaps(
         &self,
-        gaps: &LedgerGaps,
+        settlement: &LedgerGapSettlement,
     ) -> impl Future<Output = Result<(), LedgerApplyError>> + Send {
-        self.application.settle_ledger_gaps(gaps)
+        self.application.settle_ledger_gaps(settlement)
     }
     fn confirmed_ledger_seq(
         &self,

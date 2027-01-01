@@ -39,6 +39,7 @@ mod ledger_application;
 mod pairwise_id;
 mod pending_authz;
 mod principal;
+mod principal_state;
 mod recovery_code;
 mod recovery_flow;
 mod retry;
@@ -71,6 +72,7 @@ pub use pending_authz::{PgPendingAuthzStore, install_pending_authz_schema};
 #[cfg(feature = "fault-injection")]
 pub use principal::PrincipalFault;
 pub use principal::{PgPrincipalStore, install_principal_schema};
+pub use principal_state::PgPrincipalStateStore;
 #[cfg(feature = "fault-injection")]
 pub use recovery_code::ReissueFault;
 pub use recovery_code::{
@@ -146,6 +148,7 @@ mod ddl_time_columns {
         ledger_application::PRINCIPAL_SCHEMA,
         ledger_application::CONNECTION_SCHEMA,
         ledger_application::SIGNING_KEY_SCHEMA,
+        ledger_application::SETTLEMENT_SCHEMA,
         pairwise_id::SUBS_SCHEMA,
         pairwise_id::SIDS_SCHEMA,
         pending_authz::SCHEMA,

@@ -9,6 +9,8 @@
 
 ### Changed
 
+- **破壊的変更**: 台帳の欠番を済みにする `LedgerApplicationStore::settle_ledger_gaps` は、`&LedgerGaps` の代わりに `&LedgerGapSettlement` を受ける。運用担当の識別子（`LedgerOperatorId`）と、見せて確かめた台帳の ID・番号が欠番と一致するときだけ作れる。実装は、成功のたびに担当・時刻・台帳の ID・番号の監査の記録を番号と同じトランザクションで残し、書けなければ何も変えない（`AUDB-70`・`HOST-12`・#8145。名前と形は Claude の案で、人の確認待ち）。`fandhe-auth-db-tests` に表 `ledger_settlement::cases`（`suite::ledger_settlement`）を足した。
+  移行: 保存先の実装は引数を `&LedgerGapSettlement` に変え、記録を番号と同じトランザクションで書く。呼び出し元は欠番を運用担当に見せ、確かめた番号と担当の識別子から `LedgerGapSettlement::new` で値を作る。新しい表を流す組込み先は、試験専用の口 `LedgerSettlementReadBack`・`LedgerSettlementRecordFailure` を実装する。PostgreSQL の参照実装（`fandhe-auth-adapter-pg`。試験専用）は新しい表 `public.ledger_gap_settlements` に監査の記録を書く。既存の DB では、`install_ledger_application_schema` を流し直すか、表を作って書き込む役割に権限（`INSERT`。読み返すなら `SELECT` も）を付ける。
 - **破壊的変更**: passkey の削除の書き込みに、操作中のセッションの有効性の条件を足した（`SESS-38`・`SESS-19`・`AUDB-2`・`D-2026-12-26-1` の (3)(l)・#7992。名前と形は仮置き）。`db_contract::CredentialRevocation::new` は `(ActingSessionCondition, CredentialId, ActingSessionAfter)` を受け、本人・時刻・残すセッションは条件から取る（`keep_session` に別の値は渡せない）。満たさない削除は `Rejected` の `AlreadyConsumed` で何も変えない。crate の中の削除の入口（公開していない）も条件を受け、台帳へ書いた後の DB の拒否を「結果を確かめられない」に入れる。
   移行: 呼び出し元は認証の照会で得たセッションと時刻で条件を作る。保存先の実装は、削除と同じトランザクションの中で、未失効・絶対期限の内・無操作の期限の内・通常のスコープ・同じ本人を確かめる。`fandhe-auth-db-tests` は `credential::delete_condition` の表を足し、削除を呼ぶ表は有効な操作中のセッションを要る。`enrollment`・`lifecycle`・`deleted_login` の表の型は `contract::session::ActingSessionSeed`（仮称）も要る（`SessionStore` と `SessionValueHashSource` を実装する型はそのまま満たす）。`contract::ledger_backed::cases`・系列の表（`lineage_cases`）・`suite` の台帳の記録を添える操作の入口の型は、試験の準備の境界 `ledger_backed::UnusableSessionSeed`（仮称）も要る。保存先に無い値・別の本人のセッションを残す指定の削除が成功する期待は、拒否に置き換えた。失効の通知の表の準備（`seed_notice_fixture`）は、束のセッションを本人の通常のスコープで `at_ms` の時点に有効にする。
 - **破壊的変更**: `fandhe-auth-core` の公開の認可の口 `host_authorizer::authorize_admin_action` を公開から外し、監査の送り先と時計を必ず受け取る `authorize_admin_action_recorded` に置き換えた（拒否を監査へ 1 件送る。`HOST-12`・`HOST-13`・`HOST-15`・`D-2026-12-25-3` の (3)(i)・#7881。名前は仮称）。再招待（`AdminAction::Reinvite`）で操作者と対象が同じ文字列なら、認可が許可しても拒否する（`LIFE-40`）。`AdminActionEventDetail::operation` の語に `api_key_issue`・`api_key_revoke`・`api_key_scope_delegate` を足した（仮称）。
@@ -43,6 +45,9 @@
 
 ### Added
 
+- `fandhe-auth-core` の `attempt_gate::AttemptKind`（`non_exhaustive`）の末尾に `ClientAuthentication` を足した（confidential クライアントの認証。`HOST-26`・`TASK-305`・#3564。名前は仮称）。本体からこの種類で問う公開の口はまだ無い。扱いを決めていない種類を拒否する実装は、この種類も拒否する。
+- **破壊的変更**: `fandhe-auth-core` に本人の停止と再開の保存の契約 `db_contract::PrincipalStateStore` と、状態の型・遷移の表を足した(名前は仮称)。`Rejection` に `StateMismatch`(記録の無い呼び出しの拒否は `LedgerRecordRequired` を使う)、`ChangeKind` に `Suspension`・`Resumption` が増える。`fandhe-auth-db-tests` には契約の表 `suite::principal_state`(28 件。停止で API Key・PAT の失効の番号が残ることも見る)と準備と読み返しの口 `PrincipalStateSeed` を足した。台帳の記録を添えない停止は、台帳の ID の登録によらず `LedgerRecordRequired` で拒否して何も書かない(API Key・PAT の失効を台帳の番号で表すため。`HOST-11`)。記録を添えない再開は、ID を登録した DB では拒否し、未登録の DB では通す(番号 362・292。推奨で進めた扱いで、人の確認待ち。#1870)。**この操作だけではセッションの失効もログインの拒否も起きない**(TODO(#2328))。**停止が残すのは API Key・PAT の失効の番号だけ**で、鍵の検証がその番号を見て拒否する契約はまだ無く、停止の前に発行した鍵はそれが入るまで通りうる(TODO(#5668))。版のある本人への停止・再開は、記録の番号が版より大きいことも要る(`LIFE-55`)。管理者の入口は crate の中だけで、外へはつながない(`TASK-266`・#1872)。
+  移行: `Rejection`・`ChangeKind` の名前を一覧にしている箇所(保存の対応表・表の制約)に増えた分を足す。本人の状態を保存する組込み先は `PrincipalStateStore` を実装し、`suite::principal_state_report` を流す(台帳・適用先・招待の実装も同じ型に要る)。`fandhe-auth-adapter-pg`(試験用)の `principal_ledger_states` は版の無い状態を許す制約に変えたので、作り直す。
 - **破壊的変更**: `fandhe-auth-db-tests` に、依存ポートの契約テストの報告を束ねる `suite::HostPortReports` と、定数 `suite::HOST_PORTS`・`HOST_PORTS_WITHOUT_ENTRY` を足した（`HOST-24`・`LIB-12`・`TASK-727`・#5303。名前は仮称）。`assert_clean` は、`HOST_PORTS` の報告の欠け・ポートでない契約の報告の混入・不合格か 0 件の報告があると失敗する。
   移行: 不要。既存の入口と合否は変わらない。使う場合は、各ポートの `_report` の結果を `with` で足して `assert_clean` を呼ぶ。本体の版を上げて `HOST_PORTS` にポートが増えると、この枠を使う組込み先の合否は厳しくなる。
 - `fandhe-auth-core` の `AdminActionEventDetail::reason_code` の語に `self_target` を足した（操作者自身を対象にした再招待の拒否。`LIFE-40`・`TASK-263`・#1862。仮称。互換を保つ追加）。
@@ -432,6 +437,8 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に、自社の Provider の発行者の識別子の任意の欄 `provider_issuer`（名前は仮称）を足した。既定値は無い。`validate` は未設定を通し、値があるときは、https でない・末尾 `/` がある・`?` `#` `@` を含むなどの形（空文字を含む）を拒否する（`DPOL-48`・`TASK-780`）。設定の型の変更なので印を付ける。
+  移行: この欄を設定しない組込み先に作業は無い。発行者を使うときは `with_provider_issuer` で URL を設定する。
 - `fandhe-auth-core` の登録の読み込み（この変更の時点では crate 内。公開の入口は Added の `load_registrations` で、同じ検査が掛かる）で、「自社 RP 向け」の印も「ステートレス検証のみ」の印も無い登録にも寿命の上限 L を掛けるようにした（`TASK-726`・`OCL-10`）。L を超える登録が 1 件でもあると、これまで受理していた設定でも読み込み全体が拒否に変わる。L ちょうどは受理する。
   移行: 該当する登録の寿命を L 以内にする。例外の対象の登録は「ステートレス検証のみ」の印を付け、例外の上限以内にする（印は検査を避ける目的で付けるものではない）。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerReapplyBatch::rest_from_ledger` が、初めに `TombstoneLedger::last_ledger_seq` を読み、その番号の記録で読み終えるようになった（`TASK-618`・`AUDB-68`・`D-2026-12-30-1` の (3)(g)。#8234）。署名は変えていない。追記が続いていても読み終わる。最後の番号の記録に届く前に記録が尽きる、その番号の記録が無い、その番号が `after` より前（台帳が空で `after` がある場合を含む）の場合は `LedgerEvidenceError::InconsistentRead`。最後の番号を読めなければ `LedgerEvidenceError::Read`。

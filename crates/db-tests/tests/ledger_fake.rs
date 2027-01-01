@@ -3,15 +3,19 @@
 //! 保存先の候補の差し替え（TASK-617 1/8）も確かめる。
 
 mod ledger_store;
+#[path = "ledger_fake/principal_state.rs"]
+mod principal_state;
 
 use fandhe_auth_core::db_contract::{
     LedgerActor, LedgerApplicationStore, LedgerChange, LedgerHead, LedgerId, LedgerIdRegistration,
     LedgerPage, LedgerReceipt, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerWriterId,
     NewLedgerEntry, StoreError, TombstoneLedger,
 };
+use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
 use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
 use fandhe_auth_db_tests::contract::tombstone_ledger::distinct::DistinctLedgers;
+use fandhe_auth_db_tests::runner::run_cases;
 use fandhe_auth_db_tests::suite::{self, LedgerCandidateReport, Report};
 use ledger_store::invitations::{Broken, WithInvitations};
 use ledger_store::{Fake, Identity, Mode, State, YieldOnce, change_of, retag};
@@ -2360,4 +2364,110 @@ fn broken_ledger_id_forms_fail_the_append_and_recorded_cases() {
             "AUDB-68/recovery-refused-while-unregistered",
         ]
     );
+}
+
+fn settlement_report(mode: Mode) -> Report {
+    block_on(suite::ledger_settlement_report("fake", || Fake::new(mode)))
+}
+
+#[test]
+fn audb70_settlement_record_cases_pass_correct_forms() {
+    for mode in [Mode::Correct, Mode::Gaps, Mode::RefusesUnusualAppend] {
+        let report = settlement_report(mode);
+        report.assert_clean();
+        assert_eq!(report.executed(), 3);
+        let shared = Arc::new(Mutex::new(State::default()));
+        for _ in 0..2 {
+            block_on(suite::ledger_settlement("fake", || {
+                Fake(mode, Arc::clone(&shared))
+            }));
+        }
+    }
+}
+
+#[test]
+fn audb70_broken_settlement_records_fail_the_aimed_cases() {
+    const RECORDED: &str = "AUDB-70/settlement-is-recorded";
+    const FAILURE: &str = "AUDB-70/settlement-record-failure-changes-nothing";
+    const REFUSED: &str = "AUDB-70/refused-settlement-leaves-no-record";
+    for (mode, ids) in [
+        (Mode::SettleRecordsNothing, &[RECORDED, FAILURE][..]),
+        (Mode::SettleRecordsOtherOperator, &[RECORDED, FAILURE]),
+        (Mode::SettleRecordsOtherTime, &[RECORDED, FAILURE]),
+        (Mode::SettleRecordsDropsNumbers, &[RECORDED, FAILURE]),
+        (Mode::SettleRecordsOnce, &[RECORDED]),
+        (Mode::SettleIgnoresRecordFailure, &[FAILURE]),
+        (Mode::SettleRecordsBeforeRefusing, &[FAILURE, REFUSED]),
+        (Mode::SettleWritesBeforeRecordFailure, &[FAILURE]),
+    ] {
+        assert_eq!(failed_ids(&settlement_report(mode)), ids, "{mode:?}");
+    }
+}
+
+/// 停止・再開の表のうち、拒否を見るケース。
+const REFUSALS: &[&str] = &[
+    "-other-ledger",
+    "-record-unregistered",
+    "-missing-record",
+    "/suspend-no-ledger",
+    "-wrong-state",
+    "-stale-version",
+    "-deleted",
+    "-dead-session",
+    "-by-stopped-actor",
+    "-concurrent",
+];
+
+/// 本人の停止と再開の表は、正しい形と混雑の対照で落ちず、壊した形は狙いのケースだけが落ちる。
+#[test]
+fn principal_state_cases_fail_only_on_their_targets() {
+    use principal_state::{Broken, WithStates};
+    let failed = |broken: Broken| {
+        let table = contract::principal_state::cases::<WithStates>();
+        let report = block_on(run_cases("fake", move || WithStates::new(broken), &table));
+        let mut ids: Vec<&str> = report
+            .outcomes()
+            .iter()
+            .filter(|o| o.failure().is_some())
+            .map(|o| o.id())
+            .collect();
+        ids.sort_unstable();
+        (report.outcomes().len(), ids)
+    };
+    let both = |name: &str| {
+        let table = contract::principal_state::cases::<WithStates>();
+        table
+            .iter()
+            .map(|case| case.id)
+            .filter(|id| id.contains(name))
+            .collect::<Vec<_>>()
+    };
+    for (broken, names) in [
+        (Broken::None, &[][..]),
+        (Broken::BusyEveryOther, &[]),
+        (
+            Broken::IgnoresLedgerId,
+            &["-other-ledger", "-record-unregistered"],
+        ),
+        (Broken::PassesWithoutRecord, &["-missing-record"]),
+        (Broken::SuspendsWithoutLedger, &["/suspend-no-ledger"]),
+        (Broken::IgnoresVersion, &["-stale-version"]),
+        (Broken::IgnoresActorState, &["-by-stopped-actor"]),
+        (Broken::KeepsInvitations, &["-drops-invitations"]),
+        (
+            Broken::KeepsApiKeys,
+            &["-revokes-api-keys", "/suspend-concurrent"],
+        ),
+        (Broken::FillsKeySeqOnce, &["-revokes-api-keys"]),
+        (Broken::CrossesUnapplied, &["-unapplied-before"]),
+        (Broken::ResumesDeleted, &["/resume-deleted"]),
+        (Broken::IgnoresRecordOrder, &["-stale-version"]),
+        (Broken::ReadsThenWrites, &["-concurrent"]),
+        (Broken::WritesOnRefusal, REFUSALS),
+        (Broken::RevokesOnRefusal, REFUSALS),
+    ] {
+        let mut expected: Vec<&str> = names.iter().flat_map(|name| both(name)).collect();
+        expected.sort_unstable();
+        assert_eq!(failed(broken), (28, expected), "{broken:?}");
+    }
 }
