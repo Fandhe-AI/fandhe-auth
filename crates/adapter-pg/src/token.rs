@@ -47,7 +47,7 @@ pub(crate) const RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_chan
     at_ms bigint NOT NULL, \
     jti bytea)";
 
-/// 系列と失効の通知の結び付け（仮置き）。系列 1 つにつき通知 1 件。宛先・内容の欄は持たない（HOST-10・SECR-23）。
+/// 系列と失効の通知の結び付け（表は仮置き）。系列 1 つにつき通知 1 件（`D-2026-12-31-3` の (3)(s)）。宛先・内容の欄は持たない（HOST-10・SECR-23）。
 pub(crate) const NOTICE_TARGETS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_lineage_notice_targets (\
     entry_id bytea PRIMARY KEY REFERENCES outbox_notices (entry_id), \
     lineage_id bigint NOT NULL UNIQUE REFERENCES refresh_lineages (lineage_id))";

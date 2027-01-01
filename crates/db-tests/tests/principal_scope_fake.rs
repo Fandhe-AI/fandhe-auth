@@ -67,6 +67,8 @@ enum Mode {
     SessionKeepsLineage,
     /// (n8) 認証手段の失効が、失効させたセッションの系列を失効させない。
     CredentialKeepsLineage,
+    /// 認証手段の失効が、`keep_session` でない失効済みのセッションの系列を残す。
+    CredentialSkipsRevokedSession,
     /// (n9) 系列を失効させても通知を積まない。
     NoLineageNotices,
     /// (n10) 失効させたセッションの通知を積まない。
@@ -350,7 +352,11 @@ impl Fake {
                 }
                 let hit = match l.owner {
                     Owner::Session(k) => {
-                        if mode == Mode::SkipRevokedOwner && was_revoked.contains(&k) {
+                        if (mode == Mode::SkipRevokedOwner && was_revoked.contains(&k))
+                            || (mode == Mode::CredentialSkipsRevokedSession
+                                && was_revoked.contains(&k)
+                                && Some(k) != keep)
+                        {
                             false
                         } else {
                             mode == Mode::KeepLineage
@@ -1027,7 +1033,7 @@ fn run_delete(mode: Mode) -> TableRun {
 fn correct_fake_passes_every_credential_delete_case() {
     let r = run_delete(Mode::Correct);
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((r.executed(), r.failed()), (5, 0));
+    assert_eq!((r.executed(), r.failed()), (6, 0));
 }
 
 #[test]
@@ -1037,6 +1043,7 @@ fn credential_delete_negative_controls_are_caught() {
     let rejected = "AUDB-47/credential-delete-rejected";
     let keep = "AUDB-47/credential-delete-keep-session";
     let revoked = "AUDB-47/credential-delete-revoked-keep";
+    let ended = "AUDB-47/credential-delete-revoked-session";
     for (mode, must_fail, must_pass) in [
         (Mode::CredentialMarkOnly, vec![all], vec![rejected]),
         (Mode::CredentialSkipsMark, vec![all], vec![rejected]),
@@ -1086,6 +1093,13 @@ fn credential_delete_negative_controls_are_caught() {
             vec![rejected],
             vec![all, twice, keep, revoked],
         ),
+        // 失効済みのセッションの系列を残す形。渡していない分だけ残すと、新しいケースだけが落ちる。
+        (
+            Mode::CredentialSkipsRevokedSession,
+            vec![ended],
+            vec![all, twice, rejected, keep, revoked],
+        ),
+        (Mode::SkipRevokedOwner, vec![ended, revoked], vec![all]),
         // 操作中への通知は、残す形を流すケースが見つける。
         (Mode::KeepNotice, vec![keep, twice], vec![all, rejected]),
         (Mode::KeepLineage, vec![keep], vec![all, rejected]),
@@ -1250,7 +1264,7 @@ fn partial_revoke_is_not_misread_as_notice_only() {
 }
 
 // 8/8: 5 つの表を一式で流す。
-const SUITE_IDS: [&str; 24] = [
+const SUITE_IDS: [&str; 25] = [
     "AUDB-47/principal-lineages",
     "AUDB-47/principal-sessions-lineages",
     "AUDB-47/revoked-owner-lineage",
@@ -1268,6 +1282,7 @@ const SUITE_IDS: [&str; 24] = [
     "AUDB-47/credential-delete-rejected",
     "AUDB-47/credential-delete-keep-session",
     "AUDB-47/credential-delete-revoked-keep",
+    "AUDB-47/credential-delete-revoked-session",
     "AUDB-47/principal-injection",
     "AUDB-47/principal-sessions-injection",
     "AUDB-47/credential-delete-injection",
