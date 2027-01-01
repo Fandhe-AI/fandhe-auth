@@ -101,6 +101,7 @@ use crate::uniform_failure::UniformFailure;
 
 /// 招待の値の乱数部のバイト数（256 ビット。`D-2026-12-31-3` の (3)(o)。`SECR-34` が求めるのは 128 ビット以上）。
 pub(crate) const INVITATION_VALUE_BYTES: usize = 32;
+const _: () = assert!(INVITATION_VALUE_BYTES * 8 >= 128);
 
 /// 招待の値の文字数。乱数部を詰めなしの base64url にした長さ。
 pub(crate) const INVITATION_VALUE_CHARS: usize = 43;

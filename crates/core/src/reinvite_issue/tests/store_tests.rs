@@ -190,6 +190,8 @@ fn a_successful_issue_returns_the_stored_value_once() {
     for (value, issuance) in values.iter().zip(received.iter()) {
         assert!(value.expose() == issuance.reinvitation().secret().expose());
         assert!(value.expose().len() == 43);
+        // 正準形: 末尾の余りの 2 ビットが 0（32 バイトを指す文字列が 1 通り）。
+        assert!(value.expose().ends_with(|c| "AEIMQUYcgkosw048".contains(c)));
         // 招待の値の受け取りの形の検査（乱数部 256 ビットの正準な base64url）と同じ形。
         let gate = FakeAttemptGate::always(GateInjected::Respond(AttemptDecision::Allow));
         assert!(block_on(check_value_reason(&gate, Some(value))).is_ok());

@@ -2,9 +2,10 @@
 
 mod common;
 mod host_config;
+#[allow(dead_code)] // 招待の値の補助だけを使う。
+mod support;
 
 use std::future::Future;
-use std::hash::{BuildHasher, Hasher, RandomState};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
@@ -73,23 +74,8 @@ impl AttemptGate for AllowOnce {
     }
 }
 
-/// 招待の値は実行時に作る（`SECR-23`）。`RandomState` の種を使い、依存を足さない。
-fn runtime_bytes(buf: &mut [u8; 16]) {
-    for chunk in buf.chunks_mut(8) {
-        let word = RandomState::new().build_hasher().finish();
-        chunk.copy_from_slice(&word.to_le_bytes()[..chunk.len()]);
-    }
-}
-
 fn invite_starts(host: &MinimalHost) -> bool {
-    // 招待の値の形（43 文字）にする。
-    let mut hex = String::new();
-    while hex.len() < 43 {
-        let mut bytes = [0u8; 16];
-        runtime_bytes(&mut bytes);
-        hex.extend(bytes.iter().map(|b| format!("{b:02x}")));
-    }
-    let value = hex[..43].to_string();
+    let value = support::invitation_value();
     let presented = || PresentedInvitation::new(SecretString::new(value.clone()));
     let contact = Contact::new("a@example.invalid".to_string()).unwrap();
     run(host

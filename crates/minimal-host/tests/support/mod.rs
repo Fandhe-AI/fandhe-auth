@@ -36,6 +36,11 @@ pub fn plain() -> String {
     format!("{:016x}{:016x}", part(), part())
 }
 
+/// 招待の値の形（43 文字）の値を実行時に作る。末尾の `A` は余りのビットが 0 の正準な形。
+pub fn invitation_value() -> String {
+    format!("{}{}A", plain(), &plain()[..10])
+}
+
 pub fn secret(plain: &str) -> SecretString {
     SecretString::new(plain)
 }

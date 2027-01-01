@@ -231,6 +231,8 @@ fn a_successful_issue_returns_the_stored_value_once() {
     for (value, issuance) in values.iter().zip(received.iter()) {
         assert!(value.expose() == issuance.invitation().secret().expose());
         assert!(value.expose().len() == 43);
+        // 正準形: 末尾の余りの 2 ビットが 0（32 バイトを指す文字列が 1 通り）。
+        assert!(value.expose().ends_with(|c| "AEIMQUYcgkosw048".contains(c)));
         // 発行した値は受け取りの形の検査を通る。
         let gate = FakeAttemptGate::always(GateInjected::Respond(AttemptDecision::Allow));
         assert!(block_on(check_value_reason(&gate, Some(value))).is_ok());

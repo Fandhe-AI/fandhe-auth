@@ -228,7 +228,11 @@ fn runtime_secret(tag: u8, attempt: usize) -> SecretString {
         h.write_u64(salt);
         h.finish()
     };
-    SecretString::new(format!("{:016x}{:016x}", part(1), part(2)))
+    // 招待の値の形（43 文字）。末尾の `A` は余りのビットが 0 の正準な形。
+    let mut value = format!("{:016x}{:016x}{:016x}", part(1), part(2), part(3));
+    value.truncate(42);
+    value.push('A');
+    SecretString::new(value)
 }
 
 /// 招待は複製できないので、値から入れ物を作り直す。`expose` は作り直しの直前だけ（SECR-16）。
