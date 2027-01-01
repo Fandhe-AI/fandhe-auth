@@ -106,3 +106,6 @@ issue の 2026-12-31 の追記（番号 291。「推奨で進め、最後に利�
 - 確かめた結果（〔仮想〕。確定に数えない）: PostgreSQL の `function_privilege_pg`・`invitation_contract_pg`・`ledger_application_pg`・`ledger_backed_ops_pg`・`ledger_contract_pg`・`ledger_first_pg`・`type_roundtrip_pg`（`--ignored --test-threads=2`）は計 73 件が合格。独立の監査は流していない。
 - `main`（`92e18b1da`）を取り込んだ後の手元の結果: workspace の全 package の試験（package に分けて流した）は不合格 0、`make lint`・`make secret-scan`・`make check` の各 target は終了コード 0。
 - 版は上げていない。`cargo semver-checks -p <crate> --baseline-rev 92e18b1da1d37f0243a89b15312e5156df70b19c --release-type minor`（head `98dc33df1774fad8ae66430ffa99c87c193c511e`）は `core`・`secret`・`client`・`db-tests`・`plugin-oidc` とも 0 件。trait のメソッドの引数の型の変更は検出されないが、実際は破壊的変更。`make api-diff` は `cargo-public-api` が無い環境のため流していない。
+- 名前の記録: 型の口を `confirm`、試験の補助の引数を生のバイト列にした版では、`attempt_gate_scan` の G1 と `free_text_judgement_scan` の R2b・R2c が当たった。走査の表と期待は変えず、口を `new`、補助の引数を番号にした。この口を人の確認の入口として走査の表に分類するかは、人が判断する。
+- `main`（`109e53c0c`）を取り込んだ後の `cargo semver-checks`（同じ形、head `793c1884bb8586d15b49b5925915eca455852570`）は 5 crate とも 0 件。版は上げていない。
+- `t718-mutations-fakes.md`・`t718-detect-storage.md` の件数には、今回の壊した形 7 つを足していない。
