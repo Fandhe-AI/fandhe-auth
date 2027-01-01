@@ -13,16 +13,20 @@ use fandhe_auth_adapter_pg::{
     install_revocation_schema, install_signing_key_schema, install_tombstone_ledger_schema,
 };
 use fandhe_auth_core::db_contract::{
-    CredentialId, LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGaps,
-    LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTip,
-    LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
+    CredentialId, LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange,
+    LedgerGapSettlement, LedgerHead, LedgerId, LedgerIdRegistration, LedgerOperatorId, LedgerPage,
+    LedgerReapplyBatch, LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq,
+    LedgerSeqMatch, LedgerTip, LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId,
+    StoreError, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::ledger_effects::{
     LedgerEffectReadBack, LedgerEffectSeed, LedgerPrincipalEffects, LedgerPrincipalState,
 };
 use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
 use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
+use fandhe_auth_db_tests::contract::ledger_settlement::{
+    LedgerSettlementEntry, LedgerSettlementReadBack, LedgerSettlementRecordFailure,
+};
 use fandhe_auth_db_tests::contract::tombstone_ledger::distinct::DistinctLedgers;
 use fandhe_auth_db_tests::suite;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
@@ -99,8 +103,11 @@ impl LedgerApplicationStore for EffectsStore {
         self.inner.apply_ledger_mark(mark).await
     }
 
-    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), LedgerApplyError> {
-        self.inner.settle_ledger_gaps(gaps).await
+    async fn settle_ledger_gaps(
+        &self,
+        settlement: &LedgerGapSettlement,
+    ) -> Result<(), LedgerApplyError> {
+        self.inner.settle_ledger_gaps(settlement).await
     }
 
     async fn confirmed_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
@@ -194,6 +201,67 @@ impl LedgerEffectReadBack for EffectsStore {
     }
 }
 
+// 監査の記録の挿入だけを拒む罠。順序は巻き戻らないので、働いた回数を数えられる。文は固定の文字列だけ。
+const FAIL_SETUP: [&str; 3] = [
+    "CREATE SEQUENCE IF NOT EXISTS fail_settlement_hits",
+    "CREATE OR REPLACE FUNCTION fail_settlement() RETURNS trigger LANGUAGE plpgsql \
+        AS $$ BEGIN PERFORM nextval('fail_settlement_hits'); RAISE EXCEPTION 'blocked'; END $$",
+    "CREATE TRIGGER fail_settlement BEFORE INSERT ON ledger_gap_settlements \
+        FOR EACH ROW EXECUTE FUNCTION fail_settlement()",
+];
+const FAIL_HITS: &str =
+    "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM fail_settlement_hits";
+const FAIL_DROP: &str = "DROP TRIGGER fail_settlement ON ledger_gap_settlements";
+
+type SettlementRow = (Vec<u8>, i64, Vec<u8>, Vec<i64>);
+
+impl LedgerSettlementReadBack for EffectsStore {
+    async fn read_ledger_settlements(&self) -> Result<Vec<LedgerSettlementEntry>, StoreError> {
+        let rows: Vec<SettlementRow> = sqlx::query_as(
+            "SELECT operator_id, at_ms, ledger_id, seqs FROM ledger_gap_settlements ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| StoreError::Unknown)?;
+        rows.into_iter()
+            .map(|(operator, at_ms, ledger, seqs)| {
+                Ok(LedgerSettlementEntry::new(
+                    LedgerOperatorId::new(operator).ok_or(StoreError::Unknown)?,
+                    at_ms,
+                    LedgerId::new(ledger.try_into().map_err(|_| StoreError::Unknown)?),
+                    seqs.into_iter()
+                        .map(|n| LedgerSeq::new(n).ok_or(StoreError::Unknown))
+                        .collect::<Result<_, _>>()?,
+                ))
+            })
+            .collect()
+    }
+}
+
+impl LedgerSettlementRecordFailure for EffectsStore {
+    // 罠を置けない・外せない・届かないときは、何も確かめていないので試験を止める。
+    async fn settle_ledger_gaps_failing_record(
+        &self,
+        settlement: &LedgerGapSettlement,
+    ) -> Result<(), LedgerApplyError> {
+        for sql in FAIL_SETUP {
+            exec(&self.pool, sql).await;
+        }
+        let hits = || async {
+            let hits: i64 = sql_ok(
+                "trap hits",
+                sqlx::query_scalar(FAIL_HITS).fetch_one(&self.pool).await,
+            );
+            hits
+        };
+        let before = hits().await;
+        let out = self.inner.settle_ledger_gaps(settlement).await;
+        exec(&self.pool, FAIL_DROP).await;
+        assert!(hits().await > before, "trap not reached");
+        out
+    }
+}
+
 /// 失敗は SQLSTATE だけを出す（DB の誤りの文は値を含みうる）。
 fn sql_ok<T>(what: &str, result: Result<T, sqlx::Error>) -> T {
     match result {
@@ -274,6 +342,18 @@ async fn run_candidate(
     .await;
     effects.assert_clean();
     assert_eq!((effects.executed(), effects.failed()), (6, 0));
+    let settlements = suite::ledger_settlement_report(candidate, || {
+        LedgerPair::new(
+            PgTombstoneLedger::new(ledger.clone()),
+            EffectsStore {
+                inner: PgLedgerApplicationStore::new(business.clone()),
+                pool: business.clone(),
+            },
+        )
+    })
+    .await;
+    settlements.assert_clean();
+    assert_eq!((settlements.executed(), settlements.failed()), (3, 0));
     let raw = suite::ledger_raw_records_report(candidate, || {
         LedgerPair::new(
             RawAppendLedger {

@@ -8,13 +8,13 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
 use super::success::{START_SUCCESS_MEMBERS, StartSuccess};
-use super::verification_uri::DeviceIssuer;
 use super::*;
 use crate::client_registry::unbound::load_registrations;
 use crate::client_registry::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LoadedRegistrations, RegistrationEntry,
     RegistrationValue as V, StatelessExceptionLifetimeMax,
 };
+use crate::issuer::Issuer;
 use record::record_start_scope;
 
 const FORM: Option<&str> = Some("application/x-www-form-urlencoded");
@@ -91,7 +91,7 @@ fn success(scoped: &StartScoped<'_>) -> Option<StartSuccess> {
         scoped,
         SecretString::new(random_code("dev-")),
         SecretString::new(random_code("usr-")),
-        &DeviceIssuer::new(ISSUER)?,
+        &Issuer::parse(ISSUER).ok()?,
         nz(77),
         nz(3),
     )
