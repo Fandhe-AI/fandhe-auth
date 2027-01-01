@@ -9,9 +9,9 @@ use std::collections::BTreeSet;
 use fandhe_auth_secret::SecretString;
 
 use super::{EXPIRY, NOW, RedeemModelStore, allow, block_on, confirmation, issue, request, who};
-use crate::attempt_gate::AttemptDecision;
 use crate::attempt_gate::fake::{FakeAttemptGate, Injected};
-use crate::db_contract::{SessionId, StoreError};
+use crate::attempt_gate::{AttemptDecision, AttemptKind};
+use crate::db_contract::{Rejection, SessionId, StoreError};
 use crate::recovery_code_redeem::{
     RecoveryCodeVerifyError, RecoveryConfirmationAccepted, RecoveryRedeemError,
     VerifiedRecoveryCode, start_recovery_with_verified_codes, verify_recovery_code,
@@ -175,7 +175,7 @@ fn issue_all(store: &RedeemModelStore, offset: u8) -> Vec<Vec<SecretString>> {
 }
 
 /// 1 種類の入力を `N` 件送った応答。登録済みと未登録は同じコードと同じ印を送る。
-/// 対象の条件のほかは正しいので、本体が誤って受理すれば 200 が混ざる。
+/// 対象の条件のほかは正しい。印の 4 種類は、本体が誤って受理すれば 200 が混ざる。ほかは開始の回数で見る。
 fn send(reject: Reject, input: Input, handle: Handle) -> Vec<Response> {
     let store = RedeemModelStore::default();
     let codes = issue_all(&store, 0);
@@ -197,6 +197,7 @@ fn send(reject: Reject, input: Input, handle: Handle) -> Vec<Response> {
     }
 
     let mut responses = Vec::with_capacity(N);
+    let gate = allow();
     for round in 0..ROUNDS {
         for n in 1..=PRINCIPALS {
             let i = usize::from(n - 1);
@@ -255,13 +256,27 @@ fn send(reject: Reject, input: Input, handle: Handle) -> Vec<Response> {
                 Handle::Registered => Some(n),
                 Handle::Unregistered => None,
             };
-            responses.push(present(reject, &allow(), &store, principal, code, mark));
+            responses.push(present(reject, &gate, &store, principal, code, mark));
         }
     }
-    // 形の不正は照会まで進まない。
-    if matches!(input, Input::Malformed) {
-        assert_eq!(store.counts(), (0, 0, 0));
-    }
+    // HOST-26: 検証 1 回につき 1 回、同じ種類で問う。登録の有無で変わらない。
+    let asked = gate.requests();
+    assert_eq!(asked.len(), N, "{input:?} {handle:?}");
+    assert!(asked.iter().all(|(kind, principal)| {
+        *kind == AttemptKind::RecoveryCode
+            && principal.is_some() == matches!(handle, Handle::Registered)
+    }));
+    // 拒否は開始の操作の前に決まり、照会の回数は登録の有無で変わらない。
+    let (lookups, starts) = match input {
+        Input::Malformed => (0, 0),
+        Input::Unissued | Input::Revoked | Input::AnotherPrincipalsCode => (N, 0),
+        Input::Used => (2 * N, N),
+        Input::MarkOfAnotherPrincipal
+        | Input::MarkOfAnotherRequest
+        | Input::MarkExpired
+        | Input::MarkOverLimit => (2 * N, 0),
+    };
+    assert_eq!(store.counts(), (lookups, starts, 0), "{input:?} {handle:?}");
     responses
 }
 
@@ -306,6 +321,34 @@ fn thrt25_losing_the_use_of_one_code_gives_the_same_response() {
     let lost = stage2(uniform, &store, second, confirmation(1, 1));
     assert_eq!(lost, RECOVERY_FAILED);
     assert_eq!(store.counts().1, 2);
+}
+
+#[test]
+fn thrt25_every_store_rejection_gives_the_same_response() {
+    for (error, expected) in [
+        (
+            StoreError::Rejected(Rejection::AlreadyConsumed),
+            RECOVERY_FAILED,
+        ),
+        (StoreError::Rejected(Rejection::Expired), RECOVERY_FAILED),
+        (
+            StoreError::Rejected(Rejection::StateMismatch),
+            RECOVERY_FAILED,
+        ),
+        // AUDB-28: 障害と成否不明は拒否に畳まない。
+        (StoreError::Retryable, UNAVAILABLE),
+        (StoreError::Unknown, UNAVAILABLE),
+    ] {
+        let store = RedeemModelStore {
+            start_fails: Some(error),
+            ..RedeemModelStore::default()
+        };
+        let codes = issue(&store, 1);
+        let mark = confirmation(1, 1);
+        let got = present(uniform, &allow(), &store, Some(1), &codes[0], mark);
+        assert_eq!(got, expected);
+        assert_eq!(store.counts(), (1, 1, 0));
+    }
 }
 
 #[test]

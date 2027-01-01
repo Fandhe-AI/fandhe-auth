@@ -151,7 +151,7 @@ TASK-473 の 10 段で共有する記録。段ごとに節を足す。
 
 | 基準 | 試験 |
 | --- | --- |
-| 復旧の開始の失敗が `recovery_failed` の 1 種類 | `thrt25_recovery_start_failures_share_one_response`・`thrt25_losing_the_use_of_one_code_gives_the_same_response` |
+| 復旧の開始の失敗が `recovery_failed` の 1 種類 | `thrt25_recovery_start_failures_share_one_response`・`thrt25_losing_the_use_of_one_code_gives_the_same_response`・`thrt25_every_store_rejection_gives_the_same_response` |
 | 登録済みと未登録で本文・状態コードの差が 0 件 | `thrt25_registered_and_unregistered_responses_do_not_differ` |
 | 上限の後はコードによらず 429・`rate_limited` の 1 種類で、保存先に触れない | `thrt25_limited_attempts_share_one_response` |
 | 照会の障害の間の差は登録の有無で出ない | `thrt25_lookup_failure_does_not_depend_on_registration` |
@@ -200,7 +200,7 @@ TASK-473 の 10 段で共有する記録。段ごとに節を足す。
 - 前段の拒否は上限超過だけを扱う。
 - 未登録の側では、正しい形のコードは段 1 で `UnknownHandle` になり、確認の印の 4 つの入力が段 2 に届くのは登録済みの側だけである。
   差が 0 件なのは `fold()` がハンドルを受けない作りによるもので、入口での観察ではない。
-- 模型の 503（`Start(_)`）と 500（`InvalidExpiry`）の腕は、書き換えていないコードではどの試験も通らない。失敗の混入を見つけるためだけにある。
+- 模型の 500（`InvalidExpiry`）の腕は、書き換えていないコードではどの試験も通らない。失敗の混入を見つけるためだけにある。
 - 未登録のときに口の実装が同じ上限を掛けることは組込み先の義務で、この試験では見えない。
 - `THRT-3`・`THRT-9` などの制限の行は有効なままで、満たしたとは書かない。
 - 移管した回数・上限の値は本体の試験で確かめない（1/10 の「言えないこと」と同じ扱い。番号 357 は推奨で進めたもので、
