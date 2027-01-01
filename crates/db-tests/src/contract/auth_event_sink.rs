@@ -173,8 +173,8 @@ async fn sample(
 
 /// 時刻を 1 件ずつ変えた `count` 件（操作と理由は順に巡る）。重複・上書きを見分ける。
 async fn samples(count: usize) -> Result<Vec<Sample>, String> {
-    // 時刻の始点は実行のたびに変える。
-    let base = i64::try_from(nonce() >> 16).unwrap_or_default();
+    // 時刻の始点は実行のたびに変える。暦の型で保存する実装が扱える範囲に収める。
+    let base = 1_700_000_000_000 + i64::try_from(nonce() >> 32).unwrap_or_default();
     // iterator の closure を await をまたいで持たないよう、組を先に並べる。
     let mut pairs = Vec::new();
     for action in ACTIONS {
