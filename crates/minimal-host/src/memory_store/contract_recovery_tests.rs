@@ -680,7 +680,8 @@ fn life_40_new_reinvitation_revokes_the_previous_one() {
         block_on(store.redeem_reinvitation(Recorded::new(change, ChangeKind::Link), 1))
     };
     let admin = PrincipalId::new(vec![2]).unwrap();
-    let who = AuthenticatedSession::new(SessionId::new("acting").unwrap(), admin.clone());
+    let session = SessionId::new(reinvitation_value()).unwrap();
+    let who = AuthenticatedSession::new(session, admin.clone());
     block_on(store.seed_invitation_issuer(&admin)).unwrap();
     store
         .atomically(|s| {
