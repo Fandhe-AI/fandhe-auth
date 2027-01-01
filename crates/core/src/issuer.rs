@@ -6,6 +6,15 @@
 use crate::auth_config::AuthConfig;
 use crate::url_syntax::{char_ok, host_ok, is_dot_segment, percent_encoding_ok};
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no production caller until the discovery response is implemented"
+    )
+)]
+mod discovery;
+
 /// 検査済みの発行者。受けた文字列を正規化せずに持つ。
 ///
 /// `https://` の完全一致・末尾 `/` なし（`OPRV-4`・`OPRV-73`・`CLM-17`・`D-2026-10-23-7`）・`?` `#` `@` なし。
