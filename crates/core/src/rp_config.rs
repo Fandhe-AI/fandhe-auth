@@ -7,7 +7,7 @@
 //!
 //! 区分ごとの許可の幅（`localhost`・http の origin・公開サフィックス）の検査は、`PKEY-40` の検査関数
 //! （仮称 `RpConfig::validate(profile)`）が受け持つ。開発の区分の規則は #404（TASK-197 の 3/8）で入った。
-//! 本番の区分の規則は #405（受理の条件。下記）と #406〜#408（名前の付いた拒否。#406〜#408 は実装済み）、型の本体と公開は TASK-781（#5445）が追う。名前（`RpProfile`・`Development`・`Production`）は仮称で、spec に定めが無い（人が決める）。
+//! 本番の区分の規則は #405（受理の条件。下記）と #406〜#408（名前の付いた拒否。#406〜#408 は実装済み）、公開の範囲は未決で TASK-781 が追う。名前（`RpProfile`・`Development`・`Production`）は仮称で、spec に定めが無い（人が決める）。
 //! 根拠の行は検討中のものを含み、この型があることは各行を満たしたことを意味しない（`ACPT-7`）。
 //!
 //! # 検査の結果の契約（TASK-197 の 2/8。`PKEY-17`・`PKEY-19`・`PKEY-40`）
@@ -29,7 +29,7 @@
 //! 開発の区分で拒否する「本番の RP ID を名乗り origin が localhost の組」は、`PKEY-18`・`PKEY-40` (b) の suffix の拒否と
 //! 衝突するため本番でも拒否のまま残す（`PKEY-17` の「同じ組は本番で受理」との食い違いは人の確認待ち）。
 //! 名前（`RpConfig`・`validate`）と公開の範囲は人が決める。
-//! TODO(#5442): `RpConfig` の型の本体（表示名などの欄）と公開は TASK-781 の 1/8 が受け持つ。
+//! TODO(TASK-781): 公開の範囲（人が決める。`A-2026-10-30-6` は本体の公開を前提にする）と表示名の欄（`PKEY-43`。検査の規則は未定）。
 //! ```
 //! use fandhe_auth_core::rp_config::RpProfile;
 //!
@@ -112,7 +112,7 @@ pub(crate) enum RejectReason {
     not(test),
     expect(dead_code, reason = "crate-private until the check is made public")
 )]
-// TODO(#5442): 検査関数と一緒に公開の範囲を人が決める。
+// TODO(TASK-781): 検査関数と一緒に公開の範囲を人が決める。
 pub(crate) struct RpConfigRejected {
     reason: RejectReason,
 }
@@ -142,7 +142,8 @@ impl core::fmt::Display for RpConfigRejected {
 
 impl std::error::Error for RpConfigRejected {}
 
-/// RP の設定（仮称〔提案〕。型の本体は #5442）。
+/// RP の設定（仮称〔提案〕）。RP ID と origin の許可リストを持ち、環境区分は `validate` の引数で受ける。
+/// 値を決めて所有するのは組込み先（`PKEY-40`・`PKEY-43`）。
 ///
 /// `Debug` は値を出さない固定の文字列にする。
 #[cfg_attr(

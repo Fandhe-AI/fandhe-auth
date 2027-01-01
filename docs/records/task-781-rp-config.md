@@ -1,0 +1,43 @@
+# TASK-781 RP の設定の検査（`RpConfig`）の記録
+
+## 1/8: 型と検査関数の骨組みの確認（#5442）
+
+### 位置づけ
+
+- 行は `PKEY-40`。基準のコミットは `e355bc28c`（`origin/main`）、spec の pin は `30fab29`。
+- 事実の記録で、判定・「確定」への変更は人が行う（`ACPT-7`）。型・関数の名前は仮称。
+- 型と検査関数の骨組みは `TASK-197` の PR で入っていた。この段は動作を変えず、コメントの追跡先だけを直した。
+
+### 受け入れ条件と根拠
+
+| 受け入れ条件 | 根拠 |
+|---|---|
+| 型と検査関数の骨組みがある | `crates/core/src/rp_config.rs` の `RpProfile`（公開）、`RpConfig`・`new`・`validate`・`RpConfigRejected`（crate 内） |
+| `PKEY-40` に沿う | 下の「`PKEY-40` との対応」。組ごとの結果は `task-197-rp-config.md`（1 組は行の期待と合わない） |
+| ビルドが通る | `make build` が終了コード 0 |
+
+### `PKEY-40` との対応
+
+| 行の操作 | 試験（`rp_config::tests`） |
+|---|---|
+| (a)・(b)・対照 | `pkey40_pair_outcomes_by_profile` |
+| (c) 公開サフィックスの 10 組 | `production_rejects_ten_public_suffix_pairs` |
+| (c) http の origin の 10 組 | `production_rejects_http_origin_pairs` |
+| 開発の区分の localhost でない origin の拒否（`D-2026-12-12-16`） | `development_rejects_non_localhost_origin_hosts` |
+
+### 実行したコマンド（どれも終了コード 0）
+
+- `cargo test -p fandhe-auth-core --lib rp_config`: 39 件が通り、失敗 0（変更の前後で同じ件数）
+- `cargo test -p fandhe-auth-core --test rp_profile`: 3 件、失敗 0
+- `cargo test -p fandhe-auth-core --test config_item_list_scan`: 14 件、失敗 0
+- `cargo test -p fandhe-auth-core --doc rp_config`: 失敗 0
+- `make build`・`make lint`・`make check`
+- `make test-ci-1`（8259 件が通り、失敗 0）・`make test-ci-2`（371 件が通り、失敗 0）。`make test` は実行の時間の上限で打ち切られたため、2 組に分けて流した
+
+### 残り
+
+- `RpConfig`・`validate`・`RpConfigRejected` を公開するかと置き場（人が決める）。`A-2026-10-30-6` は本体の公開を前提にするが、今は 2026-12-01 の利用者の決定で crate 内にある。外から呼ぶ使い方の文書の前に要る。
+- 表示名の欄を持つか（`PKEY-43` の前提に出る。検査の規則を定めた行は見当たらない）。
+- `PKEY-17` と `PKEY-18` の食い違い（本番で origin が `localhost` の組。拒否のまま）。
+- `webauthn-rs` 側の検査の確かめ（この repo では未検証）。
+- `PKEY-40` は検討中のまま。
