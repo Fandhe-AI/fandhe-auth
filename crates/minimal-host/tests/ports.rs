@@ -113,14 +113,18 @@ fn random(host: &MinimalHost) -> [u8; 16] {
 
 #[test]
 fn lib5_host14_host15_admin_action_follows_passed_authorizer() {
-    assert!(admin_allowed(&host(0, 1, Ok(Decision::Allow))));
+    let allowed = host(0, 1, Ok(Decision::Allow));
+    assert!(admin_allowed(&allowed));
+    assert!(allowed.ports().sink().is_empty());
     for refused in [
         Ok(Decision::Deny),
         Err(AuthorizeError::Unavailable),
         Err(AuthorizeError::Timeout),
         Err(AuthorizeError::Failed),
     ] {
-        assert!(!admin_allowed(&host(0, 1, refused)), "{refused:?}");
+        let h = host(0, 1, refused);
+        assert!(!admin_allowed(&h), "{refused:?}");
+        assert_eq!(h.ports().sink().len(), 1, "{refused:?}");
     }
 }
 

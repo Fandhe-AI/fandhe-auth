@@ -287,7 +287,7 @@ pub enum AdminAction {
     Invite,
     /// 再招待。操作者自身を対象にした要求は、認可が許可しても [`authorize_admin_action_recorded`] が拒否する（`LIFE-40`）。
     Reinvite,
-    /// 停止。
+    /// 停止。操作者自身を対象にした要求は、この口ではまだ拒否されない（`LIFE-39`・`LIFE-49`。#1874・#1882）。認可の側で拒否する。
     Suspend,
     /// API Key の発行。
     IssueApiKey,
@@ -296,7 +296,7 @@ pub enum AdminAction {
     // 判別値を変えないため、既存の列挙子の後ろに足す（cargo-semver-checks の enum_no_repr_variant_discriminant_changed）。
     /// 再開。
     Resume,
-    /// 削除。
+    /// 削除。操作者自身を対象にした要求は、この口ではまだ拒否されない（`LIFE-39`・`LIFE-49`。#1874・#1882）。認可の側で拒否する。
     Delete,
     /// `actor` が、`resource`（API Key の scope の要素の文字列。内部 ID ではない）の権限を今持つか（`AMTH-19`）。
     ///

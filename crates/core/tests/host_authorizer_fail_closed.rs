@@ -261,6 +261,29 @@ fn life_40_self_reinvite_is_refused_even_when_the_host_allows() {
     }
 }
 
+// 限界: 正規化しないので、表し方が違う同じ本人は検出しない。
+#[test]
+fn life_40_limit_differently_written_identifiers_are_not_detected() {
+    let uuid = "0000000a-0000-4000-8000-00000000000b";
+    let bare = uuid.replace('-', "");
+    for (actor, other) in [
+        ("p", "P"),
+        ("p", " p"),
+        ("p", "p "),
+        ("p", "%70"),
+        (uuid, bare.as_str()),
+    ] {
+        let got = run(
+            Ok(Decision::Allow),
+            Some(Ok(())),
+            actor,
+            AdminAction::Reinvite,
+            other,
+        );
+        assert_allowed(got);
+    }
+}
+
 // 停止・削除はここで固定しない（自己対象の拒否は #1874・#1882）。
 #[test]
 fn other_actions_ignore_equal_identifiers() {
