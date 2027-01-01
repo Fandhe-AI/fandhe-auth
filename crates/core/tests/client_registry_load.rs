@@ -276,6 +276,17 @@ fn assert_rejected_in_production(
             .with_provider_issuer(issuer)
             .validate()
             .expect("valid issuer");
+        // 対照: 同じ設定で、全て https の登録は通る。
+        let control = with(
+            items("a", 60, 60),
+            "backchannel_logout_uri",
+            text("https://rp.example/bcl"),
+        );
+        let control = vec![RegistrationEntry::new(control)];
+        assert!(
+            load_registrations(&config, limits(u64::MAX), control).is_ok(),
+            "{issuer}"
+        );
         let entry = RegistrationEntry::new(registration());
         let e = load_registrations(&config, limits(u64::MAX), vec![entry])
             .expect_err(input.unwrap_or(item));
@@ -291,8 +302,12 @@ fn assert_rejected_in_production(
                 .and_then(|(_, rest)| rest.split('/').next())
                 .filter(|a| !a.is_empty())
                 .unwrap_or(input);
+            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
             let out = format!("{e} {e:?} {e:#?}");
-            assert!(!out.contains(input) && !out.contains(authority), "{out}");
+            assert!(
+                !out.contains(input) && !out.contains(authority) && !out.contains(host),
+                "{out}"
+            );
         }
     }
 }
@@ -316,6 +331,7 @@ fn oprv73_non_https_issuer_never_yields_a_config_to_load_with() {
         "http://localhost:8080",
         "http://a.localhost",
         "http://127.0.0.1",
+        // `[::1]` は https でも拒否する形なので、scheme の検査の確かめにはならない。
         "http://[::1]",
     ] {
         let e = validate(issuer).expect_err(issuer);

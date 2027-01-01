@@ -185,7 +185,7 @@
   - D7・D8（`backchannel_logout_uri` の分）: `oprv73_dev_profile_rejects_urls_that_are_neither_http_nor_https`
   - D5（`allow_post` の分）: `ocl19_allow_post_true_is_rejected_in_every_profile`。D6: `ocl13_dev_profile_rejects_userinfo_for_the_whole_load`
   - D8 の `iss` の分: D1 の試験（`ftp://localhost`・scheme の無い値で開発を作れない）と `oprv73_non_https_issuer_is_rejected_by_validate`
-- 開発で localhost の http の `redirect_uris` を受け入れるかは、新しい試験では固定していない（#3571）。
+- 開発で localhost の http の `redirect_uris` を受け入れるかは、新しい試験では固定していない（#3571）。今の拒否は、既存の `oprv73_dev_profile_also_rejects_localhost_http_redirect_uri` が固定している。#3571 で受け入れるときは、その期待も変える。
 
 負の試験を置いていない条件と担当:
 
