@@ -5,21 +5,21 @@
 
 mod common;
 mod ledger_rows;
+#[path = "common/ledger_wrapper.rs"]
+mod ledger_wrapper;
 
 use fandhe_auth_adapter_pg::{
-    InvitationFault, PgInvitationStore, PgPrincipalStateStore, PgPrincipalStore, PgSessionStore,
-    install_invitation_schema, install_session_schema,
+    InvitationFault, PgInvitationStore, PgPrincipalStore, PgSessionStore,
 };
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, Contact, ContactRegistration, CredentialId,
     InvitationIssuance, InvitationListLimit, InvitationListPosition, InvitationRedemption,
-    InvitationRevocation, InvitationStore, LedgerHead, LedgerPage, LedgerReceipt,
-    OpenInvitationList, PresentedInvitation, PresentedSession, PrincipalId, PrincipalRole,
-    PrincipalSessionSummary, PrincipalStore, Recorded, RegistrationBinding, Rejection,
-    RoleAssignment, SessionAuthentication, SessionId, SessionOriginRevocation,
-    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation,
-    SessionScopeAssignment, SessionStore, SessionTouchInterval, SessionTouchOutcome,
-    SessionValueHash, StoreError, WebauthnStateId,
+    InvitationRevocation, InvitationStore, OpenInvitationList, PresentedInvitation,
+    PresentedSession, PrincipalId, PrincipalRole, PrincipalSessionSummary, PrincipalStore,
+    Recorded, RegistrationBinding, Rejection, RoleAssignment, SessionAuthentication, SessionId,
+    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
+    SessionRevocation, SessionScopeAssignment, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome, SessionValueHash, StoreError, WebauthnStateId,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -44,10 +44,9 @@ use fandhe_auth_db_tests::contract::{
     session::SessionValueHashSource,
 };
 use fandhe_auth_db_tests::runner::run_cases;
-use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use fandhe_auth_secret::SecretString;
+use ledger_wrapper::{sha256, start};
 use sqlx::PgPool;
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
 
@@ -1181,13 +1180,6 @@ impl InvitationReadBack for M6Store {
     }
 }
 
-fn sha256(secret: &SecretString) -> Vec<u8> {
-    // SECR-16: expose はハッシュ化の直前だけ。
-    ring::digest::digest(&ring::digest::SHA256, secret.expose().as_bytes())
-        .as_ref()
-        .to_vec()
-}
-
 /// 準備専用の招待の発行者（`seed_invitation`）の行を除いて数える。
 macro_rules! count_principals {
     () => {
@@ -1198,30 +1190,6 @@ macro_rules! count_principal_roles {
     () => {
         "SELECT count(*) FROM principal_roles WHERE principal_id <> convert_to('seed-invitation-issuer', 'UTF8')"
     };
-}
-
-async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
-    let db = Database::new(DatabaseConfig::new());
-    let handle = db.endpoint_handle();
-    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
-    let ep = handle.get().expect("endpoint");
-
-    let opts = PgConnectOptions::new()
-        .host(&ep.host)
-        .port(ep.port)
-        .username(&ep.user)
-        .database(&ep.dbname)
-        .password(ep.password.expose())
-        .ssl_mode(PgSslMode::Require);
-    // 64 本が別の接続から同時に出るよう、接続数を並列数に合わせる。
-    let pool = PgPoolOptions::new()
-        .max_connections(64)
-        .connect_with(opts)
-        .await
-        .expect("connect");
-    install_session_schema(&pool).await.expect("session schema");
-    install_invitation_schema(&pool).await.expect("schema");
-    (running, pool)
 }
 
 async fn count(pool: &PgPool, sql: &'static str) -> i64 {
@@ -1679,345 +1647,16 @@ async fn lookup_cases_pass_on_reference_impl() {
 /// 台帳の再適用を通した停止・再開・削除と、その前後の招待（`LIFE-10`・`ORST-5`。#8169）。
 mod ledger_reapply {
     use super::*;
+    use crate::ledger_wrapper::LedgerInvitations;
     use fandhe_auth_adapter_pg::{
         PgLedgerApplicationStore, PgTombstoneLedger, install_ledger_application_schema,
         install_tombstone_ledger_schema,
     };
     use fandhe_auth_core::db_contract::{
-        AuthenticatedSession, ChangeKind, PrincipalResumption, PrincipalStateSnapshot,
-        PrincipalStateStore, PrincipalSuspension, SessionId,
+        LedgerActor, LedgerApplicationStore, LedgerChange, LedgerIdRegistration, LedgerRecord,
+        LedgerSeq, LedgerWriterId,
     };
-    use fandhe_auth_core::db_contract::{
-        LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGaps, LedgerId,
-        LedgerIdRegistration, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq,
-        LedgerSeqMatch, LedgerTip, LedgerWriterId, NewLedgerEntry, RegistrationAttempt,
-        RegistrationReplay, ReinvitationRedemption, TombstoneLedger,
-    };
-    use fandhe_auth_core::invitation::InviteRecord;
-    use fandhe_auth_db_tests::contract::ledger_invitations::LedgerInvitationSeed;
-    use fandhe_auth_db_tests::contract::principal_state::PrincipalStateSeed;
     use fandhe_auth_db_tests::suite;
-    use std::num::NonZeroU32;
-
-    /// 台帳・再適用・招待の参照実装を 1 つにまとめた包み。
-    struct LedgerInvitations {
-        ledger: PgTombstoneLedger,
-        application: PgLedgerApplicationStore,
-        invitations: PgInvitationStore,
-        pool: PgPool,
-    }
-
-    impl TombstoneLedger for LedgerInvitations {
-        async fn append_ledger_entry(
-            &self,
-            entry: &NewLedgerEntry,
-        ) -> Result<LedgerReceipt, StoreError> {
-            self.ledger.append_ledger_entry(entry).await
-        }
-
-        async fn ledger_head(&self) -> Result<LedgerHead, StoreError> {
-            self.ledger.ledger_head().await
-        }
-
-        async fn read_ledger_records_after(
-            &self,
-            after: Option<LedgerSeq>,
-            limit: NonZeroU32,
-        ) -> Result<LedgerPage, StoreError> {
-            self.ledger.read_ledger_records_after(after, limit).await
-        }
-    }
-
-    impl LedgerApplicationStore for LedgerInvitations {
-        async fn register_ledger_id(
-            &self,
-            id: LedgerId,
-        ) -> Result<LedgerIdRegistration, StoreError> {
-            self.application.register_ledger_id(id).await
-        }
-
-        async fn registered_ledger_id(&self) -> Result<Option<LedgerId>, StoreError> {
-            self.application.registered_ledger_id().await
-        }
-
-        async fn applied_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
-            self.application.applied_ledger_seq().await
-        }
-
-        async fn reapply_ledger_records(
-            &self,
-            batch: &LedgerReapplyBatch,
-        ) -> Result<LedgerReapplyReport, LedgerApplyError> {
-            self.application.reapply_ledger_records(batch).await
-        }
-
-        async fn apply_ledger_mark(&self, mark: &LedgerRecord) -> Result<(), LedgerApplyError> {
-            self.application.apply_ledger_mark(mark).await
-        }
-
-        async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), LedgerApplyError> {
-            self.application.settle_ledger_gaps(gaps).await
-        }
-
-        async fn confirmed_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
-            self.application.confirmed_ledger_seq().await
-        }
-
-        async fn advance_confirmed_ledger_seq(
-            &self,
-            tip: LedgerTip,
-        ) -> Result<LedgerSeqMatch, StoreError> {
-            self.application.advance_confirmed_ledger_seq(tip).await
-        }
-    }
-
-    impl InvitationStore for LedgerInvitations {
-        async fn redeem_invitation(
-            &self,
-            redemption: Recorded<InvitationRedemption>,
-            now_ms: i64,
-        ) -> Result<(), StoreError> {
-            self.invitations.redeem_invitation(redemption, now_ms).await
-        }
-
-        async fn redeem_reinvitation(
-            &self,
-            redemption: Recorded<ReinvitationRedemption>,
-            now_ms: i64,
-        ) -> Result<PrincipalId, StoreError> {
-            self.invitations
-                .redeem_reinvitation(redemption, now_ms)
-                .await
-        }
-
-        async fn record_registration_attempt(
-            &self,
-            attempt: Recorded<RegistrationAttempt>,
-        ) -> Result<(), StoreError> {
-            self.invitations.record_registration_attempt(attempt).await
-        }
-
-        async fn match_registration_attempt(
-            &self,
-            replay: &RegistrationReplay,
-        ) -> Result<Option<PrincipalId>, StoreError> {
-            self.invitations.match_registration_attempt(replay).await
-        }
-
-        async fn find_invitation(
-            &self,
-            invitation: &PresentedInvitation,
-        ) -> Result<InviteRecord, StoreError> {
-            self.invitations.find_invitation(invitation).await
-        }
-    }
-
-    impl LedgerInvitationSeed for LedgerInvitations {
-        async fn seed_ledger_invitation(
-            &self,
-            issuer: &PrincipalId,
-            invitation: &PresentedInvitation,
-            contact: &Contact,
-            expires_at_ms: i64,
-        ) -> Result<(), StoreError> {
-            self.invitations.seed_issuer(issuer).await?;
-            sqlx::query(concat!(
-                "INSERT INTO invitations (secret_sha256, expires_at_ms, contact, issuer_principal_id) ",
-                "VALUES ($1, $2, $3, $4)"
-            ))
-            .bind(sha256(invitation.secret()))
-            .bind(expires_at_ms)
-            .bind(contact.as_str())
-            .bind(issuer.as_bytes())
-            .execute(&self.pool)
-            .await
-            .map(|_| ())
-            .map_err(|_| StoreError::Unknown)
-        }
-    }
-
-    impl PrincipalStateStore for LedgerInvitations {
-        async fn principal_state(
-            &self,
-            principal: &PrincipalId,
-        ) -> Result<Option<PrincipalStateSnapshot>, StoreError> {
-            PgPrincipalStateStore::new(self.pool.clone())
-                .principal_state(principal)
-                .await
-        }
-
-        async fn suspend_principal(
-            &self,
-            change: Recorded<PrincipalSuspension>,
-        ) -> Result<(), StoreError> {
-            PgPrincipalStateStore::new(self.pool.clone())
-                .suspend_principal(change)
-                .await
-        }
-
-        async fn resume_principal(
-            &self,
-            change: Recorded<PrincipalResumption>,
-        ) -> Result<(), StoreError> {
-            PgPrincipalStateStore::new(self.pool.clone())
-                .resume_principal(change)
-                .await
-        }
-    }
-
-    impl PrincipalStateSeed for LedgerInvitations {
-        async fn seed_state_principal(&self, principal: &PrincipalId) -> Result<(), StoreError> {
-            sqlx::query("INSERT INTO principals (principal_id) VALUES ($1)")
-                .bind(principal.as_bytes())
-                .execute(&self.pool)
-                .await
-                .map(|_| ())
-                .map_err(|_| StoreError::Unknown)
-        }
-
-        async fn seed_state_suspension(&self, principal: &PrincipalId) -> Result<(), StoreError> {
-            let changed = sqlx::query(concat!(
-                "INSERT INTO public.principal_ledger_states (principal_id, state) ",
-                "VALUES ($1, 'suspended') ON CONFLICT ((sha256(principal_id))) ",
-                "DO UPDATE SET state = 'suspended', state_seq = NULL"
-            ))
-            .bind(principal.as_bytes())
-            .execute(&self.pool)
-            .await
-            .map_err(|_| StoreError::Unknown)?;
-            match changed.rows_affected() {
-                1 => Ok(()),
-                _ => Err(StoreError::Unknown),
-            }
-        }
-
-        async fn seed_state_session(
-            &self,
-            principal: &PrincipalId,
-            expires_at_ms: i64,
-        ) -> Result<AuthenticatedSession, StoreError> {
-            let value = common::rand_secret();
-            let id = SessionId::new(value.clone()).ok_or(StoreError::Unknown)?;
-            PgSessionStore::new(self.pool.clone())
-                .seed_standard_session(&id, NOW, NOW, expires_at_ms)
-                .await?;
-            sqlx::query(concat!(
-                "INSERT INTO session_principals (session_row_id, principal_id) ",
-                "SELECT row_id, $2 FROM auth_sessions WHERE session_id_sha256 = $1"
-            ))
-            .bind(sha256(&SecretString::new(value)))
-            .bind(principal.as_bytes())
-            .execute(&self.pool)
-            .await
-            .map_err(|_| StoreError::Unknown)?;
-            Ok(AuthenticatedSession::new(id, principal.clone()))
-        }
-
-        async fn read_state_key_revocation(
-            &self,
-            principal: &PrincipalId,
-        ) -> Result<Option<LedgerSeq>, StoreError> {
-            let seq: Option<Option<i64>> = sqlx::query_scalar(concat!(
-                "SELECT api_keys_revoked_seq FROM public.principal_ledger_states ",
-                "WHERE principal_id = $1"
-            ))
-            .bind(principal.as_bytes())
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|_| StoreError::Unknown)?;
-            seq.flatten()
-                .map(|seq| LedgerSeq::new(seq).ok_or(StoreError::Unknown))
-                .transpose()
-        }
-
-        async fn read_state_records(
-            &self,
-            principal: &PrincipalId,
-        ) -> Result<Vec<ChangeKind>, StoreError> {
-            let kinds: Vec<String> =
-                sqlx::query_scalar("SELECT kind FROM change_records WHERE principal_id = $1")
-                    .bind(principal.as_bytes())
-                    .fetch_all(&self.pool)
-                    .await
-                    .map_err(|_| StoreError::Unknown)?;
-            kinds
-                .iter()
-                .map(|kind| match kind.as_str() {
-                    "suspension" => Ok(ChangeKind::Suspension),
-                    "resumption" => Ok(ChangeKind::Resumption),
-                    "revocation" => Ok(ChangeKind::Revocation),
-                    _ => Err(StoreError::Unknown),
-                })
-                .collect()
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "requires docker (dev/postgres); run via make it-db"]
-    async fn principal_state_contract_table_passes() {
-        let (running, pool) = prepare().await;
-        install_tombstone_ledger_schema(&pool)
-            .await
-            .expect("tombstone ledger schema");
-        // 台帳の ID の登録はケースごとに新しい保存先が要るので、ケースごとにデータベースを作り直す。
-        let mut pools = Vec::new();
-        for (name, create) in STATE_DATABASES {
-            pools.push(fresh_database(&pool, name, create).await);
-        }
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let report = suite::principal_state_report("adapter-pg", || {
-            let pool = pools[next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)].clone();
-            LedgerInvitations {
-                ledger: PgTombstoneLedger::new(pool.clone()),
-                application: PgLedgerApplicationStore::new(pool.clone()),
-                invitations: PgInvitationStore::new(pool.clone()),
-                pool,
-            }
-        })
-        .await;
-        report.assert_clean();
-        assert_eq!((report.executed(), report.failed()), (24, 0));
-        for pool in pools {
-            pool.close().await;
-        }
-        pool.close().await;
-        running.stop().expect("stops");
-    }
-
-    /// ケース 1 件ずつのデータベース名と作成の文（文は固定の文字列。AUDB-44）。
-    macro_rules! state_databases {
-        ($($n:literal)*) => {
-            [$((
-                concat!("principal_state_", $n),
-                concat!("CREATE DATABASE principal_state_", $n),
-            )),*]
-        };
-    }
-    const STATE_DATABASES: [(&str, &str); 24] =
-        state_databases!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23);
-
-    /// 同じインスタンスに、表を置いた空のデータベースを作る。
-    async fn fresh_database(admin: &PgPool, name: &str, create: &'static str) -> PgPool {
-        sqlx::query(create)
-            .execute(admin)
-            .await
-            .expect("create database");
-        let opts = (*admin.connect_options()).clone().database(name);
-        let pool = PgPoolOptions::new()
-            .max_connections(4)
-            .connect_with(opts)
-            .await
-            .expect("connect");
-        install_session_schema(&pool).await.expect("session schema");
-        install_invitation_schema(&pool).await.expect("schema");
-        install_ledger_application_schema(&pool)
-            .await
-            .expect("ledger schema");
-        install_tombstone_ledger_schema(&pool)
-            .await
-            .expect("tombstone ledger schema");
-        pool
-    }
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "requires docker (dev/postgres); run via make it-db"]

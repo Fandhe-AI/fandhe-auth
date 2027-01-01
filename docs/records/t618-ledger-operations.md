@@ -74,6 +74,17 @@
 - `PrincipalStateStore` の `suspend_principal`・`resume_principal` も、記録を添えれば DB の書き込みの中で台帳の ID を照らす。台帳の ID を登録した DB で記録が無ければ `LedgerRecordRequired` で拒否する。
 - 記録の無い停止は、ID を登録していない DB でも同じ拒否にし、何も書かない（番号 362）。停止は API Key・PAT をまとめて失効させる義務があり（`HOST-11`）、失効は台帳の番号で表すので、記録が無いと表せない。記録の無い再開は、未登録の DB では通す（番号 292）。どちらも推奨で進めた扱いで、人の確認待ち（#1870）。
 - 停止の操作だけでは、セッションの失効もログインの拒否も起きない。TODO(#2328)
-- 偽の実装（`tests/ledger_fake/principal_state.rs`）では、照らさない形は `AUDB-68` の ID の違いと未登録の 4 ケース、ID を登録した DB で記録なしを通す形は記録なしの 2 ケースだけで落ちる。未登録の DB で記録なしの停止を通す形は `AUDB-68/suspend-no-ledger` だけで落ちる（このケースを直す前の表では 24 件とも合格した）。版を比べない・操作者の状態を見ない・招待を残す・読んでから書く・拒みながら書く形、API Key・PAT を失効させない形も、狙いのケースだけで落ちる。正しい形と混雑の対照は 24 件とも合格。
-- PostgreSQL の参照実装は 24 件とも合格。
+- 停止が残すのは API Key・PAT の失効の番号だけである。鍵の検証がこの番号を見て拒否する契約はまだ無く、停止の前に発行した鍵は、それが入るまで通りうる。TODO(#5668)
+- 版のある本人への停止・再開は、記録の番号が版より大きいことも要る（`LIFE-55`）。
+- 表（`suite::principal_state`）は 28 件。偽の実装（`tests/ledger_fake/principal_state.rs`）の壊した形は、狙いのケースだけで落ちる。
+  - 台帳の ID を照らさない形は `AUDB-68` の ID の違いと未登録の 4 ケース、ID を登録した DB で記録なしを通す形は記録なしの 2 ケース、未登録の DB で記録なしの停止を通す形は `AUDB-68/suspend-no-ledger` だけ（このケースを直す前の表では合格した）。
+  - API Key・PAT の失効の番号を空のときだけ書く形は `HOST-11/suspend-revokes-api-keys` だけ、適用済みの番号を記録の番号まで進める形は `-unapplied-before` の 2 件だけ（どちらも、この 2 つを足す前の表の 24 件では合格した）。
+  - 削除済みの本人も再開する形は `LIFE-50/resume-deleted` だけ、記録の番号と版の順を見ない形は `-stale-version` の 2 件だけ。
+  - 版を比べない・操作者の状態を見ない・招待を残す・読んでから書く・拒みながら書く・拒みながら鍵を失効させる形、API Key・PAT を失効させない形も、狙いのケースだけで落ちる。正しい形と混雑の対照は全件合格。
+- PostgreSQL の試験は `crates/adapter-pg/tests/principal_state_pg.rs`（表の 28 件と、確定の時点の失敗で何も残らないこと）と、`ledger_first_pg.rs`（台帳への追記の失敗で DB が変わらないこと）。
+- 流した結果（この行を足したコミット〔`349579fb5` の次〕の内容で流した。`main` の取り込みの後は下に書く）。どれも終了コード 0。
+  - `cargo fmt --all --check` は差分なし。`cargo clippy --locked --workspace --all-targets -- -D warnings` は指摘なし。
+  - `cargo test --locked --no-fail-fast -p fandhe-auth-core -p fandhe-auth-db-tests -p fandhe-auth-minimal-host -p fandhe-auth-third-party-host`: 合格 6408、不合格 0、除外 7。
+  - `cargo test --locked -p fandhe-auth-adapter-pg --test <対象> -- --ignored --test-threads=2`: `principal_state_pg` 2 件、`ledger_first_pg` 3 件、`ledger_application_pg` 29 件、`ledger_backed_ops_pg` 17 件、`invitation_contract_pg` 15 件、`principal_scope_pg` 12 件が合格。
+  - `make check`・`make secret-expose` は合格。
 - 合格はどの行の確定にもならない。

@@ -33,7 +33,8 @@ const PRINCIPAL_EXISTS: &str = "SELECT EXISTS (SELECT 1 FROM principals WHERE pr
 /// 状態と版の比較つきの更新。読んでから書かない（AUDB-2）。
 const TRANSITION: &str = "UPDATE public.principal_ledger_states SET state = $2, state_seq = $3 \
     WHERE sha256(principal_id) = sha256($1) AND principal_id = $1 \
-    AND COALESCE(state, 'active') = $4 AND state_seq IS NOT DISTINCT FROM $5";
+    AND COALESCE(state, 'active') = $4 AND state_seq IS NOT DISTINCT FROM $5 \
+    AND (state_seq IS NULL OR $3::bigint IS NULL OR state_seq < $3)";
 const INSERT_RECORD: &str = "INSERT INTO change_records (principal_id, kind) VALUES ($1, $2)";
 
 /// `PrincipalStateStore` の参照実装。DB の誤りコード・文・ID は外へ出さない（AUDB-5・SECR-23）。

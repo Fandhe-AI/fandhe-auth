@@ -2334,6 +2334,20 @@ fn broken_ledger_id_forms_fail_the_append_and_recorded_cases() {
     );
 }
 
+/// 停止・再開の表のうち、拒否を見るケース。
+const REFUSALS: &[&str] = &[
+    "-other-ledger",
+    "-record-unregistered",
+    "-missing-record",
+    "/suspend-no-ledger",
+    "-wrong-state",
+    "-stale-version",
+    "-deleted",
+    "-dead-session",
+    "-by-stopped-actor",
+    "-concurrent",
+];
+
 /// 本人の停止と再開の表は、正しい形と混雑の対照で落ちず、壊した形は狙いのケースだけが落ちる。
 #[test]
 fn principal_state_cases_fail_only_on_their_targets() {
@@ -2370,25 +2384,20 @@ fn principal_state_cases_fail_only_on_their_targets() {
         (Broken::IgnoresVersion, &["-stale-version"]),
         (Broken::IgnoresActorState, &["-by-stopped-actor"]),
         (Broken::KeepsInvitations, &["-drops-invitations"]),
-        (Broken::KeepsApiKeys, &["-revokes-api-keys"]),
-        (Broken::ReadsThenWrites, &["-concurrent"]),
         (
-            Broken::WritesOnRefusal,
-            &[
-                "-other-ledger",
-                "-record-unregistered",
-                "-missing-record",
-                "/suspend-no-ledger",
-                "-wrong-state",
-                "-stale-version",
-                "-dead-session",
-                "-by-stopped-actor",
-                "-concurrent",
-            ],
+            Broken::KeepsApiKeys,
+            &["-revokes-api-keys", "/suspend-concurrent"],
         ),
+        (Broken::FillsKeySeqOnce, &["-revokes-api-keys"]),
+        (Broken::CrossesUnapplied, &["-unapplied-before"]),
+        (Broken::ResumesDeleted, &["/resume-deleted"]),
+        (Broken::IgnoresRecordOrder, &["-stale-version"]),
+        (Broken::ReadsThenWrites, &["-concurrent"]),
+        (Broken::WritesOnRefusal, REFUSALS),
+        (Broken::RevokesOnRefusal, REFUSALS),
     ] {
         let mut expected: Vec<&str> = names.iter().flat_map(|name| both(name)).collect();
         expected.sort_unstable();
-        assert_eq!(failed(broken), (24, expected), "{broken:?}");
+        assert_eq!(failed(broken), (28, expected), "{broken:?}");
     }
 }

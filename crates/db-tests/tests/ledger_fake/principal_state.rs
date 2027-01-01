@@ -6,17 +6,19 @@ use crate::ledger_store::YieldOnce;
 use crate::ledger_store::invitations::{Broken as InvitationBroken, WithInvitations};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, Contact, InvitationRedemption,
-    InvitationStore, LedgerApplicationStore, LedgerApplyError, LedgerGaps, LedgerHead, LedgerId,
-    LedgerIdRegistration, LedgerPage, LedgerReapplyBatch, LedgerReapplyReport, LedgerReceipt,
-    LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTip, NewLedgerEntry, PresentedInvitation,
-    PrincipalId, PrincipalResumption, PrincipalState, PrincipalStateSnapshot, PrincipalStateStore,
-    PrincipalSuspension, Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption,
-    Rejection, SessionId, StoreError, TombstoneLedger,
+    InvitationStore, LedgerApplicationStore, LedgerApplyError, LedgerEntryKind, LedgerGaps,
+    LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage, LedgerReapplyBatch,
+    LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget,
+    LedgerTip, NewLedgerEntry, PresentedInvitation, PrincipalId, PrincipalResumption,
+    PrincipalState, PrincipalStateSnapshot, PrincipalStateStore, PrincipalSuspension, Recorded,
+    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection, SessionId,
+    StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::invitation::InviteRecord;
 use fandhe_auth_db_tests::contract::ledger_invitations::LedgerInvitationSeed;
 use fandhe_auth_db_tests::contract::principal_state::PrincipalStateSeed;
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
@@ -42,6 +44,16 @@ pub(crate) enum Broken {
     KeepsInvitations,
     /// 停止で API Key・PAT を失効させない（変更の記録は残す）。
     KeepsApiKeys,
+    /// API Key・PAT の失効の番号を、空のときだけ書く。
+    FillsKeySeqOnce,
+    /// 手前の未適用を見ずに、適用済みの番号を記録の番号まで進める。
+    CrossesUnapplied,
+    /// 拒みながら API Key・PAT の失効の番号を書く。
+    RevokesOnRefusal,
+    /// 削除済みの本人も再開する。
+    ResumesDeleted,
+    /// 記録の番号が保存した版より大きいことを見ない。
+    IgnoresRecordOrder,
     /// 状態を読んでから、比べ直さずに書く。
     ReadsThenWrites,
 }
@@ -53,10 +65,17 @@ struct Person {
     keys_revoked: Option<LedgerSeq>,
 }
 
+/// セッションの値の代わりの印。
+fn mark(value: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
 #[derive(Default)]
 struct Book {
     people: BTreeMap<Vec<u8>, Person>,
-    sessions: Vec<(String, Vec<u8>, i64)>,
+    sessions: Vec<(u64, Vec<u8>, i64)>,
     serial: u64,
     calls: usize,
 }
@@ -98,9 +117,43 @@ impl WithStates {
         Ok(())
     }
 
+    /// 再適用した本人の記録を状態に反映する。削除は終端で、版より古い記録は効かない。
+    fn reflect(&self, batch: &LedgerReapplyBatch) {
+        let mut book = self.book.lock().expect("lock");
+        for record in batch.records() {
+            let LedgerTarget::Principal(id) = record.target() else {
+                continue;
+            };
+            let Some(person) = book.people.get_mut(id.as_bytes()) else {
+                continue;
+            };
+            if person.state == PrincipalState::Deleted || person.version >= Some(record.seq()) {
+                continue;
+            }
+            person.state = match record.kind() {
+                LedgerEntryKind::PrincipalSuspension => PrincipalState::Suspended,
+                LedgerEntryKind::PrincipalReactivation => PrincipalState::Active,
+                LedgerEntryKind::PrincipalDeletion => PrincipalState::Deleted,
+                _ => continue,
+            };
+            person.version = Some(record.seq());
+            if person.state == PrincipalState::Suspended {
+                person.keys_revoked = Some(record.seq());
+            }
+        }
+    }
+
     fn matches(&self, person: &Person, call: &Call<'_>) -> bool {
-        person.state == call.from
-            && (self.broken == Broken::IgnoresVersion || person.version == call.expected_version)
+        let from = person.state == call.from
+            || (self.broken == Broken::ResumesDeleted
+                && call.to == PrincipalState::Active
+                && person.state == PrincipalState::Deleted);
+        let newer = match (call.record, person.version) {
+            (Some(record), Some(version)) => record.seq() > version,
+            _ => true,
+        };
+        from && (self.broken == Broken::IgnoresVersion || person.version == call.expected_version)
+            && (self.broken == Broken::IgnoresRecordOrder || newer)
     }
 
     fn refusal(
@@ -125,9 +178,9 @@ impl WithStates {
             _ => {}
         }
         let actor = call.acting.principal().as_bytes();
-        let session = call.acting.session().expose();
+        let session = mark(call.acting.session().expose());
         let live = book.sessions.iter().any(|(id, owner, expires)| {
-            id == session && owner == actor && call.acting.at_ms() < *expires
+            *id == session && owner == actor && call.acting.at_ms() < *expires
         });
         let stopped = book
             .people
@@ -175,6 +228,12 @@ impl WithStates {
             {
                 person.records.extend_from_slice(kinds);
             }
+            if self.broken == Broken::RevokesOnRefusal
+                && let Some(person) = book.people.get_mut(target)
+            {
+                // 準備の値と重ならない番号を書く。
+                person.keys_revoked = LedgerSeq::new(9_999);
+            }
             return Err(StoreError::Rejected(rejection));
         }
         let person = book.people.get_mut(target).ok_or(StoreError::Unknown)?;
@@ -185,15 +244,17 @@ impl WithStates {
             && self.broken != Broken::KeepsApiKeys
             && let Some(record) = call.record
         {
-            person.keys_revoked = Some(record.seq());
+            person.keys_revoked = match self.broken {
+                Broken::FillsKeySeqOnce => person.keys_revoked.or(Some(record.seq())),
+                _ => Some(record.seq()),
+            };
         }
         if let Some(record) = call.record {
-            self.inner
-                .ledger
-                .1
-                .lock()
-                .expect("lock")
-                .mark_done(std::slice::from_ref(record));
+            let mut state = self.inner.ledger.1.lock().expect("lock");
+            state.mark_done(std::slice::from_ref(record));
+            if self.broken == Broken::CrossesUnapplied {
+                state.move_applied(std::slice::from_ref(record));
+            }
         }
         if call.to == PrincipalState::Suspended && self.broken != Broken::KeepsInvitations {
             self.inner.revoke_issuer(call.principal);
@@ -287,7 +348,7 @@ impl PrincipalStateSeed for WithStates {
         book.serial += 1;
         let value = format!("session-{}", book.serial);
         book.sessions
-            .push((value.clone(), principal.as_bytes().to_vec(), expires_at_ms));
+            .push((mark(&value), principal.as_bytes().to_vec(), expires_at_ms));
         let id = SessionId::new(value).ok_or(StoreError::Unknown)?;
         Ok(AuthenticatedSession::new(id, principal.clone()))
     }
@@ -408,7 +469,9 @@ impl LedgerApplicationStore for WithStates {
         &self,
         batch: &LedgerReapplyBatch,
     ) -> Result<LedgerReapplyReport, LedgerApplyError> {
-        self.inner.reapply_ledger_records(batch).await
+        let report = self.inner.reapply_ledger_records(batch).await?;
+        self.reflect(batch);
+        Ok(report)
     }
 
     async fn apply_ledger_mark(&self, mark: &LedgerRecord) -> Result<(), LedgerApplyError> {

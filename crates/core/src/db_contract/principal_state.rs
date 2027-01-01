@@ -257,12 +257,16 @@ impl PrincipalResumption {
 /// 2. 操作中のセッションの条件（[`ActingSessionCondition`]）。あわせて、その本人が停止中でも削除済みでも
 ///    ないこと。不成立は理由を区別しない拒否。
 /// 3. 対象の本人がいて、状態が期待（停止は有効、再開は停止中）で、版が
-///    `expected_version` と同じこと。違えば [`Rejection::StateMismatch`](super::Rejection::StateMismatch)。
+///    `expected_version` と同じこと。版があって記録を添えた入力は、記録の番号が版より大きいことも要る
+///    （`LIFE-55`）。違えば [`Rejection::StateMismatch`](super::Rejection::StateMismatch)。
 /// 4. 状態を変え、版を記録の番号にし、渡された全ての種別を記録し、記録があれば適用済みの番号に含める。
 ///
 /// 停止は同じ単位で、本人が発行した未消費の招待を使えなくし（再開しても戻さない。`D-2026-12-28-4`）、
 /// 本人の API Key・PAT をまとめて失効させる。セッションの失効とログインの拒否は、この操作では起きない。
 /// TODO(#2328)
+///
+/// API Key・PAT の失効は、この操作では番号を残すだけである。鍵の検証がこの番号を見て拒否する契約はまだ無く、
+/// 停止の前に発行した鍵は、それが入るまで通りうる。TODO(#5668)
 ///
 /// 同じ状態と版への同時の呼び出しで成功するのは高々 1 件。
 pub trait PrincipalStateStore: Send + Sync {

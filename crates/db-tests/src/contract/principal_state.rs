@@ -11,13 +11,12 @@
 
 use crate::contract::invitation::issue::random_hex;
 use crate::contract::ledger_application::mark::drain;
+use crate::contract::ledger_application::reapply;
 use crate::contract::ledger_application::rows::prepare_ledger_id;
 use crate::contract::ledger_effects::retrying;
-use crate::contract::ledger_invitations::{
-    LedgerInvitationSeed, expect_unusable, expect_usable, unused_value,
-};
+use crate::contract::ledger_invitations::{LedgerInvitationSeed, expect_usable, unused_value};
 use crate::contract::tombstone_ledger::{append, entry};
-use crate::contract::{join_all, yield_once};
+use crate::contract::yield_once;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, InvitationStore, LedgerActor,
@@ -27,6 +26,9 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
+
+mod outcome;
+use outcome::{concurrent, invitations, key_revocation, stale_version, stops_before_unapplied};
 
 /// 操作の時刻とセッションの期限（試験の値）。
 const NOW: i64 = 1_000;
@@ -119,6 +121,16 @@ pub fn cases<S: PrincipalStateContract>() -> Vec<Case<S>> {
         case!("LIFE-50/resume-wrong-state", wrong_state::<S, true>),
         case!("LIFE-55/suspend-stale-version", stale_version::<S, false>),
         case!("LIFE-55/resume-stale-version", stale_version::<S, true>),
+        case!("LIFE-50/suspend-deleted", deleted::<S, false>),
+        case!("LIFE-50/resume-deleted", deleted::<S, true>),
+        case!(
+            "AUDB-68/suspend-unapplied-before",
+            stops_before_unapplied::<S, false>
+        ),
+        case!(
+            "AUDB-68/resume-unapplied-before",
+            stops_before_unapplied::<S, true>
+        ),
         case!("SESS-45/suspend-dead-session", dead_session::<S, false>),
         case!("SESS-45/resume-dead-session", dead_session::<S, true>),
         case!(
@@ -172,8 +184,17 @@ async fn record<S: TombstoneLedger>(
     target: &PrincipalId,
     resume: bool,
 ) -> Result<LedgerRecord, String> {
+    appended(store, by, change(resume, target)).await
+}
+
+/// 台帳に 1 件追記して、その記録を作る。
+async fn appended<S: TombstoneLedger>(
+    store: &S,
+    by: &Admin,
+    change: LedgerChange,
+) -> Result<LedgerRecord, String> {
     let actor = LedgerActor::Principal(by.id.clone());
-    let new = entry(change(resume, target), actor, NOW)?;
+    let new = entry(change, actor, NOW)?;
     let seq = append(store, &new).await?;
     let ledger = retrying("ledger head", || store.ledger_head()).await?;
     let receipt = LedgerReceipt::new(ledger.ledger(), seq);
@@ -222,10 +243,11 @@ async fn call<S: PrincipalStateStore>(
     Ok(result)
 }
 
-/// 対象の状態と版・記録の種別・適用済みの番号。
+/// 対象の状態と版・記録の種別・適用済みの番号・API Key の失効の番号。
 type Seen = (
     Option<PrincipalStateSnapshot>,
     Vec<String>,
+    Option<LedgerSeq>,
     Option<LedgerSeq>,
 );
 
@@ -235,7 +257,8 @@ async fn seen<S: PrincipalStateContract>(store: &S, target: &PrincipalId) -> Res
     let mut records: Vec<String> = records.iter().map(|k| format!("{k:?}")).collect();
     records.sort();
     let applied = retrying("read applied", || store.applied_ledger_seq()).await?;
-    Ok((state, records, applied))
+    let keys = retrying("read keys", || store.read_state_key_revocation(target)).await?;
+    Ok((state, records, applied, keys))
 }
 
 fn version_of(seen: &Seen) -> Option<LedgerSeq> {
@@ -304,7 +327,7 @@ async fn ready<S: PrincipalStateContract>(store: &S, resume: bool) -> Result<Rea
     })
 }
 
-/// 拒否が期待どおりで、状態・版・記録・適用済みの番号・招待が変わっていないことを見る。
+/// 拒否が期待どおりで、状態・版・記録・適用済みの番号・鍵の失効・招待が変わっていないことを見る。
 async fn expect_unchanged<S: PrincipalStateContract>(
     store: &S,
     ready: &Ready,
@@ -332,7 +355,7 @@ fn success<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFutu
     Box::pin(async move {
         let ready = ready(store, RESUME).await?;
         let Ready { by, target, .. } = &ready;
-        let (_, mut records, _) = seen(store, target).await?;
+        let (_, mut records, _, _) = seen(store, target).await?;
         let version = version_of(&seen(store, target).await?);
         let new = record(store, by, target, RESUME).await?;
         let done = call(store, RESUME, &by.session, target, version, Some(&new), NOW).await?;
@@ -462,12 +485,7 @@ fn no_ledger<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFu
         let result = call(store, RESUME, &by.session, target, None, None, NOW).await?;
         if !RESUME {
             let expected = is(Rejection::LedgerRecordRequired);
-            expect_unchanged(store, &ready, &before, result, expected).await?;
-            let keys = || store.read_state_key_revocation(target);
-            return match retrying("read keys", keys).await? {
-                None => Ok(()),
-                Some(_) => Err("a refused call revoked the keys".to_owned()),
-            };
+            return expect_unchanged(store, &ready, &before, result, expected).await;
         }
         result.map_err(|_| "the call failed".to_owned())?;
         let after = seen(store, target).await?;
@@ -495,40 +513,6 @@ fn wrong_state<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> Case
             &ready.by.session,
             &ready.target,
             version_of(&before),
-            Some(&new),
-            NOW,
-        )
-        .await?;
-        let expected = is(Rejection::StateMismatch);
-        expect_unchanged(store, &ready, &before, result, expected).await
-    })
-}
-
-/// 読んだ後に状態が往復したら、状態が同じでも古い版の呼び出しは通らない。
-fn stale_version<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFuture<'_> {
-    Box::pin(async move {
-        let ready = ready(store, RESUME).await?;
-        let Ready { by, target, .. } = &ready;
-        let old = version_of(&seen(store, target).await?);
-        for resume in [RESUME, !RESUME] {
-            let version = version_of(&seen(store, target).await?);
-            let new = record(store, by, target, resume).await?;
-            let done = call(store, resume, &by.session, target, version, Some(&new), NOW).await?;
-            done.map_err(|_| "setup: the round trip failed".to_owned())?;
-        }
-        // 往復の停止で招待は使えなくなるので、招待は見ない。
-        let ready = Ready {
-            invitation: None,
-            ..ready
-        };
-        let before = seen(store, &ready.target).await?;
-        let new = record(store, &ready.by, &ready.target, RESUME).await?;
-        let result = call(
-            store,
-            RESUME,
-            &ready.by.session,
-            &ready.target,
-            old,
             Some(&new),
             NOW,
         )
@@ -640,81 +624,34 @@ fn unknown_principal<S: PrincipalStateContract, const RESUME: bool>(store: &S) -
     })
 }
 
-/// 同じ状態と版への同時の 2 件で、成功はちょうど 1 件。
-fn concurrent<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFuture<'_> {
+/// 削除は再適用で反映する。削除済みの本人は停止も再開もできない（`LIFE-50`）。
+fn deleted<S: PrincipalStateContract, const RESUME: bool>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let ready = ready(store, RESUME).await?;
-        let Ready { by, target, .. } = &ready;
-        let before = seen(store, target).await?;
-        let version = version_of(&before);
-        let records = [
-            record(store, by, target, RESUME).await?,
-            record(store, by, target, RESUME).await?,
-        ];
-        let calls = records
-            .iter()
-            .map(|new| {
-                let future = call(store, RESUME, &by.session, target, version, Some(new), NOW);
-                Box::pin(future) as std::pin::Pin<Box<dyn Future<Output = _> + Send + '_>>
-            })
-            .collect();
-        let mut succeeded = 0;
-        for result in join_all(calls).await {
-            match result? {
-                Ok(()) => succeeded += 1,
-                Err(StoreError::Rejected(Rejection::StateMismatch)) => {}
-                Err(_) => return Err("the losing call was not a mismatch".to_owned()),
-            }
-        }
-        if succeeded != 1 {
-            return Err("concurrent calls did not succeed exactly once".to_owned());
-        }
-        let added = seen(store, target).await?.1.len() - before.1.len();
-        if added != if RESUME { 1 } else { 2 } {
-            return Err("the change records were written more than once".to_owned());
-        }
-        Ok(())
-    })
-}
-
-/// 停止は対象が発行した招待を使えなくし、再開しても戻さない。ほかの発行者の招待は残る。
-fn invitations<S: PrincipalStateContract>(store: &S) -> CaseFuture<'_> {
-    Box::pin(async move {
-        let ready = ready(store, false).await?;
-        let Ready { by, target, .. } = &ready;
-        let invitation = ready.invitation.as_ref().ok_or("setup: invitation")?;
-        let other = unused_value(store, &member(store).await?).await?;
-        for resume in [false, true] {
-            let version = version_of(&seen(store, target).await?);
-            let new = record(store, by, target, resume).await?;
-            let done = call(store, resume, &by.session, target, version, Some(&new), NOW).await?;
-            done.map_err(|_| "the call failed".to_owned())?;
-        }
-        expect_unusable(store, invitation, "after suspension and resumption").await?;
-        expect_usable(store, &other, "another issuer").await
-    })
-}
-
-/// 記録つきの停止は本人の API Key・PAT を記録の番号で失効させ、再開しても戻さない。
-fn key_revocation<S: PrincipalStateContract>(store: &S) -> CaseFuture<'_> {
-    Box::pin(async move {
-        let ready = ready(store, false).await?;
-        let Ready { by, target, .. } = &ready;
-        let read = || store.read_state_key_revocation(target);
-        if retrying("read keys", read).await?.is_some() {
-            return Err("the keys were revoked before the suspension".to_owned());
-        }
-        let mut suspension = None;
-        for resume in [false, true] {
-            let version = version_of(&seen(store, target).await?);
-            let new = record(store, by, target, resume).await?;
-            let done = call(store, resume, &by.session, target, version, Some(&new), NOW).await?;
-            done.map_err(|_| "the call failed".to_owned())?;
-            let expected = *suspension.get_or_insert(new.seq());
-            if retrying("read keys", read).await? != Some(expected) {
-                return Err("the keys are not revoked by the suspension".to_owned());
-            }
-        }
-        Ok(())
+        // 削除の適用で招待は使えなくなるので、招待は見ない。
+        let ready = Ready {
+            invitation: None,
+            ..ready
+        };
+        let after = retrying("read applied", || store.applied_ledger_seq()).await?;
+        let deletion = LedgerChange::principal_deletion(ready.target.clone());
+        let deletion = appended(store, &ready.by, deletion).await?;
+        // 反映できたことは、下の状態の確認で見る。
+        let _report = reapply(store, after, &[deletion], "setup: deletion").await?;
+        let before = seen(store, &ready.target).await?;
+        expect_state(&before, PrincipalState::Deleted, "setup: deletion")?;
+        let new = record(store, &ready.by, &ready.target, RESUME).await?;
+        let result = call(
+            store,
+            RESUME,
+            &ready.by.session,
+            &ready.target,
+            version_of(&before),
+            Some(&new),
+            NOW,
+        )
+        .await?;
+        let expected = is(Rejection::StateMismatch);
+        expect_unchanged(store, &ready, &before, result, expected).await
     })
 }

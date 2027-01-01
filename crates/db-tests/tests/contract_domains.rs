@@ -1987,9 +1987,9 @@ fn pairwise_id_tables_have_five_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn principal_state_table_has_24_cases_and_unknown_is_a_failure() {
+fn principal_state_table_has_28_cases_and_unknown_is_a_failure() {
     let (report, calls) = run(contract::principal_state::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (24, 24, 24));
+    assert_eq!((report.executed(), report.failed(), calls), (28, 28, 28));
 }
 
 #[test]

@@ -31,7 +31,8 @@ pub(crate) enum LedgerWriteError<R> {
     /// 台帳の ID が追記の戻りで違った場合は、書けた記録が台帳に残る。
     Ledger(StoreError),
     /// 台帳に書けた後の DB の更新の失敗。台帳が先行する（`ORST-10`）。この module の入口で再適用が反映するのは
-    /// 旧い passkey の失効だけで、セッションの失効と新しい passkey の登録は反映しない。TODO(#8324)・TODO(#1582)
+    /// 旧い passkey の失効と、本人の停止・再開（停止は API Key・PAT の失効の番号を含む）で、セッションの失効と
+    /// 新しい passkey の登録は反映しない。TODO(#8324)・TODO(#1582)
     Update(StoreError),
 }
 
@@ -322,7 +323,7 @@ where
 ///   本人でない・対象がいない・遷移が表に無い・`acting` の時刻が `write.at_ms` と違う場合は区別せず
 ///   [`EntranceRefusal::Denied`]。どれも追記しない（`LIFE-50`）。
 /// - [`LedgerWriteError::Update`] は台帳に記録が残った失敗で、記録は再適用で反映されうる。ここでは再試行も
-///   補償もしない。停止の後に古い再開の記録が効く余地がある。TODO(#2122)・TODO(#8324)・TODO(#8325)
+///   補償もしない。DB が拒否した再開の記録が、再適用で停止を取り消す余地がある。TODO(#2122)・TODO(#8324)・TODO(#8325)
 /// - **外へつながない**: セッションの失効とログインの拒否を伴わない。TODO(#2328)
 pub(crate) async fn suspend_principal_ledger_first<L, A, S, P>(
     write: LedgerWrite<'_, L, A>,
@@ -373,7 +374,8 @@ where
 
 /// 再開の入口。前提・拒否・台帳の扱いは [`suspend_principal_ledger_first`] と同じ。
 ///
-/// - **外へつながない**: 追記の後の失敗で残った再開の記録は、後の停止より後に再適用されると停止を取り消しうる。
+/// - **外へつながない**: 追記の後に DB が拒否した再開の記録は、番号が最後の停止より大きければ、再適用で
+///   停止を取り消す。停止中の本人への停止は拒否されるので、停止だけでは上書きできない。
 ///   TODO(#2122)・TODO(#8324)・TODO(#8325)
 pub(crate) async fn resume_principal_ledger_first<L, A, S, P>(
     write: LedgerWrite<'_, L, A>,
