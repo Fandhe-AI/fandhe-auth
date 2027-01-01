@@ -28,13 +28,13 @@ const REDIRECT: &str = "https://x.example/cb";
 
 /// 1 件だけを持つ保存先。交換の呼び出しと消費を数える。
 #[derive(Default)]
-struct OneSlotStore {
+pub(super) struct OneSlotStore {
     slot: Mutex<Option<(AuthCodeGrant, bool)>>,
-    exchanges: AtomicUsize,
+    pub(super) exchanges: AtomicUsize,
 }
 
 impl OneSlotStore {
-    fn consumed(&self) -> bool {
+    pub(super) fn consumed(&self) -> bool {
         self.slot.lock().unwrap().as_ref().is_some_and(|(_, c)| *c)
     }
 }
@@ -81,7 +81,7 @@ fn code(n: usize) -> AuthCodeValue {
 }
 
 /// `client_id` に結び付いたコードを 1 件持つ保存先。
-fn issued_store(regs: &LoadedRegistrations, client_id: &str, n: usize) -> OneSlotStore {
+pub(super) fn issued_store(regs: &LoadedRegistrations, client_id: &str, n: usize) -> OneSlotStore {
     let scope = grant_scope(regs.get(client_id).unwrap(), None).unwrap();
     let grant = AuthCodeGrant::new(
         AuthCodeGrantId::new(format!("grant-{n}").into_bytes()).unwrap(),
@@ -123,7 +123,7 @@ fn authenticate_then_exchange<G: AttemptGate>(
 }
 
 /// `client_id` に結び付けた値でコードを交換する。
-fn exchange_as(
+pub(super) fn exchange_as(
     client_id: &str,
     store: &OneSlotStore,
     n: usize,

@@ -967,6 +967,9 @@ pub trait LedgerApplicationStore: Send + Sync {
     ///   途中で失敗した再適用は見ない。この 3 点は実装の側で試験する。
     ///   再開より後に届いた古い停止を初めて適用するとき、再開の後に出した招待まで使えなくすることは許す（求めない。
     ///   参照実装は使えなくする。安全側の代償で、Claude の案）。
+    /// - 停止・削除の記録の適用で使えなくするものには、その本人が発行した未消費の再招待も含める
+    ///   （[`super::InvitationStore::redeem_reinvitation`]）。条件と、満たさないうちの扱いは招待と同じ。
+    ///   契約テストの表は無い。
     /// - 適用してよいかは [`LedgerEntryKind::accepts_actor`] で判定する。満たさない記録（状態を変える種類では actor
     ///   なし・自動の actor、印では自動の印でないもの）はどれも適用せず（`ORST-13`・`AUDB-68`）、番号を [`LedgerReapplyReport::skipped_without_actor`]
     ///   で返す。自動の actor の番号もこの結果に含めるのは Claude の読み（`ORST-13` の結果の文言は「actor のない記録」）。

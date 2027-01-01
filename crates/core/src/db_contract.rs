@@ -443,7 +443,8 @@ pub use identity_link::{
 pub use invitation::{
     InvitationIssuance, InvitationRedemption, InvitationRevocation, InvitationStore,
     OpenInvitation, PhoneOnlyInvitation, PresentedInvitation, PresentedReinvitation,
-    RegistrationAttempt, RegistrationBinding, RegistrationReplay, ReinvitationRedemption,
+    RegistrationAttempt, RegistrationBinding, RegistrationReplay, ReinvitationIssuance,
+    ReinvitationRedemption,
 };
 pub use invitation_handle::InvitationHandle;
 pub use invitation_list::{InvitationListLimit, InvitationListPosition, OpenInvitationList};

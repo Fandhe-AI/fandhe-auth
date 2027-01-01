@@ -128,6 +128,7 @@ fn violations(imp: Impl) -> usize {
         ChangeKind::FirstPasskeyGrantConsumption,
         ChangeKind::Reauthentication,
         ChangeKind::AdministratorInvitationIssuance,
+        ChangeKind::AdministratorReinvitationIssuance,
         ChangeKind::Suspension,
         ChangeKind::Resumption,
         ChangeKind::Deletion,

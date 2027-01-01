@@ -2,7 +2,7 @@
 //!
 //! 判定は登録された種別と認証方式だけから導く。secret の値も有無も見ず、`expose` しない。
 //! 真になるのは confidential で `client_secret_basic` のときだけ（`private_key_jwt` が第一で、secret は互換のための選択。`OCL-18`）。
-//! `client_secret_post` は列挙子に無く、真になる経路は無い（`OCL-19`）。許可は登録の `allow_post` が持ち、判定には使わない。
+//! `client_secret_post` は列挙子に無い（`OCL-19`）。登録の `allow_post` はこの判定では見ず、提示の方式の判定は `client_secret_auth`。
 //! 種別と方式と資格情報の組み合わせの拒否は `credentials`（`OCL-5`）が持つ。
 //!
 //! 2/4（#697）: 使う登録の `client_secret_hash` は argon2id の PHC 文字列の形だけを受ける（平文・空・他の方式は拒否）。

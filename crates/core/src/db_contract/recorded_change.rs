@@ -37,6 +37,8 @@ pub enum ChangeKind {
     Resumption,
     /// 本人の削除（`LIFE-49`）。削除に伴う失効は別に [`ChangeKind::Revocation`] で記録する。名前は仮称で人の確認待ち。
     Deletion,
+    /// 管理者の再招待の発行。招待の [`ChangeKind::Issuance`] と分ける。名前は仮称で人の確認待ち。
+    AdministratorReinvitationIssuance,
 }
 
 /// 1 件の記録。`Recorded` からだけ得られる。

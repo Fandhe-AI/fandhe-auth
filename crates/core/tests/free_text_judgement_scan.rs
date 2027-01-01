@@ -1015,7 +1015,7 @@ const STRUCTURAL: [&str; 63] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 67] = [
+const EXTERNAL: [(&str, bool, &str); 69] = [
     (
         "PrincipalStateStore",
         false,
@@ -1035,6 +1035,16 @@ const EXTERNAL: [(&str, bool, &str); 67] = [
         "SessionRecoveryScopeSeed",
         false,
         "試験の準備の口の trait。引数はセッション ID だけで、実装は試験の型が持つ",
+    ),
+    (
+        "SessionValueHashSource",
+        false,
+        "試験の準備の口の trait。引数は提示するセッション値だけで、実装は試験の型が持つ",
+    ),
+    (
+        "InvitationIssuerSeed",
+        false,
+        "試験の準備の口の trait。引数は本人の ID だけで、実装は試験の型が持つ",
     ),
     (
         "RecoveryFlowStore",
