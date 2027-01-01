@@ -204,3 +204,5 @@ spec の本文は写さず、ID で引く。
 | 4/6 の選び（上の節。P11〜P13 を含む） | 未記入 |
 | 5/6 の選び（上の節。P14 を含む） | 未記入 |
 | 6/6 使い方の文書と全体の確かめ（上の節） | 未記入 |
+
+2026-12-31 追記（#1300）: `NonceKeyProvider`・`NonceKey` は、鍵を渡さず計算を頼む口 `NonceMacPort`（`dpop/nonce_mac.rs`）に替わった。上の文は記録した時点のもので、書き換えない（`docs/records/task-429-dpop-nonce.md`）。
