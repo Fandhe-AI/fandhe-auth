@@ -7,11 +7,12 @@
 mod common;
 
 use common::backup_values::{bytea_field, encoded, representative, with_table};
-use common::key_separation::{KeyUse, OutputScan, carry_user_code_key, scan_output, stand_ins};
-use common::outbox_proc::unhex;
+use common::key_separation::{
+    KeyUse, OutputScan, carry_user_code_key, detected, key_of, scan_output, stand_ins,
+};
 use common::rand_secret;
 use fandhe_auth_it_harness::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
-use fandhe_auth_it_harness::secret_scan::{CheckedScan, Detail, Form, Unscannable};
+use fandhe_auth_it_harness::secret_scan::{CheckedScan, Form, Unscannable};
 
 /// 秘密でない固定の値の表と、行の無い表。
 const BASE_DUMP: &[u8] = b"-- header\n\
@@ -21,24 +22,9 @@ row\n\
 COPY public.empty (v) FROM stdin;\n\
 \\.\n";
 
-fn key_of(registry: &ValueRegistry, key_use: KeyUse) -> Vec<u8> {
-    registry
-        .entries()
-        .iter()
-        .find(|e| e.stage().as_str() == key_use.label())
-        .and_then(|e| unhex(e.hex_value().expose()))
-        .expect("key of use")
-}
-
 /// `key_use` の段・種類・`form` の形の検知があり、ほかの用途の段の検知が無い。
 fn assert_found(checked: &CheckedScan, key_use: KeyUse, form: Form) {
-    let found = checked.main.detections.iter().any(|d| {
-        d.stage == key_use.label()
-            && d.secret_kind == key_use.kind()
-            && d.form == form
-            && d.detail == Detail::Primary
-            && !d.wrapped
-    });
+    let found = detected(checked, key_use, form);
     let label = key_use.label();
     assert!(found, "{label}: {}", checked.summary());
     let only = checked.main.detections.iter().all(|d| d.stage == label);

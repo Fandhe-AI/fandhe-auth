@@ -9,7 +9,7 @@ use super::ops_registry::{is_clean, scan_rows};
 use super::outbox_proc::unhex;
 use fandhe_auth_it_harness::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
 use fandhe_auth_it_harness::secret_scan::{
-    CheckedScan, ScanPlan, Surface, SurfaceKind, builtin_control, checked_scan,
+    CheckedScan, Detail, Form, ScanPlan, Surface, SurfaceKind, builtin_control, checked_scan,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 
@@ -81,6 +81,27 @@ pub fn stand_ins(uses: &[KeyUse]) -> ValueRegistry {
             .expect("record");
     }
     registry
+}
+
+/// `key_use` の段に登録した鍵。
+pub fn key_of(registry: &ValueRegistry, key_use: KeyUse) -> Vec<u8> {
+    registry
+        .entries()
+        .iter()
+        .find(|e| e.stage().as_str() == key_use.label())
+        .and_then(|e| unhex(e.hex_value().expose()))
+        .expect("key of use")
+}
+
+/// `key_use` の段・種類・`form` の形の検知がある。
+pub fn detected(checked: &CheckedScan, key_use: KeyUse, form: Form) -> bool {
+    checked.main.detections.iter().any(|d| {
+        d.stage == key_use.label()
+            && d.secret_kind == key_use.kind()
+            && d.form == form
+            && d.detail == Detail::Primary
+            && !d.wrapped
+    })
 }
 
 /// 発行の流れで使った HMAC 鍵を、ユーザーコードの段で `into` に写す。

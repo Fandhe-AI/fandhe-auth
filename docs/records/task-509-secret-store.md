@@ -130,7 +130,7 @@ git grep -lE 'SECR-9([^0-9]|$)|AVLB-28' -- 'crates/*/src/*.rs'
 | DPoP の nonce | `sep-dpop-nonce` | 代役 |
 
 - 代役は 32 バイトの乱数で、DB に渡していない。
-- 確かめた面: 参照実装の認証 DB 全体のダンプ、論理バックアップのテキスト、復元後の DB のダンプ。
+- 確かめた面: 参照実装の認証 DB（8.3 の範囲の schema を入れたもの）のダンプ、論理バックアップのテキスト、復元後の DB のダンプ。
 - 走査は 2 通り: テキスト全体と、`COPY` の列の値（`bytea` は復号する）。
 - 合格: 両方で対照が通り、全バイトを読み、検査不能 0、どの形でも一致 0 件。用途の段が 1 つでも欠ければ検査不能になる。
 - 変異（試験の中に常設）: 同じ DB の表 `key_separation_mutant` に、9 用途の鍵を `bytea`（生）と `text`（base64）で入れる。3 つの出力の全てで、テキスト全体は `Hex`・`Base64`、列の値は `Raw`・`Base64` の形で、用途ごとに検知されることを求める。
@@ -153,6 +153,8 @@ git grep -lE 'SECR-9([^0-9]|$)|AVLB-28' -- 'crates/*/src/*.rs'
 ### 8.3 限界
 
 - 代役は DB に渡していないので、0 件は当然の結果である。示せるのは、置けば検知できることまで。
+- ユーザーコードの鍵も、store に渡るのは HMAC の結果だけで鍵が DB に届く経路が無いので、この鍵の 0 件も当然の結果である。
+- 走査した DB に入れた schema は、`storage_dump::install_schemas` の 6 つ（session・token〔revocation を含む〕・auth_code・invitation・device_request・recovery_code）と signing_key・audit・pairwise_id だけである。ほかの schema（`minimal_host` が入れる credential・principal・issuance など）の表は含まない。
 - KEK で包んだ形・ハッシュ・暗号化・圧縮の形は見つけない。「包んだ形でも置かない」は契約の文だけで、試験では確かめていない。
 - custom 形式のバックアップの本体、クラスタ共通の情報、途中で取ったバックアップは対象外である。
 - Docker の試験は CI で流れない（`TASK-6`）。
@@ -170,5 +172,7 @@ git grep -lE 'SECR-9([^0-9]|$)|AVLB-28' -- 'crates/*/src/*.rs'
 | Q2 | 登録は用途ごとに分ける。`sub` と `sid` の鍵は 1 本でも 2 本でもよい（試験は 2 本） |
 | Q3 | 認証 DB と別の場所に置き、全インスタンスで共有する。場所は組込み先が選ぶ |
 | Q5 | KEK・デバイスの照合の鍵の口は作らず、試験用の値を登録簿に入れて走査する |
+| Q3（包んだ形） | 鍵は KEK で包んだ形でも認証 DB と同じ保存面に置かない（契約の文だけ。`SECR-9` の行の文ではない） |
+| Q2（兼用） | 鍵をほかの用途の鍵と兼ねない（`sub` と `sid` の間は同じでもよい。`sub`・`sid` の口の doc。`SECR-9` の行の文ではない） |
 
 4.1 の表の「契約のコメントに無い点」のうち、`sub`・`sid` の口と、K4 の公開の口（`UserCodeHmac`・`insert_unique_user_code`）の置き場の条件は、この段で doc に書いた。nonce の口の文は #1300・#1301 に残る。
