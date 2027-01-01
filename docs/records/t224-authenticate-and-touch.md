@@ -139,7 +139,7 @@ spec への記録は `D-2026-12-31-3` の (3)(v)(w)。
 
 ### 流した確かめ（終了コード）
 
-試験のコミット `39c38c334` の内容で流した。
+試験のコミット `39c38c334` の内容で流した。→ 2027-01-01: 後の `b1797bf5f` が試験の共有の部品を変えた。最終の内容での流し直しは下の「流し直し」の節。上の検知力の表も `b1797bf5f` の前の記録。
 
 - `cargo fmt --all --check`・`cargo clippy --locked`（core・db-tests・adapter-pg、`--all-targets -- -D warnings`）: 0
 - `cargo test --locked -p fandhe-auth-core --lib`: 0（3267 件合格・1 件除外）
@@ -147,6 +147,29 @@ spec への記録は `D-2026-12-31-3` の (3)(v)(w)。
 - `cargo test --locked -p fandhe-auth-adapter-pg --test session_clock_skew_pg -- --ignored`（Docker）: 0（3 件合格）
 - `make lint`・`make secret-scan`・`make check`: 0
 - `make test` の全体は流していない（未検証）。`security-auditor` の監査と人のレビューは受けていない（実装した agent の自己確認だけ）。
+
+### 流し直し（2027-01-01）
+
+試験の内容は `e84b51620`。`39c38c334` との差は、`docs` の外では `completion_tests.rs` と `config_change_tests.rs` だけである。
+
+- `cargo fmt --all --check`・`cargo clippy --locked`（core・db-tests・adapter-pg、`--all-targets -- -D warnings`）: 0
+- `cargo test --locked -p fandhe-auth-core --lib`: 0（3267 件合格・1 件除外）
+- `cargo test --locked -p fandhe-auth-db-tests`: 0（1297 件合格）
+- `cargo test --locked -p fandhe-auth-adapter-pg --test session_clock_skew_pg -- --ignored`（Docker）: 0（3 件合格）
+- `make check`・`make lint`・`make secret-scan`: 0
+- `make test` の全体は流していない（未検証）。
+
+検知力は、`fandhe-auth-core --lib` の全体で次を 1 つずつ当てて落ちることを確かめ、元へ戻した。PostgreSQL の壊し方は流し直していない。
+
+| 壊した形（当てた場所） | 落ちた件数 |
+| --- | --- |
+| `authenticate_and_touch_tests` の模擬の `Row::live` から絶対期限を外す | 2 |
+| 同じ `Row::live` から無操作の期限を外す | 2 |
+| `config_change_tests` の `create` が渡す無操作の期限を既定値にする | 2（C） |
+| `Model` の `within_idle_timeout` を常に真にする | 8 |
+| `clock_skew_tests` の段と組のずれを全て 0 にする | 3 |
+
+上の 2 行は、照会と更新が共有する `Row::live` を壊した。照会の側だけから絶対期限を外すと、3267 件が全て合格した（後の更新が拒むため。この形は検知しない）。
 
 ### 確かめていないこと
 
