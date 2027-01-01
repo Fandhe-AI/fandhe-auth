@@ -82,6 +82,7 @@
   - 削除済みの本人も再開する形は `LIFE-50/resume-deleted` だけ、記録の番号と版の順を見ない形は `-stale-version` の 2 件だけ。
   - 版を比べない・操作者の状態を見ない・招待を残す・読んでから書く・拒みながら書く・拒みながら鍵を失効させる形、API Key・PAT を失効させない形も、狙いのケースだけで落ちる。正しい形と混雑の対照は全件合格。
 - PostgreSQL の試験は `crates/adapter-pg/tests/principal_state_pg.rs`（表の 28 件と、確定の時点の失敗で何も残らないこと）と、`ledger_first_pg.rs`（台帳への追記の失敗で DB が変わらないこと）。
+- PostgreSQL で試していないもの: 停止と削除の再適用の重なり、停止と招待の消費の重なり、crate の中の入口（`principal_state_change.rs`）からの通し。#8385 で追う。
 - 流した結果（この行を足したコミット〔`349579fb5` の次〕の内容で流した。`main` の取り込みの後は下に書く）。どれも終了コード 0。
   - `cargo fmt --all --check` は差分なし。`cargo clippy --locked --workspace --all-targets -- -D warnings` は指摘なし。
   - `cargo test --locked --no-fail-fast -p fandhe-auth-core -p fandhe-auth-db-tests -p fandhe-auth-minimal-host -p fandhe-auth-third-party-host`: 合格 6408、不合格 0、除外 7。

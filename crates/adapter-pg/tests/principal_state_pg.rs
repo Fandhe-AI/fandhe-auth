@@ -285,8 +285,8 @@ async fn call(
     }
 }
 
-/// `HOST-11`: 途中で失敗した停止・再開は何も残さない。失敗の後の拒否された記録は台帳に残るので、
-/// 陽性対照は本人の状態の版が記録の番号になることを見る。
+/// `HOST-11`: 途中で失敗した停止・再開は何も残さない。失敗した呼び出しの記録は台帳に残る。
+/// 陽性対照は、同じ準備で成功し、表が変わることだけを見る（版の値は契約の表で見る）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn a_failure_at_commit_leaves_nothing_of_a_suspension_or_resumption() {
