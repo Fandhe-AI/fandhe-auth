@@ -6,6 +6,7 @@
 //! 本体に置く数値は、出典が本体の各領域の ID を持つものだけ（`HOST-17` の線引き）。想定する最大の分断の長さ B は
 //! 組込み先の値で複製しない（`HOST-19`）。組込み先や RP の側の値と未決の値（`IDLK-22` の期限・`RVPG-62` の周期と有効期間・
 //! `PLG-4`・`AUDB-23` の期限・RP の受理側の許容）は既定値を置かず未設定（`None`）で表し、未設定のまま検査に渡れば拒否される。
+//! 自社の発行者（`provider_issuer`。`DPOL-48`）だけは、未設定でも検査を通る（Provider を使わない組込み先がある）。
 //!
 //! この型の値は検証前のデータで、境界の合格を意味しない。秘密値は持たず、接続 ID などの参照で表して
 //! `SecretProvider`（仮称）が解決する。この型に秘密の欄を足さない（`HOST-20`）。
@@ -24,7 +25,7 @@
 //! assert_eq!(c.max_partition(), Some(Duration::from_secs(60)));
 //! assert_eq!(c.first_passkey_grant_ttl(), None);
 //! ```
-//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 36 欄すべてを書き、落ちる理由を欄の非公開（E0451）
+//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 37 欄すべてを書き、落ちる理由を欄の非公開（E0451）
 //! だけにしてある。ただし誤りの番号は照合されず、別の理由の誤りでも通る弱い確認なので、欄の名前・型を変えたらこの例も直す。
 //! ```compile_fail
 //! use fandhe_auth_core::auth_config::AuthConfig;
@@ -67,6 +68,7 @@
 //!     invitation_ttl: std::time::Duration::ZERO,
 //!     outbound_timeout: std::time::Duration::ZERO,
 //!     issuance_transfer_wait: std::time::Duration::ZERO,
+//!     provider_issuer: None,
 //! };
 //! ```
 //! 検査を通った [`ValidConfig`] は [`AuthConfig::validate`] でしか作れない（`HOST-17`）。
@@ -83,7 +85,8 @@
 //!     .with_external_login_flow_ttl(minute * 5)
 //!     .with_outbox_lease(minute)
 //!     .with_rp_iat_future_tolerance(minute)
-//!     .with_client_assertion_max_lifetime(minute);
+//!     .with_client_assertion_max_lifetime(minute)
+//!     .with_provider_issuer("https://issuer.example.test");
 //! let valid: ValidConfig = config.validate().expect("all items are set");
 //! assert_eq!(valid.config(), &config);
 //! assert!(AuthConfig::new().validate().is_err());
@@ -108,6 +111,7 @@ use std::time::Duration;
 use crate::api_key::{API_KEY_LIFETIME_LIMIT, DEFAULT_API_KEY_LIFETIME};
 use crate::clock_offset::TSkew;
 use crate::db_contract::PhoneOnlyInvitation;
+use crate::issuer::IssuerSetting;
 
 pub use validate::{ConfigError, ConfigErrorKind, ValidConfig};
 
@@ -239,6 +243,7 @@ pub struct AuthConfig {
     invitation_ttl: Duration,
     outbound_timeout: Duration,
     issuance_transfer_wait: Duration,
+    provider_issuer: Option<IssuerSetting>,
 }
 
 impl AuthConfig {
@@ -247,8 +252,9 @@ impl AuthConfig {
     /// passkey の state は 5 分、保留の認可要求は 10 分、時計のずれの許容は T_skew の初期値。件数は保留の認可要求が
     /// 60,000、送信元ごとが 1,000、コードの失敗が 5 回。国の保持は 30 日、認可コードは 60 秒、RP の鍵の継続利用は
     /// 1 時間、届けるコードは 10 分、端末認可の期限と間隔は 600 秒と 5 秒、API Key は 30 日と 366 日、台帳の印の周期は 1 分。
-    /// 新しい本人への招待の有効期間は 24 時間。外向き通信の打ち切りは 10 秒。電話番号だけの招待は拒否。他の 8 欄は未設定
-    /// （`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`・`AUDB-23`・`CLM-20`・`OCL-25`）。
+    /// 新しい本人への招待の有効期間は 24 時間。外向き通信の打ち切りは 10 秒。電話番号だけの招待は拒否。他の 9 欄は未設定
+    /// （`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`・`AUDB-23`・`CLM-20`・`OCL-25`・`DPOL-48`）。
+    /// 未設定の欄のうち `provider_issuer` だけは、[`AuthConfig::validate`] が未設定を通す。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -289,7 +295,21 @@ impl AuthConfig {
             invitation_ttl: DEFAULT_INVITATION_TTL,
             outbound_timeout: DEFAULT_OUTBOUND_TIMEOUT,
             issuance_transfer_wait: DEFAULT_ISSUANCE_TRANSFER_WAIT,
+            provider_issuer: None,
         }
+    }
+
+    /// 自社の Provider の発行者の識別子 `iss`（`DPOL-48`）を設定する。外部 IdP の issuer ではない。既定値は無い。
+    ///
+    /// - 形は https で末尾 `/` なし。この関数では拒否せず、[`AuthConfig::validate`] が不正な形（空文字を含む）を拒否する。
+    /// - 未設定は `validate` を通る（Provider を使わない場合は設定しない）。未設定の拒否は発行者を使う側が持つ約束で、
+    ///   発行・検証への結線はまだ無い。Provider を使う組込み先は [`AuthConfig::provider_issuer`] が `Some` かを自分でも確かめる。
+    /// - 秘密を渡さない。`AuthConfig` と [`ValidConfig`] の `Debug` はこの値を出さない（[`AuthConfig::provider_issuer`] は返す）。
+    /// - 名前は仮称で人の確認待ち。
+    #[must_use]
+    pub fn with_provider_issuer(mut self, value: impl Into<String>) -> Self {
+        self.provider_issuer = Some(IssuerSetting::new(value.into()));
+        self
     }
 
     /// 電話番号だけの招待を許すかを設定する。既定は拒否（`D-2026-12-27-2` の (3)(e)）。
@@ -828,6 +848,12 @@ impl AuthConfig {
     #[must_use]
     pub fn api_key_max_lifetime(&self) -> Duration {
         self.api_key_max_lifetime
+    }
+
+    /// 自社の Provider の発行者の識別子。未設定は `None`。
+    #[must_use]
+    pub fn provider_issuer(&self) -> Option<&str> {
+        self.provider_issuer.as_ref().map(IssuerSetting::as_str)
     }
 }
 

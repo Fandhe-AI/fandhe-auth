@@ -33,6 +33,7 @@ fn complete() -> AuthConfig {
         .with_outbox_lease(minute)
         .with_rp_iat_future_tolerance(minute)
         .with_client_assertion_max_lifetime(minute)
+        .with_provider_issuer("https://issuer.example.test")
 }
 
 /// 境界 1 つ分。`inside` は受理、`outside` は（項目名, 種類）で拒否。`at` は端を含まない境界だけ拒否する。
@@ -575,8 +576,12 @@ fn boundary_table_covers_every_field() {
     assert!(LOWER_ONLY.iter().all(|f| fields.contains(f)));
     let mut expected = BTreeSet::new();
     for field in fields {
-        // 文字の集合と電話番号の扱いは、大小の境界を持たない。
-        if field == "delivered_code_alphabet" || field == "phone_only_invitation" {
+        // 文字の集合・電話番号の扱い・発行者は、大小の境界を持たない。発行者の形の拒否は
+        // `auth_config_validate.rs` と `src/issuer/tests.rs` が持つ。
+        if matches!(
+            field,
+            "delivered_code_alphabet" | "phone_only_invitation" | "provider_issuer"
+        ) {
             continue;
         }
         expected.insert((field, "lower"));

@@ -34,6 +34,9 @@ const REQUIRED: [(&str, Setter); 8] = [
     }),
 ];
 
+/// 型が `Option` でも未設定を `validate` が通す欄。足すときは、使う側で未設定を拒否する箇所を示す。
+const UNSET_ALLOWED: [&str; 1] = ["provider_issuer"];
+
 fn complete() -> AuthConfig {
     REQUIRED
         .iter()
@@ -77,6 +80,25 @@ fn each_missing_item_is_rejected_by_name() {
             .fold(AuthConfig::new(), |config, (_, set)| set(config));
         assert_rejected(&config, missing, ConfigErrorKind::Unset);
     }
+}
+
+/// 発行者の未設定は通し、空文字と不正な形は拒否する（`DPOL-48`。番号 321）。
+#[test]
+fn provider_issuer_may_be_unset_but_not_malformed() {
+    let valid = complete().validate().expect("unset issuer is allowed");
+    assert_eq!(valid.config().provider_issuer(), None);
+    for bad in [
+        "",
+        " ",
+        "http://issuer.example.test",
+        "https://issuer.example.test/",
+    ] {
+        let config = complete().with_provider_issuer(bad);
+        assert_eq!(config.provider_issuer(), Some(bad));
+        assert_rejected(&config, "provider_issuer", ConfigErrorKind::NotAllowed);
+    }
+    let set = complete().with_provider_issuer("https://issuer.example.test");
+    assert_accepted(&set);
 }
 
 /// 各領域の検査が結線されていることの代表例（`RVPG-62`・`AMTH-8`・`RVPG-9`・`SESS-18`・`PLG-4`・`AUDB-23`）。
@@ -845,7 +867,7 @@ fn initial_values_cannot_be_loosened() {
     }
 }
 
-/// HOST-19: 既定値を持たない欄（型が `Option`）は `REQUIRED` と一致し、`new` はどれも埋めない。
+/// HOST-19: 既定値を持たない欄（型が `Option`）は `REQUIRED` と `UNSET_ALLOWED` の和と一致し、`new` はどれも埋めない。
 #[test]
 fn host_held_items_have_no_default() {
     let mut optional: Vec<&str> = config_fields()
@@ -854,6 +876,7 @@ fn host_held_items_have_no_default() {
         .map(|(name, _)| *name)
         .collect();
     let mut required: Vec<&str> = REQUIRED.iter().map(|(name, _)| *name).collect();
+    required.extend(UNSET_ALLOWED);
     optional.sort_unstable();
     required.sort_unstable();
     assert_eq!(optional, required);
@@ -869,7 +892,9 @@ fn host_held_items_have_no_default() {
         c.rp_iat_future_tolerance(),
         c.client_assertion_max_lifetime(),
     ];
-    assert_eq!(defaults.len(), required.len());
+    // `provider_issuer` は型が `Duration` でないので配列の外で確かめる。
+    assert_eq!(c.provider_issuer(), None);
+    assert_eq!(defaults.len() + 1, required.len());
     assert!(defaults.iter().all(Option::is_none));
 }
 
@@ -882,6 +907,10 @@ fn every_field_has_a_rejected_setting() {
     let zero = Duration::ZERO;
     let c = complete;
     let rejected: Vec<(&str, AuthConfig)> = vec![
+        (
+            "provider_issuer",
+            c().with_provider_issuer("http://issuer.example.test"),
+        ),
         ("notice_retry_cutoff", c().with_notice_retry_cutoff(zero)),
         (
             "change_feed_retention",

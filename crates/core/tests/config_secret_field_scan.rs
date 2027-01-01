@@ -2,7 +2,7 @@
 //!
 //! 対象は `src/auth_config.rs` と `src/auth_config/*.rs`（試験のファイルも除かない）。次が 0 件で合格する。
 //! - S1: `AuthConfig` の欄の型が `Duration`・`Option<Duration>`・`u8`・`u32` でも `delivered_code_alphabet: String` でも
-//!   `phone_only_invitation: PhoneOnlyInvitation` でもない
+//!   `phone_only_invitation: PhoneOnlyInvitation` でも `provider_issuer: Option<IssuerSetting>` でもない
 //! - S2: `AuthConfig` の欄の名前が秘密を示す語を含む（型によらない。大文字小文字を区別せず、語の `_` が無い綴りも数える）
 //! - S3: 下の 4 つの型のほかに型の定義がある
 //! - S4: `ValidConfig`・`ConfigError` の欄か、`ConfigErrorKind` の列挙子の形が想定と違う
@@ -32,6 +32,9 @@ const ALPHABET: (&str, &str) = ("delivered_code_alphabet", "String");
 
 /// 電話番号だけの招待の扱い。値を持たない列挙で、秘密を入れられない。
 const PHONE_POLICY: (&str, &str) = ("phone_only_invitation", "PhoneOnlyInvitation");
+
+/// 発行者の URL の欄。公開する値で、`validate` が userinfo つきの値を拒否し、型の `Debug` は値を出さない。
+const PROVIDER_ISSUER: (&str, &str) = ("provider_issuer", "Option<IssuerSetting>");
 
 /// `token`・`key` は既存の寿命の欄の名前に当たるので入れない。
 const SECRET_WORDS: [&str; 10] = [
@@ -131,7 +134,8 @@ fn body_line(owner: &str, line: &str) -> Vec<&'static str> {
     let mut rules = Vec::new();
     match owner {
         "AuthConfig" => {
-            if !ALLOWED_TYPES.contains(&ty) && (name, ty) != ALPHABET && (name, ty) != PHONE_POLICY
+            if !ALLOWED_TYPES.contains(&ty)
+                && ![ALPHABET, PHONE_POLICY, PROVIDER_ISSUER].contains(&(name, ty))
             {
                 rules.push("S1");
             }
@@ -242,12 +246,70 @@ fn config_types_hold_no_secret_field() {
     let found = violations(&files);
     assert!(found.is_empty(), "{found:#?}");
     // 例外の欄が改名されたら、例外の定義を見直す。
-    for (name, ty) in [ALPHABET, PHONE_POLICY] {
+    for (name, ty) in [ALPHABET, PHONE_POLICY, PROVIDER_ISSUER] {
         let exception = format!("{name}: {ty},");
         assert!(
             sources[0].1.lines().any(|l| l.trim() == exception),
             "no {name}"
         );
+    }
+}
+
+/// 必須の欄を埋め、発行者に `issuer` を渡した設定。
+fn filled(issuer: &str) -> AuthConfig {
+    let minute = std::time::Duration::from_secs(60);
+    AuthConfig::new()
+        .with_max_partition(minute)
+        .with_first_passkey_grant_ttl(minute * 10)
+        .with_status_probe_interval(minute)
+        .with_status_snapshot_max_age(minute * 2)
+        .with_external_login_flow_ttl(minute * 5)
+        .with_outbox_lease(minute)
+        .with_rp_iat_future_tolerance(minute)
+        .with_client_assertion_max_lifetime(minute)
+        .with_provider_issuer(issuer)
+}
+
+/// HOST-20・SECR-23: 検査前と検査後の `Debug` に、発行者の欄の値が出ない（`serde` の出力は下の型の確認で 0）。
+#[test]
+fn issuer_value_is_not_in_debug_output() {
+    let raw = concat!("https://user", ":", "leak-marker@issuer.example.test");
+    let unchecked = filled(raw);
+    assert_eq!(unchecked.provider_issuer(), Some(raw));
+    let accepted = "https://leak-marker.example.test";
+    let valid = filled(accepted).validate().expect("accepted");
+    assert_eq!(valid.config().provider_issuer(), Some(accepted));
+    for shown in [
+        format!("{unchecked:?}"),
+        format!("{unchecked:#?}"),
+        format!("{valid:?}"),
+        format!("{valid:#?}"),
+    ] {
+        assert!(shown.contains("provider_issuer"), "{shown}");
+        assert!(!shown.contains("leak-marker"), "{shown}");
+        assert!(!shown.contains("example.test"), "{shown}");
+    }
+}
+
+/// HOST-20・SECR-23: 拒否の表示に渡した値が出ず、userinfo つきの URL は `ValidConfig` に入らない。
+#[test]
+fn rejected_issuer_is_not_echoed() {
+    let config = filled(concat!(
+        "https://user",
+        ":",
+        "leak-marker@issuer.example.test"
+    ));
+    let error = config.validate().expect_err("userinfo is rejected");
+    assert_eq!(
+        (error.item(), error.kind()),
+        ("provider_issuer", ConfigErrorKind::NotAllowed)
+    );
+    for shown in [
+        format!("{error}"),
+        format!("{error:?}"),
+        format!("{error:#?}"),
+    ] {
+        assert!(!shown.contains("leak-marker"), "{shown}");
     }
 }
 
@@ -329,6 +391,10 @@ fn s1_rejects_every_other_type() {
         ["S1"]
     );
     assert_eq!(with_field("pub(crate) a: String,"), ["S1"]);
+    assert_eq!(with_field("issuer: Option<String>,"), ["S1"]);
+    assert_eq!(with_field("provider_issuer: Option<String>,"), ["S1"]);
+    assert_eq!(with_field("other: Option<IssuerSetting>,"), ["S1"]);
+    assert!(with_field("provider_issuer: Option<IssuerSetting>,").is_empty());
 }
 
 #[test]
