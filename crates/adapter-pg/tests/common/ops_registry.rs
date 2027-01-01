@@ -283,9 +283,19 @@ pub fn scan_tables(registry: &ValueRegistry, rows: &[(String, Vec<u8>)]) -> Opti
         expected_surfaces: vec![SurfaceKind::DbDump],
         registry_path: None,
     };
+    Some(scan_rows(&picked, &plan, rows))
+}
+
+/// 表ごとのバイト列を 1 面ずつにして掛ける。空の表は許すので、全て空の場合は呼び出し元が
+/// `is_clean` に合計バイト数を渡して落とす。
+pub fn scan_rows(
+    registry: &ValueRegistry,
+    plan: &ScanPlan,
+    rows: &[(String, Vec<u8>)],
+) -> CheckedScan {
     let surfaces: Vec<Surface> = rows
         .iter()
         .map(|(_, r)| Surface::bytes(SurfaceKind::DbDump, r.clone()).allow_empty())
         .collect();
-    Some(checked_scan(&picked, &plan, &surfaces, &builtin_control()))
+    checked_scan(registry, plan, &surfaces, &builtin_control())
 }
