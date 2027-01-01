@@ -357,7 +357,7 @@ where
 }
 
 /// 挟むケースの本人 1 人。認証手段 2 件と、通常のセッション 2 本を持つ。
-struct Interleaved {
+struct CutSetup {
     first: CredentialId,
     target: CredentialId,
     value: PresentedSession,
@@ -366,7 +366,7 @@ struct Interleaved {
     bystander: AuthenticatedSession,
 }
 
-async fn interleaved_setup<S>(store: &S, case: u8, who: u8) -> Result<Interleaved, String>
+async fn interleaved_setup<S>(store: &S, case: u8, who: u8) -> Result<CutSetup, String>
 where
     S: CredentialStore + SessionStore + SessionValueHashSource + EnrollmentSeed,
 {
@@ -382,7 +382,7 @@ where
     {
         return Err("setup: additional credential".to_owned());
     }
-    Ok(Interleaved {
+    Ok(CutSetup {
         first,
         target,
         value,
@@ -420,7 +420,7 @@ async fn expect_kept<S>(
     store: &S,
     case: u8,
     who: u8,
-    set: &Interleaved,
+    set: &CutSetup,
     stage: &str,
 ) -> Result<(), String>
 where
@@ -435,7 +435,7 @@ where
 }
 
 /// 陽性対照: 有効なセッションからの同じ削除は成立する。
-async fn expect_control<S>(store: &S, case: u8, who: u8, set: &Interleaved) -> Result<(), String>
+async fn expect_control<S>(store: &S, case: u8, who: u8, set: &CutSetup) -> Result<(), String>
 where
     S: CredentialStore + RevocationStore,
 {
