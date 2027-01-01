@@ -63,7 +63,7 @@ fn remove_with(
         world,
         world,
         world,
-        &holder(),
+        ActingSessionCondition::new(holder(), 5),
         cid(3),
     ))
 }

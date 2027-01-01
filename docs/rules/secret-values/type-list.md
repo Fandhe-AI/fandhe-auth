@@ -26,7 +26,6 @@
 - `fandhe-auth-core` の `AuthCodeValue`・`NewAuthCode`（`crates/core/src/db_contract/auth_code.rs`。公開。`SecretString` を持ち、`Debug` は固定の文字列。TASK-589・SECR-10・SECR-29・SECR-30）
 - `fandhe-auth-core` の `IssuedTokenSet`（`crates/core/src/db_contract/token.rs`。公開。refresh を `NewRefresh`（値は `SecretString`）で持ち、`Debug` は固定の文字列。TASK-589・SECR-10・SECR-29・SECR-30）
 - `fandhe-auth-core` の `NewFirstPasskeyGrant`・`FirstPasskeyGrantRedemption`（`crates/core/src/db_contract/first_passkey_grant.rs`。公開。どちらも `SessionId` を持ち、`Debug` は固定の文字列。`sid` は返す口を持つが等値比較しない。TASK-796 2/6・SECR-10・SECR-29・SECR-30）
-- `fandhe-auth-core` の `NonceKey`（`crates/core/src/dpop/nonce_key.rs`。crate 内。`SecretString` を持つ。DPoP の nonce の HMAC の鍵。`Debug` は固定の文字列。AGCR-25・SECR-9。SECR-10・SECR-29）
 - `fandhe-auth-core` の `OutboundRequest`・`OutboundResponse`（`crates/core/src/outbound_http.rs`。ヘッダの値と本文に `SecretString` を持つ。SECR-10・SECR-29）
 - `fandhe-auth-core` の `BrowserBinding`（`crates/core/src/external_login.rs`。`SecretString` を持つ）と、それを持つ `BeginRequest`（SECR-10・SECR-29）
 - `fandhe-auth-core` の `IssuedBrowserBinding`・`BindingDigest`（`crates/core/src/external_login/binding.rs`。crate 内。`SecretString` を持つ。結び付けの値の発行と比較用の保存形。`BindingDigest` は `FlowState`・`BeginOutcome` が持つ。SECR-10・SECR-29）
@@ -73,4 +72,5 @@
 - `fandhe-auth-core` の `PasskeyAddStartRequest`・`PasskeyAddFinishRequest`（`crates/core/src/passkey_add.rs`）・`ContactChangeRequest`（`crates/core/src/contact_change.rs`）・`InvitationIssueRequest`（`crates/core/src/invitation_issue.rs`）（いずれも crate 内の要求の型。提示されたセッション・state の本体・`StateId` は借用で持ち、`ContactChangeRequest` は `Contact`（`Debug` は固定の伏せ字）を所有して持つ。要求の型は `Debug` を実装しない。TASK-236 4/8・SECR-10・SECR-29。一覧に含めるかは人の判断待ち〔ACPT-7〕）
 - `fandhe-auth-client` の `RenewedTokens`（`crates/client/src/refresh_coalesce/session_refresh.rs`。公開。更新で得たアクセストークンと refresh を `SecretString` で持つ。`Debug` は固定の文字列で、`Display`・`PartialEq`・`Serialize` は実装しない。同じ入口 `SessionRefresher::run` の結果はアクセストークンを `SecretString` で運ぶ。同じファイルの公開の `StoredRefresh` は `Current` で保存中の refresh を `SecretString` で運び、`Debug`・`Display`・`PartialEq`・`Clone`・`Serialize` は実装しない。TASK-325 1/8・SECR-10・SECR-29・SECR-30。型の名前は仮称で、一覧に含めるかは人の判断待ち〔ACPT-7〕）
 - 外部ログインの根拠の `nonce` を持つ型は `./type-list-evidence.md`。
+- `fandhe-auth-core` の `IssuedDpopNonce`（`dpop/nonce.rs`。nonce を `SecretString` で持ち、`Debug` は固定の文字列。TASK-429・SECR-10・SECR-29。秘密値扱いは暫定で人の判断待ち〔ACPT-7〕）
 - 停止と再開の型と `CompleteInput` は `./type-list-principal-state.md`。

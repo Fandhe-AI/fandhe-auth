@@ -1,9 +1,9 @@
 //! 4 つの口を受ける検証の段（AGCR-56。名前は仮称・提案で、人の確認待ち）。
 //!
-//! 役割: D7 を通った [`SignedProof`] に、D8・D9・D11・D12・D13 と、nonce の鍵の取得、D14 の記録を、4 つの口
-//! （`Clock`・`ReplayStore`・`NonceKeyProvider`・`PublicUrlResolver`）経由で順に掛ける。口は 4 つとも必須で、
+//! 役割: D7 を通った [`SignedProof`] に、D8・D9・D11・D12・D13 と、nonce の計算、D14 の記録を、4 つの口
+//! （`Clock`・`ReplayStore`・`NonceMacPort`・`PublicUrlResolver`）経由で順に掛ける。口は 4 つとも必須で、
 //! 既定の実装・省略できる形を置かない（HOST-23）。依存を渡さずに呼ぶ経路は型で 0 件にする（AGCR-56）。
-//! 作らないもの: D1〜D6 の接続（TASK-431・AGCR-29 の人の確認待ち）、nonce の検証（TASK-429）、長さの上限の結線（値は `limits` が宣言済み）、
+//! 作らないもの: D1〜D6 の接続（TASK-431・AGCR-29 の人の確認待ち）、nonce の検証の結線（#1302）、長さの上限の結線（値は `limits` が宣言済み）、
 //! 対外の種類への写し（TASK-430）。成功は受理ではなく、受理を返す経路は 0 件のまま（ACPT-7）。
 
 use core::fmt;
@@ -18,7 +18,8 @@ use super::htu::check_htu;
 use super::iat::check_iat;
 use super::limits::DpopLimits;
 use super::method::check_htm;
-use super::nonce_key::{NonceKeyError, NonceKeyProvider};
+use super::nonce::NonceRequest;
+use super::nonce_mac::NonceMacPort;
 use super::public_url::{PublicUrlResolver, RequestPath};
 use super::replay::{JtiUse, ReplayStore, record_proof_jti};
 use super::signature::SignedProof;
@@ -46,6 +47,8 @@ impl fmt::Debug for ProofSite<'_> {
 pub(crate) struct ProofRequest<'a> {
     pub(crate) method: &'a str,
     pub(crate) path: &'a RequestPath,
+    /// 検証済みの登録の `client_id`。proof から取った値は渡さない（nonce の入力。AGCR-25）。
+    pub(crate) client_id: &'a str,
     pub(crate) site: ProofSite<'a>,
 }
 
@@ -60,8 +63,8 @@ impl fmt::Debug for ProofRequest<'_> {
 pub(crate) enum PortCheckError {
     /// 既存の検査（D8・D9・D11〜D13）の拒否。
     Proof(DpopError),
-    /// nonce の鍵が取れない（欠け・使えない）。安全側に拒否する。
-    NonceKeyUnavailable,
+    /// nonce を計算できない（口の失敗・不正な `client_id`）。安全側に拒否する。
+    NonceUnavailable,
     /// `jti` が使用済み、または保存の失敗・成否不明。再試行しない（AGCR-23）。
     ReplayRefused,
 }
@@ -86,7 +89,7 @@ impl fmt::Debug for PortsChecked {
 pub(crate) struct DpopPorts<C, R, N, P> {
     clock: C,
     replay: R,
-    nonce_key: N,
+    nonce_mac: N,
     public_url: P,
 }
 
@@ -94,19 +97,19 @@ impl<C, R, N, P> DpopPorts<C, R, N, P>
 where
     C: Clock,
     R: ReplayStore,
-    N: NonceKeyProvider,
+    N: NonceMacPort,
     P: PublicUrlResolver,
 {
-    pub(crate) fn new(clock: C, replay: R, nonce_key: N, public_url: P) -> Self {
+    pub(crate) fn new(clock: C, replay: R, nonce_mac: N, public_url: P) -> Self {
         Self {
             clock,
             replay,
-            nonce_key,
+            nonce_mac,
             public_url,
         }
     }
 
-    /// D8 → D9 → D11 → （資源のみ）D12・D13 → nonce の鍵の取得 → D14 の記録の順に掛ける。
+    /// D8 → D9 → D11 → （資源のみ）D12・D13 → nonce の計算 → D14 の記録の順に掛ける。
     ///
     /// - 入力は D7 を通った `signed` だけ（AGCR-17）。時計は 1 回だけ読む（AUDB-16）。
     /// - D14 の記録は最後で、他の検査で落ちる proof の `jti` を消費しない。どの口の失敗も拒否で、再試行しない。
@@ -120,16 +123,13 @@ where
     ) -> impl Future<Output = Result<PortsChecked, PortCheckError>> + Send + use<'a, C, R, N, P> + 'a
     {
         let sync_part = self.sync_checks(signed, request, limits, sha);
-        let nonce_key = &self.nonce_key;
+        let nonce_mac = &self.nonce_mac;
         async move {
-            let record = sync_part?;
-            // 鍵はどちらの場所でも取り、取れなければ拒否する。
-            // TODO(TASK-429): nonce の検証をここ（D14 の前）に入れる。鍵は出力しない（SECR-11）。
-            match nonce_key.current_key().await {
-                Ok(_key) => {}
-                Err(NonceKeyError::Missing | NonceKeyError::Unavailable) => {
-                    return Err(PortCheckError::NonceKeyUnavailable);
-                }
+            let (nonce, record) = sync_part?;
+            // どちらの場所でも計算し、できなければ拒否する。値は比べずに捨てる。
+            // TODO(#1302): proof の `nonce` を `NonceRequest::verify_nonce` で比べる（D14 の前）。
+            if nonce.issue(nonce_mac).await.is_err() {
+                return Err(PortCheckError::NonceUnavailable);
             }
             match record.await {
                 JtiUse::Fresh => Ok(PortsChecked(())),
@@ -145,8 +145,13 @@ where
         request: &ProofRequest<'_>,
         limits: DpopLimits,
         sha: &dyn Sha256Port,
-    ) -> Result<impl Future<Output = JtiUse> + Send + use<'a, C, R, N, P> + 'a, PortCheckError>
-    {
+    ) -> Result<
+        (
+            NonceRequest,
+            impl Future<Output = JtiUse> + Send + use<'a, C, R, N, P> + 'a,
+        ),
+        PortCheckError,
+    > {
         let now_ms = self.clock.now();
         check_htm(signed, request.method)?;
         let trusted = self
@@ -163,7 +168,9 @@ where
             check_ath(signed, access_token, sha)?;
             check_cnf_jkt(signed, *cnf_jkt, sha)?;
         }
-        Ok(record_proof_jti(signed, sha, &self.replay, now_ms))
+        let nonce = NonceRequest::new(request.client_id, now_ms, limits.nonce_step())
+            .map_err(|_| PortCheckError::NonceUnavailable)?;
+        Ok((nonce, record_proof_jti(signed, sha, &self.replay, now_ms)))
     }
 }
 

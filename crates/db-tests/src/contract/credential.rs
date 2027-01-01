@@ -8,6 +8,8 @@ pub mod counter_race;
 pub mod deleted_login;
 pub mod lifecycle;
 
+pub use additional::delete_condition;
+
 use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{

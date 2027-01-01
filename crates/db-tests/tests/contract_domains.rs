@@ -2049,14 +2049,14 @@ fn principal_state_table_has_28_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn ledger_tables_have_5_21_12_7_23_6_5_and_3_cases_and_unknown_is_a_failure() {
+fn ledger_tables_have_5_21_13_7_23_6_5_3_and_3_cases_and_unknown_is_a_failure() {
     // 読み取りの成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::tombstone_ledger::cases());
     assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
     let (report, calls) = run(contract::ledger_application::cases());
     assert_eq!((report.executed(), report.failed(), calls), (21, 21, 21));
     let (report, calls) = run(contract::ledger_backed::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (12, 12, 12));
+    assert_eq!((report.executed(), report.failed(), calls), (13, 13, 13));
     let (report, calls) = run(contract::ledger_backed::effects::effect_cases());
     assert_eq!((report.executed(), report.failed(), calls), (7, 7, 7));
     let (report, calls) = run(contract::ledger_backed::lineages::lineage_cases());
@@ -2065,6 +2065,8 @@ fn ledger_tables_have_5_21_12_7_23_6_5_and_3_cases_and_unknown_is_a_failure() {
     assert_eq!((report.executed(), report.failed(), calls), (6, 6, 6));
     let (report, calls) = run(contract::ledger_invitations::cases());
     assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
+    let (report, calls) = run(contract::ledger_settlement::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
     let (report, calls) = run(contract::ledger_raw_records::cases());
     assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
 }

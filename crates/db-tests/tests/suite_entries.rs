@@ -171,6 +171,7 @@ const NOT_HOST_PORTS: &[&str] = &[
     "ledger_identity",
     "ledger_invitations",
     "ledger_raw_records",
+    "ledger_settlement",
     "pairwise_id",
     "pending_authz",
     "plugin",

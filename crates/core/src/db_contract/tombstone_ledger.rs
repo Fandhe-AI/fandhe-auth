@@ -6,8 +6,8 @@
 //! （AUDB-3・AUDB-5・DPOL-37）。
 
 use super::{
-    LedgerActor, LedgerChange, LedgerEntryError, LedgerEvidenceError, LedgerGaps, LedgerId,
-    LedgerTarget, LedgerWriterId, StoreError, ledger_settlement::read_page,
+    LedgerActor, LedgerChange, LedgerEntryError, LedgerEvidenceError, LedgerGapSettlement,
+    LedgerId, LedgerTarget, LedgerWriterId, StoreError, ledger_settlement::read_page,
 };
 use crate::external_login::ConnectionId;
 use std::future::Future;
@@ -815,7 +815,7 @@ pub trait TombstoneLedger: Send + Sync {
     ///
     /// - `after` の直後の記録から、番号の小さい順に、ある記録を抜かさずに返す。`limit` で切れるのは後ろだけ。
     /// - 返した最大の番号以下に、後から記録が増えない。
-    /// - [`LedgerGaps::from_ledger`] の欠番の確定と、[`LedgerReapplyBatch`] の再適用の並びは、上の 2 つに依存する。
+    /// - [`super::LedgerGaps::from_ledger`] の欠番の確定と、[`LedgerReapplyBatch`] の再適用の並びは、上の 2 つに依存する。
     /// - 失敗を空の並びに倒さず `Err` を返す。
     fn read_ledger_records_after(
         &self,
@@ -837,7 +837,7 @@ pub trait TombstoneLedger: Send + Sync {
 ///     fn registered_ledger_id(&self) -> impl Future<Output = Result<Option<LedgerId>, StoreError>> + Send {
 ///         ready(Err(StoreError::Unknown))
 ///     }
-///     fn settle_ledger_gaps(&self, _: &LedgerGaps) -> impl Future<Output = Result<(), LedgerApplyError>> + Send {
+///     fn settle_ledger_gaps(&self, _: &LedgerGapSettlement) -> impl Future<Output = Result<(), LedgerApplyError>> + Send {
 ///         ready(Err(LedgerApplyError::UnregisteredLedger))
 ///     }
 ///     fn applied_ledger_seq(&self) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
@@ -1028,10 +1028,10 @@ pub trait LedgerApplicationStore: Send + Sync {
         mark: &LedgerRecord,
     ) -> impl Future<Output = Result<(), LedgerApplyError>> + Send;
 
-    /// 台帳で確定した欠番を、済みとして記録する（`AUDB-70`。名前は仮称）。
+    /// 運用担当の人が番号を確かめた欠番を、済みとして記録する（`AUDB-70`。名前は仮称）。
     ///
     /// - 番号の区分（欠番）の記録と適用済みの番号の更新は 1 つのトランザクション。番号の行をロックしてから読み直して
-    ///   進め、未適用の記録は越えず、減らさない。同じ入力の 2 回目は結果が同じ。
+    ///   進め、未適用の記録は越えず、減らさない。同じ入力の 2 回目は番号の結果が同じ。
     /// - 本人・資格情報・鍵・接続の状態は変えない。
     /// - 渡された番号が別の区分で記録済みなら、何も書かず `Err`（台帳と DB の食い違い）。
     /// - 欠番で済みにした番号に後から適用すべき記録が来たら、再適用・印・通常の操作は `Err` にし、適用済みとして
@@ -1039,14 +1039,21 @@ pub trait LedgerApplicationStore: Send + Sync {
     /// - 同じ番号の欠番の記録と、適用すべき記録の再適用・印・通常の操作が並行したら、成功するのは一方だけ。適用が成功したら、
     ///   その効果も書かれている。区分を読んでから後で書くまでの間に、他方が割り込めないようにする。
     /// - 確かめた番号（[`Self::confirmed_ledger_seq`]）は進めない。
-    /// - [`LedgerGaps::ledger`] が登録した ID と違う・未登録の場合は、空の欠番でも [`LedgerApplyError`] で拒み、
-    ///   欠番の区分を 1 件も残さない。
-    /// - 担当と時刻は受け取らず残さない。2 回目を含め、誰が呼んだかは DB に残らない。
-    /// - 呼び出し元の義務: 復元か書き込みの失敗かの判定の結果か、運用担当の記録を固定する前に呼ばない（`ORST-13`）。
-    /// - 呼び出し元の義務（Claude の案）: 呼ぶ前に [`LedgerGaps::numbers`] を運用担当の人に見せる。
+    /// - [`LedgerGapSettlement::ledger`] が登録した ID と違う・未登録の場合は、空の欠番でも [`LedgerApplyError`] で
+    ///   拒み、欠番の区分を 1 件も残さない。
+    /// - 監査の義務（Claude の案）: 成功した呼び出し 1 回につき、担当・時刻（[`LedgerGapSettlement::at_ms`]）・
+    ///   台帳の ID・番号の全部を 1 件、番号の更新と同じトランザクションで残す。番号が 0 件でも、2 回目でも残す。
+    /// - 記録を書けなければ `Err` にし、欠番の区分・適用済みの番号・確かめた番号のどれも変えない（`HOST-12`）。
+    /// - 拒んだ呼び出しは記録を残さない。記録は書き換えず、消さない。
+    /// - 成否不明（[`StoreError::Unknown`]）の `Err` では、番号と記録の両方が残っていることがある。片方だけには
+    ///   しない。呼び直すと記録は増える。
+    /// - 限界: 記録は業務の DB にあり、DB の復元で失われうる。
+    /// - 限界: 担当の確認と監査が掛かるのは本操作だけ。[`Self::reapply_ledger_records`] は並びの中の欠番を
+    ///   記録なしに越える。
+    /// - 呼び出し元の義務は [`LedgerGapSettlement`]。本体は呼ばない。
     fn settle_ledger_gaps(
         &self,
-        gaps: &LedgerGaps,
+        settlement: &LedgerGapSettlement,
     ) -> impl Future<Output = Result<(), LedgerApplyError>> + Send;
 
     /// 台帳の番号と一致したと最後に確かめた番号（`AUDB-70`・`ORST-21`。名前は仮称）。
@@ -1308,7 +1315,12 @@ mod tests {
         ledger.page_id = |_| 7;
         let once = read_once(&ledger, 0, 9).unwrap();
         assert_eq!(once.ledger(), ledger_id(7));
-        let gaps = block_on(LedgerGaps::from_ledger(&ledger, None, page(9))).unwrap();
+        let gaps = block_on(crate::db_contract::LedgerGaps::from_ledger(
+            &ledger,
+            None,
+            page(9),
+        ))
+        .unwrap();
         assert_eq!(gaps.ledger(), ledger_id(7));
         // 全ページと先頭が同じ ID なら通し、`after` が末尾の空の並びは先頭の ID を持つ。
         let ledger = rows(&[1, 3], true);

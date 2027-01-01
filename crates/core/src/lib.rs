@@ -17,6 +17,7 @@
 //! - [`attempt_gate`]: 組込み先の前段の試行の制限を問う口（trait 名以外は仮称・人の確認待ち。`HOST-26`。TASK-815 1/8）。
 //! - [`db_contract`]: 認証 DB の契約 trait の置き場。core の module とする案は 2026-12-01 に利用者から委任を受けた主エージェントの案で、
 //!   決定ではなく spec に記録なし（DPOL-38 は〔提案〕として許す〔検討中〕）。module 名は仮称。
+//! - `issuer`: 自社の Provider の発行者の識別子の型と形の検査（仮称・crate 内・人の確認待ち。`DPOL-48`。TASK-780 1/6）。
 //! - [`rp_config`]: RP の設定の環境区分の型と、開発の区分の検査・本番の区分の受理の条件（一部。残りは TASK-197 の後続。crate 内。`PKEY-17`）。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は組込み先。
 //!   不明な値の扱い（設定の文字列の読み込みを組込み先に任せる）は 2026-12-01 の利用者の決定で、spec に記録なし。
 //! - 静的な設定からの登録の読み込みは [`client_registry`] に置く（`OCL-7`・`OCL-63`・`SESS-25`）。公開するのは入口と引数・戻り値の型だけ。
@@ -43,7 +44,7 @@
 //! 状態の観測の型と `observe` の trait（`RVPG-62`・`AVLB-39`）は `status_observer` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-786）。
 //! インスタンスと DB の時計の差の記録は `clock_offset` に置く。閾値の判定と組込み先へ知らせる口はその子 module（名前・置き場は仮称で人の確認待ち。crate 内。`AVLB-31`・TASK-554 1/6〜3/6）。
 //! 登録済みの本人に最初の登録のモードを使わせない規則は `first_enrollment` に置く（仮称・crate 内・人の確認待ち。TASK-758 4/6。結線は TASK-782）。
-//! 署名鍵の管理の部品は `signing_key_management` に置く（仮称・crate 内。生成の口・`kid` の採番・状態遷移まで。`D-2026-12-31-3` の (3)(d)・`SIGN-41`・TASK-348 1/8〜3/8）。
+//! 署名鍵の管理の部品は `signing_key_management` に置く（仮称・crate 内。生成の口・`kid` の採番・状態遷移・保存の口・公開鍵の集合まで。`D-2026-12-31-3` の (3)(d)・`SIGN-41`・TASK-348 1/8〜4/8）。
 //! 本人トークンの 9 クレームの型は `access_claims` に置く（仮称・crate 内・人の確認待ち。TASK-327 1/8）。
 //! 重要な操作の再認証の鮮度の共通の関門は `reauth_gate` に置く（仮称・crate 内・人の確認待ち。`SESS-38`。TASK-236 2/8）。
 //! 自社 API Key／PAT の値の形式（接頭辞・乱数部・チェックサムの生成と解析。`AMTH-15`）と、平文を発行の戻り値で 1 回だけ返す形（`AMTH-16`）・保存用の鍵なし SHA-256 のハッシュ（`AMTH-17`）・保存の契約（`AUDB-77`）・ハッシュで引く定数時間の照合（`AMTH-17`・`AMTH-18`）・拒否の外向きの 1 種類化（`AMTH-18`）は `api_key` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-766）。発行時の期限の既定と上限の検査（`AMTH-19`）もここに置く（TASK-767 1/8）。
@@ -195,6 +196,7 @@ mod invitation_issue;
     )
 )]
 mod invitation_revoke;
+mod issuer;
 #[cfg_attr(
     not(test),
     expect(
@@ -428,7 +430,7 @@ pub mod signing_alg;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement (LIB-15) is decided and the production generation port exists; persistence lands in TASK-348 4/8"
+        reason = "crate-private until placement (LIB-15) is decided and the production generation port exists; the storage contract wiring lands in TASK-349"
     )
 )]
 mod signing_key_management;

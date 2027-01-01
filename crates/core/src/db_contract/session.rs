@@ -485,7 +485,7 @@ pub trait SessionStore: Send + Sync {
     /// 残す行も、無操作の期限を見る。失効される側には期限の条件を足さない。
     /// 再認証の記録・スコープの割り当て・値の入れ替え・認証時刻の読み取り・本人の一覧も、無操作の期限を見る。
     /// 復旧の開始と完了は、まだ見ない（#8096）。
-    /// passkey の削除（[`RevocationStore::revoke_credential_with_notice`](super::RevocationStore::revoke_credential_with_notice)）は、操作中のセッションの条件をまだ持たない（#7992）。
+    /// passkey の削除（[`RevocationStore::revoke_credential_with_notice`](super::RevocationStore::revoke_credential_with_notice)）は、操作中のセッションの条件として無操作の期限を見る。
     fn touch_session(
         &self,
         id: &SessionId,

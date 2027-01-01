@@ -4,7 +4,7 @@
 //! その口で何の鍵がどこへ出るかを PR に書く。区分は案で人の確認待ち。
 
 /// （ファイル・trait の名前・整列したメソッド名）。
-pub const TABLE: [(&str, &str, &[&str]); 19] = [
+pub const TABLE: [(&str, &str, &[&str]); 20] = [
     // 計算を頼む。鍵の材料は口の実装の中にある。
     (
         "core/src/access_claims/sid.rs",
@@ -19,6 +19,11 @@ pub const TABLE: [(&str, &str, &[&str]); 19] = [
     (
         "core/src/low_entropy_hmac.rs",
         "LowEntropyMacPort",
+        &["mac_sha256"],
+    ),
+    (
+        "core/src/dpop/nonce_mac.rs",
+        "NonceMacPort",
         &["mac_sha256"],
     ),
     ("core/src/es256_sign.rs", "Es256SignPort", &["sign_es256"]),
@@ -48,11 +53,6 @@ pub const TABLE: [(&str, &str, &[&str]); 19] = [
         &["derive"],
     ),
     // 秘密の値を渡す（鍵か、秘密値の型の値を受け渡す）。
-    (
-        "core/src/dpop/nonce_key.rs",
-        "NonceKeyProvider",
-        &["current_key"],
-    ),
     (
         "core/src/secret_provider.rs",
         "SecretProvider",
@@ -93,6 +93,11 @@ pub const TABLE: [(&str, &str, &[&str]); 19] = [
             "register_signing_key",
             "switch_active_signing_key",
         ],
+    ),
+    (
+        "core/src/signing_key_management/store.rs",
+        "SigningKeyRingPort",
+        &["load", "save"],
     ),
     (
         "core/src/db_contract/credential.rs",

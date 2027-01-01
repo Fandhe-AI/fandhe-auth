@@ -12,9 +12,9 @@ use std::sync::{Barrier, Mutex};
 use super::DpopError;
 use super::d6_tests::q;
 use super::htu::check_htu;
-use super::nonce_key::{NonceKey, NonceKeyError, NonceKeyProvider};
+use super::nonce_mac::{NonceMacError, NonceMacPort};
 use super::port_fakes::{
-    ALL_REPLAY_FAULTS, ConfiguredNonceKey, ConfiguredPublicUrl, MemoryReplayStore, ReplayFault,
+    ALL_REPLAY_FAULTS, ConfiguredNonceMac, ConfiguredPublicUrl, MemoryReplayStore, ReplayFault,
     fresh_material,
 };
 use super::public_url::{PublicUrlError, PublicUrlResolver, RequestPath, TrustedPublicUrl};
@@ -36,6 +36,7 @@ pub(super) enum Violation {
     FailureMasked,
     WrongFailure,
     KeyMismatch,
+    InputIgnored,
     MissingAccepted,
     UnresolvableAccepted,
     PathIgnored,
@@ -146,24 +147,24 @@ fn check_replay_failure<S: ReplayStore>(mk: impl Fn(ReplayFault) -> S) -> Verdic
     Ok(())
 }
 
-fn nonce_of<N: NonceKeyProvider>(n: &N) -> Result<NonceKey, Violation> {
-    run(n.current_key()).map_err(|_| Violation::WrongFailure)
+const NONCE_INPUT: &[u8] = b"contract-input";
+
+fn mac_of<N: NonceMacPort>(n: &N) -> Result<[u8; 32], Violation> {
+    run(n.mac_sha256(NONCE_INPUT)).map_err(|_| Violation::WrongFailure)
 }
 
-fn same_key(a: &NonceKey, b: &NonceKey) -> bool {
-    a.secret().expose() == b.secret().expose()
-}
-
-/// N1・N2: 空でない同じ鍵が全インスタンス・並行の呼び出しで返る（AGCR-25）。
-fn check_nonce_present<N: NonceKeyProvider>(mk: impl Fn() -> N) -> Verdict {
+/// N1・N2: 同じ入力には、全インスタンス・並行の呼び出しで同じ MAC が返り（同じ鍵。AGCR-25）、別の入力には別の MAC が返る。
+fn check_nonce_present<N: NonceMacPort>(mk: impl Fn() -> N) -> Verdict {
     let (a, b) = (mk(), mk());
-    let reference = nonce_of(&a)?;
-    if reference.secret().expose().is_empty() || !same_key(&nonce_of(&b)?, &reference) {
+    let reference = mac_of(&a)?;
+    if mac_of(&b)? != reference {
         return Err(Violation::KeyMismatch);
     }
-    let same = race(THREADS, || {
-        (0..ROUNDS).all(|_| nonce_of(&a).is_ok_and(|k| same_key(&k, &reference)))
-    });
+    let other = run(a.mac_sha256(b"contract-input-2")).map_err(|_| Violation::WrongFailure)?;
+    if other == reference {
+        return Err(Violation::InputIgnored);
+    }
+    let same = race(THREADS, || (0..ROUNDS).all(|_| mac_of(&a) == Ok(reference)));
     if same.iter().all(|ok| *ok) {
         Ok(())
     } else {
@@ -171,17 +172,17 @@ fn check_nonce_present<N: NonceKeyProvider>(mk: impl Fn() -> N) -> Verdict {
     }
 }
 
-/// N3: 欠け・使えないは `Err` で、空・仮の鍵の `Ok` にしない（HOST-23）。
-fn check_nonce_failures<N: NonceKeyProvider>(missing: &N, unavailable: &N) -> Verdict {
-    match run(missing.current_key()) {
-        Err(NonceKeyError::Missing) => {}
+/// N3: 欠け・使えないは対応する `Err` で、仮の鍵の `Ok` にしない（HOST-23）。
+fn check_nonce_failures<N: NonceMacPort>(missing: &N, unavailable: &N) -> Verdict {
+    match run(missing.mac_sha256(NONCE_INPUT)) {
+        Err(NonceMacError::Missing) => {}
         Ok(_) => return Err(Violation::MissingAccepted),
-        Err(NonceKeyError::Unavailable) => return Err(Violation::WrongFailure),
+        Err(NonceMacError::Unavailable) => return Err(Violation::WrongFailure),
     }
-    match run(unavailable.current_key()) {
-        Err(NonceKeyError::Unavailable) => Ok(()),
+    match run(unavailable.mac_sha256(NONCE_INPUT)) {
+        Err(NonceMacError::Unavailable) => Ok(()),
         Ok(_) => Err(Violation::MissingAccepted),
-        Err(NonceKeyError::Missing) => Err(Violation::WrongFailure),
+        Err(NonceMacError::Missing) => Err(Violation::WrongFailure),
     }
 }
 
@@ -263,26 +264,26 @@ fn agcr_23_failure_does_not_consume_the_pair() {
 }
 
 #[test]
-fn agcr_25_nonce_key_provider_passes_contract() {
+fn agcr_25_nonce_mac_port_passes_contract() {
     assert_eq!(
         {
             let material = fresh_material();
-            check_nonce_present(move || ConfiguredNonceKey::present(material.clone()))
+            check_nonce_present(move || ConfiguredNonceMac::present(material.clone()))
         },
         Ok(())
     );
     assert_eq!(
         check_nonce_failures(
-            &ConfiguredNonceKey::missing(),
-            &ConfiguredNonceKey::unavailable()
+            &ConfiguredNonceMac::missing(),
+            &ConfiguredNonceMac::unavailable()
         ),
         Ok(())
     );
-    // 空の材料は空の鍵の `Ok` にならず、欠けとして返る。
+    // 空の材料は空の鍵の MAC にならず、欠けとして返る。
     assert_eq!(
         check_nonce_failures(
-            &ConfiguredNonceKey::present(SecretString::new(String::new())),
-            &ConfiguredNonceKey::unavailable()
+            &ConfiguredNonceMac::present(SecretString::new(String::new())),
+            &ConfiguredNonceMac::unavailable()
         ),
         Ok(())
     );
@@ -396,26 +397,40 @@ fn host_25_mutants_of_replay_store_are_detected() {
     assert_eq!(seq(Mut::IgnoreFault), Ok(()));
 }
 
-struct MutKey {
+struct MutMac {
     per_instance: Option<SecretString>,
     placeholder_on_missing: bool,
 }
 
-impl NonceKeyProvider for MutKey {
-    async fn current_key(&self) -> Result<NonceKey, NonceKeyError> {
-        match &self.per_instance {
-            Some(m) => Ok(NonceKey::new(m.clone()).expect("key")),
-            None if self.placeholder_on_missing => {
-                Ok(NonceKey::new(fresh_material()).expect("key"))
-            }
-            None => Err(NonceKeyError::Missing),
-        }
+impl NonceMacPort for MutMac {
+    async fn mac_sha256(&self, input: &[u8]) -> Result<[u8; 32], NonceMacError> {
+        let material = match &self.per_instance {
+            Some(m) => m.clone(),
+            None if self.placeholder_on_missing => fresh_material(),
+            None => return Err(NonceMacError::Missing),
+        };
+        ConfiguredNonceMac::present(material)
+            .mac_sha256(input)
+            .await
+    }
+}
+
+/// 入力を読まず、常に同じ値を返す口。
+struct ConstantMac;
+
+impl NonceMacPort for ConstantMac {
+    async fn mac_sha256(&self, _: &[u8]) -> Result<[u8; 32], NonceMacError> {
+        Ok([0; 32])
     }
 }
 
 #[test]
-fn agcr_25_mutants_of_nonce_key_provider_are_detected() {
-    let per_instance = || MutKey {
+fn agcr_25_mutants_of_nonce_mac_port_are_detected() {
+    assert_eq!(
+        check_nonce_present(|| ConstantMac),
+        Err(Violation::InputIgnored)
+    );
+    let per_instance = || MutMac {
         per_instance: Some(fresh_material()),
         placeholder_on_missing: false,
     };
@@ -423,13 +438,21 @@ fn agcr_25_mutants_of_nonce_key_provider_are_detected() {
         check_nonce_present(per_instance),
         Err(Violation::KeyMismatch)
     );
-    let placeholder = MutKey {
+    let placeholder = MutMac {
         per_instance: None,
         placeholder_on_missing: true,
     };
     assert_eq!(
         check_nonce_failures(&placeholder, &placeholder),
         Err(Violation::MissingAccepted)
+    );
+    // 欠けと使えないを取り違える実装は検出される。
+    assert_eq!(
+        check_nonce_failures(
+            &ConfiguredNonceMac::unavailable(),
+            &ConfiguredNonceMac::missing()
+        ),
+        Err(Violation::WrongFailure)
     );
 }
 
@@ -482,7 +505,7 @@ fn agcr_27_violation_debug_is_the_kind_only() {
     assert_eq!(format!("{:?}", Violation::KeyMismatch), "KeyMismatch");
     for d in [
         format!("{:?}", MemoryReplayStore::new()),
-        format!("{:?}", ConfiguredNonceKey::present(fresh_material())),
+        format!("{:?}", ConfiguredNonceMac::present(fresh_material())),
         format!("{:?}", known()),
     ] {
         assert!(d.ends_with("(..)"), "{d}");
