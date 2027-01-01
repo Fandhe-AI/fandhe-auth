@@ -135,7 +135,7 @@
   - デッドロック: 再適用の並びに停止自身の記録がある形と、行を逆の順に触れる形で、停止と再適用のそれぞれを負けさせた 4 通り。負けた側は `Retryable` だけで何も残さず、呼び直しと残りの再適用で重ならない場合と同じ終わりになる。DB のデッドロックの件数は 1 増える。
   - 停止と、停止する本人が発行した招待の消費: 停止が先なら消費は `AlreadyConsumed`。消費が先なら両方成功し、残りの招待は取り消し済みで後の消費は拒否。
 - `crates/adapter-pg/tests/principal_state_entry_pg.rs`（親）と `crates/core/src/principal_state_change/tests/entry_bridge_tests.rs`（子）: 本物の入口を子で呼び、口を参照実装へ転送する。停止、停止中の停止の拒否、再開、人の確認なしと失効したセッションの拒否。
-- 壊した形と落ちた判定: 状態と版を比べない停止・再開、番号の小さい削除を捨てる再適用（順序の組の判定）。番号の記録を先に確定する停止（デッドロックの判定）。発行者と取り消しを見ない消費、取り消しの trigger を外した DB（招待の判定）。台帳へ書かずに番号を返す形、DB を更新しない形（停止の判定）。
+- 壊した形と落ちた判定: 状態と版を比べない停止・再開、番号の小さい削除を捨てる再適用（順序の組の判定）。番号の記録を先に確定する停止（デッドロックの判定）。発行者と取り消しを見ない消費、取り消しの trigger を外した DB（招待の判定）。台帳へ書かずに番号を返す形、DB を更新しない形、入口が渡した変更の記録の種別を落とす形（停止の判定）。
 - 限界: 認可・監査は〔モック〕。セッションの値はプロセスの間で渡さず親が置き換えるので、提示の値が保存先まで届くことは見ていない。見たのは参照実装だけ。時間の値は試験の値。
 - 残り: 本人の削除とほかの操作の重なりと削除の入口は #8417（前提の #1873 が `main` に無い）。
 - 流した結果（どれも終了コード 0）: `make build`・`make lint`・`make check`・`make secret-expose`・`make secret-scan`。`make test` は合格 8700・不合格 0・除外 475。`cargo test --locked -p fandhe-auth-core --all-features` は合格 4759・不合格 0・除外 2。`cargo test --locked -p fandhe-auth-adapter-pg --test <対象> -- --ignored` は、`principal_state_race_pg` 3 件（10 回続けて合格）、`principal_state_entry_pg` 1 件、`principal_state_pg` 2 件、`registration_finish_pg` 1 件、`ledger_first_pg` 3 件、`ledger_application_pg` 29 件、`ledger_backed_ops_pg` 18 件、`invitation_contract_pg` 15 件が合格。PostgreSQL の全対象は流していない（保存先の SQL と既存の試験の準備は変えていない）。

@@ -372,6 +372,46 @@ const DELETE_IF_NEWER: &str = "INSERT INTO public.principal_ledger_states AS t \
     DO UPDATE SET state = EXCLUDED.state, state_seq = EXCLUDED.state_seq \
     WHERE t.state_seq IS NULL OR t.state_seq < EXCLUDED.state_seq";
 
+/// 壊した形の再適用: 状態の書き方だけが違い、鍵の失効の番号・番号の記録・適用済みの番号は実物と同じに書く。
+fn broken_reapply(scenario: &Scenario, pool: PgPool, seq: LedgerSeq) -> Job {
+    const KEYS: &str = "UPDATE public.principal_ledger_states \
+        SET api_keys_revoked_seq = GREATEST(api_keys_revoked_seq, $2) WHERE principal_id = $1";
+    const MARK: &str = "INSERT INTO public.ledger_applied_records (seq, writer) VALUES ($1, $2)";
+    // この場面の番号の記録は欠番が無いので、最大の番号まで進める。
+    const ADVANCE: &str = "UPDATE public.ledger_application_state SET applied_seq = \
+        GREATEST(applied_seq, (SELECT max(seq) FROM public.ledger_applied_records)) WHERE state_id = 1";
+    let target = scenario.target.as_bytes().to_vec();
+    Box::pin(async move {
+        let mut tx = pool.begin().await.expect("begin");
+        // 状態を最初に書く（先の停止・再開の行ロックを待つ）。
+        sqlx::query(DELETE_IF_NEWER)
+            .bind(&target)
+            .bind("deleted")
+            .bind(seq.get())
+            .execute(&mut *tx)
+            .await
+            .expect("write");
+        sqlx::query(KEYS)
+            .bind(&target)
+            .bind(seq.get())
+            .execute(&mut *tx)
+            .await
+            .expect("keys");
+        sqlx::query(MARK)
+            .bind(seq.get())
+            .bind(vec![7u8; 16])
+            .execute(&mut *tx)
+            .await
+            .expect("mark");
+        sqlx::query(ADVANCE)
+            .execute(&mut *tx)
+            .await
+            .expect("advance");
+        tx.commit().await.expect("commit");
+        Ok(())
+    })
+}
+
 /// 壊した形: 状態の 1 文の書き込みと変更の記録だけを行う。
 fn broken_write(
     scenario: &Scenario,
@@ -516,9 +556,7 @@ async fn run_order(server: &PgPool, database: Database, order: Order, broken: Br
         _ => real_change(&s, op_pool, order.op, version, changed),
     };
     let reapply_job = match broken {
-        Broken::DropsOlderDeletion => {
-            broken_write(&s, reapply_pool, DELETE_IF_NEWER, "deleted", d, &[])
-        }
+        Broken::DropsOlderDeletion => broken_reapply(&s, reapply_pool, deleted.seq()),
         _ => real_reapply(reapply_pool, batch),
     };
     let (first, second) = if order.reapply_first {
@@ -562,6 +600,16 @@ async fn run_order(server: &PgPool, database: Database, order: Order, broken: Br
     };
     let after = s.snapshot(&other).await;
     let passed = judge(got, &after, want, &expected);
+    if broken == Broken::DropsOlderDeletion {
+        // 落ちる理由は、捨てた削除の状態と版だけ。
+        let others = Snapshot {
+            state: after.state.clone(),
+            version: after.version,
+            ..expected.clone()
+        };
+        assert_eq!(got, want, "{order:?}: drops");
+        assert_eq!(after, others, "{order:?}: drops");
+    }
     if broken != Broken::No {
         return passed;
     }

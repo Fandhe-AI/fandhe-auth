@@ -54,6 +54,8 @@ enum Defect {
     NoAppend,
     /// DB を更新せずに成功を返す。
     NoUpdate,
+    /// 入口が渡した変更の記録の種別を、最初の 1 つだけにする。
+    DropsExtraKind,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -269,17 +271,20 @@ impl Env {
                 let actor = LedgerActor::Principal(principal_id(actor)?);
                 let writer = LedgerWriterId::new(unhex(writer)?.try_into().ok()?);
                 let entry = NewLedgerEntry::new(change, actor, number(at)?, writer).ok()?;
-                let ledger = self.ledger.ledger_head().await.ok()?.ledger();
-                let receipt = match self.defect {
-                    Defect::NoAppend => {
-                        let last = self.ledger.ledger_head().await.ok()?.last();
-                        let next = last.map_or(1, |s| s.get() + 1);
-                        LedgerReceipt::new(
-                            ledger,
-                            fandhe_auth_core::db_contract::LedgerSeq::new(next)?,
-                        )
-                    }
-                    _ => self.ledger.append_ledger_entry(&entry).await.ok()?,
+                let appended = match self.defect {
+                    Defect::NoAppend => match self.ledger.ledger_head().await {
+                        Ok(head) => {
+                            let next = head.last().map_or(1, |s| s.get() + 1);
+                            let next = fandhe_auth_core::db_contract::LedgerSeq::new(next)?;
+                            Ok(LedgerReceipt::new(head.ledger(), next))
+                        }
+                        Err(e) => Err(e),
+                    },
+                    _ => self.ledger.append_ledger_entry(&entry).await,
+                };
+                let receipt = match appended {
+                    Ok(receipt) => receipt,
+                    Err(e) => return Some(failure(e)),
                 };
                 let seq = receipt.seq().get();
                 self.appended
@@ -346,6 +351,9 @@ impl Env {
                     .collect();
                 let mut kinds = kinds?.into_iter();
                 let first = kinds.next()?;
+                if self.defect == Defect::DropsExtraKind {
+                    kinds.by_ref().for_each(drop);
+                }
                 let sid = SessionId::new(self.sid.expose())?;
                 let session = AuthenticatedSession::new(sid, principal_id(actor)?);
                 let acting = ActingSessionCondition::new(session, number(at)?);
@@ -395,7 +403,7 @@ impl Env {
         (image, self.ledger_records().await.len())
     }
 
-    /// 対象の（状態, 版, 鍵の失効の番号）、適用済みの番号、招待の取り消し。
+    /// 対象の（状態, 版, 鍵の失効の番号）、適用済みの番号、招待の取り消し、変更の記録の種別。
     async fn target_row(&self) -> TargetRow {
         let (state, version, keys): (Option<String>, Option<i64>, Option<i64>) = sqlx::query_as(
             "SELECT state, state_seq, api_keys_revoked_seq FROM public.principal_ledger_states \
@@ -418,12 +426,20 @@ impl Env {
                 .fetch_one(&self.pool)
                 .await
                 .expect("invitation");
+        let kinds = sqlx::query_scalar(
+            "SELECT kind FROM change_records WHERE principal_id = $1 ORDER BY kind",
+        )
+        .bind(self.target.as_bytes())
+        .fetch_all(&self.pool)
+        .await
+        .expect("records");
         TargetRow {
             state,
             version,
             keys,
             applied,
             revoked,
+            kinds,
         }
     }
 
@@ -440,6 +456,7 @@ impl Env {
             keys: Some(n),
             applied: n,
             revoked: true,
+            kinds: ["revocation", "suspension"].map(str::to_owned).to_vec(),
         };
         result == "ok"
             && record.kind() == LedgerEntryKind::PrincipalSuspension
@@ -457,6 +474,7 @@ struct TargetRow {
     keys: Option<i64>,
     applied: i64,
     revoked: bool,
+    kinds: Vec<String>,
 }
 
 /// 子のプロセス。drop で必ず止める。
@@ -600,7 +618,8 @@ async fn suspension_and_resumption_through_the_entry_on_postgres() {
     let before = env.image().await;
     let result = child.run(&mut env, "suspend", true).await;
     assert_eq!(result, "denied");
-    assert_eq!(env.image().await, before);
+    // 行の中身は失敗の表示に出さない（SECR-23）。
+    assert!(env.image().await == before, "suspended principal");
 
     let result = child.run(&mut env, "resume", true).await;
     assert_eq!(result, "ok", "resume");
@@ -618,19 +637,22 @@ async fn suspension_and_resumption_through_the_entry_on_postgres() {
         applied: n,
         // 招待の取り消しは戻らない。
         revoked: true,
+        kinds: ["resumption", "revocation", "suspension"]
+            .map(str::to_owned)
+            .to_vec(),
     };
     assert_eq!(env.target_row().await, expected);
 
     let before = env.image().await;
     assert_eq!(child.run(&mut env, "suspend", false).await, "refused");
-    assert_eq!(env.image().await, before, "no human confirmation");
+    assert!(env.image().await == before, "no human confirmation");
     sqlx::query("UPDATE auth_sessions SET revoked_at_ms = $1")
         .bind(NOW)
         .execute(&env.pool)
         .await
         .expect("revoke");
     assert_eq!(child.run(&mut env, "suspend", true).await, "gate-session");
-    assert_eq!(env.image().await, before, "revoked session");
+    assert!(env.image().await == before, "revoked session");
 
     // 壊した形は同じ判定で落ちる。
     let mut unlogged = Env::new(
@@ -661,6 +683,26 @@ async fn suspension_and_resumption_through_the_entry_on_postgres() {
         !unchanged.judge_suspension(&result).await,
         "no update passed"
     );
+
+    let mut narrowed = Env::new(
+        &server,
+        &ep,
+        database!("entry_drops_kind"),
+        database!("entry_drops_kind_ledger"),
+        Defect::DropsExtraKind,
+    )
+    .await;
+    let result = child.run(&mut narrowed, "suspend", true).await;
+    assert_eq!(result, "ok");
+    assert!(
+        !narrowed.judge_suspension(&result).await,
+        "dropped kind passed"
+    );
+    // 落ちる理由は種別だけ。
+    let row = narrowed.target_row().await;
+    assert_eq!(row.kinds, ["suspension"]);
+    let kinds = suspended.kinds.clone();
+    assert_eq!(TargetRow { kinds, ..row }, suspended);
 
     child.finish().await;
     server.close().await;
