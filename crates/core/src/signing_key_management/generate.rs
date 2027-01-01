@@ -13,6 +13,7 @@ use super::kid::derive_kid;
 use super::public_key::SigningPublicKey;
 
 /// 保管先が鍵を指すための不透明な参照。秘密ではないが、ログには出さない。
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SigningKeyRef(String);
 
 impl SigningKeyRef {

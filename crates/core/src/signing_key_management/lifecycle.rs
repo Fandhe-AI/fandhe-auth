@@ -1,19 +1,23 @@
 //! 署名鍵の状態遷移（事前公開 → 切替 → 猶予 → 退役。`SIGN-29`）の純粋な判定。
 //!
-//! 時刻は引数で受ける（`DPOL-3`。`Clock::now` と同じ UTC Unix ミリ秒）。保存はしない。
+//! 時刻は引数で受ける（`DPOL-3`。`Clock::now` と同じ UTC Unix ミリ秒）。保存の口は [`super::store`]。
 //! 保存の契約 `SigningKeyStore` の「退役」は切替と同時の [`SigningKeyPhase::Superseded`] にあたり、
 //! `SIGN-29` の退役（公開の集合から外す）は [`SigningKeyPhase::Retired`] にあたる。
 //!
-//! 保存値から状態を組み立てる口は置かない（順序の検査を飛ばせるため。`HOST-23`）。
+//! 保存値から状態を組み立てる入口は [`SigningKeyRing::restore`] の 1 つだけで、全件を検めてから受ける（`HOST-23`）。
 //! 複数インスタンスの同時の切替はここでは防げない。DB の条件と契約で守る（`AUDB-24`）が、
 //! 待機の鍵を昇格する操作は契約にまだ無い（`AUDB-46`。TODO(TASK-607)）。
 
 use core::fmt;
 
 use crate::db_contract::{NewSigningKey, SigningKeyId};
+use crate::dpop::thumbprint::Sha256Port;
 use crate::signing_alg::SigningAlg;
 
-use super::generate::GeneratedSigningKey;
+use super::generate::{GeneratedSigningKey, SigningKeyRef};
+use super::kid::derive_kid;
+use super::public_key::SigningPublicKey;
+use super::store::SigningKeyRecord;
 
 /// 鍵の状態。公開するのは `Standby`・`Active`・`Superseded`、署名に使うのは `Active` だけ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +30,26 @@ pub(crate) enum SigningKeyPhase {
     Superseded,
     /// 退役。終端。
     Retired,
+}
+
+impl SigningKeyPhase {
+    /// 公開鍵の集合に載せるか（`SIGN-29`）。
+    pub(crate) fn is_published(self) -> bool {
+        match self {
+            Self::Standby | Self::Active | Self::Superseded => true,
+            Self::Retired => false,
+        }
+    }
+
+    /// 進む順。状態を戻す保存を拒むのに使う（`SIGN-29`）。
+    pub(super) fn order(self) -> u8 {
+        match self {
+            Self::Standby => 0,
+            Self::Active => 1,
+            Self::Superseded => 2,
+            Self::Retired => 3,
+        }
+    }
 }
 
 /// 理由の細目を運ばない（`AGCR-27`）。
@@ -42,6 +66,8 @@ impl fmt::Debug for SigningKeyTransitionRejected {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SigningKeyEntry {
     key: NewSigningKey,
+    public_key: SigningPublicKey,
+    key_ref: SigningKeyRef,
     phase: SigningKeyPhase,
     since_ms: i64,
 }
@@ -49,6 +75,15 @@ pub(crate) struct SigningKeyEntry {
 impl SigningKeyEntry {
     pub(crate) fn key(&self) -> &NewSigningKey {
         &self.key
+    }
+
+    pub(crate) fn public_key(&self) -> &SigningPublicKey {
+        &self.public_key
+    }
+
+    /// 署名の口を引くための参照。公開鍵の集合には載せない。
+    pub(crate) fn key_ref(&self) -> &SigningKeyRef {
+        &self.key_ref
     }
 
     pub(crate) fn phase(&self) -> SigningKeyPhase {
@@ -73,9 +108,9 @@ impl SigningKeyEntry {
             return Err(SigningKeyTransitionRejected);
         }
         Ok(Self {
-            key: self.key.clone(),
             phase: to,
             since_ms: now_ms,
+            ..self.clone()
         })
     }
 }
@@ -95,13 +130,15 @@ impl SigningKeyRing {
         key: &GeneratedSigningKey,
         now_ms: i64,
     ) -> Result<Self, SigningKeyTransitionRejected> {
-        let key = key.registration();
-        if self.entry(key.kid()).is_some() {
+        let registration = key.registration();
+        if self.entry(registration.kid()).is_some() {
             return Err(SigningKeyTransitionRejected);
         }
         let mut next = self.clone();
         next.entries.push(SigningKeyEntry {
-            key: key.clone(),
+            key: registration.clone(),
+            public_key: key.public_key().clone(),
+            key_ref: key.key_ref().clone(),
             phase: SigningKeyPhase::Standby,
             since_ms: now_ms,
         });
@@ -152,6 +189,55 @@ impl SigningKeyRing {
             now_ms,
         )?;
         Ok(next)
+    }
+
+    /// 保存値を検めて集まりを組み立てる。1 件でも外れたら全体を拒否し、理由は返さない（`AGCR-27`）。
+    ///
+    /// - 検めること: `kid` が公開鍵から導いた値（`SIGN-24`）・`kid` の重複が無い（`SIGN-23`・`SIGN-25`）・
+    ///   鍵の参照の重複が無い（生成の口の契約。`HOST-23`）・方式ごとの `Active` は 1 本以下（`AUDB-24`）。
+    /// - 検めないこと: `since_ms` の未来・`Active` の欠け・署名の口と公開鍵の対応・
+    ///   状態や時刻や参照（重複しない値へ）の書き換え・行の欠け。
+    pub(super) fn restore(records: Vec<SigningKeyRecord>, sha: &dyn Sha256Port) -> Option<Self> {
+        let mut ring = Self::default();
+        for record in records {
+            let alg = record.public_key.alg();
+            let active_taken =
+                record.phase == SigningKeyPhase::Active && ring.active(alg).is_some();
+            if derive_kid(&record.public_key, sha).as_ref() != Some(&record.kid)
+                || ring.entry(&record.kid).is_some()
+                || ring.entries.iter().any(|e| e.key_ref == record.key_ref)
+                || active_taken
+            {
+                return None;
+            }
+            ring.entries.push(SigningKeyEntry {
+                key: NewSigningKey::new(record.kid, alg),
+                public_key: record.public_key,
+                key_ref: record.key_ref,
+                phase: record.phase,
+                since_ms: record.since_ms,
+            });
+        }
+        Some(ring)
+    }
+
+    /// 保存する全件（退役を含む）。
+    pub(super) fn records(&self) -> Vec<SigningKeyRecord> {
+        self.entries
+            .iter()
+            .map(|e| SigningKeyRecord {
+                kid: e.key.kid().clone(),
+                public_key: e.public_key.clone(),
+                key_ref: e.key_ref.clone(),
+                phase: e.phase,
+                since_ms: e.since_ms,
+            })
+            .collect()
+    }
+
+    /// 退役を含む全件。
+    pub(crate) fn entries(&self) -> &[SigningKeyEntry] {
+        &self.entries
     }
 
     pub(crate) fn entry(&self, kid: &SigningKeyId) -> Option<&SigningKeyEntry> {

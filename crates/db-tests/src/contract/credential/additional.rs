@@ -30,6 +30,9 @@ use fandhe_auth_core::db_contract::{
 };
 use std::future::Future;
 
+/// passkey の削除の条件の表。この module の補助関数を非公開のまま使うので子に置く。
+pub mod delete_condition;
+
 // 時刻は試験の値で、要件の値ではない。時計は読まない（AUDB-16）。
 const CREATED: i64 = 1_000;
 const AT: i64 = 6_000;

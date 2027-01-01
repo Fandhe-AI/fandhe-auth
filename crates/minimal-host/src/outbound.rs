@@ -21,6 +21,8 @@ mod plugin_contract;
 #[cfg(test)]
 mod plugin_contract_tests;
 #[cfg(test)]
+pub(crate) mod port_contract_tests;
+#[cfg(test)]
 mod proxy_tests;
 mod stalled_contract;
 mod wire;

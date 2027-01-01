@@ -293,6 +293,14 @@ pub(super) fn apply(
         mode
     };
     write(state, mode_of_write, record, fresh, raced);
+    // 再適用は、表が件数で読み返す passkey も失効させる。
+    if let LedgerTarget::Credential(id) = record.target() {
+        for own in state.credentials.values_mut() {
+            if let Some(revoked) = own.get_mut(id.as_bytes()) {
+                *revoked = true;
+            }
+        }
+    }
     if mode == Mode::EffectsChangesUnrecorded {
         for principal in state.effects.principals.values_mut() {
             principal.contact |= record.kind() == LedgerEntryKind::ContactChange;

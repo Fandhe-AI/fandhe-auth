@@ -74,6 +74,7 @@ K4 には、計算の結果だけを受ける公開の口もある（`UserCodeHm
 
 - `StateKeyPort`・`BrowserBindingPort`・`NonceDigestPort`: 不可逆な保存形を作る口。契約に秘密の鍵は書かれていない（`NonceDigestPort` は鍵なしの SHA-256）。
 - `SigningKeyStore`: DB の契約。引数は kid と方式で、鍵の材料を扱わない。
+- `SigningKeyRingPort`（`core/src/signing_key_management/store.rs`。非公開。#1185 で追加）: 署名鍵の保存の口。受け渡すのは公開鍵・`kid`・状態とその時刻・鍵の参照で、秘密の材料は通らない。
 
 ## 5. 一覧の作り方
 
@@ -197,10 +198,10 @@ git grep -lE 'SECR-9([^0-9]|$)|AVLB-28' -- 'crates/*/src/*.rs'
 ### 9.1 鍵の口の表（`crates/core/tests/key_port_scan/`。Docker 不要）
 
 - 範囲: `core`・`client`・`db-tests`・`plugin-oidc`・`secret`・`backend` の `src`（`#[cfg(test)]` を除く）。K1 だけは `db-tests` を除く（契約テストの部品で、試験環境の trait が当たるため）。
-- K1: 名前・メソッド名・戻り値の型に鍵の語がある trait は、`table.rs` の表（18 件）と過不足なく一致する。語は `main.rs` の `KEY_WORDS`。
+- K1: 名前・メソッド名・戻り値の型に鍵の語がある trait は、`table.rs` の表（20 件。#1185 の `SigningKeyRingPort` を足す前は 19 件）と過不足なく一致する。語は `main.rs` の `KEY_WORDS`。
 - K2: 本番の関数・型・trait・定数の宣言名で、passkey(s) か authenticator(s) の語と、key(s)・private・secret(s) の語の両方を持つものは 0 件。
 - 表の区分は、計算を頼む・秘密の値を渡す・DB の契約と語だけが当たる口。**K7 を読む・作る・使う行は無い。**
-- 4.1・4.2 の表との差: 4.3 で除いた `SigningKeyStore`・`StateKeyPort` と、`ApiKeyStore`・`CredentialStore`・`EnrollmentStore`・`IdentityLinkStore`・`PluginBeginPort`・`SessionLogoutStore` は、語に当たるので表に載る。K7 の有無の判定は変わらない。
+- 4.1・4.2 の表との差: 4.3 で除いた `SigningKeyStore`・`SigningKeyRingPort`・`StateKeyPort` と、`ApiKeyStore`・`CredentialStore`・`EnrollmentStore`・`IdentityLinkStore`・`PluginBeginPort`・`SessionLogoutStore` は、語に当たるので表に載る。K7 の有無の判定は変わらない。
 
 ### 9.2 K7 の走査（`crates/adapter-pg`）
 
@@ -252,3 +253,7 @@ git grep -lE 'SECR-9([^0-9]|$)|AVLB-28' -- 'crates/*/src/*.rs'
 - 7 章の Q5（K7）は「本体に口を置かず、試験用の鍵を登録簿に入れて走査する」、Q6 は「本体に読む口が無いことまで」と仮に読んだ。決めるのは利用者である。
 
 2027-01-01 追記（#1300）: 4.1 の K5 の口は、計算を頼む形の `NonceMacPort`（`core/src/dpop/nonce_mac.rs`。非公開）に替わった。5 章・6 章の `nonce_key.rs`・`NonceKeyProvider` も同じ。上の文は記録した時点のもので、書き換えない（`docs/records/task-429-dpop-nonce.md`）。
+
+## 10. 鍵の入れ替えと喪失（6/8。#2542）
+
+3 章の C-3 の部品の段の試験を置いた。条件・試験・結果・限界は `task-509-key-rotation.md`。`SECR-9` は検討中のままで、満たしたとは書かない（`ACPT-7`）。

@@ -12,9 +12,10 @@ use fandhe_auth_secret::SecretString;
 
 use super::{PasskeyDeleteError, PasskeyDeleteRequest, delete_passkey_with_session, failed};
 use crate::db_contract::{
-    AgentRegistrationRevocation, ChangeKind, CredentialId, CredentialName, CredentialRevocation,
-    CredentialStore, LeasedOutboxNotice, LedgerActor, LedgerEntryKind, LedgerRecord,
-    LedgerWriterId, NewCredential, OutboxEntryId, OutboxSenderId, PrincipalHandle, PrincipalId,
+    ActingSessionAfter, ActingSessionCondition, AgentRegistrationRevocation, AuthenticatedSession,
+    ChangeKind, CredentialId, CredentialName, CredentialRevocation, CredentialStore,
+    LeasedOutboxNotice, LedgerActor, LedgerEntryKind, LedgerRecord, LedgerSeq, LedgerWriterId,
+    NewCredential, OutboxEntryId, OutboxSenderId, PrincipalHandle, PrincipalId,
     PrincipalRevocation, PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore,
     SessionRevocation, SessionScope, SessionStore, StoreError, StoredCredential,
 };
@@ -82,8 +83,12 @@ struct Credentials<'a> {
     fails_with: Option<StoreError>,
     ledger: CountingLedger,
     split: Option<Split>,
+    /// 関門が別の模擬を見る試験だけで使う。この模擬はセッションの行を持たず、条件を判定できない。
+    sessions_elsewhere: bool,
     /// 次の失効の直前に先に成立する、並行の失効。
     rival: Mutex<Option<CredentialRevocation>>,
+    /// 最後に成立した失効の台帳の番号（適用済みの番号の模擬）。
+    applied: Mutex<Option<LedgerSeq>>,
 }
 
 impl<'a> Credentials<'a> {
@@ -101,7 +106,9 @@ impl<'a> Credentials<'a> {
             fails_with: None,
             ledger: CountingLedger::default(),
             split: None,
+            sessions_elsewhere: false,
             rival: Mutex::default(),
+            applied: Mutex::default(),
         }
     }
 
@@ -126,6 +133,9 @@ impl<'a> Credentials<'a> {
         if let Some(e) = self.fails_with {
             return Err(e);
         }
+        if !self.sessions_elsewhere && !self.acting_is_valid(r.acting()) {
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        }
         let mut rows = self.rows.lock().unwrap();
         let row = rows
             .iter_mut()
@@ -145,10 +155,29 @@ impl<'a> Credentials<'a> {
             return Err(StoreError::Unknown);
         }
         row.revoked = true;
+        if let Some(record) = r.ledger_entry() {
+            *self.applied.lock().unwrap() = Some(record.seq());
+        }
         match self.split {
             Some(Split::LostReply) => Err(StoreError::Unknown),
             _ => Ok(()),
         }
+    }
+
+    /// 操作中のセッションの条件の模擬（同じ本人・未失効・期限内・通常のスコープ）。
+    fn acting_is_valid(&self, acting: &ActingSessionCondition) -> bool {
+        let (id, at_ms) = (acting.session(), acting.at_ms());
+        let standard = block_on(self.model.session_authentication(id, at_ms))
+            .expect("lookup")
+            .is_some_and(|a| a.scope() == Some(SessionScope::Standard));
+        let own = block_on(
+            self.model
+                .list_principal_sessions(acting.principal(), Some(id), at_ms),
+        )
+        .expect("list")
+        .iter()
+        .any(|s| s.is_current());
+        standard && own
     }
 
     fn other<T>(&self) -> impl Future<Output = Result<T, StoreError>> + Send + use<T>
@@ -507,6 +536,13 @@ fn an_unusable_window_is_refused() {
     }
 }
 
+/// `value` の有効なセッションと本人の組。
+fn authenticated(model: &Model, value: &SecretString, at_ms: i64) -> AuthenticatedSession {
+    block_on(model.authenticate_session(&presented(value), at_ms))
+        .expect("lookup")
+        .expect("live")
+}
+
 /// 使えないセッションの分類。
 #[derive(Debug, Clone, Copy)]
 enum Unusable {
@@ -610,7 +646,10 @@ fn a_failed_deletion_stays_a_failure_without_retry() {
             ..Credentials::new(&model)
         };
         let got = delete(&model, &store, &value, TARGET.1, FRESH, WINDOW);
-        assert!(got == Err(PasskeyDeleteError::Delete(error)), "{got:?}");
+        assert!(
+            got == Err(PasskeyDeleteError::Unconfirmed(error)),
+            "{got:?}"
+        );
         assert!(store.call_count() == 1, "no retry");
         assert!(store.ledger.entries().len() == 1, "the ledger stays ahead");
         assert!(store.other_count() == 0, "no other operation");
@@ -630,7 +669,7 @@ fn a_retry_after_reapply_is_denied_and_sessions_remain() {
         ..Credentials::new(&model)
     };
     let got = delete(&model, &store, &value, TARGET.1, FRESH, WINDOW);
-    let want = PasskeyDeleteError::Delete(StoreError::Unknown);
+    let want = PasskeyDeleteError::Unconfirmed(StoreError::Unknown);
     assert!(got == Err(want), "{got:?}");
 
     store.fails_with = None;
@@ -647,32 +686,29 @@ fn a_retry_after_reapply_is_denied_and_sessions_remain() {
     );
 }
 
-// 限界を固定する試験で、望ましい振る舞いではない（決定の向きは拒否。`D-2026-12-26-1` の (3)(l)）。
-// 判定の後に別のセッションの削除が先に成立し、操作中が失効しても、削除は成立して相手も失効する。
-// TODO(#7965): 書き込みの条件が入ったら、この期待を拒否へ置き換える。
+// SESS-38（`D-2026-12-26-1` の (3)(l)）: 判定の後に別のセッションの削除が先に成立し、操作中が失効したら、
+// 書き込みは拒否され「結果を確かめられない」になる。先の削除のセッションと、対象の行は残る。
 #[test]
-fn limit_7965_a_removal_from_a_just_revoked_session_still_succeeds() {
+fn a_removal_from_a_just_revoked_session_is_refused_by_the_write() {
     let model = Model::default();
     let value = logged_in(&model);
     let other = finish(&model, None, 2, 2, TARGET.0);
-    let other_id = block_on(model.authenticate_session(&presented(&other), FRESH))
-        .expect("lookup")
-        .expect("live")
-        .session()
-        .clone();
+    grant_standard(&model, &other, AUTH_AT);
+    let acting = ActingSessionCondition::new(authenticated(&model, &other, FRESH), FRESH);
     let store = Credentials::new(&model);
-    let rival = CredentialRevocation::new(
-        person(TARGET.0),
-        credential_id(TARGET.1),
-        Some(other_id),
-        FRESH,
-    );
+    let rival = CredentialRevocation::new(acting, credential_id(SPARE.1), ActingSessionAfter::Keep);
     *store.rival.lock().unwrap() = Some(rival);
 
     let got = delete(&model, &store, &value, TARGET.1, FRESH, WINDOW);
-    assert!(got == Ok(()), "{got:?}");
+    let refused = StoreError::Rejected(Rejection::AlreadyConsumed);
+    assert!(
+        got == Err(PasskeyDeleteError::Unconfirmed(refused)),
+        "{got:?}"
+    );
+    assert!(store.active_ids() == [TARGET.1, STRANGER.1], "target stays");
     assert!(authenticated_at(&model, &value, FRESH).is_err(), "current");
-    assert!(authenticated_at(&model, &other, FRESH).is_err(), "rival");
+    assert!(authenticated_at(&model, &other, FRESH).is_ok(), "rival");
+    assert!(store.ledger.entries().len() == 1, "the ledger stays ahead");
 }
 
 // SESS-45: 関門の後に操作中が使えなくなった拒否は、credential の拒否と混ぜず関門と同じ種類にする。
@@ -713,7 +749,9 @@ fn skipping_the_check_is_detected() {
     let store = Credentials::new(&model);
     let stale = AUTH_AT + WINDOW_MS;
     let before = state(&model, &store, &value, stale);
-    let target = CredentialRevocation::new(person(TARGET.0), credential_id(TARGET.1), None, stale);
+    let acting = ActingSessionCondition::new(authenticated(&model, &value, stale), stale);
+    let target =
+        CredentialRevocation::new(acting, credential_id(TARGET.1), ActingSessionAfter::Revoke);
     let got = block_on(
         store.revoke_credential_with_notice(Recorded::new(target, ChangeKind::Revocation)),
     );

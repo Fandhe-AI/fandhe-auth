@@ -9,17 +9,19 @@
 //!
 //! 失敗の文は段の名前だけで、ID を出さない（SECR-23〜27）。
 
+use crate::contract::session::ActingSessionSeed;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, CredentialRevocation, CredentialStore, NewCredential, PrincipalId,
-    Recorded, RevocationStore,
+    ActingSessionAfter, ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialId,
+    CredentialRevocation, CredentialStore, NewCredential, PrincipalId, Recorded, RevocationStore,
 };
 
 /// 固定の時刻（UTC ミリ秒。AUDB-16）。
 const NOW_MS: i64 = 1_700_000_000_000;
 
 /// ケース表（1 件）。
-pub fn deleted_login_cases<S: CredentialStore + RevocationStore>() -> Vec<Case<S>> {
+pub fn deleted_login_cases<S: CredentialStore + RevocationStore + ActingSessionSeed>()
+-> Vec<Case<S>> {
     vec![Case {
         id: "PKEY-26/deleted-credential-not-listed",
         run: deleted_not_listed::<S>,
@@ -58,7 +60,9 @@ async fn listed_exactly<S: CredentialStore>(
     }
 }
 
-fn deleted_not_listed<S: CredentialStore + RevocationStore>(store: &S) -> CaseFuture<'_> {
+fn deleted_not_listed<S: CredentialStore + RevocationStore + ActingSessionSeed>(
+    store: &S,
+) -> CaseFuture<'_> {
     Box::pin(async move {
         let (p, q) = (pid(1)?, pid(2)?);
         let (c1, c2, c3) = (cid(1)?, cid(2)?, cid(3)?);
@@ -73,9 +77,13 @@ fn deleted_not_listed<S: CredentialStore + RevocationStore>(store: &S) -> CaseFu
         listed_exactly(store, &p, &[&c1, &c2], "before-p").await?;
         listed_exactly(store, &q, &[&c3], "before-q").await?;
 
+        let seeded = store.seed_acting_session(&p, NOW_MS).await;
+        let session = seeded.map_err(|_| "stage acting-session".to_owned())?;
+        let current = AuthenticatedSession::new(session, p.clone());
+        let acting = ActingSessionCondition::new(current, NOW_MS);
         store
             .revoke_credential_with_notice(Recorded::new(
-                CredentialRevocation::new(p.clone(), c1.clone(), None, NOW_MS),
+                CredentialRevocation::new(acting, c1.clone(), ActingSessionAfter::Keep),
                 ChangeKind::Revocation,
             ))
             .await

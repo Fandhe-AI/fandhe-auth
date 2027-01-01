@@ -9,9 +9,9 @@
 //! 見つからない。適用の DB が台帳の ID を照らすことの表（[`ledger_identity`]）も `ledger_candidate` には入らない。
 //! `factory` は、呼ぶたびに ID を登録していない新しい保存先を返す。
 //!
-//! 依存ポート（`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http`）も同じ形で流す。
+//! 依存ポート（`auth_event_sink`・`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http`）も同じ形で流す。
 //! ポートの流し忘れは、各 `_report` を [`HostPortReports`] に束ねると不合格になる。
-//! 全ポートを束ねた並行と `AuthEventSink`（事象を core の外で作れない）は無い。
+//! 全ポートを束ねた並行は無い。`auth_event_sink` が見る事象の種別は 1 つだけ（[`crate::contract::auth_event_sink`]）。
 //!
 //! 見ない範囲: 表でない枠（[`crate::contract::consume_once`]・[`crate::contract::expiry_boundary`]・
 //! [`crate::contract::token::concurrent`]・[`crate::contract::pairwise_id::race`]・outbox の送信者の枠）、
@@ -27,7 +27,8 @@
 //! - `session`: 無操作の期限（`SESS-19`）は認証の照会と延長（refresh の回転とコードの交換は `token`、重要な操作は各領域の表）で確かめる。
 //!   端末の失効の 2 操作の操作している側は、個別失効の表で確かめる。
 //!   再認証の記録・スコープの保存・認証時刻の読み取り・値の入れ替え・本人の一覧は、認証セッションの表で確かめる。
-//!   復旧の開始と完了・passkey の削除が切れた行を拒むかは見ない（#8096・#7992）。成立した書き込みが最後の操作の時刻を進めるかも見ない。
+//!   passkey の削除は `credential::delete_condition` と `ledger_backed` の操作中の拒否のケースで確かめる。
+//!   復旧の開始と完了が切れた行を拒むかは見ない（#8096）。成立した書き込みが最後の操作の時刻を進めるかも見ない。
 //! - `auth_code`: 期限の後・セッション無効の後の再提示の失効（契約の doc で未決）、セッション無効のコードへの不一致の提示、
 //!   不一致で消費した後の再度の不一致。
 //! - `token`: 交換で始まる系列は、再提示の失効の通知の件数と、系列の通知を見ない（#8364）。セッションの失効での `jti` の記録は、
@@ -43,6 +44,9 @@
 //!   再適用した本人・資格情報・鍵の状態（`ledger_effects`）と未消費の招待（`ledger_invitations`）、
 //!   記録が付いた通常の操作の義務（TASK-617。台帳の 2 つの番号は `ledger_backed` が見る）。欠番の記録と同じ番号の再適用・
 //!   印を同時に出すことは `ledger_application` が見る（実際の DB では重なりが確率的）。
+//! - `issuance_transfer`: 転送の完了を待つ構成だけが流す。実際の保存先・プロセスの強制終了・実際の復元・
+//!   同時の発行は見ない。記録の中身の一致、中身の食い違いの扱い（`Unknown`・上書きしない）、記録を書いた後・
+//!   commit の前の送信、設定した上限を超えた遅れも見ない。実装の側で試験する。
 //! - `ledger_invitations`: 操作を順に呼ぶので、招待を使えなくすることが再適用と同じトランザクションか、
 //!   招待の消費と再適用の同時、途中で失敗した再適用は見ない。実装の側で試験する。
 //! - `ledger_raw_records`: 適用しなかったことは、番号と接続の 2 つの一覧で見る（本人・資格情報・鍵の状態は、
@@ -76,6 +80,7 @@ use crate::contract::audit::{
 };
 use crate::contract::auth_code::injection::{AuthCodeInterruptedExchange, AuthCodeRecordReadBack};
 use crate::contract::auth_code::{AuthCodeIssuedReadBack, AuthCodePausedExchange};
+use crate::contract::auth_event_sink::AuthEventSinkProbe;
 use crate::contract::credential::additional::CredentialInterleavedAddition;
 use crate::contract::credential::lifecycle::{
     CredentialLifecycleSeed, CredentialLifecycleWriteWatch,
@@ -103,6 +108,7 @@ use crate::contract::invitation::{
     ReinvitationSeed,
 };
 use crate::contract::issuance::IssuanceStopSeed;
+use crate::contract::issuance_transfer::IssuanceTransferProbe;
 use crate::contract::ledger_backed::lineages::{
     AgentRevocationMarkSeed, LedgerIdUnreadableSeed, RefreshLineageNoticeReadBack,
     SessionRevocationMarkSeed,
@@ -136,6 +142,7 @@ use crate::contract::revocation::principal_notice::{PrincipalNoticeReadBack, Pri
 use crate::contract::revocation::principal_scope::{PrincipalScopeReadBack, PrincipalScopeSeed};
 use crate::contract::rng::RngProbe;
 use crate::contract::secret_provider::SecretProviderProbe;
+use crate::contract::session::ActingSessionSeed;
 use crate::contract::session::{
     OwnRevocationInterleavedChange, SessionExpirySeed, SessionLineageSeed, SessionNoticeTargetSeed,
     SessionPausedTouch, SessionPresentedSeed, SessionReauthRecordReadBack, SessionRecordFailure,
@@ -149,11 +156,12 @@ use crate::contract::token::session_validity::SessionOwnedRefreshSeed;
 use crate::contract::token::{RefreshInterruptedRotate, RefreshReuseReadBack, RefreshSeed};
 use crate::contract::type_roundtrip::TypeRoundTrip;
 use crate::contract::{
-    audit, auth_code, clock, credential, device_request, enrollment, external, host_authorizer,
-    identity_link, invitation, issuance, ledger_application, ledger_backed, ledger_effects,
-    ledger_identity, ledger_invitations, ledger_raw_records, ledger_settlement, outbound_http,
-    pending_authz, principal, principal_state, recovery_code, recovery_flow, revocation, rng,
-    secret_provider, session, signing_key, token, tombstone_ledger, type_roundtrip, webauthn_state,
+    audit, auth_code, auth_event_sink, clock, credential, device_request, enrollment, external,
+    host_authorizer, identity_link, invitation, issuance, issuance_transfer, ledger_application,
+    ledger_backed, ledger_effects, ledger_identity, ledger_invitations, ledger_raw_records,
+    ledger_settlement, outbound_http, pending_authz, principal, principal_state, recovery_code,
+    recovery_flow, revocation, rng, secret_provider, session, signing_key, token, tombstone_ledger,
+    type_roundtrip, webauthn_state,
 };
 use crate::runner::{TableRun, run_cases};
 use fandhe_auth_core::db_contract::{
@@ -400,6 +408,10 @@ contracts! {
         auth_code::session_scope_cases,
     }
 
+    fn auth_event_sink / auth_event_sink_report where [AuthEventSinkProbe] {
+        auth_event_sink::cases,
+    }
+
     fn clock / clock_report where [Clock] {
         clock::cases,
     }
@@ -413,6 +425,7 @@ contracts! {
         credential::cases,
         credential::additional::additional_cases,
         credential::counter_race::counter_race_cases,
+        credential::delete_condition::delete_condition_cases,
         credential::deleted_login::deleted_login_cases,
         credential::lifecycle::lifecycle_cases,
     }
@@ -424,7 +437,7 @@ contracts! {
 
     fn enrollment / enrollment_report where [
         GrantStore + EnrollmentStore + CredentialStore + RevocationStore + EnrollmentSeed
-            + FirstPasskeyGrantInterrupted
+            + FirstPasskeyGrantInterrupted + ActingSessionSeed
     ] {
         enrollment::cases,
         enrollment::grant::grant_cases,
@@ -477,6 +490,10 @@ contracts! {
         issuance::stop_race_cases,
     }
 
+    fn issuance_transfer / issuance_transfer_report where [IssuanceTransferProbe] {
+        issuance_transfer::cases,
+    }
+
     fn ledger_application / ledger_application_report where [
         TombstoneLedger + LedgerApplicationStore
     ] {
@@ -489,6 +506,7 @@ contracts! {
             + PrincipalInterruptedRevoke + TokenStore + SessionOwnedRefreshSeed
             + AgentLineageSeed + RefreshReuseReadBack + SessionRevocationMarkSeed + AgentRevocationMarkSeed + LedgerIdUnreadableSeed
             + RefreshLineageNoticeReadBack + LedgerEffectReadBack
+            + ledger_backed::UnusableSessionSeed
     ] {
         ledger_backed::cases,
         ledger_backed::effects::effect_cases,

@@ -21,6 +21,7 @@ use fandhe_auth_db_tests::contract::enrollment::grant::{
     FirstPasskeyGrantConditionSeed, FirstPasskeyGrantReadBack, FirstPasskeyGrantRestoreRevocation,
     GrantEffects,
 };
+use fandhe_auth_db_tests::contract::session::ActingSessionSeed;
 use std::future::{Future, ready};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
@@ -474,6 +475,23 @@ impl FirstPasskeyGrantInterrupted for MemoryEnrollmentStore {
         at: GrantConsumeInjection,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         ready(self.consume_now(redemption, now_ms, Some(at)))
+    }
+}
+
+/// セッションの表を持たないので、ID を返すだけ（この実装の削除は操作中の条件を見ない）。
+impl ActingSessionSeed for MemoryEnrollmentStore {
+    fn seed_acting_session(
+        &self,
+        _who: &PrincipalId,
+        _at_ms: i64,
+    ) -> impl Future<Output = Result<SessionId, StoreError>> + Send {
+        ready(
+            SessionId::new(format!(
+                "{:016x}",
+                std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), "enrollment")
+            ))
+            .ok_or(StoreError::Unknown),
+        )
     }
 }
 

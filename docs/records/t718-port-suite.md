@@ -108,3 +108,10 @@
 ## 追記（2026-12-31。操作の数）
 
 「限界」の「操作は 9 つ」は記録した時点の数で、今の `HostAuthorizerProbe` の説明（`crates/db-tests/src/contract/host_authorizer.rs`）では 11 である。
+
+## 2027-01-01 追記（`TASK-727`・#5305。上の文は記録した時点のもので、書き換えない。名前は仮称）
+
+- `AuthEventSink` の入口 `suite::auth_event_sink`（4 ケース。試験側の口は `AuthEventSinkProbe`）が入った。見る事象は `AuthEvent::AdminActionRejected` の 1 種だけで、ほかの種別は確かめていない。
+- 代替アダプターの束の試験は `crates/minimal-host/src/port_contract_tests.rs` へ移り、`auth_event_sink` と `outbound_http` も流す。
+- `TestOutboundClient` は `OutboundHttp` を実装しない。`OutboundHttp` の契約テストに流すのは Plugin の口の中身（`src/outbound/port_contract_tests.rs`）である。
+- 詳しくは [t727-port-bundle.md](./t727-port-bundle.md) の 3/6。

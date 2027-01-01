@@ -390,6 +390,8 @@ mod issued_typ_acceptance_tests;
 #[cfg(test)]
 mod key_mixup_tests;
 #[cfg(test)]
+mod key_rotation_order_tests;
+#[cfg(test)]
 mod logout_claim_set_tests;
 #[cfg(test)]
 mod logout_token_delivery_tests;
@@ -412,6 +414,8 @@ mod parse_panic_tests;
 mod provider_token_bulk_tests;
 #[cfg(test)]
 mod provider_token_claim_shape_tests;
+#[cfg(test)]
+mod reloaded_key_tests;
 mod signature_stage;
 #[cfg(test)]
 mod signature_stage_tests;

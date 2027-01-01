@@ -67,6 +67,7 @@ sd_reset() {
   sd_part core signing_key_management/generate.rs 'trait SigningKeyGeneratePort'
   sd_part core signing_key_management/kid.rs 'fn derive_kid'
   sd_part core signing_key_management/lifecycle.rs 'fn switch'
+  sd_part core signing_key_management/store.rs 'trait SigningKeyRingPort'
   sd_part db-tests contract/signing_key.rs 'S: SigningKeyStore'
   sd_part adapter-pg signing_key.rs 'impl SigningKeyStore for PgSigningKeyStore'
   sd_part minimal-host memory_store/ops.rs 'impl SigningKeyStore for MemoryStore'

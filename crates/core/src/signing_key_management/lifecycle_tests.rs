@@ -1,48 +1,12 @@
 //! 状態遷移（`SIGN-29`）: 順序どおりだけを受け、拒否と受理のどちらでも元の集まりは変わらない。
 
-use std::cell::Cell;
-
 use super::generate::*;
 use super::lifecycle::*;
-use super::test_support::RingSha;
+use super::test_support::{RingSha, SerialPort};
 use crate::db_contract::SigningKeyId;
 use crate::signing_alg::SigningAlg;
 
 use SigningKeyPhase::{Active, Retired, Standby, Superseded};
-
-/// 公開の成分だけを連番で返す口。署名はしないので、秘密の材料は作らない。
-#[derive(Default)]
-struct SerialPort(Cell<u8>);
-
-impl SerialPort {
-    fn next(&self) -> (u8, SigningKeyRef) {
-        let n = self.0.get() + 1;
-        self.0.set(n);
-        let key_ref = SigningKeyRef::new(format!("serial-{n}")).expect("ref");
-        (n, key_ref)
-    }
-}
-
-impl SigningKeyGeneratePort for SerialPort {
-    fn generate_es256(&self) -> Result<GeneratedEs256Parts, SigningKeyGeneratePortFailed> {
-        let (n, key_ref) = self.next();
-        let mut point = [n; 65];
-        point[0] = 0x04;
-        Ok(GeneratedEs256Parts { point, key_ref })
-    }
-
-    fn generate_rs256(&self) -> Result<GeneratedRs256Parts, SigningKeyGeneratePortFailed> {
-        let (n, key_ref) = self.next();
-        // 3072 bit・奇数。
-        let mut modulus = vec![0xff; 384];
-        modulus[1] = n;
-        Ok(GeneratedRs256Parts {
-            modulus,
-            exponent: vec![0x01, 0x00, 0x01],
-            key_ref,
-        })
-    }
-}
 
 fn generate(alg: SigningAlg, port: &SerialPort) -> GeneratedSigningKey {
     generate_signing_key(alg, port, &RingSha).expect("generate")

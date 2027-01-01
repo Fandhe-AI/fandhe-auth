@@ -8,10 +8,10 @@
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, AgentRegistrationRevocation, ChangeKind, CredentialId,
-    CredentialRevocation, NewRefresh, PrincipalId, PrincipalRevocation,
-    PrincipalSessionsRevocation, Recorded, RefreshJti, Rejection, RevocationStore, SessionId,
-    SessionRevocation, StoreError,
+    ActingSessionAfter, ActingSessionCondition, AgentRegistrationId, AgentRegistrationRevocation,
+    AuthenticatedSession, ChangeKind, CredentialId, CredentialRevocation, NewRefresh, PrincipalId,
+    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RefreshJti, Rejection,
+    RevocationStore, SessionId, SessionRevocation, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 use std::fmt;
@@ -535,11 +535,12 @@ fn credential_lineages<S: RevocationStore + PrincipalScopeSeed + PrincipalScopeR
         for n in 0..ATTEMPTS {
             let label = format!("credential-lineages attempt {n}");
             let fx = setup(store, 6001 + n, &label).await?;
+            let session =
+                AuthenticatedSession::new(fx.sessions(0)[0].clone(), fx.principal(0).clone());
             let r = CredentialRevocation::new(
-                fx.principal(0).clone(),
+                ActingSessionCondition::new(session, fx.at_ms()),
                 fx.credential(0).clone(),
-                Some(fx.sessions(0)[0].clone()),
-                fx.at_ms(),
+                ActingSessionAfter::Keep,
             );
             if store.revoke_credential_with_notice(rec(r)).await != Ok(()) {
                 return Err(format!("{label}: revoke failed"));

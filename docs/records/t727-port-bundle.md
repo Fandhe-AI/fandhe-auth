@@ -36,6 +36,29 @@
 | 応答なしを `Unavailable` に写す | `secret_provider` の報告の `HOST-24/no-response` |
 | `minimal-host-source` の `clock_report` を束から外す | 載せた (契約, 実装) の組の照合（`missing()` の照合は通る） |
 
+## 3/6 外向き通信・イベント（#5305。名前は全て仮称）
+
+- イベント: 契約テスト `crates/db-tests/src/contract/auth_event_sink.rs`（4 ケース。試験側の口は `AuthEventSinkProbe`）と入口 `suite::auth_event_sink` を足し、`HOST_PORTS` に載せた。`HOST_PORTS_WITHOUT_ENTRY` は空になった（公開項目は残す）。
+- 事象は公開の `authorize_admin_action_recorded` の拒否で作り、core は変えていない。作る口は公開していない。この形で入口を作れるというのは Claude の読みで、決定ではない。
+- 束: `minimal-host` と `third-party-host` に載せた。`minimal-host` の欠けは `host_authorizer`（#5306）だけ。
+- 外向き通信: `minimal-host` の Plugin の口の中身（許可リストを持たない型）を、名前ごとに答える模擬の DNS と、台本つきの受け口へ流す（`src/outbound/port_contract_tests.rs`）。中身を crate の外へ出さないため、束の試験は `tests/port_contract.rs` から `src/port_contract_tests.rs`（`cfg(test)`）へ移した。crate の外から公開の口だけで流す形は `third-party-host` が持つ。
+- client の打ち切り時間は 2 秒、待つ上限は 10 秒（試験の固定値）。打ち切りまで待つ送信があるので、束の試験は 1 件で 13 秒前後かかる（手元の実行）。
+- 限界: イベントの種別は `AdminActionRejected` の 1 つだけで、ほかは確かめていない。秘匿の違反・記録の順・永続化は見ない。外向き通信の接触は受け口が観測した分で、経路の無い宛先への接続の試みは観測できない。TLS・時間切れ・到達不能の注入では、受け口が観測するのは SNI のホスト名と宛先だけで、記録する URL は注入した側の値のため、これらの接触の URL 照合はパスを確かめていない。TLS の名前の不一致と接続ごとの許可リストは契約の範囲外。結果は〔モック〕で、どの行も確定にしない（`ACPT-7`・`CG-2`）。
+
+### 検知力の確かめ（一時の変更。コミットしていない）
+
+`cargo test --locked -p fandhe-auth-minimal-host --lib -- port_contract` の束の試験の結果。どれも落ちた。
+
+| 一時の変更 | 落ちた箇所 |
+|---|---|
+| 2 ポートの報告を束から外す | `missing()` の照合 |
+| Plugin の口の解決結果の検査を外す | `outbound_http` の `HOST-8/resolved-addresses`・`HOST-8/rebinding`・`HOST-7/failure-kinds` |
+| 解決結果の先頭の 1 件だけを検査する | `outbound_http` の `HOST-8/resolved-addresses` |
+| `MemorySink` が失敗を `Ok` にする | `auth_event_sink` の `HOST-12/failure-kinds`・`HOST-24/no-response` |
+| `MemorySink` が積まない | `auth_event_sink` の `HOST-24/recorded`・`HOST-12/failure-kinds`・`HOST-25/concurrent` |
+
+契約のケースを空の合格にした形では、変異の試験（`host12_host24_auth_event_sink_contract_passes_and_detects`）が落ちることを先に確かめた。
+
 ## 残り
 
 - 代替アダプターを束に載せる: 乱数・秘密（#5304）、外向き通信・イベント（#5305）、認可（#5306）。全ポートの並行（#5307）、結果の記録（#5308）。
@@ -46,3 +69,4 @@
 - 全ての契約は `HOST_PORTS` か `NOT_HOST_PORTS`（`suite_entries.rs`）への分類を求める。ポートを `NOT_HOST_PORTS` に入れる誤りと、`TABLES`・`EMPTY_TABLES` に載らない形の入口は見つけない。
 - 2026-12-31 の追記（上の行は記録した時点のもの）: 乱数・秘密は束に載せた（#5304）。
 - 2027-01-01 の追記（上の行は記録した時点のもの）: 欠けた構成の試験の道具は #6357〜#6359 が持つ（道具の比較は #6357 の記録。PR #8371）。
+- 2027-01-01 の追記（上の行は記録した時点のもの。#5305）: `AuthEventSink` の入口と、外向き通信・イベントの束への追加は入った（上の 3/6）。`AuthEvent` を作る口を公開するかは未決のままで、残りの種別を確かめるにはその決定か、ほかの公開の操作が要る。

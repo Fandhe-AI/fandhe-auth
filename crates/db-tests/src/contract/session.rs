@@ -434,6 +434,67 @@ async fn lineage_count<S: SessionLineageSeed>(
     Ok(())
 }
 
+/// 準備専用: 削除の呼び出しに渡す操作中のセッションを 1 本置く。契約の操作ではない（名前は仮称で人の確認待ち）。
+///
+/// `at_ms` に `who` の通常のスコープの有効なセッションがある状態にし、その ID を返す。成否不明は `Err`。
+/// [`SessionStore`](fandhe_auth_core::db_contract::SessionStore) と [`SessionValueHashSource`] を実装する型は、
+/// 下の実装がそのまま使われる。
+pub trait ActingSessionSeed: Send + Sync {
+    /// 操作中のセッションを置く。
+    fn seed_acting_session(
+        &self,
+        who: &fandhe_auth_core::db_contract::PrincipalId,
+        at_ms: i64,
+    ) -> impl std::future::Future<
+        Output = Result<
+            fandhe_auth_core::db_contract::SessionId,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send;
+}
+
+impl<T> ActingSessionSeed for T
+where
+    T: fandhe_auth_core::db_contract::SessionStore + SessionValueHashSource,
+{
+    fn seed_acting_session(
+        &self,
+        who: &fandhe_auth_core::db_contract::PrincipalId,
+        at_ms: i64,
+    ) -> impl std::future::Future<
+        Output = Result<
+            fandhe_auth_core::db_contract::SessionId,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        use fandhe_auth_core::db_contract::{
+            ChangeKind, Recorded, SessionLineageId, SessionRecord, StoreError,
+        };
+        async move {
+            let value = presented(0xEA, 0, 0).ok_or(StoreError::Unknown)?;
+            let lineage = crate::contract::invitation::issue::random_hex().into_bytes();
+            let record = SessionRecord::at_login(
+                SessionLineageId::new(lineage).ok_or(StoreError::Unknown)?,
+                who.clone(),
+                self.session_value_hash(&value),
+                at_ms,
+                at_ms.saturating_add(3_600_000),
+                crate::contract::SEED_IDLE_TIMEOUT,
+                at_ms,
+            )
+            .map_err(|_| StoreError::Unknown)?;
+            self.insert_session(Recorded::new(record, ChangeKind::Issuance))
+                .await?;
+            assign_standard_scope(self, &value, at_ms)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+            let found = self.authenticate_session(&value, at_ms).await?;
+            let found = found.ok_or(StoreError::Unknown)?;
+            Ok(found.session().clone())
+        }
+    }
+}
+
 /// 提示値の行へ `Standard` のスコープを保存する準備（再認証の 2 操作は通常のスコープの行だけを書く。LIFE-29）。
 pub(crate) async fn assign_standard_scope<S: fandhe_auth_core::db_contract::SessionStore>(
     store: &S,

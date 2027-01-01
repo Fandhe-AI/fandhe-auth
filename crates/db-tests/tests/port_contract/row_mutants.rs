@@ -4,14 +4,15 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use fandhe_auth_core::auth_event_sink::SinkError;
 use fandhe_auth_core::host_authorizer::AuthorizeError;
 use fandhe_auth_core::outbound_http::OutboundError;
 use fandhe_auth_core::secret_provider::SecretError;
 use fandhe_auth_db_tests::suite;
 
 use super::mock::{
-    AuthorizerMode, ClockMode, HttpMode, RngMode, SecretMode, TestAuthorizer, TestClock, TestHttp,
-    TestRng, TestSecrets,
+    AuthorizerMode, ClockMode, HttpMode, RngMode, SecretMode, SinkMode, TestAuthorizer, TestClock,
+    TestHttp, TestRng, TestSecrets, TestSink,
 };
 use super::{block_on, expect_failed};
 
@@ -368,4 +369,42 @@ fn host7_redirect_rows_are_detected() {
         ),
     ];
     check_http(&other);
+}
+
+#[test]
+fn host12_sink_rows_are_detected() {
+    const KINDS: &str = "HOST-12/failure-kinds";
+    const SILENT: &str = "HOST-24/no-response";
+    let rows: [Row<SinkMode>; 5] = [
+        (
+            SinkMode::Hide(SinkError::Retryable),
+            &[KINDS],
+            &["retryable: reported success"],
+        ),
+        (
+            SinkMode::Hide(SinkError::Unknown),
+            &[KINDS],
+            &["unknown: reported success"],
+        ),
+        (
+            SinkMode::Hide(SinkError::Timeout),
+            &[KINDS],
+            &["timeout: reported success"],
+        ),
+        (
+            SinkMode::LosesOnFailure,
+            &[KINDS],
+            &["retryable: accepted record lost"],
+        ),
+        (
+            SinkMode::NoResponseIsUnknown,
+            &[SILENT],
+            &["no-response: another error kind"],
+        ),
+    ];
+    check(&rows, |mode| {
+        block_on(suite::auth_event_sink_report("mutant", || {
+            TestSink::new(mode)
+        }))
+    });
 }

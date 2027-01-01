@@ -106,6 +106,7 @@ const RAW_READ: &str = "AUDB-68/raw-record-read-as-stored";
 const RAW_APPLY: &str = "ORST-13/raw-record-not-applied";
 const RAW_CONFIRM: &str = "AUDB-70/raw-record-keeps-difference";
 const REMOVAL_APPLIED: &str = "AUDB-68/removal-advances-applied";
+const REMOVAL_ACTING: &str = "AUDB-68/removal-refused-for-acting-session";
 const RECOVERY_APPLIED: &str = "AUDB-68/recovery-advances-applied";
 const REMOVAL_AHEAD: &str = "AUDB-68/removal-stops-before-unapplied";
 const RECOVERY_AHEAD: &str = "AUDB-68/recovery-stops-before-unapplied";
@@ -175,8 +176,9 @@ const NO_RECOVERY_NOTICE: &str = "the recovery recorded no notice";
 const CODES_LEFT: &str = "the recovery codes are not replaced by the new set";
 const OTHER_CHANGED: &str = "another principal was changed";
 const CHANGED_BY_REFUSAL: &str = "a refused operation changed the state";
+const NOT_REFUSED_ACTING: &str = "an invalid acting session was not refused";
 
-const ROWS: [Row; 107] = [
+const ROWS: [Row; 112] = [
     row(
         Part::A,
         Table::Tombstone,
@@ -646,6 +648,10 @@ const ROWS: [Row; 107] = [
         &[
             (REMOVAL_APPLIED, NOT_REVOKED),
             (REMOVAL_AHEAD, NOT_REVOKED),
+            (
+                REMOVAL_ACTING,
+                "the first removal did not revoke the passkey",
+            ),
             (REMOVAL_RACE, NOT_REVOKED),
         ],
     ),
@@ -1554,11 +1560,69 @@ const ROWS: [Row; 107] = [
         ),
         &[(REFUSED_CHANGES, CHANGED_BY_REFUSAL)],
     ),
+    row(
+        Part::Applied,
+        Table::Backed,
+        Mode::ActingIgnored,
+        (
+            "audb68-acting-ignored",
+            Shape::DropsStateCondition,
+            &[REMOVAL_ACTING],
+        ),
+        &[(REMOVAL_ACTING, NOT_REFUSED_ACTING)],
+    ),
+    row(
+        Part::Applied,
+        Table::Backed,
+        Mode::ActingUnstoredPasses,
+        (
+            "audb68-acting-unstored-passes",
+            Shape::DropsStateCondition,
+            &[REMOVAL_ACTING],
+        ),
+        &[(REMOVAL_ACTING, NOT_REFUSED_ACTING)],
+    ),
+    row(
+        Part::Applied,
+        Table::Backed,
+        Mode::ActingForeignPasses,
+        (
+            "audb68-acting-foreign-passes",
+            Shape::DropsStateCondition,
+            &[REMOVAL_ACTING],
+        ),
+        &[(REMOVAL_ACTING, NOT_REFUSED_ACTING)],
+    ),
+    row(
+        Part::Applied,
+        Table::Backed,
+        Mode::ActingRevokedPasses,
+        (
+            "audb68-acting-revoked-passes",
+            Shape::DropsStateCondition,
+            &[REMOVAL_ACTING],
+        ),
+        &[(REMOVAL_ACTING, NOT_REFUSED_ACTING)],
+    ),
+    row(
+        Part::Applied,
+        Table::Backed,
+        Mode::ActingRefusalSettles,
+        (
+            "audb68-acting-refusal-settles",
+            Shape::RecordsRefusedOperation,
+            &[REMOVAL_ACTING],
+        ),
+        &[
+            (REMOVAL_REFUSED, MOVED_NUMBER),
+            (REMOVAL_ACTING, MOVED_NUMBER),
+        ],
+    ),
 ];
 
 #[test]
 fn ledger_control_passes_the_tables_and_is_undetected_as_a_mutant() {
-    for (table, count) in TABLES.into_iter().zip([5, 21, 12, 7, 6, 3]) {
+    for (table, count) in TABLES.into_iter().zip([5, 21, 13, 7, 6, 3]) {
         let control = table.run("control", Mode::Correct);
         assert_eq!(
             (control.executed(), control.failed()),

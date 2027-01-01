@@ -140,3 +140,74 @@ TASK-473 の 10 段で共有する記録。段ごとに節を足す。
 ### 未決（ここでは決めない）
 
 - 本文の形とコード表（`PKEY-34`・`PKEY-35`）、上限超過でない前段の拒否の応答（`task-815-attempt-gate.md` の伺い）。
+
+## 3/10 `recovery/start` の失敗の応答（#1348）
+
+根拠は `THRT-25`（関連: `LIFE-62`・`LIFE-63`・`HOST-26`・`SECR-23`・`AUDB-28`）と `D-2026-12-31-3` の (3)(b)。本番の振る舞いと公開 API は変えていない。
+足したのは `crates/core/src/recovery_code_redeem/tests/response_tests.rs`（対象が `pub(crate)` のため `src` の試験 module）と、
+`recovery_code_redeem.rs` の module doc の 1 行である。
+
+### 受入基準と試験
+
+| 基準 | 試験 |
+| --- | --- |
+| 復旧の開始の失敗が `recovery_failed` の 1 種類 | `thrt25_recovery_start_failures_share_one_response`・`thrt25_losing_the_use_of_one_code_gives_the_same_response`・`thrt25_every_store_rejection_gives_the_same_response` |
+| 登録済みと未登録で本文・状態コードの差が 0 件 | `thrt25_registered_and_unregistered_responses_do_not_differ` |
+| 上限の後はコードによらず 429・`rate_limited` の 1 種類で、保存先に触れない | `thrt25_limited_attempts_share_one_response` |
+| 照会の障害の間の差は登録の有無で出ない | `thrt25_lookup_failure_does_not_depend_on_registration` |
+| 陽性対照（正しいコードと正しい印だけが 200） | `valid_codes_are_the_only_success` |
+| 陰性対照（理由で本文を分ける写し方、未登録だけ本文が変わる写し方を検出する） | `reason_dependent_mapping_is_detected` |
+
+拒否される入力は 9 種類（形の不正・発行していないコード・使用済み・失効済み・別の本人の未使用のコード・
+確認の印の本人違い／要求違い／期限切れ／残り時間の超過）で、登録済みと未登録に各 100 件を送る。
+
+### 失敗の出どころと外への扱い
+
+| 出どころ | 本体の結果 | 模型の応答 |
+| --- | --- | --- |
+| 段 1・段 2 の拒否 | `Refused(_)` | 401 `recovery_failed` |
+| 前段の拒否 | `NotAdmitted` | 429 `rate_limited` |
+| 照会・開始の失敗 | `Lookup(_)`・`Start(_)` | 503・本文空（拒否に畳まない。`AUDB-28`） |
+| 復旧セッションの期限の不正 | `InvalidExpiry` | 500・本文空（呼び出し側の設定の誤り） |
+
+段 1 の成功には応答を割り当てず、段 2 まで通した結果だけを写した。本文の形と 5xx の値は仮である。
+
+### 確かめ（2027-01-01）
+
+`recovery_code_redeem.rs` を 1 か所ずつ書き換えて `cargo test -p fandhe-auth-core --lib recovery_code_redeem --locked` を流し、
+毎回戻した（コミットしていない）。失敗した試験のうち、この段で足したものを挙げる。
+
+| 書き換え | 結果 |
+| --- | --- |
+| 形の不正を `Lookup(StoreError::Unknown)` にする | 終了コード 101。5 件失敗（うち `thrt25_recovery_start_failures_share_one_response`・`thrt25_lookup_failure_does_not_depend_on_registration`・`reason_dependent_mapping_is_detected`） |
+| 開始の `Rejected` の腕を `Start(e)` にする | 終了コード 101。4 件失敗（うち `thrt25_losing_the_use_of_one_code_gives_the_same_response`） |
+| 確認の印の期限切れの条件を外す | 終了コード 101。4 件失敗（うち `thrt25_recovery_start_failures_share_one_response`・`thrt25_registered_and_unregistered_responses_do_not_differ`・`reason_dependent_mapping_is_detected`） |
+| 本人の有無の判定を照会の前へ移す | 終了コード 101。2 件失敗（うち `thrt25_lookup_failure_does_not_depend_on_registration`） |
+| `admit` を形の解析の後へ移す | 終了コード 101。1 件失敗（`thrt25_limited_attempts_share_one_response`） |
+
+実行した確認は次のとおりで、いずれも終了コード 0。
+
+- `cargo test -p fandhe-auth-core --lib recovery_code_redeem --locked`（40 件成功）・`--lib uniform_failure`
+- `important_operation_gate_scan`・`recovery_means_scan`・`attempt_gate_scan`・`uniform_failure_wording_scan`・`free_text_judgement_scan`・`recovery_screen_scan`・`registration_finish_no_external_notice` の試験、`cargo test -p fandhe-auth-core --doc --locked`
+- `cargo fmt --all -- --check`・`make lint`・`make check`・`make secret-scan`
+- `make test`（8516 件成功、失敗 0、459 件は ignored で流していない）
+
+### 言えないこと
+
+- 〔仮想〕〔モック〕の試験で、実際の HTTP は見ていない。`THRT-25`・`LIFE-62`・`LIFE-63` を満たした・確定にしたという記録ではない（`ACPT-7`）。
+- `recovery/start` の入口は core に無い（#1745・#6340・#5810）。確認コードの印を作る本番の口も無い。
+- 最初の要求の応答（復旧コードの正誤で分けないこと。`LIFE-63`）は見ていない。#1745・#6340 に残る。
+- 前段の拒否は上限超過だけを扱う。
+- 未登録の側では、正しい形のコードは段 1 で `UnknownHandle` になり、確認の印の 4 つの入力が段 2 に届くのは登録済みの側だけである。
+  差が 0 件なのは `fold()` がハンドルを受けない作りによるもので、入口での観察ではない。
+- 模型の 500（`InvalidExpiry`）の腕は、書き換えていないコードではどの試験も通らない。失敗の混入を見つけるためだけにある。
+- 未登録のときに口の実装が同じ上限を掛けることは組込み先の義務で、この試験では見えない。
+- `THRT-3`・`THRT-9` などの制限の行は有効なままで、満たしたとは書かない。
+- 移管した回数・上限の値は本体の試験で確かめない（1/10 の「言えないこと」と同じ扱い。番号 357 は推奨で進めたもので、
+  最後に利用者が確認する）。
+- 停止中・削除済みの本人の拒否（#2331）は見ていない。
+- 時間の差と 4 つの API のまとめは #1354。
+
+### 未決（ここでは決めない）
+
+- 上限超過でない前段の拒否の応答（`task-815-attempt-gate.md` の伺い）と、上限の後の表示を一様な失敗と同じ型に含めるか（`UISF-33`）。

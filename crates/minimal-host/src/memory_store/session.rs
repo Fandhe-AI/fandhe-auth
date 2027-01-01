@@ -28,7 +28,7 @@ use super::session_value::SessionWriteInjection;
 use super::{MemoryStore, State, fail_at, rejected};
 
 /// 認証セッションの行。復旧セッションもスコープで区別して同じ表に置き、失効を同じく受ける。
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct SessionRow {
     /// 本人を持たない行は試験の準備で置いたもの。認証では引けない。
     pub(super) principal: Option<PrincipalId>,

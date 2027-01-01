@@ -32,15 +32,17 @@ use super::super::revocation::principal_injection::{
 };
 use super::super::tombstone_ledger::{append, entry, principal_actor, read_rest};
 use super::{
-    Backed, Keep, REMOVE_AT, Seeded, at_tail, complete, complete_recorded, expect_not_a_gap,
-    expect_reached, expect_refused_as_gap, lag_confirmed, ledger_last, left_unapplied, numbers,
-    reapply, refused_for_target, remove, remove_recorded, seeded, settle_hidden, started,
+    Backed, REMOVE_AT, Seeded, another_session, at_tail, complete, complete_recorded,
+    expect_not_a_gap, expect_reached, expect_refused_as_gap, lag_confirmed, ledger_last,
+    left_unapplied, numbers, reapply, refused_for_target, remove, remove_recorded, revoke_recorded,
+    seeded, settle_hidden, started,
 };
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, CredentialRevocation, LedgerApplicationStore, LedgerChange,
-    LedgerRecord, LedgerSeq, LedgerSeqMatch, PrincipalId, Recorded, RecoveryFlowStore,
-    RevocationStore, StoreError, TombstoneLedger,
+    ActingSessionAfter, ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialId,
+    CredentialRevocation, LedgerApplicationStore, LedgerChange, LedgerRecord, LedgerSeq,
+    LedgerSeqMatch, PrincipalId, Recorded, RecoveryFlowStore, RevocationStore, SessionId,
+    StoreError, TombstoneLedger,
 };
 
 /// ケースごとの ID の先頭の印。
@@ -272,7 +274,8 @@ fn removal_revokes_sessions<S: Effects>(store: &S) -> CaseFuture<'_> {
             } else {
                 base
             };
-            let (result, records) = remove(store, &fx, &fx, after, Keep::Absent).await?;
+            let (result, records) =
+                remove(store, &fx, &fx, after, ActingSessionAfter::Revoke).await?;
             result.map_err(|_| "removal failed".to_owned())?;
             expect_removed(store, &fx, Some(&before)).await?;
             expect_untouched(store, &other).await?;
@@ -335,7 +338,7 @@ async fn refused_removals<S: Effects>(store: &S) -> Result<(), String> {
     for (sub, (missing, keep)) in (0_u8..).zip(
         [false, true]
             .into_iter()
-            .flat_map(|m| [Keep::Absent, Keep::Live].map(|k| (m, k))),
+            .flat_map(|m| super::AFTERS.map(|k| (m, k))),
     ) {
         lag_confirmed(store).await?;
         let base = applied(store).await?;
@@ -385,7 +388,7 @@ async fn refused_recovery_finish<S: Effects>(store: &S) -> Result<(), String> {
 
 /// 欠番の番号の記録を添えた削除と復旧の完了。後ろの記録を置いてから番号を欠番にする。
 async fn refused_at_gap<S: Effects>(store: &S) -> Result<(), String> {
-    for (sub, keep) in [(0, Keep::Absent), (2, Keep::Live)] {
+    for (sub, keep) in (0..).step_by(2).zip(super::AFTERS) {
         lag_confirmed(store).await?;
         let base = applied(store).await?;
         let fx = seeded(store, CASE_REFUSED_SETTLED, sub, base).await?;
@@ -489,7 +492,10 @@ fn interrupted_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
             let before = expect_seeded_with_recovery(store, &fx).await?;
             let numbers_before = numbers(store).await?;
             let principal = fx.flow.principal().ok_or("principal")?;
-            let change = CredentialRevocation::new(principal, id.clone(), None, REMOVE_AT)
+            let session = AuthenticatedSession::new(fx.session.clone(), principal);
+            let condition = ActingSessionCondition::new(session, REMOVE_AT);
+            let revoke = ActingSessionAfter::Revoke;
+            let change = CredentialRevocation::new(condition, id.clone(), revoke)
                 .with_ledger_entry(record.clone())
                 .ok_or("the record was not accepted")?;
             let change = Recorded::new(change, ChangeKind::Revocation);
@@ -504,7 +510,7 @@ fn interrupted_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
                 &label,
             )
             .await?;
-            remove_recorded(store, &fx, id, record, Keep::Absent)
+            remove_recorded(store, &fx, id, record, ActingSessionAfter::Revoke)
                 .await?
                 .map_err(|_| format!("{label}: the retried operation failed"))?;
             expect_removed(store, &fx, Some(&before)).await?;
@@ -591,13 +597,18 @@ async fn expect_no_later_row<S: Effects>(
 }
 
 /// 台帳の末尾の後ろに削除の記録を追記し、同じ passkey をその記録つきで削除して番号の到達を見る。
-async fn remove_again<S: Effects>(store: &S, fx: &Seeded) -> Result<(), String> {
+async fn remove_again<S: Effects>(
+    store: &S,
+    fx: &Seeded,
+    acting: &SessionId,
+    after: ActingSessionAfter,
+) -> Result<(), String> {
     let base = applied(store).await?;
     let [id, _] = fx.passkeys.clone();
     let change = LedgerChange::credential_removal(id.clone());
     let records = appended(store, Some(ledger_last(store).await?), [change]).await?;
     let [record] = &records;
-    remove_recorded(store, fx, id, record, Keep::Absent)
+    revoke_recorded(store, fx, id, record, acting, after)
         .await?
         .map_err(|_| "removing a revoked passkey failed".to_owned())?;
     expect_reached(store, base, &records).await
@@ -611,12 +622,13 @@ fn revoked_passkey_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
         let base = applied(store).await?;
         let fx = seeded(store, CASE_REVOKED_REMOVAL, 0, base).await?;
         let other = bystander(store, CASE_REVOKED_BYSTANDER, base).await?;
-        let (result, _) = remove(store, &fx, &fx, base, Keep::Absent).await?;
+        let (result, _) = remove(store, &fx, &fx, base, ActingSessionAfter::Revoke).await?;
         result.map_err(|_| "removal failed".to_owned())?;
         // 資格情報とコードを空にして通常のセッションを足し、残るコードで復旧セッションも開く。
         let mut plan = fx.flow.plan().ok_or("plan")?;
         plan.credentials = Vec::new();
         plan.codes = Vec::new();
+        let acting = plan.other_session.clone();
         store
             .seed_recovery_flow(plan)
             .await
@@ -626,14 +638,20 @@ fn revoked_passkey_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
         if before.active_other_sessions == 0 || before.active_recovery_sessions == 0 {
             return Err("precondition: no live session before the operation".to_owned());
         }
-        remove_again(store, &fx).await?;
+        remove_again(store, &fx, &acting, ActingSessionAfter::Revoke).await?;
         // 新しく失効させたセッションがあるので、通知と変更の記録が増える。
         expect_removed(store, &fx, Some(&before)).await?;
         let notices = observe(store, &fx).await?.notices;
-        remove_again(store, &fx).await?;
-        expect_removed(store, &fx, None).await?;
+        // 残す操作中のセッションのほかに失効させるものが無い形でやり直す。
+        let acting = another_session(store, &fx).await?;
+        remove_again(store, &fx, &acting, ActingSessionAfter::Keep).await?;
+        let seen = observe(store, &fx).await?;
+        let live = (seen.active_other_sessions, seen.active_recovery_sessions);
+        if seen.valid_credentials != 1 || live != (1, 0) {
+            return Err("only the acting session should be left".to_owned());
+        }
         expect_untouched(store, &other).await?;
-        if observe(store, &fx).await?.notices != notices {
+        if seen.notices != notices {
             return Err("a removal with nothing to revoke added a notice".to_owned());
         }
         Ok(())
@@ -711,7 +729,7 @@ fn reapply_keeps_removal_time<S: Effects>(store: &S) -> CaseFuture<'_> {
         let base = applied(store).await?;
         let fx = seeded(store, CASE_KEPT_TIME, 0, base).await?;
         let [id, _] = fx.passkeys.clone();
-        let (result, records) = remove(store, &fx, &fx, base, Keep::Absent).await?;
+        let (result, records) = remove(store, &fx, &fx, base, ActingSessionAfter::Revoke).await?;
         result.map_err(|_| "removal failed".to_owned())?;
         expect_time_kept(store, &id, base, &records, "removal").await?;
 

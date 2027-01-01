@@ -5,8 +5,8 @@
 
 use crate::auth_config::AuthConfig;
 use crate::db_contract::{
-    AgentRegistrationRevocation, AuthenticatedSession, ChangeRecord, CredentialName,
-    LeasedOutboxNotice, LedgerApplyError, LedgerEntryKind, LedgerHead, LedgerId,
+    ActingSessionCondition, AgentRegistrationRevocation, AuthenticatedSession, ChangeRecord,
+    CredentialName, LeasedOutboxNotice, LedgerApplyError, LedgerEntryKind, LedgerHead, LedgerId,
     LedgerIdRegistration, LedgerOperatorId, LedgerPage, LedgerReceipt, LedgerSeq, LedgerSeqMatch,
     LedgerTip, OutboxEntryId, OutboxSenderId, PresentedSession, PrincipalHandle, PrincipalId,
     PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation, RecoveryCodeId,
@@ -713,7 +713,7 @@ fn remove(
         world,
         world,
         world,
-        &holder(),
+        ActingSessionCondition::new(holder(), 5),
         cid(id),
     ))
 }

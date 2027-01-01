@@ -1,14 +1,16 @@
 //! 失効の 5 口と送信 outbox の契約テスト（`AUDB-22`・`AUDB-47`・`AUDB-62`）。
 
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationRevocation, ChangeKind, CredentialId, CredentialRevocation, LedgerActor,
-    LedgerChange, LedgerId, LedgerRecord, LedgerSeq, OutboxEntryId, OutboxJti, PrincipalId,
-    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RevocationStore, SessionId,
-    SessionRevocation, SessionScope, StoreError,
+    ActingSessionAfter, ActingSessionCondition, AgentRegistrationRevocation, AuthenticatedSession,
+    ChangeKind, CredentialId, CredentialRevocation, LedgerActor, LedgerChange, LedgerId,
+    LedgerRecord, LedgerSeq, OutboxEntryId, OutboxJti, PrincipalId, PrincipalRevocation,
+    PrincipalSessionsRevocation, Recorded, RevocationStore, SessionId, SessionRevocation,
+    SessionScope, StoreError,
 };
 use fandhe_auth_db_tests::contract::revocation::{
     self, credential_delete, notice, principal_injection, principal_notice, principal_scope,
 };
+use fandhe_auth_db_tests::contract::session::ActingSessionSeed;
 use fandhe_auth_db_tests::suite;
 
 use super::contract_identity_tests::seed_enrolled;
@@ -60,7 +62,7 @@ impl notice::RevocationNoticeSeed for MemoryStore {
                 let row = SessionRow {
                     clients: vec![client.clone()],
                     scope: Some(SessionScope::Standard),
-                    ..SessionRow::new(Some(fx.principal().clone()), 0, i64::MAX)
+                    ..SessionRow::seeded(Some(fx.principal().clone()), fx.at_ms(), i64::MAX)
                 };
                 s.sessions.insert(sha256_session(session), row);
             }
@@ -420,7 +422,16 @@ fn audb68_revocation_with_a_ledger_record_changes_nothing() {
     let owner = PrincipalId::new(vec![1]).unwrap();
     let id = CredentialId::new(vec![2]).unwrap();
     add_credential(&mut store.lock().unwrap(), &owner, &id).unwrap();
-    let change = || CredentialRevocation::new(owner.clone(), id.clone(), None, 1);
+    let session = block_on(store.seed_acting_session(&owner, 1)).expect("session");
+    let current = AuthenticatedSession::new(session, owner.clone());
+    let acting = ActingSessionCondition::new(current, 1);
+    let change = || CredentialRevocation::new(acting.clone(), id.clone(), ActingSessionAfter::Keep);
+    // 準備のセッションが積んだ記録の分を除いて比べる。
+    let written = || {
+        let state = store.lock().unwrap();
+        (state.changes.len(), state.notices.len())
+    };
+    let before = written();
     let record = LedgerRecord::new(
         LedgerId::new([1; 16]),
         LedgerSeq::new(1).unwrap(),
@@ -438,8 +449,8 @@ fn audb68_revocation_with_a_ledger_record_changes_nothing() {
     {
         let state = store.lock().unwrap();
         assert!(state.credentials.iter().all(|c| c.revoked_at_ms.is_none()));
-        assert!(state.changes.is_empty() && state.notices.is_empty());
     }
+    assert_eq!(written(), before);
     // 陽性対照: 同じ状態で記録を付けなければ成功する。
     let recorded = Recorded::new(change(), ChangeKind::Revocation);
     assert_eq!(

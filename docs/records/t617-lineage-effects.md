@@ -222,7 +222,7 @@ CR=`interrupted-recorded-removal-keeps-lineages`、CK=`interrupted-recorded-kept
 ほかに、`revocation::credential_delete` の途中の失敗（`AUDB-47/credential-delete-injection`）は `keep_session` なしだけのままで、#8267 の一覧の外。
 PostgreSQL の参照実装は、`principal_scope_pg`（12 件）と `ledger_backed_ops_pg`（16 件）を手元で流して合格した（CI では流れない。合格は組込み先の合格に数えない）。2026-12-31 に、2 回目の組を広げた後の `principal_scope_pg` も流して 12 件が合格した。持ち主のセッションを残す形を足した後も、2 つを流して合格した。
 
-上の「見ない」項目は、#7992 で見る 1 つを除き、#8267 が認める「見ないと書いたままにする」の形で残し、別の issue では追わない（Claude の案。利用者が改められる）。
+上の「見ない」項目は、#7992 で見る 1 つを除き、#8267 が認める「見ないと書いたままにする」の形で残し、別の issue では追わない（Claude の案。利用者が改められる）。（→ 2027-01-01: #7992 で入った）
 
 追記（2026-12-31。#8259）: 上の「追跡先が #8259 のもの」を足した。記録は `t617-reuse-after-revocation.md`。
 

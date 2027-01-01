@@ -23,8 +23,8 @@ use fandhe_auth_db_tests::suite::{self, Report};
 
 use fandhe_auth_db_tests::contract::host_authorizer::DecisionScope;
 use mock::{
-    AuthorizerMode, ClockMode, HttpMode, PANIC_MARK, RngMode, SecretMode, TestAuthorizer,
-    TestClock, TestHttp, TestRng, TestSecrets,
+    AuthorizerMode, ClockMode, HttpMode, PANIC_MARK, RngMode, SecretMode, SinkMode, TestAuthorizer,
+    TestClock, TestHttp, TestRng, TestSecrets, TestSink,
 };
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -70,6 +70,36 @@ fn expect_failed(report: &Report, expected: &[&str], mode: &str) -> Vec<String> 
         reasons.join("; ")
     );
     reasons
+}
+
+#[test]
+fn host12_host24_auth_event_sink_contract_passes_and_detects() {
+    // 即時に解決する実装と、1 回譲ってから記録する実装の両方が合格する。
+    for mode in [SinkMode::Sound, SinkMode::SoundYields] {
+        block_on(suite::auth_event_sink("sound", || TestSink::new(mode)));
+    }
+    let recorded = "HOST-24/recorded";
+    let kinds = "HOST-12/failure-kinds";
+    let silent = "HOST-24/no-response";
+    let concurrent = "HOST-25/concurrent";
+    let all = [recorded, kinds, silent, concurrent];
+    for (mode, expected) in [
+        (SinkMode::Drops, &[recorded, kinds, concurrent][..]),
+        (SinkMode::FailureIsOk, &[kinds][..]),
+        (SinkMode::CollapseKinds, &[kinds][..]),
+        (SinkMode::Duplicates, &[recorded, kinds, concurrent][..]),
+        (SinkMode::RewritesReason, &[recorded, kinds, concurrent][..]),
+        (SinkMode::NoResponseIsOk, &[silent][..]),
+        (SinkMode::Hangs, &[silent][..]),
+        (SinkMode::SharedSlot, &[concurrent][..]),
+        (SinkMode::Panics, &all[..]),
+        (SinkMode::KeyedByTime, &[recorded, concurrent][..]),
+    ] {
+        let report = block_on(suite::auth_event_sink_report("mutant", || {
+            TestSink::new(mode)
+        }));
+        expect_failed(&report, expected, &format!("{mode:?}"));
+    }
 }
 
 #[test]

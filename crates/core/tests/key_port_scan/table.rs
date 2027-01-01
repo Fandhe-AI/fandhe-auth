@@ -4,7 +4,7 @@
 //! その口で何の鍵がどこへ出るかを PR に書く。区分は案で人の確認待ち。
 
 /// （ファイル・trait の名前・整列したメソッド名）。
-pub const TABLE: [(&str, &str, &[&str]); 19] = [
+pub const TABLE: [(&str, &str, &[&str]); 20] = [
     // 計算を頼む。鍵の材料は口の実装の中にある。
     (
         "core/src/access_claims/sid.rs",
@@ -93,6 +93,11 @@ pub const TABLE: [(&str, &str, &[&str]); 19] = [
             "register_signing_key",
             "switch_active_signing_key",
         ],
+    ),
+    (
+        "core/src/signing_key_management/store.rs",
+        "SigningKeyRingPort",
+        &["load", "save"],
     ),
     (
         "core/src/db_contract/credential.rs",

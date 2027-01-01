@@ -8,10 +8,12 @@
 
 pub mod grant;
 
+use crate::contract::session::ActingSessionSeed;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialEnrollment, CredentialId, CredentialRevocation, CredentialStore,
-    EnrollmentStore, NewCredential, PrincipalId, Recorded, Rejection, RevocationStore, StoreError,
+    ActingSessionAfter, ActingSessionCondition, AuthenticatedSession, ChangeKind,
+    CredentialEnrollment, CredentialId, CredentialRevocation, CredentialStore, EnrollmentStore,
+    NewCredential, PrincipalId, Recorded, Rejection, RevocationStore, StoreError,
 };
 use std::future::Future;
 
@@ -33,8 +35,10 @@ pub trait EnrollmentSeed: Send + Sync {
 }
 
 /// 登録状態の契約のケース表。
-pub fn cases<S: EnrollmentStore + CredentialStore + RevocationStore + EnrollmentSeed>()
--> Vec<Case<S>> {
+pub fn cases<S>() -> Vec<Case<S>>
+where
+    S: EnrollmentStore + CredentialStore + RevocationStore + EnrollmentSeed + ActingSessionSeed,
+{
     vec![
         Case {
             id: "IDLK-21/unknown-principal",
@@ -146,11 +150,10 @@ fn register_marks_enrolled<
 }
 
 /// 全 credential を失効させて一覧が空でも、登録済みのまま（`IDLK-25`）。
-fn zero_credentials_stays_enrolled<
-    S: EnrollmentStore + CredentialStore + RevocationStore + EnrollmentSeed,
->(
-    store: &S,
-) -> CaseFuture<'_> {
+fn zero_credentials_stays_enrolled<S>(store: &S) -> CaseFuture<'_>
+where
+    S: EnrollmentStore + CredentialStore + RevocationStore + EnrollmentSeed + ActingSessionSeed,
+{
     Box::pin(async move {
         for a in 0..ATTEMPTS {
             let p = pid(3, a, 0)?;
@@ -160,10 +163,15 @@ fn zero_credentials_stays_enrolled<
                 let stage = if n == 0 { "register-1" } else { "register-2" };
                 register_ok(store, &p, c, stage, a).await?;
             }
+            let seeded = store.seed_acting_session(&p, NOW_MS).await;
+            let session = seeded.map_err(|_| at("session", a))?;
+            let current = AuthenticatedSession::new(session, p.clone());
             for c in &ids {
+                let acting = ActingSessionCondition::new(current.clone(), NOW_MS);
+                let keep = ActingSessionAfter::Keep;
                 store
                     .revoke_credential_with_notice(Recorded::new(
-                        CredentialRevocation::new(p.clone(), c.clone(), None, NOW_MS),
+                        CredentialRevocation::new(acting, c.clone(), keep),
                         ChangeKind::Revocation,
                     ))
                     .await

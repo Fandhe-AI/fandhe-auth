@@ -178,31 +178,38 @@ pub enum OwnSessionRevoked {
     Other,
 }
 
+/// 認証手段の失効の後に、操作中のセッションをどうするか（名前は仮称。`SESS-33`・`SESS-34`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ActingSessionAfter {
+    /// 操作中のセッションだけを残し、本人のほかのセッションと系列を失効させる（`SESS-34`）。
+    Keep,
+    /// 操作中のセッションも含めて、本人の全部を失効させる。
+    Revoke,
+}
+
 /// 認証手段の失効 1 件（仮称。`SESS-33`・`SESS-34`）。欄は private。
 ///
-/// `keep_session` は操作中の認証セッションで、失効させず、その `sid` の通知も 0 件にする（欄の形は仮置き）。
+/// 本人と時刻は操作中のセッションの条件（[`ActingSessionCondition`]）から取り、条件を省く形は無い。
 #[derive(Debug, Clone)]
 pub struct CredentialRevocation {
-    principal: PrincipalId,
+    acting: ActingSessionCondition,
     credential_id: CredentialId,
-    keep_session: Option<super::SessionId>,
-    at_ms: i64,
+    after: ActingSessionAfter,
     ledger_record: Option<LedgerRecord>,
 }
 
 impl CredentialRevocation {
-    /// 本人・認証手段・残すセッション・時刻（UTC ミリ秒）から作る。
+    /// 操作中のセッションの条件・認証手段・失効の後のセッションの扱いから作る。
     pub fn new(
-        principal: PrincipalId,
+        acting: ActingSessionCondition,
         credential_id: CredentialId,
-        keep_session: Option<super::SessionId>,
-        at_ms: i64,
+        after: ActingSessionAfter,
     ) -> Self {
         Self {
-            principal,
+            acting,
             credential_id,
-            keep_session,
-            at_ms,
+            after,
             ledger_record: None,
         }
     }
@@ -229,9 +236,14 @@ impl CredentialRevocation {
         self.ledger_record.as_ref()
     }
 
-    /// 認証手段を持つ本人。
+    /// 失効の条件にする操作中のセッション。
+    pub fn acting(&self) -> &ActingSessionCondition {
+        &self.acting
+    }
+
+    /// 認証手段を持つ本人（操作中のセッションの本人）。
     pub fn principal(&self) -> &PrincipalId {
-        &self.principal
+        self.acting.principal()
     }
 
     /// 失効させる認証手段。
@@ -239,14 +251,22 @@ impl CredentialRevocation {
         &self.credential_id
     }
 
-    /// 失効させない認証セッション。
+    /// 失効の後の操作中のセッションの扱い。
+    pub fn after(&self) -> ActingSessionAfter {
+        self.after
+    }
+
+    /// 失効させない認証セッション。[`ActingSessionAfter::Keep`] のときの操作中のセッション。
     pub fn keep_session(&self) -> Option<&super::SessionId> {
-        self.keep_session.as_ref()
+        match self.after {
+            ActingSessionAfter::Keep => Some(self.acting.session()),
+            ActingSessionAfter::Revoke => None,
+        }
     }
 
     /// 失効の時刻（UTC ミリ秒）。
     pub fn at_ms(&self) -> i64 {
-        self.at_ms
+        self.acting.at_ms()
     }
 }
 
@@ -593,10 +613,14 @@ pub trait RevocationStore: Send + Sync {
     ///   未失効の系列も同じ操作で失効させ（`jti` の記録も同じ単位。`D-2026-12-31-3` の (3)(t)）、
     ///   通知は新しく失効した系列ごとに 1 件で、既に失効済みの系列には書かない（`D-2026-12-31-3` の (3)(s)。契約ケース `AUDB-47/credential-delete-*` が見る）。`keep_session` の系列と登録に属する系列は変えない。
     ///   失効済みのセッション宛の通知は増やさない。記録を付けた形は `AUDB-18/recorded-*` も見る。
-    ///   `keep_session` が失効済みなら残す対象にならず、その系列も失効させる。
+    /// - 操作中のセッションの条件: [`CredentialRevocation::acting`] が [`ActingSessionCondition`] の有効の条件を
+    ///   全部満たす（`D-2026-12-26-1` の (3)(l)）。失効と同じ原子的な操作の中で確かめ、呼び出し側の事前の確認に
+    ///   頼らない（`AUDB-2`）。不成立は理由を区別しない [`StoreError::Rejected`]
+    ///   （[`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) を仮置き）で、行・記録・通知・台帳の番号を
+    ///   変えない（`THRT-25`）。[`ActingSessionAfter::Revoke`] で成立した後の呼び直しは、この条件で拒否になる。
     /// - passkey の削除（SESS-33）はこの失効で表す（物理的な削除か失効の印かの語と形は仮置きで、決める人は利用者）。
     ///   契約ケース `AUDB-47/credential-delete-*` が、全セッション失効の形、`keep_session` を残す形（SESS-34・検討中）の印・通知の件数・
-    ///   作成時刻と絶対期限、失効済みの `keep_session` を残さないこと、削除の前に失効していたセッションの系列の失効を見る。
+    ///   作成時刻と絶対期限、削除の前に失効していたセッションの系列の失効と、操作中のセッションの条件の拒否を見る。
     /// - 登録状態の保存（`IDLK-21`・`IDLK-25`）: credential を取り除いても登録状態は変えない（登録済みのまま。件数から導かない）。
     /// - 原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ。
     ///
@@ -610,8 +634,10 @@ pub trait RevocationStore: Send + Sync {
     ///   [`Rejection::UnregisteredLedger`](super::Rejection::UnregisteredLedger) の [`StoreError::Rejected`]。
     ///   同じトランザクションで、何も書く前に、本人・認証手段の確かめより先に照らす（済んだ番号でも照らす）。
     ///   登録した ID を読めなければ [`StoreError::Rejected`] にせず、ほかの保存の失敗と同じに返す。
+    /// - 操作中のセッションの条件の拒否でも番号を済みにしない（台帳の ID の照合との順は定めない）。
+    ///   書いた記録は台帳の再適用（操作中のセッションの無い経路）が適用する。
     /// - 番号を記録できない実装は、何も変えずに [`StoreError::Unknown`] を返す（記録を黙って無視しない）。
-    /// - 遅れて届いた削除も残りのセッションを失効させる。間に復旧の完了と新しいログインが挟まると、
+    /// - 遅れて届いた削除も、条件を満たせば残りのセッションを失効させる。間に復旧の完了と新しいログインが挟まると、
     ///   その新しいセッションも失効しうる。
     ///
     /// [`CredentialRevocation::ledger_entry`] が無いときの実装の義務（`D-2026-12-31-2` の (3)(a)）:

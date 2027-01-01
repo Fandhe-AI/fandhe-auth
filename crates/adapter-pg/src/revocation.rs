@@ -529,6 +529,7 @@ impl PgRevocationStore {
         let (change, records) = revocation.into_parts();
         let principal = change.principal().as_bytes().to_vec();
         let credential = change.credential_id().as_bytes().to_vec();
+        let acting = session::session_id_sha256(change.acting().session());
         let keep = change.keep_session().map(session::session_id_sha256);
         let at_ms = change.at_ms();
         let ledger_record = change.ledger_entry().cloned();
@@ -539,6 +540,7 @@ impl PgRevocationStore {
             let a = CredentialArgs {
                 principal: &principal,
                 credential: &credential,
+                acting: &acting,
                 keep: keep.as_deref(),
                 at_ms,
                 ledger_record: ledger_record.as_ref(),
@@ -1240,6 +1242,29 @@ struct PrincipalSessionsArgs<'a> {
     stop: Stop,
 }
 
+/// 本人の未失効のセッションの行をロックし、`acting` の行が有効の条件を全部満たすことを確かめる。
+///
+/// 行は `row_id` の順にロックする。並行の削除が先に `acting` の行を失効させたら、行が出てこず拒否になる（`AUDB-2`）。
+async fn require_acting_locked(
+    tx: &mut Tx,
+    principal: &[u8],
+    acting: &[u8],
+    at_ms: i64,
+) -> Result<(), StoreError> {
+    // (操作中の行か, 無操作の期限内か, 絶対期限内か, 通常のスコープか)
+    let rows: Vec<(bool, bool, bool, bool)> = sqlx::query_as(LOCK_PRINCIPAL_SESSIONS)
+        .bind(principal)
+        .bind(acting)
+        .bind(at_ms)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| classify_revoke_sqlx(&e))?;
+    let valid = rows
+        .iter()
+        .any(|&(acting, idle, live, standard)| acting && idle && live && standard);
+    if valid { Ok(()) } else { Err(rejected()) }
+}
+
 /// `keep` は本人で絞った後に除く（他の本人のセッションを残す手段にしない）。対象 0 件でも既知の本人なら成功。
 async fn revoke_principal_sessions_statements(
     tx: &mut Tx,
@@ -1291,6 +1316,8 @@ async fn revoke_principal_sessions_statements(
 struct CredentialArgs<'a> {
     principal: &'a [u8],
     credential: &'a [u8],
+    /// 操作中のセッションのハッシュ（書き込みの条件）。
+    acting: &'a [u8],
     keep: Option<&'a [u8]>,
     at_ms: i64,
     kinds: &'a [&'static str],
@@ -1321,8 +1348,7 @@ async fn revoke_credential_statements(
         .await
         .map_err(|e| classify_revoke_sqlx(&e))?;
     match marked.len() {
-        // 台帳に書いた削除は、本人のものが失効済みでも残りの失効を続ける。操作中のセッションの有効性は
-        // 確かめない。TODO(#7965)
+        // 台帳に書いた削除は、本人のものが失効済みでも残りの失効を続ける。
         0 if a.ledger_record.is_some() => {
             let owned: bool = sqlx::query_scalar(CREDENTIAL_OWNED)
                 .bind(a.credential)
@@ -1338,6 +1364,7 @@ async fn revoke_credential_statements(
         1 => {}
         _ => return Err(StoreError::Unknown),
     }
+    require_acting_locked(tx, a.principal, a.acting, a.at_ms).await?;
     inject(a.stop, Point::AfterCredentialMark)?;
     let sessions: Vec<i64> = sqlx::query_scalar(REVOKE_OTHER_SESSIONS)
         .bind(a.principal)

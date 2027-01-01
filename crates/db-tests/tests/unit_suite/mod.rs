@@ -18,6 +18,7 @@ use fandhe_auth_core::db_contract::ExternalRegistration;
 use fandhe_auth_core::db_contract::ExternalStore;
 use fandhe_auth_core::db_contract::IdentityLinkOutcome;
 use fandhe_auth_core::db_contract::IdentityLinkStore;
+use fandhe_auth_core::db_contract::IssuanceRecordTransfer;
 use fandhe_auth_core::db_contract::IssuedTokenSet;
 use fandhe_auth_core::db_contract::NewAuditEntry;
 use fandhe_auth_core::db_contract::PrincipalId;
@@ -54,6 +55,7 @@ use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkRecordC
 use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkConditionSeed;
 use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkPasskeyRevocationSeed;
 use fandhe_auth_db_tests::contract::issuance::IssuanceStopSeed;
+use fandhe_auth_db_tests::contract::issuance_transfer::{IssuanceTransferProbe, TransferRoute};
 use fandhe_auth_db_tests::contract::plugin::ReauthenticationParameter;
 use fandhe_auth_db_tests::contract::plugin::{
     CodeChallengeSource, IdpAnswer, IdpIdentifier, PluginFlow, PluginOutcome, PluginUnderTest,
@@ -120,6 +122,45 @@ impl AuditCopyReconciler for Unit {
         &self,
     ) -> impl Future<Output = Result<AuditCopyReport, AuditCopyReconcileError>> + Send {
         std::future::ready(Err(AuditCopyReconcileError::StoreUnavailable))
+    }
+}
+
+impl IssuanceRecordTransfer for Unit {
+    fn transfer_pending_issuance_records(
+        &self,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl IssuanceTransferProbe for Unit {
+    fn prepare_issuance(
+        &self,
+        _: TransferRoute,
+    ) -> impl Future<Output = Result<u64, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn issue(&self, _: u64) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn issue_stopping_before_transfer(
+        &self,
+        _: u64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn issue_with_record_failure(
+        &self,
+        _: u64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn set_sink_available(&self, _: bool) {}
+    fn committed_records(&self) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn sink_records(&self) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
     }
 }
 
@@ -284,6 +325,17 @@ impl RecoveryFlowStore for Unit {
         &self,
         _: Recorded<RecoveryCompletion>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl fandhe_auth_db_tests::contract::ledger_backed::UnusableSessionSeed for Unit {
+    fn seed_unusable_session(
+        &self,
+        _: &PrincipalId,
+        _: fandhe_auth_db_tests::contract::ledger_backed::UnusableSession,
+        _: i64,
+    ) -> impl Future<Output = Result<SessionId, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -588,6 +640,7 @@ fn all_reports() -> Vec<Report> {
     vec![
         block_on(suite::audit_report("unit", || Unit)),
         block_on(suite::auth_code_report("unit", || Unit)),
+        block_on(suite::auth_event_sink_report("unit", || Unit)),
         block_on(suite::clock_report("unit", || Unit)),
         block_on(suite::credential_report("unit", || Unit)),
         block_on(suite::device_request_report("unit", || Unit)),
@@ -602,6 +655,7 @@ fn all_reports() -> Vec<Report> {
         block_on(suite::identity_link_report("unit", || Unit)),
         block_on(suite::invitation_report("unit", || Unit)),
         block_on(suite::issuance_report("unit", || Unit)),
+        block_on(suite::issuance_transfer_report("unit", || Unit)),
         block_on(suite::ledger_application_report("unit", || Unit)),
         block_on(suite::ledger_backed_report("unit", || Unit)),
         block_on(suite::ledger_effects_report("unit", || Unit)),
@@ -979,6 +1033,37 @@ impl fandhe_auth_db_tests::contract::host_authorizer::HostAuthorizerProbe for Un
         _: fandhe_auth_db_tests::contract::host_authorizer::AuthorizerOutcome,
     ) -> impl Future<Output = Result<(), ProbeFailed>> + Send {
         std::future::ready(Ok(()))
+    }
+    fn wait_limit(&self) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+}
+
+impl fandhe_auth_core::auth_event_sink::AuthEventSink for Unit {
+    async fn record(
+        &self,
+        _: fandhe_auth_core::auth_event_sink::AuthEvent,
+    ) -> Result<(), fandhe_auth_core::auth_event_sink::SinkError> {
+        Err(fandhe_auth_core::auth_event_sink::SinkError::Unknown)
+    }
+}
+
+impl fandhe_auth_db_tests::contract::auth_event_sink::AuthEventSinkProbe for Unit {
+    fn inject(
+        &self,
+        _: fandhe_auth_db_tests::contract::auth_event_sink::SinkOutcome,
+    ) -> impl Future<Output = Result<(), ProbeFailed>> + Send {
+        std::future::ready(Ok(()))
+    }
+    fn recorded(
+        &self,
+    ) -> impl Future<
+        Output = Result<
+            Vec<fandhe_auth_db_tests::contract::auth_event_sink::RecordedRejection>,
+            ProbeFailed,
+        >,
+    > + Send {
+        std::future::ready(Ok(Vec::new()))
     }
     fn wait_limit(&self) -> impl Future<Output = ()> + Send {
         std::future::ready(())
