@@ -54,13 +54,15 @@ T7 への注（`TASK-245` 3/8・#1726。上の行は書き換えない）: 招�
 | P13 | 下流の `max_stale` | `SIGN-47` | 1 時間（初期値） | 上限 1 時間。下限は R | C12 | `RefreshIntervals`（0 の拒否だけ） | client | #5295 |
 | P14 | 自社の JWKS の `max-age` | `SIGN-20` | 式で決まる（数値を持たない） | 上限は C12 | C12 | 検索で見つからず | provider の別 crate | #5295 |
 | P15 | 鍵の事前公開の期間と退役の猶予 | `SIGN-33`・`SIGN-34` | 無し | 下限は C13 | C13 | 検索で見つからず | provider の別 crate | #5295 |
-| P16 | RS256 の署名鍵の長さ | `SIGN-2`・`SIGN-3`・`D-2026-12-08-5` の (3)(a) | 3072 bit | 固定 3072 bit（#8367） | — | `RS256_MODULUS_BITS` | provider の別 crate | #5297 |
+| P16 | RS256 の署名鍵の長さ | `SIGN-2`・`SIGN-3`・`D-2026-12-08-5` の (3)(a) | 3072 bit | 下限 3072 bit | — | `RS256_MIN_MODULUS_BITS` | provider の別 crate | #5297 |
 | P17 | 自社 RP 用の sector のクライアントの数の上限 N_max | `OCL-41` | 217 | 上限 217 | — | 検索で見つからず | provider の別 crate | #5297 |
 | P18 | `client_id` の長さと文字種（全ての登録済みクライアント） | `OCL-41`・`D-2026-11-30-4` | 64 文字・VSCHAR | 上限 64 文字 | — | 検索で見つからず | provider の別 crate | #5297 |
 | P19 | クライアントの表示名の長さと文字 | `OCL-63`・`D-2026-12-01-1` | 1〜64（Unicode のスカラー値） | 範囲 1〜64 | — | `client_registry/client_name.rs` | provider の別 crate | `TASK-296` |
 | P20 | 進行中の配送の窓の上限 | `ADLG-26`・`D-2026-10-17-2` | 未決（持ち越し） | 境界未決（上限の形は行の式だけ。記録者の読み） | — | 検索で見つからず | 組込み先の予定（受け先の確認まで今の行が有効） | `TASK-451` |
 
 P6 は欄ができたので表 A の A11 へ移した。P23 と P1（T）の関係は `docs/records/` の `TASK-23` の記録の 4/4-5 で未決。
+
+P16 への注（2027-01-01・#8367。上の行は書き換えない）: 型の欄は「固定 3072 bit」に変わり、定数名は `RS256_MODULUS_BITS` に変わった（`docs/records/task-348-key-management.md` の 11 節）。
 
 ## B4. エージェント・端末認可
 

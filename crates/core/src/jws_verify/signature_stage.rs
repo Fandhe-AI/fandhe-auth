@@ -3,7 +3,7 @@
 //! 役割: ヘッダの段を通ったトークンの `kid` で鍵の集合から鍵を 1 つ引き、鍵の方式が登録の方式と同じことを確かめ、
 //! 署名の長さを見て、口へ検証を渡す。鍵は組込み先が型付きで渡す [`VerifyKeySet`] だけから引く
 //! （ヘッダの `jwk`・`jku`・`x5u`・`x5c` から鍵を取る口は置かない。SIGN-16）。鍵の方式は列挙子だけで決まる（SIGN-6）。
-//! 暗号は自作せず口で受ける（DPOL-47・LIB-21）。本番の口は ES256 が TODO(#7172)、RS256 は追跡先が未定（`docs/records/task-348-key-management.md` の 11 節）。
+//! 暗号は自作せず口で受ける（DPOL-47・LIB-21）。本番の口は ES256 が TODO(#7172)、RS256 が TODO(#8434)（`docs/records/task-348-key-management.md` の 11 節）。
 //! `typ` は `alg` の直後、`kid` を引く前に照合する（SIGN-10・SIGN-14・SIGN-15）。範囲外: JWKS の JSON の解析。`iss`・`aud`・`exp` はクレームの段（`claims_stage`）。
 //! [`SignatureChecked`] は署名の段を通ったことだけを表し、受理ではない（ACPT-7）。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。
