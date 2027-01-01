@@ -18,6 +18,7 @@ use fandhe_auth_core::db_contract::ExternalRegistration;
 use fandhe_auth_core::db_contract::ExternalStore;
 use fandhe_auth_core::db_contract::IdentityLinkOutcome;
 use fandhe_auth_core::db_contract::IdentityLinkStore;
+use fandhe_auth_core::db_contract::IssuanceRecordTransfer;
 use fandhe_auth_core::db_contract::IssuedTokenSet;
 use fandhe_auth_core::db_contract::NewAuditEntry;
 use fandhe_auth_core::db_contract::PrincipalId;
@@ -54,6 +55,7 @@ use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkRecordC
 use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkConditionSeed;
 use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkPasskeyRevocationSeed;
 use fandhe_auth_db_tests::contract::issuance::IssuanceStopSeed;
+use fandhe_auth_db_tests::contract::issuance_transfer::{IssuanceTransferProbe, TransferRoute};
 use fandhe_auth_db_tests::contract::plugin::ReauthenticationParameter;
 use fandhe_auth_db_tests::contract::plugin::{
     CodeChallengeSource, IdpAnswer, IdpIdentifier, PluginFlow, PluginOutcome, PluginUnderTest,
@@ -120,6 +122,45 @@ impl AuditCopyReconciler for Unit {
         &self,
     ) -> impl Future<Output = Result<AuditCopyReport, AuditCopyReconcileError>> + Send {
         std::future::ready(Err(AuditCopyReconcileError::StoreUnavailable))
+    }
+}
+
+impl IssuanceRecordTransfer for Unit {
+    fn transfer_pending_issuance_records(
+        &self,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl IssuanceTransferProbe for Unit {
+    fn prepare_issuance(
+        &self,
+        _: TransferRoute,
+    ) -> impl Future<Output = Result<u64, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn issue(&self, _: u64) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn issue_stopping_before_transfer(
+        &self,
+        _: u64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn issue_with_record_failure(
+        &self,
+        _: u64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn set_sink_available(&self, _: bool) {}
+    fn committed_records(&self) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn sink_records(&self) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
     }
 }
 
@@ -614,6 +655,7 @@ fn all_reports() -> Vec<Report> {
         block_on(suite::identity_link_report("unit", || Unit)),
         block_on(suite::invitation_report("unit", || Unit)),
         block_on(suite::issuance_report("unit", || Unit)),
+        block_on(suite::issuance_transfer_report("unit", || Unit)),
         block_on(suite::ledger_application_report("unit", || Unit)),
         block_on(suite::ledger_backed_report("unit", || Unit)),
         block_on(suite::ledger_effects_report("unit", || Unit)),

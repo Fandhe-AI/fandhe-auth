@@ -136,6 +136,7 @@ async fn rotation_is_one_transaction_hashed_and_uniformly_rejected() {
             ("refresh_change_records", "jti", "bytea"),
             ("refresh_change_records", "kind", "text"),
             ("refresh_change_records", "lineage_id", "bigint"),
+            ("refresh_change_records", "record_id", "uuid"),
             ("refresh_lineages", "client_id", "bytea"),
             ("refresh_lineages", "lineage_id", "bigint"),
             ("refresh_lineages", "revoked_at_ms", "bigint"),

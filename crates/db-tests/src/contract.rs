@@ -39,6 +39,7 @@
 //! - 適用の DB が台帳の ID を照らすことの表は [`ledger_identity::cases`]（#8234。未登録の新しい保存先を要る）。
 //! - 台帳の保存先を候補ごとに差し替える組は [`ledger_pair`]（TASK-617 1/8。AUDB-68）。
 //! - 台帳への同時の追記の駆動と判定は [`tombstone_ledger::race`]（TASK-617 2/8。AUDB-68。結線しない）。
+//! - 発行の記録を保存先へ届けてから成功を返す構成の表は [`issuance_transfer::cases`]（TASK-483 2/6。AAUD-11。`grant_suite` には結線しない）。
 //! - 試験の道具（[`crate::runner`]）とは別に置く。`#[cfg(test)]` の項目を本体から参照しない（AUDB-81）。
 
 pub mod acting_change;
@@ -58,6 +59,7 @@ pub mod host_authorizer;
 pub mod identity_link;
 pub mod invitation;
 pub mod issuance;
+pub mod issuance_transfer;
 pub mod ledger_application;
 pub mod ledger_backed;
 pub mod ledger_effects;

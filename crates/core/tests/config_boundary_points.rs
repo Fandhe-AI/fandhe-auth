@@ -147,6 +147,29 @@ fn capped_rows() -> Vec<Row> {
         .collect()
 }
 
+/// 下限が 1 秒の欄（`AAUD-11`）。
+fn transfer_wait_rows() -> [Row; 2] {
+    let base = complete();
+    let with = |v| base.clone().with_issuance_transfer_wait(v);
+    let name = "issuance_transfer_wait";
+    [
+        row(
+            name,
+            "upper",
+            with,
+            [secs(30) - NS, secs(30), secs(30) + NS],
+            (name, TooLong),
+        ),
+        row(
+            name,
+            "lower",
+            with,
+            [SEC + MS, SEC, SEC - MS],
+            (name, TooShort),
+        ),
+    ]
+}
+
 /// R ≥ F ≥ B、保留の認可要求、無操作の期限など、関係式を持つ欄。
 fn relation_rows() -> Vec<Row> {
     let hour = secs(3_600);
@@ -460,6 +483,7 @@ fn count_and_api_key_rows() -> Vec<Row> {
 fn all_rows() -> Vec<Row> {
     let mut rows = capped_rows();
     rows.extend(relation_rows());
+    rows.extend(transfer_wait_rows());
     rows.extend(delegated_rows());
     rows.extend(count_and_api_key_rows());
     rows
