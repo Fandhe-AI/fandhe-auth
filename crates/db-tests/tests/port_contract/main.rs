@@ -78,7 +78,7 @@ fn host10_host12_auth_event_sink_contract_passes_and_detects() {
     for mode in [SinkMode::Sound, SinkMode::SoundYields] {
         block_on(suite::auth_event_sink("sound", || TestSink::new(mode)));
     }
-    let recorded = "HOST-10/recorded";
+    let recorded = "HOST-24/recorded";
     let kinds = "HOST-12/failure-kinds";
     let silent = "HOST-24/no-response";
     let concurrent = "HOST-25/concurrent";

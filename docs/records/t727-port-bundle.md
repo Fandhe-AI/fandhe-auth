@@ -43,7 +43,7 @@
 - 束: `minimal-host` と `third-party-host` に載せた。`minimal-host` の欠けは `host_authorizer`（#5306）だけ。
 - 外向き通信: `minimal-host` の Plugin の口の中身（許可リストを持たない型）を、名前ごとに答える模擬の DNS と、台本つきの受け口へ流す（`src/outbound/port_contract_tests.rs`）。中身を crate の外へ出さないため、束の試験は `tests/port_contract.rs` から `src/port_contract_tests.rs`（`cfg(test)`）へ移した。crate の外から公開の口だけで流す形は `third-party-host` が持つ。
 - client の打ち切り時間は 2 秒、待つ上限は 10 秒（試験の固定値）。打ち切りまで待つ送信があるので、束の試験は 1 件で 13 秒前後かかる（手元の実行）。
-- 限界: イベントの種別は `AdminActionRejected` の 1 つだけで、ほかは確かめていない。秘匿の違反・記録の順・永続化は見ない。外向き通信の接触は受け口が観測した分で、経路の無い宛先への接続の試みは観測できない。TLS の名前の不一致と接続ごとの許可リストは契約の範囲外。結果は〔モック〕で、どの行も確定にしない（`ACPT-7`・`CG-2`）。
+- 限界: イベントの種別は `AdminActionRejected` の 1 つだけで、ほかは確かめていない。秘匿の違反・記録の順・永続化は見ない。外向き通信の接触は受け口が観測した分で、経路の無い宛先への接続の試みは観測できない。TLS・時間切れ・到達不能の注入では、受け口が観測するのは SNI のホスト名と宛先だけで、記録する URL は注入した側の値のため、これらの接触の URL 照合はパスを確かめていない。TLS の名前の不一致と接続ごとの許可リストは契約の範囲外。結果は〔モック〕で、どの行も確定にしない（`ACPT-7`・`CG-2`）。
 
 ### 検知力の確かめ（一時の変更。コミットしていない）
 
@@ -55,7 +55,7 @@
 | Plugin の口の解決結果の検査を外す | `outbound_http` の `HOST-8/resolved-addresses`・`HOST-8/rebinding`・`HOST-7/failure-kinds` |
 | 解決結果の先頭の 1 件だけを検査する | `outbound_http` の `HOST-8/resolved-addresses` |
 | `MemorySink` が失敗を `Ok` にする | `auth_event_sink` の `HOST-12/failure-kinds`・`HOST-24/no-response` |
-| `MemorySink` が積まない | `auth_event_sink` の `HOST-10/recorded`・`HOST-12/failure-kinds`・`HOST-25/concurrent` |
+| `MemorySink` が積まない | `auth_event_sink` の `HOST-24/recorded`・`HOST-12/failure-kinds`・`HOST-25/concurrent` |
 
 契約のケースを空の合格にした形では、変異の試験（`host10_host12_auth_event_sink_contract_passes_and_detects`）が落ちることを先に確かめた。
 

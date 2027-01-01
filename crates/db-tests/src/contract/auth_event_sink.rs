@@ -84,7 +84,8 @@ pub trait AuthEventSinkProbe: AuthEventSink {
 pub fn cases<S: AuthEventSinkProbe>() -> Vec<Case<S>> {
     vec![
         Case {
-            id: "HOST-10/recorded",
+            // 記録の欠け・重複・書き換えを見る。`HOST-10` の秘匿は対象外。
+            id: "HOST-24/recorded",
             run: |p| Box::pin(all_recorded(p)),
         },
         Case {
