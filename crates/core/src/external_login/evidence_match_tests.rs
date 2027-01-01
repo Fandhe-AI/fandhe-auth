@@ -257,7 +257,8 @@ fn bind<'a>(rig: &Rig, out: &'a BeginOutcome) -> BrowserBindingVerified<'a> {
 /// 本番の順（接続・目的 → 接続の状態）で、接続が有効な印を作る。
 fn activate<'a>(bound: &BrowserBindingVerified<'a>) -> ConnectionActiveVerified<'a> {
     let id = bound.flow_state().connection_id();
-    let target = verify_completion_target(bound, id, FlowPurpose::Login).unwrap();
+    let purpose = bound.flow_state().purpose();
+    let target = verify_completion_target(bound, id, purpose).unwrap();
     verify_connection_active(&target, &enabled()).unwrap()
 }
 
@@ -420,6 +421,19 @@ pub(super) fn matching_assertion_of(subject: &str, nonce: &str) -> ExternalAsser
 pub(super) fn with_matched<T>(subject: &str, f: impl FnOnce(&EvidenceMatched<'_, '_>) -> T) -> T {
     let rig = Rig::new();
     let out = start(&rig);
+    let evidence = oidc_evidence(&MATCHING, Some(&nonce_of(&out)));
+    lend_mark(&rig, &out, &oidc_registered(), subject, evidence, f)
+}
+
+/// [`with_matched`] の目的を指定する版。開始の口はログイン以外を拒否するので、開始の後に差し替える〔仮想〕。
+pub(super) fn with_matched_for<T>(
+    purpose: FlowPurpose,
+    subject: &str,
+    f: impl FnOnce(&EvidenceMatched<'_, '_>) -> T,
+) -> T {
+    let rig = Rig::new();
+    let mut out = start(&rig);
+    out.flow_state.purpose = purpose;
     let evidence = oidc_evidence(&MATCHING, Some(&nonce_of(&out)));
     lend_mark(&rig, &out, &oidc_registered(), subject, evidence, f)
 }
