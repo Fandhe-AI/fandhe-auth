@@ -719,7 +719,7 @@ fn the_scan_detects_unconditional_writes() {
             assert!(broken(copy) == Err("contract input type"), "{name}");
         }
     }
-    // 条件つきの呼び出しを、条件の無い本物の操作へ置き換えた写し。
+    // 条件つきの呼び出しを、表に無い別の本物の操作へ置き換えた写し。
     for (file, from, to) in [
         (
             "passkey_add.rs",

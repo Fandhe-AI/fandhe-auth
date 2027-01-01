@@ -113,10 +113,11 @@
 
 - 競合の契約テスト: 復旧コードと passkey の追加は、確認の後の失効・値の入れ替えを挟むケースが #8065（PR #8129）で入った。削除の表は形が違い、順の 2 つの削除と重ねた 2 つの削除を見る。確認と書き込みを分けた偽の実装（`DeleteSplitsCheckAndWrite`）は重ねた削除のケースで落ちる。ログアウトや値の入れ替えを確認と書き込みの間に挟む口は削除の表に無く、追加・復旧コードと同等ではない。口を足すと `db-tests` の公開の形が変わるので、ここでは足していない。
 - 外向きの種類: 書き込みの時点の拒否（`Rejected(AlreadyConsumed)`）を「セッションが無効」へ写す関数は無い（`ReauthGateRefusal::fold` は関門の拒否だけ）。本番の経路への結線の前に要る残りである。
+- 上の 2 点（削除の表の口と、拒否を写す関数）の追跡先は #7965（親。open）で、伺う時期は、5 操作を本番の経路につなぐ前（追跡先と時期は Claude の案で、決定ではない）。#7965 を閉じる前に残っていれば、別の追跡先が要る（起票は利用者の承認の後）。
 
 ### 3.4 事実と未決（決める人は利用者）
 
-- `finish_passkey_add` は、条件つきの登録の前に state を消費する。登録が条件で拒否されると、本人は開始からやり直す。この扱いの良し悪しは決めていない。
+- `finish_passkey_add` は、条件つきの登録の前に state を消費する。登録が条件で拒否されると、本人は開始からやり直す。この扱いの良し悪しは決めていない。追跡先は #7965 で、伺う時期は、passkey の追加を本番の経路につなぐ前（Claude の案で、決定ではない。#7965 を閉じる前の扱いは 3.3 と同じ）。
 - 5 操作のほかの書き込みに同じ条件を足すかは未決で、伺う時期は、その操作を公開の口か本番の経路につなぐ前（#7965）。今の入力の型は次のとおり。
   - 条件を持つ: `OwnSessionRevocation`・`InvitationRevocation`・`PrincipalSuspension`・`PrincipalResumption`（再招待の発行の保存は open の PR #8399）。
   - 条件を持たない: `ApiKeyStore` の発行・失効、`approve_device_request`・`deny_device_request`、`revoke_agent_registration_with_notice`、`rename_credential`、`link_external_identity`・`unlink_external_identity`、復旧の開始・完了（`RecoveryStart`・`RecoveryCompletion`。セッションのある操作かは問わず、欄の有無の事実）。この一覧は網羅ではない。
