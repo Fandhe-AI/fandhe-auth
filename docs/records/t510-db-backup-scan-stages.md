@@ -300,3 +300,11 @@
 - ほどくのは `COPY` と `bytea` の 1 回だけで、三重の符号化・圧縮・暗号化・ハッシュの形は検知しない。
 - 途中で取ったバックアップと custom 形式の本体は対象外。定義文・シーケンス・コメントは 6/8 の走査が見る。device code・確認コードは発行の経路が無く未確認。
 - 参照実装の〔仮想〕の結果で、`SECR-24`・`SECR-6` の確定の範囲を広げない。判定は人が行う（`ACPT-7`・`CG-2`）。
+
+### 2027-01-01 追記（#2541）: `run_operations` の走査に入れていない schema
+
+上の各段は記録した時点の内容で、書き換えない。`run_operations` が入れるのは、`storage_dump::install_schemas` の session・token・auth_code・invitation・device_request・recovery_code と、
+`ops_run.rs` の signing_key・audit である（revocation は token が入れる）。`crates/adapter-pg/src` の `install_*_schema` のうち、flow_state・issuance・ledger_application・pairwise_id・
+pending_authz・principal・recovery_flow・tombstone_ledger・webauthn_state はこの経路で呼ばない（関数の単位の差で、同じ表をほかの関数が作る場合はある）。
+合成の試行の passkey の鍵（K7）はこの登録簿に足していない。走査は `TASK-509` の別の試験にある（`task-509-secret-store.md` の 9 章）。
+呼んでいない schema を走査に足す作業の追跡先（`TASK-N`・Issue）は未定で、起票するかは利用者に確認する。

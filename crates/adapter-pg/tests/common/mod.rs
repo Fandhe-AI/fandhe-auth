@@ -3,8 +3,10 @@
 #![allow(dead_code)] // 統合試験ごとに使う補助が違う。
 
 pub mod acting_change;
+pub mod audit_rows;
 #[cfg(unix)]
 pub mod backup_values;
+pub mod db_outputs;
 pub mod deadlock_absorb;
 pub mod dump_catalog;
 pub mod dump_lines;
@@ -44,6 +46,8 @@ pub mod statement_log;
 pub mod storage_dump;
 pub mod storage_dump_recovery;
 pub mod storage_dump_session;
+#[cfg(unix)]
+pub mod synthetic_passkey;
 pub mod transfer_source;
 pub mod two_instances;
 

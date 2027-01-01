@@ -10,11 +10,9 @@
 
 mod common;
 
-use std::collections::BTreeSet;
-
 use common::backup_values::encoded;
-use common::dump_catalog::{catalog_tables, containers_without_dumped_rows, copied_tables};
-use common::idle::wait_sessions_gone;
+use common::db_outputs::{OUTPUTS, catalog, outputs};
+use common::dump_catalog::copied_tables;
 use common::key_separation::{
     KeyUse, carry_user_code_key, detected, key_of, scan_output, stand_ins,
 };
@@ -25,33 +23,8 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_it_harness::scan_registry::ValueRegistry;
 use fandhe_auth_it_harness::secret_scan::Form;
-use fandhe_auth_it_harness::{
-    BackupHandle, Database, DatabaseConfig, DatabaseEndpoint, DumpHandle, Harness, HarnessConfig,
-};
+use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::PgPool;
-
-const OUTPUTS: [&str; 3] = ["db dump", "backup text", "restored dump"];
-
-/// 認証 DB のダンプ・バックアップのテキスト・復元後のダンプ（順は `OUTPUTS`）。接続は閉じてから呼ぶ。
-async fn outputs(ep: &DatabaseEndpoint, dump: &DumpHandle, backup: &BackupHandle) -> [Vec<u8>; 3] {
-    wait_sessions_gone(ep).await;
-    let taken = dump.plain_dump().expect("dump");
-    let archive = backup.backup().expect("backup");
-    let text = backup.backup_text(&archive).expect("backup text");
-    wait_sessions_gone(ep).await;
-    backup.restore(&archive).expect("restore");
-    let restored = dump.plain_dump().expect("restored dump");
-    [taken, text, restored]
-}
-
-/// 表の集合がカタログと一致し、行に値が出ない入れ物が無いことを確かめて、表の集合を返す。
-async fn catalog(pool: &PgPool) -> BTreeSet<String> {
-    let hidden = containers_without_dumped_rows(pool).await;
-    assert!(hidden == 0, "values outside the dumped rows: {hidden}");
-    let tables = catalog_tables(pool).await;
-    assert!(!tables.is_empty(), "catalog is empty");
-    tables
-}
 
 /// 全ての用途の鍵を、生のバイト列と base64 の文字列で同じ DB の表に置く（変異。この試験の中だけ）。
 async fn store_keys_in_db(pool: &PgPool, registry: &ValueRegistry) {

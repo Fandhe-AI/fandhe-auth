@@ -613,6 +613,7 @@ fn all_reports() -> Vec<Report> {
         block_on(suite::pairwise_id_report("unit", || Unit)),
         block_on(suite::pending_authz_report("unit", || Unit)),
         block_on(suite::principal_report("unit", || Unit)),
+        block_on(suite::principal_state_report("unit", || Unit)),
         block_on(suite::recovery_code_report("unit", || Unit)),
         block_on(suite::recovery_flow_report("unit", || Unit)),
         block_on(suite::revocation_report("unit", || Unit)),
