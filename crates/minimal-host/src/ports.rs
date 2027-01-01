@@ -254,7 +254,7 @@ impl SecretProvider for StubSecrets {
 #[derive(Debug)]
 pub struct MemorySink {
     events: Mutex<Vec<AuthEvent>>,
-    result: Result<(), SinkError>,
+    result: Mutex<Result<(), SinkError>>,
 }
 
 impl MemorySink {
@@ -263,8 +263,22 @@ impl MemorySink {
     pub fn new(result: Result<(), SinkError>) -> Self {
         Self {
             events: Mutex::new(Vec::new()),
-            result,
+            result: Mutex::new(result),
         }
+    }
+
+    /// 以後の `record` の結果を置き換える。積んだ分は残る。
+    pub fn set_result(&self, result: Result<(), SinkError>) {
+        *self.result.lock().unwrap_or_else(PoisonError::into_inner) = result;
+    }
+
+    /// 積んだ事象の写し（積んだ順）。
+    #[must_use]
+    pub fn events(&self) -> Vec<AuthEvent> {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// 積んだ件数。
@@ -285,8 +299,8 @@ impl MemorySink {
 
 impl AuthEventSink for MemorySink {
     async fn record(&self, ev: AuthEvent) -> Result<(), SinkError> {
-        self.result?;
         // 毒された lock は記録できたと扱わない。
+        (*self.result.lock().map_err(|_| SinkError::Unknown)?)?;
         self.events.lock().map_err(|_| SinkError::Unknown)?.push(ev);
         Ok(())
     }
