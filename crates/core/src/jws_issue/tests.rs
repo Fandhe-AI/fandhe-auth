@@ -1,6 +1,7 @@
 //! SIGN-1・SIGN-2・SIGN-4・SIGN-8・SECR-23・AGCR-27 を〔モック〕の範囲で確かめる。
-//! ES256 は実署名と JWKS の鍵での検証（試験専用の `ring`）。RS256 は発行と形の検査だけで、暗号の検証は未検証
-//! （TODO(#436): 実鍵の生成の手段と本番の口の実装。TASK-347 の親）。`openidconnect` との比較も未実施（#436・#425）。
+//! ES256 は実署名と JWKS の鍵での検証（試験専用の `ring`）。RS256 は発行と形の検査だけで、暗号はこの試験では検証しない
+//! （実鍵は `jws_verify::generated_key_tests`）。`openidconnect` との比較は未実施。
+//! TODO(#1192): 本番の口の実装。
 //! 失敗の表示は件数だけで、トークン・鍵・署名の値は出さない。
 
 use super::test_support::*;
@@ -57,7 +58,7 @@ fn sign1_es256_three_kinds_1000_each_verify_with_jwks() {
     assert_eq!(failures, 0, "es256 verification failures");
 }
 
-/// 〔モック〕: 発行と形だけ。暗号の検証は未検証（TODO(#436)）。
+/// 〔モック〕: 発行と形だけ。暗号はこの試験では検証しない（実鍵は `generated_key_tests`）。
 #[test]
 fn sign2_rs256_three_kinds_1000_each_issued_shape_unverified() {
     let m = issue_matrix(PER_CELL);

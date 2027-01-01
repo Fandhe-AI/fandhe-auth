@@ -44,8 +44,8 @@ pub(crate) struct GeneratedEs256Parts {
 pub(crate) struct GeneratedRs256Parts {
     /// big-endian・先頭 0 なし。
     pub(crate) modulus: Vec<u8>,
-    /// big-endian・先頭 0 なし。RSA の公開指数として正しい値であることは口の実装が保証する。
-    /// core が拒むのは空・先頭 0・1・偶数だけ。
+    /// big-endian・先頭 0 なし。65537 以上 2^256 未満の奇数だけを受ける。
+    /// RSA の鍵として正しい組であることは口の実装が保証する。
     pub(crate) exponent: Vec<u8>,
     pub(crate) key_ref: SigningKeyRef,
 }

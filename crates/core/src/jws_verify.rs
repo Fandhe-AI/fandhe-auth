@@ -10,7 +10,7 @@
 //! `alg` の書き換えは `alg_not_allowed`（SIGN-5）。署名の部・`kid`・鍵は見ない。
 //! 署名の段（TASK-353 の 4/8。`signature_stage`）: `kid` で鍵の集合から鍵を引き、鍵の方式の食い違い・署名の不一致を拒む
 //! （`unknown_kid`・`key_alg_mismatch`・`bad_signature`。SIGN-5・SIGN-6）。鍵は組込み先が型付きで渡す集合だけから引き、
-//! ヘッダの `jwk`・`jku`・`x5u`・`x5c` から取る口は置かない（SIGN-16）。`typ` は `alg` の次・`kid` の前に完全一致で照合する（TASK-351 の 3/6。SIGN-10・SIGN-14・SIGN-15）。範囲外: JWKS の解析・本番の口の実装（TODO(#436)）。
+//! ヘッダの `jwk`・`jku`・`x5u`・`x5c` から取る口は置かない（SIGN-16）。`typ` は `alg` の次・`kid` の前に完全一致で照合する（TASK-351 の 3/6。SIGN-10・SIGN-14・SIGN-15）。範囲外: JWKS の解析・本番の口の実装（ES256 は TODO(#7172)、RS256 は追跡先が未定）。
 //! クレームの段（TASK-353 の 5/8。`claims_stage`）: 署名の段を通ったペイロードの `iss`・`aud`・`exp` を照合する
 //! （`iss_mismatch`・`aud_mismatch`・`expired`。SIGN-5・SIGN-17）。`exp == now`（同じ秒の全ミリ秒）の拒否の境界は `exp_boundary_tests`（TASK-353 の 6/8）。
 //! ダミーの方式を足しても既存の 2 方式が変わらないことの試験（TASK-374 の 5/6。`SIGN-53`。`dummy_alg_tests`〔モック〕）。
