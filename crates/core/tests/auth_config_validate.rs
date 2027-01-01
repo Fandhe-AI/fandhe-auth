@@ -91,6 +91,9 @@ fn provider_issuer_may_be_unset_but_not_malformed() {
         "",
         " ",
         "http://issuer.example.test",
+        // OPRV-73 (a): cfg(test) でない版の crate でも、localhost と IP リテラルを緩めない。
+        "http://localhost",
+        "http://127.0.0.1",
         "https://issuer.example.test/",
     ] {
         let config = complete().with_provider_issuer(bad);
