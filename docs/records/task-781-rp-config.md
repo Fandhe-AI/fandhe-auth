@@ -84,3 +84,60 @@
 - 人が決める。まだ伺えていない。`PKEY-17` と `PKEY-18` の食い違い（本番で origin が `localhost` の組）。#5444 へ引き継ぐ。答えが出るまで拒否を緩めない。
 - 人が決める。まだ伺えていない。特別用途の TLD の下位の扱い。今は 1 ラベルの名前を拒否し、`example.test` のような下位は受理する。答えが出るまで変えない。受け先は #5444 とする（Claude の案）。1/8 で #5443 で伺うとした分も、ここで #5444 に移す。
 - `webauthn-rs` 側の検査の確かめと公開の範囲は、1/8 の記録のとおり。
+
+## 3/8: 許可する origin の検査の確認と負の試験（#5444）
+
+### 位置づけ
+
+- 基準のコミットは `ee605869e`（`origin/main`）、spec の pin は `30fab29`。
+- origin の検査は `TASK-197` の PR で入っていた。この段は判定を変えず、`rp_config::tests` に試験 7 本を足し、`development_rejects_malformed_origins` を拒否の理由まで見る形にした。
+- 事実の記録で、判定・「確定」への変更は人が行う（`ACPT-7`）。`PKEY-40` は検討中のまま。
+
+### 受け入れ条件と根拠
+
+| 受け入れ条件 | 根拠（`rp_config::tests`） |
+|---|---|
+| 不正な origin の拒否（本番） | `production_rejects_origin_that_is_not_a_bare_scheme_host_port`・`production_rejects_allow_list_with_one_malformed_origin`・`production_origin_host_length_boundaries`、既存の `production_rejects_malformed_origins`・`production_rejects_http_origin_pairs` |
+| 不正な origin の拒否（開発） | `development_rejects_localhost_lookalike_origins`、既存の `development_rejects_malformed_origins`・`development_rejects_non_localhost_origin_hosts` |
+| `PKEY-18` に沿う | 下の「`PKEY-18` との対応」（ライブラリ側の検査は未検証。足りるかの判定は人が行う） |
+| 試験が通る | 下の「実行したコマンド」 |
+
+port の両端（1・65535）の受理は `production_accepts_origin_port_boundaries`・`development_accepts_localhost_port_boundaries` が持つ。文字種・長さ・port の形の規則は本体の設計で、行に定めは無い。
+
+### `PKEY-18` との対応
+
+| 部分 | 試験 |
+|---|---|
+| 本番で RP ID が `localhost` の拒否 | `production_rejects_localhost_rp_id`・`production_rejects_localhost_subdomain_rp_id` |
+| 本番で RP ID が origin の suffix でない組の拒否（本体の検査関数） | `production_rejects_non_suffix_hosts`・`production_rejects_rp_id_not_origin_suffix_pairs`・`production_rejects_rp_id_crossing_origin_public_suffix`・`production_rejects_allow_list_with_one_non_suffix_origin` |
+| 開発の localhost の対照の受理 | `development_accepts_localhost_control_pairs` |
+| ライブラリ側の検査 | 未検証 |
+
+`webauthn-rs` は、今は試験用の crate `minimal-host` の dev-dependency に 0.5.5 がある。RP ID と origin の検査は確かめていない。
+
+### 実行したコマンド（下の `make test-ci-2` の 1 回目を除き、終了コード 0）
+
+- `cargo test -p fandhe-auth-core --lib rp_config`: 変更の前は 43 件、後は 50 件で失敗 0
+- `cargo test -p fandhe-auth-core --test rp_profile`: 3 件、失敗 0
+- `cargo test -p fandhe-auth-core --test config_item_list_scan`: 14 件、失敗 0
+- `cargo test -p fandhe-auth-core --doc rp_config`: 失敗 0
+- `make build`・`make lint`・`make check`
+- `make test-ci-1`（8364 件が通り、失敗 0）・`make test-ci-2`（371 件が通り、失敗 0）
+
+`make test-ci-2` の 1 回目は、時間を測る試験 `outbound_stalled_contract` の 1 件（`a_conforming_client_passes_the_stalled_peer_contract`、`HealthyDelayed`）が落ちて終了コード 2 だった。計算機の負荷が高い時の実行で、その試験だけの流し直し（15 件）と `make test-ci-2` の流し直しは通った。原因は調べていない。
+
+試験が効くことは、判定を一時的に 4 通り変えて確かめ、戻した（コミットしていない）。
+
+| 変え方 | 落ちた試験（足した分と、理由まで見る形にした分） |
+|---|---|
+| 本番で許可リストの先頭だけを形の検査にかける | `production_rejects_allow_list_with_one_malformed_origin`（ほか既存 4 件） |
+| origin の host の DNS 名の検査を外す | `production_rejects_origin_that_is_not_a_bare_scheme_host_port`・`production_origin_host_length_boundaries`・`production_rejects_allow_list_with_one_malformed_origin`（ほか既存 2 件） |
+| 開発の判定を `localhost` の前方一致だけにする | `development_rejects_localhost_lookalike_origins`・`development_rejects_malformed_origins` |
+| port の範囲から 65535 を外す | `production_accepts_origin_port_boundaries`・`development_accepts_localhost_port_boundaries` |
+
+### 残り
+
+- 本番の区分で origin が `localhost` の組（`PKEY-17` と `PKEY-18`・`PKEY-40` (b) の食い違い）: 拒否のまま。下の出典によると、利用者は拒否のままとする推奨に「推奨で」と答えた。`PKEY-17` の対照 1 組は行のとおりにならない。仕様への注（この組は `PKEY-18` を優先する）は次の仕様の記録で足すもので、この段では足していない。`PKEY-17` を満たしたかの判定は人に残る。
+- 特別用途の TLD の下位の RP ID（`example.test` など）: 本番で受理のまま。下の出典によると、利用者は受理のままとする推奨に「推奨で」と答えた。
+- 上の 2 件の出典は #5444 のコメント（2027-01-01T15:33:09Z。利用者の判断を Claude が記録したもの） https://github.com/Fandhe-AI/fandhe-auth/issues/5444#issuecomment-8284433260 。2/8 の記録の「まだ伺えていない」と `task-197-rp-config.md` の「人の確認待ち」は、その時点の記述である。
+- `webauthn-rs` 側の検査の確かめと公開の範囲は、1/8 の記録のとおり。
