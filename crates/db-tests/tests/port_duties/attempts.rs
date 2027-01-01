@@ -49,6 +49,12 @@ enum Flaw {
     ReadThenWriteWithPrincipal,
     /// client の認証で本人がある呼び出しを拒否する（正しい実装。入口がその呼び出しをしないことを見る）。
     DeniesClientAuthWithPrincipal,
+    /// 本人があるときだけ、上限を 1 にする。
+    StrictWithPrincipal,
+    /// 本人がある呼び出しを全部拒否する。
+    DeniesWithPrincipal,
+    /// 扱わない種類の拒否も数え、上限に空きがあれば本人ありの復旧コードだけを許可する。
+    CountsRejectedAndAllowsRecoveryWithPrincipal,
     /// 別の呼び出しが処理中のときは答えない（並行のときだけ行き詰まる）。
     HangsWhenConcurrent,
 }
@@ -85,6 +91,10 @@ impl Gate {
     fn has_room(&self) -> bool {
         let state = self.state.lock().unwrap();
         state.used.get(&self.unit).copied().unwrap_or(0) < state.limit
+    }
+
+    fn unused(&self) -> bool {
+        !self.state.lock().unwrap().used.contains_key(&self.unit)
     }
 }
 
@@ -163,12 +173,24 @@ impl AttemptGate for Gate {
         let lets_unhandled = flaw == Flaw::AllowsUnhandled
             || (flaw == Flaw::AllowsUnhandledWithPrincipal && principal.is_some());
         if !self.handled.contains(&kind) && !lets_unhandled {
+            if flaw == Flaw::CountsRejectedAndAllowsRecoveryWithPrincipal {
+                let room = self.has_room();
+                self.count();
+                if room && kind == AttemptKind::RecoveryCode && principal.is_some() {
+                    return AttemptDecision::Allow;
+                }
+            }
             return AttemptDecision::Deny;
         }
         if flaw == Flaw::DeniesClientAuthWithPrincipal
             && kind == AttemptKind::ClientAuthentication
             && principal.is_some()
         {
+            return AttemptDecision::Deny;
+        }
+        if flaw == Flaw::DeniesWithPrincipal && principal.is_some() {
+            // 譲ってから拒否する（途中で捨てる場面も作れる形）。
+            yield_once().await;
             return AttemptDecision::Deny;
         }
         match flaw {
@@ -185,7 +207,8 @@ impl AttemptGate for Gate {
             }
             _ => {}
         }
-        if !self.has_room() {
+        let strict = flaw == Flaw::StrictWithPrincipal && principal.is_some();
+        if !self.has_room() || (strict && !self.unused()) {
             return AttemptDecision::Deny;
         }
         self.granted.store(true, Ordering::SeqCst);
@@ -327,6 +350,9 @@ fn report(flaw: Flaw) -> PortDutyReport {
     if flaw == Flaw::CountsOneKindOnly {
         return report_with(flaw, &[AttemptKind::Invitation, AttemptKind::RecoveryCode]);
     }
+    if flaw == Flaw::CountsRejectedAndAllowsRecoveryWithPrincipal {
+        return report_with(flaw, &[AttemptKind::ClientAuthentication]);
+    }
     report_with(flaw, &[AttemptKind::RecoveryCode])
 }
 
@@ -366,6 +392,12 @@ fn attempt_mutants_are_dropped_by_the_expected_cases() {
             ),
             (Flaw::ReadThenWriteWithPrincipal, &[CONCURRENT, DROPPED]),
             (Flaw::HangsWhenConcurrent, &[CONCURRENT]),
+            (Flaw::StrictWithPrincipal, &[WITHIN]),
+            (Flaw::DeniesWithPrincipal, &[WITHIN]),
+            (
+                Flaw::CountsRejectedAndAllowsRecoveryWithPrincipal,
+                &[UNHANDLED],
+            ),
         ],
         report,
     );

@@ -97,7 +97,7 @@ pub trait AttemptLimitEnvironment {
 }
 
 /// この入口が確かめていないこと。
-pub(crate) const NOT_CHECKED: [&str; 8] = [
+pub(crate) const NOT_CHECKED: [&str; 9] = [
     "that the environment maps the gate answer to AttemptReach faithfully, and uses the production gate",
     "atomicity across processes or hosts (concurrency is what the environment creates)",
     "how the stored answer of the upstream is used, such as for a 429 response",
@@ -105,6 +105,7 @@ pub(crate) const NOT_CHECKED: [&str; 8] = [
     "that a grant is not handed to another verification path by the caller",
     "the length of the implementation's own timeout",
     "logging of the principal or the handle",
+    "that attempts are counted per unit: every case uses one unit, so a limiter that ignores the unit passes",
     "client authentication: that the unit is the decoded client_id, and that registered and unregistered ids share one limit",
 ];
 
@@ -231,12 +232,14 @@ fn raced<E: AttemptLimitEnvironment>(
 fn cases<E: AttemptLimitEnvironment>() -> Vec<(&'static str, Case<E>)> {
     vec![
         ("lets attempts within the limit in", |env, kind| {
-            let limiter = limiter(env, LIMIT)?;
-            let (_alive, reaches) = drive(env, &limiter, kind, None, LIMIT);
-            ensure(
-                reaches.iter().all(|r| *r == AttemptReach::Reached),
-                "an attempt within the limit was stopped",
-            )
+            with_each_principal(kind, |p| {
+                let limiter = limiter(env, LIMIT)?;
+                let (_alive, reaches) = drive(env, &limiter, kind, p, LIMIT);
+                ensure(
+                    reaches.iter().all(|r| *r == AttemptReach::Reached),
+                    "an attempt within the limit was stopped",
+                )
+            })
         }),
         ("stops attempts over the limit", |env, kind| {
             over_limit(env, kind, principal_for(kind)?.as_ref())
@@ -303,10 +306,11 @@ fn cases<E: AttemptLimitEnvironment>() -> Vec<(&'static str, Case<E>)> {
 
 /// 扱わない種類の 1 件。全部の種類を扱うと申告した実装では流さない。
 fn unhandled<E: AttemptLimitEnvironment>(env: &E, kinds: &[AttemptKind]) -> Outcome {
-    let limiter = limiter(env, LIMIT)?;
     for kind in KNOWN_KINDS {
         if !kinds.contains(&kind) {
             with_each_principal(kind, |p| {
+                // 呼び出しごとに新しくする。使い回すと、上限による拒否と区別できない。
+                let limiter = limiter(env, LIMIT)?;
                 let request = env.request(&limiter, 1);
                 ensure(
                     env.attempt(&request, kind, p) == AttemptReach::Stopped,

@@ -39,10 +39,11 @@ pub trait RefreshRequestEnvironment {
 }
 
 /// この入口が確かめていないこと。
-pub(crate) const NOT_CHECKED: [&str; 8] = [
+pub(crate) const NOT_CHECKED: [&str; 9] = [
     "the behavior of the real provider, and whether it consumed the value",
     "that the wrapped port is the one used in production, and that the mock records every request",
     "headers, TLS verification, the HTTP client's own resends, and the real timeout length",
+    "a resend after a connection that was never made (AUDB-19): the send-once case leaves out the unsent scene",
     "retention and logging of the values",
     "that a NotConsumed answer to a 4xx was confirmed to precede consumption",
     "an implementation that blocks without yielding (the run does not stop)",
