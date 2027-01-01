@@ -28,7 +28,7 @@
 //! 開発の区分は RP ID が `localhost` の 1 つだけを受理するため、公開サフィックスは常に拒否される（`localhost` は特例）。
 //! 本体は本番のホスト名の値を持たず、値は組込み先が設定で渡す（当て込みは `TASK-200`）。試験の `auth.example.test` は仮の値。
 //! 開発の区分で拒否する「本番の RP ID を名乗り origin が localhost の組」は、`PKEY-18`・`PKEY-40` (b) の suffix の拒否と
-//! 衝突するため本番でも拒否のまま残す（`PKEY-17` の「同じ組は本番で受理」との食い違いは人の確認待ち）。
+//! 衝突するため本番でも拒否のまま残す（`PKEY-17` の「同じ組は本番で受理」との食い違い。`docs/records/task-781-rp-config.md` の 3/8）。
 //! 名前（`RpConfig`・`validate`）と公開の範囲は人が決める。
 //! TODO(TASK-781): 公開の範囲（人が決める。`A-2026-10-30-6` は本体の公開を前提にする）と表示名の欄（`PKEY-43`。検査の規則は未定）。
 //! ```
@@ -516,7 +516,7 @@ mod tests {
                     "{rp_id} {origin}"
                 );
             }
-            // 陽性対照: 同じ RP ID は本番で受理される（`.test` の下位の受理は今の動きで、扱いは人の確認待ち）。
+            // 陽性対照: 同じ RP ID は本番で受理される（`.test` の下位は受理のまま。`docs/records/task-781-rp-config.md` の 3/8）。
             assert!(prod(rp_id, &[own.as_str()]).is_ok(), "{rp_id}");
         }
     }
@@ -546,7 +546,55 @@ mod tests {
             "localhost",
             "",
         ] {
-            assert!(dev("localhost", &[origin]).is_err(), "{origin:?}");
+            assert_eq!(
+                reason(dev("localhost", &[origin])),
+                RejectReason::DevelopmentOriginNotLocalhost,
+                "{origin:?}"
+            );
+        }
+    }
+
+    // PKEY-40 の追記・D-2026-12-12-16（試す組は本体の設計）: localhost に似た host と IP の別表記は、許可リストのどの位置でも開発の区分で拒否する。
+    #[test]
+    fn development_rejects_localhost_lookalike_origins() {
+        for origin in [
+            "http://localhostx",
+            "http://localhost-x",
+            "http://localhost.example.test",
+            "http://localhost@app.example.test",
+            "http://localhost:@app.example.test",
+            "http://127.0.0.1:8080",
+            "https://127.0.0.1",
+            "http://[::1]:8080",
+            "http://127.1",
+            "http://0x7f000001",
+            "http://0.0.0.0",
+            "http://localhost:8080/",
+            "http://localhost:8080:1",
+            " http://localhost",
+            "http://localhost\u{a}",
+            "null",
+            "*",
+        ] {
+            for origins in [
+                vec![origin],
+                vec!["http://localhost", origin],
+                vec![origin, "http://localhost"],
+            ] {
+                assert_eq!(
+                    reason(dev("localhost", &origins)),
+                    RejectReason::DevelopmentOriginNotLocalhost,
+                    "{origins:?}"
+                );
+            }
+        }
+    }
+
+    // port の範囲の両端は受理（本体の設計）。
+    #[test]
+    fn development_accepts_localhost_port_boundaries() {
+        for origin in ["http://localhost:1", "http://localhost:65535"] {
+            assert!(dev("localhost", &[origin]).is_ok(), "{origin:?}");
         }
     }
 
@@ -630,7 +678,7 @@ mod tests {
         }
     }
 
-    // PKEY-17 と PKEY-18・PKEY-40 (b) の食い違い: RP ID が origin の suffix でない組は本番でも拒否（人の確認待ち）。
+    // PKEY-17 と PKEY-18・PKEY-40 (b) の食い違い: RP ID が origin の suffix でない組は本番でも拒否のまま（`docs/records/task-781-rp-config.md` の 3/8）。
     #[test]
     fn production_keeps_rejecting_localhost_origin_pair() {
         assert_eq!(
@@ -1015,6 +1063,146 @@ mod tests {
         }
     }
 
+    // 素の scheme・host・port でない origin は形式不正（本体の設計。PKEY-18・PKEY-40 の行に形の定めは無い）。
+    #[test]
+    fn production_rejects_origin_that_is_not_a_bare_scheme_host_port() {
+        for origin in [
+            // 空白・制御文字
+            " https://auth.example.test",
+            "\u{9}https://auth.example.test",
+            "https:// auth.example.test",
+            "https://auth.example.test\u{a}",
+            "https://auth\u{0}.example.test",
+            // scheme・host の欠け
+            "https://",
+            "https://:8443",
+            "https:auth.example.test",
+            "https:/auth.example.test",
+            "https:///auth.example.test",
+            "https://https://auth.example.test",
+            // port の周り
+            "https://auth.example.test:8443/",
+            "https://auth.example.test:8443:1",
+            "https://auth.example.test:+443",
+            "https://auth.example.test: 8443",
+            "https://auth.example.test:\u{ff18}\u{ff14}\u{ff14}\u{ff13}",
+            // userinfo・host の取り違え
+            "https://user@evil.test@auth.example.test",
+            "https://auth.example.test@evil.test",
+            "https://auth.example.test:@evil.test",
+            "https://auth.example.test\\",
+            "https://auth.example.test%2e",
+            // ワイルドカード・特別な値
+            // `\u{2a}` は `*`（`config_item_list_scan` が行内のスラッシュと `*` の並びをコメントの開きと読むため）
+            "https://\u{2a}.auth.example.test",
+            "*",
+            "null",
+            // host の文字
+            "https://\u{8a8d}\u{8a3c}.auth.example.test",
+            "https://auth\u{3002}example.test",
+            "https://a_b.auth.example.test",
+            "https://-app.auth.example.test",
+            "https://app-.auth.example.test",
+            "https://app..auth.example.test",
+            "https://.auth.example.test",
+            // 1 つの文字列に 2 つの origin
+            "https://auth.example.test,https://auth.example.test",
+            "https://auth.example.test https://auth.example.test",
+        ] {
+            assert_eq!(
+                reason(prod("auth.example.test", &[origin])),
+                RejectReason::ProductionOriginMalformed,
+                "{origin:?}"
+            );
+        }
+    }
+
+    // 形式不正の origin が 1 件でもあれば、位置によらず全体を拒否する（本体の設計）。
+    #[test]
+    fn production_rejects_allow_list_with_one_malformed_origin() {
+        let good = "https://auth.example.test";
+        let bad = "https://auth.example.test/";
+        for origins in [[good, bad], [bad, good]] {
+            assert_eq!(
+                reason(prod("auth.example.test", &origins)),
+                RejectReason::ProductionOriginMalformed,
+                "{origins:?}"
+            );
+        }
+        assert!(
+            prod(
+                "auth.example.test",
+                &[good, "https://app.auth.example.test"]
+            )
+            .is_ok()
+        );
+    }
+
+    // PKEY-18・PKEY-40 (b): RP ID が suffix でない origin が 1 件でもあれば、位置によらず全体を拒否する（位置の組は本体の設計）。
+    #[test]
+    fn production_rejects_allow_list_with_one_non_suffix_origin() {
+        for (rp_id, good, bad) in [
+            (
+                "auth.example.test",
+                "https://auth.example.test",
+                "https://other.test",
+            ),
+            (
+                "auth.example.test",
+                "https://auth.example.test",
+                "https://localhost:18201",
+            ),
+            (
+                "kawasaki.jp",
+                "https://kawasaki.jp",
+                "https://x.foo.kawasaki.jp",
+            ),
+        ] {
+            assert!(prod(rp_id, &[good]).is_ok(), "{rp_id}");
+            for origins in [[good, bad], [bad, good]] {
+                assert_eq!(
+                    reason(prod(rp_id, &origins)),
+                    RejectReason::ProductionRpIdNotOriginSuffix,
+                    "{origins:?}"
+                );
+            }
+        }
+    }
+
+    // origin の host も全体 253 文字・ラベル 63 文字まで（DNS 名の上限。PKEY-18・PKEY-40 の行に長さの定めは無い）。
+    #[test]
+    fn production_origin_host_length_boundaries() {
+        let host = |last: usize| {
+            let l = "a".repeat(63);
+            format!("{l}.{l}.{l}.{}.auth.example.test", "b".repeat(last))
+        };
+        let (max, over) = (host(43), host(44));
+        assert_eq!((max.len(), over.len()), (253, 254));
+        let check = |h: &str| prod("auth.example.test", &[format!("https://{h}").as_str()]);
+        assert!(check(&max).is_ok());
+        assert_eq!(
+            reason(check(&over)),
+            RejectReason::ProductionOriginMalformed
+        );
+        let label = |n: usize| format!("{}.auth.example.test", "b".repeat(n));
+        assert!(check(&label(63)).is_ok());
+        assert_eq!(
+            reason(check(&label(64))),
+            RejectReason::ProductionOriginMalformed
+        );
+    }
+
+    // port の範囲の両端は受理（本体の設計）。
+    #[test]
+    fn production_accepts_origin_port_boundaries() {
+        for origin in [
+            "https://auth.example.test:1",
+            "https://auth.example.test:65535",
+        ] {
+            assert!(prod("auth.example.test", &[origin]).is_ok(), "{origin:?}");
+        }
+    }
+
     #[test]
     fn production_rejects_empty_allow_list() {
         assert_eq!(
@@ -1039,7 +1227,7 @@ mod tests {
                 "auth.example.test",
                 &["https://auth.example.test.evil.test"],
             ),
-            // PKEY-17 との食い違いの組（人の確認待ち。fail-closed で拒否のまま）。
+            // PKEY-17 との食い違いの組（fail-closed で拒否のまま。`docs/records/task-781-rp-config.md` の 3/8）。
             ("auth.example.test", &["https://localhost:18201"]),
             ("example.com", &["https://example.co.jp"]),
             ("foo.herokuapp.com", &["https://bar.herokuapp.com"]),
@@ -1127,7 +1315,7 @@ mod tests {
             &["https://auth.example.test"],
             Ok(()),
         );
-        // PKEY-17 との食い違い: 行の対照は受理だが、PKEY-18・PKEY-40 (b) に合わせて拒否（人の確認待ち）。
+        // PKEY-17 との食い違い: 行の対照は受理だが、PKEY-18・PKEY-40 (b) に合わせて拒否のまま（`docs/records/task-781-rp-config.md` の 3/8）。
         add(
             p,
             "a-control",

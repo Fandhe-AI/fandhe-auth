@@ -25,6 +25,9 @@ use crate::reauth_gate::fake_tests::{
 };
 use crate::session_value::completion_tests::block_on;
 
+#[cfg(test)]
+mod entry_bridge_tests;
+
 const ADMIN: u8 = 1;
 const TARGET: u8 = 2;
 const ALLOW: Injected = Injected::Respond(Decision::Allow);

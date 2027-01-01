@@ -64,6 +64,7 @@ impl std::fmt::Debug for AuthenticatedClient<'_> {
 }
 
 /// 認証の失敗。外へ返す失敗はこの 1 種類で、理由も値も持たない。
+/// 前段の拒否もこの失敗で返り、見分けるには口の実装が持つ答えを使う（案。人の確認待ち）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ClientAuthRejected;
 
@@ -179,5 +180,7 @@ mod exchange_tests;
 mod metadata_tests;
 #[cfg(test)]
 mod post_tests;
+#[cfg(test)]
+mod response_tests;
 #[cfg(test)]
 mod tests;
