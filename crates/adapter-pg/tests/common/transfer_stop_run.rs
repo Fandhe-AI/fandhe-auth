@@ -85,6 +85,16 @@ impl Env {
             .connect_with(connect_options(&sink_ep))
             .await
             .expect("sink admin");
+        let id = "SELECT system_identifier FROM pg_control_system()";
+        let business_id: i64 = sqlx::query_scalar(id)
+            .fetch_one(&pool)
+            .await
+            .expect("business id");
+        let sink_id: i64 = sqlx::query_scalar(id)
+            .fetch_one(&sink_admin)
+            .await
+            .expect("sink id");
+        assert!(business_id != sink_id, "sink must be a separate instance");
         install_sink_schema(&sink_admin).await;
         install_stop_function(&sink_admin).await;
         for ddl in SINK_TRIGGERS {
@@ -219,8 +229,8 @@ pub fn run_transfer_child(child_name: &str) {
             let Some(n) = command.trim().strip_prefix("go ") else {
                 break;
             };
-            let seed_n = derive(seed.expose(), n);
-            let word = match run_op_on(&store, &store, route, &seed_n).await {
+            let seed_n = SecretString::new(derive(seed.expose(), n));
+            let word = match run_op_on(&store, &store, route, seed_n.expose()).await {
                 Ok(OpOutcome::Issued) => "returned",
                 Err(StoreError::Unknown) => "unknown",
                 _ => "failed",

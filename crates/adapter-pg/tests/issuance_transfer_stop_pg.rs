@@ -28,6 +28,7 @@ use common::transfer_store::{
 use fandhe_auth_core::db_contract::StoreError;
 use fandhe_auth_it_harness::FaultTimeline;
 use fandhe_auth_it_harness::fault::ExternalStoreFaultProxy;
+use fandhe_auth_secret::SecretString;
 
 fn copy(id: &str, route: &str, at_ms: i64) -> Copied {
     Copied {
@@ -60,9 +61,9 @@ fn reconcile_counts_missing_extra_and_mismatched() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn sink_is_append_only_and_does_not_overwrite() {
     let env = Env::start().await;
-    let seed = rand_secret();
-    prepare(&env.pool, Route::Exchange, &seed).await;
-    assert!(run_op(&env.pool, Route::Exchange, &seed).await);
+    let seed = SecretString::new(rand_secret());
+    prepare(&env.pool, Route::Exchange, seed.expose()).await;
+    assert!(run_op(&env.pool, Route::Exchange, seed.expose()).await);
 
     assert_eq!(env.backfill().await, Ok(()));
     assert_eq!(env.backfill().await, Ok(()));
@@ -100,34 +101,43 @@ async fn sink_is_append_only_and_does_not_overwrite() {
 
 // ---------------------------------------------------------------- 保存先の遅れと停止
 
-/// 用意した 1 件を発行する。呼び出し全体の上限を超えたら不合格。
-async fn issue(env: &Env, store: &Store, route: Route) -> (Result<OpOutcome, StoreError>, String) {
-    let seed = rand_secret();
-    prepare(&env.pool, route, &seed).await;
-    let out = tokio::time::timeout(WAIT, run_op_on(store, store, route, &seed))
+/// 用意した 1 件を発行する。呼び出し全体の上限を超えたら不合格。所要時間は準備を含めない。
+async fn issue(
+    env: &Env,
+    store: &Store,
+    route: Route,
+) -> (Result<OpOutcome, StoreError>, SecretString, Duration) {
+    let seed = SecretString::new(rand_secret());
+    prepare(&env.pool, route, seed.expose()).await;
+    let started = Instant::now();
+    let out = tokio::time::timeout(WAIT, run_op_on(store, store, route, seed.expose()))
         .await
         .expect("issuance returns");
-    (out, seed)
+    (out, seed, started.elapsed())
 }
 
-/// 注入の下の 1 件。成功を返さず、上限まで待ち、業務の記録だけが 1 件増える。
+/// 注入の下の 1 件。成功を返さず、上限まで待ち（超過の余裕は 3 秒）、業務の記録だけが 1 件増える。
 async fn issue_unknown(env: &Env, store: &Store, route: Route, limit: Duration) -> Copied {
     let before = committed_issuances(&env.pool).await.len();
-    let started = Instant::now();
-    let (out, seed) = issue(env, store, route).await;
+    let (out, seed, took) = issue(env, store, route).await;
     assert_eq!(out, Err(StoreError::Unknown), "{route:?}");
+    assert!(took >= limit, "{route:?}: failed before the limit");
     assert!(
-        started.elapsed() >= limit,
-        "{route:?}: failed before the limit"
+        took < limit + Duration::from_secs(3),
+        "{route:?}: waited past the limit"
     );
     assert_eq!(committed_issuances(&env.pool).await.len(), before + 1);
-    record_of(&env.pool, route, &seed).await.expect("committed")
+    record_of(&env.pool, route, seed.expose())
+        .await
+        .expect("committed")
 }
 
 async fn assert_issues_ok(env: &Env, store: &Store, route: Route) {
-    let (out, seed) = issue(env, store, route).await;
+    let (out, seed, _) = issue(env, store, route).await;
     assert_eq!(out, Ok(OpOutcome::Issued), "{route:?}");
-    let own = record_of(&env.pool, route, &seed).await.expect("committed");
+    let own = record_of(&env.pool, route, seed.expose())
+        .await
+        .expect("committed");
     assert!(stored_copies(&env.sink_admin).await.contains(&own));
 }
 
@@ -250,16 +260,16 @@ async fn record_write_failure(route: Route, points: [&str; 2]) {
         for trial in 0..TRIALS {
             assert_issues_ok(&env, &transferred, route).await;
 
-            let seed = rand_secret();
-            prepare(&env.pool, route, &seed).await;
-            let before = state(&env.pool, route, &seed).await;
+            let seed = SecretString::new(rand_secret());
+            prepare(&env.pool, route, seed.expose()).await;
+            let before = state(&env.pool, route, seed.expose()).await;
             let stored = stored_copies(&env.sink_admin).await.len();
             set_fault(&env.pool, point, true).await;
-            let out = run_op_on(&transferred, &transferred, route, &seed).await;
+            let out = run_op_on(&transferred, &transferred, route, seed.expose()).await;
             set_fault(&env.pool, point, false).await;
             assert_eq!(out, Err(StoreError::Unknown), "{point} trial {trial}");
             assert_eq!(
-                state(&env.pool, route, &seed).await,
+                state(&env.pool, route, seed.expose()).await,
                 before,
                 "{point} trial {trial}: business rows changed"
             );
@@ -269,9 +279,11 @@ async fn record_write_failure(route: Route, points: [&str; 2]) {
                 "{point} trial {trial}: sink changed"
             );
 
-            let out = run_op_on(&transferred, &transferred, route, &seed).await;
+            let out = run_op_on(&transferred, &transferred, route, seed.expose()).await;
             assert_eq!(out, Ok(OpOutcome::Issued), "{point} trial {trial}: retry");
-            let own = record_of(&env.pool, route, &seed).await.expect("record");
+            let own = record_of(&env.pool, route, seed.expose())
+                .await
+                .expect("record");
             assert!(stored_copies(&env.sink_admin).await.contains(&own));
             assert_eq!(stored_copies(&env.sink_admin).await.len(), stored + 1);
         }
