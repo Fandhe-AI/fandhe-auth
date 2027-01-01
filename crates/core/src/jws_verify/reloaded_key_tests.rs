@@ -21,7 +21,7 @@ use crate::signing_key_management::test_support::{
 const ISS: &str = "https://issuer.example.test";
 const AUD: &str = "client-value-a";
 
-fn verify_keys(set: &PublishedKeySet) -> VerifyKeySet {
+pub(super) fn verify_keys(set: &PublishedKeySet) -> VerifyKeySet {
     let keys: Vec<_> = set
         .keys()
         .iter()

@@ -249,7 +249,7 @@ fn violations(m: Option<Mutant>, answers: Answers) -> BTreeSet<Why> {
     // 代わりのハッシュの持ち主（先頭の basic）の正しい secret を提示する。
     cases.extend(NOT_SECRET.map(|id| (id, 0, false)));
     // 近い綴りは一致にしない。
-    cases.extend(["BASIC-A", " basic-a", "basic-a ", ""].map(|id| (id, 0, false)));
+    cases.extend(["BASIC-A", " basic-a", "basic-a ", "basic-", ""].map(|id| (id, 0, false)));
     let mut found = BTreeSet::new();
     for (id, n, ok) in cases {
         let port = FakePort::new(answers);

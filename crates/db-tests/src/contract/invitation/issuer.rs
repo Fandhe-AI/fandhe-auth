@@ -52,7 +52,7 @@ pub trait InvitationIssuerSeed: Send + Sync {
 /// 試験専用の、発行した本人の変化（仮称）。既定の実装は置かない（`HOST-23`）。
 pub trait InvitationIssuerChange: InvitationIssuerSeed {
     /// 組込み先の停止・削除・降格（と解除）の操作と同じことをする。消費の確認が読む状態を変え、失格にする変化は
-    /// 同じ単位でその本人の未消費の招待を使えなくする。
+    /// 同じ単位でその本人の未消費の招待と再招待を使えなくする。
     fn change_issuer(
         &self,
         issuer: &PrincipalId,

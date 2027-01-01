@@ -11,7 +11,8 @@ use fandhe_auth_core::db_contract::{
     AuthCodeBinding, AuthCodeGrant, AuthCodeValue, Contact, CredentialId, InvitationIssuance,
     InvitationRedemption, InvitationRevocation, InvitationStore, IssuedTokenSet,
     PresentedInvitation, PresentedRecoveryCode, PresentedReinvitation, PrincipalId, PrincipalRole,
-    Recorded, RecoveryCodeStore, Rejection, StoreError,
+    Recorded, RecoveryCodeStore, ReinvitationIssuance, ReinvitationRedemption, Rejection,
+    StoreError,
 };
 use fandhe_auth_core::db_contract::{ChangeKind, SessionRevocation, SessionStore};
 use fandhe_auth_core::db_contract::{
@@ -30,6 +31,10 @@ use fandhe_auth_db_tests::contract::invitation::issue::{
 use fandhe_auth_db_tests::contract::invitation::issuer::{
     InvitationInterleavedIssuerChange, InvitationIssuerChange, InvitationIssuerSeed,
     InvitationWithoutIssuerSeed, IssuerChange,
+};
+use fandhe_auth_db_tests::contract::invitation::reinvite::{
+    ReinvitationInterleaved, ReinvitationInterruptedIssue, ReinvitationIssueReadBack,
+    ReinvitationWithoutIssuerSeed,
 };
 use fandhe_auth_db_tests::contract::invitation::revoke::{
     InterleavedRevocationRace, InvitationInterleavedInvitationRevocation,
@@ -452,6 +457,64 @@ impl ReinvitationSeed for MemoryStore {
         expires_at_ms: i64,
     ) -> Result<(), StoreError> {
         MemoryStore::seed_reinvitation(self, reinvitation, principal, expires_at_ms).await
+    }
+}
+
+impl ReinvitationIssueReadBack for MemoryStore {
+    async fn count_reinvitation_rows(
+        &self,
+        reinvitation: &PresentedReinvitation,
+    ) -> Result<usize, StoreError> {
+        MemoryStore::count_reinvitation_rows(self, reinvitation).await
+    }
+}
+
+impl ReinvitationInterruptedIssue for MemoryStore {
+    async fn issue_reinvitation_interrupted(
+        &self,
+        issuance: Recorded<ReinvitationIssuance>,
+    ) -> Result<(), StoreError> {
+        self.issue_again(issuance, true)
+    }
+}
+
+/// 1 回のロックで確かめて書くので、割り込む操作は書き込みの前に並べる。
+impl ReinvitationInterleaved for MemoryStore {
+    async fn issue_reinvitation_with_interleaved_change<'a>(
+        &'a self,
+        issuance: Recorded<ReinvitationIssuance>,
+        change: InterleavedOperation<'a>,
+    ) -> Result<InterleavedOutcome<()>, StoreError> {
+        change.await?;
+        Ok(InterleavedOutcome {
+            change_committed_first: true,
+            outcome: self.issue_reinvitation(issuance).await,
+        })
+    }
+
+    async fn redeem_reinvitation_with_interleaved_change<'a>(
+        &'a self,
+        redemption: Recorded<ReinvitationRedemption>,
+        now_ms: i64,
+        change: InterleavedOperation<'a>,
+    ) -> Result<InterleavedOutcome<PrincipalId>, StoreError> {
+        change.await?;
+        Ok(InterleavedOutcome {
+            change_committed_first: true,
+            outcome: self.redeem_reinvitation(redemption, now_ms).await,
+        })
+    }
+}
+
+impl ReinvitationWithoutIssuerSeed for MemoryStore {
+    async fn seed_reinvitation_without_issuer(
+        &self,
+        reinvitation: &PresentedReinvitation,
+        principal: &PrincipalId,
+        expires_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        MemoryStore::seed_reinvitation_without_issuer(self, reinvitation, principal, expires_at_ms)
+            .await
     }
 }
 
