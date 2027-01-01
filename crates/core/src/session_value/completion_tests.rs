@@ -30,7 +30,7 @@ use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::fixed::FixedRng;
 use crate::ports::{Rng, RngError};
 
-pub(super) struct RingSha;
+pub(crate) struct RingSha;
 
 impl Sha256Port for RingSha {
     fn digest(&self, input: &[u8]) -> [u8; 32] {
@@ -548,7 +548,7 @@ impl Model {
     }
 
     /// 行の系譜 ID（行の順）。行数の確認にも使う。
-    pub(super) fn lineages(&self) -> Vec<Vec<u8>> {
+    pub(crate) fn lineages(&self) -> Vec<Vec<u8>> {
         let rows = self.rows.lock().unwrap();
         rows.iter().map(|r| r.lineage.clone()).collect()
     }
@@ -932,7 +932,7 @@ impl RecoveryFlowStore for Model {
         ready(Ok(()))
     }
 
-    // 使用済みは失効と同じ印で表す（未決。`recovery_flow` の契約の未決の項）。
+    // 使用済みは失効と同じ印で表す（`D-2026-12-31-3` の (3)(y)）。
     fn complete_recovery(
         &self,
         completion: Recorded<RecoveryCompletion>,
