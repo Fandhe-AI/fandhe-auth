@@ -210,6 +210,7 @@ result: no active entry; the OPRV-74 scan is not done (exit 2)
 | 公開の関数の引数に `sqlx` の型（名前が `sqlx` の見本の crate を依存に足し、lock を `--offline` で更新） | S1・S2 | 1 |
 | core の `Cargo.toml` に `[features]` | S5 | 1 |
 | 公開の列挙子 `Colocated` | S5 | 1 |
+| core に `cfg(feature = "probe")` の公開の関数（`check-test-paths.sh` を直接流した） | 同スクリプトの F3（入口では S5） | 1 |
 
 S3・S4 は `active` の口が無いので、実物では確かめられない。自己試験の合成の一覧で確かめた。
 
