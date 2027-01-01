@@ -109,7 +109,7 @@ impl fmt::Display for PortDutyReport {
     }
 }
 
-/// 鍵の取得の口の義務を流して報告を返す。引数は [`jwks_fetch`] と同じ。
+/// 鍵の取得の口の義務を流して報告を返す。引数は [`jwks_fetch()`] と同じ。
 pub fn jwks_fetch_report<E: JwksFetchUnderTest>(
     implementation: &'static str,
     environment: &E,
@@ -157,7 +157,7 @@ pub fn attempt_limit<E: AttemptLimitEnvironment>(implementation: &'static str, e
     attempt_limit_report(implementation, environment).assert_clean();
 }
 
-/// 失効の口（`RefreshRevocationPort`）の義務を流して報告を返す。引数は [`refresh_revocation`] と同じ。
+/// 失効の口（`RefreshRevocationPort`）の義務を流して報告を返す。引数は [`refresh_revocation()`] と同じ。
 pub fn refresh_revocation_report<E: RefreshRevocationEnvironment>(
     implementation: &'static str,
     environment: &E,
@@ -186,7 +186,7 @@ pub fn refresh_revocation<E: RefreshRevocationEnvironment>(
     refresh_revocation_report(implementation, environment, advance, response_limit).assert_clean();
 }
 
-/// 更新の口（`RefreshRequestPort`）の義務を流して報告を返す。引数は [`refresh_request`] と同じ。
+/// 更新の口（`RefreshRequestPort`）の義務を流して報告を返す。引数は [`refresh_request()`] と同じ。
 pub fn refresh_request_report<E: RefreshRequestEnvironment>(
     implementation: &'static str,
     environment: &E,
