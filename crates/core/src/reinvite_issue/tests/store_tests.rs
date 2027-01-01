@@ -59,6 +59,7 @@ impl IssueStore {
     }
 }
 
+#[cfg(test)]
 impl InvitationStore for IssueStore {
     fn issue_reinvitation(
         &self,
