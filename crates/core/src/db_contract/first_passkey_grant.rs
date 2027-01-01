@@ -51,7 +51,7 @@ impl FirstPasskeyGrantId {
         not(test),
         expect(
             dead_code,
-            reason = "no production caller until the login completion is wired (#8337)"
+            reason = "no production caller until the external login flow is wired (#8337)"
         )
     )]
     pub(crate) fn generate(rng: &dyn Rng) -> Result<Self, RngError> {

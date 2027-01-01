@@ -9,7 +9,7 @@ use super::FlowPurpose;
 use super::accepted_login::AcceptedLogin;
 use super::evidence_match_tests::{with_matched, with_matched_for};
 use super::first_passkey_reissue::{
-    GrantReissueError, NewLoginSession, reissue_first_passkey_grant,
+    GrantReissueError, NewLoginSession, ValidGrantTtl, reissue_first_passkey_grant,
 };
 use super::flow_store_tests::run;
 use super::source_scan_tests::{calls_by_file, crate_sources};
@@ -229,7 +229,7 @@ fn reissue(
         store,
         rng,
         &FixedClock::new(now),
-        &config(ttl),
+        ValidGrantTtl::from_config(&config(ttl))?,
         &accepted,
         session_of(owner),
     ))
@@ -240,16 +240,16 @@ fn good(store: &GrantStoreDouble, rng: &CountingRng) -> Result<(), GrantReissueE
     reissue(store, rng, NOW, TTL, Some(me()), me())
 }
 
-// 引数は保存・乱数・時計・検査済みの設定・完了の結果・ログイン状態だけで、識別子・時刻・期限・`sid` は渡せない。
+// 引数は保存・乱数・時計・検査済みの期限の長さ・完了の結果・ログイン状態だけで、識別子・時刻・期限・`sid` は渡せない。
 fn _reissue_signature<'a>(
     store: &'a GrantStoreDouble,
     rng: &'a dyn Rng,
     clock: &'a dyn Clock,
-    config: &'a ValidConfig,
+    ttl: ValidGrantTtl,
     login: &'a AcceptedLogin,
     session: NewLoginSession,
 ) -> impl Future<Output = Result<(), GrantReissueError>> + Send + 'a {
-    reissue_first_passkey_grant(store, rng, clock, config, login, session)
+    reissue_first_passkey_grant(store, rng, clock, ttl, login, session)
 }
 
 #[test]

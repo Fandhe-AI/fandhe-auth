@@ -14,7 +14,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "no production caller until the login completion is wired (#8337)"
+        reason = "no production caller until the external login flow is wired (#8337)"
     )
 )]
 
@@ -71,6 +71,28 @@ pub(crate) enum GrantReissueError {
     Store(StoreError),
 }
 
+/// 検査済みの設定から取った許可の期限の長さ（ミリ秒）。作る道は [`ValidGrantTtl::from_config`] だけ。
+///
+/// 発行の口が設定の全体を受けない形にする。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ValidGrantTtl(i64);
+
+impl ValidGrantTtl {
+    /// 検査済みの設定の長さを読む。既定値で埋めない。
+    ///
+    /// # Errors
+    ///
+    /// 未設定か、ミリ秒に表せなければ `Expiry`。
+    pub(crate) fn from_config(config: &ValidConfig) -> Result<Self, GrantReissueError> {
+        config
+            .config()
+            .first_passkey_grant_ttl()
+            .and_then(|ttl| i64::try_from(ttl.as_millis()).ok())
+            .map(Self)
+            .ok_or(GrantReissueError::Expiry)
+    }
+}
+
 /// 未登録の本人の新しい外部ログインの完了の直後に、許可を 1 件発行する。旧い許可は保存の操作が取り消す。
 ///
 /// - 前提: `session` は `login` と同じ完了で作ったもの。値で受け、使い回さない。
@@ -83,7 +105,7 @@ pub(crate) async fn reissue_first_passkey_grant<S: EnrollmentStore + ?Sized>(
     store: &S,
     rng: &dyn Rng,
     clock: &dyn Clock,
-    config: &ValidConfig,
+    ttl: ValidGrantTtl,
     login: &AcceptedLogin,
     session: NewLoginSession,
 ) -> Result<(), GrantReissueError> {
@@ -98,11 +120,9 @@ pub(crate) async fn reissue_first_passkey_grant<S: EnrollmentStore + ?Sized>(
     let not_enrolled = require_not_enrolled(store, principal)
         .await
         .map_err(GrantReissueError::Enrollment)?;
-    let expires_at_ms = config
-        .config()
-        .first_passkey_grant_ttl()
-        .and_then(|ttl| i64::try_from(ttl.as_millis()).ok())
-        .and_then(|ttl| clock.now().checked_add(ttl))
+    let expires_at_ms = clock
+        .now()
+        .checked_add(ttl.0)
         .ok_or(GrantReissueError::Expiry)?;
     let id = FirstPasskeyGrantId::generate(rng).map_err(GrantReissueError::Random)?;
     let grant = NewFirstPasskeyGrant::new(

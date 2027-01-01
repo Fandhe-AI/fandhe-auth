@@ -199,7 +199,8 @@
 名前・置き場・形は全て仮称で Claude の案（人の確認待ち）。2026-12-31 の #5571 の追記は推奨で進めた点で、個別の利用者の決定ではない。
 
 - 足した口: `reissue_first_passkey_grant`（`external_login/first_passkey_reissue.rs`。crate 内）。入力は目的がログインの完了の結果
-  `AcceptedLogin` と、ログイン状態の印 `NewLoginSession`。識別子は `Rng`、期限は検査済みの設定と `Clock` から作る。
+  `AcceptedLogin` と、ログイン状態の印 `NewLoginSession`。識別子は `Rng`、期限は `Clock` と、検査済みの設定だけから作る
+  `ValidGrantTtl` から作る（設定の全体を引数にしないのは、`free_text_judgement_scan` の表を緩めないため）。
   本人なし・別の本人・登録済み・未知・読めない場合は拒否。保存の失敗はやり直さない（`AUDB-28`）。
 - `AcceptedLogin`: 引き当てた鍵の欄（crate 内。本人がいるときだけ）を足し、ログイン以外の目的の印は `PurposeMismatch` にした。
 - 閉じる範囲: この口からは識別子・期限・`sid`・鍵・本人を呼ぶ側の値として渡せない。
