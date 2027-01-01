@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::rand_secret;
+use common::{rand_reinvitation, rand_secret};
 use fandhe_auth_adapter_pg::{
     PgCredentialStore, PgEnrollmentStore, PgInvitationStore, PgPrincipalStore, PgRecoveryCodeStore,
     PgRecoveryFlowStore, PgRevocationStore, PgSessionStore, install_invitation_schema,
@@ -214,7 +214,7 @@ async fn enrolled_never_reverts_through_any_write_operation() {
     assert_eq!(state(&pool, 1).await, ENR);
 
     // 有効 0 件の登録済みの本人に再招待を消費する。
-    let r = rand_secret();
+    let r = rand_reinvitation();
     PgInvitationStore::new(pool.clone())
         .seed_reinvitation(&reinvitation(&r), &pid(1), 10_000)
         .await

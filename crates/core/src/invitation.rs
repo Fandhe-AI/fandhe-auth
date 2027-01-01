@@ -101,6 +101,7 @@ use crate::uniform_failure::UniformFailure;
 
 /// 招待の値の乱数部のバイト数（256 ビット。`D-2026-12-31-3` の (3)(o)。`SECR-34` が求めるのは 128 ビット以上）。
 pub(crate) const INVITATION_VALUE_BYTES: usize = 32;
+const _: () = assert!(INVITATION_VALUE_BYTES * 8 >= 128);
 
 /// 招待の値の文字数。乱数部を詰めなしの base64url にした長さ。
 pub(crate) const INVITATION_VALUE_CHARS: usize = 43;
@@ -108,7 +109,7 @@ const _: () = assert!((INVITATION_VALUE_BYTES * 8).div_ceil(6) == INVITATION_VAL
 
 /// 「不正な形」の判定。43 文字の base64url の字種だけを受ける。末尾の余りの 2 ビットは見ない。
 /// 参照実装は提示された文字列のままハッシュするので、同じ 32 バイトを指す別の文字列は照会で見つからない。
-fn has_invitation_shape(value: &str) -> bool {
+pub(crate) fn has_invitation_shape(value: &str) -> bool {
     value.len() == INVITATION_VALUE_CHARS
         && value
             .bytes()

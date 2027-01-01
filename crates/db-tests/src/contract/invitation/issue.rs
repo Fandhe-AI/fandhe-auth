@@ -497,8 +497,9 @@ pub(in crate::contract) fn random_hex() -> String {
     format!("{:016x}{:016x}", part(1), part(2))
 }
 
+/// 招待の値の形（43 文字）の値。末尾の `A` は余りのビットが 0 の正準な形。
 pub(in crate::contract) fn secret() -> SecretString {
-    SecretString::new(random_hex())
+    SecretString::new(format!("{}{}A", random_hex(), &random_hex()[..10]))
 }
 
 pub(in crate::contract) fn presented(value: &SecretString) -> Result<PresentedInvitation, String> {
@@ -562,7 +563,7 @@ async fn login<S: SessionStore + SessionValueHashSource + InvitationIssuerSeed>(
     login_until(store, who, SESSION_EXPIRES).await
 }
 
-async fn login_until<S: SessionStore + SessionValueHashSource + InvitationIssuerSeed>(
+pub(super) async fn login_until<S: SessionStore + SessionValueHashSource + InvitationIssuerSeed>(
     store: &S,
     who: PrincipalId,
     expires_at_ms: i64,
