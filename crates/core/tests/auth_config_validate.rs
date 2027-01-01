@@ -336,6 +336,14 @@ fn first_passkey_grant_ttl_has_a_range() {
         "first_passkey_grant_ttl",
         ConfigErrorKind::TooLong,
     );
+    // state を短くすると C9 では拒否されないので、下限の検査だけを見る。
+    let short_state = complete().with_passkey_state_ttl(secs(120));
+    assert_accepted(&short_state.clone().with_first_passkey_grant_ttl(secs(300)));
+    assert_rejected(
+        &short_state.with_first_passkey_grant_ttl(secs(300) - NS),
+        "first_passkey_grant_ttl",
+        ConfigErrorKind::TooShort,
+    );
 }
 
 fn retention(r: Duration, f: Duration, b: Duration) -> AuthConfig {
