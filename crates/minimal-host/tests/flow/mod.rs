@@ -17,7 +17,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_core::external_assertion::{AssertionIssuer, ExternalSubject};
 use fandhe_auth_core::external_login::{ConnectionId, PluginError, PluginId, ReauthRequirement};
 use fandhe_auth_core::host_authorizer::{
-    ActorId, AdminAction, AuthorizeError, Decision, ResourceId, authorize_admin_action,
+    ActorId, AdminAction, AuthorizeError, Decision, ResourceId, authorize_admin_action_recorded,
 };
 use fandhe_auth_core::invitation::verify_invitation;
 use fandhe_auth_core::outbound_http::{ConnectionOutbound, OutboundAllowlist, OutboundError};
@@ -216,13 +216,15 @@ pub fn flow_with_gate(
 
     let actor = ActorId::new("admin").unwrap();
     let resource = ResourceId::new("invitation").unwrap();
-    let _authorized = run(authorize_admin_action(
+    let _authorized = run(authorize_admin_action_recorded(
         ports.authorizer(),
+        ports.sink(),
+        ports.clock(),
         &actor,
         AdminAction::Invite,
         &resource,
     ))
-    .map_err(|denied| Stop::Authz(denied.to_string()))?;
+    .map_err(|outcome| Stop::Authz(outcome.into_parts().0.to_string()))?;
 
     // 招待の検証。招待は試験の準備として保存先に置く。
     let invite = format!("{}{}", plain(), &plain()[..11]);

@@ -1019,7 +1019,7 @@ const EXTERNAL: [(&str, bool, &str); 65] = [
     (
         "ClientSecretVerifyPort",
         false,
-        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+        "crate の中だけの port の trait。値を欄に持たない。引数は秘密値の型で、答えは 3 列挙（SECR-8）",
     ),
     (
         "IdentityLinkStore",

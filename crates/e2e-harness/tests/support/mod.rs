@@ -17,6 +17,8 @@ pub mod invite_host;
 #[cfg(unix)]
 pub mod invite_record;
 #[cfg(unix)]
+pub mod loopback_cookie_host;
+#[cfg(unix)]
 pub mod nojs_host;
 #[cfg(unix)]
 pub mod nojs_record;

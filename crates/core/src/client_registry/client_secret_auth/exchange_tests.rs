@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fandhe_auth_secret::SecretString;
 
-use super::tests::{Answers, BASIC, FakePort, allow, registrations, run, secret};
+use super::tests::{Answers, BASIC, FakePort, allow, registrations, run, runtime_text, secret};
 use super::{ClientAuthRejected, authenticate_client_secret_basic};
 use crate::attempt_gate::fake::{FakeAttemptGate, Injected};
 use crate::attempt_gate::{AttemptDecision, AttemptGate};
@@ -74,7 +74,7 @@ fn client_id_of(id: &str) -> AuthCodeClientId {
 }
 
 fn code(n: usize) -> AuthCodeValue {
-    AuthCodeValue::new(SecretString::new(format!("code-{n}"))).unwrap()
+    AuthCodeValue::new(SecretString::new(runtime_text("code", n))).unwrap()
 }
 
 /// `client_id` に結び付いたコードを 1 件持つ保存先。
@@ -91,7 +91,7 @@ fn issued_store(regs: &LoadedRegistrations, client_id: &str, n: usize) -> OneSlo
     let new_code = NewAuthCode::new(
         code(n),
         grant,
-        SessionId::new(format!("session-{n}")).unwrap(),
+        SessionId::new(runtime_text("session", n)).unwrap(),
         NOW_MS + 60_000,
     );
     let store = OneSlotStore::default();
@@ -115,7 +115,7 @@ fn authenticate_then_exchange<G: AttemptGate>(
     let issued = IssuedTokenSet::new(
         NewRefresh::new(
             RefreshJti::new(format!("rjti-{n}").into_bytes()).unwrap(),
-            SecretString::new(format!("refresh-{n}")),
+            SecretString::new(runtime_text("refresh", n)),
             NOW_MS + 3_600_000,
         )
         .unwrap(),

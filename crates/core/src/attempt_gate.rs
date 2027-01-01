@@ -165,6 +165,9 @@ pub enum AttemptKind {
     /// 復旧コードの検証。
     RecoveryCode,
     /// confidential クライアントの認証（client secret の照合）。
+    ///
+    /// 本人は常に `None`。口の実装は、照合に渡すものと同じ復号済みの `client_id` の単位で、
+    /// 登録の有無によらず同じ上限を掛ける（復号の前の値で数えると、表記の違いで上限を回避できる）。
     ClientAuthentication,
 }
 

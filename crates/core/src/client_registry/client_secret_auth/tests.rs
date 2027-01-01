@@ -43,12 +43,17 @@ pub(super) fn run<T>(f: impl Future<Output = T>) -> T {
 
 /// 実行時に組み立てる secret（`SECR-23`）。
 pub(super) fn secret(i: usize) -> SecretString {
+    SecretString::new(runtime_text("s", i))
+}
+
+/// 実行ごとに変わる文字列。同じ実行の中では、同じ引数に同じ値を返す。
+pub(super) fn runtime_text(label: &str, i: usize) -> String {
     use std::hash::{BuildHasher, Hasher};
     static SEED: std::sync::OnceLock<std::collections::hash_map::RandomState> =
         std::sync::OnceLock::new();
     let mut h = SEED.get_or_init(Default::default).build_hasher();
     h.write_usize(i);
-    SecretString::new(format!("s{i}-{:016x}", h.finish()))
+    format!("{label}{i}-{:016x}", h.finish())
 }
 
 fn entry(id: &str, client_type: &str, extra: Vec<(&str, V)>) -> RegistrationEntry {
@@ -243,6 +248,8 @@ fn violations(m: Option<Mutant>, answers: Answers) -> BTreeSet<Why> {
     ];
     // 代わりのハッシュの持ち主（先頭の basic）の正しい secret を提示する。
     cases.extend(NOT_SECRET.map(|id| (id, 0, false)));
+    // 近い綴りは一致にしない。
+    cases.extend(["BASIC-A", " basic-a", "basic-a ", ""].map(|id| (id, 0, false)));
     let mut found = BTreeSet::new();
     for (id, n, ok) in cases {
         let port = FakePort::new(answers);
@@ -335,9 +342,10 @@ fn ocl18_always_matching_port_does_not_admit_non_secret_clients() {
 fn ocl29_first_party_rp_is_not_authenticated_by_secret() {
     for (regs, port_calls) in [(registrations(), 1), (load(vec![first_party_basic()]), 0)] {
         for answers in [Answers::Table, Answers::AlwaysMatch] {
+            let gate = allow();
             let port = FakePort::new(answers);
             let got = run(authenticate_client_secret_basic(
-                &allow(),
+                &gate,
                 &port,
                 &regs,
                 FIRST_PARTY,
@@ -345,6 +353,11 @@ fn ocl29_first_party_rp_is_not_authenticated_by_secret() {
             ));
             assert_eq!(got.err(), Some(ClientAuthRejected), "{answers:?}");
             assert_eq!(port.calls(), port_calls, "{answers:?}");
+            assert_eq!(
+                gate.requests(),
+                vec![(AttemptKind::ClientAuthentication, None)],
+                "{answers:?}"
+            );
         }
     }
 }
@@ -353,9 +366,10 @@ fn ocl29_first_party_rp_is_not_authenticated_by_secret() {
 fn ocl18_without_any_secret_client_the_port_is_not_called() {
     let regs = load(without_secret_clients());
     for id in NOT_SECRET {
+        let gate = allow();
         let port = FakePort::new(Answers::AlwaysMatch);
         let got = run(authenticate_client_secret_basic(
-            &allow(),
+            &gate,
             &port,
             &regs,
             id,
@@ -363,6 +377,11 @@ fn ocl18_without_any_secret_client_the_port_is_not_called() {
         ));
         assert!(got.is_err(), "{id}");
         assert_eq!(port.calls(), 0, "{id}");
+        assert_eq!(
+            gate.requests(),
+            vec![(AttemptKind::ClientAuthentication, None)],
+            "{id}"
+        );
     }
 }
 

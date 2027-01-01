@@ -2,6 +2,7 @@
 //!
 //! `keep_session = None`（全て失効させる形。`SESS-33` の確定の範囲の形）に加え、操作中のセッションを残す形（`SESS-34`・検討中）の
 //! 失効の印・通知の件数・残したセッションの作成時刻と絶対期限、失効済みの `keep_session` を残さないことを見る。
+//! 削除の前に失効していたセッションの系列も失効することを見る（`D-2026-12-31-3` の (3)(t)）。
 //! 拒否（他人の・未知の・失効済みの認証手段）は `keep_session` の有無で変わらない。
 //! 同じトランザクションであることの契約上の証拠は、注入（`notice.rs`・6/8）と変異 M13-1 が持つ。この束は、1 回の呼び出しの結果がそろうことと、
 //! 拒否のとき何も変わらないことだけを見る。ケースの id・型の名前はすべて仮称で人の確認待ち。試験の回数は要件の値ではない（AUDB-23）。
@@ -105,6 +106,10 @@ pub fn credential_delete_cases<
         Case {
             id: "AUDB-47/credential-delete-revoked-keep",
             run: revoked_keep::<S>,
+        },
+        Case {
+            id: "AUDB-47/credential-delete-revoked-session",
+            run: revoked_session::<S>,
         },
     ]
 }
@@ -416,6 +421,35 @@ fn revoked_keep<S: Stores>(store: &S) -> CaseFuture<'_> {
             let mut want = want_deleted();
             want.notices.who[0].sessions[0] = expected_session_notices(false);
             check(store, &fx, op_at, &want, &label).await?;
+        }
+        Ok(())
+    })
+}
+
+/// 削除の前に失効していたセッションの系列も失効し、通知は系列の分だけ積む（`D-2026-12-31-3` の (3)(s)(t)）。
+/// `keep_session` が無い形と、別の有効なセッションを残す形で流す。
+fn revoked_session<S: Stores>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..ATTEMPTS {
+            for (at, kept) in [(0, false), (1, true)] {
+                let label = format!("credential-delete-revoked-session kept {kept} attempt {n}");
+                let (fx, op_at) = setup(store, 25001 + 4 * (2 * n + at), &label).await?;
+                store
+                    .revoke_session_mark_only(&fx, 0, 1, fx.at_ms())
+                    .await
+                    .map_err(|_| format!("{label}: prepare failed"))?;
+                // 準備が系列まで失効させると、削除の確かめが空になる（AUDB-6）。
+                let mut pre = want_clean();
+                pre.scope.who[0].sessions[1] = true;
+                check(store, &fx, op_at, &pre, &format!("{label} pre")).await?;
+                let keep = kept.then(|| &fx.sessions(0)[0]);
+                delete(store, fx.principal(0), fx.credential(0), keep, op_at)
+                    .await
+                    .map_err(|_| format!("{label}: revoke failed"))?;
+                let mut want = if kept { want_kept() } else { want_deleted() };
+                want.notices.who[0].sessions[1] = expected_session_notices(false);
+                check(store, &fx, op_at, &want, &label).await?;
+            }
         }
         Ok(())
     })
