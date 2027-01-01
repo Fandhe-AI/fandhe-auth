@@ -9,7 +9,7 @@ use fandhe_auth_secret::SecretString;
 
 use super::DpopError;
 use super::d6_tests::q;
-use super::nonce_key::{NonceKey, NonceKeyError, NonceKeyProvider};
+use super::nonce_mac::{NonceMacError, NonceMacPort};
 use super::public_url::{PublicUrlError, PublicUrlResolver, RequestPath, TrustedPublicUrl};
 use super::replay::{RecordOutcome, ReplayKey, ReplayStore, ReplayStoreError};
 use super::test_support::{base, enc, limits, run, signed};
@@ -87,15 +87,15 @@ impl ReplayStore for TestStore {
     }
 }
 
-struct TestKey(Option<NonceKeyError>, Count);
+struct TestMac(Option<NonceMacError>, Count);
 
-impl NonceKeyProvider for TestKey {
-    async fn current_key(&self) -> Result<NonceKey, NonceKeyError> {
+impl NonceMacPort for TestMac {
+    async fn mac_sha256(&self, _: &[u8]) -> Result<[u8; 32], NonceMacError> {
         self.1.fetch_add(1, Ordering::SeqCst);
         match &self.0 {
-            None => Ok(NonceKey::new(SecretString::new("k".repeat(32))).unwrap()),
-            Some(NonceKeyError::Missing) => Err(NonceKeyError::Missing),
-            Some(NonceKeyError::Unavailable) => Err(NonceKeyError::Unavailable),
+            None => Ok([0; 32]),
+            Some(NonceMacError::Missing) => Err(NonceMacError::Missing),
+            Some(NonceMacError::Unavailable) => Err(NonceMacError::Unavailable),
         }
     }
 }
@@ -122,16 +122,16 @@ struct Counts {
     key: Count,
 }
 
-type TestPorts = DpopPorts<CountingClock, TestStore, TestKey, TestUrl>;
+type TestPorts = DpopPorts<CountingClock, TestStore, TestMac, TestUrl>;
 
-fn ports(i: usize, store: Store, key: Option<NonceKeyError>, url: Url) -> (TestPorts, Counts) {
+fn ports(i: usize, store: Store, key: Option<NonceMacError>, url: Url) -> (TestPorts, Counts) {
     ports_at((1_700_000_000 + i as i64) * 1000, store, key, url)
 }
 
 fn ports_at(
     now_ms: i64,
     store: Store,
-    key: Option<NonceKeyError>,
+    key: Option<NonceMacError>,
     url: Url,
 ) -> (TestPorts, Counts) {
     let c = Counts {
@@ -146,7 +146,7 @@ fn ports_at(
             seen: Mutex::default(),
             calls: c.store.clone(),
         },
-        TestKey(key, c.key.clone()),
+        TestMac(key, c.key.clone()),
         TestUrl(url),
     );
     (p, c)
@@ -178,6 +178,7 @@ fn check(
     let req = ProofRequest {
         method,
         path: &path,
+        client_id: "client-a",
         site,
     };
     run(p.check_with_ports(proof, &req, limits(), &StubSha))
@@ -279,15 +280,32 @@ fn agcr_18_method_mismatch_rejects_before_other_ports() {
 }
 
 #[test]
-fn agcr_25_nonce_key_failure_rejects_without_recording() {
-    for e in [NonceKeyError::Missing, NonceKeyError::Unavailable] {
+fn agcr_25_nonce_mac_failure_rejects_without_recording() {
+    for e in [NonceMacError::Missing, NonceMacError::Unavailable] {
         let (p, c) = ports(8, Store::Memory, Some(e), Url::Base("https://example.test"));
         assert_eq!(
             check(&p, &signed(&base(8)), ProofSite::TokenEndpoint, "POST").unwrap_err(),
-            PortCheckError::NonceKeyUnavailable
+            PortCheckError::NonceUnavailable
         );
         assert_eq!((n(&c.key), n(&c.store)), (1, 0));
     }
+}
+
+#[test]
+fn agcr_25_empty_client_id_rejects_without_port_or_record() {
+    let (p, c) = ok_ports(12);
+    let path = path();
+    let req = ProofRequest {
+        method: "POST",
+        path: &path,
+        client_id: "",
+        site: ProofSite::TokenEndpoint,
+    };
+    assert_eq!(
+        run(p.check_with_ports(&signed(&base(12)), &req, limits(), &StubSha)).unwrap_err(),
+        PortCheckError::NonceUnavailable
+    );
+    assert_eq!((n(&c.key), n(&c.store)), (0, 0));
 }
 
 #[test]
@@ -318,6 +336,7 @@ fn agcr_56_debug_hides_values() {
     let req = ProofRequest {
         method: "POST",
         path: &path,
+        client_id: "client-a",
         site: ProofSite::Resource {
             access_token: &tok,
             cnf_jkt: Some("jkt-value"),
@@ -343,6 +362,7 @@ fn agcr_56_future_is_send() {
     let req = ProofRequest {
         method: "POST",
         path: &path,
+        client_id: "client-a",
         site: ProofSite::TokenEndpoint,
     };
     let fut = p.check_with_ports(&proof, &req, limits(), &StubSha);

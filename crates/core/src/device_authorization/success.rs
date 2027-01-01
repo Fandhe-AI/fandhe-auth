@@ -11,7 +11,8 @@ use std::num::NonZeroU64;
 use fandhe_auth_secret::SecretString;
 
 use super::StartScoped;
-use super::verification_uri::{DeviceIssuer, verification_uri};
+use super::verification_uri::verification_uri;
+use crate::issuer::Issuer;
 
 /// 成功応答の項目名（RFC 8628 3.2 の順）。コード入力を飛ばす完全形の URI の項目は入れない（DGRT-2）。
 pub(crate) const START_SUCCESS_MEMBERS: [&str; 5] = [
@@ -66,7 +67,7 @@ impl StartSuccess {
         _scoped: &StartScoped<'_>,
         device_code: SecretString,
         user_code: SecretString,
-        issuer: &DeviceIssuer,
+        issuer: &Issuer,
         expires_in_secs: NonZeroU64,
         interval_secs: NonZeroU64,
     ) -> Option<Self> {
