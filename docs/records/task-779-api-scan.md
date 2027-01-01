@@ -172,3 +172,59 @@ S1 は型の経路の根の許可の一覧との照合、S2 は禁止の表と�
 - feature の有無: `crates/core/Cargo.toml` に `[features]` と optional の依存は無く、`crates/core/src` に `feature` を見る `cfg` は 0 件だった（コメントを含む）。
 - 口の有無: `git grep` で `crates/core/src`・`crates/plugin-oidc/src` の `pub fn`・`pub async fn` を、名前の語 `authorize`・`authorization`・`token`・`userinfo`・`user_info`・`introspect`・`revoke`・`revocation`・`discovery`・`openid_configuration`・`metadata`・`jwks`・`auth_methods`・`end_session`・`device`・`resume` で引いた。当たったのは設定・登録の値の読み書き、台帳と記録の値、管理操作の認可、応答ヘッダの値、外部ログイン（相手の IdP を呼ぶ側）の関数で、7 つの口は無かった。
 - issue の状態は `gh issue view` で読んだ。
+
+## 追記: 走査の実装と実行の結果（#5770・2027-01-01）
+
+上の文は定義の記録の時点のもので、書き換えない。下の仮の形は全て Claude の案で、決定ではない。どの行も「満たした」「確定」を意味しない（`ACPT-7`・`CG-2`）。
+
+### 置いたもの
+
+- `scripts/check-provider-api.sh`（入口。`make provider-api`。名前は暫定）、`scripts/provider-api-lib.sh`（判定部と自己試験）、`scripts/provider-api-entries.txt`（対応表。口の行 7・部品の行 50）。
+- 回帰試験は `make test-hooks` の part 41（偽の cargo を使うので、`cargo public-api` の出力の形は示さない）。CI への結線は #5772 で、この段では足していない。
+
+### 実行の結果
+
+実行した commit は `8212458f9`（base は `d7c7014b2`）。道具は `cargo-public-api` 0.53.0 と nightly 1.102.0（2026-11-20）。
+
+```
+self-test tool-pass: exit=0 expected=0
+self-test tool-db-type: exit=1 expected=1
+self-test passed
+S2: check-core-deps.sh exit=0
+S5: check-test-paths.sh exit=0
+violations: S1=0 S2=0 S3=0 S4=0 S5=0 S6=0
+entries: active=0 pending=7
+result: no active entry; the OPRV-74 scan is not done (exit 2)
+```
+
+違反 0 件まで確かめた。7 つの口が未公開なので終了コードは 2 で、`OPRV-74` の走査が済んだとは書けない。この結果で #5770 の「走査が通る」を足りるとするかは、人が決める。
+
+### 違反を入れた確かめ
+
+実物のコードに 1 件ずつ入れて流し、毎回戻した（戻した後の `crates`・`Cargo.toml`・`Cargo.lock` の差分は無い）。
+
+| 入れたもの | 出た規則 | 終了コード |
+| --- | --- | --- |
+| `signing_alg`（母数の中）に公開の `authorize` | S6 | 1 |
+| `csrf_gate`（母数の外）に公開の `token_endpoint` | S6 | 1 |
+| 公開の関数の引数に `sqlx` の型（名前が `sqlx` の見本の crate を依存に足し、lock を `--offline` で更新） | S1・S2 | 1 |
+| core の `Cargo.toml` に `[features]` | S5 | 1 |
+| 公開の列挙子 `Colocated` | S5 | 1 |
+
+S3・S4 は `active` の口が無いので、実物では確かめられない。自己試験の合成の一覧で確かめた。
+
+### 仮に置いた形（未決の番号は上の「未決」）
+
+- 1: (イ)。違反と検査不能が無くても、`active` が 0 件なら 2。
+- 3: 列挙に無い口は、口の行として書けば同じ規則を当てる。今は行を置かない。`authorization` のほかは 1 行まで。
+- 6: 型の名前は決めない。対応表の型の欄は `cargo public-api -sss` の表記をそのまま書き、口ごとに別でも共通でもよい。
+- 7: `deployment`・`deploy`・`topology`・`separated`・`separate`・`colocated`・`co_located`・`same_process`・`in_process`・`out_of_process`・`monolith`・`standalone`・`embedded`・`sidecar`・`distributed`。`_` と大文字の切れ目で分けた語の単位で、core の一覧の全行（欄・列挙子を含む）に当てる。上の S5 の注より広い。`placement`（`check_placement` に当たる）・`split`・`remote`・`host` は、配備の形でない名前に当たるおそれがあるので入れない。
+- 8: 母数は区分 `self-issued`。母数の外は公開の関数・メソッドの名前（`resume` を含む 16 語の部分一致）に加え、途中の module・型の名前に `endpoint` の語を持つ経路も当てる。
+- 9: core の `[features]` の項目と optional の依存は、内容を問わず違反。ソースの `cfg` の `feature` と環境変数は `check-test-paths.sh` の合否を使う。
+- 5（型だけの `http` crate）は禁止の表を変えていない。シグネチャに出れば S1 が数える。
+
+### 残り
+
+- 対象の crate は `fandhe-auth-core` だけで、対応表の crate 欄はほかの値を検査不能にする。別の crate の渡し方（S1 の許す crate・S2・直接の呼び出しの走査）は、`LIB-15` の判定の後に足す。
+- `active` の引数の欄は、依存や設定の引数が無ければ空にする（`-` は検査不能）。型引数は境界が無いと解けないので検査不能にする。
+- 口の公開と `active` への変更は、各口の持ち主の issue の PR が同じ変更で行う。
