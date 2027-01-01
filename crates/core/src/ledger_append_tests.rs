@@ -21,7 +21,7 @@ use crate::db_contract::{
     SessionStore, StoreError, StoredCredential, TombstoneLedger,
 };
 use crate::db_contract::{
-    LedgerApplicationStore, LedgerGaps, LedgerReapplyBatch, LedgerReapplyReport,
+    LedgerApplicationStore, LedgerGapSettlement, LedgerReapplyBatch, LedgerReapplyReport,
 };
 use crate::external_login::ConnectionId;
 use crate::ledger_append::*;
@@ -1126,7 +1126,7 @@ impl LedgerApplicationStore for Marks {
 
     fn settle_ledger_gaps(
         &self,
-        _: &LedgerGaps,
+        _: &LedgerGapSettlement,
     ) -> impl Future<Output = Result<(), LedgerApplyError>> + Send {
         ready(Err(LedgerApplyError::Store(StoreError::Unknown)))
     }

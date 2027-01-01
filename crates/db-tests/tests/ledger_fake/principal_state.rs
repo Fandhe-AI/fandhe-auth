@@ -6,13 +6,13 @@ use crate::ledger_store::YieldOnce;
 use crate::ledger_store::invitations::{Broken as InvitationBroken, WithInvitations};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, Contact, InvitationRedemption,
-    InvitationStore, LedgerApplicationStore, LedgerApplyError, LedgerEntryKind, LedgerGaps,
-    LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget,
-    LedgerTip, NewLedgerEntry, PresentedInvitation, PrincipalDeletion, PrincipalId,
-    PrincipalResumption, PrincipalState, PrincipalStateSnapshot, PrincipalStateStore,
-    PrincipalSuspension, Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption,
-    Rejection, SessionId, StoreError, TombstoneLedger,
+    InvitationStore, LedgerApplicationStore, LedgerApplyError, LedgerEntryKind,
+    LedgerGapSettlement, LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage,
+    LedgerReapplyBatch, LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq,
+    LedgerSeqMatch, LedgerTarget, LedgerTip, NewLedgerEntry, PresentedInvitation,
+    PrincipalDeletion, PrincipalId, PrincipalResumption, PrincipalState, PrincipalStateSnapshot,
+    PrincipalStateStore, PrincipalSuspension, Recorded, RegistrationAttempt, RegistrationReplay,
+    ReinvitationRedemption, Rejection, SessionId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::invitation::InviteRecord;
 use fandhe_auth_db_tests::contract::ledger_invitations::LedgerInvitationSeed;
@@ -514,8 +514,11 @@ impl LedgerApplicationStore for WithStates {
         self.inner.apply_ledger_mark(mark).await
     }
 
-    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), LedgerApplyError> {
-        self.inner.settle_ledger_gaps(gaps).await
+    async fn settle_ledger_gaps(
+        &self,
+        settlement: &LedgerGapSettlement,
+    ) -> Result<(), LedgerApplyError> {
+        self.inner.settle_ledger_gaps(settlement).await
     }
 
     async fn confirmed_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {

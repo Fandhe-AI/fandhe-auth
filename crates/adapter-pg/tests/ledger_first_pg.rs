@@ -70,6 +70,7 @@ const TABLES: &[(&str, &str)] = &[
     table!("invitations"),
     table!("ledger_application_state"),
     table!("ledger_applied_records"),
+    table!("ledger_gap_settlements"),
     table!("outbox_notices"),
     table!("principal_contacts"),
     table!("principal_enrollments"),
