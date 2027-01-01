@@ -2,7 +2,7 @@
 //!
 //! 呼ぶ側は本体の検証の関数、実装する側は組込み先。検証の直前に 1 回呼び、[`AttemptDecision::Allow`] のときだけ検証へ進み、
 //! 許可を関数の外へ返さない。計数・上限・窓・待ち時間は組込み先が持ち、本体は値を決めない。
-//! 結線済みは招待の検証 [`verify_invitation`](crate::invitation::verify_invitation) と、復旧コードの検証（crate 内で本番の呼び出し元はまだ無い）。
+//! 結線済みは招待の検証 [`verify_invitation`](crate::invitation::verify_invitation) と、復旧コードの検証・client secret の照合（後の 2 つは crate 内で本番の呼び出し元はまだ無い）。
 //! 残りの検証の関数の一覧は `docs/records/task-815-attempt-gate.md` の 3/8 の節。
 //! `TODO(TASK-815)`: 対象に入るか未決の 2 つは、公開の口につなぐ前に利用者へ伺う。
 //! この口があること・値を渡していることは、前段の制限があることを示さない（`D-2026-12-03-20` の (4)(c)(i)）。
@@ -132,6 +132,7 @@
 //!     match k {
 //!         AttemptKind::Invitation => 0,
 //!         AttemptKind::RecoveryCode => 1,
+//!         AttemptKind::ClientAuthentication => 2,
 //!     }
 //! }
 //! ```
@@ -163,6 +164,11 @@ pub enum AttemptKind {
     Invitation,
     /// 復旧コードの検証。
     RecoveryCode,
+    /// confidential クライアントの認証（client secret の照合）。
+    ///
+    /// 本人は常に `None`。口の実装は、照合に渡すものと同じ復号済みの `client_id` の単位で、
+    /// 登録の有無によらず同じ上限を掛ける（復号の前の値で数えると、表記の違いで上限を回避できる）。
+    ClientAuthentication,
 }
 
 /// 前段の答え。2 値に閉じる。
@@ -279,5 +285,9 @@ mod tests {
     fn host_26_kind_debug_is_the_variant_name() {
         assert_eq!(format!("{:?}", AttemptKind::Invitation), "Invitation");
         assert_eq!(format!("{:?}", AttemptKind::RecoveryCode), "RecoveryCode");
+        assert_eq!(
+            format!("{:?}", AttemptKind::ClientAuthentication),
+            "ClientAuthentication"
+        );
     }
 }
