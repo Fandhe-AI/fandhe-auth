@@ -1438,15 +1438,25 @@ mod tests {
     fn production_rejects_allow_list_with_one_localhost_or_ip_origin() {
         use RejectReason::*;
         let good = "https://auth.example.test";
+        let sub = "https://app.auth.example.test";
         assert_eq!(outcome(prod("auth.example.test", &[good])), Ok(()));
+        assert_eq!(outcome(prod("auth.example.test", &[good, sub])), Ok(()));
         for (bad, expected) in [
             ("http://localhost", ProductionOriginNotHttps),
             ("http://localhost:8080", ProductionOriginNotHttps),
             ("https://localhost", ProductionRpIdNotOriginSuffix),
             ("http://127.0.0.1:8080", ProductionOriginMalformed),
             ("http://[::1]:8080", ProductionOriginMalformed),
+            ("https://127.0.0.1", ProductionOriginMalformed),
+            ("https://[::1]:8443", ProductionOriginMalformed),
         ] {
-            for origins in [vec![bad], vec![bad, good], vec![good, bad]] {
+            for origins in [
+                vec![bad],
+                vec![bad, good],
+                vec![good, bad],
+                vec![good, bad, sub],
+                vec![good, sub, bad],
+            ] {
                 assert_eq!(
                     outcome(prod("auth.example.test", &origins)),
                     Err(expected),
