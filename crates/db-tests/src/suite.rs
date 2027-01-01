@@ -44,6 +44,9 @@
 //!   再適用した本人・資格情報・鍵の状態（`ledger_effects`）と未消費の招待（`ledger_invitations`）、
 //!   記録が付いた通常の操作の義務（TASK-617。台帳の 2 つの番号は `ledger_backed` が見る）。欠番の記録と同じ番号の再適用・
 //!   印を同時に出すことは `ledger_application` が見る（実際の DB では重なりが確率的）。
+//! - `issuance_transfer`: 転送の完了を待つ構成だけが流す。実際の保存先・プロセスの強制終了・実際の復元・
+//!   同時の発行は見ない。記録の中身の一致、中身の食い違いの扱い（`Unknown`・上書きしない）、記録を書いた後・
+//!   commit の前の送信、設定した上限を超えた遅れも見ない。実装の側で試験する。
 //! - `ledger_invitations`: 操作を順に呼ぶので、招待を使えなくすることが再適用と同じトランザクションか、
 //!   招待の消費と再適用の同時、途中で失敗した再適用は見ない。実装の側で試験する。
 //! - `ledger_raw_records`: 適用しなかったことは、番号と接続の 2 つの一覧で見る（本人・資格情報・鍵の状態は、
@@ -105,6 +108,7 @@ use crate::contract::invitation::{
     ReinvitationSeed,
 };
 use crate::contract::issuance::IssuanceStopSeed;
+use crate::contract::issuance_transfer::IssuanceTransferProbe;
 use crate::contract::ledger_backed::lineages::{
     AgentRevocationMarkSeed, LedgerIdUnreadableSeed, RefreshLineageNoticeReadBack,
     SessionRevocationMarkSeed,
@@ -153,10 +157,10 @@ use crate::contract::token::{RefreshInterruptedRotate, RefreshReuseReadBack, Ref
 use crate::contract::type_roundtrip::TypeRoundTrip;
 use crate::contract::{
     audit, auth_code, auth_event_sink, clock, credential, device_request, enrollment, external,
-    host_authorizer, identity_link, invitation, issuance, ledger_application, ledger_backed,
-    ledger_effects, ledger_identity, ledger_invitations, ledger_raw_records, ledger_settlement,
-    outbound_http, pending_authz, principal, principal_state, recovery_code, recovery_flow,
-    revocation, rng, secret_provider, session, signing_key, token, tombstone_ledger,
+    host_authorizer, identity_link, invitation, issuance, issuance_transfer, ledger_application,
+    ledger_backed, ledger_effects, ledger_identity, ledger_invitations, ledger_raw_records,
+    ledger_settlement, outbound_http, pending_authz, principal, principal_state, recovery_code,
+    recovery_flow, revocation, rng, secret_provider, session, signing_key, token, tombstone_ledger,
     type_roundtrip, webauthn_state,
 };
 use crate::runner::{TableRun, run_cases};
@@ -484,6 +488,10 @@ contracts! {
     fn issuance / issuance_report where [IssuanceStore + RevocationStore + IssuanceStopSeed] {
         issuance::cases,
         issuance::stop_race_cases,
+    }
+
+    fn issuance_transfer / issuance_transfer_report where [IssuanceTransferProbe] {
+        issuance_transfer::cases,
     }
 
     fn ledger_application / ledger_application_report where [
