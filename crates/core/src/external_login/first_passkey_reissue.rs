@@ -6,6 +6,7 @@
 //!
 //! 限界: 2 つの入力が同じ完了のものであることは、本人の一致までしか見ない（#8337）。停止した本人の拒否と
 //! 復元の後の停止の判定は持たないので、本番の経路につながない（#8217・#1999）。
+//! 引き当ての後に連結が解除されたかも見ない。解除と消費の同時と、連結し直した後に前の許可が使えるかは未決（#5526）。
 //! 保存の契約の公開の型（`NewFirstPasskeyGrant::new`）は任意の値を受けたまま残る。
 //!
 //! 名前と置き場は仮称で人の確認待ち。この module があることは `IDLK-22` を満たしたことを意味しない（`ACPT-7`）。
@@ -96,7 +97,8 @@ impl ValidGrantTtl {
 
 /// 未登録の本人の新しい外部ログインの完了の直後に、許可を 1 件発行する。旧い許可は保存の操作が取り消す。
 ///
-/// - 前提: `session` は `login` と同じ完了で作ったもの。値で受け、使い回さない。
+/// - 前提: `session` は `login` と同じ完了で作ったもの。どちらも値で受けて 1 回だけ使う。完了からの経過時間は
+///   見ない（#8337）。
 /// - 副作用: 全ての確認を通ったときだけ、保存を 1 回呼ぶ。
 ///
 /// # Errors
@@ -107,7 +109,7 @@ pub(crate) async fn reissue_first_passkey_grant<S: EnrollmentStore + ?Sized>(
     rng: &dyn Rng,
     clock: &dyn Clock,
     ttl: ValidGrantTtl,
-    login: &ExternalLinkedLogin,
+    login: ExternalLinkedLogin,
     session: NewLoginSession,
 ) -> Result<(), GrantReissueError> {
     let (AcceptedUser::Linked(principal), Some(identity)) =

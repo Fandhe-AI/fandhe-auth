@@ -245,7 +245,7 @@ fn reissue(
         rng,
         &FixedClock::new(now),
         ValidGrantTtl::from_config(&config(ttl))?,
-        &accepted,
+        accepted,
         session_of(owner),
     ))
 }
@@ -261,7 +261,7 @@ fn _reissue_signature<'a>(
     rng: &'a dyn Rng,
     clock: &'a dyn Clock,
     ttl: ValidGrantTtl,
-    login: &'a ExternalLinkedLogin,
+    login: ExternalLinkedLogin,
     session: NewLoginSession,
 ) -> impl Future<Output = Result<(), GrantReissueError>> + Send + 'a {
     reissue_first_passkey_grant(store, rng, clock, ttl, login, session)

@@ -75,6 +75,16 @@ impl ExternalLinkedLogin {
         Self::new(matched, linked)
     }
 
+    /// 欄を固定する試験用。`..` を置かないので、欄を足すとコンパイルが落ちる（`PLG-18`）。
+    #[cfg(test)]
+    pub(super) fn into_fields_for_test(self) -> (AcceptedLogin, Option<ExternalIdentityKey>) {
+        let Self {
+            login,
+            linked_identity,
+        } = self;
+        (login, linked_identity)
+    }
+
     /// 外部ログインの結果。
     pub(crate) fn login(&self) -> &AcceptedLogin {
         &self.login

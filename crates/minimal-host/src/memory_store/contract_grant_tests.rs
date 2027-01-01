@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
-use std::sync::{Barrier, Mutex};
+use std::sync::{Barrier, Mutex, OnceLock};
 use std::thread;
 
 use fandhe_auth_core::db_contract::{
@@ -286,8 +286,11 @@ fn identity() -> ExternalIdentityKey {
     )
 }
 
+/// 実行ごとに 1 つの値（固定の文字列を置かない）。同じ実行の中では同じ `sid` を返す。
 fn sid() -> SessionId {
-    SessionId::new("grant-sid".to_owned()).expect("sid")
+    static SEED: OnceLock<RandomState> = OnceLock::new();
+    let value = SEED.get_or_init(RandomState::new).hash_one(0u8);
+    SessionId::new(format!("grant-sid-{value:016x}")).expect("sid")
 }
 
 fn grant_id(n: u8) -> FirstPasskeyGrantId {
@@ -676,7 +679,7 @@ fn idlk_22_reissue_with_a_new_sid_retires_the_old_binding() {
     let (old, new) = (
         sid(),
         SessionId::new(format!(
-            "grant-sid-{:016x}",
+            "grant-sid-new-{:016x}",
             RandomState::new().build_hasher().finish()
         ))
         .expect("sid"),

@@ -231,6 +231,20 @@ fn idlk_22_only_a_login_purpose_yields_the_linked_result() {
     }
 }
 
+// PLG-18: 欄は外部ログインの結果と引き当てた鍵だけ。欄を足すと `into_fields_for_test` のコンパイルが落ちる。
+#[test]
+fn plg_18_linked_result_has_only_the_login_and_the_key() {
+    let (done, key) = with_matched("subject", |m| {
+        let key = m.assertion().identity_key();
+        let done = ExternalLinkedLogin::for_test(m, Some(principal())).expect("login");
+        (done, key)
+    });
+    let (login, linked_identity): (AcceptedLogin, Option<ExternalIdentityKey>) =
+        done.into_fields_for_test();
+    assert!(matches!(login.user(), AcceptedUser::Linked(id) if *id == principal()));
+    assert!(linked_identity == Some(key));
+}
+
 // IDLK-18・SECR-23: `Debug` は本人・鍵・本人の有無を出さない。
 #[test]
 fn idlk_18_linked_result_debug_hides_principal_and_identity() {
@@ -286,6 +300,8 @@ macro_rules! assert_linked_result_is_closed {
 }
 assert_linked_result_is_closed!(ExternalLinkedLogin, &'static ExternalLinkedLogin);
 assert_not_impl!(ExternalLinkedLogin: Default);
+// IDLK-22: 再発行の口は値で受ける。複製できると 1 つの完了から 2 回呼べる。
+assert_not_impl!(ExternalLinkedLogin: Clone);
 assert_not_impl!(ExternalLinkedLogin: From<AcceptedLogin>);
 assert_not_impl!(ExternalLinkedLogin: core::fmt::Display);
 assert_not_impl!(ExternalLinkedLogin: serde::Serialize);
