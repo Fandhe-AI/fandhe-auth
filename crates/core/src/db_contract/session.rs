@@ -16,7 +16,7 @@ use super::SessionHandle;
 use super::{
     PrincipalId, Recorded, SessionAuthentication, SessionOriginRevocation, SessionReauthentication,
     SessionRecord, SessionRenewal, SessionScopeAssignment, SessionTouchInterval,
-    SessionTouchOutcome, StoreError,
+    SessionTouchOutcome, SessionValueHash, StoreError,
 };
 
 /// 認証セッションの内部識別子（不透明な文字列。仮称）。
@@ -39,6 +39,14 @@ impl SessionId {
         } else {
             Some(Self(SecretString::new(value)))
         }
+    }
+
+    /// セッション値のハッシュの小文字 16 進を ID にする。
+    ///
+    /// 仮置きで、組込み先への要求ではない（値と ID の関係は未決。`TASK-213`・`TASK-504`）。導き方の違う保存先では、
+    /// この ID で始めたセッションを提示値から認証できない。
+    pub(crate) fn from_value_hash(hash: SessionValueHash) -> Self {
+        Self(hash.into_hex())
     }
 
     /// 値を明示的に取り出す唯一の経路（SECR-16）。照合・保存の直前だけで呼ぶ。
