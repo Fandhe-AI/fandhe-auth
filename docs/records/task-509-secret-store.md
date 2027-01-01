@@ -253,3 +253,7 @@ git grep -lE 'SECR-9([^0-9]|$)|AVLB-28' -- 'crates/*/src/*.rs'
 - 7 章の Q5（K7）は「本体に口を置かず、試験用の鍵を登録簿に入れて走査する」、Q6 は「本体に読む口が無いことまで」と仮に読んだ。決めるのは利用者である。
 
 2027-01-01 追記（#1300）: 4.1 の K5 の口は、計算を頼む形の `NonceMacPort`（`core/src/dpop/nonce_mac.rs`。非公開）に替わった。5 章・6 章の `nonce_key.rs`・`NonceKeyProvider` も同じ。上の文は記録した時点のもので、書き換えない（`docs/records/task-429-dpop-nonce.md`）。
+
+## 10. 鍵の入れ替えと喪失（6/8。#2542）
+
+3 章の C-3 の部品の段の試験を置いた。条件・試験・結果・限界は `task-509-key-rotation.md`。`SECR-9` は検討中のままで、満たしたとは書かない（`ACPT-7`）。

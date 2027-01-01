@@ -30,7 +30,7 @@
 //! - 墓標の台帳の表は [`tombstone_ledger::cases`]（追記・採番・拒否）と [`ledger_application::cases`]（再適用）（TASK-616 7/8。AUDB-68。結線しない）。別々の台帳の ID の表は [`tombstone_ledger::distinct::cases`]（#8234）。
 //! - 記録を添えた passkey の削除・復旧の完了と台帳の 2 つの番号の表は [`ledger_backed::cases`]（`AUDB-68`・`AUDB-70`。境界が違うので `ledger_application` と分ける）。
 //! - 同じ操作の失効の効果と途中の失敗の表は [`ledger_backed::effects::effect_cases`]（`AUDB-68`・`ORST-16`。読み戻しと注入の口が要る）。
-//! - 依存ポート（`HOST-24`）の表は [`clock::cases`]・[`rng::cases`]・[`secret_provider::cases`]・[`host_authorizer::cases`]・[`outbound_http::cases`]（DB の契約ではない。共通の部品は [`port`]）。
+//! - 依存ポート（`HOST-24`）の表は [`auth_event_sink::cases`]・[`clock::cases`]・[`rng::cases`]・[`secret_provider::cases`]・[`host_authorizer::cases`]・[`outbound_http::cases`]（DB の契約ではない。共通の部品は [`port`]）。
 //! - 本人の停止・再開・削除の表は [`principal_state::cases`]（`LIFE-49`・`LIFE-55`・`AUDB-68`。結線しない）。
 //! - 再適用の後の本人・資格情報・鍵の状態の表は [`ledger_effects::cases`]、未消費の招待の表は [`ledger_invitations::cases`]
 //!   （TASK-617。AUDB-68・ORST-5・LIFE-10。どちらも [`ledger_raw_records::cases`] より先に流す）。
@@ -39,12 +39,14 @@
 //! - 適用の DB が台帳の ID を照らすことの表は [`ledger_identity::cases`]（#8234。未登録の新しい保存先を要る）。
 //! - 台帳の保存先を候補ごとに差し替える組は [`ledger_pair`]（TASK-617 1/8。AUDB-68）。
 //! - 台帳への同時の追記の駆動と判定は [`tombstone_ledger::race`]（TASK-617 2/8。AUDB-68。結線しない）。
+//! - 発行の記録を保存先へ届けてから成功を返す構成の表は [`issuance_transfer::cases`]（TASK-483 2/6。AAUD-11。`grant_suite` には結線しない）。
 //! - 試験の道具（[`crate::runner`]）とは別に置く。`#[cfg(test)]` の項目を本体から参照しない（AUDB-81）。
 
 pub mod acting_change;
 pub(crate) mod acting_idle;
 pub mod audit;
 pub mod auth_code;
+pub mod auth_event_sink;
 pub mod clock;
 pub mod consume_once;
 pub mod credential;
@@ -57,6 +59,7 @@ pub mod host_authorizer;
 pub mod identity_link;
 pub mod invitation;
 pub mod issuance;
+pub mod issuance_transfer;
 pub mod ledger_application;
 pub mod ledger_backed;
 pub mod ledger_effects;

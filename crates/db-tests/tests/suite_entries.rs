@@ -165,6 +165,7 @@ const NOT_HOST_PORTS: &[&str] = &[
     "identity_link",
     "invitation",
     "issuance",
+    "issuance_transfer",
     "ledger_application",
     "ledger_backed",
     "ledger_effects",

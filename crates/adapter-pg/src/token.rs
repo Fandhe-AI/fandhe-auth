@@ -18,6 +18,7 @@ use fandhe_auth_core::db_contract::{
 };
 use sqlx::PgPool;
 
+use crate::issuance_transfer::{IssuanceRecordCopy, IssuanceRoute};
 use crate::revocation::{
     OUTBOX_SCHEMA, SCHEMA_AGENT_REGISTRATIONS, SCHEMA_LINEAGE_OWNERS, Tx,
     install_revocation_schema, new_id, revoke_registration_of_lineage,
@@ -45,7 +46,8 @@ pub(crate) const RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_chan
     lineage_id bigint NOT NULL REFERENCES refresh_lineages (lineage_id), \
     kind text NOT NULL CHECK (kind IN ('issuance', 'revocation')), \
     at_ms bigint NOT NULL, \
-    jti bytea)";
+    jti bytea, \
+    record_id uuid NOT NULL DEFAULT gen_random_uuid())";
 
 /// 系列と失効の通知の結び付け（表は仮置き）。系列 1 つにつき通知 1 件（`D-2026-12-31-3` の (3)(s)）。宛先・内容の欄は持たない（HOST-10・SECR-23）。
 pub(crate) const NOTICE_TARGETS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_lineage_notice_targets (\
@@ -114,8 +116,9 @@ const CLASSIFY_READ: &str = "SELECT t.consumed_at_ms IS NOT NULL, t.lineage_id, 
     FROM refresh_tokens t JOIN refresh_lineages l ON l.lineage_id = t.lineage_id \
     WHERE t.refresh_sha256 = $1 AND l.client_id = $2";
 
-const INSERT_RECORD: &str =
-    "INSERT INTO refresh_change_records (lineage_id, kind, at_ms) VALUES ($1, $2, $3)";
+/// 返す ID は、記録の写しを保存先と照らす印（`AAUD-11`）。
+const INSERT_RECORD: &str = "INSERT INTO refresh_change_records (lineage_id, kind, at_ms) \
+    VALUES ($1, $2, $3) RETURNING record_id::text";
 
 /// 再利用時の系列の失効。既に失効済みなら 0 行で、時刻を上書きしない。
 const REVOKE_LINEAGE: &str = "UPDATE refresh_lineages SET revoked_at_ms = $2 \
@@ -433,7 +436,8 @@ impl PgTokenStore {
         rotation: Recorded<RefreshRotation>,
         at: ReuseFault,
     ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
-        self.rotate_with(rotation, None, Some(at))
+        let rotate = self.rotate_with(rotation, None, Some(at));
+        async move { rotate.await.map(|(outcome, _)| outcome) }
     }
 
     /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
@@ -444,7 +448,8 @@ impl PgTokenStore {
         rotation: Recorded<RefreshRotation>,
         at: RefreshFault,
     ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
-        self.rotate_with(rotation, Some(at), None)
+        let rotate = self.rotate_with(rotation, Some(at), None);
+        async move { rotate.await.map(|(outcome, _)| outcome) }
     }
 
     /// 試験専用（`fault-injection` feature）: 系列の失効の `at` の位置で失敗させる。契約の操作と同じ関数・同じ文を通る。
@@ -493,12 +498,26 @@ impl PgTokenStore {
         }
     }
 
+    /// 回転し、新しいものを発行したら commit 済みの発行の記録の写しも返す。
+    pub(crate) fn rotate_recorded(
+        &self,
+        rotation: Recorded<RefreshRotation>,
+    ) -> impl std::future::Future<Output = Result<RotatedWithRecords, StoreError>> + Send {
+        self.rotate_with(
+            rotation,
+            #[cfg(feature = "fault-injection")]
+            None,
+            #[cfg(feature = "fault-injection")]
+            None,
+        )
+    }
+
     fn rotate_with(
         &self,
         rotation: Recorded<RefreshRotation>,
         #[cfg(feature = "fault-injection")] stop: Option<RefreshFault>,
         #[cfg(feature = "fault-injection")] reuse_stop: Option<ReuseFault>,
-    ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+    ) -> impl std::future::Future<Output = Result<RotatedWithRecords, StoreError>> + Send {
         let pool = self.pool.clone();
         let (change, records) = rotation.into_parts();
         // 平文は future に持ち込まない（SECR-16・SECR-23）。
@@ -545,13 +564,8 @@ impl TokenStore for PgTokenStore {
         &self,
         rotation: Recorded<RefreshRotation>,
     ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
-        self.rotate_with(
-            rotation,
-            #[cfg(feature = "fault-injection")]
-            None,
-            #[cfg(feature = "fault-injection")]
-            None,
-        )
+        let rotate = self.rotate_recorded(rotation);
+        async move { rotate.await.map(|(outcome, _)| outcome) }
     }
 
     fn revoke_refresh_lineage(
@@ -640,7 +654,7 @@ async fn lock_owner_registration(
 async fn rotate_statements(
     tx: &mut Tx,
     a: &RotateArgs<'_>,
-) -> Result<RefreshRotationOutcome, StoreError> {
+) -> Result<RotatedWithRecords, StoreError> {
     // 文 0: 持ち主のセッションのロックだけ（失効の経路と順をそろえる。判定には使わない）。
     lock_owner_session(tx, a.presented, a.client).await?;
     // 文 0b: 持ち主が登録なら登録の行を系列より先にロックする（登録の失効と同じ順。判定には使わない）。
@@ -663,7 +677,10 @@ async fn rotate_statements(
                 .await
                 .map_err(|e| classify_sqlx(&e))?;
             return match row {
-                Some((true, lineage, _)) => revoke_on_reuse(tx, a, lineage).await,
+                // 再利用の検知は発行が無いので、写しは空。
+                Some((true, lineage, _)) => revoke_on_reuse(tx, a, lineage)
+                    .await
+                    .map(|outcome| (outcome, Vec::new())),
                 _ => Err(uniform_rejection()),
             };
         }
@@ -702,21 +719,28 @@ async fn rotate_statements(
     }
 
     // 文 3: 記録。回転は発行にあたる。
+    let mut records = Vec::new();
     for kind in a.kinds.iter().filter(|k| **k == "issuance") {
-        let n = sqlx::query(INSERT_RECORD)
+        let ids: Vec<String> = sqlx::query_scalar(INSERT_RECORD)
             .bind(lineage)
             .bind(kind)
             .bind(a.now_ms)
-            .execute(&mut **tx)
+            .fetch_all(&mut **tx)
             .await
-            .map_err(|e| classify_sqlx(&e))?
-            .rows_affected();
-        expect_one(n)?;
+            .map_err(|e| classify_sqlx(&e))?;
+        let [id] = <[String; 1]>::try_from(ids).map_err(|_| StoreError::Unknown)?;
+        records.push(IssuanceRecordCopy::new(
+            id,
+            IssuanceRoute::Rotation,
+            a.now_ms,
+        ));
     }
     #[cfg(feature = "fault-injection")]
     inject(a, RefreshFault::BeforeCommit)?;
-    Ok(RefreshRotationOutcome::Rotated)
+    Ok((RefreshRotationOutcome::Rotated, records))
 }
+
+type RotatedWithRecords = (RefreshRotationOutcome, Vec<IssuanceRecordCopy>);
 
 /// 消費済みの提示: 系列を失効し、系列内の jti を全件記録し、失効の通知を記録する。新しいものは発行しない（AUDB-18）。
 /// 全部を呼び出し側の同じトランザクションで書き、どれかが書けなければ呼び出し側が rollback する。
