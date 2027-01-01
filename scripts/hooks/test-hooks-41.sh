@@ -46,11 +46,13 @@ done
 cat > "${tree}/bin/cargo" <<'EOT'
 #!/usr/bin/env bash
 [ "${2:-}" = --version ] && { echo "cargo-public-api 0.0.0"; exit 0; }
-[ -z "${FAKE_CARGO_FAIL:-}" ] || exit 101
+# FAKE_CARGO_FAIL=sample は見本の crate、=real は実物の一覧の取得だけを失敗させる。
 if [ "$(pwd -P)" = "${FAKE_ROOT}" ]; then
+  [ "${FAKE_CARGO_FAIL:-}" != real ] || exit 101
   cat "${FAKE_LIST}"
   exit 0
 fi
+[ "${FAKE_CARGO_FAIL:-}" != sample ] || exit 101
 p=fandhe_auth_core::provider
 db=""
 grep -q 'sqlx::P' src/lib.rs && db=", sqlx::P"
@@ -103,7 +105,8 @@ run_case "check-test-paths cannot inspect -> 2" 2 "result: cannot inspect" activ
 run_case "cannot inspect outranks a violation" 2 "result: cannot inspect" pending violation STUB_TARGET=check-core-deps STUB_RC=2
 run_case "a failing class judge -> 2" 2 "the class judge failed" active active FAKE_AWK_RC=2
 run_case "a class judge without records -> 2" 2 "the class judge failed" active active FAKE_AWK_RC=0
-run_case "a failing cargo -> 2" 2 "cargo public-api failed" active active FAKE_CARGO_FAIL=1
+run_case "a failing cargo on the sample -> 2" 2 "self-test tool-pass: cargo public-api failed" active active FAKE_CARGO_FAIL=sample
+run_case "a failing cargo on core -> 2" 2 "cargo public-api failed for core" active active FAKE_CARGO_FAIL=real
 
 rc=0
 PATH="${tree}/bin:${PATH}" "${HOOK_BASH}" "${tree}/scripts/check-provider-api.sh" extra > /dev/null 2>&1 || rc=$?

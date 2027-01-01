@@ -223,7 +223,7 @@ S3・S4 は `active` の口が無いので、実物では確かめられない�
 - 6: 型の名前は決めない。対応表の型の欄は `cargo public-api -sss` の表記をそのまま書き、口ごとに別でも共通でもよい。
 - 7: `deployment`・`deploy`・`topology`・`separated`・`separate`・`colocated`・`co_located`・`same_process`・`in_process`・`out_of_process`・`monolith`・`standalone`・`embedded`・`sidecar`・`distributed`。`_` と大文字の切れ目で分けた語の単位で、core の一覧の全行（欄・列挙子を含む）に当てる。上の S5 の注より広い。`placement`（`check_placement` に当たる）・`split`・`remote`・`host` は、配備の形でない名前に当たるおそれがあるので入れない。
 - 8: 母数は区分 `self-issued`。母数の外は公開の関数・メソッドの名前（`resume` を含む 16 語の部分一致）に加え、途中の module・型の名前に `endpoint` の語を持つ経路も当てる。
-- 9: core の `[features]` の項目と optional の依存は、内容を問わず違反。ソースの `cfg` の `feature` と環境変数は `check-test-paths.sh` の合否を使う。
+- 9: core の `[features]`（空の表を含む）と optional の依存は、内容を問わず違反。ソースの `cfg` の `feature` と環境変数は `check-test-paths.sh` の合否を使う。
 - 5（型だけの `http` crate）は禁止の表を変えていない。シグネチャに出れば S1 が数える。
 
 ### 残り

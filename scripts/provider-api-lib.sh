@@ -237,7 +237,12 @@ def read_table(path):
 def manifest_features(path):
     with open(path, "rb") as f:
         m = tomllib.load(f)
-    n = ["feature " + k for k in m.get("features", {})]
+    # `[features]` は空でも違反（S5）。テーブルでない値は検査不能。
+    n = []
+    if "features" in m:
+        if not isinstance(m["features"], dict):
+            raise Insp("features in the manifest is not a table")
+        n = ["feature " + k for k in m["features"]] or ["empty features table"]
     tables = [m] + list(m.get("target", {}).values())
     for t in tables:
         for sec in ("dependencies", "build-dependencies", "build_dependencies", "dev-dependencies"):
@@ -428,6 +433,7 @@ provider_api_selftest() {
 core|${p}::Cfg::standalone|builder|OPRV-74" "pub fn ${p}::Cfg::standalone() -> Self" || bad=1
   _pa_case "${d}" shape-variant 1 S5 '' '' "pub ${p}::Cfg::CoLocated" || bad=1
   _pa_case "${d}" features 1 S5 '' '' '' '[features]\nx = []\n' || bad=1
+  _pa_case "${d}" features-empty 1 S5 '' '' '' '[features]\n' || bad=1
   _pa_case "${d}" optional-dependency 1 S5 '' '' '' '[target."cfg(unix)".dependencies]\ny = { version = "1", optional = true }\n' || bad=1
   _pa_case "${d}" unlisted-item 1 S6 '' '' "pub fn ${p}::helper() -> u32" || bad=1
   _pa_case "${d}" active-not-public 1 S6 "/::provider::token(/d" '' || bad=1
