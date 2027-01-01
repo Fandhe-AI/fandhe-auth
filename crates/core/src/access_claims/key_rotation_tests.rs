@@ -5,11 +5,11 @@
 //! 流れと保存先は試験用の仮のもの。範囲外: 発行・通知への結線（TASK-708）、規模・並列・鍵の混在（TASK-709）。
 //! 条件と結果は `docs/records/task-509-key-rotation.md`。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::{Future, ready};
 use std::pin::pin;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use ring::hmac;
@@ -86,6 +86,8 @@ type Slot = (u8, Vec<u8>, Vec<u8>);
 #[derive(Default)]
 struct FirstWinsStore {
     rows: Mutex<HashMap<Slot, String>>,
+    /// 読み取りだけを行なしにする（読んだ後に先を越される競合の代わり）。
+    hide_reads: AtomicBool,
 }
 
 impl FirstWinsStore {
@@ -106,6 +108,9 @@ impl FirstWinsStore {
     }
 
     fn get(&self, slot: &Slot) -> Option<String> {
+        if self.hide_reads.load(Ordering::Relaxed) {
+            return None;
+        }
         self.rows.lock().expect("rows lock").get(slot).cloned()
     }
 }
@@ -155,7 +160,11 @@ impl PairwiseIdStore for FirstWinsStore {
             key.principal().as_bytes().to_vec(),
             key.sector().as_str().as_bytes().to_vec(),
         );
-        ready(Ok(self.get(&slot).and_then(PairwiseSub::new)))
+        ready(
+            self.get(&slot)
+                .map(|v| PairwiseSub::new(v).ok_or(StoreError::Unknown))
+                .transpose(),
+        )
     }
 
     fn obtain_pairwise_sid(
@@ -194,7 +203,11 @@ impl PairwiseIdStore for FirstWinsStore {
             key.lineage().as_bytes().to_vec(),
             key.client().as_str().as_bytes().to_vec(),
         );
-        ready(Ok(self.get(&slot).and_then(PairwiseSid::new)))
+        ready(
+            self.get(&slot)
+                .map(|v| PairwiseSid::new(v).ok_or(StoreError::Unknown))
+                .transpose(),
+        )
     }
 }
 
@@ -215,7 +228,8 @@ enum Kind {
     AgentSid,
 }
 
-/// 生の試験データの 1 組。
+/// 生の試験データの 1 組。本人・系譜は 2 組ずつ、sector・クライアントは 2 種類を共有し、
+/// 片方だけが同じ組を作る（組としては `n` ごとに一意）。
 #[derive(Clone, Copy)]
 struct Pair {
     kind: Kind,
@@ -224,15 +238,15 @@ struct Pair {
 
 impl Pair {
     fn principal(self) -> PrincipalId {
-        PrincipalId::new(format!("principal-{}", self.n).into_bytes()).expect("principal")
+        PrincipalId::new(format!("principal-{}", self.n / 2).into_bytes()).expect("principal")
     }
 
     fn sector(self) -> String {
-        format!("sector-{}", self.n)
+        format!("sector-{}", self.n % 2)
     }
 
     fn client(self) -> String {
-        format!("client-{}", self.n)
+        format!("client-{}", self.n % 2)
     }
 
     /// 系譜の区分ごとに別のバイト列（`derive_sid` の入力は区分を含まない）。
@@ -241,7 +255,7 @@ impl Pair {
             Kind::AgentSid => "agent",
             _ => "session",
         };
-        format!("{head}-lineage-{}", self.n).into_bytes()
+        format!("{head}-lineage-{}", self.n / 2).into_bytes()
     }
 }
 
@@ -366,6 +380,7 @@ fn save_all(all: &[Pair], store: &FirstWinsStore, port: &SharedKeyPort) -> Vec<S
         .collect();
     assert_eq!(store.snapshot().len(), all.len());
     assert_eq!(port.calls(), (EACH, EACH));
+    assert_eq!(saved.iter().collect::<HashSet<_>>().len(), all.len());
     saved
 }
 
@@ -428,6 +443,7 @@ fn rotation_keeps_stored_values_and_new_pairs_use_new_key() {
         .filter(|p| access(**p, None, &store).map(|(_, v)| v) == Some(reference(&first, **p)))
         .count();
     assert_eq!(old_key_matches, 0);
+    assert_eq!(store.snapshot().len(), old.len() + fresh.len());
     assert_eq!(rewritten(&rows, &store), 0);
 }
 
@@ -483,6 +499,20 @@ fn another_candidate_does_not_replace_stored_value() {
         })
         .count();
     assert_eq!(kept, old.len());
+    assert_eq!(rewritten(&rows, &store), 0);
+}
+
+// AUDB-72・CLM-41: 読んだ後に別の鍵の値が先に保存されていたら、自分の候補でなく保存された値を返す。
+#[test]
+fn losing_side_returns_the_stored_value() {
+    let (store, port) = (FirstWinsStore::default(), SharedKeyPort::new(new_key()));
+    let old = pairs(0);
+    let saved = save_all(&old, &store, &port);
+    let rows = store.snapshot();
+    port.replace(Some(new_key()));
+    store.hide_reads.store(true, Ordering::Relaxed);
+    assert_eq!(rerun(Flow::SaveFirst, &old, &saved, &store, &port), (0, 0));
+    assert_eq!(port.calls(), (EACH, EACH));
     assert_eq!(rewritten(&rows, &store), 0);
 }
 

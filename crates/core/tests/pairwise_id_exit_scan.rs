@@ -8,7 +8,7 @@
 //! 限界: マクロが作るコード・`include!`・`#[path]`・依存先の crate・組込み先の実装は見えない。
 //! 値・鍵を持つ公開の欄・列挙子、それを包む型を返す関数と `static`／`const`、初期化式は見ない。
 //! `trait` の頭と、`self` の無い関数での `impl` の頭の境界は E3 に数えない。
-//! E5 は core と adapter-pg の 2 ファイルだけで、試験専用の `minimal-host` は E1〜E4 と E6 だけで見る。
+//! E5 は core の `db_contract/pairwise_id.rs` と adapter-pg の 2 ファイルだけで、試験専用の `minimal-host` と `key_rotation_tests.rs` は E1〜E4 と E6 だけで見る。
 //! E6 は名前の照合で、鍵や store を包む型・`PairwiseIdStore` を継ぐ別の trait だけを名指して受ける関数と、
 //! 具体の実装の型だけを受ける関数は見ない。
 //! 〔仮想〕の静的な走査で、`AUDB-72`・`CLM-41`・`AAUD-42` を確定にせず（`ACPT-7`・`CG-2`）、人のレビュー（`TASK-83`）の代わりにならない。
@@ -710,6 +710,7 @@ fn scan_flags_synthetic_exits() {
         "core/src/db_contract.rs",
         "db-tests/src/contract/pairwise_id.rs",
         MEMORY,
+        ROTATION,
     ] {
         for (extra, name) in [
             (by_store, "sub_for"),
@@ -748,6 +749,7 @@ fn scan_flags_synthetic_exits() {
         "core/src/db_contract.rs",
         "db-tests/src/contract/pairwise_id.rs",
         MEMORY,
+        ROTATION,
     ] {
         for (extra, name) in [(owner, "owner"), (owner_of_sid, "owner_of_sid")] {
             assert_eq!(with(path, extra), [format!("E2 {path} {name}")], "{extra}");
@@ -760,6 +762,7 @@ fn scan_flags_synthetic_exits() {
         "core/src/db_contract.rs",
         "db-tests/src/contract/pairwise_id.rs",
         MEMORY,
+        ROTATION,
     ] {
         assert_eq!(
             with(path, methods),
@@ -804,7 +807,7 @@ fn scan_flags_synthetic_exits() {
     // 1 つの `cfg_attr` の 2 つ目以降の `derive` も見る。
     let second =
         "#[cfg_attr(unix, derive(Debug), derive(Serialize))]\nstruct PairwiseSid(String);\n";
-    for path in ["core/src/db_contract.rs", MEMORY, PG] {
+    for path in ["core/src/db_contract.rs", MEMORY, ROTATION, PG] {
         assert_eq!(
             with(path, second),
             [format!("E4 {path} derive PairwiseSid")]
