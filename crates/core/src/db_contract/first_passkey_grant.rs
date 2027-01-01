@@ -3,12 +3,15 @@
 //! 操作は `EnrollmentStore` に置く。名前・型の形は全て仮称で人の確認待ち（`ACPT-7`）。
 //! 型を置いただけで `AUDB-79` を満たしたことにはならず、満たすかは実装（組込み先）と契約テストで確かめる。
 //! 許可の識別子は秘密値ではなく、防御は結び付きの判定で行う（`IDLK-22`）。`Debug` は衛生のため値を出さない。
+//! 新しい識別子は crate 内の `generate` が `Rng` だけから作る。`new` は保存済みの値と、消費で提示された値を型にする口で、
+//! 値の由来も長さも確かめない（空だけを拒否する）。
 //! 範囲外: 許可の規則（`TASK-759`）・受諾と JIT の発行の口（未決）・契約テスト（5/6）。
 
 use std::fmt;
 
 use super::{NewCredential, PrincipalId, SessionId};
 use crate::external_assertion::ExternalIdentityKey;
+use crate::ports::{Rng, RngError};
 
 /// 許可の識別子（不透明なバイト列。仮称）。比較はバイト列の完全一致。
 ///
@@ -37,6 +40,27 @@ impl FirstPasskeyGrantId {
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
+    }
+
+    /// 新しい識別子を `Rng` だけから作る。全バイトが乱数で、時刻・本人・連番を含まない（`IDLK-22`・#5569）。
+    ///
+    /// # Errors
+    ///
+    /// `rng` の失敗。値を作らずそのまま返す（`HOST-2`）。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no production caller until the issuing entry lands (#5571)"
+        )
+    )]
+    pub(crate) fn generate(rng: &dyn Rng) -> Result<Self, RngError> {
+        /// 128 ビット。長さは仮の値で人の確認待ち。
+        const RANDOM_BYTES: usize = 16;
+        const _: () = assert!(RANDOM_BYTES * 8 >= 128);
+        let mut buf = [0u8; RANDOM_BYTES];
+        rng.fill(&mut buf)?;
+        Ok(Self(buf.to_vec()))
     }
 }
 
@@ -163,6 +187,7 @@ impl fmt::Debug for NewFirstPasskeyGrant {
 /// 許可の消費の入力（仮称）。
 ///
 /// 本人は保存する credential の本人から取り、許可の本人と credential の本人を食い違わせて渡せない形にする。
+/// 連結・接続・本人が有効かの値は持たない。保存の実装が行から判定する（案で人の確認待ち）。
 /// `Debug` は値を出さない。
 ///
 /// ```compile_fail
@@ -286,6 +311,169 @@ impl fmt::Debug for PendingFirstPasskeyGrant {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db_contract::CredentialId;
+    use crate::external_assertion::{AssertionIssuer, ConnectionId, ExternalSubject};
+    use crate::ports::fixed::{FixedRng, ScriptedRng};
+    use std::collections::HashSet;
+
+    const SCRIPT: [u8; 16] = [
+        0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6, 0x17, 0x28, 0x39, 0x4a, 0x5b, 0x6c, 0x7d, 0x8e, 0x9f,
+        0xc0,
+    ];
+
+    /// 一部を書いてから失敗する乱数。
+    struct PartialRng(RngError);
+
+    impl Rng for PartialRng {
+        fn fill(&self, buf: &mut [u8]) -> Result<(), RngError> {
+            if let Some(b) = buf.first_mut() {
+                *b = 0xff;
+            }
+            Err(self.0)
+        }
+    }
+
+    /// 毎回同じ値を返す乱数（陽性対照）。
+    struct ConstantRng;
+
+    impl Rng for ConstantRng {
+        fn fill(&self, buf: &mut [u8]) -> Result<(), RngError> {
+            buf.fill(7);
+            Ok(())
+        }
+    }
+
+    /// 1 回目だけ失敗する乱数。
+    struct FailsOnce(std::sync::atomic::AtomicUsize);
+
+    impl Rng for FailsOnce {
+        fn fill(&self, buf: &mut [u8]) -> Result<(), RngError> {
+            if self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                return Err(RngError::Timeout);
+            }
+            buf.fill(7);
+            Ok(())
+        }
+    }
+
+    fn distinct_ids(rng: &dyn Rng) -> usize {
+        (0..1_000)
+            .map(|_| FirstPasskeyGrantId::generate(rng).expect("id"))
+            .collect::<HashSet<_>>()
+            .len()
+    }
+
+    // 消費の入力の欄か、2 つの `new` の引数を足すとコンパイルが落ちる（`NewCredential` の欄は固定しない）。
+    // 有効かの結果を入力で受けない形（案で人の確認待ち）を、この範囲で固定する。
+    #[test]
+    fn audb_79_redemption_carries_no_validity_result() {
+        let _: fn(PrincipalId, CredentialId) -> NewCredential = NewCredential::new;
+        let new: fn(
+            FirstPasskeyGrantId,
+            ExternalIdentityKey,
+            SessionId,
+            NewCredential,
+        ) -> FirstPasskeyGrantRedemption = FirstPasskeyGrantRedemption::new;
+        let FirstPasskeyGrantRedemption {
+            id,
+            identity,
+            sid,
+            credential,
+        } = new(
+            FirstPasskeyGrantId::new(vec![1]).expect("id"),
+            ExternalIdentityKey::new(
+                ConnectionId::new("c").expect("connection"),
+                AssertionIssuer::new("https://issuer.example").expect("issuer"),
+                ExternalSubject::new("u").expect("subject"),
+            ),
+            SessionId::new("s").expect("sid"),
+            NewCredential::new(
+                PrincipalId::new(vec![1]).expect("principal"),
+                CredentialId::new(vec![2]).expect("credential"),
+            ),
+        );
+        let _: (
+            FirstPasskeyGrantId,
+            ExternalIdentityKey,
+            SessionId,
+            NewCredential,
+        ) = (id, identity, sid, credential);
+    }
+
+    #[test]
+    fn idlk_22_generated_id_is_exactly_the_rng_output() {
+        let rng = ScriptedRng::new(&SCRIPT);
+        let id = FirstPasskeyGrantId::generate(&rng).expect("id");
+        assert_eq!(id.as_bytes(), &SCRIPT);
+        // 16 バイトちょうどを引き、残りは無い。
+        assert_eq!(rng.fill(&mut [0u8; 1]), Err(RngError::Unavailable));
+    }
+
+    #[test]
+    fn host_2_short_rng_yields_no_id() {
+        let rng = ScriptedRng::new(&SCRIPT[..15]);
+        assert_eq!(
+            FirstPasskeyGrantId::generate(&rng),
+            Err(RngError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn host_2_rng_failure_is_returned_as_is() {
+        for e in [RngError::Unavailable, RngError::Timeout] {
+            assert_eq!(FirstPasskeyGrantId::generate(&PartialRng(e)), Err(e));
+        }
+    }
+
+    #[test]
+    fn host_2_rng_failure_is_not_retried() {
+        let rng = FailsOnce(std::sync::atomic::AtomicUsize::new(0));
+        assert_eq!(FirstPasskeyGrantId::generate(&rng), Err(RngError::Timeout));
+        assert_eq!(rng.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn idlk_22_each_issue_gets_a_distinct_id() {
+        assert_eq!(distinct_ids(&FixedRng::new(1)), 1_000);
+        assert_eq!(distinct_ids(&ConstantRng), 1);
+    }
+
+    #[test]
+    fn idlk_22_generated_id_builds_records_without_leaking() {
+        let id = FirstPasskeyGrantId::generate(&ScriptedRng::new(&SCRIPT)).expect("id");
+        let new = NewFirstPasskeyGrant::new(
+            id.clone(),
+            PrincipalId::new(vec![1]).expect("principal"),
+            ExternalIdentityKey::new(
+                ConnectionId::new("c").expect("connection"),
+                AssertionIssuer::new("https://issuer.example").expect("issuer"),
+                ExternalSubject::new("u").expect("subject"),
+            ),
+            SessionId::new("s").expect("sid"),
+            42,
+        );
+        let pending =
+            PendingFirstPasskeyGrant::new(id.clone(), 42, FirstPasskeyGrantRoute::Reissue);
+        assert_eq!(new.id(), &id);
+        assert_eq!(pending.id(), &id);
+
+        assert_eq!(format!("{id:?}"), "FirstPasskeyGrantId(..)");
+        assert_eq!(format!("{new:?}"), "NewFirstPasskeyGrant(<redacted>)");
+        assert_eq!(
+            format!("{pending:?}"),
+            "PendingFirstPasskeyGrant { route: Reissue, .. }"
+        );
+
+        let shown = format!("{id:?}{id:#?}{new:?}{new:#?}{pending:?}{pending:#?}");
+        let hex: String = SCRIPT.iter().map(|b| format!("{b:02x}")).collect();
+        let decimal = "161, 178, 195";
+        // 陽性対照: 生のバイト列の出力には、探す表記が現れる。
+        let raw = format!("{:?}{:02x?}", id.as_bytes(), id.as_bytes());
+        assert!(raw.contains(decimal) && raw.contains("a1, b2, c3"));
+        for needle in [hex.as_str(), decimal, "161,", "a1, b2", "a1b2"] {
+            assert!(!shown.contains(needle), "{needle}");
+        }
+    }
 
     #[test]
     fn id_rejects_empty_and_hides_value() {

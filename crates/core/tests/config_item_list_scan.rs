@@ -589,12 +589,6 @@ const STRUCTS: &[(&str, &str, &[&str], Class)] = &[
         Class::Listed(&["M7"]),
     ),
     (
-        "core",
-        "InviteValueFormat",
-        &["min_len", "max_len"],
-        Class::Unlisted("招待の値の長さの下限と上限"),
-    ),
-    (
         "plugin-oidc",
         "TokenExchangeLimits",
         &["max_body_len"],
@@ -1006,7 +1000,7 @@ fn public_structs_with_numeric_fields_are_all_classified() {
     );
 }
 
-/// 分類の理由は空にできず、「一覧にある」型は一覧の行を指し、「一覧に無い」型は 2 つだけ。
+/// 分類の理由は空にできず、「一覧にある」型は一覧の行を指し、「一覧に無い」型は 1 つだけ。
 #[test]
 fn struct_classes_are_backed() {
     let listed: BTreeSet<String> = all_list_ids().into_iter().collect();
@@ -1027,7 +1021,7 @@ fn struct_classes_are_backed() {
             Class::NotConfig(reason) => assert!(!reason.is_empty(), "{name}"),
         }
     }
-    assert_eq!(unlisted, ["InviteValueFormat", "TokenExchangeLimits"]);
+    assert_eq!(unlisted, ["TokenExchangeLimits"]);
 }
 
 fn fields_of(src: &str) -> Vec<String> {

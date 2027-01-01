@@ -1,10 +1,11 @@
-//! 管理者の操作（状態を変える 7 操作と一覧の読み取り）の拒否を監査へ渡す道（`HOST-13`・`HOST-15`・`HOST-16`。`D-2026-12-22-7` の (3)(n)）。
+//! 管理者の操作の認可の拒否を監査へ渡す道（`HOST-13`・`HOST-15`・`HOST-16`。`D-2026-12-22-7` の (3)(n)）。
 //!
 //! 種別は `AuthEvent::AdminActionRejected` の 1 つで、理由は固定の語で残す。載せるのは操作・理由の語・時刻だけで、
 //! 理由の型は crate の外へ出さない。操作者と対象の識別子は置かない（`HOST-13`・`AAUD-42`。置き方は人の確認待ち）。
 //! 成功は契約の中の記録（`HOST-11`）が持ち、ここでは作らない。
 //! 種別の名前と操作・理由の語は未決で、Claude の案（仮称・人の確認待ち。`ACPT-7`）。
-//! API Key の操作の拒否は `ApiKeyRejected` が持ち、この種別を使わない。本番の呼び出し箇所はまだ無い（`TASK-263`）。
+//! crate の中の API Key の経路の拒否は `ApiKeyRejected` が持つ。公開の口から API Key の操作を問うた拒否は、この種別になる。
+//! 本番の結線の残りは `TASK-263`。
 
 use core::fmt;
 
@@ -13,29 +14,27 @@ use super::admin_operation::{
     authorize_admin_read, run_admin_operation,
 };
 use super::human_approval::{HumanApprovalInput, HumanApprovalRefusal};
-use super::{ActorId, AdminDenyReason, HostAuthorizer, ResourceId};
+use super::{
+    ActorId, AdminAction, AdminActionDenied, AdminDenyReason, HostAuthorized, HostAuthorizer,
+    ResourceId, authorize_admin_action, is_forbidden_self_target,
+};
 use crate::auth_event_sink::{AttemptOutcome, AuthEvent, AuthEventSink, record_attempt};
 use crate::ports::Clock;
 
-/// 監査に残す操作。状態を変える操作か、読み取り。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AuditedOperation {
-    OfChange(AdminOperation),
-    OfRead(AdminRead),
-}
-
-const fn operation_word(op: AuditedOperation) -> &'static str {
-    match op {
-        AuditedOperation::OfChange(op) => match op {
-            AdminOperation::Invite => "invite",
-            AdminOperation::Reinvite => "reinvite",
-            AdminOperation::Suspend => "suspend",
-            AdminOperation::Resume => "resume",
-            AdminOperation::Delete => "delete",
-            AdminOperation::InviteAdministrator => "invite_administrator",
-            AdminOperation::RevokeInvitation => "revoke_invitation",
-        },
-        AuditedOperation::OfRead(AdminRead::ListInvitations) => "list_invitations",
+/// wildcard を使わず、操作を足したときに語の見直しを強いる。
+const fn operation_word(action: AdminAction) -> &'static str {
+    match action {
+        AdminAction::Invite => "invite",
+        AdminAction::Reinvite => "reinvite",
+        AdminAction::Suspend => "suspend",
+        AdminAction::Resume => "resume",
+        AdminAction::Delete => "delete",
+        AdminAction::InviteAdministrator => "invite_administrator",
+        AdminAction::RevokeInvitation => "revoke_invitation",
+        AdminAction::ListInvitations => "list_invitations",
+        AdminAction::IssueApiKey => "api_key_issue",
+        AdminAction::RevokeApiKey => "api_key_revoke",
+        AdminAction::DelegateApiKeyScope => "api_key_scope_delegate",
     }
 }
 
@@ -49,6 +48,7 @@ const fn reason_word(reason: AdminOperationRefusal) -> &'static str {
             AdminDenyReason::Failed => "host_failed",
         },
         AdminOperationRefusal::MarkMismatch => "mark_mismatch",
+        AdminOperationRefusal::SelfTarget => "self_target",
         AdminOperationRefusal::Approval(r) => match r {
             HumanApprovalRefusal::NotHumanSession => "session_not_human",
             HumanApprovalRefusal::ReauthRequired => "reauth_required",
@@ -79,7 +79,7 @@ const fn reason_word(reason: AdminOperationRefusal) -> &'static str {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct AdminActionEventDetail {
-    operation: AuditedOperation,
+    operation: AdminAction,
     reason: AdminOperationRefusal,
     at_ms: i64,
 }
@@ -123,7 +123,7 @@ impl AdminActionEventDetail {
     #[cfg(test)]
     pub(crate) fn sample() -> Self {
         Self {
-            operation: AuditedOperation::OfChange(AdminOperation::Suspend),
+            operation: AdminAction::Suspend,
             reason: AdminOperationRefusal::Approval(HumanApprovalRefusal::NotConfirmed),
             at_ms: 1_000,
         }
@@ -143,14 +143,10 @@ pub(super) fn rejection_event(
     reason: AdminOperationRefusal,
     at_ms: i64,
 ) -> AuthEvent {
-    audited_event(AuditedOperation::OfChange(operation), reason, at_ms)
+    audited_event(operation.action(), reason, at_ms)
 }
 
-fn audited_event(
-    operation: AuditedOperation,
-    reason: AdminOperationRefusal,
-    at_ms: i64,
-) -> AuthEvent {
+fn audited_event(operation: AdminAction, reason: AdminOperationRefusal, at_ms: i64) -> AuthEvent {
     AuthEvent::AdminActionRejected {
         detail: AdminActionEventDetail {
             operation,
@@ -158,6 +154,37 @@ fn audited_event(
             at_ms,
         },
     }
+}
+
+/// 組込み先に認可を 1 回問い、拒否は監査へ 1 件送ってから返す（`HOST-12`・`HOST-13`・`HOST-15`）。
+///
+/// 許可でも、再招待で `actor` と `resource` が同じ文字列なら拒否する（`LIFE-40`）。再招待では両方を同じ形の本人の内部 ID で
+/// 渡す（正規化しない。大文字小文字・前後の空白・UUID のハイフンの有無・符号化の違いは別の本人と扱い、検出できない）。許可は記録せず時計も読まない（`HOST-11`）。印は人の承認ではない（`HOST-16`）。
+/// 認可か送り先が応答しない間は `Pending` のままで、途中で捨てると記録の成否は分からないが、印は出ない。
+/// `HostAuthorizer::authorize` の直接の呼び出しは型で止められない。
+///
+/// # Errors
+///
+/// 拒否は、理由を区別しない [`AdminActionDenied`] と記録の成否の組で返す。記録の失敗は結果を変えない。
+/// 成否は利用者への応答に出さない（`THRT-25`）。
+pub async fn authorize_admin_action_recorded<'a, H: HostAuthorizer, K: AuthEventSink>(
+    host: &H,
+    sink: &K,
+    clock: &dyn Clock,
+    actor: &'a ActorId,
+    action: AdminAction,
+    resource: &'a ResourceId,
+) -> Result<HostAuthorized<'a>, AttemptOutcome<AdminActionDenied>> {
+    let (reason, denied) = match authorize_admin_action(host, actor, action, resource).await {
+        Ok(mark) if !is_forbidden_self_target(action, actor, resource) => return Ok(mark),
+        Ok(_) => (
+            AdminOperationRefusal::SelfTarget,
+            AdminActionDenied::self_target(),
+        ),
+        Err(denied) => (AdminOperationRefusal::Host(denied.reason()), denied),
+    };
+    let event = audited_event(action, reason, clock.now());
+    Err(record_attempt(sink, event, denied).await)
 }
 
 /// 監査つきの関門が使う口。
@@ -189,8 +216,7 @@ where
     match run_admin_operation(deps.host, op, actor, resource, approval, effect).await {
         Ok(output) => Ok(output),
         Err(refused) => {
-            let operation = AuditedOperation::OfChange(op);
-            let event = audited_event(operation, refused.reason(), deps.clock.now());
+            let event = audited_event(op.action(), refused.reason(), deps.clock.now());
             Err(record_attempt(deps.sink, event, refused).await)
         }
     }
@@ -210,8 +236,7 @@ where
     match authorize_admin_read(deps.host, read, actor, resource).await {
         Ok(()) => Ok(()),
         Err(refused) => {
-            let operation = AuditedOperation::OfRead(read);
-            let event = audited_event(operation, refused.reason(), deps.clock.now());
+            let event = audited_event(read.action(), refused.reason(), deps.clock.now());
             Err(record_attempt(deps.sink, event, refused).await)
         }
     }

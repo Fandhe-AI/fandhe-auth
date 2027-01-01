@@ -26,6 +26,7 @@ use crate::host_authorizer::admin_operation::{
 use crate::host_authorizer::audit::{AdminAuditDeps, run_admin_operation_recorded};
 use crate::host_authorizer::human_approval::{HumanApprovalInput, HumanApprovalRefusal};
 use crate::host_authorizer::{ActorId, HostAuthorized, HostAuthorizer, ResourceId, principal_ref};
+use crate::invitation::INVITATION_VALUE_BYTES;
 use crate::ports::{Rng, RngError};
 use crate::reauth_gate::{ReauthGateRefusal, check_recent_auth, resolve_session};
 use lifetime::InvitationLifetime;
@@ -35,11 +36,6 @@ pub(crate) mod lifetime;
 mod store_tests;
 #[cfg(test)]
 mod tests;
-
-/// 招待の値の乱数部のバイト数。仮の値で決める人は利用者（spec が定めるのは 128 ビット以上。`SECR-34`）。
-// TODO(TASK-245): 受け取り側の `InviteValueFormat` の長さと揃えて決める（人）。
-const INVITATION_VALUE_BYTES: usize = 32;
-const _: () = assert!(INVITATION_VALUE_BYTES * 8 >= 128);
 
 /// 発行の要求。操作者は受けず、提示されたセッションからだけ取る。
 pub(crate) struct InvitationIssueRequest<'a> {
@@ -187,7 +183,8 @@ impl InvitationIssueError {
                 | HumanApprovalRefusal::MethodMissing,
             )
             | AdminOperationRefusal::Host(_)
-            | AdminOperationRefusal::MarkMismatch => None,
+            | AdminOperationRefusal::MarkMismatch
+            | AdminOperationRefusal::SelfTarget => None,
         };
         Self::Refused {
             reauth,

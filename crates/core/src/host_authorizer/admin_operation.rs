@@ -1,6 +1,6 @@
 //! 管理者の 7 操作（招待・管理者の招待・招待の取り消し・再招待・停止・再開・削除）の関門（TASK-789 3/6。HAPR-20・HOST-14・HOST-16）。
 //!
-//! 順序は「組込み先の認可 → 印の照合 → 人の承認の条件の判定 → 状態を変える側」に固定し、どこで拒否されても
+//! 順序は「組込み先の認可 → 印の照合 → 自己対象の拒否 → 人の承認の条件の判定 → 状態を変える側」に固定し、どこで拒否されても
 //! 状態を変える側を呼ばない（fail-closed）。結果は副作用の戻り値だけで、持ち運べる「承認済み」の値は返さない。
 //! 外向きの拒否は理由を区別しない 1 種類（HOST-15・THRT-25）。
 //!
@@ -14,7 +14,7 @@ use core::future::Future;
 use super::human_approval::{HumanApprovalInput, HumanApprovalOutcome, HumanApprovalRefusal};
 use super::{
     ActorId, AdminAction, AdminDenyReason, HostAuthorized, HostAuthorizer, ResourceId,
-    authorize_admin_action,
+    authorize_admin_action, is_forbidden_self_target,
 };
 
 /// 関門を通す、状態を変える 7 つの操作。API Key の 2 操作は含めない（`api_key` が持つ）。
@@ -80,6 +80,8 @@ pub(crate) trait AdminOperationEffect: Send {
 pub(crate) enum AdminOperationRefusal {
     Host(AdminDenyReason),
     MarkMismatch,
+    /// 操作者自身を対象にした再招待。名前は仮称で人の確認待ち（`ACPT-7`）。
+    SelfTarget,
     Approval(HumanApprovalRefusal),
 }
 
@@ -155,7 +157,10 @@ pub(super) async fn authorize_admin_read<H: HostAuthorizer>(
     Ok(())
 }
 
-/// 印の照合と人の承認の条件の判定を経て `effect` を呼ぶ。印が問うた操作・本人・対象と違えば拒否する（HOST-14）。
+/// 印の照合・自己対象の拒否・人の承認の条件の判定を経て `effect` を呼ぶ。
+///
+/// 印が問うた操作・本人・対象と違えば拒否する（HOST-14）。自己対象の比較は文字列の一致なので、
+/// 本人を対象にする操作の `resource` は `actor` と同じ形（`principal_ref`）で作る。
 async fn after_authorization<E: AdminOperationEffect>(
     mark: &HostAuthorized<'_>,
     op: AdminOperation,
@@ -166,6 +171,10 @@ async fn after_authorization<E: AdminOperationEffect>(
 ) -> Result<E::Output, AdminOperationRefused> {
     if mark.action() != op.action() || mark.actor() != actor || mark.resource() != resource {
         return Err(refuse(AdminOperationRefusal::MarkMismatch));
+    }
+    // 再認証で直らないので、人の承認の判定より前に拒否する（SESS-45）。
+    if is_forbidden_self_target(op.action(), actor, resource) {
+        return Err(refuse(AdminOperationRefusal::SelfTarget));
     }
     match super::human_approval::judge_human_approval(mark, approval) {
         HumanApprovalOutcome::Refused(r) => Err(refuse(AdminOperationRefusal::Approval(r))),
@@ -412,6 +421,70 @@ mod tests {
         }
     }
 
+    /// 操作者と対象が同じ文字列の 1 件を流し、状態を変える側の回数と拒否の理由を返す。
+    fn run_on_self(
+        op: AdminOperation,
+        host_outcome: Injected,
+        approval: HumanApprovalInput,
+        i: usize,
+    ) -> (usize, Option<AdminOperationRefusal>) {
+        let effects = Arc::new(AtomicUsize::new(0));
+        let host = FakeHostAuthorizer::always(host_outcome);
+        let same = format!("actor-{i}");
+        let a = ActorId::new(same.clone()).unwrap();
+        let r = ResourceId::new(same).unwrap();
+        let effect = Counting(effects.clone());
+        let got = run(run_admin_operation(&host, op, &a, &r, approval, effect));
+        (
+            effects.load(Ordering::SeqCst),
+            got.err().map(|e| e.reason()),
+        )
+    }
+
+    // LIFE-40: 自己再招待は認可が許可しても拒否する。欠けた条件があっても理由は同じ（承認の判定より前）。
+    #[test]
+    fn life_40_self_reinvite_is_refused_before_the_approval_judgement() {
+        let missing_method = HumanApprovalInput {
+            method: None,
+            ..FULL()
+        };
+        let approvals = [
+            FULL(),
+            input(false, true, true),
+            input(true, false, true),
+            input(true, true, false),
+            missing_method,
+        ];
+        for ap in approvals {
+            for i in 0..N {
+                let got = run_on_self(AdminOperation::Reinvite, ALLOW, ap, i);
+                assert_eq!(got, (0, Some(AdminOperationRefusal::SelfTarget)));
+            }
+        }
+    }
+
+    // HOST-15: 認可が先。拒否・失敗のときの理由は認可のまま。
+    #[test]
+    fn self_reinvite_without_authorization_stays_a_host_refusal() {
+        for deny in ALL_FAILURES {
+            let got = run_on_self(AdminOperation::Reinvite, deny, FULL(), 0);
+            assert!(matches!(got, (0, Some(AdminOperationRefusal::Host(_)))));
+        }
+    }
+
+    // 本人を対象にしない操作は、識別子の文字列が操作者と同じでも通る。
+    // 停止・再開・削除はここで固定しない（停止・削除の拒否は TODO(#1874)・TODO(#1882)）。
+    #[test]
+    fn operations_without_a_principal_target_ignore_equal_identifiers() {
+        for op in [
+            AdminOperation::Invite,
+            AdminOperation::InviteAdministrator,
+            AdminOperation::RevokeInvitation,
+        ] {
+            assert_eq!(run_on_self(op, ALLOW, FULL(), 0), (1, None), "{op:?}");
+        }
+    }
+
     #[test]
     fn all_conditions_met_runs_effect_once() {
         for op in OPS {
@@ -442,6 +515,7 @@ mod tests {
             R::Host(AdminDenyReason::Timeout),
             R::Host(AdminDenyReason::Failed),
             R::MarkMismatch,
+            R::SelfTarget,
             R::Approval(H::NotHumanSession),
             R::Approval(H::ReauthRequired),
             R::Approval(H::NotConfirmed),

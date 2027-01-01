@@ -45,7 +45,7 @@ pub(crate) struct NonceStep(i64);
 
 impl NonceStep {
     /// 0 以下と上限を超える値は `NonceStepOutOfRange`。
-    #[allow(dead_code)] // TODO(TASK-431): 組込み先の設定から作る入口へ結線する。
+    #[allow(dead_code)] // TODO(#1299): 組込み先の設定から作る入口へ結線する。
     pub(crate) const fn from_millis(ms: i64) -> Result<Self, LimitsError> {
         if ms <= 0 || ms > MAX_NONCE_STEP_MS {
             return Err(LimitsError::NonceStepOutOfRange);

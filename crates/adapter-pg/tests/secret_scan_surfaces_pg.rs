@@ -4,9 +4,12 @@
 //! 6 種の面は揃わない（`Log`・`StubStore` はこの試験に無く、`DbDump` は TASK-510）。欠けは既知として完全一致で固定する。
 //! 参照実装・〔仮想〕の実行での合格で、確定に数えない（ACPT-7）。
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use common::audit_rows::read_rows;
 use fandhe_auth_adapter_pg::{PgAuditStore, install_audit_schema};
 use fandhe_auth_core::db_contract::{
     AuditAuthnEventId, AuditAuthnEventPair, AuditClientId, AuditIssuance, AuditKind,
@@ -19,7 +22,6 @@ use fandhe_auth_it_harness::secret_scan::{
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, VersionInfo};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use sqlx::{PgPool, Row};
 
 const ALL_KINDS: [SurfaceKind; 6] = [
     SurfaceKind::Log,
@@ -55,17 +57,6 @@ fn entry(client: Vec<u8>) -> NewAuditEntry {
             AuditSectorAuthnEventId::new(vec![0x5E, 1]).expect("sector"),
         ),
     ))
-}
-
-/// 表の全ての列を行ごとに JSON の文字列にして読み戻す。
-async fn read_rows(pool: &PgPool) -> Vec<String> {
-    sqlx::query("SELECT row_to_json(a)::text AS r FROM audit_entries a ORDER BY id")
-        .fetch_all(pool)
-        .await
-        .expect("select")
-        .iter()
-        .map(|r| r.get::<String, _>("r"))
-        .collect()
 }
 
 fn matches_for(c: &CheckedScan, kind: SurfaceKind) -> usize {
