@@ -141,6 +141,7 @@ DB の遮断を Host に効かせるときは、転送器 `DbFaultProxy` を挟�
 
 KEK・HMAC 鍵が認証 DB と同じ保存面に無いことの検査（`SECR-9`。TASK-509 4/8）は `adapter-pg` の `tests/key_separation_pg.rs`
 （Docker）と `tests/key_separation_scan.rs`（Docker 不要）。範囲と限界は `docs/records/task-509-secret-store.md` の 8 章。
+合成の試行の passkey の鍵の走査（TASK-509 5/8）は `tests/synthetic_passkey_pg.rs`（Docker）と `tests/synthetic_passkey_scan.rs`。同じ記録の 9 章。
 
 ## CI との関係
 
