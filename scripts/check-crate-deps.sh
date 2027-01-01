@@ -44,6 +44,8 @@ cd "${ROOT_DIR}"
 # 依存されない。e2e-harness → secret の辺は利用者が 2026-11-20 に承認済み〔#5975〕）。
 # e2e-harness から it-harness・minimal-host への辺は無い。足すなら利用者の新しい決定が要る（D-2026-12-25-3 の (3)(h) の 3 本に入らない）。
 # 2026-12-21 の追記: e2e-harness → core は dev の辺だけ（tests の中で csrf_gate::decide を当てる。TASK-524 3/8。#627 のコメントの決定で、spec に記録なし。dev_only_deps の表）。
+# 2026-12-31 の追記（#8328）: 上の「e2e-harness から it-harness・minimal-host への辺は無い」のうち、minimal-host への dev の辺を 1 本だけ足した
+# （緩める向き。2026-12-31 15:10 UTC の利用者の答え。番号 269。dev に限るのは Claude の案）。it-harness への辺は無いまま。
 # load-harness も試験専用で、通常（normal・build）の依存は workspace 内になし。試験（dev）だけ it-harness・rp-stub・secret に
 # 依存する（secret は試験で作る署名鍵の秘密値を共有の秘密値型で持つため。#6050・SECR-31。dev_only_deps の表。dev の辺に限って許可し、normal・build に現れたら拒否する）
 # （TASK-12 (5/10)。it-harness の上で構成要素へ負荷をかける。どの crate からも依存されない。この行は人の確認待ち）。
@@ -93,7 +95,7 @@ dev_only_deps() {
   case "$1" in
     fandhe-auth-load-harness) echo "fandhe-auth-it-harness fandhe-auth-rp-stub fandhe-auth-secret fandhe-auth-minimal-host" ;;
     fandhe-auth-adapter-pg) echo "fandhe-auth-db-tests fandhe-auth-it-harness fandhe-auth-secret fandhe-auth-minimal-host" ;;
-    fandhe-auth-e2e-harness) echo "fandhe-auth-core" ;;
+    fandhe-auth-e2e-harness) echo "fandhe-auth-core fandhe-auth-minimal-host" ;;
     fandhe-auth-minimal-host) echo "fandhe-auth-db-tests" ;;
     fandhe-auth-third-party-host) echo "fandhe-auth-db-tests fandhe-auth-client fandhe-auth-plugin-oidc" ;;
     *) echo "" ;;
