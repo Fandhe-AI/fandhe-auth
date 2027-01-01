@@ -244,6 +244,8 @@ enum Revoke {
     /// 要求は出して成功を返すが、失効させない。
     KeepsTheValue,
     UrlValue,
+    /// 失敗の応答の後に、値を URL に載せて送り直す。
+    ResendsInUrlAfterFailure,
     SendsAnotherValue,
     RevokesAll,
     NeverReturns,
@@ -285,6 +287,12 @@ impl RefreshRevocationPort for Port<Revoke> {
             Reply::NoResponse => flaw == Revoke::OkWhenSilent,
         };
         if !ok {
+            if flaw == Revoke::ResendsInUrlAfterFailure {
+                self.send(
+                    &format!("{TOKEN_URL}?token={value}"),
+                    &format!("token={value}"),
+                );
+            }
             return Err(RefreshRevocationFailed::NotConfirmed);
         }
         let mut provider = self.provider.borrow_mut();
@@ -390,7 +398,16 @@ fn revocation_mutants_are_dropped_by_the_expected_cases() {
             (F::OkWhenSilent, &[NO_ANSWER]),
             (F::FailsOnSuccess, &[CONFIRMED]),
             (F::KeepsTheValue, &[CONFIRMED]),
-            (F::UrlValue, &[IN_BODY]),
+            (
+                F::UrlValue,
+                &[
+                    IN_BODY, R400, R401, R429, R5XX, REDIRECT, UNREADABLE, NO_ANSWER,
+                ],
+            ),
+            (
+                F::ResendsInUrlAfterFailure,
+                &[R400, R401, R429, R5XX, REDIRECT, UNREADABLE, NO_ANSWER],
+            ),
             (F::SendsAnotherValue, &[CONFIRMED, IN_BODY]),
             (F::RevokesAll, &[OTHER_SERIES]),
             (F::NeverReturns, &[NO_ANSWER]),

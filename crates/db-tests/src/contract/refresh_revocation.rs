@@ -7,7 +7,7 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::RefreshRevocationPort
 use fandhe_auth_secret::SecretString;
 
 use crate::contract::client_port::{
-    Outcome, ProviderReply, SETUP, SLOW, ensure, fresh, placed, same_url,
+    Outcome, ProviderReply, SETUP, SLOW, ensure, fresh, not_in_url, placed, same_url,
 };
 use crate::contract::session_token_store::{Drive, Task};
 use crate::suite::DutyVerdict;
@@ -67,10 +67,16 @@ impl<E: RefreshRevocationEnvironment> Cx<'_, E> {
             .ok_or(DutyVerdict::Failed(SLOW))
     }
 
+    /// 失敗を返し、送り直しを含むどの要求でも値を URL に載せないこと。
+    fn rejected(&self, port: &E::Port) -> Outcome {
+        let refresh = fresh();
+        ensure(!self.revoke(port, &refresh)?, NOT_OK)?;
+        not_in_url(&self.env.sent(port), &refresh)
+    }
+
     fn fails(&self, replies: &[ProviderReply]) -> Outcome {
         for &reply in replies {
-            let port = self.open(reply)?;
-            ensure(!self.revoke(&port, &fresh())?, NOT_OK)?;
+            self.rejected(&self.open(reply)?)?;
         }
         Ok(())
     }
@@ -117,7 +123,7 @@ fn cases<E: RefreshRevocationEnvironment>() -> Vec<(&'static str, Case<E>)> {
         }),
         ("rejects a redirect and does not follow it", |cx| {
             let port = cx.open(ProviderReply::Redirect)?;
-            ensure(!cx.revoke(&port, &fresh())?, NOT_OK)?;
+            cx.rejected(&port)?;
             ensure(same_url(&cx.env.sent(&port)), "a redirect was followed")
         }),
         ("rejects an unreadable or cut response", |cx| {

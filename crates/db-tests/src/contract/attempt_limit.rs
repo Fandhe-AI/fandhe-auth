@@ -15,6 +15,7 @@ const LIMIT: u32 = 3;
 /// 並行のケースで同時に出す件数。
 const RACERS: u32 = LIMIT * 3;
 /// この入口が知る試行の種類。
+/// 手書きの一覧で、`AttemptKind`（`non_exhaustive`）に値が増えても何も失敗しない。増えたらここへ足す。
 const KNOWN_KINDS: [AttemptKind; 3] = [
     AttemptKind::Invitation,
     AttemptKind::RecoveryCode,
@@ -305,11 +306,13 @@ fn unhandled<E: AttemptLimitEnvironment>(env: &E, kinds: &[AttemptKind]) -> Outc
     let limiter = limiter(env, LIMIT)?;
     for kind in KNOWN_KINDS {
         if !kinds.contains(&kind) {
-            let request = env.request(&limiter, 1);
-            ensure(
-                env.attempt(&request, kind, None) == AttemptReach::Stopped,
-                "a kind that is not handled got in",
-            )?;
+            with_each_principal(kind, |p| {
+                let request = env.request(&limiter, 1);
+                ensure(
+                    env.attempt(&request, kind, p) == AttemptReach::Stopped,
+                    "a kind that is not handled got in",
+                )
+            })?;
         }
     }
     Ok(())

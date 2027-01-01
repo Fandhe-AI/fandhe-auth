@@ -66,10 +66,15 @@ pub(crate) fn fresh() -> SecretString {
     SecretString::new(format!("contract{seconds}x{serial}end"))
 }
 
+/// Provider が受けた全ての要求で、値が URL に無いこと。要求が無ければ通る。
+pub(crate) fn not_in_url(sent: &[(String, SecretString)], value: &SecretString) -> Outcome {
+    let in_url = |url: &str| contains(&SecretString::new(url), value);
+    ensure(!sent.iter().any(|(url, _)| in_url(url)), IN_URL)
+}
+
 /// Provider が受けた全ての要求で、値が URL に無く、少なくとも 1 件の本文にあること。
 pub(crate) fn placed(sent: &[(String, SecretString)], value: &SecretString) -> Outcome {
-    let in_url = |url: &str| contains(&SecretString::new(url), value);
-    ensure(!sent.iter().any(|(url, _)| in_url(url)), IN_URL)?;
+    not_in_url(sent, value)?;
     ensure(sent.iter().any(|(_, body)| contains(body, value)), NOT_SENT)
 }
 

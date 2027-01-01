@@ -37,6 +37,8 @@ enum Flaw {
     AllowsOnInternalError,
     NeverReturns,
     AllowsUnhandled,
+    /// 本人があるときだけ、扱わない種類を許可する。
+    AllowsUnhandledWithPrincipal,
     ReadThenWrite,
     ReusesGrant,
     CountsLater,
@@ -158,7 +160,9 @@ impl AttemptGate for Gate {
             Some(_) => return AttemptDecision::Deny,
             None => {}
         }
-        if !self.handled.contains(&kind) && flaw != Flaw::AllowsUnhandled {
+        let lets_unhandled = flaw == Flaw::AllowsUnhandled
+            || (flaw == Flaw::AllowsUnhandledWithPrincipal && principal.is_some());
+        if !self.handled.contains(&kind) && !lets_unhandled {
             return AttemptDecision::Deny;
         }
         if flaw == Flaw::DeniesClientAuthWithPrincipal
@@ -348,6 +352,7 @@ fn attempt_mutants_are_dropped_by_the_expected_cases() {
             (Flaw::AllowsOnInternalError, &[INTERNAL]),
             (Flaw::NeverReturns, &[SILENT]),
             (Flaw::AllowsUnhandled, &[UNHANDLED]),
+            (Flaw::AllowsUnhandledWithPrincipal, &[UNHANDLED]),
             (Flaw::ReadThenWrite, &[CONCURRENT, DROPPED]),
             (Flaw::ReusesGrant, &[SECOND]),
             (
