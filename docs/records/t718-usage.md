@@ -82,6 +82,19 @@ SAML の方式の組は 0 件で、SAML の Plugin は合格にならない（`T
 
 2027-01-01 追記（`TASK-727`・#5305。上の文は記録した時点のもので、書き換えない。名前は仮称）: `AuthEventSink` の入口 `suite::auth_event_sink` が入った（試験側の口は `AuthEventSinkProbe`）。見る事象は `AdminActionRejected` の 1 種だけである。
 
+2027-01-01 追記（#8343。上の「入口は無い」のうち `AttemptGate` と通信の口の分は記録した時点のもので、書き換えない）: 次の入口を足した（名前は仮称）。使い方の例は `crates/third-party-host/tests/port_duties/`。`AuthEventSink` の分は上の追記のとおり。4 つの入口の報告 `PortDutyReport` は `suite::HostPortReports` の束に含まれず、`assert_clean` は流し忘れを不合格にしないので、入口ごとに `assert_clean` を呼ぶ。
+
+| 口 | 入口 | 実装する試験側の trait |
+|---|---|---|
+| `AttemptGate` | `suite::attempt_limit` | `AttemptLimitEnvironment` |
+| `JwksFetch` | `suite::jwks_fetch` | `JwksFetchUnderTest`（検査済みの接続と口を受けて、本番の実装を 1 回呼ぶ） |
+| `RefreshRequestPort` | `suite::refresh_request` | `RefreshRequestEnvironment`（模擬の Provider） |
+| `RefreshRevocationPort` | `suite::refresh_revocation` | `RefreshRevocationEnvironment`（模擬の Provider） |
+
+`abandon` か `set_fault` ができない実装では、その件が「確かめられない」になり、`attempt_limit` は失敗する。これは実装の不合格を意味しない。`attempt_limit_report` の結果に、その件名と理由を記録し、合格に数えない。
+
+`jwks_fetch`・`refresh_request`・`refresh_revocation` には、future を進める関数と呼び出し 1 回の上限の時間も渡す。上限は、口の実装の打ち切り時間より長くする。各入口の `_report` は、ケースごとの結果と確かめていないことを返す。
+
 ### 3.4 例
 
 `crates/third-party-host/tests/` の `contracts.rs`（保存の一部）・`plugin_contract.rs`・`port_contract.rs`・`session_token_store.rs`・`pending_start_store.rs`・`pending_seal_port.rs` が、crate の外から公開の口だけで流す形の例である。

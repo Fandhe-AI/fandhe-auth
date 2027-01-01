@@ -1015,7 +1015,7 @@ const STRUCTURAL: [&str; 63] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 69] = [
+const EXTERNAL: [(&str, bool, &str); 71] = [
     (
         "PrincipalStateStore",
         false,
@@ -1025,6 +1025,16 @@ const EXTERNAL: [(&str, bool, &str); 69] = [
         "ClientSecretVerifyPort",
         false,
         "crate の中だけの port の trait。値を欄に持たない。引数は秘密値の型で、答えは 3 列挙（SECR-8）",
+    ),
+    (
+        "RefreshRequestEnvironment",
+        false,
+        "試験の準備の口の trait。引数は模擬の答えの列挙と合成値だけで、実装は試験の型が持つ",
+    ),
+    (
+        "RefreshRevocationEnvironment",
+        false,
+        "試験の準備の口の trait。引数は模擬の答えの列挙と合成値だけで、実装は試験の型が持つ",
     ),
     (
         "IdentityLinkStore",
@@ -2230,12 +2240,36 @@ const CARRIER_CLASSES: [(&str, &str, &str); 89] = [
     ),
 ];
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。
-const RAW_ARG_NAMES: [(&str, &str, &str, &str); 31] = [
+const RAW_ARG_NAMES: [(&str, &str, &str, &str); 35] = [
     (
         "authenticate_client_secret_basic",
         "client_id",
         "ID",
         "提示されたクライアントの識別子（OCL-18）。登録との完全一致の検索にだけ使う",
+    ),
+    (
+        "refresh_request",
+        "implementation",
+        "PUBLIC",
+        "契約テストの報告に出す実装の名前（`&'static str`。試験の入口で、判定に使わない）",
+    ),
+    (
+        "refresh_request_report",
+        "implementation",
+        "PUBLIC",
+        "契約テストの報告に出す実装の名前（`&'static str`。試験の入口で、判定に使わない）",
+    ),
+    (
+        "refresh_revocation",
+        "implementation",
+        "PUBLIC",
+        "契約テストの報告に出す実装の名前（`&'static str`。試験の入口で、判定に使わない）",
+    ),
+    (
+        "refresh_revocation_report",
+        "implementation",
+        "PUBLIC",
+        "契約テストの報告に出す実装の名前（`&'static str`。試験の入口で、判定に使わない）",
     ),
     (
         "check_response",

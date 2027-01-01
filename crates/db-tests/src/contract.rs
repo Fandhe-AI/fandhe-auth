@@ -44,9 +44,11 @@
 
 pub mod acting_change;
 pub(crate) mod acting_idle;
+pub mod attempt_limit;
 pub mod audit;
 pub mod auth_code;
 pub mod auth_event_sink;
+pub mod client_port;
 pub mod clock;
 pub mod consume_once;
 pub mod credential;
@@ -60,6 +62,7 @@ pub mod identity_link;
 pub mod invitation;
 pub mod issuance;
 pub mod issuance_transfer;
+pub mod jwks_fetch;
 pub mod ledger_application;
 pub mod ledger_backed;
 pub mod ledger_effects;
@@ -82,6 +85,8 @@ pub mod principal_state;
 pub mod rate_limit;
 pub mod recovery_code;
 pub mod recovery_flow;
+pub mod refresh_request;
+pub mod refresh_revocation;
 pub mod revocation;
 pub mod rng;
 pub mod secret_provider;
