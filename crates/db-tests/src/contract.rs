@@ -10,6 +10,7 @@
 //! - 持ち主が通常のスコープでない系列の回転の拒否の表は [`token::session_scope::session_scope_cases`]（TASK-232 残り。LIFE-29。`grant_suite` には結線しない）。
 //! - 回転と系列の失効が発行先のクライアントだけに通る表は [`token::client_binding::client_binding_cases`]・[`token::client_binding::client_binding_agent_cases`]・[`token::exchange_lineage::client_binding_exchange_cases`]（#8117。TASK-286。OPRV-53。`grant_suite` には結線しない）。
 //! - 失効の操作の後の消費済みの値の再利用の判定の表は [`token::revoked_reuse::revoked_reuse_cases`]・[`token::revoked_reuse::revoked_reuse_connection_cases`]（TASK-617。AUDB-18・OPRV-44。`grant_suite` には結線しない）。
+//! - 系列の失効の通知の数の表は `revoked_lineage_notice_cases`・`code_lineage_notice_cases`（TASK-617。AUDB-18・AUDB-47。`grant_suite` には結線しない）。
 //! - 回転と無操作の期限の表は [`token::session_idle::session_idle_rotation_cases`] と、認可コードの交換で始まる系列の [`token::session_idle::session_idle_exchange_cases`]（TASK-224。SESS-19。`grant_suite` には結線しない）。
 //! - 提示の不一致と同じ値・ID の再保存の拒否の表は [`recovery_code::rejection_cases`]・[`auth_code::rejection_cases`]・[`webauthn_state::rejection_cases`]（TASK-718。`grant_suite` には結線しない）。
 //! - 削除した credential がログインの引く口で引けないことの表は [`credential::deleted_login::deleted_login_cases`]（TASK-234 5/6。PKEY-26。`grant_suite` には結線しない）。

@@ -10,6 +10,7 @@ use fandhe_auth_core::db_contract::{
     RecoveryStart, RefreshJti, RefreshRotation, RefreshRotationOutcome, Rejection, SessionId,
     SessionScopeAssignment, SessionStore, StoreError, TokenStore,
 };
+use fandhe_auth_db_tests::contract::ledger_backed::lineages::RefreshLineageNoticeReadBack;
 use fandhe_auth_db_tests::contract::token;
 use fandhe_auth_db_tests::contract::token::agent_reuse::{self, injection};
 use fandhe_auth_db_tests::contract::token::session_validity::{self, SessionOwnedRefreshSeed};
@@ -60,6 +61,14 @@ impl token::RefreshReuseReadBack for MemoryStore {
             active: counts.active,
             revoked_records: counts.revoked_records,
         })
+    }
+}
+
+impl RefreshLineageNoticeReadBack for MemoryStore {
+    async fn count_lineage_notices(&self, jtis: &[RefreshJti]) -> Result<usize, StoreError> {
+        Ok(MemoryStore::count_refresh_effects(self, jtis, 0)
+            .await?
+            .notices)
     }
 }
 
@@ -193,6 +202,16 @@ fn oprv_53_client_binding_agent() {
 #[test]
 fn audb_48_session_validity() {
     run_table(session_validity::session_validity_cases());
+}
+
+#[test]
+fn audb_47_lineage_notices_of_single_revocations() {
+    run_table(token::revoked_reuse::revoked_lineage_notice_cases());
+}
+
+#[test]
+fn audb_18_exchange_lineage_notices() {
+    run_table(fandhe_auth_db_tests::contract::token::exchange_lineage::code_lineage_notice_cases());
 }
 
 #[test]

@@ -635,6 +635,11 @@ pub(crate) enum Mode {
     RecoverySkipsRevokedSessionLineages,
     /// 削除が、`keep_session` に渡していない失効済みのセッションの系列を残す。
     RemovalSkipsRevokedSessionLineages,
+    RecordedRemovalChangesKeptCreation,
+    RecordedRemovalChangesKeptExpiry,
+    UnrecordedRecoveryForgetsConsumed,
+    UnrecordedRecoveryDropsLineageNotices,
+    UnrecordedRecoveryDoublesLineageNotices,
     /// 失効させた系列の通知を、1 回の操作で 1 件だけ書く。
     LineageNoticeOncePerOperation,
     /// 失効させた系列の通知を 2 件書く。
@@ -2341,6 +2346,8 @@ impl RevocationStore for Fake {
         let written = match self.0 {
             Mode::BehindRemovalKeepsLineages if behind => Mode::RemovalKeepsLineages,
             Mode::BehindRemovalSkipsJtiRecords if behind => Mode::RemovalSkipsJtiRecords,
+            Mode::UnrecordedRecoveryDropsLineageNotices
+            | Mode::UnrecordedRecoveryDoublesLineageNotices => Mode::Correct,
             mode => mode,
         };
         state.lineages.removal(written, principal, keep, again);
@@ -2548,6 +2555,17 @@ impl RecoveryFlowStore for Fake {
             mode => mode,
         };
         if !(zero && self.0 == Mode::ZeroStatedKeepsLineages) {
+            // 記録を示さない完了だけを壊す形は、記録つきの同じ形に読み替える。
+            let written = match written {
+                Mode::UnrecordedRecoveryForgetsConsumed if !stated => Mode::RecoveryForgetsConsumed,
+                Mode::UnrecordedRecoveryDropsLineageNotices
+                | Mode::UnrecordedRecoveryDoublesLineageNotices
+                    if stated =>
+                {
+                    Mode::Correct
+                }
+                mode => mode,
+            };
             state.lineages.recovery(written, principal);
         }
         let effect = match self.0 {

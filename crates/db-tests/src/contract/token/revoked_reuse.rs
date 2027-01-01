@@ -9,7 +9,8 @@
 //! [`exchange_lineage`](super::exchange_lineage) の表が見る。失効と回転の同時実行は見ない。
 //! 今の値の拒否は持ち主のセッション・登録の失効だけでも満たすので、系列と `jti` の失効そのものはこの表で見ない。
 //! 対象外の系列の消費済みの値と、期限の切れた消費済みの値の扱いも見ない。
-//! 台帳の記録を付けない復旧の完了（`complete_recovery`。本番では使わない）の後も見ない（追跡 #8364）。
+//! 台帳の記録を付けない復旧の完了（`complete_recovery`。本番では使わない）の後は、`ledger_backed::lineages::lineage_cases` が見る。
+//! 系列の通知の数は [`revoked_lineage_notice_cases`] が見る。
 //! 失敗の理由は段の名前・試行・件数だけで、値・ID を出さない（SECR-23）。表の名前と id は仮称で人の確認待ち。
 //! 合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
@@ -29,6 +30,9 @@ use fandhe_auth_core::db_contract::{
     TokenStore,
 };
 use fandhe_auth_core::external_login::ConnectionId;
+
+mod lineage_notice;
+pub use lineage_notice::revoked_lineage_notice_cases;
 
 /// この表の jti と ID の印。
 const TAG: u8 = 0xAD;

@@ -49,3 +49,30 @@ PostgreSQL の参照実装を一時的に壊した確認（確認の後に戻し
 
 - `task-594-rotation.md` の「通知なしの `revoke_session` の後のコードの再提示」は、系列の通知の数え方が (3)(s) で決まった。通知なしの失効の後の再提示の扱いは #2370 へ移す（(3)(u)）。
 - 接頭辞 `task-608-` を付けた `principal-revocation.md` が仮置きと書く系列の通知の数え方は、(3)(s) で決まった。
+
+## 追記（2027-01-01・#8364）
+
+上の「まだ見ていないもの」の 4 件の扱い。試験の合格は行の確定にも組込み先の合格にも数えない（`ACPT-7`）。名前と id は仮称で人の確認待ち。
+
+### 足した契約テスト
+
+| 表 | ケース |
+|---|---|
+| `ledger_backed::lineages::lineage_cases` | `SESS-34/recorded-removal-keeps-acting-session-times`、`AUDB-18/recovery-without-record-revokes-lineages` |
+| `revoked_lineage_notice_cases` | `AUDB-47/session-revocation-lineage-notices`、`AUDB-47/own-session-revocation-lineage-notices`、`AUDB-47/agent-registration-revocation-lineage-notices` |
+| `code_lineage_notice_cases` | `AUDB-18/exchange-lineage/code-replay-notices`、`AUDB-18/exchange-lineage/reuse-notices`、`AUDB-47/exchange-lineage/session-revocation-notices` |
+
+- 作成時刻と期限の読み返しは、削除の表の `CredentialDeleteSessionTimesReadBack` を使う。`lineage_cases` と `suite::ledger_backed` の型に足した。
+- `suite::token` は 2 表を流し、型に `RefreshLineageNoticeReadBack` を足した。
+- 通知の数の 2 表は、期限の切れた系列を含まない。期限切れで未失効の系列の数え方は上の Claude の案のままで、この 2 表では見ない。
+- 壊した形は、通知なし・2 件・失効済みや対象外の系列にも・呼び直しでも、などで、狙いのケースが落ちる（`crates/db-tests/tests/` の偽の実装）。
+
+### 確定の後に系列だけを別に失効させる形の調査
+
+- 記録を付けた削除・復旧の完了: 途中で止める口が本番と同じ並びを流し、系列の点が別の書き込みより後にあれば、既存の `AUDB-18/interrupted-recorded-*-keeps-lineages` が落ちる形になる。偽の実装では、途中で止めても系列が失効する形が落ちる（`ledger_fake`）。2 回に分けて確定する実物の保存先では確かめていない。
+- 口が別の書き込みに届かない作りと、口の無い操作（1 件のセッション・個別の失効・登録 1 件・コードと refresh の再提示）は、戻った後の読み返しでは区別できない。
+- このため、`RevocationStore` の doc の「組込み先がコードで確かめること」に足した（`AUDB-18`）。注入の口を増やすかは決めていない（利用者に伺う）。
+
+### 参照実装の読み返し
+
+`crates/adapter-pg` の系列の通知の読み返しは `refresh_tokens` の行から系列を引く。行を消さないこの参照実装だけに使う前提を doc に書いた。

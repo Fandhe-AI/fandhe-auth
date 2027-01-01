@@ -1581,6 +1581,10 @@ fn token_revoked_reuse_tables_are_complete_and_unknown_is_a_failure() {
     assert_eq!((report.executed(), report.failed()), (7, 7));
     let (report, _) = run(contract::token::revoked_reuse::revoked_reuse_connection_cases());
     assert_eq!((report.executed(), report.failed()), (1, 1));
+    let (report, _) = run(contract::token::revoked_reuse::revoked_lineage_notice_cases());
+    assert_eq!((report.executed(), report.failed()), (3, 3));
+    let (report, _) = run(contract::token::exchange_lineage::code_lineage_notice_cases());
+    assert_eq!((report.executed(), report.failed()), (3, 3));
 }
 
 #[test]
@@ -2060,7 +2064,7 @@ fn ledger_tables_have_5_21_13_7_23_6_5_3_and_3_cases_and_unknown_is_a_failure() 
     let (report, calls) = run(contract::ledger_backed::effects::effect_cases());
     assert_eq!((report.executed(), report.failed(), calls), (7, 7, 7));
     let (report, calls) = run(contract::ledger_backed::lineages::lineage_cases());
-    assert_eq!((report.executed(), report.failed(), calls), (23, 23, 23));
+    assert_eq!((report.executed(), report.failed(), calls), (25, 25, 25));
     let (report, calls) = run(contract::ledger_effects::cases());
     assert_eq!((report.executed(), report.failed(), calls), (6, 6, 6));
     let (report, calls) = run(contract::ledger_invitations::cases());

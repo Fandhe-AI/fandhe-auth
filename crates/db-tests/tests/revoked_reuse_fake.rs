@@ -1,4 +1,4 @@
-//! `token::revoked_reuse` の 2 表の検知力を、試験専用の偽の実装で確かめる（TASK-617。AUDB-18・OPRV-44）。
+//! `revoked_reuse` の 3 表の検知力を、試験専用の偽の実装で確かめる（TASK-617。AUDB-18・OPRV-44）。
 //!
 //! 変異は「失効の操作 × {消費済みの行を消す・消費済みの印を失う}」を列挙から作り、壊した操作のケースだけが
 //! 再提示の段階で落ちることを見る。対照は、正しい実装と、失効で未消費の行だけを消す正しい実装。
@@ -16,10 +16,11 @@ use fandhe_auth_core::db_contract::{
     SessionStore, SessionTouchInterval, SessionTouchOutcome, SessionValueHash, StoreError,
     StoredCredential, TokenStore,
 };
+use fandhe_auth_db_tests::contract::ledger_backed::lineages::RefreshLineageNoticeReadBack;
 use fandhe_auth_db_tests::contract::session::{SessionSeed, SessionValueHashSource};
 use fandhe_auth_db_tests::contract::token::agent_reuse::AgentLineageSeed;
 use fandhe_auth_db_tests::contract::token::revoked_reuse::{
-    revoked_reuse_cases, revoked_reuse_connection_cases,
+    revoked_lineage_notice_cases, revoked_reuse_cases, revoked_reuse_connection_cases,
 };
 use fandhe_auth_db_tests::contract::token::session_validity::SessionOwnedRefreshSeed;
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
@@ -82,6 +83,16 @@ enum Mode {
     LosesConsumedMark(Op),
     /// 失効済みの系列の消費済みの値では、発行先のクライアントを照らさない。
     ReuseForAnyClientWhenRevoked,
+    /// この操作は系列の通知を書かない。
+    SkipsNotice(Op),
+    /// この操作は系列 1 本に通知を 2 件書く。
+    DoublesNotice(Op),
+    /// この操作は失効済みの系列にも通知を書く。
+    NotifiesEnded(Op),
+    /// この操作は対象外の系列 1 本にも通知を書く。
+    NotifiesUntouched(Op),
+    /// この操作は呼び直しでも通知を書く。
+    NotifiesAgain(Op),
 }
 
 enum Owner {
@@ -112,12 +123,15 @@ struct Lineage {
     owner: Owner,
     client: AuthCodeClientId,
     revoked: bool,
+    /// この系列を宛先とする通知の数。
+    notices: usize,
 }
 
 struct Token {
     value: SecretString,
     lineage: usize,
     consumed: bool,
+    jti: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -179,12 +193,25 @@ impl State {
             value: SecretString::new(first.secret().expose().to_owned()),
             lineage: self.lineages.len(),
             consumed: false,
+            jti: first.jti().as_bytes().to_vec(),
         });
         self.lineages.push(Lineage {
             owner,
             client: client.clone(),
             revoked: false,
+            notices: 0,
         });
+    }
+
+    /// 持ち主の系列の全部に通知を 1 件足す（壊した形）。
+    fn notify(&mut self, owner: &Owner) {
+        for lineage in self.lineages.iter_mut().filter(|l| l.owner.same(owner)) {
+            lineage.notices += 1;
+        }
+    }
+
+    fn notify_owned_by_session(&mut self, id: &SessionId) {
+        self.notify(&Owner::Session(id.clone()));
     }
 
     /// 条件に合うセッションと登録、それが持ち主の系列を失効させ、`mode` の壊し方を加える。
@@ -207,8 +234,23 @@ impl State {
         let mut ended = Vec::new();
         for (number, lineage) in self.lineages.iter_mut().enumerate() {
             if owners.iter().any(|o| o.same(&lineage.owner)) {
+                let written = match mode {
+                    Mode::SkipsNotice(broken) if broken == op => 0,
+                    Mode::DoublesNotice(broken) if broken == op => 2,
+                    _ => 1,
+                };
+                let write_ended = mode == Mode::NotifiesEnded(op);
+                if !lineage.revoked || write_ended {
+                    lineage.notices += written;
+                }
                 lineage.revoked = true;
                 ended.push(number);
+            }
+        }
+        if mode == Mode::NotifiesUntouched(op) {
+            let others = self.lineages.iter_mut().enumerate();
+            if let Some((_, other)) = others.filter(|(n, _)| !ended.contains(n)).last() {
+                other.notices += 1;
             }
         }
         let hit = |t: &Token| ended.contains(&t.lineage);
@@ -413,6 +455,7 @@ impl TokenStore for Fake {
                 value: SecretString::new(change.next().secret().expose().to_owned()),
                 lineage: number,
                 consumed: false,
+                jti: change.next().jti().as_bytes().to_vec(),
             });
             Ok(RefreshRotationOutcome::Rotated)
         })
@@ -420,9 +463,34 @@ impl TokenStore for Fake {
 
     fn revoke_refresh_lineage(
         &self,
-        _: Recorded<RefreshLineageRevocation>,
+        revocation: Recorded<RefreshLineageRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        unsupported()
+        let (change, _) = revocation.into_parts();
+        self.done(|s| {
+            let value = change.presented().secret().expose();
+            let token = s.tokens.iter().find(|t| t.value.expose() == value);
+            if let Some(number) = token.map(|t| t.lineage) {
+                let lineage = &mut s.lineages[number];
+                lineage.notices += usize::from(!lineage.revoked);
+                lineage.revoked = true;
+            }
+            Ok(())
+        })
+    }
+}
+
+impl RefreshLineageNoticeReadBack for Fake {
+    fn count_lineage_notices(
+        &self,
+        jtis: &[RefreshJti],
+    ) -> impl Future<Output = Result<usize, StoreError>> + Send {
+        self.done(|s| {
+            let asked = |t: &&Token| jtis.iter().any(|j| j.as_bytes() == t.jti);
+            let mut found: Vec<usize> = s.tokens.iter().filter(asked).map(|t| t.lineage).collect();
+            found.sort_unstable();
+            found.dedup();
+            Ok(found.iter().map(|&n| s.lineages[n].notices).sum())
+        })
     }
 }
 
@@ -506,6 +574,13 @@ impl RevocationStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (change, _) = revocation.into_parts();
         self.done(|s| {
+            let id = change.id().expose();
+            if s.sessions.iter().any(|x| x.id.expose() == id && x.revoked) {
+                if self.mode == Mode::NotifiesAgain(Op::Session) {
+                    s.notify_owned_by_session(change.id());
+                }
+                return Err(refused());
+            }
             s.revoke(
                 self.mode,
                 Op::Session,
@@ -522,6 +597,17 @@ impl RevocationStore for Fake {
     ) -> impl Future<Output = Result<OwnSessionRevoked, StoreError>> + Send {
         let (change, _) = revocation.into_parts();
         self.done(|s| {
+            let ended = s.sessions.iter().find(|x| {
+                x.revoked
+                    && x.handle
+                        .as_ref()
+                        .is_some_and(|h| h.expose() == change.handle().as_str())
+            });
+            if let Some(id) = ended.map(|x| x.id.clone())
+                && self.mode == Mode::NotifiesAgain(Op::OwnSession)
+            {
+                s.notify_owned_by_session(&id);
+            }
             let target = s
                 .sessions
                 .iter()
@@ -618,6 +704,13 @@ impl RevocationStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (change, _) = revocation.into_parts();
         self.done(|s| {
+            if s.agents.iter().any(|(id, _, r, _)| id == change.id() && *r) {
+                if self.mode == Mode::NotifiesAgain(Op::AgentRegistration) {
+                    let owner = Owner::Agent(change.id().clone());
+                    s.notify(&owner);
+                }
+                return Err(refused());
+            }
             s.revoke(
                 self.mode,
                 Op::AgentRegistration,
@@ -745,5 +838,73 @@ fn unbound_replay_after_revocation_fails_every_case() {
             reason, "attempt 0: replay by another client after revocation was not rejected",
             "{id}"
         );
+    }
+}
+
+const NOTICE_OPS: [(Op, &str); 3] = [
+    (Op::Session, "AUDB-47/session-revocation-lineage-notices"),
+    (
+        Op::OwnSession,
+        "AUDB-47/own-session-revocation-lineage-notices",
+    ),
+    (
+        Op::AgentRegistration,
+        "AUDB-47/agent-registration-revocation-lineage-notices",
+    ),
+];
+
+fn run_notices(mode: Mode) -> (usize, Vec<(&'static str, String)>) {
+    let table = block_on(run_cases(
+        "fake",
+        || Fake::new(mode),
+        &revoked_lineage_notice_cases(),
+    ));
+    let failures = table
+        .outcomes()
+        .iter()
+        .filter_map(|o| o.failure().map(|f| (o.id(), f.to_owned())))
+        .collect();
+    (table.executed(), failures)
+}
+
+// AUDB-18・AUDB-47: 通知の数の表は、正しい実装が合格し、壊した操作のケースだけが落ちる。
+#[test]
+fn lineage_notice_mutants_fail_only_their_case() {
+    for mode in [Mode::Correct, Mode::DeletesUnconsumed] {
+        assert_eq!(
+            run_notices(mode),
+            (NOTICE_OPS.len(), Vec::new()),
+            "{mode:?}"
+        );
+    }
+    for (op, id) in NOTICE_OPS {
+        for (mode, why) in [
+            (
+                Mode::SkipsNotice(op),
+                "first: lineage notices missing 2, extra 0",
+            ),
+            (
+                Mode::DoublesNotice(op),
+                "first: lineage notices missing 0, extra 2",
+            ),
+            (
+                Mode::NotifiesEnded(op),
+                "first: lineage notices missing 0, extra 1",
+            ),
+            (
+                Mode::NotifiesUntouched(op),
+                "first: lineage notices missing 0, extra 1",
+            ),
+            (
+                Mode::NotifiesAgain(op),
+                "second: lineage notices missing 0, extra 3",
+            ),
+        ] {
+            let (executed, failures) = run_notices(mode);
+            assert_eq!(executed, NOTICE_OPS.len(), "{mode:?}");
+            let ids: Vec<_> = failures.iter().map(|(id, _)| *id).collect();
+            assert_eq!(ids, [id], "{mode:?}: {failures:?}");
+            assert!(failures[0].1.ends_with(why), "{mode:?}: {failures:?}");
+        }
     }
 }

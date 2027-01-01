@@ -25,6 +25,7 @@ use fandhe_auth_core::db_contract::{
     SessionTouchInterval, SessionTouchOutcome, SessionValueHash, StoreError, StoredCredential,
     TokenStore,
 };
+use fandhe_auth_db_tests::contract::ledger_backed::lineages::RefreshLineageNoticeReadBack;
 use fandhe_auth_db_tests::contract::{
     auth_code::{
         AuthCodeIssuedReadBack, IssuedCounts,
@@ -33,8 +34,10 @@ use fandhe_auth_db_tests::contract::{
     session::SessionValueHashSource,
     token::agent_reuse::AgentLineageSeed,
     token::exchange_lineage::notice::{ExchangeNoticeReadBack, exchange_notice_cases},
-    token::exchange_lineage::{client_binding_exchange_cases, code_lineage_cases},
-    token::revoked_reuse::revoked_reuse_cases,
+    token::exchange_lineage::{
+        client_binding_exchange_cases, code_lineage_cases, code_lineage_notice_cases,
+    },
+    token::revoked_reuse::{revoked_lineage_notice_cases, revoked_reuse_cases},
     token::session_idle::session_idle_exchange_cases,
     token::session_renewal::session_renewal_token_cases,
     token::session_revoked_tokens::session_revoked_token_cases,
@@ -391,6 +394,23 @@ impl CredentialStore for Store {
 }
 
 /// 読み返し（試験専用）。`$n` 束縛だけで、時刻は引数で渡す（AUDB-16）。誤りは `Unknown` に畳む（AUDB-5）。
+/// - 前提: 系列を `refresh_tokens` の行から引くので、行を消さないこの参照実装だけに使う。行を消す保存先に
+///   写すと、通知があっても 0 件と読む。
+impl RefreshLineageNoticeReadBack for Store {
+    async fn count_lineage_notices(&self, jtis: &[RefreshJti]) -> Result<usize, StoreError> {
+        let ids: Vec<Vec<u8>> = jtis.iter().map(|j| j.as_bytes().to_vec()).collect();
+        let count: i64 = sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM refresh_lineage_notice_targets WHERE lineage_id IN ",
+            "(SELECT lineage_id FROM refresh_tokens WHERE jti = ANY($1))"
+        ))
+        .bind(ids)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|_| StoreError::Unknown)?;
+        usize::try_from(count).map_err(|_| StoreError::Unknown)
+    }
+}
+
 impl RefreshReuseReadBack for Store {
     async fn count_refresh_effects(
         &self,
@@ -577,4 +597,16 @@ async fn session_idle_exchange_cases_pass_on_reference_impl() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn exchange_notice_cases_pass_on_reference_impl() {
     run_on_reference_impl(exchange_notice_cases(), 6).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn revoked_lineage_notice_cases_pass_on_reference_impl() {
+    run_on_reference_impl(revoked_lineage_notice_cases(), 3).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn code_lineage_notice_cases_pass_on_reference_impl() {
+    run_on_reference_impl(code_lineage_notice_cases(), 3).await;
 }
