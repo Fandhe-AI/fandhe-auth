@@ -131,3 +131,17 @@ API Key の操作は外向き 1 種類と監査の語を保つため、`SessionI
 - #1747: 連絡先の変更の拒否が復旧の制限によることは `RecoverySession` で確かめられる。
 - セッションの一覧と他のセッションの失効は、復旧セッションを拒むが 403 の種類を持たない。分けるかは未決。
 - 承認の画面の `session_valid` に、復旧セッションを真で渡さない前提がある（`TASK-177`・`TASK-238`）。
+- 入口の公開・結線はしていない。公開の条件は #8321 のまま。
+
+### 流したコマンド
+
+`main` の `ee605869e` を基準にした作業ツリーで流した。semver-checks の基準も `ee605869e`。
+
+| コマンド | 終了コード |
+| --- | --- |
+| `cargo fmt --all -- --check`・`make build`・`make lint`・`make check`・`make test`・`make secret-scan` | 0 |
+| `cargo semver-checks -p fandhe-auth-core --baseline-rev ee605869e --release-type patch` | 0 |
+| `make api-diff`（`cargo-public-api` が手元に無く未検証） | 未実行 |
+
+保存の条件・SQL は変えていないので、PostgreSQL の試験は流していない。
+セキュリティの確認は、実装した担当自身が OWASP Top 10 の観点で差分を見たもので、`security-auditor` の独立した監査ではない。
