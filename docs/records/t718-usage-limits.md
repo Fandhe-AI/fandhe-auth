@@ -74,7 +74,7 @@
 | `tombstone_ledger`・`ledger_application`（`ledger_candidate`） | 2 プロセスの追記と途中停止、台帳先行の順、複数プロセスからの同時の再適用 | #8252 |
 | `distinct_ledgers`・`ledger_identity` | `ledger_candidate` に入らないので別に流す | — |
 | `ledger_effects`・`ledger_invitations`・`ledger_raw_records` | 失効・退役の時刻が記録の時刻と等しいこと、招待の無効化が再適用と同じトランザクションであること、招待の消費と再適用の同時、途中で失敗した再適用、警報の送出 | #8252・#1583・#2132・#2135 |
-| `ledger_settlement` | 監査の記録と番号の更新が別のトランザクションで途中で止まる形、記録を後から書き換える口や権限、担当が本当に人かどうか | — |
+| `ledger_settlement` | 監査の記録と番号の更新が別のトランザクションで途中で止まる形、記録を後から書き換える口や権限、担当が本当に人かどうか、台帳の ID が未登録のときに残る記録、競合で負けた側の記録と並行に成功した 2 回の記録の件数、番号 0 件のときの記録の失敗 | — |
 | `ledger_backed` | 削除・復旧と回転の同時実行、成否が分からない（`Unknown`）場合、番号を飛ばして採る台帳、残したセッションの作成時刻と絶対期限（`SESS-34`）、アクセストークンの `jti`。詳細は [t617-lineage-effects.md](./t617-lineage-effects.md) | #8256・#1563（→ 2026-12-31: #8256 の分は #8364） |
 | `audit` | この repo では入口 `suite::audit` を通した実装は無い（[t718-full-run.md](./t718-full-run.md) の 5 章） | — |
 
