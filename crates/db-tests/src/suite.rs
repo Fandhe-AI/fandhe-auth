@@ -36,7 +36,7 @@
 //!   復旧の開始と完了が切れた行を拒むかは見ない（#8096）。成立した書き込みが最後の操作の時刻を進めるかも見ない。
 //! - `auth_code`: 期限の後・セッション無効の後の再提示の失効（契約の doc で未決）、セッション無効のコードへの不一致の提示、
 //!   不一致で消費した後の再度の不一致。
-//! - `token`: 交換で始まる系列は、再提示の失効の通知の件数と、系列の通知を見ない（#8364）。セッションの失効での `jti` の記録は、
+//! - `token`: 交換で始まる系列の通知は数だけを見て、宛先と中身は見ない。セッションの失効での `jti` の記録は、
 //!   交換したクライアント宛のセッションの通知とともに `exchange_notice_cases` が見る（見る操作の範囲はその module の説明）。
 //!   回転と無操作の期限では、拒否・再利用のときの発行の記録と通知の件数を見ない。再利用が同じセッションの別の系列を失効させるかは
 //!   見ない（契約の文が決めていない。#8304）。再提示と回転の同時は
@@ -62,14 +62,14 @@
 //!   `ledger_effects`・`ledger_invitations`・`ledger_settlement` は `ledger_candidate` の後、`ledger_raw_records` の
 //!   前に流す（`ledger_raw_records` は番号が止まった状態で終わる）。
 //! - `ledger_backed`: passkey の削除と復旧の完了だけを流す。並行は欠番の記録と同時に出す組だけを見る。
-//!   台帳の ID の未登録を見る 4 ケースは、`factory` が ID を登録していない新しい保存先を返すことが前提。
+//!   台帳の ID が未登録であることを前提にする 5 ケースは、`factory` が ID を登録していない新しい保存先を返すことが前提。
 //!   登録した DB は記録を示さない削除と復旧の完了を拒む（`D-2026-12-31-2` の (3)(a)）ため、記録なしでこの 2 つを呼ぶ
 //!   ほかの表も、ID を登録していない保存先を返すことが前提。ID を読めないときの扱いは
 //!   [`ledger_backed::lineages::LedgerIdUnreadableSeed`] で 1 ケースだけが見る。
 //!   ほかの並行・成否不明（確定したかもしれない `Unknown`）・再適用で済んだ番号でのやり直し・
 //!   再適用によるセッションの失効と、番号を 2 つ以上飛ばして採る台帳で番号を進めない実装は見ない。
 //!   記録を添えた削除・復旧の完了のセッション・系列・`jti` の失効と系列の通知の数は見るが、通知の宛先と中身、
-//!   確定の後に系列だけを別に失効させる形（追跡 #8364）、失効と記録の時刻の値と記録の二重（追跡 #8304）、
+//!   確定の後に系列だけを別に失効させる形（途中で止める口が届かない分。`RevocationStore` の doc）、失効と記録の時刻の値と記録の二重（追跡 #8304）、
 //!   削除・復旧と回転の同時実行（追跡 #1563）、アクセストークンの `jti` は見ない。ログアウトなどの後の再利用の判定は `token` の表が見る。
 //!   通常の切替で退役済みの署名鍵の時刻が再適用で動かないことは見ない（契約の義務なので、実装の側で試験する）。
 //!
@@ -531,6 +531,7 @@ contracts! {
             + AgentLineageSeed + RefreshReuseReadBack + SessionRevocationMarkSeed + AgentRevocationMarkSeed + LedgerIdUnreadableSeed
             + RefreshLineageNoticeReadBack + LedgerEffectReadBack
             + ledger_backed::UnusableSessionSeed
+            + CredentialDeleteSessionTimesReadBack
     ] {
         ledger_backed::cases,
         ledger_backed::effects::effect_cases,
@@ -682,7 +683,8 @@ contracts! {
             + SessionValueHashSource + SessionExpirySeed + SessionOwnedRefreshSeed
             + AuthCodeStore + AuthCodeIssuedReadBack + AuthCodeInterruptedExchange
             + SessionRecoveryScopeSeed + RevocationStore + CredentialStore + SessionSeed
-            + ExchangeNoticeReadBack
+            + ExchangeNoticeReadBack + RefreshLineageNoticeReadBack
+            + RevocationInterruptedRevoke
     ] {
         token::rotation_cases,
         token::reuse_cases,
@@ -703,6 +705,9 @@ contracts! {
         token::client_binding::client_binding_agent_cases,
         token::revoked_reuse::revoked_reuse_cases,
         token::revoked_reuse::revoked_reuse_connection_cases,
+        token::revoked_reuse::revoked_lineage_notice_cases,
+        token::revoked_reuse::revoked_lineage_interrupted_cases,
+        token::exchange_lineage::code_lineage_notice_cases,
     }
 
     fn tombstone_ledger / tombstone_ledger_report where [TombstoneLedger] {

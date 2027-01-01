@@ -169,6 +169,37 @@
 - 独自 scheme のネイティブアプリの登録も拒否になる。本番での拒否は `OPRV-8`・`OPRV-73` の (b) の字句どおり（どちらも検討中）。案なのは、scheme の無い値・解釈できない値を (b) に数えることと、開発プロファイルでも拒否すること（D7）。そのようなアプリを登録する予定が無いかは、利用者の確認が要る。
 - `OPRV-73`・`OPRV-8` を満たした・確定にする記録ではない（`ACPT-7`）。
 
+2027-01-01 追記（#5768。上の文は記録した時点のもので、書き換えない）: 負の試験と、条件の id との対応。
+
+- 公開の入口（`crates/core/tests/client_registry_load.rs`。本番固定）:
+  - P1: `oprv73_non_https_issuer_never_yields_a_config_to_load_with`
+  - P4: `oprv73_non_loopback_http_redirect_uri_is_rejected_in_production`
+  - P5: `oprv73_loopback_http_redirect_uri_is_rejected_in_production`
+  - P6: `oprv73_redirect_uri_that_is_not_an_https_url_is_rejected_in_production`
+  - P8: `oprv73_allow_post_is_rejected_in_production_regardless_of_the_first_party_mark`
+  - P9: `ocl13_non_https_or_userinfo_backchannel_logout_uri_is_rejected_in_production`
+- P4〜P6・P8・P9 の上の試験は、発行者が `https://issuer.example.test` と `https://localhost` の両方の設定で読む。開発を明示しない設定は、発行者が localhost でも本番として拒否する。
+- crate 内（開発の区分）:
+  - D1: `dpol32_development_not_created_for_non_localhost_issuer`（開発を作れないことまで）
+  - D3・D4（`backchannel_logout_uri` の分）: `oprv73_dev_profile_rejects_http_to_a_non_localhost_host`
+  - D7・D8（`backchannel_logout_uri` の分）: `oprv73_dev_profile_rejects_urls_that_are_neither_http_nor_https`
+  - D5（`allow_post` の分）: `ocl19_allow_post_true_is_rejected_in_every_profile`。D6: `ocl13_dev_profile_rejects_userinfo_for_the_whole_load`
+  - D8 の `iss` の分: D1 の試験（`ftp://localhost`・scheme の無い値で開発を作れない）と `oprv73_non_https_issuer_is_rejected_by_validate`
+- 開発で localhost の http の `redirect_uris` を受け入れるかは、新しい試験では固定していない（#3571）。今の拒否は、既存の `oprv73_dev_profile_also_rejects_localhost_http_redirect_uri` が固定している。#3571 で受け入れるときは、その期待も変える。
+
+負の試験を置いていない条件と担当:
+
+| 条件 | 置けない理由 | 担当 |
+| --- | --- | --- |
+| P2・P3・D2、D8 の discovery・各エンドポイントの分 | URL を受ける口が無い | #3654・#3655・#3570 |
+| P7・D5 の PKCE の分 | 登録の項目が無い | #3573 |
+| P10、D4・D8 の `jwks_uri` の分 | 項目が無い | #3054・#3394 |
+| P11、D4・D6・D8 の受け口の分 | 登録の型も欄も無い | #2152〜#2155 |
+| 開発を明示した設定を公開の入口から拒否すること | 結線が無い | #3570 |
+
+- `jwks_uri` や PKCE の項目を書いた登録が `UnknownItem` になることは、値を見た拒否でも項目名つきの拒否でもないので、負の試験に数えない。
+- `OPRV-73`・`OPRV-4`・`OPRV-8`・`OPRV-43`・`OCL-13`・`OCL-19` を満たした・確定にする記録ではない（`ACPT-7`）。
+
 ## 人の判定
 
 未記入。
