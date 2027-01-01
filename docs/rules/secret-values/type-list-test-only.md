@@ -95,3 +95,4 @@
 - `crates/core/src/invitation/tests/finish_tests.rs` の `OpenedStart`・`MockStore`（試験 module の非公開の型。実行時に作る招待と結び付けの値を `SecretString` で持つ。`Debug` は実装しない。TASK-247 1/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/core/src/invitation/tests/finish_verify_tests.rs` の `Flow`・`Verifier`（試験の非公開の型。state の本体を `SecretString` で持つ。`Debug` は実装しない。TASK-247 2/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/core/src/invitation/tests/finish_count_tests.rs` の `Invitation`・`Attempt` と、それらを持つ `Rows`・`SharedStore`・`Started`・`World`（試験の非公開の型。招待と結び付けの値を `SecretString` で持つ。`Debug` は実装しない。TASK-247 4/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
+- `crates/core/src/access_claims/key_rotation_tests.rs` の `SharedKeyPort`（試験用の非公開の型。HMAC の鍵を持つ。`Debug` なし。SECR-10・SECR-29）
