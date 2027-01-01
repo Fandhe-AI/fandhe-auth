@@ -42,3 +42,9 @@
 - 構成別の表（`D-2026-12-12-17` の (3)(c)）: 本番と開発の差は localhost の http（開発のみ受付）、ユーザー情報つきの localhost の http（本番は `NotHttps`、開発は `UserInfo`）、不正な port（本番は `NotHttps`、開発は `Malformed`）。IP リテラルは開発でも `NotHttps`。
 - 範囲外: 許すネットワークの CIDR（`TASK-389`）、送出時の検査（`TASK-389`・`TASK-401`）、`DPOL-32` の走査の許可リスト（`TASK-273`・#3570）。
 - `OCL-13` は検討中のまま（`ACPT-7`）。
+
+2027-01-01 追記（#8340。上の文は記録した時点のもので、書き換えない）:
+
+- 1/4 の「人の判断の待ち」の fragment の拒否は、利用者の指示「今後の確認は推奨で進めてください」により推奨で進めた（番号 318。厳しくする向き）。個別の答えではなく、最後に利用者が確認する。`OCL-13` に条件が無いことは変わらない。根拠は OpenID Connect Back-Channel Logout 1.0 の 2.2。
+- 2/4 の「authority の外の `@` は受け付けたままにする」のうち、fragment の中の `@` は、userinfo ではなく `Fragment` の理由で拒否になった。path と query の `@` は今も受け付ける。
+- `OCL-13` は検討中のまま（`ACPT-7`）。詳細は `task-779-reject-list.md` の #8340 の追記。

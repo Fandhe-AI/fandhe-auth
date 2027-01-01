@@ -57,7 +57,7 @@ impl fmt::Debug for ContactChange {
 /// [`Contact::comparison_key`]、保存と配送は [`Contact::as_str`]。失敗は `Output` で返し、成功と読ませない。
 /// [`ContactChange::acting_session`] の条件（定義は [`ActingSessionCondition`]）を変更の書き込みと同じ 1 つの操作の中で
 /// 確かめ、不成立なら何も変えず、理由を区別しない失敗を `Output` で返す。条件を読まずに書く実装は契約違反。
-// TODO(TASK-253): 保存の契約と実装。順序（TASK-560・#1587）と拒否の記録の扱い（#7896）を待つ（#1734）。
+// TODO(TASK-253): 保存の契約と実装。順序（TASK-560・#1587）と拒否の記録の扱い（#7992・#2122）を待つ（#1734）。
 pub(crate) trait ContactChangeEffect: Send {
     /// 変更の結果。
     type Output;

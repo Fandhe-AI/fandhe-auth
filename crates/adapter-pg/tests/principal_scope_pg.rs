@@ -442,7 +442,7 @@ async fn credential_delete_cases_pass_on_postgres() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (5, 0));
+    assert_eq!((report.executed(), report.failed()), (6, 0));
     pool.close().await;
     running.stop().expect("stops");
 }
@@ -793,7 +793,7 @@ async fn sessions_and_credential_injection_leave_no_rows_on_postgres() {
 }
 
 // 8/8: 5 つの表を一式で流す。
-const SUITE_IDS: [&str; 24] = [
+const SUITE_IDS: [&str; 25] = [
     "AUDB-47/principal-lineages",
     "AUDB-47/principal-sessions-lineages",
     "AUDB-47/revoked-owner-lineage",
@@ -811,6 +811,7 @@ const SUITE_IDS: [&str; 24] = [
     "AUDB-47/credential-delete-rejected",
     "AUDB-47/credential-delete-keep-session",
     "AUDB-47/credential-delete-revoked-keep",
+    "AUDB-47/credential-delete-revoked-session",
     "AUDB-47/principal-injection",
     "AUDB-47/principal-sessions-injection",
     "AUDB-47/credential-delete-injection",
