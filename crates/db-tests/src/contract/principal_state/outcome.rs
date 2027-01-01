@@ -153,6 +153,7 @@ pub(super) fn invitations<S: PrincipalStateContract>(store: &S) -> CaseFuture<'_
 }
 
 /// 記録つきの停止は本人の API Key・PAT を記録の番号で失効させる。再開しても戻さず、次の停止で番号が進む。
+/// 操作者の分は変えない。
 pub(super) fn key_revocation<S: PrincipalStateContract>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let ready = ready(store, Op::Suspend).await?;
@@ -173,6 +174,10 @@ pub(super) fn key_revocation<S: PrincipalStateContract>(store: &S) -> CaseFuture
             if retrying("read keys", read).await? != suspension {
                 return Err("the keys are not revoked by the latest suspension".to_owned());
             }
+        }
+        let other = || store.read_state_key_revocation(&by.id);
+        if retrying("read keys", other).await?.is_some() {
+            return Err("the keys of another principal were revoked".to_owned());
         }
         Ok(())
     })

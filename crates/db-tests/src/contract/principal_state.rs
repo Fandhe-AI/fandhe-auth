@@ -252,6 +252,10 @@ pub fn cases<S: PrincipalStateContract>() -> Vec<Case<S>> {
             stopped_actor::<S, Delete>
         ),
         case!(
+            "LIFE-49/delete-by-removed-actor",
+            deletion::removed_actor::<S>
+        ),
+        case!(
             "LIFE-49/delete-by-stopped-self",
             deletion::stopped_self::<S>
         ),

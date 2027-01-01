@@ -163,6 +163,29 @@ pub(super) fn stopped_self<S: PrincipalStateContract>(store: &S) -> CaseFuture<'
     })
 }
 
+/// 削除済みの管理者は、残っているセッションでほかの本人を削除できない。
+pub(super) fn removed_actor<S: PrincipalStateContract>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let ready = ready(store, Delete::OP).await?;
+        let second = admin(store).await?;
+        succeed(store, &second, &ready.by.id, Delete::OP).await?;
+        let before = seen(store, &ready.target).await?;
+        let new = record(store, &ready.by, &ready.target, Delete::OP).await?;
+        let result = call(
+            store,
+            Delete::OP,
+            &ready.by.session,
+            &ready.target,
+            version_of(&before),
+            Some(&new),
+            NOW,
+        )
+        .await?;
+        let expected = |e| matches!(e, StoreError::Rejected(_));
+        expect_unchanged(store, &ready, &before, result, expected).await
+    })
+}
+
 /// 削除は対象が発行した招待を使えなくする。ほかの発行者の招待は残る。
 pub(super) fn invitations<S: PrincipalStateContract>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
@@ -176,7 +199,7 @@ pub(super) fn invitations<S: PrincipalStateContract>(store: &S) -> CaseFuture<'_
     })
 }
 
-/// 削除は本人の API Key・PAT を削除の記録の番号で失効させる。前の停止の番号より進む。
+/// 削除は本人の API Key・PAT を削除の記録の番号で失効させる。前の停止の番号より進み、操作者の分は変えない。
 pub(super) fn key_revocation<S: PrincipalStateContract>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let ready = ready(store, Delete::OP).await?;
@@ -187,6 +210,10 @@ pub(super) fn key_revocation<S: PrincipalStateContract>(store: &S) -> CaseFuture
             if retrying("read keys", read).await? != Some(seq) {
                 return Err("the keys are not revoked by the latest record".to_owned());
             }
+        }
+        let other = || store.read_state_key_revocation(&by.id);
+        if retrying("read keys", other).await?.is_some() {
+            return Err("the keys of another principal were revoked".to_owned());
         }
         let records = retrying("read records", || store.read_state_records(target)).await?;
         if !records.contains(&ChangeKind::Revocation) {

@@ -3,6 +3,7 @@
 //! 状態は `principal_ledger_states`、本人は `principals`、変更の記録は `change_records` に持つ。停止・削除での
 //! 未消費の招待の無効化は、招待の表の trigger が同じトランザクションで行う。API Key・PAT のまとめての失効は
 //! 台帳の番号で持つので、記録の無い停止・削除は台帳の ID の登録によらず拒否する（人の確認待ち。#1870）。
+//! 発行した再招待の無効化はまだ無い（再招待の表に発行者の列が無い）。TODO(#8334)
 
 use crate::invitation::kind_name;
 use crate::ledger_application::{

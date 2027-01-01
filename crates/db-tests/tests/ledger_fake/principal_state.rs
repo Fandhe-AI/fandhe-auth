@@ -40,10 +40,14 @@ pub(crate) enum Broken {
     IgnoresVersion,
     /// 操作者の状態を見ない。
     IgnoresActorState,
+    /// 停止中の操作者だけを拒み、削除済みの操作者を通す。
+    AcceptsDeletedActor,
     /// 停止で招待を残す。
     KeepsInvitations,
     /// 停止で API Key・PAT を失効させない（変更の記録は残す）。
     KeepsApiKeys,
+    /// API Key・PAT の失効を、本人を絞らずに全員へ書く。
+    RevokesEveryonesKeys,
     /// API Key・PAT の失効の番号を、空のときだけ書く。
     FillsKeySeqOnce,
     /// 手前の未適用を見ずに、適用済みの番号を記録の番号まで進める。
@@ -201,10 +205,10 @@ impl WithStates {
         let live = book.sessions.iter().any(|(id, owner, expires)| {
             *id == session && owner == actor && call.acting.at_ms() < *expires
         });
-        let stopped = book
-            .people
-            .get(actor)
-            .is_none_or(|p| p.state != PrincipalState::Active);
+        let stopped = book.people.get(actor).is_none_or(|p| match self.broken {
+            Broken::AcceptsDeletedActor => p.state == PrincipalState::Suspended,
+            _ => p.state != PrincipalState::Active,
+        });
         if !live || (stopped && self.broken != Broken::IgnoresActorState) {
             return Some(Rejection::AlreadyConsumed);
         }
@@ -273,6 +277,14 @@ impl WithStates {
             state.mark_done(std::slice::from_ref(record));
             if self.broken == Broken::CrossesUnapplied {
                 state.move_applied(std::slice::from_ref(record));
+            }
+        }
+        if call.to != PrincipalState::Active
+            && self.broken == Broken::RevokesEveryonesKeys
+            && let Some(record) = call.record
+        {
+            for person in book.people.values_mut() {
+                person.keys_revoked = Some(record.seq());
             }
         }
         if call.to != PrincipalState::Active && self.broken != Broken::KeepsInvitations {

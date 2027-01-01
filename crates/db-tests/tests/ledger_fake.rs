@@ -2418,6 +2418,7 @@ const REFUSALS: &[&str] = &[
     "-deleted",
     "-dead-session",
     "-by-stopped-actor",
+    "-by-removed-actor",
     "-concurrent",
 ];
 
@@ -2455,9 +2456,11 @@ fn principal_state_cases_fail_only_on_their_targets() {
         (Broken::PassesWithoutRecord, &["-missing-record"]),
         (Broken::SuspendsWithoutLedger, &["/suspend-no-ledger"]),
         (Broken::IgnoresVersion, &["-stale-version"]),
+        (Broken::AcceptsDeletedActor, &["-by-removed-actor"]),
+        (Broken::RevokesEveryonesKeys, &["-revokes-api-keys"]),
         (
             Broken::IgnoresActorState,
-            &["-by-stopped-actor", "-by-stopped-self"],
+            &["-by-stopped-actor", "-by-removed-actor", "-by-stopped-self"],
         ),
         (Broken::KeepsInvitations, &["-drops-invitations"]),
         (
@@ -2487,6 +2490,6 @@ fn principal_state_cases_fail_only_on_their_targets() {
     ] {
         let mut expected: Vec<&str> = names.iter().flat_map(|name| both(name)).collect();
         expected.sort_unstable();
-        assert_eq!(failed(broken), (46, expected), "{broken:?}");
+        assert_eq!(failed(broken), (47, expected), "{broken:?}");
     }
 }

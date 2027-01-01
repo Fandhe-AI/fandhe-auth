@@ -131,9 +131,12 @@
 - `PrincipalStateStore::delete_principal` も、記録を添えれば DB の書き込みの中で台帳の ID を照らす（台帳の先の照合と合わせて 2 回）。
 - 記録の無い削除は、ID を登録していない DB でも `LedgerRecordRequired` で拒否し、何も書かない。削除も API Key・PAT の失効を台帳の番号で表すため、停止の番号 362 と同じ理由を当てた（Claude の案で、人の確認待ち）。代償は、未登録の DB では削除ができないこと。
 - 削除は戻せない。追記の後に DB が拒否・失敗した削除の記録も、再適用で効く。停止と競合して拒否した本人の削除も同じ。入口は crate の中だけで、外へはつながない（#2122・#8324・#8325）。
-- 表（`suite::principal_state`）は 28 件から 46 件。偽の実装に壊した形を 3 つ足した（停止中からの削除を拒む・削除済みをもう一度削除する・未登録の DB で記録なしの削除を通す）。ケースを足す前の 28 件では 3 つとも合格し、足した後は狙いのケースだけで落ちる。台帳の ID を照らさない形と記録なしで通す形は、削除のケースでも落ちる。
-- PostgreSQL の試験は `principal_state_pg.rs`（表の 46 件と、確定の時点の失敗）と `ledger_first_pg.rs`（追記の失敗と応答の喪失）に削除を足した。削除とほかの操作の重なり、入口からの通しは試していない（#8385）。
+- 表（`suite::principal_state`）は 28 件から 47 件。偽の実装に壊した形を 3 つ足した（停止中からの削除を拒む・削除済みをもう一度削除する・未登録の DB で記録なしの削除を通す）。ケースを足す前の 28 件では 3 つとも合格し、足した後は狙いのケースだけで落ちる。台帳の ID を照らさない形と記録なしで通す形は、削除のケースでも落ちる。
+- さらに壊した形を 2 つ足した（削除済みの操作者を通す・鍵の失効を本人を絞らずに書く）。ケースと確かめを足す前の 46 件では 2 つとも合格し、足した後の 47 件では狙いのケースだけで落ちる。鍵の失効の形に備えて、停止のケースにも操作者の分の確かめを足した。削除済みの操作者は、停止と再開のケースでは見ていない。
+- 削除の後のセッション・refresh の失効は無い（#2349）。追記の後に DB が拒否した削除の再適用の扱いは #2122 で追う。
+- PostgreSQL の試験は `principal_state_pg.rs`（表の 47 件と、確定の時点の失敗）と `ledger_first_pg.rs`（追記の失敗と応答の喪失）に削除を足した。削除とほかの操作の重なり、入口からの通しは試していない（#8417）。
 - 版を 0.0.28 から 0.0.29 に上げた（必須メソッドの追加）。差分検査は `cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor` で、base `a450aa71c5ca2b51809363d9abd0cd6bdc9f1a5a`、head `b2018b5711bb629db0ff47f8b489d9c1dcdf8fe0`。`core` は `trait_method_added`（`delete_principal`）の 1 件、`db-tests`・`secret`・`client`・`plugin-oidc` は 0 件。この後のコミットは、この文書だけを変える。`make api-diff` は手元に `cargo-public-api` が無く流していない。
 - PostgreSQL の試験: 版を上げたコミット（`build: 版を 0.0.29 に上げる`）の内容で adapter-pg の 130 対象を 1 つずつ流し、126 対象が合格した。不合格の `auth_code_contract_pg`（コンテナの起動の失敗 `StartFailed` の 1 件）・`refresh_deadlock_repro_pg`・`refresh_deadlock_absorb_repro_pg`（修正前の形のデッドロックが再現しない。負荷に左右される対照）は、流し直して合格した。`ops_registry_pg` は 2 件のうち 1 件が 9 分を超えて終わらず未検証。`principal_state_pg`・`ledger_first_pg` は `b2018b5711bb629db0ff47f8b489d9c1dcdf8fe0` でも合格した。`main` の取り込みで増えた対象は流していない。
 - `it-harness` の Docker の試験 6 件は、`main` の後の取り込みより前の `b2ff4f075` の内容で合格した。
 - 訂正（上の「この後のコミットは、この文書だけを変える」は合わない）: head `b2018b571` より後のコミットは、この文書のほかに `docs/records/t718-items.md` と、`crates/db-tests/src/contract/principal_state.rs`・`crates/db-tests/src/contract/principal_state/deletion.rs` の doc コメント各 1 行を変える。`.rs` の差はコメントだけで、差分検査と PostgreSQL の試験は流し直していない。
+- 訂正 2: 上の訂正の後に `main` を取り込み、削除のケースと確かめも足して、`.rs` はコメント以外も変わった。取り込みの後の形での PostgreSQL の試験と公開 API の差分検査の結果は PR の本文に書く。上の結果はその形の結果ではない。
