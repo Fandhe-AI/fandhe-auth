@@ -27,7 +27,8 @@ use fandhe_auth_core::db_contract::{
     SessionScopeAssignment, SessionStore, SigningKeyId, StoreError, TokenStore, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::ledger_backed::lineages::{
-    AgentRevocationMarkSeed, LedgerIdUnreadableSeed, SessionRevocationMarkSeed,
+    AgentRevocationMarkSeed, LedgerIdUnreadableSeed, RefreshLineageNoticeReadBack,
+    SessionRevocationMarkSeed,
 };
 use fandhe_auth_db_tests::contract::ledger_effects::{
     LedgerEffectReadBack, LedgerPrincipalEffects, LedgerPrincipalState,
@@ -1035,6 +1036,21 @@ impl RefreshReuseReadBack for Backed {
     }
 }
 
+impl RefreshLineageNoticeReadBack for Backed {
+    async fn count_lineage_notices(&self, jtis: &[RefreshJti]) -> Result<usize, StoreError> {
+        let ids: Vec<Vec<u8>> = jtis.iter().map(|j| j.as_bytes().to_vec()).collect();
+        let count: i64 = sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM refresh_lineage_notice_targets WHERE lineage_id IN ",
+            "(SELECT lineage_id FROM refresh_tokens WHERE jti = ANY($1))"
+        ))
+        .bind(ids)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|_| StoreError::Unknown)?;
+        usize::try_from(count).map_err(|_| StoreError::Unknown)
+    }
+}
+
 type PrincipalRow = (Option<String>, Option<i64>, bool);
 
 /// 読み返し（試験専用。`ledger_contract_pg.rs` と同じ問い合わせ）。
@@ -1094,7 +1110,7 @@ impl LedgerEffectReadBack for Backed {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn ledger_backed_contract_table_runs() {
-    const DATABASES: [&str; 41] = [
+    const DATABASES: [&str; 42] = [
         "CREATE DATABASE ledger_backed_0",
         "CREATE DATABASE ledger_backed_1",
         "CREATE DATABASE ledger_backed_2",
@@ -1136,6 +1152,7 @@ async fn ledger_backed_contract_table_runs() {
         "CREATE DATABASE ledger_backed_38",
         "CREATE DATABASE ledger_backed_39",
         "CREATE DATABASE ledger_backed_40",
+        "CREATE DATABASE ledger_backed_41",
     ];
     let (running, admin) = setup().await;
     let mut pools = Vec::new();
