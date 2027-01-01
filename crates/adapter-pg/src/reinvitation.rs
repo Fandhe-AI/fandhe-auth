@@ -124,6 +124,15 @@ mod tests {
             "n.principal_id = $4 AND (u.state IS NULL OR u.state = 'active')",
             "UPDATE reinvitations SET revoked = TRUE FROM allowed",
             "SELECT $5, $4, $6, $2 FROM allowed",
+            // 条件の結合・桁あふれの守り・旧い行の条件。
+            "SELECT 1 WHERE EXISTS (SELECT 1 FROM auth_sessions s \
+            JOIN session_principals p ON p.session_row_id = s.row_id WHERE ",
+            "s.session_id_sha256 = $1 AND p.principal_id = $2 AND s.revoked_at_ms IS NULL \
+            AND $3 < s.expires_at_ms AND s.scope = 'standard' AND CASE ",
+            "CASE WHEN s.last_active_at_ms <= 9223372036854775807 - s.idle_timeout_ms",
+            "ELSE false END) AND EXISTS (SELECT 1 FROM principal_roles r JOIN ",
+            "(t.state IS NULL OR t.state = 'active')) AND EXISTS (SELECT 1 FROM principals n JOIN ",
+            "WHERE principal_id = $4 AND NOT consumed AND NOT revoked)",
         ] {
             assert!(ISSUE.contains(part), "{part}");
         }

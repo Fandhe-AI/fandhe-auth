@@ -22,6 +22,9 @@ const RECORD_GATE: &str = "LOCK TABLE change_records IN EXCLUSIVE MODE";
 const OPEN_ROWS: &str = "SELECT count(*) FROM reinvitations \
     WHERE principal_id = $1 AND NOT consumed AND NOT revoked";
 const REVOKED_OF: &str = "SELECT revoked FROM reinvitations WHERE secret_sha256 = $1";
+/// 既にある状態の行を直接書き換える（挿入の前の関数は動かない）。
+const UPDATE_STATE: &str = "UPDATE principal_ledger_states SET state = $2, state_seq = 1 \
+    WHERE principal_id = $1";
 
 impl ReinvitationIssueReadBack for Store {
     async fn count_reinvitation_rows(
@@ -318,6 +321,35 @@ async fn a_disqualification_outside_read_committed_is_refused() {
         // 陽性対照: 同じ変化は READ COMMITTED では書ける（上の失敗は分離レベルによる）。
         assert_eq!(apply(&pool, acting.principal(), change).await, Ok(()));
     }
+    // 行がある本人の UPDATE では行の前の関数は動かず、行の後の関数だけが拒む。
+    let acting = admin(&pool, id(17, 0)).await;
+    with_state_row(&pool, acting.principal()).await;
+    let who = acting.principal().as_bytes();
+    for isolation in isolations {
+        for state in ["suspended", "deleted"] {
+            let mut tx = pool.begin().await.expect("begin");
+            sqlx::query(isolation)
+                .execute(&mut *tx)
+                .await
+                .expect("isolation");
+            let got = sqlx::query(UPDATE_STATE)
+                .bind(who)
+                .bind(state)
+                .execute(&mut *tx)
+                .await;
+            assert!(got.is_err(), "{state} {isolation}");
+        }
+    }
+    // 陽性対照: 同じ UPDATE は READ COMMITTED では書ける。
+    for state in ["suspended", "deleted"] {
+        let done = sqlx::query(UPDATE_STATE)
+            .bind(who)
+            .bind(state)
+            .execute(&pool)
+            .await
+            .expect("read committed");
+        assert_eq!(done.rows_affected(), 1, "{state}");
+    }
     pool.close().await;
     running.stop().expect("stops");
 }
@@ -477,6 +509,45 @@ async fn concurrent_issues_keep_one_open_row_and_do_not_deadlock() {
     }
     assert_eq!(open_rows(&pool, a.principal()).await, 1);
     assert_eq!(open_rows(&pool, b.principal()).await, 1);
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 発行は接続の既定の分離レベルによらず READ COMMITTED で動く（`AUDB-2`）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn issues_do_not_depend_on_the_default_isolation() {
+    let (running, pool) = start().await;
+    let options = (*pool.connect_options())
+        .clone()
+        .options([("default_transaction_isolation", "serializable")]);
+    let strict = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(8)
+        .connect_with(options)
+        .await
+        .expect("connect");
+    let shown: String = sqlx::query_scalar("SHOW transaction_isolation")
+        .fetch_one(&strict)
+        .await
+        .expect("show");
+    assert_eq!(shown, "serializable");
+    let first = admin(&pool, id(18, 0)).await;
+    let second = admin(&pool, id(18, 1)).await;
+    let owner = target(&pool, id(18, 2)).await;
+    for who in [first.principal(), second.principal(), &owner] {
+        with_state_row(&pool, who).await;
+    }
+    let (a, b) = (common::rand_reinvitation(), common::rand_reinvitation());
+    let (written, later) = drive_write_first(
+        &pool,
+        RECORD_GATE,
+        issue(&strict, &first, &owner, &a),
+        Box::pin(issue(&strict, &second, &owner, &b)),
+    )
+    .await;
+    assert_eq!((written, later), (Ok(()), Ok(())));
+    assert_eq!(open_rows(&pool, &owner).await, 1);
+    strict.close().await;
     pool.close().await;
     running.stop().expect("stops");
 }
