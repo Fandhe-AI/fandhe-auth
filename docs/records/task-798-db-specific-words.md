@@ -179,7 +179,8 @@ X1 4 件、X2 0 件。対象の件数は `git ls-files` の件数と一致する
 | 除く (2) | `#[cfg(test)]` の項目（X2 として参考に出す） |
 | `AUDB-81` より広く数える | `tests/` の全体と、`#[cfg(test)] mod x;` で分けたファイル。範囲を狭めるには spec の行の更新が先に要るので、除外を足していない |
 
-ファイル名の個別の除外・許可リストは無い。この 2 つの境界は自己試験 `toolscope`・`splitmod` で固定した。
+ファイル名の個別の除外・許可リストは無い。自己試験 `newfile`・`toolscope`・`splitmod` が確かめるのは、渡されたファイルを awk が数えることだけである。
+対象の一覧を作る処理（`TARGET_DIR`・`list_rs`）は自己試験を通らず、そこを狭めても自己試験では気づけない。一覧の確かめは 3 節の件数の照合（時点の記録）による。
 
 ### 3. 本体のファイルが対象に入っていることの確かめ
 
@@ -200,7 +201,7 @@ X1 4 件、X2 0 件。対象の件数は `git ls-files` の件数と一致する
 | 操作 | 規則・出力 | 自己試験 | 実際の木の写し |
 | --- | --- | --- | --- |
 | (1) 範囲の中を数える | W1 と `files:` | `sqlbody`・`sqlstatecode` ほか | 基準: 終了コード 0、W1 0 件、357 ファイル |
-| (2) 範囲の定義の一致と、足したファイルの取り込み | 出力の `scope A:` の行 | `newfile`・`toolscope`・`splitmod` | `src/contract/` に語の無い `.rs` を 1 つ足すと 358 ファイル、終了コード 0 |
+| (2) 範囲の定義の一致と、足したファイルの取り込み | 出力の `scope A:` の行。spec の行の原文との一致は、この段では照合していない（1 節） | `newfile`・`toolscope`・`splitmod`（awk の側だけ。2 節） | `src/contract/` に語の無い `.rs` を 1 つ足すと 358 ファイル、終了コード 0 |
 | (3) 除いた対象を別の行で出す | X1・X2 の行 | `excluded`・`toolscope` | 基準: X1 5 件、X2 0 件 |
 | (4) 変異の検知 | W1 と終了コード 1 | `sqlbody`・`sqlstatecode` | `src/contract/session.rs` に SQL の語の定数を足すと W1 1 件・終了コード 1。`src/runner.rs` に SQLSTATE のコードの定数を足すと W1 1 件・終了コード 1 |
 | (5) 本体から `#[cfg(test)]` の項目を参照する件数 | 走査は数えない（5 節） | なし | なし |
@@ -229,5 +230,6 @@ W1 は 0 件のまま。増えた X1 は `src/contract/jwks_fetch/harness.rs:194
 - `src/contract/type_roundtrip.rs` と `tests/` の `bytea`（語の一覧の外。同）。
 - `tests/`・`src/lib.rs`・`#[cfg(test)]` の模擬のファイルの分類。
 - `crates/db-tests` の外の `*contract_tests.rs`（`git ls-files` で数えて `crates/core/src/` に 16、`crates/minimal-host/src/` に 5 の計 21 ファイル）を範囲に入れるか。
+- 本体のファイルの中に直に書いた `#[cfg(test)]` の項目（`src/contract/` の 8 ファイル）も除外 (2) で除いている。`AUDB-81` の「(A) の全てのソース」と合うか。今は X2 0 件で結果は変わらない。
 
 `AUDB-81`・`AUDB-3` の充足・確定は主張しない。
