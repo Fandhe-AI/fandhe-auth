@@ -29,6 +29,13 @@ use super::redemption::PrincipalRow;
 use super::refresh::{LineageOwner, add_lineage};
 use super::session::SessionRow;
 
+/// 再招待の値の形（43 文字の base64url の字種）の値を実行時に作る（#8333）。
+fn reinvitation_value() -> String {
+    let part = || format!("{:016x}", RandomState::new().build_hasher().finish());
+    let long = format!("{}{}{}", part(), part(), part());
+    format!("{}A", &long[..42])
+}
+
 impl recovery_flow::RecoveryFlowSeed for MemoryStore {
     async fn seed_recovery_flow(
         &self,
@@ -486,7 +493,8 @@ fn life_52_inactive_principal_cannot_consume_recovery_code() {
 fn life_52_inactive_principal_cannot_redeem_reinvitation() {
     let store = MemoryStore::new();
     let owner = PrincipalId::new(vec![1]).unwrap();
-    let presented = || PresentedReinvitation::new(SecretString::new("again")).unwrap();
+    let again = reinvitation_value();
+    let presented = || PresentedReinvitation::new(SecretString::new(again.as_str())).unwrap();
     let redeem = || {
         let id = CredentialId::new(vec![3]).unwrap();
         let change = ReinvitationRedemption::new(presented(), id);
@@ -664,6 +672,7 @@ fn sess_19_recovery_session_idle_is_capped_at_one_hour() {
 fn life_40_new_reinvitation_revokes_the_previous_one() {
     let store = MemoryStore::new();
     let owner = PrincipalId::new(vec![1]).unwrap();
+    let (old, new) = (reinvitation_value(), reinvitation_value());
     let value = |v: &str| PresentedReinvitation::new(SecretString::new(v)).unwrap();
     let redeem = |v: &str| {
         let id = CredentialId::new(vec![3]).unwrap();
@@ -679,11 +688,11 @@ fn life_40_new_reinvitation_revokes_the_previous_one() {
             Ok(())
         })
         .unwrap();
-    block_on(store.seed_reinvitation(&value("old"), &owner, i64::MAX)).unwrap();
+    block_on(store.seed_reinvitation(&value(&old), &owner, i64::MAX)).unwrap();
 
     let issue = || {
         let acting = ActingSessionCondition::new(who.clone(), 1);
-        let one = ReinvitationIssuance::new(acting, owner.clone(), value("new")).unwrap();
+        let one = ReinvitationIssuance::new(acting, owner.clone(), value(&new)).unwrap();
         let kind = ChangeKind::AdministratorReinvitationIssuance;
         block_on(store.issue_reinvitation(Recorded::new(one, kind)))
     };
@@ -702,8 +711,8 @@ fn life_40_new_reinvitation_revokes_the_previous_one() {
         .unwrap();
     assert_eq!(issue(), Ok(()));
     assert_eq!(
-        redeem("old"),
+        redeem(&old),
         Err(StoreError::Rejected(Rejection::AlreadyConsumed))
     );
-    assert_eq!(redeem("new"), Ok(owner.clone()));
+    assert_eq!(redeem(&new), Ok(owner.clone()));
 }

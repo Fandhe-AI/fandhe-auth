@@ -217,7 +217,7 @@ impl<I: InvitationStore> StoreReinvite<'_, I> {
             .fill(&mut random)
             .map_err(ReinvitationWriteError::Random)?;
         let plaintext = SecretString::new(base64url::encode(&random));
-        // 非空の値なので `None` にならない。到達しない分岐は失敗に畳む（fail-closed）。
+        // 乱数部を符号化した値は形が合うので `None` にならない。到達しない分岐は失敗に畳む（fail-closed）。
         let presented = PresentedReinvitation::new(plaintext.clone())
             .ok_or(ReinvitationWriteError::Random(RngError::Unavailable))?;
         let issuance = ReinvitationIssuance::new(acting, target, presented)

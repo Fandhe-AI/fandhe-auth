@@ -31,7 +31,7 @@ fn audb_49_interrupted_reinvitation_leaves_it_unused() {
     use ReinvitationInjection as P;
     let store = MemoryStore::new();
     enrolled(&store);
-    let again = plain();
+    let again = invitation_value();
     run(store.seed_reinvitation(&reinvitation(&again), &principal(1), EXP)).unwrap();
     for at in [P::AfterConsume, P::AfterCredential, P::BeforeCommit] {
         let result = run(store.redeem_reinvitation_interrupted(re_redemption(&again, 2), NOW, at));
@@ -97,7 +97,7 @@ fn life_11_attempt_is_recorded_once_and_matched_exactly() {
 #[test]
 fn life_5_reinvitation_without_a_principal_is_refused() {
     let store = MemoryStore::new();
-    let again = plain();
+    let again = invitation_value();
     run(store.seed_reinvitation(&reinvitation(&again), &principal(1), EXP)).unwrap();
     let result = run(store.redeem_reinvitation(re_redemption(&again, 2), NOW));
     assert!(result == rejected(Rejection::AlreadyConsumed));

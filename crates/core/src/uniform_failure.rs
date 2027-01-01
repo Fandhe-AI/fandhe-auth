@@ -308,7 +308,7 @@ impl RecoveryFailureReason {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub(crate) enum ReinviteFailureReason {
-    /// 値が無い・空（`PresentedReinvitation::new` が `None`）。
+    /// 値が無い・形が違う（`PresentedReinvitation::new` が `None`）。
     Missing,
     /// ストレージの契約の一様の拒否。使用済み・失効済み（新しい再招待の発行を含む）・不明を区別しない（`THRT-25`・`LIFE-42`）。
     Rejected,

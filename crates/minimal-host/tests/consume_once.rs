@@ -259,7 +259,7 @@ fn audb_16_refresh_expiry_boundary() {
 #[test]
 fn audb_49_reinvitation_is_redeemed_once() {
     let store = MemoryStore::new();
-    let (first, again) = (plain(), plain());
+    let (first, again) = (plain(), invitation_value());
     invite(&store, &first, "a@example.invalid");
     run(store.redeem_invitation(redemption(&first, 1, 1, 1), NOW)).unwrap();
     run(store.seed_reinvitation(&reinvitation(&again), &principal(1), EXP)).unwrap();

@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::rand_secret;
+use common::{rand_reinvitation, rand_secret};
 use fandhe_auth_adapter_pg::{
     PgCredentialStore, PgEnrollmentStore, PgInvitationStore, PgPrincipalStore, PgRecoveryCodeStore,
     PgRecoveryFlowStore, install_invitation_schema, install_recovery_flow_schema,
@@ -88,7 +88,7 @@ fn redeem_re(s: &str, c: u8) -> Recorded<ReinvitationRedemption> {
 }
 
 async fn seed_reinvitation(pool: &PgPool, p: u8, expires: i64) -> String {
-    let s = rand_secret();
+    let s = rand_reinvitation();
     PgInvitationStore::new(pool.clone())
         .seed_reinvitation(&reinvitation(&s), &pid(p), expires)
         .await

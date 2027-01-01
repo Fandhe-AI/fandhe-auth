@@ -10,7 +10,7 @@ use std::time::Duration;
 use fandhe_auth_secret::SecretString;
 
 use crate::auth_config::MAX_INVITATION_TTL;
-use crate::invitation::InviteRecord;
+use crate::invitation::{InviteRecord, has_invitation_shape};
 
 use super::{
     ActingSessionCondition, Contact, CredentialId, InvitationHandle, InvitationListLimit,
@@ -439,12 +439,15 @@ impl fmt::Debug for OpenInvitation {
 pub struct PresentedReinvitation(SecretString);
 
 impl PresentedReinvitation {
-    /// 空なら `None`。
+    /// 招待と同じ 43 文字の base64url（詰めなし）でなければ、理由を区別せず `None`（#8333。人の確認待ち）。
+    ///
+    /// 末尾の余りの 2 ビットは見ない。
     pub fn new(secret: SecretString) -> Option<Self> {
-        if secret.expose().is_empty() {
-            None
-        } else {
+        // SECR-16: expose は形の検査の中だけ。
+        if has_invitation_shape(secret.expose()) {
             Some(Self(secret))
+        } else {
+            None
         }
     }
 
@@ -568,7 +571,7 @@ impl ReinvitationIssuance {
     /// 操作中のセッションの条件・再招待する本人・再招待の値から作る。
     ///
     /// 対象が操作者自身（`LIFE-40`）と、期限の和が桁あふれするときは `None`。
-    /// 値の形は見ない。
+    /// 値の形は [`PresentedReinvitation::new`] が見る。
     pub fn new(
         acting: ActingSessionCondition,
         target: PrincipalId,
@@ -1008,6 +1011,7 @@ pub trait InvitationStore: Send + Sync {
     ///   `Expired`（Claude の案）。
     /// - 停止・削除・降格（役割の行を無くすことを含む）の操作の義務: 同じ単位で、その本人が発行した未消費の再招待を
     ///   使えなくする。解除や復帰の後も使えないままにする。消費の時点の状態の確認だけでは足りない。
+    ///   停止の操作（[`super::PrincipalStateStore::suspend_principal`]）はこの義務を負う。
     /// - 並行の義務: 発行者の停止・削除・降格がこの操作の確定より前に確定したら、成功を残さない。
     /// - トランザクション・接続・ロック・DB の誤りコード・問い合わせ文・秘密値を引数・戻り値・誤りに出さない
     ///   （AUDB-3・AUDB-5・DPOL-37・SECR-23）。
