@@ -4,8 +4,6 @@
 //!   通っても `SIGN-21` を満たしたことにはならない（`ACPT-7`）。
 //! - 失敗の表示は固定のラベルと件数だけ（`SECR-23`）。
 
-use std::sync::Mutex;
-
 use super::issued_tokens_acceptance_tests::Ports;
 use super::signature_stage::*;
 use super::*;
@@ -101,10 +99,7 @@ fn sign21_tokens_signed_after_read_back_verify_with_keys_published_before() {
     // 対照: 保存値から 1 本を落とすと、集合の比較が食い違う。
     let mut records = port.records.into_inner().expect("records");
     records.pop();
-    let port = MemoryRingPort {
-        records: Mutex::new(records),
-        fail: false,
-    };
+    let port = MemoryRingPort::stored(records);
     let partial = block_on(load_ring(&port, &RingSha)).expect("load");
     assert!(PublishedKeySet::from_ring(&partial) != before, "control");
 }

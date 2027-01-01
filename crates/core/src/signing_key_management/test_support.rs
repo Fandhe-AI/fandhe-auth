@@ -8,11 +8,13 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use super::generate::*;
+use super::lifecycle::SigningKeyRing;
 use super::store::*;
 use crate::dpop::thumbprint::Sha256Port;
 use crate::jws_issue::issued_tokens::AwsLcRs256;
 use crate::jws_issue::test_support::RingEs256;
 use crate::rs256_sign::{Rs256SignPort, Rs256SignPortFailed};
+use crate::signing_alg::SigningAlg;
 
 /// 公開指数 65537。[`AwsLcRs256`] は、この指数の鍵でなければ modulus を返さない。
 const EXPONENT: [u8; 3] = [0x01, 0x00, 0x01];
@@ -148,6 +150,42 @@ impl SigningKeyGeneratePort for SerialPort {
 pub(crate) struct MemoryRingPort {
     pub(crate) records: Mutex<Vec<SigningKeyRecord>>,
     pub(crate) fail: bool,
+}
+
+impl MemoryRingPort {
+    /// 保存値を `records` にした、失敗しない口。
+    pub(crate) fn stored(records: Vec<SigningKeyRecord>) -> Self {
+        Self {
+            records: Mutex::new(records),
+            fail: false,
+        }
+    }
+}
+
+/// `algs` の方式ごとに、4 つの状態の鍵を 1 本ずつ持つ集まり。返す鍵は状態順（退役・猶予中・有効・待機）。
+pub(crate) fn all_phases(
+    algs: &[SigningAlg],
+) -> (SigningKeyRing, Vec<[GeneratedSigningKey; 4]>, SerialPort) {
+    let port = SerialPort::default();
+    let mut ring = SigningKeyRing::default();
+    let mut sets = Vec::new();
+    for &alg in algs {
+        let keys: [GeneratedSigningKey; 4] =
+            std::array::from_fn(|_| generate_signing_key(alg, &port, &RingSha).expect("generate"));
+        for (i, key) in keys.iter().take(3).enumerate() {
+            let at = 100 * (1 + i64::try_from(i).expect("index"));
+            ring = ring
+                .publish(key, at)
+                .and_then(|r| r.switch(key.registration().kid(), at + 10))
+                .expect("rotate");
+        }
+        ring = ring
+            .retire(keys[0].registration().kid(), 400)
+            .and_then(|r| r.publish(&keys[3], 410))
+            .expect("retire and publish");
+        sets.push(keys);
+    }
+    (ring, sets, port)
 }
 
 fn by_kid(records: &[SigningKeyRecord]) -> Vec<&SigningKeyRecord> {

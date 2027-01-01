@@ -1,12 +1,11 @@
 //! 保存と読み戻し: 往復で状態が保たれ、検査に外れた保存値と古い前提の保存は拒む。
 
 use std::future::Future;
-use std::sync::Mutex;
 
 use super::generate::*;
 use super::lifecycle::*;
 use super::store::*;
-use super::test_support::{MemoryRingPort, RingSha, SerialPort, block_on};
+use super::test_support::{MemoryRingPort, RingSha, SerialPort, all_phases, block_on};
 use crate::db_contract::SigningKeyId;
 use crate::signing_alg::SigningAlg;
 
@@ -18,36 +17,6 @@ fn generate(alg: SigningAlg, port: &SerialPort) -> GeneratedSigningKey {
 
 fn kid(key: &GeneratedSigningKey) -> &SigningKeyId {
     key.registration().kid()
-}
-
-/// 方式ごとに、4 つの状態の鍵を 1 本ずつ持つ集まり。返す鍵は状態順（退役・猶予中・有効・待機）。
-fn all_phases() -> (SigningKeyRing, Vec<[GeneratedSigningKey; 4]>, SerialPort) {
-    let port = SerialPort::default();
-    let mut ring = SigningKeyRing::default();
-    let mut sets = Vec::new();
-    for alg in SigningAlg::ALL {
-        let keys: [GeneratedSigningKey; 4] = std::array::from_fn(|_| generate(alg, &port));
-        for (i, key) in keys.iter().take(3).enumerate() {
-            let at = 100 * (1 + i64::try_from(i).expect("index"));
-            ring = ring
-                .publish(key, at)
-                .and_then(|r| r.switch(kid(key), at + 10))
-                .expect("rotate");
-        }
-        ring = ring
-            .retire(kid(&keys[0]), 400)
-            .and_then(|r| r.publish(&keys[3], 410))
-            .expect("retire and publish");
-        sets.push(keys);
-    }
-    (ring, sets, port)
-}
-
-fn stored(records: Vec<SigningKeyRecord>) -> MemoryRingPort {
-    MemoryRingPort {
-        records: Mutex::new(records),
-        fail: false,
-    }
 }
 
 fn load(port: &MemoryRingPort) -> Result<SigningKeyRing, SigningKeyLoadError> {
@@ -68,7 +37,7 @@ fn records_of(ring: &SigningKeyRing) -> Vec<SigningKeyRecord> {
 
 #[test]
 fn sign21_round_trip_keeps_every_phase() {
-    let (ring, sets, _) = all_phases();
+    let (ring, sets, _) = all_phases(&SigningAlg::ALL);
     let reloaded = read_back(&ring);
     assert!(reloaded == ring);
     for keys in &sets {
@@ -94,7 +63,7 @@ fn sign21_round_trip_keeps_every_phase() {
 
 #[test]
 fn sign23_retired_kid_is_not_reused_after_read_back() {
-    let (ring, sets, _) = all_phases();
+    let (ring, sets, _) = all_phases(&SigningAlg::ALL);
     let reloaded = read_back(&ring);
     for keys in &sets {
         let rejected = Err(SigningKeyTransitionRejected);
@@ -105,7 +74,7 @@ fn sign23_retired_kid_is_not_reused_after_read_back() {
 
 #[test]
 fn transition_time_is_still_checked_after_read_back() {
-    let (ring, sets, _) = all_phases();
+    let (ring, sets, _) = all_phases(&SigningAlg::ALL);
     let reloaded = read_back(&ring);
     let rejected = Err(SigningKeyTransitionRejected);
     for [_, superseded, _, standby] in &sets {
@@ -137,12 +106,16 @@ fn restore_rejects_broken_records() {
     for alg in SigningAlg::ALL {
         let good = record(alg, &port, Standby);
         let other = record(alg, &port, Standby);
-        assert!(load(&stored(vec![good.clone(), other.clone()])).is_ok());
+        assert!(load(&MemoryRingPort::stored(vec![good.clone(), other.clone()])).is_ok());
 
         // 別の鍵の kid。
         let mut wrong = good.clone();
         wrong.kid = other.kid.clone();
-        assert_eq!(load(&stored(vec![wrong])), rejected, "{alg:?}");
+        assert_eq!(
+            load(&MemoryRingPort::stored(vec![wrong])),
+            rejected,
+            "{alg:?}"
+        );
 
         // 接頭辞が別の方式の kid。
         let (from, to) = match alg {
@@ -153,7 +126,11 @@ fn restore_rejects_broken_records() {
         let renamed = good.kid.as_str().replacen(from, to, 1);
         wrong.kid = SigningKeyId::new(renamed).expect("kid");
         assert!(wrong.kid != good.kid);
-        assert_eq!(load(&stored(vec![wrong])), rejected, "{alg:?}");
+        assert_eq!(
+            load(&MemoryRingPort::stored(vec![wrong])),
+            rejected,
+            "{alg:?}"
+        );
 
         // kid の重複（同じ状態どうし・退役と待機）。
         let mut retired = good.clone();
@@ -162,15 +139,19 @@ fn restore_rejects_broken_records() {
             vec![good.clone(), good.clone()],
             vec![retired.clone(), good.clone()],
         ] {
-            assert_eq!(load(&stored(pair)), rejected, "{alg:?}");
+            assert_eq!(load(&MemoryRingPort::stored(pair)), rejected, "{alg:?}");
         }
 
         let two_active = vec![record(alg, &port, Active), record(alg, &port, Active)];
-        assert_eq!(load(&stored(two_active)), rejected, "{alg:?}");
+        assert_eq!(
+            load(&MemoryRingPort::stored(two_active)),
+            rejected,
+            "{alg:?}"
+        );
     }
     // 対照: 方式が違う有効な鍵は 2 本でも通る。
     let one_each = SigningAlg::ALL.map(|alg| record(alg, &port, Active));
-    assert!(load(&stored(one_each.into())).is_ok());
+    assert!(load(&MemoryRingPort::stored(one_each.into())).is_ok());
 }
 
 #[test]
@@ -204,6 +185,45 @@ fn audb24_concurrent_switch_keeps_the_first_write() {
 }
 
 #[test]
+fn sign23_save_rejects_dropped_rows_and_revived_keys() {
+    for alg in SigningAlg::ALL {
+        let (ring, sets, serial) = all_phases(&[alg]);
+        let [retired, _, _, standby] = &sets[0];
+        let records = records_of(&ring);
+        let port = MemoryRingPort::stored(records.clone());
+        let without = |key: &GeneratedSigningKey| {
+            let mut rest = records.clone();
+            rest.retain(|r| &r.kid != kid(key));
+            load(&MemoryRingPort::stored(rest)).expect("load")
+        };
+        // 行は全て残し、退役した鍵だけを待機へ戻す。
+        let mut revived = records.clone();
+        for record in &mut revived {
+            if &record.kid == kid(retired) {
+                record.phase = Standby;
+            }
+        }
+        let revived = load(&MemoryRingPort::stored(revived)).expect("load");
+        for after in [
+            SigningKeyRing::default(),
+            without(retired),
+            without(standby),
+            revived,
+        ] {
+            assert_eq!(
+                block_on(save_ring(&port, &ring, &after)),
+                Err(SigningKeySaveError::Rejected),
+                "{alg:?}"
+            );
+            assert!(load(&port).expect("load") == ring, "{alg:?}");
+        }
+        // 対照: 行を残して足すだけの保存は通る。
+        let added = ring.publish(&generate(alg, &serial), 500).expect("publish");
+        assert_eq!(block_on(save_ring(&port, &ring, &added)), Ok(()), "{alg:?}");
+    }
+}
+
+#[test]
 fn port_failure_and_rejected_value_are_distinguished() {
     let port = MemoryRingPort {
         fail: true,
@@ -232,7 +252,7 @@ fn secr23_debug_does_not_show_key_values() {
     let port = SerialPort::default();
     for alg in SigningAlg::ALL {
         let record = record(alg, &port, Standby);
-        let ring = load(&stored(vec![record.clone()])).expect("load");
+        let ring = load(&MemoryRingPort::stored(vec![record.clone()])).expect("load");
         let shown = format!(
             "{record:?} {ring:?} {SigningKeyRingPortFailed:?} {:?}",
             SigningKeyLoadError::Rejected

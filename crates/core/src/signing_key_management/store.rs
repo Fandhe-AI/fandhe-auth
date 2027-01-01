@@ -41,6 +41,8 @@ pub(crate) enum SigningKeySaveError {
     Conflict,
     /// 成否が分からない場合を含む。成功と読まず、読み直して確かめる。
     Failed,
+    /// 次の値が前の値の行を落とすか、退役を戻す。口は呼んでいない。
+    Rejected,
 }
 
 /// 読み戻せなかった。
@@ -85,10 +87,21 @@ pub(crate) async fn load_ring<P: SigningKeyRingPort>(
 }
 
 /// `before` から作った `after` を保存する。保存値が `before` から変わっていれば `Conflict`。
+///
+/// `after` は `before` の `kid` を全て持ち、退役した鍵は退役のままでなければ `Rejected`（`SIGN-23`）。
+/// 他の状態の移り方は検めない。
 pub(crate) async fn save_ring<P: SigningKeyRingPort>(
     port: &P,
     before: &SigningKeyRing,
     after: &SigningKeyRing,
 ) -> Result<(), SigningKeySaveError> {
+    let kept = before.entries().iter().all(|old| {
+        after.entry(old.key().kid()).is_some_and(|new| {
+            old.phase() != SigningKeyPhase::Retired || new.phase() == SigningKeyPhase::Retired
+        })
+    });
+    if !kept {
+        return Err(SigningKeySaveError::Rejected);
+    }
     port.save(&before.records(), &after.records()).await
 }
