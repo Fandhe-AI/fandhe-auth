@@ -57,6 +57,8 @@ fn refuses_malformed_issuers() {
         "http://issuer.example.test",
         "http://localhost:8080",
         "HTTPS://issuer.example.test",
+        "https:/issuer.example.test",
+        "https:issuer.example.test",
         "javascript:alert(1)",
         "data:text/html,x",
         "https://issuer.example.test?user_code=x",

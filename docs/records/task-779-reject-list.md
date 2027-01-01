@@ -154,8 +154,8 @@
 
 2027-01-01 追記（#5766。上の文は記録した時点のもので、書き換えない。コードは `20088aa35`、spec は pin `30fab29` を読んだ）:
 
-- P1 と D8 の `iss` の分: `validate` は、`provider_issuer` の値が https でなければ（localhost の http と IP リテラルを含む）、項目名つきの `NotAllowed` で拒否する。実装は #5317、形を確かめる試験は #5766（`issuer/tests.rs`）。案: 未決 1 の重なりは、#3570 の本番の発行者の検査の分を試験と差分だけにする（決定ではない。決めるのは人）。
-- 緩める設定が無いことの根拠: `validate` は引数が無く、発行者の検査に設定による分岐が無い。`development_for_issuer` は `cfg(test)` で `validate` と結ばれていない。`validate` は欄を全て列挙して分解し、欄を足すと `every_field_has_a_rejected_setting` が失敗する。`make test-paths` は違反なし。
+- P1 と D8 の `iss` の分: `validate` は、`provider_issuer` の値が https でなければ（localhost の http と IP リテラルを含む）、項目名つきの `NotAllowed` で拒否する。実装と形の試験は #5317、`validate` を通した scheme・localhost・IP リテラルの拒否の試験は #5766（`issuer/tests.rs`）。案: 未決 1 の重なりは、#3570 の本番の発行者の検査の分を試験と差分だけにする（決定ではない。決めるのは人）。
+- 緩める設定が無いことの根拠: `validate` は引数が無く、発行者の検査に設定による分岐が無い。`development_for_issuer` は `cfg(test)` で `validate` と結ばれていない。`validate` は欄を全て列挙して分解し、欄を足すとコンパイルが通らず、`every_field_has_a_rejected_setting` も表に行を足すまで失敗する（見直しを促すだけで、緩める欄かは判定しない）。`make test-paths` は違反なし（設定の口の一覧 `I4` は合否に入らない）。
 - 限界: 走査と試験は発見的で、欄の意味までは判定しない。人のレビューの代わりにならない。
 - 残り: P2・P3・D2 と、D8 の discovery・各エンドポイントの分は、値を受ける口が無いので検査も無い。口が入る段（#3654・#3655）と #3570 で検査を通す。開発プロファイルの結線は #3570。発行者の未設定は `validate` を通り、使う側の拒否の結線は #5316（固定値の走査は #5321）。
 - `OPRV-73`・`OPRV-4` を満たした・確定にする記録ではない（`ACPT-7`）。
