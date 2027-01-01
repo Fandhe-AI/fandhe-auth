@@ -10,6 +10,7 @@
 //! `factory` は、呼ぶたびに ID を登録していない新しい保存先を返す。
 //!
 //! 依存ポート（`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http`）も同じ形で流す。
+//! ポートの流し忘れは、各 `_report` を [`HostPortReports`] に束ねると不合格になる。
 //! 全ポートを束ねた並行と `AuthEventSink`（事象を core の外で作れない）は無い。
 //!
 //! 見ない範囲: 表でない枠（[`crate::contract::consume_once`]・[`crate::contract::expiry_boundary`]・
@@ -29,10 +30,10 @@
 //!   復旧の開始と完了・passkey の削除が切れた行を拒むかは見ない（#8096・#7992）。成立した書き込みが最後の操作の時刻を進めるかも見ない。
 //! - `auth_code`: 期限の後・セッション無効の後の再提示の失効（契約の doc で未決）、セッション無効のコードへの不一致の提示、
 //!   不一致で消費した後の再度の不一致。
-//! - `token`: 交換で始まる系列は、再提示の失効の通知の件数と、系列の通知を見ない（#8256）。セッションの失効での `jti` の記録は、
+//! - `token`: 交換で始まる系列は、再提示の失効の通知の件数と、系列の通知を見ない（#8364）。セッションの失効での `jti` の記録は、
 //!   交換したクライアント宛のセッションの通知とともに `exchange_notice_cases` が見る（見る操作の範囲はその module の説明）。
 //!   回転と無操作の期限では、拒否・再利用のときの発行の記録と通知の件数を見ない。再利用が同じセッションの別の系列を失効させるかは
-//!   見ない（契約の文が決めていない。#8256）。再提示と回転の同時は
+//!   見ない（契約の文が決めていない。#8304）。再提示と回転の同時は
 //!   1 タスクからだけ出す。
 //! - `auth_code`・`webauthn_state`: 同じ値・同じ ID の同時の保存は、1 プロセスの 1 タスクからだけ出す。
 //!   追跡: TASK-718（`docs/records/task-718-rejection-cases.md`）。
@@ -46,7 +47,7 @@
 //!   招待の消費と再適用の同時、途中で失敗した再適用は見ない。実装の側で試験する。
 //! - `ledger_raw_records`: 適用しなかったことは、番号と接続の 2 つの一覧で見る（本人・資格情報・鍵の状態は、
 //!   読んだ記録を差し替える形で `ledger_effects` が見る）。警報の送出は見ない（#2132・#2135）。
-//! - `ledger_effects`: 番号の順に届かない記録でどの記録の時刻にするか（契約は未定）、セッション・refresh の失効と通知（#7896）、
+//! - `ledger_effects`: 番号の順に届かない記録でどの記録の時刻にするか（契約は未定）、セッション・refresh の失効と通知（#8324）、
 //!   対象の ID の型が無い 4 種類（#1583）、途中の状態、削除済みの本人の連絡先の再確認の印、
 //!   削除の後の API Key のまとめての失効で番号が進むことは見ない。
 //!   `ledger_effects`・`ledger_invitations` は `ledger_candidate` の後、`ledger_raw_records` の前に流す
@@ -58,9 +59,9 @@
 //!   [`ledger_backed::lineages::LedgerIdUnreadableSeed`] で 1 ケースだけが見る。
 //!   ほかの並行・成否不明（確定したかもしれない `Unknown`）・再適用で済んだ番号でのやり直し・
 //!   再適用によるセッションの失効と、番号を 2 つ以上飛ばして採る台帳で番号を進めない実装は見ない。
-//!   記録を添えた削除・復旧の完了のセッション・系列・`jti` の失効は見るが、通知の件数、`keep_session` でない失効済みの
-//!   セッションの系列の削除での扱い、確定の後に系列だけを別に失効させる形、失効と記録の時刻の値と記録の二重、
-//!   削除・復旧と回転の同時実行（追跡 #8256）、アクセストークンの `jti` は見ない。ログアウトなどの後の再利用の判定は `token` の表が見る。
+//!   記録を添えた削除・復旧の完了のセッション・系列・`jti` の失効と系列の通知の数は見るが、通知の宛先と中身、
+//!   確定の後に系列だけを別に失効させる形（追跡 #8364）、失効と記録の時刻の値と記録の二重（追跡 #8304）、
+//!   削除・復旧と回転の同時実行（追跡 #1563）、アクセストークンの `jti` は見ない。ログアウトなどの後の再利用の判定は `token` の表が見る。
 //!   通常の切替で退役済みの署名鍵の時刻が再適用で動かないことは見ない（契約の義務なので、実装の側で試験する）。
 //!
 //! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code` と `token` の
@@ -103,7 +104,8 @@ use crate::contract::invitation::{
 };
 use crate::contract::issuance::IssuanceStopSeed;
 use crate::contract::ledger_backed::lineages::{
-    AgentRevocationMarkSeed, LedgerIdUnreadableSeed, SessionRevocationMarkSeed,
+    AgentRevocationMarkSeed, LedgerIdUnreadableSeed, RefreshLineageNoticeReadBack,
+    SessionRevocationMarkSeed,
 };
 use crate::contract::ledger_effects::{LedgerEffectReadBack, LedgerEffectSeed};
 use crate::contract::ledger_invitations::LedgerInvitationSeed;
@@ -226,6 +228,13 @@ impl Report {
     ///
     /// 表が 0、どれかの表の実行が 0 件、不合格が 1 件以上、のどれか。
     pub fn assert_clean(&self) {
+        if let Some(problem) = self.problem() {
+            panic!("{problem}");
+        }
+    }
+
+    /// [`Report::assert_clean`] が失敗させる理由。合格なら `None`。
+    fn problem(&self) -> Option<String> {
         let empty: Vec<&str> = self
             .tables
             .iter()
@@ -242,17 +251,19 @@ impl Report {
                 })
             })
             .collect();
-        assert!(
-            !self.tables.is_empty() && empty.is_empty() && failures.is_empty(),
-            "contract {} failed for {}: tables={}, executed={}, failed={}, empty tables={:?}, failures={:#?}",
-            self.contract,
-            self.implementation,
-            self.tables.len(),
-            self.executed(),
-            self.failed(),
-            empty,
-            failures,
-        );
+        let clean = !self.tables.is_empty() && empty.is_empty() && failures.is_empty();
+        (!clean).then(|| {
+            format!(
+                "contract {} failed for {}: tables={}, executed={}, failed={}, empty tables={:?}, failures={:#?}",
+                self.contract,
+                self.implementation,
+                self.tables.len(),
+                self.executed(),
+                self.failed(),
+                empty,
+                failures,
+            )
+        })
     }
 }
 
@@ -310,6 +321,9 @@ macro_rules! contracts {
 
 mod distinct_ledgers;
 pub use distinct_ledgers::{distinct_ledgers, distinct_ledgers_report};
+
+mod host_ports;
+pub use host_ports::{HOST_PORTS, HOST_PORTS_WITHOUT_ENTRY, HostPortReports};
 
 mod ledger;
 pub use ledger::{LedgerCandidateReport, ledger_candidate, ledger_candidate_report};
@@ -472,7 +486,7 @@ contracts! {
             + RecoveryFlowSeed + RecoveryFlowReadBack + RecoveryFlowInterruptedComplete
             + PrincipalInterruptedRevoke + TokenStore + SessionOwnedRefreshSeed
             + AgentLineageSeed + RefreshReuseReadBack + SessionRevocationMarkSeed + AgentRevocationMarkSeed + LedgerIdUnreadableSeed
-            + LedgerEffectReadBack
+            + RefreshLineageNoticeReadBack + LedgerEffectReadBack
     ] {
         ledger_backed::cases,
         ledger_backed::effects::effect_cases,

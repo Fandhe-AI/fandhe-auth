@@ -24,7 +24,7 @@ pub(crate) enum ReauthGateRejection {
     Unavailable,
 }
 
-/// 再認証を促す専用のエラー（`SESS-45`）。重要な操作やエージェントの承認（`SESS-47`）で使う。
+/// 再認証を促す専用のエラー（`SESS-45`）。重要な操作・エージェントの承認（`SESS-47`）・管理者の操作（`IRUI-21`）で使う。
 ///
 /// 本人の ID・時刻・窓を持たない。許可の証拠ではない。
 #[derive(Clone, Copy, PartialEq, Eq)]

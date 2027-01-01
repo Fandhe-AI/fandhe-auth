@@ -108,3 +108,82 @@ git grep -lE 'SECR-9([^0-9]|$)|AVLB-28' -- 'crates/*/src/*.rs'
 | Q9 | #161（`TASK-18` の 4/6。open）も「条件と口の一覧の文書」に読み替えられている。この記録の参照で足りるか | `D-2026-12-31-3` の (4)(c) | #161・#157 |
 
 決めるのは利用者である。
+
+2026-12-31 追記（#1183）: 署名鍵の生成の口 `SigningKeyGeneratePort`（crate 内・仮称。公開鍵の成分と鍵の参照だけを返す）を足した。4.2 の表は書き換えていない。
+
+## 8. 保存面の分離の検査（4/8。#2540）
+
+`SECR-9` は検討中のままで、要求は有効である。この節は `SECR-9` を満たした・確定にした記録でも、規則 1 の確認の記録（`D-2026-12-03-20` の (4)(c)(i)）でもない（`ACPT-7`）。
+
+### 8.1 対象と合格の条件
+
+| 用途 | 段の名前 | 値 |
+| --- | --- | --- |
+| KEK | `sep-kek` | 代役 |
+| `sub` の導出 | `sep-sub-mac` | 代役 |
+| `sid` の導出 | `sep-sid-mac` | 代役 |
+| デバイスの照合 | `sep-device-match` | 代役 |
+| ユーザーコード | `sep-user-code` | 発行の流れ（`run_all`）で MAC の計算に使った鍵 |
+| 確認コード | `sep-confirmation-code` | 代役 |
+| 届けるログイン用コード | `sep-delivered-login-code` | 代役 |
+| 復旧の確認コード | `sep-recovery-confirmation` | 代役 |
+| DPoP の nonce | `sep-dpop-nonce` | 代役 |
+
+- 代役は 32 バイトの乱数で、DB に渡していない。
+- 確かめた面: 参照実装の認証 DB（8.3 の範囲の schema を入れたもの）のダンプ、論理バックアップのテキスト、復元後の DB のダンプ。
+- 走査は 2 通り: テキスト全体と、`COPY` の列の値（`bytea` は復号する）。
+- 合格: 両方で対照が通り、全バイトを読み、検査不能 0、どの形でも一致 0 件。用途の段が 1 つでも欠ければ検査不能になる。
+- 変異（試験の中に常設）: 同じ DB の表 `key_separation_mutant` に、9 用途の鍵を `bytea`（生）と `text`（base64）で入れる。3 つの出力の全てで、テキスト全体は `Hex`・`Base64`、列の値は `Raw`・`Base64` の形で、用途ごとに検知されることを求める。
+
+### 8.2 流した結果（2026-12-31。commit `a35f850f9` の時点）
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test key_separation_scan` | 7 件合格 |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test key_separation_pg -- --ignored --nocapture`（debug） | 1 件合格。変異の前は 3 つの出力とも分離、変異の後は 3 つとも 9 用途を検知 |
+| `cargo test -p fandhe-auth-adapter-pg --locked --release --test ops_registry_pg -- --ignored`（移した部品の確認） | 2 件合格 |
+| `make lint`・`make build`・`make test`・`make ops-impl`・`make secret-scan`（`secret-scan` は記録を足す前） | いずれも終了コード 0 |
+| `make check`（core の doc と記録を足した後） | 終了コード 0 |
+
+検出力の確認として、手元で次の 2 つを一時的に入れて失敗することを確かめ、戻した（コミット前の作業ツリーで行った）。
+
+- 走査の期待する段から用途を 1 つ外すと、`a_missing_key_use_is_never_a_pass` が落ちる。
+- 変異の表を 1 回目の走査の前に入れると、`key_separation_pg` が「分離していない」で落ちる。
+
+2027-01-01 に、試験のコードの直しと main の取り込みを含む commit `5238e00ac` で流し直した（上の表は書き換えない）。
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test key_separation_pg -- --ignored --nocapture`（debug） | 1 件合格（終了コード 0） |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test key_separation_scan` | 7 件合格（終了コード 0） |
+
+### 8.3 限界
+
+- 代役は DB に渡していないので、0 件は当然の結果である。示せるのは、置けば検知できることまで。
+- ユーザーコードの鍵も、store に渡るのは HMAC の結果だけで鍵が DB に届く経路が無いので、この鍵の 0 件も当然の結果である。
+- 走査した DB に入れた schema は、`storage_dump::install_schemas` の 6 つ（session・token〔revocation を含む〕・auth_code・invitation〔credentials・principals などの表を含む〕・device_request・recovery_code）と signing_key・audit・pairwise_id だけである。principal_handles・issuance・pending_authz・recovery_flow・webauthn_state・flow_state・tombstone_ledger の表と、ledger_application の表の大半（ledger_applied_records・connection_ledger_states・signing_key_ledger_states）は含まない。signing_key・audit・pairwise_id は表だけで、行は 0 件である（それらの store の書き込みは走査していない）。
+- KEK で包んだ形・ハッシュ・暗号化・圧縮の形は見つけない。「包んだ形でも置かない」は契約の文だけで、試験では確かめていない。
+- 鍵を複数の列・行に分けた形、一部だけの形、`text` の列の二重の符号化、区切り入りの 16 進は見つけない。
+- DB 単位の設定とロールの DB 別設定、DB 自体のコメント、WAL・死んだ行などの物理的な残りも見ない（`t510-db-backup-scan-stages.md` の 1/8 の「含まれないもの」と同じ）。
+- custom 形式のバックアップの本体、クラスタ共通の情報、途中で取ったバックアップは対象外である。
+- Docker の試験は CI で流れない（`TASK-6`）。
+- 本物の保管先と、鍵を読める主体は確かめていない（組込み先の担当と #2541）。
+- `sub`・`sid`・nonce などの本体の口を通した確認ではない。
+- 用途の一覧は手で保つ。`LowEntropyKind` などに用途が増えても、この試験は欠けを検知しない。足すときは `KeyUse::ALL` と 8.1 の表も直す。
+- この節の内容は、人の確認を受けていない。
+
+### 8.4 仮に置いた読み
+
+根拠は #2540 の 2026-12-31 の追記（推奨で進めた分。最後に利用者が確認する）。
+
+| 7 章の問い | この段で仮に置いた読み |
+| --- | --- |
+| Q1 | 対象は 8.1 の 9 用途。4.2 のうち `LowEntropyMacPort` の 2 用途（届けるログイン用コード・復旧の確認コード）は足す。4.2 のほかと、口が見当たらない 3 つ（`AVLB-28` (c)・`AMTH-6`・`ORST-2`）は足さない。署名鍵は扱わない |
+| 同じ保存面 | 本体の検査では、認証 DB 1 つの全体・その論理バックアップ・復元後の DB とする。`sub`・`sid` の口の doc の括弧書きもこの読みで、ほかの面に置いてよいという意味ではない（`SECR-9` の行の文ではない） |
+| Q2 | 登録は用途ごとに分ける。`sub` と `sid` の鍵は 1 本でも 2 本でもよい（試験は 2 本） |
+| Q3 | 認証 DB と別の場所に置き、全インスタンスで共有する。場所は組込み先が選ぶ |
+| Q5 | KEK・デバイスの照合の鍵の口は作らず、試験用の値を登録簿に入れて走査する |
+| Q3（包んだ形） | 鍵は KEK で包んだ形でも認証 DB と同じ保存面に置かない（契約の文だけ。`SECR-9` の行の文ではない） |
+| Q2（兼用） | 鍵をほかの用途の鍵と兼ねない（`sub` と `sid` の間は同じでもよい。`sub`・`sid` の口の doc。`SECR-9` の行の文ではない） |
+
+4.1 の表の「契約のコメントに無い点」のうち、`sub`・`sid` の口と、K4 の公開の口（`UserCodeHmac`・`insert_unique_user_code`）の置き場の条件は、この段で doc に書いた。nonce の口の文は #1300・#1301 に残る。
