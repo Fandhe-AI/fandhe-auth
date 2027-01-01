@@ -68,6 +68,11 @@ pub const TABLE: [(&str, &str, &[&str]); 19] = [
         "SessionLogoutStore",
         &["revoke_session"],
     ),
+    (
+        "core/src/client_registry/client_secret_auth.rs",
+        "ClientSecretVerifyPort",
+        &["verify_client_secret"],
+    ),
     // DB の契約と、語だけが当たる口。
     (
         "core/src/api_key/store.rs",
