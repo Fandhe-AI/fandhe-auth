@@ -45,6 +45,8 @@ enum Flaw {
     AllowsOnFaultWithPrincipal,
     /// 本人があるときだけ、読んでから書く。
     ReadThenWriteWithPrincipal,
+    /// client の認証で本人がある呼び出しを拒否する（正しい実装。入口がその呼び出しをしないことを見る）。
+    DeniesClientAuthWithPrincipal,
 }
 
 #[derive(Default)]
@@ -137,6 +139,12 @@ impl AttemptGate for Gate {
             None => {}
         }
         if !self.handled.contains(&kind) && flaw != Flaw::AllowsUnhandled {
+            return AttemptDecision::Deny;
+        }
+        if flaw == Flaw::DeniesClientAuthWithPrincipal
+            && kind == AttemptKind::ClientAuthentication
+            && principal.is_some()
+        {
             return AttemptDecision::Deny;
         }
         match flaw {
@@ -331,4 +339,13 @@ fn attempt_mutants_are_dropped_by_the_expected_cases() {
         ],
         report,
     );
+}
+
+#[test]
+fn host_26_client_authentication_is_tried_without_a_principal() {
+    report_with(
+        Flaw::DeniesClientAuthWithPrincipal,
+        &[AttemptKind::ClientAuthentication],
+    )
+    .assert_clean();
 }

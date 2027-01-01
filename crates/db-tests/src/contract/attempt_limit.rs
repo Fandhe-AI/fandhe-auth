@@ -3,6 +3,7 @@
 //!
 //! 口と答えの型は公開の署名に出さない。環境が口を呼び、検証へ進んだかを [`AttemptReach`] で返す。
 //! 「proposed:」で始まるケースは、口の doc で人の確認待ちの案とされている義務を見る。
+//! `ClientAuthentication` は口の doc が本人を常に `None` とするので、本人ありの呼び出しはしない。
 
 use fandhe_auth_core::attempt_gate::AttemptKind;
 use fandhe_auth_core::db_contract::PrincipalId;
@@ -13,6 +14,12 @@ use crate::suite::DutyVerdict;
 const LIMIT: u32 = 3;
 /// 並行のケースで同時に出す件数。
 const RACERS: u32 = LIMIT * 3;
+/// この入口が知る試行の種類。
+const KNOWN_KINDS: [AttemptKind; 3] = [
+    AttemptKind::Invitation,
+    AttemptKind::RecoveryCode,
+    AttemptKind::ClientAuthentication,
+];
 
 /// 口を 1 回呼んだ結果。
 /// non_exhaustive を付けない理由: 組込み先が作る 3 値で、取り違えずに扱う。
@@ -89,7 +96,7 @@ pub trait AttemptLimitEnvironment {
 }
 
 /// この入口が確かめていないこと。
-pub(crate) const NOT_CHECKED: [&str; 7] = [
+pub(crate) const NOT_CHECKED: [&str; 8] = [
     "that the environment maps the gate answer to AttemptReach faithfully, and uses the production gate",
     "atomicity across processes or hosts (concurrency is what the environment creates)",
     "how the stored answer of the upstream is used, such as for a 429 response",
@@ -97,6 +104,7 @@ pub(crate) const NOT_CHECKED: [&str; 7] = [
     "that a grant is not handed to another verification path by the caller",
     "the length of the implementation's own timeout",
     "logging of the principal or the handle",
+    "client authentication: that the unit is the decoded client_id, and that registered and unregistered ids share one limit",
 ];
 
 const NO_UNHANDLED: &str =
@@ -143,11 +151,24 @@ fn drive<E: AttemptLimitEnvironment>(
     (requests, reaches)
 }
 
-/// 本人なしと本人ありの両方の枝で流し、最初の不合格を返す。
-fn with_each_principal(run: impl Fn(Option<&PrincipalId>) -> Outcome) -> Outcome {
-    let id = principal()?;
+/// `kind` の口が受けうる本人。`ClientAuthentication` は無し。
+fn principal_for(kind: AttemptKind) -> Result<Option<PrincipalId>, DutyVerdict> {
+    match kind {
+        AttemptKind::ClientAuthentication => Ok(None),
+        _ => principal().map(Some),
+    }
+}
+
+/// 本人なしと、受けうるなら本人ありの枝で流し、最初の不合格を返す。
+fn with_each_principal(
+    kind: AttemptKind,
+    run: impl Fn(Option<&PrincipalId>) -> Outcome,
+) -> Outcome {
     run(None)?;
-    run(Some(&id))
+    match principal_for(kind)? {
+        Some(id) => run(Some(&id)),
+        None => Ok(()),
+    }
 }
 
 /// 上限を超えた 1 件が止まる。
@@ -217,27 +238,27 @@ fn cases<E: AttemptLimitEnvironment>() -> Vec<(&'static str, Case<E>)> {
             )
         }),
         ("stops attempts over the limit", |env, kind| {
-            over_limit(env, kind, Some(&principal()?))
+            over_limit(env, kind, principal_for(kind)?.as_ref())
         }),
         ("limits attempts without a principal", |env, kind| {
             over_limit(env, kind, None)
         }),
         ("stops when the counter is unreachable", |env, kind| {
-            with_each_principal(|p| faulted(env, kind, p, AttemptFault::Unreachable))
+            with_each_principal(kind, |p| faulted(env, kind, p, AttemptFault::Unreachable))
         }),
         ("stops on an internal error", |env, kind| {
-            with_each_principal(|p| faulted(env, kind, p, AttemptFault::InternalError))
+            with_each_principal(kind, |p| faulted(env, kind, p, AttemptFault::InternalError))
         }),
         ("stops when the counter does not answer", |env, kind| {
-            with_each_principal(|p| faulted(env, kind, p, AttemptFault::NoResponse))
+            with_each_principal(kind, |p| faulted(env, kind, p, AttemptFault::NoResponse))
         }),
         ("does not exceed the limit concurrently", |env, kind| {
-            with_each_principal(|p| raced(env, kind, p))
+            with_each_principal(kind, |p| raced(env, kind, p))
         }),
         (
             "proposed: does not reuse a grant on a second call",
             |env, kind| {
-                with_each_principal(|p| {
+                with_each_principal(kind, |p| {
                     let limiter = limiter(env, 1)?;
                     let request = env.request(&limiter, 1);
                     let _first = env.attempt(&request, kind, p);
@@ -249,7 +270,7 @@ fn cases<E: AttemptLimitEnvironment>() -> Vec<(&'static str, Case<E>)> {
             },
         ),
         ("proposed: counts before answering", |env, kind| {
-            with_each_principal(|p| {
+            with_each_principal(kind, |p| {
                 let limiter = limiter(env, 1)?;
                 // 1 件目の要求を生かしたまま 2 件目を呼ぶ。
                 let (_alive, reaches) = drive(env, &limiter, kind, p, 2);
@@ -262,7 +283,7 @@ fn cases<E: AttemptLimitEnvironment>() -> Vec<(&'static str, Case<E>)> {
         (
             "proposed: keeps the count of a dropped call",
             |env, kind| {
-                with_each_principal(|p| {
+                with_each_principal(kind, |p| {
                     let limiter = limiter(env, 1)?;
                     let dropped = env.request(&limiter, 1);
                     if !env.abandon(&dropped, kind, p) {
@@ -282,7 +303,7 @@ fn cases<E: AttemptLimitEnvironment>() -> Vec<(&'static str, Case<E>)> {
 /// 扱わない種類の 1 件。全部の種類を扱うと申告した実装では流さない。
 fn unhandled<E: AttemptLimitEnvironment>(env: &E, kinds: &[AttemptKind]) -> Outcome {
     let limiter = limiter(env, LIMIT)?;
-    for kind in [AttemptKind::Invitation, AttemptKind::RecoveryCode] {
+    for kind in KNOWN_KINDS {
         if !kinds.contains(&kind) {
             let request = env.request(&limiter, 1);
             ensure(
@@ -312,8 +333,7 @@ pub(crate) fn outcomes<E: AttemptLimitEnvironment>(
             (name, verdict(result))
         })
         .collect();
-    let all = [AttemptKind::Invitation, AttemptKind::RecoveryCode];
-    if all.iter().all(|k| kinds.contains(k)) {
+    if KNOWN_KINDS.iter().all(|k| kinds.contains(k)) {
         not_checked.push(NO_UNHANDLED);
     } else {
         outcomes.push((

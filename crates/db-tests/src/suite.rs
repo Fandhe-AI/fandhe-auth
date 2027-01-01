@@ -13,6 +13,10 @@
 //! ポートの流し忘れは、各 `_report` を [`HostPortReports`] に束ねると不合格になる。
 //! 全ポートを束ねた並行は無い。`auth_event_sink` が見る事象の種別は 1 つだけ（[`crate::contract::auth_event_sink`]）。
 //!
+//! 試行の制限の口（`AttemptGate`）と通信の口は [`attempt_limit`]・[`jwks_fetch`]・[`refresh_request`]・
+//! [`refresh_revocation`] で流す。報告は別の型（[`PortDutyReport`]）で [`HostPortReports`] に束ねられないので、
+//! 流し忘れはどの入口でも不合格にならない。
+//!
 //! 見ない範囲: 表でない枠（[`crate::contract::consume_once`]・[`crate::contract::expiry_boundary`]・
 //! [`crate::contract::token::concurrent`]・[`crate::contract::pairwise_id::race`]・outbox の送信者の枠）、
 //! [`EMPTY_TABLES`]（0 件で実測が無い）、複数プロセスにまたがる原子性（AUDB-15）、

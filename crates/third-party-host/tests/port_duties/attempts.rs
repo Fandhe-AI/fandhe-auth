@@ -92,7 +92,11 @@ impl AttemptLimitEnvironment for Upstream {
     type Request = PerRequest;
 
     fn kinds(&self) -> Vec<AttemptKind> {
-        vec![AttemptKind::Invitation, AttemptKind::RecoveryCode]
+        vec![
+            AttemptKind::Invitation,
+            AttemptKind::RecoveryCode,
+            AttemptKind::ClientAuthentication,
+        ]
     }
 
     fn limiter(&self, limit: u32) -> Option<Self::Limiter> {
