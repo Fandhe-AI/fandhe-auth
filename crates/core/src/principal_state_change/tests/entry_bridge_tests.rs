@@ -10,7 +10,10 @@ use std::future::{Future, ready};
 use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, Write};
 use std::num::NonZeroU32;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
 
@@ -41,6 +44,8 @@ const MARK: &str = "@principal-state-bridge ";
 /// 操作の時刻（試験の値。親はここから送られた値を使う）。
 const NOW: i64 = 1_000;
 const WINDOW_MS: u64 = 1_000;
+/// 親の行を待つ上限（試験の値で要件の値ではない）。
+const LINE_WAIT: Duration = Duration::from_secs(300);
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -121,14 +126,26 @@ struct Bridge {
     stand_in: SecretString,
     /// 通信の失敗か想定外の呼び出しがあった。
     broken: AtomicBool,
+    /// stdin の行。読み取りは別のスレッドで、待ちに上限を付ける。
+    lines: Mutex<Receiver<String>>,
 }
 
 impl Bridge {
     fn new() -> Self {
         let value = RandomState::new().build_hasher().finish();
+        let (tx, lines) = channel();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             stand_in: SecretString::new(format!("stand-in-{value:016x}")),
             broken: AtomicBool::new(false),
+            lines: Mutex::new(lines),
         }
     }
 
@@ -148,9 +165,8 @@ impl Bridge {
     }
 
     fn receive(&self) -> Option<String> {
-        let mut line = String::new();
-        let read = std::io::stdin().lock().read_line(&mut line).ok()?;
-        (read > 0).then(|| line.trim_end_matches('\n').to_owned())
+        // EOF は切断ですぐ `None`。行が来なければ上限で `None`。
+        self.lines.lock().ok()?.recv_timeout(LINE_WAIT).ok()
     }
 
     /// 1 回の転送。`read` が読めない応答は失敗にする。
@@ -527,7 +543,7 @@ fn run(bridge: &Bridge, op: &str, target: PrincipalId, human_confirmed: bool) ->
     }
 }
 
-/// 親の指示で入口を呼ぶ子。親なしで起こすと指示が読めずに失敗する。
+/// 親の指示で入口を呼ぶ子。親なしで起こすと指示の待ちが切れて失敗する。
 #[test]
 #[ignore = "child entry: spawned by adapter-pg tests/principal_state_entry_pg.rs"]
 fn principal_state_bridge_child() {

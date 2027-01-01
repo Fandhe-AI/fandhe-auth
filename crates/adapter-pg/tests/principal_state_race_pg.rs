@@ -610,6 +610,15 @@ async fn run_order(server: &PgPool, database: Database, order: Order, broken: Br
         assert_eq!(got, want, "{order:?}: drops");
         assert_eq!(after, others, "{order:?}: drops");
     }
+    if broken == Broken::Overwrites {
+        // 落ちる理由に、削除済みの状態の上書きを含むことを固定する。
+        let overwritten = match order.op {
+            Op::Suspend => "suspended",
+            Op::Resume => "active",
+        };
+        assert_eq!(got, [Ok(()), Ok(())], "{order:?}: overwrites");
+        assert_eq!(after.state.as_deref(), Some(overwritten), "{order:?}");
+    }
     if broken != Broken::No {
         return passed;
     }

@@ -16,4 +16,3 @@
 - `crates/adapter-pg/src/principal_state.rs` の `Transition`（非公開。`ActingSessionCondition` を借りる。`Debug` は実装しない。TASK-266・#1872・SECR-10・SECR-29）
 - `crates/adapter-pg/tests/principal_state_race_pg.rs` の `Scenario`（接続の設定〔`PgConnectOptions`。DB のパスワードを含む〕と、操作者の通常のセッション〔`AuthenticatedSession`〕を持つ試験の非公開の入れ物。`Debug` は実装しない。TASK-266・#8385・SECR-10・SECR-29）
 - `crates/adapter-pg/tests/principal_state_entry_pg.rs` の `Env`（実行時に作ったセッションの提示の値と、その ID を `SecretString` で持つ試験の非公開の入れ物。値は子のプロセスへ渡さない。`Debug` は実装しない。TASK-266・#8385・SECR-10・SECR-29）
-- `crates/core/src/principal_state_change/tests/entry_bridge_tests.rs` の `Bridge`（`fandhe-auth-core` の試験の非公開の型。本物のセッションでない代わりの値を `SecretString` で持つ。`Debug` は実装しない。TASK-266・#8385・SECR-10・SECR-29）
