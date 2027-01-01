@@ -89,7 +89,7 @@ const ENTRIES: [Entry; 10] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 46] = [
+const SITES: [(&str, &str, usize); 48] = [
     // 本人の停止と再開の操作、保存の契約（宣言）、台帳先行の入口の呼び出し。
     ("AdminOperation::Suspend", "principal_state_change.rs", 1),
     ("AdminOperation::Resume", "principal_state_change.rs", 1),
@@ -158,6 +158,8 @@ const SITES: [(&str, &str, usize); 46] = [
     ),
     // 再招待の発行の入口（関門の後の 1 か所）。
     ("AdminOperation::Reinvite", "reinvite_issue.rs", 1),
+    ("issue_reinvitation", "db_contract/invitation.rs", 1),
+    ("issue_reinvitation", "reinvite_issue.rs", 1),
     ("revoke_invitation", "db_contract/invitation.rs", 1),
     ("revoke_invitation", "invitation_revoke.rs", 1),
     // 監査の操作の語。

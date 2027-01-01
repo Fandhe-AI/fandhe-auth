@@ -163,3 +163,104 @@ member の再招待と管理者の自己再招待を、件数の試験で確か�
 ## 追記（2026-12-31。#7881。上の文は記録した時点のもので、書き換えない）
 
 上の「公開の認可の口は #7881」の残りは、監査の送り先を受け取る `authorize_admin_action_recorded` で扱った。この口も自己再招待を拒否する（`LIFE-40`。文字列の一致）。本番の結線の残りは `TASK-263`。詳細は `task-725-host-authorizer.md` の同じ日の追記。
+
+## 追記（2027-01-01。#8333: 発行の保存の契約・値の生成・契約テスト。上の文は記録した時点のもので、書き換えない）
+
+どの行も満たした・確定にするものではない（`ACPT-7`）。名前・置き場・順序は、決定 ID を添えたもの以外は Claude の案で、人の確認待ち。
+試験は全て〔仮想〕〔モック〕で、PG の実装では流していない。
+
+### 入れたもの
+
+- 契約: `ReinvitationIssuance`（期限は作った時刻から 24 時間の固定。`LIFE-17`。設定で
+  変えられる値に含めないことは `D-2026-12-28-1` の (3)(l)。初期値で、本番の開始から 3 か月の後に見直す）と `InvitationStore::issue_reinvitation`
+  （既定は未対応の誤り。`HOST-23`）。記録の種別は `ChangeKind::AdministratorReinvitationIssuance`
+  （型の名前と同じ語にすると `HOST-26` の走査が当たるので、別の名前にした）。
+- 消費の義務: 管理者の再招待にも招待と同じ発行者の規則を当てる（`D-2026-12-31-3` の (3)(l)。利用者の決定）。
+  発行者の無い行は拒否する（案）。運用コマンドの再招待（`TASK-265`）の扱いは未決で、契約には、
+  発行者の無い行や仮の発行者の行を通さず、着手の前に伺うと書いた。
+- 台帳の再適用で、停止・削除した本人が発行した未消費の再招待も使えなくする義務を足した（契約の文だけ。表は無い）。
+- crate の中の入口 `issue_and_store_reinvitation`。公開・本番の経路にはつないでいない。監査に注記を載せるまで（#1864）つながない。
+- 参照のメモリ実装と、`suite::invitation` に結線した `reinvite_cases`。
+- `PresentedReinvitation::new` は、招待と同じ 43 文字の base64url でない値を、理由を区別せず `None` にする
+  （厳しくする向き。#8333 のコメント「番号 368」の推奨で進めた扱いで、人の確認待ち）。
+- 本人の停止の操作（`PrincipalStateStore::suspend_principal`）の契約の義務に、停止した本人が発行した未消費の再招待を
+  使えなくすること（再開しても戻さない）を足した（`D-2026-12-31-3` の (3)(l)。契約の文だけ）。
+
+### 行と試験の対応
+
+| 見た振る舞い | 参照 | 試験 |
+| --- | --- | --- |
+| 発行して受諾でき、1 回だけで、期限ちょうどは拒否 | `LIFE-40`・`LIFE-17`・`AUDB-16` | `reinvite_cases` の `reinvite-issue-then-redeem` |
+| 操作中のセッションの条件・無操作の期限 | `SESS-38`・`SESS-19` | `reinvite-issue-condition`・`reinvite-issue-acting-idle` |
+| 対象なし・停止・削除は同じ拒否 | `THRT-25` | `reinvite-issue-target` |
+| 失格の操作者は発行できない | `LIFE-40` | `reinvite-issue-operator-disqualified` |
+| 値を上書きしない・種別の不備・記録の失敗で何も残らない | `AUDB-15`・`HOST-12`・`AUDB-2` | `reinvite-issue-no-overwrite`・`reinvite-issue-bad-kinds`・`reinvite-issue-injection` |
+| 値の重複の拒否は、別の対象の旧い再招待を失効させない | `AUDB-15` | `reinvite-issue-no-overwrite` |
+| 発行者の失格の後は受諾できず、戻しても同じ。発行者の無い行は拒否 | `LIFE-40` | `reinvite-redeem-issuer-disqualified`・`reinvite-redeem-without-issuer` |
+| 途中の失効・発行者の変化が先に確定したら成功を残さない | `SESS-38`・`LIFE-40` | `reinvite-issue-interleaved`・`reinvite-redeem-interleaved` |
+| 発行が先に並んだら、書いた再招待は失格の間も元へ戻した後も使えない（削除は戻さない） | `LIFE-40` | `reinvite-issue-interleaved` |
+| 保存の値と返す平文の一致・43 文字の正準形・乱数と保存の失敗 | `SECR-34`・`HOST-2`・`AUDB-28` | `reinvite_issue/tests/store_tests.rs` |
+| 形が違う値は保存先に渡す型を作れない | — | `wrong_shape_is_refused_by_the_type`（`db_contract_reinvitation.rs`） |
+| 新しい発行が同じ対象の旧い再招待を失効させる（メモリ実装だけ） | `LIFE-40` | `life_40_new_reinvitation_revokes_the_previous_one` |
+
+### 変異の確認
+
+- `crates/db-tests/tests/reinvite_issue_fake.rs`: 壊した模擬が、名指しのケースで落ちる。無操作の期限の壊し方のうち
+  期限の和の飽和は、入力の型で作れない行にしか差が出ないので入れていない。
+- 参照のメモリ実装を 1 つずつ壊した（コミットしない）。発行者の確認を外すと `reinvite-redeem-without-issuer`、
+  セッションの条件を外すと `reinvite-issue-condition`・`reinvite-issue-acting-idle`・`reinvite-issue-interleaved`、
+  失格の時点の失効を外すと `reinvite-redeem-issuer-disqualified` が落ちた。
+- 同じ模擬に足した形（独立の監査の指摘の後）。発行が先に並ぶ正しい実装は全ケースに合格する。後の失格が並行して
+  書かれた行を取りこぼす実装と、削除の後に書いて「発行が先」と偽る実装は `reinvite-issue-interleaved` で、
+  値の重複の拒否で別の対象の旧い再招待を失効させる実装は `reinvite-issue-no-overwrite` で落ちる。
+- 発行が先の形の順は、割り込ませる操作の中で変化の確定の直後に行数を読んで確かめる（Claude の案）。
+  削除は戻せず、失格の間の拒否は消費の時点の確認でも出るので、削除で行を取りこぼす実装はこの形では落ちない。
+- 見ていないもの: 同じ対象への同時の発行で使える再招待が 1 件以下（契約の文だけ）。操作中のセッションの失効と
+  対象の停止・削除は、発行が先に並ぶ保存先を不合格にする（緩めていない）。
+  停止中の対象への発行の拒否が、その対象の旧い再招待を変えないことも見ていない。同時の発行は #8334 の並行の試験で
+  見る案（人の確認待ち）。
+
+### 走査の表の変更（人が行を確かめる）
+
+`approval_screen_scan` の `confirmation: ReinviteConfirmation,` の件数を 2 から 3 にした。ほかに
+`attempt_gate_scan`・`important_operation_gate_scan`・`free_text_judgement_scan`（試験の準備の口 2 件を「運ばない」に分類）・
+`recovery_means_scan`・`registration_finish_no_external_notice` などの固定の表に行を足した。見張る語を足した表のほかに、許す件数・場所・分類を増やした表がある（`approval_screen_scan`・`attempt_gate_scan`・`free_text_judgement_scan`・`registration_finish_no_external_notice`・`db_contract_classify`）。
+
+次の 21 か所を足すことは、利用者が認めた（番号 377。2027-01-01。所在は #8333 のコメント `issuecomment-8278536102`。緩める向き）。走査の判定の規則は変えていない。
+
+| 走査 | 増えるもの | 数 |
+| --- | --- | --- |
+| `attempt_gate_scan` | 発行の操作（判定待ち）1・入力の組み立て 1・読み出し 4・契約テストの部品 5 | 11 |
+| `important_operation_gate_scan` | `issue_reinvitation` の宣言と呼び出しの場所 | 2 |
+| `approval_screen_scan` | `confirmation: ReinviteConfirmation,` の件数（2 → 3） | 1 |
+| `db_contract_classify` | `invitation.rs` の `StoreError::unsupported()` の件数（3 → 4） | 1 |
+| `free_text_judgement_scan` | 試験の準備の口 `SessionValueHashSource`・`InvitationIssuerSeed` を「運ばない」 | 2 |
+| `registration_finish_no_external_notice` | 操作名 `issue_reinvitation` と、試験の模擬の定義 | 2 |
+| `db_contract_invitation` | `issue_reinvitation` と、その入力の読み出し | 2 |
+
+- 理由: どの走査も、新しい操作と型を表に全部載せないと落ちる。再招待の発行を足す以上、載せずに済む形が無い。
+- 代償: 分類は名前で決まる。載せた操作の中身が後で変わっても、この走査は気づかない。判定待ちは 41 件から 42 件に増え、`HOST-26` の「0 件」に当たるかは人が判定していない。
+- 範囲: 上の 21 か所だけ。ほかの行を足すときは、改めて利用者に伺う。
+- `recovery_means_scan` に足した 2 語は、見張る対象を増やす向きで、この数に入れていない。
+
+### 公開 API の検査
+
+`ChangeKind::AdministratorReinvitationIssuance` は列挙の末尾に足した（途中に足すと既存の列挙子の番号が変わり、差分検査に落ちる）。
+版は上げていない。差分検査の結果は PR の本文に書く。`suite::invitation` の境界が増えたのは破壊的変更だが、
+この道具は見つけないので、`!` と `CHANGELOG.md` で示す。
+
+### 残り
+
+- `adapter-pg` は発行が未対応で、消費も発行者を見ない（契約との差）。#8334 の前に再招待の入口を公開しない
+- 台帳の再適用と再招待の表（#8334 の側）。旧い再招待の失効の契約テストは #2312
+- 停止の操作は契約に入ったが、停止の操作を通した後に再招待が受諾できないことの契約テストは無い。停止の操作と
+  発行者を持つ再招待の表の両方を備えた実装が無いため（メモリ実装は停止の操作を持たず、`adapter-pg` の再招待の表には
+  発行者の列が無く、`db-tests` の停止の模擬〔`ledger_fake`〕は再招待の表を持たない）。試験の口で起こした発行者の状態の
+  変化だけを見た
+- `adapter-pg` の停止の操作は再招待を扱わず、上の義務との差がある（#8334 の側）
+- 削除・降格の操作は契約に無い（降格は #8213）
+- 監査 `reinvite_issued` と注記は #1864、通知は #1865、2 名の承認は #1867・#1868、運用コマンドは `TASK-265`
+- 未決（決める人は利用者）: 43 文字目の余りの 2 ビットを受け取りの側でも拒むか（今は見ない。招待も同じ）、
+  形の検査を保存の操作の入力にも掛けるか（足していない。今の再招待の操作の入力は `PresentedReinvitation` を受けるので、
+  型の検査は通る）
+- 対象が管理者か・全ての手段を失ったかは、この操作では見ない（持つ側は未定で、決める人は利用者）
