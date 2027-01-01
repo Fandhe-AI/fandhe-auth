@@ -13,7 +13,8 @@
 - 実測日: 2026-12-31。base は `origin/main` の `944e27024bf9193ec90d16611194b6dd8732b247`。
 - 読んだ spec: pin の `4f27db38456c7beba9852514baa7d4aff95d7bed`。spec の `origin/main`（`30fab29514f7754cd8c7e097e6038b5ae59ca224`）との
   差に、`AUDB-3`・`AUDB-5`・`AUDB-81` の行と `TASK-798` の欄の変更は無い。
-- `grep` 系の終了コード 1 は該当 0 件を指す。パスはリポジトリのルートから。
+- `grep` 系の終了コード 1 は該当 0 件を指す。パスはリポジトリのルートから。ただし `src/`・`tests/` で始まるパスは
+  `crates/db-tests/` から（5 節の spec repo のパスを除く）。
 
 ### 2. 範囲と語の一覧
 
@@ -27,7 +28,8 @@
 | 除く (2) `#[cfg(test)]` の項目 | 行頭の `#[cfg(test)]` の項目。当たりは X2（参考） |
 
 走査は `AUDB-81` より広く数える箇所がある。`#[cfg(test)] mod x;` で分けたファイルは除かない
-（`pending_seal_port/mocks.rs` が 1、`pending_start_store/{mocks,fault_mocks}.rs` が 2、`session_token_store/mocks.rs` とその下が 13 の、
+（`src/contract/pending_seal_port/mocks.rs` が 1、`src/contract/pending_start_store/{mocks,fault_mocks}.rs` が 2、
+`src/contract/session_token_store/mocks.rs` とその下が 13 の、
 計 16 ファイル）。走査の限界は script の冒頭にある。
 
 ### 3. ファイルの分類（Claude の読みで、決定ではない）
@@ -90,7 +92,7 @@ X1 4 件、X2 0 件。対象の件数は `git ls-files` の件数と一致する
 - `crates/db-tests/src/contract/revocation/principal_injection.rs:174`（`40001`）
 - `crates/db-tests/src/contract/revocation/credential_delete.rs:346`（`22001`）
 
-**デッドロックの件数**（`git grep -niE 'deadlock' -- crates/db-tests`）。当たりは `contract/token/concurrent.rs:11`（コメントの中の試験名）を除き
+**デッドロックの件数**（`git grep -niE 'deadlock' -- crates/db-tests`）。当たりは `src/contract/token/concurrent.rs:11`（コメントの中の試験名）を除き
 全て `crates/db-tests/src/contract/token/concurrent/ratio.rs`（(A)）にある。語の一覧の外の語だが、判定に使う実行されるコードである。
 
 | 行 | 内容 |
@@ -109,17 +111,19 @@ X1 4 件、X2 0 件。対象の件数は `git ls-files` の件数と一致する
 
 **識別子と文字列の中の似た語**
 
-- `begin|Begin`: 409 行・38 ファイル。例は `credential/lifecycle.rs:51` の `begin_write_watch` と、保存の口の操作の名前。
+- `begin|Begin`（`git grep -nE 'begin|Begin' -- crates/db-tests`。部分一致）: 409 行・38 ファイル。例は
+  `src/contract/credential/lifecycle.rs:51` の `begin_write_watch` と、保存の口の操作の名前。
   SQL の `BEGIN` ではないと読む。
-- `OnConflict|_ON_CONFLICT`: 43 行・4 ファイル（`session_token_store/mocks/logout.rs`・`tests/mutation/frame.rs`・
+- `OnConflict|_ON_CONFLICT`（`git grep -nE 'OnConflict|_ON_CONFLICT' -- crates/db-tests`。部分一致）: 43 行・4 ファイル
+  （`src/contract/session_token_store/mocks/logout.rs`・`tests/mutation/frame.rs`・
   `tests/mutation/identity_link_unlink_m74.rs`・`tests/session_own_revoke_fake.rs`）。型・定数の名前。
-- `setup: insert not ok`・`setup insert not ok` の形の文字列。例は `contract/acting_idle.rs:122`・
-  `contract/auth_code/session_scope.rs:158`。
+- `setup: insert not ok`・`setup insert not ok` の形の文字列。例は `src/contract/acting_idle.rs:122`・
+  `src/contract/auth_code/session_scope.rs:158`。
 
 **製品・概念の語**
 （`git grep -nE 'PostgreSQL|Postgres|\bPG\b|fandhe-db|fandhe_db|adapter-pg|adapter_pg|SERIALIZABLE|MySQL|SQLite|sqlite|mysql|redb|Redis|redis' -- crates/db-tests`）。
-39 行・28 ファイルで、全て `//` で始まるコメントの行である。例は `contract/recovery_flow/reissue_revokes.rs:86`・`147`、
-`contract/type_roundtrip.rs:135`、`contract/device_request.rs:22`。
+39 行・28 ファイルで、全て `//` で始まるコメントの行である。例は `src/contract/recovery_flow/reissue_revokes.rs:86`・`147`、
+`src/contract/type_roundtrip.rs:135`、`src/contract/device_request.rs:22`。
 
 **`crates/db-tests` の外の `*contract_tests.rs`**（`crates/core/src/`・`crates/minimal-host/src/` の 19 ファイル）。
 群 A と同じ語と、引用符で囲んだ 5 文字の大文字・数字の検索は、コメントを含めて終了コード 1。これらを `AUDB-81` の範囲に
