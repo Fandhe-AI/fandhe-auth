@@ -15,6 +15,8 @@
 
 use core::fmt;
 
+use super::FlowPurpose;
+use super::complete_error::{CompleteError, CompleteRejectReason};
 use super::evidence_match::EvidenceMatched;
 use crate::db_contract::PrincipalId;
 use crate::external_assertion::{AuthEvidence, EvidenceKind};
@@ -46,8 +48,21 @@ impl AcceptedLogin {
     /// `linked` の型は誤りを受けないが、呼び出し元が `.ok()` などで `None` に変えれば畳める。
     /// 引き当ての誤り・成否不明を本人なしに畳まないことは、この関数は確かめない（`linked_login` が受け持つ）。
     /// 認証の強さは運ばない（載せるときは `oidc_strength`・`saml_strength` の判定を通す。#8018）。
-    pub(crate) fn new(matched: &EvidenceMatched<'_, '_>, linked: Option<PrincipalId>) -> Self {
-        Self::assemble(matched.assertion().evidence().kind(), linked)
+    ///
+    /// # Errors
+    ///
+    /// 流れの目的がログインでなければ `PurposeMismatch`（`IDLK-22`）。
+    pub(crate) fn new(
+        matched: &EvidenceMatched<'_, '_>,
+        linked: Option<PrincipalId>,
+    ) -> Result<Self, CompleteError> {
+        if !matches!(matched.flow_state().purpose(), FlowPurpose::Login) {
+            return Err(CompleteError::new(CompleteRejectReason::PurposeMismatch));
+        }
+        Ok(Self::assemble(
+            matched.assertion().evidence().kind(),
+            linked,
+        ))
     }
 
     /// 組み立てだけ。照合を経ない道になるので、この module の外へ出さない。
@@ -90,7 +105,7 @@ mod tests {
     };
     use crate::external_assertion::ExternalAssertion;
     use crate::external_login::evidence_match_tests::{
-        CONN, ISSUER, with_matched, with_oauth_matched,
+        CONN, ISSUER, with_matched, with_matched_for, with_oauth_matched,
     };
     use crate::host_authorizer::{Decision, HostAuthorized};
     use crate::recovery_code_redeem::{
@@ -172,7 +187,9 @@ mod tests {
 
     /// 本番の OIDC の照合を通した印から作る。
     fn accepted(linked: Option<PrincipalId>) -> AcceptedLogin {
-        with_matched(SUBJECT, |matched| AcceptedLogin::new(matched, linked))
+        with_matched(SUBJECT, |matched| {
+            AcceptedLogin::new(matched, linked).expect("login purpose")
+        })
     }
 
     #[test]
@@ -202,7 +219,9 @@ mod tests {
 
     #[test]
     fn plg_43_oauth_mark_yields_the_oauth_evidence_kind() {
-        let result = with_oauth_matched(SUBJECT, |matched| AcceptedLogin::new(matched, None));
+        let result = with_oauth_matched(SUBJECT, |matched| {
+            AcceptedLogin::new(matched, None).expect("login purpose")
+        });
         assert_eq!(result.evidence().kind(), EvidenceKind::OAuth);
         assert!(result.evidence().verified().is_none());
     }
@@ -226,11 +245,36 @@ mod tests {
         }
     }
 
+    // IDLK-22: ログイン以外の目的の印からは作れない。`Login` は陽性対照。
+    #[test]
+    fn idlk_22_only_a_login_purpose_yields_the_result() {
+        for (purpose, admitted) in [
+            (FlowPurpose::Login, true),
+            (FlowPurpose::Link, false),
+            (FlowPurpose::StepUp, false),
+        ] {
+            for linked in [None, Some(principal())] {
+                let got = with_matched_for(purpose, SUBJECT, |matched| {
+                    AcceptedLogin::new(matched, linked)
+                });
+                match got {
+                    Ok(_) => assert!(admitted, "{purpose:?}"),
+                    Err(e) => {
+                        assert!(!admitted, "{purpose:?}");
+                        assert_eq!(e.reason(), CompleteRejectReason::PurposeMismatch);
+                    }
+                }
+            }
+        }
+    }
+
     // PLG-43・PLG-18: 引数は照合の印と引き当ての結果だけ。
     #[test]
     fn plg_18_constructor_takes_no_permission() {
-        let _: fn(&EvidenceMatched<'_, '_>, Option<PrincipalId>) -> AcceptedLogin =
-            AcceptedLogin::new;
+        let _: fn(
+            &EvidenceMatched<'_, '_>,
+            Option<PrincipalId>,
+        ) -> Result<AcceptedLogin, CompleteError> = AcceptedLogin::new;
     }
 
     #[test]

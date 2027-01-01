@@ -12,6 +12,7 @@ use super::ConnectionId;
 use super::FlowPurpose;
 use super::accepted_login::AcceptedLogin;
 use super::evidence_match::EvidenceMatched;
+use super::linked_login::ExternalLinkedLogin;
 use super::oidc_strength::{
     ClaimReading as R, ExternalStrength, MappedStrength, OidcStrengthTrust, SignedOidcClaims,
     decide_oidc_strength,
@@ -79,6 +80,8 @@ assert_no_freshness_from!(
     &'static VerifiedAuthTime,
     AcceptedLogin,
     &'static AcceptedLogin,
+    ExternalLinkedLogin,
+    &'static ExternalLinkedLogin,
     VerifiedEvidence,
     &'static VerifiedEvidence,
     EvidenceMatched<'static, 'static>,

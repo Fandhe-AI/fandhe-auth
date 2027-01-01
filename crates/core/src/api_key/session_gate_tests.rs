@@ -74,6 +74,8 @@ fn amth24_resolve_session_refuses_each_unusable_session() {
         let s = FakeSessions {
             auth,
             info,
+            later_info: None,
+            info_reads: AtomicUsize::new(0),
             used: AtomicUsize::new(0),
             unused: AtomicUsize::new(0),
         };

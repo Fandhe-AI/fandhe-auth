@@ -47,7 +47,7 @@ const FRESHNESS_WORDS: [&str; 7] = [
 const VERIFIED: &str = "ActiveAuthentication::Verified";
 
 /// E3 の対象と、本番部に残るはずの定義（取り出しが消しすぎていないことの目印。目印より後ろだけが消えた場合は見えない）。
-const GATE_FILES: [(&str, &str); 16] = [
+const GATE_FILES: [(&str, &str); 17] = [
     ("reauth_gate.rs", "fn require_fresh<"),
     ("reauth_gate/window.rs", "fn as_millis("),
     ("reauth_gate/rejection.rs", "fn fold("),
@@ -61,6 +61,10 @@ const GATE_FILES: [(&str, &str); 16] = [
     ("contact_change.rs", "fn change_contact_with_session<"),
     ("invitation_issue.rs", "fn issue_invitation_with_session<"),
     ("invitation_revoke.rs", "fn revoke_invitation_with_session<"),
+    (
+        "principal_state_change.rs",
+        "fn suspend_principal_with_session<",
+    ),
     ("reinvite_issue.rs", "fn issue_reinvite_with_session<"),
     ("api_key/flow.rs", "fn to_issue_failure("),
     ("api_key/session_gate.rs", "fn check_recent_auth("),

@@ -4,7 +4,7 @@
 //! その口で何の鍵がどこへ出るかを PR に書く。区分は案で人の確認待ち。
 
 /// （ファイル・trait の名前・整列したメソッド名）。
-pub const TABLE: [(&str, &str, &[&str]); 18] = [
+pub const TABLE: [(&str, &str, &[&str]); 19] = [
     // 計算を頼む。鍵の材料は口の実装の中にある。
     (
         "core/src/access_claims/sid.rs",
@@ -19,6 +19,11 @@ pub const TABLE: [(&str, &str, &[&str]); 18] = [
     (
         "core/src/low_entropy_hmac.rs",
         "LowEntropyMacPort",
+        &["mac_sha256"],
+    ),
+    (
+        "core/src/dpop/nonce_mac.rs",
+        "NonceMacPort",
         &["mac_sha256"],
     ),
     ("core/src/es256_sign.rs", "Es256SignPort", &["sign_es256"]),
@@ -49,11 +54,6 @@ pub const TABLE: [(&str, &str, &[&str]); 18] = [
     ),
     // 秘密の値を渡す（鍵か、秘密値の型の値を受け渡す）。
     (
-        "core/src/dpop/nonce_key.rs",
-        "NonceKeyProvider",
-        &["current_key"],
-    ),
-    (
         "core/src/secret_provider.rs",
         "SecretProvider",
         &["connection_secrets"],
@@ -67,6 +67,11 @@ pub const TABLE: [(&str, &str, &[&str]); 18] = [
         "client/src/refresh_coalesce/session_logout.rs",
         "SessionLogoutStore",
         &["revoke_session"],
+    ),
+    (
+        "core/src/client_registry/client_secret_auth.rs",
+        "ClientSecretVerifyPort",
+        &["verify_client_secret"],
     ),
     // DB の契約と、語だけが当たる口。
     (
