@@ -16,7 +16,9 @@ use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, Interl
 use fandhe_auth_db_tests::contract::credential::additional::{
     CredentialInterleavedAddition, additional_cases,
 };
-use fandhe_auth_db_tests::contract::credential::delete_condition::delete_condition_cases;
+use fandhe_auth_db_tests::contract::credential::delete_condition::{
+    CredentialInterleavedRevocation, delete_condition_cases,
+};
 use fandhe_auth_db_tests::contract::credential::deleted_login::deleted_login_cases;
 use fandhe_auth_db_tests::contract::credential::lifecycle::{
     CredentialLifecycleSeed, CredentialLifecycleWriteWatch, WatchWindow, lifecycle_cases,
@@ -108,6 +110,8 @@ enum Fault {
     DeleteWritesThenRefuses,
     /// 削除が条件を読んでから割り込みを挟み、見直さずに書く。
     DeleteSplitsCheckAndWrite,
+    /// 削除どうしは直列で、挟んだ操作に対してだけ確認と書き込みを分ける。
+    DeleteSplitsAgainstSession,
     /// 削除の無操作の期限の条件を壊す。
     DeleteIdle(Idle),
     /// 追加の無操作の期限の条件を壊す。
@@ -264,6 +268,28 @@ impl Fake {
     }
 
     /// `held` があれば、条件を見直さずにその値を使う。
+    fn remove_credential(
+        &self,
+        c: &CredentialRevocation,
+        held: Option<bool>,
+    ) -> Result<(), StoreError> {
+        let mut g = self.lock();
+        if !held.unwrap_or_else(|| self.delete_session_holds(&mut g, c)) {
+            if self.fault == Fault::DeleteWritesThenRefuses {
+                g.revoked.insert(c.credential_id().as_bytes().to_vec());
+            }
+            if g.conflicted {
+                return Err(StoreError::Retryable);
+            }
+            return Err(rejected(Rejection::AlreadyConsumed));
+        }
+        if self.fault == Fault::DropsWriteAfterRenewal && g.renewed {
+            return Ok(());
+        }
+        self.end_credential(&mut g, c)
+    }
+
+    /// `held` があれば、条件を見直さずにその値を使う。
     fn add_additional(&self, a: &CredentialAddition, held: Option<bool>) -> Result<(), StoreError> {
         let mut g = self.lock();
         let fault = self.fault;
@@ -342,6 +368,40 @@ impl CredentialInterleavedAddition for Fake {
                 Err(StoreError::Retryable)
             }
             _ => self.add_additional(addition, held),
+        };
+        Ok(InterleavedOutcome {
+            change_committed_first: true,
+            outcome,
+        })
+    }
+}
+
+impl CredentialInterleavedRevocation for Fake {
+    async fn revoke_credential_with_interleaved_change<'a>(
+        &'a self,
+        revocation: Recorded<CredentialRevocation>,
+        change: InterleavedOperation<'a>,
+    ) -> Result<InterleavedOutcome<()>, StoreError> {
+        let (c, _) = revocation.into_parts();
+        let splits = matches!(
+            self.fault,
+            Fault::DeleteSplitsCheckAndWrite | Fault::DeleteSplitsAgainstSession
+        );
+        let held = splits.then(|| self.delete_session_holds(&mut self.lock(), &c));
+        change.await?;
+        let outcome = match self.fault {
+            Fault::RetryableAfterChange | Fault::StableIdRetryableAfterChange => {
+                Err(StoreError::Retryable)
+            }
+            Fault::StaysRetryable => {
+                self.lock().conflicted = true;
+                Err(StoreError::Retryable)
+            }
+            Fault::RetryableAfterWrite => {
+                self.remove_credential(&c, Some(true))?;
+                Err(StoreError::Retryable)
+            }
+            _ => self.remove_credential(&c, held),
         };
         Ok(InterleavedOutcome {
             change_committed_first: true,
@@ -548,14 +608,7 @@ impl RevocationStore for Fake {
             if held.is_some() {
                 YieldOnce(false).await;
             }
-            let mut g = self.lock();
-            if !held.unwrap_or_else(|| self.delete_session_holds(&mut g, &c)) {
-                if self.fault == Fault::DeleteWritesThenRefuses {
-                    g.revoked.insert(c.credential_id().as_bytes().to_vec());
-                }
-                return Err(rejected(Rejection::AlreadyConsumed));
-            }
-            self.end_credential(&mut g, &c)
+            self.remove_credential(&c, held)
         }
     }
     fn revoke_agent_registration_with_notice(
@@ -770,7 +823,7 @@ fn an_addition_that_breaks_the_idle_condition_is_caught() {
 
 fn failed_deletes(fault: Fault) -> Vec<&'static str> {
     let cases = delete_condition_cases::<Fake>();
-    assert_eq!(cases.len(), 4);
+    assert_eq!(cases.len(), 6);
     let mut failed = Vec::new();
     for case in cases {
         let id = case.id;
@@ -784,30 +837,51 @@ fn failed_deletes(fault: Fault) -> Vec<&'static str> {
 }
 
 // SESS-38・AUDB-2: 削除の条件を見ない・一部だけ見る・拒否して一部を書く・分けた実装が落ちる。
+// 挟んだ削除の正しい別の形（SessionId が変わらない・何も書かない `Retryable`）は通る。
 #[test]
 fn a_delete_that_breaks_the_acting_session_condition_is_caught() {
     const INVALID: &str = "SESS-38/delete-invalid-session-is-refused";
     const IDLE: &str = "SESS-19/delete-acting-idle";
     const AFTER: &str = "SESS-38/delete-after-revoked-by-a-delete";
     const CONCURRENT: &str = "SESS-38/delete-concurrent-sessions";
-    assert_eq!(failed_deletes(Fault::None), Vec::<&str>::new());
+    const CUT_REVOKE: &str = "SESS-38/delete-interleaved-revocation";
+    const CUT_RENEW: &str = "SESS-38/delete-interleaved-renewal";
+    for fault in [
+        Fault::None,
+        Fault::StableIdAcrossRenewal,
+        Fault::RetryableAfterChange,
+        Fault::StableIdRetryableAfterChange,
+    ] {
+        assert_eq!(failed_deletes(fault), Vec::<&str>::new());
+    }
     for (fault, want) in [
         (
             Fault::DeleteIgnoresSession,
-            vec![INVALID, IDLE, AFTER, CONCURRENT],
+            vec![INVALID, IDLE, AFTER, CONCURRENT, CUT_REVOKE, CUT_RENEW],
         ),
         (
             Fault::DeleteIgnoresRevoked,
-            vec![INVALID, AFTER, CONCURRENT],
+            vec![INVALID, AFTER, CONCURRENT, CUT_REVOKE],
         ),
         (Fault::DeleteIgnoresExpiry, vec![INVALID]),
         (Fault::DeleteIgnoresScope, vec![INVALID]),
         (Fault::DeleteIgnoresOwner, vec![INVALID]),
         (
             Fault::DeleteWritesThenRefuses,
-            vec![INVALID, IDLE, AFTER, CONCURRENT],
+            vec![INVALID, IDLE, AFTER, CONCURRENT, CUT_REVOKE, CUT_RENEW],
         ),
-        (Fault::DeleteSplitsCheckAndWrite, vec![CONCURRENT]),
+        (
+            Fault::DeleteSplitsCheckAndWrite,
+            vec![CONCURRENT, CUT_REVOKE, CUT_RENEW],
+        ),
+        // 同時の削除では見えない分割は、挟むケースだけが落とす。
+        (
+            Fault::DeleteSplitsAgainstSession,
+            vec![CUT_REVOKE, CUT_RENEW],
+        ),
+        (Fault::RetryableAfterWrite, vec![CUT_REVOKE, CUT_RENEW]),
+        (Fault::StaysRetryable, vec![CUT_REVOKE, CUT_RENEW]),
+        (Fault::DropsWriteAfterRenewal, vec![CUT_RENEW]),
     ] {
         assert_eq!(failed_deletes(fault), want);
     }

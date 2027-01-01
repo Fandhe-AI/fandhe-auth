@@ -83,6 +83,7 @@ use crate::contract::auth_code::injection::{AuthCodeInterruptedExchange, AuthCod
 use crate::contract::auth_code::{AuthCodeIssuedReadBack, AuthCodePausedExchange};
 use crate::contract::auth_event_sink::AuthEventSinkProbe;
 use crate::contract::credential::additional::CredentialInterleavedAddition;
+use crate::contract::credential::delete_condition::CredentialInterleavedRevocation;
 use crate::contract::credential::lifecycle::{
     CredentialLifecycleSeed, CredentialLifecycleWriteWatch,
 };
@@ -425,7 +426,7 @@ contracts! {
         CredentialStore + WebauthnStateStore + RevocationStore + CredentialLifecycleSeed
             + CredentialLifecycleWriteWatch + SessionStore + SessionValueHashSource
             + EnrollmentStore + EnrollmentSeed + CredentialInterleavedAddition
-            + SessionRecoveryScopeSeed
+            + CredentialInterleavedRevocation + SessionRecoveryScopeSeed
     ] {
         credential::cases,
         credential::additional::additional_cases,
