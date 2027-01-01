@@ -23,7 +23,7 @@ use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const NOT: Result<Option<CredentialEnrollment>, StoreError> =
     Ok(Some(CredentialEnrollment::NotEnrolled));
@@ -63,9 +63,7 @@ fn cid(b: u8) -> CredentialId {
 
 /// 本人 `p` の操作中にする通常のスコープのセッションを置く。
 async fn acting_session(pool: &PgPool, p: u8) -> AuthenticatedSession {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, Ordering::SeqCst);
-    let sid = SessionId::new(format!("monotonic-{p}-{n}")).expect("sid");
+    let sid = SessionId::new(rand_secret()).expect("sid");
     PgSessionStore::new(pool.clone())
         .seed_standard_session(&sid, 1, 1, 1_000_000)
         .await

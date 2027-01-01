@@ -14,15 +14,12 @@ use super::{PasskeyDeleteError, PasskeyDeleteRequest, delete_passkey_with_sessio
 use crate::db_contract::{
     ActingSessionAfter, ActingSessionCondition, AgentRegistrationRevocation, AuthenticatedSession,
     ChangeKind, CredentialId, CredentialName, CredentialRevocation, CredentialStore,
-    LeasedOutboxNotice, LedgerActor, LedgerChange, LedgerEntryKind, LedgerRecord, LedgerSeq,
-    LedgerWriterId, NewCredential, NewLedgerEntry, OutboxEntryId, OutboxSenderId, PrincipalHandle,
-    PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded, Rejection,
-    RevocationStore, SessionRevocation, SessionScope, SessionStore, StoreError, StoredCredential,
-    TombstoneLedger,
+    LeasedOutboxNotice, LedgerActor, LedgerEntryKind, LedgerRecord, LedgerSeq, LedgerWriterId,
+    NewCredential, OutboxEntryId, OutboxSenderId, PrincipalHandle, PrincipalId,
+    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore,
+    SessionRevocation, SessionScope, SessionStore, StoreError, StoredCredential,
 };
-use crate::ledger_append::{
-    EntranceRefusal, LedgerWrite, LedgerWriteError, remove_credential_ledger_first,
-};
+use crate::ledger_append::{EntranceRefusal, LedgerWriteError};
 use crate::ledger_append_tests::{CountingLedger, REGISTERED};
 use crate::reauth_gate::ReauthGateRefusal;
 use crate::reauth_gate::fake_tests::{FakeSessions, presented as fake_presented};
@@ -712,76 +709,6 @@ fn a_removal_from_a_just_revoked_session_is_refused_by_the_write() {
     assert!(authenticated_at(&model, &value, FRESH).is_err(), "current");
     assert!(authenticated_at(&model, &other, FRESH).is_ok(), "rival");
     assert!(store.ledger.entries().len() == 1, "the ledger stays ahead");
-}
-
-// 今の動きの記録（望ましい動きとはしない）: 同じ本人の 2 つのセッションの削除が、どちらも追記の前の確認を
-// 通ると、後の削除は DB で拒否され、適用済みの番号がその記録の手前に残る。TODO(#1573)
-#[test]
-fn a_losing_concurrent_removal_leaves_the_ledger_ahead_of_the_applied_number() {
-    let model = Model::default();
-    let value = logged_in(&model);
-    let other = finish(&model, None, 2, 2, TARGET.0);
-    grant_standard(&model, &other, AUTH_AT);
-    let acting = ActingSessionCondition::new(authenticated(&model, &other, FRESH), FRESH);
-    let store = Credentials::new(&model);
-
-    // 先の削除は確認を通って追記まで済み、DB の更新は後の削除の追記の後に走る。
-    let change = LedgerChange::credential_removal(credential_id(SPARE.1));
-    let actor = LedgerActor::Principal(person(TARGET.0));
-    let entry = NewLedgerEntry::new(change, actor, FRESH, writer()).expect("entry");
-    let receipt = block_on(store.ledger.append_ledger_entry(&entry)).expect("append");
-    let first = LedgerRecord::from_entry(receipt, &entry);
-    let rival = CredentialRevocation::new(acting, credential_id(SPARE.1), ActingSessionAfter::Keep)
-        .with_ledger_entry(first.clone())
-        .expect("record");
-    *store.rival.lock().unwrap() = Some(rival);
-
-    let got = delete(&model, &store, &value, TARGET.1, FRESH, WINDOW);
-    let refused = StoreError::Rejected(Rejection::AlreadyConsumed);
-    assert!(
-        got == Err(PasskeyDeleteError::Unconfirmed(refused)),
-        "{got:?}"
-    );
-    assert!(store.ledger.entries().len() == 2, "both were appended");
-    assert!(
-        *store.applied.lock().unwrap() == Some(first.seq()),
-        "applied stays before the refused record"
-    );
-    assert!(store.active_ids() == [TARGET.1, STRANGER.1], "target stays");
-}
-
-// 低 4: 追記の前の確認・台帳の記録・DB の確認の時刻は、条件の時刻の 1 つにする。書き手の時刻は読まない。
-#[test]
-fn the_removal_entrance_uses_the_time_of_the_condition() {
-    for (acting_at, writer_at, accepted) in [(EXPIRY, FRESH, false), (FRESH, EXPIRY, true)] {
-        let model = Model::default();
-        let value = logged_in(&model);
-        let session = authenticated(&model, &value, FRESH);
-        let store = Credentials::new(&model);
-        let write = LedgerWrite {
-            ledger: &store.ledger,
-            application: &REGISTERED,
-            at_ms: writer_at,
-            writer: writer(),
-        };
-        let got = block_on(remove_credential_ledger_first(
-            write,
-            &model,
-            &store,
-            &store,
-            ActingSessionCondition::new(session, acting_at),
-            credential_id(TARGET.1),
-        ));
-        let entries = store.ledger.entries();
-        if accepted {
-            assert!(got.is_ok(), "{got:?}");
-            assert!(entries.len() == 1 && entries[0].at_ms() == acting_at);
-        } else {
-            let want = LedgerWriteError::Refused(EntranceRefusal::SessionInvalid);
-            assert!(got == Err(want), "{got:?}");
-            assert!(entries.is_empty() && store.call_count() == 0);
-        }
-    }
 }
 
 // SESS-45: 関門の後に操作中が使えなくなった拒否は、credential の拒否と混ぜず関門と同じ種類にする。

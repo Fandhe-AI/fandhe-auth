@@ -1946,6 +1946,23 @@ fn recorded_removal_condition_faults() {
     }
 }
 
+// 保存せずに ID だけを返す準備は、期限の 1 ミリ秒前の確認か復旧のセッションの件数で落ちる。
+#[test]
+fn an_unusable_seed_that_stores_nothing_is_detected() {
+    const BASE: &str = "AUDB-68/removal-refused-for-acting-session";
+    const LINEAGES: &str = "AUDB-18/recorded-removal-refused-for-acting-session-keeps-lineages";
+    for mode in [
+        Mode::UnusableSeedSkipsStore,
+        Mode::UnusableRecoverySeedSkipsStore,
+    ] {
+        assert_eq!(
+            failed_ids(&backed_report(mode)),
+            [BASE, LINEAGES],
+            "{mode:?}"
+        );
+    }
+}
+
 fn raw_report(mode: Mode) -> Report {
     block_on(suite::ledger_raw_records_report("fake", || Fake::new(mode)))
 }

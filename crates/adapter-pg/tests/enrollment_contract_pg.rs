@@ -58,7 +58,11 @@ impl ActingSessionSeed for Store {
     ) -> Result<SessionId, StoreError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
-        let sid = SessionId::new(format!("contract-acting-{n}")).ok_or(StoreError::Unknown)?;
+        let sid = SessionId::new(format!(
+            "{:016x}",
+            std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), n)
+        ))
+        .ok_or(StoreError::Unknown)?;
         PgSessionStore::new(self.pool.clone())
             .seed_standard_session(&sid, at_ms, at_ms, at_ms + 3_600_000)
             .await?;

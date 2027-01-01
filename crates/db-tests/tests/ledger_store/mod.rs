@@ -722,6 +722,10 @@ pub(crate) enum Mode {
     RecordedRemovalSkipsExpiry,
     RecordedRemovalSkipsIdle,
     RecordedRemovalSkipsScope,
+    /// 使えないセッションの準備が、保存せずに ID だけを返す。
+    UnusableSeedSkipsStore,
+    /// 同じ形を、復旧のスコープの準備だけで行う。
+    UnusableRecoverySeedSkipsStore,
     /// 操作中のセッションで拒んだ削除が、記録の番号を済みにする。
     ActingRefusalSettles,
     /// 同じく、本人のセッションを失効させる。
@@ -2485,12 +2489,17 @@ impl UnusableSessionSeed for Fake {
         };
         let seeded = unfit.ok_or(StoreError::Unknown).and_then(|unfit| {
             let value = RandomState::new().hash_one(at_ms);
-            let id = SessionId::new(format!("unfit-{value:016x}")).ok_or(StoreError::Unknown)?;
-            self.1
-                .lock()
-                .expect("state")
-                .lineages
-                .unusable(&id, who.as_bytes(), unfit);
+            let id = SessionId::new(format!("{value:016x}")).ok_or(StoreError::Unknown)?;
+            let recovery = kind == UnusableSession::RecoveryScope;
+            let skipped = self.0 == Mode::UnusableSeedSkipsStore
+                || (recovery && self.0 == Mode::UnusableRecoverySeedSkipsStore);
+            if !skipped {
+                let mut state = self.1.lock().expect("state");
+                state.lineages.unusable(&id, who.as_bytes(), unfit);
+                if recovery {
+                    state.sessions.entry(who.as_bytes().to_vec()).or_default().1 += 1;
+                }
+            }
             Ok(id)
         });
         std::future::ready(seeded)

@@ -78,7 +78,9 @@ pub enum UnusableSession {
 /// 準備専用（仮称）: 記録つきの削除に渡す、使えないセッションを 1 本置く。既定の実装は置かない（HOST-23）。
 pub trait UnusableSessionSeed: Send + Sync {
     /// `who` の失効していないセッションを、`at_ms` の時点で `kind` だけが理由で使えない形に置き、ID を返す。
-    /// 成否不明は `Err`（AUDB-28）。
+    /// 呼ぶたびに新しい予測できない ID で行を保存し、`who` に結び付ける。保存せずに ID だけを返さない。
+    /// 期限の 2 種類は別の行にし、もう一方の期限を `at_ms` より後に置く。同じ時刻に置いた誤りは、表では見つからない。
+    /// 知らない `kind` は `Err` にする。成否不明は `Err`（AUDB-28）。
     fn seed_unusable_session(
         &self,
         who: &PrincipalId,
@@ -680,10 +682,24 @@ async fn unusable_session<S: Backed + UnusableSessionSeed>(
     kind: UnusableSession,
 ) -> Result<SessionId, String> {
     let principal = owner.flow.principal().ok_or("principal")?;
-    store
+    let before = recovery_sessions(store, &principal).await?;
+    let id = store
         .seed_unusable_session(&principal, kind, UNUSABLE_AT)
         .await
-        .map_err(|_| "seeding an unusable session failed".to_owned())
+        .map_err(|_| "seeding an unusable session failed".to_owned())?;
+    // 復旧のスコープは期限で確かめられないので、行が保存されたことを件数で見る。
+    if kind == UnusableSession::RecoveryScope
+        && recovery_sessions(store, &principal).await? != before + 1
+    {
+        return Err("seeding did not store a recovery-scope session".to_owned());
+    }
+    Ok(id)
+}
+
+async fn recovery_sessions<S: Backed>(store: &S, who: &PrincipalId) -> Result<usize, String> {
+    let seen = store.observe_recovery(who).await;
+    let seen = seen.map_err(|_| "state read back failed".to_owned())?;
+    Ok(seen.active_recovery_sessions)
 }
 
 /// SESS-38・AUDB-68: 本人の passkey でも、操作中のセッションが無効な記録つきの削除は拒否し、番号も件数も
