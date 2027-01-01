@@ -8,11 +8,12 @@ use std::sync::{Barrier, Mutex};
 use std::thread;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialEnrollment, CredentialId, CredentialName, CredentialStore,
-    EnrollmentStore, ExternalIdentityKey, ExternalIdentityLink, FirstPasskeyGrantId,
-    FirstPasskeyGrantRedemption, IdentityLinkOutcome, IdentityLinkStore, NewCredential,
-    NewFirstPasskeyGrant, PendingFirstPasskeyGrant, PrincipalHandle, PrincipalId, Recorded,
-    Rejection, SessionId, StoreError, StoredCredential,
+    ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialAddition,
+    CredentialEnrollment, CredentialId, CredentialName, CredentialStore, EnrollmentStore,
+    ExternalIdentityKey, ExternalIdentityLink, FirstPasskeyGrantId, FirstPasskeyGrantRedemption,
+    IdentityLinkOutcome, IdentityLinkStore, NewCredential, NewFirstPasskeyGrant,
+    PendingFirstPasskeyGrant, PrincipalHandle, PrincipalId, Recorded, Rejection, SessionId,
+    StoreError, StoredCredential,
 };
 use fandhe_auth_core::external_assertion::{AssertionIssuer, ConnectionId, ExternalSubject};
 use fandhe_auth_db_tests::contract::enrollment::EnrollmentSeed;
@@ -26,6 +27,7 @@ use fandhe_auth_db_tests::contract::enrollment::grant::{
 
 use super::MemoryStore;
 use super::contract_tests::{block_on, run_table_with};
+use super::digest::sha256_session;
 use super::grant::{GrantConsumeStop, GrantIssueStop, GrantStatus};
 use super::records::Target;
 
@@ -101,7 +103,7 @@ impl EnrollmentStore for LinkedOnIssue {
 impl CredentialStore for LinkedOnIssue {
     async fn register_additional_credential(
         &self,
-        addition: &fandhe_auth_core::db_contract::CredentialAddition,
+        addition: &CredentialAddition,
     ) -> Result<(), StoreError> {
         self.store.register_additional_credential(addition).await
     }
@@ -661,4 +663,86 @@ fn idlk_23_each_part_of_the_identity_key_is_bound() {
     }
     assert_eq!(found(&store, &p), Ok(Some(grant_id(1))));
     assert_eq!(consume(&store, 1, &p), Ok(()));
+}
+
+// IDLK-22: `sid` を変えて再発行すると、旧い許可も旧い `sid` も使えず、新しい組だけが使える。
+#[test]
+fn idlk_22_reissue_with_a_new_sid_retires_the_old_binding() {
+    let p = principal(1);
+    let store = seeded(&p);
+    block_on(store.link_external_identity(link_of(&identity(), &p))).expect("link");
+    let (old, new) = (
+        sid(),
+        SessionId::new("grant-sid-new".to_owned()).expect("sid"),
+    );
+    for (n, bound) in [(1, &old), (2, &new)] {
+        let grant = Recorded::new(
+            input_bound(n, &p, &identity(), bound),
+            ChangeKind::FirstPasskeyGrantIssuance,
+        );
+        block_on(store.issue_first_passkey_grant(grant)).expect("issue");
+    }
+    let before = written(&store);
+    for (step, n, bound) in [
+        ("old id, old sid", 1, &old),
+        ("old id, new sid", 1, &new),
+        ("new id, old sid", 2, &old),
+    ] {
+        assert_eq!(
+            consume_bound(&store, n, &p, &identity(), bound),
+            Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+            "{step}"
+        );
+        assert_eq!(written(&store), before, "{step}");
+    }
+    let at = |now| {
+        let r = Recorded::new(
+            redemption_bound(2, &p, &identity(), &new),
+            ChangeKind::FirstPasskeyGrantConsumption,
+        );
+        block_on(store.consume_first_passkey_grant(r, now))
+    };
+    // 期限ちょうどは拒否で未消費のまま、1 ms 前は成功する（陽性対照）。
+    assert_eq!(at(EXP), Err(StoreError::Rejected(Rejection::Expired)));
+    assert_eq!(written(&store), before);
+    assert_eq!(at(EXP - 1), Ok(()));
+}
+
+// IDLK-22・IDLK-25: 有効な許可とセッションがあっても、未登録の本人は追加の登録を使えない。
+#[test]
+fn idlk_22_a_grant_does_not_open_the_additional_registration() {
+    let p = principal(1);
+    let store = seeded(&p);
+    block_on(store.link_external_identity(link_of(&identity(), &p))).expect("link");
+    block_on(store.seed_session_with_expiry(&sid(), NOW, NOW, EXP)).expect("session");
+    store
+        .atomically(|s| {
+            let row = s.sessions.get_mut(&sha256_session(&sid()));
+            row.ok_or(StoreError::Unknown)?.principal = Some(p.clone());
+            Ok(())
+        })
+        .expect("owner");
+    issue(&store, 1, &p).expect("issue");
+    let addition = |n: u8| {
+        let acting = ActingSessionCondition::new(AuthenticatedSession::new(sid(), p.clone()), NOW);
+        CredentialAddition::new(acting, CredentialId::new(vec![n]).expect("credential"))
+    };
+    let before = written(&store);
+    assert_eq!(
+        block_on(store.register_additional_credential(&addition(7))),
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+    assert_eq!(written(&store), before);
+    assert_eq!(before.1, 0);
+    assert_eq!(found(&store, &p), Ok(Some(grant_id(1))));
+    assert_eq!(
+        block_on(store.credential_enrollment(&p)),
+        Ok(Some(CredentialEnrollment::NotEnrolled))
+    );
+    // 陽性対照: 許可で最初の登録を済ませた後は、同じセッションで追加できる。
+    assert_eq!(consume(&store, 1, &p), Ok(()));
+    assert_eq!(
+        block_on(store.register_additional_credential(&addition(7))),
+        Ok(())
+    );
 }
