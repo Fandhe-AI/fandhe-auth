@@ -240,20 +240,11 @@ fn takes_gate(input: &[String], params: &[String]) -> bool {
     })
 }
 
-/// 名前を `_` と大文字の境目で語に分け、通ったことを示す語があるか。
+/// 名前の語に、通ったことを示す語があるか。
 fn says_passed(name: &str) -> bool {
-    let c: Vec<char> = name.chars().collect();
-    let mut spaced = String::new();
-    for (i, ch) in c.iter().enumerate() {
-        // `OTPPassed` は `P` と `Passed` の間、`Gate2Passed` は `2` と `P` の間でも分ける。
-        let after_upper = i > 0 && c[i - 1].is_uppercase();
-        let before_lower = c.get(i + 1).is_some_and(|n| n.is_lowercase());
-        if *ch == '_' || (ch.is_uppercase() && (!after_upper || before_lower)) {
-            spaced.push(' ');
-        }
-        spaced.extend(ch.to_lowercase().filter(|c| *c != '_'));
-    }
-    spaced.split_whitespace().any(|w| PASS_WORDS.contains(&w))
+    lex::words(name)
+        .iter()
+        .any(|w| PASS_WORDS.contains(&w.as_str()))
 }
 
 /// 外の crate が見る名前が、通ったことを示すか、口の名前に似ているか。
