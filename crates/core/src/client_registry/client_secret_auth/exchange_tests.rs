@@ -192,13 +192,6 @@ const KINDS: [Wrong; 4] = [
     Wrong::OtherClient,
 ];
 
-/// 誤った要求。`owner` は交換するコードの持ち主で、認証を誤って通すと発行に届く相手。
-struct BadRequest {
-    client_id: String,
-    presented: SecretString,
-    owner: &'static str,
-}
-
 /// 登録の `client_id` に近い綴り。
 fn near_spelling(id: &str, form: usize) -> String {
     match form {
@@ -214,9 +207,11 @@ fn near_spelling(id: &str, form: usize) -> String {
     }
 }
 
-/// `kind` の `k` 件目。secret の値は実行時に組み立てる（`SECR-23`）。
-fn bad_request(kind: Wrong, k: usize) -> BadRequest {
-    let (client_id, presented, owner) = match kind {
+/// `kind` の `k` 件目の `(提示する client_id, 提示する secret, コードの持ち主)`。
+///
+/// 持ち主は、認証を誤って通すと発行に届く相手。secret の値は実行時に組み立てる（`SECR-23`）。
+fn bad_request(kind: Wrong, k: usize) -> (String, SecretString, &'static str) {
+    match kind {
         Wrong::Secret => {
             let i = k % BASIC.len();
             let right = runtime_text("s", i);
@@ -255,11 +250,6 @@ fn bad_request(kind: Wrong, k: usize) -> BadRequest {
             let (id, n) = pairs[k % pairs.len()];
             (id.to_owned(), secret(n), id)
         }
-    };
-    BadRequest {
-        client_id,
-        presented,
-        owner,
     }
 }
 
@@ -278,19 +268,12 @@ struct Tally {
 fn drive(answers: Answers, kind: Wrong, count: usize, tally: &mut Tally) {
     let regs = registrations();
     for k in 0..count {
-        let request = bad_request(kind, k);
-        let store = issued_store(&regs, request.owner, k);
+        let (client_id, presented, owner) = bad_request(kind, k);
+        let store = issued_store(&regs, owner, k);
         let gate = allow();
         let port = FakePort::new(answers);
-        let got = authenticate_then_exchange(
-            &gate,
-            &port,
-            &regs,
-            &request.client_id,
-            &request.presented,
-            &store,
-            k,
-        );
+        let got =
+            authenticate_then_exchange(&gate, &port, &regs, &client_id, &presented, &store, k);
         assert_eq!(
             gate.requests(),
             vec![(AttemptKind::ClientAuthentication, None)],
@@ -301,7 +284,7 @@ fn drive(answers: Answers, kind: Wrong, count: usize, tally: &mut Tally) {
         tally.rejected += usize::from(matches!(got, Err(ClientAuthRejected)));
         tally.exchanges += store.exchanges.load(Ordering::SeqCst);
         tally.issued += usize::from(store.consumed());
-        tally.control += usize::from(exchange_as(request.owner, &store, k).is_ok());
+        tally.control += usize::from(exchange_as(owner, &store, k).is_ok());
     }
 }
 
@@ -321,7 +304,7 @@ fn ocl4_client_authentication_errors_issue_nothing_100() {
     let mut absent = BTreeSet::new();
     for k in 0..25 {
         for kind in KINDS {
-            let id = bad_request(kind, k).client_id;
+            let (id, _, _) = bad_request(kind, k);
             match kind {
                 Wrong::NoClient | Wrong::NotInRegistry => {
                     assert!(regs.get(&id).is_none(), "{kind:?} {k}");
