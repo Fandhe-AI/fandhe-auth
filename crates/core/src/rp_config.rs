@@ -28,7 +28,7 @@
 //! 開発の区分は RP ID が `localhost` の 1 つだけを受理するため、公開サフィックスは常に拒否される（`localhost` は特例）。
 //! 本体は本番のホスト名の値を持たず、値は組込み先が設定で渡す（当て込みは `TASK-200`）。試験の `auth.example.test` は仮の値。
 //! 開発の区分で拒否する「本番の RP ID を名乗り origin が localhost の組」は、`PKEY-18`・`PKEY-40` (b) の suffix の拒否と
-//! 衝突するため本番でも拒否のまま残す（`PKEY-17` の「同じ組は本番で受理」との食い違いは人の確認待ち）。
+//! 衝突するため本番でも拒否のまま残す（`PKEY-17` の「同じ組は本番で受理」との食い違い。`docs/records/task-781-rp-config.md` の 3/8）。
 //! 名前（`RpConfig`・`validate`）と公開の範囲は人が決める。
 //! TODO(TASK-781): 公開の範囲（人が決める。`A-2026-10-30-6` は本体の公開を前提にする）と表示名の欄（`PKEY-43`。検査の規則は未定）。
 //! ```
@@ -516,7 +516,7 @@ mod tests {
                     "{rp_id} {origin}"
                 );
             }
-            // 陽性対照: 同じ RP ID は本番で受理される（`.test` の下位の受理は今の動きで、扱いは人の確認待ち）。
+            // 陽性対照: 同じ RP ID は本番で受理される（`.test` の下位は受理のまま。`docs/records/task-781-rp-config.md` の 3/8）。
             assert!(prod(rp_id, &[own.as_str()]).is_ok(), "{rp_id}");
         }
     }
@@ -678,7 +678,7 @@ mod tests {
         }
     }
 
-    // PKEY-17 と PKEY-18・PKEY-40 (b) の食い違い: RP ID が origin の suffix でない組は本番でも拒否（人の確認待ち）。
+    // PKEY-17 と PKEY-18・PKEY-40 (b) の食い違い: RP ID が origin の suffix でない組は本番でも拒否のまま（`docs/records/task-781-rp-config.md` の 3/8）。
     #[test]
     fn production_keeps_rejecting_localhost_origin_pair() {
         assert_eq!(
@@ -1196,7 +1196,7 @@ mod tests {
                 "auth.example.test",
                 &["https://auth.example.test.evil.test"],
             ),
-            // PKEY-17 との食い違いの組（人の確認待ち。fail-closed で拒否のまま）。
+            // PKEY-17 との食い違いの組（fail-closed で拒否のまま。`docs/records/task-781-rp-config.md` の 3/8）。
             ("auth.example.test", &["https://localhost:18201"]),
             ("example.com", &["https://example.co.jp"]),
             ("foo.herokuapp.com", &["https://bar.herokuapp.com"]),
@@ -1284,7 +1284,7 @@ mod tests {
             &["https://auth.example.test"],
             Ok(()),
         );
-        // PKEY-17 との食い違い: 行の対照は受理だが、PKEY-18・PKEY-40 (b) に合わせて拒否（人の確認待ち）。
+        // PKEY-17 との食い違い: 行の対照は受理だが、PKEY-18・PKEY-40 (b) に合わせて拒否のまま（`docs/records/task-781-rp-config.md` の 3/8）。
         add(
             p,
             "a-control",
