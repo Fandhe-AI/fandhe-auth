@@ -89,7 +89,7 @@ const ENTRIES: [Entry; 10] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 50] = [
+const SITES: [(&str, &str, usize); 55] = [
     // 本人の停止と再開の操作、保存の契約（宣言）、台帳先行の入口の呼び出し。
     ("AdminOperation::Suspend", "principal_state_change.rs", 1),
     ("AdminOperation::Resume", "principal_state_change.rs", 1),
@@ -193,6 +193,12 @@ const SITES: [(&str, &str, usize); 50] = [
         1,
     ),
     ("register_principal_contact", "db_contract/principal.rs", 1),
+    // 条件つきの書き込みの拒否を写す口。コードなどの消費の側から呼ぶと、使用済みをセッションの無効と読み違える。
+    ("of_acting_write", "reauth_gate/rejection.rs", 1),
+    ("of_acting_write", "passkey_add.rs", 1),
+    ("of_acting_write", "passkey_delete.rs", 1),
+    ("of_acting_write", "recovery_code_reissue.rs", 1),
+    ("of_acting_write", "invitation_issue.rs", 1),
     // 確認コードの印。作る口を足すときに件数が変わる。
     ("RecoveryConfirmationAccepted", "recovery_code_redeem.rs", 4),
 ];
@@ -525,6 +531,11 @@ fn the_scan_detects_broken_copies() {
         let added = format!("{src}\nfn f() {{ {word}(); }}");
         assert!(count(&added, word) == 1, "{word}");
     }
+    // 消費の側の写しに、拒否を写す口の呼び出しを足すと数に出る。
+    let src = load("recovery_code_redeem.rs");
+    assert!(count(&src, "of_acting_write") == 0);
+    let added = format!("{src}\nfn f() {{ of_acting_write(e); }}");
+    assert!(count(&added, "of_acting_write") == 1);
     let entry = &ENTRIES[0];
     let ignored = format!(
         "async fn {}<S>()\n{{\n    let _ = require_fresh(s).await;\n    issue_state(x);\n}}",

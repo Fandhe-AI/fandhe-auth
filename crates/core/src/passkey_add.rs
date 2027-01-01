@@ -21,6 +21,7 @@ use crate::passkey_state::{
     consume_finish_state_id, issue_state,
 };
 use crate::ports::Rng;
+use crate::reauth_gate::rejection::ReauthGateRejection;
 use crate::reauth_gate::{ReauthGateRefusal, require_fresh};
 
 #[cfg(test)]
@@ -67,6 +68,17 @@ pub(crate) enum PasskeyAddFinishError {
     ResponseInvalid,
     /// 登録の失敗。`Unknown` は反映済みかもしれず、成功と読まない（`AUDB-28`）。
     Register(StoreError),
+}
+
+impl PasskeyAddFinishError {
+    /// 関門と条件つきの登録の拒否の外向きの種類。state の拒否などは `None`（`THRT-25`）。
+    pub(crate) fn session_rejection(self) -> Option<ReauthGateRejection> {
+        match self {
+            Self::Gate(refusal) => Some(refusal.fold()),
+            Self::Register(error) => ReauthGateRejection::of_acting_write(error),
+            Self::State(_) | Self::ResponseInvalid => None,
+        }
+    }
 }
 
 /// 再認証を確かめてから、本人の追加登録の state を発行する。
