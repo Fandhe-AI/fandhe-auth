@@ -198,7 +198,7 @@ git grep -lE 'SECR-9([^0-9]|$)|AVLB-28' -- 'crates/*/src/*.rs'
 ### 9.1 鍵の口の表（`crates/core/tests/key_port_scan/`。Docker 不要）
 
 - 範囲: `core`・`client`・`db-tests`・`plugin-oidc`・`secret`・`backend` の `src`（`#[cfg(test)]` を除く）。K1 だけは `db-tests` を除く（契約テストの部品で、試験環境の trait が当たるため）。
-- K1: 名前・メソッド名・戻り値の型に鍵の語がある trait は、`table.rs` の表（19 件。#1185 の `SigningKeyRingPort` を足す前は 18 件）と過不足なく一致する。語は `main.rs` の `KEY_WORDS`。
+- K1: 名前・メソッド名・戻り値の型に鍵の語がある trait は、`table.rs` の表（20 件。#1185 の `SigningKeyRingPort` を足す前は 19 件）と過不足なく一致する。語は `main.rs` の `KEY_WORDS`。
 - K2: 本番の関数・型・trait・定数の宣言名で、passkey(s) か authenticator(s) の語と、key(s)・private・secret(s) の語の両方を持つものは 0 件。
 - 表の区分は、計算を頼む・秘密の値を渡す・DB の契約と語だけが当たる口。**K7 を読む・作る・使う行は無い。**
 - 4.1・4.2 の表との差: 4.3 で除いた `SigningKeyStore`・`SigningKeyRingPort`・`StateKeyPort` と、`ApiKeyStore`・`CredentialStore`・`EnrollmentStore`・`IdentityLinkStore`・`PluginBeginPort`・`SessionLogoutStore` は、語に当たるので表に載る。K7 の有無の判定は変わらない。
