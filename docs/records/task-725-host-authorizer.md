@@ -222,8 +222,8 @@
 
 | コマンド | 終了コード | 結果 |
 |---|---|---|
-| `cargo semver-checks -p fandhe-auth-core --baseline-rev 92e18b1da --release-type minor` | 1 | 出るのは `authorize_admin_action` の撤去の 1 件だけ。版を上げる前と後の両方で流した |
-| 同じ形で `-p fandhe-auth-client`・`fandhe-auth-secret`・`fandhe-auth-db-tests`（版を上げる前） | 0 | 更新は不要 |
+| `cargo semver-checks -p fandhe-auth-core --baseline-rev 92e18b1da --release-type minor` | 100 | 出るのは `authorize_admin_action` の撤去の 1 件だけ。版を上げる前と後の両方で流した |
+| 同じ形で `-p fandhe-auth-client`・`fandhe-auth-secret`・`fandhe-auth-db-tests`・`fandhe-auth-plugin-oidc`（版を上げた後） | 0 | 更新は不要 |
 | `make api-diff` | 2 | 未検証（`cargo-public-api` が無い） |
 | `make test-ci-1`・`make test-ci-2` | 0 | 8465 passed・0 failed・457 ignored（`make test` は時間の上限で打ち切ったので数えない） |
 | `make build`・`make lint`・`make check`・`make pid-exits`・`make audit-ids`・`make core-calls` | 0 | 失敗 0 |
