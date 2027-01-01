@@ -253,6 +253,27 @@ fn configured_issuer_reaches_four_consumers_unchanged() {
     }
 }
 
+// DPOL-48・OPRV-57: 3 つの組み立てを先に作り、交互に呼んでも、各組み立ての設定の値が discovery の項目になる（〔モック〕）。
+#[test]
+fn dpol48_discovery_issuer_follows_each_assembly() {
+    let assemble = |value: &str| {
+        let valid = filled(value).validate().unwrap();
+        Issuer::from_config(valid.config()).unwrap()
+    };
+    let one = assemble("https://one.example.test");
+    let two = assemble("https://two.example.test:8443/tenant");
+    // 正規化で変わる形（大文字の host・既定のポート・小文字の 16 進）も、渡した表記のまま出る。
+    let raw = assemble("https://Three.Example.test:443/Tenant%2fa");
+    for (issuer, expected) in [
+        (&one, "https://one.example.test"),
+        (&two, "https://two.example.test:8443/tenant"),
+        (&raw, "https://Three.Example.test:443/Tenant%2fa"),
+        (&one, "https://one.example.test"),
+    ] {
+        assert_eq!(discovery::issuer_member(issuer), ("issuer", expected));
+    }
+}
+
 #[test]
 fn accepted_values_are_accepted_by_three_consumers() {
     for ok in ACCEPTED {
