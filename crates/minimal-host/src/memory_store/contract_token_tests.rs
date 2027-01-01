@@ -210,6 +210,11 @@ fn audb_47_lineage_notices_of_single_revocations() {
 }
 
 #[test]
+fn audb_18_interrupted_revocations_keep_lineages() {
+    run_table(token::revoked_reuse::revoked_lineage_interrupted_cases());
+}
+
+#[test]
 fn audb_18_exchange_lineage_notices() {
     run_table(fandhe_auth_db_tests::contract::token::exchange_lineage::code_lineage_notice_cases());
 }

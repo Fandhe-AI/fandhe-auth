@@ -1583,6 +1583,8 @@ fn token_revoked_reuse_tables_are_complete_and_unknown_is_a_failure() {
     assert_eq!((report.executed(), report.failed()), (1, 1));
     let (report, _) = run(contract::token::revoked_reuse::revoked_lineage_notice_cases());
     assert_eq!((report.executed(), report.failed()), (3, 3));
+    let (report, _) = run(contract::token::revoked_reuse::revoked_lineage_interrupted_cases());
+    assert_eq!((report.executed(), report.failed()), (2, 2));
     let (report, _) = run(contract::token::exchange_lineage::code_lineage_notice_cases());
     assert_eq!((report.executed(), report.failed()), (3, 3));
 }
@@ -2053,7 +2055,7 @@ fn principal_state_table_has_28_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn ledger_tables_have_5_21_13_7_23_6_5_3_and_3_cases_and_unknown_is_a_failure() {
+fn ledger_tables_have_5_21_13_7_25_6_5_3_and_3_cases_and_unknown_is_a_failure() {
     // 読み取りの成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::tombstone_ledger::cases());
     assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));

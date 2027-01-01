@@ -32,7 +32,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_core::external_login::ConnectionId;
 
 mod lineage_notice;
-pub use lineage_notice::revoked_lineage_notice_cases;
+pub use lineage_notice::{revoked_lineage_interrupted_cases, revoked_lineage_notice_cases};
 
 /// この表の jti と ID の印。
 const TAG: u8 = 0xAD;

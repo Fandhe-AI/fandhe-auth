@@ -58,7 +58,7 @@
 //!   `ledger_effects`・`ledger_invitations`・`ledger_settlement` は `ledger_candidate` の後、`ledger_raw_records` の
 //!   前に流す（`ledger_raw_records` は番号が止まった状態で終わる）。
 //! - `ledger_backed`: passkey の削除と復旧の完了だけを流す。並行は欠番の記録と同時に出す組だけを見る。
-//!   台帳の ID の未登録を見る 4 ケースは、`factory` が ID を登録していない新しい保存先を返すことが前提。
+//!   台帳の ID が未登録であることを前提にする 5 ケースは、`factory` が ID を登録していない新しい保存先を返すことが前提。
 //!   登録した DB は記録を示さない削除と復旧の完了を拒む（`D-2026-12-31-2` の (3)(a)）ため、記録なしでこの 2 つを呼ぶ
 //!   ほかの表も、ID を登録していない保存先を返すことが前提。ID を読めないときの扱いは
 //!   [`ledger_backed::lineages::LedgerIdUnreadableSeed`] で 1 ケースだけが見る。
@@ -667,6 +667,7 @@ contracts! {
             + AuthCodeStore + AuthCodeIssuedReadBack + AuthCodeInterruptedExchange
             + SessionRecoveryScopeSeed + RevocationStore + CredentialStore + SessionSeed
             + ExchangeNoticeReadBack + RefreshLineageNoticeReadBack
+            + RevocationInterruptedRevoke
     ] {
         token::rotation_cases,
         token::reuse_cases,
@@ -688,6 +689,7 @@ contracts! {
         token::revoked_reuse::revoked_reuse_cases,
         token::revoked_reuse::revoked_reuse_connection_cases,
         token::revoked_reuse::revoked_lineage_notice_cases,
+        token::revoked_reuse::revoked_lineage_interrupted_cases,
         token::exchange_lineage::code_lineage_notice_cases,
     }
 

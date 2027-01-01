@@ -158,3 +158,5 @@ OAuth 2.0 の Plugin で、前の流れで見た識別子を使い回す形は�
 - 代償は、試験用の名前を用意する手間がかかること、確かめたかどうかがこの repo からは分からないことである。
 - 出典: OWASP の SSRF 対策の手引き <https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html>
 - 未決: `HOST-7`・`HOST-8` の判定と、網に固有の NAT64 の扱い。
+
+追記（2027-01-01・#8364。上の文は記録した時点のもの）: `token` は交換で始まる系列の通知の数を見る。`ledger_backed` は残したセッションの作成時刻と絶対期限、台帳の記録を付けない復旧の後の再利用の判定を見る。通知の宛先と中身は見ない。記録は接頭辞 `task-617-` を付けた `lineage-notices.md`。

@@ -9,8 +9,8 @@ mod common;
 
 use fandhe_auth_adapter_pg::{
     AuthCodeFault, PgAuthCodeStore, PgCredentialStore, PgRevocationStore, PgSessionStore,
-    PgTokenStore, install_auth_code_schema, install_revocation_schema, install_schema,
-    install_session_schema, install_token_schema,
+    PgTokenStore, RevocationFault, install_auth_code_schema, install_revocation_schema,
+    install_schema, install_session_schema, install_token_schema,
 };
 use fandhe_auth_core::db_contract::{
     AgentRegistrationId, AgentRegistrationRevocation, AuthCodeBinding, AuthCodeClientId,
@@ -26,6 +26,9 @@ use fandhe_auth_core::db_contract::{
     TokenStore,
 };
 use fandhe_auth_db_tests::contract::ledger_backed::lineages::RefreshLineageNoticeReadBack;
+use fandhe_auth_db_tests::contract::revocation::notice::{
+    RevocationInterruptedRevoke, RevokeInjection,
+};
 use fandhe_auth_db_tests::contract::{
     auth_code::{
         AuthCodeIssuedReadBack, IssuedCounts,
@@ -37,7 +40,9 @@ use fandhe_auth_db_tests::contract::{
     token::exchange_lineage::{
         client_binding_exchange_cases, code_lineage_cases, code_lineage_notice_cases,
     },
-    token::revoked_reuse::{revoked_lineage_notice_cases, revoked_reuse_cases},
+    token::revoked_reuse::{
+        revoked_lineage_interrupted_cases, revoked_lineage_notice_cases, revoked_reuse_cases,
+    },
     token::session_idle::session_idle_exchange_cases,
     token::session_renewal::session_renewal_token_cases,
     token::session_revoked_tokens::session_revoked_token_cases,
@@ -393,7 +398,51 @@ impl CredentialStore for Store {
     }
 }
 
-/// 読み返し（試験専用）。`$n` 束縛だけで、時刻は引数で渡す（AUDB-16）。誤りは `Unknown` に畳む（AUDB-5）。
+fn fault(at: RevokeInjection) -> RevocationFault {
+    match at {
+        RevokeInjection::AfterRevoke => RevocationFault::AfterRevoke,
+        RevokeInjection::AfterNotice => RevocationFault::AfterNotice,
+        RevokeInjection::BeforeCommit => RevocationFault::BeforeCommit,
+    }
+}
+
+impl RevocationInterruptedRevoke for Store {
+    fn revoke_session_with_notice_interrupted(
+        &self,
+        r: Recorded<SessionRevocation>,
+        at: RevokeInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation
+            .revoke_session_with_notice_interrupted(r, fault(at))
+    }
+    fn revoke_principal_with_notice_interrupted(
+        &self,
+        r: Recorded<PrincipalRevocation>,
+        at: RevokeInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation
+            .revoke_principal_with_notice_interrupted(r, fault(at))
+    }
+    fn revoke_credential_with_notice_interrupted(
+        &self,
+        r: Recorded<CredentialRevocation>,
+        at: RevokeInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation
+            .revoke_credential_with_notice_interrupted(r, fault(at))
+    }
+    fn revoke_agent_registration_with_notice_interrupted(
+        &self,
+        r: Recorded<AgentRegistrationRevocation>,
+        at: RevokeInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation
+            .revoke_agent_registration_with_notice_interrupted(r, fault(at))
+    }
+}
+
+/// 系列の通知の読み返し（試験専用）。`$n` 束縛だけで、誤りは `Unknown` に畳む（AUDB-5）。
+///
 /// - 前提: 系列を `refresh_tokens` の行から引くので、行を消さないこの参照実装だけに使う。行を消す保存先に
 ///   写すと、通知があっても 0 件と読む。
 impl RefreshLineageNoticeReadBack for Store {
@@ -411,6 +460,7 @@ impl RefreshLineageNoticeReadBack for Store {
     }
 }
 
+/// 読み返し（試験専用）。`$n` 束縛だけで、時刻は引数で渡す（AUDB-16）。誤りは `Unknown` に畳む（AUDB-5）。
 impl RefreshReuseReadBack for Store {
     async fn count_refresh_effects(
         &self,
@@ -609,4 +659,10 @@ async fn revoked_lineage_notice_cases_pass_on_reference_impl() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn code_lineage_notice_cases_pass_on_reference_impl() {
     run_on_reference_impl(code_lineage_notice_cases(), 3).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn revoked_lineage_interrupted_cases_pass_on_reference_impl() {
+    run_on_reference_impl(revoked_lineage_interrupted_cases(), 2).await;
 }

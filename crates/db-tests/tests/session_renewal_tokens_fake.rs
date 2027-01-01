@@ -62,6 +62,10 @@ enum Mode {
     LineageNoticeDoubled(Site),
     /// この口は失効させない系列 1 本にも通知を書く。
     LineageNoticeOnSibling(Site),
+    /// この口は系列の数によらず通知を 1 件だけ書く。
+    LineageNoticeOncePerOperation(Site),
+    /// この口は系列の `jti` ごとに通知を書く。
+    LineageNoticePerJti(Site),
     /// コードの 2 回目の再提示でも系列の通知を書く。
     LineageNoticeOnSecondReplay,
     Correct,
@@ -352,6 +356,17 @@ impl State {
             Mode::LineageNoticeDoubled(broken) if broken == site => {
                 for n in newly {
                     self.lineages[n].notices += 1;
+                }
+            }
+            Mode::LineageNoticeOncePerOperation(broken) if broken == site => {
+                for &n in newly.iter().skip(1) {
+                    self.lineages[n].notices -= 1;
+                }
+            }
+            Mode::LineageNoticePerJti(broken) if broken == site => {
+                for n in newly {
+                    let jtis = self.tokens.values().filter(|t| t.lineage == n).count();
+                    self.lineages[n].notices += jtis - 1;
                 }
             }
             Mode::LineageNoticeOnSibling(broken) if broken == site && !newly.is_empty() => {
@@ -1542,6 +1557,14 @@ const LINEAGE_NOTICE_EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::LineageNoticeOnSibling(Site::Reuse), &[1]),
     (Mode::LineageNoticeOnSibling(Site::SessionRevocation), &[2]),
     (Mode::LineageNoticeOnSecondReplay, &[0]),
+    // 2 本をまとめて失効させる口はセッションの失効だけ。
+    (
+        Mode::LineageNoticeOncePerOperation(Site::SessionRevocation),
+        &[2],
+    ),
+    (Mode::LineageNoticePerJti(Site::CodeReplay), &[0]),
+    (Mode::LineageNoticePerJti(Site::Reuse), &[1]),
+    (Mode::LineageNoticePerJti(Site::SessionRevocation), &[2]),
 ];
 
 #[test]

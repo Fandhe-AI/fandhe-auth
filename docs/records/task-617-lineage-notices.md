@@ -60,18 +60,22 @@ PostgreSQL の参照実装を一時的に壊した確認（確認の後に戻し
 |---|---|
 | `ledger_backed::lineages::lineage_cases` | `SESS-34/recorded-removal-keeps-acting-session-times`、`AUDB-18/recovery-without-record-revokes-lineages` |
 | `revoked_lineage_notice_cases` | `AUDB-47/session-revocation-lineage-notices`、`AUDB-47/own-session-revocation-lineage-notices`、`AUDB-47/agent-registration-revocation-lineage-notices` |
+| `revoked_lineage_interrupted_cases` | `AUDB-18/interrupted-session-revocation-keeps-lineages`、`AUDB-18/interrupted-agent-registration-revocation-keeps-lineages` |
 | `code_lineage_notice_cases` | `AUDB-18/exchange-lineage/code-replay-notices`、`AUDB-18/exchange-lineage/reuse-notices`、`AUDB-47/exchange-lineage/session-revocation-notices` |
 
 - 作成時刻と期限の読み返しは、削除の表の `CredentialDeleteSessionTimesReadBack` を使う。`lineage_cases` と `suite::ledger_backed` の型に足した。
-- `suite::token` は 2 表を流し、型に `RefreshLineageNoticeReadBack` を足した。
+- `suite::token` は 3 表を流し、型に `RefreshLineageNoticeReadBack` と `RevocationInterruptedRevoke` を足した。途中の失敗の表は `suite::revocation` でなく `suite::token` に置いた。系列を置く口と読み返しは `suite::token` の型にそろっていて、増える型が 1 つで済む（`suite::revocation` に置くと 6 つ増える）。
+- 注入点 `RevokeInjection::AfterRevoke` は、系列の失効と `jti` の記録の書き込みより後と、doc に明記した。
 - 通知の数の 2 表は、期限の切れた系列を含まない。期限切れで未失効の系列の数え方は上の Claude の案のままで、この 2 表では見ない。
 - 壊した形は、通知なし・2 件・失効済みや対象外の系列にも・呼び直しでも、などで、狙いのケースが落ちる（`crates/db-tests/tests/` の偽の実装）。
 
 ### 確定の後に系列だけを別に失効させる形の調査
 
-- 記録を付けた削除・復旧の完了: 途中で止める口が本番と同じ並びを流し、系列の点が別の書き込みより後にあれば、既存の `AUDB-18/interrupted-recorded-*-keeps-lineages` が落ちる形になる。偽の実装では、途中で止めても系列が失効する形が落ちる（`ledger_fake`）。2 回に分けて確定する実物の保存先では確かめていない。
-- 口が別の書き込みに届かない作りと、口の無い操作（1 件のセッション・個別の失効・登録 1 件・コードと refresh の再提示）は、戻った後の読み返しでは区別できない。
-- このため、`RevocationStore` の doc の「組込み先がコードで確かめること」に足した（`AUDB-18`）。注入の口を増やすかは決めていない（利用者に伺う）。
+- 記録を付けた削除・復旧の完了: 途中で止める口が本番と同じ並びを流し、系列の点が別の書き込みより後にあれば、既存の `AUDB-18/interrupted-recorded-*-keeps-lineages` が落ちる形になる。
+- コードの再提示と、登録が持ち主の系列の refresh の再提示は、途中で止める口があり、既存の表が系列まで見る（`AUDB-52/exchange-lineage/interrupted`・`AUDB-55/reuse-injection`）。
+- 1 件のセッションと登録 1 件の失効は、上の途中の失敗の表を足した。偽の実装では、持ち主の失効だけが確定する形・系列の失効や通知や `jti` の記録だけが残る形・注入が効かない形が落ちる。
+- どの口も、全部の点が最初の確定の前にある作りは分からない。2 回に分けて確定する実物の保存先では確かめていない。
+- 自分のセッションの個別の失効と、セッションが持ち主の系列の refresh の再提示は、途中で止める口が無い。戻った後の読み返しでは区別できない。`RevocationStore` の doc の「組込み先がコードで確かめること」に書いた。口を足すかは決めていない（利用者に伺う）。
 
 ### 参照実装の読み返し
 

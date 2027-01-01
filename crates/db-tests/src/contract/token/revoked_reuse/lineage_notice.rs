@@ -3,22 +3,28 @@
 //! - 期待は、新しく失効した系列ごとに 1 件だけ増え、先に失効させた系列と対象外の系列は増えない（`D-2026-12-31-3` の (3)(s)）。
 //!   同じ失効の呼び直しは拒否され、どの系列も増えない。
 //! - 系列は 2 回回転して `jti` を 3 つ持たせる（操作ごと・`jti` ごとに数える形を分ける）。
-//! - 見ないもの: 通知の宛先と中身、系列以外の通知、期限切れの系列、失敗の注入、同時の実行。
+//! - 途中の失敗の表（[`revoked_lineage_interrupted_cases`]）は、1 件のセッションと登録 1 件の失効を各注入点で止め、
+//!   系列の通知・`jti` の記録が残らず、系列が回転でき、続く同じ失効が `Ok` になることを見る。
+//!   注入点が全て最初の確定の前にある作りでは、確定の後の別の書き込みは分からない。
+//! - 見ないもの: 通知の宛先と中身、系列以外の通知、期限切れの系列、同時の実行。
 //! - 件数は消費済みの値を出し直す前に読む。失敗の理由は段の名前・試行・件数だけで、値・ID を出さない（SECR-23）。
 //! - 表の名前と id は仮称で人の確認待ち。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use super::{
-    AFTER, ATTEMPTS, Lineage, Numbers, REVOKED_AT, agent, client, login, owned, revocation,
+    AFTER, ATTEMPTS, Lineage, Numbers, REFRESH_EXP, REVOKED_AT, agent, client, login, owned,
+    revocation,
 };
 use crate::contract::ledger_backed::lineages::RefreshLineageNoticeReadBack;
+use crate::contract::revocation::notice::{POINTS, RevocationInterruptedRevoke, RevokeInjection};
 use crate::contract::session::SessionValueHashSource;
 use crate::contract::token::agent_reuse::AgentLineageSeed;
-use crate::contract::token::revoke_as;
 use crate::contract::token::session_validity::SessionOwnedRefreshSeed;
+use crate::contract::token::{RefreshReuseReadBack, revoke_as, rotate};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationRevocation, ChangeKind, OwnSessionRevocation, RefreshJti, RevocationStore,
-    SessionRevocation, SessionStore, StoreError, TokenStore,
+    AgentRegistrationRevocation, ChangeKind, OwnSessionRevocation, RefreshJti,
+    RefreshRotationOutcome, RevocationStore, SessionRevocation, SessionStore, StoreError,
+    TokenStore,
 };
 
 /// 失効の口ごとの、系列の通知の数のケース表（`AUDB-47`）。0 件を合格と読まない（AUDB-6）。
@@ -276,6 +282,157 @@ where
                 .await;
             refused(second, n)?;
             placed.expect(store, n, &before, "second").await?;
+        }
+        Ok(())
+    })
+}
+
+/// 途中の失敗の後に系列だけが残らないことのケース表（`AUDB-18`）。0 件を合格と読まない（AUDB-6）。
+pub fn revoked_lineage_interrupted_cases<S>() -> Vec<Case<S>>
+where
+    S: SessionStore
+        + SessionValueHashSource
+        + TokenStore
+        + SessionOwnedRefreshSeed
+        + AgentLineageSeed
+        + RevocationStore
+        + RevocationInterruptedRevoke
+        + RefreshReuseReadBack
+        + RefreshLineageNoticeReadBack,
+{
+    vec![
+        Case {
+            id: "AUDB-18/interrupted-session-revocation-keeps-lineages",
+            run: interrupted_session::<S>,
+        },
+        Case {
+            id: "AUDB-18/interrupted-agent-registration-revocation-keeps-lineages",
+            run: interrupted_agent_registration::<S>,
+        },
+    ]
+}
+
+impl Placed {
+    /// 途中の失敗の後: 戻り値は成功でも拒否でもなく、通知と `jti` の記録が増えず、対象の系列は回転できる。
+    async fn expect_untouched<S>(
+        &self,
+        store: &S,
+        n: &mut Numbers,
+        before: &[usize],
+        out: Result<(), StoreError>,
+        at: RevokeInjection,
+    ) -> Result<(), String>
+    where
+        S: TokenStore + RefreshReuseReadBack + RefreshLineageNoticeReadBack,
+    {
+        let fail = |n: &Numbers, what: &str| n.ctx(&format!("{at:?}: {what}"));
+        if out.is_ok() || matches!(out, Err(StoreError::Rejected(_))) {
+            return Err(fail(n, "injection not effective"));
+        }
+        if self.counts(store, n).await? != before {
+            return Err(fail(n, "interrupted: lineage notices changed"));
+        }
+        for Lineage(values) in &self.fresh {
+            let jtis = values
+                .iter()
+                .map(|v| RefreshJti::new(v.jti.clone()).ok_or("jti"))
+                .collect::<Result<Vec<_>, _>>()?;
+            let effects = store
+                .count_refresh_effects(&jtis, AFTER)
+                .await
+                .map_err(|_| fail(n, "refresh read back failed"))?;
+            if effects.revoked_records != 0 {
+                return Err(fail(n, "interrupted: jti revocation records remain"));
+            }
+        }
+        for Lineage([_, _, current]) in &self.fresh {
+            let out = rotate(store, current, &n.refresh()?, REFRESH_EXP, AFTER)?.await;
+            if out != Ok(RefreshRotationOutcome::Rotated) {
+                return Err(fail(
+                    n,
+                    "interrupted: rotation of a lineage was not Rotated",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn interrupted_session<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore
+        + SessionValueHashSource
+        + TokenStore
+        + SessionOwnedRefreshSeed
+        + RevocationStore
+        + RevocationInterruptedRevoke
+        + RefreshReuseReadBack
+        + RefreshLineageNoticeReadBack,
+{
+    Box::pin(async move {
+        for (case, at) in (24_u8..).zip(POINTS) {
+            for attempt in 0..ATTEMPTS {
+                let n = &mut Numbers::new(case, attempt);
+                let (who, other) = (n.principal()?, n.principal()?);
+                let target = login(store, n, &who).await?;
+                let stranger = login(store, n, &other).await?;
+                let (mut targeted, mut others) = (Vec::new(), Vec::new());
+                owned(store, n, &target.id, 3, &mut targeted).await?;
+                owned(store, n, &stranger.id, 1, &mut others).await?;
+                let placed = Placed::new(store, n, targeted, others).await?;
+                let before = placed.before(store, n).await?;
+
+                let change = SessionRevocation::new(target.id.clone(), REVOKED_AT);
+                let out = store
+                    .revoke_session_with_notice_interrupted(revocation(change), at)
+                    .await;
+                placed.expect_untouched(store, n, &before, out, at).await?;
+
+                let change = SessionRevocation::new(target.id, AFTER);
+                store
+                    .revoke_session_with_notice(revocation(change))
+                    .await
+                    .map_err(|_| n.ctx(&format!("{at:?}: retry after interruption was not Ok")))?;
+                placed.expect(store, n, &before, "retry").await?;
+            }
+        }
+        Ok(())
+    })
+}
+
+fn interrupted_agent_registration<S>(store: &S) -> CaseFuture<'_>
+where
+    S: TokenStore
+        + AgentLineageSeed
+        + RevocationStore
+        + RevocationInterruptedRevoke
+        + RefreshReuseReadBack
+        + RefreshLineageNoticeReadBack,
+{
+    Box::pin(async move {
+        for (case, at) in (27_u8..).zip(POINTS) {
+            for attempt in 0..ATTEMPTS {
+                let n = &mut Numbers::new(case, attempt);
+                let (who, other) = (n.principal()?, n.principal()?);
+                let (mut targeted, mut others) = (Vec::new(), Vec::new());
+                let registration = agent(store, n, &who, 3, &mut targeted).await?;
+                agent(store, n, &other, 1, &mut others).await?;
+                let placed = Placed::new(store, n, targeted, others).await?;
+                let before = placed.before(store, n).await?;
+
+                let change = AgentRegistrationRevocation::new(registration.clone(), REVOKED_AT);
+                let out = store
+                    .revoke_agent_registration_with_notice_interrupted(revocation(change), at)
+                    .await;
+                placed.expect_untouched(store, n, &before, out, at).await?;
+
+                let change = AgentRegistrationRevocation::new(registration, AFTER);
+                store
+                    .revoke_agent_registration_with_notice(revocation(change))
+                    .await
+                    .map_err(|_| n.ctx(&format!("{at:?}: retry after interruption was not Ok")))?;
+                placed.expect(store, n, &before, "retry").await?;
+            }
         }
         Ok(())
     })
