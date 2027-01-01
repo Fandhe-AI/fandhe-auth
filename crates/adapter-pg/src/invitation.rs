@@ -110,7 +110,7 @@ pub(crate) const CHANGE_RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS chang
     principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
     kind text NOT NULL CHECK (kind IN ('issuance', 'revocation', 'link', 'unlink', \
     'principal_creation', 'first_passkey_grant_issuance', 'first_passkey_grant_consumption', \
-    'administrator_invitation_issuance')))";
+    'administrator_invitation_issuance', 'suspension', 'resumption')))";
 
 /// 条件・連絡先の重複・招待の挿入・記録を 1 文で書く。先に読まない（AUDB-2）。`FOR SHARE` で並行する失効・値の入れ替えと直列化し、
 /// 待った後の最新の行で条件を見直す。返すのは（条件の成否, 連絡先の重複, 書いた記録の件数）の 1 行。
@@ -541,7 +541,7 @@ fn issue_outcome(
 }
 
 /// 記録の種別名。未知の種別は `None`（`non_exhaustive`。飛ばさず操作ごと失敗させる。HOST-12）。
-fn kind_name(kind: ChangeKind) -> Option<&'static str> {
+pub(crate) fn kind_name(kind: ChangeKind) -> Option<&'static str> {
     Some(match kind {
         ChangeKind::Issuance => "issuance",
         ChangeKind::Revocation => "revocation",
@@ -551,6 +551,8 @@ fn kind_name(kind: ChangeKind) -> Option<&'static str> {
         ChangeKind::FirstPasskeyGrantIssuance => "first_passkey_grant_issuance",
         ChangeKind::FirstPasskeyGrantConsumption => "first_passkey_grant_consumption",
         ChangeKind::AdministratorInvitationIssuance => "administrator_invitation_issuance",
+        ChangeKind::Suspension => "suspension",
+        ChangeKind::Resumption => "resumption",
         _ => return None,
     })
 }
@@ -1348,6 +1350,8 @@ mod tests {
             ChangeKind::FirstPasskeyGrantIssuance,
             ChangeKind::FirstPasskeyGrantConsumption,
             ChangeKind::AdministratorInvitationIssuance,
+            ChangeKind::Suspension,
+            ChangeKind::Resumption,
         ];
         let mut names: Vec<_> = kinds
             .iter()

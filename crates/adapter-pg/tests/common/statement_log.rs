@@ -30,6 +30,18 @@ pub fn statement_lines(container: &str) -> Vec<String> {
         .collect()
 }
 
+/// コンテナのログの全体。中身は表示しない（SECR-23）。
+pub fn container_log(container: &str) -> String {
+    let out = Command::new("docker")
+        .args(["logs", container])
+        .output()
+        .expect("docker logs");
+    assert!(out.status.success(), "docker logs failed");
+    let mut log = String::from_utf8_lossy(&out.stdout).into_owned();
+    log.push_str(&String::from_utf8_lossy(&out.stderr));
+    log
+}
+
 /// `done` を満たすまで上限付きで待って行を返す（ログは非同期。満たさなければ失敗）。
 pub fn wait_for_lines(container: &str, done: impl Fn(&[String]) -> bool) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(15);
