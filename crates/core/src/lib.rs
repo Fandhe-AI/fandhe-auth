@@ -52,7 +52,7 @@
 //! 認証 Cookie の属性を組み立てる部品は `session_cookie` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-1`・TASK-214 1/8）。Cookie の読み取りと同名重複の拒否も同じ module（`SESS-4`。TASK-214 3/8）。
 //! 接続の無効化に伴う失効の入口は `connection_revocation` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`IDLK-10`・TASK-754 3/6）。
 //! 本人の停止に伴う失効の入口は `principal_revocation` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`IDLK-11`・TASK-754 4/6）。
-//! 本人の状態・遷移の表・停止と再開の保存の契約は `db_contract` に置き、管理者の停止と再開の入口は `principal_state_change` に置く（名前・置き場は仮称で人の確認待ち。入口は crate 内。`LIFE-49`・`LIFE-50`・TASK-266・#1870）。
+//! 本人の状態・遷移の表・停止と再開と削除の保存の契約は `db_contract` に置き、管理者の停止・再開・削除と本人の削除の入口は `principal_state_change` に置く（名前・置き場は仮称で人の確認待ち。入口は crate 内。`LIFE-49`・`LIFE-50`・TASK-266・#1870）。
 //! セッションの一覧と個別失効で対象を指す不透明な識別子の生成は `session_handle` に置く（型は `db_contract::SessionHandle`。名前・置き場は仮称で人の確認待ち。生成は crate 内。`SESS-29`・`SESS-37`・TASK-231 2/8・5/8）。
 //! 本人のセッションの一覧に出してよい値の判定は `session_list_display` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`UISF-9`・TASK-774）。
 //! 本人のログアウト・他の全セッションの失効・1 件の失効の判定の入口は `session_logout` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-27`〜`SESS-29`・TASK-230 1/8・4/8・TASK-231 5/8）。
