@@ -356,6 +356,8 @@ mod claims_stage_tests;
 #[cfg(test)]
 mod config_tests;
 #[cfg(test)]
+mod configured_issuer_tests;
+#[cfg(test)]
 mod cross_verifier_agreement_tests;
 #[cfg(test)]
 mod derived_allowlist_control_tests;
