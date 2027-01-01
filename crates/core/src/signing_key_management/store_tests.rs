@@ -224,7 +224,7 @@ fn sign23_save_rejects_dropped_rows_and_revived_keys() {
 }
 
 #[test]
-fn port_failure_and_rejected_value_are_distinguished() {
+fn port_failure_is_reported() {
     let port = MemoryRingPort {
         fail: true,
         ..MemoryRingPort::default()
