@@ -574,6 +574,8 @@ async fn run_order(server: &PgPool, database: Database, order: Order, broken: Br
     };
     let mut all_marks = base.marks.clone();
     all_marks.extend([d.get().min(c.get()), max]);
+    // 削除の番号が小さく、停止・再開が先に確定した並びでは、版が c から d へ下がる。今の参照実装の動きを写した
+    // もので、`LIFE-55` の「版が減る件数 0 件」を満たす根拠にしない。TODO(#2694)
     let mut expected = Snapshot {
         state: Some("deleted".to_owned()),
         version: Some(d.get()),
@@ -814,6 +816,16 @@ async fn run_deadlock(
     };
     let after = s.snapshot(&other).await;
     let passed = judge(got, &after, want, &expected);
+    if mark_first {
+        // 落ちる理由は、先に残した番号の記録と、それに続いて進んだ適用済みの番号だけ。
+        let kept = Snapshot {
+            applied: n,
+            marks: vec![d, k, n],
+            ..expected.clone()
+        };
+        assert_eq!(got, want, "mark first");
+        assert_eq!(after, kept, "mark first");
+    }
     if !mark_first {
         assert!(
             passed,
@@ -971,6 +983,19 @@ async fn suspension_then_consume(server: &PgPool, database: Database, broken: De
     };
     let after = s.invitations().await;
     let passed = judge(got, &after, [Ok(()), CONSUMED], &expected);
+    // 落ちる理由を固定する。
+    match broken {
+        Defect::None => {}
+        Defect::IgnoresIssuer => {
+            assert_eq!(got, [Ok(()), Ok(())], "ignores issuer");
+            assert_eq!(after.rows, [(false, true), (true, true)], "ignores issuer");
+        }
+        Defect::NoRevocationTrigger => {
+            assert_eq!(got, [Ok(()), CONSUMED], "no trigger");
+            assert_eq!(after.rows, [(false, false), (false, false)], "no trigger");
+            assert_eq!(after.counts, before.counts, "no trigger");
+        }
+    }
     if broken == Defect::None {
         assert!(passed, "{got:?} {after:?} != {expected:?}");
     }
