@@ -9,6 +9,8 @@
 
 ### Changed
 
+- **破壊的変更**: クライアントの登録の読み込み（`load_registrations`）は、`redirect_uris` に https の URL だけを受ける（`OPRV-73`・`OPRV-8`。どちらも検討中。TASK-779）。loopback（`localhost`・`127.0.0.1`・`[::1]`）を含む `http`、独自 scheme、URL として解釈できない値（ホストに `*` を含む値を含む）は、項目名つきの `RejectedValue` で拒否する。今まで受け付けていた値も拒否になり、1 件でも拒否すると全体の読み込みが失敗する。フラグメント・ユーザー情報つきの https と空の一覧は今までどおり通る。
+  移行: 登録の `redirect_uris` を https の URL に変える。独自 scheme と loopback の `http` は使えない。開発の区分は公開の入口から選べない。
 - **破壊的変更**: 台帳の欠番を済みにする `LedgerApplicationStore::settle_ledger_gaps` は、`&LedgerGaps` の代わりに `&LedgerGapSettlement` を受ける。運用担当の識別子（`LedgerOperatorId`）と、見せて確かめた台帳の ID・番号が欠番と一致するときだけ作れる。実装は、成功のたびに担当・時刻・台帳の ID・番号の監査の記録を番号と同じトランザクションで残し、書けなければ何も変えない（`AUDB-70`・`HOST-12`・#8145。名前と形は Claude の案で、人の確認待ち）。`fandhe-auth-db-tests` に表 `ledger_settlement::cases`（`suite::ledger_settlement`）を足した。
   移行: 保存先の実装は引数を `&LedgerGapSettlement` に変え、記録を番号と同じトランザクションで書く。呼び出し元は欠番を運用担当に見せ、確かめた番号と担当の識別子から `LedgerGapSettlement::new` で値を作る。新しい表を流す組込み先は、試験専用の口 `LedgerSettlementReadBack`・`LedgerSettlementRecordFailure` を実装する。PostgreSQL の参照実装（`fandhe-auth-adapter-pg`。試験専用）は新しい表 `public.ledger_gap_settlements` に監査の記録を書く。既存の DB では、`install_ledger_application_schema` を流し直すか、表を作って書き込む役割に権限（`INSERT`。読み返すなら `SELECT` も）を付ける。
 - **破壊的変更**: passkey の削除の書き込みに、操作中のセッションの有効性の条件を足した（`SESS-38`・`SESS-19`・`AUDB-2`・`D-2026-12-26-1` の (3)(l)・#7992。名前と形は仮置き）。`db_contract::CredentialRevocation::new` は `(ActingSessionCondition, CredentialId, ActingSessionAfter)` を受け、本人・時刻・残すセッションは条件から取る（`keep_session` に別の値は渡せない）。満たさない削除は `Rejected` の `AlreadyConsumed` で何も変えない。crate の中の削除の入口（公開していない）も条件を受け、台帳へ書いた後の DB の拒否を「結果を確かめられない」に入れる。

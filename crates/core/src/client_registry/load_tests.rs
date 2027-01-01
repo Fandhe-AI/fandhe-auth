@@ -894,3 +894,70 @@ fn ocl19_allow_post_true_in_second_entry_rejects_everything() {
     let e = load_registrations(vec![entry(required("a")), entry(second)]).expect_err("must reject");
     assert_eq!((e.index(), e.item()), (Some(1), Some("allow_post")));
 }
+
+fn redirect_items(id: &'static str, uris: &[&str]) -> Vec<(&'static str, V)> {
+    let mut items = required(id);
+    items.retain(|(n, _)| *n != "redirect_uris");
+    items.push(("redirect_uris", l(uris)));
+    items
+}
+
+#[test]
+fn oprv73_loopback_http_redirect_uri_rejects_the_whole_load() {
+    let e = load_registrations(vec![
+        entry(required("a")),
+        entry(redirect_items("b", &["http://127.0.0.1/cb"])),
+    ])
+    .expect_err("loopback http");
+    assert_eq!(e.index(), Some(1));
+    assert_eq!(e.item(), Some("redirect_uris"));
+    assert_eq!(e.kind(), RegistrationLoadErrorKind::RejectedValue);
+    assert_eq!(
+        e.to_string(),
+        "registration 1: rejected item redirect_uris: must be an https URL"
+    );
+}
+
+#[test]
+fn oprv73_dev_profile_relaxes_only_localhost_http_redirect_uri() {
+    let load_one =
+        |uri: &str, profile| load_with_profile(vec![entry(redirect_items("a", &[uri]))], profile);
+    let uri = "http://localhost:8080/cb";
+    assert!(load_one(uri, dev_profile()).is_ok());
+    assert!(load_one(uri, ProviderProfile::Production).is_err());
+    for uri in ["http://127.0.0.1/cb", "com.example.app:/cb"] {
+        let e = load_one(uri, dev_profile()).expect_err(uri);
+        assert_eq!(e.item(), Some("redirect_uris"), "{uri}");
+    }
+}
+
+#[test]
+fn oprv7_accepted_redirect_uris_are_kept_as_written() {
+    let uris = [
+        "HTTPS://App.Example./cb",
+        "https://app.example:8443/a%2F?x=1",
+    ];
+    let loaded = load_registrations(vec![entry(redirect_items("a", &uris))]).expect("loads");
+    let c = loaded.iter().next().expect("one");
+    let kept: Vec<&str> = c.redirect_uris().iter().map(|u| u.as_str()).collect();
+    assert_eq!(kept, uris);
+}
+
+#[test]
+fn oprv8_one_bad_redirect_uri_rejects_the_list_and_empty_list_loads() {
+    let mixed = redirect_items("a", &["https://x.example/cb", "http://x.example/cb"]);
+    assert!(load_registrations(vec![entry(mixed)]).is_err());
+    assert!(load_registrations(vec![entry(redirect_items("a", &[]))]).is_ok());
+}
+
+#[test]
+fn secr23_rejected_redirect_uri_does_not_reach_error_output() {
+    let (user, path) = (runtime_value(1), runtime_value(2));
+    let host = runtime_value(3).replace('_', "-");
+    let uri = format!("http://{user}@{host}/{path}");
+    let e = load_registrations(vec![entry(redirect_items("a", &[&uri]))]).expect_err("http");
+    let out = format!("{e} {e:?} {e:#?}");
+    for value in [&user, &host, &path] {
+        assert!(!out.contains(value.as_str()), "value leaked");
+    }
+}
