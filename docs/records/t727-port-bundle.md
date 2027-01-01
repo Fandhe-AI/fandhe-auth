@@ -69,7 +69,7 @@
 
 ### 検知力の確かめ（一時の変更。コミットしていない）
 
-`cargo test --locked -p fandhe-auth-minimal-host --lib -- port_contract` に 1 つずつ当てた。どれも束の試験が落ち、終了コード 101 だった。
+`70c16a6fa` に 1 つずつ当て、`cargo test --locked -p fandhe-auth-minimal-host --lib -- port_contract` を流した。どれも束の試験が落ち、終了コード 101 だった。
 
 | 一時の変更 | 落ちた箇所 |
 |---|---|
