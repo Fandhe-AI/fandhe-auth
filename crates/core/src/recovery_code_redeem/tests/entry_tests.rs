@@ -16,7 +16,7 @@ use crate::db_contract::{
 };
 use crate::ports::fixed::{FixedClock, ScriptedRng};
 use crate::ports::{Clock, RngError};
-use crate::session_value::completion_tests::{Model, RingSha, person, presented};
+use crate::session_value::completion_tests::{Model, RingSha, foreign_value, person, presented};
 use crate::session_value::{SessionAuthError, authenticate_presented_session};
 
 const TTL: i64 = RECOVERY_SESSION_MAX_TTL_MS;
@@ -94,7 +94,7 @@ impl RecoveryFlowStore for EntryStore {
         let unused = PresentedRecoveryCode::new(
             start.code().principal().clone(),
             RecoveryCodeId::new(vec![1]).expect("id"),
-            SecretString::new("unused"),
+            foreign_value(9_999),
         )
         .expect("code");
         let row = RecoveryStart::new(
