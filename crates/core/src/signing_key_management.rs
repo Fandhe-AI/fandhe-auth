@@ -1,7 +1,7 @@
 //! 署名鍵の管理（生成の指示・`kid` の採番・事前公開・切替・退役）の置き場（`SIGN-41`）。
 //!
-//! 今あるのは、公開鍵の型（[`public_key`]）・`kid` の採番（[`kid`]）・生成の口と生成の指示（[`generate`]）。
-//! 事前公開・切替・退役と、保存・読み戻しは後続の段で足す。
+//! 今あるのは、公開鍵の型（[`public_key`]）・`kid` の採番（[`kid`]）・生成の口と生成の指示（[`generate`]）・
+//! 事前公開・切替・退役の状態遷移（[`lifecycle`]）。保存・読み戻しは後続の段で足す。
 //!
 //! 持たないもの: HTTP・DB の接続・暗号の計算・鍵の秘密の材料・時計と乱数の直接の読み取り。
 //! 時刻・乱数・暗号は引数か口で受ける（`DPOL-1`・`DPOL-3`・`DPOL-47`）。
@@ -12,12 +12,15 @@
 
 pub(crate) mod generate;
 pub(crate) mod kid;
+pub(crate) mod lifecycle;
 pub(crate) mod public_key;
 
 #[cfg(test)]
 mod generate_tests;
 #[cfg(test)]
 mod kid_tests;
+#[cfg(test)]
+mod lifecycle_tests;
 #[cfg(test)]
 mod public_key_tests;
 #[cfg(test)]

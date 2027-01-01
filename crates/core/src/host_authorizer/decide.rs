@@ -47,15 +47,15 @@ pub struct AdminActionDenied {
 }
 
 impl AdminActionDenied {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "本番の呼び出し箇所が入るまで到達しない（TASK-263）"
-        )
-    )]
     pub(crate) fn reason(&self) -> AdminDenyReason {
         self.reason
+    }
+
+    /// 自己対象の拒否の外向きの値。監査の理由は呼ぶ側が `self_target` として持ち、この値の理由からは作らない。
+    pub(super) fn self_target() -> Self {
+        Self {
+            reason: AdminDenyReason::Denied,
+        }
     }
 }
 
@@ -113,10 +113,19 @@ impl fmt::Debug for HostAuthorized<'_> {
 }
 
 /// 組込み先に認可を 1 回問い、`Ok(Allow)` のときだけ印を返す。それ以外は全て [`AdminActionDenied`]（HOST-15）。
+/// 監査へ送らず自己対象も見ないので crate 内に限る。公開の口は `authorize_admin_action_recorded`。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::host_authorizer::authorize_admin_action;
+/// ```
+/// 陽性対照:
+/// ```
+/// use fandhe_auth_core::host_authorizer::authorize_admin_action_recorded;
+/// ```
 ///
 /// 組込み先の future が解決しない間はこの関数も `Pending` のままで、途中で捨てても印は出ない。
 /// `HostAuthorizer::authorize` を直接呼ぶ誤用は型で止められず、管理操作が印を引数に要求する形で塞ぐ（HOST-14）。
-pub async fn authorize_admin_action<'a, H: HostAuthorizer>(
+pub(crate) async fn authorize_admin_action<'a, H: HostAuthorizer>(
     host: &H,
     actor: &'a ActorId,
     action: AdminAction,
