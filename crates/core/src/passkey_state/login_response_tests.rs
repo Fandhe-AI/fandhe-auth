@@ -206,4 +206,19 @@ fn reason_dependent_mapping_is_detected() {
         Response { status: 401, body }
     }
     assert_eq!(all_kinds(split).len(), 2);
+
+    // 未登録の側だけ本文が変わる写し方は、登録済みとの差として現れる。
+    fn split_unknown(reason: LoginFailureReason) -> Response {
+        match reason {
+            LoginFailureReason::UnknownHandle => Response {
+                status: 401,
+                body: r#"{"error":"unknown_handle"}"#,
+            },
+            _ => LOGIN_FAILED,
+        }
+    }
+    let input = Input::VerificationFails;
+    let registered = kinds(&send(split_unknown, input, Handle::Registered));
+    let unregistered = kinds(&send(split_unknown, input, Handle::Unregistered));
+    assert_ne!(registered, unregistered);
 }

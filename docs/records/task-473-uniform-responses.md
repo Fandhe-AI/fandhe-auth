@@ -82,7 +82,7 @@ TASK-473 の 10 段で共有する記録。段ごとに節を足す。
 | `login/finish` の失敗が `login_failed` の 1 種類 | `thrt25_login_finish_failures_share_one_response` |
 | 登録済みと未登録で本文・状態コードの差が 0 件（`login/finish` の模型） | `thrt25_registered_and_unregistered_responses_do_not_differ` |
 | 陽性対照（有効な state と検証の成功だけが 200。期限の 1ms 前を含む） | `valid_login_is_the_only_success` |
-| 陰性対照（理由で本文を分ける写し方を検出する） | `reason_dependent_mapping_is_detected` |
+| 陰性対照（理由で本文を分ける写し方を検出する。未登録だけ本文が変わる写し方は、検証の失敗の組で登録済みとの差になる） | `reason_dependent_mapping_is_detected` |
 
 拒否される入力は 9 種類（正規形でない ID・保存されていない ID・消費済み・期限ちょうど・期限の 1ms 後・
 登録／再認証／追加登録の state・検証の失敗）で、登録済みと未登録に各 100 件を送る。
