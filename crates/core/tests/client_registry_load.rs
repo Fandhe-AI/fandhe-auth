@@ -24,7 +24,6 @@ fn config() -> ValidConfig {
         .with_outbox_lease(m)
         .with_rp_iat_future_tolerance(m)
         .with_client_assertion_max_lifetime(m)
-        .with_provider_issuer("https://issuer.example.test")
         .with_session_absolute_lifetime(Duration::from_secs(SESSION.unsigned_abs()))
         .validate()
         .expect("valid config")
@@ -159,6 +158,17 @@ fn the_public_entry_uses_the_production_profile() {
     assert_eq!(
         rejected(vec![e]),
         (Some(0), Some("backchannel_logout_uri"), Kind::RejectedValue)
+    );
+}
+
+#[test]
+fn ocl19_allow_post_true_is_rejected_at_the_public_entry() {
+    let allowed = with(items("a", 60, 60), "allow_post", V::Flag(false));
+    assert!(load(u64::MAX, vec![allowed]).is_ok());
+    let denied = with(items("a", 60, 60), "allow_post", V::Flag(true));
+    assert_eq!(
+        rejected(vec![denied]),
+        (Some(0), Some("allow_post"), Kind::RejectedValue)
     );
 }
 

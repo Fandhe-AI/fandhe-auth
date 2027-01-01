@@ -247,7 +247,7 @@ pub enum AuthEvent {
     // TODO(#7175): 本人の内部 ID・理由コードの欄
     #[non_exhaustive]
     DeliveredCodeRejected {},
-    /// 管理者の 6 操作の拒否（`HOST-13`・`HOST-15`・`HOST-16`）。失敗の試行。
+    /// 管理者の操作の認可の拒否（公開の口から問うた API Key の操作を含む。`HOST-13`・`HOST-15`・`HOST-16`）。失敗の試行。
     ///
     /// 欄は操作・理由の語・時刻。操作者と対象の識別子は置かない（置き方は人の確認待ち）。種別名と語は仮称。
     #[non_exhaustive]

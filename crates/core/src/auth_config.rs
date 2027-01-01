@@ -6,6 +6,7 @@
 //! 本体に置く数値は、出典が本体の各領域の ID を持つものだけ（`HOST-17` の線引き）。想定する最大の分断の長さ B は
 //! 組込み先の値で複製しない（`HOST-19`）。組込み先や RP の側の値と未決の値（`IDLK-22` の期限・`RVPG-62` の周期と有効期間・
 //! `PLG-4`・`AUDB-23` の期限・RP の受理側の許容）は既定値を置かず未設定（`None`）で表し、未設定のまま検査に渡れば拒否される。
+//! 自社の発行者（`provider_issuer`。`DPOL-48`）だけは、未設定でも検査を通る（Provider を使わない組込み先がある）。
 //!
 //! この型の値は検証前のデータで、境界の合格を意味しない。秘密値は持たず、接続 ID などの参照で表して
 //! `SecretProvider`（仮称）が解決する。この型に秘密の欄を足さない（`HOST-20`）。
@@ -118,7 +119,7 @@ pub use validate::{ConfigError, ConfigErrorKind, ValidConfig};
 const DEFAULT_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// メール・SMS で届けるコードの長さの既定値（6 桁）。出典は `AMTH-8` の 2026-12-19 の追記と `LIFE-63`
-/// （`D-2026-12-19-5` の (3)(c)）。型を `u8` にするのは表せる範囲を絞るためで、上限の値を決めたわけではない。
+/// （`D-2026-12-19-5` の (3)(c)）。受ける範囲（6〜10）は `CodeFormat::from_config` が検査する。
 const DEFAULT_DELIVERED_CODE_LENGTH: u8 = 6;
 
 /// 届けるコードの文字集合の既定値（数字だけ。同上）。
@@ -246,6 +247,7 @@ impl AuthConfig {
     /// 1 時間、届けるコードは 10 分、端末認可の期限と間隔は 600 秒と 5 秒、API Key は 30 日と 366 日、台帳の印の周期は 1 分。
     /// 新しい本人への招待の有効期間は 24 時間。外向き通信の打ち切りは 10 秒。電話番号だけの招待は拒否。他の 9 欄は未設定
     /// （`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`・`AUDB-23`・`CLM-20`・`OCL-25`・`DPOL-48`）。
+    /// 未設定の欄のうち `provider_issuer` だけは、[`AuthConfig::validate`] が未設定を通す。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -291,7 +293,8 @@ impl AuthConfig {
 
     /// 自社の Provider の発行者の識別子 `iss`（`DPOL-48`）を設定する。外部 IdP の issuer ではない。既定値は無い。
     ///
-    /// - 形は https で末尾 `/` なし。この関数では拒否せず、[`AuthConfig::validate`] が未設定と不正な形を拒否する。
+    /// - 形は https で末尾 `/` なし。この関数では拒否せず、[`AuthConfig::validate`] が不正な形（空文字を含む）を拒否する。
+    /// - 未設定は `validate` を通る（Provider を使わない場合は設定しない）。発行者を使う側が未設定を拒否する。
     /// - 秘密を渡さない。`AuthConfig` と [`ValidConfig`] の `Debug` はこの値を出さない（[`AuthConfig::provider_issuer`] は返す）。
     /// - 名前は仮称で人の確認待ち。
     #[must_use]
@@ -408,7 +411,7 @@ impl AuthConfig {
         self
     }
 
-    /// 届けるコードの長さを設定する（`AMTH-8`・`LIFE-63`）。6 未満は検査で拒否される。
+    /// 届けるコードの長さを設定する（`AMTH-8`・`LIFE-63`）。6〜10 の外は検査で拒否される。
     #[must_use]
     pub fn with_delivered_code_length(mut self, value: u8) -> Self {
         self.delivered_code_length = value;

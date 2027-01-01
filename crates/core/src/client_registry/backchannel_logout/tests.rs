@@ -127,11 +127,83 @@ fn ocl13_at_sign_outside_authority_is_accepted() {
     for u in [
         "https://rp.example/a@b",
         "https://rp.example/?m=a@b",
-        "https://rp.example/#a@b",
         "https://rp.example:8443/a@b",
     ] {
         assert_eq!(verdict(u), Ok(()), "{u}");
     }
+}
+
+#[test]
+fn ocl13_fragment_is_rejected_in_both_profiles() {
+    for u in [
+        "https://rp.example/bcl#f",
+        "https://rp.example/bcl#",
+        "https://rp.example#",
+        "https://rp.example#f",
+        "https://rp.example/bcl?x=1#f",
+        "https://rp.example/bcl?x=1#",
+        "https://rp.example?x#",
+        "https://rp.example/bcl##",
+        "https://rp.example/#a@b",
+        "https://rp.example/#/bcl?x=1",
+        "https://rp.example:8443#",
+        "https://rp.example:8443/bcl#f",
+        "https://[2001:db8::1]:8443/bcl#",
+    ] {
+        assert_eq!(verdict(u), Err(R::Fragment), "{u}");
+        assert_eq!(dev(u), Err(R::Fragment), "{u}");
+    }
+    for u in [
+        "http://localhost/bcl#f",
+        "http://localhost#",
+        "http://localhost:8080/bcl#",
+        "http://localhost:8080/bcl?x=1#f",
+        "http://rp.localhost:3000#f",
+    ] {
+        assert_eq!(dev(u), Err(R::Fragment), "{u}");
+        assert_eq!(verdict(u), Err(R::NotHttps), "{u}");
+    }
+}
+
+#[test]
+fn ocl13_percent_encoded_hash_is_not_a_fragment() {
+    for u in [
+        "https://rp.example/bcl%23f",
+        "https://rp.example/bcl?x=%23",
+        "https://rp.example:8443/%23",
+    ] {
+        assert_eq!(verdict(u), Ok(()), "{u}");
+        assert_eq!(dev(u), Ok(()), "{u}");
+    }
+    assert_eq!(dev("http://localhost:8080/bcl%23f"), Ok(()));
+}
+
+#[test]
+fn ocl13_fragment_does_not_replace_other_reasons() {
+    assert_eq!(verdict("http://rp.example/#f"), Err(R::NotHttps));
+    assert_eq!(dev("http://127.0.0.1/#f"), Err(R::NotHttps));
+    assert_eq!(verdict("https://rp.example:0/#f"), Err(R::Malformed));
+    let uri = format!("https://{}@rp.example/#f", "u:p");
+    assert_eq!(verdict(&uri), Err(R::UserInfo));
+}
+
+#[test]
+fn ocl13_fragment_rejection_carries_no_value() {
+    let secret_part = ["pa", "ss", "wd"].concat();
+    let mut c = base("n", ClientType::Public);
+    c.backchannel_logout_uri = Some(format!("https://rp.example/bcl#{secret_part}"));
+    let e = check_backchannel_logout_uri(&c, ProviderProfile::Production).unwrap_err();
+    assert_eq!(e.item(), ITEM);
+    for s in [e.to_string(), format!("{e:?}")] {
+        assert!(
+            !s.contains(&secret_part) && !s.contains("rp.example"),
+            "{s}"
+        );
+    }
+    assert_eq!(
+        e.to_string(),
+        "backchannel_logout_uri: must not contain a fragment"
+    );
 }
 
 #[test]

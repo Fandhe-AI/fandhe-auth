@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use fandhe_auth_e2e_harness::{
     AuthenticatorId, BrowserVersion, E2eErrorKind, Protocol, Transport,
-    VirtualAuthenticatorOptions, WebDriverClient,
+    VirtualAuthenticatorOptions, WebDriverClient, WindowHandle,
 };
 use serde_json::{Value, json};
 
@@ -494,4 +494,60 @@ fn set_user_verified_sends_the_uv_command() {
     assert!(reqs[2].starts_with("POST /session/sid-1/webauthn/authenticator/abc-123/uv HTTP/1.1"));
     assert!(reqs[2].contains("\"isUserVerified\":false"));
     h.join().unwrap();
+}
+
+fn session_reply() -> Vec<u8> {
+    http(
+        "200 OK",
+        r#"{"value":{"sessionId":"sid-1","capabilities":{"browserName":"chrome"}}}"#,
+    )
+}
+
+#[test]
+fn window_commands_send_the_w3c_requests() {
+    let (port, h, rx) = fake_driver_seq(vec![
+        session_reply(),
+        http("200 OK", r#"{"value":"win-a"}"#),
+        http("200 OK", r#"{"value":{"handle":"win-b","type":"tab"}}"#),
+        http("200 OK", r#"{"value":null}"#),
+    ]);
+    let (sess, _) = client(port).new_session(&caps(), "chrome").unwrap();
+    let a = sess.current_window().unwrap();
+    let b = sess.new_tab().unwrap();
+    assert!(a == WindowHandle::new("win-a").unwrap());
+    assert!(a != b);
+    sess.switch_to_window(&b).unwrap();
+    let reqs: Vec<String> = rx.iter().take(4).collect();
+    assert!(reqs[1].starts_with("GET /session/sid-1/window HTTP/1.1"));
+    assert!(reqs[2].starts_with("POST /session/sid-1/window/new HTTP/1.1"));
+    assert!(reqs[2].ends_with(r#"{"type":"tab"}"#));
+    assert!(reqs[3].starts_with("POST /session/sid-1/window HTTP/1.1"));
+    assert!(reqs[3].ends_with(r#"{"handle":"win-b"}"#));
+    h.join().unwrap();
+}
+
+#[test]
+fn new_tab_rejects_another_window_type_and_bad_handles() {
+    for body in [
+        r#"{"value":{"handle":"win-b","type":"window"}}"#,
+        r#"{"value":{"handle":"win-b"}}"#,
+        r#"{"value":{"handle":"../x","type":"tab"}}"#,
+        r#"{"value":{"handle":"","type":"tab"}}"#,
+        r#"{"value":{"type":"tab"}}"#,
+    ] {
+        let (port, h, _) = fake_driver_seq(vec![session_reply(), http("200 OK", body)]);
+        let (sess, _) = client(port).new_session(&caps(), "chrome").unwrap();
+        let e = sess.new_tab().unwrap_err();
+        assert_eq!(e.kind(), E2eErrorKind::CommandFailed, "{body}");
+        h.join().unwrap();
+    }
+}
+
+#[test]
+fn window_handle_is_validated_and_not_shown_by_debug() {
+    for bad in ["", "a b", "a/b", "a.b", &"a".repeat(129)] {
+        assert!(WindowHandle::new(bad).is_err(), "{bad:?}");
+    }
+    let w = WindowHandle::new("win-secret-1").unwrap();
+    assert!(!format!("{w:?}").contains("win-secret-1"));
 }

@@ -11,7 +11,7 @@ const MINUTE: Duration = Duration::from_secs(60);
 type Setter = fn(AuthConfig) -> AuthConfig;
 
 /// 既定値の無い項目と、その設定の口。
-const REQUIRED: [(&str, Setter); 9] = [
+const REQUIRED: [(&str, Setter); 8] = [
     ("max_partition", |c| c.with_max_partition(MINUTE)),
     ("first_passkey_grant_ttl", |c| {
         c.with_first_passkey_grant_ttl(MINUTE * 10)
@@ -32,10 +32,10 @@ const REQUIRED: [(&str, Setter); 9] = [
     ("client_assertion_max_lifetime", |c| {
         c.with_client_assertion_max_lifetime(MINUTE)
     }),
-    ("provider_issuer", |c| {
-        c.with_provider_issuer("https://issuer.example.test")
-    }),
 ];
+
+/// 型が `Option` でも未設定を `validate` が通す欄。足すときは、使う側で未設定を拒否する箇所を示す。
+const UNSET_ALLOWED: [&str; 1] = ["provider_issuer"];
 
 fn complete() -> AuthConfig {
     REQUIRED
@@ -80,6 +80,25 @@ fn each_missing_item_is_rejected_by_name() {
             .fold(AuthConfig::new(), |config, (_, set)| set(config));
         assert_rejected(&config, missing, ConfigErrorKind::Unset);
     }
+}
+
+/// 発行者の未設定は通し、空文字と不正な形は拒否する（`DPOL-48`。番号 321）。
+#[test]
+fn provider_issuer_may_be_unset_but_not_malformed() {
+    let valid = complete().validate().expect("unset issuer is allowed");
+    assert_eq!(valid.config().provider_issuer(), None);
+    for bad in [
+        "",
+        " ",
+        "http://issuer.example.test",
+        "https://issuer.example.test/",
+    ] {
+        let config = complete().with_provider_issuer(bad);
+        assert_eq!(config.provider_issuer(), Some(bad));
+        assert_rejected(&config, "provider_issuer", ConfigErrorKind::NotAllowed);
+    }
+    let set = complete().with_provider_issuer("https://issuer.example.test");
+    assert_accepted(&set);
 }
 
 /// 各領域の検査が結線されていることの代表例（`RVPG-62`・`AMTH-8`・`RVPG-9`・`SESS-18`・`PLG-4`・`AUDB-23`）。
@@ -127,6 +146,11 @@ fn values_outside_existing_checks_are_rejected() {
             complete().with_delivered_code_length(5),
             "delivered_code_length",
             TooShort,
+        ),
+        (
+            complete().with_delivered_code_length(11),
+            "delivered_code_length",
+            TooLong,
         ),
         (
             complete().with_delivered_code_alphabet("abc"),
@@ -820,7 +844,7 @@ fn initial_values_cannot_be_loosened() {
     }
 }
 
-/// HOST-19: 既定値を持たない欄（型が `Option`）は `REQUIRED` と一致し、`new` はどれも埋めない。
+/// HOST-19: 既定値を持たない欄（型が `Option`）は `REQUIRED` と `UNSET_ALLOWED` の和と一致し、`new` はどれも埋めない。
 #[test]
 fn host_held_items_have_no_default() {
     let mut optional: Vec<&str> = config_fields()
@@ -829,6 +853,7 @@ fn host_held_items_have_no_default() {
         .map(|(name, _)| *name)
         .collect();
     let mut required: Vec<&str> = REQUIRED.iter().map(|(name, _)| *name).collect();
+    required.extend(UNSET_ALLOWED);
     optional.sort_unstable();
     required.sort_unstable();
     assert_eq!(optional, required);

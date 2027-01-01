@@ -11,7 +11,7 @@ const MINUTE: Duration = Duration::from_secs(60);
 pub type Setter = fn(AuthConfig) -> AuthConfig;
 
 /// 既定値の無い項目と、その設定の口。
-pub const REQUIRED: [(&str, Setter); 9] = [
+pub const REQUIRED: [(&str, Setter); 8] = [
     ("max_partition", |c| c.with_max_partition(MINUTE)),
     ("first_passkey_grant_ttl", |c| {
         c.with_first_passkey_grant_ttl(MINUTE * 10)
@@ -31,9 +31,6 @@ pub const REQUIRED: [(&str, Setter); 9] = [
     }),
     ("client_assertion_max_lifetime", |c| {
         c.with_client_assertion_max_lifetime(MINUTE)
-    }),
-    ("provider_issuer", |c| {
-        c.with_provider_issuer("https://issuer.example.test")
     }),
 ];
 

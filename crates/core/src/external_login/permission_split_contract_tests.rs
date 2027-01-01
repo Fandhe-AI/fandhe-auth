@@ -450,13 +450,14 @@ fn plg_18_mutants_deriving_permission_from_login_are_detected() {
 }
 
 /// 許可の側の識別子。大文字小文字を区別して照らす。
-const PERMISSION_SIDE: [&str; 7] = [
+const PERMISSION_SIDE: [&str; 8] = [
     "Decision",
     "HostAuthorized",
     "HostAuthorizer",
     "AdminAction",
     "ActorId",
     "authorize_admin_action",
+    "authorize_admin_action_recorded",
     "host_authorizer",
 ];
 

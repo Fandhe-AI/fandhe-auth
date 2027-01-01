@@ -4,13 +4,15 @@
 //! 転送ヘッダからは作らない（`CSRF-40`・`CSRF-48`）。本体に固定値を置かず、名前解決も接続もしない（`HOST-7`）。
 
 use crate::auth_config::AuthConfig;
-use crate::url_syntax::{char_ok, host_ok, percent_encoding_ok};
+use crate::url_syntax::{char_ok, host_ok, is_dot_segment, percent_encoding_ok};
 
 /// 検査済みの発行者。受けた文字列を正規化せずに持つ。
 ///
 /// `https://` の完全一致・末尾 `/` なし（`OPRV-4`・`OPRV-73`・`CLM-17`・`D-2026-10-23-7`）・`?` `#` `@` なし。
 /// 規則の細部は〔提案〕で、人の確認待ち。
 /// `http://localhost` も拒否する。開発プロファイルで緩める結線（`OPRV-73`）は #3570・TASK-273 の残り。
+///
+/// 発行・検証の本番の経路は、生の文字列でなくこの型から値を取る。`&str` を受ける口の置き換えは、発行の結線の段で行う。
 #[derive(Debug)]
 pub(crate) struct Issuer(String);
 
@@ -87,7 +89,7 @@ fn shape_ok(raw: &str) -> bool {
     };
     host_ok(host)
         && port.is_none_or(port_ok)
-        && (path.is_empty() || !path.split('/').any(|s| matches!(s, "" | "." | "..")))
+        && (path.is_empty() || !path.split('/').any(|s| s.is_empty() || is_dot_segment(s)))
 }
 
 /// ポートは 1..=65535 の 10 進（先頭 0 なし）。`dpop::htu` の検査と同じ水準で fail-closed。

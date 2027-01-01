@@ -47,7 +47,7 @@
 - `rp_iat_future_tolerance`
 - `client_assertion_max_lifetime`
 
-追記（`TASK-780` 1/6。上の一覧は書き換えない）: `provider_issuer`（自社の Provider の発行者の URL。`DPOL-48`。名前は仮称）も必須になり、欄は 9 つ。
+追記（`TASK-780` 1/6。上の一覧は書き換えない）: `provider_issuer`（自社の Provider の発行者の URL。`DPOL-48`。名前は仮称）は型が `Option` だが必須ではなく、上の一覧に入れない。未設定は `validate` を通り、発行者を使う側が拒否する。
 
 ### 3.3 値と境界の調べ方
 
@@ -178,3 +178,7 @@
 | 結果の扱い | 未記入 |
 | 残りの扱い | 未記入 |
 | 親 #5291 の成果物が spec とそろっているか | 未記入 |
+
+## 15. 追記（#8322。上の文は記録した時点のもので、書き換えない）
+
+- `delivered_code_length` は 6〜10 になった。`InviteValueFormat` は削除した（招待の値は 43 文字の固定）。12 章の該当の 2 件は今の状態ではない（`D-2026-12-31-3` の (3)(n)(o)。詳細は `-coverage` の 9 章）。

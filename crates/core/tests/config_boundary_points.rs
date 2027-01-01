@@ -419,6 +419,13 @@ fn count_and_api_key_rows() -> Vec<Row> {
             ("delivered_code_length", TooShort),
         ),
         row(
+            "delivered_code_length",
+            "upper",
+            |v| complete().with_delivered_code_length(v),
+            [9, 10, 11],
+            ("delivered_code_length", TooLong),
+        ),
+        row(
             "api_key_default_lifetime",
             "upper (<= max)",
             |v| short.clone().with_api_key_default_lifetime(v),
@@ -521,11 +528,10 @@ fn whole_second_items_reject_fractions() {
 }
 
 /// 上側の境界を持たない欄。ほかの欄は上側と下側の両方を持つ（文字集合は別の試験）。
-const LOWER_ONLY: [&str; 5] = [
+const LOWER_ONLY: [&str; 4] = [
     "notice_retry_cutoff",
     "change_feed_retention",
     "status_snapshot_max_age",
-    "delivered_code_length",
     "device_poll_interval",
 ];
 

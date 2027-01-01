@@ -11,6 +11,7 @@ use common::own_session::{
     revoke, value_hash,
 };
 use common::rand_secret;
+use common::statement_log::container_log;
 
 use fandhe_auth_adapter_pg::{
     PgRevocationStore, PgSessionStore, RevocationFault, install_revocation_schema,
@@ -25,7 +26,6 @@ use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, R
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use std::process::Command;
 use std::time::Duration;
 
 /// [`effects`] の 4 件に、系列の記録と宛先の対応表 2 つを足した件数。
@@ -324,18 +324,6 @@ async fn a_stored_handle_of_another_shape_fails_the_list() {
 
     pool.close().await;
     running.stop().expect("stops");
-}
-
-/// コンテナのログの全体。中身は表示しない（SECR-23）。
-fn container_log(container: &str) -> String {
-    let out = Command::new("docker")
-        .args(["logs", container])
-        .output()
-        .expect("docker logs");
-    assert!(out.status.success(), "docker logs failed");
-    let mut log = String::from_utf8_lossy(&out.stdout).into_owned();
-    log.push_str(&String::from_utf8_lossy(&out.stderr));
-    log
 }
 
 // SESS-29: 同梱の開発用の構成（`dev/postgres` の compose）を変えずに、制約の違反と文のログを起こしても

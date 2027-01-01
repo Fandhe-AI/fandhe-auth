@@ -92,7 +92,7 @@ pub trait FirstPasskeyGrantReadBack: Send + Sync {
     ) -> impl Future<Output = Result<GrantEffects, StoreError>> + Send;
 }
 
-/// 試験専用の判定材料の準備（仮称）。入力の形は `TASK-759` で未決のため契約の操作にしない。戻す口は置かない。
+/// 試験で行の状態を作る準備（仮称）。消費は判定材料を入力で受けず行から見る案（人の確認待ち）なので、契約の操作にしない。戻す口は置かない。
 /// 既定の実装は置かない（HOST-23）。
 pub trait FirstPasskeyGrantConditionSeed: Send + Sync {
     /// 外部 Identity の連結の解除の印を入れる。

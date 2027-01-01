@@ -30,8 +30,7 @@ fn minimal_host(seed: u64) -> MinimalHost {
         .with_external_login_flow_ttl(MINUTE * 5)
         .with_outbox_lease(MINUTE)
         .with_rp_iat_future_tolerance(MINUTE)
-        .with_client_assertion_max_lifetime(MINUTE)
-        .with_provider_issuer("https://issuer.example.test");
+        .with_client_assertion_max_lifetime(MINUTE);
     let ports = HostPorts::new(
         FixedClock::new(1_234_567),
         FixedRng::seeded(seed),

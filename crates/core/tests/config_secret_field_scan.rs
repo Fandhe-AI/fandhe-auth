@@ -392,6 +392,9 @@ fn s1_rejects_every_other_type() {
     );
     assert_eq!(with_field("pub(crate) a: String,"), ["S1"]);
     assert_eq!(with_field("issuer: Option<String>,"), ["S1"]);
+    assert_eq!(with_field("provider_issuer: Option<String>,"), ["S1"]);
+    assert_eq!(with_field("other: Option<IssuerSetting>,"), ["S1"]);
+    assert!(with_field("provider_issuer: Option<IssuerSetting>,").is_empty());
 }
 
 #[test]

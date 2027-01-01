@@ -10,8 +10,8 @@ use crate::db_contract::{
     RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, StoreError,
 };
 use crate::invitation::{
-    HandleState, HandleTaken, InviteRecord, InviteRecordView, InviteUseState, InviteValueFormat,
-    VerifiedInvitation, decide_registration_handle, verify_invitation,
+    HandleState, HandleTaken, InviteRecord, InviteRecordView, InviteUseState, VerifiedInvitation,
+    decide_registration_handle, verify_invitation,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -25,16 +25,13 @@ enum Outcome {
     HandleTaken,
 }
 
-fn format() -> InviteValueFormat {
-    InviteValueFormat::new(16, 64).unwrap()
-}
-
+/// 43 文字の招待の形の値。先頭の 8 桁が `i` なので、`i` が違えば値も違う。
 fn valid_value(i: usize) -> SecretString {
-    let len = 16 + (i % 40);
     SecretString::new(
-        (0..len)
-            .map(|k| ALPHABET[(i * 31 + k * 7 + k * k) % ALPHABET.len()] as char)
-            .collect::<String>(),
+        format!("{i:08}")
+            + &(0..35)
+                .map(|k| ALPHABET[(i * 31 + k * 7 + k * k) % ALPHABET.len()] as char)
+                .collect::<String>(),
     )
 }
 
@@ -83,14 +80,8 @@ fn start(
     calls: &Cell<usize>,
 ) -> Result<(), Outcome> {
     let presented = value.and_then(|v| PresentedInvitation::new(v.clone()));
-    let verified = run(verify_invitation(
-        &allow(),
-        &Fixed(*record),
-        presented,
-        &format(),
-        now,
-    ))
-    .map_err(|_| Outcome::InviteInvalid)?;
+    let verified = run(verify_invitation(&allow(), &Fixed(*record), presented, now))
+        .map_err(|_| Outcome::InviteInvalid)?;
     calls.set(calls.get() + 1);
     decide_registration_handle(&verified, handle).map_err(|HandleTaken| Outcome::HandleTaken)
 }

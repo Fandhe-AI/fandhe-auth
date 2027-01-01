@@ -246,6 +246,8 @@ let registrations = load_registrations(&config, limits, entries)?;
 - `screen_access` に同名の公開の列挙 `RegistrationEntry` がある（名前の確定のときの材料）。
 - 未検証: `make api-diff`・`make lib-api`（`cargo-public-api` が無い）、実際の組込み先の起動の停止。
 
+2026-12-31 追記（#3563。上の文は記録した時点のもので、書き換えない）: 1 章の表 2 の `client_secret_post` のうち、項目の側は `allow_post` として足し、真は `RejectedValue` で拒否する。認証方式の値に書いた場合は `InvalidItem` のまま。3 章の「18 項目」は 19 項目になった。詳細は `TASK-305` の記録。
+
 ## 人の判定
 
 未記入。
