@@ -1,17 +1,18 @@
 //! 再発行の口の試験（`IDLK-22`・`IDLK-25`・`AUDB-28`）。保存の口は代替〔モック〕で、期限の長さは試験の値。
 //! 合格は行を満たした根拠にしない（`ACPT-7`・`LIB-6`）。
 
-use std::sync::Mutex;
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use super::FlowPurpose;
-use super::accepted_login::AcceptedLogin;
-use super::evidence_match_tests::{with_matched, with_matched_for};
+use super::evidence_match_tests::with_matched;
 use super::first_passkey_reissue::{
     GrantReissueError, NewLoginSession, ValidGrantTtl, reissue_first_passkey_grant,
 };
 use super::flow_store_tests::run;
+use super::linked_login::ExternalLinkedLogin;
 use super::source_scan_tests::{calls_by_file, crate_sources};
 use crate::auth_config::{AuthConfig, ValidConfig};
 use crate::db_contract::{
@@ -85,11 +86,19 @@ assert_not_impl!(ValidGrantTtl: From<Duration>);
 
 const NOW: i64 = 1_000_000;
 const SUBJECT: &str = "subj-reissue";
-const SID: &str = "sid-marker-7c1d";
 const ID_BYTES: [u8; 16] = [
     0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xf1, 0x02,
 ];
 const TTL: Duration = Duration::from_secs(10 * 60);
+
+/// 実行ごとに作る `sid` の値（固定の文字列を置かない）。同じ実行の中では同じ値を返す。
+fn sid_value() -> String {
+    static SEED: OnceLock<RandomState> = OnceLock::new();
+    format!(
+        "sid-{:016x}",
+        SEED.get_or_init(RandomState::new).hash_one(0u8)
+    )
+}
 
 /// 保存に渡った値。
 struct RecordedGrantInput {
@@ -142,7 +151,7 @@ impl EnrollmentStore for GrantStoreDouble {
             id: input.id().as_bytes().to_vec(),
             principal: input.principal().clone(),
             identity: input.identity().clone(),
-            sid_matches: input.sid().expose() == SID,
+            sid_matches: input.sid().expose() == sid_value(),
             expires_at_ms: input.expires_at_ms(),
             kinds: records.iter().map(|r| r.kind()).collect(),
         });
@@ -209,15 +218,16 @@ fn me() -> PrincipalId {
     principal("princ-me")
 }
 
-fn login(linked: Option<PrincipalId>) -> (AcceptedLogin, ExternalIdentityKey) {
+fn login(linked: Option<PrincipalId>) -> (ExternalLinkedLogin, ExternalIdentityKey) {
     with_matched(SUBJECT, |matched| {
         let key = matched.assertion().identity_key();
-        (AcceptedLogin::new(matched, linked).expect("login"), key)
+        let done = ExternalLinkedLogin::for_test(matched, linked).expect("login");
+        (done, key)
     })
 }
 
 fn session_of(owner: PrincipalId) -> NewLoginSession {
-    let sid = SessionId::new(SID.to_owned()).expect("sid");
+    let sid = SessionId::new(sid_value()).expect("sid");
     NewLoginSession::for_test(AuthenticatedSession::new(sid, owner))
 }
 
@@ -251,7 +261,7 @@ fn _reissue_signature<'a>(
     rng: &'a dyn Rng,
     clock: &'a dyn Clock,
     ttl: ValidGrantTtl,
-    login: &'a AcceptedLogin,
+    login: &'a ExternalLinkedLogin,
     session: NewLoginSession,
 ) -> impl Future<Output = Result<(), GrantReissueError>> + Send + 'a {
     reissue_first_passkey_grant(store, rng, clock, ttl, login, session)
@@ -381,17 +391,8 @@ fn secr_23_debug_shows_no_value() {
     store.answer = Err(StoreError::Unknown);
     let error = good(&store, &CountingRng::new()).expect_err("store failure");
     let shown = format!("{session:#?}{error:?}{error:#?}");
-    for marker in [SID, "princ-me", SUBJECT] {
+    for marker in [sid_value().as_str(), "princ-me", SUBJECT] {
         assert!(!shown.contains(marker), "{marker}");
-    }
-}
-
-// IDLK-22: ログイン以外の目的の完了は、この口の入力になる値を作れない。
-#[test]
-fn idlk_22_link_and_step_up_completions_cannot_be_the_input() {
-    for purpose in [FlowPurpose::Link, FlowPurpose::StepUp] {
-        let got = with_matched_for(purpose, SUBJECT, |m| AcceptedLogin::new(m, Some(me())));
-        assert!(got.is_err(), "{purpose:?}");
     }
 }
 

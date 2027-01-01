@@ -1,6 +1,6 @@
 //! 最初の passkey の登録の許可の再発行の本体側の口（仮称。`IDLK-22` の (3)・`IDLK-25`・`AUDB-79`）。
 //!
-//! 役割: 目的がログインの外部ログインの完了（[`AcceptedLogin`]）と、その完了で作ったログイン状態
+//! 役割: 目的がログインの外部ログインの完了（[`ExternalLinkedLogin`]）と、その完了で作ったログイン状態
 //! （[`NewLoginSession`]）だけを入力に取る。識別子は `Rng`、期限は設定と `Clock` から作り、呼ぶ側の値を受けない。
 //! 登録状態の事前の確認の後の競合の確定は、保存の操作が行う。
 //!
@@ -20,7 +20,8 @@
 
 use core::fmt;
 
-use super::accepted_login::{AcceptedLogin, AcceptedUser};
+use super::accepted_login::AcceptedUser;
+use super::linked_login::ExternalLinkedLogin;
 use crate::auth_config::ValidConfig;
 use crate::db_contract::{
     AuthenticatedSession, ChangeKind, EnrollmentStore, FirstPasskeyGrantId, NewFirstPasskeyGrant,
@@ -106,10 +107,11 @@ pub(crate) async fn reissue_first_passkey_grant<S: EnrollmentStore + ?Sized>(
     rng: &dyn Rng,
     clock: &dyn Clock,
     ttl: ValidGrantTtl,
-    login: &AcceptedLogin,
+    login: &ExternalLinkedLogin,
     session: NewLoginSession,
 ) -> Result<(), GrantReissueError> {
-    let (AcceptedUser::Linked(principal), Some(identity)) = (login.user(), login.linked_identity())
+    let (AcceptedUser::Linked(principal), Some(identity)) =
+        (login.login().user(), login.linked_identity())
     else {
         return Err(GrantReissueError::NoLinkedUser);
     };

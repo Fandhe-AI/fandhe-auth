@@ -4,6 +4,8 @@
 //! 包みは発行の直前に連結を足すだけで、期待と操作の結果は変えない。表以外の試験は包まずに流す。
 
 use std::collections::HashSet;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::sync::{Barrier, Mutex};
 use std::thread;
 
@@ -673,7 +675,11 @@ fn idlk_22_reissue_with_a_new_sid_retires_the_old_binding() {
     block_on(store.link_external_identity(link_of(&identity(), &p))).expect("link");
     let (old, new) = (
         sid(),
-        SessionId::new("grant-sid-new".to_owned()).expect("sid"),
+        SessionId::new(format!(
+            "grant-sid-{:016x}",
+            RandomState::new().build_hasher().finish()
+        ))
+        .expect("sid"),
     );
     for (n, bound) in [(1, &old), (2, &new)] {
         let grant = Recorded::new(

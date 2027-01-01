@@ -199,19 +199,23 @@
 名前・置き場・形は全て仮称で Claude の案（人の確認待ち）。2026-12-31 の #5571 の追記は推奨で進めた点で、個別の利用者の決定ではない。
 
 - 足した口: `reissue_first_passkey_grant`（`external_login/first_passkey_reissue.rs`。crate 内）。入力は目的がログインの完了の結果
-  `AcceptedLogin` と、ログイン状態の印 `NewLoginSession`。識別子は `Rng`、期限は `Clock` と、検査済みの設定だけから作る
+  `ExternalLinkedLogin` と、ログイン状態の印 `NewLoginSession`。識別子は `Rng`、期限は `Clock` と、検査済みの設定だけから作る
   `ValidGrantTtl` から作る（設定の全体を引数にしないのは、`free_text_judgement_scan` の表を緩めないため）。
   本人なし・別の本人・登録済み・未知・読めない場合は拒否。保存の失敗はやり直さない（`AUDB-28`）。
-- `AcceptedLogin`: 引き当てた鍵の欄（crate 内。本人がいるときだけ）を足し、ログイン以外の目的の印は `PurposeMismatch` にした。
+- `ExternalLinkedLogin`（`external_login/linked_login.rs`。crate 内）: `AcceptedLogin` と、引き当てた鍵（本人がいるときだけ）を並べる。
+  `complete_linked_login` の戻り値。作る口は同じ module の中だけで、照合の印を要る。`AcceptedLogin` の欄は変えず、
+  ログイン以外の目的の印は `PurposeMismatch` にした。
 - 閉じる範囲: この口からは識別子・期限・`sid`・鍵・本人を呼ぶ側の値として渡せない。
 - 閉じない範囲: 公開の `NewFirstPasskeyGrant::new`・`FirstPasskeyGrantId::new` は残る。2 つの入力が同じ完了のものであることは本人の一致までしか見ない。
   `NewLoginSession` の本番の構築の口は無く、発行の口の本番の呼び出しは 0 件（#8337・#8217）。
 - 試験（〔モック〕とメモリ実装。プロセスをまたぐ原子性の証拠ではない。`AUDB-15`・`LIB-6`）:
   - `first_passkey_reissue_tests.rs`: 保存に渡る値、設定の長さへの追随、拒否で乱数・保存 0 回、型の変換が無いこと、本番の呼び出し箇所の走査。
+  - `linked_login_tests.rs`: 戻り値の鍵が引き当てに使った鍵と同じ（本人なしは鍵なし）、目的の検査、`Debug` と型の変換。
   - `contract_grant_tests.rs`（契約の表の外）: `sid` が変わる再発行と期限の境界、未登録の本人の追加の登録の拒否。表に足すのは #5576。
 - 検出力（一時の変異。コミットしない）: 目的の検査・本人の一致・`require_not_enrolled` を外す、期限を固定値にする、保存の失敗で 1 回やり直す。5 件とも試験が落ちた。
+  2027-01-01 に型を `ExternalLinkedLogin` に直した後、別の `sid` を通す・期限を見ない（保存の実装の側）、目的の検査・本人の一致を外す、
+  本人と鍵の組をずらす、本人なしに鍵を持たせる、`Debug` に有無を出す、`sid` を差し替える、の 8 件を流し、8 件とも試験が落ちた。
 - 残り: 復元の後の停止の判定はこの口に無い（`AVLB-23`・`D-2026-12-12-14`。対象の入口の一覧は #1999、失効し直しは #3222）。
   結線 #8337、発行の監査の欄 #8338、読み取りの口 #8336、設定の検査の差分 #5572、`adapter-pg` #5573。
-- 人の確認待ち: 名前と置き場、`AcceptedLogin` の crate 内の鍵の欄、`NewLoginSession` の形、`ValidGrantTtl`（計画の `ValidConfig` の参照を受ける形から変えた点）。
-- 人の確認待ち（`PLG-18` の前提との差）: `PLG-18` は結果の型が持つものを本人（または本人なし）と認証根拠に限るが、本段は `AcceptedLogin` に crate 内の `linked_identity`（`IDLK-22` の鍵）を足し、文言の上では超える。所属・権限・組織の欄ではないと読むのは Claude の読みで、欄を残すかは人が決める。
+- 人の確認待ち: 名前と置き場、`ExternalLinkedLogin` の形、`NewLoginSession` の形、`ValidGrantTtl`（計画の `ValidConfig` の参照を受ける形から変えた点）。
 - 行を満たした・確定にしたとは扱わない（`ACPT-7`・`CG-2`）。「判定」は空欄のまま。
