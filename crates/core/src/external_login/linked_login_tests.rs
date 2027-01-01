@@ -214,6 +214,7 @@ fn lookup_failures() -> Vec<StoreError> {
         DifferentLedger,
         UnregisteredLedger,
         LedgerRecordRequired,
+        StateMismatch,
     );
     every_store_error!(
         StoreError::Retryable => [StoreError::Retryable],

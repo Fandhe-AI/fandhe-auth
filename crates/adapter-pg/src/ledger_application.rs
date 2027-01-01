@@ -2,8 +2,8 @@
 //!
 //! - 表は業務の DB に置く。台帳の DB とは別。
 //! - 呼び出し元の義務: 復元か書き込みの失敗かの判定の結果か、運用担当の記録を固定する前に再適用を呼ばない（ORST-13）。
-//! - 本人の状態の表を読むのは今は招待の発行・消費・照会・取り消し（[`crate::invitation`]）だけで、API Key・連絡先・接続・退役した鍵の
-//!   表は、まだどの認証・発行・鍵の登録の経路からも読まれない。
+//! - 本人の状態の表を読むのは今は招待の発行・消費・照会・取り消し（[`crate::invitation`]）と停止・再開
+//!   （`crate::principal_state`）だけで、API Key・連絡先・接続・退役した鍵の表は、まだどの認証・発行・鍵の登録の経路からも読まれない。
 //!   読む経路の追跡先（割り当ては Claude の読み）: 本人の状態のほかの経路 TODO(#2327)、API Key TODO(#5668)、
 //!   連絡先 TODO(#1732)、接続 TODO(#5537)、退役した鍵 TODO(#1588)（再登録の拒否は #1588 の追記で追う）。
 //!   また、停止・削除・passkey の削除（復旧での全削除を含む）の適用で、既存のセッション・refresh・エージェントの
@@ -13,6 +13,7 @@
 //!   ID の SHA-256 の一意索引で持つ（失効した credential の表は hash の排他制約）。生成列は値がダンプに出ないので使わない。
 //!   `text` の `signing_keys.kid` に入らない `kid` の退役は、退役の表にだけ残す。
 //! - 行のロックは「適用した番号の行 → 対象の状態 → 番号の行」の順。番号を進める通常の操作も同じ順にする。
+//!   再適用は番号の順、停止・再開は ID の順で状態の行をロックするので、重なると `Retryable` になりうる。
 //! - `ledger_id` の列は、アプリの役割に更新の権限を与えない（列ごとの権限で絞る）。登録は運用担当の役割で行う。
 //!   この参照実装は権限を分けていない。組込み先の義務。
 //!
@@ -54,7 +55,7 @@ pub(crate) const PRINCIPAL_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.pri
     state_seq bigint CHECK (state_seq >= 1), \
     api_keys_revoked_seq bigint CHECK (api_keys_revoked_seq >= 1), \
     contact_reconfirm_seq bigint CHECK (contact_reconfirm_seq >= 1), \
-    CHECK ((state IS NULL) = (state_seq IS NULL))); \
+    CHECK (state_seq IS NULL OR state IS NOT NULL)); \
     CREATE UNIQUE INDEX IF NOT EXISTS principal_ledger_states_id_key \
     ON public.principal_ledger_states ((sha256(principal_id)))";
 
@@ -120,7 +121,7 @@ const SET_DELETED: &str = "INSERT INTO public.principal_ledger_states AS t \
     ON CONFLICT ((sha256(principal_id))) DO UPDATE SET state = 'deleted', state_seq = \
     CASE WHEN t.state = 'deleted' THEN GREATEST(t.state_seq, EXCLUDED.state_seq) \
     ELSE EXCLUDED.state_seq END WHERE t.principal_id = EXCLUDED.principal_id";
-const REVOKE_API_KEYS: &str = "INSERT INTO public.principal_ledger_states AS t \
+pub(crate) const REVOKE_API_KEYS: &str = "INSERT INTO public.principal_ledger_states AS t \
     (principal_id, api_keys_revoked_seq) VALUES ($1, $2) \
     ON CONFLICT ((sha256(principal_id))) DO UPDATE SET api_keys_revoked_seq = \
     GREATEST(t.api_keys_revoked_seq, EXCLUDED.api_keys_revoked_seq) \
@@ -243,7 +244,7 @@ fn classify(code: Option<&str>) -> StoreError {
     }
 }
 
-fn classify_sqlx(e: &sqlx::Error) -> StoreError {
+pub(crate) fn classify_sqlx(e: &sqlx::Error) -> StoreError {
     match e {
         sqlx::Error::PoolTimedOut => StoreError::Retryable,
         sqlx::Error::Database(db) => classify(db.code().as_deref()),
