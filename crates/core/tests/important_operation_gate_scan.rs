@@ -320,7 +320,7 @@ fn src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
-/// 行コメントと試験 module を除いた本番部。module の終わりは行頭の `}` だけの行とする
+/// 行コメントと試験 module を除いた本番部。module の終わりは行頭が `}` の行とする
 /// （波括弧の対応は、試験の文字列の中の括弧で崩れるので数えない）。
 fn production(src: &str) -> String {
     let lines: Vec<&str> = src
@@ -332,7 +332,7 @@ fn production(src: &str) -> String {
     while at < lines.len() {
         let module = lines[at] == "#[cfg(test)]" && lines.get(at + 1) == Some(&"mod tests {");
         let close = module
-            .then(|| lines[at + 2..].iter().position(|l| *l == "}"))
+            .then(|| lines[at + 2..].iter().position(|l| l.starts_with('}')))
             .flatten();
         match close {
             Some(len) => at += len + 3,
@@ -589,6 +589,10 @@ fn the_production_part_keeps_code_after_the_test_module() {
     // 1 行の空の module は、後ろの行を取り除く起点にしない。
     let empty = "#[cfg(test)]\nmod tests {}\nfn d() {\n    after();\n}\n";
     assert!(count(&production(empty), "after") == 1);
+    // 閉じの行に続きがあっても、後ろの項目を捨てない。
+    let tail = "#[cfg(test)]\nmod tests {\n    hidden();\n} // tests\nfn e() {\n    after();\n}\n";
+    let got = production(tail);
+    assert!(count(&got, "after") == 1 && count(&got, "hidden") == 0);
 }
 
 /// 本番部の全ファイル（相対パスと中身）。

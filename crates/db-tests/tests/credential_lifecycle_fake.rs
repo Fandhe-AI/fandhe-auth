@@ -86,15 +86,15 @@ enum Fault {
     AddSplitsCheckAndWrite,
     /// 値の入れ替えで `SessionId` が変わらない（正しい実装の別の形）。
     StableIdAcrossRenewal,
-    /// 挟んだ追加は何も書かず `Retryable`（正しい実装の別の形）。
+    /// 挟んだ追加・削除は何も書かず `Retryable`（正しい実装の別の形）。
     RetryableAfterChange,
     /// [`Fault::RetryableAfterChange`] で `SessionId` を変えない（正しい実装の別の形）。
     StableIdRetryableAfterChange,
-    /// 挟んだ追加が、書いてから `Retryable` を返す。
+    /// 挟んだ追加・削除が、書いてから `Retryable` を返す。
     RetryableAfterWrite,
-    /// 挟んだ追加の後は、拒否するべき追加も `Retryable` を返し続ける。
+    /// 挟んだ追加・削除の後は、拒否するべき操作も `Retryable` を返し続ける。
     StaysRetryable,
-    /// `SessionId` を変えず、値の入れ替えの後の追加は書かずに成功を返す。
+    /// `SessionId` を変えず、値の入れ替えの後の追加・削除は書かずに成功を返す。
     DropsWriteAfterRenewal,
     /// 削除が操作中のセッションの条件を全部見ない。
     DeleteIgnoresSession,
