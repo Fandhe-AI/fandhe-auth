@@ -59,6 +59,27 @@
 
 契約のケースを空の合格にした形では、変異の試験（`host12_host24_auth_event_sink_contract_passes_and_detects`）が落ちることを先に確かめた。
 
+## 4/6 認可（#5306。名前は全て仮称）
+
+- 束: `minimal-host` の束が `HOST_PORTS` の 6 ポートを全部載せ、束の `assert_clean` を呼ぶ形になった。単独の認可の試験（`lib7_host24_substitute_authorizer_passes_the_port_contract`）は束へ畳んだ。
+- 認可の契約テスト・入口・変異の試験（`crates/db-tests/tests/port_contract/`）は既にあり、変えていない。
+- 限界: 引数で引き分けるのは試験の包み `Authorizer` で、`FixedAuthorizer` 自体は引数を見ない。流した対象は実質は包みである。
+- 限界: 応答なしは包みが `Timeout` に写すだけで、実時間の打ち切りは見ない。`DecisionScope` は自己申告で、固定の方針そのものの正しさは見ない。`AttemptGate`（`HOST-26`）など束の対象外の口は引き続き見ない。
+- 限界: 束の合否は最後の `assert_clean` で 1 回だけ見る。どれかのポートの準備（外向き通信の CA・模擬 DNS・受け口など）が panic すると、そこで試験が落ち、ほかのポートの結果は出ない。合格にはならないが、同時に壊れたほかのポートは、準備を直して流し直すまで見えない。載せる順を変えても同じである。
+- 結果は〔モック〕で、どの行も確定にしない（`ACPT-7`・`CG-2`）。
+
+### 検知力の確かめ（一時の変更。コミットしていない）
+
+`70c16a6fa` に 1 つずつ当て、`cargo test --locked -p fandhe-auth-minimal-host --lib -- port_contract` を流した。どれも束の試験が落ち、終了コード 101 だった。
+
+| 一時の変更 | 落ちた箇所 |
+|---|---|
+| `host_authorizer_report` を束から外す | `assert_clean` の `missing ports` |
+| `FixedAuthorizer` が失敗を `Ok(Allow)` にする | `host_authorizer` の `HOST-15/failure-kinds`・`HOST-24/no-response` |
+| 包みが応答なしを `Ok(Deny)` に写す | `host_authorizer` の `HOST-24/no-response` |
+| 包みの鍵で対象を無視する | `host_authorizer` の `HOST-14/scoped-decision`・`HOST-25/concurrent` |
+| `minimal-host-source` の `clock_report` を束から外す | 載せた (契約, 実装) の組の照合（`assert_clean` は通る） |
+
 ## 残り
 
 - 代替アダプターを束に載せる: 乱数・秘密（#5304）、外向き通信・イベント（#5305）、認可（#5306）。全ポートの並行（#5307）、結果の記録（#5308）。
@@ -70,3 +91,4 @@
 - 2026-12-31 の追記（上の行は記録した時点のもの）: 乱数・秘密は束に載せた（#5304）。
 - 2027-01-01 の追記（上の行は記録した時点のもの）: 欠けた構成の試験の道具は #6357〜#6359 が持つ（道具の比較は #6357 の記録。PR #8371）。
 - 2027-01-01 の追記（上の行は記録した時点のもの。#5305）: `AuthEventSink` の入口と、外向き通信・イベントの束への追加は入った（上の 3/6）。`AuthEvent` を作る口を公開するかは未決のままで、残りの種別を確かめるにはその決定か、ほかの公開の操作が要る。
+- 2027-01-01 の追記（上の行は記録した時点のもの。#5306）: 認可は束に載せた（上の 4/6）。残りは全ポートの並行（#5307）と結果の記録（#5308）。

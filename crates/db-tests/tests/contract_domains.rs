@@ -117,6 +117,14 @@ impl fandhe_auth_core::db_contract::PrincipalStateStore for Unit {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
+    fn delete_principal(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::PrincipalDeletion,
+        >,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
 }
 
 impl PrincipalStateSeed for Unit {
@@ -2049,9 +2057,9 @@ fn pairwise_id_tables_have_five_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn principal_state_table_has_28_cases_and_unknown_is_a_failure() {
+fn principal_state_table_has_47_cases_and_unknown_is_a_failure() {
     let (report, calls) = run(contract::principal_state::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (28, 28, 28));
+    assert_eq!((report.executed(), report.failed(), calls), (47, 47, 47));
 }
 
 #[test]

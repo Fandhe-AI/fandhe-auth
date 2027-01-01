@@ -110,7 +110,7 @@ pub(crate) const CHANGE_RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS chang
     principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
     kind text NOT NULL CHECK (kind IN ('issuance', 'revocation', 'link', 'unlink', \
     'principal_creation', 'first_passkey_grant_issuance', 'first_passkey_grant_consumption', \
-    'administrator_invitation_issuance', 'suspension', 'resumption')))";
+    'administrator_invitation_issuance', 'suspension', 'resumption', 'deletion')))";
 
 /// 条件・連絡先の重複・招待の挿入・記録を 1 文で書く。先に読まない（AUDB-2）。`FOR SHARE` で並行する失効・値の入れ替えと直列化し、
 /// 待った後の最新の行で条件を見直す。返すのは（条件の成否, 連絡先の重複, 書いた記録の件数）の 1 行。
@@ -553,6 +553,7 @@ pub(crate) fn kind_name(kind: ChangeKind) -> Option<&'static str> {
         ChangeKind::AdministratorInvitationIssuance => "administrator_invitation_issuance",
         ChangeKind::Suspension => "suspension",
         ChangeKind::Resumption => "resumption",
+        ChangeKind::Deletion => "deletion",
         _ => return None,
     })
 }
@@ -1352,6 +1353,7 @@ mod tests {
             ChangeKind::AdministratorInvitationIssuance,
             ChangeKind::Suspension,
             ChangeKind::Resumption,
+            ChangeKind::Deletion,
         ];
         let mut names: Vec<_> = kinds
             .iter()
