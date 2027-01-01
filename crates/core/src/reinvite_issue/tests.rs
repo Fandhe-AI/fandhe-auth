@@ -406,3 +406,4 @@ fn an_entry_rejection_does_not_print_the_note_id() {
 }
 
 mod refusal_count_tests;
+mod store_tests;

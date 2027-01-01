@@ -44,7 +44,7 @@ const WRAP: &str = "値を型に入れるだけで、照合しない（Claude �
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 222] = [
+pub const TABLE: [(&str, &str, &str, Kind, &str); 227] = [
     ("core/src/invitation.rs", "VerifiedInvitation", "invitation", Kind::Accessor, VERIFIED),
     ("core/src/db_contract/invitation.rs", "InvitationStore", "find_invitation", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
@@ -214,6 +214,11 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 222] = [
     ("db-tests/src/contract/invitation.rs", "InvitationContactSeed", "seed_invitation_with_contact", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/invitation.rs", "InvitationInterruptedRedeem", "redeem_invitation_interrupted", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/invitation.rs", "ReinvitationSeed", "seed_reinvitation", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/invitation/reinvite.rs", "ReinvitationInterleaved", "issue_reinvitation_with_interleaved_change", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/invitation/reinvite.rs", "ReinvitationInterleaved", "redeem_reinvitation_with_interleaved_change", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/invitation/reinvite.rs", "ReinvitationInterruptedIssue", "issue_reinvitation_interrupted", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/invitation/reinvite.rs", "ReinvitationIssueReadBack", "count_reinvitation_rows", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/invitation/reinvite.rs", "ReinvitationWithoutIssuerSeed", "seed_reinvitation_without_issuer", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/ledger_invitations.rs", "LedgerInvitationSeed", "seed_ledger_invitation", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/pairwise_id/race.rs", "", "judge_single_insert", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/pairwise_id/race.rs", "", "judge_processes", Kind::Contract, CONTRACT),

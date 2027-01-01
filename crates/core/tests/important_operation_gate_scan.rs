@@ -75,7 +75,7 @@ const ENTRIES: [Entry; 8] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 37] = [
+const SITES: [(&str, &str, usize); 38] = [
     // 操作中のセッションの条件。関門の後の値からだけ作り、作る箇所を増やさない（もう 1 件は個別失効の公開の口）。
     ("ActingSessionCondition::new", "reauth_gate.rs", 1),
     (
@@ -126,6 +126,7 @@ const SITES: [(&str, &str, usize); 37] = [
     // 再招待の発行の入口（関門の後の 1 か所）。
     ("AdminOperation::Reinvite", "reinvite_issue.rs", 1),
     ("issue_reinvitation", "db_contract/invitation.rs", 1),
+    ("issue_reinvitation", "reinvite_issue.rs", 1),
     ("revoke_invitation", "db_contract/invitation.rs", 1),
     ("revoke_invitation", "invitation_revoke.rs", 1),
     // 監査の操作の語。
