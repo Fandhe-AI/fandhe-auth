@@ -68,6 +68,7 @@
 //!     ledger_mark_interval: std::time::Duration::ZERO,
 //!     invitation_ttl: std::time::Duration::ZERO,
 //!     outbound_timeout: std::time::Duration::ZERO,
+//!     issuance_transfer_wait: std::time::Duration::ZERO,
 //!     provider_issuer: None,
 //! };
 //! ```
@@ -187,6 +188,11 @@ pub(crate) const MAX_INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 
 const DEFAULT_OUTBOUND_TIMEOUT: Duration = Duration::from_secs(10);
 /// 同じ時間の上限（30 秒。ちょうどは受ける。同上）。
 pub(crate) const MAX_OUTBOUND_TIMEOUT: Duration = Duration::from_secs(30);
+/// 発行の記録の転送の完了を待つ上限の既定値（`AAUD-11`。値は仮で人の確認待ち）。
+const DEFAULT_ISSUANCE_TRANSFER_WAIT: Duration = Duration::from_secs(5);
+/// 同じ時間の下限と上限（ちょうどは受ける）。
+pub(crate) const MIN_ISSUANCE_TRANSFER_WAIT: Duration = Duration::from_secs(1);
+pub(crate) const MAX_ISSUANCE_TRANSFER_WAIT: Duration = Duration::from_secs(30);
 
 /// 台帳の印の周期の既定値で、今は上限でもある（1 分。`AUDB-70`・`D-2026-10-17-25` の (2)）。
 ///
@@ -237,6 +243,7 @@ pub struct AuthConfig {
     ledger_mark_interval: Duration,
     invitation_ttl: Duration,
     outbound_timeout: Duration,
+    issuance_transfer_wait: Duration,
     provider_issuer: Option<IssuerSetting>,
 }
 
@@ -288,6 +295,7 @@ impl AuthConfig {
             ledger_mark_interval: DEFAULT_LEDGER_MARK_INTERVAL,
             invitation_ttl: DEFAULT_INVITATION_TTL,
             outbound_timeout: DEFAULT_OUTBOUND_TIMEOUT,
+            issuance_transfer_wait: DEFAULT_ISSUANCE_TRANSFER_WAIT,
             provider_issuer: None,
         }
     }
@@ -353,6 +361,27 @@ impl AuthConfig {
     #[must_use]
     pub fn outbound_timeout(&self) -> Duration {
         self.outbound_timeout
+    }
+
+    /// 発行の記録が保存先に届くのを待つ上限（`AAUD-11`）を設定する。既定は 5 秒、範囲は 1〜30 秒。名前は仮称で人の確認待ち。
+    ///
+    /// - 読むのは転送の完了を待つ実装だけ。本体はタイマーを持たず（`LIB-2`）、別の方式の組込み先には効かない。
+    /// - この関数では拒否しない。範囲の外（0 を含む）は [`AuthConfig::validate`] が拒否する。
+    /// - この上限を使う実装の `Unknown` は commit 済みかもしれない。呼び出し元は渡したトークンを捨て、端末へ返さない。
+    ///   同じコード・refresh で呼び直すと再提示になり、系列（登録が持ち主なら登録も）が失効する。
+    ///   呼び直さない場合、使われない refresh は期限か失効まで DB に残る。
+    #[must_use]
+    pub fn with_issuance_transfer_wait(mut self, value: Duration) -> Self {
+        self.issuance_transfer_wait = value;
+        self
+    }
+
+    /// 発行の記録の転送を待つ上限（[`AuthConfig::with_issuance_transfer_wait`]）。
+    ///
+    /// ここは検査の前の値も返す。実装へ渡す値は [`ValidConfig::config`] から取る。
+    #[must_use]
+    pub fn issuance_transfer_wait(&self) -> Duration {
+        self.issuance_transfer_wait
     }
 
     /// 再送の打ち切りの時間 R を設定する（`RVPG-30`）。長くすると識別子を持つ期間も延びる（`D-2026-12-08-7`）。

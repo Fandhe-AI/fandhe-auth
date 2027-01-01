@@ -219,6 +219,23 @@ fn outbound_timeout_accepts_up_to_thirty_seconds() {
     }
 }
 
+/// `HOST-18`・`AAUD-11`: 転送を待つ上限は 1〜30 秒（両端は受ける）。0・無制限に当たる値は拒否。
+#[test]
+fn issuance_transfer_wait_accepts_one_to_thirty_seconds() {
+    assert_eq!(AuthConfig::new().issuance_transfer_wait(), secs(5));
+    for ok in [secs(1), secs(5), secs(30)] {
+        assert_accepted(&complete().with_issuance_transfer_wait(ok));
+    }
+    for long in [secs(30) + NS, Duration::MAX] {
+        let config = complete().with_issuance_transfer_wait(long);
+        assert_rejected(&config, "issuance_transfer_wait", ConfigErrorKind::TooLong);
+    }
+    for short in [Duration::ZERO, secs(1) - MS] {
+        let config = complete().with_issuance_transfer_wait(short);
+        assert_rejected(&config, "issuance_transfer_wait", ConfigErrorKind::TooShort);
+    }
+}
+
 /// `D-2026-12-28-2`: 打ち切り時間は `outbox_lease` より短い。同じ長さ以上は拒否し、貸出の項目名で報告する。
 #[test]
 fn outbound_timeout_must_be_shorter_than_the_outbox_lease() {
@@ -694,7 +711,7 @@ fn config_fields() -> Vec<(&'static str, &'static str)> {
 }
 
 /// HOST-19・HOST-17: 初期値から 1 欄だけを最小の単位で緩めた設定は、項目名つきで拒否する。
-/// 例外は `api_key_default_lifetime`・`invitation_ttl`・`outbound_timeout`。既定が境界でないので、最小の単位の増加は受理し、上限を超える値で拒否を見る。
+/// 例外は `api_key_default_lifetime`・`invitation_ttl`・`outbound_timeout`・`issuance_transfer_wait`。既定が境界でないので、最小の単位の増加は受理し、上限を超える値で拒否を見る。
 /// `notice_retry_cutoff`・`change_feed_retention` は長い側に境界が無いので表に入れない（下側は `retention_relation_is_checked`）。
 #[test]
 fn initial_values_cannot_be_loosened() {
@@ -780,6 +797,12 @@ fn initial_values_cannot_be_loosened() {
         (
             "outbound_timeout",
             c().with_outbound_timeout(secs(30) + NS),
+            TooLong,
+        ),
+        // 転送を待つ上限も同じで、上限（30 秒）を超える値にする。
+        (
+            "issuance_transfer_wait",
+            c().with_issuance_transfer_wait(secs(30) + NS),
             TooLong,
         ),
         // 秒の整数だけを受ける欄は 1 秒ずらす。
@@ -982,6 +1005,10 @@ fn every_field_has_a_rejected_setting() {
         ("api_key_max_lifetime", c().with_api_key_max_lifetime(zero)),
         ("invitation_ttl", c().with_invitation_ttl(zero)),
         ("outbound_timeout", c().with_outbound_timeout(zero)),
+        (
+            "issuance_transfer_wait",
+            c().with_issuance_transfer_wait(zero),
+        ),
     ];
     let mut listed: Vec<&str> = rejected.iter().map(|(name, _)| *name).collect();
     fields.sort_unstable();
