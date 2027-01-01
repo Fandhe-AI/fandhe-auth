@@ -17,6 +17,8 @@
   移行: 上の義務を満たす。行の固定と同時の操作は、今の契約テストでは確かめない（#5576・#5526）。実装の側で試験する。
 - **破壊的変更**: 台帳の再適用で初めて失効・退役させた passkey・署名鍵の時刻を、台帳の記録の時刻とする契約にした（`AUDB-68`・`D-2026-12-31-3` の (3)(r)・#8252）。同じ対象の番号が後の記録（時刻が小さいときも）や、通常の操作で失効済みの対象では動かさない。`fandhe-auth-db-tests` の `ledger_effects::cases` が時刻の一致を見るようになり、`ledger_backed::effects::effect_cases` に 1 件を足した。この表と `suite::ledger_backed` の型は `LedgerEffectReadBack` も要る。
   移行: 再適用の時刻や丸めた時刻を書いている保存先は、記録の `at_ms` をそのまま書き、既にある時刻を上書きしない。記録を添える操作の表を流す組込み先は `LedgerEffectReadBack` を実装する（`suite::ledger_effects` を流していれば同じ実装を使える）。`read_ledger_credential_revoked_at` は、再適用だけでなく通常の削除と復旧の完了が置いた失効の時刻も返す。同じ対象の記録が番号の順に届かないときの時刻は未定で、契約テストは固定しない。
+- **破壊的変更**: passkey の削除で、`keep_session` に渡していない失効済みのセッションに残る refresh の系列も失効させる契約にした（`AUDB-47`・`AUDB-18`・`D-2026-12-31-3` の (3)(t)・#8256）。系列の失効の通知は、新しく失効した系列ごとに 1 件と定めた（同 (3)(s)）。`fandhe-auth-db-tests` は `credential_delete_cases` と `ledger_backed::lineages::lineage_cases` に 1 件ずつ足し、`lineage_cases` は系列の通知の数も見る。`lineage_cases` と `suite::ledger_backed` の型は、読み返しの境界 `RefreshLineageNoticeReadBack`（仮称。最初の版の公開の前に人が確定する。#8304）も要る。
+  移行: 削除の操作で、失効済みのセッションの未失効の系列も同じトランザクションで失効させ、`jti` を全件記録し、新しく失効した系列ごとに通知を 1 件書く。この表を流す組込み先は `RefreshLineageNoticeReadBack` を実装する（未使用の行を消す保存先は、消した後も同じ系列の通知を数えられる形にする）。復旧の完了も、本人のセッションと登録（どちらも失効済みを含む）に残る未失効の系列を失効させ、系列ごとに通知を 1 件書く（失効済みの持ち主を含むのは推奨で進めた扱いで、決定ではない）。期限切れでも未失効の系列は同じに数え（Claude の案）、既に失効済みの系列には書かない。
 
 ### Removed
 

@@ -376,7 +376,7 @@ fn exchange(store: &MemoryStore, session: &SessionId) -> AuthCodeValue {
     AuthCodeValue::new(SecretString::new(&value)).unwrap()
 }
 
-// AUDB-18: コードの再提示は系列の jti の記録と通知を 1 件ずつ書き、繰り返しても重ねない（参照実装だけの確認。通知の扱いは仮置き）。
+// AUDB-18: コードの再提示は系列の jti の記録と通知を 1 件ずつ書き、繰り返しても重ねない（参照実装だけの確認。系列ごとに 1 件は `D-2026-12-31-3` の (3)(s)）。
 #[test]
 fn audb_18_code_replay_records_and_notifies_once() {
     let store = MemoryStore::new();
