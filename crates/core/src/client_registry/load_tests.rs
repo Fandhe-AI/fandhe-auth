@@ -919,13 +919,16 @@ fn oprv73_loopback_http_redirect_uri_rejects_the_whole_load() {
 }
 
 #[test]
-fn oprv73_dev_profile_relaxes_only_localhost_http_redirect_uri() {
+fn oprv73_dev_profile_also_rejects_localhost_http_redirect_uri() {
     let load_one =
         |uri: &str, profile| load_with_profile(vec![entry(redirect_items("a", &[uri]))], profile);
-    let uri = "http://localhost:8080/cb";
-    assert!(load_one(uri, dev_profile()).is_ok());
-    assert!(load_one(uri, ProviderProfile::Production).is_err());
-    for uri in ["http://127.0.0.1/cb", "com.example.app:/cb"] {
+    assert!(load_one("https://app.example/cb", dev_profile()).is_ok());
+    assert!(load_one("http://localhost:8080/cb", ProviderProfile::Production).is_err());
+    for uri in [
+        "http://localhost:8080/cb",
+        "http://127.0.0.1/cb",
+        "com.example.app:/cb",
+    ] {
         let e = load_one(uri, dev_profile()).expect_err(uri);
         assert_eq!(e.item(), Some("redirect_uris"), "{uri}");
     }
@@ -947,6 +950,8 @@ fn oprv7_accepted_redirect_uris_are_kept_as_written() {
 fn oprv8_one_bad_redirect_uri_rejects_the_list_and_empty_list_loads() {
     let mixed = redirect_items("a", &["https://x.example/cb", "http://x.example/cb"]);
     assert!(load_registrations(vec![entry(mixed)]).is_err());
+    let bad_first = redirect_items("a", &["http://x.example/cb", "https://x.example/cb"]);
+    assert!(load_registrations(vec![entry(bad_first)]).is_err());
     assert!(load_registrations(vec![entry(redirect_items("a", &[]))]).is_ok());
 }
 

@@ -439,8 +439,7 @@ fn convert_and_check(
         if reg.allow_post() {
             return Err(wrap(LoadFailure::ClientSecretPostNotAllowed));
         }
-        check_redirect_uris(&reg, profile)
-            .map_err(|r| wrap(LoadFailure::RejectedRedirectUri(r)))?;
+        check_redirect_uris(&reg).map_err(|r| wrap(LoadFailure::RejectedRedirectUri(r)))?;
         check_backchannel_logout_uri(&reg, profile)
             .map_err(|r| wrap(LoadFailure::RejectedBackchannelLogoutUri(r)))?;
         check_lifetime_limit(&reg, limits.common)

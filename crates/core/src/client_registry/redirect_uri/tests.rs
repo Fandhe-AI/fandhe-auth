@@ -1,28 +1,14 @@
 //! `redirect_uris` の 1 件の判定の表（`OPRV-73`・`OPRV-8`・`DPOL-32`）。期待は試験側のリテラルで持つ。
 
 use super::{RedirectUriReason, RedirectUriRejected, judge};
-use crate::provider_profile::ProviderProfile;
 
 const OK: Result<(), RedirectUriReason> = Ok(());
 const NOT_HTTPS: Result<(), RedirectUriReason> = Err(RedirectUriReason::NotHttps);
 const MALFORMED: Result<(), RedirectUriReason> = Err(RedirectUriReason::Malformed);
 
-fn dev() -> ProviderProfile {
-    ProviderProfile::development_for_issuer("http://localhost").unwrap()
-}
-
-fn check(
-    uris: &[&str],
-    production: Result<(), RedirectUriReason>,
-    development: Result<(), RedirectUriReason>,
-) {
+fn check(uris: &[&str], expected: Result<(), RedirectUriReason>) {
     for uri in uris {
-        assert_eq!(
-            judge(uri, ProviderProfile::Production),
-            production,
-            "production: {uri:?}"
-        );
-        assert_eq!(judge(uri, dev()), development, "development: {uri:?}");
+        assert_eq!(judge(uri), expected, "{uri:?}");
     }
 }
 
@@ -39,7 +25,6 @@ fn oprv73_https_is_accepted() {
             "https://localhost/cb",
         ],
         OK,
-        OK,
     );
 }
 
@@ -47,7 +32,7 @@ fn oprv73_https_is_accepted() {
 fn oprv73_http_to_other_than_localhost_names_is_rejected() {
     // port つきの `@` の形は、秘密情報の検査に当たらないように実行時に組み立てる。
     let with_port = format!("http://{}@evil.example/", "localhost:8080");
-    check(&[&with_port], NOT_HTTPS, NOT_HTTPS);
+    check(&[&with_port], NOT_HTTPS);
     check(
         &[
             "http://app.example.com/cb",
@@ -67,30 +52,22 @@ fn oprv73_http_to_other_than_localhost_names_is_rejected() {
             "http://localhost@evil.example/",
         ],
         NOT_HTTPS,
-        NOT_HTTPS,
     );
 }
 
 #[test]
-fn oprv73_only_the_development_profile_accepts_localhost_http() {
+fn oprv73_localhost_http_is_rejected() {
     check(
         &[
             "http://localhost/cb",
             "http://localhost:8080/cb",
             "http://a.localhost/cb",
             "HTTP://LOCALHOST/cb",
-        ],
-        NOT_HTTPS,
-        OK,
-    );
-    check(
-        &[
             "http://localhost:0/",
             "http://localhost:65536/",
             "http://localhost/%GG",
         ],
         NOT_HTTPS,
-        MALFORMED,
     );
 }
 
@@ -104,7 +81,6 @@ fn oprv8_other_schemes_are_rejected() {
             "urn:ietf:wg:oauth:2.0:oob",
         ],
         NOT_HTTPS,
-        NOT_HTTPS,
     );
 }
 
@@ -117,6 +93,9 @@ fn oprv8_unreadable_values_are_rejected() {
             "/cb",
             "*",
             "https:/app.example",
+            "https:app.example/cb",
+            "https://app.example:/cb",
+            "https://app.example/\tcb",
             "https://",
             "https:///cb",
             "https://app.example:0/",
@@ -131,7 +110,6 @@ fn oprv8_unreadable_values_are_rejected() {
             "https://*.example/cb",
         ],
         MALFORMED,
-        MALFORMED,
     );
 }
 
@@ -141,7 +119,12 @@ fn oprv8_bad_url_behind_userinfo_is_rejected() {
     let info = "u:p";
     for rest in ["", "app.example:0/"] {
         let uri = format!("https://{info}@{rest}");
-        check(&[&uri], MALFORMED, MALFORMED);
+        check(&[&uri], MALFORMED);
+    }
+    // 2 つ目の `@` と、ユーザー情報の中の不正な `%`。
+    for info in ["a@b", "%GG"] {
+        let uri = format!("https://{info}@app.example/cb");
+        check(&[&uri], MALFORMED);
     }
 }
 
@@ -155,7 +138,6 @@ fn oprv7_values_left_to_a_later_check_are_still_accepted() {
             &with_userinfo,
             "https://app.example/*",
         ],
-        OK,
         OK,
     );
 }
