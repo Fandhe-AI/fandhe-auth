@@ -7,7 +7,8 @@
 //! - `factory` が返す実装が本番と同じであること（自己申告）。
 //! - `auth_event_sink` の、`AuthEvent::AdminActionRejected` のほかの種別（[`crate::contract::auth_event_sink`]）。
 //! - `HOST-24` が挙げない公開の口（`AttemptGate`〔`HOST-26`。試行の制限〕、`client` の `RefreshRequestPort`・
-//!   `RefreshRevocationPort`、`plugin-oidc` の `JwksFetch`）。入口が無く、[`HOST_PORTS_WITHOUT_ENTRY`] にも入らない（#8343）。
+//!   `RefreshRevocationPort`、`plugin-oidc` の `JwksFetch`）。入口は別にあり（`suite::attempt_limit`・
+//!   `jwks_fetch`・`refresh_request`・`refresh_revocation`）、この束にも [`HOST_PORTS_WITHOUT_ENTRY`] にも入らない。
 //!   常に許可を返す `AttemptGate` でも、この束は合格する。
 //! - 各ポートの契約テストの限界と、全ポートを束ねた並行。
 

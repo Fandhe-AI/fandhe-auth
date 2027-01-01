@@ -187,3 +187,7 @@
 - ほかの分類: `ReinvitationIssuance` の組み立て 1 行と読み出し 4 行、`db-tests` の再招待の契約テストの部品 5 行。
 
 走査の規則と照合の仕方は変えていない。表に 11 行を足すことは、利用者が認めた（番号 377。`task-263-reinvite-issue.md` の「走査の表の変更」）。判定待ちの 1 件の判定は、まだ行っていない。
+
+## 2026-12-31 の追記（#8343）
+
+上の件数は記録した時点のもので、書き換えない。`client` の 2 つの口の契約テストの準備の口（`RefreshRequestEnvironment::grant`・`sent`、`RefreshRevocationEnvironment::issue`・`is_live`・`sent`）を「契約テストの部品」の行に足した（5 行）。模擬の Provider の準備と読み戻しで、本番の値の検証をしない（Claude の読みで、人の確認待ち）。走査の規則・判定待ちの行・下限・`HOLDERS` は変えていない。

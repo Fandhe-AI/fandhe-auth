@@ -179,3 +179,36 @@ issue #3566 の 2027-01-01 の追記（番号 376）による。「確認は推�
 - この段は `OCL-19`・`OPRV-43`・`OPRV-73` を満たした・確定にする記録ではない（`ACPT-7`・`CG-2`）。許したクライアントが成功する側は、試験用の登録と代わりの口による。
 - 要求からの取り出しと `Authorization` との併用の拒否（#3579・#3606）、401・`invalid_client`（#3606）、discovery（#3567）、接続点の確認（#3568）、本番の設定の起動時の検査（#3575）、本物の argon2 での確かめは未実施。
 - post を一部のクライアントにだけ許す構成と誰にも許さない構成では、post の応答時間が違いうる。時間は測っていない。
+
+## 5/6（#3567）discovery に載せる認証方式を登録から導く
+
+追記。上の文は記録した時点のもので、書き換えない。応答の型・経路は無く、本番の呼び出し元は無い。公開 API は変えていない。
+
+### 規則と形（Claude の案。名前は仮称で、決定ではない）
+
+- 置き場は `client_registry::auth_methods_metadata` の `token_endpoint_auth_methods_supported`。登録の集合から、重複の無い名前の集合を返す。
+- secret の方式は、認証と同じ判定 `secret_method_usable` で決める（`client_secret_auth` から取り出した。認証の動きは変えていない）。自社 RP の secret は載せず（`OCL-29`）、`client_secret_post` は `allow_post` が真のときだけ（`OCL-19`）。公開の読み込みは真を拒否するので、読み込んだ登録からは出ない（`OPRV-73`）。
+- `private_key_jwt` は自社 RP を含めて載せる。public は自社 RP でなければ `none`。読み込みが拒否する組み合わせと登録 0 件は何も載せない。
+- 空集合のとき、呼び出し側は項目を省くことも空の配列を返すこともしない。省略は `client_secret_basic` の意味になり、要素 0 個の項目は応答に載せられない（RFC 8414 の 2・3.2）。呼び出し側の扱いは決めていない。
+- 認証の判定と結び付くのは secret の方式だけ。`private_key_jwt` は検証の部品が未実装（#3028）なので、それより先に応答へつながない。`none` は public の登録があることを表し、認証を通ることを表さない。
+- 自社 RP の public は載せないが、`check_public_code_exchange` は自社 RP の印を見ないので、読み込みが受理した登録は今の判定を通る。一覧の側を `OCL-29` の向きに合わせた（Claude の案）。読み込みでの拒否は #3047。
+
+### 人の判断事項
+
+public に `none` を載せること、自社 RP の public を載せないこと、post の名前を `allow_post` から導く形（代わりの案は「post の名前を一切持たない」）、空集合の扱い、名前。
+
+### 検証（〔モック〕）
+
+- 以下の件数は base の取り込み前（`cbd7cbbe4` の上）で流した結果で、取り込み後の版の件数ではない。取り込み後は CI で確かめる。
+- 先に失敗を確かめた: 登録の方式の値を写すだけの骨組みでは、`cargo test -p fandhe-auth-core --locked --lib client_registry` が終了コード 101（309 件合格・6 件失敗）。実装後は 315 件合格。
+- 検出力: 本番コードを一時的に 1 つずつ壊し、`--lib metadata_tests` が終了コード 101 になることを確かめて戻した。失敗は、自社 RP の除外を外す 3、`allow_post` を見ない 3、public の `none` を落とす 3、`uses_client_secret` を見ない 3。
+- `cargo test -p fandhe-auth-core --locked --no-fail-fast`（4755 件合格・失敗 0）と `make lint` は終了コード 0。
+- `make check` は 590 秒の打ち切りで 1 回では終わらず、打ち切りで残った 2 本（`check-console-iso.sh`・`check-principal-exits.sh`）を分けて流して終了コード 0。
+- `make test` も同じ打ち切りで 1 回では終わらず、分けて流した（失敗 0）。core 以外をまとめた実行も `it-harness` の途中で打ち切られたので、`it-harness` と、後ろの `load-harness`・`minimal-host`・`plugin-oidc`・`rp-stub`・`secret`・`third-party-host`・`trial-deps` を流し直した。前の `adapter-pg`・`backend`・`client`・`console-stub`・`db-tests`・`e2e-harness` の lib と統合の試験が終わったことは `Running` の行の順からの推定で、この 6 つの doctest は別に流した。1 コマンドとしての `make test` の完走は未確認。
+- `make api-diff` は `cargo-public-api` が無い環境のため未検証。
+- 監査用のサブエージェント（`security-auditor`）・`core-builder`・`test-writer` はこの作業では起動できず、実装者の OWASP 観点の自己確認だけ。
+
+### 残り
+
+- この段は `OCL-19`・`OPRV-43` を満たした・確定にする記録ではない（`ACPT-7`・`CG-2`）。
+- 応答への結線と空集合の扱い（#3654・#3576）、適合性テストの構成（#3675）、自社 RP の登録の拒否（#3047）、`private_key_jwt` の検証の部品（#3028）、接続点の確認（#3568）は未実施。
