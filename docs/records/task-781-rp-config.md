@@ -23,7 +23,7 @@
 | (a)・(b)・対照 | `pkey40_pair_outcomes_by_profile` |
 | (c) 公開サフィックスの 10 組 | `production_rejects_ten_public_suffix_pairs` |
 | (c) http の origin の 10 組 | `production_rejects_http_origin_pairs` |
-| 開発の区分の localhost でない origin の拒否（`D-2026-12-12-16`） | `development_rejects_non_localhost_origin_hosts` |
+| 2026-12-12 の追記: 開発の区分の localhost でない origin の拒否（localhost に限ることは `D-2026-12-12-16` の (3)(b)。試す組は Claude の案） | `development_rejects_non_localhost_origin_hosts` |
 
 ### 実行したコマンド（どれも終了コード 0）
 
@@ -36,8 +36,10 @@
 
 ### 残り
 
-- `RpConfig`・`validate`・`RpConfigRejected` を公開するかと置き場（人が決める）。`A-2026-10-30-6` は本体の公開を前提にするが、今は 2026-12-01 の利用者の決定で crate 内にある。外から呼ぶ使い方の文書の前に要る。
+- `RpConfig`・`validate`・`RpConfigRejected` を公開するかと置き場（人が決める）。`PKEY-40` は、本体が検査関数を公開し組込み先が起動時に呼ぶ形を前提にする（根拠は〔提案〕の `A-2026-10-30-6`）。今は 3 つとも crate 内にある。2026-12-01 の利用者の決定は `RpConfigRejected` を crate 内にとどめることで、`RpConfig`・`validate` は後の PR（#6562）がそれに合わせた（Claude の読み）。外から呼ぶ使い方の文書（#5449）の前に要る。
 - 表示名の欄を持つか（`PKEY-43` の前提に出る。検査の規則を定めた行は見当たらない）。
 - `PKEY-17` と `PKEY-18` の食い違い（本番で origin が `localhost` の組。拒否のまま）。
 - `webauthn-rs` 側の検査の確かめ（この repo では未検証）。
+- 特別用途の TLD の下位の扱い（`task-197-rp-config.md` から引き継ぐ。人が決める）。
 - `PKEY-40` は検討中のまま。
+- 受ける段（Claude の案）: 公開の範囲と置き場・表示名の欄は、#5449（8/8。使い方の文書）の着手の前に利用者へ伺う。`PKEY-17` と `PKEY-18` の食い違いは #5443・#5444 で伺う。特別用途の TLD の下位の扱いは #5443 で伺う。`webauthn-rs` 側の検査の確かめは、passkey の実装の TASK で行う。
