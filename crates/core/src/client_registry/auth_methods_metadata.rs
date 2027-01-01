@@ -9,7 +9,7 @@ use super::{ClientRegistration, ClientType, LoadedRegistrations, TokenEndpointAu
 
 /// 登録のうち 1 件でも認証を通りうる方式の名前の集合。登録の順序・件数・`client_id` は出力に出ない。
 ///
-/// secret の方式は認証と同じ判定で決め、自社 RP の secret は載せない（`OCL-29`）。
+/// secret の方式は認証と同じ判定で決め、自社 RP の secret は載せない（`OCL-29`）。`SecretString` は読まない。
 /// 空集合のとき、呼び出し側は項目を黙って省かない（省略は `client_secret_basic` の意味になる。RFC 8414）。
 /// 扱いは応答を組み立てる側（#3654・#3576）で決める。
 pub(crate) fn token_endpoint_auth_methods_supported(

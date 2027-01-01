@@ -201,7 +201,7 @@ public に `none` を載せること、post の名前を `allow_post` から導�
 - 検出力: 本番コードを一時的に 1 つずつ壊し、`--lib metadata_tests` が終了コード 101 になることを確かめて戻した。失敗は、自社 RP の除外を外す 3、`allow_post` を見ない 3、public の `none` を落とす 3、`uses_client_secret` を見ない 3。
 - `cargo test -p fandhe-auth-core --locked --no-fail-fast`（4755 件合格・失敗 0）と `make lint` は終了コード 0。
 - `make check` は 590 秒の打ち切りで 1 回では終わらず、打ち切りで残った 2 本（`check-console-iso.sh`・`check-principal-exits.sh`）を分けて流して終了コード 0。
-- `make test` も同じ打ち切りで 1 回では終わらず、core 以外を分けて流した（失敗 0）。1 コマンドとしての `make test` の完走は未確認。
+- `make test` も同じ打ち切りで 1 回では終わらず、分けて流した（失敗 0）。core 以外をまとめた実行も `it-harness` の途中で打ち切られたので、`it-harness` と、後ろの `load-harness`・`minimal-host`・`plugin-oidc`・`rp-stub`・`secret`・`third-party-host`・`trial-deps` を流し直した。前の `adapter-pg`・`backend`・`client`・`console-stub`・`db-tests`・`e2e-harness` の lib と統合の試験が終わったことは `Running` の行の順からの推定で、この 6 つの doctest は別に流した。1 コマンドとしての `make test` の完走は未確認。
 - `make api-diff` は `cargo-public-api` が無い環境のため未検証。
 - 監査用のサブエージェント（`security-auditor`）・`core-builder`・`test-writer` はこの作業では起動できず、実装者の OWASP 観点の自己確認だけ。
 
