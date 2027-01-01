@@ -333,8 +333,21 @@ mod tests {
         PrincipalId::new(name.as_bytes().to_vec()).expect("principal id")
     }
 
+    /// 実行ごとに変わるセッションの値。
+    fn runtime_session_value() -> String {
+        let state = std::hash::RandomState::new();
+        format!(
+            "{:016x}",
+            std::hash::BuildHasher::hash_one(&state, "session")
+        )
+    }
+
     fn acting() -> ActingSessionCondition {
-        let session = SessionId::new("session-value-7f3a".to_owned()).expect("session id");
+        acting_as(&runtime_session_value())
+    }
+
+    fn acting_as(value: &str) -> ActingSessionCondition {
+        let session = SessionId::new(value.to_owned()).expect("session id");
         let session = AuthenticatedSession::new(session, principal("admin-0b91"));
         ActingSessionCondition::new(session, 1_000)
     }
@@ -406,12 +419,13 @@ mod tests {
     // SECR-13・SECR-30: 記録を添えても添えなくても、セッションの値は `Debug` に出ない。
     #[test]
     fn secr_13_debug_does_not_show_the_session_value() {
+        let value = runtime_session_value();
         let target = principal("target-5c2e");
         let by_admin = Some(LedgerActor::Principal(principal("admin-0b91")));
         let suspend = LedgerChange::principal_suspension(target.clone());
         let resume = LedgerChange::principal_reactivation(target.clone());
-        let suspension = PrincipalSuspension::new(target.clone(), None, acting());
-        let resumption = PrincipalResumption::new(target.clone(), None, acting());
+        let suspension = PrincipalSuspension::new(target.clone(), None, acting_as(&value));
+        let resumption = PrincipalResumption::new(target.clone(), None, acting_as(&value));
         let mut outputs = vec![
             format!("{suspension:?}{suspension:#?}"),
             format!("{resumption:?}{resumption:#?}"),
@@ -425,8 +439,9 @@ mod tests {
         outputs.push(format!("{suspension:?}{suspension:#?}"));
         outputs.push(format!("{resumption:?}{resumption:#?}"));
         for output in outputs {
-            assert!(!output.contains("session-value-7f3a"));
-            assert!(!output.contains("7f3a"));
+            // 失敗の表示に値を出さない。先頭の 8 文字だけが出る形も見る。
+            assert!(!output.contains(value.as_str()), "session value");
+            assert!(!output.contains(&value[..8]), "part of the session value");
         }
     }
 
