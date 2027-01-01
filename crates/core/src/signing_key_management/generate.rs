@@ -42,7 +42,7 @@ pub(crate) struct GeneratedEs256Parts {
 
 /// RS256 の鍵の生成で口が返すもの。
 pub(crate) struct GeneratedRs256Parts {
-    /// big-endian・先頭 0 なし。
+    /// big-endian・先頭 0 なし。3072 bit ちょうどの奇数だけを受ける。
     pub(crate) modulus: Vec<u8>,
     /// big-endian・先頭 0 なし。65537 以上 2^256 未満の奇数だけを受ける。
     /// RSA の鍵として正しい組であることは口の実装が保証する。

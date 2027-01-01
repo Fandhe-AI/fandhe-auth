@@ -1,6 +1,6 @@
 //! SIGN-1・SIGN-2・SIGN-4・SIGN-8・SECR-23・AGCR-27 を〔モック〕の範囲で確かめる。
 //! ES256 は実署名と JWKS の鍵での検証（試験専用の `ring`）。RS256 は発行と形の検査だけで、暗号はこの試験では検証しない
-//! （実鍵は `jws_verify::generated_key_tests`）。`openidconnect` との比較は未実施。
+//! （実鍵は `jws_verify::generated_key_tests`）。`openidconnect` との比較は未実施（#3599）。
 //! TODO(#1192): 本番の口の実装。
 //! 失敗の表示は件数だけで、トークン・鍵・署名の値は出さない。
 
