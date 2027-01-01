@@ -1,10 +1,13 @@
-//! `AuthEventSink` の契約テスト（`HOST-10`・`HOST-12`・`HOST-24`・`HOST-25`）。名前は全て仮称。
+//! `AuthEventSink` の契約テスト（`HOST-10`〔秘匿は対象外〕・`HOST-12`・`HOST-24`・`HOST-25`）。名前は全て仮称。
 //!
 //! - 事象は公開の [`authorize_admin_action_recorded`] の拒否で作る。**見るのは `AuthEvent::AdminActionRejected` の 1 種だけ**で、
 //!   ほかの種別は見ない（core の外から作る口が無い）。対象が扱えない種別を捨てて `Ok` を返しても合格する。
+//!   この種別でも、見る理由は認可の 4 つ（拒否・到達不能・時間切れ・失敗）だけ。ほかの理由の語を捨てても合格する。
 //! - 見る: 欠け・重複・書き換えなしの記録、失敗の種別、応答なしの `Timeout`、重ねた呼び出し。
 //! - 見ない: 秘匿の違反（操作者・対象の識別子は `record` に届かない。`HOST-13`）、記録の順、永続化、実時間の打ち切り、
-//!   失敗を返した呼び出しの記録が残らないこと（`Timeout`・`Unknown` は成否を断定しない）。
+//!   失敗を返した呼び出しの記録が残らないこと（`Timeout`・`Unknown` は成否を断定しない。`Retryable` を返して記録も残す実装は、
+//!   再送で二重になりうるが、ここでは見つけない）。並行の一部だけが失敗したとき・応答なしの後に、受け付け済みの記録を失う実装も見つけない。
+//!   内容も時刻も同じ拒否が 2 回来たときに 2 件残ることは見ない。
 //! - **この合格だけで本番に使わない。**
 //!
 //! 理由に操作・理由の語・時刻の値を入れない（`SECR-23`）。
@@ -171,7 +174,7 @@ async fn sample(
     Ok(Sample { event, want })
 }
 
-/// 時刻を 1 件ずつ変えた `count` 件（操作と理由は順に巡る）。重複・上書きを見分ける。
+/// 時刻を 2 件ずつ変えた `count` 件（操作と理由は順に巡る）。重複・上書きを見分ける。
 async fn samples(count: usize) -> Result<Vec<Sample>, String> {
     // 時刻の始点は実行のたびに変える。暦の型で保存する実装が扱える範囲に収める。
     let base = 1_700_000_000_000 + i64::try_from(nonce() >> 32).unwrap_or_default();
@@ -181,7 +184,9 @@ async fn samples(count: usize) -> Result<Vec<Sample>, String> {
         pairs.extend(REFUSALS.map(|refusal| (action, refusal)));
     }
     let mut all = Vec::new();
-    for (n, at_ms) in (0..count).zip(base..) {
+    for n in 0..count {
+        // 2 件ずつ同じ時刻にする。時刻だけを鍵にして上書きする・捨てる実装を見分ける。
+        let at_ms = base + i64::try_from(n / 2).unwrap_or_default();
         let (action, refusal) = pairs[n % pairs.len()];
         all.push(sample(action, refusal, at_ms).await?);
     }

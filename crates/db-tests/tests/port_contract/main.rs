@@ -73,7 +73,7 @@ fn expect_failed(report: &Report, expected: &[&str], mode: &str) -> Vec<String> 
 }
 
 #[test]
-fn host10_host12_auth_event_sink_contract_passes_and_detects() {
+fn host12_host24_auth_event_sink_contract_passes_and_detects() {
     // 即時に解決する実装と、1 回譲ってから記録する実装の両方が合格する。
     for mode in [SinkMode::Sound, SinkMode::SoundYields] {
         block_on(suite::auth_event_sink("sound", || TestSink::new(mode)));
@@ -93,6 +93,7 @@ fn host10_host12_auth_event_sink_contract_passes_and_detects() {
         (SinkMode::Hangs, &[silent][..]),
         (SinkMode::SharedSlot, &[concurrent][..]),
         (SinkMode::Panics, &all[..]),
+        (SinkMode::KeyedByTime, &[recorded, concurrent][..]),
     ] {
         let report = block_on(suite::auth_event_sink_report("mutant", || {
             TestSink::new(mode)

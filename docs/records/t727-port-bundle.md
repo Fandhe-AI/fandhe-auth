@@ -57,7 +57,7 @@
 | `MemorySink` が失敗を `Ok` にする | `auth_event_sink` の `HOST-12/failure-kinds`・`HOST-24/no-response` |
 | `MemorySink` が積まない | `auth_event_sink` の `HOST-24/recorded`・`HOST-12/failure-kinds`・`HOST-25/concurrent` |
 
-契約のケースを空の合格にした形では、変異の試験（`host10_host12_auth_event_sink_contract_passes_and_detects`）が落ちることを先に確かめた。
+契約のケースを空の合格にした形では、変異の試験（`host12_host24_auth_event_sink_contract_passes_and_detects`）が落ちることを先に確かめた。
 
 ## 残り
 

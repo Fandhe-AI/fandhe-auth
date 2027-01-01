@@ -1111,6 +1111,14 @@ pub enum SinkMode {
     /// 共有の欄に置き、譲った後にその欄の値を積む。
     SharedSlot,
     Panics,
+    /// 時刻を鍵にして、同じ時刻の記録を上書きする。
+    KeyedByTime,
+    /// この種別の失敗だけを、積まずに成功にする。
+    Hide(SinkError),
+    /// 失敗を返すときに、受け付け済みの記録を消す。
+    LosesOnFailure,
+    /// 応答なしを `Unknown` にする。
+    NoResponseIsUnknown,
 }
 
 #[derive(Default)]
@@ -1157,11 +1165,18 @@ impl AuthEventSink for TestSink {
             SinkOutcome::Fail(_) if self.mode == SinkMode::CollapseKinds => {
                 return Err(SinkError::Unknown);
             }
-            SinkOutcome::Fail(e) => return Err(e),
+            SinkOutcome::Fail(e) if self.mode == SinkMode::Hide(e) => return Ok(()),
+            SinkOutcome::Fail(e) => {
+                if self.mode == SinkMode::LosesOnFailure {
+                    self.state.lock().unwrap().rows.clear();
+                }
+                return Err(e);
+            }
             SinkOutcome::NoResponse => {
                 return match self.mode {
                     SinkMode::NoResponseIsOk => Ok(()),
                     SinkMode::Hangs => std::future::pending().await,
+                    SinkMode::NoResponseIsUnknown => Err(SinkError::Unknown),
                     _ => Err(SinkError::Timeout),
                 };
             }
@@ -1179,6 +1194,9 @@ impl AuthEventSink for TestSink {
         let mut state = self.state.lock().unwrap();
         if self.mode == SinkMode::Duplicates {
             state.rows.push(row.clone());
+        }
+        if self.mode == SinkMode::KeyedByTime {
+            state.rows.retain(|r| r.at_ms != row.at_ms);
         }
         state.rows.push(row);
         Ok(())
