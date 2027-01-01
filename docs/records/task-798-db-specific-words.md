@@ -107,6 +107,14 @@ X1 4 件、X2 0 件。対象の件数は `git ls-files` の件数と一致する
 `AUDB-81` の行は、誤りの内訳の種類の名前を DB に依らない語にする規則を、(B) の実行されるコードに置いている。`ratio.rs` は
 (A)（3 節の Claude の読み）なので、この文のままではその規則の対象の外に読める。当たるかは判定せず、2/6・3/6 への論点とする。
 
+参考: 契約側（`crates/core` の `db_contract`）の走査 `crates/core/tests/db_contract_classify/contract_side.rs` は、`deadlock` と
+`serializ` も DB 固有の語に数えている。対象は契約側だけで、`crates/db-tests` には掛かっていない。
+
+**DB の型の名前**（`git grep -niE 'bytea' -- crates/db-tests`）。PostgreSQL の型名 `bytea` が、(A) の
+`crates/db-tests/src/contract/type_roundtrip.rs` の実行されるコードにある（列挙子 `Bytea` が 23 行、文字列が 34 行、ケース ID
+`ADB-21/bytea` が 44 行、操作の名前 `round_trip_bytea` が 152 行ほか）。`tests/` の偽の実装と試験にも、同じ操作・欄・列挙子の名前がある。
+語の一覧の外の語で、型の往復の行（`AUDB-36`）に対応する。当たるかは判定せず、2/6・3/6 への論点とする。
+
 **小文字の SQL の形**（`git grep -niE '\b(for update|skip locked|on conflict|returning|select [a-z_*]+ from|insert into|update [a-z_]+ set|delete from|begin;)' -- crates/db-tests`）
 は終了コード 1。
 
@@ -138,7 +146,7 @@ X1 4 件、X2 0 件。対象の件数は `git ls-files` の件数と一致する
 | (2) 範囲の定義の一致と、ファイルを足したときの取り込み | 出力の冒頭に含める・除くを出す。一覧は `git ls-files`（未追跡を含む）で作り、個別の除外は無い。(A)(B) の区別は出力に無い。足したファイルは自己試験 `newfile`（合成の見本）で確かめていて、実際の木には足していない |
 | (3) 除いた対象を別の行で出す | X1 4 件、X2 0 件 |
 | (4) 変異の検知 | 自己試験 `sqlbody`（`src/contract/x.rs` の SQL の語）と `sqlstatecode`（`src/runner.rs` のコード）が合成の見本で当たる。実行の冒頭で毎回流れる。実際の木を変えた版は流していない |
-| (5) 本体から `#[cfg(test)]` の項目を参照する件数 | 走査は数えない。下の確かめでは 0 件 |
+| (5) 本体から `#[cfg(test)]` の項目を参照する件数 | 走査は数えない。`#[cfg(test)]` の外のコードからの参照は、下の確かめでは 0 件。3 節で (A) に含めた模擬の 16 ファイル（それ自体が `#[cfg(test)]`）からの参照はあり、この 0 件に入らない（例: `src/contract/pending_seal_port/mocks.rs:16`）。模擬を (A) と数えるかは 2/6 の論点とする |
 
 (5) の確かめ: `cargo check -p fandhe-auth-db-tests --lib --locked` が終了コード 0（cargo 1.100.0）。このビルドでは `#[cfg(test)]` の
 項目が無いので、ライブラリの残りのコードから参照があればコンパイルに失敗する。`#[cfg(test)]` の属性は
@@ -148,6 +156,6 @@ X1 4 件、X2 0 件。対象の件数は `git ls-files` の件数と一致する
 
 - 2/6（走査の定義）: 語の一覧と除外 2 つの走査は既にある。残る論点は、(A)(B) の区別を出力に持たせるか、(5) の数え方、
   実際の木で (2)(4) を確かめるか。
-- 2/6・3/6: 6 節の `deadlocks`、`tests/` と `src/lib.rs` の分類、`crates/db-tests` の外の `*contract_tests.rs`。
+- 2/6・3/6: 6 節の `deadlocks` と `bytea`、`tests/` と `src/lib.rs` の分類、`crates/db-tests` の外の `*contract_tests.rs`。
 - 4/6（範囲の決定）は人が行う。
 - #8343（契約テストの入口が無い口）は open。入口の形が変われば、この一覧は取り直す。
