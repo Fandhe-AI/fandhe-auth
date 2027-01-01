@@ -38,7 +38,7 @@
 
 ### 対象の crate
 
-- 「口を公開している crate」と定義し、名前で固定しない。Provider の置き場は予定で、`LIB-15` の判定の記録も無い。利用者は、OIDC の土台（`TASK-271`）を core の非公開の部品として先に作ると決めた（`D-2026-12-31-3` の (3)(h)）。crate に分けるかは `LIB-15` の判定のときに決める（未決）。今の対象は `fandhe-auth-core`。実装が入っても、非公開の間は `pending` のままで、走査と比較は掛からない。この記録は crate を足さない。
+- 「口を公開している crate」と定義し、名前で固定しない。Provider の置き場は予定で、`LIB-15` の判定の記録も無い。利用者は、OIDC の土台（`TASK-271`）を core の非公開の部品として先に作ると決めた（`D-2026-12-31-3` の (3)(h)）。始めるのは、既存の crate の調べ直し（#6343）の結果を見て、自作かどうかを利用者が答えた後（#6344。どちらも open）。crate に分けるかは `LIB-15` の判定のときに決める（未決）。今の対象は `fandhe-auth-core`。実装が入っても、非公開の間は `pending` のままで、走査と比較は掛からない。この記録は crate を足さない。
 - 口が 0 件の間、依存の検査（S2）は候補の core に当てる。
 
 ## 規則
@@ -56,7 +56,7 @@ S1 は型の経路の根の許可の一覧との照合、S2 は禁止の表と�
 
 - **S1 の注**: `scripts/lib-api-lib.sh` の `libapi_judge` は、型の経路の根が `std`・`core`・`alloc`・本体 4 crate の外なら全て数える。HTTP・DB の型に限らないので、S1 より厳しい。許す crate の一覧（`LIBAPI_CRATES` と `okroot`）は固定で、口が core にある間だけそのまま使える。別の crate に置くときは、その crate 自身の型が違反と数えられるため、対象の crate の渡し方を #5770 で足す。
 - **S2 の注**: 禁止の表は `scripts/check-lib-deps.sh` の `FORBIDDEN`。core の結果は `scripts/check-core-deps.sh` で足りるが、このスクリプトは core だけを見る。表は HTTP の枠組み（axum・hyper など）を持つが、型だけの `http` crate を持たない。シグネチャに出れば S1 が数えるが、内部の依存は S2 で数えない（扱いは未決）。口を別の crate に置くときは、禁止の表の全区分と、`check-core-calls.sh` と同じ直接の呼び出しの走査（`DPOL-1`）を、その crate にも当てる。対象の足し方は #5770 で決めるが、`BODY_PKGS` に名前を足すだけにはしない（`family` の行から除かれ、core からその crate への依存が見えなくなる）。
-- **S5 の注**: 公開 API の一覧には関数の中の分岐と既定でない feature の項目が出ないので、対象の crate の `Cargo.toml` の `[features]`（暗黙の feature になる optional の依存を含む）と、ソースの `cfg`・`cfg_attr`・`cfg!` の中の `feature`（コメントは除く）を別に走査する（`HAPR-2` と同じ見方）。案は、どちらも 0 件を求め、読めなければ 2（厳しい側）。`55bf35841` の core はどちらも 0 件。名前の走査は、口だけでなく母数の全ての公開項目（組み立ての関数・設定の型・列挙子・公開の欄）に当てる。`self` も S3 の引数に数え、その型を対応表の「依存と設定の引数」に書く。
+- **S5 の注**: 公開 API の一覧には関数の中の分岐と既定でない feature の項目が出ないので、対象の crate の `Cargo.toml` の `[features]`（暗黙の feature になる optional の依存を含む）と、ソースの `cfg`・`cfg_attr`・`cfg!` の中の `feature`（コメントは除く）を別に走査する（`HAPR-2` と同じ見方）。案は、どちらも 0 件を求め、読めなければ 2（厳しい側）。`55bf35841` の core はどちらも 0 件。名前の走査は、口だけでなく、母数の全ての公開項目と、対応表の「依存と設定の引数」に載る型（`auth_config` など、別の区分の module にあるものを含む）に当てる。組み立ての関数・列挙子・公開の欄も見る（公開の欄は S6 では数えないが、ここでは見る）。`self` も S3 の引数に数え、その型を対応表の「依存と設定の引数」に書く。
 - **依存と具象型の区別（S1・S3）**: 保存の契約 trait は DB ドライバーの型ではないので引数に許す。接続・トランザクションの具象型は S1 で違反になる。
 
 ### 口の対応表（ファイルを置くのは #5770）
@@ -64,20 +64,20 @@ S1 は型の経路の根の許可の一覧との照合、S2 は禁止の表と�
 `lib-api-classes.txt` と同じ区切り形式（`|`）の 2 種類の行。表の確定は人が行う。
 
 - 口の行: `口 | crate | 公開の経路 | 要求の型 | 応答の型 | 依存と設定の引数 | 状態 | 持ち主の issue | 根拠の ID`
-- 部品の行（口でない公開項目）: `crate | 公開の経路 | 根拠の ID`
+- 部品の行（口でない公開項目）: `crate | 公開の経路 | 口でない理由 | 根拠の ID`
 
 状態は `pending`（未公開）か `active`。口の持ち主の PR が、公開と同じ変更で `active` にする。
 
 **S6 の母数**: 対応表だけでは、どの公開項目が口に当たるかを決められない。案は、`lib-api-classes.txt` で区分 `self-issued`（`LIB-1` の要素 c）に分類される module の、数える公開項目の全てを母数とし、口の行か部品の行に 1 件ずつ載せる（まとめて当てる書き方は作らない）。今この区分は `core|signing_alg` だけで、その項目は部品の行になる。
 
 - 限界: 口を別の区分の module に置くと母数から漏れる。区分の正しさは人が確かめる（`lib-api-classes.txt` の分類も提案）。
-- 下の module は親の区分を継ぐので、既にある module の下に足した口は、区分の表を変えずに母数から漏れる。案は、`self-issued` の外の公開の関数・メソッドも「確かめた手順」の名前の語で引き、当たったものを件数と経路で出し、口でない理由を部品の行に書くまで違反（1）とする。
+- 下の module は親の区分を継ぐので、既にある module の下に足した口は、区分の表を変えずに母数から漏れる。案は、`self-issued` の外の公開の関数・メソッドも「確かめた手順」の名前の語で引き（`resume` を含む）、当たったものを件数と経路で出し、口でない理由を部品の行に書くまで違反（1）とする。
 
 ### 対象が 0 件のとき（空のまま通さない）
 
 - 7 つの口は必ず表に載せる。公開前は `pending` と持ち主の issue を書く。
 - 走査は `active` と `pending` の件数を必ず出力する。
-- 表が空・7 つの口のどれかが欠ける・欄の数が違う・状態が `active`／`pending` 以外・同じ経路の行が重複する・持ち主の issue か根拠の ID が空・公開 API の一覧が取れない場合は、検査不能（2）。
+- 表が空・7 つの口のどれかが欠ける・欄の数が違う・状態が `active`／`pending` 以外・`active` の行と部品の行の間で同じ経路が重複する（`pending` の行は、経路・要求の型・応答の型・引数の欄を `-` と書き、重複に数えない。`active` の行の `-` は検査不能）・持ち主の issue か根拠の ID が空・公開 API の一覧が取れない場合は、検査不能（2）。
 - `pending` の口の公開項目は、母数の中で表に無い項目として違反（1）になり、表の更新を促す。
 - `pending` が 1 件でもあれば、終了コードが 0 でも「`OPRV-74` の走査が済んだ」とは書けない。
 - `active` が 0 件のときの終了コードは 2 案で、決めるのは人。
@@ -100,12 +100,12 @@ S1 は型の経路の根の許可の一覧との照合、S2 は禁止の表と�
 
 - 両方に同じ時刻・乱数・`iss`・登録・初期状態を与える。`iss` だけを変えた組でも流す（V6）。
 - 本体のソースに `iss` の固定値が無いことの走査（`DPOL-48`）は、この記録の範囲に入れない。受け持つのは #5321。
-- 母数: 対応表で `active` の口ごとに、成功 1 件以上と拒否 1 件以上を比べる。口ごとの比較の件数と、`active`・`pending` の件数を必ず出力する。`active` の口に成功か拒否の比較が無ければ失敗（1）、比較の総数が 0 件なら検査不能（2）とする。
+- 母数: 対応表で `active` の口ごとに、成功 1 件以上と拒否 1 件以上を比べる。口ごとの比較の件数と、`active`・`pending` の件数を必ず出力する。`active` の口に成功か拒否の比較が無ければ失敗（1）、比較の総数が 0 件なら検査不能（2）とする。口の関数に拒否の応答が無いとき（discovery・JWKS であり得る）は、その理由を比較を流す前に固定して書き、成功だけを比べる。理由の無い欠けは失敗（1）のままとする。
 - `pending` が 1 件でもあれば、差分が 0 件でも「`OPRV-74` の比較が済んだ」とは書けない。
 - 2 つの模擬の違いを、比較を流す前に表で固定する。少なくとも、同居は要求の値を同じプロセスで直接渡し、分離は要求と応答を値に分解して組み直し（V3）、要求ごとに別のインスタンスを使う（V5）。
 - ヘッダの名前は大文字小文字を区別しない。順序と重複の扱いは、比較を流す前に決める。
 - 一致から外す項目は実行前に理由つきで固定し、結果を見て足さない。
-- 署名つきのトークンは、項目ごと外さない。外してよいのは署名の部分だけで、ヘッダとクレームは復号して全項目を比べ、署名は両方とも検証が通ることを見る（署名は nonce に乱数を使う実装があり、同じ入力でも一致しないことがある）。V6 の「応答の `iss`」は、discovery・introspection の `iss` と、ID トークン・アクセストークンのクレームの `iss` の全てを指す。
+- 署名つきのトークンは、項目ごと外さない。外してよいのは署名の部分だけで、ヘッダとクレームは base64url を解いて全項目を比べ、署名は両方とも検証が通ることを見る（署名は nonce に乱数を使う実装があり、同じ入力でも一致しないことがある）。V6 の「応答の `iss`」は、discovery・introspection の `iss` と、ID トークン・アクセストークンのクレームの `iss` の全てを指す。
 - 一度だけ使える入力（認可コード・refresh）は、形ごとに独立した同じ初期状態を用意する。同じ保存先へ 2 回流す試験では、2 回目が拒否されることを期待する。
 - 陽性対照: 片方の応答を 1 項目だけ変えたとき、差分として検出できる。トークンのクレームを 1 つだけ変えた例も入れる。
 - 出力は項目名と件数だけにし、トークン・認可コード・secret・Cookie の値を出さない（`SECR-23`）。
@@ -167,8 +167,8 @@ S1 は型の経路の根の許可の一覧との照合、S2 は禁止の表と�
 
 ## 確かめた手順
 
-- spec: `api-oidc-provider.md`（`OPRV-74`）・`dependency-policy.md`（`DPOL-1`・`DPOL-30`〜`32`・`DPOL-48`）・`library-boundary.md`（`LIB-1`・`LIB-3`）・`05-tasks.md`（`TASK-779`）・`migration/library-boundary-map.md`（`OPRV-74`）を pin の版で読んだ。
-- コード: `crates/core/src/lib.rs` の module の公開の有無、`scripts/check-lib-api.sh`・`lib-api-lib.sh`・`lib-api-classes.txt`・`check-core-deps.sh`・`check-lib-deps.sh` を読んだ。
+- spec: `api-oidc-provider.md`（`OPRV-17`・`OPRV-74`）・`01-brainstorm.md`（`D-2026-12-31-3`）・`dependency-policy.md`（`DPOL-1`・`DPOL-30`〜`32`・`DPOL-48`）・`library-boundary.md`（`LIB-1`・`LIB-3`）・`05-tasks.md`（`TASK-779`）・`migration/library-boundary-map.md`（`OPRV-74`）を pin の版で読んだ。
+- コード: `crates/core/src/lib.rs` の module の公開の有無、`scripts/check-lib-api.sh`・`lib-api-lib.sh`・`lib-api-classes.txt`・`check-core-deps.sh`・`check-core-calls.sh`・`check-lib-deps.sh` を読んだ。
 - feature の有無: `crates/core/Cargo.toml` に `[features]` と optional の依存は無く、`crates/core/src` に `feature` を見る `cfg` は 0 件だった（コメントを含む）。
-- 口の有無: `git grep` で `crates/core/src`・`crates/plugin-oidc/src` の `pub fn`・`pub async fn` を、名前の語 `authorize`・`authorization`・`token`・`userinfo`・`user_info`・`introspect`・`revoke`・`revocation`・`discovery`・`openid_configuration`・`metadata`・`jwks`・`auth_methods`・`end_session`・`device` で引いた。当たったのは設定・登録の値の読み書き、台帳と記録の値、管理操作の認可、応答ヘッダの値、外部ログイン（相手の IdP を呼ぶ側）の関数で、7 つの口は無かった。
+- 口の有無: `git grep` で `crates/core/src`・`crates/plugin-oidc/src` の `pub fn`・`pub async fn` を、名前の語 `authorize`・`authorization`・`token`・`userinfo`・`user_info`・`introspect`・`revoke`・`revocation`・`discovery`・`openid_configuration`・`metadata`・`jwks`・`auth_methods`・`end_session`・`device`・`resume` で引いた。当たったのは設定・登録の値の読み書き、台帳と記録の値、管理操作の認可、応答ヘッダの値、外部ログイン（相手の IdP を呼ぶ側）の関数で、7 つの口は無かった。
 - issue の状態は `gh issue view` で読んだ。
