@@ -6,10 +6,10 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     Contact, InvitationRedemption, InvitationStore, LedgerApplicationStore, LedgerApplyError,
-    LedgerGaps, LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTip,
-    NewLedgerEntry, PresentedInvitation, PrincipalId, Recorded, RegistrationAttempt,
-    RegistrationReplay, ReinvitationRedemption, StoreError, TombstoneLedger,
+    LedgerGapSettlement, LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage,
+    LedgerReapplyBatch, LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq,
+    LedgerSeqMatch, LedgerTip, NewLedgerEntry, PresentedInvitation, PrincipalId, Recorded,
+    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::invitation::InviteRecord;
 use fandhe_auth_db_tests::contract::ledger_invitations::LedgerInvitationSeed;
@@ -103,8 +103,11 @@ impl LedgerApplicationStore for LedgerInvitations {
         self.application.apply_ledger_mark(mark).await
     }
 
-    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), LedgerApplyError> {
-        self.application.settle_ledger_gaps(gaps).await
+    async fn settle_ledger_gaps(
+        &self,
+        settlement: &LedgerGapSettlement,
+    ) -> Result<(), LedgerApplyError> {
+        self.application.settle_ledger_gaps(settlement).await
     }
 
     async fn confirmed_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {

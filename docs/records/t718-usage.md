@@ -51,7 +51,7 @@ awk '/^\[\[package\]\]/{n="";v=""} /^name = /{n=$3} /^version = /{v=$3} /^checks
 |---|---|---|
 | core の保存の契約 | `audit`・`auth_code`・`credential`・`device_request`・`enrollment`・`external`・`identity_link`・`invitation`・`issuance`・`pending_authz`・`principal`・`recovery_code`・`recovery_flow`・`revocation`・`session`・`signing_key`・`token`・`webauthn_state`・`type_roundtrip`・`pairwise_id` | 実装した分を全部流す |
 | 台帳の保存先の候補 | `ledger_candidate` | 台帳の 2 つの契約（`tombstone_ledger`・`ledger_application`）をまとめて流す |
-| 台帳の残り | `distinct_ledgers`・`ledger_identity`・`ledger_backed`・`ledger_effects`・`ledger_invitations`・`ledger_raw_records`・`principal_state` | `distinct_ledgers`・`ledger_identity` は `ledger_candidate` に入らない。`ledger_effects`・`ledger_invitations` は `ledger_candidate` の後、`ledger_raw_records` の前に流す（後者は番号が止まった状態で終わる） |
+| 台帳の残り | `distinct_ledgers`・`ledger_identity`・`ledger_backed`・`ledger_effects`・`ledger_invitations`・`ledger_settlement`・`ledger_raw_records`・`principal_state` | `distinct_ledgers`・`ledger_identity` は `ledger_candidate` に入らない。`ledger_effects`・`ledger_invitations`・`ledger_settlement` は `ledger_candidate` の後、`ledger_raw_records` の前に流す（後者は番号が止まった状態で終わる） |
 | `client` の更新の保存の口 | `session_token_store` | `session_token_store_interleaved` は模擬専用。`session_late_commit_store` は、保存の失敗と遅れを起こせるときに使う任意の入口 |
 | ログアウトの保存の口 | `session_logout_store` | `SessionLogoutStore` を実装するなら流す義務がある。流し忘れは機械では気付けない |
 | 開始した値の保存の口 | `pending_start_store` | `pending_start_store_faults` は、保存の失敗を起こせるときの任意の入口 |

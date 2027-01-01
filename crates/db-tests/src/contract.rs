@@ -35,6 +35,7 @@
 //! - 再適用の後の本人・資格情報・鍵の状態の表は [`ledger_effects::cases`]、未消費の招待の表は [`ledger_invitations::cases`]
 //!   （TASK-617。AUDB-68・ORST-5・LIFE-10。どちらも [`ledger_raw_records::cases`] より先に流す）。
 //! - 追記の操作を通さずに足された台帳の記録の表は [`ledger_raw_records::cases`]（TASK-617 7/8。AUDB-68・ORST-13）。
+//! - 欠番を済みにする操作の監査の記録の表は [`ledger_settlement::cases`]（#8145。記録の読み返しと失敗の注入の口が要る）。
 //! - 適用の DB が台帳の ID を照らすことの表は [`ledger_identity::cases`]（#8234。未登録の新しい保存先を要る）。
 //! - 台帳の保存先を候補ごとに差し替える組は [`ledger_pair`]（TASK-617 1/8。AUDB-68）。
 //! - 台帳への同時の追記の駆動と判定は [`tombstone_ledger::race`]（TASK-617 2/8。AUDB-68。結線しない）。
@@ -63,6 +64,7 @@ pub mod ledger_identity;
 pub mod ledger_invitations;
 pub mod ledger_pair;
 pub mod ledger_raw_records;
+pub mod ledger_settlement;
 pub mod outbound_http;
 pub mod pairwise_id;
 mod pause;
