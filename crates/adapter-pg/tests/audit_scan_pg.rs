@@ -2,6 +2,9 @@
 //! 実行時の乱数の値を監査の列に入れて追記し、表の行を平文で読み戻して `RecordSamples::audit` へ渡す。
 //! `ReadBackAuditEntry` の `Debug` は値を伏せるので使わない。参照実装での合格で、確定に数えない（ACPT-7）。
 
+mod common;
+
+use common::audit_rows::read_rows;
 use fandhe_auth_adapter_pg::{PgAuditStore, install_audit_schema};
 use fandhe_auth_core::db_contract::{
     AuditAuthnEventId, AuditAuthnEventPair, AuditClientId, AuditConfirmation, AuditConfirmationId,
@@ -14,7 +17,6 @@ use fandhe_auth_it_harness::secret_scan::{
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use sqlx::{PgPool, Row};
 
 fn runtime_value() -> String {
     use std::hash::{BuildHasher, Hasher};
@@ -26,17 +28,6 @@ fn runtime_value() -> String {
         s.push_str(&format!("{:016x}", x.finish()));
     }
     s
-}
-
-/// 表の全ての列を行ごとに JSON の文字列にして読み戻す。
-async fn read_rows(pool: &PgPool) -> Vec<String> {
-    sqlx::query("SELECT row_to_json(a)::text AS r FROM audit_entries a ORDER BY id")
-        .fetch_all(pool)
-        .await
-        .expect("select")
-        .iter()
-        .map(|r| r.get::<String, _>("r"))
-        .collect()
 }
 
 fn scan_exit_and_raw(secret: &str, rows: &[String]) -> (i32, usize) {

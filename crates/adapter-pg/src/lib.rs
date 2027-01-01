@@ -5,6 +5,7 @@
 //! WebAuthn の state の参照実装（TASK-588 2/4。AUDB-9）と、復旧コードの 1 コード 1 行の保存と消費（TASK-590 2/4。AUDB-12）、招待の消費・本人作成・初回 credential 登録（TASK-592 2/4。AUDB-14）も同じ crate に置く。
 //! 冪等な発行（TASK-604 2/6。AUDB-28）と署名鍵（TASK-600 2/6。AUDB-24）の参照実装も同じ crate に置く。
 //! `53300` の間隔を空けた再接続も同じ crate に置く（TASK-605 6/8。AUDB-31・AUDB-32。移管済み。既定値は TASK-605 7/8 の値）。
+//! 発行の記録が保存先に届いてから成功を返す参照実装も同じ crate に置く（TASK-483 2/6。AAUD-11。検討中のまま）。
 //! outbox の貸出の参照実装も同じ crate に置く（TASK-599 2/8。AUDB-22）。
 //! 監査の追記の参照実装も同じ crate に置く（TASK-611 2/4。AUDB-50）。契約テストは #846、更新・削除の拒否は #847。
 //! 認証セッションの延長・失効の参照実装も同じ crate に置く（TASK-598 2/4。AUDB-21）。
@@ -35,10 +36,12 @@ mod enrollment;
 mod flow_state;
 mod invitation;
 mod issuance;
+mod issuance_transfer;
 mod ledger_application;
 mod pairwise_id;
 mod pending_authz;
 mod principal;
+mod principal_state;
 mod recovery_code;
 mod recovery_flow;
 mod retry;
@@ -65,12 +68,16 @@ pub use flow_state::{
 pub use invitation::InvitationFault;
 pub use invitation::{PgInvitationStore, install_invitation_schema};
 pub use issuance::{PgIssuanceStore, install_issuance_schema};
+pub use issuance_transfer::{
+    IssuanceRecordCopy, IssuanceRecordSink, IssuanceRoute, IssuanceSinkError, PgTransferredIssuance,
+};
 pub use ledger_application::{PgLedgerApplicationStore, install_ledger_application_schema};
 pub use pairwise_id::{PgPairwiseIdStore, install_pairwise_id_schema};
 pub use pending_authz::{PgPendingAuthzStore, install_pending_authz_schema};
 #[cfg(feature = "fault-injection")]
 pub use principal::PrincipalFault;
 pub use principal::{PgPrincipalStore, install_principal_schema};
+pub use principal_state::PgPrincipalStateStore;
 #[cfg(feature = "fault-injection")]
 pub use recovery_code::ReissueFault;
 pub use recovery_code::{
@@ -146,6 +153,7 @@ mod ddl_time_columns {
         ledger_application::PRINCIPAL_SCHEMA,
         ledger_application::CONNECTION_SCHEMA,
         ledger_application::SIGNING_KEY_SCHEMA,
+        ledger_application::SETTLEMENT_SCHEMA,
         pairwise_id::SUBS_SCHEMA,
         pairwise_id::SIDS_SCHEMA,
         pending_authz::SCHEMA,

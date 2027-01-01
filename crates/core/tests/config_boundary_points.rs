@@ -33,6 +33,7 @@ fn complete() -> AuthConfig {
         .with_outbox_lease(minute)
         .with_rp_iat_future_tolerance(minute)
         .with_client_assertion_max_lifetime(minute)
+        .with_provider_issuer("https://issuer.example.test")
 }
 
 /// 境界 1 つ分。`inside` は受理、`outside` は（項目名, 種類）で拒否。`at` は端を含まない境界だけ拒否する。
@@ -144,6 +145,29 @@ fn capped_rows() -> Vec<Row> {
         .into_iter()
         .flat_map(|(field, set, max)| capped(field, set, &base, secs(max)))
         .collect()
+}
+
+/// 下限が 1 秒の欄（`AAUD-11`）。
+fn transfer_wait_rows() -> [Row; 2] {
+    let base = complete();
+    let with = |v| base.clone().with_issuance_transfer_wait(v);
+    let name = "issuance_transfer_wait";
+    [
+        row(
+            name,
+            "upper",
+            with,
+            [secs(30) - NS, secs(30), secs(30) + NS],
+            (name, TooLong),
+        ),
+        row(
+            name,
+            "lower",
+            with,
+            [SEC + MS, SEC, SEC - MS],
+            (name, TooShort),
+        ),
+    ]
 }
 
 /// R ≥ F ≥ B、保留の認可要求、無操作の期限など、関係式を持つ欄。
@@ -459,6 +483,7 @@ fn count_and_api_key_rows() -> Vec<Row> {
 fn all_rows() -> Vec<Row> {
     let mut rows = capped_rows();
     rows.extend(relation_rows());
+    rows.extend(transfer_wait_rows());
     rows.extend(delegated_rows());
     rows.extend(count_and_api_key_rows());
     rows
@@ -551,8 +576,12 @@ fn boundary_table_covers_every_field() {
     assert!(LOWER_ONLY.iter().all(|f| fields.contains(f)));
     let mut expected = BTreeSet::new();
     for field in fields {
-        // 文字の集合と電話番号の扱いは、大小の境界を持たない。
-        if field == "delivered_code_alphabet" || field == "phone_only_invitation" {
+        // 文字の集合・電話番号の扱い・発行者は、大小の境界を持たない。発行者の形の拒否は
+        // `auth_config_validate.rs` と `src/issuer/tests.rs` が持つ。
+        if matches!(
+            field,
+            "delivered_code_alphabet" | "phone_only_invitation" | "provider_issuer"
+        ) {
             continue;
         }
         expected.insert((field, "lower"));

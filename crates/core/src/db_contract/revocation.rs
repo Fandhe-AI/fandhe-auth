@@ -178,31 +178,38 @@ pub enum OwnSessionRevoked {
     Other,
 }
 
+/// 認証手段の失効の後に、操作中のセッションをどうするか（名前は仮称。`SESS-33`・`SESS-34`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ActingSessionAfter {
+    /// 操作中のセッションだけを残し、本人のほかのセッションと系列を失効させる（`SESS-34`）。
+    Keep,
+    /// 操作中のセッションも含めて、本人の全部を失効させる。
+    Revoke,
+}
+
 /// 認証手段の失効 1 件（仮称。`SESS-33`・`SESS-34`）。欄は private。
 ///
-/// `keep_session` は操作中の認証セッションで、失効させず、その `sid` の通知も 0 件にする（欄の形は仮置き）。
+/// 本人と時刻は操作中のセッションの条件（[`ActingSessionCondition`]）から取り、条件を省く形は無い。
 #[derive(Debug, Clone)]
 pub struct CredentialRevocation {
-    principal: PrincipalId,
+    acting: ActingSessionCondition,
     credential_id: CredentialId,
-    keep_session: Option<super::SessionId>,
-    at_ms: i64,
+    after: ActingSessionAfter,
     ledger_record: Option<LedgerRecord>,
 }
 
 impl CredentialRevocation {
-    /// 本人・認証手段・残すセッション・時刻（UTC ミリ秒）から作る。
+    /// 操作中のセッションの条件・認証手段・失効の後のセッションの扱いから作る。
     pub fn new(
-        principal: PrincipalId,
+        acting: ActingSessionCondition,
         credential_id: CredentialId,
-        keep_session: Option<super::SessionId>,
-        at_ms: i64,
+        after: ActingSessionAfter,
     ) -> Self {
         Self {
-            principal,
+            acting,
             credential_id,
-            keep_session,
-            at_ms,
+            after,
             ledger_record: None,
         }
     }
@@ -229,9 +236,14 @@ impl CredentialRevocation {
         self.ledger_record.as_ref()
     }
 
-    /// 認証手段を持つ本人。
+    /// 失効の条件にする操作中のセッション。
+    pub fn acting(&self) -> &ActingSessionCondition {
+        &self.acting
+    }
+
+    /// 認証手段を持つ本人（操作中のセッションの本人）。
     pub fn principal(&self) -> &PrincipalId {
-        &self.principal
+        self.acting.principal()
     }
 
     /// 失効させる認証手段。
@@ -239,14 +251,22 @@ impl CredentialRevocation {
         &self.credential_id
     }
 
-    /// 失効させない認証セッション。
+    /// 失効の後の操作中のセッションの扱い。
+    pub fn after(&self) -> ActingSessionAfter {
+        self.after
+    }
+
+    /// 失効させない認証セッション。[`ActingSessionAfter::Keep`] のときの操作中のセッション。
     pub fn keep_session(&self) -> Option<&super::SessionId> {
-        self.keep_session.as_ref()
+        match self.after {
+            ActingSessionAfter::Keep => Some(self.acting.session()),
+            ActingSessionAfter::Revoke => None,
+        }
     }
 
     /// 失効の時刻（UTC ミリ秒）。
     pub fn at_ms(&self) -> i64 {
-        self.at_ms
+        self.acting.at_ms()
     }
 }
 
@@ -492,7 +512,7 @@ pub trait RevocationStore: Send + Sync {
     ///   型では縛れず実装の義務（契約テストで確かめる。#802・#803）。トランザクションを外に出さない（AUDB-2・AUDB-3）。
     /// - 対象: 未失効のそのセッション。通知は、その `sid` の行（トークンを交換したクライアントの分）ごとに 1 件（SESS-31・RVPG-1）。
     /// - 系列（TASK-608 3/8）: そのセッションに属する未失効の refresh の系列も同じ操作で失効させ、`jti` の全件を記録する
-    ///   （AUDB-18 と同じ単位）。通知は新しく失効した系列ごとに 1 件（数え方は仮置きで、決める人は利用者。契約ケース `AUDB-47/*-notices` が見る）。
+    ///   （AUDB-18 と同じ単位）。通知は新しく失効した系列ごとに 1 件で、既に失効済みの系列には書かない（`D-2026-12-31-3` の (3)(s)。この口の系列の通知の数は、契約テストではまだ見ない。追跡 #8364）。
     /// - 通知の `jti`: 実装が通知ごとに一意に付け、再送で変えない（RVPG-8。付け方は仮置きで人の確認待ち）。
     /// - 結果: 状態を変えたら `Ok(())`。未知の ID・失効済みは区別せず同じ [`StoreError::Rejected`]
     ///   （[`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) を仮置き）を返し、行も記録も通知も変えない（THRT-25）。
@@ -513,7 +533,7 @@ pub trait RevocationStore: Send + Sync {
     /// - 対象: その本人の未失効の認証セッション全部と、エージェントの登録全部。通知は失効したセッションの `sid` ごとと登録ごと。
     ///   登録を含めるのは厳しい側の仮置き（RVPG-4 は検討中）。
     /// - 系列（TASK-608 3/8）: その本人に属する refresh の系列の全件（本人のセッションと登録に属するもの。失効済みのセッションの分を含む）も同じ操作で失効させる。
-    ///   系列の全ての refresh の失効と失効した `jti` の全件の記録を同じ単位で書く（AUDB-18 と同じ単位）。通知は新しく失効した系列ごとに 1 件（数え方は仮置きで、決める人は利用者。契約ケース `AUDB-47/*-notices` が見る）。
+    ///   系列の全ての refresh の失効と失効した `jti` の全件の記録を同じ単位で書く（AUDB-18 と同じ単位）。通知は新しく失効した系列ごとに 1 件で、既に失効済みの系列には書かない（`D-2026-12-31-3` の (3)(s)。契約ケース `AUDB-47/*-notices` が見る）。
     ///   系列と本人の結び付きの持ち方は実装に委ね、未決（決める人は利用者）。他の本人の系列・セッション・登録は変えない（AGCR-40）。
     /// - 結果: 失効させる対象が 0 件でも `Ok(())`。2 回目の呼び出しで通知を二重にしない（失効済みに通知を積まない）。
     ///   未知の本人は [`StoreError::Rejected`] で、行も記録も通知も変えない（形は仮置き）。
@@ -543,7 +563,7 @@ pub trait RevocationStore: Send + Sync {
     /// - 結果: 対象が 0 件（2 回目の呼び出しを含む）でも `Ok(())` で通知を二重にしない。
     ///   未知の本人は [`StoreError::Rejected`]（仮置き）で、行も記録も通知も変えない。
     /// - 系列（TASK-608 3/8）: `keep_session` 以外の本人のセッションに属する系列も同じ操作で失効させる（`jti` の記録も同じ単位）。
-    ///   通知は新しく失効した系列ごとに 1 件（数え方は仮置きで、決める人は利用者。契約ケース `AUDB-47/*-notices` が見る）で、`keep_session` の系列の分は 0 件。
+    ///   通知は新しく失効した系列ごとに 1 件で、既に失効済みの系列には書かない（`D-2026-12-31-3` の (3)(s)。契約ケース `AUDB-47/*-notices` が見る）。`keep_session` の系列の分は 0 件。
     ///   本人の未失効の `keep_session` の系列と、登録に属する系列は変えない。`keep_session` が失効済みなら残す対象にならず、その系列も失効させる。
     ///   結び付きの持ち方は実装に委ね、未決。
     /// - 一覧（`SessionStore::list_principal_sessions`）の結果をこの操作の入力にしない（AUDB-2）。
@@ -589,12 +609,18 @@ pub trait RevocationStore: Send + Sync {
     ///   2 回目の呼び出しで通知を二重にしない。
     /// - 失効済みの認証手段への 2 回目の呼び出し: 未知と区別せず [`StoreError::Rejected`] を返し、行も記録も通知も変えない
     ///   （仮置き。`Ok(())` にするかは未決で、決める人は利用者）。
-    /// - 系列（TASK-608 3/8）: 失効させたセッションに属する未失効の系列も同じ操作で失効させ（`jti` の記録も同じ単位）、
-    ///   通知は新しく失効した系列ごとに 1 件（数え方は仮置きで、決める人は利用者。契約ケース `AUDB-47/*-notices` が見る）。`keep_session` の系列と登録に属する系列は変えない。
-    ///   `keep_session` が失効済みなら残す対象にならず、その系列も失効させる。
+    /// - 系列（TASK-608 3/8）: 残す対象の `keep_session` を除く、本人のセッション（既に失効済みのものを含む）に属する
+    ///   未失効の系列も同じ操作で失効させ（`jti` の記録も同じ単位。`D-2026-12-31-3` の (3)(t)）、
+    ///   通知は新しく失効した系列ごとに 1 件で、既に失効済みの系列には書かない（`D-2026-12-31-3` の (3)(s)。契約ケース `AUDB-47/credential-delete-*` が見る）。`keep_session` の系列と登録に属する系列は変えない。
+    ///   失効済みのセッション宛の通知は増やさない。記録を付けた形は `AUDB-18/recorded-*` も見る。
+    /// - 操作中のセッションの条件: [`CredentialRevocation::acting`] が [`ActingSessionCondition`] の有効の条件を
+    ///   全部満たす（`D-2026-12-26-1` の (3)(l)）。失効と同じ原子的な操作の中で確かめ、呼び出し側の事前の確認に
+    ///   頼らない（`AUDB-2`）。不成立は理由を区別しない [`StoreError::Rejected`]
+    ///   （[`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) を仮置き）で、行・記録・通知・台帳の番号を
+    ///   変えない（`THRT-25`）。[`ActingSessionAfter::Revoke`] で成立した後の呼び直しは、この条件で拒否になる。
     /// - passkey の削除（SESS-33）はこの失効で表す（物理的な削除か失効の印かの語と形は仮置きで、決める人は利用者）。
     ///   契約ケース `AUDB-47/credential-delete-*` が、全セッション失効の形、`keep_session` を残す形（SESS-34・検討中）の印・通知の件数・
-    ///   作成時刻と絶対期限、失効済みの `keep_session` を残さないことを見る。
+    ///   作成時刻と絶対期限、削除の前に失効していたセッションの系列の失効と、操作中のセッションの条件の拒否を見る。
     /// - 登録状態の保存（`IDLK-21`・`IDLK-25`）: credential を取り除いても登録状態は変えない（登録済みのまま。件数から導かない）。
     /// - 原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ。
     ///
@@ -608,8 +634,10 @@ pub trait RevocationStore: Send + Sync {
     ///   [`Rejection::UnregisteredLedger`](super::Rejection::UnregisteredLedger) の [`StoreError::Rejected`]。
     ///   同じトランザクションで、何も書く前に、本人・認証手段の確かめより先に照らす（済んだ番号でも照らす）。
     ///   登録した ID を読めなければ [`StoreError::Rejected`] にせず、ほかの保存の失敗と同じに返す。
+    /// - 操作中のセッションの条件の拒否でも番号を済みにしない（台帳の ID の照合との順は定めない）。
+    ///   書いた記録は台帳の再適用（操作中のセッションの無い経路）が適用する。
     /// - 番号を記録できない実装は、何も変えずに [`StoreError::Unknown`] を返す（記録を黙って無視しない）。
-    /// - 遅れて届いた削除も残りのセッションを失効させる。間に復旧の完了と新しいログインが挟まると、
+    /// - 遅れて届いた削除も、条件を満たせば残りのセッションを失効させる。間に復旧の完了と新しいログインが挟まると、
     ///   その新しいセッションも失効しうる。
     ///
     /// [`CredentialRevocation::ledger_entry`] が無いときの実装の義務（`D-2026-12-31-2` の (3)(a)）:
@@ -631,7 +659,7 @@ pub trait RevocationStore: Send + Sync {
     /// - 対象: その登録と、系列の refresh・アクセストークンの `jti` の失効。通知は 1 件。
     ///   系列の資格情報の契約の操作は未定義で、ここは義務の宣言だけ（この宣言で満たしたと読まない）。
     /// - 系列（TASK-608 3/8）: 登録に属する未失効の系列も同じ操作で失効させ（`jti` の記録も同じ単位）、
-    ///   通知は新しく失効した系列ごとに 1 件（数え方は仮置きで、決める人は利用者。契約ケース `AUDB-47/*-notices` が見る）。ほかの登録・セッションの系列は変えない。
+    ///   通知は新しく失効した系列ごとに 1 件で、既に失効済みの系列には書かない（`D-2026-12-31-3` の (3)(s)。この口の系列の通知の数は、契約テストではまだ見ない。追跡 #8364）。ほかの登録・セッションの系列は変えない。
     /// - 結果: 未知の ID・失効済みは区別せず同じ [`StoreError::Rejected`] を返し、行も記録も通知も変えない（THRT-25）。
     /// - 原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ。
     fn revoke_agent_registration_with_notice(

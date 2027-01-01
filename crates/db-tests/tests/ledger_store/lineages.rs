@@ -7,7 +7,8 @@ use fandhe_auth_core::db_contract::{
     StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::ledger_backed::lineages::{
-    AgentRevocationMarkSeed, LedgerIdUnreadableSeed, SessionRevocationMarkSeed,
+    AgentRevocationMarkSeed, LedgerIdUnreadableSeed, RefreshLineageNoticeReadBack,
+    SessionRevocationMarkSeed,
 };
 use fandhe_auth_db_tests::contract::token::agent_reuse::AgentLineageSeed;
 use fandhe_auth_db_tests::contract::token::session_validity::SessionOwnedRefreshSeed;
@@ -47,6 +48,18 @@ struct Lineage {
     reported: bool,
     /// 回転だけが拒む（壊した形）。
     blocked: bool,
+    /// 発行した `jti` の全部。行を消す形でも系列を引ける。
+    issued: Vec<Vec<u8>>,
+    /// この系列を宛先とする通知の数。
+    notices: usize,
+}
+
+/// セッションが使えない理由。数は、その時刻ちょうどから期限切れになる時刻。
+#[derive(Clone, Copy)]
+pub(crate) enum Unfit {
+    Expired(i64),
+    Idle(i64),
+    Scope,
 }
 
 /// 途中で止めた操作の形。
@@ -62,6 +75,7 @@ pub(crate) struct Cut {
 pub(crate) struct Lineages {
     /// (セッションの ID, 本人, 失効)。
     sessions: Vec<(SessionId, Vec<u8>, bool)>,
+    unfit: Vec<(SessionId, Unfit)>,
     /// (登録の ID, 本人, クライアント)。置いた順。
     agents: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
     /// 失効の印を立てた登録。
@@ -91,6 +105,21 @@ impl Lineages {
         self.sessions.push((id.clone(), principal.to_vec(), false));
     }
 
+    /// 使えないセッションを置く。
+    pub(crate) fn unusable(&mut self, id: &SessionId, principal: &[u8], unfit: Unfit) {
+        self.session(id, principal);
+        self.unfit.push((id.clone(), unfit));
+    }
+
+    /// `at_ms` の時点でそのセッションが使えない理由。
+    pub(crate) fn unfit(&self, id: &str, at_ms: i64) -> Option<Unfit> {
+        let (_, unfit) = self.unfit.iter().find(|(known, _)| known.expose() == id)?;
+        match unfit {
+            Unfit::Expired(at) | Unfit::Idle(at) if at_ms < *at => None,
+            _ => Some(*unfit),
+        }
+    }
+
     /// 置いたセッションの (本人, 失効)。
     fn session_of(&self, id: &str) -> Option<(&[u8], bool)> {
         self.sessions
@@ -113,6 +142,22 @@ impl Lineages {
     /// 保存したセッションか。
     pub(crate) fn known_session(&self, id: &str) -> bool {
         self.session_of(id).is_some()
+    }
+
+    /// 本人の系列を 1 件でも持つか。
+    pub(crate) fn has_lineages(&self, principal: &[u8]) -> bool {
+        !self.owned(principal, None, true).is_empty()
+    }
+
+    /// 本人のセッションか（失効済みを含む）。
+    pub(crate) fn own_session(&self, id: &str, principal: &[u8]) -> bool {
+        self.session_of(id)
+            .is_some_and(|(owner, _)| owner == principal)
+    }
+
+    /// 失効済みのセッションか。
+    pub(crate) fn revoked_session(&self, id: &str) -> bool {
+        self.session_of(id).is_some_and(|(_, revoked)| revoked)
     }
 
     /// 本人の未失効のセッションか。
@@ -156,6 +201,7 @@ impl Lineages {
         let Some(lineage) = self.lineages.get_mut(at) else {
             return;
         };
+        lineage.notices += usize::from(write.mark && !lineage.revoked);
         lineage.revoked |= write.mark;
         let skip = lineage.tokens.len().saturating_sub(write.records);
         for token in lineage.tokens.iter().skip(skip) {
@@ -163,6 +209,52 @@ impl Lineages {
         }
         if write.drop_unconsumed {
             lineage.tokens.retain(|t| t.consumed);
+        }
+    }
+
+    /// 失効の印が無い系列。
+    fn unrevoked(&self) -> Vec<usize> {
+        (0..self.lineages.len())
+            .filter(|at| !self.lineages[*at].revoked)
+            .collect()
+    }
+
+    /// 持ち主のセッションが失効済みの系列。
+    fn of_revoked_sessions(&self) -> Vec<usize> {
+        (0..self.lineages.len())
+            .filter(|at| match &self.lineages[*at].owner {
+                Owner::Session(id) => self.session_of(id.expose()).is_some_and(|(_, r)| r),
+                Owner::Agent(_) => false,
+            })
+            .collect()
+    }
+
+    /// 系列の通知の数を壊す。`targets` は失効させた系列、`live` は操作の前に未失効だった系列、
+    /// `ended` は持ち主のセッションが操作の前に失効していた系列。
+    fn distort_notices(&mut self, mode: Mode, targets: &[usize], live: &[usize], ended: &[usize]) {
+        let fresh: Vec<usize> = targets
+            .iter()
+            .copied()
+            .filter(|at| live.contains(at) && self.lineages[*at].notices > 0)
+            .collect();
+        for (nth, &at) in fresh.iter().enumerate() {
+            let lineage = &mut self.lineages[at];
+            let agent = matches!(lineage.owner, Owner::Agent(_));
+            match mode {
+                Mode::LineageNoticeOncePerOperation if nth > 0 => lineage.notices -= 1,
+                Mode::LineageNoticeTwicePerLineage => lineage.notices += 1,
+                Mode::LineageNoticePerJti => lineage.notices += lineage.issued.len() - 1,
+                Mode::RecoveryDropsRegistrationLineageNotices if agent => lineage.notices -= 1,
+                Mode::LineageNoticeSkipsRevokedSession if ended.contains(&at) => {
+                    lineage.notices -= 1;
+                }
+                _ => {}
+            }
+        }
+        if mode == Mode::LineageNoticeForRevokedToo {
+            for &at in targets.iter().filter(|at| !live.contains(at)) {
+                self.lineages[at].notices += 1;
+            }
         }
     }
 
@@ -235,6 +327,7 @@ impl Lineages {
         });
         let unknown = keep.is_some_and(|id| self.session_of(id).is_none());
         let kept = keep.is_some();
+        let passed = keep;
         let keep = keep.filter(|id| {
             self.session_of(id).is_some_and(|(owner, revoked)| {
                 owner == principal && (!revoked || mode == Mode::RemovalSparesRevokedKeepLineages)
@@ -247,6 +340,15 @@ impl Lineages {
             keep
         };
         let mut targets = self.owned(principal, spared, agents);
+        if mode == Mode::RemovalSkipsRevokedSessionLineages {
+            let ended = self.of_revoked_sessions();
+            targets.retain(|at| {
+                !ended.contains(at)
+                    || matches!(&self.lineages[*at].owner,
+                        Owner::Session(id) if Some(id.expose()) == passed)
+            });
+        }
+        let (live, ended) = (self.unrevoked(), self.of_revoked_sessions());
         self.end_sessions(principal, keep);
         if mode == Mode::RecordedRemovalKeepsWrongSession {
             self.keep_wrong(principal, keep);
@@ -312,6 +414,7 @@ impl Lineages {
         for &at in &targets {
             self.write(at, write);
         }
+        self.distort_notices(mode, &targets, &live, &ended);
         if mode == Mode::RemovalDeletesRecordedConsumedRows {
             for at in targets {
                 self.lineages[at].tokens.retain(|t| !t.consumed);
@@ -334,6 +437,7 @@ impl Lineages {
                 Owner::Session(_) => true,
             });
         }
+        let (live, ended) = (self.unrevoked(), self.of_revoked_sessions());
         self.end_sessions(principal, None);
         let mut write = Self::whole(mode);
         match mode {
@@ -362,6 +466,7 @@ impl Lineages {
         for &at in &targets {
             self.write(at, write);
         }
+        self.distort_notices(mode, &targets, &live, &ended);
         if mode == Mode::RecoveryForgetsConsumed {
             for at in targets {
                 let rows = self.lineages[at].tokens.iter_mut();
@@ -404,6 +509,8 @@ impl Lineages {
             revoked: false,
             reported: false,
             blocked: false,
+            issued: vec![first.jti().as_bytes().to_vec()],
+            notices: 0,
         });
     }
 
@@ -462,6 +569,9 @@ impl TokenStore for Fake {
         let lineage = &mut lineages.lineages[at];
         lineage.tokens.iter_mut().for_each(|t| t.consumed = true);
         lineage.tokens.push(row(rotation.next()));
+        lineage
+            .issued
+            .push(rotation.next().jti().as_bytes().to_vec());
         Ok(RefreshRotationOutcome::Rotated)
     }
 
@@ -482,6 +592,23 @@ impl TokenStore for Fake {
             }
         }
         Ok(())
+    }
+}
+
+impl RefreshLineageNoticeReadBack for Fake {
+    async fn count_lineage_notices(&self, jtis: &[RefreshJti]) -> Result<usize, StoreError> {
+        let mut state = self.state();
+        let lineages = &mut state.lineages;
+        if lineages.busy(self.0) {
+            return Err(StoreError::Retryable);
+        }
+        let asked = |issued: &Vec<u8>| jtis.iter().any(|j| j.as_bytes() == issued);
+        Ok(lineages
+            .lineages
+            .iter()
+            .filter(|l| l.issued.iter().any(asked))
+            .map(|l| l.notices)
+            .sum())
     }
 }
 

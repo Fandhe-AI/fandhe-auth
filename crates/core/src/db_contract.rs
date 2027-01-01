@@ -27,13 +27,15 @@
 //! [`AuditCopyReconciler`] は監査の写しの照合を差し込む受け口（AAUD-29）で、領域の trait でも運用の口（`Ops`）でもなく、
 //! 領域の trait の数に入れない（この区分は人の確認待ち）。
 //!
+//! [`IssuanceRecordTransfer`] は発行の記録の後送りの受け口（AAUD-11）で、同じ区分である。
+//!
 //! 置かないもの: 運用・検査用の口（置き場は組込み先。DPOL-38）、メモリの代替アダプター（LIB-6）、契約テスト本体。
 //! Plugin の登録簿を引く口（[`crate::external_login`]）は AUDB の契約ではないので、ここへ移さない。領域ごとの trait（14 個。TASK-758 1/6 で `IDLK-21`・`AUDB-79` の `EnrollmentStore` を 19 個目〔TASK-796 2/6 で許可の発行・消費・読み取りの操作を既定の実装つきで足した〕、TASK-751 4/8 で `IDLK-2`・`AUDB-74` の `IdentityLinkStore` を 18 個目として足した。TASK-707 1/8 で `AUDB-72` の `PairwiseIdStore` を 20 個目として足した。以下は 17 個目までの経緯。TASK-800 2/6 で `AUDB-83` の `ExternalStore` を 15 個目、TASK-609 3/8 で `OPRV-17`・`OPRV-24` の `PendingAuthzStore` を 16 個目、TASK-621 2/6 で復旧の開始と完了の `RecoveryFlowStore` を 17 個目として足した）を置いた。操作は後続の段で足す（credential の登録は TASK-587 1/4、passkey 管理の追加操作は TASK-606 1/6、WebAuthn の state は TASK-588 1/4、認可コードの発行と交換は TASK-589 1/8、復旧コードの消費は TASK-590 1/4、デバイスコードの遷移は TASK-591 2/4、招待の消費は TASK-592 1/4、再招待の消費と連絡先・role の保存は TASK-610 2/8、登録の冪等の記録は TASK-610 4/8、認証セッションの延長と失効は TASK-598 1/4（接続 ID による失効は TASK-795 3/6）、再認証の時刻とセッションのスコープは TASK-610 3/8、outbox の貸出と完了は TASK-599 1/8、失効と通知の記録は TASK-602 1/6、本人の全セッションの失効と一覧は TASK-608 2/8、署名鍵の登録と切替は TASK-600 1/6、冪等な発行は TASK-604 1/6、refresh の回転は TASK-594 1/6、監査の追記は TASK-611 1/4 で足した。`IdentityLinkStore` の一覧の要約は TASK-757 1/6。招待の発行は TASK-245 1/8）。
-//! 墓標の台帳の `TombstoneLedger`（保存先は業務の DB の外）と `LedgerApplicationStore`（業務の DB の側）を足して 22 個（`AUDB-68`）。
+//! 墓標の台帳の `TombstoneLedger`（保存先は業務の DB の外）と `LedgerApplicationStore`（業務の DB の側）を足して 22 個（`AUDB-68`）。本人の状態の `PrincipalStateStore`（`LIFE-49`）を足して 23 個。
 //! 認証セッションの行の型（`SessionRecord`。TASK-213 1/8）は型で、作成・保存の操作（`SessionStore::insert_session`。TASK-213 3/8）は既存の trait に足したので、領域の trait の数は変わらない。
 //! 将来の非同期の操作は既存の port と同じ `fn …(…) -> impl Future<Output = …> + Send` の形で足す想定（申し送り。形の決定ではない）。
 //!
-//! 22 の trait を crate の外から名指しでき、`Send + Sync` の型が実装できる（AUDB-1）。
+//! 23 の trait を crate の外から名指しでき、`Send + Sync` の型が実装できる（AUDB-1）。
 //!
 //! ```
 //! use fandhe_auth_core::db_contract::*;
@@ -308,7 +310,7 @@
 //!     fn apply_ledger_mark(&self, _: &LedgerRecord) -> impl std::future::Future<Output = Result<(), LedgerApplyError>> + Send {
 //!         std::future::ready(Err(LedgerApplyError::UnregisteredLedger))
 //!     }
-//!     fn settle_ledger_gaps(&self, _: &LedgerGaps) -> impl std::future::Future<Output = Result<(), LedgerApplyError>> + Send {
+//!     fn settle_ledger_gaps(&self, _: &LedgerGapSettlement) -> impl std::future::Future<Output = Result<(), LedgerApplyError>> + Send {
 //!         std::future::ready(Err(LedgerApplyError::UnregisteredLedger))
 //!     }
 //!     fn confirmed_ledger_seq(&self) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
@@ -324,7 +326,18 @@
 //!         std::future::ready(Err(LedgerApplyError::UnregisteredLedger))
 //!     }
 //! }
-//! fn assert_all<T: PrincipalStore + CredentialStore + WebauthnStateStore + AuthCodeStore + TokenStore + SessionStore + DeviceRequestStore + InvitationStore + RecoveryCodeStore + SigningKeyStore + AuditStore + RevocationStore + RateLimitStore + IssuanceStore + ExternalStore + RecoveryFlowStore + PendingAuthzStore + IdentityLinkStore + EnrollmentStore + PairwiseIdStore + TombstoneLedger + LedgerApplicationStore>() {}
+//! impl PrincipalStateStore for Unit {
+//!     fn principal_state(&self, _: &PrincipalId) -> impl std::future::Future<Output = Result<Option<PrincipalStateSnapshot>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn suspend_principal(&self, _: Recorded<PrincipalSuspension>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn resume_principal(&self, _: Recorded<PrincipalResumption>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
+//! fn assert_all<T: PrincipalStore + CredentialStore + WebauthnStateStore + AuthCodeStore + TokenStore + SessionStore + DeviceRequestStore + InvitationStore + RecoveryCodeStore + SigningKeyStore + AuditStore + RevocationStore + RateLimitStore + IssuanceStore + ExternalStore + RecoveryFlowStore + PendingAuthzStore + IdentityLinkStore + EnrollmentStore + PairwiseIdStore + TombstoneLedger + LedgerApplicationStore + PrincipalStateStore>() {}
 //! assert_all::<Unit>();
 //! ```
 //!
@@ -362,11 +375,13 @@ mod invitation;
 mod invitation_handle;
 mod invitation_list;
 mod issuance;
+mod issuance_transfer;
 mod ledger_entry;
 mod ledger_settlement;
 mod pairwise_id;
 mod pending_authz;
 mod principal;
+mod principal_state;
 mod rate_limit;
 mod recorded_change;
 mod recovery_code;
@@ -433,11 +448,12 @@ pub use issuance::{
     IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, NewIssuance,
     PrincipalClientIssuance,
 };
+pub use issuance_transfer::IssuanceRecordTransfer;
 pub use ledger_entry::{
     LedgerActor, LedgerChange, LedgerEntryError, LedgerId, LedgerOperatorId, LedgerTarget,
     LedgerWriterId,
 };
-pub use ledger_settlement::{LedgerEvidenceError, LedgerGaps};
+pub use ledger_settlement::{LedgerEvidenceError, LedgerGapSettlement, LedgerGaps};
 pub use pairwise_id::{
     ObtainOutcome, ObtainedSid, ObtainedSub, PairwiseIdStore, PairwiseSector, PairwiseSectorKind,
     PairwiseSid, PairwiseSidKey, PairwiseSub, PairwiseSubKey, SidClientId, SidLineage,
@@ -451,6 +467,10 @@ pub use pending_authz::{
 pub use principal::{
     Contact, ContactRegistration, PrincipalId, PrincipalRole, PrincipalStore, RoleAssignment,
 };
+pub use principal_state::{
+    PrincipalResumption, PrincipalState, PrincipalStateSnapshot, PrincipalStateStore,
+    PrincipalSuspension, is_listed_transition,
+};
 pub use rate_limit::RateLimitStore;
 pub use recorded_change::{ChangeKind, ChangeRecord, Recorded};
 pub use recovery_code::{
@@ -459,9 +479,10 @@ pub use recovery_code::{
 };
 pub use recovery_flow::{RecoveryCompletion, RecoveryFlowStore, RecoveryStart};
 pub use revocation::{
-    AgentRegistrationId, AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice,
-    OutboxEntryId, OutboxJti, OutboxSenderId, OwnSessionRevocation, OwnSessionRevoked,
-    PrincipalRevocation, PrincipalSessionsRevocation, RevocationStore, outbox_lease_expires_at_ms,
+    ActingSessionAfter, AgentRegistrationId, AgentRegistrationRevocation, CredentialRevocation,
+    LeasedOutboxNotice, OutboxEntryId, OutboxJti, OutboxSenderId, OwnSessionRevocation,
+    OwnSessionRevoked, PrincipalRevocation, PrincipalSessionsRevocation, RevocationStore,
+    outbox_lease_expires_at_ms,
 };
 pub(crate) use revocation::{OutboxLeaseError, outbox_lease_ms};
 pub use session::{

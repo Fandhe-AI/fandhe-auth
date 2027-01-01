@@ -328,7 +328,7 @@ impl std::fmt::Debug for LoadedRegistrations {
 ///
 /// | 項目名 | 種類 | 値 |
 /// | --- | --- | --- |
-/// | `backchannel_logout_uri` | `Text` | バックチャネルログアウトの宛先の https の URI |
+/// | `backchannel_logout_uri` | `Text` | バックチャネルログアウトの宛先の https の URI。フラグメント（`#`）つきは不可 |
 /// | `id_token_alg` | `Alg` | [`SigningAlg`]。`Text` は拒否する |
 /// | `token_endpoint_auth_method` | `Text` | `"private_key_jwt"` か `"client_secret_basic"` |
 /// | `verification_keys` | `TextList` | 公開鍵の JWK の文字列の一覧 |

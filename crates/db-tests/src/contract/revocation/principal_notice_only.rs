@@ -2,7 +2,7 @@
 //!
 //! 出典は `TASK-608` の記録の 1/8 節 5 と PoC-15 手順 15 (b) の「通知だけ」の状態 0 件。
 //! 判定は「操作の前後で通知（または記録）が増えた対象が、その操作で新しく失効していない」ことだけで、
-//! 系列の通知の数え方（仮置き）の件数には依存しない。「一部だけの失効」は 6/8 が持つ。
+//! 系列の通知の件数には依存しない。「一部だけの失効」は 6/8 が持つ。
 //! 名前・型・ケースの id はすべて仮称で人の確認待ち。試験の回数は要件の値ではない（AUDB-23）。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-47` の確定にも数えない（ACPT-7）。
 //! 失敗の理由は口・点・本人の番号・欄の名前だけで、ID・セッション値・`jti` を出さない（SECR-23〜27）。
@@ -21,8 +21,9 @@ use super::principal_scope::{
 };
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, CredentialRevocation, PrincipalId, PrincipalRevocation,
-    PrincipalSessionsRevocation, Recorded, RevocationStore, StoreError,
+    ActingSessionAfter, ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialId,
+    CredentialRevocation, PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
+    RevocationStore, StoreError,
 };
 
 /// 点・束ごとの試行の回数（試験の値で要件の値ではない）。
@@ -110,7 +111,7 @@ fn targets(s: PrincipalScopeMarks, n: PrincipalNoticeMarks) -> [(&'static str, u
 
 /// 通知か記録が増えたのに、その対象が新しく失効していない状態（「通知だけ」）を探す。
 ///
-/// 件数の期待値を使わない。通知の数え方（仮置き）が決まっても変えない。
+/// 件数の期待値を使わない（件数は `principal_notice.rs` が見る）。
 fn notice_only(before: &Snapshot, after: &Snapshot) -> Option<String> {
     let mut any_new = before
         .creds
@@ -229,13 +230,16 @@ fn credential<S: Stores>(store: &S) -> CaseFuture<'_> {
     run_op(store, Op::Credential, &CREDENTIAL_POINTS)
 }
 
+/// 本人 A の有効なセッションを操作中にして、残したまま削除する。
 async fn credential_call<S: RevocationStore>(
     store: &S,
-    principal: &PrincipalId,
+    fx: &PrincipalScopeFixture,
     credential: &CredentialId,
     at_ms: i64,
 ) -> Result<(), StoreError> {
-    let r = CredentialRevocation::new(principal.clone(), credential.clone(), None, at_ms);
+    let session = AuthenticatedSession::new(fx.sessions(0)[0].clone(), fx.principal(0).clone());
+    let acting = ActingSessionCondition::new(session, at_ms);
+    let r = CredentialRevocation::new(acting, credential.clone(), ActingSessionAfter::Keep);
     store
         .revoke_credential_with_notice(Recorded::new(r, ChangeKind::Revocation))
         .await
@@ -285,22 +289,22 @@ fn rejected<S: Stores>(store: &S) -> CaseFuture<'_> {
             // 3. 他の本人の認証手段。
             let l = format!("{label} other credential");
             let b = snapshot(store, &fx, at + 3, &l).await?;
-            let res = credential_call(store, fx.principal(0), fx.credential(1), at + 3).await;
+            let res = credential_call(store, &fx, fx.credential(1), at + 3).await;
             check(store, &fx, at + 3, &l, &b, res).await?;
 
             // 4. 未知の認証手段。
             let l = format!("{label} unknown credential");
             let b = snapshot(store, &fx, at + 4, &l).await?;
-            let res = credential_call(store, fx.principal(0), &unknown_credential, at + 4).await;
+            let res = credential_call(store, &fx, &unknown_credential, at + 4).await;
             check(store, &fx, at + 4, &l, &b, res).await?;
 
             // 5. 失効済みの認証手段への 2 回目。結果は未決で問わず、通知・記録・印が増えないことだけを見る。
-            credential_call(store, fx.principal(0), fx.credential(0), at + 5)
+            credential_call(store, &fx, fx.credential(0), at + 5)
                 .await
                 .map_err(|_| format!("{label}: prepare failed"))?;
             let l = format!("{label} repeated credential");
             let b = snapshot(store, &fx, at + 6, &l).await?;
-            let _ = credential_call(store, fx.principal(0), fx.credential(0), at + 6).await;
+            let _ = credential_call(store, &fx, fx.credential(0), at + 6).await;
             let a = snapshot(store, &fx, at + 6, &l).await?;
             if let Some(d) = notice_only(&b, &a) {
                 return Err(format!("{l}: {d}"));

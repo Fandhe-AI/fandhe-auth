@@ -1,7 +1,7 @@
 //! 状態を見るケースの本体（表は親の module）。どのケースも残りを再適用してから始める。
 
 use super::combos::{principal_sequences, same_target_pairs};
-use super::model::{expect, expect_same, expect_shown, seed};
+use super::model::{Times, expect, expect_same, expect_shown, seed};
 use super::{LedgerEffectReadBack, LedgerEffectSeed};
 use crate::contract::join_all;
 use crate::contract::ledger_application::mark::drain;
@@ -16,14 +16,29 @@ use fandhe_auth_core::db_contract::{
     TombstoneLedger,
 };
 
+/// 記録の時刻の起点。番号と一致せず、秒の区切りにもならない値（番号を書く形・丸める形を分ける）。
+const BASE_AT_MS: i64 = 1_700_000_000_123;
+
 /// 変更を本人の actor で追記し、`after` より後の記録を読み戻す。時刻は 1 件ごとに変える。
 async fn appended<S: TombstoneLedger>(
     store: &S,
     after: Option<LedgerSeq>,
     changes: &[LedgerChange],
 ) -> Result<Vec<LedgerRecord>, String> {
+    appended_by(store, after, changes, 1).await
+}
+
+/// `step` は番号が 1 進むごとの時刻の差。負なら、後の記録ほど時刻が小さい（書き手の時計のずれ）。
+/// 先頭の記録も起点からずらす（先頭だけ時刻が小さくならない抜けを作らない）。
+async fn appended_by<S: TombstoneLedger>(
+    store: &S,
+    after: Option<LedgerSeq>,
+    changes: &[LedgerChange],
+    step: i64,
+) -> Result<Vec<LedgerRecord>, String> {
     let person = principal_actor()?;
-    for (change, at_ms) in changes.iter().zip(1_i64..) {
+    for (change, n) in changes.iter().zip(1_i64..) {
+        let at_ms = BASE_AT_MS + n * step;
         let actor = if *change == LedgerChange::automatic_mark() {
             LedgerActor::AutomaticMark
         } else {
@@ -175,7 +190,8 @@ pub(super) fn again_keeps_state<
         let tag = tag("fx-again", base);
         let (changes, head) = repeated_changes(&tag)?;
         let targets = seed(store, &tag, &changes).await?;
-        let all = appended(store, base, &changes).await?;
+        // 同じ対象の後の記録ほど時刻が小さい並び。
+        let all = appended_by(store, base, &changes, -1).await?;
         let older = all.get(..head).ok_or("older half")?;
         let report = reapply(store, base, &all, "first").await?;
         expect_no_skip(&report, "first")?;
@@ -188,6 +204,31 @@ pub(super) fn again_keeps_state<
             let report = reapply(store, base, records, ctx).await?;
             expect_no_skip(&report, ctx)?;
             expect_same(store, &targets, &first, ctx).await?;
+        }
+        // 同じ対象の別の記録が後の呼び出しで届いても、最初の時刻は動かない（1 回の並びを畳む実装を見分ける）。
+        let again: Vec<LedgerChange> = changes
+            .iter()
+            .take(head)
+            .filter(|c| {
+                matches!(
+                    c.target(),
+                    LedgerTarget::Credential(_) | LedgerTarget::SigningKey(_)
+                )
+            })
+            .cloned()
+            .collect();
+        let mut after = all.last().map(LedgerRecord::seq);
+        for (step, ctx) in [(1, "later call"), (-1_000, "later call, earlier time")] {
+            let records = appended_by(store, after, &again, step).await?;
+            let report = reapply(store, after, &records, ctx).await?;
+            expect_no_skip(&report, ctx)?;
+            let last = records.last().map(LedgerRecord::seq);
+            // 記録が適用されないままの合格を作らない（AUDB-6）。
+            if last.is_none() || report.applied_seq() < last {
+                return Err(format!("{ctx}: not applied"));
+            }
+            expect_same(store, &targets, &first, ctx).await?;
+            after = last;
         }
         Ok(())
     })
@@ -428,11 +469,18 @@ async fn beside_skipped<
             return Err(format!("{ctx}: a person record was skipped"));
         }
     }
-    expect_shown(store, &targets, &person, &batch, &ctx).await?;
+    expect_shown(store, &targets, &person, &batch, Times::First, &ctx).await?;
     expect_connections(&report, &batch, &ctx)?;
     let report = reapply(store, base, &records, &ctx).await?;
     expect_no_skip(&report, &ctx)?;
-    expect(store, &targets, &records, &format!("{ctx}, applied")).await?;
+    // 飛ばした記録が手前のときは、後の番号の記録が先に適用されている。
+    let times = if skipped_first {
+        Times::AnyRecord
+    } else {
+        Times::First
+    };
+    let applied = format!("{ctx}, applied");
+    expect_shown(store, &targets, &records, &records, times, &applied).await?;
     Ok(())
 }
 

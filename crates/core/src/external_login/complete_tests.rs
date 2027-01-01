@@ -449,7 +449,7 @@ impl Env {
             }
             self.log.push("finish");
             self.finished.fetch_add(1, Ordering::SeqCst);
-            Ok(AcceptedLogin::new(matched, None))
+            AcceptedLogin::new(matched, None)
         })
     }
 

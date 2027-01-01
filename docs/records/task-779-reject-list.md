@@ -142,6 +142,16 @@
 
 2026-12-31 追記（#3563。上の文は `ad9858075` を読んだ時点のもので、書き換えない）: P8・D5 の `client_secret_post` の項目は `allow_post` として足した。真は、本番でも開発でも、項目名つきの `RejectedValue` で拒否する。行を満たした記録ではない（`ACPT-7`）。
 
+2027-01-01 追記（#8340。上の文は記録した時点のもので、書き換えない）:
+
+- `backchannel_logout_uri` の登録の検査は、フラグメント（`#` 以降。空の `#` だけも）つきの URL を、本番でも開発でも `Fragment`（`must not contain a fragment`）で拒否する。`%23` はこの理由では拒否しない。他の理由で拒否する値の理由は変えない。根拠は OpenID Connect Back-Channel Logout 1.0 の 2.2（https://openid.net/specs/openid-connect-backchannel-1_0.html ）の「The back-channel logout URI MUST NOT include a fragment component.」。
+- 試験を直した理由: `https://rp.example/#a@b` は、authority の外の `@` をユーザー情報と読まない確かめとして受け入れを期待していた。今はフラグメントつきを拒否するので、受け入れの一覧から外し、`Fragment` の拒否の一覧へ移した。
+- `redirect_uris` は、中身を登録で検査する段がまだ無い（`load_registrations` は見ない）ので、ここでは足していない。RFC 6749 の 3.1.2（https://www.rfc-editor.org/rfc/rfc6749.html#section-3.1.2 ）は「The endpoint URI MUST NOT include a fragment component.」とする。受け先は、`redirect_uri` の形の検査を持つ #3571（ワイルドカードの拒否も同じ issue）で、受け入れ条件に足した。
+- ユーザー情報を持つ `redirect_uri`（未決 5）も、登録で拒否する向きを推奨で進め、#3571 の受け入れ条件に足した（番号 363。厳しくする向き。行に条件は無い）。Google も、リダイレクト先のユーザー情報とフラグメントを認めていない（https://developers.google.com/identity/protocols/oauth2/web-server ）。この追記の時点では、まだ拒否しない。
+- 厳しくする向き。利用者の指示「今後の確認は推奨で進めてください」により推奨で進めた（番号 318・363）。個別の答えではなく、最後に利用者が確認する。どの行も満たした・確定にする記録ではない（`ACPT-7`）。
+
+追記（`TASK-780` 1/6。上の文は書き換えない）: `DeviceIssuer` は `issuer::Issuer` に置き換わった。`validate` は、`provider_issuer` に値があるときに形を検査して拒否する（未設定は通る）。開発の区分で緩める結線は、引き続き無い。
+
 ## 人の判定
 
 未記入。

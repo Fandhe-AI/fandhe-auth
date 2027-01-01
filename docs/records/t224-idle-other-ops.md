@@ -30,7 +30,7 @@ SQL は `crates/adapter-pg/src/`、メモリは `crates/minimal-host/src/memory_
 
 `ActingSessionCondition` を使わない重要な操作（決定が必要。変えていない）:
 
-- passkey の削除（`delete_passkey_with_session`）: 書き込みは `revoke_credential_with_notice` で、操作中のセッションの条件を引数に持たない（`passkey_delete.rs` の `TODO(#7965)`）。
+- passkey の削除（`delete_passkey_with_session`）: 書き込みは `revoke_credential_with_notice` で、操作中のセッションの条件を引数に持たない（`passkey_delete.rs` の `TODO(#7965)`）。（→ 2027-01-01: passkey の削除の書き込みに操作中のセッションの条件が入った〔#7992〕。上の文は記録した時点のもの。今の形は `docs/records/t618-ledger-operations.md` の 2027-01-01 の追記）
   手前の確認は認証時刻の読み取りで、無操作の期限の分は 2 つ目の段で扱う。書き込みの条件にはならない。
 
 2 つ目の段（未着手）: 再認証の記録、スコープの割り当て、値の入れ替え、認証時刻の読み取り、本人のセッションの一覧、復旧セッションの長さの上限の契約テスト。（→ 2026-12-30: 再認証の記録・スコープの割り当て・値の入れ替え・認証時刻の読み取り・一覧は 3 つ目の PR で入れた。下の節。復旧セッションの長さの上限の契約テストは残る）

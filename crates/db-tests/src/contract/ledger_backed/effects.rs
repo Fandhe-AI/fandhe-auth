@@ -8,7 +8,11 @@
 //! - 途中の失敗では、本人の状態と 2 つの番号が変わらず、記録は未適用に残り、同じ記録でやり直せる。
 //! - 失効済みの passkey の削除は、残るセッションの失効・そのときの通知と変更の記録の増加・番号の済み・通知の非二重を見る
 //!   （[`RevocationStore::revoke_credential_with_notice`] の契約の doc の義務）。
-//! - 再適用で済んだ番号でのやり直し、再適用によるセッションの失効、通知の厳密な件数は見ない。
+//! - 記録つきの削除・復旧の完了で失効した passkey の時刻は、同じ記録の渡し直しと、同じ passkey の後の記録
+//!   （時刻が後のものと前のもの）の再適用で変わらないことを見る（`D-2026-12-31-3` の (3)(r)）。最初の値は固定しない。
+//!   署名鍵の通常の切替の後は、この境界に切替の操作が無いので見ない。
+//! - 再適用で済んだ番号でのやり直し、再適用によるセッションの失効、通知の厳密な件数は見ない
+//!   （系列の通知の数は [`super::lineages::lineage_cases`] が見る）。
 //!   `keep_session` を付けた削除もここでは見ない（[`super::lineages::lineage_cases`] が見る）。
 //! - 系列の失効はここで見ない（[`super::lineages::lineage_cases`] が見る。境界が違うので分ける）。
 //! - ケースの間にほかの書き手がいないことが前提。不合格の理由は固定の文言と注入点の名前だけ（SECR-23）。
@@ -18,6 +22,7 @@
 use super::super::ledger_application::applied;
 use super::super::ledger_application::confirm::expect_confirm;
 use super::super::ledger_application::mark::{appended, drain};
+use super::super::ledger_effects::LedgerEffectReadBack;
 use super::super::recovery_flow::{
     CompleteInjection, NEW_CODES, POINTS, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack,
     RecoveryFlowSeed, RecoveryObservation,
@@ -25,17 +30,19 @@ use super::super::recovery_flow::{
 use super::super::revocation::principal_injection::{
     CREDENTIAL_POINTS, PrincipalInterruptedRevoke,
 };
-use super::super::tombstone_ledger::read_rest;
+use super::super::tombstone_ledger::{append, entry, principal_actor, read_rest};
 use super::{
-    Backed, Keep, REMOVE_AT, Seeded, at_tail, complete, complete_recorded, expect_not_a_gap,
-    expect_reached, expect_refused_as_gap, lag_confirmed, ledger_last, left_unapplied, numbers,
-    reapply, refused_for_target, remove, remove_recorded, seeded, settle_hidden, started,
+    Backed, REMOVE_AT, Seeded, another_session, at_tail, complete, complete_recorded,
+    expect_not_a_gap, expect_reached, expect_refused_as_gap, lag_confirmed, ledger_last,
+    left_unapplied, numbers, reapply, refused_for_target, remove, remove_recorded, revoke_recorded,
+    seeded, settle_hidden, started,
 };
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, CredentialRevocation, LedgerApplicationStore, LedgerChange,
-    LedgerRecord, LedgerSeq, LedgerSeqMatch, PrincipalId, Recorded, RecoveryFlowStore,
-    RevocationStore, StoreError, TombstoneLedger,
+    ActingSessionAfter, ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialId,
+    CredentialRevocation, LedgerApplicationStore, LedgerChange, LedgerRecord, LedgerSeq,
+    LedgerSeqMatch, PrincipalId, Recorded, RecoveryFlowStore, RevocationStore, SessionId,
+    StoreError, TombstoneLedger,
 };
 
 /// ケースごとの ID の先頭の印。
@@ -44,6 +51,11 @@ const CASE_RECOVERY_SESSIONS: u8 = 0x77;
 const CASE_REMOVAL_INTERRUPTED: u8 = 0x78;
 const CASE_RECOVERY_INTERRUPTED: u8 = 0x79;
 const CASE_REVOKED_REMOVAL: u8 = 0x7C;
+const CASE_KEPT_TIME: u8 = 0x1F;
+/// 後の記録の時刻。操作の時刻とも 1 件目の記録の時刻とも違う。
+const LATER_AT_MS: i64 = REMOVE_AT + 1_000;
+/// 番号は後で、時刻は操作にも最初の記録にも先立つ記録の時刻。
+const EARLIER_AT_MS: i64 = 0;
 const CASE_REFUSED_REMOVAL: u8 = 0x70;
 const CASE_REFUSED_RECOVERY: u8 = 0x71;
 const CASE_REFUSED_SETTLED: u8 = 0x72;
@@ -54,11 +66,19 @@ const CASE_REVOKED_BYSTANDER: u8 = 0x7F;
 
 /// 効果と途中の失敗のケース表が要る境界をまとめた名前。
 trait Effects:
-    Backed + RecoveryFlowReadBack + RecoveryFlowInterruptedComplete + PrincipalInterruptedRevoke
+    Backed
+    + RecoveryFlowReadBack
+    + RecoveryFlowInterruptedComplete
+    + PrincipalInterruptedRevoke
+    + LedgerEffectReadBack
 {
 }
 impl<S> Effects for S where
-    S: Backed + RecoveryFlowReadBack + RecoveryFlowInterruptedComplete + PrincipalInterruptedRevoke
+    S: Backed
+        + RecoveryFlowReadBack
+        + RecoveryFlowInterruptedComplete
+        + PrincipalInterruptedRevoke
+        + LedgerEffectReadBack
 {
 }
 
@@ -73,7 +93,8 @@ pub fn effect_cases<
         + RecoveryFlowSeed
         + RecoveryFlowReadBack
         + RecoveryFlowInterruptedComplete
-        + PrincipalInterruptedRevoke,
+        + PrincipalInterruptedRevoke
+        + LedgerEffectReadBack,
 >() -> Vec<Case<S>> {
     vec![
         Case {
@@ -99,6 +120,10 @@ pub fn effect_cases<
         Case {
             id: "AUDB-68/refused-operation-changes-nothing",
             run: refused_operations::<S>,
+        },
+        Case {
+            id: "AUDB-68/reapply-keeps-earlier-removal-time",
+            run: reapply_keeps_removal_time::<S>,
         },
     ]
 }
@@ -178,7 +203,7 @@ pub(super) async fn expect_untouched<S: RecoveryFlowReadBack>(
 }
 
 /// 削除の後は、残る passkey が 1 件で、本人のセッションが無い。
-/// `before` があれば、通知と変更の記録が増えたことも見る（件数は契約の doc で仮置き）。
+/// `before` があれば、通知と変更の記録が増えたことも見る（系列の通知の数は `lineages` の表が見る）。
 async fn expect_removed<S: Effects>(
     store: &S,
     owner: &Seeded,
@@ -249,7 +274,8 @@ fn removal_revokes_sessions<S: Effects>(store: &S) -> CaseFuture<'_> {
             } else {
                 base
             };
-            let (result, records) = remove(store, &fx, &fx, after, Keep::Absent).await?;
+            let (result, records) =
+                remove(store, &fx, &fx, after, ActingSessionAfter::Revoke).await?;
             result.map_err(|_| "removal failed".to_owned())?;
             expect_removed(store, &fx, Some(&before)).await?;
             expect_untouched(store, &other).await?;
@@ -312,7 +338,7 @@ async fn refused_removals<S: Effects>(store: &S) -> Result<(), String> {
     for (sub, (missing, keep)) in (0_u8..).zip(
         [false, true]
             .into_iter()
-            .flat_map(|m| [Keep::Absent, Keep::Live].map(|k| (m, k))),
+            .flat_map(|m| super::AFTERS.map(|k| (m, k))),
     ) {
         lag_confirmed(store).await?;
         let base = applied(store).await?;
@@ -362,7 +388,7 @@ async fn refused_recovery_finish<S: Effects>(store: &S) -> Result<(), String> {
 
 /// 欠番の番号の記録を添えた削除と復旧の完了。後ろの記録を置いてから番号を欠番にする。
 async fn refused_at_gap<S: Effects>(store: &S) -> Result<(), String> {
-    for (sub, keep) in [(0, Keep::Absent), (2, Keep::Live)] {
+    for (sub, keep) in (0..).step_by(2).zip(super::AFTERS) {
         lag_confirmed(store).await?;
         let base = applied(store).await?;
         let fx = seeded(store, CASE_REFUSED_SETTLED, sub, base).await?;
@@ -466,7 +492,10 @@ fn interrupted_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
             let before = expect_seeded_with_recovery(store, &fx).await?;
             let numbers_before = numbers(store).await?;
             let principal = fx.flow.principal().ok_or("principal")?;
-            let change = CredentialRevocation::new(principal, id.clone(), None, REMOVE_AT)
+            let session = AuthenticatedSession::new(fx.session.clone(), principal);
+            let condition = ActingSessionCondition::new(session, REMOVE_AT);
+            let revoke = ActingSessionAfter::Revoke;
+            let change = CredentialRevocation::new(condition, id.clone(), revoke)
                 .with_ledger_entry(record.clone())
                 .ok_or("the record was not accepted")?;
             let change = Recorded::new(change, ChangeKind::Revocation);
@@ -481,7 +510,7 @@ fn interrupted_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
                 &label,
             )
             .await?;
-            remove_recorded(store, &fx, id, record, Keep::Absent)
+            remove_recorded(store, &fx, id, record, ActingSessionAfter::Revoke)
                 .await?
                 .map_err(|_| format!("{label}: the retried operation failed"))?;
             expect_removed(store, &fx, Some(&before)).await?;
@@ -568,13 +597,18 @@ async fn expect_no_later_row<S: Effects>(
 }
 
 /// 台帳の末尾の後ろに削除の記録を追記し、同じ passkey をその記録つきで削除して番号の到達を見る。
-async fn remove_again<S: Effects>(store: &S, fx: &Seeded) -> Result<(), String> {
+async fn remove_again<S: Effects>(
+    store: &S,
+    fx: &Seeded,
+    acting: &SessionId,
+    after: ActingSessionAfter,
+) -> Result<(), String> {
     let base = applied(store).await?;
     let [id, _] = fx.passkeys.clone();
     let change = LedgerChange::credential_removal(id.clone());
     let records = appended(store, Some(ledger_last(store).await?), [change]).await?;
     let [record] = &records;
-    remove_recorded(store, fx, id, record, Keep::Absent)
+    revoke_recorded(store, fx, id, record, acting, after)
         .await?
         .map_err(|_| "removing a revoked passkey failed".to_owned())?;
     expect_reached(store, base, &records).await
@@ -588,12 +622,13 @@ fn revoked_passkey_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
         let base = applied(store).await?;
         let fx = seeded(store, CASE_REVOKED_REMOVAL, 0, base).await?;
         let other = bystander(store, CASE_REVOKED_BYSTANDER, base).await?;
-        let (result, _) = remove(store, &fx, &fx, base, Keep::Absent).await?;
+        let (result, _) = remove(store, &fx, &fx, base, ActingSessionAfter::Revoke).await?;
         result.map_err(|_| "removal failed".to_owned())?;
         // 資格情報とコードを空にして通常のセッションを足し、残るコードで復旧セッションも開く。
         let mut plan = fx.flow.plan().ok_or("plan")?;
         plan.credentials = Vec::new();
         plan.codes = Vec::new();
+        let acting = plan.other_session.clone();
         store
             .seed_recovery_flow(plan)
             .await
@@ -603,16 +638,108 @@ fn revoked_passkey_removal<S: Effects>(store: &S) -> CaseFuture<'_> {
         if before.active_other_sessions == 0 || before.active_recovery_sessions == 0 {
             return Err("precondition: no live session before the operation".to_owned());
         }
-        remove_again(store, &fx).await?;
+        remove_again(store, &fx, &acting, ActingSessionAfter::Revoke).await?;
         // 新しく失効させたセッションがあるので、通知と変更の記録が増える。
         expect_removed(store, &fx, Some(&before)).await?;
         let notices = observe(store, &fx).await?.notices;
-        remove_again(store, &fx).await?;
-        expect_removed(store, &fx, None).await?;
+        // 残す操作中のセッションのほかに失効させるものが無い形でやり直す。
+        let acting = another_session(store, &fx).await?;
+        remove_again(store, &fx, &acting, ActingSessionAfter::Keep).await?;
+        let seen = observe(store, &fx).await?;
+        let live = (seen.active_other_sessions, seen.active_recovery_sessions);
+        if seen.valid_credentials != 1 || live != (1, 0) {
+            return Err("only the acting session should be left".to_owned());
+        }
         expect_untouched(store, &other).await?;
-        if observe(store, &fx).await?.notices != notices {
+        if seen.notices != notices {
             return Err("a removal with nothing to revoke added a notice".to_owned());
         }
         Ok(())
+    })
+}
+
+async fn removal_time<S: LedgerEffectReadBack>(
+    store: &S,
+    id: &CredentialId,
+) -> Result<Option<i64>, String> {
+    store
+        .read_ledger_credential_revoked_at(id)
+        .await
+        .map_err(|_| "read back failed".to_owned())
+}
+
+/// 通常の操作が置いた `id` の失効の時刻が、その記録の渡し直しと、同じ passkey の後の記録の再適用で動かないことを見る。
+/// `base` は操作の前の適用済みの番号、`records` は操作に添えた記録。最初の値は固定しない。
+async fn expect_time_kept<S: Effects>(
+    store: &S,
+    id: &CredentialId,
+    base: Option<LedgerSeq>,
+    records: &[LedgerRecord],
+    op: &str,
+) -> Result<(), String> {
+    let first = removal_time(store, id).await?;
+    if first.is_none() {
+        return Err(format!("{op}: the operation left no time"));
+    }
+    let ctx = format!("{op}, same record");
+    let report = reapply(store, base, records, &ctx).await?;
+    if report.halted_at_skipped().is_some() {
+        return Err(format!("{ctx}: a record was skipped"));
+    }
+    if removal_time(store, id).await? != first {
+        return Err(format!("{ctx}: the removal time moved"));
+    }
+
+    let mut after = records.last().map(LedgerRecord::seq);
+    for (at_ms, when) in [
+        (LATER_AT_MS, "later record"),
+        (EARLIER_AT_MS, "earlier time"),
+    ] {
+        let ctx = format!("{op}, {when}");
+        // 記録の時刻が最初の値と同じだと、上書きする形を見分けられない（AUDB-6）。
+        if first == Some(at_ms) {
+            return Err(format!(
+                "{ctx}: precondition: the time equals the removal time"
+            ));
+        }
+        let change = LedgerChange::credential_removal(id.clone());
+        append(store, &entry(change, principal_actor()?, at_ms)?).await?;
+        let next = read_rest(store, after).await?;
+        let report = reapply(store, after, &next, &ctx).await?;
+        if report.halted_at_skipped().is_some() {
+            return Err(format!("{ctx}: a record was skipped"));
+        }
+        let last = next.last().map(LedgerRecord::seq);
+        // 記録が適用されないままの合格を作らない（AUDB-6）。
+        if last.is_none() || report.applied_seq() < last {
+            return Err(format!("{ctx}: not applied"));
+        }
+        if removal_time(store, id).await? != first {
+            return Err(format!("{ctx}: the removal time moved"));
+        }
+        after = last;
+    }
+    Ok(())
+}
+
+/// AUDB-68: 通常の削除・復旧の完了で失効済みの passkey の時刻は、その後の再適用で動かない。
+fn reapply_keeps_removal_time<S: Effects>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        at_tail(store).await?;
+        let base = applied(store).await?;
+        let fx = seeded(store, CASE_KEPT_TIME, 0, base).await?;
+        let [id, _] = fx.passkeys.clone();
+        let (result, records) = remove(store, &fx, &fx, base, ActingSessionAfter::Revoke).await?;
+        result.map_err(|_| "removal failed".to_owned())?;
+        expect_time_kept(store, &id, base, &records, "removal").await?;
+
+        at_tail(store).await?;
+        let base = applied(store).await?;
+        let fx = seeded(store, CASE_KEPT_TIME, 1, base).await?;
+        let session = started(store, &fx).await?;
+        let [id, _] = fx.passkeys.clone();
+        let (result, records) = complete(store, &fx, &session, base, 2).await?;
+        result.map_err(|_| "recovery finish failed".to_owned())?;
+        expect_time_kept(store, &id, base, &records, "recovery").await
     })
 }

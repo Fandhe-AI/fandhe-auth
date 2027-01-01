@@ -329,3 +329,5 @@ crate はどちらも自身と `fandhe-auth-core`・`fandhe-auth-secret`・`psl`
 - 検査は crate 名の照合、`Ops` の確かめは名前によるもので、別の名前の同じ働きとマクロが作る宣言は見ない。人のレビュー（`TASK-83`）の代わりにならない。
 - 残り: dev・全 feature を合否に入れる範囲の人の確認、`Ops` の見えない条件、`TASK-684` の内容と工数の直し（`D-2026-12-22-8` の (5)(a)。成果を判定する前に伺う）。
 - `DPOL-37`・`DPOL-38` のステータスは変えない（`ACPT-7`・`CG-2`）。
+
+2026-12-31 追記（#1300）: 上の一覧の `NonceKeyProvider` は `NonceMacPort` に替わった（`docs/records/task-429-dpop-nonce.md`）。上の文は記録した時点のもので、書き換えない。

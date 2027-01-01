@@ -81,3 +81,34 @@
 - `cargo semver-checks -p <crate> --baseline-rev 3e33d45da666f038e751ec32ae6d8ae9e930eb5e --release-type minor` を流した。対象のコードは `b881a922e5210d6997bebe09f2a5f6db7f97f316` で、版の数字だけを基準の 0.0.15 に戻した一時の版で流した（`main` を取り込み直したので、取り込んだ版で流し直した。最初の結果は base `1e1a4f63`・head `03d4100b` で同じ 1 件）。
 - `fandhe-auth-core` は `trait_method_added` の 1 件だけ（`LedgerApplicationStore::settle_ledger_gaps`。意図した変更で、`CHANGELOG.md` の「破壊的変更」「移行」に対応）。`db-tests`・`secret`・`client`・`plugin-oidc` は 0 件。
 - この項を直したコミットは、この記録だけを変える。版を上げた後の `api-diff` は走る検査が 0 件で、その合格は互換を示さない。
+
+2026-12-31 の追記（#8145。上の文は記録した時点のもので、書き換えない。書いたのは Claude）:
+
+issue の 2026-12-31 の追記（番号 291。「推奨で進め、最後に利用者が確認する」扱いで、spec の決定 ID はまだ無い）に沿い、欠番を済みにする操作に、運用担当・見せた番号・監査の記録を必須にした。`AUDB-70`・`ORST-13`・`HAPR-3`・`AAUD-19`・`HOST-12` の確定でも充足の判定でもない（`ACPT-7`）。
+
+- 型: `LedgerGapSettlement::new(gaps, 見せた台帳の ID, 見せた番号, 担当, 時刻)`。台帳の ID と番号（件数・順序）が欠番と一致するときだけ `Some`。`settle_ledger_gaps` はこの値だけを受ける。担当は `LedgerOperatorId` で、管理者（`Principal`）は含めない。名前を `confirm` にすると `attempt_gate_scan`（別の意味の動詞）と `free_text_judgement_scan`（再招待の人の確認の関数と同じ名前）に当たる。今回の口も人の確認の入口なので、走査の対象にするかは未決（下の「名前の記録」）。公開の作り口と `D-2026-12-11-5` の (3)(a)・(5)(c) の関係も人の確認待ち（追跡: #2040）。
+- 契約: 上の「担当と時刻は受け取らず残さない」に代えて、次を実装の義務にした。
+
+| 場面 | 扱い |
+| --- | --- |
+| 同じ欠番の 2 回目（別の担当を含む） | 番号の結果は同じ。記録は呼び出しごとに 1 件増え、前の記録は変えない |
+| 同じ欠番を並行に 2 回、両方成功 | 記録は 2 件 |
+| 区分の食い違い・台帳の ID の違い・未登録・競合で負けた側 | `Err` で、記録は 0 件 |
+| 欠番が 0 件 | 台帳の ID を照らし、成功なら番号 0 件の記録を 1 件残す |
+| 記録を書けない | `Err` で、区分・適用済みの番号・確かめた番号のどれも変えない |
+
+- 監査の写し（`AuditStore`）には足さない。状態を変える操作の記録は操作と同じ単位で書くため。参照実装は表 `ledger_gap_settlements` に書き足すだけで、更新・削除の文は置かない。
+- 契約テスト: `ledger_settlement::cases` の 3 件（`AUDB-70/settlement-is-recorded`・`settlement-record-failure-changes-nothing`・`refused-settlement-leaves-no-record`）と、壊した偽の実装 8 形。
+- 型で防げない限界: `shown` に `gaps.numbers()` を写せば照合にならない。担当のバイト列が本当に人のものかは示せない。時刻は呼び出し元の値。同じ値を 2 回渡せる。判定の結果の固定の後に呼ぶことは呼び出し元の義務のまま。記録の書き換え・削除を防ぐ DB の権限の分離は組込み先の義務。拒否した呼び出しは記録しない。
+- 代償: `settle_ledger_gaps` で欠番を済みにするたびに人の作業が要る。この守りが掛かるのはこの操作だけ。
+- 限界: 再適用は、台帳を正しく読んだ並びの中の欠番を、担当の確認も監査の記録も無しに越える（`D-2026-10-30-3`・`D-2026-12-29-1` の (3)(b)）。番号 291 の前提「再適用が欠番で止まり」は今の動きと合わない。再適用の側にも人の確認か記録を求めるかは未決（決める人は利用者。追跡: #2040）。
+- 限界: 監査の記録は業務の DB にあり、DB の復元で失われうる。成否不明（`StoreError::Unknown`）の `Err` では番号と記録の両方が残っていることがあり、呼び直すと記録は増える。
+- 限界: 参照実装の表は、担当が空でないこと・台帳の ID の長さ・番号の列が `NULL` でないことだけを DB で検査する。番号が欠番だったかや時刻の範囲は DB では見ない（追跡: #2040）。
+- 本体は呼ばない（`UNWIRED` のまま）。組込み先の運用のコマンドが呼ぶ。
+- 残り: spec への記録、「適用しない」記録（#8184）、判定の結果の固定（`TASK-564`・`TASK-565`）、拒否の監査（#2040）。
+- 確かめた結果（〔仮想〕。確定に数えない）: PostgreSQL の `function_privilege_pg`・`invitation_contract_pg`・`ledger_application_pg`・`ledger_backed_ops_pg`・`ledger_contract_pg`・`ledger_first_pg`・`type_roundtrip_pg`（`--ignored --test-threads=2`）は計 73 件が合格。独立の監査は流していない。
+- `main`（`92e18b1da`）を取り込んだ後の手元の結果: workspace の全 package の試験（package に分けて流した）は不合格 0、`make lint`・`make secret-scan`・`make check` の各 target は終了コード 0。
+- 版は上げていない。`cargo semver-checks -p <crate> --baseline-rev 92e18b1da1d37f0243a89b15312e5156df70b19c --release-type minor`（head `98dc33df1774fad8ae66430ffa99c87c193c511e`）は `core`・`secret`・`client`・`db-tests`・`plugin-oidc` とも 0 件。trait のメソッドの引数の型の変更は検出されないが、実際は破壊的変更。`make api-diff` は `cargo-public-api` が無い環境のため流していない。
+- 名前の記録: 型の口を `confirm`、試験の補助の引数を生のバイト列にした版では、`attempt_gate_scan` の G1 と `free_text_judgement_scan` の R2b・R2c が当たった。走査の表と期待は変えず、口を `new`、補助の引数を番号にした。この口を人の確認の入口として走査の表に分類するかは、人が判断する。
+- `main`（`109e53c0c`）を取り込んだ後の `cargo semver-checks`（同じ形、head `793c1884bb8586d15b49b5925915eca455852570`）は 5 crate とも 0 件。版は上げていない。
+- `t718-mutations-fakes.md`・`t718-detect-storage.md` の件数には、今回の壊した形 8 つを足していない。

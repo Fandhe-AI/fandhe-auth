@@ -16,10 +16,11 @@ use fandhe_auth_adapter_pg::{
     install_recovery_flow_schema, install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, CredentialRevocation, CredentialStore, NewCredential,
-    NewRecoveryCode, OwnSessionRevocation, PresentedRecoveryCode, PrincipalId, PrincipalRevocation,
-    PrincipalSessionsRevocation, Recorded, RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore,
-    RecoveryStart, RevocationStore, SessionHandle, SessionId, StoreError,
+    ActingSessionAfter, ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialId,
+    CredentialRevocation, CredentialStore, NewCredential, NewRecoveryCode, OwnSessionRevocation,
+    PresentedRecoveryCode, PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
+    RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, RevocationStore,
+    SessionHandle, SessionId, StoreError,
 };
 use fandhe_auth_it_harness::{
     Database, DatabaseConfig, EndpointHandle, Harness, HarnessConfig, RunningHarness,
@@ -319,7 +320,9 @@ async fn principal_wide_revocations_in_a_deadlock_are_retryable() {
     }
     env.expect_retryable(rows, &|op| {
         let id = CredentialId::new(vec![1; 8]).expect("credential");
-        let change = CredentialRevocation::new(pid(3), id, Some(keep.clone()), AT);
+        let current = AuthenticatedSession::new(keep.clone(), pid(3));
+        let acting = ActingSessionCondition::new(current, AT);
+        let change = CredentialRevocation::new(acting, id, ActingSessionAfter::Keep);
         tokio::spawn(async move {
             PgRevocationStore::new(op)
                 .revoke_credential_with_notice(rec(change))

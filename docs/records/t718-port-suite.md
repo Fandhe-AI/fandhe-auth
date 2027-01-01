@@ -109,6 +109,13 @@
 
 「限界」の「操作は 9 つ」は記録した時点の数で、今の `HostAuthorizerProbe` の説明（`crates/db-tests/src/contract/host_authorizer.rs`）では 11 である。
 
+## 2027-01-01 追記（`TASK-727`・#5305。上の文は記録した時点のもので、書き換えない。名前は仮称）
+
+- `AuthEventSink` の入口 `suite::auth_event_sink`（4 ケース。試験側の口は `AuthEventSinkProbe`）が入った。見る事象は `AuthEvent::AdminActionRejected` の 1 種だけで、ほかの種別は確かめていない。
+- 代替アダプターの束の試験は `crates/minimal-host/src/port_contract_tests.rs` へ移り、`auth_event_sink` と `outbound_http` も流す。
+- `TestOutboundClient` は `OutboundHttp` を実装しない。`OutboundHttp` の契約テストに流すのは Plugin の口の中身（`src/outbound/port_contract_tests.rs`）である。
+- 詳しくは [t727-port-bundle.md](./t727-port-bundle.md) の 3/6。
+
 ## 追記（2026-12-31。#8343 の 4 つの口）
 
 書いたのは Claude で、決定ではない。名前は仮称。
@@ -134,3 +141,9 @@
 8. `JwksFetch` の要求の回数・メソッド・本文は doc の義務に無いので見ない。宛先が登録した `jwks_uri` だけであることを見る。これらを義務に足すか。
 9. 秘密値の比較の関数の新しい使用（`contract/client_port.rs` の `placed` が `inspect::contains`、`same_tokens` が `inspect::same`）は、利用者の承認をまだ得ていない（`SECR-16`）。比べるのは実行時に作る合成値と模擬の Provider が受けた本文・URL・返った組で、外へ出るのは真偽だけである。マージの前に伺う。
 
+取り込みの追記（main を取り込んだ後。書いたのは Claude で、決定ではない）:
+
+- `AttemptKind::ClientAuthentication`（`TASK-305`）も、申告した実装にはケースを流す。口の doc に従い本人ありの呼び出しはしない。扱わない種類の 1 件も、この種類を含む。
+- 同じ doc の「単位は復号済みの `client_id`」「登録の有無によらず同じ上限」は、環境の口に `client_id` が無いので確かめていない（報告の `not_checked` に出る）。
+- `PortDutyReport` は `suite::HostPortReports` に束ねない別の型で、`suite::HOST_PORTS` にも載せていない。`assert_clean` は 4 つの入口の流し忘れを不合格にしないので、入口ごとに呼ぶ。束に含めるかは決めていない。
+- `suite.rs` の冒頭の「見ない範囲」は、別の module や docs へ移していない（30 KB の上限を `.rs` に当てるかは未確認）。

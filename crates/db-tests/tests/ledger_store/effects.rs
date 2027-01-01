@@ -35,6 +35,11 @@ pub(crate) struct Effects {
     principals: BTreeMap<Vec<u8>, Principal>,
     credentials: BTreeMap<Vec<u8>, Option<i64>>,
     keys: BTreeMap<String, Option<i64>>,
+    /// 再適用で時刻を置いた記録の番号（壊した形と対照だけが使う）。
+    credential_from: BTreeMap<Vec<u8>, i64>,
+    key_from: BTreeMap<String, i64>,
+    /// 通常の操作が時刻を置いた credential。`true` は復旧の完了。
+    removed: BTreeMap<Vec<u8>, bool>,
     /// 効果を書かずに済みにした番号（壊した形だけが使う）。
     lost: BTreeSet<i64>,
 }
@@ -48,10 +53,52 @@ fn drops(mode: Mode, target: &LedgerTarget) -> bool {
     )
 }
 
+impl Effects {
+    /// 通常の削除・復旧の完了の後の読み返し。`at_ms` は失効させたときだけ渡し、既にある時刻は動かさない。
+    pub(super) fn removed(&mut self, credential: &[u8], at_ms: Option<i64>, recovery: bool) {
+        let slot = self.credentials.entry(credential.to_vec()).or_default();
+        if slot.is_none() && at_ms.is_some() {
+            *slot = at_ms;
+            self.removed.insert(credential.to_vec(), recovery);
+        }
+    }
+}
+
+/// 適用した時刻を書く壊した形の固定の値。どの記録の時刻とも、秒へ丸めた値とも違う。
+const APPLY_AT_MS: i64 = 1_800_000_000_000;
+
 fn set_time(slot: &mut Option<i64>, at_ms: i64, rewrite: bool) {
     if rewrite || slot.is_none() {
         *slot = Some(at_ms);
     }
+}
+
+/// 再適用の記録 1 件の時刻を書く。`from` はその時刻を置いた記録の番号。
+fn reapply_time(
+    mode: Mode,
+    slot: &mut Option<i64>,
+    from: Option<i64>,
+    record: &LedgerRecord,
+    fresh: bool,
+    rewrite: bool,
+) -> bool {
+    let seq = record.seq().get();
+    let at_ms = match mode {
+        Mode::EffectsStampsApplyTime => APPLY_AT_MS,
+        Mode::EffectsTruncatesTime => record.at_ms() - record.at_ms() % 1_000,
+        _ => record.at_ms(),
+    };
+    let moves = match mode {
+        Mode::EffectsNewerRecordMovesTime => from.is_some_and(|from| seq > from),
+        Mode::EffectsAlignsToOldestRecord => from.is_some_and(|from| seq < from),
+        Mode::EffectsLowersTime => fresh && slot.is_some_and(|old| record.at_ms() < old),
+        _ => false,
+    };
+    let writes = rewrite || moves || slot.is_none();
+    if writes {
+        *slot = Some(at_ms);
+    }
+    writes
 }
 
 /// 記録 1 件を状態へ反映する。
@@ -61,7 +108,6 @@ fn set_time(slot: &mut Option<i64>, at_ms: i64, rewrite: bool) {
 fn write(state: &mut State, mode: Mode, record: &LedgerRecord, fresh: bool, raced: bool) {
     use LedgerEntryKind as K;
     let seq = record.seq().get();
-    let at_ms = record.at_ms();
     let unguarded = match mode {
         Mode::EffectsRewritesStateOnRepeat => !fresh,
         Mode::EffectsStaleStateWrite => raced,
@@ -139,13 +185,31 @@ fn write(state: &mut State, mode: Mode, record: &LedgerRecord, fresh: bool, race
             }
         }
         LedgerTarget::Credential(id) => {
-            if let Some(slot) = effects.credentials.get_mut(id.as_bytes()) {
-                set_time(slot, at_ms, mode == Mode::EffectsRewritesCredentialTime);
+            let key = id.as_bytes();
+            let rewrite = mode == Mode::EffectsRewritesCredentialTime
+                || (mode == Mode::EffectsReapplyMovesRemovalTime
+                    && effects.removed.get(key) == Some(&false))
+                || (mode == Mode::EffectsReapplyMovesRecoveryTime
+                    && effects.removed.get(key) == Some(&true))
+                || (mode == Mode::EffectsCollapsesBatchPerTarget
+                    && effects.credential_from.contains_key(key));
+            let from = effects.credential_from.get(key).copied();
+            if let Some(slot) = effects.credentials.get_mut(key)
+                && reapply_time(mode, slot, from, record, fresh, rewrite)
+            {
+                effects.credential_from.insert(key.to_vec(), seq);
             }
         }
         LedgerTarget::SigningKey(id) => {
-            if let Some(slot) = effects.keys.get_mut(id.as_str()) {
-                set_time(slot, at_ms, mode == Mode::EffectsRewritesKeyTime);
+            let key = id.as_str();
+            let rewrite = mode == Mode::EffectsRewritesKeyTime
+                || (mode == Mode::EffectsCollapsesBatchPerTarget
+                    && effects.key_from.contains_key(key));
+            let from = effects.key_from.get(key).copied();
+            if let Some(slot) = effects.keys.get_mut(key)
+                && reapply_time(mode, slot, from, record, fresh, rewrite)
+            {
+                effects.key_from.insert(key.to_owned(), seq);
             }
         }
         _ => {}
@@ -168,6 +232,9 @@ fn drops_in_batch(mode: Mode, batch: &[LedgerRecord], record: &LedgerRecord) -> 
             .filter(move |r| r.seq() != record.seq() && (r.seq() > record.seq()) == newer)
     };
     match mode {
+        Mode::EffectsCollapsesBatchPerTarget => {
+            per_kind && others(false).any(|r| r.target() == record.target())
+        }
         Mode::EffectsFirstPerKind => per_kind && others(false).any(|r| same_kind(&r)),
         Mode::EffectsLastPerKind => per_kind && others(true).any(|r| same_kind(&r)),
         Mode::EffectsPicksLatestBeforeActor => {
@@ -226,6 +293,14 @@ pub(super) fn apply(
         mode
     };
     write(state, mode_of_write, record, fresh, raced);
+    // 再適用は、表が件数で読み返す passkey も失効させる。
+    if let LedgerTarget::Credential(id) = record.target() {
+        for own in state.credentials.values_mut() {
+            if let Some(revoked) = own.get_mut(id.as_bytes()) {
+                *revoked = true;
+            }
+        }
+    }
     if mode == Mode::EffectsChangesUnrecorded {
         for principal in state.effects.principals.values_mut() {
             principal.contact |= record.kind() == LedgerEntryKind::ContactChange;

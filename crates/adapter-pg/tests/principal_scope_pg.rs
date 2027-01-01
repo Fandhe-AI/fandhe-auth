@@ -12,11 +12,12 @@ use fandhe_auth_adapter_pg::{
     PgCredentialStore, PgRevocationStore, PgSessionStore, PgTokenStore, install_revocation_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationRevocation, ChangeKind, CredentialRevocation, CredentialStore,
-    LeasedOutboxNotice, NewCredential, OutboxEntryId, OutboxSenderId, PresentedRefresh,
-    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RefreshRotation,
-    RefreshRotationOutcome, RevocationStore, SessionId, SessionRevocation, SessionScopeAssignment,
-    SessionStore, StoreError, TokenStore,
+    ActingSessionAfter, ActingSessionCondition, AgentRegistrationRevocation, AuthenticatedSession,
+    ChangeKind, CredentialRevocation, CredentialStore, LeasedOutboxNotice, NewCredential,
+    OutboxEntryId, OutboxSenderId, PresentedRefresh, PrincipalRevocation,
+    PrincipalSessionsRevocation, Recorded, RefreshRotation, RefreshRotationOutcome,
+    RevocationStore, SessionId, SessionRevocation, SessionScopeAssignment, SessionStore,
+    StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::revocation::credential_delete::{
     CredentialDeleteReadBack, CredentialDeleteSessionTimes, CredentialDeleteSessionTimesReadBack,
@@ -135,6 +136,12 @@ impl PrincipalInterruptedRevoke for Store {
         self.inner
             .revoke_credential_with_notice_interrupted(r, revocation_fault(at))
     }
+}
+
+/// 本人 A の 0 番のセッションを操作中にした条件。
+fn acting_of(fx: &PrincipalScopeFixture, at_ms: i64) -> ActingSessionCondition {
+    let current = AuthenticatedSession::new(fx.sessions(0)[0].clone(), fx.principal(0).clone());
+    ActingSessionCondition::new(current, at_ms)
 }
 
 #[allow(clippy::manual_async_fn)]
@@ -442,7 +449,7 @@ async fn credential_delete_cases_pass_on_postgres() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (5, 0));
+    assert_eq!((report.executed(), report.failed()), (7, 0));
     pool.close().await;
     running.stop().expect("stops");
 }
@@ -577,12 +584,8 @@ async fn credential_and_agent_revocation_revoke_lineages_on_postgres() {
         .await
         .expect("credential");
 
-    let c = CredentialRevocation::new(
-        fx.principal(0).clone(),
-        cid.clone(),
-        Some(fx.sessions(0)[0].clone()),
-        fx.at_ms(),
-    );
+    let after = ActingSessionAfter::Keep;
+    let c = CredentialRevocation::new(acting_of(&fx, fx.at_ms()), cid.clone(), after);
     store
         .revoke_credential_with_notice(Recorded::new(c, ChangeKind::Revocation))
         .await
@@ -627,7 +630,7 @@ async fn credential_and_agent_revocation_revoke_lineages_on_postgres() {
     running.stop().expect("stops");
 }
 
-/// 認証手段の失効 1 回（`keep_session = None`）で書かれた行の `xmin` が 1 種類（同じトランザクション）。参照実装の確かめで、契約ではない
+/// 認証手段の失効 1 回（全て失効させる形）で書かれた行の `xmin` が 1 種類（同じトランザクション）。参照実装の確かめで、契約ではない
 /// （組込み先の合格に数えない）。セーブポイントを使わない実装が前提。
 const CREDENTIAL_WRITTEN_XMIN: &str = "SELECT count(*), count(DISTINCT x) FROM (\
     SELECT xmin::text AS x FROM credential_revocations \
@@ -648,10 +651,9 @@ async fn credential_delete_writes_in_one_transaction_on_postgres() {
     store.seed_principal_scope(&fx).await.expect("seed");
     store.seed_session_clients(&fx).await.expect("clients");
     let r = CredentialRevocation::new(
-        fx.principal(0).clone(),
+        acting_of(&fx, fx.at_ms() + 1),
         fx.credential(0).clone(),
-        None,
-        fx.at_ms() + 1,
+        ActingSessionAfter::Revoke,
     );
     store
         .revoke_credential_with_notice(Recorded::new(r, ChangeKind::Revocation))
@@ -777,10 +779,9 @@ async fn sessions_and_credential_injection_leave_no_rows_on_postgres() {
         store.seed_session_clients(&fx).await.expect("clients");
         let before = count(&pool, ALL_ROWS).await;
         let r = CredentialRevocation::new(
-            fx.principal(0).clone(),
+            acting_of(&fx, fx.at_ms() + 1),
             fx.credential(0).clone(),
-            None,
-            fx.at_ms() + 1,
+            ActingSessionAfter::Revoke,
         );
         let res = store
             .revoke_credential_interrupted(Recorded::new(r, ChangeKind::Revocation), *at)
@@ -793,7 +794,7 @@ async fn sessions_and_credential_injection_leave_no_rows_on_postgres() {
 }
 
 // 8/8: 5 つの表を一式で流す。
-const SUITE_IDS: [&str; 24] = [
+const SUITE_IDS: [&str; 26] = [
     "AUDB-47/principal-lineages",
     "AUDB-47/principal-sessions-lineages",
     "AUDB-47/revoked-owner-lineage",
@@ -811,6 +812,8 @@ const SUITE_IDS: [&str; 24] = [
     "AUDB-47/credential-delete-rejected",
     "AUDB-47/credential-delete-keep-session",
     "AUDB-47/credential-delete-revoked-keep",
+    "AUDB-47/credential-delete-revoked-session",
+    "AUDB-47/credential-delete-acting-invalid",
     "AUDB-47/principal-injection",
     "AUDB-47/principal-sessions-injection",
     "AUDB-47/credential-delete-injection",

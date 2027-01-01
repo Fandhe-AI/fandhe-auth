@@ -15,19 +15,26 @@ use fandhe_auth_adapter_pg::{
     install_signing_key_schema, install_tombstone_ledger_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, AgentRegistrationRevocation, AuthCodeClientId, ChangeKind, CredentialId,
-    CredentialRevocation, CredentialStore, LeasedOutboxNotice, LedgerActor, LedgerApplicationStore,
-    LedgerApplyError, LedgerChange, LedgerGaps, LedgerHead, LedgerId, LedgerIdRegistration,
-    LedgerPage, LedgerReapplyBatch, LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq,
-    LedgerSeqMatch, LedgerTip, LedgerWriterId, NewCredential, NewLedgerEntry, NewRecoveryCode,
-    NewRefresh, OutboxEntryId, OutboxSenderId, PresentedRecoveryCode, PrincipalId,
-    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RecoveryCodeId, RecoveryCompletion,
-    RecoveryFlowStore, RecoveryStart, RefreshJti, RefreshLineageRevocation, RefreshRotation,
-    RefreshRotationOutcome, Rejection, RevocationStore, SessionId, SessionRevocation,
-    SessionScopeAssignment, SessionStore, StoreError, TokenStore, TombstoneLedger,
+    ActingSessionAfter, ActingSessionCondition, AgentRegistrationId, AgentRegistrationRevocation,
+    AuthCodeClientId, AuthenticatedSession, ChangeKind, CredentialId, CredentialRevocation,
+    CredentialStore, LeasedOutboxNotice, LedgerActor, LedgerApplicationStore, LedgerApplyError,
+    LedgerChange, LedgerGapSettlement, LedgerGaps, LedgerHead, LedgerId, LedgerIdRegistration,
+    LedgerOperatorId, LedgerPage, LedgerReapplyBatch, LedgerReapplyReport, LedgerReceipt,
+    LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTip, LedgerWriterId, NewCredential,
+    NewLedgerEntry, NewRecoveryCode, NewRefresh, OutboxEntryId, OutboxSenderId,
+    PresentedRecoveryCode, PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
+    RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, RefreshJti,
+    RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, Rejection, RevocationStore,
+    SessionId, SessionRevocation, SessionScopeAssignment, SessionStore, SigningKeyId, StoreError,
+    TokenStore, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::ledger_backed::lineages::{
-    AgentRevocationMarkSeed, LedgerIdUnreadableSeed, SessionRevocationMarkSeed,
+    AgentRevocationMarkSeed, LedgerIdUnreadableSeed, RefreshLineageNoticeReadBack,
+    SessionRevocationMarkSeed,
+};
+use fandhe_auth_db_tests::contract::ledger_backed::{UnusableSession, UnusableSessionSeed};
+use fandhe_auth_db_tests::contract::ledger_effects::{
+    LedgerEffectReadBack, LedgerPrincipalEffects, LedgerPrincipalState,
 };
 use fandhe_auth_db_tests::contract::recovery_flow::{
     CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack, RecoveryFlowSeed,
@@ -47,6 +54,7 @@ use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::future::Future;
 use std::num::NonZeroU32;
+use std::sync::OnceLock;
 
 const REJECTED: Result<(), StoreError> = Err(StoreError::Rejected(Rejection::AlreadyConsumed));
 const T0: i64 = 1_000;
@@ -106,15 +114,34 @@ async fn seed(pool: &PgPool, p: u8) {
             .await
             .expect("credential");
     }
-    let sid = SessionId::new(rand_secret()).expect("sid");
+    let sid = acting_sid(p);
     PgSessionStore::new(pool.clone())
-        .seed_session(&sid, 1, 1, EXPIRES)
+        .seed_standard_session(&sid, 1, 1, EXPIRES)
         .await
         .expect("session");
     PgRevocationStore::new(pool.clone())
         .seed_session_principal(&sid, &pid(p))
         .await
         .expect("owner");
+}
+
+/// 本人 `p` の操作中のセッション。値は実行ごとに作る（SECR-23）。
+fn acting_sid(p: u8) -> SessionId {
+    static SALT: OnceLock<String> = OnceLock::new();
+    let salt = SALT.get_or_init(rand_secret);
+    SessionId::new(format!("{salt}-{p}")).expect("sid")
+}
+
+/// 本人 `p` の操作中のセッションを条件にした削除の入力。
+fn change_of(
+    p: u8,
+    target: CredentialId,
+    sid: SessionId,
+    after: ActingSessionAfter,
+) -> CredentialRevocation {
+    let current = AuthenticatedSession::new(sid, pid(p));
+    let acting = ActingSessionCondition::new(current, T0 + 1);
+    CredentialRevocation::new(acting, target, after)
 }
 
 fn record(seq: i64, p: u8, change: LedgerChange) -> LedgerRecord {
@@ -133,7 +160,7 @@ fn recovery_record(seq: i64, p: u8, c: u8) -> LedgerRecord {
 
 /// 本人 `p` が、`record` を添えて自分か他人の passkey `target` を削除する。
 fn removal(p: u8, target: CredentialId, record: LedgerRecord) -> Recorded<CredentialRevocation> {
-    let change = CredentialRevocation::new(pid(p), target, None, T0 + 1)
+    let change = change_of(p, target, acting_sid(p), ActingSessionAfter::Revoke)
         .with_ledger_entry(record)
         .expect("record matches");
     Recorded::new(change, ChangeKind::Revocation)
@@ -429,10 +456,31 @@ async fn unmatched_records_are_refused_and_change_nothing() {
     drop(running);
 }
 
-/// 同じ passkey の並行の削除は 2 件とも成功し、記録は 2 件になる。通知は増えない。
+/// 同じ passkey の並行の削除は、操作中のセッションを残すなら 2 件とも成功し、記録は 2 件になる。通知は増えない。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn concurrent_removals_of_one_passkey_both_succeed() {
+    let (second, applied_seq, live, rows) = concurrent_removals(ActingSessionAfter::Keep).await;
+    assert_eq!(second, Ok(()));
+    assert_eq!((applied_seq, live), (Some(2), 1));
+    // [適用済み, 番号の記録, passkey, 失効の印, 失効セッション, 変更の記録, 通知, 失効コード]
+    assert_eq!(rows, [2, 2, 2, 1, 1, 2, 1, 0]);
+}
+
+/// SESS-38: 先の削除が操作中のセッションを失効させたら、後の削除は拒否され、何も残さない。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn a_concurrent_removal_from_the_revoked_session_is_refused() {
+    let (second, applied_seq, live, rows) = concurrent_removals(ActingSessionAfter::Revoke).await;
+    assert_eq!(second, REJECTED);
+    assert_eq!((applied_seq, live), (Some(1), 0));
+    assert_eq!(rows, [1, 1, 2, 1, 2, 1, 1, 0]);
+}
+
+/// 同じ passkey の削除 2 件を順に並ばせ、後の結果・適用済みの番号・有効なセッション数・行数を返す。
+async fn concurrent_removals(
+    after: ActingSessionAfter,
+) -> (Result<(), StoreError>, Option<i64>, i64, Vec<i64>) {
     let (running, pool) = setup().await;
     seed(&pool, 1).await;
     let sid = SessionId::new(rand_secret()).expect("sid");
@@ -458,9 +506,12 @@ async fn concurrent_removals_of_one_passkey_both_succeed() {
         .expect("lock");
     let spawn = |seq: i64| {
         let store = PgRevocationStore::new(pool.clone());
+        let change = change_of(1, cid(1, 10), acting_sid(1), after)
+            .with_ledger_entry(removal_record(seq, 1, 10))
+            .expect("record matches");
         tokio::spawn(async move {
             store
-                .revoke_credential_with_notice(removal(1, cid(1, 10), removal_record(seq, 1, 10)))
+                .revoke_credential_with_notice(Recorded::new(change, ChangeKind::Revocation))
                 .await
         })
     };
@@ -471,12 +522,15 @@ async fn concurrent_removals_of_one_passkey_both_succeed() {
     blocker.commit().await.expect("release");
 
     assert_eq!(first.await.expect("join"), Ok(()));
-    assert_eq!(second.await.expect("join"), Ok(()));
-    assert_eq!(applied(&pool).await, Some(2));
-    assert_eq!(live_sessions(&pool).await, 0);
-    // [適用済み, 番号の記録, passkey, 失効の印, 失効セッション, 変更の記録, 通知, 失効コード]
-    assert_eq!(snapshot(&pool).await, [2, 2, 2, 1, 2, 2, 1, 0]);
+    let second = second.await.expect("join");
+    let out = (
+        second,
+        applied(&pool).await,
+        live_sessions(&pool).await,
+        snapshot(&pool).await,
+    );
     drop(running);
+    out
 }
 
 /// ロック待ちの接続が `count` 件になるまで待つ。
@@ -539,12 +593,11 @@ async fn a_reused_number_from_another_writer_is_refused() {
     drop(running);
 }
 
-/// 限界を固定する試験で、望ましい振る舞いではない（決定の向きは拒否）。先の削除で失効したセッションを残す
-/// 指定の削除も成立し、先の操作中のセッションまで失効する。2 件とも判定を通った後の順を直列で表す。
-/// TODO(#7965): 書き込みの条件が入ったら、後の削除の期待を拒否へ置き換える。
+/// 先の削除で失効したセッションからの削除は、2 件とも判定を通った後の順でも DB が拒否し、何も変えない
+/// （`SESS-38`・`D-2026-12-26-1` の (3)(l)）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
-async fn limit_7965_a_removal_from_a_just_revoked_session_still_succeeds() {
+async fn a_removal_from_a_just_revoked_session_is_refused() {
     let (running, pool) = setup().await;
     seed(&pool, 1).await;
     let store = PgRevocationStore::new(pool.clone());
@@ -552,7 +605,7 @@ async fn limit_7965_a_removal_from_a_just_revoked_session_still_succeeds() {
     for _ in 0..2 {
         let sid = SessionId::new(rand_secret()).expect("sid");
         PgSessionStore::new(pool.clone())
-            .seed_session(&sid, 1, 1, EXPIRES)
+            .seed_standard_session(&sid, 1, 1, EXPIRES)
             .await
             .expect("session");
         store
@@ -562,7 +615,7 @@ async fn limit_7965_a_removal_from_a_just_revoked_session_still_succeeds() {
         sids.push(sid);
     }
     let keeping = |seq: i64, sid: &SessionId| {
-        let change = CredentialRevocation::new(pid(1), cid(1, 10), Some(sid.clone()), T0 + 1)
+        let change = change_of(1, cid(1, 10), sid.clone(), ActingSessionAfter::Keep)
             .with_ledger_entry(removal_record(seq, 1, 10))
             .expect("record matches");
         Recorded::new(change, ChangeKind::Revocation)
@@ -573,11 +626,15 @@ async fn limit_7965_a_removal_from_a_just_revoked_session_still_succeeds() {
         .await
         .expect("first removal");
     assert_eq!(live_sessions(&pool).await, 1);
-    store
-        .revoke_credential_with_notice(keeping(2, &sids[1]))
-        .await
-        .expect("removal from the revoked session");
-    assert_eq!(live_sessions(&pool).await, 0);
+    let before = snapshot(&pool).await;
+    assert_eq!(
+        store
+            .revoke_credential_with_notice(keeping(2, &sids[1]))
+            .await,
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+    assert_eq!(live_sessions(&pool).await, 1);
+    assert_eq!(snapshot(&pool).await, before);
     drop(running);
 }
 
@@ -621,6 +678,9 @@ async fn audb70_a_settlement_and_a_removal_of_one_number_never_both_succeed() {
         )
         .await
         .expect("gaps");
+        let (ledger, shown) = (gaps.ledger(), gaps.numbers().to_vec());
+        let operator = LedgerOperatorId::new(b"operator".to_vec()).expect("operator");
+        let gaps = LedgerGapSettlement::new(gaps, ledger, &shown, operator, 1).expect("gaps");
         let target = removal(n, cid(n, 10), removal_record(seq, n, 10));
         let (settled, removed) = tokio::join!(
             application.settle_ledger_gaps(&gaps),
@@ -706,9 +766,9 @@ impl LedgerApplicationStore for Backed {
     }
     fn settle_ledger_gaps(
         &self,
-        gaps: &LedgerGaps,
+        settlement: &LedgerGapSettlement,
     ) -> impl Future<Output = Result<(), LedgerApplyError>> + Send {
-        self.application.settle_ledger_gaps(gaps)
+        self.application.settle_ledger_gaps(settlement)
     }
     fn confirmed_ledger_seq(
         &self,
@@ -786,6 +846,44 @@ impl RecoveryFlowStore for Backed {
         completion: Recorded<RecoveryCompletion>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.recovery.complete_recovery(completion)
+    }
+}
+
+impl UnusableSessionSeed for Backed {
+    fn seed_unusable_session(
+        &self,
+        who: &PrincipalId,
+        kind: UnusableSession,
+        at_ms: i64,
+    ) -> impl Future<Output = Result<SessionId, StoreError>> + Send {
+        let (pool, who) = (self.pool.clone(), who.clone());
+        async move {
+            let idle = fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout();
+            let idle = i64::try_from(idle.as_millis()).map_err(|_| StoreError::Unknown)?;
+            let id = SessionId::new(rand_secret()).ok_or(StoreError::Unknown)?;
+            // 行の最後の操作の時刻は作成時刻。
+            let (created, expires) = match kind {
+                UnusableSession::AbsoluteExpiry => (at_ms - 60_000, at_ms),
+                UnusableSession::IdleExpiry => (at_ms - idle, at_ms + idle),
+                UnusableSession::RecoveryScope => (at_ms - 60_000, at_ms + idle),
+                _ => return Err(StoreError::Unknown),
+            };
+            let sessions = PgSessionStore::new(pool.clone());
+            if kind == UnusableSession::RecoveryScope {
+                sessions
+                    .seed_session(&id, created, created, expires)
+                    .await?;
+                common::recovery_scope::seed_recovery_scope(&pool, &id).await?;
+            } else {
+                sessions
+                    .seed_standard_session(&id, created, created, expires)
+                    .await?;
+            }
+            PgRevocationStore::new(pool)
+                .seed_session_principal(&id, &who)
+                .await?;
+            Ok(id)
+        }
     }
 }
 
@@ -1032,11 +1130,81 @@ impl RefreshReuseReadBack for Backed {
     }
 }
 
+impl RefreshLineageNoticeReadBack for Backed {
+    async fn count_lineage_notices(&self, jtis: &[RefreshJti]) -> Result<usize, StoreError> {
+        let ids: Vec<Vec<u8>> = jtis.iter().map(|j| j.as_bytes().to_vec()).collect();
+        let count: i64 = sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM refresh_lineage_notice_targets WHERE lineage_id IN ",
+            "(SELECT lineage_id FROM refresh_tokens WHERE jti = ANY($1))"
+        ))
+        .bind(ids)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|_| StoreError::Unknown)?;
+        usize::try_from(count).map_err(|_| StoreError::Unknown)
+    }
+}
+
+type PrincipalRow = (Option<String>, Option<i64>, bool);
+
+/// 読み返し（試験専用。`ledger_contract_pg.rs` と同じ問い合わせ）。
+impl LedgerEffectReadBack for Backed {
+    async fn read_ledger_principal_effects(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<LedgerPrincipalEffects, StoreError> {
+        let row: Option<PrincipalRow> = sqlx::query_as(
+            "SELECT state, api_keys_revoked_seq, contact_reconfirm_seq IS NOT NULL FROM principal_ledger_states WHERE principal_id = $1",
+        )
+        .bind(principal.as_bytes())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|_| StoreError::Unknown)?;
+        let (state, api_keys, contact) = row.unwrap_or((None, None, false));
+        let state = match state.as_deref() {
+            None | Some("active") => LedgerPrincipalState::Active,
+            Some("suspended") => LedgerPrincipalState::Suspended,
+            Some("deleted") => LedgerPrincipalState::Deleted,
+            Some(_) => return Err(StoreError::Unknown),
+        };
+        Ok(LedgerPrincipalEffects {
+            state,
+            api_keys_revoked_through: api_keys.and_then(LedgerSeq::new),
+            contact_needs_reconfirmation: contact,
+        })
+    }
+
+    async fn read_ledger_credential_revoked_at(
+        &self,
+        credential: &CredentialId,
+    ) -> Result<Option<i64>, StoreError> {
+        sqlx::query_scalar(
+            "SELECT revoked_at_ms FROM credential_revocations WHERE credential_id = $1",
+        )
+        .bind(credential.as_bytes())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|_| StoreError::Unknown)
+    }
+
+    // 行が無ければ `Err`（退役していないと読まない）。
+    async fn read_ledger_signing_key_retired_at(
+        &self,
+        kid: &SigningKeyId,
+    ) -> Result<Option<i64>, StoreError> {
+        sqlx::query_scalar("SELECT retired_at FROM signing_keys WHERE kid = $1")
+            .bind(kid.as_str())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|_| StoreError::Unknown)
+    }
+}
+
 /// ケースごとに新しいデータベースを使い、確かめた番号の未確認の出発点も流す。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn ledger_backed_contract_table_runs() {
-    const DATABASES: [&str; 40] = [
+    const DATABASES: [&str; 43] = [
         "CREATE DATABASE ledger_backed_0",
         "CREATE DATABASE ledger_backed_1",
         "CREATE DATABASE ledger_backed_2",
@@ -1077,6 +1245,9 @@ async fn ledger_backed_contract_table_runs() {
         "CREATE DATABASE ledger_backed_37",
         "CREATE DATABASE ledger_backed_38",
         "CREATE DATABASE ledger_backed_39",
+        "CREATE DATABASE ledger_backed_40",
+        "CREATE DATABASE ledger_backed_41",
+        "CREATE DATABASE ledger_backed_42",
     ];
     let (running, admin) = setup().await;
     let mut pools = Vec::new();
@@ -1325,7 +1496,7 @@ async fn record_less_operations_fail_when_the_ledger_id_is_unreadable() {
         .expect("delete");
     let before = snapshot_without_state(&pool).await;
 
-    let change = CredentialRevocation::new(pid(1), cid(1, 10), None, T0 + 1);
+    let change = change_of(1, cid(1, 10), acting_sid(1), ActingSessionAfter::Revoke);
     let removed = PgRevocationStore::new(pool.clone())
         .revoke_credential_with_notice(Recorded::new(change, ChangeKind::Revocation))
         .await;

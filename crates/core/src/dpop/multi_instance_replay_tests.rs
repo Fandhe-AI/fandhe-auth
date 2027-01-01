@@ -11,7 +11,7 @@ use super::htu::check_htu;
 use super::iat::check_iat;
 use super::method::check_htm;
 use super::port_fakes::{
-    ConfiguredNonceKey, ConfiguredPublicUrl, MemoryReplayStore, SharedReplayStore, fresh_material,
+    ConfiguredNonceMac, ConfiguredPublicUrl, MemoryReplayStore, SharedReplayStore, fresh_material,
 };
 use super::public_url::RequestPath;
 use super::rejection::ProofPlace;
@@ -25,7 +25,7 @@ const T_S: i64 = 1_700_000_000;
 const N: usize = 100;
 const INSTANCES: usize = 3;
 
-type Ports = DpopPorts<FixedClock, SharedReplayStore, ConfiguredNonceKey, ConfiguredPublicUrl>;
+type Ports = DpopPorts<FixedClock, SharedReplayStore, ConfiguredNonceMac, ConfiguredPublicUrl>;
 
 fn span() -> u64 {
     window().acceptance_span_ms()
@@ -39,7 +39,7 @@ fn instance(now_ms: i64, store: &SharedReplayStore) -> Ports {
     DpopPorts::new(
         FixedClock::new(now_ms),
         store.clone(),
-        ConfiguredNonceKey::present(fresh_material()),
+        ConfiguredNonceMac::present(fresh_material()),
         ConfiguredPublicUrl::new("https://example.test", &["/t"]),
     )
 }
@@ -49,6 +49,7 @@ fn submit(p: &Ports, i: usize) -> Result<(), PortCheckError> {
     let proof = signed(&base(i).p("iat", &(T_S + i64::from(WF)).to_string()));
     let path = RequestPath::new("/t").unwrap();
     let req = ProofRequest {
+        client_id: "client-a",
         method: "POST",
         path: &path,
         site: ProofSite::TokenEndpoint,

@@ -2,6 +2,7 @@
 //!
 //! 未設定の項目、各領域の検査が拒否する値、時間の境界と関係式（`time_rules`）や件数の上限（`limit_rules`）を破る値を、
 //! 項目名つきで拒否する。I/O はしない（`HOST-22`）。
+//! `provider_issuer`（`DPOL-48`）だけは未設定を通し、値があるときに形を検査する。
 //! 拒否された設定で起動しないことの実行は組込み先の担当で、本体は `Result` を返すまで。
 //! 名前・置き場・最初の 1 件だけを返す形は仮称・〔提案〕で、人の確認待ち。
 //!
@@ -16,6 +17,7 @@ use crate::clock_offset::{TSkew, TSkewError};
 use crate::db_contract::{OutboxLeaseError, outbox_lease_ms};
 use crate::delivered_code::{CodeFormat, CodeFormatError};
 use crate::external_login::flow_ttl::{FlowTtl, FlowTtlError};
+use crate::issuer::{Issuer, IssuerError};
 use crate::logout_token::{LogoutTokenLifetime, LogoutTokenLifetimeError};
 use crate::session_value::lifetime::{SessionAbsoluteLifetime, SessionAbsoluteLifetimeError};
 use crate::status_observer::timing::{StatusTiming, StatusTimingError};
@@ -26,6 +28,8 @@ use crate::status_observer::timing::{StatusTiming, StatusTimingError};
 /// クライアント認証の上限などは検査せず、この型はそれらを保証しない（一覧は `docs/records/` の TASK-726 の `-checks` の記録の 12.3）。
 /// 登録ごとの寿命の上限は、登録の読み込みの入口 [`load_registrations`](crate::client_registry::load_registrations) が検査する。
 /// `client_assertion_max_lifetime` は設定値が 1 時間未満であることを見るだけで、assertion の実行時の検査はしない（`OCL-25`）。
+/// 発行者（`provider_issuer`）が設定済みであることも保証しない。発行者を使う側は `Issuer::from_config`（crate 内）で取り出し、
+/// 未設定なら進めない。
 /// この型があることは `HOST-17` を満たしたことを意味しない（`ACPT-7`）。
 ///
 /// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
@@ -117,6 +121,7 @@ impl AuthConfig {
     /// # Errors
     ///
     /// 未設定か、範囲・関係式を破る値があるとき。未設定を先に見て、最初に見つけた 1 件の [`ConfigError`] を返す。
+    /// `provider_issuer` だけは未設定を通し、値があるときに形を検査する。
     pub fn validate(&self) -> Result<ValidConfig, ConfigError> {
         // `..` を使わない。欄を足したら、ここの検査の見直しをコンパイルで強いる。
         let Self {
@@ -157,6 +162,8 @@ impl AuthConfig {
             phone_only_invitation: _,
             invitation_ttl: _,
             outbound_timeout: _,
+            issuance_transfer_wait: _,
+            provider_issuer: _,
         } = self;
 
         require("max_partition", *max_partition)?;
@@ -170,6 +177,13 @@ impl AuthConfig {
             "client_assertion_max_lifetime",
             *client_assertion_max_lifetime,
         )?;
+        // 未設定は通す（Provider を使わない組込み先がある）。未設定の拒否は `Issuer::from_config` の `Unset` が持つ。
+        match Issuer::from_config(self) {
+            Ok(_) | Err(IssuerError::Unset) => {}
+            Err(IssuerError::Invalid) => {
+                return Err(rejected("provider_issuer", ConfigErrorKind::NotAllowed));
+            }
+        }
         StatusTiming::from_config(self).map_err(status_error)?;
         FlowTtl::from_config(self).map_err(flow_error)?;
         outbox_lease_ms(self).map_err(outbox_error)?;

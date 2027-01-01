@@ -25,7 +25,7 @@ const HOST_VALUE_TYPES: [&str; 4] = [
     "StatelessExceptionLifetimeMax",
 ];
 
-const HOST_VALUE_SETTERS: [&str; 8] = [
+const HOST_VALUE_SETTERS: [&str; 9] = [
     "with_max_partition",
     "with_first_passkey_grant_ttl",
     "with_status_probe_interval",
@@ -34,6 +34,7 @@ const HOST_VALUE_SETTERS: [&str; 8] = [
     "with_outbox_lease",
     "with_rp_iat_future_tolerance",
     "with_client_assertion_max_lifetime",
+    "with_provider_issuer",
 ];
 
 fn is_ident(c: u8) -> bool {

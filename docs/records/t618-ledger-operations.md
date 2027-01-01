@@ -68,3 +68,60 @@
 - 0.0.24 から 0.0.25 に上げた（番号 219。`D-2026-12-31-1` の (3)(d)）。
 - 上げた後の差分検査: base は同じ、head `5064acd795073441125e514e9cb48a5eb02b404a`。結果は上げる前と同じ。この後のコミットは、この文書だけを変える。
 - 版を上げた後（`1d2583846`）の workspace 全体の試験: 合格 8,346、不合格 0、除外 441。`make check`・`make secret-scan`・`make secret-expose`・`make lint` は終了コード 0。
+
+## 2027-01-01 の追記（TASK-236 残り 4/5・#7992）: 削除の書き込みに操作中のセッションの条件
+
+上の文は記録した時点のもので、書き換えない。条件を足すことは利用者の決定（`D-2026-12-26-1` の (3)(l)）。
+返し方の分け方などは推奨で進めた扱いで、利用者が後で確かめる（番号 289・292）。公開の名前と形は仮置き。どの行も満たした・確定にすると書かない（ACPT-7）。
+
+### 契約
+
+- `CredentialRevocation::new(ActingSessionCondition, CredentialId, ActingSessionAfter)`。条件は省けない。
+- 条件（未失効・絶対期限の内・無操作の期限の内・通常のスコープ・同じ本人）は、書き込みと同じ原子的な操作で確かめる。再認証の窓は見直さない。
+- 拒否は理由を区別せず、行・記録・通知・台帳の番号を変えない（`THRT-25`）。
+- 台帳の再適用は操作中のセッションが無い経路で、条件を掛けない。
+
+### 入口の返し方
+
+- 台帳へ書く前にも条件を確かめ、無効なら台帳にも DB にも書かない。
+- 台帳へ書いた後の失敗は、DB の拒否も含めて「結果を確かめられない」（`PasskeyDeleteError::Unconfirmed`）。記録が残り、再適用で passkey が消えうるため。
+
+番号 289 の代償の追加: 同じ本人の 2 つのセッションから並行に削除すると、後の削除が追記の後に拒否されうる。適用済みの番号が記録の手前で止まり、`ORST-10` の発行の停止をつなぐと、再適用まで全体の発行が止まる。1 人の利用者が繰り返し起こせる。今は入口も停止もつながっていない。扱いは未決で、つなぐ前に利用者に伺う（#1573）。
+
+### 置き換えた期待（厳しくする向き）
+
+- `keep_session` に保存先に無い値・別の本人・失効済みのセッションを渡した削除は、受け付けずに拒否する期待へ置き換えた。条件が「操作中のセッションが有効」を求めるため。
+- 失効済みの `keep_session` の系列を残さないことを見ていたケース（`AUDB-18/recorded-removal-revokes-revoked-keep-lineages`）は、拒否して系列を変えないケース（`AUDB-18/recorded-removal-refused-for-acting-session-keeps-lineages`）に替えた。失効済みのセッションを残す指定は成立しなくなったため。
+- 中断の系列のケースは、止まる点を書き込みの後に持つ削除が拒否に変わった分を、拒否の呼び出しに置き換えた。
+- 参照実装の試験の、同じ passkey の並行の削除 2 件は、操作中を残す指定（`Keep`）で「2 件とも成功」を見る。残さない指定（`Revoke`）は、後が拒否される別の試験にした。
+- 残す指定が無効なときだけ壊れる偽の実装は、受け付けて系列を残す形としては観測できなくなり、「拒否しない」ことで落ちる。
+
+### 陰性対照と限界
+
+- 条件を無視する・一部だけ見る・拒否して一部を書く偽の実装が、足した拒否のケースで落ちる。
+- 直す前の表は、口の形が変わったため新しい偽の実装をそのまま流せない。今の表の前からあるケースに合格することで代える（拒否で台帳の番号を進める形は、前からある `AUDB-68/refused-removal-keeps-numbers` でも落ちる）。
+- 通知と変更の記録が変わらないことは `revocation::credential_delete` と `ledger_backed` の表が見る。`credential::delete_condition` は認証手段とセッションだけを見る。
+- 台帳へ書いた後に拒否された記録は台帳に残る。後の再適用がその passkey を使えなくする。
+- 独立の監査（AI）を受けて、記録つきの削除の表に、絶対期限切れ・無操作の期限切れ・復旧のスコープの操作中を足した（準備の境界 `ledger_backed::UnusableSessionSeed`。仮称）。記録つきの経路だけ 1 条件を省く偽の実装は、足す前の表に合格し、足した後は操作中の拒否の 2 ケースで落ちる。メモリの実装（`minimal-host`）は台帳の trait を持たないので、この表は偽の実装と PostgreSQL の参照実装で流す。
+
+## 追記: 停止と再開の操作（TASK-266 の 2/8。#1872）
+
+- `PrincipalStateStore` の `suspend_principal`・`resume_principal` も、記録を添えれば DB の書き込みの中で台帳の ID を照らす。台帳の ID を登録した DB で記録が無ければ `LedgerRecordRequired` で拒否する。
+- 記録の無い停止は、ID を登録していない DB でも同じ拒否にし、何も書かない（番号 362）。停止は API Key・PAT をまとめて失効させる義務があり（`HOST-11`）、失効は台帳の番号で表すので、記録が無いと表せない。記録の無い再開は、未登録の DB では通す（番号 292）。どちらも推奨で進めた扱いで、人の確認待ち（#1870）。
+- 停止の操作だけでは、セッションの失効もログインの拒否も起きない。TODO(#2328)
+- 停止が残すのは API Key・PAT の失効の番号だけである。鍵の検証がこの番号を見て拒否する契約はまだ無く、停止の前に発行した鍵は、それが入るまで通りうる。TODO(#5668)
+- 版のある本人への停止・再開は、記録の番号が版より大きいことも要る（`LIFE-55`）。
+- 表（`suite::principal_state`）は 28 件。偽の実装（`tests/ledger_fake/principal_state.rs`）の壊した形は、狙いのケースだけで落ちる。
+  - 台帳の ID を照らさない形は `AUDB-68` の ID の違いと未登録の 4 ケース、ID を登録した DB で記録なしを通す形は記録なしの 2 ケース、未登録の DB で記録なしの停止を通す形は `AUDB-68/suspend-no-ledger` だけ（このケースを直す前の表では合格した）。
+  - API Key・PAT の失効の番号を空のときだけ書く形は `HOST-11/suspend-revokes-api-keys` だけ、適用済みの番号を記録の番号まで進める形は `-unapplied-before` の 2 件だけ（どちらも、この 2 つを足す前の表の 24 件では合格した）。
+  - 削除済みの本人も再開する形は `LIFE-50/resume-deleted` だけ、記録の番号と版の順を見ない形は `-stale-version` の 2 件だけ。
+  - 版を比べない・操作者の状態を見ない・招待を残す・読んでから書く・拒みながら書く・拒みながら鍵を失効させる形、API Key・PAT を失効させない形も、狙いのケースだけで落ちる。正しい形と混雑の対照は全件合格。
+- PostgreSQL の試験は `crates/adapter-pg/tests/principal_state_pg.rs`（表の 28 件と、確定の時点の失敗で何も残らないこと）と、`ledger_first_pg.rs`（台帳への追記の失敗で DB が変わらないこと）。
+- PostgreSQL で試していないもの: 停止と削除の再適用の重なり、停止と招待の消費の重なり、crate の中の入口（`principal_state_change.rs`）からの通し。#8385 で追う。
+- 流した結果（この行を足したコミット〔`349579fb5` の次〕の内容で流した。`main` の取り込みの後は下に書く）。どれも終了コード 0。
+  - `cargo fmt --all --check` は差分なし。`cargo clippy --locked --workspace --all-targets -- -D warnings` は指摘なし。
+  - `cargo test --locked --no-fail-fast -p fandhe-auth-core -p fandhe-auth-db-tests -p fandhe-auth-minimal-host -p fandhe-auth-third-party-host`: 合格 6408、不合格 0、除外 7。
+  - `cargo test --locked -p fandhe-auth-adapter-pg --test <対象> -- --ignored --test-threads=2`: `principal_state_pg` 2 件、`ledger_first_pg` 3 件、`ledger_application_pg` 29 件、`ledger_backed_ops_pg` 17 件、`invitation_contract_pg` 15 件、`principal_scope_pg` 12 件が合格。
+  - `make check`・`make secret-expose` は合格。
+- `main`（`79cd2bbc2`）を取り込んだ後の `c3ef930d6` で流した結果: `cargo test --locked` の workspace 全体は合格 8508・不合格 0・除外 461、`make lint`・`make secret-scan`・`make secret-expose` と `make check` の 16 種は終了コード 0、公開 API の差分検査（5 crate、base `79cd2bbc2`）は 0 件。PostgreSQL の試験を全対象で流した結果は PR に書く。
+- 合格はどの行の確定にもならない。

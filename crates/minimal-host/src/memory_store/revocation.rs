@@ -19,6 +19,7 @@ use super::auth_code::revoke_issued_of_sessions;
 use super::credential::live_credential;
 use super::digest::{Digest, sha256, sha256_session};
 use super::outbox::{NoticeTarget, push_notice};
+use super::own_session::require_acting;
 use super::records::{ChangeEntry, Target, check_kinds};
 use super::refresh::{LineageOwner, add_lineage};
 use super::{MemoryStore, State, fail_at, rejected};
@@ -338,6 +339,8 @@ impl MemoryStore {
         }
         let principal = change.principal();
         self.atomically(|s| {
+            // 操作中のセッションの条件は、何も書く前に同じロックの中で確かめる（`AUDB-2`・`THRT-25`）。
+            require_acting(s, change.acting())?;
             let credential = live_credential(s, principal, change.credential_id())
                 .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
             credential.revoked_at_ms = Some(change.at_ms());

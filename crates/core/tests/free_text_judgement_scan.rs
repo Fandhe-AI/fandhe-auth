@@ -1015,7 +1015,12 @@ const STRUCTURAL: [&str; 63] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 66] = [
+const EXTERNAL: [(&str, bool, &str); 68] = [
+    (
+        "ClientSecretVerifyPort",
+        false,
+        "crate の中だけの port の trait。値を欄に持たない。引数は秘密値の型で、答えは 3 列挙（SECR-8）",
+    ),
     (
         "RefreshRequestEnvironment",
         false,
@@ -1213,6 +1218,11 @@ const EXTERNAL: [(&str, bool, &str); 66] = [
     ),
     (
         "RegistrationVerifyPort",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "NonceMacPort",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
     ),
@@ -1867,7 +1877,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 88] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 89] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "AuthorizationSettings",
@@ -2080,6 +2090,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 88] = [
         "承認画面の要約の登録済みクライアントの申告値。表示専用",
     ),
     (
+        "Issuer",
+        "PUBLIC",
+        "設定で受けて形を検査した自社の発行者の URL。userinfo・`?`・`#` を持てない（`DPOL-48`）",
+    ),
+    (
         "InvitationHandle",
         "ID",
         "招待の一覧と取り消しが指す不透明な識別子。16 バイトの正準な base64url だけを受け、`Debug` は値を出さない",
@@ -2210,7 +2225,13 @@ const CARRIER_CLASSES: [(&str, &str, &str); 88] = [
     ),
 ];
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。
-const RAW_ARG_NAMES: [(&str, &str, &str, &str); 32] = [
+const RAW_ARG_NAMES: [(&str, &str, &str, &str); 35] = [
+    (
+        "authenticate_client_secret_basic",
+        "client_id",
+        "ID",
+        "提示されたクライアントの識別子（OCL-18）。登録との完全一致の検索にだけ使う",
+    ),
     (
         "refresh_request",
         "implementation",
@@ -2321,6 +2342,12 @@ const RAW_ARG_NAMES: [(&str, &str, &str, &str); 32] = [
     ),
     ("check_header_count", "values", "PUBLIC", "ヘッダの値の並び"),
     (
+        "verify_nonce",
+        "presented",
+        "OPAQUE",
+        "提示された DPoP の nonce。期待する値との一致だけを見る（AGCR-25）",
+    ),
+    (
         "check_compact_jwt",
         "value",
         "TOKEN",
@@ -2382,6 +2409,12 @@ const RAW_ARG_NAMES: [(&str, &str, &str, &str); 32] = [
         "value",
         "PUBLIC",
         "接続の設定に入れる提供元の URL。登録の検査が形だけを見る（PLG-42）",
+    ),
+    (
+        "with_provider_issuer",
+        "value",
+        "PUBLIC",
+        "設定に入れる自社の発行者の URL。`validate` が形だけを見る（DPOL-48）",
     ),
 ];
 // 自由文らしい名前の引数（R1。`(関数, 引数, 分類, 理由)`）。分類「自由文」は 0 件を求める。

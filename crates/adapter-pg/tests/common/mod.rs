@@ -3,19 +3,25 @@
 #![allow(dead_code)] // 統合試験ごとに使う補助が違う。
 
 pub mod acting_change;
+pub mod audit_rows;
 #[cfg(unix)]
 pub mod backup_values;
+pub mod db_outputs;
 pub mod deadlock_absorb;
+pub mod dump_catalog;
 pub mod dump_lines;
 pub mod idle;
 pub mod issuance_double;
 #[cfg(unix)]
 pub mod issuance_resend_run;
 pub mod issuance_same_tx;
+pub mod issuance_sink;
 #[cfg(unix)]
 pub mod issuance_stop;
 #[cfg(unix)]
 pub mod issuance_stop_run;
+#[cfg(unix)]
+pub mod key_separation;
 #[cfg(unix)]
 pub mod ledger_proc;
 pub mod minimal_host;
@@ -41,6 +47,8 @@ pub mod statement_log;
 pub mod storage_dump;
 pub mod storage_dump_recovery;
 pub mod storage_dump_session;
+#[cfg(unix)]
+pub mod synthetic_passkey;
 pub mod transfer_source;
 pub mod two_instances;
 

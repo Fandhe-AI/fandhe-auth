@@ -67,6 +67,8 @@ enum Mode {
     SessionKeepsLineage,
     /// (n8) 認証手段の失効が、失効させたセッションの系列を失効させない。
     CredentialKeepsLineage,
+    /// 認証手段の失効が、`keep_session` でない失効済みのセッションの系列を残す。
+    CredentialSkipsRevokedSession,
     /// (n9) 系列を失効させても通知を積まない。
     NoLineageNotices,
     /// (n10) 失効させたセッションの通知を積まない。
@@ -135,6 +137,18 @@ enum Mode {
     ForeignKeepAcceptsRevoked,
     /// (n42) 同じ条件で、未知の認証手段の削除を受け付ける。
     ForeignKeepAcceptsUnknown,
+    /// (n43) 認証手段の失効が、操作中のセッションの条件を見ない。
+    ActingIgnored,
+    /// (n44) 保存先に無い操作中のセッションを通す。
+    ActingUnstoredPasses,
+    /// (n45) 別の本人の有効なセッションを通す。
+    ActingForeignPasses,
+    /// (n46) 失効済みの本人のセッションを通す。
+    ActingRevokedPasses,
+    /// (n47) 絶対期限の切れた本人のセッションを通す。
+    ActingExpiredPasses,
+    /// (n48) 操作中のセッションで拒みながら、本人のセッションを失効させる。
+    ActingRefusalRevokes,
 }
 
 /// 準備で置くセッションの、操作の時刻から無操作の期限までの残り（試験の値。1 時間の 1 分前）。
@@ -350,7 +364,11 @@ impl Fake {
                 }
                 let hit = match l.owner {
                     Owner::Session(k) => {
-                        if mode == Mode::SkipRevokedOwner && was_revoked.contains(&k) {
+                        if (mode == Mode::SkipRevokedOwner && was_revoked.contains(&k))
+                            || (mode == Mode::CredentialSkipsRevokedSession
+                                && was_revoked.contains(&k)
+                                && Some(k) != keep)
+                        {
                             false
                         } else {
                             mode == Mode::KeepLineage
@@ -510,6 +528,7 @@ impl Fake {
             if self.accepts_despite_keep(p, cred, keep)? {
                 return Ok(());
             }
+            self.check_acting(p, key(c.acting().session()), c.at_ms())?;
             let found = {
                 let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
                 match s.credentials.iter_mut().find(|e| e.0 == p && e.1 == cred) {
@@ -568,6 +587,37 @@ impl Fake {
                 }
             }
         }
+    }
+
+    /// 操作中のセッションの条件（本人・未失効・絶対期限の内。`SESS-38`）。
+    fn check_acting(&self, principal: &[u8], acting: u64, at_ms: i64) -> Result<(), StoreError> {
+        let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+        let stored = s.sessions.iter().find(|e| e.1 == acting);
+        let own = stored.is_some_and(|e| e.0 == principal);
+        let revoked = stored.is_some_and(|e| e.2);
+        let known = stored.is_some();
+        let expired = s
+            .times
+            .iter()
+            .any(|e| e.0 == acting && at_ms >= e.1.expires_at_ms);
+        let passes = match self.mode {
+            Mode::ActingIgnored => true,
+            Mode::ActingUnstoredPasses => !known || (own && !revoked && !expired),
+            Mode::ActingForeignPasses => known && !revoked && !expired,
+            // 失効済みの `keep_session` の系列を残す形は、そのセッションの削除を受け付ける所でだけ現れる。
+            Mode::ActingRevokedPasses | Mode::KeepRevokedLineage => own && !expired,
+            Mode::ActingExpiredPasses => own && !revoked,
+            _ => own && !revoked && !expired,
+        };
+        if passes {
+            return Ok(());
+        }
+        if self.mode == Mode::ActingRefusalRevokes {
+            for e in s.sessions.iter_mut().filter(|e| e.0 == principal) {
+                e.2 = true;
+            }
+        }
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
     }
 
     /// (n34)(n35)(n36)(n38)(n39)(n40)(n41)(n42) 状態を変えずに受け付ける形かどうか。
@@ -1027,7 +1077,7 @@ fn run_delete(mode: Mode) -> TableRun {
 fn correct_fake_passes_every_credential_delete_case() {
     let r = run_delete(Mode::Correct);
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((r.executed(), r.failed()), (5, 0));
+    assert_eq!((r.executed(), r.failed()), (7, 0));
 }
 
 #[test]
@@ -1037,6 +1087,8 @@ fn credential_delete_negative_controls_are_caught() {
     let rejected = "AUDB-47/credential-delete-rejected";
     let keep = "AUDB-47/credential-delete-keep-session";
     let revoked = "AUDB-47/credential-delete-revoked-keep";
+    let ended = "AUDB-47/credential-delete-revoked-session";
+    let acting = "AUDB-47/credential-delete-acting-invalid";
     for (mode, must_fail, must_pass) in [
         (Mode::CredentialMarkOnly, vec![all], vec![rejected]),
         (Mode::CredentialSkipsMark, vec![all], vec![rejected]),
@@ -1086,6 +1138,13 @@ fn credential_delete_negative_controls_are_caught() {
             vec![rejected],
             vec![all, twice, keep, revoked],
         ),
+        // 失効済みのセッションの系列を残す形。渡していない分だけ残すと、新しいケースだけが落ちる。
+        (
+            Mode::CredentialSkipsRevokedSession,
+            vec![ended],
+            vec![all, twice, rejected, keep, revoked],
+        ),
+        (Mode::SkipRevokedOwner, vec![ended], vec![all]),
         // 操作中への通知は、残す形を流すケースが見つける。
         (Mode::KeepNotice, vec![keep, twice], vec![all, rejected]),
         (Mode::KeepLineage, vec![keep], vec![all, rejected]),
@@ -1108,6 +1167,13 @@ fn credential_delete_negative_controls_are_caught() {
             vec![revoked],
             vec![all, keep, rejected],
         ),
+        // 操作中のセッションの条件を見ない・一部だけ見る・拒否して一部を書く形。
+        (Mode::ActingIgnored, vec![acting], vec![all, keep]),
+        (Mode::ActingUnstoredPasses, vec![acting], vec![all, keep]),
+        (Mode::ActingForeignPasses, vec![acting], vec![all, keep]),
+        (Mode::ActingRevokedPasses, vec![acting], vec![all, keep]),
+        (Mode::ActingExpiredPasses, vec![acting], vec![all, keep]),
+        (Mode::ActingRefusalRevokes, vec![acting], vec![all, keep]),
     ] {
         let r = run_delete(mode);
         let failed = failed_ids(&r);
@@ -1250,7 +1316,7 @@ fn partial_revoke_is_not_misread_as_notice_only() {
 }
 
 // 8/8: 5 つの表を一式で流す。
-const SUITE_IDS: [&str; 24] = [
+const SUITE_IDS: [&str; 26] = [
     "AUDB-47/principal-lineages",
     "AUDB-47/principal-sessions-lineages",
     "AUDB-47/revoked-owner-lineage",
@@ -1268,6 +1334,8 @@ const SUITE_IDS: [&str; 24] = [
     "AUDB-47/credential-delete-rejected",
     "AUDB-47/credential-delete-keep-session",
     "AUDB-47/credential-delete-revoked-keep",
+    "AUDB-47/credential-delete-revoked-session",
+    "AUDB-47/credential-delete-acting-invalid",
     "AUDB-47/principal-injection",
     "AUDB-47/principal-sessions-injection",
     "AUDB-47/credential-delete-injection",

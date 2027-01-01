@@ -21,6 +21,7 @@ use fandhe_auth_db_tests::contract::enrollment::grant::{
     FirstPasskeyGrantConditionSeed, FirstPasskeyGrantReadBack, FirstPasskeyGrantRestoreRevocation,
     GrantEffects,
 };
+use fandhe_auth_db_tests::contract::session::ActingSessionSeed;
 use std::future::{Future, ready};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
@@ -63,7 +64,7 @@ struct State {
     grants: Vec<GrantRow>,
     /// 成功した変更の記録。変更と同じロックの中で積む（HOST-11・HOST-12）。
     records: Vec<(PrincipalId, ChangeKind)>,
-    /// 判定材料（試験用の私的な集合。入力の形は TASK-759 と人の確認待ち）。既定は空で、全て有効。
+    /// 判定材料は入力で受けず行から見る（案で人の確認待ち）。これは試験で行の状態を作る私的な集合で、既定は空（全て有効）。
     unlinked: Vec<ExternalIdentityKey>,
     disabled_connections: Vec<ConnectionId>,
     disabled_principals: Vec<PrincipalId>,
@@ -474,6 +475,23 @@ impl FirstPasskeyGrantInterrupted for MemoryEnrollmentStore {
         at: GrantConsumeInjection,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         ready(self.consume_now(redemption, now_ms, Some(at)))
+    }
+}
+
+/// セッションの表を持たないので、ID を返すだけ（この実装の削除は操作中の条件を見ない）。
+impl ActingSessionSeed for MemoryEnrollmentStore {
+    fn seed_acting_session(
+        &self,
+        _who: &PrincipalId,
+        _at_ms: i64,
+    ) -> impl Future<Output = Result<SessionId, StoreError>> + Send {
+        ready(
+            SessionId::new(format!(
+                "{:016x}",
+                std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), "enrollment")
+            ))
+            .ok_or(StoreError::Unknown),
+        )
     }
 }
 

@@ -226,6 +226,12 @@ fn later_setters_change_only_their_field() {
     assert_eq!(c.client_assertion_max_lifetime(), Some(d));
     assert_ne!(c, base);
     assert_eq!(c.rp_iat_future_tolerance(), None);
+    let c = base
+        .clone()
+        .with_provider_issuer("https://issuer.example.test");
+    assert_eq!(base.provider_issuer(), None);
+    assert_eq!(c.provider_issuer(), Some("https://issuer.example.test"));
+    assert_ne!(c, base);
 }
 
 #[test]

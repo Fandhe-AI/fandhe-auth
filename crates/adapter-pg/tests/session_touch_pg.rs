@@ -1,4 +1,4 @@
-//! 延長の 1 文の、ロック待ちと書き込み回数の試験（TASK-224 3/8。`SESS-19`・`SESS-20`・`AUDB-21`）。Docker が要るので `#[ignore]`。
+//! 延長の 1 文の、ロック待ちと書き込み回数の試験（TASK-224。`SESS-19`・`SESS-20`・`AUDB-21`）。Docker が要るので `#[ignore]`。
 //! 参照実装だけの確認で、組込み先の合格にも `AUDB-21` の確定にも数えない（`ACPT-7`）。
 
 mod common;
@@ -9,9 +9,12 @@ use std::time::Duration;
 use fandhe_auth_adapter_pg::{PgSessionStore, install_session_schema};
 use fandhe_auth_core::auth_config::AuthConfig;
 use fandhe_auth_core::db_contract::{
-    Rejection, SessionId, SessionStore, SessionTouchInterval, SessionTouchOutcome, StoreError,
+    ChangeKind, PresentedSession, PrincipalId, Recorded, Rejection, SessionId, SessionLineageId,
+    SessionRecord, SessionStore, SessionTouchInterval, SessionTouchOutcome, SessionValueHash,
+    StoreError,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
+use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
@@ -111,6 +114,68 @@ async fn touch_behind(
     touch.await.expect("join")
 }
 
+/// 1 件を「確認してから延長」の順で通すのを 1,000 件、T_touch の窓（半開）で流す。
+/// 書き込みは保存先のトリガで数え、窓ごとにちょうど 1 回であることを確かめる（`SESS-20`）。
+async fn thousand_requests_write_once_per_interval(pool: &PgPool, store: &PgSessionStore) {
+    let value = rand_secret();
+    let digest: [u8; 32] = sha256(&value).try_into().expect("32 bytes");
+    let row = SessionRecord::at_login(
+        SessionLineageId::new(vec![6, 0x11]).expect("lineage"),
+        PrincipalId::new(vec![6; 4]).expect("principal"),
+        SessionValueHash::new(digest),
+        CREATED,
+        EXPIRES,
+        AuthConfig::new().session_idle_timeout(),
+        CREATED,
+    )
+    .expect("row");
+    store
+        .insert_session(Recorded::new(row, ChangeKind::Issuance))
+        .await
+        .expect("insert");
+    let presented =
+        PresentedSession::new(SecretString::new(value.clone())).expect("presented value");
+    // 参照実装が作る行の鍵は、値の SHA-256 の 16 進の SHA-256（`row_state` の引数はその 16 進）。
+    let key: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+
+    // 2 つ目の窓は、途中で前の記録から T_touch が過ぎる。
+    for (start, record) in [(DUE, DUE), (DUE + 30_000, DUE + 60_000)] {
+        let times: Vec<i64> = (0..1_000).map(|k| start + k * 59_999 / 999).collect();
+        let record = times
+            .iter()
+            .copied()
+            .find(|&t| t >= record)
+            .expect("in window");
+        let base = writes(pool).await;
+        let mut recorded = 0;
+        let mut after_first = None;
+        for &now in &times {
+            let session = store
+                .authenticate_session(&presented, now)
+                .await
+                .expect("authenticate")
+                .expect("live session");
+            match store
+                .touch_session(session.session(), now, interval())
+                .await
+            {
+                Ok(SessionTouchOutcome::Recorded) => recorded += 1,
+                got => assert_eq!(got, Ok(SessionTouchOutcome::Thinned)),
+            }
+            if start == DUE && after_first.is_none() {
+                after_first = Some(row_state(pool, &key).await);
+            }
+        }
+        assert_eq!((recorded, writes(pool).await - base), (1, 1), "{start}");
+        let after_last = row_state(pool, &key).await;
+        assert_eq!(after_last.0, record, "{start}");
+        // 1 件目で書く窓では、残りの要求は行を書き換えもロックもしない。
+        if let Some(first) = after_first {
+            assert_eq!(after_last, first);
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn touch_waits_for_concurrent_writes_and_writes_once() {
@@ -182,6 +247,8 @@ async fn touch_waits_for_concurrent_writes_and_writes_once() {
     assert_eq!(got, Ok(SessionTouchOutcome::Thinned));
     assert_eq!(row_state(&pool, &value).await, before);
     assert_eq!(writes(&pool).await, 1);
+
+    thousand_requests_write_once_per_interval(&pool, &store).await;
 
     pool.close().await;
     running.stop().expect("stops");

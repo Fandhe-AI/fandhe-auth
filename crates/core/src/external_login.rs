@@ -50,6 +50,7 @@
 //! 開始の順序（仮称 `start_external_login`。固定から Plugin の URL の照合・保存まで。crate 内）は `start` module に置く。
 //! 完了の入口（仮称 `complete_external_login`。消費から根拠の照合まで。crate 内）は `complete` module に置く。
 //! 完了の後の本人の引き当て（仮称 `complete_linked_login`。`PLG-19`。crate 内）は `linked_login` module に置く。
+//! 最初の passkey の登録の許可の再発行の口（`IDLK-22`。crate 内）は `first_passkey_reissue` module に置く。
 //! 方式ごとの検査表（仮称 `MethodCheckTable`。`PLG-41`）は crate 内の `method_check` module に置く（型と項目の一覧だけを持つ）。
 //! OIDC・OAuth 2.0・SAML の固有の登録の項目の検査は crate 内の `oidc_connection_check`・`oauth_connection_check`・
 //! `saml_connection_check` module に置く。共通の項目と固有をまとめて流す入口は `connection_validate`、通った接続だけを受ける
@@ -827,6 +828,9 @@ mod connection_validate_tests;
 mod evidence_match;
 #[cfg(test)]
 mod evidence_match_tests;
+mod first_passkey_reissue;
+#[cfg(test)]
+mod first_passkey_reissue_tests;
 mod flow_seal;
 mod flow_store;
 pub(crate) mod flow_ttl;

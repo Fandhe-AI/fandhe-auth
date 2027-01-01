@@ -121,7 +121,15 @@ async fn redeem<S: InvitationStore>(
     Ok(result)
 }
 
-async fn expect_unusable<S: InvitationStore>(
+/// ほかの表が未消費の招待を置くための口。
+pub(super) async fn unused_value<S: LedgerInvitationSeed>(
+    store: &S,
+    issuer: &PrincipalId,
+) -> Result<SecretString, String> {
+    invite(store, issuer).await
+}
+
+pub(super) async fn expect_unusable<S: InvitationStore>(
     store: &S,
     value: &SecretString,
     ctx: &str,
@@ -142,7 +150,7 @@ async fn expect_unusable<S: InvitationStore>(
     Ok(())
 }
 
-async fn expect_usable<S: InvitationStore>(
+pub(super) async fn expect_usable<S: InvitationStore>(
     store: &S,
     value: &SecretString,
     ctx: &str,

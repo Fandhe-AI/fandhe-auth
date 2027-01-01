@@ -3,9 +3,9 @@
 //! 再認証の鮮度を確かめてから、台帳先行の削除の入口（`ledger_append`）を通す。確認で拒否した要求は台帳にも保存先にも書かない。
 //! DB の側では、削除と他セッションの失効はこの 1 操作の原子性に任せ、2 回の呼び出しに分けない（`SESS-33`・`AUDB-47`）。
 //! 操作中のセッションは残す（`SESS-34`・検討中）。残す対象は関門の照会の結果からだけ取る。
-//! 台帳の再適用は認証手段の印だけでセッションを失効させないので、解けるまで入口を外へつながない。TODO(#7896)
-//! DB の更新は操作中のセッションの有効性を確かめないので、解けるまで入口を外へつながず、本番の経路へ結線しない。
-//! TODO(#7965)
+//! 台帳の再適用は認証手段の印だけでセッションを失効させないので、解けるまで入口を外へつながない。TODO(#8324)
+//! 操作中のセッションが有効であることは、台帳へ書く前と、DB の更新と同じ操作の中の両方で確かめる
+//! （`D-2026-12-26-1` の (3)(l)）。
 //! 台帳の ID が違う・未登録・読めない間は削除を拒むが、ログインと発行はまだ止まらない。止める仕組み（`TASK-549`）が入るまで入口をつながない
 //! （`D-2026-12-31-2` の (3)(b)）。TODO(#1573)
 //! 再認証をしていなくても、ログインの `auth_time` が窓の内なら通る（`SESS-40`・検討中）。
@@ -52,12 +52,13 @@ pub(crate) enum PasskeyDeleteError {
     /// 台帳の入口が追記の段で止めた。DB は更新していない。追記の戻りの台帳の ID が違ったときや応答を失ったときは、
     /// 記録が台帳に残りうるので、「書いていない」と扱わない。
     Ledger(StoreError),
-    /// 台帳に書けた後の DB の更新の失敗。この時点では削除済みとも未削除とも扱わない。
+    /// 結果を確かめられない。台帳に書けた後に DB の更新が失敗した（操作中のセッションの条件の拒否を含む）。
+    /// この時点では削除済みとも未削除とも扱わず、「消えていない」と利用者へ示さない。
     ///
     /// 台帳が先行し、再適用（`ORST-10`）は passkey を失効させるだけで、本人の他のセッションと refresh の系列は
     /// 残る（`SESS-33`）。再適用の後に入口から再試行しても [`Self::Denied`] で、残りの失効に届かない。
-    /// 解けるまで入口を外へつながない。TODO(#7896)
-    Delete(StoreError),
+    /// 解けるまで入口を外へつながない。TODO(#8324)
+    Unconfirmed(StoreError),
 }
 
 fn failed(error: LedgerWriteError<EntranceRefusal>) -> PasskeyDeleteError {
@@ -69,7 +70,7 @@ fn failed(error: LedgerWriteError<EntranceRefusal>) -> PasskeyDeleteError {
         }
         LedgerWriteError::Refused(EntranceRefusal::Read(e)) => PasskeyDeleteError::Read(e),
         LedgerWriteError::Ledger(e) => PasskeyDeleteError::Ledger(e),
-        LedgerWriteError::Update(e) => PasskeyDeleteError::Delete(e),
+        LedgerWriteError::Update(e) => PasskeyDeleteError::Unconfirmed(e),
     }
 }
 
@@ -78,9 +79,9 @@ fn failed(error: LedgerWriteError<EntranceRefusal>) -> PasskeyDeleteError {
 /// - 前提: CSRF の検査は呼び出し側。持ち主の照合は台帳の追記の前に行う（他の本人と未知の credential は区別しない）。
 /// - セッション: 操作中を残し、本人の他の全セッションが失効する。拒否ではどれも失効させない（`SESS-45`）。
 ///   関門から判定までに操作中が失効すると [`ReauthGateRefusal::SessionInvalid`] の拒否。
-/// - **限界**: 判定の後に操作中が失効するか値が替わっても削除は成立し、残らず全て失効しうる。失効が増える側
-///   だが、決定の向き（拒否する。`D-2026-12-26-1` の (3)(l)）とは違う。解けるまで外へつながず、結線しない。
-///   TODO(#7965)
+/// - 判定の後に操作中が失効するか値が替わると、DB の更新が拒否し [`PasskeyDeleteError::Unconfirmed`]。
+///   DB は何も変えないが、記録は台帳に残り、再適用はその passkey を失効させる（`ORST-10`）。
+///   同じ本人の並行の削除でも起き、台帳が先の間は `ORST-10` の停止が全体に効く。TODO(#1573)
 /// - エラー: `Err` は削除済みと扱わない。再試行しない（`AUDB-28`・`AUDB-30`）。
 pub(crate) async fn delete_passkey_with_session<L, A, S, C, R>(
     ledger: &L,
@@ -119,7 +120,7 @@ where
         sessions,
         credentials,
         revocations,
-        holder.session(),
+        holder.into_acting_session(),
         credential_id,
     )
     .await

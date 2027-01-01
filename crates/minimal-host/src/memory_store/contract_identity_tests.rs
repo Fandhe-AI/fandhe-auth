@@ -3,10 +3,11 @@
 use std::cell::RefCell;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Contact, ContactRegistration, CredentialEnrollment, CredentialId,
-    CredentialRevocation, CredentialStore, ExternalIdentityLink, ExternalIdentityUnlink,
-    NewCredential, PrincipalHandle, PrincipalId, PrincipalRole, PrincipalStore, Recorded,
-    Rejection, RevocationStore, RoleAssignment, StoreError,
+    ActingSessionAfter, ActingSessionCondition, AuthenticatedSession, ChangeKind, Contact,
+    ContactRegistration, CredentialEnrollment, CredentialId, CredentialRevocation, CredentialStore,
+    ExternalIdentityLink, ExternalIdentityUnlink, NewCredential, PrincipalHandle, PrincipalId,
+    PrincipalRole, PrincipalStore, Recorded, Rejection, RevocationStore, RoleAssignment,
+    StoreError,
 };
 use fandhe_auth_core::external_assertion::ConnectionId;
 use fandhe_auth_db_tests::contract::credential::lifecycle::{self, WatchWindow};
@@ -16,6 +17,7 @@ use fandhe_auth_db_tests::contract::identity_link::boundary::{
 };
 use fandhe_auth_db_tests::contract::identity_link::{self, summary, unlink};
 use fandhe_auth_db_tests::contract::principal::profile;
+use fandhe_auth_db_tests::contract::session::ActingSessionSeed;
 use fandhe_auth_db_tests::contract::{enrollment, principal};
 
 use super::contract_tests::{block_on, run_table};
@@ -192,7 +194,6 @@ fn outside(window: WatchWindow, before: &State, now: &State) -> u64 {
         devices.is_empty(),
         pending.is_empty(),
         recovery.is_empty(),
-        sessions.is_empty(),
         agents.is_empty(),
         auth_codes.is_empty(),
         invitations.is_empty(),
@@ -228,6 +229,8 @@ fn outside(window: WatchWindow, before: &State, now: &State) -> u64 {
         v
     };
     let owned = [
+        // 削除は操作中のセッションを残すので、どの窓でもセッションは変わらない。
+        *sessions == before.sessions,
         state_write || consumed(webauthn) == consumed(&before.webauthn),
         credential_write || revocation || *credentials == before.credentials,
         credential_write || *enrollments == before.enrollments,
@@ -400,8 +403,12 @@ fn pkey_26_sign_count_update_is_rejected_after_revocation() {
     for id in [&gone, &kept] {
         block_on(store.register_credential(&NewCredential::new(p.clone(), id.clone()))).unwrap();
     }
+    let session = block_on(store.seed_acting_session(&p, 1_700_000_000_000)).expect("session");
+    let current = AuthenticatedSession::new(session, p.clone());
+    let acting = ActingSessionCondition::new(current, 1_700_000_000_000);
+    let keep = ActingSessionAfter::Keep;
     block_on(store.revoke_credential_with_notice(Recorded::new(
-        CredentialRevocation::new(p.clone(), gone.clone(), None, 1_700_000_000_000),
+        CredentialRevocation::new(acting, gone.clone(), keep),
         ChangeKind::Revocation,
     )))
     .unwrap();

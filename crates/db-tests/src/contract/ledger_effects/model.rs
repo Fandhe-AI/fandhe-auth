@@ -25,6 +25,31 @@ pub(super) struct Snapshot {
     keys: Vec<Option<i64>>,
 }
 
+/// 失効・退役の時刻の期待（`D-2026-12-31-3` の (3)(r)）。
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Times {
+    /// 対象の記録が番号の順に届く: 番号が最小の記録の `at_ms`。
+    First,
+    /// 番号の順に届かない: どの記録の時刻にするかは未定なので、対象の記録のどれかの `at_ms`。
+    AnyRecord,
+}
+
+fn time_matches(
+    history: &[LedgerRecord],
+    times: Times,
+    target: &LedgerTarget,
+    got: Option<i64>,
+) -> bool {
+    let own = || history.iter().filter(|r| r.target() == target);
+    match times {
+        Times::First => got == own().min_by_key(|r| r.seq()).map(LedgerRecord::at_ms),
+        Times::AnyRecord => match got {
+            Some(got) => own().any(|r| r.at_ms() == got),
+            None => own().next().is_none(),
+        },
+    }
+}
+
 /// `Retryable` だけを上限つきでやり直す。
 pub(in crate::contract) async fn retrying<T, F, Fut>(what: &str, mut call: F) -> Result<T, String>
 where
@@ -151,7 +176,7 @@ fn principal_after(history: &[LedgerRecord], id: &PrincipalId) -> LedgerPrincipa
 }
 
 /// 失効の番号の下限。最初の削除より後の API Key のまとめての失効は、番号を進める契約の文が無いので
-/// 数えない（削除を終端にする保存先も通す。#8252）。
+/// 数えない（削除を終端にする保存先も通す。#8304）。
 fn api_keys_floor(history: &[LedgerRecord], id: &PrincipalId) -> Option<LedgerSeq> {
     use LedgerEntryKind as K;
     let own = || {
@@ -216,7 +241,7 @@ pub(super) async fn expect<S: LedgerEffectReadBack>(
     history: &[LedgerRecord],
     ctx: &str,
 ) -> Result<Snapshot, String> {
-    expect_shown(store, targets, history, history, ctx).await
+    expect_shown(store, targets, history, history, Times::First, ctx).await
 }
 
 /// [`expect`] と同じ。失敗の文には、最初に違った対象の `shown` の種類の並びを出す。
@@ -225,6 +250,7 @@ pub(super) async fn expect_shown<S: LedgerEffectReadBack>(
     targets: &Targets,
     history: &[LedgerRecord],
     shown: &[LedgerRecord],
+    times: Times,
     ctx: &str,
 ) -> Result<Snapshot, String> {
     let snapshot = read(store, targets).await?;
@@ -243,10 +269,8 @@ pub(super) async fn expect_shown<S: LedgerEffectReadBack>(
         .iter()
         .zip(&snapshot.credentials)
         .filter(|(id, got)| {
-            let revoked = history
-                .iter()
-                .any(|r| matches!(r.target(), LedgerTarget::Credential(c) if c == *id));
-            got.is_some() != revoked
+            let target = LedgerTarget::Credential((*id).clone());
+            !time_matches(history, times, &target, **got)
         })
         .map(|(id, _)| id)
         .collect();
@@ -255,10 +279,8 @@ pub(super) async fn expect_shown<S: LedgerEffectReadBack>(
         .iter()
         .zip(&snapshot.keys)
         .filter(|(id, got)| {
-            let retired = history
-                .iter()
-                .any(|r| matches!(r.target(), LedgerTarget::SigningKey(k) if k == *id));
-            got.is_some() != retired
+            let target = LedgerTarget::SigningKey((*id).clone());
+            !time_matches(history, times, &target, **got)
         })
         .map(|(id, _)| id)
         .collect();

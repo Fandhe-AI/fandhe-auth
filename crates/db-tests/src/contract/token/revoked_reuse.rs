@@ -9,7 +9,7 @@
 //! [`exchange_lineage`](super::exchange_lineage) の表が見る。失効と回転の同時実行は見ない。
 //! 今の値の拒否は持ち主のセッション・登録の失効だけでも満たすので、系列と `jti` の失効そのものはこの表で見ない。
 //! 対象外の系列の消費済みの値と、期限の切れた消費済みの値の扱いも見ない。
-//! 台帳の記録を付けない復旧の完了（`complete_recovery`。本番では使わない）の後も見ない（追跡 #8256）。
+//! 台帳の記録を付けない復旧の完了（`complete_recovery`。本番では使わない）の後も見ない（追跡 #8364）。
 //! 失敗の理由は段の名前・試行・件数だけで、値・ID を出さない（SECR-23）。表の名前と id は仮称で人の確認待ち。
 //! 合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
@@ -20,12 +20,13 @@ use super::{Refresh, T, client, rotate, runtime_secret};
 use crate::contract::session::{SessionSeed, SessionValueHashSource, assign_standard_scope};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, AgentRegistrationRevocation, ChangeKind, CredentialId,
-    CredentialRevocation, CredentialStore, NewCredential, OwnSessionRevocation, OwnSessionRevoked,
-    PresentedSession, PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
-    RefreshRotationOutcome, RevocationStore, SessionHandle, SessionId, SessionLineageId,
-    SessionOrigin, SessionOriginRevocation, SessionRevocation, SessionScopeAssignment,
-    SessionStore, StoreError, TokenStore,
+    ActingSessionAfter, ActingSessionCondition, AgentRegistrationId, AgentRegistrationRevocation,
+    AuthenticatedSession, ChangeKind, CredentialId, CredentialRevocation, CredentialStore,
+    NewCredential, OwnSessionRevocation, OwnSessionRevoked, PresentedSession, PrincipalId,
+    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RefreshRotationOutcome,
+    RevocationStore, SessionHandle, SessionId, SessionLineageId, SessionOrigin,
+    SessionOriginRevocation, SessionRevocation, SessionScopeAssignment, SessionStore, StoreError,
+    TokenStore,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 
@@ -509,15 +510,17 @@ where
                 owned(store, n, &second.id, 2, &mut revoked).await?;
                 owned(store, n, &stranger.id, 1, &mut kept).await?;
                 agent(store, n, &who, 1, &mut kept).await?;
-                let keep_session = if keep {
+                let (acting, after) = if keep {
                     let staying = login(store, n, &who).await?;
                     owned(store, n, &staying.id, 1, &mut kept).await?;
-                    Some(staying.id)
+                    (staying.id, ActingSessionAfter::Keep)
                 } else {
-                    None
+                    (first.id.clone(), ActingSessionAfter::Revoke)
                 };
 
-                let change = CredentialRevocation::new(who, credential, keep_session, REVOKED_AT);
+                let session = AuthenticatedSession::new(acting, who);
+                let acting = ActingSessionCondition::new(session, REVOKED_AT);
+                let change = CredentialRevocation::new(acting, credential, after);
                 store
                     .revoke_credential_with_notice(revocation(change))
                     .await

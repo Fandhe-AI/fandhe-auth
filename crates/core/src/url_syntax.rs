@@ -38,6 +38,14 @@ pub(crate) fn percent_encoding_ok(s: &str) -> bool {
     })
 }
 
+/// URL の実装が `.`・`..` と読んで畳む path の区切りか（`%2e` の形を含む。WHATWG URL）。
+/// 外向き通信の宛先の許可リストと発行者の形の検査が使う。client に写しは無い。
+pub(crate) fn is_dot_segment(segment: &str) -> bool {
+    [".", "..", "%2e", ".%2e", "%2e.", "%2e%2e"]
+        .iter()
+        .any(|dot| segment.eq_ignore_ascii_case(dot))
+}
+
 /// authority（`//` の後から最初の `/`・`?`・`#` の手前まで）と、そこから後ろを分ける。
 pub(crate) fn split_authority(rest: &str) -> (&str, &str) {
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());

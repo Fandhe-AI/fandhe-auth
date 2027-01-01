@@ -195,3 +195,44 @@
 | `make api-diff` | 2 | 未検証（`cargo-public-api` が無い） |
 
 ゲートの通過は「このコマンドがこの範囲で通った」証拠で、行の「確定」ではない（`ACPT-7`）。
+
+## 追記（2026-12-31。#7881。上の文は記録した時点のもので、書き換えない）
+
+公開の認可の口を、監査の送り先を必ず受け取る `authorize_admin_action_recorded`（仮称・人の確認待ち）に置き換えた（`D-2026-12-25-3` の (3)(i)。厳しくする向き。公開 API の破壊的変更）。`authorize_admin_action` は crate の中だけにした。上の「本体は管理操作で `authorize_admin_action` を通す」は、組込み先にはこの新しい口と読む。
+
+| 行 | 中身 | 試験（〔モック〕。`tests/host_authorizer_fail_closed.rs`・`audit_tests.rs`） |
+|---|---|---|
+| `HOST-12` | 送信の失敗は拒否のままで、成否を `into_parts()` で返す | `host_12_sink_failure_is_returned_and_never_turns_into_allow`・`sink_no_response_keeps_the_refusal_pending` |
+| `HOST-13` | 記録は操作と理由の固定の語と時刻だけ | `public_entry_event_carries_no_actor_or_resource` |
+| `HOST-15` | 拒否は 1 件記録し、外向きの形は 1 種類 | `host_15_every_refusal_is_recorded_once_and_never_executes`・`host_15_outward_form_is_identical_for_every_reason_and_sink_result` |
+| `LIFE-40` | 自己再招待は認可が許可しても拒否する | `life_40_self_reinvite_is_refused_even_when_the_host_allows` |
+
+`HOST-15`・`LIFE-40` を満たした記録でも「確定」でもない（`ACPT-7`）。
+
+変異の確認（コミットしない。`host_authorizer_fail_closed` の 9 件のうち落ちた数。head `ea142c411` で流した）: 送信を省く 5、自己対象の検査を外す 3、送信の失敗のときに印を返す 2、送信の後に成否によらず印を返す 4、操作の語を 1 つに畳む 5。戻した後は全て通る。
+
+残りと限界:
+
+- 自己対象の比較は文字列の一致。crate の外からは本体の内部の形への変換を使えないので、`actor` と `resource` の形が違うと検出できない。
+- 停止・削除の自己対象の拒否は無い（#1874・#1882）。`HostAuthorizer::authorize` の直接の呼び出しは型で止められない。
+- 拒否の記録に操作者・対象の識別子を載せるかは未決（決める人は利用者。伺う時期は #7881 の PR をマージする前。Claude の案）。今は載せない。先の決定 `D-2026-12-22-7` の (3)(n) は識別子を `HOST-13` の範囲に限る。これを「載せてよい上限」と読んだのは Claude の読みで、「載せる」と読む余地がある。
+- security-auditor の監査はこの作業では流していない。
+
+流したコマンド（base `92e18b1da`・版を上げる前の head `fda9ee87b`。版は 0.0.26 から 0.0.27）:
+
+| コマンド | 終了コード | 結果 |
+|---|---|---|
+| `cargo semver-checks -p fandhe-auth-core --baseline-rev 92e18b1da --release-type minor` | 100 | 出るのは `authorize_admin_action` の撤去の 1 件だけ。版を上げる前と後の両方で流した |
+| 同じ形で `-p fandhe-auth-client`・`fandhe-auth-secret`・`fandhe-auth-db-tests`・`fandhe-auth-plugin-oidc`（版を上げた後） | 0 | 更新は不要 |
+| `make api-diff` | 2 | 未検証（`cargo-public-api` が無い） |
+| `make test-ci-1`・`make test-ci-2` | 0 | 8465 passed・0 failed・457 ignored（`make test` は時間の上限で打ち切ったので数えない） |
+| `make build`・`make lint`・`make check`・`make pid-exits`・`make audit-ids`・`make core-calls` | 0 | 失敗 0 |
+
+`main` の取り込みの後に流し直した（base `109e53c0c347ac1ba474c5c87907241ef1912d3f`・head `ea142c411c8c61c944c4c0a257472f9c770481e8`。この後のコミットは記録だけで、`crates/` と `Cargo.toml` は変えていない）。出たのは `authorize_admin_action` の撤去の 1 件だけ。
+
+| コマンド | 終了コード | 結果 |
+|---|---|---|
+| `cargo semver-checks -p fandhe-auth-core --baseline-rev 109e53c0c347ac1ba474c5c87907241ef1912d3f --release-type minor` | 100 | `function_missing` 1 件（`host_authorizer::authorize_admin_action`）。207 pass・1 fail |
+| 同じ形で `-p fandhe-auth-client`・`fandhe-auth-secret`・`fandhe-auth-db-tests`・`fandhe-auth-plugin-oidc` | 0 | 各 208 pass。更新は不要 |
+| `make build`・`make lint`・`make check`・`make pid-exits`・`make audit-ids`・`make core-calls`・`make secret-scan` | 0 | 失敗 0 |
+| `make test-ci-1`・`make test-ci-2` | 0 | 8470 passed・0 failed・457 ignored |

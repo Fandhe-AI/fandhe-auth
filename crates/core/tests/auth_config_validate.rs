@@ -34,6 +34,9 @@ const REQUIRED: [(&str, Setter); 8] = [
     }),
 ];
 
+/// 型が `Option` でも未設定を `validate` が通す欄。足すときは、使う側で未設定を拒否する箇所を示す。
+const UNSET_ALLOWED: [&str; 1] = ["provider_issuer"];
+
 fn complete() -> AuthConfig {
     REQUIRED
         .iter()
@@ -77,6 +80,25 @@ fn each_missing_item_is_rejected_by_name() {
             .fold(AuthConfig::new(), |config, (_, set)| set(config));
         assert_rejected(&config, missing, ConfigErrorKind::Unset);
     }
+}
+
+/// 発行者の未設定は通し、空文字と不正な形は拒否する（`DPOL-48`。番号 321）。
+#[test]
+fn provider_issuer_may_be_unset_but_not_malformed() {
+    let valid = complete().validate().expect("unset issuer is allowed");
+    assert_eq!(valid.config().provider_issuer(), None);
+    for bad in [
+        "",
+        " ",
+        "http://issuer.example.test",
+        "https://issuer.example.test/",
+    ] {
+        let config = complete().with_provider_issuer(bad);
+        assert_eq!(config.provider_issuer(), Some(bad));
+        assert_rejected(&config, "provider_issuer", ConfigErrorKind::NotAllowed);
+    }
+    let set = complete().with_provider_issuer("https://issuer.example.test");
+    assert_accepted(&set);
 }
 
 /// 各領域の検査が結線されていることの代表例（`RVPG-62`・`AMTH-8`・`RVPG-9`・`SESS-18`・`PLG-4`・`AUDB-23`）。
@@ -194,6 +216,23 @@ fn outbound_timeout_accepts_up_to_thirty_seconds() {
     for short in [Duration::ZERO, MS - NS] {
         let config = complete().with_outbound_timeout(short);
         assert_rejected(&config, "outbound_timeout", ConfigErrorKind::TooShort);
+    }
+}
+
+/// `HOST-18`・`AAUD-11`: 転送を待つ上限は 1〜30 秒（両端は受ける）。0・無制限に当たる値は拒否。
+#[test]
+fn issuance_transfer_wait_accepts_one_to_thirty_seconds() {
+    assert_eq!(AuthConfig::new().issuance_transfer_wait(), secs(5));
+    for ok in [secs(1), secs(5), secs(30)] {
+        assert_accepted(&complete().with_issuance_transfer_wait(ok));
+    }
+    for long in [secs(30) + NS, Duration::MAX] {
+        let config = complete().with_issuance_transfer_wait(long);
+        assert_rejected(&config, "issuance_transfer_wait", ConfigErrorKind::TooLong);
+    }
+    for short in [Duration::ZERO, secs(1) - MS] {
+        let config = complete().with_issuance_transfer_wait(short);
+        assert_rejected(&config, "issuance_transfer_wait", ConfigErrorKind::TooShort);
     }
 }
 
@@ -335,6 +374,14 @@ fn first_passkey_grant_ttl_has_a_range() {
         &complete().with_first_passkey_grant_ttl(secs(3_600) + NS),
         "first_passkey_grant_ttl",
         ConfigErrorKind::TooLong,
+    );
+    // state を短くすると「期限 ≥ state の有効期間」の関係式では拒否されないので、下限の検査だけを見る。
+    let short_state = complete().with_passkey_state_ttl(secs(120));
+    assert_accepted(&short_state.clone().with_first_passkey_grant_ttl(secs(300)));
+    assert_rejected(
+        &short_state.with_first_passkey_grant_ttl(secs(300) - NS),
+        "first_passkey_grant_ttl",
+        ConfigErrorKind::TooShort,
     );
 }
 
@@ -664,7 +711,7 @@ fn config_fields() -> Vec<(&'static str, &'static str)> {
 }
 
 /// HOST-19・HOST-17: 初期値から 1 欄だけを最小の単位で緩めた設定は、項目名つきで拒否する。
-/// 例外は `api_key_default_lifetime`・`invitation_ttl`・`outbound_timeout`。既定が境界でないので、最小の単位の増加は受理し、上限を超える値で拒否を見る。
+/// 例外は `api_key_default_lifetime`・`invitation_ttl`・`outbound_timeout`・`issuance_transfer_wait`。既定が境界でないので、最小の単位の増加は受理し、上限を超える値で拒否を見る。
 /// `notice_retry_cutoff`・`change_feed_retention` は長い側に境界が無いので表に入れない（下側は `retention_relation_is_checked`）。
 #[test]
 fn initial_values_cannot_be_loosened() {
@@ -752,6 +799,12 @@ fn initial_values_cannot_be_loosened() {
             c().with_outbound_timeout(secs(30) + NS),
             TooLong,
         ),
+        // 転送を待つ上限も同じで、上限（30 秒）を超える値にする。
+        (
+            "issuance_transfer_wait",
+            c().with_issuance_transfer_wait(secs(30) + NS),
+            TooLong,
+        ),
         // 秒の整数だけを受ける欄は 1 秒ずらす。
         (
             "logout_token_lifetime",
@@ -822,7 +875,7 @@ fn initial_values_cannot_be_loosened() {
     }
 }
 
-/// HOST-19: 既定値を持たない欄（型が `Option`）は `REQUIRED` と一致し、`new` はどれも埋めない。
+/// HOST-19: 既定値を持たない欄（型が `Option`）は `REQUIRED` と `UNSET_ALLOWED` の和と一致し、`new` はどれも埋めない。
 #[test]
 fn host_held_items_have_no_default() {
     let mut optional: Vec<&str> = config_fields()
@@ -831,6 +884,7 @@ fn host_held_items_have_no_default() {
         .map(|(name, _)| *name)
         .collect();
     let mut required: Vec<&str> = REQUIRED.iter().map(|(name, _)| *name).collect();
+    required.extend(UNSET_ALLOWED);
     optional.sort_unstable();
     required.sort_unstable();
     assert_eq!(optional, required);
@@ -846,7 +900,9 @@ fn host_held_items_have_no_default() {
         c.rp_iat_future_tolerance(),
         c.client_assertion_max_lifetime(),
     ];
-    assert_eq!(defaults.len(), required.len());
+    // `provider_issuer` は型が `Duration` でないので配列の外で確かめる。
+    assert_eq!(c.provider_issuer(), None);
+    assert_eq!(defaults.len() + 1, required.len());
     assert!(defaults.iter().all(Option::is_none));
 }
 
@@ -859,6 +915,10 @@ fn every_field_has_a_rejected_setting() {
     let zero = Duration::ZERO;
     let c = complete;
     let rejected: Vec<(&str, AuthConfig)> = vec![
+        (
+            "provider_issuer",
+            c().with_provider_issuer("http://issuer.example.test"),
+        ),
         ("notice_retry_cutoff", c().with_notice_retry_cutoff(zero)),
         (
             "change_feed_retention",
@@ -945,6 +1005,10 @@ fn every_field_has_a_rejected_setting() {
         ("api_key_max_lifetime", c().with_api_key_max_lifetime(zero)),
         ("invitation_ttl", c().with_invitation_ttl(zero)),
         ("outbound_timeout", c().with_outbound_timeout(zero)),
+        (
+            "issuance_transfer_wait",
+            c().with_issuance_transfer_wait(zero),
+        ),
     ];
     let mut listed: Vec<&str> = rejected.iter().map(|(name, _)| *name).collect();
     fields.sort_unstable();

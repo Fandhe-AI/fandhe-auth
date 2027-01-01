@@ -42,7 +42,13 @@ const MIN_FILES: usize = 100;
 
 /// `(ファイル, 語, 件数)`。宣言・定義・実装と、入口の中の呼び出し。
 /// `api_key/memory_store.rs` は試験専用の module だが、ファイル名が試験の形でないので走査して固定する。
-const EXPECTED: [(&str, &str, usize); 57] = [
+const EXPECTED: [(&str, &str, usize); 58] = [
+    // 転送を待つ参照実装の委譲 1 件（定義と呼び出し。TASK-483 2/6。呼び出し元の明示の操作をそのまま渡す）。
+    (
+        "adapter-pg/src/issuance_transfer.rs",
+        "revoke_refresh_lineage",
+        2,
+    ),
     (
         "adapter-pg/src/recovery_code.rs",
         "revoke_unused_recovery_codes",

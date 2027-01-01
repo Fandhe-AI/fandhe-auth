@@ -14,8 +14,9 @@
 //! 確認コードの検証（`LIFE-16`・`IDLK-15`）は含まない。
 //!
 //! 外へ出す拒否は [`InvitationVerifyError::Invalid`] の 1 種類で理由を運ばず（`THRT-25`）、内部の理由は `pub(crate)` で
-//! 外に出さない〔提案〕。応答の同形・時間の差は `TASK-473`、表示の面の畳みは `InviteRejectReason::fold`（`UISF-31`。
-//! 結線は #5810）。時間の差の許容値は測って決める持ち越しで、推測の値を置かない（`THRT-29`）。
+//! 外に出さない〔提案〕。応答の同形は `tests/invitation_start.rs` の組込み先の模型で見る
+//! （実際の HTTP は見ない。4 つの API のまとめは #1354）。時間の差の記録は #1354。表示の面の畳みは
+//! `InviteRejectReason::fold`（`UISF-31`。結線は #5810）。時間の差の許容値は測って決める持ち越しで、推測の値を置かない（`THRT-29`）。
 //!
 //! 型で防げないこと（残る限界）:
 //! - 組込み先の口が 1 回の許可を使い回すこと・常に許可する実装。
@@ -210,7 +211,7 @@ impl fmt::Debug for InviteInvalid {
 }
 
 /// 内部の拒否の理由。crate の外に出さない。監査の記録への渡し方は未決で、ここでは外へ出さない。
-// TODO(TASK-473): 応答の同形・時間の差の確かめ。
+// TODO(TASK-473): 時間の差の記録（#1354）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InviteRejectReason {
     /// 前段の試行の制限が拒否した（`HOST-26`。名前は仮称）。

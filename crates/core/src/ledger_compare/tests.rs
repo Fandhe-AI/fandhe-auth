@@ -9,7 +9,7 @@ use super::LedgerStopReason::{
 };
 use super::*;
 use crate::db_contract::{
-    LedgerApplyError, LedgerGaps, LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage,
+    LedgerApplyError, LedgerGapSettlement, LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage,
     LedgerReapplyBatch, LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerTip,
     NewLedgerEntry, StoreError,
 };
@@ -243,7 +243,7 @@ impl LedgerApplicationStore for World {
 
     fn settle_ledger_gaps(
         &self,
-        _: &LedgerGaps,
+        _: &LedgerGapSettlement,
     ) -> impl Future<Output = Result<(), LedgerApplyError>> + Send {
         ready(Err(LedgerApplyError::Store(StoreError::Unknown)))
     }

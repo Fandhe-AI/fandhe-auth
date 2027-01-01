@@ -191,7 +191,7 @@ const NOTICE_TARGETS: [(&str, usize, bool); 20] = [
     ("../minimal-host/src/memory_store/flow.rs", 0, false),
     ("../minimal-host/src/memory_store/webauthn.rs", 0, false),
     // state の消費の経路と、その口の契約。
-    ("src/passkey_state.rs", 9, false),
+    ("src/passkey_state.rs", 10, false),
     ("src/passkey_state/finish.rs", 0, false),
     ("src/passkey_state/consume.rs", 0, false),
     ("src/passkey_state/payload.rs", 0, false),
@@ -213,7 +213,7 @@ const EXIT_TARGETS: [ExitTarget; 6] = [
     ("src/invitation/binding.rs", 0, false, 0, &[], &[]),
     (
         "src/passkey_state.rs",
-        9,
+        10,
         false,
         0,
         &["dyn", "std", "std", "std"],

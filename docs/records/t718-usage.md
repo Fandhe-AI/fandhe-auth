@@ -51,7 +51,7 @@ awk '/^\[\[package\]\]/{n="";v=""} /^name = /{n=$3} /^version = /{v=$3} /^checks
 |---|---|---|
 | core の保存の契約 | `audit`・`auth_code`・`credential`・`device_request`・`enrollment`・`external`・`identity_link`・`invitation`・`issuance`・`pending_authz`・`principal`・`recovery_code`・`recovery_flow`・`revocation`・`session`・`signing_key`・`token`・`webauthn_state`・`type_roundtrip`・`pairwise_id` | 実装した分を全部流す |
 | 台帳の保存先の候補 | `ledger_candidate` | 台帳の 2 つの契約（`tombstone_ledger`・`ledger_application`）をまとめて流す |
-| 台帳の残り | `distinct_ledgers`・`ledger_identity`・`ledger_backed`・`ledger_effects`・`ledger_invitations`・`ledger_raw_records` | `distinct_ledgers`・`ledger_identity` は `ledger_candidate` に入らない。`ledger_effects`・`ledger_invitations` は `ledger_candidate` の後、`ledger_raw_records` の前に流す（後者は番号が止まった状態で終わる） |
+| 台帳の残り | `distinct_ledgers`・`ledger_identity`・`ledger_backed`・`ledger_effects`・`ledger_invitations`・`ledger_settlement`・`ledger_raw_records`・`principal_state` | `distinct_ledgers`・`ledger_identity` は `ledger_candidate` に入らない。`ledger_effects`・`ledger_invitations`・`ledger_settlement` は `ledger_candidate` の後、`ledger_raw_records` の前に流す（後者は番号が止まった状態で終わる） |
 | `client` の更新の保存の口 | `session_token_store` | `session_token_store_interleaved` は模擬専用。`session_late_commit_store` は、保存の失敗と遅れを起こせるときに使う任意の入口 |
 | ログアウトの保存の口 | `session_logout_store` | `SessionLogoutStore` を実装するなら流す義務がある。流し忘れは機械では気付けない |
 | 開始した値の保存の口 | `pending_start_store` | `pending_start_store_faults` は、保存の失敗を起こせるときの任意の入口 |
@@ -78,7 +78,11 @@ SAML の方式の組は 0 件で、SAML の Plugin は合格にならない（`T
 
 `clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http` を流す。試験側の口と限界は [t718-port-suite.md](./t718-port-suite.md)、別に確かめる項目は [t718-usage-limits.md](./t718-usage-limits.md) の 4 章。`AuthEventSink`・`AttemptGate` と、`client`・`plugin-oidc` の通信の口の入口は無い。
 
-2026-12-31 追記（#8343。上の「入口は無い」のうち `AttemptGate` と通信の口の分は記録した時点のもので、書き換えない）: 次の入口を足した（名前は仮称）。使い方の例は `crates/third-party-host/tests/port_duties/`。`AuthEventSink` の入口は今も無い。
+2026-12-31 追記（`TASK-727`・#5303。上の文は記録した時点のもので、書き換えない。名前は仮称）: 流し忘れを防ぐには、各ポートの `<ポート>_report` の結果を `suite::HostPortReports` の `with` で足して `assert_clean` を呼ぶ。`suite::HOST_PORTS` の報告が欠ければ失敗する。例は `crates/third-party-host/tests/port_contract.rs`。
+
+2027-01-01 追記（`TASK-727`・#5305。上の文は記録した時点のもので、書き換えない。名前は仮称）: `AuthEventSink` の入口 `suite::auth_event_sink` が入った（試験側の口は `AuthEventSinkProbe`）。見る事象は `AdminActionRejected` の 1 種だけである。
+
+2027-01-01 追記（#8343。上の「入口は無い」のうち `AttemptGate` と通信の口の分は記録した時点のもので、書き換えない）: 次の入口を足した（名前は仮称）。使い方の例は `crates/third-party-host/tests/port_duties/`。`AuthEventSink` の分は上の追記のとおり。4 つの入口の報告 `PortDutyReport` は `suite::HostPortReports` の束に含まれず、`assert_clean` は流し忘れを不合格にしないので、入口ごとに `assert_clean` を呼ぶ。
 
 | 口 | 入口 | 実装する試験側の trait |
 |---|---|---|

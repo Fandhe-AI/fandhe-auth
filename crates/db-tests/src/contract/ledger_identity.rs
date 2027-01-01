@@ -22,7 +22,7 @@
 //! その場で進めるので、追い付いていない状態を作れない）、照合と適用を別のトランザクションで行う形、登録の行の欠けや
 //! 壊れた値を未登録と返す形。コードで確かめる。
 
-mod cases;
+pub(super) mod cases;
 
 use super::ledger_effects::{LedgerEffectReadBack, LedgerEffectSeed};
 use crate::runner::Case;

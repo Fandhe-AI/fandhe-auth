@@ -158,6 +158,7 @@ impl NewDeviceRequest {
 
 /// ユーザーコードの HMAC（32 バイト。`DGRT-23`・`SECR-34`。名前は仮称で人の確認待ち）。
 ///
+/// 鍵は `SECR-9` の保管先に置き、認証 DB と同じ保存面に置かない（KEK で包んだ形も置かないのは仮の読み。この型では確かめられない）。
 /// HMAC の出力だけを運び、鍵も平文も持たない。値は `fandhe-auth-secret` の `SecretString`（16 進）で持ち、
 /// 取り出しは [`UserCodeHmac::expose`] だけ（`SECR-10`・`SECR-16`・`SECR-30`。秘密値扱いは安全側の暫定で、
 /// 一覧に含めるかは人の確認待ち。`SECR-15`・`SECR-31`・`ACPT-7`）。
@@ -278,6 +279,7 @@ pub trait DeviceRequestStore: Send + Sync {
     /// - 同時: 同じ HMAC の開始を同時に出しても成功は高々 1 件。DB の一意性の制約で防ぎ、読んでから書く判定にしない（AUDB-2・AUDB-15）。
     /// - 終端・期限切れの要求が持つ HMAC を再び使えるようにするかは実装に任せ、契約は縛らない（未決。決める人は利用者）。
     /// - 誤りは DB の誤りコード・制約の名前・値を運ばない（AUDB-5・SECR-23）。成否不明は [`StoreError::Unknown`]（AUDB-28）。
+    /// - HMAC の鍵の置き場の条件は [`UserCodeHmac`] の doc に従う（`SECR-9`）。
     /// - 必須のメソッド（破壊的変更。HOST-23。`docs/records/task-504-storage-forms.md` の 4/8 の節）。
     fn insert_unique_user_code(
         &self,

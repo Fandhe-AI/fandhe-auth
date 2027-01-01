@@ -23,6 +23,8 @@ mod login;
 #[cfg(test)]
 mod login_count_tests;
 #[cfg(test)]
+mod login_response_tests;
+#[cfg(test)]
 mod login_tests;
 mod payload;
 #[cfg(test)]

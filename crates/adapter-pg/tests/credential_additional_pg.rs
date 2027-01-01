@@ -6,22 +6,24 @@ mod common;
 use common::{rand_secret, sha256};
 
 use fandhe_auth_adapter_pg::{
-    PgCredentialStore, PgEnrollmentStore, PgSessionStore, install_revocation_schema,
-    install_schema, install_session_schema,
+    PgCredentialStore, PgEnrollmentStore, PgRevocationStore, PgSessionStore,
+    install_revocation_schema, install_schema, install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialAddition,
-    CredentialEnrollment, CredentialId, CredentialName, CredentialStore, EnrollmentStore,
-    NewCredential, PresentedSession, PrincipalHandle, PrincipalId, PrincipalSessionSummary,
-    Recorded, Rejection, SessionAuthentication, SessionId, SessionLineageId,
-    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
-    SessionRevocation, SessionScopeAssignment, SessionStore, SessionTouchInterval,
+    ActingSessionCondition, AgentRegistrationRevocation, AuthenticatedSession, ChangeKind,
+    CredentialAddition, CredentialEnrollment, CredentialId, CredentialName, CredentialRevocation,
+    CredentialStore, EnrollmentStore, LeasedOutboxNotice, NewCredential, OutboxEntryId,
+    OutboxSenderId, PresentedSession, PrincipalHandle, PrincipalId, PrincipalRevocation,
+    PrincipalSessionSummary, Recorded, Rejection, RevocationStore, SessionAuthentication,
+    SessionId, SessionLineageId, SessionOriginRevocation, SessionReauthentication, SessionRecord,
+    SessionRenewal, SessionRevocation, SessionScopeAssignment, SessionStore, SessionTouchInterval,
     SessionTouchOutcome, SessionValueHash, StoreError, StoredCredential,
 };
 use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
 use fandhe_auth_db_tests::contract::credential::additional::{
     CredentialInterleavedAddition, additional_cases,
 };
+use fandhe_auth_db_tests::contract::credential::delete_condition::delete_condition_cases;
 use fandhe_auth_db_tests::contract::enrollment::EnrollmentSeed;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use fandhe_auth_db_tests::runner::run_cases;
@@ -30,6 +32,7 @@ use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::future::Future;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 const CREATED: i64 = 1_000;
@@ -70,6 +73,7 @@ struct Store {
     pool: PgPool,
     creds: PgCredentialStore,
     sessions: PgSessionStore,
+    revocations: PgRevocationStore,
     enrollments: PgEnrollmentStore,
 }
 
@@ -79,6 +83,7 @@ impl Store {
             pool: pool.clone(),
             creds: PgCredentialStore::new(pool.clone()),
             sessions: PgSessionStore::new(pool.clone()),
+            revocations: PgRevocationStore::new(pool.clone()),
             enrollments: PgEnrollmentStore::new(pool.clone()),
         }
     }
@@ -171,6 +176,58 @@ impl fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed for Store
     }
 }
 
+impl RevocationStore for Store {
+    fn revoke_principal_sessions_with_notice(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::PrincipalSessionsRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn lease_outbox_notice(
+        &self,
+        sender: &OutboxSenderId,
+        now_ms: i64,
+        lease_ms: NonZeroU32,
+    ) -> impl Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send {
+        self.revocations
+            .lease_outbox_notice(sender, now_ms, lease_ms)
+    }
+    fn complete_outbox_notice(
+        &self,
+        entry_id: &OutboxEntryId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        self.revocations.complete_outbox_notice(entry_id, now_ms)
+    }
+    fn revoke_session_with_notice(
+        &self,
+        r: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocations.revoke_session_with_notice(r)
+    }
+    fn revoke_principal_with_notice(
+        &self,
+        r: Recorded<PrincipalRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocations.revoke_principal_with_notice(r)
+    }
+    fn revoke_credential_with_notice(
+        &self,
+        r: Recorded<CredentialRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocations.revoke_credential_with_notice(r)
+    }
+    fn revoke_agent_registration_with_notice(
+        &self,
+        r: Recorded<AgentRegistrationRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocations.revoke_agent_registration_with_notice(r)
+    }
+}
+
 impl SessionStore for Store {
     fn renew_session_value(
         &self,
@@ -260,6 +317,25 @@ async fn additional_table_runs_on_pg() {
     assert_eq!(
         (report.executed(), report.failed()),
         (8, 0),
+        "{:?}",
+        report.outcomes()
+    );
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// passkey の削除の、操作中のセッションの条件の表（`SESS-38`・`SESS-19`）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn delete_condition_table_runs_on_pg() {
+    let (running, pool) = start_database().await;
+    let table = delete_condition_cases();
+    assert_eq!(table.len(), 4);
+    let report = run_cases("adapter-pg", || Store::new(&pool), &table).await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!(
+        (report.executed(), report.failed()),
+        (4, 0),
         "{:?}",
         report.outcomes()
     );

@@ -7,6 +7,8 @@
 //! 名前解決も接続もしない（`HOST-7`）。検査を外す引数・設定は置かない（`DPOL-32`）。
 //! 理由は値（scheme・host・userinfo を含む）を持たない（`SECR-11`・`SECR-23`）。
 //! userinfo つきは host・port の解析より前に専用の理由で拒否する（`D-2026-10-17-65` の (2)）。
+//! フラグメント（`#` 以降。空でも）つきは本番・開発とも拒否する（OpenID Connect Back-Channel Logout 1.0 の 2.2。#8340）。
+//! `%23` はフラグメントではないので、この理由では拒否しない。
 //! 自前の最小限の解析で、人の確認（`TASK-83`）は未了。`load::load_registrations` が必ず呼ぶ。
 //! 1 クライアント 1 件は `load` が保つ（同じ項目の 2 回目は `RepeatedItem`、一覧の形は `InvalidItem`。TASK-302 4/4）。
 //! sector の受け口（`OCL-42`）とは別の欄で、重ね書きの拒否は TASK-316（#2155）が持つ。
@@ -29,6 +31,8 @@ pub(crate) enum BackchannelLogoutReason {
     Malformed,
     /// 宛先にユーザー情報（`user:pass@` の形）を含む（`D-2026-10-17-65` の (2)）。
     UserInfo,
+    /// フラグメント（`#…`。空の `#` も）を含む（#8340）。
+    Fragment,
 }
 
 /// 項目名つきの拒否。入力の値は持たない。
@@ -62,6 +66,7 @@ impl fmt::Display for BackchannelLogoutRejected {
             BackchannelLogoutReason::NotHttps => "must be an https URL",
             BackchannelLogoutReason::Malformed => "is not a valid URL",
             BackchannelLogoutReason::UserInfo => "must not contain user information",
+            BackchannelLogoutReason::Fragment => "must not contain a fragment",
         };
         write!(f, "{}: {why}", self.item)
     }
@@ -114,7 +119,17 @@ fn judge_dev_http(rest: &str) -> Result<(), BackchannelLogoutReason> {
     }
 }
 
+/// scheme・host などの判定を通った URL だけを、フラグメントの有無で拒否する。
+/// scheme と authority は `#` を含めないので、残る最初の `#` は必ずフラグメントの始まりになる。
 fn judge(raw: &str, profile: ProviderProfile) -> Result<(), BackchannelLogoutReason> {
+    judge_url(raw, profile)?;
+    if raw.contains('#') {
+        return Err(BackchannelLogoutReason::Fragment);
+    }
+    Ok(())
+}
+
+fn judge_url(raw: &str, profile: ProviderProfile) -> Result<(), BackchannelLogoutReason> {
     use BackchannelLogoutReason::{Malformed, NotHttps, UserInfo};
     if raw.is_empty() || !raw.bytes().all(char_ok) {
         return Err(Malformed);

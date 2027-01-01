@@ -836,8 +836,8 @@ pub trait InvitationStore: Send + Sync {
     /// - 停止・削除・降格（役割の行を無くすことを含む）の操作の義務: 同じ単位で、その本人が発行した未消費の招待を使えなくする。
     ///   停止の解除や役割の戻しの後も使えないままにする（拒否は取り消し済みと同じ）。消費の時点の状態の確認だけでは足りない。
     ///   台帳の再適用（[`super::LedgerApplicationStore::reapply_ledger_records`]）も停止・削除を適用するので、この義務を負う。
-    ///   管理者が使う停止・削除・降格の操作は今の契約に無く、足すときに同じ義務を当てる。停止は
-    ///   TODO(#2327)（最初の段は #2328）。削除・降格の追跡先は未定。
+    ///   管理者が使う停止の操作（[`super::PrincipalStateStore::suspend_principal`]）も同じ義務を負う。
+    ///   削除・降格の操作は今の契約に無く、足すときに同じ義務を当てる（追跡先は未定）。
     /// - 発行した本人がいない招待: 再招待は別の行と別の操作（[`Self::redeem_reinvitation`]）で、この確認を当てない。
     ///   bootstrap の招待は今の契約に無く、作るときは発行者の無い行をこの操作に通さず、別の契約で扱う。
     /// - 本人 ID または credential ID が既にあれば [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)

@@ -1,4 +1,5 @@
-//! 絶対期限の長さと無操作の期限の設定の変更が、既存の絶対期限に当たらないことを確かめる（TASK-223。`SESS-24`）。
+//! 絶対期限の長さと無操作の期限の設定の変更が、既存のセッションに当たらないことを確かめる
+//! （TASK-223・TASK-224。`SESS-24`・`SESS-19`）。
 //! 本番の検査・作成・照会・再認証の入口を使う。値は実行時に作る。
 //! 保存先は模擬〔モック〕で、充足や確定の根拠にしない（`ACPT-7`）。
 
@@ -6,12 +7,12 @@ use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
 
-use super::SessionAuthError;
 use super::completion_tests::{
     CREATED_AT, Model, OFFSETS, Request, attempt_reauthentication, authenticated_at,
-    grant_standard, probe, renew_by_reauthentication, run,
+    grant_standard, probe, probe_idle, renew_by_reauthentication, run_with_idle,
 };
 use super::lifetime::SessionAbsoluteLifetime;
+use super::{ActiveAuthentication, SessionAuthError};
 use crate::auth_config::AuthConfig;
 use crate::ports::fixed::FixedRng;
 
@@ -51,14 +52,20 @@ fn create(
     config: &AuthConfig,
 ) -> SecretString {
     let rng = FixedRng::new(u64::from(seed));
-    let request = Request {
-        rng: &rng,
-        lineage: seed,
-        principal: 1,
-        at_ms,
-        lifetime: lifetime(config),
-    };
-    run(model, old, request).expect("completed")
+    run_with_idle(
+        model,
+        old,
+        ActiveAuthentication::Verified,
+        config.session_idle_timeout(),
+        Request {
+            rng: &rng,
+            lineage: seed,
+            principal: 1,
+            at_ms,
+            lifetime: lifetime(config),
+        },
+    )
+    .expect("completed")
 }
 
 /// 変更の前に作った行と後に作った行の期限と、照会の結果。
@@ -286,5 +293,81 @@ fn a_store_applying_the_idle_change_to_existing_expiries_is_detected() {
         let accepted: &[i64] = if delta > 0 { &OFFSETS } else { &[] };
         assert_eq!(got.old_accepted, accepted, "{case}");
         assert_eq!(got.unexpected, 0, "{case}");
+    }
+}
+
+/// 変更の前に作った行と後に作った行の、無操作の期限の長さと照会の結果。
+struct ObservedIdle {
+    /// 旧いセッションの長さ（変更の前と後の読み出し）。
+    old_length: [i64; 2],
+    new_length: i64,
+    /// 作成から、旧は変更前・新は変更後の長さの境目での照会。
+    from_creation: [(Vec<i64>, usize); 2],
+    /// 変更の後の操作から、同じ長さの境目での照会。
+    from_operation: [(Vec<i64>, usize); 2],
+}
+
+/// 旧いセッションを作り、変更（`on_change`）の後に新しいセッションを作って、無操作の期限を観測する。
+fn observe_idle(
+    model: &Model,
+    before: Duration,
+    after: Duration,
+    on_change: impl FnOnce(&Model),
+) -> ObservedIdle {
+    /// 変更の後の操作の時刻。どちらの行の無操作の期限よりも内。
+    const OPERATED_AT: i64 = CHANGED_AT + 300_000;
+    let old = create(model, None, 1, CREATED_AT, &idle_configured(before));
+    let length_before = model.idle_timeout_of(&old);
+    on_change(model);
+    let new = create(model, None, 2, CHANGED_AT, &idle_configured(after));
+    let old_length = [length_before, model.idle_timeout_of(&old)];
+    let from_creation = [
+        probe_idle(model, &old, CREATED_AT + millis(before)),
+        probe_idle(model, &new, CHANGED_AT + millis(after)),
+    ];
+    model.keep_active(OPERATED_AT);
+    ObservedIdle {
+        old_length,
+        new_length: model.idle_timeout_of(&new),
+        from_creation,
+        from_operation: [
+            probe_idle(model, &old, OPERATED_AT + millis(before)),
+            probe_idle(model, &new, OPERATED_AT + millis(after)),
+        ],
+    }
+}
+
+// SESS-19・SESS-24: 無操作の期限の新しい長さは変更の後に作ったセッションだけに当たり、旧いセッションは
+// 操作の後も元の長さで切れる。
+#[test]
+fn a_changed_idle_timeout_applies_only_to_sessions_created_afterwards() {
+    for (before, after) in IDLE_CHANGES {
+        let got = observe_idle(&Model::default(), before, after, |_| {});
+        let case = format!("{before:?} {after:?}");
+        let boundary = (vec![-1_000, -1], 0);
+        assert_eq!(got.old_length, [millis(before); 2], "{case}");
+        assert_eq!(got.new_length, millis(after), "{case}");
+        assert_eq!(
+            got.from_creation,
+            [boundary.clone(), boundary.clone()],
+            "{case}"
+        );
+        assert_eq!(got.from_operation, [boundary.clone(), boundary], "{case}");
+    }
+}
+
+// SESS-24 の陰性対照: 無操作の期限の変更を既存の行に当てる保存先は、長さの読み出しと照会の両方で見つかる。
+#[test]
+fn a_store_applying_the_idle_change_to_existing_rows_is_detected() {
+    for (before, after) in IDLE_CHANGES {
+        let delta = millis(after) - millis(before);
+        let got = observe_idle(&Model::default(), before, after, |m| {
+            m.shift_idle_timeouts(delta)
+        });
+        let case = format!("{before:?} {after:?}");
+        let accepted: &[i64] = if delta > 0 { &OFFSETS } else { &[] };
+        assert_eq!(got.old_length, [millis(before), millis(after)], "{case}");
+        assert_eq!(got.from_creation[0], (accepted.to_vec(), 0), "{case}");
+        assert_eq!(got.from_operation[0], (accepted.to_vec(), 0), "{case}");
     }
 }

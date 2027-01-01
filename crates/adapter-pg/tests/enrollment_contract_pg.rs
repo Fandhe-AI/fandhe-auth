@@ -2,26 +2,29 @@
 //! 参照実装での合格で、組込み先の合格にも `IDLK-21`・`IDLK-25` の確定にも数えない（ACPT-7）。
 
 use fandhe_auth_adapter_pg::{
-    PgCredentialStore, PgEnrollmentStore, PgRevocationStore, install_revocation_schema,
-    install_schema,
+    PgCredentialStore, PgEnrollmentStore, PgRevocationStore, PgSessionStore,
+    install_revocation_schema, install_schema,
 };
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, CredentialEnrollment, CredentialId, CredentialName,
     CredentialRevocation, CredentialStore, EnrollmentStore, LeasedOutboxNotice, NewCredential,
     OutboxEntryId, OutboxSenderId, PrincipalHandle, PrincipalId, PrincipalRevocation,
-    PrincipalSessionsRevocation, Recorded, RevocationStore, SessionRevocation, StoreError,
-    StoredCredential,
+    PrincipalSessionsRevocation, Recorded, RevocationStore, SessionId, SessionRevocation,
+    StoreError, StoredCredential,
 };
 use fandhe_auth_db_tests::contract::enrollment::{EnrollmentSeed, cases};
+use fandhe_auth_db_tests::contract::session::ActingSessionSeed;
 use fandhe_auth_db_tests::runner::run_cases;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::future::Future;
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// 契約の操作は参照実装へ委譲し、準備だけを足す包み。
 struct Store {
+    pool: PgPool,
     creds: PgCredentialStore,
     revocations: PgRevocationStore,
     enrollments: PgEnrollmentStore,
@@ -30,6 +33,7 @@ struct Store {
 impl Store {
     fn new(pool: &PgPool) -> Self {
         Self {
+            pool: pool.clone(),
             creds: PgCredentialStore::new(pool.clone()),
             revocations: PgRevocationStore::new(pool.clone()),
             enrollments: PgEnrollmentStore::new(pool.clone()),
@@ -43,6 +47,27 @@ impl EnrollmentStore for Store {
         p: &PrincipalId,
     ) -> impl Future<Output = Result<Option<CredentialEnrollment>, StoreError>> + Send {
         self.enrollments.credential_enrollment(p)
+    }
+}
+
+impl ActingSessionSeed for Store {
+    async fn seed_acting_session(
+        &self,
+        who: &PrincipalId,
+        at_ms: i64,
+    ) -> Result<SessionId, StoreError> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let sid = SessionId::new(format!(
+            "{:016x}",
+            std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), n)
+        ))
+        .ok_or(StoreError::Unknown)?;
+        PgSessionStore::new(self.pool.clone())
+            .seed_standard_session(&sid, at_ms, at_ms, at_ms + 3_600_000)
+            .await?;
+        self.revocations.seed_session_principal(&sid, who).await?;
+        Ok(sid)
     }
 }
 
