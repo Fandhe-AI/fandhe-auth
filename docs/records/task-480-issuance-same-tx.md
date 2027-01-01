@@ -46,6 +46,7 @@ refresh の行とアクセストークンの行の両方を作る経路は交換
 ## 2/6（#1600）記録の書き込みの失敗の注入
 
 - `crates/adapter-pg/tests/issuance_record_fault_pg.rs`（`#[ignore]`、Docker が要る）。失敗の注入は試験ファイルの中の DDL（trigger）だけで行い、`src/`・feature は変えない（DPOL-30〜32）。
+- 2027-01-01 の追記（TASK-483 4/6）: 記録の `INSERT` の失敗を注入する DDL は、`crates/adapter-pg/tests/common/issuance_record_fault.rs` へ移した。
 - 注入点は発行の記録（`kind = 'issuance'`）の INSERT の前と後の 2 点、交換（`auth_code_change_records`）と回転（`refresh_change_records`）の 2 表で、合わせて 4 本の trigger。誤りは SQLSTATE `P0001`（`StoreError::Unknown`）。
 - 注入点ごとに 50 回（試験の条件で、要件の値ではない）、失敗と成功を交互に流した。
   - 失敗の回: 誤りを返し（成功を返さない）、行の総数・記録の総数が変わらず、新しい行が無く、提示した値（回転）・コード（交換）が未消費のまま。
@@ -171,6 +172,7 @@ Claude の読みで、判定ではない。`AAUD-9`・`AAUD-11` は検討中の�
 - 停止の駆動部 `crates/adapter-pg/tests/common/issuance_stop_run.rs`（`issuance_stop.rs` を含む）。時点は 5 つで、`StopSignal::Term`・`Kill` がある。
 - 数えの補助 `crates/adapter-pg/tests/common/issuance_same_tx.rs`。件数・真偽だけを返し、値・jti・ハッシュは出さない（SECR-23・AAUD-30）。
 - 記録の INSERT の前後に入れる失敗注入の trigger（`issuance_record_fault_pg.rs` の中の DDL）。
+- 2027-01-01 の追記（TASK-483 4/6）: 記録の `INSERT` の失敗を注入する DDL は、`crates/adapter-pg/tests/common/issuance_record_fault.rs` へ移した。
 
 ### 未決（決める人は利用者。この段では決めない）
 
