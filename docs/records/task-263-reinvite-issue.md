@@ -171,7 +171,8 @@ member の再招待と管理者の自己再招待を、件数の試験で確か�
 
 ### 入れたもの
 
-- 契約: `ReinvitationIssuance`（期限は作った時刻から 24 時間の固定。`LIFE-17`）と `InvitationStore::issue_reinvitation`
+- 契約: `ReinvitationIssuance`（期限は作った時刻から 24 時間の固定。`LIFE-17`。設定で
+  変えられる値に含めないことは `D-2026-12-28-1` の (3)(l)。初期値で、本番の開始から 3 か月の後に見直す）と `InvitationStore::issue_reinvitation`
   （既定は未対応の誤り。`HOST-23`）。記録の種別は `ChangeKind::AdministratorReinvitationIssuance`
   （型の名前と同じ語にすると `HOST-26` の走査が当たるので、別の名前にした）。
 - 消費の義務: 管理者の再招待にも招待と同じ発行者の規則を当てる（`D-2026-12-31-3` の (3)(l)。利用者の決定）。

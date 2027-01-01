@@ -499,7 +499,7 @@ impl fmt::Debug for ReinvitationRedemption {
     }
 }
 
-/// 管理者が発行する再招待の有効期間（`LIFE-17`。設定の対象外。招待の期間とは別の値）。
+/// 管理者が発行する再招待の有効期間（`LIFE-17`。設定の対象外〔`D-2026-12-28-1` の (3)(l)〕。招待の期間とは別の値）。
 const REINVITATION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// 管理者の再招待の発行 1 回分の入力（仮称）。欄は private。`Debug` は固定の文字列（SECR-11）。
