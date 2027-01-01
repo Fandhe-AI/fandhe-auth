@@ -211,7 +211,7 @@ X1 4 件、X2 0 件。対象の件数は `git ls-files` の件数と一致する
 本体からの参照が 1 件でもあればコンパイルに失敗する。文字列の走査で参照を推定するより強い。
 
 - `cargo check -p fandhe-auth-db-tests --lib --locked` は終了コード 0（cargo 1.100.0）。
-- `make lint` の `cargo clippy --workspace --all-targets --locked` は、`tests/` のために同じライブラリを `cfg(test)` なしでもビルドする。
+- `make lint` の `cargo clippy --workspace --all-targets --locked -- -D warnings` は、`tests/` のために同じライブラリを `cfg(test)` なしでもビルドする。
 - `#[cfg(test)]` の属性は `git grep -nE '^\s*#\[cfg\(test\)\]' -- crates/db-tests` で 24 件（全て `src/`）。
 - 限界: `cfg!(test)`・`cfg(not(test))` の分岐はコンパイルの失敗にならない。
   `git grep -nE 'cfg!\(test\)|cfg\(not\(test\)\)|cfg\((any|all)\([^]]*\btest\b' -- crates/db-tests` は終了コード 1（0 件）。
@@ -228,6 +228,6 @@ W1 は 0 件のまま。増えた X1 は `src/contract/jwks_fetch/harness.rs:194
 - `src/contract/token/concurrent/ratio.rs` の `deadlocks`（語の一覧の外。1/6 の 6 節）。
 - `src/contract/type_roundtrip.rs` と `tests/` の `bytea`（語の一覧の外。同）。
 - `tests/`・`src/lib.rs`・`#[cfg(test)]` の模擬のファイルの分類。
-- `crates/db-tests` の外の `*contract_tests.rs`（`crates/core`・`crates/minimal-host` の 21 ファイル）を範囲に入れるか。
+- `crates/db-tests` の外の `*contract_tests.rs`（`git ls-files` で数えて `crates/core/src/` に 16、`crates/minimal-host/src/` に 5 の計 21 ファイル）を範囲に入れるか。
 
 `AUDB-81`・`AUDB-3` の充足・確定は主張しない。
