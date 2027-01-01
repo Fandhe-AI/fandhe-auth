@@ -150,6 +150,13 @@ git grep -lE 'SECR-9([^0-9]|$)|AVLB-28' -- 'crates/*/src/*.rs'
 - 走査の期待する段から用途を 1 つ外すと、`a_missing_key_use_is_never_a_pass` が落ちる。
 - 変異の表を 1 回目の走査の前に入れると、`key_separation_pg` が「分離していない」で落ちる。
 
+2027-01-01 に、試験のコードの直しと main の取り込みを含む commit `5238e00ac` で流し直した（上の表は書き換えない）。
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test key_separation_pg -- --ignored --nocapture`（debug） | 1 件合格（終了コード 0） |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test key_separation_scan` | 7 件合格（終了コード 0） |
+
 ### 8.3 限界
 
 - 代役は DB に渡していないので、0 件は当然の結果である。示せるのは、置けば検知できることまで。
