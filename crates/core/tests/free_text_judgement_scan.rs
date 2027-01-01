@@ -2215,7 +2215,7 @@ const CARRIER_CLASSES: [(&str, &str, &str); 89] = [
     ),
 ];
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。
-const RAW_ARG_NAMES: [(&str, &str, &str, &str); 30] = [
+const RAW_ARG_NAMES: [(&str, &str, &str, &str); 31] = [
     (
         "authenticate_client_secret_basic",
         "client_id",
