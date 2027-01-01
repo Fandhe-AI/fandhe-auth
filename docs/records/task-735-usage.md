@@ -68,6 +68,7 @@
 - 流れる順は、入口の検査、照合の印、印の中で `identity_key` を導く、引き当て。前の段が拒否したら後の口を呼ばない。
   検査の順と限界は `complete.rs` の module の説明を読む。
 - 戻り値の `AcceptedLogin` は認証根拠を持ち、`user()` は `AcceptedUser::Linked(本人の内部 ID)` か `NoLinkedUser`。
+  本人がいるときは、crate 内の `linked_identity()` で引き当てた鍵も読める（最初の passkey の許可の再発行の入力。#5571）。
 - 誤りはどれも `CompleteError` の 1 種類。引き当ての失敗の内部の分類は `DependencyUnavailable`。
 - `find_user` を `linked_login` の module の外へ出さない。照合の印が無いと引き当てを呼べない形を保つ（`PLG-40`）。
 - 本人 ID・subject・issuer・接続 ID をログや応答に出さない（`IDLK-18`・`SECR-23`）。
