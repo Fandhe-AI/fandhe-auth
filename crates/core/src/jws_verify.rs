@@ -416,6 +416,8 @@ mod provider_token_bulk_tests;
 mod provider_token_claim_shape_tests;
 #[cfg(test)]
 mod reloaded_key_tests;
+#[cfg(test)]
+mod rs256_key_range_tests;
 mod signature_stage;
 #[cfg(test)]
 mod signature_stage_tests;
