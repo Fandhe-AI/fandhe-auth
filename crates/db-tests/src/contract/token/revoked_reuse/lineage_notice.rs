@@ -5,7 +5,9 @@
 //! - 系列は 2 回回転して `jti` を 3 つ持たせる（操作ごと・`jti` ごとに数える形を分ける）。
 //! - 途中の失敗の表（[`revoked_lineage_interrupted_cases`]）は、1 件のセッションと登録 1 件の失効を各注入点で止め、
 //!   系列の通知・`jti` の記録が残らず、系列が回転でき、続く同じ失効が `Ok` になることを見る。
+//!   続く失効の後は、対象の系列の `jti` が全件記録されていることも見る（記録が読める側の対照）。
 //!   注入点が全て最初の確定の前にある作りでは、確定の後の別の書き込みは分からない。
+//!   注入の口が本番と同じ並びを流さず、何も書かずに誤りだけを返す形も分からない（口の実装を読んで確かめる）。
 //! - 見ないもの: 通知の宛先と中身、系列以外の通知、期限切れの系列、同時の実行。
 //! - 件数は消費済みの値を出し直す前に読む。失敗の理由は段の名前・試行・件数だけで、値・ID を出さない（SECR-23）。
 //! - 表の名前と id は仮称で人の確認待ち。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
@@ -313,6 +315,38 @@ where
 }
 
 impl Placed {
+    /// 対象の系列ごとの、`jti` の数と、失効の記録がある `jti` の数。
+    async fn recorded<S>(&self, store: &S, n: &Numbers) -> Result<Vec<(usize, usize)>, String>
+    where
+        S: RefreshReuseReadBack,
+    {
+        let mut out = Vec::new();
+        for Lineage(values) in &self.fresh {
+            let jtis = values
+                .iter()
+                .map(|v| RefreshJti::new(v.jti.clone()).ok_or("jti"))
+                .collect::<Result<Vec<_>, _>>()?;
+            let effects = store
+                .count_refresh_effects(&jtis, AFTER)
+                .await
+                .map_err(|_| n.ctx("refresh read back failed"))?;
+            out.push((jtis.len(), effects.revoked_records));
+        }
+        Ok(out)
+    }
+
+    /// 失効の成立の後: 対象の系列の `jti` が全件記録されている（途中の失敗の後の 0 件の対照）。
+    async fn expect_recorded<S>(&self, store: &S, n: &Numbers) -> Result<(), String>
+    where
+        S: RefreshReuseReadBack,
+    {
+        let counts = self.recorded(store, n).await?;
+        if counts.iter().any(|(all, recorded)| recorded != all) {
+            return Err(n.ctx("retry: jti revocation records missing"));
+        }
+        Ok(())
+    }
+
     /// 途中の失敗の後: 戻り値は成功でも拒否でもなく、通知と `jti` の記録が増えず、対象の系列は回転できる。
     async fn expect_untouched<S>(
         &self,
@@ -332,16 +366,8 @@ impl Placed {
         if self.counts(store, n).await? != before {
             return Err(fail(n, "interrupted: lineage notices changed"));
         }
-        for Lineage(values) in &self.fresh {
-            let jtis = values
-                .iter()
-                .map(|v| RefreshJti::new(v.jti.clone()).ok_or("jti"))
-                .collect::<Result<Vec<_>, _>>()?;
-            let effects = store
-                .count_refresh_effects(&jtis, AFTER)
-                .await
-                .map_err(|_| fail(n, "refresh read back failed"))?;
-            if effects.revoked_records != 0 {
+        for (_, recorded) in self.recorded(store, n).await? {
+            if recorded != 0 {
                 return Err(fail(n, "interrupted: jti revocation records remain"));
             }
         }
@@ -394,6 +420,7 @@ where
                     .await
                     .map_err(|_| n.ctx(&format!("{at:?}: retry after interruption was not Ok")))?;
                 placed.expect(store, n, &before, "retry").await?;
+                placed.expect_recorded(store, n).await?;
             }
         }
         Ok(())
@@ -432,6 +459,7 @@ where
                     .await
                     .map_err(|_| n.ctx(&format!("{at:?}: retry after interruption was not Ok")))?;
                 placed.expect(store, n, &before, "retry").await?;
+                placed.expect_recorded(store, n).await?;
             }
         }
         Ok(())

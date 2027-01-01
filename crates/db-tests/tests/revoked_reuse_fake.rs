@@ -102,6 +102,8 @@ enum Mode {
     NotifiesOncePerOperation(Op),
     /// この操作は系列の `jti` ごとに通知を書く。
     NotifiesPerJti(Op),
+    /// この操作は失効させた系列の `jti` を記録しない。
+    SkipsRecords(Op),
     /// 途中で止めると、持ち主の失効だけが確定して系列が残る（別の書き込み）。
     InterruptionCommitsBeforeLineages(Op),
     /// 途中で止めると、系列の失効と通知だけが残る。
@@ -284,7 +286,9 @@ impl State {
         }
         let hit = |t: &Token| ended.contains(&t.lineage);
         let jtis = self.tokens.iter().filter(|t| hit(t)).map(|t| t.jti.clone());
-        self.records.extend(jtis);
+        if mode != Mode::SkipsRecords(op) {
+            self.records.extend(jtis);
+        }
         match mode {
             Mode::DeletesUnconsumed => self.tokens.retain(|t| !hit(t) || t.consumed),
             Mode::DeletesConsumed(broken) if broken == op => {
@@ -1119,6 +1123,10 @@ fn lineage_interruption_mutants_fail_only_their_case() {
                 "interrupted: jti revocation records remain",
             ),
             (Mode::InterruptionIneffective(op), "injection not effective"),
+            (
+                Mode::SkipsRecords(op),
+                "retry: jti revocation records missing",
+            ),
         ] {
             assert_eq!(
                 run_notices(mode),
