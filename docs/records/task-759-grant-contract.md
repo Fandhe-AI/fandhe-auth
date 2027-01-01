@@ -220,3 +220,11 @@
   結線 #8337、発行の監査の欄 #8338、読み取りの口 #8336、設定の検査の差分 #5572、`adapter-pg` #5573。
 - 人の確認待ち: 名前と置き場、`ExternalLinkedLogin` の形、`NewLoginSession` の形、`ValidGrantTtl`（計画の `ValidConfig` の参照を受ける形から変えた点）。
 - 行を満たした・確定にしたとは扱わない（`ACPT-7`・`CG-2`）。「判定」は空欄のまま。
+
+## 5/10 期限の設定の検査（#5572）
+
+- 検査は `TASK-726` で入っていて、作り直していない。未設定の拒否は `each_missing_item_is_rejected_by_name` と `each_unset_required_item_is_refused`（〔仮想〕〔モック〕）、本体に値を置かないことは `host_held_items_have_no_default` と `host_value_copy_scan.rs`。
+- 足したもの: `first_passkey_grant_ttl_has_a_range` の下限だけを見る確認（state が 5 分だと関係式が同じ誤りで拒否し、下限の検査を外しても試験が通った）と、rustdoc の直し。
+- 検出力（一時の変異 4 件。コミットしない）: 下限を外す・上限を外す・`new()` が値を入れる・未設定を受ける（`validate.rs` と `time_rules.rs` の 2 か所の `require` を両方外す。片方だけでは残りが拒否して試験は落ちない。2027-01-01 に流し直して確かめた）。4 件とも試験が落ちた。
+- 残り: 関係式（state の有効期間以上）は今の範囲では破る組を作れず、行そのものを見る試験は無い。拒否された設定で起動しないことの実行は組込み先の担当。
+- 行を満たした・確定にしたとは扱わない（`ACPT-7`・`CG-2`）。「判定」は空欄のまま。
