@@ -5,7 +5,7 @@
 
 use super::DpopError;
 use super::port_fakes::{
-    ALL_REPLAY_FAULTS, Calls, ConfiguredNonceKey, ConfiguredPublicUrl, MemoryReplayStore, calls,
+    ALL_REPLAY_FAULTS, Calls, ConfiguredNonceMac, ConfiguredPublicUrl, MemoryReplayStore, calls,
     fresh_material,
 };
 use super::public_url::RequestPath;
@@ -16,7 +16,7 @@ use crate::ports::fixed::FixedClock;
 
 const N: usize = 100;
 
-type Ports = DpopPorts<FixedClock, MemoryReplayStore, ConfiguredNonceKey, ConfiguredPublicUrl>;
+type Ports = DpopPorts<FixedClock, MemoryReplayStore, ConfiguredNonceMac, ConfiguredPublicUrl>;
 
 struct Handles {
     store: Calls,
@@ -27,7 +27,7 @@ struct Handles {
 fn build(
     now_ms: i64,
     store: MemoryReplayStore,
-    key: ConfiguredNonceKey,
+    key: ConfiguredNonceMac,
     url: ConfiguredPublicUrl,
 ) -> (Ports, Handles) {
     let h = Handles {
@@ -49,6 +49,7 @@ fn at(i: usize) -> i64 {
 fn check(p: &Ports, i: usize) -> Result<(), PortCheckError> {
     let path = RequestPath::new("/t").unwrap();
     let req = ProofRequest {
+        client_id: "client-a",
         method: "POST",
         path: &path,
         site: ProofSite::TokenEndpoint,
@@ -73,7 +74,7 @@ fn agcr_56_positive_control_and_replay_rejected() {
         let (p, h) = build(
             at(i),
             MemoryReplayStore::new(),
-            ConfiguredNonceKey::present(fresh_material()),
+            ConfiguredNonceMac::present(fresh_material()),
             good_url(),
         );
         assert!(check(&p, i).is_ok(), "case {i}");
@@ -89,7 +90,7 @@ fn agcr_56_a_clock_outside_window_rejects_before_other_ports() {
             build(
                 at(i) + 3_600_000,
                 MemoryReplayStore::new(),
-                ConfiguredNonceKey::present(fresh_material()),
+                ConfiguredNonceMac::present(fresh_material()),
                 good_url(),
             )
         },
@@ -102,14 +103,14 @@ fn agcr_56_a_clock_outside_window_rejects_before_other_ports() {
 }
 
 #[test]
-fn agcr_56_c_missing_nonce_key_rejects_without_recording() {
+fn agcr_56_c_missing_nonce_mac_key_rejects_without_recording() {
     for mk in [
-        ConfiguredNonceKey::missing as fn() -> ConfiguredNonceKey,
-        ConfiguredNonceKey::unavailable,
+        ConfiguredNonceMac::missing as fn() -> ConfiguredNonceMac,
+        ConfiguredNonceMac::unavailable,
     ] {
         let hs = all_rejected(
             |i| build(at(i), MemoryReplayStore::new(), mk(), good_url()),
-            PortCheckError::NonceKeyUnavailable,
+            PortCheckError::NonceUnavailable,
         );
         assert!(hs.iter().all(|h| calls(&h.store) == 0));
     }
@@ -128,7 +129,7 @@ fn agcr_56_d_wrong_or_unresolvable_public_url_rejects() {
                 build(
                     at(i),
                     MemoryReplayStore::new(),
-                    ConfiguredNonceKey::present(fresh_material()),
+                    ConfiguredNonceMac::present(fresh_material()),
                     u,
                 )
             },
@@ -148,7 +149,7 @@ fn agcr_23_store_failures_reject_and_do_not_consume() {
             let (p, h) = build(
                 at(i),
                 MemoryReplayStore::failing(fault),
-                ConfiguredNonceKey::present(fresh_material()),
+                ConfiguredNonceMac::present(fresh_material()),
                 good_url(),
             );
             assert_eq!(check(&p, i), Err(PortCheckError::ReplayRefused), "case {i}");
