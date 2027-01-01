@@ -27,6 +27,7 @@
 // 名前の検査は `OCL-63` の 2026-12-01 追記・2026-12-11 の注と追記、`D-2026-12-11-1` の (3)(問5)、`D-2026-12-11-3` の (3)(表8) に従い、どれも狭めない。
 // 認証セッションの絶対期限との関係（`SESS-25`）は公開の入口 [`load_registrations`] が検査する。
 // `backchannel_logout_uri` の https 検査と開発プロファイルの localhost の例外（`OCL-13`。TASK-302 1/4・3/4・4/4）は `backchannel_logout` が持ち、`load` が必ず呼ぶ。
+// `redirect_uris` の https 検査（全プロファイル共通。`OPRV-73`・`OPRV-8`。TASK-779 3/8）は `redirect_uri` が持ち、`load` が必ず呼ぶ。開発の localhost の http は #3571。
 // public の交換の判定（資格情報不要・PKCE 必須。`OCL-5`）は `public_exchange`（#423）。
 // 寿命と宣言した上限・共通の上限の起動時の検査（`OCL-7` の (ア)(イ)。TASK-298 の 3/8・4/8）は `lifetime_limit` が持ち、`load` が必ず呼ぶ。自社 RP 向けの寿命の上限 L の検査（`OCL-9`。TASK-299 1/6・#464）も同じ module。
 // 再読み込みの口が無いことの走査は `tests/no_config_reload_scan.rs`、列挙は `docs/records/task-298-config-reload.md`（TASK-298 6/8・`OCL-8`）。
@@ -86,6 +87,7 @@ mod load;
     )
 )]
 mod public_exchange;
+mod redirect_uri;
 mod scope_grant;
 #[cfg_attr(
     not(test),
@@ -183,13 +185,6 @@ pub(crate) struct RedirectUri(String);
 
 impl RedirectUri {
     /// 登録の値を文字列として返す。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no production caller until an entry point that consumes registrations is published"
-        )
-    )]
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -301,13 +296,6 @@ impl ClientRegistration {
         self.client_type
     }
     /// 登録された redirect URI。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no production caller until an entry point that consumes registrations is published"
-        )
-    )]
     pub(crate) fn redirect_uris(&self) -> &[RedirectUri] {
         &self.redirect_uris
     }
