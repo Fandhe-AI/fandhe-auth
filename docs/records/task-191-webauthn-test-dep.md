@@ -159,6 +159,14 @@ S125〜S130 は監査（AI による一次監査。安全の確定ではない�
 | `make check` | 0 |
 | `scripts/hooks/test-hooks-7.sh`・`-12`・`-26`・`-33` | 0。294・257・107・391 件成功、失敗 0 |
 
+今の `main`（`9aa03d0a2`）を取り込んだ `733d3cc25` で、次を全部流し直した（2027-01-01）:
+
+- `cargo test --locked`（workspace 全体）: 合格 8510・不合格 0・除外 459
+- `make check`・`make lint`（`cargo clippy --all-targets` を含む）・`make secret-scan`・`make secret-expose`: 終了コード 0
+- `cargo deny check`: 0（4 検査とも ok。警告 7 件）。`cargo audit`: 0（257 件を走査）
+- macOS（実機。`bash` 3.2 と 5.3）: `check-crate-deps.sh`・`check-license-exceptions.sh`（5.3）と、`test-hooks` の part 7・12・26・33（3.2）が終了コード 0。
+  `check-license-exceptions.sh` を `bash` 3.2 で流すと自己試験の S34 が落ちる。直す前の `main` の版でも同じで、この変更が原因ではない
+
 公開の口を持つ crate と `backend` の木は、次を 6 crate（`core`・`secret`・`client`・`db-tests`・`plugin-oidc`・`backend`）で流し、
 `webauthn`・`openssl` で始まる行はどれも 0 件だった。
 `cargo tree --locked -p fandhe-auth-<名前> --all-features --target all -e normal,build,dev --prefix none`
@@ -179,8 +187,8 @@ OpenSSL の検査スクリプトは normal・build だけを見て試験専用 c
 
 ## 7. 確かめていないこと
 
-- workspace 全体の build・test・clippy、`make lint` の一括、`make test-hooks` の全 part
-- CI、macOS（OpenSSL 3 を別に入れる必要があると見込む）
+- `make test-hooks` の全 part（流したのは part 7・12・26・33）
+- CI、macOS での `minimal-host` のビルド（OpenSSL 3 を別に入れる必要があると見込む）
 - ビルド時間とキャッシュの大きさの増え方
 - ブラウザ・実機での登録（仮想 authenticator を含む）
 - `openssl` の advisory の追従の手間、OpenSSL 本体（C）の脆弱性（`cargo deny`・`cargo audit` では見えない）
