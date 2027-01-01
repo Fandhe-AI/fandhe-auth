@@ -184,7 +184,7 @@ S1 は型の経路の根の許可の一覧との照合、S2 は禁止の表と�
 
 ### 実行の結果
 
-実行した commit は `db89a5063`（base は `d7c7014b2`）。道具は `cargo-public-api` 0.53.0 と nightly 1.102.0（2026-11-20）。
+実行した commit は `12c070bfa`（base は `0347b31c1`）。道具は `cargo-public-api` 0.53.0 と nightly 1.102.0（2026-11-20）。
 
 ```
 self-test tool-pass: exit=0 expected=0
@@ -210,7 +210,8 @@ result: no active entry; the OPRV-74 scan is not done (exit 2)
 | `csrf_gate`（母数の外）に公開の `token_endpoint` | S6 | 1 |
 | `csrf_gate` に `#[doc(hidden)]` を付けた公開の `token_endpoint` | S6 | 1 |
 | 公開の関数の引数に `sqlx` の型（名前が `sqlx` の見本の crate を依存に足し、lock を `--offline` で更新） | S1・S2 | 1 |
-| core の `Cargo.toml` に `[features]` | S5 | 1 |
+| core の `Cargo.toml` に `[features]`（項目あり） | S5 | 1 |
+| core の `Cargo.toml` に空の `[features]` | S5 | 1 |
 | 公開の列挙子 `Colocated` | S5 | 1 |
 | core に `cfg(feature = "probe")` の公開の関数（`check-test-paths.sh` を直接流した） | 同スクリプトの F3（入口では S5） | 1 |
 
