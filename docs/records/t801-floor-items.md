@@ -28,7 +28,7 @@
 | S3 | 1 | 復旧コードの消費は 1 回だけ成功する | `AUDB-12`・`AUDB-15`（確定） | `suite::recovery_code` | `recovery_code::cases`: `ADB-4` | 共通の分だけ | |
 | S4 | 1 | デバイスコードの交換は 1 回だけ成功し、承認と拒否は片方だけが通る | `AUDB-13`・`AUDB-15`（確定） | `suite::device_request` | `device_request::cases`: `ADB-5` | 共通の分だけ | |
 | S5 | 1 | 招待の消費は 1 回だけ成功し、本人が 1 人だけできる | `AUDB-14`・`AUDB-15`（確定） | `suite::invitation` | `invitation::cases`: `ADB-6/concurrent`・`AUDB-53/concurrent` | 共通の分だけ | |
-| S6 | 1 | 同じ refresh の提示で回転は 1 回だけ成功し、ほかは再利用になる | `AUDB-19`・`AUDB-15`・`AUDB-18`（確定） | `suite::token` | `token::rotation_cases`: `ADB-9/rotate`・`ADB-9/reject-uniform`<br>`token::reuse_cases`: `ADB-10/reuse` | **同じクライアントが同じ refresh を同時に提示し、成功が 1 件で残りが再利用になることは流さない。** 挙げたケースは順に呼ぶ（別のクライアントとの同時の提示やコードの再提示との同時などは、ほかの表にある）。同時の提示の枠 `contract::token::concurrent` と `contract::consume_once` は入口が流さない | |
+| S6 | 1 | 発行先のクライアントが同じ refresh を提示したとき、回転は 1 回だけ成功し、ほかは再利用になる | `AUDB-19`・`AUDB-15`・`AUDB-18`（確定）、`D-2026-12-29-3` の (3)(a) | `suite::token` | `token::rotation_cases`: `ADB-9/rotate`・`ADB-9/reject-uniform`<br>`token::reuse_cases`: `ADB-10/reuse` | **同じクライアントが同じ refresh を同時に提示し、成功が 1 件で残りが再利用になることは流さない。** 挙げたケースは順に呼ぶ（別のクライアントとの同時の提示やコードの再提示との同時などは、ほかの表にある）。別のクライアントの提示は、拒否するだけで再利用とみなさない（緩める向きの決定。[t594-refresh-client-exception.md](./t594-refresh-client-exception.md)）。同時の提示の枠 `contract::token::concurrent` と `contract::consume_once` は入口が流さない | |
 | S7 | 1 | 最初の passkey の登録の許可の消費は 1 回だけ成功する | `AUDB-79`（検討中） | `suite::enrollment` | `enrollment::grant::grant_cases`: `AUDB-79/concurrent-consume-exactly-one`・`AUDB-79/consume-once` | 共通の分だけ | |
 | S8 | 2 | 保留した認可要求の再開は 1 回だけ成功する | `AUDB-48`（検討中） | `suite::pending_authz` | `pending_authz::cases`: `AUDB-48/pending_find_then_resume_once` | 共通の分だけ | |
 | S9 | 2 | 再招待の消費を同時に出しても二重に成らない | `AUDB-49`（検討中） | `suite::invitation` | `invitation::reinvitation_cases`: `AUDB-49/reinvitation-concurrent` | 共通の分だけ | |
@@ -37,16 +37,20 @@
 
 途中で失敗しても一部だけが残らないこと（`AUDB-2`）。
 
+- **全ての行に掛かる限界**（[t718-usage-limits.md](./t718-usage-limits.md) の D2）: 次の形は、契約テストに合格しても見つからない。(1) 記録・通知を本体の確定と別に書く形、(2) 注入の口を正しい位置に挟まない実装、(3) 接続が 1 本の保存先の同時発行。
+- **合格を原子性の確認と読まない。** 組込み先は、本体の変更と記録・通知が同じトランザクションになること、環境の口を本番の書き込みの途中に挟んだこと、本番の接続の数で同時に発行することを、別に確かめる。この節の表の「共通の分だけ」は、3 章の冒頭の分とこの D2 の分のほかに、行に固有の分を書いていないという意味である。
+- 群は、根拠に 2 章が名指す ID（`AUDB-2`・`AUDB-15`・`AUDB-79`）がある行を第 1 群とする。A4・A8 はこれらを引かないので第 2 群である（Claude の読み。一覧からは外さず、下限の範囲は #5384 で決める）。
+
 | 番号 | 群 | 項目 | 根拠（状態） | 入口 | 表: ケース ID | 公開の入口で見えない分 | 判定 |
 |---|---|---|---|---|---|---|---|
-| A1 | 1 | 招待の消費と、本人と最初の資格情報の登録が一緒に成るか戻る | `AUDB-2`・`AUDB-14`（確定）、`AUDB-53`（検討中） | `suite::invitation` | `invitation::cases`: `ADB-6/injection`・`AUDB-53/injection-retry` | 共通の分だけ | |
-| A2 | 1 | 招待の発行が途中の失敗で半端に残らない | `AUDB-2`（確定） | `suite::invitation` | `invitation::issue::issue_cases`: `AUDB-2/issue-injection` | 共通の分だけ | |
+| A1 | 1 | 招待の消費と、本人と最初の資格情報の登録が一緒に成るか戻る | `AUDB-2`・`AUDB-14`（確定）、`AUDB-53`（検討中） | `suite::invitation` | `invitation::cases`: `ADB-6/injection`・`AUDB-53/injection-retry` | 再送の照合の表は、記録の途中の失敗での原子性を見ない（`suite.rs` の冒頭） | |
+| A2 | 1 | 招待の発行が途中の失敗で半端に残らない | `AUDB-2`（確定） | `suite::invitation` | `invitation::issue::issue_cases`: `AUDB-2/issue-injection` | 口を正しい位置に挟まない実装と、確認と書き込みを分けた実装の一部は検知しない。合格で原子性を確かめたと読まない（`contract/invitation/issue.rs` の冒頭） | |
 | A3 | 1 | refresh の回転で、旧い値の消費と新しい値の発行が一緒に成る | `AUDB-2`・`AUDB-17`（確定） | `suite::token` | `token::injection_cases`: `ADB-9/injection`・`ADB-9/chain` | 共通の分だけ | |
-| A4 | 1 | 再利用の検知で、系列・登録の失効と通知の記録が一緒に成る | `AUDB-18`（確定）、`AUDB-55`（検討中） | `suite::token` | `token::reuse_cases`: `ADB-10/reuse`<br>`token::agent_reuse::injection::agent_reuse_injection_cases`: `AUDB-55/reuse-injection` | 途中の失敗を注入するのは `AUDB-55` の表（エージェントの登録が持つ系列）だけで、`ADB-10/reuse` は注入しない | |
+| A4 | 2 | 再利用の検知で、系列・登録の失効と通知の記録が一緒に成る | `AUDB-18`（確定）、`AUDB-55`（検討中） | `suite::token` | `token::reuse_cases`: `ADB-10/reuse`<br>`token::agent_reuse::injection::agent_reuse_injection_cases`: `AUDB-55/reuse-injection` | 途中の失敗を注入するのは `AUDB-55` の表（エージェントの登録が持つ系列）だけで、`ADB-10/reuse` は注入しない | |
 | A5 | 1 | セッションの値の入れ替えが途中の失敗で半端に残らない | `AUDB-2`（確定） | `suite::session` | `session::session_rotation_cases`: `AUDB-2/rotate-injection` | 共通の分だけ | |
 | A6 | 2 | トークンの発行と発行の記録が一緒に成る | `AUDB-52`（検討中） | `suite::auth_code` | `auth_code::injection::injection_cases`: `ADB-3/AUDB-52/success-path`・`ADB-3/AUDB-52/replay-path` | 共通の分だけ | |
 | A7 | 2 | 復旧の開始と完了が、それぞれ 1 つの操作として成るか戻る | `AUDB-54`（検討中） | `suite::recovery_flow` | `recovery_flow::cases`: `AUDB-54/complete-injection`<br>`recovery_flow::start_cases`: `AUDB-54/start-injection` | 共通の分だけ | |
-| A8 | 1 | 失効の確定と失効の通知の記録が一緒に成る | `AUDB-62`（確定） | `suite::revocation` | `revocation::notice::notice_cases`: `ADB-13/injection` | 系列の失効はこの表で扱わない | |
+| A8 | 2 | 失効の確定と失効の通知の記録が一緒に成る | `AUDB-62`（確定） | `suite::revocation` | `revocation::notice::notice_cases`: `ADB-13/injection` | 系列の失効はこの表で扱わない | |
 | A9 | 2 | 本人単位・認証手段の失効が、一部の資格情報だけで止まらない | `AUDB-47`（検討中） | `suite::revocation` | `revocation::principal_injection::principal_injection_cases`: `AUDB-47/principal-injection`・`AUDB-47/principal-sessions-injection`・`AUDB-47/credential-delete-injection` | 共通の分だけ | |
 | A10 | 2 | 外部 Identity の連結と解除が、記録と一緒に成る | `AUDB-74`（検討中） | `suite::identity_link` | `identity_link::boundary::boundary_cases`: `AUDB-74/link-injection-no-partial`<br>`identity_link::boundary::unlink_boundary_cases`: `AUDB-74/unlink-injection-no-partial` | 共通の分だけ | |
 | A11 | 1 | 最初の passkey の許可の消費と再発行が、一緒に成るか戻る | `AUDB-79`（検討中） | `suite::enrollment` | `enrollment::grant::injection::grant_injection_cases`: `AUDB-79/consume-injection`・`AUDB-79/reissue-injection` | 共通の分だけ | |
@@ -90,17 +94,17 @@
 | 複数プロセス・複数インスタンスからの同時の呼び出し（S1〜S9 を含む全体） | `AUDB-15`（確定） | 枠 `contract::consume_once` はあるが入口が流さない | #8318（本文が挙げる D3。中身は [t718-usage-limits.md](./t718-usage-limits.md) の D3） |
 | 同じ refresh の同時の提示（S6） | `AUDB-19`（確定） | 枠 `contract::token::concurrent` はあるが入口が流さない | #8318（表でない枠） |
 | 試行の制限の計数の加算が落ちないこと | `AUDB-27`（確定） | `rate_limit::cases` は 0 件（`suite::EMPTY_TABLES`） | #809・#810（保留中） |
-| 自社 API Key／PAT の失効の直後の可視性 | `AUDB-77`（検討中） | この ID を引くケースが `crates/db-tests/src` に無い | #8244 |
-| client assertion の `jti` の一度だけの使用 | `AUDB-65`（検討中） | 同上 | #3533 |
-| DPoP の `jti` の一度だけの使用 | `AUDB-71`（検討中） | 同上 | #3539 |
-| 外部ログインの進行中の状態の一度だけの消費 | `AUDB-73`（検討中） | 同上 | ID の検索で #3219・#8216 が当たったが、この行の契約テストを追うかは確かめていない |
-| TOTP の使用済みのステップ | `AUDB-75`（検討中） | 同上 | #5625 |
-| メール・SMS の認証コードの一度だけの消費 | `AUDB-76`（検討中） | 同上 | #5635 |
-| デバイスコードの交換と発行の原子性 | `AUDB-56`（検討中） | 同上 | #3233 |
-| エージェントの登録の作成の原子性 | `AUDB-57`（検討中） | 同上 | #3233・#3239 |
-| 最後の 1 つの passkey の削除の拒否（原子的な判定と削除） | `AUDB-66`（検討中） | `identity_link/unlink.rs` の説明が ID に触れるだけで、この行を確かめるケースではない | #2238 |
-| デバイスの要求と登録の状態遷移（`AUDB-13` と同じ基準） | `AUDB-51`（検討中） | この ID を引くケースが `crates/db-tests/src` に無い | #2780 |
-| 署名鍵の昇格で、署名に使う鍵が方式ごとに 1 つに保たれること | `AUDB-46`（検討中） | 同上 | #2773 |
+| 自社 API Key／PAT の失効の直後の可視性 | `AUDB-77`（検討中） | `crates/db-tests/src` に無い。crate の中の契約テスト（`crates/core/src/api_key/store_contract_tests.rs`）はあるが、組込み先からは流せない | #8244 |
+| client assertion の `jti` の一度だけの使用 | `AUDB-65`（検討中） | この ID を引くファイルが `crates/` の Rust のソースに無い | #3533 |
+| DPoP の `jti` の一度だけの使用 | `AUDB-71`（検討中） | `crates/db-tests/src` に無い。crate の中の口の契約テスト（`crates/core/src/dpop/port_contract_tests.rs`）はあるが、組込み先からは流せない | #3539 |
+| 外部ログインの進行中の状態の一度だけの消費 | `AUDB-73`（検討中） | `crates/db-tests/src` に無い。crate の中の契約テスト（`crates/core/src/external_login/flow_store_contract_tests.rs` と `crates/adapter-pg/tests/flow_state_contract_pg.rs`。後者は Docker が要り `#[ignore]`）はあるが、組込み先からは流せない | 契約テストの子 #5508 と親 #5503 は閉じている。組込み先が流す入口を追う open の issue は確かめられなかった（ID の検索で当たったのは #3219・#8216） |
+| TOTP の使用済みのステップ | `AUDB-75`（検討中） | この ID を引くファイルが `crates/` の Rust のソースに無い | #5625 |
+| メール・SMS の認証コードの一度だけの消費 | `AUDB-76`（検討中） | `crates/db-tests/src` に無い。`crates/core/src/delivered_code/store_tests.rs` は保存の形の試験で、一度だけの消費は確かめない | #5635 |
+| デバイスコードの交換と発行の原子性 | `AUDB-56`（検討中） | この ID を引くファイルが `crates/` の Rust のソースに無い | #3233 |
+| エージェントの登録の作成の原子性 | `AUDB-57`（検討中） | この ID を引くファイルが `crates/` の Rust のソースに無い | #3233・#3239 |
+| 最後の 1 つの passkey の削除の拒否（原子的な判定と削除） | `AUDB-66`（検討中） | `identity_link/unlink.rs` の説明が ID に触れるだけで、この行を確かめるケースではない。`crates/core/src/passkey_delete.rs` の説明は、この拒否がまだ無いと書く | #2238 |
+| デバイスの要求と登録の状態遷移（`AUDB-13` と同じ基準） | `AUDB-51`（検討中） | `crates/db-tests/src` にケースが無い。`crates/core/src/db_contract/device_request.rs` の説明が ID に触れるだけである | #2780 |
+| 署名鍵の昇格で、署名に使う鍵が方式ごとに 1 つに保たれること | `AUDB-46`（検討中） | `crates/db-tests/src` にケースが無い。`crates/core/src/db_contract/signing_key.rs` の説明が ID に触れるだけである | #2773 |
 
 このほかに、同時や途中の失敗を扱うが 3 性質のどれに当てるかが読みになる行がある。第 2 群に含めるかは #5384 で決める。
 `AUDB-8`（`credential::cases`）・`AUDB-22`（`revocation::outbox_lease_cases`）・`AUDB-24`（`signing_key::cases`）・`AUDB-45`（`credential::counter_race::counter_race_cases`）・
