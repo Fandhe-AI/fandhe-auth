@@ -112,6 +112,8 @@ enum Request {
     SwapsResponses,
     FailureAsSuccess,
     UrlValue,
+    /// 成功の場面では本文だけで送り、失敗の場面でだけ値を URL に載せる。
+    UrlValueOnFailure,
     InvalidGrantUnavailable,
     ClientErrorRejected,
     ServerErrorNotConsumed,
@@ -134,7 +136,9 @@ impl RefreshRequestPort for Port<Request> {
         use RefreshRequestFailed as Failed;
         let flaw = self.flaw;
         let value = refresh.expose();
-        let url = if flaw == Request::UrlValue {
+        let leaks = flaw == Request::UrlValue
+            || flaw == Request::UrlValueOnFailure && self.reply != ProviderReply::Success;
+        let url = if leaks {
             format!("{TOKEN_URL}?refresh_token={value}")
         } else {
             TOKEN_URL.to_owned()
@@ -220,6 +224,29 @@ impl RefreshRequestEnvironment for RequestEnv {
             copy(next.refresh_token()),
         ));
         true
+    }
+
+    fn sent(&self, port: &Self::Port) -> Vec<(String, SecretString)> {
+        port.sent()
+    }
+}
+
+/// 成功の場面だけ要求が届き、失敗の場面では届かない環境。
+struct RequestFailuresUnreached(Request);
+
+impl RefreshRequestEnvironment for RequestFailuresUnreached {
+    type Port = Port<Request>;
+
+    fn open(&self, reply: ProviderReply) -> Option<Self::Port> {
+        let reply = match reply {
+            ProviderReply::Success => reply,
+            _ => ProviderReply::NotSent,
+        };
+        RequestEnv(self.0).open(reply)
+    }
+
+    fn grant(&self, port: &Self::Port, presented: &SecretString, next: &RenewedTokens) -> bool {
+        RequestEnv(self.0).grant(port, presented, next)
     }
 
     fn sent(&self, port: &Self::Port) -> Vec<(String, SecretString)> {
@@ -376,7 +403,8 @@ fn request_mutants_are_dropped_by_the_expected_cases() {
                 F::FailureAsSuccess,
                 &[GRANT, CLIENT, UNCLEAR, CUT, SILENT, UNSENT],
             ),
-            (F::UrlValue, &[BODY]),
+            (F::UrlValueOnFailure, &[GRANT, CLIENT, UNCLEAR, CUT, SILENT]),
+            (F::UrlValue, &[BODY, GRANT, CLIENT, UNCLEAR, CUT, SILENT]),
             (F::InvalidGrantUnavailable, &[GRANT]),
             (F::ClientErrorRejected, &[CLIENT]),
             (F::ServerErrorNotConsumed, &[UNCLEAR]),
@@ -455,6 +483,22 @@ fn audb_19_unreached_failure_scenes_are_unconfirmed() {
             "{flaw:?}"
         );
         assert!(failed(&report).is_empty(), "{flaw:?}");
+        assert!(is_unclean(&report), "{flaw:?}");
+    }
+}
+
+// 更新の口も同じ。届いていない場面の答えを、理由の正しさに数えない。「1 回だけ送る」は 0 件を不合格にする。
+#[test]
+fn audb_19_unreached_refresh_failures_are_unconfirmed() {
+    for flaw in [Request::None, Request::FollowsRedirect] {
+        let env = RequestFailuresUnreached(flaw);
+        let report = refresh_request_report("unreached provider", &env, advance, LIMIT);
+        assert_eq!(
+            unconfirmed(&report),
+            [GRANT, CLIENT, UNCLEAR, CUT, SILENT, NO_FOLLOW],
+            "{flaw:?}"
+        );
+        assert_eq!(failed(&report), [ONCE], "{flaw:?}");
         assert!(is_unclean(&report), "{flaw:?}");
     }
 }

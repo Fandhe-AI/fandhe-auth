@@ -44,6 +44,7 @@ pub enum ProviderReply {
 pub(crate) type Outcome = Result<(), DutyVerdict>;
 
 pub(crate) const SLOW: &str = "the call did not complete within the response limit";
+pub(crate) const NO_REQUEST: &str = "the provider received no request in this scene";
 pub(crate) const SETUP: &str = "setup: the environment could not open the port";
 const NOT_SENT: &str = "the provider did not receive the value in the request body";
 const IN_URL: &str = "the value was put in the URL";

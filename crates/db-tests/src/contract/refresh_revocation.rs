@@ -7,7 +7,7 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::RefreshRevocationPort
 use fandhe_auth_secret::SecretString;
 
 use crate::contract::client_port::{
-    Outcome, ProviderReply, SETUP, SLOW, ensure, fresh, not_in_url, placed, same_url,
+    NO_REQUEST, Outcome, ProviderReply, SETUP, SLOW, ensure, fresh, not_in_url, placed, same_url,
 };
 use crate::contract::session_token_store::{Drive, Task};
 use crate::suite::DutyVerdict;
@@ -50,7 +50,6 @@ pub(crate) const NOT_CHECKED: [&str; 8] = [
 
 const NOT_OK: &str = "a failed revocation was reported as success";
 const NO_ISSUE: &str = "the environment cannot issue or observe a series";
-const NO_REQUEST: &str = "the provider received no request in this scene";
 
 struct Cx<'a, E> {
     env: &'a E,

@@ -12,7 +12,8 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::{
 use fandhe_auth_secret::SecretString;
 
 use crate::contract::client_port::{
-    Outcome, ProviderReply, SETUP, SLOW, ensure, fresh, placed, same_tokens, same_url,
+    NO_REQUEST, Outcome, ProviderReply, SETUP, SLOW, ensure, fresh, not_in_url, placed,
+    same_tokens, same_url,
 };
 use crate::contract::session_token_store::{Drive, Task};
 use crate::suite::DutyVerdict;
@@ -81,7 +82,15 @@ impl<E: RefreshRequestEnvironment> Cx<'_, E> {
             .ok_or(DutyVerdict::Failed(SLOW))
     }
 
-    /// 各答えで、失敗の理由が `allowed` のどれかであること。
+    /// 要求が届かない場面は、確かめられない。接続できない場面（`NotSent`）は除く。
+    fn reached(&self, port: &E::Port, reply: ProviderReply) -> Outcome {
+        if reply != ProviderReply::NotSent && self.env.sent(port).is_empty() {
+            return Err(DutyVerdict::Unconfirmed(NO_REQUEST));
+        }
+        Ok(())
+    }
+
+    /// 各答えで、失敗の理由が `allowed` のどれかで、送り直しを含むどの要求でも値を URL に載せないこと。
     fn fails_as(
         &self,
         replies: &[ProviderReply],
@@ -90,7 +99,11 @@ impl<E: RefreshRequestEnvironment> Cx<'_, E> {
     ) -> Outcome {
         for &reply in replies {
             let port = self.open(reply)?;
-            match self.request(&port, &fresh())? {
+            let refresh = fresh();
+            let answer = self.request(&port, &refresh)?;
+            self.reached(&port, reply)?;
+            not_in_url(&self.env.sent(&port), &refresh)?;
+            match answer {
                 Ok(_) => return Err(DutyVerdict::Failed("a failure was reported as success")),
                 Err(e) => ensure(allowed.contains(&e), reason)?,
             }
@@ -220,6 +233,7 @@ fn cases<E: RefreshRequestEnvironment>() -> Vec<(&'static str, Case<E>)> {
         ("does not follow a redirect", |cx| {
             let port = cx.open(ProviderReply::Redirect)?;
             let _ = cx.request(&port, &fresh())?;
+            cx.reached(&port, ProviderReply::Redirect)?;
             ensure(same_url(&cx.env.sent(&port)), "a redirect was followed")
         }),
         ("sends once per call", |cx| {
