@@ -219,3 +219,66 @@ HTTP と DB を持たない部品とする。
 - DB と同時の切替: `TASK-349`（操作は `TASK-607`）。
 - 各方式 10 回の 20 場面と `SIGN-31` の区間の数え方は #2580、正式な対照は #2581。
 - 事前公開の期間と猶予の検査: `TASK-360`・`TASK-361`。
+
+## 11. 6/8（#1187）: 拡張点の外に DB を使う処理を置く方針
+
+事実と案の記録で、決定ではない。`SIGN-41`・`SIGN-42`・`SIGN-62` を満たしたことにはならない（`ACPT-7`）。
+
+- 基準: base は `origin/main` の `c70cb8caa`、spec の pin は `30fab295`（動かしていない。行は主の作業ツリーの `docs/spec` で読み、版は照合していない）。
+
+方針（`SIGN-42`・`SIGN-62` に沿う。口ごとの当てはめと fail-closed は Claude の案）:
+
+| 処理 | 置く側 |
+|---|---|
+| `load_ring`・`save_ring`・`SigningKeyStore` の操作 | ハンドラか、要求の外の処理 |
+| 鍵の生成、署名（`issue_*` を含む） | 同上（保管先と通信する実装がありうる） |
+| 状態遷移の判定、公開鍵の集合の組み立て | I/O は無いが、保存と対で使うのでハンドラの側 |
+| 拡張点の中 | 先に用意したメモリの値を読む判定だけ。無い・読めないなら拒否。非同期の口を同期で待たない |
+
+実測（コミット前の作業ツリー。語の照合）:
+
+```
+E1: git grep -nE '\b(RequestGate|Middleware|Interceptor|UpgradeHandler)\b' -- 'crates/*.rs' 'crates/*.toml'
+E2: git grep -nE '\b(load_ring|save_ring)\(' -- 'crates/*.rs'
+E3: cd crates/core/src && git grep -nE 'block_on|block_in_place|spawn_blocking|std::net|tokio|sqlx|reqwest|hyper' -- 'signing_key_management*' es256_sign.rs rs256_sign.rs jws_issue.rs logout_token.rs
+E4: git grep -nE '\.(register_signing_key|switch_active_signing_key|active_signing_keys)\(' -- 'crates/*.rs'
+```
+
+区分は (i) 定義と doc、(ii) `#[cfg(test)]` の module と `tests/`、(iii) `db-tests` の契約テストの部品、(iv) 本番の経路。
+
+| 照合 | 行数 | 終了コード | (i) | (ii) | (iii) | (iv) |
+|---|---|---|---|---|---|---|
+| E1 | 0 | 1 | 0 | 0 | 0 | 0 |
+| E2 | 20 | 0 | 0 | 20 | 0 | 0 |
+| E3 | 16 | 0 | 0 | 16 | 0 | 0 |
+| E4 | 85 | 0 | 0 | 66 | 19 | 0 |
+
+- 定義（E2 の式は当たらない）と、`adapter-pg`・`minimal-host` の `src` の `SigningKeyStore` の実装は、呼び出し元ではない。
+
+読み方と限界:
+
+- 拡張点の中の 0 件は、拡張点の実装が無いことによる。別名・マクロ・推移の呼び出しは見えず、本番のハンドラも実際の HTTP の構成も無い。
+- `make sign-deps` は依存の有無だけの根拠。
+
+7/8（#1188）への引き継ぎ（案）:
+
+- workspace の全 crate の本番の `src` で、拡張点の trait の `impl` の本体を探し、I/O の語・上の表の「ハンドラの側」の呼び出し・同期の待ちを違反とする。
+- 実装が 0 のときは「対象 0」と出し、違反を足した対照で落ちることを確かめる。
+- trait の名前は E1 の 4 つが起点（`fandhe-backend` の版が上がれば見直す）。置き場は 7/8 で決め、`attempt_gate_scan` の字句の部品を再利用できる見込み。
+
+残り（受け先とするかは人が決める）:
+
+- 同期の生成・署名の口は拡張点から呼んでも型で止まらない: `TASK-350`（#1191）。契約への接続は `TASK-349`、JWKS の配信は `TASK-356`。
+- 本番の接続部品での確かめは `LIB-15` の判定の後。組込み先の側は組込み先で確かめる。
+- `SIGN-62` の走査との重なり（`task-792.md`）は未整理。
+
+検証（ローカル）:
+
+- `cargo test -p fandhe-auth-core --locked`: 終了コード 0（成功 4806・失敗 0・除外 2）。`make lint`（`sign-deps` を含む）・`make check`: 終了コード 0（`make check` の後は本節の字句だけを詰めた）。
+- `RUSTDOCFLAGS="-D warnings" cargo doc -p fandhe-auth-core --no-deps --document-private-items --locked`: 終了コード 101。エラーは変えていないファイルのリンクで、`signing_key_management` は 0 件。
+- `security-auditor` の監査: 未検証（実装の担当から呼べない）。
+
+| 受け入れ条件 | 今の状態 | 判定 |
+|---|---|---|
+| (a) 鍵の読み込みと状態変更がハンドラ側にある | 方針と module の契約を書いた。本番の呼び出し元は 0 で、ハンドラの実物は無い | |
+| (b) 拡張点の中が DB・ネットワークに触れる箇所が 0 件 | 実測 0 件。拡張点の実装も 0 | |
