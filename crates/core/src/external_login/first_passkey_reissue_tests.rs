@@ -96,7 +96,8 @@ struct RecordedGrantInput {
     id: Vec<u8>,
     principal: PrincipalId,
     identity: ExternalIdentityKey,
-    sid: String,
+    /// `sid` は値を持たず、渡したものと一致したかだけを残す（`SECR-30`）。
+    sid_matches: bool,
     expires_at_ms: i64,
     kinds: Vec<ChangeKind>,
 }
@@ -141,7 +142,7 @@ impl EnrollmentStore for GrantStoreDouble {
             id: input.id().as_bytes().to_vec(),
             principal: input.principal().clone(),
             identity: input.identity().clone(),
-            sid: input.sid().expose().to_owned(),
+            sid_matches: input.sid().expose() == SID,
             expires_at_ms: input.expires_at_ms(),
             kinds: records.iter().map(|r| r.kind()).collect(),
         });
@@ -268,7 +269,7 @@ fn idlk_22_the_stored_grant_is_built_from_the_inputs_only() {
     assert_eq!(one.id, ID_BYTES);
     assert_eq!(one.principal, me());
     assert!(one.identity == key);
-    assert_eq!(one.sid, SID);
+    assert!(one.sid_matches);
     assert_eq!(one.expires_at_ms, NOW + 600_000);
     assert_eq!(one.kinds, [ChangeKind::FirstPasskeyGrantIssuance]);
 }
