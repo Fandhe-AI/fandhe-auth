@@ -152,3 +152,47 @@ https://github.com/Fandhe-AI/fandhe-auth/issues/5317#issuecomment-8272971961 ）
 | 固定値の走査、比較結果の記録と使い方の文書 | #5321・#5322 |
 | 生の `&str` を受ける口（`VerifyIssuer::new` など）の置き換え | #5316 の引き継ぎ |
 | 下流の検証部（`crates/client`。core に依存できない。`LIB-16`）に core のトークンを通すこと。「検証側」は core の `jws_verify` と読んだ（Claude の読み） | 未定（引き受け先の issue を確かめていない。人が決める） |
+
+# TASK-780 4/6 アクセストークンの `iss` が設定の発行者に追随することの記録（#5320）
+
+確かめたのはアクセストークンと、core の検証の設定だけで、〔モック〕である（`DPOL-48`・`SIGN-5`・`CLM-17`）。行を満たした・
+確定にする記録ではない（`ACPT-7`・`CG-2`）。3/6 の表のアクセストークンの行は、この節で受けた。
+
+本番のコードとして通るのは、クレームの組み立てと直列化、`<iss>/claims/auth_event_id` の名前、署名の経路、
+`VerifyIssuer::from_issuer`、クレームの段の `iss` の照合である。生成器が `Issuer` の値を渡すところと署名の口は試験側のもので、
+本番の呼び出し元はまだ無い（確かめたのは部品の動きで、結線ではない）。「検証側」は core の `jws_verify` と読んだ（Claude の読み）。
+
+## 足したもの
+
+`jws_verify::configured_issuer_tests` の試験だけで、本番の行は変えていない。
+
+- `dpol48_access_token_iss_follows_each_assembly`: 3 つの組み立てを 1・2・3・1 の順に発行し、各 4 件（2 方式 × 2 件）が
+  検証を通り、`iss` と、`iss` から導くクレーム名（ちょうど 1 つ）が渡した値と完全一致する。
+- `dpol48_verifier_accepts_only_its_own_assembly_issuer`・`sign5_near_issuers_are_rejected_as_iss_mismatch`: 同じ発行の束の
+  中で、ID に加えてアクセストークンでも見る。件数は種別ごとに照合する。
+
+## 変異の結果
+
+一時的に次の変異を 1 つずつ入れ、`cargo test -p fandhe-auth-core --locked --lib configured_issuer`（5 件）を流した
+（どれもコミットしていない）。表の「追随」は ID とアクセスの追随の試験、「3×3」「近い発行者」は上の 2 件、
+「組み立ての値」は `issuer::tests::configured_issuer_reaches_four_consumers_unchanged`。
+
+| 変異 | 落ちた試験 |
+| --- | --- |
+| `AccessTokenClaims::new` の `iss` を 1 つ目の固定値にする | 追随 2 件・3×3・近い発行者・組み立ての値 |
+| `iss` から導くクレーム名の接頭辞を 1 つ目の固定値にする | アクセスの追随・組み立ての値 |
+| `from_issuer` が 1 つ目の固定値を返す | 追随 2 件・3×3・近い発行者・組み立ての値 |
+| `from_issuer` が小文字にそろえる・`:443` を落とす | 追随 2 件・3×3・近い発行者（どちらの変異も） |
+| クレームの段の `iss` の照合を、アクセスのときだけ外す | 3×3・近い発行者 |
+| クレームの段の照合を、アクセスのときだけポートを無視する形にする | 近い発行者 |
+
+## できていないこと
+
+| 残り | 持ち主 |
+| --- | --- |
+| 本番の発行の経路での `Issuer` の結線、生の `&str` を受ける口（`AccessTokenClaims::new`・`VerifyIssuer::new` など）の置き換え | #5316 の引き継ぎ |
+| 本番の ID トークンの組み立てへの差し替え | `TASK-284`（#3587） |
+| 本体のソースの固定値の走査 | #5321 |
+| 組み立ての比較結果の記録と使い方の文書 | #5322 |
+| 下流の検証部（`crates/client`。core に依存できない。`LIB-16`）に core のトークンを通すこと | 未定（人が決める） |
+| JWKS・introspection・認可応答・Logout Token の `iss` | 未定（人が決める） |
