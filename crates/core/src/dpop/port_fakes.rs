@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use fandhe_auth_secret::SecretString;
 
-use super::nonce_key::{NonceKey, NonceKeyError, NonceKeyProvider};
+use super::nonce_mac::{NonceMacError, NonceMacPort};
 use super::public_url::{PublicUrlError, PublicUrlResolver, RequestPath, TrustedPublicUrl};
 use super::replay::{RecordOutcome, ReplayKey, ReplayStore, ReplayStoreError};
 
@@ -30,7 +30,7 @@ type Pair = ([u8; 32], [u8; 32]);
 
 /// 試験用の鍵材料を実行時に作る（SECR-23: 固定の値をコミットしない）。暗号用の乱数ではなく、試験の入れ物の中身だけに使う。
 ///
-/// 十分性の根拠: 値は代替アダプターの内部に閉じ、本番の鍵・署名・MAC には使わない（DPOL-4・DPOL-47 の自作暗号に当たらない）。
+/// 十分性の根拠: 値は代替アダプターの内部に閉じ、試験の HMAC の鍵にだけ使う。本番の鍵には使わない（DPOL-4・DPOL-47）。
 /// 試験で要るのは「実行ごと・インスタンスごとに異なり、固定の値がコミットされない」ことだけで、予測困難性は要らない。
 /// 生成経路はこの関数 1 つだけで、ほかの試験も `fresh_material()` を呼ぶ。
 pub(super) fn fresh_material() -> SecretString {
@@ -154,33 +154,33 @@ impl fmt::Debug for MemoryReplayStore {
     }
 }
 
-enum KeyMode {
+enum MacMode {
     Present(SecretString),
     Missing,
     Unavailable,
 }
 
-/// 構成から鍵を返す `NonceKeyProvider`。同じ材料で作った複数のインスタンスは同じ鍵を返す（AGCR-25）。
-pub(super) struct ConfiguredNonceKey {
-    mode: KeyMode,
+/// 構成の鍵で計算する `NonceMacPort`。同じ材料で作った複数のインスタンスは同じ MAC を返す（AGCR-25）。
+pub(super) struct ConfiguredNonceMac {
+    mode: MacMode,
     calls: Calls,
 }
 
-impl ConfiguredNonceKey {
+impl ConfiguredNonceMac {
     /// 材料は `SecretString` で受ける（SECR-30）。空は `Missing` に倒れる。
     pub(super) fn present(material: SecretString) -> Self {
-        Self::with(KeyMode::Present(material))
+        Self::with(MacMode::Present(material))
     }
 
     pub(super) fn missing() -> Self {
-        Self::with(KeyMode::Missing)
+        Self::with(MacMode::Missing)
     }
 
     pub(super) fn unavailable() -> Self {
-        Self::with(KeyMode::Unavailable)
+        Self::with(MacMode::Unavailable)
     }
 
-    fn with(mode: KeyMode) -> Self {
+    fn with(mode: MacMode) -> Self {
         Self {
             mode,
             calls: Calls::default(),
@@ -192,20 +192,26 @@ impl ConfiguredNonceKey {
     }
 }
 
-impl NonceKeyProvider for ConfiguredNonceKey {
-    async fn current_key(&self) -> Result<NonceKey, NonceKeyError> {
+impl NonceMacPort for ConfiguredNonceMac {
+    async fn mac_sha256(&self, input: &[u8]) -> Result<[u8; 32], NonceMacError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         match &self.mode {
-            KeyMode::Present(m) => NonceKey::new(m.clone()).ok_or(NonceKeyError::Missing),
-            KeyMode::Missing => Err(NonceKeyError::Missing),
-            KeyMode::Unavailable => Err(NonceKeyError::Unavailable),
+            MacMode::Present(m) if !m.expose().is_empty() => {
+                let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, m.expose().as_bytes());
+                let tag = ring::hmac::sign(&key, input);
+                tag.as_ref()
+                    .try_into()
+                    .map_err(|_| NonceMacError::Unavailable)
+            }
+            MacMode::Present(_) | MacMode::Missing => Err(NonceMacError::Missing),
+            MacMode::Unavailable => Err(NonceMacError::Unavailable),
         }
     }
 }
 
-impl fmt::Debug for ConfiguredNonceKey {
+impl fmt::Debug for ConfiguredNonceMac {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ConfiguredNonceKey(..)")
+        f.write_str("ConfiguredNonceMac(..)")
     }
 }
 

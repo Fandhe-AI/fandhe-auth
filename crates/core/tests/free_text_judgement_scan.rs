@@ -1015,7 +1015,12 @@ const STRUCTURAL: [&str; 63] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 64] = [
+const EXTERNAL: [(&str, bool, &str); 66] = [
+    (
+        "ClientSecretVerifyPort",
+        false,
+        "crate の中だけの port の trait。値を欄に持たない。引数は秘密値の型で、答えは 3 列挙（SECR-8）",
+    ),
     (
         "IdentityLinkStore",
         false,
@@ -1203,6 +1208,11 @@ const EXTERNAL: [(&str, bool, &str); 64] = [
     ),
     (
         "RegistrationVerifyPort",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "NonceMacPort",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
     ),
@@ -2200,7 +2210,13 @@ const CARRIER_CLASSES: [(&str, &str, &str); 88] = [
     ),
 ];
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。
-const RAW_ARG_NAMES: [(&str, &str, &str, &str); 28] = [
+const RAW_ARG_NAMES: [(&str, &str, &str, &str); 30] = [
+    (
+        "authenticate_client_secret_basic",
+        "client_id",
+        "ID",
+        "提示されたクライアントの識別子（OCL-18）。登録との完全一致の検索にだけ使う",
+    ),
     (
         "check_response",
         "observed",
@@ -2286,6 +2302,12 @@ const RAW_ARG_NAMES: [(&str, &str, &str, &str); 28] = [
         "DPoP の鍵の thumbprint（公開鍵から導く値）",
     ),
     ("check_header_count", "values", "PUBLIC", "ヘッダの値の並び"),
+    (
+        "verify_nonce",
+        "presented",
+        "OPAQUE",
+        "提示された DPoP の nonce。期待する値との一致だけを見る（AGCR-25）",
+    ),
     (
         "check_compact_jwt",
         "value",

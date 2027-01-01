@@ -156,3 +156,5 @@
 - `HOST-24` の残りの 1 点目（2026-12-24 の監査の指摘）: 本体の契約テストは、応答なしが `SecretError::Timeout` で解決しない実装を不合格にする形に直した。待ち続ける変異と、期限を持たない `FakeSecretProvider` の応答しない動きを検知する側に置いた。有限回の poll での判定で、実時間の打ち切りは確かめていない。
 - ほかの 2026-12-24 の指摘: poll の時点で保管を読む陽性対照を足し、対象の panic は違反として返す（中身は持たない）。
 - 組込み先が流す形は `fandhe-auth-db-tests` の `secret_provider`（`t718-port-suite.md`）。
+
+2026-12-31 追記（#1300）: DPoP の nonce の鍵の口は、計算を頼む形の `NonceMacPort`（`dpop/nonce_mac.rs`）に替わった（`docs/records/task-429-dpop-nonce.md`）。上の文は記録した時点のもので、書き換えない。
