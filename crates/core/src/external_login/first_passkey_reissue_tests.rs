@@ -78,6 +78,10 @@ assert_grant_is_not_recovery_input!(
 assert_not_impl!(NewLoginSession: Clone);
 assert_not_impl!(NewLoginSession: Default);
 assert_not_impl!(NewLoginSession: From<AuthenticatedSession>);
+// 期限の長さは検査済みの設定からしか作れない。
+assert_not_impl!(ValidGrantTtl: Default);
+assert_not_impl!(ValidGrantTtl: From<i64>);
+assert_not_impl!(ValidGrantTtl: From<Duration>);
 
 const NOW: i64 = 1_000_000;
 const SUBJECT: &str = "subj-reissue";
