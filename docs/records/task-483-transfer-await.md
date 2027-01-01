@@ -214,7 +214,9 @@ Claude の読み・案で、判定ではない。規則 1 の確認の記録に�
 ### 実測
 
 - コマンド: `cargo test -p fandhe-auth-adapter-pg --locked --test issuance_transfer_stop_pg -- --ignored`（絞り込みで分けて実行。対象の 9 件が成功。ほかに子の入口が 1 件）。Docker が要るので CI では流れない。
-- 手元で `exchange_auth_code` の `await_receipt` を一時的に外すと、遅れ・停止の試験は失敗した（変更は戻した）。
+- 手元で `exchange_auth_code` を一時的に変えて、交換の遅れ・停止の試験が失敗することを確かめた（変更は戻した）。
+  - `await_receipt` を呼ばない: 注入の前の対照（成功を返した発行の記録が保存先にある）の assert で失敗した。
+  - `await_receipt` の結果を捨てる: 注入の下の assert（期待は `Err(Unknown)`、結果は `Ok`）で失敗した。
 
 ### 受け入れ条件との対応と、見ていないこと
 
