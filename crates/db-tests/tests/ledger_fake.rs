@@ -782,7 +782,7 @@ fn backed_operations_pass_correct_forms() {
     ] {
         let report = backed_report(mode);
         report.assert_clean();
-        assert_eq!(report.executed(), 41);
+        assert_eq!(report.executed(), 42);
     }
     let shared = Arc::new(Mutex::new(State::default()));
     // 使い回した保存先では、未登録を要る 4 件だけが始めの確かめで落ちる（空振りで合格しない）。
@@ -791,7 +791,7 @@ fn backed_operations_pass_correct_forms() {
             Fake(Mode::Correct, Arc::clone(&shared))
         }));
         expect_only_unregistered_refused(&report);
-        assert_eq!(report.executed(), 41);
+        assert_eq!(report.executed(), 42);
     }
 }
 
@@ -856,6 +856,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
     const L_CUT_KEPT: &str = "AUDB-18/interrupted-recorded-kept-removal-keeps-lineages";
     const L_REVOKED_AGENT: &str = "AUDB-18/recorded-recovery-revokes-revoked-registration-lineages";
     const L_CUT_AGAIN: &str = "AUDB-18/interrupted-recorded-revoked-passkey-removal-keeps-lineages";
+    const L_ENDED: &str = "AUDB-18/recorded-removal-revokes-revoked-session-lineages";
     // 同時に出すケースは、成功した側の効果と番号も見るので、一緒に落ちる形がある。
     for (mode, ids) in [
         (
@@ -867,6 +868,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_KEPT,
                 L_AGAIN,
                 L_REVOKED_KEEP,
+                L_ENDED,
             ],
         ),
         (
@@ -882,7 +884,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::RemovalConfirmsFromNone,
-            vec![REMOVAL_KEEPS, L_REMOVAL, L_KEPT, L_REVOKED_KEEP],
+            vec![REMOVAL_KEEPS, L_REMOVAL, L_KEPT, L_REVOKED_KEEP, L_ENDED],
         ),
         (
             Mode::RemovalConfirmsFromSome,
@@ -916,6 +918,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_KEPT,
                 L_AGAIN,
                 L_REVOKED_KEEP,
+                L_ENDED,
                 "AUDB-68/removal-refused-for-other-ledger",
                 "AUDB-68/removal-refused-while-unregistered",
                 "AUDB-68/removal-refused-without-record",
@@ -969,6 +972,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_KEPT,
                 L_AGAIN,
                 L_REVOKED_KEEP,
+                L_ENDED,
                 "AUDB-68/removal-without-record-while-unregistered",
             ],
         ),
@@ -998,6 +1002,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_AGAIN,
                 L_REVOKED_KEEP,
                 L_CUT_AGAIN,
+                L_ENDED,
             ],
         ),
         (
@@ -1022,6 +1027,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_KEPT,
                 L_AGAIN,
                 L_REVOKED_KEEP,
+                L_ENDED,
             ],
         ),
         (
@@ -1071,6 +1077,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_KEPT,
                 L_AGAIN,
                 L_REVOKED_KEEP,
+                L_ENDED,
             ],
         ),
         (
@@ -1083,6 +1090,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_KEPT,
                 L_AGAIN,
                 L_REVOKED_KEEP,
+                L_ENDED,
             ],
         ),
         (
@@ -1095,6 +1103,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_KEPT,
                 L_AGAIN,
                 L_REVOKED_KEEP,
+                L_ENDED,
             ],
         ),
         (
@@ -1141,6 +1150,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_AGAIN,
                 L_REVOKED_KEEP,
                 L_CUT_AGAIN,
+                L_ENDED,
             ],
         ),
         (
@@ -1153,6 +1163,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_AGAIN,
                 L_REVOKED_KEEP,
                 L_CUT_AGAIN,
+                L_ENDED,
             ],
         ),
         (
@@ -1214,7 +1225,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::RemovalKeepsLineages,
-            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_ENDED],
         ),
         (
             Mode::RecoveryKeepsLineages,
@@ -1227,11 +1238,11 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::RemovalRevokesFirstLineageOnly,
-            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_ENDED],
         ),
         (
             Mode::RemovalRevokesLastLineageOnly,
-            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_ENDED],
         ),
         (
             Mode::RecoveryRevokesFirstLineageOnly,
@@ -1253,11 +1264,11 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::RemovalKeepsOtherClientLineages,
-            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_ENDED],
         ),
         (
             Mode::RemovalSkipsJtiRecords,
-            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_ENDED],
         ),
         (
             Mode::RecoverySkipsJtiRecords,
@@ -1270,11 +1281,11 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::RemovalRecordsLatestJtiOnly,
-            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_ENDED],
         ),
         (
             Mode::RemovalRecordsWithoutRevoking,
-            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_ENDED],
         ),
         (
             Mode::RecoveryKeepsAgentLineages,
@@ -1287,12 +1298,29 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::RemovalRevokesAgentLineages,
-            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_CUT_AGAIN],
+            vec![
+                L_REMOVAL,
+                L_KEPT,
+                L_AGAIN,
+                L_REVOKED_KEEP,
+                L_CUT_AGAIN,
+                L_ENDED,
+            ],
         ),
-        (Mode::RemovalRevokesKeptLineages, vec![L_KEPT, L_AGAIN]),
+        (
+            Mode::RemovalRevokesKeptLineages,
+            vec![L_KEPT, L_AGAIN, L_ENDED],
+        ),
         (
             Mode::RemovalRevokesOtherPrincipalLineages,
-            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_CUT_AGAIN],
+            vec![
+                L_REMOVAL,
+                L_KEPT,
+                L_AGAIN,
+                L_REVOKED_KEEP,
+                L_CUT_AGAIN,
+                L_ENDED,
+            ],
         ),
         (
             Mode::RecoveryRevokesOtherPrincipalLineages,
@@ -1314,11 +1342,11 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         (Mode::InterruptedRecoveryRecordsJtis, vec![L_CUT_RECOVERY]),
         (
             Mode::RemovalDeletesRowsWithoutRecords,
-            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_ENDED],
         ),
         (
             Mode::RemovalDeletesConsumedRows,
-            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_ENDED],
         ),
         (
             Mode::RecoveryRevokesFirstRegistrationOnly,
@@ -1339,26 +1367,90 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
             ],
         ),
         (Mode::RemovalSparesRevokedKeepLineages, vec![L_REVOKED_KEEP]),
+        (Mode::RemovalSkipsRevokedSessionLineages, vec![L_ENDED]),
+        (
+            Mode::LineageNoticeOncePerOperation,
+            vec![
+                L_REMOVAL,
+                L_KEPT,
+                L_RECOVERY,
+                L_AGAIN,
+                L_REVOKED_KEEP,
+                L_REVOKED_SESSION,
+                L_ENDED,
+                L_REVOKED_AGENT,
+            ],
+        ),
+        (
+            Mode::LineageNoticeTwicePerLineage,
+            vec![
+                L_REMOVAL,
+                L_KEPT,
+                L_RECOVERY,
+                L_AGAIN,
+                L_REVOKED_KEEP,
+                L_REVOKED_SESSION,
+                L_ENDED,
+                L_REVOKED_AGENT,
+            ],
+        ),
+        (
+            Mode::LineageNoticePerJti,
+            vec![
+                L_REMOVAL,
+                L_KEPT,
+                L_RECOVERY,
+                L_AGAIN,
+                L_REVOKED_KEEP,
+                L_REVOKED_SESSION,
+                L_ENDED,
+                L_REVOKED_AGENT,
+            ],
+        ),
+        (
+            Mode::LineageNoticeForRevokedToo,
+            vec![
+                L_REMOVAL,
+                L_KEPT,
+                L_RECOVERY,
+                L_AGAIN,
+                L_REVOKED_KEEP,
+                L_REVOKED_SESSION,
+                L_ENDED,
+                L_REVOKED_AGENT,
+            ],
+        ),
+        (
+            Mode::RecoveryDropsRegistrationLineageNotices,
+            vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
+        ),
+        (
+            Mode::LineageNoticeSkipsRevokedSession,
+            vec![L_REVOKED_KEEP, L_REVOKED_SESSION, L_ENDED],
+        ),
         (
             Mode::RecoverySkipsRevokedSessionLineages,
             vec![L_REVOKED_SESSION],
         ),
         (
             Mode::RemovalRevokesOneClientPerSession,
-            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_ENDED],
         ),
-        (Mode::RemovalRevokesKeptOtherClient, vec![L_KEPT, L_AGAIN]),
+        (
+            Mode::RemovalRevokesKeptOtherClient,
+            vec![L_KEPT, L_AGAIN, L_ENDED],
+        ),
         (
             Mode::RecoveryNotEnforcedOnRotation,
             vec![L_RECOVERY, L_REVOKED_SESSION, L_REVOKED_AGENT],
         ),
         (
             Mode::RemovalBlocksAgentRotation,
-            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_ENDED],
         ),
         (
             Mode::RemovalForeignKeepSkipsLineages,
-            vec![L_REMOVAL, L_AGAIN],
+            vec![L_REMOVAL, L_AGAIN, L_ENDED],
         ),
         (
             Mode::InterruptedRemovalRevokesAtCommit,
@@ -1376,7 +1468,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         (Mode::RevokedKeptRemovalKeepsLineages, vec![L_AGAIN]),
         (
             Mode::RemovalUnknownKeepSkipsLineages,
-            vec![L_REMOVAL, L_AGAIN],
+            vec![L_REMOVAL, L_AGAIN, L_ENDED],
         ),
         (
             Mode::RecoverySkipsRevokedRegistrationLineages,
@@ -1384,7 +1476,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::RemovalDeletesRecordedConsumedRows,
-            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_ENDED],
         ),
         (
             Mode::RecoveryForgetsConsumed,
@@ -1394,12 +1486,15 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         (Mode::RevokedRemovalWithoutKeptDoesNothing, vec![L_AGAIN]),
         (
             Mode::RecordedKeptRemovalKeepsSessions,
-            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_ENDED],
         ),
-        (Mode::RecordedRemovalEndsKeptSession, vec![L_KEPT, L_AGAIN]),
+        (
+            Mode::RecordedRemovalEndsKeptSession,
+            vec![L_KEPT, L_AGAIN, L_ENDED],
+        ),
         (
             Mode::RecordedRemovalKeepsWrongSession,
-            vec![L_KEPT, L_AGAIN],
+            vec![L_KEPT, L_AGAIN, L_ENDED],
         ),
         (
             Mode::InterruptedKeptRemovalEndsSessions,
@@ -1414,6 +1509,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_AGAIN,
                 L_REVOKED_KEEP,
                 L_REVOKED_SESSION,
+                L_ENDED,
                 L_REVOKED_AGENT,
             ],
         ),
@@ -1426,6 +1522,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_REMOVAL,
                 L_KEPT,
                 L_REVOKED_KEEP,
+                L_ENDED,
             ],
         ),
         (
@@ -1437,6 +1534,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_KEPT,
                 L_AGAIN,
                 L_REVOKED_KEEP,
+                L_ENDED,
             ],
         ),
         (
@@ -1448,15 +1546,16 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 L_KEPT,
                 L_AGAIN,
                 L_REVOKED_KEEP,
+                L_ENDED,
             ],
         ),
         (
             Mode::RecordedKeptRemovalSkipsNotice,
-            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_ENDED],
         ),
         (
             Mode::RecordedKeptRemovalSkipsRecord,
-            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP],
+            vec![L_REMOVAL, L_KEPT, L_AGAIN, L_REVOKED_KEEP, L_ENDED],
         ),
         (
             Mode::InterruptedKeptRemovalRevokesPasskey,
@@ -1477,6 +1576,7 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
                 REFUSED_CHANGES,
                 L_KEPT,
                 L_AGAIN,
+                L_ENDED,
             ],
         ),
         (
@@ -1545,7 +1645,13 @@ fn broken_backed_operations_fail_only_the_aimed_cases() {
         ),
         (
             Mode::RecordedUnknownKeepRemovalKeepsPasskey,
-            vec![REMOVAL_APPLIED, REMOVAL_AHEAD, REMOVAL_RACE, L_REMOVAL],
+            vec![
+                REMOVAL_APPLIED,
+                REMOVAL_AHEAD,
+                REMOVAL_RACE,
+                L_REMOVAL,
+                L_ENDED,
+            ],
         ),
         (
             Mode::RecordedUnknownKeepRemovalAcceptsForeign,
@@ -2033,7 +2139,7 @@ fn audb68_broken_effects_fail_only_the_state_table() {
     assert_eq!(failed_ids(&effects_report(connection)), vec![FX_SKIP]);
 }
 
-/// 削除を終端として後の API Key のまとめての失効を無視する保存先は合格する（対照。#8252）。
+/// 削除を終端として後の API Key のまとめての失効を無視する保存先は合格する（対照。#8304）。
 #[test]
 fn audb68_ignoring_a_revocation_after_deletion_passes() {
     let mode = Mode::EffectsIgnoresRevocationAfterDeletion;

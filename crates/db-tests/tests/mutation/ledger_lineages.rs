@@ -20,6 +20,8 @@ const CUT_KEPT: &str = "AUDB-18/interrupted-recorded-kept-removal-keeps-lineages
 const REVOKED_AGENT: &str = "AUDB-18/recorded-recovery-revokes-revoked-registration-lineages";
 const CUT_AGAIN: &str = "AUDB-18/interrupted-recorded-revoked-passkey-removal-keeps-lineages";
 
+const ENDED: &str = "AUDB-18/recorded-removal-revokes-revoked-session-lineages";
+
 const REMOVAL_OTHER_LEDGER: &str = "AUDB-68/removal-refused-for-other-ledger";
 const REMOVAL_UNREGISTERED: &str = "AUDB-68/removal-refused-while-unregistered";
 const RECOVERY_OTHER_LEDGER: &str = "AUDB-68/recovery-refused-for-other-ledger";
@@ -33,7 +35,7 @@ type Row = (
     &'static [(&'static str, &'static str)],
 );
 
-const ROWS: [Row; 99] = [
+const ROWS: [Row; 106] = [
     (
         Mode::RemovalKeepsLineages,
         "audb18-keeps-lineages",
@@ -54,6 +56,10 @@ const ROWS: [Row; 99] = [
             (
                 REVOKED_KEEP,
                 "combination 1: live 1, jtis without a record 1, untouched changed 0",
+            ),
+            (
+                ENDED,
+                "operation 0, combination 1: live 1, jtis without a record 1, untouched changed 0",
             ),
         ],
     ),
@@ -101,6 +107,10 @@ const ROWS: [Row; 99] = [
                 REVOKED_KEEP,
                 "combination 5: live 1, jtis without a record 3, untouched changed 0",
             ),
+            (
+                ENDED,
+                "operation 0, combination 5: live 1, jtis without a record 3, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -123,6 +133,10 @@ const ROWS: [Row; 99] = [
             (
                 REVOKED_KEEP,
                 "combination 5: live 2, jtis without a record 3, untouched changed 0",
+            ),
+            (
+                ENDED,
+                "operation 0, combination 5: live 2, jtis without a record 3, untouched changed 0",
             ),
         ],
     ),
@@ -193,6 +207,10 @@ const ROWS: [Row; 99] = [
                 REVOKED_KEEP,
                 "combination 5: live 1, jtis without a record 2, untouched changed 0",
             ),
+            (
+                ENDED,
+                "operation 0, combination 5: live 1, jtis without a record 2, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -215,6 +233,10 @@ const ROWS: [Row; 99] = [
             (
                 REVOKED_KEEP,
                 "combination 1: live 0, jtis without a record 1, untouched changed 0",
+            ),
+            (
+                ENDED,
+                "operation 0, combination 1: live 0, jtis without a record 1, untouched changed 0",
             ),
         ],
     ),
@@ -262,6 +284,10 @@ const ROWS: [Row; 99] = [
                 REVOKED_KEEP,
                 "combination 2: live 0, jtis without a record 1, untouched changed 0",
             ),
+            (
+                ENDED,
+                "operation 0, combination 2: live 0, jtis without a record 1, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -284,6 +310,10 @@ const ROWS: [Row; 99] = [
             (
                 REVOKED_KEEP,
                 "combination 1: live 1, jtis without a record 0, untouched changed 0",
+            ),
+            (
+                ENDED,
+                "operation 0, combination 1: live 1, jtis without a record 0, untouched changed 0",
             ),
         ],
     ),
@@ -329,6 +359,10 @@ const ROWS: [Row; 99] = [
                 "combination 0: live 0, jtis without a record 0, untouched changed 3",
             ),
             (CUT_AGAIN, "AfterCredentialMark: lineages changed 3"),
+            (
+                ENDED,
+                "operation 0, combination 0: live 0, jtis without a record 0, untouched changed 3",
+            ),
         ],
     ),
     (
@@ -342,6 +376,10 @@ const ROWS: [Row; 99] = [
             ),
             (
                 AGAIN,
+                "operation 1, combination 5: live 0, jtis without a record 0, untouched changed 1",
+            ),
+            (
+                ENDED,
                 "operation 1, combination 5: live 0, jtis without a record 0, untouched changed 1",
             ),
         ],
@@ -365,6 +403,10 @@ const ROWS: [Row; 99] = [
                 "combination 0: live 0, jtis without a record 0, untouched changed 2",
             ),
             (CUT_AGAIN, "AfterCredentialMark: lineages changed 2"),
+            (
+                ENDED,
+                "operation 0, combination 0: live 0, jtis without a record 0, untouched changed 2",
+            ),
         ],
     ),
     (
@@ -448,6 +490,10 @@ const ROWS: [Row; 99] = [
                 REVOKED_KEEP,
                 "combination 1: live 0, jtis without a record 1, untouched changed 0",
             ),
+            (
+                ENDED,
+                "operation 0, combination 1: live 0, jtis without a record 1, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -470,6 +516,10 @@ const ROWS: [Row; 99] = [
             (
                 REVOKED_KEEP,
                 "combination 2: live 0, jtis without a record 1, untouched changed 0",
+            ),
+            (
+                ENDED,
+                "operation 0, combination 2: live 0, jtis without a record 1, untouched changed 0",
             ),
         ],
     ),
@@ -558,6 +608,10 @@ const ROWS: [Row; 99] = [
                 REVOKED_KEEP,
                 "combination 6: live 2, jtis without a record 4, untouched changed 0",
             ),
+            (
+                ENDED,
+                "operation 0, combination 6: live 2, jtis without a record 4, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -571,6 +625,10 @@ const ROWS: [Row; 99] = [
             ),
             (
                 AGAIN,
+                "operation 1, combination 6: live 0, jtis without a record 0, untouched changed 1",
+            ),
+            (
+                ENDED,
                 "operation 1, combination 6: live 0, jtis without a record 0, untouched changed 1",
             ),
         ],
@@ -615,6 +673,10 @@ const ROWS: [Row; 99] = [
                 REVOKED_KEEP,
                 "combination 0: revoked lineages not refused 0, untouched lineages refused 3",
             ),
+            (
+                ENDED,
+                "operation 0, combination 0: revoked lineages not refused 0, untouched lineages refused 3",
+            ),
         ],
     ),
     (
@@ -628,6 +690,10 @@ const ROWS: [Row; 99] = [
             ),
             (
                 AGAIN,
+                "operation 2, combination 1: live 1, jtis without a record 1, untouched changed 0",
+            ),
+            (
+                ENDED,
                 "operation 2, combination 1: live 1, jtis without a record 1, untouched changed 0",
             ),
         ],
@@ -685,6 +751,10 @@ const ROWS: [Row; 99] = [
                 AGAIN,
                 "operation 3, combination 1: live 1, jtis without a record 1, untouched changed 0",
             ),
+            (
+                ENDED,
+                "operation 3, combination 1: live 1, jtis without a record 1, untouched changed 0",
+            ),
         ],
     ),
     (
@@ -716,6 +786,10 @@ const ROWS: [Row; 99] = [
             (
                 REVOKED_KEEP,
                 "combination 2: consumed values not detected as reuse 1",
+            ),
+            (
+                ENDED,
+                "operation 0, combination 2: consumed values not detected as reuse 1",
             ),
         ],
     ),
@@ -774,6 +848,10 @@ const ROWS: [Row; 99] = [
                 REVOKED_KEEP,
                 "combination 0: live sessions 1, recovery sessions 1",
             ),
+            (
+                ENDED,
+                "operation 1, combination 0: live sessions 2, recovery sessions 1",
+            ),
         ],
     ),
     (
@@ -787,6 +865,10 @@ const ROWS: [Row; 99] = [
             ),
             (
                 AGAIN,
+                "operation 1, combination 0: live sessions 0, recovery sessions 0",
+            ),
+            (
+                ENDED,
                 "operation 1, combination 0: live sessions 0, recovery sessions 0",
             ),
         ],
@@ -803,6 +885,10 @@ const ROWS: [Row; 99] = [
             (
                 AGAIN,
                 "operation 1, combination 0: a removal with nothing to revoke added a notice",
+            ),
+            (
+                ENDED,
+                "operation 1, combination 5: revoked lineages not refused 0, untouched lineages refused 1",
             ),
         ],
     ),
@@ -855,6 +941,10 @@ const ROWS: [Row; 99] = [
                 "combination 4: consumed values not detected as reuse 1",
             ),
             (
+                ENDED,
+                "operation 0, combination 4: consumed values not detected as reuse 1",
+            ),
+            (
                 REVOKED_AGENT,
                 "combination 4: consumed values not detected as reuse 1",
             ),
@@ -868,6 +958,7 @@ const ROWS: [Row; 99] = [
             (REMOVAL, "operation 1, combination 0: valid passkeys 2"),
             (KEPT, "operation 0, combination 0: valid passkeys 2"),
             (REVOKED_KEEP, "combination 0: valid passkeys 2"),
+            (ENDED, "operation 1, combination 0: valid passkeys 2"),
         ],
     ),
     (
@@ -890,6 +981,10 @@ const ROWS: [Row; 99] = [
             (
                 REVOKED_KEEP,
                 "combination 0: the applied seq is not at the last contiguous record",
+            ),
+            (
+                ENDED,
+                "operation 1, combination 0: the applied seq is not at the last contiguous record",
             ),
         ],
     ),
@@ -914,6 +1009,10 @@ const ROWS: [Row; 99] = [
                 REVOKED_KEEP,
                 "combination 0: the operation moved the confirmed seq",
             ),
+            (
+                ENDED,
+                "operation 1, combination 0: the operation moved the confirmed seq",
+            ),
         ],
     ),
     (
@@ -937,6 +1036,10 @@ const ROWS: [Row; 99] = [
                 REVOKED_KEEP,
                 "combination 0: notice added false, record added true",
             ),
+            (
+                ENDED,
+                "operation 1, combination 0: notice added false, record added true",
+            ),
         ],
     ),
     (
@@ -959,6 +1062,10 @@ const ROWS: [Row; 99] = [
             (
                 REVOKED_KEEP,
                 "combination 0: notice added true, record added false",
+            ),
+            (
+                ENDED,
+                "operation 1, combination 0: notice added true, record added false",
             ),
         ],
     ),
@@ -1693,6 +1800,209 @@ const ROWS: [Row; 99] = [
             "the state changed",
         )],
     ),
+    (
+        Mode::RemovalSkipsRevokedSessionLineages,
+        "audb18-removal-skips-revoked-session",
+        Shape::SkipsLineageRevocation,
+        &[(
+            ENDED,
+            "operation 0, combination 1: live 1, jtis without a record 1, untouched changed 0",
+        )],
+    ),
+    (
+        Mode::LineageNoticeOncePerOperation,
+        "audb18-lineage-notice-once-per-operation",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                REMOVAL,
+                "operation 0, combination 5: lineage notices missing 2, extra 0",
+            ),
+            (
+                KEPT,
+                "operation 0, combination 5: lineage notices missing 1, extra 0",
+            ),
+            (
+                RECOVERY,
+                "combination 0: lineage notices missing 2, extra 0",
+            ),
+            (
+                AGAIN,
+                "operation 0, combination 5: lineage notices missing 2, extra 0",
+            ),
+            (
+                REVOKED_KEEP,
+                "combination 5: lineage notices missing 2, extra 0",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 0: lineage notices missing 2, extra 0",
+            ),
+            (
+                ENDED,
+                "operation 0, combination 5: lineage notices missing 2, extra 0",
+            ),
+            (
+                REVOKED_AGENT,
+                "combination 0: lineage notices missing 2, extra 0",
+            ),
+        ],
+    ),
+    (
+        Mode::LineageNoticeTwicePerLineage,
+        "audb18-lineage-notice-twice",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                REMOVAL,
+                "operation 0, combination 1: lineage notices missing 0, extra 1",
+            ),
+            (
+                KEPT,
+                "operation 0, combination 5: lineage notices missing 0, extra 2",
+            ),
+            (
+                RECOVERY,
+                "combination 0: lineage notices missing 0, extra 3",
+            ),
+            (
+                AGAIN,
+                "operation 0, combination 1: lineage notices missing 0, extra 1",
+            ),
+            (
+                REVOKED_KEEP,
+                "combination 1: lineage notices missing 0, extra 1",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 0: lineage notices missing 0, extra 3",
+            ),
+            (
+                ENDED,
+                "operation 0, combination 1: lineage notices missing 0, extra 1",
+            ),
+            (
+                REVOKED_AGENT,
+                "combination 0: lineage notices missing 0, extra 3",
+            ),
+        ],
+    ),
+    (
+        Mode::LineageNoticePerJti,
+        "audb18-lineage-notice-per-jti",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                REMOVAL,
+                "operation 0, combination 2: lineage notices missing 0, extra 1",
+            ),
+            (
+                KEPT,
+                "operation 0, combination 5: lineage notices missing 0, extra 1",
+            ),
+            (
+                RECOVERY,
+                "combination 0: lineage notices missing 0, extra 1",
+            ),
+            (
+                AGAIN,
+                "operation 0, combination 2: lineage notices missing 0, extra 1",
+            ),
+            (
+                REVOKED_KEEP,
+                "combination 2: lineage notices missing 0, extra 1",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 0: lineage notices missing 0, extra 1",
+            ),
+            (
+                ENDED,
+                "operation 0, combination 2: lineage notices missing 0, extra 1",
+            ),
+            (
+                REVOKED_AGENT,
+                "combination 0: lineage notices missing 0, extra 1",
+            ),
+        ],
+    ),
+    (
+        Mode::LineageNoticeForRevokedToo,
+        "audb18-lineage-notice-for-revoked",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                REMOVAL,
+                "operation 0, combination 4: lineage notices missing 0, extra 1",
+            ),
+            (
+                KEPT,
+                "operation 0, combination 6: lineage notices missing 0, extra 1",
+            ),
+            (
+                RECOVERY,
+                "combination 4: lineage notices missing 0, extra 1",
+            ),
+            (
+                AGAIN,
+                "operation 0, combination 4: lineage notices missing 0, extra 1",
+            ),
+            (
+                REVOKED_KEEP,
+                "combination 4: lineage notices missing 0, extra 1",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 4: lineage notices missing 0, extra 1",
+            ),
+            (
+                ENDED,
+                "operation 0, combination 4: lineage notices missing 0, extra 1",
+            ),
+            (
+                REVOKED_AGENT,
+                "combination 4: lineage notices missing 0, extra 1",
+            ),
+        ],
+    ),
+    (
+        Mode::RecoveryDropsRegistrationLineageNotices,
+        "audb18-recovery-drops-registration-notices",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                RECOVERY,
+                "combination 0: lineage notices missing 3, extra 0",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 0: lineage notices missing 3, extra 0",
+            ),
+            (
+                REVOKED_AGENT,
+                "combination 0: lineage notices missing 3, extra 0",
+            ),
+        ],
+    ),
+    (
+        Mode::LineageNoticeSkipsRevokedSession,
+        "audb18-lineage-notice-skips-revoked-session",
+        Shape::SkipsLineageRevocation,
+        &[
+            (
+                REVOKED_KEEP,
+                "combination 1: lineage notices missing 1, extra 0",
+            ),
+            (
+                REVOKED_SESSION,
+                "combination 1: lineage notices missing 1, extra 0",
+            ),
+            (
+                ENDED,
+                "operation 0, combination 1: lineage notices missing 1, extra 0",
+            ),
+        ],
+    ),
 ];
 
 fn lineage_table(name: &'static str, mode: Mode) -> TableRun {
@@ -1761,7 +2071,7 @@ fn every_lineage_mutant_fails_exactly_the_expected_cases() {
     let control = lineage_table("control", Mode::Correct);
     assert_eq!(
         (control.executed(), control.failed()),
-        (22, 0),
+        (23, 0),
         "{control:?}"
     );
     let mut summary = MutationSummary::default();
