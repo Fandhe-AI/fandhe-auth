@@ -847,12 +847,12 @@ impl State {
 
     /// 欠番の操作の監査の記録を 1 件足す。
     fn record_settlement(&mut self, mode: Mode, settlement: &LedgerGapSettlement) {
-        let mut entry = LedgerSettlementEntry {
-            operator: settlement.operator().clone(),
-            at_ms: settlement.at_ms(),
-            ledger: settlement.ledger(),
-            numbers: settlement.numbers().to_vec(),
-        };
+        let mut entry = LedgerSettlementEntry::new(
+            settlement.operator().clone(),
+            settlement.at_ms(),
+            settlement.ledger(),
+            settlement.numbers().to_vec(),
+        );
         match mode {
             Mode::SettleRecordsNothing => return,
             Mode::SettleRecordsOnce => {

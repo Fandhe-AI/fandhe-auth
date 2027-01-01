@@ -29,6 +29,7 @@ const SECOND: (u8, i64) = (2, 20);
 
 /// 残った監査の記録 1 件（仮称）。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LedgerSettlementEntry {
     /// 確かめた運用担当。
     pub operator: LedgerOperatorId,
@@ -38,6 +39,23 @@ pub struct LedgerSettlementEntry {
     pub ledger: LedgerId,
     /// 済みにした番号（渡した順）。
     pub numbers: Vec<LedgerSeq>,
+}
+
+impl LedgerSettlementEntry {
+    /// 保存した欄から作る（読み返しの口の実装が使う）。
+    pub fn new(
+        operator: LedgerOperatorId,
+        at_ms: i64,
+        ledger: LedgerId,
+        numbers: Vec<LedgerSeq>,
+    ) -> Self {
+        Self {
+            operator,
+            at_ms,
+            ledger,
+            numbers,
+        }
+    }
 }
 
 /// 欠番の操作の監査の記録を読み返す試験専用の口（仮称・人の確認待ち）。既定の実装は置かない（`HOST-23`）。
@@ -101,12 +119,12 @@ async fn expect_added<S: LedgerSettlementReadBack>(
     added: &LedgerGapSettlement,
     ctx: &str,
 ) -> Result<(), String> {
-    before.push(LedgerSettlementEntry {
-        operator: added.operator().clone(),
-        at_ms: added.at_ms(),
-        ledger: added.ledger(),
-        numbers: added.numbers().to_vec(),
-    });
+    before.push(LedgerSettlementEntry::new(
+        added.operator().clone(),
+        added.at_ms(),
+        added.ledger(),
+        added.numbers().to_vec(),
+    ));
     if entries(store).await? != *before {
         return Err(format!("{ctx}: the settlement records differ"));
     }

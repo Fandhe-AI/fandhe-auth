@@ -225,15 +225,14 @@ impl LedgerSettlementReadBack for EffectsStore {
         .map_err(|_| StoreError::Unknown)?;
         rows.into_iter()
             .map(|(operator, at_ms, ledger, seqs)| {
-                Ok(LedgerSettlementEntry {
-                    operator: LedgerOperatorId::new(operator).ok_or(StoreError::Unknown)?,
+                Ok(LedgerSettlementEntry::new(
+                    LedgerOperatorId::new(operator).ok_or(StoreError::Unknown)?,
                     at_ms,
-                    ledger: LedgerId::new(ledger.try_into().map_err(|_| StoreError::Unknown)?),
-                    numbers: seqs
-                        .into_iter()
+                    LedgerId::new(ledger.try_into().map_err(|_| StoreError::Unknown)?),
+                    seqs.into_iter()
                         .map(|n| LedgerSeq::new(n).ok_or(StoreError::Unknown))
                         .collect::<Result<_, _>>()?,
-                })
+                ))
             })
             .collect()
     }
