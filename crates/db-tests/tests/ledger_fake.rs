@@ -2334,12 +2334,15 @@ fn broken_ledger_id_forms_fail_the_append_and_recorded_cases() {
     );
 }
 
-/// 停止・再開の表のうち、拒否を見るケース。
+/// 停止・再開・削除の表のうち、拒否を見るケース。
 const REFUSALS: &[&str] = &[
     "-other-ledger",
     "-record-unregistered",
     "-missing-record",
     "/suspend-no-ledger",
+    "/delete-no-ledger",
+    "/after-delete",
+    "-by-stopped-self",
     "-wrong-state",
     "-stale-version",
     "-deleted",
@@ -2348,7 +2351,7 @@ const REFUSALS: &[&str] = &[
     "-concurrent",
 ];
 
-/// 本人の停止と再開の表は、正しい形と混雑の対照で落ちず、壊した形は狙いのケースだけが落ちる。
+/// 本人の停止・再開・削除の表は、正しい形と混雑の対照で落ちず、壊した形は狙いのケースだけが落ちる。
 #[test]
 fn principal_state_cases_fail_only_on_their_targets() {
     use principal_state::{Broken, WithStates};
@@ -2382,22 +2385,38 @@ fn principal_state_cases_fail_only_on_their_targets() {
         (Broken::PassesWithoutRecord, &["-missing-record"]),
         (Broken::SuspendsWithoutLedger, &["/suspend-no-ledger"]),
         (Broken::IgnoresVersion, &["-stale-version"]),
-        (Broken::IgnoresActorState, &["-by-stopped-actor"]),
+        (
+            Broken::IgnoresActorState,
+            &["-by-stopped-actor", "-by-stopped-self"],
+        ),
         (Broken::KeepsInvitations, &["-drops-invitations"]),
         (
             Broken::KeepsApiKeys,
-            &["-revokes-api-keys", "/suspend-concurrent"],
+            &[
+                "-revokes-api-keys",
+                "/suspend-concurrent",
+                "/delete-concurrent",
+            ],
         ),
         (Broken::FillsKeySeqOnce, &["-revokes-api-keys"]),
         (Broken::CrossesUnapplied, &["-unapplied-before"]),
-        (Broken::ResumesDeleted, &["/resume-deleted"]),
+        (
+            Broken::ResumesDeleted,
+            &["/resume-deleted", "/after-delete"],
+        ),
         (Broken::IgnoresRecordOrder, &["-stale-version"]),
         (Broken::ReadsThenWrites, &["-concurrent"]),
         (Broken::WritesOnRefusal, REFUSALS),
         (Broken::RevokesOnRefusal, REFUSALS),
+        (
+            Broken::RefusesDeletionFromSuspended,
+            &["/delete-from-suspended", "/delete-revokes-api-keys"],
+        ),
+        (Broken::DeletesDeleted, &["/delete-deleted"]),
+        (Broken::DeletesWithoutLedger, &["/delete-no-ledger"]),
     ] {
         let mut expected: Vec<&str> = names.iter().flat_map(|name| both(name)).collect();
         expected.sort_unstable();
-        assert_eq!(failed(broken), (28, expected), "{broken:?}");
+        assert_eq!(failed(broken), (46, expected), "{broken:?}");
     }
 }

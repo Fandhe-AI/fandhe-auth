@@ -56,6 +56,12 @@ pub(crate) enum Broken {
     IgnoresRecordOrder,
     /// 状態を読んでから、比べ直さずに書く。
     ReadsThenWrites,
+    /// 停止中の本人の削除を拒む。
+    RefusesDeletionFromSuspended,
+    /// 削除済みの本人をもう一度削除する。
+    DeletesDeleted,
+    /// 台帳の ID を登録していない DB で、記録の無い削除を通す。
+    DeletesWithoutLedger,
 }
 
 struct Person {
@@ -144,10 +150,18 @@ impl WithStates {
     }
 
     fn matches(&self, person: &Person, call: &Call<'_>) -> bool {
-        let from = call.from.contains(&person.state)
+        let deleted = person.state == PrincipalState::Deleted;
+        let listed = call.from.contains(&person.state)
             || (self.broken == Broken::ResumesDeleted
                 && call.to == PrincipalState::Active
-                && person.state == PrincipalState::Deleted);
+                && deleted)
+            || (self.broken == Broken::DeletesDeleted
+                && call.to == PrincipalState::Deleted
+                && deleted);
+        let from = listed
+            && !(self.broken == Broken::RefusesDeletionFromSuspended
+                && call.to == PrincipalState::Deleted
+                && person.state == PrincipalState::Suspended);
         let newer = match (call.record, person.version) {
             (Some(record), Some(version)) => record.seq() > version,
             _ => true,
@@ -169,7 +183,12 @@ impl WithStates {
                 return Some(Rejection::DifferentLedger);
             }
             (None, Some(_)) if self.broken == Broken::PassesWithoutRecord => {}
-            (None, None) if self.broken == Broken::SuspendsWithoutLedger => {}
+            (None, None)
+                if self.broken == Broken::SuspendsWithoutLedger
+                    && call.to == PrincipalState::Suspended => {}
+            (None, None)
+                if self.broken == Broken::DeletesWithoutLedger
+                    && call.to == PrincipalState::Deleted => {}
             (None, Some(_)) => return Some(Rejection::LedgerRecordRequired),
             // 停止と削除は失効を台帳の番号で持つので、記録が無ければ ID の登録によらず拒む（`HOST-11`）。
             (None, None) if call.to != PrincipalState::Active => {

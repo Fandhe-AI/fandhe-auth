@@ -1,10 +1,10 @@
-//! 領域「本人の停止と再開」の契約テストの本体（`PrincipalStateStore`。`LIFE-49`・`LIFE-50`・`LIFE-55`・`AUDB-68`）。
+//! 領域「本人の停止・再開・削除」の契約テストの本体（`PrincipalStateStore`。`LIFE-49`・`LIFE-50`・`LIFE-55`・`AUDB-68`）。
 //!
 //! - 台帳・適用先・本人の状態・招待を同じ業務の DB に持つ 1 つの型で受ける。
 //! - 前提: `factory` は呼ぶたびに台帳の ID を登録していない新しい保存先を返す。
 //! - 本人とセッションの ID は実行ごとに乱数で作り、不合格の理由には段と固定の文言だけを出す（`SECR-23`・`SECR-26`）。
 //! - 時刻と期限は試験の値。
-//! - 見ないもの: 停止と同じ単位であること（操作の途中の失敗）、API Key・PAT の個々の値の拒否（失効は番号で見る）、
+//! - 見ないもの: 停止・削除と同じ単位であること（操作の途中の失敗）、API Key・PAT の個々の値の拒否（失効は番号で見る）、
 //!   セッションの失効、複数プロセスからの同時実行、操作中のセッションの有効の条件の各項目。実装の側で試験する。
 //!
 //! 合格は各行の確定にならない（`ACPT-7`）。名前は仮称で人の確認待ち（#1870）。
@@ -21,12 +21,14 @@ use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, InvitationStore, LedgerActor,
     LedgerApplicationStore, LedgerChange, LedgerId, LedgerReceipt, LedgerRecord, LedgerSeq,
-    PrincipalId, PrincipalResumption, PrincipalState, PrincipalStateSnapshot, PrincipalStateStore,
-    PrincipalSuspension, Recorded, Rejection, SessionId, StoreError, TombstoneLedger,
+    PrincipalDeletion, PrincipalId, PrincipalResumption, PrincipalState, PrincipalStateSnapshot,
+    PrincipalStateStore, PrincipalSuspension, Recorded, Rejection, SessionId, StoreError,
+    TombstoneLedger,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
 
+mod deletion;
 mod outcome;
 use outcome::{concurrent, invitations, key_revocation, stale_version, stops_before_unapplied};
 
@@ -97,6 +99,7 @@ impl<S> PrincipalStateContract for S where
 enum Op {
     Suspend,
     Resume,
+    Delete,
 }
 
 impl Op {
@@ -105,6 +108,7 @@ impl Op {
         match self {
             Self::Suspend => LedgerChange::principal_suspension(target.clone()),
             Self::Resume => LedgerChange::principal_reactivation(target.clone()),
+            Self::Delete => LedgerChange::principal_deletion(target.clone()),
         }
     }
 
@@ -113,6 +117,7 @@ impl Op {
         match self {
             Self::Suspend => PrincipalState::Suspended,
             Self::Resume => PrincipalState::Active,
+            Self::Delete => PrincipalState::Deleted,
         }
     }
 
@@ -121,6 +126,7 @@ impl Op {
         match self {
             Self::Suspend => &[ChangeKind::Suspension, ChangeKind::Revocation],
             Self::Resume => &[ChangeKind::Resumption],
+            Self::Delete => &[ChangeKind::Deletion, ChangeKind::Revocation],
         }
     }
 
@@ -142,12 +148,16 @@ trait Toggle: Operation {
 
 struct Suspend;
 struct Resume;
+struct Delete;
 
 impl Operation for Suspend {
     const OP: Op = Op::Suspend;
 }
 impl Operation for Resume {
     const OP: Op = Op::Resume;
+}
+impl Operation for Delete {
+    const OP: Op = Op::Delete;
 }
 impl Toggle for Suspend {
     type Opposite = Resume;
@@ -162,7 +172,7 @@ macro_rules! case {
     };
 }
 
-/// 本人の停止と再開の契約のケース表。
+/// 本人の停止・再開・削除の契約のケース表。
 pub fn cases<S: PrincipalStateContract>() -> Vec<Case<S>> {
     vec![
         case!("LIFE-49/suspend", success::<S, Suspend>),
@@ -214,6 +224,45 @@ pub fn cases<S: PrincipalStateContract>() -> Vec<Case<S>> {
         case!("LIFE-55/resume-concurrent", concurrent::<S, Resume>),
         case!("LIFE-49/suspend-drops-invitations", invitations::<S>),
         case!("HOST-11/suspend-revokes-api-keys", key_revocation::<S>),
+        case!("LIFE-49/delete", success::<S, Delete>),
+        case!(
+            "LIFE-49/delete-from-suspended",
+            deletion::from_suspended::<S>
+        ),
+        case!("LIFE-49/delete-self", deletion::own::<S>),
+        case!("AUDB-68/delete-other-ledger", other_ledger::<S, Delete>),
+        case!(
+            "AUDB-68/delete-record-unregistered",
+            unregistered::<S, Delete>
+        ),
+        case!("AUDB-68/delete-missing-record", missing_record::<S, Delete>),
+        case!("AUDB-68/delete-no-ledger", no_ledger::<S, Delete>),
+        case!(
+            "AUDB-68/delete-unapplied-before",
+            stops_before_unapplied::<S, Delete>
+        ),
+        case!("LIFE-55/delete-stale-version", deletion::stale_version::<S>),
+        case!("LIFE-55/delete-concurrent", concurrent::<S, Delete>),
+        case!("LIFE-50/delete-deleted", deleted::<S, Delete>),
+        case!("LIFE-50/after-delete", deletion::terminal::<S>),
+        case!("LIFE-50/delete-unknown", unknown_principal::<S, Delete>),
+        case!("SESS-45/delete-dead-session", dead_session::<S, Delete>),
+        case!(
+            "LIFE-49/delete-by-stopped-actor",
+            stopped_actor::<S, Delete>
+        ),
+        case!(
+            "LIFE-49/delete-by-stopped-self",
+            deletion::stopped_self::<S>
+        ),
+        case!(
+            "LIFE-49/delete-drops-invitations",
+            deletion::invitations::<S>
+        ),
+        case!(
+            "HOST-11/delete-revokes-api-keys",
+            deletion::key_revocation::<S>
+        ),
     ]
 }
 
@@ -302,6 +351,15 @@ async fn call<S: PrincipalStateStore>(
                         .ok_or_else(refused)?;
                 }
                 store.suspend_principal(recorded(input, op)).await
+            }
+            Op::Delete => {
+                let mut input = PrincipalDeletion::new(target.clone(), version, acting);
+                if let Some(record) = record {
+                    input = input
+                        .with_ledger_entry(record.clone())
+                        .ok_or_else(refused)?;
+                }
+                store.delete_principal(recorded(input, op)).await
             }
         };
         if result != Err(StoreError::Retryable) {
@@ -685,7 +743,7 @@ fn unknown_principal<S: PrincipalStateContract, O: Operation>(store: &S) -> Case
     })
 }
 
-/// 削除は再適用で反映する。削除済みの本人は停止も再開もできない（`LIFE-50`）。
+/// 削除は再適用で反映する。削除済みの本人はどの操作もできない（`LIFE-50`）。
 fn deleted<S: PrincipalStateContract, O: Operation>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let ready = ready(store, O::OP).await?;
