@@ -196,9 +196,12 @@ const READ_REINVITATION_ISSUER: &str = "SELECT issuer_principal_id FROM reinvita
 /// 元へ戻しても戻さない。
 /// BEFORE INSERT は、番号の古い停止のように状態の行を更新しない適用も拾う。状態の行 → 招待 → 再招待の順は消費と揃える。
 /// 失格の書き込みは READ COMMITTED が前提（ロックを待った後の UPDATE が、並行して確定した行を見る）。
+/// ほかの分離レベルでの失格の書き込みは、関数が誤りにして確定させない。
 pub(crate) const ISSUER_LOSS_SCHEMA: &str = "\
     CREATE OR REPLACE FUNCTION revoke_invitations_of_stopped_issuer() RETURNS trigger \
     LANGUAGE plpgsql AS $$ BEGIN \
+    IF current_setting('transaction_isolation') <> 'read committed' THEN \
+    RAISE EXCEPTION 'issuer loss requires read committed'; END IF; \
     UPDATE invitations SET revoked = TRUE \
     WHERE issuer_principal_id = NEW.principal_id AND NOT consumed AND NOT revoked; \
     UPDATE reinvitations SET revoked = TRUE \
@@ -207,6 +210,8 @@ pub(crate) const ISSUER_LOSS_SCHEMA: &str = "\
     REVOKE EXECUTE ON FUNCTION revoke_invitations_of_stopped_issuer() FROM PUBLIC; \
     CREATE OR REPLACE FUNCTION revoke_invitations_of_demoted_issuer() RETURNS trigger \
     LANGUAGE plpgsql AS $$ BEGIN \
+    IF current_setting('transaction_isolation') <> 'read committed' THEN \
+    RAISE EXCEPTION 'issuer loss requires read committed'; END IF; \
     UPDATE invitations SET revoked = TRUE \
     WHERE issuer_principal_id = OLD.principal_id AND NOT consumed AND NOT revoked; \
     UPDATE reinvitations SET revoked = TRUE \
@@ -215,6 +220,8 @@ pub(crate) const ISSUER_LOSS_SCHEMA: &str = "\
     REVOKE EXECUTE ON FUNCTION revoke_invitations_of_demoted_issuer() FROM PUBLIC; \
     CREATE OR REPLACE FUNCTION revoke_invitations_before_stop_record() RETURNS trigger \
     LANGUAGE plpgsql AS $$ BEGIN \
+    IF current_setting('transaction_isolation') <> 'read committed' THEN \
+    RAISE EXCEPTION 'issuer loss requires read committed'; END IF; \
     PERFORM 1 FROM public.principal_ledger_states \
     WHERE sha256(principal_id) = sha256(NEW.principal_id) AND principal_id = NEW.principal_id FOR UPDATE; \
     UPDATE invitations SET revoked = TRUE \

@@ -1,7 +1,7 @@
 //! `PrincipalStateStore`（本人の停止と再開）の PostgreSQL 参照実装（`LIFE-49`・`LIFE-55`・`AUDB-68`。試験専用）。
 //!
 //! 状態は `principal_ledger_states`、本人は `principals`、変更の記録は `change_records` に持つ。停止での
-//! 未消費の招待の無効化は、招待の表の trigger が同じトランザクションで行う。API Key・PAT のまとめての失効は
+//! 未消費の招待と再招待の無効化は、招待の表と一緒に入れる trigger が同じトランザクションで行う。API Key・PAT のまとめての失効は
 //! 台帳の番号で持つので、記録の無い停止は台帳の ID の登録によらず拒否する（番号 362。人の確認待ち。#1870）。
 
 use crate::invitation::kind_name;

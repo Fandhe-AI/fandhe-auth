@@ -1,7 +1,10 @@
 //! 管理者の再招待の発行の手順（`LIFE-40`・`SESS-38`。試験専用の参照実装）。
 //!
-//! 読み取りと書き込みを 1 文にまとめず、先にロックして後の文で書く。READ COMMITTED では、ロックを待った後も
-//! 同じ文の中の UPDATE は文の開始の時点の行しか見ず、並行して確定した再招待を取りこぼす（`AUDB-2`）。
+//! `AUDB-2` の「1 つのトランザクション」の形。セッション・状態・役割の行を先にロックし、確定まで押さえる。
+//! 書き込みの文は条件を全部持つ条件付きの書き込みで、前の読みの結果だけを根拠に書かない（契約の
+//! 「読んでから書く 2 往復にしない」との対応は Claude の読みで、人の確認待ち）。
+//! ロックと書き込みは 1 文にしない。READ COMMITTED では文は開始の時点の行しか見ず、ロックを待つ間に
+//! 確定した再招待を取りこぼす。
 //! ロックの順はセッション → 状態（ID の順）→ 役割 → `reinvitations` → `change_records`。
 
 use fandhe_auth_core::db_contract::{PrincipalState, Rejection, StoreError};
@@ -12,11 +15,28 @@ use crate::ledger_application::begin_ledger_backed;
 use crate::principal_state::{PRINCIPAL_EXISTS, lock_states, stored_state};
 use crate::session::require_acting_session;
 
-/// 同じ対象の未消費の旧い再招待を、発行した本人によらず使えなくする。
-const REVOKE_PREVIOUS: &str = "UPDATE reinvitations SET revoked = TRUE \
-    WHERE principal_id = $1 AND NOT consumed AND NOT revoked";
-const INSERT: &str = "INSERT INTO reinvitations \
-    (secret_sha256, principal_id, expires_at_ms, issuer_principal_id) VALUES ($1, $2, $3, $4)";
+/// 操作中のセッション・発行者・対象の条件が全部成り立つときだけ、同じ対象の未消費の旧い再招待を
+/// （発行した本人によらず）使えなくし、新しい行を 1 件書く。成り立たなければ 0 行で、何も変えない。
+const ISSUE: &str = "WITH allowed AS (SELECT 1 WHERE EXISTS (\
+    SELECT 1 FROM auth_sessions s \
+    JOIN session_principals p ON p.session_row_id = s.row_id \
+    WHERE s.session_id_sha256 = $1 AND p.principal_id = $2 AND s.revoked_at_ms IS NULL \
+    AND $3 < s.expires_at_ms AND s.scope = 'standard' \
+    AND CASE WHEN s.last_active_at_ms <= 9223372036854775807 - s.idle_timeout_ms \
+    THEN $3 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END) \
+    AND EXISTS (SELECT 1 FROM principal_roles r \
+    JOIN public.principal_ledger_states t ON sha256(t.principal_id) = sha256(r.principal_id) \
+    AND t.principal_id = r.principal_id \
+    WHERE r.principal_id = $2 AND r.role = 'administrator' \
+    AND (t.state IS NULL OR t.state = 'active')) \
+    AND EXISTS (SELECT 1 FROM principals n \
+    JOIN public.principal_ledger_states u ON sha256(u.principal_id) = sha256(n.principal_id) \
+    AND u.principal_id = n.principal_id \
+    WHERE n.principal_id = $4 AND (u.state IS NULL OR u.state = 'active'))), \
+    old AS (UPDATE reinvitations SET revoked = TRUE FROM allowed \
+    WHERE principal_id = $4 AND NOT consumed AND NOT revoked) \
+    INSERT INTO reinvitations (secret_sha256, principal_id, expires_at_ms, issuer_principal_id) \
+    SELECT $5, $4, $6, $2 FROM allowed";
 
 /// 発行の入力。ID を持つので `Debug` は付けない（SECR-23）。
 pub(crate) struct IssueArgs<'a> {
@@ -59,20 +79,20 @@ pub(crate) async fn issue_statements(
         return Err(refused);
     }
 
-    sqlx::query(REVOKE_PREVIOUS)
-        .bind(a.target)
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
-    let n = sqlx::query(INSERT)
-        .bind(a.hash)
-        .bind(a.target)
-        .bind(a.expires_at_ms)
+    let n = sqlx::query(ISSUE)
+        .bind(a.session)
         .bind(a.issuer)
+        .bind(a.at_ms)
+        .bind(a.target)
+        .bind(a.hash)
+        .bind(a.expires_at_ms)
         .execute(&mut **tx)
         .await
         .map_err(db)?
         .rows_affected();
+    if n == 0 {
+        return Err(refused);
+    }
     expect_one(n)?;
     // 記録は最後。対象は発行した本人。
     let n = sqlx::query(INSERT_RECORD)
@@ -83,4 +103,31 @@ pub(crate) async fn issue_statements(
         .map_err(db)?
         .rows_affected();
     expect_one(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ISSUE;
+
+    // AUDB-2: 書き込みの文は、条件を全部持つ 1 文である。
+    #[test]
+    fn issue_write_is_one_statement_with_every_condition() {
+        for part in [
+            "s.session_id_sha256 = $1",
+            "p.principal_id = $2",
+            "s.revoked_at_ms IS NULL",
+            "$3 < s.expires_at_ms",
+            "s.scope = 'standard'",
+            "THEN $3 < s.last_active_at_ms + s.idle_timeout_ms ELSE false END",
+            "r.principal_id = $2 AND r.role = 'administrator'",
+            "(t.state IS NULL OR t.state = 'active')",
+            "n.principal_id = $4 AND (u.state IS NULL OR u.state = 'active')",
+            "UPDATE reinvitations SET revoked = TRUE FROM allowed",
+            "SELECT $5, $4, $6, $2 FROM allowed",
+        ] {
+            assert!(ISSUE.contains(part), "{part}");
+        }
+        assert!(!ISSUE.contains("ON CONFLICT"));
+        assert!(!ISSUE.contains(';'));
+    }
 }

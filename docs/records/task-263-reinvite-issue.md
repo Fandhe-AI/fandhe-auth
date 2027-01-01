@@ -272,6 +272,12 @@ member の再招待と管理者の自己再招待を、件数の試験で確か�
 入れたもの（`crates/adapter-pg`）: `issue_reinvitation`（`reinvitation.rs`）、`reinvitations` の発行者の列、消費の時点の発行者の確認、
 停止・削除・降格・役割の削除の trigger による再招待の失効、記録の種別。発行は READ COMMITTED で、操作者と対象の状態の行を ID の順に
 `FOR UPDATE` で押さえてから後の文で書く。同じ対象への同時の発行は直列になり、後の側が残る。発行者の無い行は拒否する。
+旧い行の失効と新しい行の挿入は、操作中のセッション・発行者・対象の条件を全部持つ 1 文の条件付きの書き込みで、記録は
+その後の別の文で書く（どちらも同じトランザクション。契約の「読んでから書く 2 往復にしない」との対応は Claude の読み）。
+失格の trigger は、READ COMMITTED 以外の書き込みを誤りにする。降格の操作（#8213）は READ COMMITTED を明示する。
+
+秘密値の取り出しの一覧は変わらない。一覧の関数の新しい呼び出しは 2 つ（`invitation.rs` の `sha256` に再招待の値、
+`session.rs` の `session_id_sha256` に操作中のセッション）で、どちらもハッシュにする直前だけで使う。
 
 試験は `tests/invitation_reinvite/`（明記の無いもの）。
 
@@ -284,6 +290,7 @@ member の再招待と管理者の自己再招待を、件数の試験で確か�
 | 拒否した発行は旧い行も状態の行も変えない | `THRT-25`・`HOST-11` | `refused_issues_change_nothing` |
 | 保存は値の SHA-256 だけ | `SECR-1`・`SECR-34` | `only_the_hash_of_the_value_is_stored` |
 | 消費の時点の確認は印と別に効く | `LIFE-40` | `redemption_checks_the_issuer_even_without_the_revocation_mark` |
+| 失格の書き込みは READ COMMITTED 以外では確定しない | `LIFE-40` | `a_disqualification_outside_read_committed_is_refused` |
 | 停止の操作・台帳の再適用の後は受諾できない | `LIFE-40`・`ORST-5` | `principal_state_pg`・`ledger_reapply` |
 
 変異（コミットしない。1 つずつ壊すと落ちた試験）: 状態の行のロックを `FOR SHARE` に → `concurrent_issues_...`。状態の失効の関数から
@@ -297,5 +304,9 @@ member の再招待と管理者の自己再招待を、件数の試験で確か�
 ### 残り
 
 - 停止中の本人の受諾の拒否は #2327（`TASK-267`）、旧い再招待の失効の契約テストは #2312、降格の操作は #8213
-- 台帳の再適用・停止の操作と再招待の `db-tests` の契約の表は無い
+- 台帳の再適用・停止の操作と再招待の `db-tests` の契約の表は無い。契約の表は #8424、実際の停止・削除の操作との並行は #8417
 - 監査は #1864、通知は #1865、2 名の承認は #1867・#1868。入口は公開していない
+
+`adapter-pg` の `#[ignore]` の試験（レビューの指摘を直した後の版。2027-01-01）: 全 131 対象のうち 130 対象を流し、
+407 件成功・失敗 0。`ops_registry_pg` は 1 回の実行の上限（600 秒）内に終わらず、結果が無い。#8334 の「全対象流し、
+失敗 0 件」は、この 1 対象を流すまで満たしていない。

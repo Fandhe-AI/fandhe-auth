@@ -144,6 +144,18 @@ async fn target(pool: &PgPool, who: PrincipalId) -> PrincipalId {
     who
 }
 
+/// 状態の行を先に置く。無いと、待ちは行のロックではなく一意索引で起きる。
+async fn with_state_row(pool: &PgPool, who: &PrincipalId) {
+    sqlx::query(
+        "INSERT INTO principal_ledger_states (principal_id) VALUES ($1) \
+        ON CONFLICT ((sha256(principal_id))) DO NOTHING",
+    )
+    .bind(who.as_bytes())
+    .execute(pool)
+    .await
+    .expect("state row");
+}
+
 fn presented(value: &str) -> PresentedReinvitation {
     PresentedReinvitation::new(SecretString::new(value.to_owned())).expect("reinvitation")
 }
@@ -252,19 +264,56 @@ async fn reinvite_cases_pass_on_reference_impl() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn a_disqualification_after_a_pending_issue_revokes_its_row() {
     let (running, pool) = start().await;
-    for (n, (change, restore)) in (0u8..).zip(DISQUALIFICATIONS) {
-        let acting = admin(&pool, id(1, n)).await;
-        let owner = target(&pool, id(2, n)).await;
-        let value = common::rand_reinvitation();
-        let write = issue(&pool, &acting, &owner, &value);
-        let operation = changing(&pool, acting.principal(), change);
-        let (written, changed) = drive_write_first(&pool, RECORD_GATE, write, operation).await;
-        assert_eq!((written, changed), (Ok(()), Ok(())), "{change:?}");
-        assert!(revoked(&pool, &value).await, "{change:?}");
-        assert_eq!(redeem(&pool, &value, n).await, refused(), "{change:?}");
-        if let Some(restore) = restore {
-            assert_eq!(apply(&pool, acting.principal(), restore).await, Ok(()));
+    for existing in [false, true] {
+        for (n, (change, restore)) in (0u8..).zip(DISQUALIFICATIONS) {
+            let n = n + 20 * u8::from(existing);
+            let acting = admin(&pool, id(1, n)).await;
+            let owner = target(&pool, id(2, n)).await;
+            if existing {
+                with_state_row(&pool, acting.principal()).await;
+                with_state_row(&pool, &owner).await;
+            }
+            let value = common::rand_reinvitation();
+            let write = issue(&pool, &acting, &owner, &value);
+            let operation = changing(&pool, acting.principal(), change);
+            let (written, changed) = drive_write_first(&pool, RECORD_GATE, write, operation).await;
+            assert_eq!(
+                (written, changed),
+                (Ok(()), Ok(())),
+                "{change:?} {existing}"
+            );
+            assert!(revoked(&pool, &value).await, "{change:?} {existing}");
             assert_eq!(redeem(&pool, &value, n).await, refused(), "{change:?}");
+            if let Some(restore) = restore {
+                assert_eq!(apply(&pool, acting.principal(), restore).await, Ok(()));
+                assert_eq!(redeem(&pool, &value, n).await, refused(), "{change:?}");
+            }
+        }
+    }
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 失格の書き込みは READ COMMITTED 以外では確定しない（古いスナップショットで再招待を見落とさない）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn a_disqualification_outside_read_committed_is_refused() {
+    let (running, pool) = start().await;
+    let isolations = [
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+        "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+    ];
+    for (n, (change, _)) in (0u8..).zip(DISQUALIFICATIONS) {
+        let acting = admin(&pool, id(16, n)).await;
+        for isolation in isolations {
+            let mut tx = pool.begin().await.expect("begin");
+            sqlx::query(isolation)
+                .execute(&mut *tx)
+                .await
+                .expect("isolation");
+            let who = acting.principal().as_bytes();
+            let got = write_issuer_change(&mut tx, who, change).await;
+            assert!(got.is_err(), "{change:?} {isolation}");
         }
     }
     pool.close().await;
@@ -315,14 +364,25 @@ async fn session_revocation_and_target_stop_wait_for_a_pending_issue() {
     .await;
     assert_eq!((written, changed), (Ok(()), Ok(())));
 
-    for (n, change) in (1u8..).zip([IssuerChange::Suspend, IssuerChange::Delete]) {
-        let acting = admin(&pool, id(5, n)).await;
-        let owner = target(&pool, id(6, n)).await;
-        let value = common::rand_reinvitation();
-        let write = issue(&pool, &acting, &owner, &value);
-        let operation = changing(&pool, &owner, change);
-        let (written, changed) = drive_write_first(&pool, RECORD_GATE, write, operation).await;
-        assert_eq!((written, changed), (Ok(()), Ok(())), "{change:?}");
+    for existing in [false, true] {
+        for (n, change) in (1u8..).zip([IssuerChange::Suspend, IssuerChange::Delete]) {
+            let n = n + 20 * u8::from(existing);
+            let acting = admin(&pool, id(5, n)).await;
+            let owner = target(&pool, id(6, n)).await;
+            if existing {
+                with_state_row(&pool, acting.principal()).await;
+                with_state_row(&pool, &owner).await;
+            }
+            let value = common::rand_reinvitation();
+            let write = issue(&pool, &acting, &owner, &value);
+            let operation = changing(&pool, &owner, change);
+            let (written, changed) = drive_write_first(&pool, RECORD_GATE, write, operation).await;
+            assert_eq!(
+                (written, changed),
+                (Ok(()), Ok(())),
+                "{change:?} {existing}"
+            );
+        }
     }
     pool.close().await;
     running.stop().expect("stops");
@@ -352,21 +412,29 @@ async fn issuer_changes_wait_for_a_pending_redemption() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn overlapping_issues_for_one_target_leave_the_later_one() {
     let (running, pool) = start().await;
-    let first = admin(&pool, id(9, 0)).await;
-    let second = admin(&pool, id(9, 1)).await;
-    let owner = target(&pool, id(9, 2)).await;
-    let (a, b) = (common::rand_reinvitation(), common::rand_reinvitation());
-    let (written, later) = drive_write_first(
-        &pool,
-        RECORD_GATE,
-        issue(&pool, &first, &owner, &a),
-        Box::pin(issue(&pool, &second, &owner, &b)),
-    )
-    .await;
-    assert_eq!((written, later), (Ok(()), Ok(())));
-    assert_eq!(open_rows(&pool, &owner).await, 1);
-    assert_eq!(redeem(&pool, &a, 1).await, refused());
-    assert!(redeem(&pool, &b, 2).await == Ok(owner));
+    for existing in [false, true] {
+        let base = 20 * u8::from(existing);
+        let first = admin(&pool, id(9, base)).await;
+        let second = admin(&pool, id(9, base + 1)).await;
+        let owner = target(&pool, id(9, base + 2)).await;
+        if existing {
+            for who in [first.principal(), second.principal(), &owner] {
+                with_state_row(&pool, who).await;
+            }
+        }
+        let (a, b) = (common::rand_reinvitation(), common::rand_reinvitation());
+        let (written, later) = drive_write_first(
+            &pool,
+            RECORD_GATE,
+            issue(&pool, &first, &owner, &a),
+            Box::pin(issue(&pool, &second, &owner, &b)),
+        )
+        .await;
+        assert_eq!((written, later), (Ok(()), Ok(())), "{existing}");
+        assert_eq!(open_rows(&pool, &owner).await, 1, "{existing}");
+        assert_eq!(redeem(&pool, &a, base + 1).await, refused(), "{existing}");
+        assert!(redeem(&pool, &b, base + 2).await == Ok(owner), "{existing}");
+    }
     pool.close().await;
     running.stop().expect("stops");
 }

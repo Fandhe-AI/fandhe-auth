@@ -10,7 +10,8 @@
 ### Changed
 
 - `fandhe-auth-adapter-pg`（試験専用。公開しない）が、管理者の再招待の発行と、発行した本人の確認に対応した（`TASK-263`・#8334・`LIFE-40`・`D-2026-12-31-3` の (3)(l)）。下の #8333 の項の「PG の実装はまだ対応していない」は、#8333 の時点の文である。`reinvitations` に列 `issuer_principal_id` を足し、`change_records` の種別の CHECK 制約に `administrator_reinvitation_issuance` を足した。停止・削除・降格・役割の削除の trigger は、招待に加えて再招待も使えなくする。
-  移行: 既存の表は変えないので、`reinvitations` と `change_records` を作り直す。発行者の無い再招待は使えない。
+  失格の書き込み（停止・削除・降格・役割の行の削除）を READ COMMITTED 以外で行うと、trigger が誤りにする。
+  移行: 表を作る関数は `CREATE TABLE IF NOT EXISTS` で、既にある表の列と制約を変えない。`reinvitations` と `change_records` を消してから作り直す（中の行は失われる）。作り直さないと、再招待の操作と、発行者の停止・削除・降格が失敗する。発行者の無い再招待は使えない。
 - **破壊的変更**: 系列の失効の通知の数と、残すセッションの時刻の契約テストを足した（`AUDB-18`・`AUDB-47`・`SESS-34`・#8364。名前は仮称）。`fandhe-auth-db-tests` に表 `revoked_lineage_notice_cases`・`code_lineage_notice_cases`・`revoked_lineage_interrupted_cases` を足して `suite::token` が流し、`ledger_backed::lineages::lineage_cases` に 2 件を足した。`suite::token` の型は `RefreshLineageNoticeReadBack` と `RevocationInterruptedRevoke`、`lineage_cases` と `suite::ledger_backed` の型は `CredentialDeleteSessionTimesReadBack` が要る。
   移行: `suite::token` を流す組込み先は `RefreshLineageNoticeReadBack` と `RevocationInterruptedRevoke`（`suite::revocation` を流していれば同じ実装を使える。`AfterRevoke` は系列の失効と `jti` の記録の書き込みより後で止める）を、`suite::ledger_backed` を流す組込み先は `CredentialDeleteSessionTimesReadBack` を実装する。系列を失効させる操作は、新しく失効した系列ごとに通知を 1 件だけ書き、既に失効済みの系列とほかの系列には書かない。登録 1 件の失効でも、系列の `jti` を全件記録する。
 - **破壊的変更**: クライアントの登録の読み込み（`load_registrations`）は、`redirect_uris` に https の URL だけを受ける（`OPRV-73`・`OPRV-8`。どちらも検討中。TASK-779）。loopback（`localhost`・`127.0.0.1`・`[::1]`）を含む `http`、独自 scheme、URL として解釈できない値（ホストに `*` を含む値を含む）は、項目名つきの `RejectedValue` で拒否する。今まで受け付けていた値も拒否になり、1 件でも拒否すると全体の読み込みが失敗する。フラグメント・ユーザー情報つきの https と空の一覧は今までどおり通る。ホストは英数字・ハイフン・ドット（と IPv6 の角括弧）だけを受け、`_` を含む名前、ASCII でない文字、空の port、0 の port は https でも拒否する。公開の型と誤りの種類は変わらず、変わるのは受け付ける値だけである。
