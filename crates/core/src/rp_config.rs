@@ -554,7 +554,7 @@ mod tests {
         }
     }
 
-    // PKEY-18・D-2026-12-12-16: localhost に似た host と IP の別表記は、許可リストのどの位置でも開発の区分で拒否する。
+    // PKEY-40 の追記・D-2026-12-12-16（試す組は本体の設計）: localhost に似た host と IP の別表記は、許可リストのどの位置でも開発の区分で拒否する。
     #[test]
     fn development_rejects_localhost_lookalike_origins() {
         for origin in [
@@ -1093,7 +1093,7 @@ mod tests {
             "https://auth.example.test\\",
             "https://auth.example.test%2e",
             // ワイルドカード・特別な値
-            // `\u{2a}` は `*`（`config_item_list_scan` が行内の `/*` をコメントの開きと読むため）
+            // `\u{2a}` は `*`（`config_item_list_scan` が行内のスラッシュと `*` の並びをコメントの開きと読むため）
             "https://\u{2a}.auth.example.test",
             "*",
             "null",
@@ -1117,7 +1117,7 @@ mod tests {
         }
     }
 
-    // PKEY-18・PKEY-40: 形式不正の origin が 1 件でもあれば、位置によらず全体を拒否する。
+    // 形式不正の origin が 1 件でもあれば、位置によらず全体を拒否する（本体の設計）。
     #[test]
     fn production_rejects_allow_list_with_one_malformed_origin() {
         let good = "https://auth.example.test";

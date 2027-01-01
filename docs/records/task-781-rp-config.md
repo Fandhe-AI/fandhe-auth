@@ -115,7 +115,7 @@ port の両端（1・65535）の受理は `production_accepts_origin_port_bounda
 
 `webauthn-rs` は、今は試験用の crate `minimal-host` の dev-dependency に 0.5.5 がある。RP ID と origin の検査は確かめていない。
 
-### 実行したコマンド（どれも終了コード 0）
+### 実行したコマンド（下の `make test-ci-2` の 1 回目を除き、終了コード 0）
 
 - `cargo test -p fandhe-auth-core --lib rp_config`: 変更の前は 43 件、後は 49 件で失敗 0
 - `cargo test -p fandhe-auth-core --test rp_profile`: 3 件、失敗 0
