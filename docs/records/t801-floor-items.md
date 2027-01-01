@@ -1,0 +1,132 @@
+# TASK-801 (1/4) 組込み先のストレージ実装への下限の項目の一覧（#5381）
+
+## 1. 位置づけ
+
+- `TASK-801` の成果物のうち、下限の一覧である。契約テストとの詳しい対応と足りない点は #5382、組込み先が通すための手順は #5383、下限の範囲の確認と記録は #5384 で扱う。
+- base は `bcabcf8f3`、spec の pin は `4f27db38456c7beba9852514baa7d4aff95d7bed`（2027-01-01 に確かめた）。
+- AI が書いた整理で、判定でも確定でもない（`ACPT-7`・`CG-2`）。判定の欄は人が記入する。下限の範囲は #5384 で利用者が決める。
+- 組込み先の実装は組込み先の側で追う。この記録は spec の行の要求値を変えず、短い要約を置く。食い違えば spec の行が正しい。
+
+## 2. 選び方
+
+- **第 1 群**: `AUDP-33`（Must・検討中）が直接名指す範囲。一度だけの消費・原子性・失効の即時の可視性の 3 性質と、`AUDB-2`・`AUDB-15`（6 つの対象と、同じ形の別の対象とする追記の `AUDB-79`）。
+- **第 2 群**: 同じ性質を持つほかの `AUDB` の行。**Claude の読みによる候補**で、下限に含めると決まったものではない。選び残しがありうる。
+- 「失効の即時の可視性」について `AUDP-33` は個別の行の ID を挙げていない。`AUDB-21` などを当てるのは Claude の読みである。
+
+## 3. 下限の項目の一覧
+
+- 入口は `crates/db-tests/src/suite.rs` の `suite::<契約>`、表は `suite::TABLES` にある名前である。ケース ID は項目に関わる分だけを挙げる。1 つの ID を複数のケースが持つことがある。
+- **全ての行に共通する見えない分**: 公開の入口は、別のプロセス・別のインスタンスからの同時の呼び出しを見ない（`AUDB-15`）。同時のケースは 1 つのタスクから出すので、実際に重なるかは実装の接続の持ち方による。
+- 番号はこの記録だけの仮の番号である。`（確定）`・`（検討中）` は spec の行の状態で、この記録の判定ではない。
+
+### 3.1 一度だけの消費
+
+| 番号 | 群 | 項目 | 根拠（状態） | 入口 | 表: ケース ID | 公開の入口で見えない分 | 判定 |
+|---|---|---|---|---|---|---|---|
+| S1 | 1 | WebAuthn の state の消費は 1 回だけ成功する | `AUDB-9`・`AUDB-15`（確定） | `suite::webauthn_state` | `webauthn_state::cases`: `ADB-2` | 共通の分だけ | |
+| S2 | 1 | 認可コードの交換は 1 回だけ成功する | `AUDB-10`・`AUDB-15`（確定） | `suite::auth_code` | `auth_code::cases`: `ADB-3` | 期限の後・セッション無効の後の再提示の扱い（未決） | |
+| S3 | 1 | 復旧コードの消費は 1 回だけ成功する | `AUDB-12`・`AUDB-15`（確定） | `suite::recovery_code` | `recovery_code::cases`: `ADB-4` | 共通の分だけ | |
+| S4 | 1 | デバイスコードの交換は 1 回だけ成功し、承認と拒否は片方だけが通る | `AUDB-13`・`AUDB-15`（確定） | `suite::device_request` | `device_request::cases`: `ADB-5` | 共通の分だけ | |
+| S5 | 1 | 招待の消費は 1 回だけ成功し、本人が 1 人だけできる | `AUDB-14`・`AUDB-15`（確定） | `suite::invitation` | `invitation::cases`: `ADB-6/concurrent`・`AUDB-53/concurrent` | 共通の分だけ | |
+| S6 | 1 | 同じ refresh の提示で回転は 1 回だけ成功し、ほかは再利用になる | `AUDB-19`・`AUDB-15`・`AUDB-18`（確定） | `suite::token` | `token::rotation_cases`: `ADB-9/rotate`・`ADB-9/reject-uniform`<br>`token::reuse_cases`: `ADB-10/reuse` | **同じ refresh の同時の提示を流さない。** 挙げたケースは順に呼ぶ。同時の提示の枠 `contract::token::concurrent` と `contract::consume_once` は入口が流さない | |
+| S7 | 1 | 最初の passkey の登録の許可の消費は 1 回だけ成功する | `AUDB-79`（検討中） | `suite::enrollment` | `enrollment::grant::grant_cases`: `AUDB-79/concurrent-consume-exactly-one`・`AUDB-79/consume-once` | 共通の分だけ | |
+| S8 | 2 | 保留した認可要求の再開は 1 回だけ成功する | `AUDB-48`（検討中） | `suite::pending_authz` | `pending_authz::cases`: `AUDB-48/pending_find_then_resume_once` | 共通の分だけ | |
+
+### 3.2 原子性
+
+途中で失敗しても一部だけが残らないこと（`AUDB-2`）。
+
+| 番号 | 群 | 項目 | 根拠（状態） | 入口 | 表: ケース ID | 公開の入口で見えない分 | 判定 |
+|---|---|---|---|---|---|---|---|
+| A1 | 1 | 招待の消費と、本人と最初の資格情報の登録が一緒に成るか戻る | `AUDB-2`・`AUDB-14`（確定）、`AUDB-53`（検討中） | `suite::invitation` | `invitation::cases`: `ADB-6/injection`・`AUDB-53/injection-retry` | 共通の分だけ | |
+| A2 | 1 | 招待の発行が途中の失敗で半端に残らない | `AUDB-2`（確定） | `suite::invitation` | `invitation::issue::issue_cases`: `AUDB-2/issue-injection` | 共通の分だけ | |
+| A3 | 1 | refresh の回転で、旧い値の消費と新しい値の発行が一緒に成る | `AUDB-2`・`AUDB-17`（確定） | `suite::token` | `token::injection_cases`: `ADB-9/injection`・`ADB-9/chain` | 共通の分だけ | |
+| A4 | 1 | 再利用の検知で、系列・登録の失効と通知の記録が一緒に成る | `AUDB-18`（確定）、`AUDB-55`（検討中） | `suite::token` | `token::reuse_cases`: `ADB-10/reuse`<br>`token::agent_reuse::injection::agent_reuse_injection_cases`: `AUDB-55/reuse-injection` | 途中の失敗を注入するのは `AUDB-55` の表（エージェントの登録が持つ系列）だけで、`ADB-10/reuse` は注入しない | |
+| A5 | 1 | セッションの値の入れ替えが途中の失敗で半端に残らない | `AUDB-2`（確定） | `suite::session` | `session::session_rotation_cases`: `AUDB-2/rotate-injection` | 共通の分だけ | |
+| A6 | 2 | トークンの発行と発行の記録が一緒に成る | `AUDB-52`（検討中） | `suite::auth_code` | `auth_code::injection::injection_cases`: `ADB-3/AUDB-52/success-path`・`ADB-3/AUDB-52/replay-path` | 共通の分だけ | |
+| A7 | 2 | 復旧の開始と完了が、それぞれ 1 つの操作として成るか戻る | `AUDB-54`（検討中） | `suite::recovery_flow` | `recovery_flow::cases`: `AUDB-54/complete-injection`<br>`recovery_flow::start_cases`: `AUDB-54/start-injection` | 共通の分だけ | |
+| A8 | 1 | 失効の確定と失効の通知の記録が一緒に成る | `AUDB-62`（確定） | `suite::revocation` | `revocation::notice::notice_cases`: `ADB-13/injection` | 系列の失効はこの表で扱わない | |
+| A9 | 2 | 本人単位・認証手段の失効が、一部の資格情報だけで止まらない | `AUDB-47`（検討中） | `suite::revocation` | `revocation::principal_injection::principal_injection_cases`: `AUDB-47/principal-injection`・`AUDB-47/principal-sessions-injection`・`AUDB-47/credential-delete-injection` | 共通の分だけ | |
+| A10 | 2 | 外部 Identity の連結と解除が、記録と一緒に成る | `AUDB-74`（検討中） | `suite::identity_link` | `identity_link::boundary::boundary_cases`: `AUDB-74/link-injection-no-partial`<br>`identity_link::boundary::unlink_boundary_cases`: `AUDB-74/unlink-injection-no-partial` | 共通の分だけ | |
+| A11 | 1 | 最初の passkey の許可の消費と再発行が、一緒に成るか戻る | `AUDB-79`（検討中） | `suite::enrollment` | `enrollment::grant::injection::grant_injection_cases`: `AUDB-79/consume-injection`・`AUDB-79/reissue-injection` | 共通の分だけ | |
+| A12 | 2 | commit の成否が分からないときに成功を返さず、要求 ID で二重の発行を防ぐ | `AUDB-28`（確定） | `suite::issuance` | `issuance::cases`: `ADB-15/issue`・`ADB-15/lookup` | **接続の切断と成否不明を起こさない。** 契約の結果だけを見る | |
+
+### 3.3 失効の即時の可視性
+
+失効の commit の後は、その資格情報を使う操作が成功しないこと。群は、2 章のとおり `AUDP-33` が行を名指さないので、`AUDB-21` を含めて全て Claude の読みで分ける（認証セッションの失効を第 1 群、ほかを第 2 群）。
+
+| 番号 | 群 | 項目 | 根拠（状態） | 入口 | 表: ケース ID | 公開の入口で見えない分 | 判定 |
+|---|---|---|---|---|---|---|---|
+| V1 | 1 | 失効の commit の後の、セッションの値の認証が 0 件 | `AUDB-21`（確定）、`AUDB-59`（検討中） | `suite::session` | `session::revoked_authentication_cases`: `AUDB-59/after-commit`・`AUDB-59/concurrent` | 共通の分だけ | |
+| V2 | 1 | 失効と延長が競合しても、有効なセッションが残らない | `AUDB-21`（確定） | `suite::session` | `session::revocation_race_cases`: `ADB-12` | 失効済みの行の延長を拒否と答えつつ記録を書き換える形（[t718-usage-limits.md](./t718-usage-limits.md) の B1） | |
+| V3 | 2 | 失効したセッションでは認可コードを交換できない（交換の途中の失効を含む） | `AUDB-11`（確定） | `suite::auth_code`・`suite::token` | `auth_code::session_validity_cases`: `ADB-3`<br>`token::exchange_lineage::notice::exchange_notice_cases`: `AUDB-11/exchange-notice/racing-revocation` | 同時のケースは交換が成立した回数の下限を置かない | |
+| V4 | 2 | 失効したセッション・失効した系列の refresh は回転できない | `AUDB-48`（検討中） | `suite::token` | `token::session_validity::session_validity_cases`: `AUDB-48/rotate-revoked-session`<br>`token::lineage_revocation_cases`: `AUDB-48/lineage-revoke` | 共通の分だけ | |
+| V5 | 2 | 認可コードの再提示の後、そのコードから発行した refresh は使えない | `AUDB-10`（確定） | `suite::token` | `token::exchange_lineage::code_lineage_cases`: `AUDB-10/exchange-lineage/code-replay` | 共通の分だけ | |
+| V6 | 2 | 本人単位の失効と認証手段の削除が、その本人の資格情報に及ぶ | `AUDB-47`（検討中） | `suite::revocation` | `revocation::principal_scope::principal_scope_cases`: `AUDB-47/principal-lineages`・`AUDB-47/principal-sessions-lineages`<br>`revocation::credential_delete::credential_delete_cases`: `AUDB-47/credential-delete-all-sessions` | 共通の分だけ | |
+| V7 | 2 | 接続の単位の失効が、その接続で確立したセッションと系列に及ぶ | `AUDB-78`（検討中） | `suite::session` | `session::connection_revocation_cases`: `AUDB-78/connection`<br>`session::lineage_revocation_cases`: `AUDB-78/lineage` | 失効させる範囲は spec で未決 | |
+| V8 | 2 | 本人の停止の確定と発行が競合しても、発行の記録が漏れない | `AUDB-67`（検討中） | `suite::issuance` | `issuance::stop_race_cases`: `AUDB-67/stop-race` | 宛先を決めた後に書かれた発行の漏れ | |
+
+## 4. `AUDP-33` の 4 点の点検（契約テストでは確かめない項目）
+
+4 点は実装の宣言と設定の点検である。値と期待の正は `db-deployment.md` の `AUDP-33` の行で、ここは項目名だけを置く。
+
+| 番号 | 点検する内容 | 判定 |
+|---|---|---|
+| C1 | commit の応答の後に失われうる設定と、開発専用のデータ置き場の有無 | |
+| C2 | 非ループバックの DB 接続の暗号化の設定と、証明書の検証の設定 | |
+| C3 | 検証を無効にする設定と、平文への降格の有無 | |
+| C4 | 認証 DB のインスタンスを他の利用者・テナントと共有していないかと、認証 DB 以外の表が見えないか | |
+
+- **この 4 点を満たさない実装は、契約テストに合格しても採用しない。**
+- 共有のインスタンスで運用する構成は、下限を満たさない構成として記録に残す。組込み先が共有を選ぶには利用者の決定が要る。
+
+## 5. 対応する契約テストが無い、または一部だけの項目
+
+一覧から外さない。追跡先は 2027-01-01 に open を確かめた issue である。詳しい差の分析は #5382 で扱う。
+
+| 項目 | 根拠（状態） | 今の状態 | 追跡先 |
+|---|---|---|---|
+| 複数プロセス・複数インスタンスからの同時の呼び出し（S1〜S8 を含む全体） | `AUDB-15`（確定） | 枠 `contract::consume_once` はあるが入口が流さない | #8318 |
+| 同じ refresh の同時の提示（S6） | `AUDB-19`（確定） | 枠 `contract::token::concurrent` はあるが入口が流さない | #8318（表でない枠） |
+| 失敗の加算が落ちないこと | `AUDB-27`（確定） | `rate_limit::cases` は 0 件（`suite::EMPTY_TABLES`） | #809・#810 |
+| 自社 API Key／PAT の失効の直後の可視性 | `AUDB-77`（検討中） | この ID を引くケースが `crates/db-tests/src` に無い | #8244 |
+| client assertion の `jti` の一度だけの使用 | `AUDB-65`（検討中） | 同上 | #3533 |
+| DPoP の `jti` の一度だけの使用 | `AUDB-71`（検討中） | 同上 | #3539 |
+| 外部ログインの進行中の状態の一度だけの消費 | `AUDB-73`（検討中） | 同上 | 追跡先なし（ID の検索で契約テストの issue が見つからなかった） |
+| TOTP の使用済みのステップ | `AUDB-75`（検討中） | 同上 | #5625 |
+| メール・SMS の認証コードの一度だけの消費 | `AUDB-76`（検討中） | 同上 | #5635 |
+| デバイスコードの交換と発行の原子性 | `AUDB-56`（検討中） | 同上 | #3233 |
+| エージェントの登録の作成の原子性 | `AUDB-57`（検討中） | 同上 | #3233・#3239 |
+| 最後の 1 つの passkey の削除の拒否（原子的な判定と削除） | `AUDB-66`（検討中） | `identity_link/unlink.rs` の説明が ID に触れるだけで、この行を確かめるケースではない | #2238 |
+
+このほかに、同時や途中の失敗を扱うが 3 性質のどれに当てるかが読みになる行がある。第 2 群に含めるかは #5384 で決める。
+`AUDB-8`（`credential::cases`）・`AUDB-22`（`revocation::outbox_lease_cases`）・`AUDB-24`（`signing_key::cases`）・`AUDB-45`（`credential::counter_race::counter_race_cases`）・
+`AUDB-68`・`AUDB-70`（台帳の表）・`AUDB-72`（`pairwise_id` の表。同時の枠は入口が流さない）・`AUDB-83`（`external::cases`）。
+`client` の保存の口の入口（`session_token_store`・`session_logout_store`・`pending_start_store` など）は、`db-contract.md` の行ではないので選んでいない（Claude の読み）。
+
+## 6. #5383 への申し送り（下限の項目ではない）
+
+組込み先の手順には「この試験では見ない範囲」を書く。その範囲の試験は組込み先が用意する（`D-2026-12-25-1` の (3)(c)、`D-2026-12-25-2` の (3)(b)）。
+`docs/records/` の「TASK-718 契約テストの提供形と変異の記録」の 7 章の「契約テストで見ない範囲」の一覧の全部（5 項目）と、接続の登録の途中の失敗を書く。項目名は次のとおりで、本文は記録の側を読む。
+
+1. 注入の口が無い箇所の故障の注入と、部分的な書き込み
+2. 契約の口から読めない保存の行の件数と重複
+3. 保存の全体の秘密値の走査
+4. 2 プロセス・別インスタンスにまたがる原子性と可視性（`AUDB-15`）と、〔実機〕の確認
+5. 組込み先の実装に変異を当てること
+6. 接続の登録が途中で失敗した場合（`AUDB-83` の期待 (4)。満たしたとは書かない）
+
+## 7. 限界と検証の記録
+
+- #8343 で入口の形が変わると、この一覧も直すことになる。
+- spec の `migration/library-boundary-map.md` の `AUDP-33` の行は点検を 3 点と書くが、`db-deployment.md` の行の本文は 4 点である。本文に従った。spec は直していない。
+- ケースの中身を全て読み直したわけではない。ID と表の名前は照合したが、項目の性質を見ているかは説明とコードの一部からの読みである。
+- 次の照合の結果は〔モック〕で、組込み先の合格にも、行の充足・確定の根拠にも数えない（`ACPT-7`）。
+
+流した確かめ（2027-01-01。base は 1 章のとおり）:
+
+| 確かめ | 結果 |
+|---|---|
+| 3 章の表の名前が `suite.rs` の各入口の宣言にあり `EMPTY_TABLES` に無いこと、ケース ID がその表の関数の中にあること、行の状態の書き方（一度きりの手元の script） | 表と項目の組 36、ID 48、不一致 0 |
+| `cargo test --locked -p fandhe-auth-db-tests` | 終了コード 0。成功 1311・失敗 0・無視 0、警告の行 0。表ごと・ID ごとに流れた件数は確かめていない |
+| `make check` | 終了コード 0（上の表を足した後の状態。この行は後で足した） |
