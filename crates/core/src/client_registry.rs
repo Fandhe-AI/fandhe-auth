@@ -37,8 +37,17 @@
 // DPoP 必須の登録で証明の無い要求を拒否する判定（`OCL-12`。TASK-301 4/4）は `dpop_requirement`。証明の検証には繋げていない。
 // client secret を使う登録の判定（`SECR-8`・`OCL-18`。TASK-507 1/4）と、保存値が argon2id の PHC 文字列の形かの検査（2/4）は `client_secret`。
 // client secret の認証の規則（basic と、`allow_post` が真の登録の post。`OCL-18`・`OCL-19`。TASK-305）と照合の口は `client_secret_auth`。
+// discovery の `token_endpoint_auth_methods_supported` に載せる名前を登録から導くのは `auth_methods_metadata`（TASK-305 5/6）。
 // 整合検査の入力の型・(A)(B) の検知・仮称 `check_consistency` は `consistency`（TASK-790。`OCL-62`）。
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no production caller until the discovery response is implemented"
+    )
+)]
+mod auth_methods_metadata;
 mod backchannel_logout;
 mod client_name;
 mod client_secret;

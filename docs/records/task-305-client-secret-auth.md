@@ -179,3 +179,33 @@ issue #3566 の 2027-01-01 の追記（番号 376）による。「確認は推�
 - この段は `OCL-19`・`OPRV-43`・`OPRV-73` を満たした・確定にする記録ではない（`ACPT-7`・`CG-2`）。許したクライアントが成功する側は、試験用の登録と代わりの口による。
 - 要求からの取り出しと `Authorization` との併用の拒否（#3579・#3606）、401・`invalid_client`（#3606）、discovery（#3567）、接続点の確認（#3568）、本番の設定の起動時の検査（#3575）、本物の argon2 での確かめは未実施。
 - post を一部のクライアントにだけ許す構成と誰にも許さない構成では、post の応答時間が違いうる。時間は測っていない。
+
+## 5/6（#3567）discovery に載せる認証方式を登録から導く
+
+追記。上の文は記録した時点のもので、書き換えない。応答の型・経路は無く、本番の呼び出し元は無い。公開 API は変えていない。
+
+### 規則と形（Claude の案。名前は仮称で、決定ではない）
+
+- 置き場は `client_registry::auth_methods_metadata` の `token_endpoint_auth_methods_supported`。登録の集合から、重複の無い名前の集合を返す。
+- secret の方式は、認証と同じ判定 `secret_method_usable` で決める（`client_secret_auth` から取り出した。認証の動きは変えていない）。自社 RP の secret は載せず（`OCL-29`）、`client_secret_post` は `allow_post` が真のときだけ（`OCL-19`）。公開の読み込みは真を拒否するので、読み込んだ登録からは出ない（`OPRV-73`）。
+- `private_key_jwt` は自社 RP を含めて載せる。public は自社 RP でなければ `none`。読み込みが拒否する組み合わせと登録 0 件は何も載せない。
+- 空集合のとき項目を黙って省くと `client_secret_basic` の意味になる（RFC 8414）。呼び出し側の扱いは決めていない。
+
+### 人の判断事項
+
+public に `none` を載せること、post の名前を `allow_post` から導く形（代わりの案は「post の名前を一切持たない」）、空集合の扱い、名前。
+
+### 検証（〔モック〕）
+
+- 先に失敗を確かめた: 登録の方式の値を写すだけの骨組みでは、`cargo test -p fandhe-auth-core --locked --lib client_registry` が終了コード 101（309 件合格・6 件失敗）。実装後は 315 件合格。
+- 検出力: 本番コードを一時的に 1 つずつ壊し、`--lib metadata_tests` が終了コード 101 になることを確かめて戻した。失敗は、自社 RP の除外を外す 3、`allow_post` を見ない 3、public の `none` を落とす 3、`uses_client_secret` を見ない 3。
+- `cargo test -p fandhe-auth-core --locked --no-fail-fast`（4755 件合格・失敗 0）と `make lint` は終了コード 0。
+- `make check` は 590 秒の打ち切りで 1 回では終わらず、打ち切りで残った 2 本（`check-console-iso.sh`・`check-principal-exits.sh`）を分けて流して終了コード 0。
+- `make test` も同じ打ち切りで 1 回では終わらず、core 以外を分けて流した（失敗 0）。1 コマンドとしての `make test` の完走は未確認。
+- `make api-diff` は `cargo-public-api` が無い環境のため未検証。
+- 監査用のサブエージェント（`security-auditor`）・`core-builder`・`test-writer` はこの作業では起動できず、実装者の OWASP 観点の自己確認だけ。
+
+### 残り
+
+- この段は `OCL-19`・`OPRV-43` を満たした・確定にする記録ではない（`ACPT-7`・`CG-2`）。
+- 応答への結線と空集合の扱い（#3654・#3576）、適合性テストの構成（#3675）、自社 RP の登録の拒否（#3047）、`private_key_jwt` の検証の部品（#3028）、接続点の確認（#3568）は未実施。
