@@ -135,23 +135,15 @@ impl OpsCollector {
 
     /// 署名鍵の代役を 1 世代作り、PKCS#8 の全文とスカラーを別々に登録する。
     pub fn issue_signing_key(&mut self, stage: OpsStage) {
-        let document = new_pkcs8();
+        let document = new_p256_pkcs8();
         let pkcs8 = document.as_ref();
-        assert!(
-            signing_scalar_matches(pkcs8, SCALAR_OFFSET),
-            "scalar position"
-        );
         self.stand_in_bytes(stage, RegistryKind::SigningKeyPkcs8, pkcs8);
-        self.stand_in_bytes(
-            stage,
-            RegistryKind::SigningKeyScalar,
-            &pkcs8[SCALAR_OFFSET..SCALAR_OFFSET + SCALAR_LEN],
-        );
+        self.stand_in_bytes(stage, RegistryKind::SigningKeyScalar, p256_scalar(pkcs8));
     }
 
     /// クライアントの秘密鍵の代役を 1 世代作って登録する。
     pub fn issue_client_key(&mut self, stage: OpsStage) {
-        let pkcs8 = new_pkcs8();
+        let pkcs8 = new_p256_pkcs8();
         self.stand_in_bytes(stage, RegistryKind::ClientPrivateKey, pkcs8.as_ref());
     }
 
@@ -169,7 +161,17 @@ impl OpsCollector {
     }
 }
 
-fn new_pkcs8() -> Document {
+/// [`new_p256_pkcs8`] の鍵の秘密のスカラー。位置が公開鍵と対にならなければ失敗する。
+pub fn p256_scalar(pkcs8: &[u8]) -> &[u8] {
+    assert!(
+        signing_scalar_matches(pkcs8, SCALAR_OFFSET),
+        "scalar position"
+    );
+    &pkcs8[SCALAR_OFFSET..SCALAR_OFFSET + SCALAR_LEN]
+}
+
+/// 実行時に P-256 の鍵を 1 本作る。
+pub fn new_p256_pkcs8() -> Document {
     EcdsaKeyPair::generate_pkcs8(&KEY_ALG, &SystemRandom::new()).expect("generate key")
 }
 

@@ -744,7 +744,7 @@ fn apply_atomic(m: &mut MemStore, r: Recorded<u8>, f: Fail) -> Result<(), ()> {
 }
 
 /// 列挙子を足すとここが落ち、一覧の見直しを強いる。
-fn all_kinds() -> [ChangeKind; 10] {
+fn all_kinds() -> [ChangeKind; 12] {
     let all = [
         ChangeKind::Issuance,
         ChangeKind::Revocation,
@@ -756,6 +756,8 @@ fn all_kinds() -> [ChangeKind; 10] {
         ChangeKind::Reauthentication,
         ChangeKind::AdministratorInvitationIssuance,
         ChangeKind::AdministratorReinvitationIssuance,
+        ChangeKind::Suspension,
+        ChangeKind::Resumption,
     ];
     for k in all {
         match k {
@@ -768,7 +770,9 @@ fn all_kinds() -> [ChangeKind; 10] {
             | ChangeKind::FirstPasskeyGrantConsumption
             | ChangeKind::Reauthentication
             | ChangeKind::AdministratorInvitationIssuance
-            | ChangeKind::AdministratorReinvitationIssuance => {}
+            | ChangeKind::AdministratorReinvitationIssuance
+            | ChangeKind::Suspension
+            | ChangeKind::Resumption => {}
         }
     }
     all

@@ -33,6 +33,10 @@ pub enum ChangeKind {
     AdministratorInvitationIssuance,
     /// 管理者の再招待の発行。招待の [`ChangeKind::Issuance`] と分ける。名前は仮称で人の確認待ち。
     AdministratorReinvitationIssuance,
+    /// 本人の停止（`LIFE-49`）。停止に伴う失効は別に [`ChangeKind::Revocation`] で記録する。名前は仮称で人の確認待ち（#1870）。
+    Suspension,
+    /// 停止中の本人の再開（`LIFE-49`）。名前は仮称で人の確認待ち（#1870）。
+    Resumption,
 }
 
 /// 1 件の記録。`Recorded` からだけ得られる。
