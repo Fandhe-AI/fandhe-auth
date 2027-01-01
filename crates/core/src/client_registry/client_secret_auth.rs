@@ -147,7 +147,12 @@ fn verification_input<'r>(
             return None;
         }
         // post は登録が許すクライアントだけ（`OCL-19`）。basic は `allow_post` によらない。
-        if method == PresentedMethod::Post && !r.allow_post() {
+        // 網羅的な match: 方式が増えたらビルドが失敗して判定の見直しに気づく。
+        let permitted = match method {
+            PresentedMethod::Basic => true,
+            PresentedMethod::Post => r.allow_post(),
+        };
+        if !permitted {
             return None;
         }
         r.client_secret_hash().map(|hash| (r, hash))
