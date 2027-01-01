@@ -1,4 +1,4 @@
-//! 本人の停止と再開（`PrincipalStateStore`）の PostgreSQL 参照実装の試験（`LIFE-49`・`AUDB-68`・`HOST-11`）。
+//! 本人の停止・再開・削除（`PrincipalStateStore`）の PostgreSQL 参照実装の試験（`LIFE-49`・`AUDB-68`・`HOST-11`）。
 //!
 //! Docker が要るので `#[ignore]`。合格はどの行の確定にも組込み先の合格にも数えない（`ACPT-7`）。
 
@@ -14,8 +14,8 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, LedgerActor, LedgerApplicationStore,
     LedgerChange, LedgerIdRegistration, LedgerReceipt, LedgerRecord, LedgerSeq, LedgerWriterId,
-    NewLedgerEntry, PrincipalId, PrincipalResumption, PrincipalStateSnapshot, PrincipalStateStore,
-    PrincipalSuspension, Recorded, SessionId, StoreError, TombstoneLedger,
+    NewLedgerEntry, PrincipalDeletion, PrincipalId, PrincipalResumption, PrincipalStateSnapshot,
+    PrincipalStateStore, PrincipalSuspension, Recorded, SessionId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::principal_state::PrincipalStateSeed;
 use fandhe_auth_db_tests::suite;
@@ -61,6 +61,14 @@ impl PrincipalStateStore for LedgerInvitations {
     ) -> Result<(), StoreError> {
         PgPrincipalStateStore::new(self.pool.clone())
             .resume_principal(change)
+            .await
+    }
+    async fn delete_principal(
+        &self,
+        change: Recorded<PrincipalDeletion>,
+    ) -> Result<(), StoreError> {
+        PgPrincipalStateStore::new(self.pool.clone())
+            .delete_principal(change)
             .await
     }
 }
@@ -145,6 +153,7 @@ impl PrincipalStateSeed for LedgerInvitations {
             .map(|kind| match kind.as_str() {
                 "suspension" => Ok(ChangeKind::Suspension),
                 "resumption" => Ok(ChangeKind::Resumption),
+                "deletion" => Ok(ChangeKind::Deletion),
                 "revocation" => Ok(ChangeKind::Revocation),
                 _ => Err(StoreError::Unknown),
             })
@@ -174,7 +183,7 @@ async fn principal_state_contract_table_passes() {
     })
     .await;
     report.assert_clean();
-    assert_eq!((report.executed(), report.failed()), (28, 0));
+    assert_eq!((report.executed(), report.failed()), (47, 0));
     for pool in pools {
         pool.close().await;
     }
@@ -191,8 +200,9 @@ macro_rules! state_databases {
         )),*]
     };
 }
-const STATE_DATABASES: [(&str, &str); 28] = state_databases!(
-    0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27
+const STATE_DATABASES: [(&str, &str); 47] = state_databases!(
+    0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35
+    36 37 38 39 40 41 42 43 44 45 46
 );
 
 /// 同じインスタンスに、表を置いた空のデータベースを作る。
@@ -218,14 +228,14 @@ async fn fresh_database(admin: &PgPool, name: &str, create: &'static str) -> PgP
     pool
 }
 
-/// 停止・再開の書き込みが全て終わった後、確定の時点で失敗させる試験用の trigger（変更の記録の追加が引き金）。
+/// 停止・再開・削除の書き込みが全て終わった後、確定の時点で失敗させる試験用の trigger（変更の記録の追加が引き金）。
 const FAIL_AT_COMMIT: &str = "CREATE FUNCTION fail_at_commit() RETURNS trigger LANGUAGE plpgsql \
     AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$; \
     CREATE CONSTRAINT TRIGGER fail_at_commit AFTER INSERT ON public.change_records \
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_at_commit();";
 const RESTORE: &str = "DROP TRIGGER fail_at_commit ON public.change_records; \
     DROP FUNCTION fail_at_commit();";
-/// 停止・再開が書く表の写し。
+/// 停止・再開・削除が書く表の写し。
 const IMAGE: &str = "SELECT concat_ws('|', \
     (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM public.principal_ledger_states AS t), \
     (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM public.change_records AS t), \
@@ -240,17 +250,25 @@ async fn image(pool: &PgPool) -> String {
         .expect("image")
 }
 
-/// 台帳に追記して、停止か再開を 1 回呼ぶ。
+#[derive(Debug, Clone, Copy)]
+enum Op {
+    Suspend,
+    Resume,
+    Delete,
+}
+
+/// 台帳に追記して、操作を 1 回呼ぶ。
 async fn call(
     store: &LedgerInvitations,
     session: &AuthenticatedSession,
     admin: &PrincipalId,
     target: &PrincipalId,
-    resume: bool,
+    op: Op,
 ) -> Result<(), StoreError> {
-    let change = match resume {
-        true => LedgerChange::principal_reactivation(target.clone()),
-        false => LedgerChange::principal_suspension(target.clone()),
+    let change = match op {
+        Op::Suspend => LedgerChange::principal_suspension(target.clone()),
+        Op::Resume => LedgerChange::principal_reactivation(target.clone()),
+        Op::Delete => LedgerChange::principal_deletion(target.clone()),
     };
     let actor = LedgerActor::Principal(admin.clone());
     let writer = LedgerWriterId::new([7; 16]);
@@ -268,28 +286,39 @@ async fn call(
         .expect("principal")
         .version();
     let acting = ActingSessionCondition::new(session.clone(), NOW);
-    if resume {
-        let input = PrincipalResumption::new(target.clone(), version, acting)
-            .with_ledger_entry(record)
-            .expect("record");
-        store
-            .resume_principal(Recorded::new(input, ChangeKind::Resumption))
-            .await
-    } else {
-        let input = PrincipalSuspension::new(target.clone(), version, acting)
-            .with_ledger_entry(record)
-            .expect("record");
-        let recorded =
-            Recorded::new(input, ChangeKind::Suspension).with_kind(ChangeKind::Revocation);
-        store.suspend_principal(recorded).await
+    match op {
+        Op::Resume => {
+            let input = PrincipalResumption::new(target.clone(), version, acting)
+                .with_ledger_entry(record)
+                .expect("record");
+            store
+                .resume_principal(Recorded::new(input, ChangeKind::Resumption))
+                .await
+        }
+        Op::Suspend => {
+            let input = PrincipalSuspension::new(target.clone(), version, acting)
+                .with_ledger_entry(record)
+                .expect("record");
+            let recorded =
+                Recorded::new(input, ChangeKind::Suspension).with_kind(ChangeKind::Revocation);
+            store.suspend_principal(recorded).await
+        }
+        Op::Delete => {
+            let input = PrincipalDeletion::new(target.clone(), version, acting)
+                .with_ledger_entry(record)
+                .expect("record");
+            let recorded =
+                Recorded::new(input, ChangeKind::Deletion).with_kind(ChangeKind::Revocation);
+            store.delete_principal(recorded).await
+        }
     }
 }
 
-/// `HOST-11`: 途中で失敗した停止・再開は何も残さない。失敗した呼び出しの記録は台帳に残る。
+/// `HOST-11`: 途中で失敗した停止・再開・削除は何も残さない。失敗した呼び出しの記録は台帳に残る。
 /// 陽性対照は、同じ準備で成功し、表が変わることだけを見る（版の値は契約の表で見る）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
-async fn a_failure_at_commit_leaves_nothing_of_a_suspension_or_resumption() {
+async fn a_failure_at_commit_leaves_nothing_of_a_state_change() {
     let (running, pool) = start().await;
     install_ledger_application_schema(&pool)
         .await
@@ -312,22 +341,22 @@ async fn a_failure_at_commit_leaves_nothing_of_a_suspension_or_resumption() {
         .expect("session");
 
     // 拒否・失敗の記録は未適用のまま残るので、適用済みの番号は動かない。
-    for resume in [false, true] {
+    for op in [Op::Suspend, Op::Resume, Op::Delete] {
         sqlx::raw_sql(FAIL_AT_COMMIT)
             .execute(&pool)
             .await
             .expect("trigger");
         let before = image(&pool).await;
-        let failed = call(&store, &session, &admin, &target, resume).await;
-        assert!(failed.is_err(), "resume={resume}");
-        assert!(image(&pool).await == before, "resume={resume}: changed");
+        let failed = call(&store, &session, &admin, &target, op).await;
+        assert!(failed.is_err(), "{op:?}");
+        assert!(image(&pool).await == before, "{op:?}: changed");
         sqlx::raw_sql(RESTORE)
             .execute(&pool)
             .await
             .expect("restore");
-        let done = call(&store, &session, &admin, &target, resume).await;
-        assert_eq!(done, Ok(()), "resume={resume}");
-        assert!(image(&pool).await != before, "resume={resume}: unchanged");
+        let done = call(&store, &session, &admin, &target, op).await;
+        assert_eq!(done, Ok(()), "{op:?}");
+        assert!(image(&pool).await != before, "{op:?}: unchanged");
     }
     pool.close().await;
     running.stop().expect("stops");

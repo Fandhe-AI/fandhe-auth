@@ -48,6 +48,9 @@ mod ledger_ahead_tests;
 mod ledger_pending_tests;
 
 #[cfg(test)]
+mod principal_deletion_tests;
+
+#[cfg(test)]
 mod world_writes_tests;
 
 const MAX_ATTEMPTS: u32 = 3;

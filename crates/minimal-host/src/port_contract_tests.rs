@@ -218,13 +218,7 @@ impl AuthEventSinkProbe for Sink {
     }
 }
 
-#[test]
-fn lib7_host24_substitute_authorizer_passes_the_port_contract() {
-    block_on(suite::host_authorizer("minimal-host", Authorizer::default));
-}
-
-/// 枠に載せたポートだけが欠けから消える。全ポートは載せていないので、束の `assert_clean` は呼ばず報告ごとに見る。
-/// ポートを載せる段は、`missing` の期待を減らす（`HOST-24`）。
+/// `HOST_PORTS` の全ポートを束に載せ、流し忘れ・混入・不合格・0 件は束の `assert_clean` が落とす（`HOST-24`）。
 #[test]
 fn lib7_host24_substitute_ports_go_into_the_port_bundle() {
     let bundle = HostPortReports::new()
@@ -249,12 +243,13 @@ fn lib7_host24_substitute_ports_go_into_the_port_bundle() {
         .with(block_on(suite::outbound_http_report(
             "minimal-host",
             PortOutbound::start,
+        )))
+        .with(block_on(suite::host_authorizer_report(
+            "minimal-host",
+            Authorizer::default,
         )));
-    for report in bundle.reports() {
-        report.assert_clean();
-    }
-    assert_eq!(bundle.missing(), ["host_authorizer"]);
-    // 同じポートの 2 件目の流し忘れと、ポートでない報告の混入は `missing` に出ないので、載せた組を照合する。
+    bundle.assert_clean();
+    // 同じポートの 2 件目の流し忘れは `assert_clean` で見つからないので、載せた組を照合する。
     let loaded: Vec<_> = bundle
         .reports()
         .iter()
@@ -269,6 +264,7 @@ fn lib7_host24_substitute_ports_go_into_the_port_bundle() {
             ("rng", "minimal-host"),
             ("secret_provider", "minimal-host"),
             ("outbound_http", "minimal-host"),
+            ("host_authorizer", "minimal-host"),
         ]
     );
 }

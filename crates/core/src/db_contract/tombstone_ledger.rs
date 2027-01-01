@@ -878,8 +878,8 @@ pub trait TombstoneLedger: Send + Sync {
 ///
 /// 通常の操作は、記録を添えた操作（[`super::CredentialRevocation::with_ledger_entry`]・
 /// [`super::RecoveryCompletion::with_ledger_records`]・[`super::PrincipalSuspension::with_ledger_entry`]・
-/// [`super::PrincipalResumption::with_ledger_entry`]）で、状態の更新と同じトランザクションで番号を進める。
-/// 残り: 本人の削除には操作がまだ無い。TODO(#1873)
+/// [`super::PrincipalResumption::with_ledger_entry`]・[`super::PrincipalDeletion::with_ledger_entry`]）で、
+/// 状態の更新と同じトランザクションで番号を進める。
 ///
 /// 台帳の ID の照合（`D-2026-12-30-4`・`D-2026-12-30-6`。名前と形は Claude の案）:
 ///

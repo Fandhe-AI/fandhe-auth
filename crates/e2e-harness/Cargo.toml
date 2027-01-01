@@ -23,9 +23,9 @@ workspace = true
 # 2026-12-31 の追記: dev-dependencies に minimal-host を足した（#8328。ブラウザ試験の接続先に使うための辺。利用者の答え 2026-12-31 15:10 UTC・
 # 番号 269。dev の辺にするのは Claude の案。今は使う試験が無く #1766 で使う。許可表は check-crate-deps.sh の dev_only_deps の行）。
 [dependencies]
-fandhe-auth-secret = { path = "../secret", version = "=0.0.28" }
+fandhe-auth-secret = { path = "../secret", version = "=0.0.29" }
 serde_json = "1"
 
 [dev-dependencies]
-fandhe-auth-core = { path = "../core", version = "=0.0.28" }
-fandhe-auth-minimal-host = { path = "../minimal-host", version = "=0.0.28" }
+fandhe-auth-core = { path = "../core", version = "=0.0.29" }
+fandhe-auth-minimal-host = { path = "../minimal-host", version = "=0.0.29" }
