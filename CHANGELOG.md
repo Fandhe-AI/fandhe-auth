@@ -9,6 +9,8 @@
 
 ### Changed
 
+- **破壊的変更**: 発行の記録の後送りの契約（`IssuanceRecordTransfer`）に、保存先の記録の義務を足した。業務の DB が無くても、どの本人（内部の ID）・クライアント・トークンの系列の発行かを読めるようにし、秘密値とそのハッシュは入れない（`AAUD-11`・`AAUD-2`・TASK-483・#1969。系列の ID を復元で使い回されない値にする点は案で、人の確認待ち）。型と署名は変わらない。契約テストは記録の中身を見ない。PostgreSQL の参照実装（`fandhe-auth-adapter-pg`。試験専用）は写しに 3 つの ID を持ち、表 `refresh_lineages` に列 `lineage_uid` を足し、本人を引けない発行を失敗にする。
+  移行: 保存先へ送る記録に 3 つの ID を足す。既に送った記録には入らない。
 - **破壊的変更**: 系列の失効の通知の数と、残すセッションの時刻の契約テストを足した（`AUDB-18`・`AUDB-47`・`SESS-34`・#8364。名前は仮称）。`fandhe-auth-db-tests` に表 `revoked_lineage_notice_cases`・`code_lineage_notice_cases`・`revoked_lineage_interrupted_cases` を足して `suite::token` が流し、`ledger_backed::lineages::lineage_cases` に 2 件を足した。`suite::token` の型は `RefreshLineageNoticeReadBack` と `RevocationInterruptedRevoke`、`lineage_cases` と `suite::ledger_backed` の型は `CredentialDeleteSessionTimesReadBack` が要る。
   移行: `suite::token` を流す組込み先は `RefreshLineageNoticeReadBack` と `RevocationInterruptedRevoke`（`suite::revocation` を流していれば同じ実装を使える。`AfterRevoke` は系列の失効と `jti` の記録の書き込みより後で止める）を、`suite::ledger_backed` を流す組込み先は `CredentialDeleteSessionTimesReadBack` を実装する。系列を失効させる操作は、新しく失効した系列ごとに通知を 1 件だけ書き、既に失効済みの系列とほかの系列には書かない。登録 1 件の失効でも、系列の `jti` を全件記録する。
 - **破壊的変更**: クライアントの登録の読み込み（`load_registrations`）は、`redirect_uris` に https の URL だけを受ける（`OPRV-73`・`OPRV-8`。どちらも検討中。TASK-779）。loopback（`localhost`・`127.0.0.1`・`[::1]`）を含む `http`、独自 scheme、URL として解釈できない値（ホストに `*` を含む値を含む）は、項目名つきの `RejectedValue` で拒否する。今まで受け付けていた値も拒否になり、1 件でも拒否すると全体の読み込みが失敗する。フラグメント・ユーザー情報つきの https と空の一覧は今までどおり通る。ホストは英数字・ハイフン・ドット（と IPv6 の角括弧）だけを受け、`_` を含む名前、ASCII でない文字、空の port、0 の port は https でも拒否する。公開の型と誤りの種類は変わらず、変わるのは受け付ける値だけである。
