@@ -156,6 +156,7 @@ fn harmless_forms_are_not_rejected() {
 fn indirect_io_and_macro_traits_are_not_seen() {
     // 限界の固定（記録の 4 章）。見えるようになったら記録を直す。
     assert!(gate("fn helper() { sqlx::query(q); }", "helper();").is_empty());
+    assert!(gate("struct S { pool: PgPool }", "self.pool.acquire();").is_empty());
     let macros = concat!(
         "macro_rules! m { ($t:path) => { impl $t for S { fn c() { block_on(f) } } } }",
         "m!(RequestGate);",
