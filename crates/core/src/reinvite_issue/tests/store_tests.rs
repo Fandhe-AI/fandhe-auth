@@ -131,6 +131,16 @@ fn issue(
     rng: &CountingRng,
 ) -> Result<IssuedReinvitation, ReinvitationStoreIssueError> {
     let host = FakeHostAuthorizer::always(args.host);
+    issue_asking(&host, args, store, rng)
+}
+
+/// 認可の口を呼び出し側が持つ形。問い合わせの件数を見る。`args.host` は使わない。
+fn issue_asking(
+    host: &FakeHostAuthorizer,
+    args: Args<'_>,
+    store: &IssueStore,
+    rng: &CountingRng,
+) -> Result<IssuedReinvitation, ReinvitationStoreIssueError> {
     let sink = FakeAuthEventSink::always(SinkInjected::Accept);
     let presented = presented();
     let request = ReinviteIssueRequest {
@@ -145,7 +155,7 @@ fn issue(
         window: args.window,
     };
     let deps = AdminAuditDeps {
-        host: &host,
+        host,
         sink: &sink,
         clock: &FixedClock,
     };
@@ -224,7 +234,20 @@ fn a_refused_request_draws_no_value_and_writes_nothing() {
             window: case.window,
             ..Args::ok(&case.sessions)
         };
-        assert!(refused(issue(args, &store, &rng)), "{}", case.label);
+        let host = FakeHostAuthorizer::always(ALLOW);
+        let got = issue_asking(&host, args, &store, &rng);
+        assert!(
+            matches!(
+                got,
+                Err(ReinvitationStoreIssueError::Refused(ReinviteIssueError::Refused(error)))
+                    if error.gate_refusal() == Some(case.want)
+            ),
+            "{}",
+            case.label
+        );
+        // 認可を問うのは窓切れだけ。復旧セッションは問う前に拒否する（`LIFE-29`）。
+        let asked = usize::from(case.want == ReauthGateRefusal::ReauthRequired);
+        assert!(host.requests().len() == asked, "{}", case.label);
     }
     let sessions = FakeSessions::ok(WHO, AUTH_AT);
     for host in ALL_FAILURES {

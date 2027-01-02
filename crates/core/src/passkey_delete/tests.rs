@@ -556,7 +556,7 @@ enum Unusable {
     Unassigned,
 }
 
-// LIFE-29・AUDB-49: 通常のスコープの有効なセッションでなければ拒否し、互いに区別しない。
+// LIFE-29・AUDB-49: 通常のスコープの有効なセッションでなければ拒否する。有効な復旧セッションだけを分け、ほかは互いに区別しない。
 #[test]
 fn an_unusable_session_is_refused() {
     for kind in [
@@ -589,12 +589,17 @@ fn an_unusable_session_is_refused() {
             Unusable::Expired => EXPIRY,
             _ => FRESH,
         };
+        // LIFE-29: 復旧セッションは、未知・失効と分けた理由で拒否する。
+        let want = match kind {
+            Unusable::Recovery => ReauthGateRefusal::RecoverySession,
+            _ => ReauthGateRefusal::SessionInvalid,
+        };
         assert_untouched(
             &model,
             &value,
             now_ms,
             WINDOW,
-            PasskeyDeleteError::Gate(ReauthGateRefusal::SessionInvalid),
+            PasskeyDeleteError::Gate(want),
             &format!("{kind:?}"),
         );
     }

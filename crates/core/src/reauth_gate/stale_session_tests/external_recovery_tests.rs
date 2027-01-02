@@ -11,27 +11,17 @@ use fandhe_auth_secret::SecretString;
 
 use super::*;
 use crate::db_contract::{
-    FirstPasskeyGrantId, NewRecoveryCode, PresentedReinvitation, RecoveryCompletion, RecoveryStart,
+    FirstPasskeyGrantId, PresentedReinvitation, RecoveryCompletion, RecoveryStart,
     ReinvitationRedemption, SessionId, SessionOrigin,
 };
 use crate::external_assertion::{ExternalAssertion, ExternalIdentityKey};
-use crate::ledger_append::{
-    EntranceRefusal, LedgerWrite, LedgerWriteError, complete_recovery_ledger_first,
-};
-use crate::ledger_append_tests::REGISTERED;
 use crate::recovery_code_redeem::{
     RecoveryConfirmationAccepted, RecoveryRequestId, VerifiedRecoveryCode,
 };
 use crate::recovery_means::RecoveryMeans;
 use crate::session_value::ActiveAuthentication;
-use crate::session_value::completion_tests::{
-    Request, begin_recovery, foreign_value, lifetime_until_expiry, run_with,
-};
+use crate::session_value::completion_tests::{Request, lifetime_until_expiry, run_with};
 
-/// 復旧セッションの値の乱数の seed。
-const RECOVERY_SEED: u64 = 40_000;
-/// 復旧の完了に渡す新しい復旧コードの秘密部を作る乱数の seed。秘密部は直書きせず実行時に作る。
-const CODE_SEED: u64 = 50_000;
 /// 外部ログインのセッションの乱数の seed と系譜 ID。
 const EXTERNAL: u8 = 2;
 /// 起点を持つ比較用のセッションの乱数の seed と系譜 ID。
@@ -63,47 +53,10 @@ fn external_login(world: &World, old: Option<&SecretString>, at_ms: i64) -> Secr
     .expect("completed")
 }
 
-fn recovery_session(world: &World) -> SecretString {
-    let value = foreign_value(RECOVERY_SEED);
-    begin_recovery(&world.model, &value, WHO, DONE);
-    value
-}
-
 fn holder_of(world: &World, value: &SecretString, now_ms: i64) -> AuthenticatedSession {
     block_on(world.model.authenticate_session(&presented(value), now_ms))
         .expect("store")
         .expect("live")
-}
-
-/// 復旧の完了の入口を 1 回呼ぶ。拒否の理由が `holder` だけになるよう、他の入力は正当にする。
-fn recover(
-    world: &World,
-    holder: &AuthenticatedSession,
-    now_ms: i64,
-) -> Result<(), LedgerWriteError<EntranceRefusal>> {
-    let credential = NewCredential::new(
-        person(WHO),
-        CredentialId::new(vec![ADDED; 8]).expect("credential id"),
-    );
-    let code = NewRecoveryCode::new(
-        RecoveryCodeId::new(vec![ADDED]).expect("code id"),
-        foreign_value(CODE_SEED),
-    )
-    .expect("code");
-    block_on(complete_recovery_ledger_first(
-        LedgerWrite {
-            ledger: &world.ledger,
-            application: &REGISTERED,
-            at_ms: now_ms,
-            writer: LedgerWriterId::new([7; 16]),
-        },
-        &world.model,
-        world,
-        &world.model,
-        holder,
-        credential,
-        vec![code],
-    ))
 }
 
 fn denied(got: &Result<(), LedgerWriteError<EntranceRefusal>>) -> bool {
