@@ -9,6 +9,8 @@
 
 ### Changed
 
+- **破壊的変更**: 発行の記録の後送りの契約（`IssuanceRecordTransfer`）に、保存先の記録の義務を足した。業務の DB が無くても、どの本人（内部の ID）・クライアント・トークンの系列の発行かを読めるようにし、秘密値とそのハッシュは入れない（`AAUD-11`・`AAUD-2`・TASK-483・#1969。系列の ID を復元で使い回されない値にする点は案で、人の確認待ち）。型と署名は変わらない。契約テストは記録の中身を見ない。PostgreSQL の参照実装（`fandhe-auth-adapter-pg`。試験専用）は写しに 3 つの ID を持ち、表 `refresh_lineages` に列 `lineage_uid` を足し、本人を引けない発行を失敗にする。
+  移行: 保存先へ送る記録に 3 つの ID を足す。既に送った記録には入らず、同じ ID で送り直すと中身の食い違いとして `Unknown` が続く（上書きしない）。扱いは組込み先が決める。参照実装では、本人を引けない記録が残る間も後送りは `Unknown` を返す。表を作る関数は既にある表に列を足さないので、`refresh_lineages` とそれを参照する表を消してから作り直す（中の行は失われる）。
 - `fandhe-auth-adapter-pg`（試験専用。公開しない）が、管理者の再招待の発行と、発行した本人の確認に対応した（`TASK-263`・#8334・`LIFE-40`・`D-2026-12-31-3` の (3)(l)）。下の #8333 の項の「PG の実装はまだ対応していない」は、#8333 の時点の文である。`reinvitations` に列 `issuer_principal_id` を足し、`change_records` の種別の CHECK 制約に `administrator_reinvitation_issuance` を足した。停止・削除・降格・役割の削除の trigger は、招待に加えて再招待も使えなくする。
   失格の書き込み（停止・削除・降格・役割の行の削除）を READ COMMITTED 以外で行うと、trigger が誤りにする。
   移行: 表を作る関数は `CREATE TABLE IF NOT EXISTS` で、既にある表の列と制約を変えない。`reinvitations` と `change_records` を消してから作り直す（中の行は失われる）。作り直さないと、再招待の操作と、発行者の停止・削除・降格が失敗する。発行者の無い再招待は使えない。
@@ -58,6 +60,7 @@
 
 ### Added
 
+- `fandhe-auth-minimal-host`（試験専用。公開しない）に、ローカルのディレクトリに保存する台帳と復元の世代の開発・検証用の実装 `LocalDirLedger`・`LocalDirGenerationStore` を足した（`TASK-558`・#1566。名前と保存の形は仮称）。本番の保存先に使わない。
 - `fandhe-auth-core` に、復元の世代の契約 `db_contract::GenerationStore`（業務の DB の外）と `db_contract::AppliedGenerationStore`（業務の DB の側）、型 `RestoreGeneration`・`GenerationAdvance` を足した（`ORST-1`・`TASK-558`・#1565。名前と形は仮称）。既存の実装の変更は要らない。契約の型だけで、世代の判定と発行の停止はまだ働かない。
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に、発行の記録の転送を待つ上限の欄 `issuance_transfer_wait`（既定 5 秒、範囲 1〜30 秒。範囲外は `validate` が拒否。`with_issuance_transfer_wait`）を足した。あわせて後送りの契約 `db_contract::IssuanceRecordTransfer` と `fandhe-auth-db-tests` の `suite::issuance_transfer` を足した（`AAUD-11`・TASK-483 2/6・#1966。名前は仮称で人の確認待ち）。方式は強制しない。
   移行: 既存のコードの変更は不要。新しい設定は、発行の記録が別の保存先に届くまで待つ実装だけが読み、`ValidConfig::config()` の `issuance_transfer_wait()` をその実装へ渡す。 待つ実装を使う呼び出し元の扱い: `Unknown` は commit 済みかもしれない。呼び出し元は渡したトークンを捨て、端末へ返さない。同じコード・refresh で呼び直すと再提示になり、系列（登録が持ち主なら登録も）が失効する。呼び直さない場合、使われない refresh は期限か失効まで DB に残る。

@@ -17,11 +17,11 @@ use std::time::Duration;
 
 use fandhe_auth_core::auth_config::ValidConfig;
 use fandhe_auth_core::db_contract::{
-    AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, IssuanceRecordTransfer,
-    IssuedTokenSet, NewAuthCode, Recorded, RefreshLineageRevocation, RefreshRotation,
-    RefreshRotationOutcome, StoreError, TokenStore,
+    AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeStore, AuthCodeValue,
+    IssuanceRecordTransfer, IssuedTokenSet, NewAuthCode, PrincipalId, Recorded,
+    RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, StoreError, TokenStore,
 };
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::recovery_code::classify_sqlx;
 use crate::{PgAuthCodeStore, PgTokenStore};
@@ -31,12 +31,58 @@ const RESEND_INTERVAL: Duration = Duration::from_millis(100);
 /// 後送りで 1 回に読む行数。
 const PAGE: i64 = 500;
 
-const PENDING_EXCHANGE: &str = "SELECT record_id::text AS id, at_ms FROM auth_code_change_records \
-    WHERE kind = 'issuance' AND ($1::uuid IS NULL OR record_id > $1::uuid) \
-    ORDER BY record_id LIMIT $2";
-const PENDING_ROTATION: &str = "SELECT record_id::text AS id, at_ms FROM refresh_change_records \
-    WHERE kind = 'issuance' AND ($1::uuid IS NULL OR record_id > $1::uuid) \
-    ORDER BY record_id LIMIT $2";
+/// 写しの列と、系列から本人を引く結合。本人は系列の持ち主（認証セッションか登録）から引く。
+/// 全て `LEFT JOIN` にして、引けない行も返す（黙って落とさない）。
+macro_rules! copy_select {
+    ($from:literal, $filter:literal) => {
+        concat!(
+            "SELECT r.record_id::text, r.at_ms, COALESCE(p.principal_id, a.principal_id), ",
+            "l.client_id, l.lineage_uid::text FROM ",
+            $from,
+            " LEFT JOIN refresh_lineage_owners o ON o.lineage_id = l.lineage_id ",
+            "LEFT JOIN session_principals p ON p.session_row_id = o.session_row_id ",
+            "LEFT JOIN agent_registrations a ON a.registration_id = o.agent_registration_id ",
+            "WHERE r.kind = 'issuance' AND ",
+            $filter,
+        )
+    };
+}
+
+/// 交換の記録から系列への結合と、回転の記録から系列への結合で、条件だけを変えて 2 文ずつ作る。
+macro_rules! exchange_copy {
+    ($filter:literal) => {
+        copy_select!(
+            "auth_code_change_records r \
+            LEFT JOIN auth_code_issued_tokens i ON i.code_sha256 = r.code_sha256 \
+            LEFT JOIN refresh_lineages l ON l.lineage_id = i.lineage_id",
+            $filter
+        )
+    };
+}
+macro_rules! rotation_copy {
+    ($filter:literal) => {
+        copy_select!(
+            "refresh_change_records r LEFT JOIN refresh_lineages l ON l.lineage_id = r.lineage_id",
+            $filter
+        )
+    };
+}
+
+const ONE_EXCHANGE: &str = exchange_copy!("r.record_id = $1::uuid");
+const ONE_ROTATION: &str = rotation_copy!("r.record_id = $1::uuid");
+const PENDING_EXCHANGE: &str =
+    exchange_copy!("($1::uuid IS NULL OR r.record_id > $1::uuid) ORDER BY r.record_id LIMIT $2");
+const PENDING_ROTATION: &str =
+    rotation_copy!("($1::uuid IS NULL OR r.record_id > $1::uuid) ORDER BY r.record_id LIMIT $2");
+
+/// 写しの `SELECT` の 1 行（記録の ID・時刻・本人・クライアント・系列の ID）。
+type CopyRow = (
+    String,
+    i64,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+    Option<String>,
+);
 
 /// 記録を書いた経路。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,21 +94,29 @@ pub enum IssuanceRoute {
 }
 
 /// 保存先へ送る発行の記録の写し。ハッシュとトークンは持たない（`SECR-23`・`AAUD-30`）。
-/// 到達を照らす印だけで、`AAUD-2` の項目は持たない（限界は記録の 2/6）。
+/// 業務の DB が無くても、どの本人・クライアント・系列の発行かを読めるように 3 つの ID を持つ（`AAUD-11`）。
 #[derive(Clone, PartialEq, Eq)]
 pub struct IssuanceRecordCopy {
     record_id: String,
     route: IssuanceRoute,
     at_ms: i64,
+    principal: PrincipalId,
+    client: AuthCodeClientId,
+    lineage: String,
 }
 
 impl IssuanceRecordCopy {
-    pub(crate) fn new(record_id: String, route: IssuanceRoute, at_ms: i64) -> Self {
-        Self {
+    /// 3 つの ID のどれかが無いか空なら `None`（欠けた写しは作らない）。
+    fn from_row(route: IssuanceRoute, row: CopyRow) -> Option<Self> {
+        let (record_id, at_ms, principal, client, lineage) = row;
+        Some(Self {
             record_id,
             route,
             at_ms,
-        }
+            principal: PrincipalId::new(principal?)?,
+            client: AuthCodeClientId::new(client?)?,
+            lineage: lineage.filter(|l| !l.is_empty())?,
+        })
     }
 
     /// 記録の ID（業務の行と同じ `INSERT` で採った乱数の値）。
@@ -82,6 +136,43 @@ impl IssuanceRecordCopy {
     pub fn at_ms(&self) -> i64 {
         self.at_ms
     }
+
+    /// 本人の内部 ID。
+    #[must_use]
+    pub fn principal(&self) -> &PrincipalId {
+        &self.principal
+    }
+
+    /// クライアントの内部 ID（保存済みの系列の値）。
+    #[must_use]
+    pub fn client(&self) -> &AuthCodeClientId {
+        &self.client
+    }
+
+    /// トークンの系列の ID（UUID の文字列）。復元の後の別の系列に使い回されない。
+    #[must_use]
+    pub fn lineage(&self) -> &str {
+        &self.lineage
+    }
+}
+
+/// 発行のトランザクションの中で、書いたばかりの記録の写しを読む。作れなければ `Unknown`。
+pub(crate) async fn read_copy(
+    tx: &mut Transaction<'_, Postgres>,
+    route: IssuanceRoute,
+    record_id: &str,
+) -> Result<IssuanceRecordCopy, StoreError> {
+    let sql = match route {
+        IssuanceRoute::Exchange => ONE_EXCHANGE,
+        IssuanceRoute::Rotation => ONE_ROTATION,
+    };
+    let row: Option<CopyRow> = sqlx::query_as(sql)
+        .bind(record_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    row.and_then(|row| IssuanceRecordCopy::from_row(route, row))
+        .ok_or(StoreError::Unknown)
 }
 
 impl fmt::Debug for IssuanceRecordCopy {
@@ -114,6 +205,8 @@ pub trait IssuanceRecordSink: Send + Sync {
 }
 
 /// 認可コードの交換と refresh の回転で、記録の転送の完了を待つ参照実装。
+///
+/// 系列の持ち主の本人を引けない発行は、commit の前に `Unknown` で失敗する。
 ///
 /// 要求 ID つきの発行は記録を受けないので経路に入れず、`IssuanceStore` を実装しない。
 ///
@@ -173,7 +266,7 @@ where
     ) -> Result<(), StoreError> {
         let mut after: Option<String> = None;
         loop {
-            let rows: Vec<(String, i64)> = sqlx::query_as(sql)
+            let rows: Vec<CopyRow> = sqlx::query_as(sql)
                 .bind(after.as_deref())
                 .bind(PAGE)
                 .fetch_all(&self.pool)
@@ -186,14 +279,25 @@ where
                         classify_sqlx(&e)
                     }
                 })?;
-            let Some((last, _)) = rows.last() else {
+            let Some((last, ..)) = rows.last() else {
                 return Ok(());
             };
             after = Some(last.clone());
-            let records = rows
+            let read = rows.len();
+            let records: Vec<IssuanceRecordCopy> = rows
                 .into_iter()
-                .map(|(id, at_ms)| IssuanceRecordCopy::new(id, route, at_ms));
-            send_records(&self.sink, records, self.limit, &self.sleep, failed).await?;
+                .filter_map(|row| IssuanceRecordCopy::from_row(route, row))
+                .collect();
+            // 写しを作れない行は送らず、失敗として残す。
+            *failed |= records.len() != read;
+            send_records(
+                &self.sink,
+                records.into_iter(),
+                self.limit,
+                &self.sleep,
+                failed,
+            )
+            .await?;
         }
     }
 }
@@ -368,6 +472,7 @@ where
     SFut: Future<Output = ()> + Send,
 {
     /// 2 つの記録の表の発行の行を全件読んで送る。行に印を付けず、消さない（呼ぶたびに全件を読む）。
+    /// 写しを作れない行・食い違いがあれば、残りを送ってから `Unknown`（原因の行が残る間は呼び直しても同じ）。
     async fn transfer_pending_issuance_records(&self) -> Result<(), StoreError> {
         let mut failed = false;
         self.backfill(PENDING_EXCHANGE, IssuanceRoute::Exchange, &mut failed)
@@ -434,11 +539,7 @@ mod tests {
                 if done { Poll::Ready(()) } else { Poll::Pending }
             })
         };
-        let records = [IssuanceRecordCopy::new(
-            "id-marker".to_owned(),
-            IssuanceRoute::Exchange,
-            1,
-        )];
+        let records = [record("id-marker", IssuanceRoute::Exchange, 1)];
         let mut wait = pin!(await_receipt(
             sink,
             &records,
@@ -452,6 +553,20 @@ mod tests {
             }
         }
         panic!("wait did not finish");
+    }
+
+    fn row(id: &str, at_ms: i64) -> CopyRow {
+        (
+            id.to_owned(),
+            at_ms,
+            Some(b"principal-marker".to_vec()),
+            Some(b"client-marker".to_vec()),
+            Some("lineage-marker".to_owned()),
+        )
+    }
+
+    fn record(id: &str, route: IssuanceRoute, at_ms: i64) -> IssuanceRecordCopy {
+        IssuanceRecordCopy::from_row(route, row(id, at_ms)).expect("copy")
     }
 
     const UNAVAILABLE: Result<(), IssuanceSinkError> = Err(IssuanceSinkError::Unavailable);
@@ -504,7 +619,7 @@ mod tests {
 
     #[test]
     fn aaud11_backfill_append_to_a_silent_sink_is_cut_off_at_the_limit() {
-        let record = IssuanceRecordCopy::new("id-marker".to_owned(), IssuanceRoute::Exchange, 1);
+        let record = record("id-marker", IssuanceRoute::Exchange, 1);
         let expired = |_| std::future::ready(());
         let mut append = pin!(append_within(
             &Silent,
@@ -561,7 +676,7 @@ mod tests {
         let pending = |_| std::future::pending::<()>();
         let records = ["a", "b", "c"]
             .into_iter()
-            .map(|id| IssuanceRecordCopy::new(id.to_owned(), IssuanceRoute::Exchange, 1));
+            .map(|id| record(id, IssuanceRoute::Exchange, 1));
         let mut failed = false;
         let result = {
             let mut send = pin!(send_records(
@@ -596,10 +711,44 @@ mod tests {
 
     #[test]
     fn secr23_record_copy_debug_is_fixed() {
-        let copy = IssuanceRecordCopy::new("id-marker".to_owned(), IssuanceRoute::Rotation, 7);
+        let copy = record("id-marker", IssuanceRoute::Rotation, 7);
         assert_eq!(
             format!("{copy:?} {copy:#?}"),
             "IssuanceRecordCopy IssuanceRecordCopy"
         );
+    }
+
+    #[test]
+    fn aaud11_copy_is_not_built_when_an_id_is_missing_or_empty() {
+        let route = IssuanceRoute::Exchange;
+        assert!(IssuanceRecordCopy::from_row(route, row("a", 1)).is_some());
+        for principal in [None, Some(Vec::new())] {
+            let mut r = row("a", 1);
+            r.2 = principal;
+            assert!(IssuanceRecordCopy::from_row(route, r).is_none());
+        }
+        for client in [None, Some(Vec::new())] {
+            let mut r = row("a", 1);
+            r.3 = client;
+            assert!(IssuanceRecordCopy::from_row(route, r).is_none());
+        }
+        for lineage in [None, Some(String::new())] {
+            let mut r = row("a", 1);
+            r.4 = lineage;
+            assert!(IssuanceRecordCopy::from_row(route, r).is_none());
+        }
+    }
+
+    #[test]
+    fn audb16_copy_statements_use_no_db_clock() {
+        for sql in [
+            ONE_EXCHANGE,
+            ONE_ROTATION,
+            PENDING_EXCHANGE,
+            PENDING_ROTATION,
+        ] {
+            assert!(!sql.to_lowercase().contains("now()"));
+            assert!(sql.contains("r.kind = 'issuance'"));
+        }
     }
 }
