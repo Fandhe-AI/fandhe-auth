@@ -25,6 +25,8 @@ mod memory_store;
 mod mock_plugin;
 mod outbound;
 #[cfg(test)]
+mod port_concurrency_tests;
+#[cfg(test)]
 mod port_contract_tests;
 mod ports;
 mod session_call;
