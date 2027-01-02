@@ -2,7 +2,7 @@
 //!
 //! 範囲は `crates/` の全 crate の `src`（`#[cfg(test)]` を除く）。外す引数・環境変数は置かない。
 //! X0 実装は固定の表 `IMPLS` と過不足なく一致する。
-//! X1 DB・ネットワーク・ファイル。X2 鍵の保存の口と鍵の読み書き。X3 鍵の生成・署名。X4 同期の待ちと `await`。
+//! X1 DB・ネットワーク・ファイル（`db_contract` の口を含む）。X2 鍵の保存の口と鍵の読み書き。X3 鍵の生成・署名。X4 同期の待ちと `await`。
 //!
 //! 限界: `impl` の本体だけを見る。呼び出し先の関数の中、マクロで作る形、別のファイルの再輸出・別名、
 //! 値として受け取る関数は見えない。別名は同じファイルの `use`・`type`・`extern crate` だけを追い、
@@ -34,7 +34,9 @@ const TRAITS: [&str; 4] = ["Middleware", "RequestGate", "Interceptor", "UpgradeH
 /// パス・trait・型。
 type Row<'a> = (&'a str, &'a str, &'a str);
 
-/// 拡張点の実装の固定の表。行を足すときは、本体から呼ぶ先に I/O が無いことを人が確かめる。
+/// 拡張点の実装の固定の表。行を足すときは、本体から呼ぶ先と型の欄に I/O・鍵の口が無いことを人が確かめ、
+/// 記録に書く。足した後に呼ぶ先や欄を変えても落ちないので、変えた PR でも確かめ直す。
+/// 違反を通すために語を外さない（`AUDB-6`）。
 const IMPLS: [Row<'static>; 0] = [];
 
 /// DB・ネットワークに触れる crate の根。`use` で取り込んだ名前も X1 にする。
@@ -82,8 +84,9 @@ const STORE_NAMES: [&str; 9] = [
     "active_signing_keys",
 ];
 
-const SIGN_NAMES: [&str; 13] = [
+const SIGN_NAMES: [&str; 14] = [
     "generate_signing_key",
+    "accept_rs256_key",
     "SigningKeyGeneratePort",
     "generate_es256",
     "generate_rs256",
@@ -98,7 +101,21 @@ const SIGN_NAMES: [&str; 13] = [
     "issue_logout_token",
 ];
 
-const WAIT_NAMES: [&str; 4] = ["await", "block_on", "block_in_place", "spawn_blocking"];
+const WAIT_NAMES: [&str; 13] = [
+    "await",
+    "block_on",
+    "block_in_place",
+    "spawn_blocking",
+    "now_or_never",
+    "run_until",
+    "recv",
+    "recv_timeout",
+    "blocking_recv",
+    "blocking_send",
+    "blocking_lock",
+    "sleep",
+    "park",
+];
 
 /// 語の一覧と規則の対応。別名はここの語の規則を引き継ぐ。
 const WORD_LISTS: [(&str, &[&str]); 6] = [
@@ -260,6 +277,29 @@ fn use_paths(body: &[String]) -> Vec<Vec<&str>> {
     out
 }
 
+/// DB の契約（`db_contract`）の trait とメソッドの名前（X1）。`STORE_NAMES` の語は X2 が持つので除く。
+fn contract_names<'a>(units: &[&'a Unit]) -> Vec<(&'static str, &'a str)> {
+    let mut out = Vec::new();
+    let contracts = units
+        .iter()
+        .filter(|u| u.path.starts_with("core/src/db_contract"));
+    for u in contracts {
+        for (name, ..) in &u.parsed.traits {
+            let methods = u
+                .parsed
+                .funcs
+                .iter()
+                .filter(|f| f.owner == *name && f.implements.is_none());
+            for word in std::iter::once(name).chain(methods.map(|f| &f.name)) {
+                if !STORE_NAMES.contains(&word.as_str()) {
+                    add(&mut out, "X1", word);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// `word` が当たる規則。`extra` はファイルの中で増えた語。
 fn rules_of(word: &str, extra: &[(&'static str, &str)]) -> Vec<&'static str> {
     WORD_LISTS
@@ -276,7 +316,8 @@ fn add<'a>(out: &mut Vec<(&'static str, &'a str)>, rule: &'static str, word: &'a
 }
 
 /// `use` の宣言 1 つで増える語を足し、X1 の crate の `*` の有無を返す。
-fn add_use<'a>(d: &'a lex::Decl, out: &mut Vec<(&'static str, &'a str)>) -> bool {
+/// `out` の先頭 `base` 件はファイルの外の語で、道の根にしない。
+fn add_use<'a>(d: &'a lex::Decl, out: &mut Vec<(&'static str, &'a str)>, base: usize) -> bool {
     let mut glob = false;
     // 取り込むのは I/O の根より下の名前だけ（並んだ別の枝は含めない）。
     for path in use_paths(&d.body) {
@@ -287,7 +328,7 @@ fn add_use<'a>(d: &'a lex::Decl, out: &mut Vec<(&'static str, &'a str)>) -> bool
         let root = path
             .iter()
             .position(|x| IO_CRATES.contains(x) || *x == "fs")
-            .or_else(|| head.filter(|&h| out.contains(&("X1", path[h]))));
+            .or_else(|| head.filter(|&h| out[base..].contains(&("X1", path[h]))));
         let Some(at) = root else { continue };
         let rest = &path[at + 1..];
         glob |= rest.contains(&"*");
@@ -305,9 +346,12 @@ fn add_use<'a>(d: &'a lex::Decl, out: &mut Vec<(&'static str, &'a str)>) -> bool
     glob
 }
 
-/// ファイルの `use`・`type`・`extern crate` で増える語（規則 ID と語）と、X1 の crate の `*` の有無。
-fn imported(u: &Unit) -> (Vec<(&'static str, &str)>, bool) {
-    let mut out = Vec::new();
+/// `base` の語にファイルの `use`・`type`・`extern crate` で増える語を足したものと、X1 の crate の `*` の有無。
+fn imported<'a>(
+    u: &'a Unit,
+    base: &[(&'static str, &'a str)],
+) -> (Vec<(&'static str, &'a str)>, bool) {
+    let mut out = base.to_vec();
     let mut glob = false;
     // `extern crate <根> as <名前>`。項目の解析は拾わないので字句で見る。
     for w in u.tokens.windows(5) {
@@ -321,7 +365,7 @@ fn imported(u: &Unit) -> (Vec<(&'static str, &str)>, bool) {
         let before = out.len();
         for d in &u.parsed.decls {
             if d.kind == "use" {
-                glob |= add_use(d, &mut out);
+                glob |= add_use(d, &mut out, base.len());
             } else if d.kind == "type" {
                 // `body` は型引数と右辺。型引数の既定の型も右辺と同じに扱う。
                 for word in &d.body {
@@ -337,6 +381,14 @@ fn imported(u: &Unit) -> (Vec<(&'static str, &str)>, bool) {
     }
 }
 
+/// 引数がメモリ順序の `load`（アトミックの旗の読み取り）。口の `load` は引数を取らない。
+fn atomic_read(body: &[String], i: usize) -> bool {
+    body[i] == "load"
+        && lex::is(body, i + 1, "(")
+        && lex::closing(body, i + 1)
+            .is_ok_and(|end| ["Relaxed", "Acquire", "SeqCst"].contains(&body[end - 1].as_str()))
+}
+
 /// 本体の中の違反の語（規則 ID と語）。
 fn words_in<'a>(
     body: &'a [String],
@@ -350,7 +402,7 @@ fn words_in<'a>(
             || (IO_PATHS.contains(&w) && lex::is(body, i + 1, "::"));
         for (rule, hit) in [
             ("X1", io),
-            ("X2", STORE_NAMES.contains(&w)),
+            ("X2", STORE_NAMES.contains(&w) && !atomic_read(body, i)),
             ("X3", SIGN_NAMES.contains(&w)),
             ("X4", WAIT_NAMES.contains(&w)),
         ] {
@@ -366,6 +418,7 @@ fn words_in<'a>(
 fn judge(all: &[&Unit], table: &[Row]) -> Vec<String> {
     let units = production_units(all);
     let names = trait_names(&units);
+    let contracts = contract_names(&units);
     let mut rows = table.to_vec();
     let mut bad = Vec::new();
     for u in &units {
@@ -379,7 +432,7 @@ fn judge(all: &[&Unit], table: &[Row]) -> Vec<String> {
         if impls.is_empty() {
             continue;
         }
-        let (extra, glob) = imported(u);
+        let (extra, glob) = imported(u, &contracts);
         if glob {
             bad.push(format!("X1 {} use *", u.path));
         }
@@ -418,6 +471,15 @@ fn with_added(src: &str) -> Vec<String> {
     judge(&all, &IMPLS)
 }
 
+/// 走査した中の拡張点の実装の数。
+fn targets(units: &[&Unit]) -> usize {
+    let names = trait_names(units);
+    units
+        .iter()
+        .map(|u| found(&u.tokens, &names).expect("本体").len())
+        .sum()
+}
+
 /// workspace の `members` のディレクトリ名。
 fn members() -> Vec<String> {
     let toml = fs::read_to_string(crates_dir().join("../Cargo.toml")).expect("Cargo.toml");
@@ -442,12 +504,27 @@ fn sign62_extension_point_impls_have_no_io() {
     assert_eq!(crate_dirs(&crates_dir(), &[]), members());
     let scanned = production_units(&all);
     assert!(scanned.len() >= 600, "走査したファイルが少ない");
-    let names = trait_names(&scanned);
-    let targets: usize = scanned
-        .iter()
-        .map(|u| found(&u.tokens, &names).expect("本体").len())
-        .sum();
-    println!("対象 {targets}・走査したファイル {}", scanned.len());
+    println!(
+        "対象 {}・走査したファイル {}",
+        targets(&scanned),
+        scanned.len()
+    );
+}
+
+/// 対象 0 を試験の名前で CI のログに残す。実装を足したら消す。
+#[test]
+fn zero_targets_so_the_scan_proves_nothing_yet() {
+    let all: Vec<&Unit> = real().iter().collect();
+    assert_eq!(targets(&production_units(&all)), 0);
+}
+
+#[test]
+fn db_contract_names_are_collected() {
+    // 置き場の移動で語が空にならないこと（下限は書いた時点より少なめ）。
+    let all: Vec<&Unit> = real().iter().collect();
+    let words = contract_names(&production_units(&all));
+    println!("契約の語 {}: {words:?}", words.len());
+    assert!(words.len() >= 100, "契約の語が少ない {}", words.len());
 }
 
 #[test]

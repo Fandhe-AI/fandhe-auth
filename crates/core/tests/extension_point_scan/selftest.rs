@@ -50,7 +50,19 @@ fn each_rule_rejects_its_words() {
         ("self.port.sign_es256(m);", "X3", "sign_es256"),
         ("self.port.public_modulus();", "X3", "public_modulus"),
         ("issue_compact(c);", "X3", "issue_compact"),
+        ("self.port.load[SeqCst];", "X2", "load"),
+        ("self.port.load_ring(Ordering::SeqCst);", "X2", "load_ring"),
+        ("accept_rs256_key(p);", "X3", "accept_rs256_key"),
         ("block_on(f);", "X4", "block_on"),
+        ("f.now_or_never();", "X4", "now_or_never"),
+        ("pool.run_until(f);", "X4", "run_until"),
+        ("rx.recv();", "X4", "recv"),
+        ("rx.recv_timeout(d);", "X4", "recv_timeout"),
+        ("rx.blocking_recv();", "X4", "blocking_recv"),
+        ("tx.blocking_send(v);", "X4", "blocking_send"),
+        ("m.blocking_lock();", "X4", "blocking_lock"),
+        ("std::thread::sleep(d);", "X4", "sleep"),
+        ("std::thread::park();", "X4", "park"),
         ("async { f.await };", "X4", "await"),
     ] {
         let bad = gate("", body);
@@ -197,6 +209,12 @@ fn same_file_aliases_are_followed() {
         ("type F = std::fs::File;", "F::open(p);", "X1", "F"),
         ("type E = reqwest::Client;", "E::new();", "X1", "E"),
         ("use crate::k::load_ring as l;", "l(p);", "X2", "l"),
+        (
+            "use crate::k::load_ring as load;",
+            "load(Ordering::SeqCst);",
+            "X2",
+            "load",
+        ),
         ("use crate::k::block_on as run;", "run(f);", "X4", "run"),
         ("type K = dyn SigningKeyStore;", "K::get(k);", "X2", "K"),
         ("type R = dyn SigningKeyRingPort;", "R::get(k);", "X2", "R"),
@@ -272,6 +290,63 @@ fn a_synthetic_violation_in_the_real_tree_fails() {
 }
 
 #[test]
+fn a_db_contract_call_is_rejected() {
+    let bad = with_added(
+        "impl RequestGate for Zz { fn c(&self) { self.rt.spawn(self.a.append_audit_entry(e)); } }",
+    );
+    assert_eq!(
+        bad,
+        [
+            "X0 +core/src/zz_added.rs RequestGate Zz",
+            "X1 core/src/zz_added.rs RequestGate Zz append_audit_entry",
+        ]
+    );
+    let contract = unit(
+        "core/src/db_contract/zz.rs",
+        "pub trait ZzStore { fn fetch_zz(&self); fn load_ring(&self); } \
+            impl Other for dyn ZzStore { fn tidy(&self) {} }",
+    )
+    .expect("契約");
+    let outside = unit(
+        "core/src/zz.rs",
+        "pub trait Outside { fn outside_zz(&self); }",
+    )
+    .expect("外");
+    let with_contract = |head: &str, body: &str| {
+        let src = format!("{head} impl RequestGate for S {{ fn check(&self) {{ {body} }} }}");
+        let u = unit(FILE, &src).expect("合成のソース");
+        judge(&[&contract, &outside, &u], &LISTED)
+    };
+    for (head, body, rule, word) in [
+        ("", "self.s.fetch_zz();", "X1", "fetch_zz"),
+        ("", "ZzStore::get(s);", "X1", "ZzStore"),
+        (
+            "use crate::db_contract::ZzStore as Z;",
+            "Z::get(s);",
+            "X1",
+            "Z",
+        ),
+        ("type D = dyn ZzStore;", "D::get(s);", "X1", "D"),
+        // 鍵の口の語は X2 だけにする。
+        ("", "self.s.load_ring();", "X2", "load_ring"),
+    ] {
+        assert_eq!(
+            with_contract(head, body),
+            [hit(rule, word)],
+            "{head} {body}"
+        );
+    }
+    for (head, body) in [
+        ("", "self.s.tidy(); self.s.outside_zz();"),
+        // 契約の語は、`use` の道の根にしない。
+        ("use fetch_zz::Decision;", "Decision::Allow;"),
+    ] {
+        let bad = with_contract(head, body);
+        assert!(bad.is_empty(), "{head} {body}: {bad:#?}");
+    }
+}
+
+#[test]
 fn a_body_the_parser_does_not_see_is_unreadable() {
     let bad = run("default impl RequestGate for S {}", &[]);
     assert_eq!(bad, [format!("検査不能 {FILE} 実装の本体が決まらない")]);
@@ -281,6 +356,11 @@ fn a_body_the_parser_does_not_see_is_unreadable() {
 fn harmless_forms_are_not_rejected() {
     assert!(gate("", "if self.cached.is_none() { deny() }").is_empty());
     assert!(gate("use std::net::IpAddr;", "let ip: IpAddr = self.ip;").is_empty());
+    // アトミックの旗を読むだけの形。
+    for order in ["Relaxed", "Acquire", "SeqCst"] {
+        let bad = gate("", &format!("self.open.load(Ordering::{order});"));
+        assert!(bad.is_empty(), "{order}: {bad:#?}");
+    }
     assert!(gate("", "// sqlx::query\n let m = \"block_on await\";").is_empty());
     for src in [
         "impl Handler for S { async fn run(&self) { self.p.load_ring().await } }",
@@ -299,7 +379,6 @@ fn indirect_io_and_macro_traits_are_not_seen() {
     // 限界の固定（記録の 4 章）。見えるようになったら記録を直す。
     assert!(gate("fn helper() { sqlx::query(q); }", "helper();").is_empty());
     assert!(gate("struct S { pool: PgPool }", "self.pool.acquire();").is_empty());
-    assert!(gate("", "std::thread::sleep(d);").is_empty());
     assert!(gate("", "Path::new(p).exists();").is_empty());
     let macros = concat!(
         "macro_rules! m { ($t:path) => { impl $t for S { fn c() { block_on(f) } } } }",
