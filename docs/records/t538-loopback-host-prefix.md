@@ -7,7 +7,8 @@
 ## 結果
 
 流せたのは Firefox だけで、**Chrome と Safari は未実施**。受け入れ条件の「ブラウザごとの結果」は満たせていない。
-（→ 2027-01-02: Chrome も流した。下の「Chrome の結果（2027-01-02）」を見る。下の表の Chrome の欄は 2026-12-31 の時点のもの。Safari は未実施のまま。）
+（→ 2027-01-02: Chrome も流した。下の「Chrome の結果（2027-01-02）」を見る。下の表の Chrome の欄は 2026-12-31 の時点のもの。Safari は未実施のままで、
+受け入れ条件の「ブラウザごとの結果」が揃ったとは書かない。満たしたかの判定は人が行う。）
 
 | host の形（`host_kind`） | origin | Firefox 158 | Chrome | Safari |
 | --- | --- | --- | --- | --- |
@@ -27,6 +28,8 @@
 - Chrome: ホストの `chromedriver`（snap の `chromium.chromedriver`）が `--version` の段で `cannot track application process` を出して
   起動しない。利用者の systemd の user manager にも接続できなかった（`Connection refused`。起動しない原因との関係は未確認）。
   環境の復旧、`sudo`、`--no-sandbox` などの検証を緩める指定は試していない。
+  （→ 2027-01-02: 上は 2026-12-31 の時点のもの。ホストの計算機を再起動した後は起動し、Chrome の 4 つの host の形を流した。
+  起動しなかった原因は調べていない。）
 - Safari・実機: ハーネスの `Browser` に変種が無い。確かめる手順は `ACPT-9` と `docs/real-device/preparation.md`。
 
 ## 版・コード・コマンド・環境
@@ -69,6 +72,7 @@ cargo test --jobs 2 --locked -p fandhe-auth-e2e-harness --test firefox_state_coo
 
 - 4 つの記録はすべて `invalid_runs: 0`・`completed: true`・`not_sent: 0`・`remaining_after_clear: 0`・`control_sent: 0`。
 - 版: Chromium 159.0.8154.112（snap）、ChromeDriver 159.0.8154.112、rustc 1.100.0。Linux 7.0.0-56-generic、10 コア。
+- Chromium と ChromeDriver はホストに入っているもので、配布物の照合はしていない。足した環境変数は無い。
 - コードはコミット `5cbed3fc8`（無効の条件を足した後の形）。host の形ごとに 1 回、ホストで直接流した。検証を緩める引数は足していない。
 - 計測は 04:54〜04:55 UTC、load average（1 分）は約 8。`make e2e-chrome` の全体は流していない。
 - 下の「測り方が変化を拾うかの確認」は Firefox だけで、Chrome では流していない。

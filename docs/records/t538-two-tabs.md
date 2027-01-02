@@ -154,6 +154,7 @@ note: not a pass of CSRF-49 or OCL-49; test host, no client code; not a real-dev
 ホストの計算機を再起動した後、`chromedriver --version` が終了コード 0 で返るようになったので流した〔仮想〕。採否・判定は人が行う（`ACPT-7`）。
 
 - 版: Chromium 159.0.8154.112（snap）、ChromeDriver 159.0.8154.112、rustc 1.100.0。Linux 7.0.0-56-generic、10 コア
+- Chromium と ChromeDriver はホストに入っているもので、配布物の照合はしていない。足した環境変数は無い。
 - コードはコミット `311c38ddc`（`crates` は `13a9f023c` と同じ）。流す前に `crates` の `*.rs` の更新時刻を新しくし、1 回目のログに
   `Compiling fandhe-auth-e2e-harness` が出た
 - コンテナは使わず、ホストで同じコマンドを 3 回流した。検証を緩める引数は足していない。load average（1 分）は約 8〜10
@@ -193,7 +194,8 @@ note: not a pass of CSRF-49 or OCL-49; test host, no client code; not a real-dev
 
 - 読めること（この版・この受付・`Lax` の範囲）: 2 通りの順のどちらも、各回の実行で 10/10 が 2 件とも成立し、片方の完了の後も
   もう片方の Cookie は残り、2 件の後に残った `state` の Cookie は 0 個だった。戻りの `Sec-Fetch-Site` は `cross-site` だった（Firefox は `none`）。
-- 読めないこと: 上の Firefox の節と同じ（https・実機・Safari・`client` のコード・開始の要求の時間的な重なり・ブラウザの試験の検出力）。
+- 読めないこと: https・実機・Safari・`client` のコード・開始の要求の時間的な重なり・ブラウザの試験の検出力。
+  起動の失敗は試験が合わせて 3 回まで黙って試し直すので、起きたかは分からない。
 
 ## 限界
 
