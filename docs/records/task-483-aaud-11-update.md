@@ -30,7 +30,7 @@ PR #8450 の本文は、`13c2eaf2c` で `adapter-pg` の `--ignored` の全対�
 
 ## 3. 実行手順
 
-前提は Docker と `cargo`。ここに挙げる試験のうち `#[ignore]` のものは CI では流れない。
+前提は Docker（Docker Compose）・`openssl`・`cargo`。ここに挙げる試験のうち `#[ignore]` のものは CI では流れない。
 
 ```bash
 cargo test -p fandhe-auth-adapter-pg --locked --test issuance_transfer_restore_pg -- --ignored --nocapture --test-threads=1
@@ -41,8 +41,10 @@ cargo test -p fandhe-auth-adapter-pg --locked --test issuance_transfer_await_pg 
 | 対象 | 期待（終了コード 0・失敗 0） | 中身 |
 | --- | --- | --- |
 | restore | 5 件成功、1 件は対象外（`--ignored` で外れる単体の判定） | `exchange_records_survive_a_restore_after_backfill`・`rotation_records_survive_a_restore_after_backfill`・`exchange_restore_without_backfill_loses_only_unreturned_records`・`rotation_restore_without_backfill_loses_only_unreturned_records` と、子の入口 `issuance_transfer_restore_child` |
-| stop | 11 件（子の入口を含む）。このほかに `--ignored` で外れる `reconcile_counts_missing_extra_and_mismatched` がある | `sigterm_`・`sigkill_during_repeated_{exchange,rotation}_loses_no_record` の 4 件、`{exchange,rotation}_record_write_failure_leaves_nothing_in_the_sink`、`{exchange,rotation}_gets_no_success_while_the_sink_is_slow_or_down`、`sink_is_append_only_and_does_not_overwrite`、`a_differing_id_in_the_sink_is_not_overwritten` |
+| stop | 11 件（子の入口を含む）。このほかに `--ignored` で外れる `reconcile_counts_missing_extra_and_mismatched` がある | `sigterm_during_repeated_exchange_loses_no_record`・`sigterm_during_repeated_rotation_loses_no_record`・`sigkill_during_repeated_exchange_loses_no_record`・`sigkill_during_repeated_rotation_loses_no_record`・`exchange_record_write_failure_leaves_nothing_in_the_sink`・`rotation_record_write_failure_leaves_nothing_in_the_sink`・`exchange_gets_no_success_while_the_sink_is_slow_or_down`・`rotation_gets_no_success_while_the_sink_is_slow_or_down`・`sink_is_append_only_and_does_not_overwrite`、`a_differing_id_in_the_sink_is_not_overwritten` |
 | await | 8 件 | `issuance_transfer_suite_passes` ほか、待ち・後送り・写しの ID の試験 |
+
+上の stop のコマンドは、一度にまとめて流した記録が無い。4/6 は `--exact <試験名>` を足して試験ごとに流した。
 
 `StartFailed`（DB の起動の失敗）が出た場合は、panic が全てそれであることを確かめて流し直す。
 
@@ -68,7 +70,7 @@ cargo test -p fandhe-auth-adapter-pg --locked --test issuance_transfer_await_pg 
 
 `AAUD-11` の 2026-12-22・2027-01-02 の追記と重なる内容は省いた。
 
-> **（日付）追記（（決定 ID））。`TASK-483` の参照実装の結果**: 試験専用の参照実装（業務の DB と保存先は別の PostgreSQL）で、停止と失敗の注入と、業務の DB の復元を行った。注入の下で、成功を返した発行の欠けは 0 件だった。commit の後・転送の前に停止した発行は、後送りの前は保存先に無く、後送りの後は commit 済みの欠けが 0 件で、その後の復元でも保存先の欠けは 0 件だった。一方、後送りをせずに業務の DB を復元した試験では、交換・回転のそれぞれで、commit 済みで成功を返していない 2 件が業務の DB と保存先の両方から失われた。記録を受けない発行の操作などは対象の外にある。実物の追記専用の保存先、保存先の側の復元、並行の発行と停止・復元の組み合わせは確かめていない。参照実装の写し（実装 repo の PR #8450）はその後マージされた。組込み先の保存先の確かめにも、本項の合格にも数えない。期待・優先度・ステータス（検討中）・確定の範囲は変えない。規則 1 の確認の記録（`D-2026-12-03-20` の (4)(c)(i)）に当たらない。
+> **（日付）追記（（決定 ID））。`TASK-483` の参照実装の結果**: 試験専用の参照実装（業務の DB と保存先は別の PostgreSQL）で、停止と失敗の注入と、業務の DB の復元を行った。注入の下で、成功を返した発行の欠けは 0 件だった。commit の後・転送の前に停止した発行は、後送りの前は保存先に無く、後送りの後は commit 済みの欠けが 0 件で、その後の復元でも保存先の欠けは 0 件だった。保存先の遅れ・無応答・切断の下でも、成功を返した発行は 0 件だった。保存先のインスタンスは止めておらず、追記の待ち・バックエンドの終了・経路の切断で代えた。一方、後送りをせずに業務の DB を復元した試験では、交換・回転のそれぞれで、commit 済みで成功を返していない 2 件が業務の DB と保存先の両方から失われた。記録を受けない発行の操作などは対象の外にある。実物の追記専用の保存先、保存先の側の復元、並行の発行と停止・復元の組み合わせは確かめていない。写しに 3 つの ID を足す実装（実装 repo の PR #8450）はその後マージされた。組込み先の保存先の確かめにも、本項の合格にも数えない。期待・優先度・ステータス（検討中）・確定の範囲は変えない。規則 1 の確認の記録（`D-2026-12-03-20` の (4)(c)(i)）に当たらない。
 
 ## 6. 期待との差・限界・人に伺う点
 
@@ -86,6 +88,7 @@ cargo test -p fandhe-auth-adapter-pg --locked --test issuance_transfer_await_pg 
 見ていないこと:
 
 - 実物の追記専用の保存先と、保存先の側の復元。
+- 保存先のインスタンス自体の停止と、後送りの途中の停止。
 - 並行の発行と、停止・復元の組み合わせ。復元で未消費に戻ったコード・refresh の扱い。
 - `SIGTERM` を受けて片付ける停止（子に signal の handler は無い）。
 - PostgreSQL と実の時計での転送の遅れの測定。
