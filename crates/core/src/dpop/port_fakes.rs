@@ -190,22 +190,31 @@ impl ConfiguredNonceMac {
     pub(super) fn calls(&self) -> Calls {
         self.calls.clone()
     }
-}
 
-impl NonceMacPort for ConfiguredNonceMac {
-    async fn mac_sha256(&self, input: &[u8]) -> Result<[u8; 32], NonceMacError> {
+    /// 部品を連結せず、HMAC の逐次の更新で順に与える（SECR-15・SECR-30）。
+    pub(super) fn mac_parts(&self, parts: &[&[u8]]) -> Result<[u8; 32], NonceMacError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         match &self.mode {
             MacMode::Present(m) if !m.expose().is_empty() => {
                 let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, m.expose().as_bytes());
-                let tag = ring::hmac::sign(&key, input);
-                tag.as_ref()
+                let mut ctx = ring::hmac::Context::with_key(&key);
+                for part in parts {
+                    ctx.update(part);
+                }
+                ctx.sign()
+                    .as_ref()
                     .try_into()
                     .map_err(|_| NonceMacError::Unavailable)
             }
             MacMode::Present(_) | MacMode::Missing => Err(NonceMacError::Missing),
             MacMode::Unavailable => Err(NonceMacError::Unavailable),
         }
+    }
+}
+
+impl NonceMacPort for ConfiguredNonceMac {
+    async fn mac_sha256(&self, input: &[u8]) -> Result<[u8; 32], NonceMacError> {
+        self.mac_parts(&[input])
     }
 }
 
