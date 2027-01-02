@@ -119,7 +119,7 @@
 | 成功の判定（`Succeeded`）を外す | `impersonation_mutants_are_detected` |
 | 副作用の判定（`SideEffect`）を外す | `impersonation_mutants_are_detected` |
 | 種別の拒否の判定（`NotRefusedByKind`）を外す | `pkey41_an_agent_value_sent_as_a_session_is_refused_at_the_gate` |
-| 外向きの判定（`OutwardNotUniform`）を外す | 無し。外向きを分ける誤りは受付と保存先の差し替えでは作れない |
+| 外向きの判定（`OutwardNotUniform`）を外す | 無し。外向きを分ける誤りは受付と保存先の差し替えでは作れない。`uniform_outside` の件数は 600 件の拒否の試験が集計の完全一致で別に確かめる |
 | 外向きの集計の期待を 401 から 403 にする | `pkey41_every_call_without_a_session_is_refused`・`impersonation_mutants_are_detected` |
 
 ### 実行したコマンド
@@ -127,7 +127,7 @@
 コミットする版で流し、どれも終了コード 0。
 
 - `cargo test -p fandhe-auth-core --lib --locked`: 変更の前は 3505 件、後は 3510 件で失敗 0（無視は前後とも 2 件）
-- `cargo test -p fandhe-auth-core --tests --locked`: 4446 件が通り、失敗 0（下の `#[cfg(test)]` を足す前）
+- `cargo test -p fandhe-auth-core --tests --locked`: 4446 件が通り、失敗 0
 - `cargo clippy -p fandhe-auth-core --all-targets --locked -- -D warnings`
 - `make build`・`make lint`・`make check`
 - `make test-ci-1`（8475 件が通り、失敗 0）・`make test-ci-2`（372 件が通り、失敗 0）
