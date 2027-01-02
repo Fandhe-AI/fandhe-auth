@@ -346,7 +346,7 @@ fn starts_item(t: &[String], i: usize) -> bool {
 }
 
 /// `impl` の頭（型引数の後ろ）の中の、trait と型を分ける `for`。`where` の後ろと `for<'a>` は除く。
-fn impl_for(header: &[String]) -> Option<usize> {
+pub fn impl_for(header: &[String]) -> Option<usize> {
     (0..header.len())
         .take_while(|&p| header[p] != "where")
         .find(|&p| {

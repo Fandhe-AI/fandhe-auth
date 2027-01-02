@@ -33,7 +33,7 @@ use crate::outbound::port_contract_tests::PortOutbound;
 use crate::{FixedAuthorizer, FixedClock, FixedRng, MemorySink, SourceClock, StubSecrets};
 use fandhe_auth_secret::SecretString;
 
-fn block_on<F: Future>(f: F) -> F::Output {
+pub(crate) fn block_on<F: Future>(f: F) -> F::Output {
     let mut f = pin!(f);
     let mut cx = Context::from_waker(Waker::noop());
     loop {
@@ -126,7 +126,7 @@ type AuthKey = (ActorId, AdminAction, ResourceId);
 
 /// 組ごとの固定の認可。引数で引き分けるのはこの包みで、`FixedAuthorizer` 自体は引数を見ない。
 #[derive(Default)]
-struct Authorizer(Mutex<HashMap<AuthKey, FixedAuthorizer>>);
+pub(crate) struct Authorizer(Mutex<HashMap<AuthKey, FixedAuthorizer>>);
 
 impl HostAuthorizer for Authorizer {
     async fn authorize(
