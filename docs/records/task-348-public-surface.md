@@ -29,8 +29,9 @@ spec の本文は写さず、ID と項で引く。名前は全て仮称。1/8〜
 | `kid` の導出 | `derive_kid` | `pub(crate)`（使うのは部品の中だけ） | 部品 | 持たない |
 | 部品の中だけ | `SigningKeyRing::restore`・`records`、`SigningKeyPhase::order`、`rsa_canonical_input` | `pub(super)` | 部品 | 持たない |
 
+- 試験専用の module `test_support`（`cfg(test)`・`pub(crate)`）は表に含めていない。`TestKeyVault`・`CountingRs256` は実行時に作る署名鍵の口を持つ（`docs/rules/secret-values/type-list-test-only-signing.md`）。
 - `SigningKeyPhase::is_published` は `pub(crate)` で、使うのは部品の中だけ。
-- 口にはどちらも既定の実装が無い（`HOST-23`）。
+- 口にはどちらも既定の実装が無い（`HOST-23`）。`pub(crate)` なので、今は crate の外から実装できない。
 - 部品の外からの利用は `jws_verify` の試験 4 ファイル（`generated_key_tests`・`reloaded_key_tests`・`key_rotation_order_tests`・`rs256_key_range_tests`）だけで、本番の呼び出し元は 0。
 - 親から `pub(crate) use` でまとめ直す形は採らなかった。使うのが試験だけなので、本番のビルドで未使用の取り込みの警告になる見込み（試していない）。
 
@@ -90,7 +91,7 @@ spec の本文は写さず、ID と項で引く。名前は全て仮称。1/8〜
 - `SIGN-62` の「鍵の読み込みと状態の変更は鍵管理部だけ」の走査は含めていない。本番の呼び出し元が 0 で、今足しても対象が無い。候補は最初の呼び出し元ができる `TASK-349`（#2814）。
 - 公開・名前・別の crate への切り出し（`LIB-15`・`TASK-686`）。
 - 本番の生成・署名の口（`TASK-350`・#1191）、契約への接続（`TASK-349`）。
-- `.claude/rules/coding-rust.md` の「位置が未定」の行への反映（ファイルの上限のため、この段では触っていない）。
+- `.claude/rules/coding-rust.md` の「位置が未定」の行への反映（ファイルの上限のため、この段では触っていない）。追跡先は #8461。
 
 ## 7. 受け入れ条件と検証
 
