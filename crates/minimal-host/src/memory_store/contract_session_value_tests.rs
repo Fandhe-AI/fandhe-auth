@@ -3,6 +3,7 @@
 //!
 //! 同時の再認証の表（`race_tabs_*`。`SESS-16`）も流す。メモリの保存先の各操作は途中で待たないので、2 つのタブは順に実行される。
 //! 見られるのは同じ旧い値の 2 回目の拒否・有効な値と行の数・`auth_time` までで、読みと書きが割り込む原子性は見ない。
+//! 値の入れ替えに別の操作が割り込む形は、実スレッドで `session_value_race_tests.rs` が見る。
 
 use std::future::{Future, poll_fn};
 use std::task::Poll;
@@ -307,11 +308,11 @@ fn sess_16_tab_race_keeps_confirmed_auth_time() {
     }
 }
 
-const AT: i64 = 1_000;
+pub(super) const AT: i64 = 1_000;
 const EXPIRES: i64 = 1_000_000;
 
 /// 呼ぶたびに違う値の文字列（秘密値を固定で置かない。`SECR-26`）。
-fn plain() -> String {
+pub(super) fn plain() -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
     let part = || RandomState::new().build_hasher().finish();
@@ -319,7 +320,7 @@ fn plain() -> String {
 }
 
 /// ログインして通常のスコープを保存し、提示値の元と `SessionId` を返す。
-fn login(store: &MemoryStore) -> (String, SessionId) {
+pub(super) fn login(store: &MemoryStore) -> (String, SessionId) {
     let value = plain();
     let digest = sha256(&SecretString::new(&value));
     let record = SessionRecord::at_login(
@@ -339,11 +340,11 @@ fn login(store: &MemoryStore) -> (String, SessionId) {
     (value, id)
 }
 
-fn presented(value: &str) -> PresentedSession {
+pub(super) fn presented(value: &str) -> PresentedSession {
     PresentedSession::new(SecretString::new(value)).unwrap()
 }
 
-fn renewal(new: &str, at_ms: i64) -> SessionRenewal {
+pub(super) fn renewal(new: &str, at_ms: i64) -> SessionRenewal {
     let digest = sha256(&SecretString::new(new));
     SessionRenewal::new(value_hash_of(digest), at_ms)
 }
@@ -376,7 +377,7 @@ fn exchange(store: &MemoryStore, session: &SessionId) -> AuthCodeValue {
     AuthCodeValue::new(SecretString::new(&value)).unwrap()
 }
 
-// AUDB-18: コードの再提示は系列の jti の記録と通知を 1 件ずつ書き、繰り返しても重ねない（参照実装だけの確認。通知の扱いは仮置き）。
+// AUDB-18: コードの再提示は系列の jti の記録と通知を 1 件ずつ書き、繰り返しても重ねない（参照実装だけの確認。系列ごとに 1 件は `D-2026-12-31-3` の (3)(s)）。
 #[test]
 fn audb_18_code_replay_records_and_notifies_once() {
     let store = MemoryStore::new();

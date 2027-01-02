@@ -231,6 +231,8 @@ fn a_successful_issue_returns_the_stored_value_once() {
     for (value, issuance) in values.iter().zip(received.iter()) {
         assert!(value.expose() == issuance.invitation().secret().expose());
         assert!(value.expose().len() == 43);
+        // 正準形: 末尾の余りの 2 ビットが 0（32 バイトを指す文字列が 1 通り）。
+        assert!(value.expose().ends_with(|c| "AEIMQUYcgkosw048".contains(c)));
         // 発行した値は受け取りの形の検査を通る。
         let gate = FakeAttemptGate::always(GateInjected::Respond(AttemptDecision::Allow));
         assert!(block_on(check_value_reason(&gate, Some(value))).is_ok());
@@ -562,3 +564,40 @@ fn an_administrator_invitation_needs_recent_authentication_and_confirmation() {
 
 #[cfg(test)]
 mod refusal_count_tests;
+
+// SESS-38・THRT-25: 書き込みの時点の拒否は、関門の前に失効していたときと同じ外向きの値になる。
+#[test]
+fn a_refused_write_looks_like_an_invalid_session() {
+    let outward = |sessions: &FakeSessions, result, host, new| {
+        let store = IssueStore::returning(result);
+        let args = IssueArgs {
+            host,
+            ..IssueArgs::ok(sessions)
+        };
+        let got = issue(args, new, &store, &CountingRng::default());
+        got.err().and_then(|e| e.session_rejection())
+    };
+    let gone = FakeSessions {
+        auth: Ok(None),
+        ..FakeSessions::ok(WHO, AUTH_AT)
+    };
+    let before = outward(&gone, Ok(()), ALLOW, invitation(ADDRESS));
+    assert!(before.is_some());
+    let alive = || FakeSessions::ok(WHO, AUTH_AT);
+    let consumed = Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+    assert!(outward(&alive(), consumed, ALLOW, invitation(ADDRESS)) == before);
+    for error in [
+        StoreError::Rejected(Rejection::AlreadyRegistered),
+        StoreError::Retryable,
+        StoreError::Unknown,
+    ] {
+        let got = outward(&alive(), Err(error), ALLOW, invitation(ADDRESS));
+        assert!(got.is_none(), "{error:?}");
+    }
+    // 認可の拒否と入力の拒否は、セッションの無効ではない。
+    let deny = Injected::Respond(Decision::Deny);
+    assert!(outward(&alive(), Ok(()), deny, invitation(ADDRESS)).is_none());
+    let mut missing = invitation(ADDRESS);
+    missing.contact = None;
+    assert!(outward(&alive(), Ok(()), ALLOW, missing).is_none());
+}

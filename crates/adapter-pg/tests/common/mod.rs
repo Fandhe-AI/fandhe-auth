@@ -3,19 +3,26 @@
 #![allow(dead_code)] // 統合試験ごとに使う補助が違う。
 
 pub mod acting_change;
+pub mod audit_rows;
 #[cfg(unix)]
 pub mod backup_values;
+pub mod db_outputs;
 pub mod deadlock_absorb;
+pub mod dump_catalog;
 pub mod dump_lines;
 pub mod idle;
 pub mod issuance_double;
+pub mod issuance_record_fault;
 #[cfg(unix)]
 pub mod issuance_resend_run;
 pub mod issuance_same_tx;
+pub mod issuance_sink;
 #[cfg(unix)]
 pub mod issuance_stop;
 #[cfg(unix)]
 pub mod issuance_stop_run;
+#[cfg(unix)]
+pub mod key_separation;
 #[cfg(unix)]
 pub mod ledger_proc;
 pub mod minimal_host;
@@ -41,7 +48,12 @@ pub mod statement_log;
 pub mod storage_dump;
 pub mod storage_dump_recovery;
 pub mod storage_dump_session;
+#[cfg(unix)]
+pub mod synthetic_passkey;
 pub mod transfer_source;
+#[cfg(unix)]
+pub mod transfer_stop_run;
+pub mod transfer_store;
 pub mod two_instances;
 
 use fandhe_auth_core::db_contract::AuthCodeClientId;
@@ -61,6 +73,11 @@ pub fn rand_secret() -> String {
     (0..4)
         .map(|_| format!("{:016x}", RandomState::new().build_hasher().finish()))
         .collect()
+}
+
+/// 再招待の値の形（43 文字の base64url の字種）のランダムな値（#8333）。
+pub fn rand_reinvitation() -> String {
+    rand_secret()[..43].to_owned()
 }
 
 /// 期待値を DB でなく Rust 側で計算する（平文を DB へ送らない）。

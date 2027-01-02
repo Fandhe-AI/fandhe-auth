@@ -16,7 +16,7 @@ use super::SessionHandle;
 use super::{
     PrincipalId, Recorded, SessionAuthentication, SessionOriginRevocation, SessionReauthentication,
     SessionRecord, SessionRenewal, SessionScopeAssignment, SessionTouchInterval,
-    SessionTouchOutcome, StoreError,
+    SessionTouchOutcome, SessionValueHash, StoreError,
 };
 
 /// 認証セッションの内部識別子（不透明な文字列。仮称）。
@@ -39,6 +39,14 @@ impl SessionId {
         } else {
             Some(Self(SecretString::new(value)))
         }
+    }
+
+    /// セッション値のハッシュの小文字 16 進を ID にする。
+    ///
+    /// 仮置きで、組込み先への要求ではない（値と ID の関係は未決。`TASK-213`・`TASK-504`）。導き方の違う保存先では、
+    /// この ID で始めたセッションを提示値から認証できない。
+    pub(crate) fn from_value_hash(hash: SessionValueHash) -> Self {
+        Self(hash.into_hex())
     }
 
     /// 値を明示的に取り出す唯一の経路（SECR-16）。照合・保存の直前だけで呼ぶ。
@@ -485,7 +493,7 @@ pub trait SessionStore: Send + Sync {
     /// 残す行も、無操作の期限を見る。失効される側には期限の条件を足さない。
     /// 再認証の記録・スコープの割り当て・値の入れ替え・認証時刻の読み取り・本人の一覧も、無操作の期限を見る。
     /// 復旧の開始と完了は、まだ見ない（#8096）。
-    /// passkey の削除（[`RevocationStore::revoke_credential_with_notice`](super::RevocationStore::revoke_credential_with_notice)）は、操作中のセッションの条件をまだ持たない（#7992）。
+    /// passkey の削除（[`RevocationStore::revoke_credential_with_notice`](super::RevocationStore::revoke_credential_with_notice)）は、操作中のセッションの条件として無操作の期限を見る。
     fn touch_session(
         &self,
         id: &SessionId,

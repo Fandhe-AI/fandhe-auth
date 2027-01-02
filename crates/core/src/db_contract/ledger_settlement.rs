@@ -1,10 +1,10 @@
-//! 台帳を読んで作る値の共通の検査と、欠番を済みと数えるための証拠の型（`AUDB-70`。名前は仮称で人の確認待ち）。
+//! 台帳を読んで作る値の共通の検査と、欠番を済みと数えるための証拠と確認の型（`AUDB-70`。名前は仮称で人の確認待ち）。
 //!
 //! 台帳を読んで作る型だけを受け渡し、番号を直接渡しては作れない。渡された台帳の実装が本物かは確かめられない。
 //! その実装が [`TombstoneLedger::read_ledger_records_after`] の契約に反する並びを返すことも、型では防げない。
 //! 読んだ台帳の ID を持ち、DB が登録した ID と照らす（[`super::LedgerApplicationStore`]）。
 
-use super::{LedgerId, LedgerPage, LedgerSeq, StoreError, TombstoneLedger};
+use super::{LedgerId, LedgerOperatorId, LedgerPage, LedgerSeq, StoreError, TombstoneLedger};
 use std::num::NonZeroU32;
 
 /// 台帳を読んで値（欠番の証拠・再適用の並び）を作れなかった理由。どちらでも値は無く、番号を進めない。
@@ -59,8 +59,7 @@ pub(super) async fn read_page(
 /// - 読んだ台帳の ID（[`Self::ledger`]）を持ち、DB が登録した ID と照らす。別の台帳から作った値を渡さないのは、
 ///   引き続き呼び出し元の義務（#8234）。
 ///
-/// 呼び出し元の義務（Claude の案）: [`Self::numbers`] を運用担当の人に見せてから
-/// [`super::LedgerApplicationStore::settle_ledger_gaps`] を呼ぶ。
+/// 済みと数えるには、番号を運用担当の人に見せて [`LedgerGapSettlement::new`] を通す。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::*;
@@ -123,6 +122,92 @@ impl LedgerGaps {
     /// 調べ終えた位置。続きはこれを次の `after` にする（進まなければ `after` のまま）。
     pub fn through(&self) -> Option<LedgerSeq> {
         self.through
+    }
+}
+
+/// 運用担当の人が番号を確かめた欠番（`AUDB-70`・`HAPR-3`。名前は仮称で Claude の案）。
+/// [`super::LedgerApplicationStore::settle_ledger_gaps`] が受ける唯一の値。
+///
+/// 呼び出し元の義務（型では防げない）:
+/// - `shown` は運用担当が見て確かめた番号。[`LedgerGaps::numbers`] をその場で写すと照合にならない。
+/// - `operator` は個人の資格情報で認証した運用担当の識別子で、氏名・メールアドレスを入れない。AI・自動処理が作らない。
+/// - 復元か書き込みの失敗かの判定の結果か、運用担当の記録を DB の外に固定した後に作って渡す（`ORST-13`）。
+/// - `at_ms` は呼び出し元の時計の今の時刻（UNIX 時刻のミリ秒）。範囲も正しさも確かめない。
+///
+/// 担当は [`LedgerOperatorId`] で受ける。actor なし・自動の actor・管理者の本人（[`super::PrincipalId`]）は、その型のまま渡せない。
+///
+/// 未決（#2040）: 人の確認の入口として `HAPR-3`・`HAPR-9` の静的な走査の対象にするかと、公開の作り口と
+/// `D-2026-12-11-5` の (3)(a)・(5)(c) の関係。
+///
+/// ```
+/// use fandhe_auth_core::db_contract::*;
+/// fn f(gaps: LedgerGaps, id: LedgerId, operator: LedgerOperatorId) {
+///     let _ = LedgerGapSettlement::new(gaps, id, &[], operator, 0);
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::*;
+/// fn f(gaps: LedgerGaps, id: LedgerId) {
+///     let _ = LedgerGapSettlement::new(gaps, id, &[], LedgerActor::AutomaticMark, 0);
+/// }
+/// ```
+///
+/// 欄は非公開で、照合を通さずに作れない。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::*;
+/// fn f(gaps: LedgerGaps, operator: LedgerOperatorId) {
+///     let _ = LedgerGapSettlement { gaps, operator, at_ms: 0 };
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedgerGapSettlement {
+    gaps: LedgerGaps,
+    operator: LedgerOperatorId,
+    at_ms: i64,
+}
+
+impl LedgerGapSettlement {
+    /// `shown_ledger` と `shown`（運用担当に見せて確かめた台帳の ID と番号）が `gaps` と完全に一致する
+    /// ときだけ `Some`。番号は件数と順序も照らし、並べ替えや重複の除去で合わせない。`at_ms` は監査に残す時刻。
+    pub fn new(
+        gaps: LedgerGaps,
+        shown_ledger: LedgerId,
+        shown: &[LedgerSeq],
+        operator: LedgerOperatorId,
+        at_ms: i64,
+    ) -> Option<Self> {
+        (shown_ledger == gaps.ledger && shown == gaps.numbers).then_some(Self {
+            gaps,
+            operator,
+            at_ms,
+        })
+    }
+
+    /// 台帳の ID。
+    pub fn ledger(&self) -> LedgerId {
+        self.gaps.ledger
+    }
+
+    /// 確かめた欠番（昇順）。
+    pub fn numbers(&self) -> &[LedgerSeq] {
+        &self.gaps.numbers
+    }
+
+    /// 欠番を調べ終えた位置（[`LedgerGaps::through`]）。
+    pub fn through(&self) -> Option<LedgerSeq> {
+        self.gaps.through
+    }
+
+    /// 確かめた運用担当。
+    pub fn operator(&self) -> &LedgerOperatorId {
+        &self.operator
+    }
+
+    /// 呼び出し元が渡した時刻。
+    pub fn at_ms(&self) -> i64 {
+        self.at_ms
     }
 }
 
@@ -237,5 +322,49 @@ mod tests {
         }
         let read = LedgerEvidenceError::Read(StoreError::Retryable);
         assert_eq!(gaps(&Rows(None), 0, 9), Err(read));
+    }
+
+    fn settlement(numbers: &[i64], shown_ledger: u8, shown: &[i64]) -> Option<LedgerGapSettlement> {
+        let gaps = LedgerGaps {
+            ledger: LedgerId::new([1; 16]),
+            numbers: numbers.iter().map(|&n| seq(n)).collect(),
+            through: None,
+        };
+        let shown: Vec<_> = shown.iter().map(|&n| seq(n)).collect();
+        let operator = LedgerOperatorId::new(b"operator-secret".to_vec()).unwrap();
+        LedgerGapSettlement::new(gaps, LedgerId::new([shown_ledger; 16]), &shown, operator, 7)
+    }
+
+    #[test]
+    fn audb70_a_settlement_takes_only_the_shown_numbers() {
+        for numbers in [&[2, 3][..], &[]] {
+            let got = settlement(numbers, 1, numbers).expect("same numbers");
+            assert_eq!(got.ledger(), LedgerId::new([1; 16]));
+            let settled: Vec<i64> = got.numbers().iter().map(|s| s.get()).collect();
+            assert_eq!(settled, numbers);
+            assert_eq!(got.operator().as_bytes(), b"operator-secret");
+            assert_eq!((got.at_ms(), got.through()), (7, None));
+        }
+        for (numbers, ledger, shown) in [
+            (&[2, 3][..], 1, &[2][..]),
+            (&[2, 3], 1, &[2, 3, 4]),
+            (&[2, 3], 1, &[3, 2]),
+            (&[2, 3], 1, &[2, 2, 3]),
+            (&[2, 3], 2, &[2, 3]),
+            (&[], 2, &[]),
+            (&[], 1, &[2]),
+            (&[2], 1, &[]),
+        ] {
+            assert_eq!(settlement(numbers, ledger, shown), None, "{shown:?}");
+        }
+    }
+
+    #[test]
+    fn a_settlement_debug_does_not_show_the_ids() {
+        let got = settlement(&[2], 1, &[2]).unwrap();
+        let text = format!("{got:?}");
+        assert!(text.contains("LedgerOperatorId(..)"), "{text}");
+        assert!(text.contains("LedgerId(..)"), "{text}");
+        assert!(!text.contains("operator-secret"), "{text}");
     }
 }

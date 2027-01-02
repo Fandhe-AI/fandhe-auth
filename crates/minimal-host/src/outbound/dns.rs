@@ -148,6 +148,25 @@ pub(super) struct Script {
     pub(super) aaaa: Vec<Vec<Ipv6Addr>>,
 }
 
+impl Script {
+    fn answer(&self, kind: RecordType, nth: usize) -> Vec<IpAddr> {
+        match kind {
+            RecordType::A => {
+                let entry = self.a.get(nth).or(self.a.last());
+                entry.map_or_else(Vec::new, |all| {
+                    all.iter().copied().map(IpAddr::V4).collect()
+                })
+            }
+            RecordType::Aaaa => {
+                let entry = self.aaaa.get(nth).or(self.aaaa.last());
+                entry.map_or_else(Vec::new, |all| {
+                    all.iter().copied().map(IpAddr::V6).collect()
+                })
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     a: AtomicUsize,
@@ -155,7 +174,7 @@ struct State {
     stop: AtomicBool,
 }
 
-/// 動いている模擬 DNS。名前は見ず、型だけで答える。`Drop` で止まる。
+/// 動いている模擬 DNS。`Drop` で止まる。
 pub(super) struct MockDns {
     address: SocketAddr,
     state: Arc<State>,
@@ -163,7 +182,22 @@ pub(super) struct MockDns {
 }
 
 impl MockDns {
+    /// 名前は見ず、型だけで台本のとおりに答える。
     pub(super) fn start(script: Script) -> io::Result<Self> {
+        Self::spawn(move |_, kind, nth| script.answer(kind, nth))
+    }
+
+    /// 問い合わせの名前ごとに `source` が答える。
+    #[cfg(test)]
+    pub(super) fn start_by_name(
+        source: impl Fn(&str, RecordType) -> Vec<IpAddr> + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::spawn(move |name, kind, _| source(name, kind))
+    }
+
+    fn spawn(
+        source: impl Fn(&str, RecordType, usize) -> Vec<IpAddr> + Send + 'static,
+    ) -> io::Result<Self> {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
         socket.set_read_timeout(Some(IDLE))?;
         let address = socket.local_addr()?;
@@ -175,7 +209,7 @@ impl MockDns {
                 let Ok((count, from)) = socket.recv_from(&mut request) else {
                     continue;
                 };
-                if let Some(response) = answer(&request[..count], &script, &shared) {
+                if let Some(response) = answer(&request[..count], &source, &shared) {
                     // 相手が先に閉じるのは試験の範囲なので、失敗は捨てる。
                     let _ = socket.send_to(&response, from);
                 }
@@ -211,25 +245,43 @@ impl Drop for MockDns {
     }
 }
 
-fn answer(request: &[u8], script: &Script, state: &State) -> Option<Vec<u8>> {
+/// 質問の名前を、点で区切った形にする。
+fn question_name(question: &[u8]) -> Option<String> {
+    let mut labels = Vec::new();
+    let mut at = 0;
+    loop {
+        let length = usize::from(*question.get(at)?);
+        if length == 0 {
+            return Some(labels.join("."));
+        }
+        labels.push(std::str::from_utf8(question.get(at + 1..at + 1 + length)?).ok()?);
+        at += 1 + length;
+    }
+}
+
+fn answer(
+    request: &[u8],
+    source: &impl Fn(&str, RecordType, usize) -> Vec<IpAddr>,
+    state: &State,
+) -> Option<Vec<u8>> {
     let question_end = name_end(request, HEADER)? + 4;
     let question = request.get(HEADER..question_end)?;
     let code = u16_at(request, question_end - 4)?;
-    let data: Vec<Vec<u8>> = if code == RecordType::A.code() {
-        let nth = state.a.fetch_add(1, Ordering::SeqCst);
-        let entry = script.a.get(nth).or(script.a.last());
-        entry.map_or_else(Vec::new, |addresses| {
-            addresses.iter().map(|a| a.octets().to_vec()).collect()
-        })
+    let (kind, count) = if code == RecordType::A.code() {
+        (RecordType::A, &state.a)
     } else if code == RecordType::Aaaa.code() {
-        let nth = state.aaaa.fetch_add(1, Ordering::SeqCst);
-        let entry = script.aaaa.get(nth).or(script.aaaa.last());
-        entry.map_or_else(Vec::new, |addresses| {
-            addresses.iter().map(|a| a.octets().to_vec()).collect()
-        })
+        (RecordType::Aaaa, &state.aaaa)
     } else {
         return None;
     };
+    let nth = count.fetch_add(1, Ordering::SeqCst);
+    let data: Vec<Vec<u8>> = source(&question_name(question)?, kind, nth)
+        .into_iter()
+        .map(|address| match address {
+            IpAddr::V4(a) => a.octets().to_vec(),
+            IpAddr::V6(a) => a.octets().to_vec(),
+        })
+        .collect();
     let mut response = request.get(..2)?.to_vec();
     response.extend_from_slice(&[0x81, 0x80, 0, 1]);
     response.extend_from_slice(&u16::try_from(data.len()).ok()?.to_be_bytes());
@@ -258,7 +310,8 @@ mod tests {
             aaaa: vec![vec![address.to_ipv6_mapped()]],
         };
         let state = State::default();
-        let response = answer(request, &script, &state).expect("answer");
+        let source = move |_: &str, kind, nth| script.answer(kind, nth);
+        let response = answer(request, &source, &state).expect("answer");
         assert!(parse_response(request, &response, kind).is_some());
         response
     }

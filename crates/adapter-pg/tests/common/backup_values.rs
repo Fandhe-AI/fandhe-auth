@@ -5,12 +5,10 @@
 //! 値はメモリだけで扱い、失敗の文言は固定の語・件数・`summary()` だけ（SECR-23）。
 
 use super::base64url;
-use super::ops_registry::{is_clean, scan_plan, table_rows};
+use super::ops_registry::{is_clean, scan_plan, scan_rows, table_rows};
 use super::outbox_proc::{hex, unhex};
 use fandhe_auth_it_harness::scan_registry::{RegistryKind, ValueRegistry};
-use fandhe_auth_it_harness::secret_scan::{
-    CheckedScan, Detail, Form, Surface, SurfaceKind, builtin_control, checked_scan,
-};
+use fandhe_auth_it_harness::secret_scan::{CheckedScan, Detail, Form};
 
 /// 登録簿に 1 件も無ければ走査が空振りになる種類。
 pub const REQUIRED: [RegistryKind; 5] = [
@@ -102,16 +100,7 @@ pub fn scan_values(registry: &ValueRegistry, values: &[(String, Vec<u8>)]) -> Op
     if !REQUIRED.iter().all(present) {
         return None;
     }
-    let surfaces: Vec<Surface> = values
-        .iter()
-        .map(|(_, v)| Surface::bytes(SurfaceKind::DbDump, v.clone()).allow_empty())
-        .collect();
-    Some(checked_scan(
-        registry,
-        &scan_plan(None),
-        &surfaces,
-        &builtin_control(),
-    ))
+    Some(scan_rows(registry, &scan_plan(None), values))
 }
 
 /// `kind` の最初の 1 件の値。

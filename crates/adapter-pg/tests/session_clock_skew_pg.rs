@@ -1,4 +1,5 @@
-//! 1 インスタンスの時計をずらした段ごとの、セッションの絶対期限の判定の記録と食い違いの数え上げ（`AVLB-31`・`SESS-18`・TASK-554）。
+//! 1 インスタンスの時計をずらした段ごとの、セッションの期限の判定の記録と食い違いの数え上げ
+//! （`AVLB-31`・`SESS-18`・`SESS-19`・TASK-554・TASK-224）。段ごとの表は絶対期限、食い違いは無操作の期限も数える。
 //! 参照実装の今の挙動の記録。0 件を確かめるのは期限から T_skew を超えて離れた事例だけで、行を満たした記録ではない。数値は試験の値。
 //! Docker が要るので `#[ignore]`。値・ID・接続情報は出力しない（`SECR-23`）。
 
@@ -11,7 +12,8 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::auth_config::AuthConfig;
 use fandhe_auth_core::db_contract::{
-    PresentedSession, PrincipalId, SessionStore, SessionTouchInterval, SessionTouchOutcome,
+    PresentedSession, PrincipalId, SessionId, SessionStore, SessionTouchInterval,
+    SessionTouchOutcome,
 };
 use fandhe_auth_it_harness::fault::{ClockSkewInjector, SkewedClock};
 use fandhe_auth_it_harness::record::UtcTimestamp;
@@ -33,6 +35,8 @@ const LIFETIME_MS: i64 = 86_400_000;
 // 無操作の期限（`SESS-19`）で先に切れないように、期限の少し前まで最後の操作を進める間隔と余白。
 const TOUCH_STEP_MS: i64 = 1_800_000;
 const LAST_TOUCH_BEFORE_MS: i64 = 60_000;
+/// 無操作の期限の既定値（`SESS-19`）。準備の口が行に置く長さ。
+const IDLE_MS: i64 = 3_600_000;
 const INSTANCES: usize = 3;
 // 5_000 は T_skew の初期値で、±5_001 はその外。
 const STAGES: [i64; 9] = [0, 2_500, 5_000, 5_001, 0, -2_500, -5_000, -5_001, 0];
@@ -79,11 +83,10 @@ struct Setup {
 }
 
 impl Setup {
-    /// 指定の期限のセッションを 1 件作り、提示する値を返す。
-    async fn seed(&self, expires_at_ms: i64) -> SecretString {
+    /// 本人の行を 1 件置く。最後の操作の時刻は `created`。提示する値と識別子を返す。
+    async fn seed_row(&self, created: i64, expires_at_ms: i64) -> (SecretString, SessionId) {
         let value = SecretString::new(common::rand_secret());
         let id = self.stores[0].session_id_for_presented(&presented(&value));
-        let created = expires_at_ms - LIFETIME_MS;
         self.stores[0]
             .seed_session(&id, created, created, expires_at_ms)
             .await
@@ -92,6 +95,19 @@ impl Setup {
             .seed_session_principal(&id, &self.me)
             .await
             .expect("owner");
+        (value, id)
+    }
+
+    /// 無操作の期限の境目が `deadline_ms` のセッションを作る。絶対期限は遠く、延長はしない。
+    async fn seed_idle(&self, deadline_ms: i64) -> SecretString {
+        let created = deadline_ms - IDLE_MS;
+        self.seed_row(created, created + LIFETIME_MS).await.0
+    }
+
+    /// 指定の期限のセッションを 1 件作り、提示する値を返す。
+    async fn seed(&self, expires_at_ms: i64) -> SecretString {
+        let created = expires_at_ms - LIFETIME_MS;
+        let (value, id) = self.seed_row(created, expires_at_ms).await;
         // 無操作の期限の中で延長を重ねる。結果が絶対期限だけで決まる形にする。
         let last = expires_at_ms - LAST_TOUCH_BEFORE_MS;
         let mut at = created;
@@ -268,7 +284,15 @@ async fn avlb31_session_expiry_results_are_recorded_stage_by_stage() {
 // 食い違いを数える段。ずれは T_skew の内だけ。
 const AGREE_STAGES: [i64; 7] = [0, 2_500, 5_000, 0, -2_500, -5_000, 0];
 
-/// 期限と基準の時刻の距離ごとに、3 インスタンスの結果が揃わない（ずれ, 距離）の列と、調べた組の数を返す。
+/// 食い違いを数える境目の種類。
+#[derive(Debug, Clone, Copy)]
+enum Limit {
+    Absolute,
+    Idle,
+}
+const LIMITS: [Limit; 2] = [Limit::Absolute, Limit::Idle];
+
+/// 境目と基準の時刻の距離ごとに、3 インスタンスの結果が揃わない（ずれ, 距離）の列と、調べた組の数を返す。
 async fn disagreements(
     setup: &Setup,
     target: usize,
@@ -292,10 +316,14 @@ async fn disagreements(
     (split, examined, all_live)
 }
 
-async fn seed_distances(setup: &Setup, distances: &[i64]) -> Vec<SecretString> {
+async fn seed_distances(setup: &Setup, limit: Limit, distances: &[i64]) -> Vec<SecretString> {
     let mut values = Vec::new();
     for distance in distances {
-        values.push(setup.seed(BASE_MS + distance).await);
+        let deadline = BASE_MS + distance;
+        values.push(match limit {
+            Limit::Absolute => setup.seed(deadline).await,
+            Limit::Idle => setup.seed_idle(deadline).await,
+        });
     }
     values
 }
@@ -305,13 +333,16 @@ async fn seed_distances(setup: &Setup, distances: &[i64]) -> Vec<SecretString> {
 async fn avlb31_no_session_disagreement_when_expiry_is_farther_than_t_skew() {
     let distances = [-50_000, -10_000, -5_001, 5_001, 10_000, 50_000];
     let setup = setup().await;
-    let values = seed_distances(&setup, &distances).await;
-    for target in 0..INSTANCES {
-        let (split, examined, all_live) = disagreements(&setup, target, &distances, &values).await;
-        assert_eq!(examined, 42, "対象 {target}");
-        assert_eq!(split, [], "対象 {target}");
-        // 期限より後の 3 距離は通り、前の 3 距離は拒否する。
-        assert_eq!(all_live, 21, "対象 {target}");
+    for limit in LIMITS {
+        let values = seed_distances(&setup, limit, &distances).await;
+        for target in 0..INSTANCES {
+            let (split, examined, all_live) =
+                disagreements(&setup, target, &distances, &values).await;
+            assert_eq!(examined, 42, "{limit:?}・対象 {target}");
+            assert_eq!(split, [], "{limit:?}・対象 {target}");
+            // 境目が先の 3 距離は通り、過ぎた 3 距離は拒否する。
+            assert_eq!(all_live, 21, "{limit:?}・対象 {target}");
+        }
     }
 }
 
@@ -333,10 +364,12 @@ async fn avlb31_session_disagreements_remain_near_expiry() {
         (-5_000, 0),
     ];
     let setup = setup().await;
-    let values = seed_distances(&setup, &distances).await;
-    for target in 0..INSTANCES {
-        let (split, examined, _) = disagreements(&setup, target, &distances, &values).await;
-        assert_eq!(examined, 49, "対象 {target}");
-        assert_eq!(split, expected, "対象 {target}");
+    for limit in LIMITS {
+        let values = seed_distances(&setup, limit, &distances).await;
+        for target in 0..INSTANCES {
+            let (split, examined, _) = disagreements(&setup, target, &distances, &values).await;
+            assert_eq!(examined, 49, "{limit:?}・対象 {target}");
+            assert_eq!(split, expected, "{limit:?}・対象 {target}");
+        }
     }
 }

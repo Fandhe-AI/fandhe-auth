@@ -410,7 +410,8 @@ fn audb_scan_is_not_vacuous() {
     // 14 の領域（TASK-584）に ExternalStore（TASK-800 2/6）・PendingAuthzStore（TASK-609 3/8）・RecoveryFlowStore（TASK-621 2/6）・IdentityLinkStore（TASK-751 4/8）・EnrollmentStore（TASK-758 1/6）・PairwiseIdStore（TASK-707 1/8）を足して 20。
     // 領域の trait ではない受け口 AuditCopyReconciler（TASK-499 3/6）を 1 個足して 21。
     // 墓標の台帳の TombstoneLedger・LedgerApplicationStore（AUDB-68）を足して 23。
-    assert_eq!(traits, 23, "pub trait の数が 23 ではない");
+    // 領域の trait ではない受け口 IssuanceRecordTransfer（AAUD-11）と、本人の状態の PrincipalStateStore（LIFE-49・TASK-266）を足して 25。
+    assert_eq!(traits, 25, "pub trait の数が 25 ではない");
 }
 
 #[test]

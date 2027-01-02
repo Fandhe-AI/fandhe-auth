@@ -68,6 +68,9 @@
 - 流れる順は、入口の検査、照合の印、印の中で `identity_key` を導く、引き当て。前の段が拒否したら後の口を呼ばない。
   検査の順と限界は `complete.rs` の module の説明を読む。
 - 戻り値の `AcceptedLogin` は認証根拠を持ち、`user()` は `AcceptedUser::Linked(本人の内部 ID)` か `NoLinkedUser`。
+  2027-01-01 追記（#5571）: `complete_linked_login` の戻り値は crate 内の `ExternalLinkedLogin`（`linked_login.rs`）になった。
+  上の `AcceptedLogin` は `login()` で読む。本人がいるときは引き当てた鍵が並び、最初の passkey の許可の再発行の口が
+  この型を入力に取る。作るのは `linked_login` の module だけ。ログイン以外の目的の印は `PurposeMismatch`。
 - 誤りはどれも `CompleteError` の 1 種類。引き当ての失敗の内部の分類は `DependencyUnavailable`。
 - `find_user` を `linked_login` の module の外へ出さない。照合の印が無いと引き当てを呼べない形を保つ（`PLG-40`）。
 - 本人 ID・subject・issuer・接続 ID をログや応答に出さない（`IDLK-18`・`SECR-23`）。
@@ -82,6 +85,7 @@
   入口の検査を通らない呼び出しは足さない。
 - 許可を表す値への変換、`Default`、直列化は足さない。
 - 復旧の入力の型を足すとき: `accepted_login.rs` と `reauth_gate/stale_session_tests/external_recovery_tests.rs` の両方の一覧に足す。
+  2027-01-01 追記（#5571）: `linked_login_tests.rs` の `ExternalLinkedLogin` の一覧にも足す。
 
 ## 7. 行と試験の対応
 

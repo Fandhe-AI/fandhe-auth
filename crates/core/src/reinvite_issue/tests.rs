@@ -24,6 +24,7 @@ use crate::reauth_gate::ReauthGateRefusal;
 use crate::reauth_gate::fake_tests::{
     AUTH_AT, FRESH, FakeSessions, WINDOW, presented, principal, refusals,
 };
+use crate::reauth_gate::rejection::ReauthGateRejection;
 use crate::session_value::completion_tests::block_on;
 
 const WHO: u8 = 1;
@@ -176,6 +177,12 @@ fn a_recent_authentication_issues_once_for_the_authorized_target() {
     }
 }
 
+/// 再認証を促す専用のエラーに畳まれるか（`SESS-45`）。状態コードとコードは仮の値（`TODO(TASK-34)`）。
+fn is_dedicated(refusal: ReauthGateRefusal) -> bool {
+    matches!(refusal.fold(), ReauthGateRejection::ReauthRequired(e)
+        if e.status() == 403 && e.code() == "reauth_required")
+}
+
 // SESS-38・SESS-45・HOST-15: 関門の拒否は発行しない。認可の前の拒否は監査が無く、後の拒否は 1 件。
 #[test]
 fn a_gate_refusal_issues_nothing() {
@@ -191,6 +198,11 @@ fn a_gate_refusal_issues_nothing() {
         let label = case.label;
         let error = refused(r.got);
         assert!(error.gate_refusal() == Some(case.want), "{label}");
+        assert!(
+            error.gate_refusal().is_some_and(is_dedicated)
+                == (case.want == ReauthGateRefusal::ReauthRequired),
+            "{label}: dedicated error"
+        );
         assert!(r.received.is_empty(), "{label}: no effect");
         let asked = usize::from(case.want == ReauthGateRefusal::ReauthRequired);
         assert!(r.host.calls() == asked, "{label}: host calls");
@@ -392,3 +404,6 @@ fn an_entry_rejection_does_not_print_the_note_id() {
     let printed = format!("{:?}", r.got);
     assert!(!printed.contains("tst-marker-id"));
 }
+
+mod refusal_count_tests;
+mod store_tests;

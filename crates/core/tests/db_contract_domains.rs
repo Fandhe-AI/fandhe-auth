@@ -1,4 +1,4 @@
-//! TASK-584 2/8: 14 の領域の trait（と TASK-800 2/6 の `ExternalStore`、TASK-609 3/8 の `PendingAuthzStore`、TASK-751 4/8 の `IdentityLinkStore`、TASK-758 1/6 の `EnrollmentStore`、TASK-707 1/8 の `PairwiseIdStore`、TASK-616 1/8 の `TombstoneLedger`・`LedgerApplicationStore`〔AUDB-68〕）が crate の外から使える（AUDB-1）。
+//! TASK-584 2/8: 14 の領域の trait（と TASK-800 2/6 の `ExternalStore`、TASK-609 3/8 の `PendingAuthzStore`、TASK-751 4/8 の `IdentityLinkStore`、TASK-758 1/6 の `EnrollmentStore`、TASK-707 1/8 の `PairwiseIdStore`、TASK-616 1/8 の `TombstoneLedger`・`LedgerApplicationStore`〔AUDB-68〕、TASK-266 の `PrincipalStateStore`）が crate の外から使える（AUDB-1）。
 
 use fandhe_auth_core::db_contract::*;
 use fandhe_auth_core::signing_alg::SigningAlg;
@@ -69,6 +69,33 @@ impl CredentialStore for Unit {
     fn register_credential(
         &self,
         _credential: &NewCredential,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl PrincipalStateStore for Unit {
+    fn principal_state(
+        &self,
+        _: &PrincipalId,
+    ) -> impl std::future::Future<Output = Result<Option<PrincipalStateSnapshot>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn suspend_principal(
+        &self,
+        _: Recorded<PrincipalSuspension>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn resume_principal(
+        &self,
+        _: Recorded<PrincipalResumption>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn delete_principal(
+        &self,
+        _: Recorded<PrincipalDeletion>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
@@ -620,7 +647,7 @@ impl LedgerApplicationStore for Unit {
     }
     fn settle_ledger_gaps(
         &self,
-        _: &LedgerGaps,
+        _: &LedgerGapSettlement,
     ) -> impl std::future::Future<Output = Result<(), LedgerApplyError>> + Send {
         std::future::ready(Err(LedgerApplyError::Store(StoreError::Unknown)))
     }
@@ -677,7 +704,8 @@ fn assert_all<
         + PairwiseIdStore
         + RecoveryFlowStore
         + TombstoneLedger
-        + LedgerApplicationStore,
+        + LedgerApplicationStore
+        + PrincipalStateStore,
 >() {
 }
 

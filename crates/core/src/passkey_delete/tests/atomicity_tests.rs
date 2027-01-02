@@ -8,10 +8,18 @@ use std::sync::atomic::Ordering;
 use fandhe_auth_secret::SecretString;
 
 use super::{
-    AUTH_AT, Credentials, FRESH, SPARE, STRANGER, Split, TARGET, UNKNOWN_ID, WINDOW, credential_id,
-    delete, logged_in, writer,
+    AUTH_AT, Credentials, FRESH, SPARE, STRANGER, Split, TARGET, UNKNOWN_ID, WINDOW, authenticated,
+    credential_id, delete, logged_in, writer,
 };
-use crate::db_contract::StoreError;
+use crate::authenticated_principal::{AuthenticatedPrincipal, CallerCredential};
+use crate::db_contract::{
+    ActingSessionAfter, ActingSessionCondition, CredentialRevocation, LedgerActor, LedgerChange,
+    LedgerRecord, NewLedgerEntry, Rejection, StoreError, TombstoneLedger,
+};
+use crate::ledger_append::{
+    EntranceRefusal, LedgerWrite, LedgerWriteError, remove_credential_ledger_first,
+};
+use crate::ledger_append_tests::REGISTERED;
 use crate::passkey_delete::{
     PasskeyDeleteError, PasskeyDeleteRequest, delete_passkey_with_session,
 };
@@ -162,7 +170,10 @@ fn a_failed_session_step_leaves_both_in_place() {
         let s = log_in(&model, 0);
         let store = Credentials::new(&model);
         let got = delete(&model, &store, &s.current, TARGET.1, FRESH, WINDOW);
-        assert!(got == Err(PasskeyDeleteError::Delete(error)), "{got:?}");
+        assert!(
+            got == Err(PasskeyDeleteError::Unconfirmed(error)),
+            "{got:?}"
+        );
         assert!(!target_revoked(&store), "credential stays");
         assert!(all_live(&model, &s), "sessions stay");
         assert!(both_or_neither(&model, &store, &s), "consistent");
@@ -195,11 +206,15 @@ fn a_rejected_deletion_ends_no_session() {
 fn the_entry_writes_nothing_to_the_session_store() {
     let model = Model::default();
     let _row = logged_in(&model);
-    let store = Credentials::new(&model);
+    let store = Credentials {
+        sessions_elsewhere: true,
+        ..Credentials::new(&model)
+    };
     let sessions = FakeSessions::ok(TARGET.0, AUTH_AT);
     let value = fake_presented();
     let request = PasskeyDeleteRequest {
-        presented: &value,
+        principal: AuthenticatedPrincipal::from_credential(CallerCredential::Session(&value))
+            .expect("session principal"),
         credential_id: credential_id(TARGET.1),
         now_ms: FRESH,
         window: WINDOW,
@@ -227,7 +242,7 @@ fn a_lost_reply_is_not_reported_as_success() {
         ..Credentials::new(&model)
     };
     let got = delete(&model, &store, &s.current, TARGET.1, FRESH, WINDOW);
-    let want = PasskeyDeleteError::Delete(StoreError::Unknown);
+    let want = PasskeyDeleteError::Unconfirmed(StoreError::Unknown);
     assert!(got == Err(want), "{got:?}");
     assert!(target_revoked(&store), "applied");
     assert!(both_or_neither(&model, &store, &s), "consistent");
@@ -321,4 +336,74 @@ fn a_store_that_ends_the_current_session_is_detected() {
 fn a_store_that_reaches_other_principals_is_detected() {
     let got = tally(Model::reaching_other_principals);
     assert!(got.stranger_kept == 0, "{got:?}");
+}
+
+// 今の動きの記録（望ましい動きとはしない）: 同じ本人の 2 つのセッションの削除が、どちらも追記の前の確認を
+// 通ると、後の削除は DB で拒否され、適用済みの番号がその記録の手前に残る。TODO(#1573)
+#[test]
+fn a_losing_concurrent_removal_leaves_the_ledger_ahead_of_the_applied_number() {
+    let model = Model::default();
+    let value = logged_in(&model);
+    let other = finish(&model, None, 2, 2, TARGET.0);
+    grant_standard(&model, &other, AUTH_AT);
+    let acting = ActingSessionCondition::new(authenticated(&model, &other, FRESH), FRESH);
+    let store = Credentials::new(&model);
+
+    // 先の削除は確認を通って追記まで済み、DB の更新は後の削除の追記の後に走る。
+    let change = LedgerChange::credential_removal(credential_id(SPARE.1));
+    let actor = LedgerActor::Principal(person(TARGET.0));
+    let entry = NewLedgerEntry::new(change, actor, FRESH, writer()).expect("entry");
+    let receipt = block_on(store.ledger.append_ledger_entry(&entry)).expect("append");
+    let first = LedgerRecord::from_entry(receipt, &entry);
+    let rival = CredentialRevocation::new(acting, credential_id(SPARE.1), ActingSessionAfter::Keep)
+        .with_ledger_entry(first.clone())
+        .expect("record");
+    *store.rival.lock().unwrap() = Some(rival);
+
+    let got = delete(&model, &store, &value, TARGET.1, FRESH, WINDOW);
+    let refused = StoreError::Rejected(Rejection::AlreadyConsumed);
+    assert!(
+        got == Err(PasskeyDeleteError::Unconfirmed(refused)),
+        "{got:?}"
+    );
+    assert!(store.ledger.entries().len() == 2, "both were appended");
+    assert!(
+        *store.applied.lock().unwrap() == Some(first.seq()),
+        "applied stays before the refused record"
+    );
+    assert!(store.active_ids() == [TARGET.1, STRANGER.1], "target stays");
+}
+
+// AUDB-16: 追記の前の確認・台帳の記録・DB の確認の時刻は、条件の時刻の 1 つにする。書き手の時刻は読まない。
+#[test]
+fn the_removal_entrance_uses_the_time_of_the_condition() {
+    for (acting_at, writer_at, accepted) in [(EXPIRY, FRESH, false), (FRESH, EXPIRY, true)] {
+        let model = Model::default();
+        let value = logged_in(&model);
+        let session = authenticated(&model, &value, FRESH);
+        let store = Credentials::new(&model);
+        let write = LedgerWrite {
+            ledger: &store.ledger,
+            application: &REGISTERED,
+            at_ms: writer_at,
+            writer: writer(),
+        };
+        let got = block_on(remove_credential_ledger_first(
+            write,
+            &model,
+            &store,
+            &store,
+            ActingSessionCondition::new(session, acting_at),
+            credential_id(TARGET.1),
+        ));
+        let entries = store.ledger.entries();
+        if accepted {
+            assert!(got.is_ok(), "{got:?}");
+            assert!(entries.len() == 1 && entries[0].at_ms() == acting_at);
+        } else {
+            let want = LedgerWriteError::Refused(EntranceRefusal::SessionInvalid);
+            assert!(got == Err(want), "{got:?}");
+            assert!(entries.is_empty() && store.call_count() == 0);
+        }
+    }
 }

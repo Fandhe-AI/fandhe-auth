@@ -14,8 +14,9 @@
 //! 確認コードの検証（`LIFE-16`・`IDLK-15`）は含まない。
 //!
 //! 外へ出す拒否は [`InvitationVerifyError::Invalid`] の 1 種類で理由を運ばず（`THRT-25`）、内部の理由は `pub(crate)` で
-//! 外に出さない〔提案〕。応答の同形・時間の差は `TASK-473`、表示の面の畳みは `InviteRejectReason::fold`（`UISF-31`。
-//! 結線は #5810）。時間の差の許容値は測って決める持ち越しで、推測の値を置かない（`THRT-29`）。
+//! 外に出さない〔提案〕。応答の同形は `tests/invitation_start.rs` の組込み先の模型で見る
+//! （実際の HTTP は見ない。4 つの API のまとめは #1354）。時間の差の記録は #1354。表示の面の畳みは
+//! `InviteRejectReason::fold`（`UISF-31`。結線は #5810）。時間の差の許容値は測って決める持ち越しで、推測の値を置かない（`THRT-29`）。
 //!
 //! 型で防げないこと（残る限界）:
 //! - 組込み先の口が 1 回の許可を使い回すこと・常に許可する実装。
@@ -100,6 +101,7 @@ use crate::uniform_failure::UniformFailure;
 
 /// 招待の値の乱数部のバイト数（256 ビット。`D-2026-12-31-3` の (3)(o)。`SECR-34` が求めるのは 128 ビット以上）。
 pub(crate) const INVITATION_VALUE_BYTES: usize = 32;
+const _: () = assert!(INVITATION_VALUE_BYTES * 8 >= 128);
 
 /// 招待の値の文字数。乱数部を詰めなしの base64url にした長さ。
 pub(crate) const INVITATION_VALUE_CHARS: usize = 43;
@@ -107,7 +109,7 @@ const _: () = assert!((INVITATION_VALUE_BYTES * 8).div_ceil(6) == INVITATION_VAL
 
 /// 「不正な形」の判定。43 文字の base64url の字種だけを受ける。末尾の余りの 2 ビットは見ない。
 /// 参照実装は提示された文字列のままハッシュするので、同じ 32 バイトを指す別の文字列は照会で見つからない。
-fn has_invitation_shape(value: &str) -> bool {
+pub(crate) fn has_invitation_shape(value: &str) -> bool {
     value.len() == INVITATION_VALUE_CHARS
         && value
             .bytes()
@@ -210,7 +212,7 @@ impl fmt::Debug for InviteInvalid {
 }
 
 /// 内部の拒否の理由。crate の外に出さない。監査の記録への渡し方は未決で、ここでは外へ出さない。
-// TODO(TASK-473): 応答の同形・時間の差の確かめ。
+// TODO(TASK-473): 時間の差の記録（#1354）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InviteRejectReason {
     /// 前段の試行の制限が拒否した（`HOST-26`。名前は仮称）。

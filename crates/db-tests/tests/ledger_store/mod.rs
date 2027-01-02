@@ -9,8 +9,8 @@ pub(crate) mod lineages;
 
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice, LedgerActor,
-    LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerEntryKind, LedgerGaps,
-    LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage, LedgerReapplyBatch,
+    LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerEntryKind, LedgerGapSettlement,
+    LedgerHead, LedgerId, LedgerIdRegistration, LedgerOperatorId, LedgerPage, LedgerReapplyBatch,
     LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget,
     LedgerTip, LedgerWriterId, NewLedgerEntry, OutboxEntryId, OutboxSenderId, PrincipalId,
     PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RecoveryCompletion,
@@ -18,7 +18,11 @@ use fandhe_auth_core::db_contract::{
     StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
+use fandhe_auth_db_tests::contract::ledger_backed::{UnusableSession, UnusableSessionSeed};
 use fandhe_auth_db_tests::contract::ledger_raw_records::LedgerRawAppend;
+use fandhe_auth_db_tests::contract::ledger_settlement::{
+    LedgerSettlementEntry, LedgerSettlementReadBack, LedgerSettlementRecordFailure,
+};
 use fandhe_auth_db_tests::contract::recovery_flow::{
     CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack, RecoveryFlowSeed,
     RecoveryObservation, RecoverySeedPlan,
@@ -147,6 +151,22 @@ pub(crate) enum Mode {
     SettleJumpsToLast,
     /// 欠番の操作が何もせず `Ok` を返す。
     SettleNoop,
+    /// 欠番の監査の記録を残さない。
+    SettleRecordsNothing,
+    /// 別の担当を記録する。
+    SettleRecordsOtherOperator,
+    /// 別の時刻を記録する。
+    SettleRecordsOtherTime,
+    /// 番号を落として記録する。
+    SettleRecordsDropsNumbers,
+    /// 同じ欠番の 2 回目を記録しない。
+    SettleRecordsOnce,
+    /// 記録の失敗を無視して番号を進める。
+    SettleIgnoresRecordFailure,
+    /// 拒否の確かめの前に記録を残す。
+    SettleRecordsBeforeRefusing,
+    /// 番号を先に確定し、記録の失敗で `Err` を返す。
+    SettleWritesBeforeRecordFailure,
     /// 後から来た記録を、区分を見ずに適用済みとして飛ばす。
     LateRecordPasses,
     /// 再適用が、適用済みの番号以下の記録を区分を見ずに飛ばす。
@@ -385,6 +405,22 @@ pub(crate) enum Mode {
     EffectsRewritesCredentialTime,
     /// 退役の時刻を適用のたびに書き直す。
     EffectsRewritesKeyTime,
+    /// 失効・退役の時刻に、記録の時刻でなく適用した時刻（固定の値）を書く。
+    EffectsStampsApplyTime,
+    /// 失効・退役の時刻を秒へ丸める。
+    EffectsTruncatesTime,
+    /// 同じ対象の後の番号の記録で、時刻を書き直す。
+    EffectsNewerRecordMovesTime,
+    /// 番号で重複を除いた上で、時刻の小さい記録が後から適用されたら、小さい方を残す。
+    EffectsLowersTime,
+    /// 通常の削除が置いた失効の時刻を、再適用で書き直す。
+    EffectsReapplyMovesRemovalTime,
+    /// 復旧の完了が置いた失効の時刻を、再適用で書き直す。
+    EffectsReapplyMovesRecoveryTime,
+    /// 1 回の並びを credential と鍵ごとに番号が最小の 1 件へ畳み、番号で重複を除かずに時刻を上書きする（通常の操作の時刻は残す）。
+    EffectsCollapsesBatchPerTarget,
+    /// 対照。番号の順に届かない記録では、番号が最小の記録の時刻に合わせる（契約は未定）。
+    EffectsAlignsToOldestRecord,
     /// 飛ばしたと報告しながら本人へ適用する。
     EffectsAppliesSkippedPrincipal,
     /// 同じく、資格情報へ適用する。
@@ -597,6 +633,25 @@ pub(crate) enum Mode {
     RemovalSparesRevokedKeepLineages,
     /// 復旧の完了が失効済みのセッションの系列を残す。
     RecoverySkipsRevokedSessionLineages,
+    /// 削除が、`keep_session` に渡していない失効済みのセッションの系列を残す。
+    RemovalSkipsRevokedSessionLineages,
+    RecordedRemovalChangesKeptCreation,
+    RecordedRemovalChangesKeptExpiry,
+    UnrecordedRecoveryForgetsConsumed,
+    UnrecordedRecoveryDropsLineageNotices,
+    UnrecordedRecoveryDoublesLineageNotices,
+    /// 失効させた系列の通知を、1 回の操作で 1 件だけ書く。
+    LineageNoticeOncePerOperation,
+    /// 失効させた系列の通知を 2 件書く。
+    LineageNoticeTwicePerLineage,
+    /// 失効させた系列の通知を `jti` の数だけ書く。
+    LineageNoticePerJti,
+    /// 失効済みだった系列にも通知を書く。
+    LineageNoticeForRevokedToo,
+    /// 登録の系列の通知を書かない。
+    RecoveryDropsRegistrationLineageNotices,
+    /// 失効済みのセッションの系列は、失効させるが通知を書かない。
+    LineageNoticeSkipsRevokedSession,
     /// 削除がセッションごとに 1 つの発行先の系列だけ失効させる。
     RemovalRevokesOneClientPerSession,
     /// 削除が残すセッションの 2 つ目の発行先の系列を失効させる。
@@ -679,6 +734,30 @@ pub(crate) enum Mode {
     UnrecordedTargetCheckedFirst,
     /// `keep_session` を渡した記録なしの削除だけを通す。
     UnrecordedKeptRemovalPasses,
+    /// 削除が操作中のセッションの条件を見ない。
+    ActingIgnored,
+    /// 保存先に無い操作中のセッションを通す。
+    ActingUnstoredPasses,
+    /// 別の本人の有効なセッションを通す。
+    ActingForeignPasses,
+    /// 失効済みの本人のセッションを通す。
+    ActingRevokedPasses,
+    /// 記録つきの削除だけ、操作中の絶対期限・無操作の期限・スコープのどれか 1 つを見ない。
+    RecordedRemovalSkipsExpiry,
+    RecordedRemovalSkipsIdle,
+    RecordedRemovalSkipsScope,
+    /// 使えないセッションの準備が、保存せずに ID だけを返す。
+    UnusableSeedSkipsStore,
+    /// 同じ形を、復旧のスコープの準備だけで行う。
+    UnusableRecoverySeedSkipsStore,
+    /// 操作中のセッションで拒んだ削除が、記録の番号を済みにする。
+    ActingRefusalSettles,
+    /// 同じく、本人のセッションを失効させる。
+    ActingRefusalEndsSessions,
+    /// 同じく、本人の系列を失効させる。
+    ActingRefusalRevokesLineages,
+    /// 同じく、通知を書く。
+    ActingRefusalNotifies,
     /// 登録済みかを適用済みの番号の有無で見て、番号が無ければ記録なしの操作を通す。
     UnrecordedPassesBeforeFirstApplied,
     /// 未登録を覚えて、登録の後も記録なしの操作を通す。
@@ -733,6 +812,8 @@ pub(crate) struct State {
     /// 台帳の ID を読んだ回数。
     id_reads: u8,
     records: Vec<LedgerRecord>,
+    /// 欠番の操作の監査の記録。
+    settlements: Vec<LedgerSettlementEntry>,
     counter: i64,
     applied: i64,
     confirmed: i64,
@@ -775,7 +856,7 @@ impl State {
     }
 
     /// 通常の操作の記録を適用済みにする。
-    fn mark_done(&mut self, records: &[LedgerRecord]) {
+    pub(crate) fn mark_done(&mut self, records: &[LedgerRecord]) {
         self.leave_rows(records);
         self.follow();
     }
@@ -790,10 +871,35 @@ impl State {
     }
 
     /// 番号の行を残さず、適用済みの番号だけを記録の番号まで動かす。
-    fn move_applied(&mut self, records: &[LedgerRecord]) {
+    pub(crate) fn move_applied(&mut self, records: &[LedgerRecord]) {
         for record in records {
             self.applied = self.applied.max(record.seq().get());
         }
+    }
+
+    /// 欠番の操作の監査の記録を 1 件足す。
+    fn record_settlement(&mut self, mode: Mode, settlement: &LedgerGapSettlement) {
+        let mut entry = LedgerSettlementEntry::new(
+            settlement.operator().clone(),
+            settlement.at_ms(),
+            settlement.ledger(),
+            settlement.numbers().to_vec(),
+        );
+        match mode {
+            Mode::SettleRecordsNothing => return,
+            Mode::SettleRecordsOnce => {
+                if self.settlements.iter().any(|e| e.numbers == entry.numbers) {
+                    return;
+                }
+            }
+            Mode::SettleRecordsOtherOperator => {
+                entry.operator = LedgerOperatorId::new(vec![0]).expect("operator");
+            }
+            Mode::SettleRecordsOtherTime => entry.at_ms += 1,
+            Mode::SettleRecordsDropsNumbers => entry.numbers.clear(),
+            _ => {}
+        }
+        self.settlements.push(entry);
     }
 
     /// 欠番でない区分で記録済みの番号があるか。
@@ -955,6 +1061,21 @@ fn automatic_mark_record(record: &LedgerRecord) -> bool {
         )
 }
 
+impl LedgerSettlementReadBack for Fake {
+    async fn read_ledger_settlements(&self) -> Result<Vec<LedgerSettlementEntry>, StoreError> {
+        Ok(self.state().settlements.clone())
+    }
+}
+
+impl LedgerSettlementRecordFailure for Fake {
+    async fn settle_ledger_gaps_failing_record(
+        &self,
+        settlement: &LedgerGapSettlement,
+    ) -> Result<(), LedgerApplyError> {
+        self.settle(settlement, true).await
+    }
+}
+
 pub(crate) struct Fake(pub(crate) Mode, pub(crate) Arc<Mutex<State>>);
 
 impl Fake {
@@ -979,6 +1100,92 @@ impl Fake {
             _ => {}
         }
         LedgerId::new(bytes)
+    }
+
+    /// 欠番の記録。`record_fails` は監査の記録の保存だけの失敗。
+    async fn settle(
+        &self,
+        gaps: &LedgerGapSettlement,
+        record_fails: bool,
+    ) -> Result<(), LedgerApplyError> {
+        if self.0 == Mode::SettleRecordsBeforeRefusing {
+            self.state().record_settlement(self.0, gaps);
+        }
+        let numbers: Vec<i64> = gaps.numbers().iter().map(|s| s.get()).collect();
+        self.state().settling.extend(numbers.iter().copied());
+        YieldOnce(false).await;
+        self.state().settling.retain(|seq| !numbers.contains(seq));
+        if self.0 != Mode::SettleIgnoresLedgerId {
+            self.check_ledger(&self.state(), gaps.ledger(), gaps.numbers().is_empty())?;
+        }
+        if self.0 == Mode::SettleNoop {
+            return Ok(());
+        }
+        let mut seqs: Vec<i64> = gaps.numbers().iter().map(|s| s.get()).collect();
+        if self.0 == Mode::SettlesPastProof {
+            seqs.push(gaps.through().map_or(0, LedgerSeq::get) + 1);
+        }
+        if self.0 == Mode::SettleReadsBeforeWriting {
+            if self.state().other_than_gap(&seqs) {
+                return Err(LedgerApplyError::Store(StoreError::Unknown));
+            }
+            YieldOnce(false).await;
+        }
+        let mut state = self.state();
+        if self.0 == Mode::SettleReadsBeforeWriting {
+            seqs.retain(|seq| !state.done.contains_key(seq));
+        }
+        if self.0 == Mode::SettleKeepsFront {
+            for &seq in &seqs {
+                if state.other_than_gap(&[seq]) {
+                    return Err(LedgerApplyError::Store(StoreError::Unknown));
+                }
+                state.done.insert(seq, (Disposition::Gap, None));
+            }
+        }
+        if self.0 == Mode::SettlePassesBelowApplied {
+            let applied = state.applied;
+            seqs.retain(|&seq| seq > applied);
+        }
+        let other = state.other_than_gap(&seqs);
+        if other && self.0 != Mode::SettleOverwritesApplied {
+            if self.0 == Mode::SettleWritesBeforeRefusing {
+                for &seq in &seqs {
+                    state.done.entry(seq).or_insert((Disposition::Gap, None));
+                }
+            }
+            if self.0 == Mode::SettleRefusalConfirms {
+                state.confirmed = state.applied;
+            }
+            return Err(LedgerApplyError::Store(StoreError::Unknown));
+        }
+        // 記録と番号は 1 つの単位なので、記録の失敗は番号を書く前に抜ける（巻き戻しと同じ）。
+        if record_fails
+            && !matches!(
+                self.0,
+                Mode::SettleIgnoresRecordFailure | Mode::SettleWritesBeforeRecordFailure
+            )
+        {
+            return Err(LedgerApplyError::Store(StoreError::Unknown));
+        }
+        for &seq in &seqs {
+            state.done.insert(seq, (Disposition::Gap, None));
+        }
+        if self.0 == Mode::SettleJumpsToLast {
+            let last = seqs.last().copied().unwrap_or(0);
+            state.applied = state.applied.max(last);
+        }
+        state.follow();
+        if self.0 == Mode::SettleConfirms {
+            state.confirmed = state.applied;
+        }
+        if !record_fails && self.0 != Mode::SettleRecordsBeforeRefusing {
+            state.record_settlement(self.0, gaps);
+        }
+        if record_fails && self.0 == Mode::SettleWritesBeforeRecordFailure {
+            return Err(LedgerApplyError::Store(StoreError::Unknown));
+        }
+        Ok(())
     }
 }
 
@@ -1533,67 +1740,11 @@ impl LedgerApplicationStore for Fake {
         })
     }
 
-    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), LedgerApplyError> {
-        let numbers: Vec<i64> = gaps.numbers().iter().map(|s| s.get()).collect();
-        self.state().settling.extend(numbers.iter().copied());
-        YieldOnce(false).await;
-        self.state().settling.retain(|seq| !numbers.contains(seq));
-        if self.0 != Mode::SettleIgnoresLedgerId {
-            self.check_ledger(&self.state(), gaps.ledger(), gaps.numbers().is_empty())?;
-        }
-        if self.0 == Mode::SettleNoop {
-            return Ok(());
-        }
-        let mut seqs: Vec<i64> = gaps.numbers().iter().map(|s| s.get()).collect();
-        if self.0 == Mode::SettlesPastProof {
-            seqs.push(gaps.through().map_or(0, LedgerSeq::get) + 1);
-        }
-        if self.0 == Mode::SettleReadsBeforeWriting {
-            if self.state().other_than_gap(&seqs) {
-                return Err(LedgerApplyError::Store(StoreError::Unknown));
-            }
-            YieldOnce(false).await;
-        }
-        let mut state = self.state();
-        if self.0 == Mode::SettleReadsBeforeWriting {
-            seqs.retain(|seq| !state.done.contains_key(seq));
-        }
-        if self.0 == Mode::SettleKeepsFront {
-            for &seq in &seqs {
-                if state.other_than_gap(&[seq]) {
-                    return Err(LedgerApplyError::Store(StoreError::Unknown));
-                }
-                state.done.insert(seq, (Disposition::Gap, None));
-            }
-        }
-        if self.0 == Mode::SettlePassesBelowApplied {
-            let applied = state.applied;
-            seqs.retain(|&seq| seq > applied);
-        }
-        let other = state.other_than_gap(&seqs);
-        if other && self.0 != Mode::SettleOverwritesApplied {
-            if self.0 == Mode::SettleWritesBeforeRefusing {
-                for &seq in &seqs {
-                    state.done.entry(seq).or_insert((Disposition::Gap, None));
-                }
-            }
-            if self.0 == Mode::SettleRefusalConfirms {
-                state.confirmed = state.applied;
-            }
-            return Err(LedgerApplyError::Store(StoreError::Unknown));
-        }
-        for &seq in &seqs {
-            state.done.insert(seq, (Disposition::Gap, None));
-        }
-        if self.0 == Mode::SettleJumpsToLast {
-            let last = seqs.last().copied().unwrap_or(0);
-            state.applied = state.applied.max(last);
-        }
-        state.follow();
-        if self.0 == Mode::SettleConfirms {
-            state.confirmed = state.applied;
-        }
-        Ok(())
+    async fn settle_ledger_gaps(
+        &self,
+        settlement: &LedgerGapSettlement,
+    ) -> Result<(), LedgerApplyError> {
+        self.settle(settlement, false).await
     }
 
     async fn reapply_ledger_records(
@@ -2004,6 +2155,68 @@ impl RevocationStore for Fake {
             }
             return Err(StoreError::Unknown);
         }
+        // 操作中のセッションの条件（`SESS-38`）。失効・本人の違い・保存先に無い値は、何も変えずに拒む。
+        let acting = change.acting().session().expose();
+        let unfit = state.lineages.unfit(acting, change.at_ms());
+        let skipped = !records.is_empty()
+            && matches!(
+                (self.0, unfit),
+                (
+                    Mode::RecordedRemovalSkipsExpiry,
+                    Some(lineages::Unfit::Expired(_))
+                ) | (
+                    Mode::RecordedRemovalSkipsIdle,
+                    Some(lineages::Unfit::Idle(_))
+                ) | (
+                    Mode::RecordedRemovalSkipsScope,
+                    Some(lineages::Unfit::Scope)
+                )
+            );
+        if !state.lineages.live_session(acting, principal) || (unfit.is_some() && !skipped) {
+            let known = state.lineages.known_session(acting);
+            let kept_given = keep_value.is_some();
+            // 残す指定の値が無効なときの扱いを壊す形は、条件を見ない形でもある。
+            // 系列の扱いだけを壊す形は、系列を持つ本人でだけ現れる。
+            let lineage_only = matches!(
+                self.0,
+                Mode::RemovalSparesRevokedKeepLineages
+                    | Mode::RevokedKeptRemovalKeepsLineages
+                    | Mode::RemovalUnknownKeepSkipsLineages
+                    | Mode::RemovalForeignKeepSkipsLineages
+                    | Mode::RevokedRemovalWithoutKeptDoesNothing
+            ) && state.lineages.has_lineages(principal);
+            let other = matches!(
+                self.0,
+                Mode::RecordedForeignKeepRemovalAcceptsForeign
+                    | Mode::RecordedOwnerKeepRemovalAcceptsForeign
+                    | Mode::RecordedUnknownKeepRemovalAcceptsForeign
+                    | Mode::RecordedUnknownKeepRemovalKeepsPasskey
+            );
+            let skips = kept_given && (lineage_only || other);
+            let passes = match self.0 {
+                Mode::ActingIgnored => true,
+                Mode::ActingUnstoredPasses => !known,
+                Mode::ActingForeignPasses => known && !state.lineages.revoked_session(acting),
+                Mode::ActingRevokedPasses => state.lineages.own_session(acting, principal),
+                _ => skips,
+            };
+            if !passes {
+                match self.0 {
+                    Mode::ActingRefusalSettles => state.mark_done(&records),
+                    Mode::ActingRefusalEndsSessions => {
+                        state.end_sessions(principal, false);
+                    }
+                    Mode::ActingRefusalRevokesLineages => {
+                        state
+                            .lineages
+                            .removal(Mode::Correct, principal, None, false);
+                    }
+                    Mode::ActingRefusalNotifies => state.notices += 1,
+                    _ => {}
+                }
+                return Err(REFUSED);
+            }
+        }
         let target = change.credential_id().as_bytes();
         let elsewhere = state
             .credentials
@@ -2133,9 +2346,16 @@ impl RevocationStore for Fake {
         let written = match self.0 {
             Mode::BehindRemovalKeepsLineages if behind => Mode::RemovalKeepsLineages,
             Mode::BehindRemovalSkipsJtiRecords if behind => Mode::RemovalSkipsJtiRecords,
+            Mode::UnrecordedRecoveryDropsLineageNotices
+            | Mode::UnrecordedRecoveryDoublesLineageNotices => Mode::Correct,
             mode => mode,
         };
         state.lineages.removal(written, principal, keep, again);
+        let gone = !stays && self.0 != Mode::RemovalKeepsPasskey;
+        let removed = wrong.as_deref().unwrap_or(target);
+        state
+            .effects
+            .removed(removed, gone.then_some(change.at_ms()), false);
         let repeats = self.0 == Mode::RevokedRemovalRepeatsNotice
             || (recorded_keep && self.0 == Mode::RecordedKeptRemovalRepeatsNotice);
         if !again || ended || repeats {
@@ -2285,6 +2505,11 @@ impl RecoveryFlowStore for Fake {
             .or_default();
         let keeps_old = (raced && self.0 == Mode::RacedRecoveryKeepsPasskey)
             || self.0 == Mode::RecoveryKeepsPasskey;
+        let old: Vec<Vec<u8>> = own
+            .iter()
+            .filter(|(_, revoked)| !**revoked)
+            .map(|(id, _)| id.clone())
+            .collect();
         if !keeps_old && !spares {
             own.values_mut().for_each(|revoked| *revoked = true);
         }
@@ -2300,6 +2525,10 @@ impl RecoveryFlowStore for Fake {
             if let Some((_, revoked)) = own.iter_mut().find(|(id, _)| id.as_slice() != new) {
                 *revoked = false;
             }
+        }
+        let at_ms = (!keeps_old && !spares).then_some(completion.at_ms());
+        for id in old {
+            state.effects.removed(&id, at_ms, true);
         }
         let principal = completion.credential().principal().as_bytes();
         match self.0 {
@@ -2326,6 +2555,17 @@ impl RecoveryFlowStore for Fake {
             mode => mode,
         };
         if !(zero && self.0 == Mode::ZeroStatedKeepsLineages) {
+            // 記録を示さない完了だけを壊す形は、記録つきの同じ形に読み替える。
+            let written = match written {
+                Mode::UnrecordedRecoveryForgetsConsumed if !stated => Mode::RecoveryForgetsConsumed,
+                Mode::UnrecordedRecoveryDropsLineageNotices
+                | Mode::UnrecordedRecoveryDoublesLineageNotices
+                    if stated =>
+                {
+                    Mode::Correct
+                }
+                mode => mode,
+            };
             state.lineages.recovery(written, principal);
         }
         let effect = match self.0 {
@@ -2340,6 +2580,38 @@ impl RecoveryFlowStore for Fake {
             state.confirmed = state.applied;
         }
         Ok(())
+    }
+}
+
+impl UnusableSessionSeed for Fake {
+    fn seed_unusable_session(
+        &self,
+        who: &PrincipalId,
+        kind: UnusableSession,
+        at_ms: i64,
+    ) -> impl Future<Output = Result<SessionId, StoreError>> + Send {
+        let unfit = match kind {
+            UnusableSession::AbsoluteExpiry => Some(lineages::Unfit::Expired(at_ms)),
+            UnusableSession::IdleExpiry => Some(lineages::Unfit::Idle(at_ms)),
+            UnusableSession::RecoveryScope => Some(lineages::Unfit::Scope),
+            _ => None,
+        };
+        let seeded = unfit.ok_or(StoreError::Unknown).and_then(|unfit| {
+            let value = RandomState::new().hash_one(at_ms);
+            let id = SessionId::new(format!("{value:016x}")).ok_or(StoreError::Unknown)?;
+            let recovery = kind == UnusableSession::RecoveryScope;
+            let skipped = self.0 == Mode::UnusableSeedSkipsStore
+                || (recovery && self.0 == Mode::UnusableRecoverySeedSkipsStore);
+            if !skipped {
+                let mut state = self.1.lock().expect("state");
+                state.lineages.unusable(&id, who.as_bytes(), unfit);
+                if recovery {
+                    state.sessions.entry(who.as_bytes().to_vec()).or_default().1 += 1;
+                }
+            }
+            Ok(id)
+        });
+        std::future::ready(seeded)
     }
 }
 

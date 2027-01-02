@@ -11,7 +11,7 @@ use common::recovery_acting::standard_session;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use common::rand_secret;
+use common::{rand_reinvitation, rand_secret};
 use fandhe_auth_adapter_pg::{
     PgInvitationStore, PgPrincipalStore, PgRecoveryCodeStore, PgRecoveryFlowStore, PgSessionStore,
     install_invitation_schema, install_principal_schema, install_recovery_code_schema,
@@ -54,7 +54,9 @@ const RECOVERY: &[&str] = &[
     "recovery_code_change_records",
     "auth_sessions",
 ];
+/// 消費は発行者の状態の行を置く（LIFE-40）。
 const REINVITATION: &[&str] = &[
+    "principal_ledger_states",
     "reinvitations",
     "credentials",
     "principal_enrollments",
@@ -399,7 +401,7 @@ async fn reinvitation_binds_existing_principal_without_creating_one() {
     let store = PgInvitationStore::new(pool.clone());
     let principals = PgPrincipalStore::new(pool.clone());
     principals.seed_principal(&pid(4)).await.expect("seed");
-    let (r1, r2, r3, r4) = (rand_secret(), rand_secret(), rand_secret(), rand_secret());
+    let [r1, r2, r3, r4] = [(); 4].map(|()| rand_reinvitation());
     store
         .seed_reinvitation(&reinvitation(&r1), &pid(4), 1_000)
         .await
@@ -436,7 +438,7 @@ async fn reinvitation_binds_existing_principal_without_creating_one() {
     );
     assert_eq!(
         store
-            .redeem_reinvitation(redeem(&rand_secret(), 2), 500)
+            .redeem_reinvitation(redeem(&rand_reinvitation(), 2), 500)
             .await,
         Err(REJECT_CONSUMED)
     );
@@ -831,7 +833,7 @@ async fn whole_flow_writes_only_contract_tables() {
         .seed_recovery_code(&present(3, 9, &c9))
         .await
         .expect("seed");
-    let rein = rand_secret();
+    let rein = rand_reinvitation();
     invitations
         .seed_reinvitation(&reinvitation(&rein), &pid(2), 1_000)
         .await
@@ -948,7 +950,8 @@ async fn whole_flow_writes_only_contract_tables() {
     mark("d_reinvitation", REINVITATION, log_counts(&pool).await);
     // 参照実装での観測（契約の期待ではない）: 連絡先と role の行は消費で変わらない。
     let kept: (i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM principal_contacts), (SELECT count(*) FROM principal_roles)",
+        "SELECT (SELECT count(*) FROM principal_contacts), (SELECT count(*) FROM principal_roles \
+        WHERE principal_id <> convert_to('seed-invitation-issuer', 'UTF8'))",
     )
     .fetch_one(&pool)
     .await

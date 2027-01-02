@@ -28,6 +28,7 @@ use crate::host_authorizer::human_approval::{HumanApprovalInput, HumanApprovalRe
 use crate::host_authorizer::{ActorId, HostAuthorized, HostAuthorizer, ResourceId, principal_ref};
 use crate::invitation::INVITATION_VALUE_BYTES;
 use crate::ports::{Rng, RngError};
+use crate::reauth_gate::rejection::ReauthGateRejection;
 use crate::reauth_gate::{ReauthGateRefusal, check_recent_auth, resolve_session};
 use lifetime::InvitationLifetime;
 
@@ -183,7 +184,8 @@ impl InvitationIssueError {
                 | HumanApprovalRefusal::MethodMissing,
             )
             | AdminOperationRefusal::Host(_)
-            | AdminOperationRefusal::MarkMismatch => None,
+            | AdminOperationRefusal::MarkMismatch
+            | AdminOperationRefusal::SelfTarget => None,
         };
         Self::Refused {
             reauth,
@@ -242,6 +244,22 @@ pub(crate) enum InvitationStoreIssueError {
     Refused(InvitationIssueError),
     /// 通った後の入力の拒否と、書き込みの失敗。
     Write(InvitationWriteError),
+}
+
+impl InvitationStoreIssueError {
+    /// 関門と条件つきの発行の拒否の外向きの種類（`THRT-25`）。`None` はセッションの無効でも再認証で直る拒否でもない。
+    pub(crate) fn session_rejection(&self) -> Option<ReauthGateRejection> {
+        match self {
+            Self::Refused(error) => error.gate_refusal().map(ReauthGateRefusal::fold),
+            Self::Write(error) => match *error {
+                InvitationWriteError::Store(error) => ReauthGateRejection::of_acting_write(error),
+                InvitationWriteError::ContactMissing
+                | InvitationWriteError::PhoneNotAllowed
+                | InvitationWriteError::InvalidExpiry
+                | InvitationWriteError::Random(_) => None,
+            },
+        }
+    }
 }
 
 /// 値を作って保存の契約へ渡す。操作中のセッションの条件は保存の操作が確かめる。

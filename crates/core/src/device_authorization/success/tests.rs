@@ -6,10 +6,10 @@ use crate::client_registry::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LoadedRegistrations, RegistrationEntry,
     RegistrationValue as V, StatelessExceptionLifetimeMax,
 };
-use crate::device_authorization::verification_uri::DeviceIssuer;
 use crate::device_authorization::{
     AuthorizationHeader, check_start_client, check_start_request, check_start_scope,
 };
+use crate::issuer::Issuer;
 
 const FORM: Option<&str> = Some("application/x-www-form-urlencoded");
 const ISSUER: &str = "https://issuer.example.test";
@@ -72,7 +72,7 @@ fn make(s: &StartScoped<'_>, dev: &str, usr: &str, issuer: &str) -> Option<Start
         s,
         SecretString::new(dev.to_owned()),
         SecretString::new(usr.to_owned()),
-        &DeviceIssuer::new(issuer)?,
+        &Issuer::parse(issuer).ok()?,
         nz(77),
         nz(3),
     )

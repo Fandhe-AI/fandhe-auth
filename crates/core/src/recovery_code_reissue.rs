@@ -11,6 +11,7 @@ use crate::db_contract::{
     StoreError,
 };
 use crate::ports::{Rng, RngError};
+use crate::reauth_gate::rejection::ReauthGateRejection;
 use crate::reauth_gate::{ReauthGateRefusal, require_fresh};
 use crate::recovery_code_issue::{IssuedRecoveryCodes, generate_recovery_codes};
 
@@ -30,9 +31,21 @@ pub(crate) enum RecoveryCodeReissueError {
     Reissue(StoreError),
 }
 
+impl RecoveryCodeReissueError {
+    /// 関門と条件つきの再発行の拒否の外向きの種類。ほかは `None`（`THRT-25`）。
+    pub(crate) fn session_rejection(self) -> Option<ReauthGateRejection> {
+        match self {
+            Self::Gate(refusal) => Some(refusal.fold()),
+            Self::Reissue(error) => ReauthGateRejection::of_acting_write(error),
+            Self::Random(_) | Self::InvalidCodes => None,
+        }
+    }
+}
+
 /// 再認証を確かめてから、本人の復旧コードを置き換える。
 ///
 /// - 前提: CSRF の検査は呼び出し側。本人は引数で受けず、提示されたセッションからだけ取る。
+/// - 前提: `now_ms` は呼ぶ直前に時計の口（`HOST-1`）から取り直す。古い値は再認証の窓を緩める（`AUDB-16`）。
 /// - 戻り値: 保存に成功したときだけ平文の組。始まっている本人の復旧セッションは同じ操作で失効する。
 /// - 保存先は書き込みの中で操作中のセッションの条件を確かめる。`Reissue(Rejected(AlreadyConsumed))` は書き込みの時点で
 ///   条件を満たさなかったことを表し、平文は捨て、再試行も再認証の促しもしない（`SESS-38`・`AUDB-2`）。

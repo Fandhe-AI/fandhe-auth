@@ -51,7 +51,7 @@ impl FirstPasskeyGrantId {
         not(test),
         expect(
             dead_code,
-            reason = "no production caller until the issuing entry lands (#5571)"
+            reason = "no production caller until the external login flow is wired (#8337)"
         )
     )]
     pub(crate) fn generate(rng: &dyn Rng) -> Result<Self, RngError> {
@@ -113,7 +113,8 @@ pub enum FirstPasskeyGrantRoute {
 /// 経路の欄は持たず、保存の経路は再発行に固定する。受諾・JIT の発行はこの型で行わない
 /// （招待の消費・本人の作成・連結・セッションの確立と同じ単位に入れる必要があるため）。
 /// 用途の欄も持たず、型と操作の名前が「最初の passkey の登録だけ」に固定する。
-/// 期限は絶対の時刻（ミリ秒）。長さは `AuthConfig` の設定から呼び出し側が決める（`TASK-759`）。
+/// 期限は絶対の時刻（ミリ秒）。長さは `AuthConfig` の設定から呼び出し側が決める（`TASK-759`。本体の再発行の口は
+/// crate 内の `external_login` にあり、設定と `Clock` から作る）。
 /// `Debug` は値を出さない。crate の外から構造体リテラルで作れない。
 ///
 /// ```compile_fail
@@ -187,6 +188,7 @@ impl fmt::Debug for NewFirstPasskeyGrant {
 /// 許可の消費の入力（仮称）。
 ///
 /// 本人は保存する credential の本人から取り、許可の本人と credential の本人を食い違わせて渡せない形にする。
+/// 連結・接続・本人が有効かの値は持たない。保存の実装が行から判定する（案で人の確認待ち）。
 /// `Debug` は値を出さない。
 ///
 /// ```compile_fail
@@ -310,6 +312,7 @@ impl fmt::Debug for PendingFirstPasskeyGrant {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db_contract::CredentialId;
     use crate::external_assertion::{AssertionIssuer, ConnectionId, ExternalSubject};
     use crate::ports::fixed::{FixedRng, ScriptedRng};
     use std::collections::HashSet;
@@ -359,6 +362,43 @@ mod tests {
             .map(|_| FirstPasskeyGrantId::generate(rng).expect("id"))
             .collect::<HashSet<_>>()
             .len()
+    }
+
+    // 消費の入力の欄か、2 つの `new` の引数を足すとコンパイルが落ちる（`NewCredential` の欄は固定しない）。
+    // 有効かの結果を入力で受けない形（案で人の確認待ち）を、この範囲で固定する。
+    #[test]
+    fn audb_79_redemption_carries_no_validity_result() {
+        let _: fn(PrincipalId, CredentialId) -> NewCredential = NewCredential::new;
+        let new: fn(
+            FirstPasskeyGrantId,
+            ExternalIdentityKey,
+            SessionId,
+            NewCredential,
+        ) -> FirstPasskeyGrantRedemption = FirstPasskeyGrantRedemption::new;
+        let FirstPasskeyGrantRedemption {
+            id,
+            identity,
+            sid,
+            credential,
+        } = new(
+            FirstPasskeyGrantId::new(vec![1]).expect("id"),
+            ExternalIdentityKey::new(
+                ConnectionId::new("c").expect("connection"),
+                AssertionIssuer::new("https://issuer.example").expect("issuer"),
+                ExternalSubject::new("u").expect("subject"),
+            ),
+            SessionId::new("s").expect("sid"),
+            NewCredential::new(
+                PrincipalId::new(vec![1]).expect("principal"),
+                CredentialId::new(vec![2]).expect("credential"),
+            ),
+        );
+        let _: (
+            FirstPasskeyGrantId,
+            ExternalIdentityKey,
+            SessionId,
+            NewCredential,
+        ) = (id, identity, sid, credential);
     }
 
     #[test]

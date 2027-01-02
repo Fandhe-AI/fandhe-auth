@@ -32,6 +32,7 @@ use super::{AuthenticatedSession, PrincipalId, SessionId};
 ///     let _ = ActingSessionCondition { current, at_ms: 1 };
 /// }
 /// ```
+#[derive(Clone)]
 pub struct ActingSessionCondition {
     current: AuthenticatedSession,
     at_ms: i64,

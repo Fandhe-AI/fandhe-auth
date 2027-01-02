@@ -106,6 +106,7 @@ const RAW_READ: &str = "AUDB-68/raw-record-read-as-stored";
 const RAW_APPLY: &str = "ORST-13/raw-record-not-applied";
 const RAW_CONFIRM: &str = "AUDB-70/raw-record-keeps-difference";
 const REMOVAL_APPLIED: &str = "AUDB-68/removal-advances-applied";
+const REMOVAL_ACTING: &str = "AUDB-68/removal-refused-for-acting-session";
 const RECOVERY_APPLIED: &str = "AUDB-68/recovery-advances-applied";
 const REMOVAL_AHEAD: &str = "AUDB-68/removal-stops-before-unapplied";
 const RECOVERY_AHEAD: &str = "AUDB-68/recovery-stops-before-unapplied";
@@ -143,6 +144,7 @@ const FX_AGAIN: &str = "AUDB-68/reapply-again-keeps-state";
 const FX_RACE: &str = "AUDB-68/concurrent-reapply-keeps-state";
 const FX_LATE: &str = "ORST-5/older-record-arriving-late";
 const FX_SKIP: &str = "ORST-13/skipped-record-keeps-state";
+const KEPT_TIME: &str = "AUDB-68/reapply-keeps-earlier-removal-time";
 
 const CHANGED: &str = "the state or a time changed";
 
@@ -174,8 +176,9 @@ const NO_RECOVERY_NOTICE: &str = "the recovery recorded no notice";
 const CODES_LEFT: &str = "the recovery codes are not replaced by the new set";
 const OTHER_CHANGED: &str = "another principal was changed";
 const CHANGED_BY_REFUSAL: &str = "a refused operation changed the state";
+const NOT_REFUSED_ACTING: &str = "an invalid acting session was not refused";
 
-const ROWS: [Row; 99] = [
+const ROWS: [Row; 112] = [
     row(
         Part::A,
         Table::Tombstone,
@@ -645,6 +648,10 @@ const ROWS: [Row; 99] = [
         &[
             (REMOVAL_APPLIED, NOT_REVOKED),
             (REMOVAL_AHEAD, NOT_REVOKED),
+            (
+                REMOVAL_ACTING,
+                "the first removal did not revoke the passkey",
+            ),
             (REMOVAL_RACE, NOT_REVOKED),
         ],
     ),
@@ -1170,7 +1177,11 @@ const ROWS: [Row; 99] = [
             Shape::RewritesEffectTime,
             &[FX_AGAIN],
         ),
-        &[(FX_AGAIN, CHANGED), (FX_RACE, CHANGED)],
+        &[
+            (FX_AGAIN, "wrong principals 0, credentials 2, keys 0;"),
+            (FX_RACE, CHANGED),
+            (FX_SKIP, "wrong principals 0, credentials 4, keys 0;"),
+        ],
     ),
     row(
         Part::D,
@@ -1181,7 +1192,116 @@ const ROWS: [Row; 99] = [
             Shape::RewritesEffectTime,
             &[FX_AGAIN],
         ),
-        &[(FX_AGAIN, CHANGED), (FX_RACE, CHANGED)],
+        &[
+            (FX_AGAIN, "wrong principals 0, credentials 0, keys 1;"),
+            (FX_RACE, CHANGED),
+            (FX_SKIP, "wrong principals 0, credentials 0, keys 1;"),
+        ],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsStampsApplyTime,
+        (
+            "audb68-effects-stamps-apply-time",
+            Shape::RewritesEffectTime,
+            &[FX_KINDS],
+        ),
+        &[
+            (FX_KINDS, "wrong principals 0, credentials 1, keys 0;"),
+            (FX_AGAIN, "wrong principals 0, credentials 6, keys 3;"),
+            (FX_RACE, "wrong principals 0, credentials 6, keys 3;"),
+            (FX_SKIP, "wrong principals 0, credentials 1, keys 0;"),
+        ],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsTruncatesTime,
+        (
+            "audb68-effects-truncates-time",
+            Shape::RewritesEffectTime,
+            &[FX_KINDS],
+        ),
+        &[
+            (FX_KINDS, "wrong principals 0, credentials 1, keys 0;"),
+            (FX_AGAIN, "wrong principals 0, credentials 6, keys 3;"),
+            (FX_RACE, "wrong principals 0, credentials 6, keys 3;"),
+            (FX_SKIP, "wrong principals 0, credentials 1, keys 0;"),
+        ],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsNewerRecordMovesTime,
+        (
+            "audb68-effects-newer-record-moves-time",
+            Shape::RewritesEffectTime,
+            &[FX_AGAIN],
+        ),
+        &[
+            (FX_AGAIN, "wrong principals 0, credentials 2, keys 1;"),
+            (FX_RACE, "wrong principals 0, credentials 2, keys 1;"),
+            (FX_SKIP, "wrong principals 0, credentials 4, keys 1;"),
+        ],
+    ),
+    row(
+        Part::D,
+        Table::Effects,
+        Mode::EffectsReapplyMovesRemovalTime,
+        (
+            "audb68-effects-reapply-moves-removal-time",
+            Shape::RewritesEffectTime,
+            &[KEPT_TIME],
+        ),
+        &[(KEPT_TIME, "same record: the removal time moved")],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsLowersTime,
+        (
+            "audb68-effects-lowers-time",
+            Shape::RewritesEffectTime,
+            &[FX_AGAIN],
+        ),
+        &[(
+            FX_AGAIN,
+            "first: wrong principals 0, credentials 2, keys 1;",
+        )],
+    ),
+    row(
+        Part::D,
+        Table::Effects,
+        Mode::EffectsLowersTime,
+        (
+            "audb68-effects-lowers-removal-time",
+            Shape::RewritesEffectTime,
+            &[KEPT_TIME],
+        ),
+        &[(KEPT_TIME, "removal, earlier time: the removal time moved")],
+    ),
+    row(
+        Part::D,
+        Table::Effects,
+        Mode::EffectsReapplyMovesRecoveryTime,
+        (
+            "audb68-effects-reapply-moves-recovery-time",
+            Shape::RewritesEffectTime,
+            &[KEPT_TIME],
+        ),
+        &[(KEPT_TIME, "recovery, same record: the removal time moved")],
+    ),
+    row(
+        Part::D,
+        Table::Reapplied,
+        Mode::EffectsCollapsesBatchPerTarget,
+        (
+            "audb68-effects-collapses-batch-per-target",
+            Shape::RewritesEffectTime,
+            &[FX_AGAIN],
+        ),
+        &[(FX_AGAIN, "later call: the state or a time changed")],
     ),
     row(
         Part::E,
@@ -1228,8 +1348,8 @@ const ROWS: [Row; 99] = [
         &[
             (FX_KINDS, "wrong principals 0, credentials 2, keys 0;"),
             (FX_LATEST, "wrong principals 19, credentials 0, keys 0;"),
-            (FX_AGAIN, "wrong principals 5, credentials 1, keys 1;"),
-            (FX_RACE, "wrong principals 5, credentials 1, keys 1;"),
+            (FX_AGAIN, "wrong principals 5, credentials 6, keys 3;"),
+            (FX_RACE, "wrong principals 5, credentials 6, keys 3;"),
             (FX_SKIP, "wrong principals 0, credentials 1, keys 0;"),
         ],
     ),
@@ -1370,7 +1490,11 @@ const ROWS: [Row; 99] = [
             Shape::SkipsOperationEffect,
             &[FX_SKIP],
         ),
-        &[(FX_SKIP, "wrong principals 4, credentials 4, keys 1;")],
+        &[
+            (FX_AGAIN, "wrong principals 0, credentials 2, keys 1;"),
+            (FX_RACE, "wrong principals 0, credentials 2, keys 1;"),
+            (FX_SKIP, "wrong principals 4, credentials 4, keys 1;"),
+        ],
     ),
     row(
         Part::E,
@@ -1436,11 +1560,69 @@ const ROWS: [Row; 99] = [
         ),
         &[(REFUSED_CHANGES, CHANGED_BY_REFUSAL)],
     ),
+    row(
+        Part::Applied,
+        Table::Backed,
+        Mode::ActingIgnored,
+        (
+            "audb68-acting-ignored",
+            Shape::DropsStateCondition,
+            &[REMOVAL_ACTING],
+        ),
+        &[(REMOVAL_ACTING, NOT_REFUSED_ACTING)],
+    ),
+    row(
+        Part::Applied,
+        Table::Backed,
+        Mode::ActingUnstoredPasses,
+        (
+            "audb68-acting-unstored-passes",
+            Shape::DropsStateCondition,
+            &[REMOVAL_ACTING],
+        ),
+        &[(REMOVAL_ACTING, NOT_REFUSED_ACTING)],
+    ),
+    row(
+        Part::Applied,
+        Table::Backed,
+        Mode::ActingForeignPasses,
+        (
+            "audb68-acting-foreign-passes",
+            Shape::DropsStateCondition,
+            &[REMOVAL_ACTING],
+        ),
+        &[(REMOVAL_ACTING, NOT_REFUSED_ACTING)],
+    ),
+    row(
+        Part::Applied,
+        Table::Backed,
+        Mode::ActingRevokedPasses,
+        (
+            "audb68-acting-revoked-passes",
+            Shape::DropsStateCondition,
+            &[REMOVAL_ACTING],
+        ),
+        &[(REMOVAL_ACTING, NOT_REFUSED_ACTING)],
+    ),
+    row(
+        Part::Applied,
+        Table::Backed,
+        Mode::ActingRefusalSettles,
+        (
+            "audb68-acting-refusal-settles",
+            Shape::RecordsRefusedOperation,
+            &[REMOVAL_ACTING],
+        ),
+        &[
+            (REMOVAL_REFUSED, MOVED_NUMBER),
+            (REMOVAL_ACTING, MOVED_NUMBER),
+        ],
+    ),
 ];
 
 #[test]
 fn ledger_control_passes_the_tables_and_is_undetected_as_a_mutant() {
-    for (table, count) in TABLES.into_iter().zip([5, 21, 12, 6, 6, 3]) {
+    for (table, count) in TABLES.into_iter().zip([5, 21, 13, 7, 6, 3]) {
         let control = table.run("control", Mode::Correct);
         assert_eq!(
             (control.executed(), control.failed()),

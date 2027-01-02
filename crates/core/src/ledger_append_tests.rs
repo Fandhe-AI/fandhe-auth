@@ -5,8 +5,8 @@
 
 use crate::auth_config::AuthConfig;
 use crate::db_contract::{
-    AgentRegistrationRevocation, AuthenticatedSession, ChangeRecord, CredentialName,
-    LeasedOutboxNotice, LedgerApplyError, LedgerEntryKind, LedgerHead, LedgerId,
+    ActingSessionCondition, AgentRegistrationRevocation, AuthenticatedSession, ChangeRecord,
+    CredentialName, LeasedOutboxNotice, LedgerApplyError, LedgerEntryKind, LedgerHead, LedgerId,
     LedgerIdRegistration, LedgerOperatorId, LedgerPage, LedgerReceipt, LedgerSeq, LedgerSeqMatch,
     LedgerTip, OutboxEntryId, OutboxSenderId, PresentedSession, PrincipalHandle, PrincipalId,
     PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation, RecoveryCodeId,
@@ -21,7 +21,7 @@ use crate::db_contract::{
     SessionStore, StoreError, StoredCredential, TombstoneLedger,
 };
 use crate::db_contract::{
-    LedgerApplicationStore, LedgerGaps, LedgerReapplyBatch, LedgerReapplyReport,
+    LedgerApplicationStore, LedgerGapSettlement, LedgerReapplyBatch, LedgerReapplyReport,
 };
 use crate::external_login::ConnectionId;
 use crate::ledger_append::*;
@@ -46,6 +46,9 @@ mod ledger_ahead_tests;
 
 #[cfg(test)]
 mod ledger_pending_tests;
+
+#[cfg(test)]
+mod principal_deletion_tests;
 
 #[cfg(test)]
 mod world_writes_tests;
@@ -355,7 +358,8 @@ fn append_failures() -> Vec<StoreError> {
         | Rejection::ActorNotAccepted
         | Rejection::DifferentLedger
         | Rejection::UnregisteredLedger
-        | Rejection::LedgerRecordRequired => StoreError::Rejected(r),
+        | Rejection::LedgerRecordRequired
+        | Rejection::StateMismatch => StoreError::Rejected(r),
     };
     let rejections = [
         Rejection::AlreadyRegistered,
@@ -370,6 +374,7 @@ fn append_failures() -> Vec<StoreError> {
         Rejection::DifferentLedger,
         Rejection::UnregisteredLedger,
         Rejection::LedgerRecordRequired,
+        Rejection::StateMismatch,
     ];
     let mut failures = vec![StoreError::Retryable, StoreError::Unknown];
     failures.extend(rejections.map(probe));
@@ -711,7 +716,7 @@ fn remove(
         world,
         world,
         world,
-        &holder(),
+        ActingSessionCondition::new(holder(), 5),
         cid(id),
     ))
 }
@@ -1121,7 +1126,7 @@ impl LedgerApplicationStore for Marks {
 
     fn settle_ledger_gaps(
         &self,
-        _: &LedgerGaps,
+        _: &LedgerGapSettlement,
     ) -> impl Future<Output = Result<(), LedgerApplyError>> + Send {
         ready(Err(LedgerApplyError::Store(StoreError::Unknown)))
     }

@@ -2,7 +2,7 @@
 //!
 //! 正常系で「新しく失効した対象の通知」と「失効の記録 1 件」が残り、`keep_session`・他の本人・失効済みの対象には通知が無いことだけを見る。
 //! 同じトランザクションであることの証拠は、注入（ADB-13。6/8）と変異 M13-1 が持つ。
-//! 系列の通知の数え方（[`expected_lineage_notices`]）は仮置きで、決める人は利用者。ケースの id・型の名前はすべて仮称で人の確認待ち。
+//! 系列の通知の数え方（[`expected_lineage_notices`]）は `D-2026-12-31-3` の (3)(s)。ケースの id・型の名前はすべて仮称で人の確認待ち。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-47` の確定にも数えない（ACPT-7）。試験の回数は要件の値ではない（AUDB-23）。
 //! 失敗の理由は段の名前・本人の番号・欄の名前だけで、ID・セッション値・`jti` を出さない（SECR-23〜27）。
 
@@ -66,7 +66,7 @@ pub(super) fn expected_session_notices(newly_revoked: bool) -> usize {
     usize::from(newly_revoked)
 }
 
-/// 系列の通知の数え方（仮置き: 新しく失効した系列ごとに 1 件。TASK-608 節 4。決める人は利用者）。ここだけを直す。
+/// 系列の通知の数え方（新しく失効した系列ごとに 1 件。`D-2026-12-31-3` の (3)(s)）。
 pub(super) fn expected_lineage_notices(newly_revoked: bool) -> usize {
     usize::from(newly_revoked)
 }

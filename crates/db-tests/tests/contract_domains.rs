@@ -21,6 +21,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
+use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
 use fandhe_auth_db_tests::contract::audit::{
     AuditBusinessReadBack, AuditBusinessUnit, AuditReadBack, AuditedBusiness, BusinessUnitEnd,
     BusinessUnitOutcome, ReadBackAuditEntry,
@@ -40,6 +41,10 @@ use fandhe_auth_db_tests::contract::invitation::issuer::{
     InvitationInterleavedIssuerChange, InvitationIssuerChange, InvitationIssuerSeed,
     InvitationWithoutIssuerSeed, IssuerChange,
 };
+use fandhe_auth_db_tests::contract::invitation::reinvite::{
+    ReinvitationInterleaved, ReinvitationInterruptedIssue, ReinvitationIssueReadBack,
+    ReinvitationWithoutIssuerSeed,
+};
 use fandhe_auth_db_tests::contract::invitation::revoke::{
     InterleavedRevocationRace, InvitationInterleavedInvitationRevocation,
     InvitationInterruptedInvitationRevocation,
@@ -53,6 +58,7 @@ use fandhe_auth_db_tests::contract::pairwise_id::tamper::{
     PairwiseTamperOp, PairwiseTamperOutcome, PairwiseTamperProbe,
 };
 use fandhe_auth_db_tests::contract::principal::{PrincipalContactProbe, PrincipalSeed};
+use fandhe_auth_db_tests::contract::principal_state::PrincipalStateSeed;
 use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
 use fandhe_auth_db_tests::contract::revocation::OutboxNoticeSeed;
 use fandhe_auth_db_tests::contract::revocation::notice::{
@@ -84,6 +90,85 @@ mod s256;
 mod unit_suite;
 
 struct Unit;
+impl fandhe_auth_core::db_contract::PrincipalStateStore for Unit {
+    fn principal_state(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl Future<
+        Output = Result<Option<fandhe_auth_core::db_contract::PrincipalStateSnapshot>, StoreError>,
+    > + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn suspend_principal(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::PrincipalSuspension,
+        >,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn resume_principal(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::PrincipalResumption,
+        >,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn delete_principal(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::PrincipalDeletion,
+        >,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl PrincipalStateSeed for Unit {
+    fn seed_state_suspension(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn seed_state_principal(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn seed_state_session(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+        _: i64,
+    ) -> impl Future<
+        Output = Result<fandhe_auth_core::db_contract::AuthenticatedSession, StoreError>,
+    > + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn read_state_key_revocation(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl Future<Output = Result<Option<fandhe_auth_core::db_contract::LedgerSeq>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn read_state_records(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl Future<Output = Result<Vec<fandhe_auth_core::db_contract::ChangeKind>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 impl PrincipalStore for Unit {
     fn register_principal_contact(
         &self,
@@ -290,6 +375,16 @@ impl RefreshReuseReadBack for Unit {
         _: &[fandhe_auth_core::db_contract::RefreshJti],
         _: i64,
     ) -> impl std::future::Future<Output = Result<RefreshReuseEffects, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl fandhe_auth_db_tests::contract::ledger_backed::lineages::RefreshLineageNoticeReadBack
+    for Unit
+{
+    fn count_lineage_notices(
+        &self,
+        _: &[fandhe_auth_core::db_contract::RefreshJti],
+    ) -> impl std::future::Future<Output = Result<usize, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -607,6 +702,50 @@ impl ReinvitationSeed for Unit {
         &self,
         _: &fandhe_auth_core::db_contract::PresentedReinvitation,
         _: &fandhe_auth_core::db_contract::PrincipalId,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl ReinvitationIssueReadBack for Unit {
+    fn count_reinvitation_rows(
+        &self,
+        _: &fandhe_auth_core::db_contract::PresentedReinvitation,
+    ) -> impl std::future::Future<Output = Result<usize, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl ReinvitationInterruptedIssue for Unit {
+    fn issue_reinvitation_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::ReinvitationIssuance>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl ReinvitationInterleaved for Unit {
+    fn issue_reinvitation_with_interleaved_change<'a>(
+        &'a self,
+        _: Recorded<fandhe_auth_core::db_contract::ReinvitationIssuance>,
+        _: InterleavedOperation<'a>,
+    ) -> impl std::future::Future<Output = Result<InterleavedOutcome<()>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn redeem_reinvitation_with_interleaved_change<'a>(
+        &'a self,
+        _: Recorded<fandhe_auth_core::db_contract::ReinvitationRedemption>,
+        _: i64,
+        _: InterleavedOperation<'a>,
+    ) -> impl std::future::Future<Output = Result<InterleavedOutcome<PrincipalId>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl ReinvitationWithoutIssuerSeed for Unit {
+    fn seed_reinvitation_without_issuer(
+        &self,
+        _: &fandhe_auth_core::db_contract::PresentedReinvitation,
+        _: &PrincipalId,
         _: i64,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
@@ -1450,6 +1589,12 @@ fn token_revoked_reuse_tables_are_complete_and_unknown_is_a_failure() {
     assert_eq!((report.executed(), report.failed()), (7, 7));
     let (report, _) = run(contract::token::revoked_reuse::revoked_reuse_connection_cases());
     assert_eq!((report.executed(), report.failed()), (1, 1));
+    let (report, _) = run(contract::token::revoked_reuse::revoked_lineage_notice_cases());
+    assert_eq!((report.executed(), report.failed()), (3, 3));
+    let (report, _) = run(contract::token::revoked_reuse::revoked_lineage_interrupted_cases());
+    assert_eq!((report.executed(), report.failed()), (2, 2));
+    let (report, _) = run(contract::token::exchange_lineage::code_lineage_notice_cases());
+    assert_eq!((report.executed(), report.failed()), (3, 3));
 }
 
 #[test]
@@ -1690,6 +1835,13 @@ fn reinvitation_table_has_three_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn reinvite_table_has_twelve_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, _) = run(contract::invitation::reinvite::reinvite_cases());
+    assert_eq!((report.executed(), report.failed()), (12, 12));
+}
+
+#[test]
 fn invitation_replay_table_has_four_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::invitation::replay::replay_cases());
@@ -1905,22 +2057,30 @@ fn pairwise_id_tables_have_five_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn ledger_tables_have_5_21_12_6_22_6_5_and_3_cases_and_unknown_is_a_failure() {
+fn principal_state_table_has_47_cases_and_unknown_is_a_failure() {
+    let (report, calls) = run(contract::principal_state::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (47, 47, 47));
+}
+
+#[test]
+fn ledger_tables_have_5_21_13_7_25_6_5_3_and_3_cases_and_unknown_is_a_failure() {
     // 読み取りの成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::tombstone_ledger::cases());
     assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
     let (report, calls) = run(contract::ledger_application::cases());
     assert_eq!((report.executed(), report.failed(), calls), (21, 21, 21));
     let (report, calls) = run(contract::ledger_backed::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (12, 12, 12));
+    assert_eq!((report.executed(), report.failed(), calls), (13, 13, 13));
     let (report, calls) = run(contract::ledger_backed::effects::effect_cases());
-    assert_eq!((report.executed(), report.failed(), calls), (6, 6, 6));
+    assert_eq!((report.executed(), report.failed(), calls), (7, 7, 7));
     let (report, calls) = run(contract::ledger_backed::lineages::lineage_cases());
-    assert_eq!((report.executed(), report.failed(), calls), (22, 22, 22));
+    assert_eq!((report.executed(), report.failed(), calls), (25, 25, 25));
     let (report, calls) = run(contract::ledger_effects::cases());
     assert_eq!((report.executed(), report.failed(), calls), (6, 6, 6));
     let (report, calls) = run(contract::ledger_invitations::cases());
     assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
+    let (report, calls) = run(contract::ledger_settlement::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
     let (report, calls) = run(contract::ledger_raw_records::cases());
     assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
 }

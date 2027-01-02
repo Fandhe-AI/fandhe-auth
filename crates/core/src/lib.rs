@@ -17,7 +17,8 @@
 //! - [`attempt_gate`]: 組込み先の前段の試行の制限を問う口（trait 名以外は仮称・人の確認待ち。`HOST-26`。TASK-815 1/8）。
 //! - [`db_contract`]: 認証 DB の契約 trait の置き場。core の module とする案は 2026-12-01 に利用者から委任を受けた主エージェントの案で、
 //!   決定ではなく spec に記録なし（DPOL-38 は〔提案〕として許す〔検討中〕）。module 名は仮称。
-//! - [`rp_config`]: RP の設定の環境区分の型と、開発の区分の検査・本番の区分の受理の条件（一部。残りは TASK-197 の後続。crate 内。`PKEY-17`）。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は組込み先。
+//! - `issuer`: 自社の Provider の発行者の識別子の型と形の検査（仮称・crate 内・人の確認待ち。`DPOL-48`。TASK-780 1/6）。
+//! - [`rp_config`]: RP の設定の環境区分の型（`RpProfile`。公開）と、開発の区分の検査・本番の区分の受理の条件（`RpConfig`・`validate`・`RpConfigRejected`。crate 内。公開の範囲は未決で TASK-781。`PKEY-17`・`PKEY-40`）。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は組込み先。
 //!   不明な値の扱い（設定の文字列の読み込みを組込み先に任せる）は 2026-12-01 の利用者の決定で、spec に記録なし。
 //! - 静的な設定からの登録の読み込みは [`client_registry`] に置く（`OCL-7`・`OCL-63`・`SESS-25`）。公開するのは入口と引数・戻り値の型だけ。
 //! - `provider_profile`: 開発プロファイルの選択と localhost の判定（`OPRV-73`・`DPOL-32`）。crate 内にとどめる。
@@ -31,6 +32,7 @@
 //! 保留した認可要求の表示の判定は [`pending_authz_display`] に置く（仮称・人の確認待ち。`UISF-5` の本体の部分を参照。TASK-774）。
 //! DPoP proof の検証部（D1〜D9・D11〜D14）の枠は `dpop` に置く（置き場と module 名は提案で、人の確認待ち）。
 //! 決まるまで crate の外に出さない（TODO(#7173)）。
+//! 認証が要る操作が引数で受ける主体の型と、資格情報の種別による拒否は `authenticated_principal` に置く（仮称・crate 内・人の確認待ち。`PKEY-41`・TASK-781 6/8）。
 //! 本人が passkey を削除する操作の入口は `passkey_delete` に置く。再認証の鮮度を確かめてから `ledger_append` の台帳先行の削除を通し、操作中のセッションは残す（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-33`・`SESS-34`・`SESS-38`・`AUDB-68`・TASK-234 1/6・4/6・TASK-616 6/8）。
 //! passkey の操作を始めてよいかの判定は `passkey_start` に置く（仮称・crate 内・人の確認待ち。`UISF-7` の本体の部分。TASK-774 4/8）。
 //! passkey の state の種類と本人を持つ型は `passkey_state` に置く（仮称・crate 内・人の確認待ち。TASK-190 1/8・2/8 で state の保存と `state_id` だけを返す処理、3/8 で一度だけの消費と期限の判定、追記 1/2 で login/finish の種類の照合を追加）。
@@ -43,7 +45,7 @@
 //! 状態の観測の型と `observe` の trait（`RVPG-62`・`AVLB-39`）は `status_observer` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-786）。
 //! インスタンスと DB の時計の差の記録は `clock_offset` に置く。閾値の判定と組込み先へ知らせる口はその子 module（名前・置き場は仮称で人の確認待ち。crate 内。`AVLB-31`・TASK-554 1/6〜3/6）。
 //! 登録済みの本人に最初の登録のモードを使わせない規則は `first_enrollment` に置く（仮称・crate 内・人の確認待ち。TASK-758 4/6。結線は TASK-782）。
-//! 署名鍵の管理の部品は `signing_key_management` に置く（仮称・crate 内・中身は後続。`D-2026-12-31-3` の (3)(d)・`SIGN-41`・TASK-348 1/8）。
+//! 署名鍵の管理の部品は `signing_key_management` に置く（仮称・crate 内。生成の口・`kid` の採番・状態遷移・保存の口・公開鍵の集合まで。`D-2026-12-31-3` の (3)(d)・`SIGN-41`・TASK-348 1/8〜4/8）。
 //! 本人トークンの 9 クレームの型は `access_claims` に置く（仮称・crate 内・人の確認待ち。TASK-327 1/8）。
 //! 重要な操作の再認証の鮮度の共通の関門は `reauth_gate` に置く（仮称・crate 内・人の確認待ち。`SESS-38`。TASK-236 2/8）。
 //! 自社 API Key／PAT の値の形式（接頭辞・乱数部・チェックサムの生成と解析。`AMTH-15`）と、平文を発行の戻り値で 1 回だけ返す形（`AMTH-16`）・保存用の鍵なし SHA-256 のハッシュ（`AMTH-17`）・保存の契約（`AUDB-77`）・ハッシュで引く定数時間の照合（`AMTH-17`・`AMTH-18`）・拒否の外向きの 1 種類化（`AMTH-18`）は `api_key` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-766）。発行時の期限の既定と上限の検査（`AMTH-19`）もここに置く（TASK-767 1/8）。
@@ -51,7 +53,7 @@
 //! 認証 Cookie の属性を組み立てる部品は `session_cookie` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-1`・TASK-214 1/8）。Cookie の読み取りと同名重複の拒否も同じ module（`SESS-4`。TASK-214 3/8）。
 //! 接続の無効化に伴う失効の入口は `connection_revocation` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`IDLK-10`・TASK-754 3/6）。
 //! 本人の停止に伴う失効の入口は `principal_revocation` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`IDLK-11`・TASK-754 4/6）。
-//! 本人の状態と遷移の表は `principal_state` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`LIFE-49`・`LIFE-50`・TASK-266 1/8）。
+//! 本人の状態・遷移の表・停止と再開と削除の保存の契約は `db_contract` に置き、管理者の停止・再開・削除と本人の削除の入口は `principal_state_change` に置く（名前・置き場は仮称で人の確認待ち。入口は crate 内。`LIFE-49`・`LIFE-50`・TASK-266・#1870）。
 //! セッションの一覧と個別失効で対象を指す不透明な識別子の生成は `session_handle` に置く（型は `db_contract::SessionHandle`。名前・置き場は仮称で人の確認待ち。生成は crate 内。`SESS-29`・`SESS-37`・TASK-231 2/8・5/8）。
 //! 本人のセッションの一覧に出してよい値の判定は `session_list_display` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`UISF-9`・TASK-774）。
 //! 本人のログアウト・他の全セッションの失効・1 件の失効の判定の入口は `session_logout` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-27`〜`SESS-29`・TASK-230 1/8・4/8・TASK-231 5/8）。
@@ -108,6 +110,14 @@ pub mod attempt_gate;
 mod audit_writer;
 pub mod auth_config;
 pub mod auth_event_sink;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; the operations that take it have no production caller yet"
+    )
+)]
+mod authenticated_principal;
 pub mod client_registry;
 #[cfg_attr(
     not(test),
@@ -195,6 +205,7 @@ mod invitation_issue;
     )
 )]
 mod invitation_revoke;
+mod issuer;
 #[cfg_attr(
     not(test),
     expect(
@@ -303,10 +314,10 @@ mod principal_revocation;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; callers land in later TASK-266 steps"
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no production caller until revocation and login refusal exist (TASK-267)"
     )
 )]
-mod principal_state;
+mod principal_state_change;
 #[cfg_attr(
     not(test),
     expect(
@@ -424,6 +435,13 @@ mod session_logout;
 )]
 mod session_value;
 pub mod signing_alg;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) is decided and the production generation port exists; the storage contract wiring lands in TASK-349"
+    )
+)]
 mod signing_key_management;
 #[cfg_attr(
     not(test),

@@ -25,8 +25,10 @@ use fandhe_auth_core::db_contract::{
 use std::future::Future;
 use std::pin::Pin;
 
+mod lineage_notice;
 /// 交換したクライアントが失効の通知の宛先に残る表（SESS-31・RVPG-1。TASK-389）。
 pub mod notice;
+pub use lineage_notice::code_lineage_notice_cases;
 
 /// このケース群の印。
 const TAG: u8 = 0xA1;
@@ -413,7 +415,7 @@ where
 
 /// コードの再提示は、回転で増えた分も含めて系列を全部失効させ、同じセッションの別の系列には触れない。
 /// 失効済みの系列への 2 回目の再提示も同じ拒否にし、消費済みの refresh の再提示は再利用と判定する。
-/// 失効の通知の件数はここでは読まない（扱いは仮置き）。
+/// 失効の通知の件数は [`code_lineage_notice_cases`] が見る。
 fn code_replay<S>(store: &S) -> CaseFuture<'_>
 where
     S: SessionStore

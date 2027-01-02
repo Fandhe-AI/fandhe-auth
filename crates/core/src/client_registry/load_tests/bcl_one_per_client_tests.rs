@@ -231,6 +231,16 @@ fn production_and_development_tables_match_the_literals() {
         (ui_https, Some(R::UserInfo), Some(R::UserInfo)),
         (ui_local, Some(R::NotHttps), Some(R::UserInfo)),
         (
+            "https://rp.example/bcl#".into(),
+            Some(R::Fragment),
+            Some(R::Fragment),
+        ),
+        (
+            "http://localhost:8080/bcl#f".into(),
+            Some(R::NotHttps),
+            Some(R::Fragment),
+        ),
+        (
             "ftp://localhost/x".into(),
             Some(R::NotHttps),
             Some(R::NotHttps),

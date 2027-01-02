@@ -159,3 +159,11 @@
 
 `session_not_human` は、末尾が会話の識別子の名前に当たる語を避けた（`make console-iso` の C2。走査は変えていない）。
 API Key の操作の拒否は `ApiKeyRejected` のままで、この種別を使わない。
+
+## 追記（2026-12-31。`TASK-263` 3/10・#1862。上の文は記録した時点のもので、書き換えない）
+
+拒否の理由の語に `self_target`（操作者自身を対象にした再招待）を足した（互換を保つ追加。仮称・人の確認待ち）。詳細は `task-263-reinvite-issue.md`。
+
+## 追記（2026-12-31。#7881。上の文は記録した時点のもので、書き換えない）
+
+公開の認可の口（`task-725-host-authorizer.md` の同じ日の追記）は全ての `AdminAction` を受けるので、`AdminActionEventDetail::operation` の語に `api_key_issue`・`api_key_revoke`・`api_key_scope_delegate` を足した（仮称・人の確認待ち）。上の「API Key の操作の拒否は `ApiKeyRejected` のままで、この種別を使わない」は crate の中の経路の話で、公開の口から API Key の操作を問うた拒否は `AdminActionRejected` になる。

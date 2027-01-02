@@ -5,16 +5,17 @@
 //! 書き込みの記録は試験の準備（トリガ）で、migration ではない。失敗の文に ID・ハンドル・名前を出さない（SECR-23〜27）。
 
 use fandhe_auth_adapter_pg::{
-    PgCredentialStore, PgRevocationStore, PgWebauthnStateStore, install_revocation_schema,
-    install_schema, install_webauthn_state_schema,
+    PgCredentialStore, PgRevocationStore, PgSessionStore, PgWebauthnStateStore,
+    install_revocation_schema, install_schema, install_webauthn_state_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationRevocation, ChangeKind, CredentialId, CredentialName, CredentialRevocation,
-    CredentialStore, LeasedOutboxNotice, NewCredential, OutboxEntryId, OutboxSenderId,
-    PrincipalHandle, PrincipalId, PrincipalRevocation, Recorded, RevocationStore,
-    SessionRevocation, StoreError, StoredCredential, WebauthnState, WebauthnStateId,
-    WebauthnStateStore,
+    ActingSessionAfter, ActingSessionCondition, AgentRegistrationRevocation, AuthenticatedSession,
+    ChangeKind, CredentialId, CredentialName, CredentialRevocation, CredentialStore,
+    LeasedOutboxNotice, NewCredential, OutboxEntryId, OutboxSenderId, PrincipalHandle, PrincipalId,
+    PrincipalRevocation, Recorded, RevocationStore, SessionId, SessionRevocation, StoreError,
+    StoredCredential, WebauthnState, WebauthnStateId, WebauthnStateStore,
 };
+use fandhe_auth_db_tests::contract::session::ActingSessionSeed;
 use fandhe_auth_db_tests::contract::{
     self,
     credential::lifecycle::{CredentialLifecycleSeed, CredentialLifecycleWriteWatch, WatchWindow},
@@ -200,6 +201,27 @@ impl RevocationStore for Store {
     }
 }
 
+impl ActingSessionSeed for Store {
+    async fn seed_acting_session(
+        &self,
+        who: &PrincipalId,
+        at_ms: i64,
+    ) -> Result<SessionId, StoreError> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let sid = SessionId::new(format!(
+            "{:016x}",
+            std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), n)
+        ))
+        .ok_or(StoreError::Unknown)?;
+        PgSessionStore::new(self.pool.clone())
+            .seed_standard_session(&sid, at_ms, at_ms, at_ms + 3_600_000)
+            .await?;
+        self.revocations.seed_session_principal(&sid, who).await?;
+        Ok(sid)
+    }
+}
+
 impl CredentialLifecycleSeed for Store {
     fn seed_principal_handle(
         &self,
@@ -361,9 +383,24 @@ async fn sign_count_update_is_rejected_after_revocation_on_pg() {
             .await
             .expect("register");
     }
+    let at = 1_700_000_000_000;
+    let sid = SessionId::new(format!(
+        "{:016x}",
+        std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), "sign-count")
+    ))
+    .expect("sid");
+    PgSessionStore::new(pool.clone())
+        .seed_standard_session(&sid, at, at, at + 3_600_000)
+        .await
+        .expect("session");
+    PgRevocationStore::new(pool.clone())
+        .seed_session_principal(&sid, &p)
+        .await
+        .expect("owner");
+    let acting = ActingSessionCondition::new(AuthenticatedSession::new(sid, p.clone()), at);
     PgRevocationStore::new(pool.clone())
         .revoke_credential_with_notice(Recorded::new(
-            CredentialRevocation::new(p.clone(), gone.clone(), None, 1_700_000_000_000),
+            CredentialRevocation::new(acting, gone.clone(), ActingSessionAfter::Keep),
             ChangeKind::Revocation,
         ))
         .await

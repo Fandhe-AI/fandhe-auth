@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 
+use fandhe_auth_core::auth_event_sink::{AuthEvent, AuthEventSink, SinkError};
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_core::host_authorizer::{
     ActorId, AdminAction, AuthorizeError, Decision, HostAuthorizer, ResourceId,
@@ -23,6 +24,9 @@ use fandhe_auth_core::outbound_http::{
 };
 use fandhe_auth_core::ports::{Clock, Rng, RngError};
 use fandhe_auth_core::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
+use fandhe_auth_db_tests::contract::auth_event_sink::{
+    AuthEventSinkProbe, RecordedRejection, SinkOutcome,
+};
 use fandhe_auth_db_tests::contract::host_authorizer::{
     AuthorizerOutcome, DecisionScope, HostAuthorizerProbe,
 };
@@ -30,7 +34,7 @@ use fandhe_auth_db_tests::contract::outbound_http::{OutboundHttpProbe, OutboundO
 use fandhe_auth_db_tests::contract::port::ProbeFailed;
 use fandhe_auth_db_tests::contract::rng::RngProbe;
 use fandhe_auth_db_tests::contract::secret_provider::{SecretFault, SecretProviderProbe};
-use fandhe_auth_db_tests::suite;
+use fandhe_auth_db_tests::suite::{self, HostPortReports};
 use fandhe_auth_secret::SecretString;
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -185,6 +189,47 @@ impl HostAuthorizerProbe for HostAdmin {
     }
 }
 
+/// 受け取った内容を自分の行の形で持つ送り先。扱えない種別は捨てずに失敗を返す。
+#[derive(Default)]
+struct HostSink {
+    rows: Mutex<Vec<RecordedRejection>>,
+    outcome: Mutex<Option<SinkOutcome>>,
+}
+
+impl AuthEventSink for HostSink {
+    async fn record(&self, ev: AuthEvent) -> Result<(), SinkError> {
+        match *locked(&self.outcome) {
+            Some(SinkOutcome::Fail(e)) => return Err(e),
+            Some(SinkOutcome::NoResponse) => return Err(SinkError::Timeout),
+            Some(SinkOutcome::Accept) | None => {}
+        }
+        let AuthEvent::AdminActionRejected { detail, .. } = &ev else {
+            return Err(SinkError::Unknown);
+        };
+        locked(&self.rows).push(RecordedRejection {
+            operation: detail.operation().to_owned(),
+            reason_code: detail.reason_code().to_owned(),
+            at_ms: detail.at_ms(),
+        });
+        Ok(())
+    }
+}
+
+impl AuthEventSinkProbe for HostSink {
+    async fn inject(&self, outcome: SinkOutcome) -> Result<(), ProbeFailed> {
+        *locked(&self.outcome) = Some(outcome);
+        Ok(())
+    }
+
+    async fn recorded(&self) -> Result<Vec<RecordedRejection>, ProbeFailed> {
+        Ok(locked(&self.rows).clone())
+    }
+
+    fn wait_limit(&self) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+}
+
 /// 送るたびに解決して検査し、再試行も接続の使い回しもしない模擬。
 #[derive(Default)]
 struct HostHttp {
@@ -272,11 +317,29 @@ impl OutboundHttpProbe for HostHttp {
     }
 }
 
+/// 6 ポートの報告を束ねる。1 つでも流し忘れれば `assert_clean` が失敗する。
 #[test]
 fn lib11_host24_port_implementations_run_the_suites() {
-    block_on(suite::clock("third-party", || HostClock(AtomicI64::new(0))));
-    block_on(suite::rng("third-party", HostRng::new));
-    block_on(suite::secret_provider("third-party", HostSecrets::default));
-    block_on(suite::host_authorizer("third-party", HostAdmin::default));
-    block_on(suite::outbound_http("third-party", HostHttp::default));
+    HostPortReports::new()
+        .with(block_on(suite::auth_event_sink_report(
+            "third-party",
+            HostSink::default,
+        )))
+        .with(block_on(suite::clock_report("third-party", || {
+            HostClock(AtomicI64::new(0))
+        })))
+        .with(block_on(suite::rng_report("third-party", HostRng::new)))
+        .with(block_on(suite::secret_provider_report(
+            "third-party",
+            HostSecrets::default,
+        )))
+        .with(block_on(suite::host_authorizer_report(
+            "third-party",
+            HostAdmin::default,
+        )))
+        .with(block_on(suite::outbound_http_report(
+            "third-party",
+            HostHttp::default,
+        )))
+        .assert_clean();
 }

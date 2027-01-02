@@ -2,17 +2,18 @@
 //!
 //! - 表は業務の DB に置く。台帳の DB とは別。
 //! - 呼び出し元の義務: 復元か書き込みの失敗かの判定の結果か、運用担当の記録を固定する前に再適用を呼ばない（ORST-13）。
-//! - 本人の状態の表を読むのは今は招待の発行・消費・照会・取り消し（[`crate::invitation`]）だけで、API Key・連絡先・接続・退役した鍵の
-//!   表は、まだどの認証・発行・鍵の登録の経路からも読まれない。
+//! - 本人の状態の表を読むのは今は招待の発行・消費・照会・取り消しと、再招待の発行・消費
+//!   （[`crate::invitation`]・`crate::reinvitation`）と停止・再開・削除（`crate::principal_state`）だけで、API Key・連絡先・接続・退役した鍵の表は、まだどの認証・発行・鍵の登録の経路からも読まれない。
 //!   読む経路の追跡先（割り当ては Claude の読み）: 本人の状態のほかの経路 TODO(#2327)、API Key TODO(#5668)、
 //!   連絡先 TODO(#1732)、接続 TODO(#5537)、退役した鍵 TODO(#1588)（再登録の拒否は #1588 の追記で追う）。
 //!   また、停止・削除・passkey の削除（復旧での全削除を含む）の適用で、既存のセッション・refresh・エージェントの
-//!   登録を失効させることを定めていない（未決。TODO(#7896)）。それらが使えるまま残るうちや、読む経路の無い種類が
+//!   登録を失効させることを定めていない（未決。TODO(#8324)）。それらが使えるまま残るうちや、読む経路の無い種類が
 //!   あるうちは、呼び出し元は `Ok` を理由に発行を再開しない（`ORST-5`・`ORST-7`・`AUDB-47`・`LIFE-32`・`SESS-33`）。
 //! - ID の受理の範囲は台帳（`bytea`。長さの上限なし）に合わせる。適用先の ID の列は `bytea` にし、一意性は
 //!   ID の SHA-256 の一意索引で持つ（失効した credential の表は hash の排他制約）。生成列は値がダンプに出ないので使わない。
 //!   `text` の `signing_keys.kid` に入らない `kid` の退役は、退役の表にだけ残す。
 //! - 行のロックは「適用した番号の行 → 対象の状態 → 番号の行」の順。番号を進める通常の操作も同じ順にする。
+//!   再適用は番号の順、停止・再開・削除は ID の順で状態の行をロックするので、重なると `Retryable` になりうる。
 //! - `ledger_id` の列は、アプリの役割に更新の権限を与えない（列ごとの権限で絞る）。登録は運用担当の役割で行う。
 //!   この参照実装は権限を分けていない。組込み先の義務。
 //!
@@ -22,7 +23,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    LedgerApplicationStore, LedgerApplyError, LedgerEntryKind, LedgerGaps, LedgerId,
+    LedgerApplicationStore, LedgerApplyError, LedgerEntryKind, LedgerGapSettlement, LedgerId,
     LedgerIdRegistration, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq,
     LedgerSeqMatch, LedgerTarget, LedgerTip, Rejection, StoreError,
 };
@@ -54,7 +55,7 @@ pub(crate) const PRINCIPAL_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.pri
     state_seq bigint CHECK (state_seq >= 1), \
     api_keys_revoked_seq bigint CHECK (api_keys_revoked_seq >= 1), \
     contact_reconfirm_seq bigint CHECK (contact_reconfirm_seq >= 1), \
-    CHECK ((state IS NULL) = (state_seq IS NULL))); \
+    CHECK (state_seq IS NULL OR state IS NOT NULL)); \
     CREATE UNIQUE INDEX IF NOT EXISTS principal_ledger_states_id_key \
     ON public.principal_ledger_states ((sha256(principal_id)))";
 
@@ -74,6 +75,16 @@ pub(crate) const SIGNING_KEY_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.s
     CREATE UNIQUE INDEX IF NOT EXISTS signing_key_ledger_states_id_key \
     ON public.signing_key_ledger_states ((sha256(kid)))";
 
+/// 欠番の操作の監査の記録（`AUDB-70`・`HOST-12`）。この実装は書き足すだけで、更新も削除もしない。
+pub(crate) const SETTLEMENT_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.ledger_gap_settlements (\
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
+    operator_id bytea NOT NULL CHECK (octet_length(operator_id) > 0), \
+    at_ms bigint NOT NULL, \
+    ledger_id bytea NOT NULL CHECK (octet_length(ledger_id) = 16), \
+    seqs bigint[] NOT NULL)";
+
+const INSERT_SETTLEMENT: &str = "INSERT INTO public.ledger_gap_settlements \
+    (operator_id, at_ms, ledger_id, seqs) VALUES ($1, $2, $3, $4)";
 const READ_COMMITTED: &str = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
 const APPLIED_SEQ: &str =
     "SELECT applied_seq FROM public.ledger_application_state WHERE state_id = 1";
@@ -120,7 +131,7 @@ const SET_DELETED: &str = "INSERT INTO public.principal_ledger_states AS t \
     ON CONFLICT ((sha256(principal_id))) DO UPDATE SET state = 'deleted', state_seq = \
     CASE WHEN t.state = 'deleted' THEN GREATEST(t.state_seq, EXCLUDED.state_seq) \
     ELSE EXCLUDED.state_seq END WHERE t.principal_id = EXCLUDED.principal_id";
-const REVOKE_API_KEYS: &str = "INSERT INTO public.principal_ledger_states AS t \
+pub(crate) const REVOKE_API_KEYS: &str = "INSERT INTO public.principal_ledger_states AS t \
     (principal_id, api_keys_revoked_seq) VALUES ($1, $2) \
     ON CONFLICT ((sha256(principal_id))) DO UPDATE SET api_keys_revoked_seq = \
     GREATEST(t.api_keys_revoked_seq, EXCLUDED.api_keys_revoked_seq) \
@@ -133,7 +144,7 @@ const RECONFIRM_CONTACT: &str = "INSERT INTO public.principal_ledger_states AS t
 /// 鍵の行の有無によらず退役を残す（再登録の拒否は TODO(#1588)。再登録の拒否は #1588 の追記で追う）。
 const KEEP_RETIRED_KEY: &str = "INSERT INTO public.signing_key_ledger_states AS t \
     (kid, retired_at, seq) VALUES ($1, $2, $3) \
-    ON CONFLICT ((sha256(kid))) DO UPDATE SET retired_at = LEAST(t.retired_at, EXCLUDED.retired_at), \
+    ON CONFLICT ((sha256(kid))) DO UPDATE SET \
     seq = GREATEST(t.seq, EXCLUDED.seq) WHERE t.kid = EXCLUDED.kid";
 const RETIRE_KEY: &str = "UPDATE signing_keys SET state = 'retired', retired_at = $2 \
     WHERE kid = $1 AND state <> 'retired'";
@@ -164,6 +175,7 @@ pub async fn install_ledger_application_schema(pool: &PgPool) -> Result<(), sqlx
     sqlx::raw_sql(APPLIED_SCHEMA).execute(pool).await?;
     sqlx::raw_sql(PRINCIPAL_SCHEMA).execute(pool).await?;
     sqlx::raw_sql(SIGNING_KEY_SCHEMA).execute(pool).await?;
+    sqlx::raw_sql(SETTLEMENT_SCHEMA).execute(pool).await?;
     sqlx::raw_sql(CONNECTION_SCHEMA)
         .execute(pool)
         .await
@@ -243,7 +255,7 @@ fn classify(code: Option<&str>) -> StoreError {
     }
 }
 
-fn classify_sqlx(e: &sqlx::Error) -> StoreError {
+pub(crate) fn classify_sqlx(e: &sqlx::Error) -> StoreError {
     match e {
         sqlx::Error::PoolTimedOut => StoreError::Retryable,
         sqlx::Error::Database(db) => classify(db.code().as_deref()),
@@ -538,9 +550,12 @@ impl LedgerApplicationStore for PgLedgerApplicationStore {
         tx.commit().await.map_err(|e| store(classify_sqlx(&e)))
     }
 
-    /// 欠番は区分の行だけを書く。1 つでも別の区分なら全体を巻き戻す。
-    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), LedgerApplyError> {
-        let seqs: Vec<i64> = gaps.numbers().iter().map(|s| s.get()).collect();
+    /// 欠番は区分の行と監査の記録を書く。1 つでも別の区分か、記録を書けなければ全体を巻き戻す。
+    async fn settle_ledger_gaps(
+        &self,
+        settlement: &LedgerGapSettlement,
+    ) -> Result<(), LedgerApplyError> {
+        let seqs: Vec<i64> = settlement.numbers().iter().map(|s| s.get()).collect();
         let mut tx = self
             .pool
             .begin()
@@ -549,10 +564,18 @@ impl LedgerApplicationStore for PgLedgerApplicationStore {
         begin_ledger_backed(&mut tx)
             .await
             .map_err(LedgerApplyError::Store)?;
-        check_ledger(&mut tx, gaps.ledger()).await?;
+        check_ledger(&mut tx, settlement.ledger()).await?;
         settle_numbers(&mut tx, &seqs)
             .await
             .map_err(LedgerApplyError::Store)?;
+        sqlx::query(INSERT_SETTLEMENT)
+            .bind(settlement.operator().as_bytes())
+            .bind(settlement.at_ms())
+            .bind(settlement.ledger().to_bytes().to_vec())
+            .bind(&seqs)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| LedgerApplyError::Store(classify_sqlx(&e)))?;
         tx.commit()
             .await
             .map_err(|e| LedgerApplyError::Store(classify_sqlx(&e)))

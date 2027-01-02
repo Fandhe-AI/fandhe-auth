@@ -9,7 +9,7 @@ use super::fake_tests::{FakeInfo, FakeSessions, presented, principal};
 use super::rejection::ReauthGateRejection;
 use super::{ReauthGateRefusal, require_fresh};
 use crate::auth_config::DEFAULT_REAUTH_WINDOW;
-use crate::db_contract::{SessionScope, StoreError};
+use crate::db_contract::{Rejection, SessionScope, StoreError};
 
 const NOW: i64 = 5_000;
 const W: i64 = 1_000;
@@ -221,4 +221,33 @@ fn sess45_the_dedicated_error_prints_fixed_text() {
     assert_eq!(e.to_string(), "reauthentication required");
     assert_eq!(format!("{e:?}"), "ReauthRequired");
     assert!(std::error::Error::source(&e).is_none());
+}
+
+// SESS-38・SESS-45・THRT-25: 条件つきの書き込みの誤りは、使用済みの拒否だけを「セッションが無効」へ写す。
+#[test]
+fn sess38_only_one_write_rejection_means_an_invalid_session() {
+    let rejections = [
+        Rejection::AlreadyRegistered,
+        Rejection::AlreadyConsumed,
+        Rejection::Expired,
+        Rejection::Reused,
+        Rejection::CapacityReached,
+        Rejection::AlreadyLinked,
+        Rejection::LastLoginMethod,
+        Rejection::Collision,
+        Rejection::ActorNotAccepted,
+        Rejection::DifferentLedger,
+        Rejection::UnregisteredLedger,
+        Rejection::LedgerRecordRequired,
+        Rejection::StateMismatch,
+    ];
+    for rejection in rejections {
+        let got = ReauthGateRejection::of_acting_write(StoreError::Rejected(rejection));
+        let want = (rejection == Rejection::AlreadyConsumed)
+            .then_some(ReauthGateRejection::SessionInvalid);
+        assert!(got == want, "{rejection:?}: {got:?}");
+    }
+    for error in [StoreError::Retryable, StoreError::Unknown] {
+        assert!(ReauthGateRejection::of_acting_write(error).is_none());
+    }
 }

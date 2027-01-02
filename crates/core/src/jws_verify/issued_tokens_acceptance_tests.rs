@@ -61,6 +61,13 @@ impl Ports {
         }
     }
 
+    pub(super) fn verify_ports(&self) -> VerifyPorts<'_> {
+        VerifyPorts {
+            es256: &self.es,
+            rs256: &self.rs,
+        }
+    }
+
     pub(super) fn calls(&self) -> (usize, usize) {
         (self.es.calls.get(), self.rs.calls.get())
     }
@@ -77,7 +84,7 @@ pub(super) fn audience(set: &IssuedSet, kind: TokenKind) -> &'static str {
 /// 方式・種別・`iss`・`aud` を発行側の値で固定した検証の設定。
 fn config(set: &IssuedSet, of: &IssuedToken, aud: &str) -> VerifierConfig {
     VerifierConfig::new(
-        VerifyIssuer::new(set.iss).expect("iss"),
+        VerifyIssuer::new(set.iss.as_str()).expect("iss"),
         VerifyAudience::new(aud).expect("aud"),
         of.kind,
         of.alg,
@@ -93,13 +100,9 @@ pub(super) fn verify_signature<'t>(
     keys: &VerifyKeySet,
     ports: &Ports,
 ) -> Result<SignatureChecked<'t>, VerifyRejection> {
-    let ports = VerifyPorts {
-        es256: &ports.es,
-        rs256: &ports.rs,
-    };
     config(set, of, aud)
         .allowlist()
-        .verify_compact(token, keys, &ports)
+        .verify_compact(token, keys, &ports.verify_ports())
 }
 
 /// 署名の段を通ったものをクレームの段に通す。

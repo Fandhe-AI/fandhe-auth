@@ -13,10 +13,10 @@ workspace = true
 
 [dependencies]
 # 保存の口（SessionTokenStore・SessionLock）の契約ケースが trait を呼ぶ（TASK-325・#8151。許可表の行は利用者の決定）。
-fandhe-auth-client = { path = "../client", version = "=0.0.26" }
-fandhe-auth-core = { path = "../core", version = "=0.0.26" }
+fandhe-auth-client = { path = "../client", version = "=0.0.29" }
+fandhe-auth-core = { path = "../core", version = "=0.0.29" }
 # PresentedRecoveryCode の秘密部の型（SecretString。SECR-30・SECR-31）。許可表の行は既にある。
-fandhe-auth-secret = { path = "../secret", version = "=0.0.26" }
+fandhe-auth-secret = { path = "../secret", version = "=0.0.29" }
 
 [dev-dependencies]
 # 試験専用: 外部ログイン Plugin の契約テストに渡す S256 の計算（`CodeChallengeSource`。SHA-256 は自作しない。DPOL-47）。

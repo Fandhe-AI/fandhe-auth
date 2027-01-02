@@ -11,6 +11,7 @@ use std::time::Duration;
 use crate::db_contract::{
     ActingSessionCondition, Contact, PresentedSession, PrincipalId, SessionStore,
 };
+use crate::reauth_gate::rejection::ReauthGateRejection;
 use crate::reauth_gate::{ReauthGateRefusal, require_fresh};
 
 #[cfg(test)]
@@ -57,7 +58,8 @@ impl fmt::Debug for ContactChange {
 /// [`Contact::comparison_key`]、保存と配送は [`Contact::as_str`]。失敗は `Output` で返し、成功と読ませない。
 /// [`ContactChange::acting_session`] の条件（定義は [`ActingSessionCondition`]）を変更の書き込みと同じ 1 つの操作の中で
 /// 確かめ、不成立なら何も変えず、理由を区別しない失敗を `Output` で返す。条件を読まずに書く実装は契約違反。
-// TODO(TASK-253): 保存の契約と実装。順序（TASK-560・#1587）と拒否の記録の扱い（#7896）を待つ（#1734）。
+/// この書き込みの `StoreError` は `ReauthGateRejection::of_acting_write` に通して外向きの種類へ写す。
+// TODO(TASK-253): 保存の契約と実装。順序（TASK-560・#1587）と拒否の記録の扱い（#7992・#2122）を待つ（#1734）。
 pub(crate) trait ContactChangeEffect: Send {
     /// 変更の結果。
     type Output;
@@ -81,6 +83,15 @@ pub(crate) struct ContactChangeRequest<'a> {
 pub(crate) enum ContactChangeError {
     /// 関門の拒否。専用のエラーは [`ReauthGateRefusal::fold`] で得る（`SESS-45`）。
     Gate(ReauthGateRefusal),
+}
+
+impl ContactChangeError {
+    /// 関門の拒否の外向きの種類（`THRT-25`）。書き込みの拒否は `Output` の側で写す。
+    pub(crate) fn session_rejection(self) -> Option<ReauthGateRejection> {
+        match self {
+            Self::Gate(refusal) => Some(refusal.fold()),
+        }
+    }
 }
 
 /// 再認証を確かめてから、本人の連絡先の変更を `effect` に渡す。

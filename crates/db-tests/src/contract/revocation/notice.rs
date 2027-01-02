@@ -2,7 +2,7 @@
 //!
 //! 失効 4 種 × 注入点 3 を各 100 回流し、「失効だけ」「通知だけ」の状態が 0 件であることを戻り値と読み返しで判定する。
 //! 注入点は `02-poc-plan.md` の PoC-15 手順 15 (b) による。正常系（`AUDB-62`）も同じ表で流す。
-//! 系列（refresh・アクセストークンの `jti`）の失効は契約の操作が無く、ここでは扱わない。変異 M13-1 は `tests/mutation/revocation_notice_m13_1.rs`、対応表は #804。
+//! 系列（refresh の系列と `jti`）の失効は契約の義務だが、この表は系列を置かず読まない。変異 M13-1 は `tests/mutation/revocation_notice_m13_1.rs`、対応表は #804。
 //! 失効から通知までの送信・再送は `RVPG-1`〜`RVPG-6`・`RVPG-28`〜`RVPG-37` が持ち、このケース表は見ない。
 //! 名前・型はすべて仮称で人の確認待ち。試験の数値は要件の値ではない（AUDB-23）。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-62` の確定にも数えない（ACPT-7）。
@@ -10,9 +10,10 @@
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, AgentRegistrationRevocation, ChangeKind, CredentialId,
-    CredentialRevocation, PrincipalId, PrincipalRevocation, Recorded, Rejection, RevocationStore,
-    SessionId, SessionRevocation, StoreError,
+    ActingSessionAfter, ActingSessionCondition, AgentRegistrationId, AgentRegistrationRevocation,
+    AuthenticatedSession, ChangeKind, CredentialId, CredentialRevocation, PrincipalId,
+    PrincipalRevocation, Recorded, Rejection, RevocationStore, SessionId, SessionRevocation,
+    StoreError,
 };
 use std::fmt;
 use std::future::Future;
@@ -50,7 +51,7 @@ const KINDS: [RevocationTargetKind; 4] = [
 /// 注入点を足したとき、実装する側が網羅の誤りで気付けるよう `non_exhaustive` にしない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RevokeInjection {
-    /// 失効の確定の後（記録・通知の前）。
+    /// 失効の確定の後（記録・通知の前）。系列の失効と `jti` の記録も失効の確定に含み、それらの書き込みより後。
     AfterRevoke,
     /// 通知の記録の後。
     AfterNotice,
@@ -58,7 +59,7 @@ pub enum RevokeInjection {
     BeforeCommit,
 }
 
-const POINTS: [RevokeInjection; 3] = [
+pub(crate) const POINTS: [RevokeInjection; 3] = [
     RevokeInjection::AfterRevoke,
     RevokeInjection::AfterNotice,
     RevokeInjection::BeforeCommit,
@@ -152,6 +153,7 @@ fn expected(kind: RevocationTargetKind) -> RevocationEffects {
 /// 試験の準備専用（仮称）。束を置く。契約の操作ではない。既定の実装は置かない（HOST-23）。
 pub trait RevocationNoticeSeed: Send + Sync {
     /// 束の対象を保存する。成否不明（`Unknown`）も `Err` で、成功に数えない（AUDB-28）。
+    /// セッションは本人の通常のスコープで、`at_ms` の時点で有効にする（認証手段の失効の操作中に使う）。
     fn seed_notice_fixture(
         &self,
         fixture: &NoticeFixture,
@@ -254,6 +256,16 @@ fn rec<C>(c: C) -> Recorded<C> {
     Recorded::new(c, ChangeKind::Revocation)
 }
 
+/// 0 番のセッションを操作中にして残す認証手段の失効。
+fn keeping_credential(fx: &NoticeFixture) -> CredentialRevocation {
+    let session = AuthenticatedSession::new(fx.sessions[0].clone(), fx.principal.clone());
+    CredentialRevocation::new(
+        ActingSessionCondition::new(session, fx.at_ms),
+        fx.credential.clone(),
+        ActingSessionAfter::Keep,
+    )
+}
+
 async fn revoke<S: RevocationStore>(
     store: &S,
     fx: &NoticeFixture,
@@ -269,12 +281,7 @@ async fn revoke<S: RevocationStore>(
             store.revoke_principal_with_notice(rec(r)).await
         }
         RevocationTargetKind::Credential => {
-            let r = CredentialRevocation::new(
-                fx.principal.clone(),
-                fx.credential.clone(),
-                Some(fx.sessions[0].clone()),
-                fx.at_ms,
-            );
+            let r = keeping_credential(fx);
             store.revoke_credential_with_notice(rec(r)).await
         }
         RevocationTargetKind::AgentRegistration => {
@@ -304,12 +311,7 @@ async fn interrupted<S: RevocationInterruptedRevoke>(
                 .await
         }
         RevocationTargetKind::Credential => {
-            let r = CredentialRevocation::new(
-                fx.principal.clone(),
-                fx.credential.clone(),
-                Some(fx.sessions[0].clone()),
-                fx.at_ms,
-            );
+            let r = keeping_credential(fx);
             store
                 .revoke_credential_with_notice_interrupted(rec(r), at)
                 .await

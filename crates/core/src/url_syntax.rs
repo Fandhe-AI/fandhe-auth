@@ -1,5 +1,5 @@
-//! URL の最小限の構文検査の共有部品（`dpop::htu`・`client_registry::backchannel_logout`・`provider_profile`・
-//! `external_login` が使う）。
+//! URL の最小限の構文検査の共有部品（`dpop::htu`・`client_registry` の `backchannel_logout` と `redirect_uri`・
+//! `provider_profile`・`external_login` が使う）。
 //! 名前解決も接続もしない（`HOST-7`）。
 //!
 //! `char_ok`・`host_ok`・`percent_encoding_ok`・`port_ok` の写しが client の `url_syntax` にある（`LIB-16`）。
@@ -38,6 +38,14 @@ pub(crate) fn percent_encoding_ok(s: &str) -> bool {
     })
 }
 
+/// URL の実装が `.`・`..` と読んで畳む path の区切りか（`%2e` の形を含む。WHATWG URL）。
+/// 外向き通信の宛先の許可リストと発行者の形の検査が使う。client に写しは無い。
+pub(crate) fn is_dot_segment(segment: &str) -> bool {
+    [".", "..", "%2e", ".%2e", "%2e.", "%2e%2e"]
+        .iter()
+        .any(|dot| segment.eq_ignore_ascii_case(dot))
+}
+
 /// authority（`//` の後から最初の `/`・`?`・`#` の手前まで）と、そこから後ろを分ける。
 pub(crate) fn split_authority(rest: &str) -> (&str, &str) {
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
@@ -66,6 +74,46 @@ pub(crate) fn port_ok(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_digit())
         && s.trim_start_matches('0').len() <= 5
         && s.parse::<u16>().is_ok_and(|p| p != 0)
+}
+
+/// URL を scheme と `:` の後ろに分ける。
+///
+/// 空・使えない文字（[`char_ok`]）を含む値・`:` の無い値・scheme の形でない値は `None`。client に写しは無い。
+pub(crate) fn split_scheme(raw: &str) -> Option<(&str, &str)> {
+    if raw.is_empty() || !raw.bytes().all(char_ok) {
+        return None;
+    }
+    let (scheme, rest) = raw.split_once(':')?;
+    let mut sb = scheme.bytes();
+    let first_ok = sb.next().is_some_and(|b| b.is_ascii_alphabetic());
+    if !first_ok || !sb.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) {
+        return None;
+    }
+    Some((scheme, rest))
+}
+
+/// 登録の URL の authority の形。ユーザー情報は認めず、IPv6 リテラルと host の末尾のドット 1 つ（絶対形の FQDN）は認める。
+/// client に写しは無い。
+pub(crate) fn authority_ok(authority: &str) -> bool {
+    if authority.is_empty() || has_userinfo(authority) {
+        return false;
+    }
+    if let Some(inner) = authority.strip_prefix('[') {
+        let Some(close) = inner.find(']') else {
+            return false;
+        };
+        if inner[..close].parse::<core::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        return match inner[close + 1..].strip_prefix(':') {
+            Some(p) => port_ok(p),
+            None => close + 1 == inner.len(),
+        };
+    }
+    let Some((host, port)) = split_host_port(authority) else {
+        return false;
+    };
+    host_ok(host.strip_suffix('.').unwrap_or(host)) && port.is_none_or(port_ok)
 }
 
 /// クエリ・フラグメント・userinfo の無い `https` の URL の形（外部ログインの接続の認可の宛先と戻り先）。

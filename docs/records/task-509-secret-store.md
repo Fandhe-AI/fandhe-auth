@@ -74,6 +74,7 @@ K4 には、計算の結果だけを受ける公開の口もある（`UserCodeHm
 
 - `StateKeyPort`・`BrowserBindingPort`・`NonceDigestPort`: 不可逆な保存形を作る口。契約に秘密の鍵は書かれていない（`NonceDigestPort` は鍵なしの SHA-256）。
 - `SigningKeyStore`: DB の契約。引数は kid と方式で、鍵の材料を扱わない。
+- `SigningKeyRingPort`（`core/src/signing_key_management/store.rs`。非公開。#1185 で追加）: 署名鍵の保存の口。受け渡すのは公開鍵・`kid`・状態とその時刻・鍵の参照で、秘密の材料は通らない。
 
 ## 5. 一覧の作り方
 
@@ -108,3 +109,161 @@ git grep -lE 'SECR-9([^0-9]|$)|AVLB-28' -- 'crates/*/src/*.rs'
 | Q9 | #161（`TASK-18` の 4/6。open）も「条件と口の一覧の文書」に読み替えられている。この記録の参照で足りるか | `D-2026-12-31-3` の (4)(c) | #161・#157 |
 
 決めるのは利用者である。
+
+2026-12-31 追記（#1183）: 署名鍵の生成の口 `SigningKeyGeneratePort`（crate 内・仮称。公開鍵の成分と鍵の参照だけを返す）を足した。4.2 の表は書き換えていない。
+
+## 8. 保存面の分離の検査（4/8。#2540）
+
+`SECR-9` は検討中のままで、要求は有効である。この節は `SECR-9` を満たした・確定にした記録でも、規則 1 の確認の記録（`D-2026-12-03-20` の (4)(c)(i)）でもない（`ACPT-7`）。
+
+### 8.1 対象と合格の条件
+
+| 用途 | 段の名前 | 値 |
+| --- | --- | --- |
+| KEK | `sep-kek` | 代役 |
+| `sub` の導出 | `sep-sub-mac` | 代役 |
+| `sid` の導出 | `sep-sid-mac` | 代役 |
+| デバイスの照合 | `sep-device-match` | 代役 |
+| ユーザーコード | `sep-user-code` | 発行の流れ（`run_all`）で MAC の計算に使った鍵 |
+| 確認コード | `sep-confirmation-code` | 代役 |
+| 届けるログイン用コード | `sep-delivered-login-code` | 代役 |
+| 復旧の確認コード | `sep-recovery-confirmation` | 代役 |
+| DPoP の nonce | `sep-dpop-nonce` | 代役 |
+
+- 代役は 32 バイトの乱数で、DB に渡していない。
+- 確かめた面: 参照実装の認証 DB（8.3 の範囲の schema を入れたもの）のダンプ、論理バックアップのテキスト、復元後の DB のダンプ。
+- 走査は 2 通り: テキスト全体と、`COPY` の列の値（`bytea` は復号する）。
+- 合格: 両方で対照が通り、全バイトを読み、検査不能 0、どの形でも一致 0 件。用途の段が 1 つでも欠ければ検査不能になる。
+- 変異（試験の中に常設）: 同じ DB の表 `key_separation_mutant` に、9 用途の鍵を `bytea`（生）と `text`（base64）で入れる。3 つの出力の全てで、テキスト全体は `Hex`・`Base64`、列の値は `Raw`・`Base64` の形で、用途ごとに検知されることを求める。
+
+### 8.2 流した結果（2026-12-31。commit `a35f850f9` の時点）
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test key_separation_scan` | 7 件合格 |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test key_separation_pg -- --ignored --nocapture`（debug） | 1 件合格。変異の前は 3 つの出力とも分離、変異の後は 3 つとも 9 用途を検知 |
+| `cargo test -p fandhe-auth-adapter-pg --locked --release --test ops_registry_pg -- --ignored`（移した部品の確認） | 2 件合格 |
+| `make lint`・`make build`・`make test`・`make ops-impl`・`make secret-scan`（`secret-scan` は記録を足す前） | いずれも終了コード 0 |
+| `make check`（core の doc と記録を足した後） | 終了コード 0 |
+
+検出力の確認として、手元で次の 2 つを一時的に入れて失敗することを確かめ、戻した（コミット前の作業ツリーで行った）。
+
+- 走査の期待する段から用途を 1 つ外すと、`a_missing_key_use_is_never_a_pass` が落ちる。
+- 変異の表を 1 回目の走査の前に入れると、`key_separation_pg` が「分離していない」で落ちる。
+
+2027-01-01 に、試験のコードの直しと main の取り込みを含む commit `5238e00ac` で流し直した（上の表は書き換えない）。
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test key_separation_pg -- --ignored --nocapture`（debug） | 1 件合格（終了コード 0） |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test key_separation_scan` | 7 件合格（終了コード 0） |
+
+### 8.3 限界
+
+- 代役は DB に渡していないので、0 件は当然の結果である。示せるのは、置けば検知できることまで。
+- ユーザーコードの鍵も、store に渡るのは HMAC の結果だけで鍵が DB に届く経路が無いので、この鍵の 0 件も当然の結果である。
+- 走査した DB に入れた schema は、`storage_dump::install_schemas` の 6 つ（session・token〔revocation を含む〕・auth_code・invitation〔credentials・principals などの表を含む〕・device_request・recovery_code）と signing_key・audit・pairwise_id だけである。principal_handles・issuance・pending_authz・recovery_flow・webauthn_state・flow_state・tombstone_ledger の表と、ledger_application の表の大半（ledger_applied_records・connection_ledger_states・signing_key_ledger_states）は含まない。signing_key・audit・pairwise_id は表だけで、行は 0 件である（それらの store の書き込みは走査していない）。
+- KEK で包んだ形・ハッシュ・暗号化・圧縮の形は見つけない。「包んだ形でも置かない」は契約の文だけで、試験では確かめていない。
+- 鍵を複数の列・行に分けた形、一部だけの形、`text` の列の二重の符号化、区切り入りの 16 進は見つけない。
+- DB 単位の設定とロールの DB 別設定、DB 自体のコメント、WAL・死んだ行などの物理的な残りも見ない（`t510-db-backup-scan-stages.md` の 1/8 の「含まれないもの」と同じ）。
+- custom 形式のバックアップの本体、クラスタ共通の情報、途中で取ったバックアップは対象外である。
+- Docker の試験は CI で流れない（`TASK-6`）。
+- 本物の保管先と、鍵を読める主体は確かめていない（組込み先の担当と #2541）。
+- `sub`・`sid`・nonce などの本体の口を通した確認ではない。
+- 用途の一覧は手で保つ。`LowEntropyKind` などに用途が増えても、この試験は欠けを検知しない。足すときは `KeyUse::ALL` と 8.1 の表も直す。
+- この節の内容は、人の確認を受けていない。
+
+### 8.4 仮に置いた読み
+
+根拠は #2540 の 2026-12-31 の追記（推奨で進めた分。最後に利用者が確認する）。
+
+| 7 章の問い | この段で仮に置いた読み |
+| --- | --- |
+| Q1 | 対象は 8.1 の 9 用途。4.2 のうち `LowEntropyMacPort` の 2 用途（届けるログイン用コード・復旧の確認コード）は足す。4.2 のほかと、口が見当たらない 3 つ（`AVLB-28` (c)・`AMTH-6`・`ORST-2`）は足さない。署名鍵は扱わない |
+| 同じ保存面 | 本体の検査では、認証 DB 1 つの全体・その論理バックアップ・復元後の DB とする。`sub`・`sid` の口の doc の括弧書きもこの読みで、ほかの面に置いてよいという意味ではない（`SECR-9` の行の文ではない） |
+| Q2 | 登録は用途ごとに分ける。`sub` と `sid` の鍵は 1 本でも 2 本でもよい（試験は 2 本） |
+| Q3 | 認証 DB と別の場所に置き、全インスタンスで共有する。場所は組込み先が選ぶ |
+| Q5 | KEK・デバイスの照合の鍵の口は作らず、試験用の値を登録簿に入れて走査する |
+| Q3（包んだ形） | 鍵は KEK で包んだ形でも認証 DB と同じ保存面に置かない（契約の文だけ。`SECR-9` の行の文ではない） |
+| Q2（兼用） | 鍵をほかの用途の鍵と兼ねない（`sub` と `sid` の間は同じでもよい。`sub`・`sid` の口の doc。`SECR-9` の行の文ではない） |
+
+4.1 の表の「契約のコメントに無い点」のうち、`sub`・`sid` の口と、K4 の公開の口（`UserCodeHmac`・`insert_unique_user_code`）の置き場の条件は、この段で doc に書いた。nonce の口の文は #1300・#1301 に残る。
+
+2027-01-02 追記（#1301）: nonce の口の置き場の条件も doc に書いた。
+
+## 9. 読める主体と走査の検査（5/8。#2541）
+
+`SECR-9` は検討中のままで、要求は有効である。この節は `SECR-9` を満たした・確定にした記録でも、規則 1 の確認の記録（`D-2026-12-03-20` の (4)(c)(i)）でもない（`ACPT-7`）。区分・規則の ID・語の一覧は Claude の案で、人の確認を受けていない。
+
+**本物の主体と権限の確認は未実施である**（組込み先の担当）。#2541 の受け入れ条件 1（鍵を読める主体が試行の仕組みだけ）は、本体に読む口が無いことまでしか確かめていない。印を付けるか・issue を閉じるかは利用者が決める。
+
+### 9.1 鍵の口の表（`crates/core/tests/key_port_scan/`。Docker 不要）
+
+- 範囲: `core`・`client`・`db-tests`・`plugin-oidc`・`secret`・`backend` の `src`（`#[cfg(test)]` を除く）。K1 だけは `db-tests` を除く（契約テストの部品で、試験環境の trait が当たるため）。
+- K1: 名前・メソッド名・戻り値の型に鍵の語がある trait は、`table.rs` の表（20 件。#1185 の `SigningKeyRingPort` を足す前は 19 件）と過不足なく一致する。語は `main.rs` の `KEY_WORDS`。
+- K2: 本番の関数・型・trait・定数の宣言名で、passkey(s) か authenticator(s) の語と、key(s)・private・secret(s) の語の両方を持つものは 0 件。
+- 表の区分は、計算を頼む・秘密の値を渡す・DB の契約と語だけが当たる口。**K7 を読む・作る・使う行は無い。**
+- 4.1・4.2 の表との差: 4.3 で除いた `SigningKeyStore`・`SigningKeyRingPort`・`StateKeyPort` と、`ApiKeyStore`・`CredentialStore`・`EnrollmentStore`・`IdentityLinkStore`・`PluginBeginPort`・`SessionLogoutStore` は、語に当たるので表に載る。K7 の有無の判定は変わらない。
+
+### 9.2 K7 の走査（`crates/adapter-pg`）
+
+| 対象 | 内容 |
+| --- | --- |
+| 値 | 実行時に作る P-256 の鍵 1 本。PKCS#8 の全文（段 `syn-passkey-pkcs8`）と秘密のスカラー（段 `syn-passkey-scalar`）。種類は `SyntheticPasskeyKey` |
+| 面 | 認証 DB のダンプ・論理バックアップのテキスト・復元後のダンプ（テキスト全体と列の値）、DB コンテナのログ、監査の表の行 |
+| 合格 | 対照が通り、全バイトを読み、検査不能 0、どの形でも一致 0 件。段が 1 つでも欠けるか面が空なら合格にしない |
+| 変異（常設） | DB の表に `bytea` と base64 の文字列で置く。監査のクライアント ID の欄に鍵のバイト列を入れて追記する。型の変換が失敗する固定の文に base64 と 16 進をバインドで渡し、DB の誤りのログに出す。それぞれ検知を求める |
+
+- `TASK-510` の運用の流れの登録簿（`run_operations`）には K7 を足していない。走査はこの専用の試験にある。
+- ログの面を DB コンテナのログにしたのは、本体の本番の `src` にログの出力の口の呼び出しが見つからなかったため。
+
+### 9.3 流した結果（2027-01-01。commit `6e38704ab` の時点）
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-core --locked --test key_port_scan` | 6 件合格（走査 302 ファイル・trait 84 件・表 18 件） |
+| `cargo test -p fandhe-auth-core --locked --test attempt_gate_scan` | 36 件合格（部品の移動の前後で同じ件数） |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test synthetic_passkey_scan` | 3 件合格 |
+| 同 `--test synthetic_passkey_pg -- --ignored --nocapture`（debug） | 1 件合格。変異の前は 5 つの面とも一致 0、変異の後は 5 つとも検知 |
+| 同 `--test key_separation_pg --test audit_scan_pg --test secret_scan_surfaces_pg --test session_own_revoke_pg -- --ignored`（移した部品の確認） | 11 件合格 |
+| 同 `--release --test ops_registry_pg -- --ignored` | 2 件合格 |
+| `make lint`・`make build`・`make check`・`make secret-scan`・`make ops-impl`（`check`・`secret-scan` はこの節を足した後にも流した） | 終了コード 0 |
+| `make test-ci-1`・`make test-ci-2`（`make test` は 10 分の上限に掛かったので 2 組に分けた） | 終了コード 0（組 1 は 8105 件、組 2 は 371 件。失敗 0） |
+
+2027-01-01 追記（Review の指摘の修正後。この追記と変更は commit `2499a6202`。上の表は記録した時点のもの）: K2 の語に `secrets`・`authenticators` を足し、K2 の対象に `db-tests` を含めた。`key_port_scan` は 8 件合格（K1 は 302 ファイル・trait 84 件・表 18 件、K2 は 477 ファイル）。
+
+2027-01-01 追記（Review の指摘の修正後。この追記と変更は commit `bb2a7fc6a`）: K1 の語（`KEY_WORDS`）に `passkeys`・`authenticator`・`authenticators` を足した。`key_port_scan` は 8 件合格で、件数は上の追記と同じ（足した語で表に載る口は増えていない）。
+
+2027-01-01 追記（PR の指摘の修正後）: K1 の語（`KEY_WORDS`）に `private`・`pkcs8`・`pem` を足し、対照に `fn load_private` を 1 つ足した。`key_port_scan` は 8 件合格（K1 は 303 ファイル・trait 84 件・表 18 件、K2 は 478 ファイル。`main` を取り込んだ後のコードで流した）。
+
+検出力の確認（手元で一時的に入れて失敗を確かめ、戻した）:
+
+- `core` の本番のソースに鍵の語を持つ trait を 1 つ足すと、`key_port_scan` が K1 で落ちる。
+- `synthetic_passkey_pg` で、鍵を置いた表を 1 回目の走査の前に作ると「db dump: not separated」、鍵を入れた監査の行を前に足すと「log or audit: not separated」で落ちる。
+
+### 9.4 限界と仮に置いた読み
+
+- 本体に K7 の口も作る経路も無く、鍵は DB にも渡していないので、口 0 件と一致 0 件は今は当然の結果である。示せるのは、足されれば・漏れれば分かることまで。
+- 口の走査で見えないもの: 鍵の語を含まない名前で `Vec<u8>` などを返す口、引数の型だけに鍵が出る口、固有の関数（K2 に当たらないもの）、trait でない口（関数ポインタ・クロージャ）、マクロが作る項目、`db-tests` の trait（K1 だけ。K2 は見る）・試験専用の crate。
+- 表が固定するのは、ファイル・trait の名前・メソッド名だけである。表に載っている口の引数・戻り値の型が変わっても落ちない（例: DB の契約の戻り値に鍵の材料が加わる形）。署名の変更はレビューで見る。
+- K2 は構造体の欄と列挙子の名前を見ない（例: `passkey_private_key` という欄は検出しない）。
+- 走査で見つけないもの: 包んだ形・ハッシュ・暗号化・圧縮の形、鍵を分けた形・一部だけの形。
+- ログは使い捨ての DB コンテナのログだけで、組込み先のアプリのログ・前段のログは見ない。束縛値は開発の構成の `log_parameter_max_length=0` で出ないため、変異は誤りの文言で出している。
+- DB に入れた schema の組と、物理的な残りの限界は 8.3 と同じ。行数は 8.3 と違い、監査の表にはこの章の試験が行を追記して走査している（変異の前は確認用の 1 行、変異では鍵を入れた行。9.2）。`signing_key`・`pairwise_id` は表だけで、行は 0 件である。
+- Docker の試験は CI で流れない（`TASK-6`）。`key_port_scan`・`synthetic_passkey_scan` は `make test` で流れる。
+- 仮に置いた読みの根拠は、#2541 の 2026-12-31 の追記（推奨で進めた分。番号 327〜329。個別の答えではなく、最後に利用者が確認する）である。利用者の決定は `D-2026-12-31-3` の (3)(c)（本体が求める条件と検査だけに絞る。緩める向き）だけで、#2541 をその範囲で読むのは #2536 の追記の Claude の案である。7 章の Q7 は記録した時点の文で、追記はその後に付いた。
+- 7 章の Q5（K7）は「本体に口を置かず、試験用の鍵を登録簿に入れて走査する」、Q6 は「本体に読む口が無いことまで」と仮に読んだ。決めるのは利用者である。
+
+2027-01-01 追記（#1300）: 4.1 の K5 の口は、計算を頼む形の `NonceMacPort`（`core/src/dpop/nonce_mac.rs`。非公開）に替わった。5 章・6 章の `nonce_key.rs`・`NonceKeyProvider` も同じ。上の文は記録した時点のもので、書き換えない（`docs/records/task-429-dpop-nonce.md`）。
+
+## 10. 鍵の入れ替えと喪失（6/8。#2542）
+
+3 章の C-3 の部品の段の試験を置いた。条件・試験・結果・限界は `task-509-key-rotation.md`。`SECR-9` は検討中のままで、満たしたとは書かない（`ACPT-7`）。
+
+## 11. 人が行う試験の手順の下書き（7/8。#2543）
+
+表は `task-509-human-steps.md`。`SECR-9` は検討中のままで、満たしたとは書かない（`ACPT-7`）。実施は未実施。
+
+## 12. 利用者による確認の欄（8/8。#2544）
+
+欄は `task-509-confirmation.md`。判定は未記入。`SECR-9` は検討中のままで、満たしたとは書かない（`ACPT-7`）。

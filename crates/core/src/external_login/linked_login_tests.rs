@@ -11,16 +11,25 @@ use super::complete::{CompletePorts, CompleteRequest};
 use super::complete_error::CompleteRejectReason as R;
 use super::complete_tests::{Call, Env, TagHttp, oauth_env, rejections};
 use super::connection_secrets_tests::poll_once;
-use super::evidence_match_tests::{CONN, ISSUER, matching_assertion};
+use super::evidence_match_tests::{
+    CONN, ISSUER, matching_assertion, with_matched, with_matched_for,
+};
 use super::flow_store_tests::{presented, run};
-use super::linked_login::complete_linked_login;
+use super::linked_login::{ExternalLinkedLogin, complete_linked_login};
 use super::source_scan_tests::{calls_by_file, crate_sources};
-use super::{CompleteError, ConnectionId};
+use super::{CompleteError, ConnectionId, FlowPurpose};
 use crate::db_contract::{
     ExternalIdentityKey, ExternalIdentityLink, ExternalIdentityUnlink, IdentityLinkOutcome,
-    IdentityLinkStore, IdentityUnlinkOutcome, PrincipalId, Recorded, Rejection, StoreError,
+    IdentityLinkStore, IdentityUnlinkOutcome, PresentedRecoveryCode, PresentedReinvitation,
+    PrincipalId, Recorded, RecoveryCompletion, RecoveryStart, ReinvitationRedemption, Rejection,
+    StoreError,
 };
 use crate::external_assertion::{AssertionIssuer, ExternalSubject};
+use crate::host_authorizer::{Decision, HostAuthorized};
+use crate::recovery_code_redeem::{
+    RecoveryConfirmationAccepted, RecoveryRequestId, VerifiedRecoveryCode,
+};
+use crate::recovery_means::RecoveryMeans;
 
 type Answer = Result<Option<PrincipalId>, StoreError>;
 
@@ -113,7 +122,7 @@ const STEPS: [&str; 8] = [
 
 fn login(env: &Env, links: &Links<'_>, call: &Call<'_>) -> Result<AcceptedLogin, CompleteError> {
     let (request, ports) = env.parts(call);
-    run(complete_linked_login(request, ports, links))
+    run(complete_linked_login(request, ports, links)).map(ExternalLinkedLogin::into_login)
 }
 
 fn principal() -> PrincipalId {
@@ -126,7 +135,7 @@ const _: () = {
         request: CompleteRequest<'a>,
         ports: CompletePorts<'a, Env, Env, Env, TagHttp, TagHttp>,
         links: &'a L,
-    ) -> impl Future<Output = Result<AcceptedLogin, CompleteError>> + Send + 'a {
+    ) -> impl Future<Output = Result<ExternalLinkedLogin, CompleteError>> + Send + 'a {
         complete_linked_login(request, ports, links)
     }
 };
@@ -177,6 +186,127 @@ fn idlk2_linked_identity_yields_the_principal() {
     assert_eq!(links.writes(), 0);
 }
 
+// IDLK-22: 完了の戻り値に並ぶ鍵は、引き当てに使った鍵と同じ。本人なしでは鍵を持たない。
+#[test]
+fn idlk_22_the_completion_pairs_the_principal_with_the_looked_up_key() {
+    for linked in [Some(principal()), None] {
+        let env = Env::new();
+        let out = env.start();
+        let state = presented(&out);
+        let links = Links::new(&env, Ok(linked.clone()));
+        let call = Call::good(&state);
+        let (request, ports) = env.parts(&call);
+        let done = run(complete_linked_login(request, ports, &links)).expect("accepted");
+        let looked_up = links.looked_up.lock().unwrap();
+        assert_eq!(looked_up.len(), 1);
+        match (done.login().user(), linked) {
+            (AcceptedUser::Linked(id), Some(want)) => {
+                assert!(*id == want);
+                assert!(done.linked_identity() == Some(&looked_up[0]));
+            }
+            (AcceptedUser::NoLinkedUser, None) => assert!(done.linked_identity().is_none()),
+            _ => panic!("user does not follow the lookup"),
+        }
+    }
+}
+
+// IDLK-22: 鍵を並べる型も、ログイン以外の目的の印からは作れない。`Login` は陽性対照。
+#[test]
+fn idlk_22_only_a_login_purpose_yields_the_linked_result() {
+    for (purpose, admitted) in [
+        (FlowPurpose::Login, true),
+        (FlowPurpose::Link, false),
+        (FlowPurpose::StepUp, false),
+    ] {
+        let got = with_matched_for(purpose, "subject", |m| {
+            ExternalLinkedLogin::for_test(m, Some(principal()))
+        });
+        match got {
+            Ok(_) => assert!(admitted, "{purpose:?}"),
+            Err(e) => {
+                assert!(!admitted, "{purpose:?}");
+                assert_eq!(e.reason(), R::PurposeMismatch);
+            }
+        }
+    }
+}
+
+// PLG-18: 欄は外部ログインの結果と引き当てた鍵だけ。欄を足すと `into_fields_for_test` のコンパイルが落ちる。
+#[test]
+fn plg_18_linked_result_has_only_the_login_and_the_key() {
+    let (done, key) = with_matched("subject", |m| {
+        let key = m.assertion().identity_key();
+        let done = ExternalLinkedLogin::for_test(m, Some(principal())).expect("login");
+        (done, key)
+    });
+    let (login, linked_identity): (AcceptedLogin, Option<ExternalIdentityKey>) =
+        done.into_fields_for_test();
+    assert!(matches!(login.user(), AcceptedUser::Linked(id) if *id == principal()));
+    assert!(linked_identity == Some(key));
+}
+
+// IDLK-18・SECR-23: `Debug` は本人・鍵・本人の有無を出さない。
+#[test]
+fn idlk_18_linked_result_debug_hides_principal_and_identity() {
+    const SUBJECT: &str = "subj-marker-4b7a";
+    let (linked, unlinked) = with_matched(SUBJECT, |m| {
+        (
+            ExternalLinkedLogin::for_test(m, Some(principal())).expect("login"),
+            ExternalLinkedLogin::for_test(m, None).expect("login"),
+        )
+    });
+    for (a, b) in [
+        (format!("{linked:?}"), format!("{unlinked:?}")),
+        (format!("{linked:#?}"), format!("{unlinked:#?}")),
+    ] {
+        assert_eq!(a, b);
+        assert!(a.contains("Oidc"));
+        for marker in [SUBJECT, ISSUER, CONN] {
+            assert!(!a.contains(marker), "{marker}");
+        }
+    }
+}
+
+// 実装があると候補が 2 つになり推論できずコンパイルが落ちる。
+macro_rules! assert_not_impl {
+    ($t:ty: $($bound:tt)+) => {
+        const _: fn() = || {
+            trait AmbiguousIfImpl<A> {
+                fn some_item() {}
+            }
+            impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
+            impl<T: ?Sized + $($bound)+> AmbiguousIfImpl<u8> for T {}
+            let _ = <$t as AmbiguousIfImpl<_>>::some_item;
+        };
+    };
+}
+
+// PLG-18・PLG-43・IDLK-16: 許可・復旧の入力へ変換できず、印を経ずに作る口も直列化の口も持たない。
+macro_rules! assert_linked_result_is_closed {
+    ($($t:ty),+) => {$(
+        assert_not_impl!($t: Into<Decision>);
+        assert_not_impl!($t: Into<HostAuthorized<'static>>);
+        assert_not_impl!($t: Into<bool>);
+        assert_not_impl!($t: TryInto<PresentedRecoveryCode>);
+        assert_not_impl!($t: TryInto<PresentedReinvitation>);
+        assert_not_impl!($t: TryInto<ReinvitationRedemption>);
+        assert_not_impl!($t: TryInto<RecoveryStart>);
+        assert_not_impl!($t: TryInto<RecoveryCompletion>);
+        assert_not_impl!($t: TryInto<RecoveryMeans>);
+        assert_not_impl!($t: TryInto<VerifiedRecoveryCode>);
+        assert_not_impl!($t: TryInto<RecoveryConfirmationAccepted>);
+        assert_not_impl!($t: TryInto<RecoveryRequestId>);
+    )+};
+}
+assert_linked_result_is_closed!(ExternalLinkedLogin, &'static ExternalLinkedLogin);
+assert_not_impl!(ExternalLinkedLogin: Default);
+// IDLK-22: 再発行の口は値で受ける。複製できると 1 つの完了から 2 回呼べる。
+assert_not_impl!(ExternalLinkedLogin: Clone);
+assert_not_impl!(ExternalLinkedLogin: From<AcceptedLogin>);
+assert_not_impl!(ExternalLinkedLogin: core::fmt::Display);
+assert_not_impl!(ExternalLinkedLogin: serde::Serialize);
+assert_not_impl!(ExternalLinkedLogin: serde::de::DeserializeOwned);
+
 /// wildcard なしの `match` と配列を同じ並びから作る。列挙子の足し忘れはコンパイルの失敗になる。
 macro_rules! every_variant {
     ($ty:ident: $($v:ident),+ $(,)?) => {{
@@ -214,6 +344,7 @@ fn lookup_failures() -> Vec<StoreError> {
         DifferentLedger,
         UnregisteredLedger,
         LedgerRecordRequired,
+        StateMismatch,
     );
     every_store_error!(
         StoreError::Retryable => [StoreError::Retryable],

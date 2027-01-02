@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use fandhe_auth_core::recovery_screen::RecoveryPath;
 
-const RECOVERY_WORDS: [&str; 20] = [
+const RECOVERY_WORDS: [&str; 23] = [
     "RecoveryFlowStore",
     "RecoveryStart",
     "RecoveryCompletion",
@@ -22,15 +22,18 @@ const RECOVERY_WORDS: [&str; 20] = [
     "PresentedRecoveryCode",
     "PresentedReinvitation",
     "ReinvitationRedemption",
+    "ReinvitationIssuance",
     "start_recovery",
     "complete_recovery",
     "redeem_reinvitation",
+    "issue_reinvitation",
     "complete_recovery_ledger_first",
     "reissue_recovery_codes",
     "generate_recovery_codes",
     "NewRecoveryCode",
     "verify_recovery_code",
     "start_recovery_with_verified_codes",
+    "start_recovery_by_handle",
     "VerifiedRecoveryCode",
     "RecoveryConfirmationAccepted",
     "RecoveryRequestId",
@@ -442,6 +445,7 @@ fn scanner_detects_snake_case_and_issue_side_violations() {
     for word in [
         "verify_recovery_code",
         "start_recovery_with_verified_codes",
+        "start_recovery_by_handle",
         "VerifiedRecoveryCode",
         "RecoveryConfirmationAccepted",
         "RecoveryRequestId",

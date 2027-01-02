@@ -48,6 +48,8 @@ enum Mode {
     KeepsRejectedRow,
     /// 拒否を成否不明で返す。
     RejectsAsUnknown,
+    /// 延長で絶対期限を動かす（`SESS-19`）。
+    TouchMovesExpiry,
 }
 
 impl Mode {
@@ -226,6 +228,9 @@ impl SessionStore for Fake {
         let out = match row {
             Some(x) if now_ms < x.expires && x.active_at(now_ms) => {
                 x.active = now_ms;
+                if self.mode == Mode::TouchMovesExpiry {
+                    x.expires = now_ms.saturating_add(LIMIT_MS);
+                }
                 Ok(SessionTouchOutcome::Recorded)
             }
             _ => Err(StoreError::Rejected(Rejection::Expired)),
@@ -312,4 +317,9 @@ fn a_rejection_that_keeps_the_row_is_detected() {
 #[test]
 fn an_indeterminate_answer_is_not_a_rejection() {
     assert_eq!(failed_at(Mode::RejectsAsUnknown), vec![0, 1]);
+}
+
+#[test]
+fn a_touch_that_moves_the_expiry_is_detected() {
+    assert_eq!(failed_at(Mode::TouchMovesExpiry), vec![2]);
 }

@@ -5,8 +5,9 @@ mod invitation_fixed_store;
 
 use core::future::Future;
 use core::pin::pin;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::task::{Context, Poll, Waker};
+use std::collections::BTreeSet;
 
 use fandhe_auth_core::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
 use fandhe_auth_core::db_contract::{PresentedInvitation, PrincipalId};
@@ -21,12 +22,14 @@ const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01
 
 /// 試験用の決定的な生成（乱数 crate を足さない）。
 fn valid_value(i: usize) -> SecretString {
-    SecretString::new(
-        format!("{i:08}")
-            + &(0..35)
-                .map(|k| ALPHABET[(i * 31 + k * 7 + k * k) % ALPHABET.len()] as char)
-                .collect::<String>(),
-    )
+    SecretString::new(valid_text(i))
+}
+
+fn valid_text(i: usize) -> String {
+    format!("{i:08}")
+        + &(0..35)
+            .map(|k| ALPHABET[(i * 31 + k * 7 + k * k) % ALPHABET.len()] as char)
+            .collect::<String>()
 }
 
 fn found(state: InviteUseState, exp: i64) -> InviteRecord {
@@ -214,4 +217,171 @@ fn one_admission_verifies_only_one_value() {
         assert_eq!(ok, accepted);
         assert_eq!(gate.calls.load(Ordering::SeqCst), 100);
     }
+}
+
+/// 要求ごとに作る前段の口の模型（`attempt_gate` の doc の `PerRequest` と同じ形）。
+struct PerRequestGate {
+    upstream: AttemptDecision,
+    asked: AtomicBool,
+    /// 429 を見分けるためだけに持つ。許可の判定には読まない。
+    limited: AtomicBool,
+}
+
+impl AttemptGate for PerRequestGate {
+    async fn admit(&self, kind: AttemptKind, _: Option<&PrincipalId>) -> AttemptDecision {
+        if kind != AttemptKind::Invitation || self.asked.swap(true, Ordering::SeqCst) {
+            return AttemptDecision::Deny;
+        }
+        if self.upstream == AttemptDecision::Deny {
+            self.limited.store(true, Ordering::SeqCst);
+        }
+        self.upstream
+    }
+}
+
+/// 組込み先が出す応答の模型。出力の実行は組込み先で、本体は状態コード・本文を持たない（`LIB-1`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Response {
+    status: u16,
+    body: &'static str,
+}
+
+const STARTED: Response = Response {
+    status: 200,
+    body: "",
+};
+const HANDLE_TAKEN: Response = Response {
+    status: 409,
+    body: r#"{"error":"handle_taken"}"#,
+};
+const INVITE_INVALID: Response = Response {
+    status: 401,
+    body: r#"{"error":"invite_invalid"}"#,
+};
+const RATE_LIMITED: Response = Response {
+    status: 429,
+    body: r#"{"error":"rate_limited"}"#,
+};
+const UNAVAILABLE: Response = Response {
+    status: 503,
+    body: "",
+};
+
+struct Case {
+    value: Option<SecretString>,
+    record: InviteRecord,
+    now: i64,
+}
+
+fn respond(upstream: AttemptDecision, case: &Case, handle_taken: bool) -> Response {
+    let gate = PerRequestGate {
+        upstream,
+        asked: AtomicBool::new(false),
+        limited: AtomicBool::new(false),
+    };
+    match verify(&gate, case.value.as_ref(), &case.record, case.now) {
+        // LIFE-13: ハンドルの状態は、招待の検証を通した後にだけ読む。
+        Ok(_) if handle_taken => HANDLE_TAKEN,
+        Ok(_) => STARTED,
+        Err(InvitationVerifyError::Invalid) if gate.limited.load(Ordering::SeqCst) => RATE_LIMITED,
+        Err(InvitationVerifyError::Invalid) => INVITE_INVALID,
+        Err(_) => UNAVAILABLE,
+    }
+}
+
+/// 成立してはならない状態を 100 件ずつ: 値なし・不正な形・不明・使用済み・失効・期限ちょうど・期限 + 1ms。
+fn rejected_cases() -> Vec<Case> {
+    let case = |value, record, now| Case { value, record, now };
+    let unused = found(InviteUseState::Unused, i64::MAX);
+    (0..100)
+        .flat_map(|i| {
+            let mut bad = valid_text(i);
+            if i % 2 == 0 {
+                bad.truncate(42);
+            } else {
+                bad.replace_range(i % 43..=i % 43, "+");
+            }
+            let v = || Some(valid_value(i));
+            [
+                case(None, unused, 0),
+                case(Some(SecretString::new(bad)), unused, 0),
+                case(v(), InviteRecord::NotFound, 0),
+                case(v(), found(InviteUseState::Consumed, i64::MAX), 0),
+                case(v(), found(InviteUseState::Revoked, i64::MAX), 0),
+                case(v(), found(InviteUseState::Unused, 1_000), 1_000),
+                case(v(), found(InviteUseState::Unused, 1_000), 1_001),
+            ]
+        })
+        .collect()
+}
+
+fn usable_cases() -> Vec<Case> {
+    (0..100)
+        .map(|i| Case {
+            value: Some(valid_value(i)),
+            record: found(InviteUseState::Unused, 10_000),
+            now: 9_999,
+        })
+        .collect()
+}
+
+/// 状態とハンドルの使用済み・未使用を掛け合わせて、現れた応答の種類を集める。
+fn response_kinds(cases: &[Case], respond: impl Fn(&Case, bool) -> Response) -> BTreeSet<Response> {
+    let respond = &respond;
+    cases
+        .iter()
+        .flat_map(|c| [false, true].map(|taken| respond(c, taken)))
+        .collect()
+}
+
+// THRT-25・LIFE-4: 招待の状態によらず、失敗の応答は 401 `invite_invalid` の 1 種類。
+// ハンドルの有無で変わらないのは、模型が成功の後にだけ読む作りによる（組込み先の順序は見ない）。
+#[test]
+fn invalid_invitations_share_one_response() {
+    let cases = rejected_cases();
+    let count = |r: InviteRecord| cases.iter().filter(|c| c.record == r).count();
+    assert_eq!(cases.len(), 700);
+    assert_eq!(cases.iter().filter(|c| c.value.is_none()).count(), 100);
+    assert_eq!(count(InviteRecord::NotFound), 100);
+    assert_eq!(count(found(InviteUseState::Consumed, i64::MAX)), 100);
+    assert_eq!(count(found(InviteUseState::Revoked, i64::MAX)), 100);
+    assert_eq!(count(found(InviteUseState::Unused, 1_000)), 200);
+    let kinds = response_kinds(&cases, |c, taken| respond(AttemptDecision::Allow, c, taken));
+    assert_eq!(kinds, BTreeSet::from([INVITE_INVALID]));
+}
+
+// THRT-25・HOST-26: 上限の後は、有効な招待を含むどの状態でも 429 `rate_limited` の 1 種類。
+#[test]
+fn limited_attempts_share_one_response() {
+    let mut cases = rejected_cases();
+    cases.extend(usable_cases());
+    let kinds = response_kinds(&cases, |c, taken| respond(AttemptDecision::Deny, c, taken));
+    assert_eq!(kinds, BTreeSet::from([RATE_LIMITED]));
+}
+
+// 陽性対照: 有効な招待では、模型がハンドルの状態を応答に反映する（`LIFE-13`）。
+#[test]
+fn usable_invitation_reflects_handle_state() {
+    let cases = usable_cases();
+    for (taken, expected) in [(false, STARTED), (true, HANDLE_TAKEN)] {
+        for c in &cases {
+            assert_eq!(respond(AttemptDecision::Allow, c, taken), expected);
+        }
+    }
+}
+
+// 陰性対照: 招待の状態で本文が変わる写し方は、同じ集計で 2 種類以上になる。
+#[test]
+fn state_dependent_mapping_is_detected() {
+    let kinds = response_kinds(&rejected_cases(), |c, taken| {
+        if c.record == InviteRecord::NotFound {
+            Response {
+                body: r#"{"error":"unknown"}"#,
+                ..INVITE_INVALID
+            }
+        } else {
+            respond(AttemptDecision::Allow, c, taken)
+        }
+    });
+    assert_eq!(kinds.len(), 2);
 }

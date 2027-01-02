@@ -14,10 +14,10 @@ use fandhe_auth_adapter_pg::{
     install_revocation_schema, install_signing_key_schema, install_tombstone_ledger_schema,
 };
 use fandhe_auth_core::db_contract::{
-    CredentialId, LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGaps,
-    LedgerHead, LedgerId, LedgerIdRegistration, LedgerReapplyBatch, LedgerReapplyReport,
-    LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTip, LedgerWriterId, NewLedgerEntry,
-    PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
+    CredentialId, LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange,
+    LedgerGapSettlement, LedgerGaps, LedgerHead, LedgerId, LedgerIdRegistration, LedgerOperatorId,
+    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTip,
+    LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
@@ -417,7 +417,7 @@ async fn concurrent_reapply_records_each_number_once() {
 
 /// 書き込みを数える、試験専用の表と trigger。表の名前と操作だけを残し、ID は入れない。
 /// 効果の表と適用済みの記録の表は追加・更新・削除を数える。番号の行は追加・削除と、番号が減った更新だけを数える。
-/// 通知とセッションの表は数えない（今の再適用は書かない。#7896 の答えで書くようになれば足す）。
+/// 通知とセッションの表は数えない（今の再適用は書かない。#8324 で書くようになれば足す）。
 const COUNT_WRITES: [&str; 11] = [
     "CREATE TABLE public.ledger_write_log (relation text NOT NULL, op text NOT NULL)",
     "CREATE FUNCTION public.ledger_count_write() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN \
@@ -928,6 +928,58 @@ async fn retirement_is_kept_when_the_key_row_is_missing() {
         snapshot == text(&env.admin, SNAPSHOT).await,
         "state changed"
     );
+}
+
+/// AUDB-68: 退役済みの鍵への別の記録の再適用は、最初の退役の時刻を動かさない（`D-2026-12-31-3` の (3)(r)）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn a_later_retirement_record_keeps_the_first_retirement_time() {
+    let env = env().await;
+    prepare_rows(&env.admin).await;
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    // 通常の切替で退役済みの鍵の形。時刻はどの記録の時刻（番号の 10 倍）とも違う。
+    exec(
+        &env.admin,
+        "INSERT INTO signing_keys (kid, alg, state, retired_at) VALUES ('k3', 'ES256', 'retired', 5)",
+    )
+    .await;
+    let retire = |seq, kid: &str| {
+        let kid = SigningKeyId::new(kid.to_owned()).expect("key");
+        record(seq, LedgerChange::signing_key_retirement(kid))
+    };
+    let first = batch(0, vec![retire(1, "k1"), retire(2, "k3")]);
+    assert_eq!(seq_of(&reapply(&store, &first).await), 2);
+    // 番号は後で、時刻は最初の記録より小さい（書き手の時計のずれ）。
+    let kid = SigningKeyId::new("k1".to_owned()).expect("key");
+    let early = LedgerRecord::new(
+        ROWS_LEDGER,
+        LedgerSeq::new(3).expect("seq"),
+        LedgerChange::signing_key_retirement(kid),
+        Some(LedgerActor::Principal(principal())),
+        1,
+        Some(LedgerWriterId::new([7; 16])),
+    );
+    assert_eq!(seq_of(&reapply(&store, &batch(2, vec![early])).await), 3);
+    let later = batch(3, vec![retire(4, "k1"), retire(5, "k3")]);
+    assert_eq!(seq_of(&reapply(&store, &later).await), 5);
+    for (label, sql) in [
+        (
+            "retired by reapplication",
+            "SELECT count(*) FROM signing_keys WHERE kid = 'k1' AND retired_at = 10",
+        ),
+        (
+            "retired before reapplication",
+            "SELECT count(*) FROM signing_keys WHERE kid = 'k3' AND retired_at = 5",
+        ),
+        // 行の無い鍵では、この表だけが退役の時刻を持つ。
+        (
+            "kept retirement",
+            "SELECT count(*) FROM signing_key_ledger_states \
+                WHERE kid = convert_to('k1', 'UTF8') AND retired_at = 10 AND seq = 4",
+        ),
+    ] {
+        assert_eq!(number(&env.admin, sql).await, 1, "{label}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1499,11 +1551,17 @@ async fn audb70_marks_and_confirmations_in_parallel_keep_the_bound() {
     );
 }
 
-async fn gaps_of(ledger: &Rows, after: i64) -> LedgerGaps {
+const SETTLEMENT_COUNT: &str = "SELECT count(*) FROM ledger_gap_settlements";
+
+/// 欠番を運用担当が確かめた役。試験なので、欠番の番号をそのまま見せた番号にする。
+async fn gaps_of(ledger: &Rows, after: i64) -> LedgerGapSettlement {
     let limit = NonZeroU32::new(100).expect("limit");
-    LedgerGaps::from_ledger(ledger, LedgerSeq::new(after), limit)
+    let gaps = LedgerGaps::from_ledger(ledger, LedgerSeq::new(after), limit)
         .await
-        .expect("gaps")
+        .expect("gaps");
+    let (id, shown) = (gaps.ledger(), gaps.numbers().to_vec());
+    let operator = LedgerOperatorId::new(b"operator".to_vec()).expect("operator");
+    LedgerGapSettlement::new(gaps, id, &shown, operator, 1).expect("confirmed")
 }
 
 fn removal(seq: i64, writer: Option<LedgerWriterId>) -> LedgerRecord {
@@ -1541,11 +1599,14 @@ async fn audb70_settled_gaps_advance_the_number_and_refuse_late_records() {
     );
     assert_eq!(changed_rows(&env.admin, &before).await, 0);
     assert_eq!(number(&env.admin, APPLIED_COUNT).await, 4);
+    // 成功の 2 回がそれぞれ記録を残し、拒否は残さない。
+    assert_eq!(number(&env.admin, SETTLEMENT_COUNT).await, 2);
     // 適用済みの番号を欠番と渡すと、ほかの番号も書かない。
     let overlapping = gaps_of(&Rows(vec![mark(7)]), 3).await;
     let result = store.settle_ledger_gaps(&overlapping).await;
     assert_eq!(result, Err(LedgerApplyError::Store(StoreError::Unknown)));
     assert_eq!(number(&env.admin, APPLIED_COUNT).await, 4);
+    assert_eq!(number(&env.admin, SETTLEMENT_COUNT).await, 2);
 }
 
 /// 台帳を正しく読んだ並びの中の飛び番は越えて進むが、欠番とは記録しない（`D-2026-10-30-3`）。
@@ -1572,6 +1633,7 @@ async fn audb70_a_gap_and_an_application_of_one_number_never_both_succeed() {
     let env = env().await;
     prepare_rows(&env.admin).await;
     let store = PgLedgerApplicationStore::new(env.admin.clone());
+    let mut succeeded = 0;
     for seq in 1..=20 {
         let gaps = gaps_of(&Rows(vec![mark(seq + 1)]), seq - 1).await;
         let record = batch(seq - 1, vec![removal(seq, None)]);
@@ -1581,6 +1643,8 @@ async fn audb70_a_gap_and_an_application_of_one_number_never_both_succeed() {
         );
         assert_ne!(settled.is_ok(), reapplied.is_ok(), "seq {seq}");
         assert_eq!(applied(&store).await, seq);
+        succeeded += i64::from(settled.is_ok());
+        assert_eq!(number(&env.admin, SETTLEMENT_COUNT).await, succeeded);
     }
 }
 
@@ -1612,6 +1676,7 @@ async fn audb70_parallel_settlements_of_the_same_gaps_both_succeed() {
             .expect("mark");
         assert_eq!(applied(&store).await, after + 5);
         assert_eq!(number(&env.admin, APPLIED_COUNT).await, after + 5);
+        assert_eq!(number(&env.admin, SETTLEMENT_COUNT).await, 2 * (round + 1));
     }
 }
 

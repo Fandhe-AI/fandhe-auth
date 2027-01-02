@@ -27,6 +27,7 @@
 // 名前の検査は `OCL-63` の 2026-12-01 追記・2026-12-11 の注と追記、`D-2026-12-11-1` の (3)(問5)、`D-2026-12-11-3` の (3)(表8) に従い、どれも狭めない。
 // 認証セッションの絶対期限との関係（`SESS-25`）は公開の入口 [`load_registrations`] が検査する。
 // `backchannel_logout_uri` の https 検査と開発プロファイルの localhost の例外（`OCL-13`。TASK-302 1/4・3/4・4/4）は `backchannel_logout` が持ち、`load` が必ず呼ぶ。
+// `redirect_uris` の https 検査（全プロファイル共通。`OPRV-73`・`OPRV-8`。TASK-779 3/8）は `redirect_uri` が持ち、`load` が必ず呼ぶ。開発の localhost の http は #3571。
 // public の交換の判定（資格情報不要・PKCE 必須。`OCL-5`）は `public_exchange`（#423）。
 // 寿命と宣言した上限・共通の上限の起動時の検査（`OCL-7` の (ア)(イ)。TASK-298 の 3/8・4/8）は `lifetime_limit` が持ち、`load` が必ず呼ぶ。自社 RP 向けの寿命の上限 L の検査（`OCL-9`。TASK-299 1/6・#464）も同じ module。
 // 再読み込みの口が無いことの走査は `tests/no_config_reload_scan.rs`、列挙は `docs/records/task-298-config-reload.md`（TASK-298 6/8・`OCL-8`）。
@@ -36,11 +37,29 @@
 // エージェント用クライアントの試験用の登録の入力は `agent_clients`（TASK-301。`OCL-12`）。
 // DPoP 必須の登録で証明の無い要求を拒否する判定（`OCL-12`。TASK-301 4/4）は `dpop_requirement`。証明の検証には繋げていない。
 // client secret を使う登録の判定（`SECR-8`・`OCL-18`。TASK-507 1/4）と、保存値が argon2id の PHC 文字列の形かの検査（2/4）は `client_secret`。
+// client secret の認証の規則（basic と、`allow_post` が真の登録の post。`OCL-18`・`OCL-19`。TASK-305）と照合の口は `client_secret_auth`。
+// discovery の `token_endpoint_auth_methods_supported` に載せる名前を登録から導くのは `auth_methods_metadata`（TASK-305 5/6）。
 // 整合検査の入力の型・(A)(B) の検知・仮称 `check_consistency` は `consistency`（TASK-790。`OCL-62`）。
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no production caller until the discovery response is implemented"
+    )
+)]
+mod auth_methods_metadata;
 mod backchannel_logout;
 mod client_name;
 mod client_secret;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no production caller until the token endpoint is implemented"
+    )
+)]
+mod client_secret_auth;
 #[cfg_attr(
     not(test),
     expect(
@@ -68,6 +87,7 @@ mod load;
     )
 )]
 mod public_exchange;
+mod redirect_uri;
 mod scope_grant;
 #[cfg_attr(
     not(test),
@@ -165,13 +185,6 @@ pub(crate) struct RedirectUri(String);
 
 impl RedirectUri {
     /// 登録の値を文字列として返す。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no production caller until an entry point that consumes registrations is published"
-        )
-    )]
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -283,13 +296,6 @@ impl ClientRegistration {
         self.client_type
     }
     /// 登録された redirect URI。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no production caller until an entry point that consumes registrations is published"
-        )
-    )]
     pub(crate) fn redirect_uris(&self) -> &[RedirectUri] {
         &self.redirect_uris
     }
@@ -378,6 +384,7 @@ impl ClientRegistration {
         self.stateless_verification_only
     }
     /// `client_secret_post` を許すか（`OCL-19`）。読み込みは真を拒否するので、読み込んだ登録では偽。
+    /// この値を見る方式の判定は `client_secret_auth`。
     pub(crate) fn allow_post(&self) -> bool {
         self.allow_post
     }

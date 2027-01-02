@@ -7,11 +7,15 @@
 
 use super::ledger_effects::{LedgerEffectReadBack, LedgerEffectSeed, LedgerPrincipalEffects};
 use super::ledger_raw_records::LedgerRawAppend;
+use super::ledger_settlement::{
+    LedgerSettlementEntry, LedgerSettlementReadBack, LedgerSettlementRecordFailure,
+};
 use fandhe_auth_core::db_contract::{
-    CredentialId, LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange, LedgerGaps,
-    LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTip,
-    LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
+    CredentialId, LedgerActor, LedgerApplicationStore, LedgerApplyError, LedgerChange,
+    LedgerGapSettlement, LedgerHead, LedgerId, LedgerIdRegistration, LedgerPage,
+    LedgerReapplyBatch, LedgerReapplyReport, LedgerReceipt, LedgerRecord, LedgerSeq,
+    LedgerSeqMatch, LedgerTip, LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId,
+    StoreError, TombstoneLedger,
 };
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -111,9 +115,9 @@ impl<L: Send + Sync, A: LedgerApplicationStore> LedgerApplicationStore for Ledge
 
     fn settle_ledger_gaps(
         &self,
-        gaps: &LedgerGaps,
+        settlement: &LedgerGapSettlement,
     ) -> impl Future<Output = Result<(), LedgerApplyError>> + Send {
-        self.application.settle_ledger_gaps(gaps)
+        self.application.settle_ledger_gaps(settlement)
     }
 
     fn confirmed_ledger_seq(
@@ -176,5 +180,25 @@ impl<L: Send + Sync, A: LedgerEffectReadBack> LedgerEffectReadBack for LedgerPai
         kid: &SigningKeyId,
     ) -> impl Future<Output = Result<Option<i64>, StoreError>> + Send {
         self.application.read_ledger_signing_key_retired_at(kid)
+    }
+}
+
+impl<L: Send + Sync, A: LedgerSettlementReadBack> LedgerSettlementReadBack for LedgerPair<L, A> {
+    fn read_ledger_settlements(
+        &self,
+    ) -> impl Future<Output = Result<Vec<LedgerSettlementEntry>, StoreError>> + Send {
+        self.application.read_ledger_settlements()
+    }
+}
+
+impl<L: Send + Sync, A: LedgerSettlementRecordFailure> LedgerSettlementRecordFailure
+    for LedgerPair<L, A>
+{
+    fn settle_ledger_gaps_failing_record(
+        &self,
+        settlement: &LedgerGapSettlement,
+    ) -> impl Future<Output = Result<(), LedgerApplyError>> + Send {
+        self.application
+            .settle_ledger_gaps_failing_record(settlement)
     }
 }

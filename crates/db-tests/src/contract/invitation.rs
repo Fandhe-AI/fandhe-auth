@@ -14,6 +14,7 @@ pub mod replay;
 pub mod issue;
 pub mod issuer;
 mod list_pages;
+pub mod reinvite;
 pub mod revoke;
 
 use super::{StoreFuture, join_all};
@@ -227,7 +228,11 @@ fn runtime_secret(tag: u8, attempt: usize) -> SecretString {
         h.write_u64(salt);
         h.finish()
     };
-    SecretString::new(format!("{:016x}{:016x}", part(1), part(2)))
+    // 招待の値の形（43 文字）。末尾の `A` は余りのビットが 0 の正準な形。
+    let mut value = format!("{:016x}{:016x}{:016x}", part(1), part(2), part(3));
+    value.truncate(42);
+    value.push('A');
+    SecretString::new(value)
 }
 
 /// 招待は複製できないので、値から入れ物を作り直す。`expose` は作り直しの直前だけ（SECR-16）。
@@ -857,6 +862,7 @@ async fn concurrent_variants<S: InvitationStore + InvitationContactSeed + Invita
 
 /// 試験の準備専用の再招待の保存（仮称）。再招待の発行の契約の操作ではない（発行は TASK-263）。
 /// 結び付ける本人は呼び出し側が先に用意する。既定の実装は置かない（HOST-23）。
+/// 義務: 発行した本人は、実装が有効な管理者を用意して再招待に結び付ける（無いと消費できない）。
 pub trait ReinvitationSeed: Send + Sync {
     /// 未消費の再招待を、`principal` に結び付けて 1 件保存する。
     fn seed_reinvitation(

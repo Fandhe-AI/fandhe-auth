@@ -57,6 +57,8 @@ C16（`SESS-25`）は登録の値が要るので、`client_registry` の `load_r
 | C14・G9 | `DpopLimits::new` | `agcr_26_retention_below_window_is_rejected_at_the_boundary` | 届かない |
 | T10（API Key） | 固定の値（`RANDOM_BYTES`）。設定の口が無い | 検査の対象なし | — |
 
+P16 への注（2027-01-01・#8367。上の行と 13 章の一覧は書き換えない）: 定数 `RS256_MIN_MODULUS_BITS` は `RS256_MODULUS_BITS` に改名し、受け入れは 3072 bit ちょうどに固定した。
+
 ## 12.3 この段では実装しない
 
 行の要求は有効なまま。`validate` の `Ok` はこれらを保証しない。
@@ -136,7 +138,7 @@ R の行（R1〜R9）をこの段で検査しないことと持ち主は、利�
 - 既定値の固定は `crates/core/tests/auth_config.rs` の `new_has_*`（24 欄）と `new_leaves_undecided_values_unset` など（8 欄）。assert は足していない。
 - `crates/core/tests/auth_config_validate.rs` に 2 件を足した。
   - `initial_values_cannot_be_loosened`: 初期値から 1 欄だけを最小の単位で緩めると、項目名と種類つきで拒否される。`api_key_default_lifetime` だけは例外で、既定（30 日）が境界でないため最小の単位の増加は受理され、上限（`api_key_max_lifetime`）を超える値で拒否を見る。表の欄と除外の 2 欄の和が、型が `Option` でない欄の全体と一致することも確かめる。緩める前の値は `new()` から取るので、既定値と境界が一緒に変わる変更は検出しない（`new_has_*` などが見る）。
-  - `host_held_items_have_no_default`: 型が `Option` の欄は `REQUIRED` の 8 欄と一致し、`new()` はどれも埋めない。
+  - `host_held_items_have_no_default`: 型が `Option` の欄は `REQUIRED` の 8 欄と一致し、`new()` はどれも埋めない。（→ 2027-01-01 追記 #5317: 今は `REQUIRED` と `UNSET_ALLOWED`〔`provider_issuer` の 1 欄〕の和と一致）
 - 組込み先の値の固定は、構造の走査 `crates/core/tests/host_value_copy_scan.rs`（規則 V1〜V3。数値の一覧は持たない。対象は寿命の上限の 3 型、`client` の `RefreshIntervals`、8 欄の設定の口）。V1 は `::new`・`型名(..)`・`型名 {..}` と、対象の型の `impl`（trait の実装を含む）の中の `Self::new` を見る。走査する 4 つの型名は、`src/` の本番部に `struct` の定義があることを確かめる。`#[cfg(test)]` が項目以外（欄・`match` の腕・引数・式）に付くと検査不能（U）で失敗し、後続の本番コードは除かない。設定の口の一覧は、`AuthConfig` の型が `Option` の欄と一致することを確かめる。
 - 時間・件数・長さの上下限の定数は、次で列挙し、定数・型・module の doc の出典を手で読んだ。試験だけの項目、乱数と形式の固定の長さ、タグ、版、文字列の集合、HTTP の状態とポートは数えない。
 

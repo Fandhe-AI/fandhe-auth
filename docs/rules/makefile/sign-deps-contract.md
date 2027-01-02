@@ -29,6 +29,10 @@
 | `core` | `es256_sign.rs` | `trait Es256SignPort` |
 | `core` | `rs256_sign.rs` | `trait Rs256SignPort` |
 | `core` | `jws_issue.rs` | `fn issue_compact` |
+| `core` | `signing_key_management/generate.rs` | `trait SigningKeyGeneratePort` |
+| `core` | `signing_key_management/kid.rs` | `fn derive_kid` |
+| `core` | `signing_key_management/lifecycle.rs` | `fn switch` |
+| `core` | `signing_key_management/store.rs` | `trait SigningKeyRingPort` |
 | `db-tests` | `contract/signing_key.rs` | `S: SigningKeyStore` |
 | `adapter-pg` | `signing_key.rs` | `impl SigningKeyStore for PgSigningKeyStore` |
 | `minimal-host` | `memory_store/ops.rs` | `impl SigningKeyStore for MemoryStore` |

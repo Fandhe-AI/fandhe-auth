@@ -30,7 +30,7 @@ use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::fixed::FixedRng;
 use crate::ports::{Rng, RngError};
 
-pub(super) struct RingSha;
+pub(crate) struct RingSha;
 
 impl Sha256Port for RingSha {
     fn digest(&self, input: &[u8]) -> [u8; 32] {
@@ -59,11 +59,26 @@ pub(super) const OFFSETS: [i64; 5] = [-1_000, -1, 0, 1, 1_000];
 
 /// `expiry` の前後の照会で受理された差と、期待した本人の受理でも `Invalid` でもない件数。
 pub(super) fn probe(model: &Model, value: &SecretString, expiry: i64) -> (Vec<i64>, usize) {
+    probe_each(model, value, expiry, |now_ms| model.keep_active(now_ms))
+}
+
+/// [`probe`] の、最後の操作の時刻を進めない形（無操作の期限の境目を見る）。
+pub(super) fn probe_idle(model: &Model, value: &SecretString, deadline: i64) -> (Vec<i64>, usize) {
+    probe_each(model, value, deadline, |_| {})
+}
+
+/// 照会の本体。`before` は各照会の直前に、その照会の時刻で呼ぶ。
+fn probe_each(
+    model: &Model,
+    value: &SecretString,
+    deadline: i64,
+    before: impl Fn(i64),
+) -> (Vec<i64>, usize) {
     let mut accepted = Vec::new();
     let mut unexpected = 0;
     for offset in OFFSETS {
-        model.keep_active(expiry + offset);
-        match authenticated_at(model, value, expiry + offset) {
+        before(deadline + offset);
+        match authenticated_at(model, value, deadline + offset) {
             Ok(principal) if principal == person(1) => accepted.push(offset),
             Err(SessionAuthError::Invalid) => {}
             _ => unexpected += 1,
@@ -502,7 +517,7 @@ impl Model {
     }
 
     /// 行が持つ無操作の期限の長さ。
-    fn idle_timeout_of(&self, value: &SecretString) -> i64 {
+    pub(super) fn idle_timeout_of(&self, value: &SecretString) -> i64 {
         let id = Self::presented_row(&presented(value));
         let rows = self.rows.lock().unwrap();
         let row = rows.iter().find(|r| r.id.expose() == id.expose());
@@ -525,8 +540,15 @@ impl Model {
         }
     }
 
+    /// 全ての行の無操作の期限の長さを `delta_ms` ずらす（設定の変更を既存の行に当てる保存先の陰性対照）。
+    pub(super) fn shift_idle_timeouts(&self, delta_ms: i64) {
+        for r in self.rows.lock().unwrap().iter_mut() {
+            r.idle_timeout_ms += delta_ms;
+        }
+    }
+
     /// 行の系譜 ID（行の順）。行数の確認にも使う。
-    pub(super) fn lineages(&self) -> Vec<Vec<u8>> {
+    pub(crate) fn lineages(&self) -> Vec<Vec<u8>> {
         let rows = self.rows.lock().unwrap();
         rows.iter().map(|r| r.lineage.clone()).collect()
     }
@@ -910,7 +932,7 @@ impl RecoveryFlowStore for Model {
         ready(Ok(()))
     }
 
-    // 使用済みは失効と同じ印で表す（未決。`recovery_flow` の契約の未決の項）。
+    // 使用済みは失効と同じ印で表す（`D-2026-12-31-3` の (3)(y)）。
     fn complete_recovery(
         &self,
         completion: Recorded<RecoveryCompletion>,
@@ -1008,6 +1030,18 @@ pub(crate) fn run_with(
     active_authentication: ActiveAuthentication,
     request: Request<'_>,
 ) -> Result<SecretString, SessionCreateError> {
+    let idle_timeout = AuthConfig::new().session_idle_timeout();
+    run_with_idle(model, old, active_authentication, idle_timeout, request)
+}
+
+/// [`run_with`] の、無操作の期限の長さ（`idle_timeout`）も選べる形。
+pub(super) fn run_with_idle(
+    model: &Model,
+    old: Option<&SecretString>,
+    active_authentication: ActiveAuthentication,
+    idle_timeout: Duration,
+    request: Request<'_>,
+) -> Result<SecretString, SessionCreateError> {
     let old = old.map(presented);
     let login = CompletedLogin {
         lineage: SessionLineageId::new(vec![request.lineage]).expect("lineage"),
@@ -1016,7 +1050,7 @@ pub(crate) fn run_with(
         now_ms: request.at_ms,
         active_authentication,
         lifetime: request.lifetime,
-        idle_timeout: AuthConfig::new().session_idle_timeout(),
+        idle_timeout,
     };
     block_on(complete_login_session(
         model,

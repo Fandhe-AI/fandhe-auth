@@ -8,7 +8,7 @@
 use core::fmt;
 
 use super::base64url;
-use super::jwk::{KEY_CURVE, KEY_TYPE, ProofKey};
+use super::jwk::{EC_COORD_LEN, KEY_CURVE, KEY_TYPE, ProofKey};
 
 /// SHA-256 の計算だけを受ける口。実装が正しい SHA-256 かは型では縛れない。
 pub(crate) trait Sha256Port {
@@ -54,10 +54,15 @@ impl fmt::Debug for KeyThumbprint {
 
 /// RFC 7638 の必須メンバーだけを辞書順（`crv`・`kty`・`x`・`y`）に、空白なしで並べた正準の入力。
 pub(super) fn canonical_input(key: &ProofKey) -> String {
+    ec_canonical_input(key.x(), key.y())
+}
+
+/// [`canonical_input`] と同じ形を、P-256 の座標から作る。署名鍵の `kid` の採番と共有する。
+pub(crate) fn ec_canonical_input(x: &[u8; EC_COORD_LEN], y: &[u8; EC_COORD_LEN]) -> String {
     format!(
         r#"{{"crv":"{KEY_CURVE}","kty":"{KEY_TYPE}","x":"{}","y":"{}"}}"#,
-        base64url::encode(key.x()),
-        base64url::encode(key.y()),
+        base64url::encode(x),
+        base64url::encode(y),
     )
 }
 

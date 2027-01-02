@@ -4,15 +4,16 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 
 use fandhe_auth_core::db_contract::{
-    AccessTokenJti, AgentRegistrationId, AuthCodeBinding, AuthCodeClientId, AuthCodeGrant,
-    AuthCodeGrantId, AuthCodeRedirectUri, AuthCodeScope, AuthCodeStore, AuthCodeValue, ChangeKind,
-    CredentialId, InvitationStore, IssuedTokenSet, LedgerActor, LedgerChange, LedgerId,
-    LedgerRecord, LedgerSeq, NewAuthCode, NewCredential, NewRecoveryCode, NewRefresh,
-    PkceS256Challenge, PresentedRecoveryCode, PresentedRefresh, PresentedReinvitation,
-    PresentedSession, PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeReissue,
-    RecoveryCodeRevocation, RecoveryCodeStore, RecoveryCompletion, RecoveryFlowStore,
-    RecoveryStart, RefreshJti, RefreshRotation, RefreshRotationOutcome, ReinvitationRedemption,
-    Rejection, SessionId, SessionScope, SessionStore, StoreError, TokenStore,
+    AccessTokenJti, ActingSessionCondition, AgentRegistrationId, AuthCodeBinding, AuthCodeClientId,
+    AuthCodeGrant, AuthCodeGrantId, AuthCodeRedirectUri, AuthCodeScope, AuthCodeStore,
+    AuthCodeValue, AuthenticatedSession, ChangeKind, CredentialId, InvitationStore, IssuedTokenSet,
+    LedgerActor, LedgerChange, LedgerId, LedgerRecord, LedgerSeq, NewAuthCode, NewCredential,
+    NewRecoveryCode, NewRefresh, PkceS256Challenge, PresentedRecoveryCode, PresentedRefresh,
+    PresentedReinvitation, PresentedSession, PrincipalId, Recorded, RecoveryCodeId,
+    RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, RecoveryCompletion,
+    RecoveryFlowStore, RecoveryStart, RefreshJti, RefreshRotation, RefreshRotationOutcome,
+    ReinvitationIssuance, ReinvitationRedemption, Rejection, SessionId, SessionScope, SessionStore,
+    StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
 use fandhe_auth_db_tests::contract::recovery_flow;
@@ -27,6 +28,13 @@ use super::recovery::{RecoveryCompleteInjection, RecoveryStartInjection, code_co
 use super::redemption::PrincipalRow;
 use super::refresh::{LineageOwner, add_lineage};
 use super::session::SessionRow;
+
+/// 再招待の値の形（43 文字の base64url の字種）の値を実行時に作る（#8333）。
+fn reinvitation_value() -> String {
+    let part = || format!("{:016x}", RandomState::new().build_hasher().finish());
+    let long = format!("{}{}{}", part(), part(), part());
+    format!("{}A", &long[..42])
+}
 
 impl recovery_flow::RecoveryFlowSeed for MemoryStore {
     async fn seed_recovery_flow(
@@ -485,7 +493,8 @@ fn life_52_inactive_principal_cannot_consume_recovery_code() {
 fn life_52_inactive_principal_cannot_redeem_reinvitation() {
     let store = MemoryStore::new();
     let owner = PrincipalId::new(vec![1]).unwrap();
-    let presented = || PresentedReinvitation::new(SecretString::new("again")).unwrap();
+    let again = reinvitation_value();
+    let presented = || PresentedReinvitation::new(SecretString::new(again.as_str())).unwrap();
     let redeem = || {
         let id = CredentialId::new(vec![3]).unwrap();
         let change = ReinvitationRedemption::new(presented(), id);
@@ -656,4 +665,55 @@ fn sess_19_recovery_session_idle_is_capped_at_one_hour() {
     };
     assert!(accepted(1_000 + HOUR_MS - 1));
     assert!(!accepted(1_000 + HOUR_MS));
+}
+
+// LIFE-40: 同じ対象への新しい再招待は旧い値を使えなくし、失敗した発行は旧い値を変えない。契約のケースは #2312。
+#[test]
+fn life_40_new_reinvitation_revokes_the_previous_one() {
+    let store = MemoryStore::new();
+    let owner = PrincipalId::new(vec![1]).unwrap();
+    let (old, new) = (reinvitation_value(), reinvitation_value());
+    let value = |v: &str| PresentedReinvitation::new(SecretString::new(v)).unwrap();
+    let redeem = |v: &str| {
+        let id = CredentialId::new(vec![3]).unwrap();
+        let change = ReinvitationRedemption::new(value(v), id);
+        block_on(store.redeem_reinvitation(Recorded::new(change, ChangeKind::Link), 1))
+    };
+    let admin = PrincipalId::new(vec![2]).unwrap();
+    let session = SessionId::new(reinvitation_value()).unwrap();
+    let who = AuthenticatedSession::new(session, admin.clone());
+    block_on(store.seed_invitation_issuer(&admin)).unwrap();
+    store
+        .atomically(|s| {
+            s.principals.insert(owner.clone(), PrincipalRow::default());
+            Ok(())
+        })
+        .unwrap();
+    block_on(store.seed_reinvitation(&value(&old), &owner, i64::MAX)).unwrap();
+
+    let issue = || {
+        let acting = ActingSessionCondition::new(who.clone(), 1);
+        let one = ReinvitationIssuance::new(acting, owner.clone(), value(&new)).unwrap();
+        let kind = ChangeKind::AdministratorReinvitationIssuance;
+        block_on(store.issue_reinvitation(Recorded::new(one, kind)))
+    };
+    // セッションの行が無いので失敗し、旧い値は使えるまま。
+    assert_eq!(
+        issue(),
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+    let mut row = SessionRow::seeded(Some(admin.clone()), 0, i64::MAX);
+    row.scope = Some(SessionScope::Standard);
+    store
+        .atomically(|s| {
+            s.sessions.insert(sha256_session(who.session()), row);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(issue(), Ok(()));
+    assert_eq!(
+        redeem(&old),
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+    assert_eq!(redeem(&new), Ok(owner.clone()));
 }

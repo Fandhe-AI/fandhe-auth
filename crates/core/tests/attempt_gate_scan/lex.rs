@@ -105,6 +105,22 @@ pub fn tokens(src: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// 名前を `_` と大文字の境目で小文字の語に分ける。
+pub fn words(name: &str) -> Vec<String> {
+    let c: Vec<char> = name.chars().collect();
+    let mut spaced = String::new();
+    for (i, ch) in c.iter().enumerate() {
+        // `OTPPassed` は `P` と `Passed` の間、`Gate2Passed` は `2` と `P` の間でも分ける。
+        let after_upper = i > 0 && c[i - 1].is_uppercase();
+        let before_lower = c.get(i + 1).is_some_and(|n| n.is_lowercase());
+        if *ch == '_' || (ch.is_uppercase() && (!after_upper || before_lower)) {
+            spaced.push(' ');
+        }
+        spaced.extend(ch.to_lowercase().filter(|c| *c != '_'));
+    }
+    spaced.split_whitespace().map(str::to_owned).collect()
+}
+
 fn step(depth: &mut i32, t: &str) {
     match t {
         "(" | "[" | "<" | "{" => *depth += 1,
@@ -330,7 +346,7 @@ fn starts_item(t: &[String], i: usize) -> bool {
 }
 
 /// `impl` の頭（型引数の後ろ）の中の、trait と型を分ける `for`。`where` の後ろと `for<'a>` は除く。
-fn impl_for(header: &[String]) -> Option<usize> {
+pub fn impl_for(header: &[String]) -> Option<usize> {
     (0..header.len())
         .take_while(|&p| header[p] != "where")
         .find(|&p| {

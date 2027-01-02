@@ -12,10 +12,11 @@ use fandhe_auth_adapter_pg::{
     PgCredentialStore, PgRevocationStore, PgSessionStore, install_revocation_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, AgentRegistrationRevocation, ChangeKind, CredentialId,
-    CredentialRevocation, CredentialStore, NewCredential, OutboxEntryId, OutboxJti, OutboxSenderId,
-    OwnSessionRevocation, PrincipalId, PrincipalRevocation, Recorded, Rejection, RevocationStore,
-    SessionHandle, SessionId, SessionRevocation, StoreError,
+    ActingSessionAfter, ActingSessionCondition, AgentRegistrationId, AgentRegistrationRevocation,
+    AuthenticatedSession, ChangeKind, CredentialId, CredentialRevocation, CredentialStore,
+    NewCredential, OutboxEntryId, OutboxJti, OutboxSenderId, OwnSessionRevocation, PrincipalId,
+    PrincipalRevocation, Recorded, Rejection, RevocationStore, SessionHandle, SessionId,
+    SessionRevocation, StoreError,
 };
 use fandhe_auth_core::db_contract::{PrincipalSessionsRevocation, SessionStore};
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
@@ -116,7 +117,7 @@ async fn revoke_with_notice_happy_paths() {
         let sid = SessionId::new(raw.clone()).expect("sid");
         raw_sids.push(raw);
         sessions
-            .seed_session(&sid, 1, 1, 100_000)
+            .seed_standard_session(&sid, 1, 1, 100_000)
             .await
             .expect("seed");
         store
@@ -173,25 +174,24 @@ async fn revoke_with_notice_happy_paths() {
     assert_eq!(counts(&pool).await, (0, 1, 2, 2));
 
     // (c) 認証手段: keep の sid は失効せず通知 0。他のセッションは失効して通知が残る。登録は変わらない。
-    let other = CredentialRevocation::new(b.clone(), cid.clone(), None, 20);
+    let keep = ActingSessionAfter::Keep;
+    let acting = |sid: &SessionId, who: &PrincipalId, at_ms| {
+        let current = AuthenticatedSession::new(sid.clone(), who.clone());
+        ActingSessionCondition::new(current, at_ms)
+    };
+    let other = CredentialRevocation::new(acting(&sids[3], &b, 20), cid.clone(), keep);
     assert_eq!(
         store.revoke_credential_with_notice(rec(other)).await,
         REJECTED
     );
     let unknown_cred = CredentialId::new(vec![5; 4]).expect("cred");
+    let unknown = CredentialRevocation::new(acting(&sids[1], &a, 20), unknown_cred, keep);
     assert_eq!(
-        store
-            .revoke_credential_with_notice(rec(CredentialRevocation::new(
-                a.clone(),
-                unknown_cred,
-                None,
-                20
-            )))
-            .await,
+        store.revoke_credential_with_notice(rec(unknown)).await,
         REJECTED
     );
     assert_eq!(counts(&pool).await, (0, 1, 2, 2));
-    let rev = CredentialRevocation::new(a.clone(), cid.clone(), Some(sids[1].clone()), 21);
+    let rev = CredentialRevocation::new(acting(&sids[1], &a, 21), cid.clone(), keep);
     assert_eq!(
         store.revoke_credential_with_notice(rec(rev.clone())).await,
         Ok(())
@@ -502,7 +502,9 @@ async fn revocation_without_revocation_record_changes_nothing() {
         store.revoke_principal_sessions_with_notice(issued(r)).await,
         unknown
     );
-    let r = CredentialRevocation::new(a.clone(), cid, None, 10);
+    let current = AuthenticatedSession::new(sid.clone(), a.clone());
+    let acting = ActingSessionCondition::new(current, 10);
+    let r = CredentialRevocation::new(acting, cid, ActingSessionAfter::Revoke);
     assert_eq!(
         store.revoke_credential_with_notice(issued(r)).await,
         unknown

@@ -21,6 +21,13 @@
 #      manifest のディレクトリとその上位の全てのディレクトリにあるこの 3 つの名前を読む（実行で確かめた。リポジトリの外の上位は見ない）。
 #   G1 追跡されている Cargo.toml（.agents/ の見本を除く）が、ルートの Cargo.toml でも検査する workspace のメンバーでもない
 #      （exclude した Cargo.lock の無い crate など、どの依存の検査も見ないもの）。まだ git add していないものは見ない。
+# 利用者の決定（2026-12-31。番号 309。D-2026-12-31-5。#8328 のコメントに記録）: r-efi の 5.3.0 だけを「例外を使わない版」として認める。
+#   届いてよいのは試験用の minimal-host だけ（答えの前に示し直した文の範囲。D-2026-12-31-5 の (3)(a)・(4)(a)。N1 の形は Claude の具体化）。
+#   L1・K1 は 7.2.0 か 5.3.0 の完全一致（5.3.1・5.3.0+x などは今までどおり違反）。L2・L3・K2・K3 は 5.3.0 にも同じに掛ける。
+#   N1 5.3.0 に届く workspace のメンバーが REFI_UNEXCEPTED_MEMBERS 以外（本体の crate を含む。新しいメンバーも違反）。cargo metadata の resolve を
+#      辿り、起点のメンバーは dev を含む全ての辺、その先は dev 以外の辺を見る（全 target・--all-features。広めに数える）。
+#      `webauthn-`・`openssl` で始まる package に届く場合も、同じ出力の名前（N1 r-efi 5.3.0 <メンバー>）で出す（厳しくする向き。Claude の案）。
+#   deny.toml の例外（7.2.0 だけ）と allow は変えないので、5.3.0 は LGPL を使えない。7.2.0 が無く 5.3.0 だけのときは合格（例外が使われないだけ）。
 # 例外の対象が依存に 1 つも無いときは合格（例外は使われないだけで、緩みにならない。無いことは情報として出す）。
 # 範囲: ルートの workspace と crates/trial-deps/fuzz（別 workspace）。git が追跡する Cargo.lock（.agents/ の見本を除く）がこの 2 つ以外にあれば検査不能（2）。
 # 毎回、先に自己試験を流す。出力は規則名・crate 名・版・件数だけ（license・source・パスは出さない。ただし E1 は固定の 3 つの名前の相対パスを出す）。
@@ -37,6 +44,10 @@ source "${DIR}/lib.sh"
 
 EXC_NAME="r-efi"
 EXC_VER="7.2.0"
+# 利用者の決定（2026-12-31。番号 309。D-2026-12-31-5。#8328 のコメントに記録）: 例外を使わない版。
+# REFI_UNEXCEPTED_MEMBERS はそれに届いてよい workspace のメンバー（空白区切り。試験専用だけ）で、答えの前に示し直した文の範囲（D-2026-12-31-5 の (3)(a)・(4)(a)）。
+REFI_UNEXCEPTED_VER="5.3.0"
+REFI_UNEXCEPTED_MEMBERS="fandhe-auth-minimal-host"
 EXC_CRATE_LINE='crate = "r-efi@=7.2.0"'
 EXC_ALLOW_LINE='allow = ["LGPL-2.1-or-later"]'
 EXC_REGISTRY='registry+https://github.com/rust-lang/crates.io-index'
@@ -68,11 +79,11 @@ pipe_ok() {
 judge_meta() {
   jq -r --arg name "${EXC_NAME}" --arg v "${EXC_VER}" --arg src "${EXC_REGISTRY}" \
     --arg a "${EXC_LIC_A}" --arg b "${EXC_LIC_B}" --arg c "${EXC_LIC_C}" \
-    --arg name2 "${EXC2_NAME}" --arg v2 "${EXC2_VER}" --arg lic2 "${EXC2_LICENSE}" '
+    --arg name2 "${EXC2_NAME}" --arg v2 "${EXC2_VER}" --arg lic2 "${EXC2_LICENSE}" --arg v_un "${REFI_UNEXCEPTED_VER}" '
     def ver: (.version | tostring | gsub("[^A-Za-z0-9.+-]"; "?"));
     if ((.packages | type) != "array") or ((.packages | length) == 0) then error("no packages") else . end
     | .packages[] | select(.name == $name or .name == $name2)
-    | (if .version != (if .name == $name then $v else $v2 end) then "L1 \(.name) \(ver)" else empty end),
+    | (if (if .name == $name then (.version != $v and .version != $v_un) else .version != $v2 end) then "L1 \(.name) \(ver)" else empty end),
       (if .source != $src then "L2 \(.name) \(ver)" else empty end),
       (if (if .name == $name
           then ((.license | type) == "string")
@@ -86,14 +97,14 @@ judge_meta() {
 
 # judge_lock <Cargo.lock>: 違反を 1 行ずつ（K1〜K3 <name> <version>）出す。package が 1 つも読めなければ 2。
 judge_lock() {
-  awk -v name="${EXC_NAME}" -v ver="${EXC_VER}" -v name2="${EXC2_NAME}" -v ver2="${EXC2_VER}" -v src="${EXC_REGISTRY}" '
+  awk -v name="${EXC_NAME}" -v ver="${EXC_VER}" -v vun="${REFI_UNEXCEPTED_VER}" -v name2="${EXC2_NAME}" -v ver2="${EXC2_VER}" -v src="${EXC_REGISTRY}" '
     function san(s) { gsub(/[^A-Za-z0-9.+-]/, "?", s); return s }
     function val(s) { sub(/^[a-z]+ = "/, "", s); sub(/"[ \t]*$/, "", s); return s }
     function flush() {
       if (inpkg && nm != "") {
         total++
         if (nm == name || nm == name2) {
-          if (vr != (nm == name ? ver : ver2)) print "K1 " nm " " san(vr)
+          if (nm == name ? (vr != ver && vr != vun) : vr != ver2) print "K1 " nm " " san(vr)
           if (sr != src) print "K2 " nm " " san(vr)
           if (length(ck) != 64 || ck !~ /^[0-9a-f]+$/) print "K3 " nm " " san(vr)
         }
@@ -157,6 +168,34 @@ judge_scope() {
     *[!0-9:]* | :* | *:) return 2 ;;
     *) printf 'M1 %s\n' "${EXC2_NAME}" ;;
   esac
+}
+
+# judge_reach <metadata.json>: N1（利用者の決定（2026-12-31。番号 309。#8328 のコメントに記録）。形は Claude の具体化）。r-efi の例外を使わない版か、名前が webauthn-・openssl で始まる package に届くメンバーで、一覧に無いものを `N1 r-efi <版> <メンバー>` で出す。
+# resolve が無い・壊れている形は 2。
+judge_reach() {
+  jq -r --arg name "${EXC_NAME}" --arg v "${REFI_UNEXCEPTED_VER}" --arg ok "${REFI_UNEXCEPTED_MEMBERS}" '
+    if ((.workspace_members | type) != "array") or ((.workspace_members | length) == 0) then error("no members") else . end
+    | ([.packages[] | select((.name == $name and .version == $v) or (.name | test("^(webauthn-|openssl)"))) | .id]) as $t
+    | if ($t | length) == 0 then empty else
+        (if (.resolve.nodes | type) != "array" then error("no resolve") else . end)
+        | (.resolve.nodes | map({key: .id, value: .deps}) | from_entries) as $n
+        | (.packages | map({key: .id, value: .name}) | from_entries) as $names
+        | def next($id; $root):
+            if $n[$id] == null then error("missing node") else
+              [$n[$id][] | select($root or any(.dep_kinds[]; .kind != "dev")) | .pkg] end;
+          .workspace_members[] as $m
+          | ({seen: {}, q: next($m; true)}
+              | until((.q | length) == 0;
+                  .q[0] as $x | .q |= .[1:]
+                  | if .seen[$x] then . else .seen[$x] = true | .q += next($x; false) end)
+              | .seen) as $seen
+          | select(any($t[]; $seen[.] == true))
+          | $names[$m] as $mn
+          | select(($ok | split(" ")) | index($mn) | not)
+          | "N1 \($name) \($v) \($mn)"
+      end' "$1" 2>/dev/null | sort -u
+  local -a ps=("${PIPESTATUS[@]}")
+  pipe_ok "${ps[@]}" || return 2
 }
 
 # judge_licenses <deny.toml>: [licenses] の節の想定外の行（D7）と allow の既知でない項目（D8）を出す。拒否を既定にし、認める形だけを列挙する。
@@ -295,6 +334,14 @@ selftest() {
   mexpect S17 0 "" "$(pkj serde 1.0.0 "${T}" "MIT")"
   # 前の例外の版（6.0.0）は、式と出所が合っていても違反にする
   mexpect S104 0 "L1 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "${T}" "${TRI}")"
+  # 利用者の決定（2026-12-31。番号 309。#8328 のコメントに記録）: 例外を使わない版 5.3.0（L）。5.3.1・5.2.0・5.3.0+x は違反のまま。
+  mexpect S105 0 "" "$(pkj r-efi 5.3.0 "${T}" "${TRI}")"
+  mexpect S106 0 "L2 r-efi 5.3.0" "$(pkj r-efi 5.3.0 "git+https://example.invalid/x#abc" "${TRI}")"
+  mexpect S107 0 "L3 r-efi 5.3.0" "$(pkj r-efi 5.3.0 "${T}" "LGPL-2.1-or-later")"
+  mexpect S108 0 "L1 r-efi 5.3.1" "$(pkj r-efi 5.3.1 "${T}" "${TRI}")"
+  mexpect S109 0 "L1 r-efi 5.2.0" "$(pkj r-efi 5.2.0 "${T}" "${TRI}")"
+  mexpect S110 0 "L1 r-efi 5.3.0+x" "$(pkj r-efi "5.3.0+x" "${T}" "${TRI}")"
+  mexpect S111 0 "" "$(pkj r-efi 7.2.0 "${T}" "${TRI}")" "$(pkj r-efi 5.3.0 "${T}" "${TRI}")"
   printf '%s\n' '{"packages": []}' >"${WORK}/m.json"
   rc=0
   judge_meta "${WORK}/m.json" >/dev/null || rc=$?
@@ -320,6 +367,12 @@ selftest() {
   lexpect S22 0 $'K2 r-efi 7.2.0\nK3 r-efi 7.2.0' "$(lockpkg r-efi 7.2.0 - -)"
   lexpect S23 0 "K3 r-efi 7.2.0" "$(lockpkg r-efi 7.2.0 "${T}" "abc")"
   lexpect S24 0 "K1 r-efi 7.2.1" "$(lockpkg r-efi 7.2.1 "${T}" "${CK}")"
+  # 利用者の決定（2026-12-31。番号 309。#8328 のコメントに記録）: 例外を使わない版 5.3.0（K）
+  lexpect S112 0 "" "$(lockpkg r-efi 5.3.0 "${T}" "${CK}")"
+  lexpect S113 0 "K2 r-efi 5.3.0" "$(lockpkg r-efi 5.3.0 "git+https://example.invalid/x#abc" "${CK}")"
+  lexpect S114 0 "K3 r-efi 5.3.0" "$(lockpkg r-efi 5.3.0 "${T}" "abc")"
+  lexpect S115 0 "K1 r-efi 5.3.1" "$(lockpkg r-efi 5.3.1 "${T}" "${CK}")"
+  lexpect S128 0 "K1 r-efi 5.3.0+x" "$(lockpkg r-efi "5.3.0+x" "${T}" "${CK}")"
   lexpect S25 0 "" "$(lockpkg serde 1.0.0 "${T}" "${CK}")"
   lexpect S26 2 "" ""
   lexpect S80 0 "" "$(lockpkg libfuzzer-sys 0.4.13 "${T}" "${CK}")"
@@ -550,7 +603,52 @@ licenses = 1'}"
     done
   done
   selftest_manifests
-  log "selftest ok (S1-S104, E1 x 72)"
+  selftest_reach
+  log "selftest ok (S1-S130, E1 x 72)"
+}
+
+# rmeta <起点の名前> <起点の辺の種別> <中継の辺の種別|-> <版> [末端の名前]: resolve つきの metadata。起点 ->（中継 ->）末端（省けば r-efi）。種別は null・dev・build。
+rmeta() {
+  jq -cn --arg root "$1" --arg k1 "$2" --arg k2 "$3" --arg v "$4" --arg leaf "${5:-r-efi}" '
+    def kind($k): [{kind: (if $k == "null" then null else $k end)}];
+    def edge($p; $k): {pkg: $p, dep_kinds: kind($k)};
+    {workspace_members: ["m"],
+      packages: [{id: "m", name: $root, version: "0.0.1"}, {id: "x", name: "x", version: "1.0.0"}, {id: "r", name: $leaf, version: $v}],
+      resolve: {nodes: (if $k2 == "-" then [{id: "m", deps: [edge("r"; $k1)]}, {id: "r", deps: []}]
+        else [{id: "m", deps: [edge("x"; $k1)]}, {id: "x", deps: [edge("r"; $k2)]}, {id: "r", deps: []}] end)}}'
+}
+
+# rexpect <id> <rc> <出力> <metadata の本文>: judge_reach の試験。
+rexpect() {
+  local id="$1" rc="$2" want="$3" got grc=0 f="${WORK}/r.json"
+  printf '%s\n' "$4" >"${f}"
+  got="$(judge_reach "${f}")" || grc=$?
+  expect "${id}" "${rc}" "${want}" "${grc}" "${got}"
+}
+
+# N1 の自己試験（利用者の決定（2026-12-31。番号 309。#8328 のコメントに記録）。N1 の形は Claude の具体化）。
+selftest_reach() {
+  local ok=fandhe-auth-minimal-host ng=fandhe-auth-core
+  rexpect S116 0 "" "$(rmeta "${ok}" dev - 5.3.0)"
+  rexpect S117 0 "N1 r-efi 5.3.0 ${ng}" "$(rmeta "${ng}" dev - 5.3.0)"
+  rexpect S118 0 "N1 r-efi 5.3.0 ${ng}" "$(rmeta "${ng}" null null 5.3.0)"
+  rexpect S119 0 "N1 r-efi 5.3.0 ${ng}" "$(rmeta "${ng}" build build 5.3.0)"
+  # 起点より先の dev の辺は辿らない
+  rexpect S120 0 "" "$(rmeta "${ng}" null dev 5.3.0)"
+  # 一覧に無い試験専用のメンバーも違反
+  rexpect S121 0 "N1 r-efi 5.3.0 fandhe-auth-it-harness" "$(rmeta fandhe-auth-it-harness null null 5.3.0)"
+  rexpect S122 0 "" "$(rmeta "${ng}" null - 7.2.0)"
+  rexpect S123 2 "" '{"workspace_members":["m"],"packages":[{"id":"r","name":"r-efi","version":"5.3.0"}]}'
+  rexpect S124 2 "" 'not json'
+  # 辺が dev と通常の両方・2 件目のメンバー・一覧に無い本体の crate
+  rexpect S125 0 "N1 r-efi 5.3.0 fandhe-auth-client" '{"workspace_members":["a","m"],"packages":[{"id":"a","name":"fandhe-auth-minimal-host","version":"0.0.1"},{"id":"m","name":"fandhe-auth-client","version":"0.0.1"},{"id":"x","name":"x","version":"1.0.0"},{"id":"r","name":"r-efi","version":"5.3.0"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"x","dep_kinds":[{"kind":"dev"}]}]},{"id":"m","deps":[{"pkg":"x","dep_kinds":[{"kind":"dev"}]}]},{"id":"x","deps":[{"pkg":"r","dep_kinds":[{"kind":"dev"},{"kind":null}]}]},{"id":"r","deps":[]}]}}'
+  # 名前は完全一致（部分一致で通さない）
+  rexpect S126 0 "N1 r-efi 5.3.0 fandhe-auth-minimal" "$(rmeta fandhe-auth-minimal dev - 5.3.0)"
+  # 辺の先の node が無い形は 2
+  rexpect S127 2 "" '{"workspace_members":["m"],"packages":[{"id":"m","name":"fandhe-auth-core","version":"0.0.1"},{"id":"r","name":"r-efi","version":"5.3.0"}],"resolve":{"nodes":[{"id":"m","deps":[{"pkg":"gone","dep_kinds":[{"kind":null}]}]},{"id":"r","deps":[]}]}}'
+  # r-efi を経ずに webauthn-・openssl の package だけに届く形も違反（Claude の案）
+  rexpect S129 0 "N1 r-efi 5.3.0 ${ng}" "$(rmeta "${ng}" null - 0.5.5 webauthn-rs-proto)"
+  rexpect S130 0 "N1 r-efi 5.3.0 ${ng}" "$(rmeta "${ng}" null - 0.10.83 openssl)"
 }
 
 # G1 の自己試験。使い捨ての git repo と path だけの workspace で、本物の git・cargo metadata を使う。
@@ -755,6 +853,11 @@ main() {
       exit 2
     }
     [ -z "${out}" ] || viol="${viol}[${ws}] ${out//$'\n'/ }"$'\n'
+    out="$(judge_reach "${WORK}/meta.json")" || {
+      log "error: cannot check which members reach ${EXC_NAME} ${REFI_UNEXCEPTED_VER} (${ws}); cannot inspect"
+      exit 2
+    }
+    [ -z "${out}" ] || viol="${viol}[${ws}] ${out//$'\n'/ }"$'\n'
     n="$(jq -r --arg name "${EXC_NAME}" '[.packages[] | select(.name == $name)] | length' "${WORK}/meta.json")" || {
       log "error: cannot count ${EXC_NAME} packages (${ws}); cannot inspect"
       exit 2
@@ -795,7 +898,7 @@ main() {
   if [ "${found}" -eq 0 ]; then
     log "ok: ${EXC_NAME} is not in the dependency graph; the exception is unused (DPOL-22)"
   else
-    log "ok: ${EXC_NAME} is ${EXC_VER} from crates.io with the three-way license expression (DPOL-22, DPOL-24)"
+    log "ok: ${EXC_NAME} is ${EXC_VER} or ${REFI_UNEXCEPTED_VER} (no exception; test-only members) from crates.io with the three-way license expression (DPOL-22, DPOL-24)"
   fi
   if [ "${found2}" -eq 0 ]; then
     log "ok: ${EXC2_NAME} is not in the dependency graph; the exception is unused (DPOL-22)"

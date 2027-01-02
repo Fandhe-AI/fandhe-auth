@@ -40,6 +40,7 @@ const PORT_SHAPES: [PortShape; 4] = [
             "redeem_reinvitation",
             "record_registration_attempt",
             "match_registration_attempt",
+            "issue_reinvitation",
             "issue_invitation",
             "find_invitation",
             "revoke_invitation",
@@ -191,7 +192,7 @@ const NOTICE_TARGETS: [(&str, usize, bool); 20] = [
     ("../minimal-host/src/memory_store/flow.rs", 0, false),
     ("../minimal-host/src/memory_store/webauthn.rs", 0, false),
     // state の消費の経路と、その口の契約。
-    ("src/passkey_state.rs", 9, false),
+    ("src/passkey_state.rs", 10, false),
     ("src/passkey_state/finish.rs", 0, false),
     ("src/passkey_state/consume.rs", 0, false),
     ("src/passkey_state/payload.rs", 0, false),
@@ -213,7 +214,7 @@ const EXIT_TARGETS: [ExitTarget; 6] = [
     ("src/invitation/binding.rs", 0, false, 0, &[], &[]),
     (
         "src/passkey_state.rs",
-        9,
+        10,
         false,
         0,
         &["dyn", "std", "std", "std"],
@@ -247,7 +248,7 @@ const EXIT_TARGETS: [ExitTarget; 6] = [
     ),
 ];
 // `(crates/ からのファイル, 名前, 件数)`。定義・宣言・実装と、完了からの 1 回の呼び出し。
-const CALL_SITES: [(&str, &str, usize); 9] = [
+const CALL_SITES: [(&str, &str, usize); 10] = [
     ("adapter-pg/src/invitation.rs", "redeem_invitation", 1),
     ("core/src/db_contract/invitation.rs", "redeem_invitation", 1),
     ("core/src/invitation/finish.rs", "complete_registration", 1),
@@ -272,6 +273,12 @@ const CALL_SITES: [(&str, &str, usize); 9] = [
     // 取り消しと一覧の試験の模擬の保存先の定義。同上。
     (
         "core/src/invitation_revoke/tests.rs",
+        "redeem_invitation",
+        1,
+    ),
+    // 再招待の発行の試験の模擬の保存先の定義。同上。
+    (
+        "core/src/reinvite_issue/tests/store_tests.rs",
         "redeem_invitation",
         1,
     ),

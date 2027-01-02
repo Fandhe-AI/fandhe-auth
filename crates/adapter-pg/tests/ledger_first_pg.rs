@@ -1,6 +1,7 @@
 //! 台帳へ書けなければ DB を更新しないことの、PostgreSQL と台帳の参照実装での試験（`AUDB-68` の (b)・`ORST-9`・`AUDB-28`）。
 //!
-//! core の本番の source（`ledger_append.rs`）をこの試験の crate に取り込んで、削除と復旧の完了の入口を通す。
+//! core の本番の source（`ledger_append.rs`）をこの試験の crate に取り込んで、削除・復旧の完了・停止・再開の
+//! 入口を通す。
 //! 入口を公開しないための形で、core のコンパイル済みの関数そのものではない。
 //! Docker が要るので `#[ignore]`。合格は `AUDB-68`・`ORST-9` の充足や確定を示さない（`ACPT-7`・`CG-2`）。
 //! 失敗の表示には表の名前と件数だけを出し、ID・秘密値・要約値を出さない（`SECR-23`）。
@@ -15,22 +16,24 @@ mod ledger_append;
 
 use common::rand_secret;
 use fandhe_auth_adapter_pg::{
-    PgCredentialStore, PgLedgerApplicationStore, PgRecoveryCodeStore, PgRecoveryFlowStore,
-    PgRevocationStore, PgSessionStore, PgTombstoneLedger, install_ledger_application_schema,
-    install_recovery_flow_schema, install_signing_key_schema, install_tombstone_ledger_schema,
+    PgCredentialStore, PgLedgerApplicationStore, PgPrincipalStateStore, PgRecoveryCodeStore,
+    PgRecoveryFlowStore, PgRevocationStore, PgSessionStore, PgTombstoneLedger,
+    install_invitation_schema, install_ledger_application_schema, install_recovery_flow_schema,
+    install_signing_key_schema, install_tombstone_ledger_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AuthenticatedSession, ChangeKind, CredentialId, CredentialStore, LedgerActor,
-    LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerHead, LedgerIdRegistration,
-    LedgerPage, LedgerReceipt, LedgerSeq, LedgerWriterId, NewCredential, NewLedgerEntry,
-    NewRecoveryCode, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId,
-    RecoveryFlowStore, RecoveryStart, SessionId, SessionScopeAssignment, SessionStore, StoreError,
-    TombstoneLedger,
+    ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialId, CredentialStore,
+    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerHead,
+    LedgerIdRegistration, LedgerPage, LedgerReceipt, LedgerSeq, LedgerWriterId, NewCredential,
+    NewLedgerEntry, NewRecoveryCode, PresentedRecoveryCode, PrincipalId, PrincipalState,
+    PrincipalStateStore, Recorded, RecoveryCodeId, RecoveryFlowStore, RecoveryStart, SessionId,
+    SessionScopeAssignment, SessionStore, StoreError, TombstoneLedger,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
 use ledger_append::{
-    LedgerWrite, LedgerWriteError, complete_recovery_ledger_first, remove_credential_ledger_first,
+    LedgerWrite, LedgerWriteError, complete_recovery_ledger_first, delete_principal_ledger_first,
+    remove_credential_ledger_first, resume_principal_ledger_first, suspend_principal_ledger_first,
 };
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
@@ -60,14 +63,19 @@ macro_rules! table {
 const TABLES: &[(&str, &str)] = &[
     table!("agent_registrations"),
     table!("auth_sessions"),
+    table!("change_records"),
     table!("connection_ledger_states"),
     table!("credential_revocations"),
     table!("credentials"),
+    table!("invitations"),
     table!("ledger_application_state"),
     table!("ledger_applied_records"),
+    table!("ledger_gap_settlements"),
     table!("outbox_notices"),
+    table!("principal_contacts"),
     table!("principal_enrollments"),
     table!("principal_ledger_states"),
+    table!("principal_roles"),
     table!("principals"),
     table!("recovery_code_change_records"),
     table!("recovery_codes"),
@@ -76,6 +84,8 @@ const TABLES: &[(&str, &str)] = &[
     table!("refresh_lineage_owners"),
     table!("refresh_lineages"),
     table!("refresh_tokens"),
+    table!("registration_attempts"),
+    table!("reinvitations"),
     table!("revocation_change_records"),
     table!("revocation_notice_targets"),
     table!("session_change_records"),
@@ -139,6 +149,7 @@ async fn setup() -> Env {
         .ssl_mode(PgSslMode::Require);
     let pool = connect(options.clone()).await;
     install_recovery_flow_schema(&pool).await.expect("schema");
+    install_invitation_schema(&pool).await.expect("invitations");
     install_signing_key_schema(&pool).await.expect("keys");
     install_ledger_application_schema(&pool)
         .await
@@ -343,10 +354,14 @@ async fn expect_kept(
 
 /// 追記が失敗した 1 段の後で、業務の DB の全表と適用済みの番号が変わっていない。
 async fn expect_untouched(env: &Env, before: &[(&'static str, String)]) {
+    expect_same(env, before, None).await;
+}
+
+async fn expect_same(env: &Env, before: &[(&'static str, String)], seq: Option<LedgerSeq>) {
     for ((name, now), (_, old)) in db_image(&env.pool).await.iter().zip(before) {
         assert!(now == old, "table changed: {name}");
     }
-    assert_eq!(applied(&env.pool).await, None);
+    assert_eq!(applied(&env.pool).await, seq);
 }
 
 const LEDGER_FAILED: LedgerWriteError<ledger_append::EntranceRefusal> =
@@ -379,7 +394,7 @@ async fn audb68_passkey_removal_leaves_the_db_untouched_when_the_append_fails() 
         &sessions,
         &credentials,
         &revocations,
-        &holder,
+        ActingSessionCondition::new(holder.clone(), T0 + 1),
         cid(10),
     )
     .await;
@@ -394,7 +409,7 @@ async fn audb68_passkey_removal_leaves_the_db_untouched_when_the_append_fails() 
         &sessions,
         &credentials,
         &revocations,
-        &holder,
+        ActingSessionCondition::new(holder.clone(), T0 + 1),
         cid(10),
     )
     .await;
@@ -412,7 +427,7 @@ async fn audb68_passkey_removal_leaves_the_db_untouched_when_the_append_fails() 
         &sessions,
         &credentials,
         &revocations,
-        &holder,
+        ActingSessionCondition::new(holder.clone(), T0 + 1),
         cid(10),
     )
     .await;
@@ -533,4 +548,115 @@ async fn audb68_recovery_completion_leaves_the_db_untouched_when_an_append_fails
     assert!(after[3] > records);
     assert!(after[4] > notices);
     assert!(!session_is_live(pool, &other).await);
+}
+
+async fn state_of(pool: &PgPool, principal: &PrincipalId) -> PrincipalState {
+    let read = PgPrincipalStateStore::new(pool.clone())
+        .principal_state(principal)
+        .await;
+    read.expect("read").expect("principal").state()
+}
+
+#[derive(Clone, Copy)]
+enum StateOp {
+    Suspend,
+    Resume,
+    Delete,
+}
+
+/// 本人の状態を変える入口を 1 回呼ぶ。
+async fn enter_state<L: TombstoneLedger, A: LedgerApplicationStore>(
+    op: StateOp,
+    write: LedgerWrite<'_, L, A>,
+    sessions: &PgSessionStore,
+    states: &PgPrincipalStateStore,
+    acting: db_contract::ActingSessionCondition,
+    target: PrincipalId,
+) -> Result<(), LedgerWriteError<ledger_append::EntranceRefusal>> {
+    match op {
+        StateOp::Suspend => {
+            suspend_principal_ledger_first(write, sessions, states, acting, target).await
+        }
+        StateOp::Resume => {
+            resume_principal_ledger_first(write, sessions, states, acting, target).await
+        }
+        StateOp::Delete => {
+            delete_principal_ledger_first(write, sessions, states, acting, target).await
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb68_state_changes_leave_the_db_untouched_when_the_append_fails() {
+    let env = setup().await;
+    let pool = &env.pool;
+    let target = PrincipalId::new(vec![2; 16]).expect("principal");
+    for id in [principal(), target.clone()] {
+        sqlx::query("INSERT INTO principals (principal_id) VALUES ($1)")
+            .bind(id.as_bytes())
+            .execute(pool)
+            .await
+            .expect("principal row");
+    }
+    let sessions = PgSessionStore::new(pool.clone());
+    let states = PgPrincipalStateStore::new(pool.clone());
+    let current = seed_session(pool).await;
+    let scope = SessionScopeAssignment::standard(current.clone(), T0);
+    sessions
+        .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
+        .await
+        .expect("scope");
+    let acting = || {
+        let holder = AuthenticatedSession::new(current.clone(), principal());
+        db_contract::ActingSessionCondition::new(holder, T0 + 1)
+    };
+    let read_only = read_only_ledger(&env).await;
+
+    for op in [StateOp::Suspend, StateOp::Resume, StateOp::Delete] {
+        let (kind, change, to) = match op {
+            StateOp::Suspend => (
+                LedgerEntryKind::PrincipalSuspension,
+                LedgerChange::principal_suspension(target.clone()),
+                PrincipalState::Suspended,
+            ),
+            StateOp::Resume => (
+                LedgerEntryKind::PrincipalReactivation,
+                LedgerChange::principal_reactivation(target.clone()),
+                PrincipalState::Active,
+            ),
+            StateOp::Delete => (
+                LedgerEntryKind::PrincipalDeletion,
+                LedgerChange::principal_deletion(target.clone()),
+                PrincipalState::Deleted,
+            ),
+        };
+        let from = state_of(pool, &target).await;
+        let before = db_image(pool).await;
+        let seq = applied(pool).await;
+        let kept = last(&env.ledger).await;
+
+        // 書けない台帳: 何も残らない。
+        let write_to = write(&read_only, &env, T0 + 1);
+        let result = enter_state(op, write_to, &sessions, &states, acting(), target.clone()).await;
+        assert_eq!(result, Err(LEDGER_FAILED));
+        assert_eq!(last(&env.ledger).await, kept);
+        expect_same(&env, &before, seq).await;
+
+        // 書けたが応答を失った台帳: 記録だけが残る。
+        let lost = LostReply::at(&env.ledger, 1);
+        let write_to = write(&lost, &env, T0 + 1);
+        let result = enter_state(op, write_to, &sessions, &states, acting(), target.clone()).await;
+        assert_eq!(result, Err(LEDGER_FAILED));
+        let targets = std::slice::from_ref(&change);
+        expect_kept(&env.ledger, kept, 1, kind, targets).await;
+        expect_same(&env, &before, seq).await;
+
+        // 陽性対照: 同じ準備のまま正常な台帳なら状態が変わる。
+        let write_to = write(&env.ledger, &env, T0 + 1);
+        let result = enter_state(op, write_to, &sessions, &states, acting(), target.clone()).await;
+        assert_eq!(result, Ok(()));
+        assert!(state_of(pool, &target).await == to);
+        assert!(state_of(pool, &target).await != from);
+    }
 }

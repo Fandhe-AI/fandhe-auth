@@ -9,7 +9,7 @@ use fandhe_auth_secret::SecretString;
 use super::DpopError;
 use super::compact::{check_compact_jwt, check_header_count};
 use super::port_fakes::{
-    ConfiguredNonceKey, ConfiguredPublicUrl, MemoryReplayStore, fresh_material,
+    ConfiguredNonceMac, ConfiguredPublicUrl, MemoryReplayStore, fresh_material,
 };
 use super::public_url::RequestPath;
 use super::signature::{
@@ -96,13 +96,13 @@ fn verify(value: &str) -> Result<SignedProof, DpopError> {
     verify_proof_signature(&proof, MAX_JTI, &RingEs256)
 }
 
-type Ports = DpopPorts<FixedClock, MemoryReplayStore, ConfiguredNonceKey, ConfiguredPublicUrl>;
+type Ports = DpopPorts<FixedClock, MemoryReplayStore, ConfiguredNonceMac, ConfiguredPublicUrl>;
 
 fn ports(now_s: i64, base: &str, path: &str) -> Ports {
     DpopPorts::new(
         FixedClock::new(now_s * 1000),
         MemoryReplayStore::with_retention_ms(window().acceptance_span_ms()),
-        ConfiguredNonceKey::present(fresh_material()),
+        ConfiguredNonceMac::present(fresh_material()),
         ConfiguredPublicUrl::new(base, &[path]),
     )
 }
@@ -113,6 +113,7 @@ const RESOURCE_URL: &str = "https://resource.example.org";
 fn token_check(p: &Ports, s: &SignedProof) -> Result<(), PortCheckError> {
     let path = RequestPath::new("/token").unwrap();
     let req = ProofRequest {
+        client_id: "client-a",
         method: "POST",
         path: &path,
         site: ProofSite::TokenEndpoint,
@@ -129,6 +130,7 @@ fn resource_check(
     let path = RequestPath::new("/protectedresource").unwrap();
     let access = SecretString::new(token.to_string());
     let req = ProofRequest {
+        client_id: "client-a",
         method: "GET",
         path: &path,
         site: ProofSite::Resource {
