@@ -255,7 +255,7 @@ port の両端（1・65535）の受理は `production_accepts_origin_port_bounda
 
 `PKEY-41`（Must・検討中）の主体の型と、資格情報の種別による拒否を crate 内に置いた（`authenticated_principal`）。満たした・確定したとは扱わない（`ACPT-7`）。基準は `main` の `8dd10659a`、行は spec の `30fab2951` の版を引く。置き場は行の中で分ける形（`D-2026-12-05-1`）で、`LIB-15` の判定の記録までは今の core で要求が効く。`HAPR-6`・`HAPR-11` と使う型なので、passkey 専用にしていない。
 
-主体が示すのは資格情報の種別の規則を通ったことだけで、セッションが有効なことは示さない。本人・スコープ・鮮度は、今までどおり関門が操作ごとに引く（`SESS-9`・`AMTH-23`）。
+主体が示すのは資格情報の種別の規則を通ったことだけで、セッションが有効なことは示さない。有効性（`SESS-9`）・スコープ（`LIFE-29`）・鮮度（`SESS-38`）と本人は、今までどおり関門が操作ごとに引く。呼び出し側が作った照会の結果は受けない（`AMTH-23`）。
 
 ### 受け入れ条件と根拠
 
@@ -269,7 +269,7 @@ port の両端（1・65535）の受理は `production_accepts_origin_port_bounda
 |---|---|---|
 | 追加登録 | `start_passkey_add`・`finish_passkey_add` | 主体を受ける |
 | 削除 | `delete_passkey_with_session` | 主体を受ける |
-| 再認証 | start・finish の入口は無い（時刻を書く関数だけ） | 変えていない。入口は `TASK-194` |
+| 再認証 | start・finish の入口は無い。検証の後に呼ぶ crate 内の関数が 2 つある（`record_passkey_reauthentication` は照会済みのセッション、`reauthenticate_session` は生のセッションの値を受ける） | 変えていない。どちらも今は試験からだけ呼ぶ。主体を受ける入口は `TASK-194` |
 | 一覧・名前変更 | 入口は無い | 変えていない。入口は `TASK-195` |
 | 最初の登録（`PKEY-42`） | 無い | 変えていない。`TASK-782` |
 
@@ -285,7 +285,7 @@ port の両端（1・65535）の受理は `production_accepts_origin_port_bounda
 
 - `cargo test -p fandhe-auth-core --lib --locked`: 変更の前は 3485 件、後は 3489 件で失敗 0（無視は前後とも 2 件）
 - `cargo test -p fandhe-auth-core --tests --locked`・`--doc --locked`: 失敗 0
-- `cargo test -p fandhe-auth-core --test principal_argument_scan --locked`: 4 件、失敗 0
+- `cargo test -p fandhe-auth-core --test principal_argument_scan --locked`: 5 件、失敗 0（監査の指摘で 1 件足した後）
 - `cargo clippy -p fandhe-auth-core --all-targets --locked -- -D warnings`
 - `make build`・`make lint`・`make check`
 - `make test-ci-1`（8413 件が通り、失敗 0）・`make test-ci-2`（372 件が通り、失敗 0）
