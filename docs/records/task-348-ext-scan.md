@@ -1,0 +1,47 @@
+# TASK-348 7/8（#1188）: 拡張点の走査
+
+事実と案の記録で、決定ではない。`SIGN-42`・`SIGN-62` を満たしたことにはならない。実装が無い（対象 0 の）合格は特にそうで、判定は人が行う（`ACPT-7`）。
+規則 ID・語の一覧は Claude の案で、人の確認待ち。
+
+## 1. 置き場と範囲
+
+- `crates/core/tests/extension_point_scan/`。`scripts/ci-test-group.sh` の組 1 に自動で入る（workflow・`Makefile`・script の変更なし）。
+- `crates/` の全 crate の `src`（試験専用の crate を含む。`#[cfg(test)]` を除く）。字句の解析は `attempt_gate_scan` の部品を変えずに共有する。
+- 拡張点の trait は `Middleware`・`RequestGate`・`Interceptor`・`UpgradeHandler` と `use .. as` の別名。`fandhe-backend` の版を上げるときに見直す。
+
+## 2. 規則
+
+| ID | 違反とするもの |
+|---|---|
+| X0 | 固定の表 `IMPLS`（今は空）に無い実装、表に残った古い行 |
+| X1 | 本体の DB・ネットワーク・ファイルの語。`use` で取り込んだ名前・別名・`*` を含む（ファイルは「I/O」を受けた案） |
+| X2 | 本体の鍵の保存の口と鍵の読み書き |
+| X3 | 本体の鍵の生成・署名 |
+| X4 | 本体の同期の待ちと `await` |
+
+語の一覧は走査の `IO_CRATES`・`IO_NAMES`・`IO_PATHS`・`STORE_NAMES`・`SIGN_NAMES`・`WAIT_NAMES`。本体を決められない実装は「検査不能」で落とす。
+`std::net` は、通信しない型に当たるので語にしない。
+
+## 3. 結果（ローカル。〔仮想〕）
+
+基準は `origin/main` の `57f3c6c6b`。
+
+- `cargo test -p fandhe-auth-core --test extension_point_scan --locked -- --nocapture`: 終了コード 0。11 件成功。`対象 0・走査したファイル 667`。試験の実行は約 5 秒（debug。1 回の実測）。
+- 対照（実ファイル）: `crates/core/src/` に一時の違反の実装を置くと終了コード 101（X0・X1）。消して、コミットしていない。
+- 対照（検出力）: 判定の結果を空にする変異で 7 件が落ちた（終了コード 101）。変異は戻した。
+- `make lint`・`make check`・`make test`: 終了コード 0（`make test` は成功 8775・失敗 0・除外 488）。`attempt_gate_scan`・`key_port_scan` も成功。
+- `security-auditor` の監査: 未実施（実装の担当から呼べない）。
+- `scripts/ci-test-group.sh plan 1` に `test fandhe-auth-core extension_point_scan` が出る。
+
+CI のログでの確認（受け入れ条件 (a)）は、PR の `build-test` で行う。
+
+## 4. 限界
+
+- `impl` の本体だけを見る。呼び出し先の関数の中の I/O は見えない（表に足すときに人が確かめる）。
+- マクロの変数で trait 名を受ける `impl`、別のファイルの再輸出・型の別名を通した語、値として受け取る関数は見えない。
+- 語の一覧に無い crate・型、拡張点でない独自の同期の trait、`crates/*/src` の外は見ない。
+
+## 5. 残り（受け先は人が決める）
+
+- `SIGN-62` の「鍵の読み込みと状態の変更は鍵管理部だけ」の走査は含めていない。候補は 8/8（#1189）で、未決。
+- 本番の接続部品での確かめは `LIB-15` の判定の後。

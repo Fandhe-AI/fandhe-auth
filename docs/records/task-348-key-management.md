@@ -269,6 +269,7 @@ E4: git grep -nE '\.(register_signing_key|switch_active_signing_key|active_signi
 - CI へは `crates/core/tests/` の試験として足す（案）。`make test-ci-1` に自動で入り、`.github/workflows/` の変更は要らない。workflow を変える形にするなら、利用者の許可を先に得る。
 - `impl` の本体から呼ぶ関数の中の I/O は、本体だけの走査では見えない。同じ crate の呼び出し先まで追うか、限界として書く。
 - この引き継ぎは #1188 に書いた。
+- 7/8 の結果は `task-348-ext-scan.md`。
 
 残り（受け先とするかは人が決める）:
 

@@ -1,0 +1,164 @@
+//! `extension_point_scan` の対照（検出する形・誤って検出しない形・見えない形）。
+
+use super::*;
+
+const FILE: &str = "x/src/a.rs";
+const LISTED: [Row<'static>; 1] = [(FILE, "RequestGate", "S")];
+
+fn run(src: &str, table: &[Row]) -> Vec<String> {
+    let u = unit(FILE, src).expect("合成のソース");
+    judge(&[&u], table)
+}
+
+/// 表に載せた `RequestGate` の実装の本体に `body` を置く。
+fn gate(head: &str, body: &str) -> Vec<String> {
+    run(
+        &format!("{head} impl RequestGate for S {{ fn check(&self) {{ {body} }} }}"),
+        &LISTED,
+    )
+}
+
+fn hit(rule: &str, word: &str) -> String {
+    format!("{rule} {FILE} RequestGate S {word}")
+}
+
+#[test]
+fn an_unlisted_impl_is_rejected() {
+    for name in TRAITS {
+        let bad = run(&format!("impl {name} for S {{}}"), &[]);
+        assert_eq!(bad, [format!("X0 +{FILE} {name} S")]);
+    }
+    assert_eq!(run("", &LISTED), [format!("X0 -{FILE} RequestGate S")]);
+    assert!(run("impl RequestGate for S {}", &LISTED).is_empty());
+}
+
+#[test]
+fn each_rule_rejects_its_words() {
+    for (body, rule, word) in [
+        ("sqlx::query(q);", "X1", "sqlx"),
+        ("TcpStream::connect(a);", "X1", "TcpStream"),
+        ("std::fs::read(p);", "X1", "fs"),
+        ("File::open(p);", "X1", "File"),
+        ("self.port.load_ring();", "X2", "load_ring"),
+        (
+            "SigningKeyStore::register_signing_key();",
+            "X2",
+            "SigningKeyStore",
+        ),
+        ("self.port.sign_es256(m);", "X3", "sign_es256"),
+        ("issue_compact(c);", "X3", "issue_compact"),
+        ("block_on(f);", "X4", "block_on"),
+        ("async { f.await };", "X4", "await"),
+    ] {
+        let bad = gate("", body);
+        assert!(bad.contains(&hit(rule, word)), "{body}: {bad:#?}");
+        assert!(bad.iter().all(|b| b.starts_with(rule)), "{body}: {bad:#?}");
+    }
+    let table = [(FILE, "Middleware", "S")];
+    let bad = run(
+        "impl Middleware for S { fn run(&self) { sqlx::query(q); } }",
+        &table,
+    );
+    assert_eq!(bad, [format!("X1 {FILE} Middleware S sqlx")]);
+}
+
+#[test]
+fn every_impl_shape_is_seen() {
+    for src in [
+        "impl a::b::RequestGate for S { fn c() { block_on(f) } }",
+        "unsafe impl<T: Fn() -> u8> RequestGate for S<T> { fn c() { block_on(f) } }",
+        "impl<const N: usize> RequestGate for S<[u8; N]> { fn c() { block_on(f) } }",
+        "impl<T> RequestGate for S<T> where T: for<'a> Fn(&'a u8) { fn c() { block_on(f) } }",
+        "#[cfg(unix)] impl RequestGate for a::S { fn c() { block_on(f) } }",
+        "mod m { impl RequestGate for S { fn c() { block_on(f) } } }",
+    ] {
+        assert_eq!(run(src, &LISTED), [hit("X4", "block_on")], "{src}");
+    }
+}
+
+#[test]
+fn a_renamed_trait_is_followed() {
+    let first = unit("x/src/b.rs", "pub use fandhe_backend::RequestGate as Gate;").expect("b");
+    let second = unit("x/src/c.rs", "pub use crate::b::Gate as Door;").expect("c");
+    let third = unit(FILE, "impl Door for S { fn c() { block_on(f) } }").expect("a");
+    let bad = judge(&[&third, &second, &first], &LISTED);
+    assert_eq!(bad, [hit("X4", "block_on")]);
+}
+
+#[test]
+fn imported_io_is_not_hidden() {
+    for (head, body, rule, word) in [
+        ("use sqlx::query;", "query(q);", "X1", "query"),
+        ("use sqlx::{self, query as q};", "q(x);", "X1", "q"),
+        (
+            "use ::tokio::net::{self};",
+            "net::lookup_host(h);",
+            "X1",
+            "net",
+        ),
+        ("use {core::fmt, sqlx::query};", "query(q);", "X1", "query"),
+        (
+            "use std::fs::read_to_string;",
+            "read_to_string(p);",
+            "X1",
+            "read_to_string",
+        ),
+        ("use std::fs as disk;", "disk::read(p);", "X1", "disk"),
+        (
+            "use std::net::TcpStream as Stream;",
+            "Stream::connect(a);",
+            "X1",
+            "Stream",
+        ),
+        ("use crate::k::sign_rs256 as s;", "s(m);", "X3", "s"),
+    ] {
+        assert_eq!(gate(head, body), [hit(rule, word)], "{head}");
+    }
+    assert_eq!(gate("use sqlx::*;", ""), [format!("X1 {FILE} use *")]);
+}
+
+#[test]
+fn a_synthetic_violation_in_the_real_tree_fails() {
+    let bad = with_added("impl RequestGate for Zz { fn c(&self) { self.p.load_ring(); } }");
+    assert_eq!(
+        bad,
+        [
+            "X0 +core/src/zz_added.rs RequestGate Zz",
+            "X2 core/src/zz_added.rs RequestGate Zz load_ring",
+        ]
+    );
+}
+
+#[test]
+fn a_body_the_parser_does_not_see_is_unreadable() {
+    let bad = run("default impl RequestGate for S {}", &[]);
+    assert_eq!(bad, [format!("検査不能 {FILE} 実装の本体が決まらない")]);
+}
+
+#[test]
+fn harmless_forms_are_not_rejected() {
+    assert!(gate("", "if self.cached.is_none() { deny() }").is_empty());
+    assert!(gate("use std::net::IpAddr;", "let ip: IpAddr = self.ip;").is_empty());
+    assert!(gate("", "// sqlx::query\n let m = \"block_on await\";").is_empty());
+    for src in [
+        "impl Handler for S { async fn run(&self) { self.p.load_ring().await } }",
+        "#[cfg(test)] mod t { impl RequestGate for S { fn c() { block_on(f) } } }",
+        "fn f() -> impl RequestGate { for x in y { block_on(x) } todo!() }",
+        "fn f(g: impl RequestGate) { for x in y { block_on(x) } }",
+        "fn f<G: RequestGate>(g: Vec<impl RequestGate>) { block_on(g) }",
+    ] {
+        let bad = run(src, &[]);
+        assert!(bad.is_empty(), "{src}: {bad:#?}");
+    }
+}
+
+#[test]
+fn indirect_io_and_macro_traits_are_not_seen() {
+    // 限界の固定（記録の 4 章）。見えるようになったら記録を直す。
+    assert!(gate("fn helper() { sqlx::query(q); }", "helper();").is_empty());
+    let macros = concat!(
+        "macro_rules! m { ($t:path) => { impl $t for S { fn c() { block_on(f) } } } }",
+        "m!(RequestGate);",
+    );
+    assert!(run(macros, &[]).is_empty());
+}
