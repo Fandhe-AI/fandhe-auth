@@ -98,7 +98,7 @@ SAML の方式の組は 0 件で、SAML の Plugin は合格にならない（`T
 2027-01-02 追記（`TASK-727`・#5308。上の文は記録した時点のもので、書き換えない。名前は仮称）:
 
 - 依存ポートは 6 つの報告を `suite::HostPortReports` に足して `assert_clean` を呼ぶ。同じポートに実装が 2 つあるとき、2 つ目の流し忘れは `assert_clean` で見つからないので、載せた（契約・実装）の組を照合する。照合の例は `crates/minimal-host/src/port_contract_tests.rs`、crate の外から流す例は `crates/third-party-host/tests/port_contract.rs`。
-- 公開の `HOST-25` のケースは、非同期の 4 ポートでは 1 スレッドの交互の poll で見る。非同期の 4 ポートには、実スレッドの並行を流す公開の入口が無いので（`clock` と `rng` の公開のケースは実スレッドで流す）、組込み先は自分の実装を実スレッドから同時に呼ぶ試験を書く。形の例は `crates/minimal-host/src/port_concurrency_tests.rs`（crate の中の試験で、そのまま呼び出せる部品ではない）。
+- 公開の `HOST-25` のケースは、非同期の 4 ポートでは 1 スレッドの交互の poll で見る。非同期の 4 ポートには、実スレッドの並行を流す公開の入口が無いので（実スレッドで流す公開のケースは、`clock` の `HOST-25/non-decreasing-concurrent` と `rng` の `HOST-25/unique-concurrent` の 2 件だけ）、組込み先は自分の実装を実スレッドから同時に呼ぶ試験を書く。スレッドの重なりは確率的で、合格は競合が無いことの証明ではない。形の例は `crates/minimal-host/src/port_concurrency_tests.rs`（crate の中の試験で、そのまま呼び出せる部品ではない）。
 - 全体を流した結果は [t727-port-bundle.md](./t727-port-bundle.md) の 6/6 にある。
 
 ### 3.4 例
