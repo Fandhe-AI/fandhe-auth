@@ -177,6 +177,10 @@ https://github.com/Fandhe-AI/fandhe-auth/issues/5317#issuecomment-8272971961 ）
 （どれもコミットしていない）。表の「追随」は ID とアクセスの追随の試験、「3×3」「近い発行者」は上の 2 件、
 「組み立ての値」は `issuer::tests::configured_issuer_reaches_four_consumers_unchanged`。
 
+基準は origin/main の `d22c4a272`、試験のコードは `9c94d62db`（基準を取り込んだ `c8372a23e` で流した）、rustc は
+`1.100.0 (0ef1bc386 2026-11-09)`。変異を入れない状態では、同じコマンドが終了コード 0、5 passed・0 failed だった。
+下の表の変異も同じ状態に入れて流し、どれも終了コード 101 だった。
+
 | 変異 | 落ちた試験 |
 | --- | --- |
 | `AccessTokenClaims::new` の `iss` を 1 つ目の固定値にする | 追随 2 件・3×3・近い発行者・組み立ての値 |
@@ -191,7 +195,7 @@ https://github.com/Fandhe-AI/fandhe-auth/issues/5317#issuecomment-8272971961 ）
 | 残り | 持ち主 |
 | --- | --- |
 | 本番の発行の経路での `Issuer` の結線、生の `&str` を受ける口（`AccessTokenClaims::new`・`VerifyIssuer::new` など）の置き換え | #5316 の引き継ぎ |
-| 本番の ID トークンの組み立てへの差し替え | `TASK-284`（#3587） |
+| 本番の ID トークンの組み立てへの差し替えと、ID トークンの `<iss>/claims/auth_event_id` の名前の追随（`CLM-17`。試験側の ID のペイロードはこのクレームを載せていない） | `TASK-284`（#3587） |
 | 本体のソースの固定値の走査 | #5321 |
 | 組み立ての比較結果の記録と使い方の文書 | #5322 |
 | 下流の検証部（`crates/client`。core に依存できない。`LIB-16`）に core のトークンを通すこと | 未定（人が決める） |
