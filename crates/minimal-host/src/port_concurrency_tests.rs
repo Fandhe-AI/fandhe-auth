@@ -73,10 +73,14 @@ fn require(ok: bool, reason: &str) -> Result<(), String> {
     ok.then_some(()).ok_or_else(|| reason.to_owned())
 }
 
-/// 全件が `true` であること。
-fn all_own(results: Vec<bool>) -> Result<(), String> {
-    let other = results.iter().filter(|own| !**own).count();
-    require(other == 0, &format!("{other} calls got another result"))
+/// 全件が自分の結果であること。`None` は呼び出しの失敗。
+fn all_own(results: Vec<Option<bool>>) -> Result<(), String> {
+    let failed = results.iter().filter(|r| r.is_none()).count();
+    let other = results.iter().filter(|r| **r == Some(false)).count();
+    require(
+        failed == 0 && other == 0,
+        &format!("{other} calls got another result, {failed} calls failed"),
+    )
 }
 
 /// 呼ぶたびに違う値（秘密値を固定で置かない。`SECR-26`）。
@@ -100,9 +104,13 @@ fn rng_port() -> Result<(), String> {
         let mut buf = [0_u8; 16];
         rng.fill(&mut buf).map(|()| buf)
     })?;
-    let distinct: Result<HashSet<_>, _> = outputs.into_iter().collect();
-    let distinct = distinct.map_err(|_| "a call failed")?;
-    require(distinct.len() == THREADS * ROUNDS, "duplicated output")
+    // 出力の一部だけが混ざる形も見えるよう、8 バイトごとに数える。
+    let mut blocks = HashSet::new();
+    for output in outputs {
+        let output = output.map_err(|_| "a call failed")?;
+        blocks.extend(output.as_chunks::<8>().0.iter().copied());
+    }
+    require(blocks.len() == THREADS * ROUNDS * 2, "duplicated output")
 }
 
 fn secret_provider_port() -> Result<(), String> {
@@ -115,7 +123,8 @@ fn secret_provider_port() -> Result<(), String> {
     all_own(race(ROUNDS, |t, r| {
         let (id, value) = &rows[(t + r) % THREADS];
         block_on(secrets.connection_secrets(id))
-            .is_ok_and(|got| got.connection_id() == id && got.client_secret().expose() == value)
+            .ok()
+            .map(|got| got.connection_id() == id && got.client_secret().expose() == value)
     })?)
 }
 
@@ -178,7 +187,9 @@ fn host_authorizer_port() -> Result<(), String> {
     }
     all_own(race(ROUNDS, |t, r| {
         let (actor, resource, want) = &asks[(t + r) % THREADS];
-        block_on(authorizer.authorize(actor, AdminAction::Invite, resource)) == Ok(*want)
+        block_on(authorizer.authorize(actor, AdminAction::Invite, resource))
+            .ok()
+            .map(|got| got == *want)
     })?)
 }
 
@@ -197,7 +208,7 @@ fn outbound_http_port() -> Result<(), String> {
         let request = OutboundRequest::new(OutboundMethod::Post, &urls[t % DESTINATIONS])
             .with_header("x-own", SecretString::new(&header))
             .with_body(SecretString::new(&body));
-        block_on(outbound.send(request)).is_ok_and(|got| {
+        block_on(outbound.send(request)).ok().map(|got| {
             got.status() == 201
                 && got.body().expose() == body
                 && got

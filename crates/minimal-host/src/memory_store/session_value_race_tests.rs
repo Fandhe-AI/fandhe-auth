@@ -133,6 +133,17 @@ fn audb_2_renewal_does_not_revive_a_revoked_session() {
             .filter(|row| row.revoked_at_ms.is_none())
             .count();
         assert_eq!(live, 0, "a revoked session came back");
+        let reauthentications = store
+            .lock()
+            .expect("state")
+            .changes
+            .iter()
+            .filter(|c| c.kind == ChangeKind::Reauthentication)
+            .count();
+        assert_eq!(
+            reauthentications, renewed,
+            "a successful renewal lost its record"
+        );
         assert!(
             values
                 .iter()
