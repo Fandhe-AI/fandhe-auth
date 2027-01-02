@@ -44,6 +44,7 @@ mod principal;
 mod principal_state;
 mod recovery_code;
 mod recovery_flow;
+mod reinvitation;
 mod retry;
 mod retry_class;
 mod revocation;

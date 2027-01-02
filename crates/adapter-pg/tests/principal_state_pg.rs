@@ -12,10 +12,12 @@ use fandhe_auth_adapter_pg::{
     install_session_schema, install_tombstone_ledger_schema,
 };
 use fandhe_auth_core::db_contract::{
-    ActingSessionCondition, AuthenticatedSession, ChangeKind, LedgerActor, LedgerApplicationStore,
-    LedgerChange, LedgerIdRegistration, LedgerReceipt, LedgerRecord, LedgerSeq, LedgerWriterId,
-    NewLedgerEntry, PrincipalDeletion, PrincipalId, PrincipalResumption, PrincipalStateSnapshot,
-    PrincipalStateStore, PrincipalSuspension, Recorded, SessionId, StoreError, TombstoneLedger,
+    ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialId, InvitationStore,
+    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerIdRegistration, LedgerReceipt,
+    LedgerRecord, LedgerSeq, LedgerWriterId, NewLedgerEntry, PresentedReinvitation,
+    PrincipalDeletion, PrincipalId, PrincipalResumption, PrincipalStateSnapshot,
+    PrincipalStateStore, PrincipalSuspension, Recorded, ReinvitationIssuance,
+    ReinvitationRedemption, Rejection, SessionId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_db_tests::contract::principal_state::PrincipalStateSeed;
 use fandhe_auth_db_tests::suite;
@@ -240,6 +242,7 @@ const IMAGE: &str = "SELECT concat_ws('|', \
     (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM public.principal_ledger_states AS t), \
     (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM public.change_records AS t), \
     (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM public.invitations AS t), \
+    (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM public.reinvitations AS t), \
     (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM public.ledger_applied_records AS t), \
     (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM public.ledger_application_state AS t))";
 
@@ -312,6 +315,95 @@ async fn call(
             store.delete_principal(recorded).await
         }
     }
+}
+
+/// 発行者の再招待の行（1 件）の失効の印。
+async fn issued_row_revoked(pool: &PgPool, issuer: &PrincipalId) -> bool {
+    sqlx::query_scalar("SELECT revoked FROM reinvitations WHERE issuer_principal_id = $1")
+        .bind(issuer.as_bytes())
+        .fetch_one(pool)
+        .await
+        .expect("reinvitation row")
+}
+
+/// 停止・削除の操作は、本人が発行した未消費の再招待を使えなくし、再開しても戻さない（`LIFE-40`）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn suspension_and_deletion_revoke_the_reinvitations_of_the_issuer() {
+    let (running, pool) = start().await;
+    install_ledger_application_schema(&pool)
+        .await
+        .expect("ledger schema");
+    install_tombstone_ledger_schema(&pool)
+        .await
+        .expect("tombstone ledger schema");
+    let store = wrap(pool.clone());
+    let id = store.ledger_head().await.expect("head").ledger();
+    let registered = store.register_ledger_id(id).await.expect("register");
+    assert_eq!(registered, LedgerIdRegistration::Registered);
+    let admin = PrincipalId::new(vec![0xA1]).expect("principal");
+    store.invitations.seed_issuer(&admin).await.expect("issuer");
+    let session = store
+        .seed_state_session(&admin, EXPIRES)
+        .await
+        .expect("session");
+
+    // 発行者と対象は組ごとに分ける（同じ対象への発行は旧い行を使えなくするため）。
+    let cases: [(u8, u8, &[Op]); 2] = [
+        (0xC3, 0xB2, &[Op::Suspend, Op::Resume]),
+        (0xC4, 0xB3, &[Op::Delete]),
+    ];
+    for (issuer_byte, owner_byte, ops) in cases {
+        let issuer = PrincipalId::new(vec![issuer_byte]).expect("principal");
+        let owner = PrincipalId::new(vec![owner_byte]).expect("principal");
+        store.seed_state_principal(&owner).await.expect("seed");
+        store
+            .invitations
+            .seed_issuer(&issuer)
+            .await
+            .expect("issuer");
+        let acting = store
+            .seed_state_session(&issuer, EXPIRES)
+            .await
+            .expect("session");
+
+        let value = common::rand_reinvitation();
+        let presented =
+            || PresentedReinvitation::new(SecretString::new(value.clone())).expect("reinvitation");
+        let issuance =
+            ReinvitationIssuance::new(ActingSessionCondition::new(acting, NOW), owner, presented())
+                .expect("issuance");
+        let issued = store
+            .invitations
+            .issue_reinvitation(Recorded::new(
+                issuance,
+                ChangeKind::AdministratorReinvitationIssuance,
+            ))
+            .await;
+        assert_eq!(issued, Ok(()));
+        assert!(!issued_row_revoked(&pool, &issuer).await, "before {ops:?}");
+
+        for &op in ops {
+            let done = call(&store, &session, &admin, &issuer, op).await;
+            assert_eq!(done, Ok(()), "{op:?}");
+            // 消費の拒否は発行者の確認でも起きるので、行の印を直接見る。
+            assert!(issued_row_revoked(&pool, &issuer).await, "{op:?}");
+            let redemption = ReinvitationRedemption::new(
+                presented(),
+                CredentialId::new(vec![0xD4]).expect("credential"),
+            );
+            let got = store
+                .invitations
+                .redeem_reinvitation(Recorded::new(redemption, ChangeKind::Link), NOW)
+                .await;
+            assert!(
+                got == Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+                "{op:?}"
+            );
+        }
+    }
+    pool.close().await;
+    running.stop().expect("stops");
 }
 
 /// `HOST-11`: 途中で失敗した停止・再開・削除は何も残さない。失敗した呼び出しの記録は台帳に残る。
