@@ -3,7 +3,7 @@
 //! 役割: D7 を通った [`SignedProof`] に、D8〜D13 と D14 の記録を、4 つの口
 //! （`Clock`・`ReplayStore`・`NonceMacPort`・`PublicUrlResolver`）経由で順に掛ける。口は 4 つとも必須で、
 //! 既定の実装・省略できる形を置かない（HOST-23）。依存を渡さずに呼ぶ経路は型で 0 件にする（AGCR-56）。
-//! D10（proof の `nonce`。AGCR-25）はトークンエンドポイントにだけ掛ける。
+//! D10（proof の `nonce`。AGCR-25）は今はトークンエンドポイントにだけ掛ける。開始の要求は未結線（#1304）、資源は要否が人の判断待ち。
 //! 作らないもの: D1〜D6 の接続（TASK-431・AGCR-29 の人の確認待ち）、長さの上限の結線（値は `limits` が宣言済み）、
 //! 対外の種類への写し（TASK-430）。成功は受理ではなく、受理を返す経路は 0 件のまま（ACPT-7）。
 
@@ -73,6 +73,9 @@ pub(crate) enum PortCheckError {
 
 impl PortCheckError {
     /// 属する検査の拒否。対外の種類が未決の 2 つ（nonce の計算不能・記録の拒否）は `None`。
+    ///
+    /// `UseDpopNonce` の次の nonce はここで落ちる。応答を作る側は、先に `UseDpopNonce(next)` を取り出し、
+    /// `DPoP-Nonce` を 1 つ載せ、400 で返し、応答をキャッシュさせない（RFC 9449 §8。結線は後の段）。
     pub(crate) fn dpop_error(&self) -> Option<DpopError> {
         match self {
             PortCheckError::Proof(e) => Some(*e),

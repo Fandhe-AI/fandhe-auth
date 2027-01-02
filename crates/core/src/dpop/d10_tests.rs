@@ -15,7 +15,7 @@ use super::port_fakes::{
     Calls, ConfiguredNonceMac, ConfiguredPublicUrl, MemoryReplayStore, calls, fresh_material,
 };
 use super::public_url::RequestPath;
-use super::rejection::{DPOP_NONCE_HEADER, ProofPlace};
+use super::rejection::{DPOP_NONCE_HEADER, DpopRejection, ProofPlace};
 use super::test_support::{MAX, MAX_JTI, Proof, base, enc, limits, rec, run, signed};
 use super::verifier::{DpopPorts, PortCheckError, PortsChecked, ProofRequest, ProofSite};
 use super::{DpopCheck, DpopError};
@@ -243,14 +243,26 @@ fn agcr_25_port_calls_per_request_are_bounded() {
     }
 }
 
+// 場所ごとの対外の種類。開始の要求はまだ結線していない（#1304）。
+#[test]
+fn agcr_25_nonce_rejection_kind_per_place() {
+    for (place, want) in [
+        (ProofPlace::StartRequest, DpopRejection::UseDpopNonce),
+        (ProofPlace::TokenEndpoint, DpopRejection::UseDpopNonce),
+        (ProofPlace::Resource, DpopRejection::Unauthorized),
+    ] {
+        assert!(DpopError::Nonce.rejection_at(place) == want);
+    }
+}
+
 // 資源では nonce を求めていない（要否は人の判断待ち）。
 #[test]
 fn agcr_25_resource_does_not_require_a_nonce() {
     let (p, _) = ports(ConfiguredNonceMac::present(fresh_material()));
-    let access = SecretString::new("access-token-value".to_string());
+    let access = fresh_material();
     let ath = enc(&super::thumbprint::Sha256Port::digest(
         &rec(),
-        b"access-token-value",
+        access.expose().as_bytes(),
     ));
     let candidate = proof(13).p("ath", &q(&ath));
     let jkt = super::thumbprint::key_thumbprint(signed(&candidate).key(), &rec()).to_base64url();
