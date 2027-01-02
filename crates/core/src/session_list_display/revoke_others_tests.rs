@@ -112,6 +112,8 @@ pub(super) struct Model {
     pub(super) list_fails: bool,
     /// 認証の照会を失敗させる。
     pub(super) auth_fails: bool,
+    /// スコープの照会が復旧のスコープを返す。
+    pub(super) recovery_scope: bool,
     /// 残すべき操作中の行も失効させる（陰性対照）。
     revokes_kept: bool,
     /// 他の本人の行も失効させる（陰性対照）。
@@ -163,8 +165,12 @@ impl SessionStore for Model {
         _: &SessionId,
         _: i64,
     ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
-        let standard = SessionAuthentication::new(Some(0), Some(SessionScope::Standard));
-        ready(Ok(Some(standard)))
+        let scope = if self.recovery_scope {
+            SessionScope::RecoveryPasskeyRegistration
+        } else {
+            SessionScope::Standard
+        };
+        ready(Ok(Some(SessionAuthentication::new(Some(0), Some(scope)))))
     }
 
     fn authenticate_session(

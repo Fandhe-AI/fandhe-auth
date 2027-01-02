@@ -14,7 +14,7 @@ use crate::db_contract::{
     RevocationStore, SessionRevocation, StoreError,
 };
 use crate::session_value::completion_tests::{
-    Model, authenticated_at, block_on, person, presented,
+    Model, authenticated_at, begin_recovery, block_on, foreign_value, person, presented,
 };
 use crate::session_value::rejection_tests::{TRIALS, finish};
 use crate::session_value::{SessionAuthError, SessionRouteKind, authenticate_presented_session};
@@ -23,6 +23,7 @@ use crate::session_value::{SessionAuthError, SessionRouteKind, authenticate_pres
 const LOGOUT_AT: i64 = 200;
 const AFTER: i64 = 9_999;
 const TIMES: [i64; 2] = [LOGOUT_AT, AFTER];
+const RECOVERY_SEED: u64 = 70_000;
 
 #[cfg(test)]
 impl RevocationStore for Model {
@@ -199,6 +200,23 @@ fn a_store_that_ends_every_session_of_the_principal_is_detected() {
     let got = tally(Model::revoking_whole_principal);
     assert!(got.old_succeeded == 0 && got.same_principal_kept == 0);
     assert!(got.other_principal_kept == TRIALS);
+}
+
+// LIFE-29・SESS-27: 有効な復旧セッションはログアウトでき、その値は認証できず、同じ本人の別のセッションは残る。
+#[test]
+fn a_recovery_session_can_still_log_out() {
+    let model = Model::default();
+    let s = log_in(&model, 0);
+    let recovery = foreign_value(RECOVERY_SEED);
+    begin_recovery(&model, &recovery, 1, LOGOUT_AT);
+    assert!(valid_for(&model, &recovery, 1), "live before the logout");
+    assert!(
+        log_out(&model, &recovery) == Ok(ClearSessionCookie(())),
+        "logged out"
+    );
+    assert!(authenticated_at(&model, &recovery, AFTER) == Err(SessionAuthError::Invalid));
+    assert!(valid_for(&model, &s.current, 1), "same principal");
+    assert!(valid_for(&model, &s.other, 1), "same principal");
 }
 
 // 失効の失敗はログアウト済みと扱わない（消去の指示が出ず、値は有効のまま）。

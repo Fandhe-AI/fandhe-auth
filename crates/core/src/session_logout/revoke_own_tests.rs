@@ -18,8 +18,8 @@ use crate::db_contract::{
 use crate::reauth_gate::rejection::ReauthGateRejection;
 use crate::session_list_display::{SessionListDisplay, session_list_display};
 use crate::session_value::completion_tests::{
-    Disturbance, EXPIRY, Model, authenticated_at, begin_recovery, block_on, foreign_value,
-    grant_standard, person, presented,
+    Disturbance, EXPIRY, Model, authenticated_at, begin_recovery, block_on, finish_recovery,
+    foreign_value, grant_standard, person, presented,
 };
 use crate::session_value::rejection_tests::{TRIALS, finish};
 use crate::session_value::{SessionAuthError, authenticate_presented_session};
@@ -322,40 +322,66 @@ enum Refused {
     Unassigned,
     Revoked,
     Expired,
+    RecoveryRevoked,
+    RecoveryExpired,
+    RecoveryUsed,
 }
 
-// LIFE-29: 通常のスコープでない操作中のセッションでは、失効の操作を呼ばない。
+const REFUSED: [Refused; 7] = [
+    Refused::Recovery,
+    Refused::Unassigned,
+    Refused::Revoked,
+    Refused::Expired,
+    Refused::RecoveryRevoked,
+    Refused::RecoveryExpired,
+    Refused::RecoveryUsed,
+];
+
+// LIFE-29: 通常のスコープでない操作中のセッションでは、失効の操作を呼ばず、一覧も出さない。
+// 有効な復旧セッションだけが 403 の種類で、死んだ復旧セッションは「無効」のまま（THRT-25）。
 #[test]
-fn a_current_session_without_the_standard_scope_is_invalid() {
-    for kind in [
-        Refused::Recovery,
-        Refused::Unassigned,
-        Refused::Revoked,
-        Refused::Expired,
-    ] {
+fn a_current_session_without_the_standard_scope_revokes_nothing() {
+    for kind in REFUSED {
         let model = Model::default();
         let s = log_in(&model, 0);
         let handle = handle_of(&model, &s.target);
         let current = match kind {
-            Refused::Recovery => {
+            Refused::Unassigned => finish(&model, None, 90, 90, 1),
+            Refused::Revoked | Refused::Expired => s.current,
+            Refused::Recovery
+            | Refused::RecoveryRevoked
+            | Refused::RecoveryExpired
+            | Refused::RecoveryUsed => {
                 let value = foreign_value(RECOVERY_SEED);
                 begin_recovery(&model, &value, 1, LOGGED_IN_AT);
                 value
             }
-            Refused::Unassigned => finish(&model, None, 90, 90, 1),
-            Refused::Revoked | Refused::Expired => s.current,
         };
         let recorder = Recorder::new(&model, session_of(&model, &current));
-        if matches!(kind, Refused::Revoked) {
-            let id = recorder.current.session();
-            model.end_session(id).expect("live");
+        let mut at_ms = REVOKE_AT;
+        match kind {
+            Refused::Expired | Refused::RecoveryExpired => at_ms = EXPIRY,
+            Refused::Revoked | Refused::RecoveryRevoked => {
+                let id = recorder.current.session();
+                model.end_session(id).expect("live");
+            }
+            Refused::RecoveryUsed => {
+                let value = foreign_value(RECOVERY_SEED);
+                finish_recovery(&model, &value, 1, LOGGED_IN_AT).expect("used");
+            }
+            Refused::Recovery | Refused::Unassigned => {}
         }
-        let at_ms = match kind {
-            Refused::Expired => EXPIRY,
-            _ => REVOKE_AT,
+        let (want, listed) = match kind {
+            Refused::Recovery => (
+                RevokeOwnSessionError::RecoverySession,
+                SessionListDisplay::RecoverySession,
+            ),
+            _ => (RevokeOwnSessionError::Invalid, SessionListDisplay::Invalid),
         };
         let got = recorder.revoke(handle, at_ms);
-        assert!(got == Err(RevokeOwnSessionError::Invalid), "{kind:?}");
+        assert!(got == Err(want), "{kind:?}");
+        let shown = block_on(session_list_display(&model, &recorder.current, at_ms));
+        assert!(shown == listed, "{kind:?}: list");
         assert!(recorder.call_count() == 0, "{kind:?}: no revocation");
         assert!(valid_for(&model, &s.target, 1), "{kind:?}: target stays");
     }
