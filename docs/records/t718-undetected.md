@@ -66,7 +66,7 @@ AI が書いた作業の記録で、判定ではない。根拠は `LIB-13`・`A
 | 番号 | 範囲 | 理由・元の節 | 次の手（Claude の案） | 追跡先 | #5240 |
 | --- | --- | --- | --- | --- | --- |
 | D1 | `AUDB-55` の `audb55-separate-autocommit` の後の点 | 下の 5.1。有効な安全の条件で、後の点の検出力は確かめられていない | 点ごとに、そこまでを確定して漏らす変異を足し、理由の点の名前まで固定する | #5230 | 書かない |
-| D2 | 記録・通知を本体の確定と別に書く形、口を正しい位置に挟まない実装、接続が 1 本の保存先の同時発行、渡した時刻以外で余分に書く記録 | `crates/db-tests/src/contract/` の `session/rotate.rs`（発行の記録だけが欠けうる）・`session/own_revoke.rs`・`session/renew_counts.rs`・`invitation/issue.rs`・`issuer.rs`・`revoke.rs`・`credential/additional.rs`・`recovery_code/acting_session.rs` の冒頭 | 組込み先が自分の構成で確かめる項目にする | 追跡先なし | 書く |
+| D2 | 記録・通知を本体の確定と別に書く形、口を正しい位置に挟まない実装、接続が 1 本の保存先の同時発行、渡した時刻以外で余分に書く記録 | `crates/db-tests/src/contract/` の `session/rotate.rs`（発行の記録だけが欠けうる）・`session/own_revoke.rs`・`session/renew_counts.rs`・`invitation/issue.rs`・`issuer.rs`・`revoke.rs`・`credential/additional.rs`・`credential/additional/delete_condition.rs`・`recovery_code/acting_session.rs` の冒頭 | 組込み先が自分の構成で確かめる項目にする | 追跡先なし | 書く |
 | D3 | 複数プロセスにまたがる原子性（`AUDB-15`）、表でない枠、0 件の表 | `crates/db-tests/src/suite.rs` の冒頭 | 組込み先が自分の保存先で確かめる | #5230 | 書く |
 | D4 | 入口が合格しても確かめていない項目（`principal`・`auth_code`・`token`・`session`・台帳の 2 契約など） | 同上。doc に追跡先があるのは一部の項目だけ（項目ごとは 5.2） | 追跡先がある項目はそこで契約テストを足す。無い項目は起票するかを人が選ぶ | 5.2 のとおり（追跡先なしの項目を含む） | 書く |
 | D5 | `Revocation` の無い失効の記録の契約ケースが無い。`revoke_sessions_by_connection` の参照実装が未実装 | `t718-items.md` の「2/10」 | ケースを足す | #5230・#5592 | 書かない |

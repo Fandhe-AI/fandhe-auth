@@ -23,6 +23,7 @@ use crate::db_contract::{
 use crate::ledger_append::{
     EntranceRefusal, LedgerWrite, LedgerWriteError, remove_credential_ledger_first,
 };
+use crate::reauth_gate::rejection::ReauthGateRejection;
 use crate::reauth_gate::{ReauthGateRefusal, require_fresh};
 
 #[cfg(test)]
@@ -59,6 +60,20 @@ pub(crate) enum PasskeyDeleteError {
     /// 残る（`SESS-33`）。再適用の後に入口から再試行しても [`Self::Denied`] で、残りの失効に届かない。
     /// 解けるまで入口を外へつながない。TODO(#8324)
     Unconfirmed(StoreError),
+}
+
+impl PasskeyDeleteError {
+    /// 関門と条件つきの削除の拒否の外向きの種類（`THRT-25`）。
+    ///
+    /// [`Self::Unconfirmed`] で `Some` でも「削除されなかった」を意味しない。台帳の記録は残り、再適用で passkey が
+    /// 失効しうる。画面で消えていないと示さない。
+    pub(crate) fn session_rejection(self) -> Option<ReauthGateRejection> {
+        match self {
+            Self::Gate(refusal) => Some(refusal.fold()),
+            Self::Unconfirmed(error) => ReauthGateRejection::of_acting_write(error),
+            Self::Denied | Self::Read(_) | Self::Ledger(_) => None,
+        }
+    }
 }
 
 fn failed(error: LedgerWriteError<EntranceRefusal>) -> PasskeyDeleteError {
