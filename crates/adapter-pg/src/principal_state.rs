@@ -1,9 +1,8 @@
 //! `PrincipalStateStore`（本人の停止・再開・削除）の PostgreSQL 参照実装（`LIFE-49`・`LIFE-55`・`AUDB-68`。試験専用）。
 //!
 //! 状態は `principal_ledger_states`、本人は `principals`、変更の記録は `change_records` に持つ。停止・削除での
-//! 未消費の招待の無効化は、招待の表の trigger が同じトランザクションで行う。API Key・PAT のまとめての失効は
+//! 未消費の招待と再招待の無効化は、招待の表と一緒に入れる trigger が同じトランザクションで行う。API Key・PAT のまとめての失効は
 //! 台帳の番号で持つので、記録の無い停止・削除は台帳の ID の登録によらず拒否する（人の確認待ち。#1870）。
-//! 発行した再招待の無効化はまだ無い（再招待の表に発行者の列が無い）。TODO(#8334)
 
 use crate::invitation::kind_name;
 use crate::ledger_application::{
@@ -16,7 +15,7 @@ use fandhe_auth_core::db_contract::{
     PrincipalId, PrincipalResumption, PrincipalState, PrincipalStateSnapshot, PrincipalStateStore,
     PrincipalSuspension, Recorded, Rejection, StoreError,
 };
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use std::fmt;
 
 /// 本人の行と状態を 1 文で読む。行が無ければ本人がいない。
@@ -30,7 +29,8 @@ const ENSURE_STATE: &str = "INSERT INTO public.principal_ledger_states (principa
 /// 操作者と対象の行を ID の順にロックする。
 const LOCK_STATES: &str = "SELECT principal_id, state FROM public.principal_ledger_states \
     WHERE principal_id = ANY($1) ORDER BY principal_id FOR UPDATE";
-const PRINCIPAL_EXISTS: &str = "SELECT EXISTS (SELECT 1 FROM principals WHERE principal_id = $1)";
+pub(crate) const PRINCIPAL_EXISTS: &str =
+    "SELECT EXISTS (SELECT 1 FROM principals WHERE principal_id = $1)";
 /// 状態と版の比較つきの更新。読んでから書かない（AUDB-2）。
 const TRANSITION: &str = "UPDATE public.principal_ledger_states SET state = $2, state_seq = $3 \
     WHERE sha256(principal_id) = sha256($1) AND principal_id = $1 \
@@ -67,13 +67,36 @@ struct Transition<'a> {
 }
 
 /// 保存した状態の名前。値なしは有効。知らない値は `Unknown`。
-fn stored_state(name: Option<&str>) -> Result<PrincipalState, StoreError> {
+pub(crate) fn stored_state(name: Option<&str>) -> Result<PrincipalState, StoreError> {
     match name {
         None | Some("active") => Ok(PrincipalState::Active),
         Some("suspended") => Ok(PrincipalState::Suspended),
         Some("deleted") => Ok(PrincipalState::Deleted),
         Some(_) => Err(StoreError::Unknown),
     }
+}
+
+/// 本人の状態の行を、無ければ置き、ID の順に `FOR UPDATE` でロックする。返すのは（ID, 状態）。
+/// `ids` は整列・重複除去の前でよい。
+pub(crate) async fn lock_states(
+    tx: &mut Transaction<'_, Postgres>,
+    mut ids: Vec<Vec<u8>>,
+) -> Result<Vec<(Vec<u8>, Option<String>)>, StoreError> {
+    let db = |e| classify_sqlx(&e);
+    ids.sort_unstable();
+    ids.dedup();
+    for id in &ids {
+        sqlx::query(ENSURE_STATE)
+            .bind(id)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+    }
+    sqlx::query_as(LOCK_STATES)
+        .bind(&ids)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)
 }
 
 /// 変更先が本人の API Key・PAT をまとめて失効させる状態か。
@@ -122,21 +145,7 @@ impl PgPrincipalStateStore {
         let session = session_id_sha256(change.acting.session());
         require_acting_session(&mut tx, &session, actor, change.acting.at_ms()).await?;
 
-        let mut ids = vec![actor.to_vec(), target.to_vec()];
-        ids.sort_unstable();
-        ids.dedup();
-        for id in &ids {
-            sqlx::query(ENSURE_STATE)
-                .bind(id)
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
-        }
-        let states: Vec<(Vec<u8>, Option<String>)> = sqlx::query_as(LOCK_STATES)
-            .bind(&ids)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(db)?;
+        let states = lock_states(&mut tx, vec![actor.to_vec(), target.to_vec()]).await?;
         let (_, actor_state) = states
             .iter()
             .find(|(id, _)| id.as_slice() == actor)

@@ -3,7 +3,7 @@
 //! 役割: ヘッダの段を通ったトークンの `kid` で鍵の集合から鍵を 1 つ引き、鍵の方式が登録の方式と同じことを確かめ、
 //! 署名の長さを見て、口へ検証を渡す。鍵は組込み先が型付きで渡す [`VerifyKeySet`] だけから引く
 //! （ヘッダの `jwk`・`jku`・`x5u`・`x5c` から鍵を取る口は置かない。SIGN-16）。鍵の方式は列挙子だけで決まる（SIGN-6）。
-//! 暗号は自作せず口で受ける（DPOL-47・LIB-21）。本番の口の実装は TODO(#436)。
+//! 暗号は自作せず口で受ける（DPOL-47・LIB-21）。本番の口は ES256 が TODO(#7172)、RS256 が TODO(#8434)（`docs/records/task-348-rs256-key-range.md`）。
 //! `typ` は `alg` の直後、`kid` を引く前に照合する（SIGN-10・SIGN-14・SIGN-15）。範囲外: JWKS の JSON の解析。`iss`・`aud`・`exp` はクレームの段（`claims_stage`）。
 //! [`SignatureChecked`] は署名の段を通ったことだけを表し、受理ではない（ACPT-7）。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。
@@ -16,7 +16,7 @@ use crate::dpop::base64url;
 use crate::dpop::{Es256VerifyPort, SignatureRejected, UNCOMPRESSED_POINT_LEN};
 use crate::es256_sign::ES256_SIGNATURE_LEN;
 use crate::jws_issue::TokenKind;
-use crate::rs256_sign::modulus_is_acceptable;
+use crate::rs256_sign::{Rs256PublicKeyDefect, rs256_public_key_defect};
 use crate::signing_alg::SigningAlg;
 
 /// 鍵の集合・鍵の作成を拒んだ区分。入力の値は運ばない。
@@ -28,9 +28,9 @@ pub(crate) enum VerifyKeyRejected {
     DuplicateKid,
     /// EC の点が `0x04` で始まる非圧縮の形でない。
     PointInvalid,
-    /// RSA の modulus が空・先頭 0・3072 bit 未満（SIGN-3）。
+    /// RSA の modulus が 3072 bit の奇数でない、または先頭 0（SIGN-3）。
     ModulusInvalid,
-    /// RSA の exponent が空・先頭 0。
+    /// RSA の exponent が 65537 以上 2^256 未満の奇数でない、または先頭 0。
     ExponentInvalid,
 }
 
@@ -72,18 +72,16 @@ impl VerifyKey {
         })
     }
 
-    /// big-endian・先頭 0 なし。modulus は 3072 bit 以上（SIGN-3 の下限を検証側にも当てる〔提案〕）。
-    /// `e` の値の範囲の検査は TODO(#436)。
+    /// big-endian・先頭 0 なし。受け入れる範囲は作る側と同じ [`rs256_public_key_defect`]。
     pub(crate) fn rs256(
         kid: SigningKeyId,
         modulus: Vec<u8>,
         exponent: Vec<u8>,
     ) -> Result<Self, VerifyKeyRejected> {
-        if !modulus_is_acceptable(&modulus) {
-            return Err(VerifyKeyRejected::ModulusInvalid);
-        }
-        if exponent.first().is_none_or(|b| *b == 0) {
-            return Err(VerifyKeyRejected::ExponentInvalid);
+        match rs256_public_key_defect(&modulus, &exponent) {
+            Some(Rs256PublicKeyDefect::Modulus) => return Err(VerifyKeyRejected::ModulusInvalid),
+            Some(Rs256PublicKeyDefect::Exponent) => return Err(VerifyKeyRejected::ExponentInvalid),
+            None => {}
         }
         Ok(Self {
             kid,
