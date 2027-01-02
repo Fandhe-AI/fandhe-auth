@@ -26,10 +26,10 @@
 
 基準は `origin/main` の `57f3c6c6b`。
 
-- `cargo test -p fandhe-auth-core --test extension_point_scan --locked -- --nocapture`: 終了コード 0。11 件成功。`対象 0・走査したファイル 667`。試験の実行は約 5 秒（debug。1 回の実測）。
+- `cargo test -p fandhe-auth-core --test extension_point_scan --locked -- --nocapture`: 終了コード 0。12 件成功。`対象 0・走査したファイル 667`。試験の実行は約 5 秒（debug。1 回の実測）。
 - 対照（実ファイル）: `crates/core/src/` に一時の違反の実装を置くと終了コード 101（X0・X1）。消して、コミットしていない。
 - 対照（検出力）: 判定の結果を空にする変異で 7 件が落ちた（終了コード 101）。変異は戻した。
-- `make lint`・`make check`・`make test`: 終了コード 0（`make test` は成功 8775・失敗 0・除外 488）。`attempt_gate_scan`・`key_port_scan` も成功。
+- `make lint`・`make check`・`make test`: 終了コード 0（`make test` は成功 8775・失敗 0・除外 488）。`attempt_gate_scan`・`key_port_scan` も成功。この行は Review の指摘を直す前の実行（直した後は、上の対象の試験・`make lint`・`cargo fmt --check` を流し直した）。
 - `security-auditor` の監査: 未実施（実装の担当から呼べない）。
 - `scripts/ci-test-group.sh plan 1` に `test fandhe-auth-core extension_point_scan` が出る。
 
@@ -40,6 +40,9 @@ CI のログでの確認（受け入れ条件 (a)）は、PR の `build-test` �
 - `impl` の本体だけを見る。呼び出し先の関数の中の I/O は見えない（表に足すときに人が確かめる）。
 - 型の欄に置いた接続（例: `pool: PgPool`）を、本体で `self.pool.acquire()` のように使う形は、語が本体の外にあるので当たらない。
 - マクロの変数で trait 名を受ける `impl`、別のファイルの再輸出・型の別名を通した語、値として受け取る関数は見えない。
+- 6/8 の引き継ぎ（`task-348-key-management.md` の 11 節）が違反とする案だった「ハンドラの側」の呼び出しのうち、状態遷移の判定と公開鍵の集合の組み立て（`publish`・`switch`・`retire`・`from_ring` など）は語に入れていない。11 節のとおり I/O が無く、この走査は I/O・鍵の読み書きと生成・署名・同期の待ちを対象にした（Claude の案）。
+- X4 の語は `WAIT_NAMES` の 4 つだけで、`std::thread::sleep(..)` などのほかの同期の待ちは当たらない。
+- 型名などの語を本体に書かないファイル操作（例: `Path::new(p).exists()`）は、X1 に当たらない。
 - 語の一覧に無い crate・型、拡張点でない独自の同期の trait、`crates/*/src` の外は見ない。
 
 ## 5. 残り（受け先は人が決める）

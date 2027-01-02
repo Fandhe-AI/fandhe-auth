@@ -111,10 +111,40 @@ fn imported_io_is_not_hidden() {
             "Stream",
         ),
         ("use crate::k::sign_rs256 as s;", "s(m);", "X3", "s"),
+        (
+            "use {sqlx::query, crate::X, tokio::spawn};",
+            "spawn(f);",
+            "X1",
+            "spawn",
+        ),
+        ("use sqlx::{a::{b as c}, d};", "c(q);", "X1", "c"),
+        ("use sqlx::{a::{b as c}, d};", "d(q);", "X1", "d"),
     ] {
         assert_eq!(gate(head, body), [hit(rule, word)], "{head}");
     }
     assert_eq!(gate("use sqlx::*;", ""), [format!("X1 {FILE} use *")]);
+}
+
+#[test]
+fn names_beside_an_io_branch_are_not_imports_of_io() {
+    // I/O の根が先の順と後の順の両方。
+    for (head, body) in [
+        (
+            "use std::{fs, collections::HashMap};",
+            "HashMap::<u8, u8>::new();",
+        ),
+        (
+            "use std::{collections::HashMap, fs};",
+            "HashMap::<u8, u8>::new();",
+        ),
+        ("use std::{fs::File, sync::Arc};", "Arc::clone(a);"),
+        ("use std::{sync::Arc, fs::File};", "Arc::clone(a);"),
+        ("use {sqlx::query, crate::Decision};", "Decision::Allow;"),
+        ("use {crate::Decision, sqlx::query};", "Decision::Allow;"),
+    ] {
+        let bad = gate(head, body);
+        assert!(bad.is_empty(), "{head}: {bad:#?}");
+    }
 }
 
 #[test]
@@ -157,6 +187,8 @@ fn indirect_io_and_macro_traits_are_not_seen() {
     // 限界の固定（記録の 4 章）。見えるようになったら記録を直す。
     assert!(gate("fn helper() { sqlx::query(q); }", "helper();").is_empty());
     assert!(gate("struct S { pool: PgPool }", "self.pool.acquire();").is_empty());
+    assert!(gate("", "std::thread::sleep(d);").is_empty());
+    assert!(gate("", "Path::new(p).exists();").is_empty());
     let macros = concat!(
         "macro_rules! m { ($t:path) => { impl $t for S { fn c() { block_on(f) } } } }",
         "m!(RequestGate);",

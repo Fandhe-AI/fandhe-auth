@@ -228,22 +228,47 @@ fn agrees(u: &Unit, names: &[(&str, &'static str)], found: &[Found]) -> bool {
     parsed == cut
 }
 
+/// `use` の木を、葉ごとの道（`as`・別名・`*` を含む）に分ける。途中までの道が混ざるが、葉の一部である。
+fn use_paths(body: &[String]) -> Vec<Vec<&str>> {
+    let mut out = Vec::new();
+    // 開いている `{` までの道の長さ。
+    let mut open = Vec::new();
+    let mut path: Vec<&str> = Vec::new();
+    for x in body {
+        match x.as_str() {
+            "::" => {}
+            "{" => open.push(path.len()),
+            "," | "}" => {
+                out.push(path.clone());
+                path.truncate(open.last().copied().unwrap_or(0));
+                if x == "}" {
+                    open.pop();
+                }
+            }
+            word => path.push(word),
+        }
+    }
+    out.push(path);
+    out
+}
+
 /// ファイルの `use` で増える語（規則 ID と語）と、X1 の crate の `*` の有無。
 fn imported(u: &Unit) -> (Vec<(&'static str, &str)>, bool) {
     let mut out = Vec::new();
     let mut glob = false;
     for d in u.parsed.decls.iter().filter(|d| d.kind == "use") {
-        let root = d
-            .body
-            .iter()
-            .position(|x| IO_CRATES.contains(&x.as_str()) || x == "fs");
-        if let Some(at) = root {
-            let rest = &d.body[at + 1..];
-            glob |= rest.iter().any(|x| x == "*");
+        // 取り込むのは I/O の根より下の名前だけ（並んだ別の枝は含めない）。
+        for path in use_paths(&d.body) {
+            let root = path
+                .iter()
+                .position(|x| IO_CRATES.contains(x) || *x == "fs");
+            let Some(at) = root else { continue };
+            let rest = &path[at + 1..];
+            glob |= rest.contains(&"*");
             out.extend(
                 rest.iter()
-                    .filter(|x| lex::is_name(x) && !["as", "self", "_"].contains(&x.as_str()))
-                    .map(|x| ("X1", x.as_str())),
+                    .filter(|x| lex::is_name(x) && !["as", "self", "_"].contains(x))
+                    .map(|x| ("X1", *x)),
             );
         }
         for (from, to) in d.renames() {
