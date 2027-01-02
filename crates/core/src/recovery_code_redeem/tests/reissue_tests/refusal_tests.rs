@@ -129,7 +129,7 @@ fn a_recovery_session_never_reissues() {
             SessionScope::RecoveryPasskeyRegistration,
             Some(AUTH_AT),
             now,
-            ReauthGateRefusal::SessionInvalid,
+            ReauthGateRefusal::RecoverySession,
         );
     }
 }
@@ -175,7 +175,7 @@ fn accepted_case(model: &Model, value: &SecretString) -> ((usize, usize, usize),
         &store,
         value,
         FRESH,
-        ReauthGateRefusal::SessionInvalid,
+        ReauthGateRefusal::RecoverySession,
     );
     (got, verifiable(&store, 1, &old))
 }

@@ -411,7 +411,8 @@ fn audb_scan_is_not_vacuous() {
     // 領域の trait ではない受け口 AuditCopyReconciler（TASK-499 3/6）を 1 個足して 21。
     // 墓標の台帳の TombstoneLedger・LedgerApplicationStore（AUDB-68）を足して 23。
     // 領域の trait ではない受け口 IssuanceRecordTransfer（AAUD-11）と、本人の状態の PrincipalStateStore（LIFE-49・TASK-266）を足して 25。
-    assert_eq!(traits, 25, "pub trait の数が 25 ではない");
+    // 復元の世代の GenerationStore・AppliedGenerationStore（ORST-1・TASK-558）を足して 27。
+    assert_eq!(traits, 27, "pub trait の数が 27 ではない");
 }
 
 #[test]

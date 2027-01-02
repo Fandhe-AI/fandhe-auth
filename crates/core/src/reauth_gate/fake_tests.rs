@@ -147,7 +147,9 @@ pub(crate) struct Refusal {
 #[cfg(test)]
 /// 窓の端・起点・スコープ・照会の失敗・窓の設定の拒否の一覧。本人は `who`。
 pub(crate) fn refusals(who: u8) -> Vec<Refusal> {
-    use super::ReauthGateRefusal::{ReauthRequired, SessionInvalid, SessionStore, WindowInvalid};
+    use super::ReauthGateRefusal::{
+        ReauthRequired, RecoverySession, SessionInvalid, SessionStore, WindowInvalid,
+    };
     let case = |label, sessions, now_ms, window, want| Refusal {
         label,
         sessions,
@@ -175,7 +177,7 @@ pub(crate) fn refusals(who: u8) -> Vec<Refusal> {
             with_info(Ok(Some((Some(AUTH_AT), recovery)))),
             FRESH,
             WINDOW,
-            SessionInvalid,
+            RecoverySession,
         ),
         case(
             "unassigned",

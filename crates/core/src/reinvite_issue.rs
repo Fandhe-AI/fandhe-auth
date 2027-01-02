@@ -130,6 +130,7 @@ where
         Err(
             refusal @ (ReauthGateRefusal::WindowInvalid
             | ReauthGateRefusal::SessionInvalid
+            | ReauthGateRefusal::RecoverySession
             | ReauthGateRefusal::SessionStore(_)),
         ) => return Err(InvitationIssueError::Gate(refusal).into()),
     };

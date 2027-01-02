@@ -60,6 +60,7 @@
 
 ### Added
 
+- `fandhe-auth-core` に、復元の世代の契約 `db_contract::GenerationStore`（業務の DB の外）と `db_contract::AppliedGenerationStore`（業務の DB の側）、型 `RestoreGeneration`・`GenerationAdvance` を足した（`ORST-1`・`TASK-558`・#1565。名前と形は仮称）。既存の実装の変更は要らない。契約の型だけで、世代の判定と発行の停止はまだ働かない。
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に、発行の記録の転送を待つ上限の欄 `issuance_transfer_wait`（既定 5 秒、範囲 1〜30 秒。範囲外は `validate` が拒否。`with_issuance_transfer_wait`）を足した。あわせて後送りの契約 `db_contract::IssuanceRecordTransfer` と `fandhe-auth-db-tests` の `suite::issuance_transfer` を足した（`AAUD-11`・TASK-483 2/6・#1966。名前は仮称で人の確認待ち）。方式は強制しない。
   移行: 既存のコードの変更は不要。新しい設定は、発行の記録が別の保存先に届くまで待つ実装だけが読み、`ValidConfig::config()` の `issuance_transfer_wait()` をその実装へ渡す。 待つ実装を使う呼び出し元の扱い: `Unknown` は commit 済みかもしれない。呼び出し元は渡したトークンを捨て、端末へ返さない。同じコード・refresh で呼び直すと再提示になり、系列（登録が持ち主なら登録も）が失効する。呼び直さない場合、使われない refresh は期限か失効まで DB に残る。
 - `fandhe-auth-core` の `attempt_gate::AttemptKind`（`non_exhaustive`）の末尾に `ClientAuthentication` を足した（confidential クライアントの認証。`HOST-26`・`TASK-305`・#3564。名前は仮称）。本体からこの種類で問う公開の口はまだ無い。扱いを決めていない種類を拒否する実装は、この種類も拒否する。

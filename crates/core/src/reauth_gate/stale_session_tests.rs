@@ -24,9 +24,9 @@ use crate::contact_change::{
 use crate::db_contract::{
     ActingSessionCondition, AgentRegistrationRevocation, AuthenticatedSession, Contact,
     CredentialAddition, CredentialId, CredentialName, CredentialRevocation, CredentialStore,
-    LeasedOutboxNotice, LedgerWriterId, NewCredential, OutboxEntryId, OutboxSenderId,
-    PresentedRecoveryCode, PrincipalHandle, PrincipalId, PrincipalRevocation, PrincipalRole,
-    PrincipalSessionsRevocation, Recorded, RecoveryCodeId, RecoveryCodeReissue,
+    LeasedOutboxNotice, LedgerWriterId, NewCredential, NewRecoveryCode, OutboxEntryId,
+    OutboxSenderId, PresentedRecoveryCode, PrincipalHandle, PrincipalId, PrincipalRevocation,
+    PrincipalRole, PrincipalSessionsRevocation, Recorded, RecoveryCodeId, RecoveryCodeReissue,
     RecoveryCodeRevocation, RecoveryCodeStore, RevocationStore, SessionRevocation, SessionScope,
     SessionStore, StoreError, StoredCredential,
 };
@@ -37,7 +37,10 @@ use crate::invitation::{RegistrationResponseRejection, RegistrationVerifyPort};
 use crate::invitation_issue::{
     InvitationIssueEffect, InvitationIssueRequest, issue_invitation_with_session,
 };
-use crate::ledger_append_tests::CountingLedger;
+use crate::ledger_append::{
+    EntranceRefusal, LedgerWrite, LedgerWriteError, complete_recovery_ledger_first,
+};
+use crate::ledger_append_tests::{CountingLedger, REGISTERED};
 use crate::passkey_add::{
     PasskeyAddFinishError, PasskeyAddFinishRequest, PasskeyAddStartError, PasskeyAddStartRequest,
     finish_passkey_add, start_passkey_add,
@@ -52,8 +55,8 @@ use crate::ports::fixed::FixedRng;
 use crate::recovery_code_issue::generate_recovery_codes;
 use crate::recovery_code_reissue::{RecoveryCodeReissueError, reissue_recovery_codes_with_session};
 use crate::session_value::completion_tests::{
-    EXPIRY, Model, attempt_reauthentication, authenticated_at, authentication_of, block_on,
-    grant_standard, person, presented,
+    EXPIRY, Model, attempt_reauthentication, authenticated_at, authentication_of, begin_recovery,
+    block_on, foreign_value, grant_standard, person, presented,
 };
 use crate::session_value::rejection_tests::{TRIALS, finish};
 
@@ -78,6 +81,10 @@ const ADDED: u8 = 7;
 
 /// 再発行に使う乱数の seed。
 const CODE_SEED: u64 = 100;
+/// 復旧セッションの値の乱数の seed。
+const RECOVERY_SEED: u64 = 40_000;
+/// 復旧の完了に渡す新しい復旧コードの秘密部を作る乱数の seed。秘密部は直書きせず実行時に作る。
+const COMPLETION_CODE_SEED: u64 = 60_000;
 
 /// `CODE_SEED` で発行される識別部の先頭バイトの並び。
 fn reissued_ids() -> Vec<u8> {
@@ -146,7 +153,12 @@ impl World {
 
     /// `origin` を鮮度の起点にした有効なセッションと、窓の内で発行した追加の state を作る。
     fn new(origin: i64) -> (Self, SecretString, StateId) {
-        let world = Self::empty();
+        Self::empty().prepared(origin)
+    }
+
+    /// [`World::new`] の準備を、保存先を差し替えた模擬にも使う。
+    fn prepared(self, origin: i64) -> (Self, SecretString, StateId) {
+        let world = self;
         let value = finish(&world.model, None, 1, 1, WHO);
         grant_standard(&world.model, &value, DONE);
         if origin != DONE {
@@ -508,7 +520,7 @@ fn attempt(
             };
             match block_on(delete_passkey_with_session(
                 &world.ledger,
-                &crate::ledger_append_tests::REGISTERED,
+                &REGISTERED,
                 &world.model,
                 world,
                 world,
@@ -589,6 +601,44 @@ fn attempt(
             })
         }
     }
+}
+
+/// `world` の本人の復旧セッションを開始して値を返す。
+fn recovery_session(world: &World) -> SecretString {
+    let value = foreign_value(RECOVERY_SEED);
+    begin_recovery(&world.model, &value, WHO, DONE);
+    value
+}
+
+/// 復旧の完了の入口を 1 回呼ぶ。拒否の理由が `holder` だけになるよう、他の入力は正当にする。
+fn recover(
+    world: &World,
+    holder: &AuthenticatedSession,
+    now_ms: i64,
+) -> Result<(), LedgerWriteError<EntranceRefusal>> {
+    let credential = NewCredential::new(
+        person(WHO),
+        CredentialId::new(vec![ADDED; 8]).expect("credential id"),
+    );
+    let code = NewRecoveryCode::new(
+        RecoveryCodeId::new(vec![ADDED]).expect("code id"),
+        foreign_value(COMPLETION_CODE_SEED),
+    )
+    .expect("code");
+    block_on(complete_recovery_ledger_first(
+        LedgerWrite {
+            ledger: &world.ledger,
+            application: &REGISTERED,
+            at_ms: now_ms,
+            writer: LedgerWriterId::new([7; 16]),
+        },
+        &world.model,
+        world,
+        &world.model,
+        holder,
+        credential,
+        vec![code],
+    ))
 }
 
 /// 操作が 1 回成功したときの、`before` からの期待の状態。
@@ -722,6 +772,8 @@ mod login_expiry_tests;
 mod login_freshness_tests;
 #[cfg(test)]
 mod no_origin_tests;
+#[cfg(test)]
+mod recovery_use_tests;
 #[cfg(test)]
 mod window_boundary_tests;
 #[cfg(test)]
