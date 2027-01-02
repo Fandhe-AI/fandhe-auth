@@ -54,6 +54,8 @@ pub(crate) struct TestKeyVault {
     rs: RefCell<Vec<(String, Rc<CountingRs256>)>>,
     pub(crate) es_generations: Cell<usize>,
     pub(crate) rs_generations: Cell<usize>,
+    /// 立てると生成が失敗する。
+    pub(crate) fail: Cell<bool>,
 }
 
 impl TestKeyVault {
@@ -80,6 +82,9 @@ impl TestKeyVault {
 impl SigningKeyGeneratePort for TestKeyVault {
     fn generate_es256(&self) -> Result<GeneratedEs256Parts, SigningKeyGeneratePortFailed> {
         self.es_generations.set(self.es_generations.get() + 1);
+        if self.fail.get() {
+            return Err(SigningKeyGeneratePortFailed);
+        }
         let key = Rc::new(RingEs256::new());
         let point = key
             .public()
@@ -93,6 +98,9 @@ impl SigningKeyGeneratePort for TestKeyVault {
 
     fn generate_rs256(&self) -> Result<GeneratedRs256Parts, SigningKeyGeneratePortFailed> {
         self.rs_generations.set(self.rs_generations.get() + 1);
+        if self.fail.get() {
+            return Err(SigningKeyGeneratePortFailed);
+        }
         let key = Rc::new(CountingRs256 {
             inner: AwsLcRs256::new(),
             calls: Cell::new(0),

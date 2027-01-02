@@ -57,6 +57,8 @@ C16（`SESS-25`）は登録の値が要るので、`client_registry` の `load_r
 | C14・G9 | `DpopLimits::new` | `agcr_26_retention_below_window_is_rejected_at_the_boundary` | 届かない |
 | T10（API Key） | 固定の値（`RANDOM_BYTES`）。設定の口が無い | 検査の対象なし | — |
 
+P16 への注（2027-01-01・#8367。上の行と 13 章の一覧は書き換えない）: 定数 `RS256_MIN_MODULUS_BITS` は `RS256_MODULUS_BITS` に改名し、受け入れは 3072 bit ちょうどに固定した。
+
 ## 12.3 この段では実装しない
 
 行の要求は有効なまま。`validate` の `Ok` はこれらを保証しない。
