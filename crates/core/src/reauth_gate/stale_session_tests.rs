@@ -25,10 +25,10 @@ use crate::db_contract::{
     ActingSessionCondition, AgentRegistrationRevocation, AuthenticatedSession, Contact,
     CredentialAddition, CredentialId, CredentialName, CredentialRevocation, CredentialStore,
     LeasedOutboxNotice, LedgerWriterId, NewCredential, NewRecoveryCode, OutboxEntryId,
-    OutboxSenderId, PresentedRecoveryCode, PrincipalHandle, PrincipalId, PrincipalRevocation,
-    PrincipalRole, PrincipalSessionsRevocation, Recorded, RecoveryCodeId, RecoveryCodeReissue,
-    RecoveryCodeRevocation, RecoveryCodeStore, RevocationStore, SessionRevocation, SessionScope,
-    SessionStore, StoreError, StoredCredential,
+    OutboxSenderId, PresentedRecoveryCode, PresentedSession, PrincipalHandle, PrincipalId,
+    PrincipalRevocation, PrincipalRole, PrincipalSessionsRevocation, Recorded, RecoveryCodeId,
+    RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, RevocationStore,
+    SessionRevocation, SessionScope, SessionStore, StoreError, StoredCredential,
 };
 use crate::host_authorizer::audit::AdminAuditDeps;
 use crate::host_authorizer::fake::{FakeHostAuthorizer, Injected as HostInjected};
@@ -554,22 +554,7 @@ fn attempt(
                 ) => panic!("{operation:?}: not the gate"),
             }
         }
-        Operation::ChangeContact => {
-            let request = ContactChangeRequest {
-                presented: &presented,
-                contact: Contact::new("tst@example.invalid".to_owned()).expect("contact"),
-                now_ms,
-                window: world.window,
-            };
-            match block_on(change_contact_with_session(
-                &world.model,
-                request,
-                Effect(world),
-            )) {
-                Ok(()) => Ok(()),
-                Err(ContactChangeError::Gate(refusal)) => Err(refusal),
-            }
-        }
+        Operation::ChangeContact => change_contact(world, &presented, now_ms),
         Operation::Invite => {
             // 認可の問い合わせと拒否の監査は起きてよい（`HOST-15`）ので、状態に数えない。
             let host = FakeHostAuthorizer::always(HostInjected::Respond(Decision::Allow));
@@ -600,6 +585,28 @@ fn attempt(
                 None => panic!("{operation:?}: not the gate"),
             })
         }
+    }
+}
+
+/// 提示された値で連絡先の変更の入口を 1 回呼ぶ。
+fn change_contact(
+    world: &World,
+    presented: &PresentedSession,
+    now_ms: i64,
+) -> Result<(), ReauthGateRefusal> {
+    let request = ContactChangeRequest {
+        presented,
+        contact: Contact::new("tst@example.invalid".to_owned()).expect("contact"),
+        now_ms,
+        window: world.window,
+    };
+    match block_on(change_contact_with_session(
+        &world.model,
+        request,
+        Effect(world),
+    )) {
+        Ok(()) => Ok(()),
+        Err(ContactChangeError::Gate(refusal)) => Err(refusal),
     }
 }
 
