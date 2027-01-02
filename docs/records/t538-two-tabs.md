@@ -3,6 +3,7 @@
 根拠は `CSRF-49` の (c)(d)・`OCL-49` の (d)（どちらも検討中）・`D-2026-12-30-5` の (3)(c)・`D-2026-12-30-6` の (3)(a)。
 **ブラウザでは流していない。** 足したのは試験と、ブラウザなしの受付の確認だけで、「ブラウザで 2/2」は確かめていない。
 （→ 2026-12-31: Firefox はコンテナで流した。Chrome は未実施。下の「ブラウザでの結果（2026-12-31）」を見る。）
+（→ 2027-01-02: Chrome も流した。下の「Chrome の結果（2027-01-02）」を見る。）
 採否・判定は人が行う（`ACPT-7`）。試験があることを、満たしたことと読まない（`CG-2`）。
 
 ## 扱い（Claude の案で、決定ではない）
@@ -148,6 +149,52 @@ note: not a pass of CSRF-49 or OCL-49; test host, no client code; not a real-dev
 - ブラウザの試験の検出力（受付を壊して落ちるかは、ブラウザでは確かめていない）。
 - 起動の失敗は試験が合わせて 3 回まで黙って試し直すので、起きたかは分からない。
 
+## Chrome の結果（2027-01-02）
+
+ホストの計算機を再起動した後、`chromedriver --version` が終了コード 0 で返るようになったので流した〔仮想〕。採否・判定は人が行う（`ACPT-7`）。
+
+- 版: Chromium 159.0.8154.112（snap）、ChromeDriver 159.0.8154.112、rustc 1.100.0。Linux 7.0.0-56-generic、10 コア
+- コードはコミット `311c38ddc`（`crates` は `13a9f023c` と同じ）。流す前に `crates` の `*.rs` の更新時刻を新しくし、1 回目のログに
+  `Compiling fandhe-auth-e2e-harness` が出た
+- コンテナは使わず、ホストで同じコマンドを 3 回流した。検証を緩める引数は足していない。load average（1 分）は約 8〜10
+
+```bash
+cargo test --jobs 2 --locked -p fandhe-auth-e2e-harness --test chrome_state_cookie_two_tabs -- --ignored --test-threads=1 --show-output
+```
+
+| 実行の値 | 1 回目 | 2 回目 | 3 回目 |
+| --- | --- | --- | --- |
+| 終了コード | 0 | 0 | 0 |
+| `completed` | true | true | true |
+| `failed_runs` | 0 | 0 | 0 |
+| 試験の時間 | 22.03 秒 | 20.74 秒 | 21.49 秒 |
+
+1 回目の記録の値（順ごとの 2 行は 3 回とも同じ）:
+
+```text
+format: fandhe-auth-e2e-state-cookie-two-tabs-record/1
+browser: Chrome
+browser_version_major: 159
+evidence: Virtual
+counts_as_real_device: false
+counts_as_safari: false
+client_code_exercised: false
+transport: http loopback
+same_site: Lax
+runs_per_order: 10
+order_a_then_b: runs=10 driven=10 both_complete=10 other_attached_first=10 other_attached_second=0 remaining_zero=10
+fetch_site_a_then_b: cross_site=20 same_site=0 same_origin=0 none=0 absent=0 unknown=0
+order_b_then_a: runs=10 driven=10 both_complete=10 other_attached_first=10 other_attached_second=0 remaining_zero=10
+fetch_site_b_then_a: cross_site=20 same_site=0 same_origin=0 none=0 absent=0 unknown=0
+completed: true
+failed_runs: 0
+note: not a pass of CSRF-49 or OCL-49; test host, no client code; not a real-device result
+```
+
+- 読めること（この版・この受付・`Lax` の範囲）: 2 通りの順のどちらも、各回の実行で 10/10 が 2 件とも成立し、片方の完了の後も
+  もう片方の Cookie は残り、2 件の後に残った `state` の Cookie は 0 個だった。戻りの `Sec-Fetch-Site` は `cross-site` だった（Firefox は `none`）。
+- 読めないこと: 上の Firefox の節と同じ（https・実機・Safari・`client` のコード・開始の要求の時間的な重なり・ブラウザの試験の検出力）。
+
 ## 限界
 
 - http の loopback の〔仮想〕。https・実機・Safari には言えない。
@@ -159,6 +206,7 @@ note: not a pass of CSRF-49 or OCL-49; test host, no client code; not a real-dev
 
 - Chrome・Firefox で流して結果を記録する（`make e2e-chrome`・`make e2e-firefox`）。追跡先は #1987 で、ブラウザで受け入れ条件を確かめるまで閉じない（Claude の案）。
   （→ 2026-12-31: Firefox は、同じ試験の `cargo test` をコンテナで直接流して記録した。`make e2e-firefox` は流していない。Chrome は未実施。）
+  （→ 2027-01-02: Chrome は、同じ試験の `cargo test` をホストで直接流して記録した。`make e2e-chrome` の全体は流していない。）
 - Firefox は戻りの `Sec-Fetch-Site` が #1986 で `none` だった。この試験は `none` を不成立にしないが、2 タブの分を #8323 で扱うかは利用者に伺う。
   （→ 2026-12-31: 2 タブの戻りも `none` だった。扱いは変えていない。）
 - 公開の口への結線（#7877）、loopback の http の `__Host-`（#1988）、https・実機・Safari。
