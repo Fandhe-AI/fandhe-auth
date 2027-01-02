@@ -123,3 +123,56 @@ N4 と N6 が `secr_9_unkeyed_nonce_mac_is_detected`、N5 が `avlb_28_shared_no
 | --- | --- | --- | --- |
 | 条件の読み替え（口の契約と契約テスト） | | | |
 | N4〜N6 の検査の範囲 | | | |
+
+## 3/8 nonce の無い proof の拒否（#1302）
+
+根拠: `AGCR-25`（検査 D10）・`AGCR-27`・`AGCR-23`・`AGCR-56`、RFC 9449 の 8 章。
+
+### 受け入れ条件と試験（代替の口。〔モック〕の範囲）
+
+「誤りと `DPoP-Nonce` ヘッダが返る」は、本体が HTTP の応答を作らないため（`LIB-1`）、`error` の値・ヘッダ名・載せる値を型で返すことと読んだ（Claude の案）。
+
+| 条件 | 試験（`dpop/d10_tests.rs` ほか） |
+| --- | --- |
+| nonce の無い proof は `use_dpop_nonce` | `agcr_25_proofs_without_nonce_are_rejected_100_times` |
+| 次の nonce が組で返る | `agcr_25_returned_nonce_is_the_current_step_value` |
+| 合わない値も同じ誤り | `agcr_25_wrong_nonce_is_rejected_with_a_new_one` |
+| 今と 1 つ前の区切りは通る | `agcr_25_current_and_previous_step_nonce_pass_the_check` |
+| 拒否で `jti` を消費しない | `agcr_23_nonce_rejection_does_not_consume_jti` |
+| 口の失敗は拒否で nonce を返さない | `agcr_25_mac_failure_rejects_without_nonce_or_record` |
+| 失敗応答の記録と文字集合（`AGCR-27`） | `failure_record`（D10 の 2 件）・`agcr_27_charset_check_flags_a_broken_nonce_header` |
+
+- 掛ける場所はトークンエンドポイントだけ。順は D8・D9・D11（資源は D12・D13）→ D10 → D14。外す設定は無い
+- 「無い」だけでなく「合わない」も拒否する（でたらめな値を受理しないため）
+- 本番の `expose()` は足していない（1/8 の表の「出力で `expose()` を呼ぶ段」には当たらない）。本体は `IssuedDpopNonce` を返し、値の取り出しは組込み先が行う
+
+### 実行した版・コマンド・結果（2027-01-02）
+
+版は commit `812994ac4`。
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-core --locked --lib dpop::` | 325 件合格（終了コード 0） |
+| `make lint`・`make check`・`make build` | いずれも終了コード 0（版は 1 つ前の commit `f5f684706`） |
+
+確かめの変更（戻し、コミットしていない）はいずれも `d10_tests` が失敗した（終了コード 101）: (a) D10 の分岐を外す、(b) 不一致を一致として扱う、(c) D14 の記録を D10 の前に置く。
+
+### 組込み先への申し送り（RFC 9449 の 8 章・8.2）
+
+`/token` は HTTP 400 で返し、`DPoP-Nonce` は 1 個だけ付け、応答をキャッシュさせない（例: `no-store`）。ブラウザの client には `Access-Control-Expose-Headers` に `DPoP-Nonce` が要る。
+
+### 残り
+
+- 負の試験（#1303）、要求し直しと開始の要求（#1304）、複数インスタンス（#1305）、DB への書き込み（#1306）、`jti` の再使用（#1307）
+- 成功の応答で次の nonce を渡すこと（未着手。要否は未定）
+- 走査の表の `verify_nonce` の行の見直しの契機「nonce を本番へつなぐとき」は、`mod dpop` が本番の入口に未接続のため当たらないと読む（Claude の読み）
+
+### 人の判定
+
+| 項目 | 判定 | 判定した人 | 日付 |
+| --- | --- | --- | --- |
+| 「返る」の読み | | | |
+| Figure 2 の扱い | | | |
+| `ProofClaims` の `nonce` を `String` で持つ | | | |
+| D10 の固定の語と型の名前 | | | |
+| 資源で nonce を求めるか（P11） | | | |

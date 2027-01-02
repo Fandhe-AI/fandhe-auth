@@ -245,3 +245,5 @@ D11 は `iat` が `[now - Wp, now + Wf]`（両端を含む）のとき受理す�
 | 項目 | 判定 | 記録者・日付 |
 | --- | --- | --- |
 | 8/8 の本体の側の読み |  |  |
+
+2027-01-02 追記（#1302・6/8 の読みの変わり）: Figure 2 の proof は nonce を持たないため、`/token` の検証の段では D10（`AGCR-25`）の拒否になる。6/8 の表の `figure_2_passes_with_real_crypto` は `figure_2_passes_every_check_except_the_nonce` に替わり、D8・D9・D11・D14 は個別の検査で通す。口越しの再送の拒否は Figure 13（`replay_of_figure_13_through_the_ports_is_refused`）が持つ。この扱いは Claude の読みで、人の判定を待つ。上の文は書き換えない。
