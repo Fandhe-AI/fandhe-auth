@@ -11,7 +11,7 @@
 
 use super::DpopCheck;
 use super::failure_record::RecordedFailure;
-use super::rejection::{DPOP_NONCE_HEADER, DpopRejection, ProofPlace};
+use super::rejection::{DpopRejection, ProofPlace};
 use super::response_word::FIXED_WORD_MAX_LEN;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,9 +61,6 @@ fn extract_descriptions(r: &RecordedFailure) -> Vec<Extracted<'_>> {
         out.push(extract_body(&r.body, expected_error));
     }
     for (name, value) in &r.headers {
-        if *name == DPOP_NONCE_HEADER {
-            continue;
-        }
         if *name != HEADER_NAME {
             out.push(Err(DescShape::Header));
             continue;
@@ -92,17 +89,11 @@ fn extract_body<'a>(body: &'a str, expected_error: Option<&str>) -> Extracted<'a
 
 /// `DPoP-Nonce` の規則を満たすか。値は 43 文字の base64url（MAC の 32 バイト）。
 fn nonce_header_ok(r: &RecordedFailure) -> bool {
-    let values: Vec<&str> = r
-        .headers
-        .iter()
-        .filter(|(name, _)| *name == DPOP_NONCE_HEADER)
-        .map(|(_, value)| value.as_str())
-        .collect();
     if r.kind != DpopRejection::UseDpopNonce {
-        return values.is_empty();
+        return r.nonces.is_empty();
     }
-    matches!(values.as_slice(), [v] if v.len() == 43
-        && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    matches!(r.nonces.as_slice(), [v] if v.expose().len() == 43
+        && v.expose().bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
 }
 
 pub(super) fn check_description(check: DpopCheck, desc: &str) -> Vec<Violation> {

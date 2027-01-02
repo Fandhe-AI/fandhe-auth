@@ -6,6 +6,8 @@
 
 use core::fmt;
 
+use fandhe_auth_secret::SecretString;
+
 use super::DpopError;
 use super::compact::CompactProof;
 use super::json_shape::{decode_string, top_level_members};
@@ -17,7 +19,7 @@ pub(crate) struct ProofClaims {
     htu: String,
     iat: i64,
     ath: Option<String>,
-    nonce: Option<String>,
+    nonce: Option<SecretString>,
 }
 
 impl ProofClaims {
@@ -38,8 +40,8 @@ impl ProofClaims {
         self.ath.as_deref()
     }
     /// 提示された `nonce`。無い・文字列でない・復号できない値は `None`（D10 が拒否する。D3 は拒否しない）。
-    pub(crate) fn nonce(&self) -> Option<&str> {
-        self.nonce.as_deref()
+    pub(crate) fn nonce(&self) -> Option<&SecretString> {
+        self.nonce.as_ref()
     }
 }
 
@@ -71,7 +73,7 @@ pub(crate) fn check_required_claims(
     let iat = parse_integer(find("iat").ok_or(bad)?).ok_or(bad)?;
     // `/token` の proof に `ath` は要らないため、D3 は `ath` の有無・型で拒否しない（D12 が見る）。
     let ath = find("ath").and_then(decode_string);
-    let nonce = find("nonce").and_then(decode_string);
+    let nonce = find("nonce").and_then(decode_string).map(SecretString::new);
     Ok(ProofClaims {
         jti,
         htm,

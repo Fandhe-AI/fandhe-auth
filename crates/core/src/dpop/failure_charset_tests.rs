@@ -2,6 +2,8 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use fandhe_auth_secret::SecretString;
+
 use super::DpopCheck;
 use super::DpopError;
 use super::compact::check_header_count;
@@ -12,7 +14,7 @@ use super::failure_record::{
     IssuedKind, RecordedFailure, d6_proof_string, issued, issued_secrets, render_failure,
     render_failure_with, run_negative_cases,
 };
-use super::rejection::{DPOP_NONCE_HEADER, ProofPlace};
+use super::rejection::ProofPlace;
 use super::response_word::is_fixed_word;
 use super::test_support::base;
 
@@ -155,7 +157,7 @@ fn agcr_27_charset_check_flags_a_broken_nonce_header() {
     let record = |err: DpopError, values: &[&str]| {
         let mut r = render_failure(err, ProofPlace::TokenEndpoint);
         for v in values {
-            r.headers.push((DPOP_NONCE_HEADER, (*v).to_string()));
+            r.nonces.push(SecretString::new(*v));
         }
         vec![r]
     };

@@ -150,7 +150,7 @@ where
                 // D10: 口が計算できなければ、次の nonce を返さずに拒否する。
                 let matched = match presented {
                     None => false,
-                    Some(value) => match nonce.verify_nonce(nonce_mac, value).await {
+                    Some(value) => match nonce.verify_nonce(nonce_mac, value.expose()).await {
                         Ok(()) => true,
                         Err(NonceError::Mismatch) => false,
                         Err(NonceError::InvalidInput | NonceError::Unavailable) => {

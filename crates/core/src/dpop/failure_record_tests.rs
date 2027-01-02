@@ -153,7 +153,7 @@ fn agcr_27_surfaces_extend_response_texts_with_internal_forms() {
     let log = run_negative_cases(&issued_secrets(0));
     for r in &log.records {
         let texts = r.response_texts();
-        assert_eq!(texts.len(), 1 + r.headers.len());
+        assert_eq!(texts.len(), 1 + r.headers.len() + r.nonces.len());
         let all = r.surfaces();
         assert_eq!(all.len(), texts.len() + r.internal.len());
         assert!(r.internal.len() == 3 && r.internal.iter().all(|s| !s.is_empty()));

@@ -280,9 +280,10 @@ fn claims_of(candidate: &Proof) -> Result<ProofClaims, DpopError> {
 #[test]
 fn agcr_25_claim_extraction_of_nonce() {
     let claims = claims_of(&with(15, "Marker-Q9z")).expect("D3");
-    assert!(claims.nonce() == Some("Marker-Q9z"));
+    assert!(claims.nonce().is_some_and(|v| v.expose() == "Marker-Q9z"));
     assert_eq!(format!("{claims:?}"), "ProofClaims(..)");
-    assert!(claims_of(&with(15, "")).expect("D3").nonce() == Some(""));
+    let empty = claims_of(&with(15, "")).expect("D3");
+    assert!(empty.nonce().is_some_and(|v| v.expose().is_empty()));
     for (n, candidate) in [proof(15), proof(15).p("nonce", "7")].iter().enumerate() {
         assert!(
             claims_of(candidate).expect("D3").nonce().is_none(),

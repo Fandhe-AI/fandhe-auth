@@ -114,13 +114,15 @@ pub(super) fn issued_kinds(reg: &IssuedSecrets) -> Vec<IssuedKind> {
     reg.iter().map(|(k, _)| *k).collect()
 }
 
-/// 失敗応答の模型。D10 の `DPoP-Nonce` の値のほかに秘密値を持たない（`Debug` は持たせない）。
+/// 失敗応答の模型。秘密値は `nonces`（`DPoP-Nonce` の値）だけで、`SecretString` で持つ（`Debug` は持たせない）。
 pub(super) struct RecordedFailure {
     pub(super) check: DpopCheck,
     pub(super) place: ProofPlace,
     pub(super) kind: DpopRejection,
     pub(super) body: String,
     pub(super) headers: Vec<(&'static str, String)>,
+    /// `DPoP-Nonce` のヘッダの値。1 要素が 1 ヘッダ。
+    pub(super) nonces: Vec<SecretString>,
     /// 応答ではない参考の面（内部の文言・`Debug`）。組込み先がログに出しうる面として走査に掛ける。
     pub(super) internal: Vec<String>,
 }
@@ -156,6 +158,7 @@ pub(super) fn render_failure_with(
         kind,
         body,
         headers,
+        nonces: vec![],
         internal: vec![err.to_string(), format!("{err:?}"), format!("{err:#?}")],
     }
 }
@@ -172,6 +175,11 @@ impl RecordedFailure {
     pub(super) fn response_texts(&self) -> Vec<String> {
         let mut v = vec![self.body.clone()];
         v.extend(self.headers.iter().map(|(n, val)| format!("{n}: {val}")));
+        v.extend(
+            self.nonces
+                .iter()
+                .map(|n| format!("{DPOP_NONCE_HEADER}: {}", n.expose())),
+        );
         v
     }
 }
@@ -205,8 +213,7 @@ impl FailureLog {
             panic!("D10 negative case did not return use_dpop_nonce");
         };
         let mut r = render_failure(DpopError::Nonce, ProofPlace::TokenEndpoint);
-        r.headers
-            .push((DPOP_NONCE_HEADER, next.value().expose().to_string()));
+        r.nonces.push(next.value().clone());
         self.records.push(r);
     }
 
