@@ -195,3 +195,56 @@ port の両端（1・65535）の受理は `production_accepts_origin_port_bounda
 
 - `webauthn-rs` 側の RP ID と origin の検査は未検証。#1766 が追う（`PKEY-18` の「ライブラリの検査」）。
 - `RpConfig`・`validate`・`RpConfigRejected` の公開の範囲と表示名の欄は、#5449 の着手の前に利用者へ伺う。
+
+## 5/8: 検査の負の試験（#5446）
+
+### 位置づけ
+
+- 基準のコミットは `a7ee5021f`（`origin/main`）、spec の pin は `30fab29`。
+- 判定（`validate` と補助関数）・公開の範囲・依存は変えていない。`rp_config::tests` に試験 6 本と補助関数 1 つを足し、`development_rejects_alternate_rp_id_spellings` の確かめを `is_err()` から拒否の理由の一致に変えた。
+- 事実の記録で、判定・「確定」への変更は人が行う（`ACPT-7`）。`PKEY-19`・`PKEY-40` は検討中のまま。この段の確かめは実装の担当が自分で行ったもので、別の監査は通していない。
+
+### 受け入れ条件と根拠
+
+| 受け入れ条件 | 根拠（`rp_config::tests`） |
+|---|---|
+| 負の試験が 5 件以上（試験の関数の数と読んだ。Claude の読み） | 足した 6 本（下の表）。前段までの負の試験は各節を参照 |
+| 全て拒否される | 6 本とも拒否の理由の一致まで確かめ、受理される対照を並べる |
+| 試験が通る | 下の「実行したコマンド」 |
+
+### 実行したコマンド（どれも `572e00793` の版で終了コード 0）
+
+- `cargo test -p fandhe-auth-core --lib rp_config`: 変更の前は 52 件、後は 58 件で失敗 0
+- `cargo test -p fandhe-auth-core --test rp_profile`: 3 件、失敗 0
+- `cargo test -p fandhe-auth-core --test config_item_list_scan`: 14 件、失敗 0
+- `cargo test -p fandhe-auth-core --doc rp_config`: 失敗 0
+- `make build`・`make lint`・`make check`
+- `make test-ci-1`（8395 件が通り、失敗 0）・`make test-ci-2`（372 件が通り、失敗 0）
+
+`make check` の 1 回目は、呼び出しに付けた時間の上限（560 秒）で打ち切られた（終了コード 124）。上限を付けずに流し直した結果が上の行である。
+
+その後 `main`（`57f3c6c6b`）を取り込んだ。`572e00793` との差は、`rp_config.rs` では監査の指摘で直した試験のコメント 1 行だけで、`Cargo.lock` には無い。取り込みとこの直しの後の版では `cargo test -p fandhe-auth-core --lib rp_config`（58 件、失敗 0）・`make build`・`make lint`・`make check` を流した（終了コード 0）。上のほかのコマンドと下の表の 8 通りは流し直しておらず、先端の結果は PR の CI による。
+
+### 壊し方と落ちた試験
+
+判定を一時的に 1 か所ずつ変えて `--lib rp_config` を流し、毎回戻した（コミットしていない）。8 通りとも、下の試験だけが落ちた。前段までの 52 件はどれでも落ちなかった。
+
+| 変え方 | 落ちた試験 |
+|---|---|
+| 開発の origin の判定を先頭 2 件だけにする | `development_rejects_bad_origin_at_any_position` |
+| 本番の host の一致の判定を先頭 3 件だけにする | `production_rejects_bad_origin_at_any_position` |
+| 本番の http の判定を先頭 3 件だけにする | `production_rejects_bad_origin_at_any_position` |
+| origin の解析を先頭 3 件だけにかける | `production_rejects_bad_origin_at_any_position`・`production_rejects_suffix_crossing_origin_at_any_position` |
+| 公開サフィックスの境の判定を先頭 2 件だけにする | `production_rejects_suffix_crossing_origin_at_any_position` |
+| 境の判定のラベル数の比較を `>` から `>=` にする | `production_rejects_rp_id_equal_to_origin_public_suffix` |
+| host に登録可能なドメインが無ければ受理する | `production_rejects_origin_host_that_is_public_suffix` |
+| private の公開サフィックスなら受理する | `production_rejects_rp_id_crossing_private_public_suffix`・`production_rejects_origin_host_that_is_public_suffix` |
+
+公開サフィックスを使う試験の結果は、`Cargo.lock` の `psl`（2.1.278）の一覧による。
+
+### 残り
+
+- `webauthn-rs` 側の RP ID と origin の検査は未検証（#1766）。
+- `RpConfig`・`validate`・`RpConfigRejected` の公開の範囲と表示名の欄は、#5449 の着手の前に利用者へ伺う。
+- `PKEY-17` の対照 1 組は拒否のままで（3/8）、満たしたかの判定は人に残る。
+- 不正な punycode のラベルと、同じ origin の重複を受理する（この段より前からの動きで、変えていない）。拒否に変えるかは利用者に伺う。
