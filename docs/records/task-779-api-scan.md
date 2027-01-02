@@ -239,3 +239,20 @@ S3・S4 は `active` の口が無いので、実物では確かめられない�
 - 母数の外は、関数・メソッドの末尾の名前だけを 16 語で引く。module・型の名前の語（`endpoint` を除く）、略語（`authz`）、macro・`const`・`static` は見えない。区分を変えると母数が減るので、`scope:` の行（母数の中と、名前などで足した件数）を毎回出す。
 - 「`active` の経路の署名が 1 つであること」は、自己試験で固定していない。この検査を外しても、別の誤りで同じ終了コード 2 になる。
 - `TASK-779` の残りと、口の公開と同じ PR で `active` にすることは、#5772 と持ち主の 10 issue（#2550・#2931・#2942・#2975・#3578・#3587・#3619・#3628・#3637・#3653）に書いた（書いたのは Claude で、承認でも決定でもない）。
+
+### 直しの後の実行の結果
+
+実行した commit は `ec2083ebe`。道具は `cargo-public-api` 0.53.0。上の `12c070bfa` の結果と「違反を入れた確かめ」の表はそのまま残す（違反を入れた確かめは、この commit では流し直していない）。
+
+```
+self-test tool-pass: exit=0 expected=0
+self-test tool-db-type: exit=1 expected=1
+self-test tool-hidden: exit=1 expected=1
+self-test passed
+scope: self-issued=5 named-outside=45
+S2: check-core-deps.sh exit=0
+S5: check-test-paths.sh exit=0
+violations: S1=0 S2=0 S3=0 S4=0 S5=0 S6=0
+entries: active=0 pending=7
+result: no active entry; the OPRV-74 scan is not done (exit 2)
+```
