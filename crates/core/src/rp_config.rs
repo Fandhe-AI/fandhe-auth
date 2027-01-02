@@ -472,7 +472,11 @@ mod tests {
     #[test]
     fn development_rejects_alternate_rp_id_spellings() {
         for rp_id in ["LOCALHOST", "localhost.", ""] {
-            assert!(dev(rp_id, &["http://localhost"]).is_err(), "{rp_id:?}");
+            assert_eq!(
+                reason(dev(rp_id, &["http://localhost"])),
+                RejectReason::DevelopmentRpIdNotLocalhost,
+                "{rp_id:?}"
+            );
         }
     }
 
@@ -1463,6 +1467,145 @@ mod tests {
                     "{origins:?}"
                 );
             }
+        }
+    }
+
+    // 正しい 4 件は受理され、不正な 1 件はどの位置に入れても拒否されることを確かめる。
+    fn assert_rejected_at_any_position(
+        check: fn(&str, &[&str]) -> Result<(), RpConfigRejected>,
+        rp_id: &str,
+        good: [&str; 4],
+        bad: &str,
+        expected: RejectReason,
+    ) {
+        assert_eq!(outcome(check(rp_id, &good)), Ok(()), "{good:?}");
+        for i in 0..=good.len() {
+            let mut origins = good.to_vec();
+            origins.insert(i, bad);
+            assert_eq!(
+                outcome(check(rp_id, &origins)),
+                Err(expected),
+                "{origins:?}"
+            );
+        }
+    }
+
+    // PKEY-40・D-2026-12-12-16: 開発の区分は、許可リストの後ろに混ざった不正な origin も拒否する（位置と組は本体の設計）。
+    #[test]
+    fn development_rejects_bad_origin_at_any_position() {
+        let good = [
+            "http://localhost",
+            "https://localhost",
+            "http://localhost:8080",
+            "https://localhost:18201",
+        ];
+        for bad in [
+            "http://127.0.0.1",
+            "http://[::1]",
+            "http://app.example.test",
+            "https://app.example.test",
+            "http://localhost/",
+        ] {
+            assert_rejected_at_any_position(
+                dev,
+                "localhost",
+                good,
+                bad,
+                RejectReason::DevelopmentOriginNotLocalhost,
+            );
+        }
+    }
+
+    // PKEY-18・PKEY-19・PKEY-40: 本番の各検査は、許可リストの全件にかかる（位置と組は本体の設計）。
+    #[test]
+    fn production_rejects_bad_origin_at_any_position() {
+        use RejectReason::*;
+        let good = [
+            "https://auth.example.test",
+            "https://auth.example.test:8443",
+            "https://app.auth.example.test",
+            "https://a.b.auth.example.test",
+        ];
+        for (bad, expected) in [
+            ("https://auth.example.test/", ProductionOriginMalformed),
+            ("http://auth.example.test", ProductionOriginNotHttps),
+            ("https://other.test", ProductionRpIdNotOriginSuffix),
+        ] {
+            assert_rejected_at_any_position(prod, "auth.example.test", good, bad, expected);
+        }
+    }
+
+    // PKEY-18・PKEY-40: 公開サフィックスをまたぐ origin は、許可リストのどの位置でも拒否する（位置と組は本体の設計）。
+    #[test]
+    fn production_rejects_suffix_crossing_origin_at_any_position() {
+        let good = [
+            "https://kawasaki.jp",
+            "https://kawasaki.jp:1",
+            "https://kawasaki.jp:8443",
+            "https://kawasaki.jp:65535",
+        ];
+        assert_rejected_at_any_position(
+            prod,
+            "kawasaki.jp",
+            good,
+            "https://x.foo.kawasaki.jp",
+            RejectReason::ProductionRpIdNotOriginSuffix,
+        );
+    }
+
+    // PKEY-18・PKEY-40: RP ID が origin の公開サフィックスと同じラベル数なら拒否（host が PSL の例外規則の名前か、その下位。本体の設計）。
+    #[test]
+    fn production_rejects_rp_id_equal_to_origin_public_suffix() {
+        for (rp_id, origin) in [
+            ("kawasaki.jp", "https://city.kawasaki.jp"),
+            ("kawasaki.jp", "https://x.city.kawasaki.jp"),
+            ("kobe.jp", "https://city.kobe.jp"),
+        ] {
+            assert_eq!(
+                outcome(prod(rp_id, &[origin])),
+                Err(RejectReason::ProductionRpIdNotOriginSuffix),
+                "{rp_id} {origin}"
+            );
+        }
+        for (rp_id, origin) in [
+            ("city.kawasaki.jp", "https://x.city.kawasaki.jp"),
+            ("city.kobe.jp", "https://city.kobe.jp"),
+        ] {
+            assert_eq!(outcome(prod(rp_id, &[origin])), Ok(()), "{rp_id} {origin}");
+        }
+    }
+
+    // PKEY-18・PKEY-40: origin の host 自体が公開サフィックスの組は拒否（組は本体の設計）。
+    #[test]
+    fn production_rejects_origin_host_that_is_public_suffix() {
+        for (rp_id, origin) in [
+            ("kawasaki.jp", "https://foo.kawasaki.jp"),
+            ("amazonaws.com", "https://s3.amazonaws.com"),
+        ] {
+            assert_eq!(
+                outcome(prod(rp_id, &[origin])),
+                Err(RejectReason::ProductionRpIdNotOriginSuffix),
+                "{rp_id} {origin}"
+            );
+            let own = format!("https://{rp_id}");
+            assert_eq!(outcome(prod(rp_id, &[own.as_str()])), Ok(()), "{rp_id}");
+        }
+    }
+
+    // PKEY-18・PKEY-40: PSL の private の項目をまたぐ組も拒否（組は本体の設計）。
+    #[test]
+    fn production_rejects_rp_id_crossing_private_public_suffix() {
+        for (rp_id, origin) in [
+            ("amazonaws.com", "https://x.s3.amazonaws.com"),
+            ("core.windows.net", "https://x.blob.core.windows.net"),
+        ] {
+            assert_eq!(
+                outcome(prod(rp_id, &[origin])),
+                Err(RejectReason::ProductionRpIdNotOriginSuffix),
+                "{rp_id} {origin}"
+            );
+            let own = format!("https://{rp_id}");
+            assert_eq!(outcome(prod(rp_id, &[own.as_str()])), Ok(()), "{rp_id}");
         }
     }
 }

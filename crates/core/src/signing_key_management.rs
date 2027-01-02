@@ -22,6 +22,8 @@ pub(crate) mod published;
 pub(crate) mod store;
 
 #[cfg(test)]
+mod generate_contract_tests;
+#[cfg(test)]
 mod generate_tests;
 #[cfg(test)]
 mod kid_tests;
