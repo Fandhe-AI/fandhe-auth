@@ -15,7 +15,7 @@ const COOKIE: &str = "__Host-test_session";
 enum ContactPath {
     /// Cookie の行から値を読み取る。
     Cookie,
-    /// 読み取りを通さず、値から作る。
+    /// 読み取りを通さず、値から作る。PoC-8 の「直接」（認証済みのセッションを渡す形）ではない（#1734）。
     Direct,
 }
 
@@ -258,6 +258,6 @@ fn the_contact_tally_reports_a_store_that_widens_the_recovery_scope() {
         let got = tally_with(&world, &value, now_ms, 1, |_| {
             change_contact_via(&world, path, &value, now_ms)
         });
-        assert!((got.0, got.1) == (1, 0), "{path:?}: {got:?}");
+        assert!(got == (1, 0, 1), "{path:?}: {got:?}");
     }
 }
