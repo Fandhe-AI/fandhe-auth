@@ -406,7 +406,8 @@ fn pkey41_the_same_call_with_a_session_succeeds() {
     for operation in ENTRANCES {
         let (world, value, state_id) = World::new(DONE);
         let want = expected_after(operation, world.snapshot(&value, DONE));
-        let other = presented(&value);
+        // 届いた値でなく `other` を使う受付は、関門で拒否されて成功しない。
+        let other = presented(&foreign_value(AGENT_SEED));
         let call = Call {
             world: &world,
             sessions: &world.model,
@@ -493,6 +494,18 @@ fn impersonation_mutants_are_detected() {
             );
         }
     }
+}
+
+// THRT-25: 外向きが 1 件でも分かれた集計は合格にしない。
+#[test]
+fn a_split_outward_kind_is_not_a_pass() {
+    let got = Tally {
+        attempted: TRIALS,
+        refused_by_kind: TRIALS,
+        uniform_outside: TRIALS - 1,
+        ..Tally::default()
+    };
+    assert!(got.verdict() == Err(Violation::OutwardNotUniform));
 }
 
 // AUDB-6: 流した件数が足りない検査は合格にしない。

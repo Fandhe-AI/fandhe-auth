@@ -92,7 +92,7 @@
 | `PKEY-41` の操作 | この段 |
 |---|---|
 | 追加登録（start・finish）・削除 | 流した |
-| 再認証・一覧・名前変更・最初の登録 | 主体を受ける入口が無く、流していない。入口を足す TASK（`TASK-194`・`TASK-195`・`TASK-782`）が対象の一覧（`ENTRANCES`）に加える |
+| 再認証・一覧・名前変更・最初の登録 | 主体を受ける入口が無く、流していない。入口を足す TASK（`TASK-194`・`TASK-195`・`TASK-782`）が対象の一覧（`ENTRANCES`）に加える。`passkey_*.rs` の主体の欄が増えると `pkey41_every_request_with_a_principal_is_listed` が落ちる（ほかの場所に置いた入口は見えない） |
 
 別の本人の state、他人の passkey の削除、期限切れ・復旧セッションの拒否は、既存の試験（`passkey_add/tests.rs`・`passkey_delete/tests.rs`・`stale_session_tests`）が持つ。
 
@@ -119,18 +119,18 @@
 | 成功の判定（`Succeeded`）を外す | `impersonation_mutants_are_detected` |
 | 副作用の判定（`SideEffect`）を外す | `impersonation_mutants_are_detected` |
 | 種別の拒否の判定（`NotRefusedByKind`）を外す | `pkey41_an_agent_value_sent_as_a_session_is_refused_at_the_gate` |
-| 外向きの判定（`OutwardNotUniform`）を外す | 無し。外向きを分ける誤りは受付と保存先の差し替えでは作れない。`uniform_outside` の件数は 600 件の拒否の試験が集計の完全一致で別に確かめる |
+| 外向きの判定（`OutwardNotUniform`）を外す | `a_split_outward_kind_is_not_a_pass`。外向きを分ける誤りは受付と保存先の差し替えでは作れないので、集計を直接作って見る。`uniform_outside` の件数は 600 件の拒否の試験が集計の完全一致で別に確かめる |
 | 外向きの集計の期待を 401 から 403 にする | `pkey41_every_call_without_a_session_is_refused`・`impersonation_mutants_are_detected` |
 
 ### 実行したコマンド
 
 コミットする版で流し、どれも終了コード 0。
 
-- `cargo test -p fandhe-auth-core --lib --locked`: 変更の前は 3505 件、後は 3510 件で失敗 0（無視は前後とも 2 件）
-- `cargo test -p fandhe-auth-core --tests --locked`: 4446 件が通り、失敗 0
+- `cargo test -p fandhe-auth-core --lib --locked`: 3511 件で失敗 0（無視は 2 件）。監査の指摘で試験を足し、`main` の `3a0cea6bc` を取り込んだ版で流し直した（この節の件数は同じ版）。足す前の `d635b18a8` では 3505 件
+- `cargo test -p fandhe-auth-core --tests --locked`: 4448 件が通り、失敗 0
 - `cargo clippy -p fandhe-auth-core --all-targets --locked -- -D warnings`
 - `make build`・`make lint`・`make check`
-- `make test-ci-1`（8475 件が通り、失敗 0）・`make test-ci-2`（372 件が通り、失敗 0）
+- `make test-ci-1`（8480 件が通り、失敗 0）・`make test-ci-2`（372 件が通り、失敗 0）
 
 `impl Reception` には `#[cfg(test)]` を付けている。`scripts/check-audit-ids.sh` は別ファイルの試験 module を本番と読み分けないため（親の module の模擬と同じ形）。
 
