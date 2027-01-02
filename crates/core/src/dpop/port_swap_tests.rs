@@ -1,6 +1,7 @@
 //! 4 つの口の差し替えを `check_with_ports` 越しに流す試験（TASK-777 5/6。AGCR-56 の (a)(c)(d) と D14）。
 //! 流すのは今つながっている区分（D8・D9・D11〜D14）だけ。件数 100 は spec の操作の値を引くだけで、要件の値の決定ではない。
-//! (b) の検査は `limits`（`limits_tests`）、D1〜D7・D10 の区分はここでは流さない（`docs/records/task-777-dpop-ports.md`）。
+//! (b) の検査は `limits`（`limits_tests`）、D1〜D7 の区分はここでは流さない（`docs/records/task-777-dpop-ports.md`）。
+//! D10 は nonce を載せ直して通すだけで、拒否の試験は `d10_tests` が持つ。
 //! 成功は受理ではない（ACPT-7）。
 
 use super::DpopError;

@@ -147,7 +147,24 @@ where
         async move {
             let (nonce, record) = sync_part?;
             if nonce_required {
-                check_nonce(&nonce, nonce_mac, presented).await?;
+                // D10: 口が計算できなければ、次の nonce を返さずに拒否する。
+                let matched = match presented {
+                    None => false,
+                    Some(value) => match nonce.verify_nonce(nonce_mac, value).await {
+                        Ok(()) => true,
+                        Err(NonceError::Mismatch) => false,
+                        Err(NonceError::InvalidInput | NonceError::Unavailable) => {
+                            return Err(PortCheckError::NonceUnavailable);
+                        }
+                    },
+                };
+                if !matched {
+                    let next = nonce
+                        .issue(nonce_mac)
+                        .await
+                        .map_err(|_| PortCheckError::NonceUnavailable)?;
+                    return Err(PortCheckError::UseDpopNonce(next));
+                }
             } else if nonce.issue(nonce_mac).await.is_err() {
                 return Err(PortCheckError::NonceUnavailable);
             }
@@ -191,27 +208,6 @@ where
         let nonce = NonceRequest::new(request.client_id, now_ms, limits.nonce_step())
             .map_err(|_| PortCheckError::NonceUnavailable)?;
         Ok((nonce, record_proof_jti(signed, sha, &self.replay, now_ms)))
-    }
-}
-
-/// D10: 一致しなければ次の nonce を組にして拒否し、口が計算できなければ nonce を返さずに拒否する。
-async fn check_nonce<N: NonceMacPort>(
-    nonce: &NonceRequest,
-    port: &N,
-    presented: Option<&str>,
-) -> Result<(), PortCheckError> {
-    if let Some(presented) = presented {
-        match nonce.verify_nonce(port, presented).await {
-            Ok(()) => return Ok(()),
-            Err(NonceError::Mismatch) => {}
-            Err(NonceError::InvalidInput | NonceError::Unavailable) => {
-                return Err(PortCheckError::NonceUnavailable);
-            }
-        }
-    }
-    match nonce.issue(port).await {
-        Ok(next) => Err(PortCheckError::UseDpopNonce(next)),
-        Err(_) => Err(PortCheckError::NonceUnavailable),
     }
 }
 
