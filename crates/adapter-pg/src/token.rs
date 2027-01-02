@@ -49,7 +49,7 @@ pub(crate) const RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_chan
     kind text NOT NULL CHECK (kind IN ('issuance', 'revocation')), \
     at_ms bigint NOT NULL, \
     jti bytea, \
-    record_id uuid NOT NULL DEFAULT gen_random_uuid())";
+    record_id uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE)";
 
 /// 系列と失効の通知の結び付け（表は仮置き）。系列 1 つにつき通知 1 件（`D-2026-12-31-3` の (3)(s)）。宛先・内容の欄は持たない（HOST-10・SECR-23）。
 pub(crate) const NOTICE_TARGETS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_lineage_notice_targets (\

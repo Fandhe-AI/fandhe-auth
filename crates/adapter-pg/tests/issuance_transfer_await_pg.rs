@@ -192,8 +192,7 @@ impl Env {
         let principal = PrincipalId::new(bytes(0xE5, n)).expect("principal");
         let item = match route {
             TransferRoute::Exchange => {
-                let session = common::rand_secret();
-                let id = SessionId::new(session.clone()).expect("session");
+                let id = SessionId::new(common::rand_secret()).expect("session");
                 PgSessionStore::new(self.pool.clone())
                     .seed_standard_session(&id, NOW_MS - 1, NOW_MS - 1, NOW_MS + 3_600_000)
                     .await?;

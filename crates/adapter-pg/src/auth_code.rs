@@ -182,7 +182,7 @@ pub(crate) const RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS auth_code_ch
     code_sha256 bytea NOT NULL REFERENCES auth_codes (code_sha256), \
     kind text NOT NULL CHECK (kind IN ('issuance', 'revocation')), \
     at_ms bigint NOT NULL, \
-    record_id uuid NOT NULL DEFAULT gen_random_uuid(), \
+    record_id uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE, \
     CONSTRAINT auth_code_change_records_key UNIQUE (code_sha256, kind))";
 
 /// 返す ID は、記録の写しを保存先と照らす印（`AAUD-11`）。

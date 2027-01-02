@@ -472,7 +472,7 @@ where
     SFut: Future<Output = ()> + Send,
 {
     /// 2 つの記録の表の発行の行を全件読んで送る。行に印を付けず、消さない（呼ぶたびに全件を読む）。
-    /// 写しを作れない行・食い違いがあれば、残りを送ってから `Unknown`。
+    /// 写しを作れない行・食い違いがあれば、残りを送ってから `Unknown`（原因の行が残る間は呼び直しても同じ）。
     async fn transfer_pending_issuance_records(&self) -> Result<(), StoreError> {
         let mut failed = false;
         self.backfill(PENDING_EXCHANGE, IssuanceRoute::Exchange, &mut failed)

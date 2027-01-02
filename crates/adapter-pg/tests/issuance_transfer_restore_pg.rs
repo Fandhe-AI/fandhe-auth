@@ -191,7 +191,7 @@ async fn restore_after_backfill(route: Route) {
     let before_backup = ids(&committed_issuances(&env.pool).await);
     let numbers_before = lineage_numbers(&env).await;
 
-    stop_round(&env, route, &mut prepared).await;
+    let unsent = stop_round(&env, route, &mut prepared).await;
     failure_round(&env, route, &mut prepared).await;
     let known = issue_returned(&env, route, &mut prepared).await;
     let (_, known_lineage) = lineage_of(&env, route, known.expose()).await;
@@ -203,6 +203,16 @@ async fn restore_after_backfill(route: Route) {
         .difference(&before_backup)
         .cloned()
         .collect();
+    // 控えは、記録の `INSERT` を失敗させた 2 件を除く全件で、後送り前の未到達を含む。
+    assert_eq!(
+        i64::try_from(committed.len()).expect("count"),
+        prepared - 2,
+        "{route:?}: committed count"
+    );
+    assert!(
+        !unsent.is_empty() && unsent.is_subset(&lost),
+        "{route:?}: unsent records are not in the lost set"
+    );
     let lost_numbers: BTreeSet<i64> = lineage_numbers(&env)
         .await
         .difference(&numbers_before)

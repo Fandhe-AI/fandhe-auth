@@ -102,14 +102,14 @@ fn route_name(route: IssuanceRoute) -> &'static str {
     }
 }
 
-/// 業務の DB の commit 済みの発行の記録の全件。本人を引けない記録は、空の値で返して食い違いにする。
+/// 業務の DB の commit 済みの発行の記録の全件。本人・クライアント・系列を引けない記録も落とさず、空の値で返して食い違いにする。
 /// 本番の写しの文は使わず、試験の側の文で読む。
 pub async fn committed_issuances(pool: &PgPool) -> Vec<Copied> {
     copied(
         sqlx::query_as(concat!(
             "WITH issued AS (",
             "SELECT r.record_id, 'exchange' AS route, r.at_ms, i.lineage_id FROM auth_code_change_records r ",
-            "JOIN auth_code_issued_tokens i ON i.code_sha256 = r.code_sha256 WHERE r.kind = 'issuance' ",
+            "LEFT JOIN auth_code_issued_tokens i ON i.code_sha256 = r.code_sha256 WHERE r.kind = 'issuance' ",
             "UNION ALL SELECT record_id, 'rotation', at_ms, lineage_id FROM refresh_change_records ",
             "WHERE kind = 'issuance') ",
             "SELECT x.record_id::text, x.route, x.at_ms, ",
@@ -117,8 +117,9 @@ pub async fn committed_issuances(pool: &PgPool) -> Vec<Copied> {
             "JOIN session_principals p ON p.session_row_id = o.session_row_id WHERE o.lineage_id = x.lineage_id), ",
             "(SELECT a.principal_id FROM refresh_lineage_owners o ",
             "JOIN agent_registrations a ON a.registration_id = o.agent_registration_id ",
-            "WHERE o.lineage_id = x.lineage_id), ''::bytea), l.client_id, l.lineage_uid::text ",
-            "FROM issued x JOIN refresh_lineages l ON l.lineage_id = x.lineage_id",
+            "WHERE o.lineage_id = x.lineage_id), ''::bytea), ",
+            "COALESCE(l.client_id, ''::bytea), COALESCE(l.lineage_uid::text, '') ",
+            "FROM issued x LEFT JOIN refresh_lineages l ON l.lineage_id = x.lineage_id",
         ))
         .fetch_all(pool)
         .await
