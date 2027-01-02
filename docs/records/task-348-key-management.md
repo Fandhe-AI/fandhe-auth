@@ -2,6 +2,8 @@
 
 `TASK-348`（親 Issue #1181）の記録の置き場。2/8〜8/8（#1183〜#1189）はここへ追記する。対象の行は `SIGN-41`・`SIGN-42`。
 
+#8367（RS256 の公開指数と modulus の受け入れの範囲）の記録は `docs/records/task-348-rs256-key-range.md`。7・9 節の「#8367」の残りの答えもそこに置く。
+
 事実と案の記録であり、判定と「確定」への変更は人が行う（`ACPT-7`）。規則 1 の確認の記録に当たらず、どの行の要求値も変えない。
 spec の本文は写さず、ID と項で引く。
 
@@ -219,3 +221,72 @@ HTTP と DB を持たない部品とする。
 - DB と同時の切替: `TASK-349`（操作は `TASK-607`）。
 - 各方式 10 回の 20 場面と `SIGN-31` の区間の数え方は #2580、正式な対照は #2581。
 - 事前公開の期間と猶予の検査: `TASK-360`・`TASK-361`。
+
+## 11. 6/8（#1187）: 拡張点の外に DB を使う処理を置く方針
+
+事実と案の記録で、決定ではない。`SIGN-41`・`SIGN-42`・`SIGN-62` を満たしたことにはならない（`ACPT-7`）。
+
+- 基準: base は `origin/main` の `c70cb8caa`、spec の pin は `30fab295`（動かしていない。行は主の作業ツリーの `docs/spec` で読み、版は照合していない）。
+
+方針（拡張点の中の処理が DB・ネットワークに触れる箇所は、口の種類によらず 0 件が行の要求。`SIGN-62`、任意の接続部品の経路は `SIGN-42`。口ごとの置く側と fail-closed は Claude の案）:
+
+| 処理 | 置く側 |
+|---|---|
+| `load_ring`・`save_ring`・`SigningKeyStore` の操作 | 拡張点の外のハンドラの側（要求の外の処理は案）。保存の口と `SigningKeyStore` を直接呼ぶのは鍵管理部だけ（`SIGN-62`） |
+| 鍵の生成、署名（`issue_*` を含む） | 拡張点の外のハンドラの側（要求の外の処理は案。保管先に触れない実装も一律とする） |
+| 状態遷移の判定、公開鍵の集合の組み立て | I/O は無いが、保存と対で使うのでハンドラの側 |
+| 拡張点の中 | 先に用意したメモリの値を読む判定だけ。無い・読めないなら拒否。非同期の口を同期で待たない |
+
+実測（コミット前の作業ツリー。語の照合）:
+
+```
+E1: git grep -nE '\b(RequestGate|Middleware|Interceptor|UpgradeHandler)\b' -- 'crates/*.rs' 'crates/*.toml'
+E2: git grep -nE '\b(load_ring|save_ring)\(' -- 'crates/*.rs'
+E3: cd crates/core/src && git grep -nE 'block_on|block_in_place|spawn_blocking|std::net|tokio|sqlx|reqwest|hyper' -- 'signing_key_management*' es256_sign.rs rs256_sign.rs jws_issue.rs logout_token.rs
+E4: git grep -nE '\.(register_signing_key|switch_active_signing_key|active_signing_keys)\(' -- 'crates/*.rs'
+```
+
+区分は (i) 定義と doc、(ii) `#[cfg(test)]` の module と `tests/`、(iii) `db-tests` の契約テストの部品、(iv) 本番の経路。
+
+| 照合 | 行数 | 終了コード | (i) | (ii) | (iii) | (iv) |
+|---|---|---|---|---|---|---|
+| E1 | 0 | 1 | 0 | 0 | 0 | 0 |
+| E2 | 20 | 0 | 0 | 20 | 0 | 0 |
+| E3 | 16 | 0 | 0 | 16 | 0 | 0 |
+| E4 | 85 | 0 | 0 | 66 | 19 | 0 |
+
+- 定義（E2 の式は当たらない）と、`adapter-pg`・`minimal-host` の `src` の `SigningKeyStore` の実装は、呼び出し元ではない。
+
+読み方と限界:
+
+- 拡張点の中の 0 件は、拡張点の実装が無いことによる。別名・マクロ・推移の呼び出しは見えず、本番のハンドラも実際の HTTP の構成も無い。
+- E2 は保存の口の直接の呼び出しを、E4 は `SigningKeyStore::…(` の形を見ない。別に照合し、前者は `store.rs` の `load_ring`・`save_ring` の中の 2 か所だけ、後者は 0 件。生成と署名の関数の呼び出しは E1〜E4 で数えていないが、`core` の外には 0 件。
+- `make sign-deps` は依存の有無だけの根拠。
+
+7/8（#1188）への引き継ぎ（案）:
+
+- workspace の全 crate の本番の `src` で、拡張点の trait の `impl` の本体を探し、I/O の語・上の表の「ハンドラの側」の呼び出し・同期の待ちを違反とする。
+- 実装が 0 のときは「対象 0」と出し、違反を足した対照で落ちることを確かめる。
+- trait の名前は E1 の 4 つが起点（`fandhe-backend` の版が上がれば見直す）。置き場は 7/8 で決め、`attempt_gate_scan` の字句の部品を再利用できる見込み。
+- CI へは `crates/core/tests/` の試験として足す（案）。`make test-ci-1` に自動で入り、`.github/workflows/` の変更は要らない。workflow を変える形にするなら、利用者の許可を先に得る。
+- `impl` の本体から呼ぶ関数の中の I/O は、本体だけの走査では見えない。同じ crate の呼び出し先まで追うか、限界として書く。
+- この引き継ぎは #1188 に書いた。
+- 7/8 の結果は `task-348-ext-scan.md`。
+
+残り（受け先とするかは人が決める）:
+
+- 同期の生成・署名の口は拡張点から呼んでも型で止まらない: `TASK-350`（#1191）。契約への接続は `TASK-349`、JWKS の配信は `TASK-356`。
+- 本番の接続部品での確かめは `LIB-15` の判定の後。組込み先の側は組込み先で確かめる。
+- `SIGN-62` の走査との重なり（`task-792.md`）は未整理。
+- 鍵の読み込みと状態の変更を鍵管理部だけが行うこと（`SIGN-62`）の走査は、まだ無い。7/8 に含めるかは未決。
+
+検証（ローカル）:
+
+- `cargo test -p fandhe-auth-core --locked`: 終了コード 0（成功 4806・失敗 0・除外 2）。`make lint`（`sign-deps` を含む）・`make check`: 終了コード 0（`make check` の後は本節の字句だけを詰めた）。
+- `RUSTDOCFLAGS="-D warnings" cargo doc -p fandhe-auth-core --no-deps --document-private-items --locked`: 終了コード 101。エラーは変えていないファイルのリンクで、`signing_key_management` は 0 件。
+- `security-auditor` の監査: 未検証（実装の担当から呼べない）。
+
+| 受け入れ条件 | 今の状態 | 判定 |
+|---|---|---|
+| (a) 鍵の読み込みと状態変更がハンドラ側にある | 方針と module の契約を書いた。本番の呼び出し元は 0 で、ハンドラの実物は無い | |
+| (b) 拡張点の中が DB・ネットワークに触れる箇所が 0 件 | 実測 0 件。拡張点の実装も 0 | |

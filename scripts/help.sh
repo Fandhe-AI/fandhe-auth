@@ -19,7 +19,7 @@ cat <<'EOF'
   doctor      scripts/doctor.sh              開発環境を診断する（読み取りのみ。何も導入・修復しない）
   setup       scripts/setup.sh               Git hooks 有効化と .env 雛形の配置（再実行しても安全）
   check       scripts/check.sh               editorconfig-checker + shellcheck + 暗号の自作の走査（crypto-scan）+ ci-complete の needs の検査（ci-needs）+ 秘密値の型の実装の数の走査（secret-impl）+ 契約テストの語・契約 trait の crate の SQL／ロック／誤りコード・汎用 CRUD の trait の走査（db-contract）+ 監査の記録の内部 ID の走査（audit-ids）+ 表への書き込みの走査（db-writes）+ 試験用の経路と入力の経路の走査（test-paths）+ 認証コアの直接の呼び出しの走査（core-calls）+ ブラウザ側のストレージ API の使用の走査（storage-api）+ 値の SQL への埋め込みの走査（sql-embed）+ 秘密値の取り出しの呼び出し箇所と一覧の照合（secret-expose）+ Set-Cookie を組み立てる箇所の走査（set-cookie）+ console の分離の走査（console-iso）+ 本人 ID の出口の走査（pid-exits）（ソースは変更しない）
-  test-hooks  scripts/hooks/test-hooks.sh    フックスクリプト自体の回帰テスト（bash + git が基本。part 7 の crate-deps（python3 の tomllib も要る）と part 12 の lib-deps（secret-deps の試験は python3 も要る）と part 22 の db-deps と part 36 の sign-deps と part 38 の plugin-sdk と part 21 の non-exhaustive（clippy も要る）だけ cargo、part 13 の ci-timing と part 15 の pr-base-check と part 37 の scheduled-liveness と part 40 の ci-test-group だけ jq が要り、無ければローカルは SKIP、CI では失敗）
+  test-hooks  scripts/hooks/test-hooks.sh    フックスクリプト自体の回帰テスト（bash + git が基本。part 7 の crate-deps（python3 の tomllib も要る）と part 12 の lib-deps（secret-deps の試験は python3 も要る）と part 22 の db-deps と part 36 の sign-deps と part 38 の plugin-sdk と part 21 の non-exhaustive（clippy も要る）だけ cargo、part 13 の ci-timing と part 15 の pr-base-check と part 37 の scheduled-liveness と part 40 の ci-test-group だけ jq が要り、無ければローカルは SKIP、CI では失敗。part 41 の provider-api は python3 の tomllib が要り、扱いは同じ）
   secret-scan scripts/hooks/secret-scan.sh --tracked   追跡ファイル全体の秘密情報の混入検査（検査のみ。値は出さず件数で判定）
   scan-canary scripts/secret-scan-canary.sh   secret-scan の陰性対照（ダミーで検出器が 1 を返し、集計行が期待と完全に一致し、ダミー値が出ないことを確かめる。何も変更しない）
   build       cargo build --workspace --locked   workspace 全体をビルドする（--locked。--all-features は使わない）
@@ -80,6 +80,7 @@ cat <<'EOF'
   fault-trial scripts/fault-trial.sh         障害注入のハーネスの試し実行（Docker 不要・基準線と注入ありの 2 つの記録の本文を標準出力に出す・0 件は失敗。CI 外）
   api-diff    scripts/check-api-diff.sh      直前の版との公開 API の差分の検査（API_BASELINE_REV で基準の rev を明示。無ければ 2。cargo-semver-checks（破壊的変更で 1）と cargo-public-api（署名の変化は互換か不明のため 3 で人が確認）が要る。自己試験つき。CI の api-diff ジョブは API_DIFF_SEMVER_ONLY=1 で cargo-semver-checks だけを流す（cargo-public-api の補完と終了コード 3 はローカル専用）。検査のみ）
   lib-api     scripts/check-lib-api.sh       公開 API の区分の分類と LIB-3 の走査（本体の 4 crate。区分の無い項目か LIB-3 の違反があれば 1。cargo-public-api が要る。自己試験つき。CI 外。検査のみ）
+  provider-api scripts/check-provider-api.sh OIDC Provider の公開 API の走査（core。違反は 1。違反 0 件でも口が未公開なら 2。cargo-public-api が要る。自己試験つき。CI 外。検査のみ）
   deprecation scripts/check-deprecation.sh   破壊的変更時の deprecated の規則の検査（API_BASELINE_REV で基準の rev を明示。無ければ 2。削除された公開項目が基準で #[deprecated] を持ち、版が major に上がっていることを見る。cargo-semver-checks が要る。違反で 1・検査不能で 2。自己試験つき。CI 外。検査のみ）
   non-exhaustive scripts/check-non-exhaustive.sh   公開の列挙型・構造体の #[non_exhaustive] の検査（clippy の exhaustive_enums・exhaustive_structs を --force-warn で流し、付けない型は直前の doc に「non_exhaustive を付けない理由: …」の行が要る。違反で 1・検査不能で 2。自己試験つき。CI 外。検査のみ）
 

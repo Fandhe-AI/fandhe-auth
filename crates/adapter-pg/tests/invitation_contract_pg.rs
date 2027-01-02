@@ -4,6 +4,7 @@
 //! 変異 M6-1（全文を別々の自動 commit にする）は試験の中の包み `M6Store` で PostgreSQL に流す（TASK-592 4/4）。
 
 mod common;
+mod invitation_reinvite;
 mod ledger_rows;
 #[path = "common/ledger_wrapper.rs"]
 mod ledger_wrapper;
@@ -91,6 +92,7 @@ fn read_kind(name: &str) -> Result<ChangeKind, StoreError> {
         "revocation" => ChangeKind::Revocation,
         "principal_creation" => ChangeKind::PrincipalCreation,
         "administrator_invitation_issuance" => ChangeKind::AdministratorInvitationIssuance,
+        "administrator_reinvitation_issuance" => ChangeKind::AdministratorReinvitationIssuance,
         _ => return Err(StoreError::Unknown),
     })
 }
@@ -159,6 +161,12 @@ impl InvitationStore for Store {
         issuance: Recorded<InvitationIssuance>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.inner.issue_invitation(issuance)
+    }
+    fn issue_reinvitation(
+        &self,
+        issuance: Recorded<fandhe_auth_core::db_contract::ReinvitationIssuance>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.issue_reinvitation(issuance)
     }
     fn revoke_invitation(
         &self,
@@ -1654,7 +1662,7 @@ mod ledger_reapply {
     };
     use fandhe_auth_core::db_contract::{
         LedgerActor, LedgerApplicationStore, LedgerChange, LedgerIdRegistration, LedgerRecord,
-        LedgerSeq, LedgerWriterId,
+        LedgerSeq, LedgerWriterId, PresentedReinvitation, ReinvitationRedemption,
     };
     use fandhe_auth_db_tests::suite;
 
@@ -1747,6 +1755,51 @@ mod ledger_reapply {
             .await
     }
 
+    /// 発行者が `issuer()` の未消費の再招待を 1 件置く。結び付く本人は発行者（本人の行数を変えない）。
+    async fn reinvite(pool: &PgPool) -> String {
+        PgInvitationStore::new(pool.clone())
+            .seed_issuer(&issuer())
+            .await
+            .expect("issuer");
+        let value = common::rand_reinvitation();
+        sqlx::query(concat!(
+            "INSERT INTO reinvitations (secret_sha256, principal_id, expires_at_ms, ",
+            "issuer_principal_id) VALUES ($1, $2, $3, $2)"
+        ))
+        .bind(sha256(&SecretString::new(value.clone())))
+        .bind(issuer().as_bytes().to_vec())
+        .bind(EXPIRES)
+        .execute(pool)
+        .await
+        .expect("seed");
+        value
+    }
+
+    async fn redeem_again(pool: &PgPool, n: u8, value: &str) -> Result<PrincipalId, StoreError> {
+        let redemption = ReinvitationRedemption::new(
+            PresentedReinvitation::new(SecretString::new(value.to_owned())).expect("value"),
+            CredentialId::new(vec![0xD4, n]).expect("credential"),
+        );
+        PgInvitationStore::new(pool.clone())
+            .redeem_reinvitation(Recorded::new(redemption, ChangeKind::Link), NOW)
+            .await
+    }
+
+    /// 失格の時点で印が付き、受諾できない。
+    async fn reinvitation_revoked(pool: &PgPool, value: &str) {
+        let revoked: bool =
+            sqlx::query_scalar("SELECT revoked FROM reinvitations WHERE secret_sha256 = $1")
+                .bind(sha256(&SecretString::new(value.to_owned())))
+                .fetch_one(pool)
+                .await
+                .expect("revoked");
+        assert!(revoked, "the reinvitation stays open");
+        assert!(
+            redeem_again(pool, 1, value).await
+                == Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+        );
+    }
+
     async fn refused_and_nothing_created(pool: &PgPool, value: &str) {
         assert_eq!(
             redeem(pool, 1, value).await,
@@ -1768,6 +1821,7 @@ mod ledger_reapply {
     async fn suspension_and_reactivation_in_one_batch_revoke_earlier_invitations() {
         let (running, pool) = prepare().await;
         let old = invite(&pool).await;
+        let again = reinvite(&pool).await;
         reapply(
             &pool,
             vec![
@@ -1777,6 +1831,7 @@ mod ledger_reapply {
         )
         .await;
         refused_and_nothing_created(&pool, &old).await;
+        reinvitation_revoked(&pool, &again).await;
         pool.close().await;
         running.stop().expect("stops");
     }
@@ -1786,6 +1841,7 @@ mod ledger_reapply {
     async fn an_older_suspension_arriving_after_reactivation_revokes_invitations() {
         let (running, pool) = prepare().await;
         let old = invite(&pool).await;
+        let again = reinvite(&pool).await;
         reapply(
             &pool,
             vec![record(5, LedgerChange::principal_reactivation(issuer()))],
@@ -1805,6 +1861,7 @@ mod ledger_reapply {
             "the older record must not change the state"
         );
         refused_and_nothing_created(&pool, &old).await;
+        reinvitation_revoked(&pool, &again).await;
         pool.close().await;
         running.stop().expect("stops");
     }
@@ -1814,12 +1871,14 @@ mod ledger_reapply {
     async fn a_deletion_revokes_invitations() {
         let (running, pool) = prepare().await;
         let old = invite(&pool).await;
+        let again = reinvite(&pool).await;
         reapply(
             &pool,
             vec![record(1, LedgerChange::principal_deletion(issuer()))],
         )
         .await;
         refused_and_nothing_created(&pool, &old).await;
+        reinvitation_revoked(&pool, &again).await;
         pool.close().await;
         running.stop().expect("stops");
     }
@@ -1837,8 +1896,10 @@ mod ledger_reapply {
         };
         reapply(&pool, records()).await;
         let fresh = invite(&pool).await;
+        let again = reinvite(&pool).await;
         reapply(&pool, records()).await;
         assert_eq!(redeem(&pool, 2, &fresh).await, Ok(()));
+        assert!(redeem_again(&pool, 2, &again).await == Ok(issuer()));
         pool.close().await;
         running.stop().expect("stops");
     }

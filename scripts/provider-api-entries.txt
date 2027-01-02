@@ -1,0 +1,73 @@
+# OIDC Provider の 7 つの口と、口でない公開項目の対応表（OPRV-74・TASK-779）。定義は docs/records/task-779-api-scan.md。
+# 全ての行は書き手の分類〔Claude の案〕で、分類の確定は人が行う（ACPT-7）。読むのは scripts/provider-api-lib.sh。
+# 口の行: 口|crate|公開の経路|要求の型|応答の型|依存と設定の引数|状態|持ち主の issue|根拠の ID
+#   pending（未公開）は経路・型・引数を - にする。active は型を cargo public-api -sss の表記で書き、引数は ` ;; ` 区切りで dep:<型> か cfg:<型>。
+#   口の持ち主の PR が、公開と同じ変更で active にする。7 つの口は必須で、authorization だけ 2 行まで（受け取りと再開）。
+# 部品の行: crate|公開の経路|口でない理由|根拠の ID（1 件ずつ書く。まとめて当てる書き方は無い）
+authorization|core|-|-|-|-|pending|#2931,#2942,#2975|OPRV-74,OPRV-17
+token|core|-|-|-|-|pending|#3578,#3587,#3637|OPRV-74
+userinfo|core|-|-|-|-|pending|#3619|OPRV-74
+introspection|core|-|-|-|-|pending|#3628|OPRV-74
+revocation|core|-|-|-|-|pending|#3628|OPRV-74
+discovery|core|-|-|-|-|pending|#3653|OPRV-74
+jwks|core|-|-|-|-|pending|#2550|OPRV-74
+
+# 署名方式の型（区分 self-issued の module の項目）
+core|fandhe_auth_core::signing_alg::SigningAlg|署名方式の 2 値の型で、要求を受ける関数ではない|SIGN-1,SIGN-8
+core|fandhe_auth_core::signing_alg::SigningAlg::ALL|出す方式の全集合の定数|SIGN-8
+core|fandhe_auth_core::signing_alg::SigningAlg::DEFAULT|指定なしのときの方式の定数|SIGN-1
+core|fandhe_auth_core::signing_alg::SigningAlg::for_registration|登録の指定から方式を選ぶ判定で、HTTP の要求を受けない|SIGN-1,SIGN-2
+core|fandhe_auth_core::signing_alg::SigningAlg::header_name|方式の名前の文字列を返す|SIGN-1,SIGN-8
+
+# 管理操作の認可と画面のヘッダの値（認可の口・トークンの口ではない）
+core|fandhe_auth_core::host_authorizer::HostAuthorizer::authorize|組込み先が実装する管理操作の認可の問いで、OIDC の認可要求ではない|HOST-14
+core|fandhe_auth_core::host_authorizer::authorize_admin_action_recorded|管理操作の認可と拒否の記録で、OIDC の認可要求ではない|HOST-12
+core|fandhe_auth_core::security_headers::CspSource::token|CSP の指令に書く語を返す。トークンの口ではない|CSRF-29
+
+# 設定の読み取りと設定の組み立て（時間の値を扱うだけで、口ではない）
+core|fandhe_auth_core::auth_config::AuthConfig::device_code_expires_in|端末認可の有効期間の設定値を返す|DGRT-21
+core|fandhe_auth_core::auth_config::AuthConfig::with_device_code_expires_in|端末認可の有効期間を設定する組み立て|DGRT-21
+core|fandhe_auth_core::auth_config::AuthConfig::device_poll_interval|端末認可のポーリング間隔の設定値を返す|DGRT-21
+core|fandhe_auth_core::auth_config::AuthConfig::with_device_poll_interval|端末認可のポーリング間隔を設定する組み立て|DGRT-21
+core|fandhe_auth_core::auth_config::AuthConfig::logout_token_lifetime|logout_token の有効期間の設定値を返す|RVPG-9
+core|fandhe_auth_core::auth_config::AuthConfig::with_logout_token_lifetime|logout_token の有効期間を設定する組み立て|RVPG-9
+core|fandhe_auth_core::auth_config::AuthConfig::rp_jwks_max_stale|自社 RP の鍵の継続利用の上限の設定値を返す|OCL-34
+core|fandhe_auth_core::auth_config::AuthConfig::with_rp_jwks_max_stale|自社 RP の鍵の継続利用の上限を設定する組み立て|OCL-34
+
+# 保存の契約の操作（組込み先が実装する trait の部品で、口ではない）
+core|fandhe_auth_core::db_contract::DeviceRequestStore::approve_device_request|端末認可の要求を承認にする保存の操作|AUDB-13
+core|fandhe_auth_core::db_contract::DeviceRequestStore::deny_device_request|端末認可の要求を拒否にする保存の操作|AUDB-13
+core|fandhe_auth_core::db_contract::DeviceRequestStore::device_request_state|端末認可の要求の状態を読む保存の操作|AUDB-13
+core|fandhe_auth_core::db_contract::DeviceRequestStore::exchange_device_request|承認済みの端末認可の要求を一度だけ消費する保存の操作|DGRT-9,DGRT-10
+core|fandhe_auth_core::db_contract::DeviceRequestStore::start_device_request|端末認可の要求を待機で保存する操作で、開始の口ではない|AUDB-13
+core|fandhe_auth_core::db_contract::InvitationStore::revoke_invitation|招待の取り消しの保存の操作で、トークンの失効の口ではない|HOST-14
+core|fandhe_auth_core::db_contract::LedgerChange::principal_api_keys_revocation|台帳に書く記録の値の組み立て|ORST-4
+core|fandhe_auth_core::db_contract::PendingAuthzStore::resume_pending_authz|保留した認可要求を消費する保存の操作で、再開の口（持ち主は認可の口の行）ではない|OPRV-17
+core|fandhe_auth_core::db_contract::PrincipalStateStore::resume_principal|停止中の本人の再開の保存の操作で、認可の再開ではない|LIFE-49
+core|fandhe_auth_core::db_contract::RecoveryCodeStore::revoke_unused_recovery_codes|復旧コードの失効の保存の操作|HOST-11
+core|fandhe_auth_core::db_contract::RevocationStore::revoke_agent_registration_with_notice|エージェントの登録の失効と通知の記録の保存の操作で、revocation の口ではない|AUDB-62
+core|fandhe_auth_core::db_contract::RevocationStore::revoke_credential_with_notice|資格情報の失効と通知の記録の保存の操作で、revocation の口ではない|AUDB-62
+core|fandhe_auth_core::db_contract::RevocationStore::revoke_own_session_with_notice|本人自身のセッションの失効と通知の記録の保存の操作で、revocation の口ではない|AUDB-62
+core|fandhe_auth_core::db_contract::RevocationStore::revoke_principal_sessions_with_notice|本人のセッションのまとめての失効と通知の記録の保存の操作で、revocation の口ではない|AUDB-62
+core|fandhe_auth_core::db_contract::RevocationStore::revoke_principal_with_notice|本人単位の失効と通知の記録の保存の操作で、revocation の口ではない|AUDB-62
+core|fandhe_auth_core::db_contract::RevocationStore::revoke_session_with_notice|セッション 1 件の失効と通知の記録の保存の操作で、revocation の口ではない|AUDB-62
+core|fandhe_auth_core::db_contract::SessionRecord::revoked_at_ms|セッションの行の欄の読み取り|SESS-2
+core|fandhe_auth_core::db_contract::SessionStore::revoke_session|セッションの失効の保存の操作で、revocation の口ではない|AUDB-21
+core|fandhe_auth_core::db_contract::SessionStore::revoke_sessions_by_connection|接続ごとのセッションの失効の保存の操作|AUDB-78
+core|fandhe_auth_core::db_contract::TokenStore::revoke_refresh_lineage|refresh の系列の失効の保存の操作で、revocation の口ではない|AUDB-48,OPRV-53
+
+# 外部ログインの接続の設定（相手の IdP を呼ぶ側の値で、自社の口ではない）
+core|fandhe_auth_core::external_login::OAuthConnectionConfig::authorization_endpoint|相手の IdP の authorization_endpoint の設定値を返す|PLG-42
+core|fandhe_auth_core::external_login::OAuthConnectionConfig::with_authorization_endpoint|相手の IdP の authorization_endpoint を設定する組み立て|PLG-42
+core|fandhe_auth_core::external_login::OAuthConnectionConfig::token_endpoint|相手の IdP の token_endpoint の設定値を返す|PLG-42
+core|fandhe_auth_core::external_login::OAuthConnectionConfig::with_token_endpoint|相手の IdP の token_endpoint を設定する組み立て|PLG-42
+core|fandhe_auth_core::external_login::OAuthConnectionConfig::userinfo_endpoint|相手の IdP の userinfo_endpoint の設定値を返す|PLG-42
+core|fandhe_auth_core::external_login::OAuthConnectionConfig::with_userinfo_endpoint|相手の IdP の userinfo_endpoint を設定する組み立て|PLG-42
+core|fandhe_auth_core::external_login::OidcConnectionConfig::authorization_endpoint|相手の IdP の authorization_endpoint の設定値を返す|PLG-42
+core|fandhe_auth_core::external_login::OidcConnectionConfig::with_authorization_endpoint|相手の IdP の authorization_endpoint を設定する組み立て|PLG-42
+core|fandhe_auth_core::external_login::OidcConnectionConfig::token_endpoint|相手の IdP の token_endpoint の設定値を返す|PLG-42
+core|fandhe_auth_core::external_login::OidcConnectionConfig::with_token_endpoint|相手の IdP の token_endpoint を設定する組み立て|PLG-42
+core|fandhe_auth_core::external_login::OidcConnectionConfig::jwks_uri|相手の IdP の jwks_uri の設定値を返す|PLG-42
+core|fandhe_auth_core::external_login::OidcConnectionConfig::with_jwks_uri|相手の IdP の jwks_uri を設定する組み立て|PLG-42
+core|fandhe_auth_core::external_login::OidcConnectionConfig::id_token_signing_alg|相手の IdP の id_token_signing_alg の設定値を返す|PLG-42
+core|fandhe_auth_core::external_login::OidcConnectionConfig::with_id_token_signing_alg|相手の IdP の id_token_signing_alg を設定する組み立て|PLG-42

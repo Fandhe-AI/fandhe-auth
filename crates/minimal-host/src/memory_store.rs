@@ -62,6 +62,8 @@ mod revocation;
 mod session;
 pub(crate) mod session_failure;
 pub(crate) mod session_value;
+#[cfg(test)]
+mod session_value_race_tests;
 pub(crate) mod signing;
 mod webauthn;
 

@@ -11,7 +11,8 @@
 //! 発行したヘッダ `(kid, alg)` と JWKS の照合は試験（`header_jwks_tests`。〔モック〕）にある（6/8）。
 //! 許可外の `alg` の件数は試験（`alg_allowlist_tests`。〔モック〕）にある（7/8）。
 //! 実署名の ES256・RS256 のトークンを得る試験用の生成器は `issued_tokens`（TASK-371 の 5/8）。
-//! TODO(#436): 本番の口の実装と、RS256 の実鍵での検証（TASK-347 の親）。
+//! RS256 の実鍵での検証は試験 `jws_verify::generated_key_tests` にある（〔モック〕）。
+//! TODO(#1192): 本番の口の実装。
 //! この部品があっても SIGN-1・SIGN-2・SIGN-4 を満たしたことにはならない（ACPT-7）。置き場と名前は提案で、人の確認待ち。
 
 use core::fmt;
@@ -180,8 +181,8 @@ pub(crate) fn issue_compact(
     let head_b64 = base64url::encode(header.as_bytes());
     let payload_b64 = base64url::encode(payload);
     // SECR-22: 署名まで足しても再確保が起きないよう、容量を先に取る。
-    // ES256 は 64 バイト、RS256 は最大 512 バイト（4096 bit）の署名が base64url で 3 分の 4 倍になる。
-    let mut token = String::with_capacity(head_b64.len() + payload_b64.len() + 2 + 686);
+    // ES256 は 64 バイト、RS256 は 384 バイト（3072 bit）の署名で、base64url は最大 512 文字。
+    let mut token = String::with_capacity(head_b64.len() + payload_b64.len() + 2 + 512);
     token.push_str(&head_b64);
     token.push('.');
     token.push_str(&payload_b64);
