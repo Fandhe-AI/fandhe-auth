@@ -115,7 +115,7 @@ N の番号の対応は Claude の読みである。
 
 2027-01-02 に、base のコードで流した。rustc 1.100.0。組込み先の合格に数えない。
 
-repo の中は path の依存なので、手順 1 の版の固定と checksum の識別、手順 8 のうち checksum の照らし合わせは流していない（未検証）。手順 6・7 は本番の構成が無いので流していない。
+repo の中は path の依存なので、手順 1 の版の固定と checksum の識別は流していない（未検証）。流したのは手順 4・5 だけで、手順 8（混入と版・feature の一致の確かめ）もこの作業では流していない。別の commit で手順 8 のコマンドを流した記録は [t718-full-run.md](./t718-full-run.md) の 4 章にある。手順 6・7 は本番の構成が無いので流していない。
 
 流したコマンド（手順 4・5）:
 
@@ -140,7 +140,7 @@ cargo test --locked -p fandhe-auth-db-tests \
 | `ledger_backed` | 同上 | `ledger_fake` の `backed_operations_pass_correct_forms`（`ledger_backed_report` と `assert_clean`） | 合格 |
 | `audit` | **無し** | 入口に合格する実装は無く、**入口では流していない**（`unit_suite` の呼び出しは全部が不合格になる対照） | 流していない |
 
-`suite::` の 16 の入口のうち、15 を流し、`audit` の 1 つは流していない。`MemoryStore` だけで流れるのは 10 の入口で、残りの 5 つは `db-tests` の別の実装である。
+下限の項目が使う `suite::` の 16 の入口のうち、15 を流し、`audit` の 1 つは流していない。`MemoryStore` だけで流れるのは 10 の入口で、残りの 5 つは `db-tests` の別の実装である。
 
 ### 7.2 件数
 
@@ -159,13 +159,13 @@ cargo test --locked -p fandhe-auth-db-tests \
 
 - 終了コードの欄は、`minimal-host` と `db-tests` の 2 回の `cargo test` の値である。件数は試験の関数の数で、ケースの数ではない。
 - 117 件には、入口を呼ぶ試験のほかに、表ごとの試験が含まれる。
-- 監査の表ごとの試験（下の 4 本の `audit_*`）は通った。これは入口 `suite::audit` の合格ではない。A13 の表（`audit::failure_cases`）は `audit_failure_fake` が表として流す。
+- 監査の表ごとの試験（上の表の 4 本の `audit_*`）は通った。これは入口 `suite::audit` の合格ではない。A13 の表（`audit::failure_cases`）は `audit_failure_fake` が表として流す。
 
 ## 8. #5384 への引き継ぎと限界
 
 - 未決: 下限に含める範囲（第 2 群と、項目の外の行）、接続の登録の手順（`TASK-800`）をこの手順へ寄せるか。
 - `suite::audit` の入口に合格する実装がこの repo に無い。手順の A13 は、この repo では入口の形で確かめていない。
-- 手順 1〜3 と 6〜9 は、組込み先の実装で通して流していない（未検証）。PostgreSQL の参照実装は、この作業では流していない。
+- 手順 1〜3 と 6〜9 は、この作業では流していない。手順の全体を組込み先の実装で通して流してもいない（未検証）。PostgreSQL の参照実装は、この作業では流していない。
 - 判定の欄は人が記入し、AI は埋めない（`ACPT-7`）。
 
 | 項目 | 判定 | 理由・根拠 | 日付 |
