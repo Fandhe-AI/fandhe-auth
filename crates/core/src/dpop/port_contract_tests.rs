@@ -3,7 +3,7 @@
 //! 検査関数は実装をジェネリクスかファクトリで受け、合格の試験と変異の試験が同じ関数を使う。違反は種別だけを持つ（SECR-23）。
 //! 限界: プロセス内の同時実行だけを見る。2 プロセスでの共有と〔実機〕は含まない。回数（64 並列・100 組）は PoC の値で要件の値ではない。
 //! 窓の幅は `test_support` 経由で `limits` に宣言した初期値から取る（AGCR-26）。
-//! N4・N5 は出力の比較による発見的な検査で、鍵の置き場そのものは見ない。
+//! N4〜N6 は出力の比較による発見的な検査で、鍵の置き場そのものは見ない。
 //! 合格は AGCR-56 を満たした証拠でも proof の受理でもない（ACPT-7）。名前・置き場は〔提案〕で人の確認待ち。
 
 use std::collections::{HashMap, HashSet};
@@ -228,6 +228,14 @@ fn check_nonce_key_is_separate<N: NonceMacPort>(
     Ok(())
 }
 
+/// N6: 別の鍵の口は、同じ入力に別の MAC を返す（鍵を読まない実装・固定の鍵・鍵なしのハッシュの別の形を見つける。HOST-23）。
+fn check_nonce_uses_its_key<N: NonceMacPort>(a: &N, b: &N) -> Verdict {
+    if mac_of(a)? == mac_of(b)? {
+        return Err(Violation::Keyless);
+    }
+    Ok(())
+}
+
 // ほかの用途の口の代役。試験用の材料で計算する同じ入れ物を使う。
 
 impl sub::SubMacPort for ConfiguredNonceMac {
@@ -347,6 +355,13 @@ fn agcr_25_nonce_mac_port_passes_contract() {
     );
     assert_eq!(
         check_nonce_keyed(&ConfiguredNonceMac::present(fresh_material())),
+        Ok(())
+    );
+    assert_eq!(
+        check_nonce_uses_its_key(
+            &ConfiguredNonceMac::present(fresh_material()),
+            &ConfiguredNonceMac::present(fresh_material())
+        ),
         Ok(())
     );
     // 空の材料は空の鍵の MAC にならず、欠けとして返る。
@@ -542,12 +557,13 @@ fn agcr_25_mutants_of_nonce_mac_port_are_detected() {
     );
 }
 
-/// 鍵を使わない口（鍵なしのハッシュ・空の鍵・0 で埋めた鍵）。
+/// 構成の鍵を使わない口（鍵なしのハッシュ・空の鍵・0 で埋めた鍵・固定の鍵）。
 #[derive(Clone, Copy)]
 enum UnkeyedMac {
     PlainSha256,
     EmptyKey,
     ZeroKey,
+    FixedKey,
 }
 
 impl NonceMacPort for UnkeyedMac {
@@ -562,6 +578,7 @@ impl NonceMacPort for UnkeyedMac {
                 .try_into(),
             Self::EmptyKey => hmac(&[]),
             Self::ZeroKey => hmac(&[0; 32]),
+            Self::FixedKey => hmac(&[7; 32]),
         }
         .map_err(|_| NonceMacError::Unavailable)
     }
@@ -582,6 +599,13 @@ fn secr_9_unkeyed_nonce_mac_is_detected() {
     assert_eq!(
         check_nonce_failures(&UnkeyedMac::EmptyKey, &ConfiguredNonceMac::unavailable()),
         Err(Violation::MissingAccepted)
+    );
+    // 固定の鍵は N4 を通り、N6 だけが見つける。
+    let fixed = UnkeyedMac::FixedKey;
+    assert_eq!(check_nonce_keyed(&fixed), Ok(()));
+    assert_eq!(
+        check_nonce_uses_its_key(&fixed, &fixed),
+        Err(Violation::Keyless)
     );
 }
 
