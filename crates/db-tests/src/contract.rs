@@ -10,6 +10,8 @@
 //! - 持ち主が通常のスコープでない系列の回転の拒否の表は [`token::session_scope::session_scope_cases`]（TASK-232 残り。LIFE-29。`grant_suite` には結線しない）。
 //! - 回転と系列の失効が発行先のクライアントだけに通る表は [`token::client_binding::client_binding_cases`]・[`token::client_binding::client_binding_agent_cases`]・[`token::exchange_lineage::client_binding_exchange_cases`]（#8117。TASK-286。OPRV-53。`grant_suite` には結線しない）。
 //! - 失効の操作の後の消費済みの値の再利用の判定の表は [`token::revoked_reuse::revoked_reuse_cases`]・[`token::revoked_reuse::revoked_reuse_connection_cases`]（TASK-617。AUDB-18・OPRV-44。`grant_suite` には結線しない）。
+//! - 系列の失効の通知の数の表は `revoked_lineage_notice_cases`・`code_lineage_notice_cases`（TASK-617。AUDB-18・AUDB-47。`grant_suite` には結線しない）。
+//! - 1 件のセッションと登録 1 件の失効を途中で止めた後に、系列の失効・通知・`jti` の記録が残らないことの表は `revoked_lineage_interrupted_cases`（TASK-617。AUDB-18。`grant_suite` には結線しない）。
 //! - 回転と無操作の期限の表は [`token::session_idle::session_idle_rotation_cases`] と、認可コードの交換で始まる系列の [`token::session_idle::session_idle_exchange_cases`]（TASK-224。SESS-19。`grant_suite` には結線しない）。
 //! - 提示の不一致と同じ値・ID の再保存の拒否の表は [`recovery_code::rejection_cases`]・[`auth_code::rejection_cases`]・[`webauthn_state::rejection_cases`]（TASK-718。`grant_suite` には結線しない）。
 //! - 削除した credential がログインの引く口で引けないことの表は [`credential::deleted_login::deleted_login_cases`]（TASK-234 5/6。PKEY-26。`grant_suite` には結線しない）。
@@ -31,7 +33,7 @@
 //! - 記録を添えた passkey の削除・復旧の完了と台帳の 2 つの番号の表は [`ledger_backed::cases`]（`AUDB-68`・`AUDB-70`。境界が違うので `ledger_application` と分ける）。
 //! - 同じ操作の失効の効果と途中の失敗の表は [`ledger_backed::effects::effect_cases`]（`AUDB-68`・`ORST-16`。読み戻しと注入の口が要る）。
 //! - 依存ポート（`HOST-24`）の表は [`auth_event_sink::cases`]・[`clock::cases`]・[`rng::cases`]・[`secret_provider::cases`]・[`host_authorizer::cases`]・[`outbound_http::cases`]（DB の契約ではない。共通の部品は [`port`]）。
-//! - 本人の停止と再開の表は [`principal_state::cases`]（`LIFE-49`・`LIFE-55`・`AUDB-68`。結線しない）。
+//! - 本人の停止・再開・削除の表は [`principal_state::cases`]（`LIFE-49`・`LIFE-55`・`AUDB-68`。結線しない）。
 //! - 再適用の後の本人・資格情報・鍵の状態の表は [`ledger_effects::cases`]、未消費の招待の表は [`ledger_invitations::cases`]
 //!   （TASK-617。AUDB-68・ORST-5・LIFE-10。どちらも [`ledger_raw_records::cases`] より先に流す）。
 //! - 追記の操作を通さずに足された台帳の記録の表は [`ledger_raw_records::cases`]（TASK-617 7/8。AUDB-68・ORST-13）。

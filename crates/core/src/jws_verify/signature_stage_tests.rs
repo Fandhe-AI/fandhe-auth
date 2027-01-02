@@ -341,7 +341,7 @@ fn key_construction_rejections() {
         Some(VerifyKeyRejected::ExponentInvalid)
     );
     assert_eq!(
-        VerifyKey::rs256(k("a"), rs_modulus(), vec![0, 1]).err(),
+        VerifyKey::rs256(k("a"), rs_modulus(), vec![0, 1, 0, 1]).err(),
         Some(VerifyKeyRejected::ExponentInvalid)
     );
 }

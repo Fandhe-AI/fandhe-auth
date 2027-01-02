@@ -1,6 +1,6 @@
 //! SIGN-2・SIGN-3・SIGN-8・SECR-23・AGCR-27 を〔モック〕の範囲で確かめる。
-//! 口は合成の値（秘密ではない並び）で満たし、暗号の依存を core に足さない。実鍵での署名の検証は本番の口の実装と一緒に行う
-//! （TODO(#436): 本番の口の実装〔TASK-347 の親〕。置き場は DPOL-1・`LIB-15`・`D-2026-12-17-5` の (5)(c) が未決）。
+//! 口は合成の値（秘密ではない並び）で満たし、暗号の依存を core に足さない。実鍵の検証は `jws_verify::generated_key_tests`。
+//! TODO(#1192): 本番の口の実装（置き場は DPOL-1・`LIB-15`・`D-2026-12-17-5` の (5)(c) が未決）。
 
 use std::cell::Cell;
 
@@ -58,6 +58,12 @@ fn sign3_modulus_bit_boundary() {
     let m = modulus_with(0x01, 383);
     assert_eq!(m.len(), 384);
     assert!(accept_rs256_key(&Synthetic::modulus(m)).is_err());
+    // 3073 bit
+    assert!(accept_rs256_key(&Synthetic::modulus(modulus_with(0x01, 384))).is_err());
+    // 偶数
+    let mut even = modulus_with(0x80, 383);
+    even[383] = 0xa4;
+    assert!(accept_rs256_key(&Synthetic::modulus(even)).is_err());
 }
 
 #[test]

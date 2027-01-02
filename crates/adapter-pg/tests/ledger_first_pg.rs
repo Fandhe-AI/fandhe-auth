@@ -32,8 +32,8 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
 use ledger_append::{
-    LedgerWrite, LedgerWriteError, complete_recovery_ledger_first, remove_credential_ledger_first,
-    resume_principal_ledger_first, suspend_principal_ledger_first,
+    LedgerWrite, LedgerWriteError, complete_recovery_ledger_first, delete_principal_ledger_first,
+    remove_credential_ledger_first, resume_principal_ledger_first, suspend_principal_ledger_first,
 };
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
@@ -557,9 +557,38 @@ async fn state_of(pool: &PgPool, principal: &PrincipalId) -> PrincipalState {
     read.expect("read").expect("principal").state()
 }
 
+#[derive(Clone, Copy)]
+enum StateOp {
+    Suspend,
+    Resume,
+    Delete,
+}
+
+/// 本人の状態を変える入口を 1 回呼ぶ。
+async fn enter_state<L: TombstoneLedger, A: LedgerApplicationStore>(
+    op: StateOp,
+    write: LedgerWrite<'_, L, A>,
+    sessions: &PgSessionStore,
+    states: &PgPrincipalStateStore,
+    acting: db_contract::ActingSessionCondition,
+    target: PrincipalId,
+) -> Result<(), LedgerWriteError<ledger_append::EntranceRefusal>> {
+    match op {
+        StateOp::Suspend => {
+            suspend_principal_ledger_first(write, sessions, states, acting, target).await
+        }
+        StateOp::Resume => {
+            resume_principal_ledger_first(write, sessions, states, acting, target).await
+        }
+        StateOp::Delete => {
+            delete_principal_ledger_first(write, sessions, states, acting, target).await
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
-async fn audb68_suspension_and_resumption_leave_the_db_untouched_when_the_append_fails() {
+async fn audb68_state_changes_leave_the_db_untouched_when_the_append_fails() {
     let env = setup().await;
     let pool = &env.pool;
     let target = PrincipalId::new(vec![2; 16]).expect("principal");
@@ -584,17 +613,22 @@ async fn audb68_suspension_and_resumption_leave_the_db_untouched_when_the_append
     };
     let read_only = read_only_ledger(&env).await;
 
-    for resume in [false, true] {
-        let (kind, change, to) = match resume {
-            false => (
+    for op in [StateOp::Suspend, StateOp::Resume, StateOp::Delete] {
+        let (kind, change, to) = match op {
+            StateOp::Suspend => (
                 LedgerEntryKind::PrincipalSuspension,
                 LedgerChange::principal_suspension(target.clone()),
                 PrincipalState::Suspended,
             ),
-            true => (
+            StateOp::Resume => (
                 LedgerEntryKind::PrincipalReactivation,
                 LedgerChange::principal_reactivation(target.clone()),
                 PrincipalState::Active,
+            ),
+            StateOp::Delete => (
+                LedgerEntryKind::PrincipalDeletion,
+                LedgerChange::principal_deletion(target.clone()),
+                PrincipalState::Deleted,
             ),
         };
         let from = state_of(pool, &target).await;
@@ -604,28 +638,7 @@ async fn audb68_suspension_and_resumption_leave_the_db_untouched_when_the_append
 
         // 書けない台帳: 何も残らない。
         let write_to = write(&read_only, &env, T0 + 1);
-        let result = match resume {
-            false => {
-                suspend_principal_ledger_first(
-                    write_to,
-                    &sessions,
-                    &states,
-                    acting(),
-                    target.clone(),
-                )
-                .await
-            }
-            true => {
-                resume_principal_ledger_first(
-                    write_to,
-                    &sessions,
-                    &states,
-                    acting(),
-                    target.clone(),
-                )
-                .await
-            }
-        };
+        let result = enter_state(op, write_to, &sessions, &states, acting(), target.clone()).await;
         assert_eq!(result, Err(LEDGER_FAILED));
         assert_eq!(last(&env.ledger).await, kept);
         expect_same(&env, &before, seq).await;
@@ -633,28 +646,7 @@ async fn audb68_suspension_and_resumption_leave_the_db_untouched_when_the_append
         // 書けたが応答を失った台帳: 記録だけが残る。
         let lost = LostReply::at(&env.ledger, 1);
         let write_to = write(&lost, &env, T0 + 1);
-        let result = match resume {
-            false => {
-                suspend_principal_ledger_first(
-                    write_to,
-                    &sessions,
-                    &states,
-                    acting(),
-                    target.clone(),
-                )
-                .await
-            }
-            true => {
-                resume_principal_ledger_first(
-                    write_to,
-                    &sessions,
-                    &states,
-                    acting(),
-                    target.clone(),
-                )
-                .await
-            }
-        };
+        let result = enter_state(op, write_to, &sessions, &states, acting(), target.clone()).await;
         assert_eq!(result, Err(LEDGER_FAILED));
         let targets = std::slice::from_ref(&change);
         expect_kept(&env.ledger, kept, 1, kind, targets).await;
@@ -662,28 +654,7 @@ async fn audb68_suspension_and_resumption_leave_the_db_untouched_when_the_append
 
         // 陽性対照: 同じ準備のまま正常な台帳なら状態が変わる。
         let write_to = write(&env.ledger, &env, T0 + 1);
-        let result = match resume {
-            false => {
-                suspend_principal_ledger_first(
-                    write_to,
-                    &sessions,
-                    &states,
-                    acting(),
-                    target.clone(),
-                )
-                .await
-            }
-            true => {
-                resume_principal_ledger_first(
-                    write_to,
-                    &sessions,
-                    &states,
-                    acting(),
-                    target.clone(),
-                )
-                .await
-            }
-        };
+        let result = enter_state(op, write_to, &sessions, &states, acting(), target.clone()).await;
         assert_eq!(result, Ok(()));
         assert!(state_of(pool, &target).await == to);
         assert!(state_of(pool, &target).await != from);

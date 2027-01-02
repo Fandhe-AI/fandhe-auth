@@ -27,10 +27,11 @@ fn es_key(x: u8, y: u8) -> SigningPublicKey {
     SigningPublicKey::es256(p).expect("point")
 }
 
-fn rs_key(n_tail: u8, e: u8) -> SigningPublicKey {
+/// `e` は `[1, 0, e_tail]`（65537 以上）。
+fn rs_key(n_tail: u8, e_tail: u8) -> SigningPublicKey {
     let mut n = vec![0x80; 384];
     n[383] = n_tail;
-    SigningPublicKey::rs256(n, vec![e]).expect("rsa")
+    SigningPublicKey::rs256(n, vec![1, 0, e_tail]).expect("rsa")
 }
 
 fn kid_of(key: &SigningPublicKey) -> SigningKeyId {
@@ -69,7 +70,7 @@ fn sign27_rs256_kid_is_derived_from_the_canonical_jwk() {
     n[383] = 0x01;
     let canonical = format!(
         r#"{{"e":"{}","kty":"RSA","n":"{}"}}"#,
-        base64url::encode(&[0x03]),
+        base64url::encode(&[0x01, 0x00, 0x03]),
         base64url::encode(&n),
     );
     let sha = Recording::default();

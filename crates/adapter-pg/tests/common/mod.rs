@@ -12,6 +12,7 @@ pub mod dump_catalog;
 pub mod dump_lines;
 pub mod idle;
 pub mod issuance_double;
+pub mod issuance_record_fault;
 #[cfg(unix)]
 pub mod issuance_resend_run;
 pub mod issuance_same_tx;
@@ -50,6 +51,9 @@ pub mod storage_dump_session;
 #[cfg(unix)]
 pub mod synthetic_passkey;
 pub mod transfer_source;
+#[cfg(unix)]
+pub mod transfer_stop_run;
+pub mod transfer_store;
 pub mod two_instances;
 
 use fandhe_auth_core::db_contract::AuthCodeClientId;

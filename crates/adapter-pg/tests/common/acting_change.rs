@@ -215,3 +215,23 @@ pub async fn drive_write_first<T>(
         .await
         .expect("both finish after the gate")
 }
+
+/// 発行者の停止・削除（状態が有効以外になる）・降格・役割の行の削除の後で、同じ鍵の共有ロックを取る門。
+/// 名前は `zz_` で始め、失効の trigger の後に動かす。状態が `NULL` の行の用意では発火しない。
+const ISSUER_GATE: &str = "CREATE OR REPLACE FUNCTION acting_change_issuer_gate() RETURNS trigger \
+    LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock_shared(8065); RETURN NULL; END $$; \
+    CREATE TRIGGER zz_gate_issuer_stopped AFTER INSERT OR UPDATE ON public.principal_ledger_states \
+    FOR EACH ROW WHEN (NEW.state <> 'active') EXECUTE FUNCTION acting_change_issuer_gate(); \
+    CREATE TRIGGER zz_gate_issuer_demoted AFTER UPDATE ON principal_roles FOR EACH ROW \
+    WHEN (OLD.role = 'administrator' AND NEW.role <> 'administrator') \
+    EXECUTE FUNCTION acting_change_issuer_gate(); \
+    CREATE TRIGGER zz_gate_issuer_role_removed AFTER DELETE ON principal_roles \
+    FOR EACH ROW WHEN (OLD.role = 'administrator') EXECUTE FUNCTION acting_change_issuer_gate()";
+
+/// 発行者の変化の門を入れる。状態と役割の表を作った後に 1 回だけ呼ぶ。
+pub async fn install_issuer_gate(pool: &PgPool) {
+    sqlx::raw_sql(ISSUER_GATE)
+        .execute(pool)
+        .await
+        .expect("install issuer gate");
+}

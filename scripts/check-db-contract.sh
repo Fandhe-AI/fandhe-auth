@@ -7,8 +7,8 @@
 # 検査を外す引数・環境変数・個別ファイルの除外・例外の許可リストは作らない（DPOL-30〜32）。
 #
 # 範囲（AUDB-81 の定義。AUDB-81 は検討中で、最終の決定と記録は TASK-798〔人〕。この走査はその充足・確定を主張しない）:
-#   含める: `git ls-files --cached --others --exclude-standard -- crates/db-tests/` の *.rs の全部（src/ と tests/。足したファイルも自動で入る）。
-#   除く: (1) コメント（doc コメントを含む）と (2) `#[cfg(test)]` の項目の 2 つだけ。
+#   含める: 本体の全ソースと試験の道具の実行コード。実体は `git ls-files --cached --others --exclude-standard -- crates/db-tests/` の *.rs の全部。
+#   除く: (1) コメント（doc コメントを含む）と (2) `#[cfg(test)]` の項目の 2 つだけ（定義の詳細は docs/records/ の TASK-798 の記録）。
 # 規則:
 #   W1（合否）: 範囲の中の語。FOR UPDATE・SKIP LOCKED・ON CONFLICT・RETURNING・pg_・sqlx・postgres・`SELECT `・`INSERT `・`UPDATE `・`DELETE `・BEGIN
 #       （大文字小文字を区別する部分一致）、sqlstate（大文字小文字を問わない）、引用符で囲んだ 5 文字 [0-9A-Z] で数字を含むもの（SQLSTATE のコード）。
@@ -17,7 +17,7 @@
 #   2 = 検査不能（括弧・コメント・文字列の不対応・対象 0 件・crates/db-tests/src/contract.rs が無い・git や awk の失敗・制御文字や通常でないパス）。
 #   1 と 2 が両方あるときは 1 を優先する。
 # 限界: `#[cfg(test)]` の除外は、行頭の属性で、項目の終わりの `}`／`;` が行の最後にある形だけ（それ以外は範囲に数える）。
-#   `#[cfg(any(test, ..))]`・`#![cfg(test)]`・tests/ の全体・`mod x;` で分けたファイルは除外しない。
+#   `#[cfg(any(test, ..))]`・`#![cfg(test)]`・tests/ の全体・`#[cfg(test)] mod x;` で分けたファイルは除外せず数える。
 #   行をまたぐ語・文字列の連結・concat!・マクロが作る語・Unicode エスケープ・小文字の SQL・引用符の無い SQLSTATE のコードは見えない。BSD awk は未検証。
 #
 # 群 B（AUDB-1。語の一覧は Claude の案で、決定ではない。誤検出は走査を緩めず名前・形を直すか人に伺う）:
@@ -805,6 +805,25 @@ EOF
     st_run newfile 1 2 0 0
   )
   (
+    st_case toolscope
+    cat >src/suite.rs <<'EOS'
+// SKIP LOCKED in a comment
+#[cfg(test)]
+mod t {
+    const Q: &str = "SELECT 1";
+}
+pub const E: &str = "23505";
+EOS
+    st_run toolscope 1 1 1 1
+  )
+  (
+    st_case splitmod
+    mkdir -p src/contract/x
+    printf '#[cfg(test)]\nmod mocks;\n' >src/contract/x.rs
+    printf 'pub const Q: &str = "SKIP LOCKED";\n' >src/contract/x/mocks.rs
+    st_run splitmod 1 1 0 0
+  )
+  (
     st_case unbalanced
     printf 'pub fn f() {\n' >src/lib.rs
     st_run unbalanced 2 0 0 0
@@ -892,7 +911,7 @@ if [ "${#rs_files[@]}" -eq 0 ] || ! sentinel_ok "${SENTINEL}"; then
   exit 2
 fi
 
-log "scope A: include=all *.rs under ${TARGET_DIR} (git ls-files); exclude=(1) comments incl. doc comments (2) #[cfg(test)] items; definition per AUDB-81 (under review, TASK-798)"
+log "scope A: include=contract test body (all sources) and executed code of the test tooling, i.e. all *.rs under ${TARGET_DIR} (git ls-files); exclude=(1) comments incl. doc comments (2) #[cfg(test)] items, nothing else (tests/ and files split out by #[cfg(test)] mod are counted); definition per AUDB-81 (under review, TASK-798)"
 out="${TMP_DIR}/scan.out"
 if ! scan "${out}" "${rs_files[@]}"; then
   log "error: scan failed; cannot inspect"

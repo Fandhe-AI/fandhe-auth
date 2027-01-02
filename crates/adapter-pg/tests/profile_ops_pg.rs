@@ -54,7 +54,9 @@ const RECOVERY: &[&str] = &[
     "recovery_code_change_records",
     "auth_sessions",
 ];
+/// 消費は発行者の状態の行を置く（LIFE-40）。
 const REINVITATION: &[&str] = &[
+    "principal_ledger_states",
     "reinvitations",
     "credentials",
     "principal_enrollments",
@@ -948,7 +950,8 @@ async fn whole_flow_writes_only_contract_tables() {
     mark("d_reinvitation", REINVITATION, log_counts(&pool).await);
     // 参照実装での観測（契約の期待ではない）: 連絡先と role の行は消費で変わらない。
     let kept: (i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM principal_contacts), (SELECT count(*) FROM principal_roles)",
+        "SELECT (SELECT count(*) FROM principal_contacts), (SELECT count(*) FROM principal_roles \
+        WHERE principal_id <> convert_to('seed-invitation-issuer', 'UTF8'))",
     )
     .fetch_one(&pool)
     .await
