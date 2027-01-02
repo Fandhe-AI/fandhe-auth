@@ -11,6 +11,7 @@ use std::time::Duration;
 use fandhe_auth_secret::SecretString;
 
 use super::{PasskeyDeleteError, PasskeyDeleteRequest, delete_passkey_with_session, failed};
+use crate::authenticated_principal::{AuthenticatedPrincipal, CallerCredential};
 use crate::db_contract::{
     ActingSessionAfter, ActingSessionCondition, AgentRegistrationRevocation, AuthenticatedSession,
     ChangeKind, CredentialId, CredentialName, CredentialRevocation, CredentialStore,
@@ -335,7 +336,8 @@ fn delete(
 ) -> Result<(), PasskeyDeleteError> {
     let value = presented(value);
     let request = PasskeyDeleteRequest {
-        presented: &value,
+        principal: AuthenticatedPrincipal::from_credential(CallerCredential::Session(&value))
+            .expect("session principal"),
         credential_id: credential_id(id),
         now_ms,
         window,
@@ -464,7 +466,8 @@ fn a_session_without_an_active_authentication_is_refused() {
     };
     let value = fake_presented();
     let request = PasskeyDeleteRequest {
-        presented: &value,
+        principal: AuthenticatedPrincipal::from_credential(CallerCredential::Session(&value))
+            .expect("session principal"),
         credential_id: credential_id(TARGET.1),
         now_ms: FRESH,
         window: WINDOW,
