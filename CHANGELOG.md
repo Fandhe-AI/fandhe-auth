@@ -9,6 +9,8 @@
 
 ### Changed
 
+- **破壊的変更**: 管理者の自己停止・自己削除を拒否する（`TASK-266`・#1874・`LIFE-39`・`LIFE-49`。どちらも検討中）。`authorize_admin_action_recorded` は、`AdminAction::Suspend`・`AdminAction::Delete` で `actor` と `resource` が同じ文字列なら、認可が許可しても拒否する。比較は文字列の一致なので、両方を同じ形の本人の内部 ID で渡す。本人の自己削除は、新しい操作 `AdminAction::DeleteOwnPrincipal`（仮称。監査の語は `delete_own`）で組込み先に問う。認可の契約テストの操作の組は 12 になった。
+  移行: 本人が自分を削除してよいかを `AdminAction::Delete` で問っていた呼び出しは `DeleteOwnPrincipal` に替える。`HostAuthorizer` の実装は、新しい操作を一般の本人にだけ許可し、管理者と判断できないときは許可しない。本体は操作者が管理者かを判定しないので、管理者にも許可する実装では管理者の自己削除が通る。
 - `fandhe-auth-adapter-pg`（試験専用。公開しない）が、管理者の再招待の発行と、発行した本人の確認に対応した（`TASK-263`・#8334・`LIFE-40`・`D-2026-12-31-3` の (3)(l)）。下の #8333 の項の「PG の実装はまだ対応していない」は、#8333 の時点の文である。`reinvitations` に列 `issuer_principal_id` を足し、`change_records` の種別の CHECK 制約に `administrator_reinvitation_issuance` を足した。停止・削除・降格・役割の削除の trigger は、招待に加えて再招待も使えなくする。
   失格の書き込み（停止・削除・降格・役割の行の削除）を READ COMMITTED 以外で行うと、trigger が誤りにする。
   移行: 表を作る関数は `CREATE TABLE IF NOT EXISTS` で、既にある表の列と制約を変えない。`reinvitations` と `change_records` を消してから作り直す（中の行は失われる）。作り直さないと、再招待の操作と、発行者の停止・削除・降格が失敗する。発行者の無い再招待は使えない。
