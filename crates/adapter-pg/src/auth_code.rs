@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use crate::issuance_transfer::{IssuanceRecordCopy, IssuanceRoute};
+use crate::issuance_transfer::{IssuanceRecordCopy, IssuanceRoute, read_copy};
 use fandhe_auth_core::db_contract::{
     AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeGrantId, AuthCodeRedirectUri,
     AuthCodeScope, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode, PkceS256Challenge,
@@ -182,7 +182,7 @@ pub(crate) const RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS auth_code_ch
     code_sha256 bytea NOT NULL REFERENCES auth_codes (code_sha256), \
     kind text NOT NULL CHECK (kind IN ('issuance', 'revocation')), \
     at_ms bigint NOT NULL, \
-    record_id uuid NOT NULL DEFAULT gen_random_uuid(), \
+    record_id uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE, \
     CONSTRAINT auth_code_change_records_key UNIQUE (code_sha256, kind))";
 
 /// 返す ID は、記録の写しを保存先と照らす印（`AAUD-11`）。
@@ -379,7 +379,7 @@ impl AuthCodeStore for PgAuthCodeStore {
         now_ms: i64,
         issued: Recorded<&IssuedTokenSet>,
     ) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
-        let exchange = self.exchange_recorded(code, presented, now_ms, issued);
+        let exchange = self.exchange_with(code, presented, now_ms, issued, false, NO_STOP);
         async move { exchange.await.map(|(grant, _)| grant) }
     }
 }
@@ -396,11 +396,12 @@ impl PgAuthCodeStore {
         issued: Recorded<&IssuedTokenSet>,
         at: AuthCodeFault,
     ) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
-        let exchange = self.exchange_with(code, presented, now_ms, issued, Some(at));
+        let exchange = self.exchange_with(code, presented, now_ms, issued, false, Some(at));
         async move { exchange.await.map(|(grant, _)| grant) }
     }
 
     /// 交換し、成立したら commit 済みの発行の記録の写しも返す。
+    /// 写しを作れない発行（持ち主の本人が引けない）は `Unknown` で巻き戻す。
     pub(crate) fn exchange_recorded(
         &self,
         code: &AuthCodeValue,
@@ -408,7 +409,7 @@ impl PgAuthCodeStore {
         now_ms: i64,
         issued: Recorded<&IssuedTokenSet>,
     ) -> impl std::future::Future<Output = Result<ExchangedWithRecords, StoreError>> + Send {
-        self.exchange_with(code, presented, now_ms, issued, NO_STOP)
+        self.exchange_with(code, presented, now_ms, issued, true, NO_STOP)
     }
 
     fn exchange_with(
@@ -417,6 +418,7 @@ impl PgAuthCodeStore {
         presented: &AuthCodeBinding,
         now_ms: i64,
         issued: Recorded<&IssuedTokenSet>,
+        want_copy: bool,
         stop: Stop,
     ) -> impl std::future::Future<Output = Result<ExchangedWithRecords, StoreError>> + Send {
         let pool = self.pool.clone();
@@ -449,6 +451,7 @@ impl PgAuthCodeStore {
                 p_client: &p_client,
                 p_uri: p_uri.as_deref(),
                 p_pkce: p_pkce.as_deref(),
+                want_copy,
                 stop,
             };
             let mut tx = pool.begin().await.map_err(|e| db_err(&e))?;
@@ -491,6 +494,8 @@ struct ExchangeArgs<'a> {
     p_client: &'a [u8],
     p_uri: Option<&'a str>,
     p_pkce: Option<&'a [u8]>,
+    /// 転送する写しを読み返すか。
+    want_copy: bool,
     stop: Stop,
 }
 
@@ -545,9 +550,14 @@ async fn exchange_statements(
             .map_err(|e| db_err(&e))?;
         session_client_rows(r.rows_affected())?;
         inject(a.stop, Point::Issued)?;
-        let record = write_issuance_record(tx, a).await?;
+        let id = write_issuance_record(tx, a).await?;
         inject(a.stop, Point::IssueRecorded)?;
-        return Ok(Exchanged::Granted(grant, vec![record]));
+        let records = if a.want_copy {
+            vec![read_copy(tx, IssuanceRoute::Exchange, &id).await?]
+        } else {
+            Vec::new()
+        };
+        return Ok(Exchanged::Granted(grant, records));
     }
     // 分類の読み取りの前に、消費済みの発行物を条件付きで失効させる（AUDB-2）。
     let revoked: Vec<(i64,)> = sqlx::query_as(REVOKE_ISSUED)
@@ -605,11 +615,11 @@ async fn start_lineage(
     Ok(lineage)
 }
 
-/// 発行の記録を 1 行書き、写しを返す。
+/// 発行の記録を 1 行書き、記録の ID を返す。
 async fn write_issuance_record(
     tx: &mut Transaction<'_, Postgres>,
     a: &ExchangeArgs<'_>,
-) -> Result<IssuanceRecordCopy, StoreError> {
+) -> Result<String, StoreError> {
     let ids: Vec<String> = sqlx::query_scalar(INSERT_ISSUANCE_RECORD)
         .bind(a.code_hash)
         .bind("issuance")
@@ -618,11 +628,7 @@ async fn write_issuance_record(
         .await
         .map_err(|e| db_err(&e))?;
     let [id] = <[String; 1]>::try_from(ids).map_err(|_| StoreError::Unknown)?;
-    Ok(IssuanceRecordCopy::new(
-        id,
-        IssuanceRoute::Exchange,
-        a.now_ms,
-    ))
+    Ok(id)
 }
 
 /// 記録を 1 行書く。失敗は拒否に見せない（AUDB-28）。

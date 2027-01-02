@@ -10,8 +10,15 @@ use fandhe_auth_adapter_pg::{
     IssuanceRecordCopy, IssuanceRecordSink, IssuanceRoute, IssuanceSinkError,
 };
 
-/// 保存した中身（経路と事象の時刻）。
-type Content = (IssuanceRoute, i64);
+/// 保存した中身。
+#[derive(Clone, PartialEq, Eq)]
+pub struct Content {
+    pub route: IssuanceRoute,
+    pub at_ms: i64,
+    pub principal: Vec<u8>,
+    pub client: Vec<u8>,
+    pub lineage: String,
+}
 
 #[derive(Clone, Default)]
 pub struct MemorySink {
@@ -33,8 +40,15 @@ impl MemorySink {
 
     /// 追記を通さずに 1 件を置く（中身の食い違いの仕込み）。
     pub fn plant(&self, record_id: &str, route: IssuanceRoute, at_ms: i64) {
+        let content = Content {
+            route,
+            at_ms,
+            principal: b"planted".to_vec(),
+            client: b"planted".to_vec(),
+            lineage: "planted".to_owned(),
+        };
         let mut records = self.records.lock().expect("records");
-        records.push((record_id.to_owned(), (route, at_ms)));
+        records.push((record_id.to_owned(), content));
     }
 
     /// この ID の追記を、決めた誤りで失敗させる。
@@ -43,12 +57,12 @@ impl MemorySink {
         failures.insert(record_id.to_owned(), error);
     }
 
-    pub fn content(&self, record_id: &str) -> Option<(IssuanceRoute, i64)> {
+    pub fn content(&self, record_id: &str) -> Option<Content> {
         let records = self.records.lock().expect("records");
         records
             .iter()
             .find(|(id, _)| id == record_id)
-            .map(|(_, content)| *content)
+            .map(|(_, content)| content.clone())
     }
 
     pub fn ids(&self) -> Vec<String> {
@@ -63,7 +77,13 @@ impl IssuanceRecordSink for MemorySink {
         record: &IssuanceRecordCopy,
     ) -> impl Future<Output = Result<(), IssuanceSinkError>> + Send {
         let id = record.record_id().to_owned();
-        let content = (record.route(), record.at_ms());
+        let content = Content {
+            route: record.route(),
+            at_ms: record.at_ms(),
+            principal: record.principal().as_bytes().to_vec(),
+            client: record.client().as_bytes().to_vec(),
+            lineage: record.lineage().to_owned(),
+        };
         async move {
             let delay = self.delay_ms.load(Ordering::SeqCst);
             if delay > 0 {

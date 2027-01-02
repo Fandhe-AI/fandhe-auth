@@ -10,15 +10,16 @@ use std::time::Duration;
 
 use common::issuance_sink::MemorySink;
 use fandhe_auth_adapter_pg::{
-    AuthCodeFault, IssuanceRoute, IssuanceSinkError, PgAuthCodeStore, PgSessionStore, PgTokenStore,
-    PgTransferredIssuance, RefreshFault, install_auth_code_schema, install_session_schema,
+    AuthCodeFault, IssuanceRoute, IssuanceSinkError, PgAuthCodeStore, PgRevocationStore,
+    PgSessionStore, PgTokenStore, PgTransferredIssuance, RefreshFault, install_auth_code_schema,
+    install_session_schema,
 };
 use fandhe_auth_core::auth_config::{AuthConfig, ValidConfig};
 use fandhe_auth_core::db_contract::{
-    AccessTokenJti, AuthCodeClientId, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue,
-    ChangeKind, IssuanceRecordTransfer, IssuedTokenSet, NewAuthCode, NewRefresh, PresentedRefresh,
-    Recorded, RefreshJti, RefreshRotation, RefreshRotationOutcome, Rejection, SecretString,
-    SessionId, StoreError, TokenStore,
+    AccessTokenJti, AgentRegistrationId, AuthCodeClientId, AuthCodeGrant, AuthCodeGrantId,
+    AuthCodeStore, AuthCodeValue, ChangeKind, IssuanceRecordTransfer, IssuedTokenSet, NewAuthCode,
+    NewRefresh, PresentedRefresh, PrincipalId, Recorded, RefreshJti, RefreshRotation,
+    RefreshRotationOutcome, Rejection, SecretString, SessionId, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_db_tests::contract::issuance_transfer::{IssuanceTransferProbe, TransferRoute};
@@ -54,10 +55,12 @@ enum Prepared {
     Code {
         value: SecretString,
         grant: AuthCodeGrant,
+        principal: PrincipalId,
     },
     Refresh {
         value: SecretString,
         client: Vec<u8>,
+        principal: PrincipalId,
     },
 }
 
@@ -101,6 +104,34 @@ fn token_set(n: u64) -> IssuedTokenSet {
 
 fn code_value(plain: &SecretString) -> AuthCodeValue {
     AuthCodeValue::new(SecretString::new(plain.expose().to_owned())).expect("code")
+}
+
+fn first_refresh(n: u64, value: &SecretString) -> NewRefresh {
+    NewRefresh::new(
+        RefreshJti::new(bytes(0xD4, n)).expect("jti"),
+        SecretString::new(value.expose().to_owned()),
+        TOKEN_EXPIRES_MS,
+    )
+    .expect("refresh")
+}
+
+/// 回転の系列の持ち主のセッションに本人を結び付ける。
+async fn link_rotation_session(
+    pool: &PgPool,
+    value: &SecretString,
+    principal: &PrincipalId,
+) -> Result<(), StoreError> {
+    sqlx::query(concat!(
+        "INSERT INTO session_principals (session_row_id, principal_id) ",
+        "SELECT o.session_row_id, $2 FROM refresh_tokens t ",
+        "JOIN refresh_lineage_owners o ON o.lineage_id = t.lineage_id WHERE t.refresh_sha256 = $1",
+    ))
+    .bind(common::sha256(value.expose()))
+    .bind(principal.as_bytes())
+    .execute(pool)
+    .await
+    .map_err(|_| StoreError::Unknown)?;
+    Ok(())
 }
 
 fn rotation(value: &SecretString, client: &[u8], n: u64) -> Recorded<RefreshRotation> {
@@ -153,12 +184,134 @@ impl Env {
             .ok_or(StoreError::Unknown)
     }
 
+    /// 1 件を用意する。`linked` が偽なら、系列の持ち主になるセッションに本人を結び付けない。
+    /// 本人とクライアントは件ごとに変える。
+    async fn prepare(&self, route: TransferRoute, linked: bool) -> Result<u64, StoreError> {
+        let n = next(&self.serial);
+        let tag = 0x20 + u8::try_from(n % 200).map_err(|_| StoreError::Unknown)?;
+        let principal = PrincipalId::new(bytes(0xE5, n)).expect("principal");
+        let item = match route {
+            TransferRoute::Exchange => {
+                let id = SessionId::new(common::rand_secret()).expect("session");
+                PgSessionStore::new(self.pool.clone())
+                    .seed_standard_session(&id, NOW_MS - 1, NOW_MS - 1, NOW_MS + 3_600_000)
+                    .await?;
+                if linked {
+                    PgRevocationStore::new(self.pool.clone())
+                        .seed_session_principal(&id, &principal)
+                        .await?;
+                }
+                let value = SecretString::new(common::rand_secret());
+                let grant =
+                    test_grant(AuthCodeGrantId::new(bytes(0xC3, n)).expect("grant id"), tag)
+                        .expect("grant");
+                let new = NewAuthCode::new(code_value(&value), grant.clone(), id, NOW_MS + 60_000);
+                PgAuthCodeStore::new(self.pool.clone())
+                    .issue_auth_code(&new)
+                    .await?;
+                Prepared::Code {
+                    value,
+                    grant,
+                    principal,
+                }
+            }
+            TransferRoute::Rotate => {
+                let value = SecretString::new(common::rand_secret());
+                let client = vec![tag; 8];
+                let first = first_refresh(n, &value);
+                PgTokenStore::new(self.pool.clone())
+                    .seed_refresh(
+                        &first,
+                        &AuthCodeClientId::new(client.clone()).expect("client"),
+                    )
+                    .await?;
+                if linked {
+                    link_rotation_session(&self.pool, &value, &principal).await?;
+                }
+                Prepared::Refresh {
+                    value,
+                    client,
+                    principal,
+                }
+            }
+        };
+        let mut list = self.prepared.lock().expect("prepared");
+        list.push(Arc::new(item));
+        Ok(list.len() as u64 - 1)
+    }
+
+    /// 持ち主が登録の系列の回転を 1 件用意する。
+    async fn prepare_agent_rotation(&self) -> Result<u64, StoreError> {
+        let n = next(&self.serial);
+        let principal = PrincipalId::new(bytes(0xE6, n)).expect("principal");
+        let registration = AgentRegistrationId::new(bytes(0xE7, n)).expect("registration");
+        let value = SecretString::new(common::rand_secret());
+        let client = bytes(0xE8, n);
+        let store = PgRevocationStore::new(self.pool.clone());
+        store
+            .seed_agent_registration(&registration, &principal, &client)
+            .await?;
+        store
+            .seed_agent_lineage(
+                &registration,
+                &first_refresh(n, &value),
+                &AuthCodeClientId::new(client.clone()).expect("client"),
+            )
+            .await?;
+        let mut list = self.prepared.lock().expect("prepared");
+        list.push(Arc::new(Prepared::Refresh {
+            value,
+            client,
+            principal,
+        }));
+        Ok(list.len() as u64 - 1)
+    }
+
+    /// 用意した 1 件の (本人, クライアント, 系列の ID)。系列の ID は試験の側の文で引く。
+    async fn expected_ids(&self, prepared: u64) -> (Vec<u8>, Vec<u8>, String) {
+        let item = self.get(prepared).expect("item");
+        let (sql, hash, principal, client) = match &*item {
+            Prepared::Code {
+                value,
+                grant,
+                principal,
+            } => (
+                concat!(
+                    "SELECT l.lineage_uid::text FROM auth_code_issued_tokens i ",
+                    "JOIN refresh_lineages l ON l.lineage_id = i.lineage_id WHERE i.code_sha256 = $1",
+                ),
+                common::sha256(value.expose()),
+                principal,
+                grant.client().as_bytes().to_vec(),
+            ),
+            Prepared::Refresh {
+                value,
+                client,
+                principal,
+            } => (
+                concat!(
+                    "SELECT l.lineage_uid::text FROM refresh_tokens t ",
+                    "JOIN refresh_lineages l ON l.lineage_id = t.lineage_id WHERE t.refresh_sha256 = $1",
+                ),
+                common::sha256(value.expose()),
+                principal,
+                client.clone(),
+            ),
+        };
+        let lineage: String = sqlx::query_scalar(sql)
+            .bind(hash)
+            .fetch_one(&self.pool)
+            .await
+            .expect("lineage");
+        (principal.as_bytes().to_vec(), client, lineage)
+    }
+
     /// `wait` が偽なら、待ちを通らない参照実装で commit だけする（転送の前の停止の形）。
     async fn run(&self, prepared: u64, wait: bool) -> Result<(), StoreError> {
         let item = self.get(prepared)?;
         let n = next(&self.serial);
         match &*item {
-            Prepared::Code { value, grant } => {
+            Prepared::Code { value, grant, .. } => {
                 let code = code_value(value);
                 let set = token_set(n);
                 let binding = binding_for(grant);
@@ -173,7 +326,7 @@ impl Env {
                 }
                 Ok(())
             }
-            Prepared::Refresh { value, client } => {
+            Prepared::Refresh { value, client, .. } => {
                 let change = rotation(value, client, n);
                 let outcome = if wait {
                     self.store.rotate_refresh(change).await?
@@ -219,47 +372,7 @@ impl IssuanceRecordTransfer for Env {
 
 impl IssuanceTransferProbe for Env {
     async fn prepare_issuance(&self, route: TransferRoute) -> Result<u64, StoreError> {
-        let n = next(&self.serial);
-        let item = match route {
-            TransferRoute::Exchange => {
-                let session = SessionId::new(common::rand_secret()).expect("session");
-                PgSessionStore::new(self.pool.clone())
-                    .seed_standard_session(&session, NOW_MS - 1, NOW_MS - 1, NOW_MS + 3_600_000)
-                    .await?;
-                let value = SecretString::new(common::rand_secret());
-                let grant = test_grant(
-                    AuthCodeGrantId::new(bytes(0xC3, n)).expect("grant id"),
-                    0x21,
-                )
-                .expect("grant");
-                let new =
-                    NewAuthCode::new(code_value(&value), grant.clone(), session, NOW_MS + 60_000);
-                PgAuthCodeStore::new(self.pool.clone())
-                    .issue_auth_code(&new)
-                    .await?;
-                Prepared::Code { value, grant }
-            }
-            TransferRoute::Rotate => {
-                let value = SecretString::new(common::rand_secret());
-                let client = vec![0x22; 8];
-                let first = NewRefresh::new(
-                    RefreshJti::new(bytes(0xD4, n)).expect("jti"),
-                    SecretString::new(value.expose().to_owned()),
-                    TOKEN_EXPIRES_MS,
-                )
-                .expect("refresh");
-                PgTokenStore::new(self.pool.clone())
-                    .seed_refresh(
-                        &first,
-                        &AuthCodeClientId::new(client.clone()).expect("client"),
-                    )
-                    .await?;
-                Prepared::Refresh { value, client }
-            }
-        };
-        let mut list = self.prepared.lock().expect("prepared");
-        list.push(Arc::new(item));
-        Ok(list.len() as u64 - 1)
+        self.prepare(route, true).await
     }
 
     async fn issue(&self, prepared: u64) -> Result<(), StoreError> {
@@ -450,7 +563,8 @@ async fn backfill_failures_are_unknown_and_a_conflict_is_not_overwritten() {
         Err(StoreError::Unknown)
     );
     assert_eq!(sorted(sink.ids()), all);
-    assert_eq!(sink.content(&exchange[0]), Some(planted));
+    let kept = sink.content(&exchange[0]).expect("planted stays");
+    assert_eq!((kept.route, kept.at_ms), planted);
 
     // 保存先に届かないだけなら Retryable、食い違いの後なら Unknown。
     let sink = MemorySink::default();
@@ -498,7 +612,7 @@ async fn rolled_back_issuance_leaves_nothing_to_send() {
         .prepare_issuance(TransferRoute::Exchange)
         .await
         .expect("prepare");
-    let Prepared::Code { value, grant } = &*env.get(code).expect("item") else {
+    let Prepared::Code { value, grant, .. } = &*env.get(code).expect("item") else {
         panic!("code");
     };
     let failed = PgAuthCodeStore::new(pool.clone())
@@ -516,7 +630,7 @@ async fn rolled_back_issuance_leaves_nothing_to_send() {
         .prepare_issuance(TransferRoute::Rotate)
         .await
         .expect("prepare");
-    let Prepared::Refresh { value, client } = &*env.get(refresh).expect("item") else {
+    let Prepared::Refresh { value, client, .. } = &*env.get(refresh).expect("item") else {
         panic!("refresh");
     };
     let failed = PgTokenStore::new(pool.clone())
@@ -560,6 +674,93 @@ async fn concurrent_issuances_all_reach_the_sink() {
     let committed = sorted(env.committed().await.expect("committed"));
     assert_eq!(committed.len(), 16);
     assert_eq!(sorted(sink.ids()), committed);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 保存先の記録のうち、`before` に無い 1 件の ID。
+fn only_new(sink: &MemorySink, before: &[String]) -> String {
+    let mut ids = sink.ids();
+    ids.retain(|id| !before.contains(id));
+    assert_eq!(ids.len(), 1, "one new copy");
+    ids.remove(0)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn copies_name_the_principal_client_and_lineage() {
+    let (running, pool) = start().await;
+    let (sink, serial) = (MemorySink::default(), Arc::default());
+    let env = Env::new(&pool, &sink, &serial);
+
+    let mut items = Vec::new();
+    for route in [TransferRoute::Exchange, TransferRoute::Rotate] {
+        for _ in 0..2 {
+            items.push(env.prepare_issuance(route).await.expect("prepare"));
+        }
+    }
+    // 持ち主が登録の系列は、本人を登録から引く。
+    items.push(env.prepare_agent_rotation().await.expect("prepare agent"));
+    for item in items {
+        let before = sink.ids();
+        assert_eq!(env.issue(item).await, Ok(()));
+        let content = sink.content(&only_new(&sink, &before)).expect("content");
+        let (principal, client, lineage) = env.expected_ids(item).await;
+        // assert_eq! は ID を出すので使わない。
+        assert!(content.principal == principal, "principal");
+        assert!(content.client == client, "client");
+        assert!(content.lineage == lineage, "lineage");
+    }
+    // 発行のときの写しと後送りの写しは一致する（食い違いは Unknown になる）。
+    assert_eq!(env.transfer_pending_issuance_records().await, Ok(()));
+    assert_eq!(sink.ids().len(), 5);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn issuance_without_a_principal_fails_before_commit() {
+    let (running, pool) = start().await;
+    let (sink, serial) = (MemorySink::default(), Arc::default());
+    let env = Env::new(&pool, &sink, &serial);
+
+    for route in [TransferRoute::Exchange, TransferRoute::Rotate] {
+        let item = env.prepare(route, false).await.expect("prepare");
+        assert_eq!(env.issue(item).await, Err(StoreError::Unknown), "{route:?}");
+    }
+    assert!(env.committed().await.expect("committed").is_empty());
+    assert!(sink.ids().is_empty());
+    let consumed: i64 = sqlx::query_scalar(concat!(
+        "SELECT (SELECT count(*) FROM auth_codes WHERE consumed) ",
+        "+ (SELECT count(*) FROM refresh_tokens WHERE consumed_at_ms IS NOT NULL)",
+    ))
+    .fetch_one(&pool)
+    .await
+    .expect("consumed");
+    assert_eq!(consumed, 0);
+
+    // 待たない参照実装で作った本人の無い記録は、後送りが飛ばして残りを送り、Unknown を返す。
+    let mut linked = Vec::new();
+    let mut unlinked = Vec::new();
+    for route in [TransferRoute::Exchange, TransferRoute::Rotate] {
+        for (with, into) in [(false, &mut unlinked), (true, &mut linked)] {
+            let item = env.prepare(route, with).await.expect("prepare");
+            let before = env.committed().await.expect("committed");
+            assert_eq!(env.issue_stopping_before_transfer(item).await, Ok(()));
+            let mut added = env.committed().await.expect("committed");
+            added.retain(|id| !before.contains(id));
+            into.append(&mut added);
+        }
+    }
+    assert_eq!((linked.len(), unlinked.len()), (2, 2));
+    assert_eq!(
+        env.transfer_pending_issuance_records().await,
+        Err(StoreError::Unknown)
+    );
+    assert!(sorted(sink.ids()) == sorted(linked), "delivered set");
 
     pool.close().await;
     running.stop().expect("stops");
