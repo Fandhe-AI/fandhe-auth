@@ -244,6 +244,10 @@ fn host14_host15_authorizer_contract_passes_and_detects() {
             &[scoped, concurrent][..],
         ),
         (
+            AuthorizerMode::TreatedAsInvite(AdminAction::DeleteOwnPrincipal),
+            &[scoped, concurrent][..],
+        ),
+        (
             AuthorizerMode::TreatedAsInvite(AdminAction::Suspend),
             &[scoped, concurrent][..],
         ),

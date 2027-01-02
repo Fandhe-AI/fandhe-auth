@@ -221,13 +221,14 @@ mod tests {
             AdminAction::Resume,
             AdminAction::Delete,
             AdminAction::DelegateApiKeyScope,
+            AdminAction::DeleteOwnPrincipal,
         ];
         for x in actions {
             let _ = run(h.authorize(&a, x, &r));
         }
-        assert_eq!(h.calls(), 8);
+        assert_eq!(h.calls(), 9);
         let got = h.requests();
-        assert_eq!(got.len(), 8);
+        assert_eq!(got.len(), 9);
         for (g, x) in got.iter().zip(actions) {
             assert_eq!(g, &(a.clone(), x, r.clone()));
         }
