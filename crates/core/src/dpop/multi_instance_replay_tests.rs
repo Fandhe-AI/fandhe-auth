@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 use fandhe_auth_secret::SecretString;
 
 use super::DpopError;
+use super::d6_tests::q;
 use super::htu::check_htu;
 use super::iat::check_iat;
 use super::method::check_htm;
@@ -20,7 +21,8 @@ use super::port_fakes::{
 use super::public_url::RequestPath;
 use super::rejection::ProofPlace;
 use super::replay::check_jti_once;
-use super::test_support::{WF, base, limits, rec, run, signed, window, with_nonce};
+use super::signature::SignedProof;
+use super::test_support::{Proof, WF, base, limits, rec, run, signed, window, with_nonce};
 use super::verifier::{DpopPorts, PortCheckError, ProofRequest, ProofSite};
 use super::verifier_tests::StubSha;
 use crate::ports::fixed::FixedClock;
@@ -51,9 +53,12 @@ fn instance(now_ms: i64, store: &SharedReplayStore) -> Ports {
     )
 }
 
-/// `iat = T + Wf` に固定した proof `i` を `/token` として出す。全インスタンスの時計が窓に入る範囲で選ぶ。
-fn submit(p: &Ports, i: usize) -> Result<(), PortCheckError> {
-    let proof = base(i).p("iat", &(T_S + i64::from(WF)).to_string());
+/// `iat = T + Wf` に固定した proof `i`（nonce なし）。全インスタンスの時計が窓に入る範囲で選ぶ。
+fn unsigned(i: usize) -> Proof {
+    base(i).p("iat", &(T_S + i64::from(WF)).to_string())
+}
+
+fn check(p: &Ports, proof: &SignedProof) -> Result<(), PortCheckError> {
     let path = RequestPath::new("/t").unwrap();
     let req = ProofRequest {
         client_id: "client-a",
@@ -61,9 +66,12 @@ fn submit(p: &Ports, i: usize) -> Result<(), PortCheckError> {
         path: &path,
         site: ProofSite::TokenEndpoint,
     };
-    with_nonce(&proof, |s| {
-        run(p.check_with_ports(s, &req, limits(), &StubSha)).map(|_| ())
-    })
+    run(p.check_with_ports(proof, &req, limits(), &StubSha)).map(|_| ())
+}
+
+/// proof `i` を `/token` として出す。
+fn submit(p: &Ports, i: usize) -> Result<(), PortCheckError> {
+    with_nonce(&unsigned(i), |s| check(p, s))
 }
 
 fn accepted<E>(results: &[Result<(), E>]) -> usize {
@@ -195,17 +203,28 @@ fn agcr_23_start_request_replay_to_other_instances_accepts_0_of_100() {
 #[test]
 fn agcr_23_concurrent_same_proof_to_instances_accepts_exactly_1() {
     let store = shared();
+    // nonce を載せた proof はスレッドの外で作る（barrier の途中で失敗すると試験が止まるため）。
+    let first = instance(T_S * 1000, &store);
+    let proofs: Vec<SignedProof> = (0..N)
+        .map(|i| match check(&first, &signed(&unsigned(i))) {
+            Err(PortCheckError::UseDpopNonce(next)) => {
+                signed(&unsigned(i).p("nonce", &q(next.value().expose())))
+            }
+            _ => panic!("case {i}: not use_dpop_nonce"),
+        })
+        .collect();
     let barrier = Barrier::new(INSTANCES);
     let per_thread: Vec<Vec<bool>> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..INSTANCES)
             .map(|k| {
-                let (store, barrier) = (&store, &barrier);
+                let (store, barrier, proofs) = (&store, &barrier, &proofs);
                 s.spawn(move || {
                     let ports = instance(T_S * 1000 + 1_000 * k as i64, store);
-                    (0..N)
-                        .map(|i| {
+                    proofs
+                        .iter()
+                        .map(|proof| {
                             barrier.wait();
-                            submit(&ports, i).is_ok()
+                            check(&ports, proof).is_ok()
                         })
                         .collect::<Vec<_>>()
                 })
