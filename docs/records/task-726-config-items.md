@@ -140,6 +140,7 @@ spec から一覧へ:
 
 - `AuthConfig` の 12 欄は表 A に全て載せた（`550aff38`）。
 - `crates/core`・`plugin-oidc`・`client` の設定の型と境界の定数（`TSkew`・`ApiKeyLifetimePolicy`・`DpopLimits`・`ProofLengthLimits`・`LogoutTokenLifetime`・`CommonLifetimeMax`・`FirstPartyRpLifetimeMax`・`StatelessExceptionLifetimeMax`・`ClockSkewTolerance`・`PendingAuthzCapacity`・`JtiRetention`・`DiscoveryLimits`・`JwksFetchLimits`・`JwksUriLimits`・`RpConfig`・`RS256_MIN_MODULUS_BITS`・表示名の長さの定数・`RefreshIntervals`）は表 B に対応させた。`LogoutTokenLifetime` は表 A の A11・A12 に移した。後で足された `plugin-oidc` の `jwks/cache.rs` の定数は表 B の M9・M10。ユーザーコードの長さ・字母の定数は固定（表 D の D3 の `DGRT-17`）。`api_key.rs` の `RANDOM_BYTES` は表 B の T10。`SID_MAX_CHARS`（`sid` の文字数の上限）と `PENDING_AUTHZ_KEY_MIN_CHARS`（保留の鍵の最短の文字数。仮の値で人の確認待ち）は、設定の型ではないコードの定数なので、表に行を足していない（書き手の読み）。
+    - 2027-01-01 の注（#8367。上の行は書き換えない）: `RS256_MIN_MODULUS_BITS` は `RS256_MODULUS_BITS` に改名した。
 - `client` の `VerifierPolicy` の `max_token_len`（0 の拒否だけ）は、境界の数値を持つ行を確かめていないため、表 B に行を足していない。
 - `adapter-pg` と試験用の crate の定数は、本体の設定の型ではないので対象外にした。
 
