@@ -48,6 +48,7 @@ use fandhe_auth_db_tests::contract::auth_code::injection::AuthCodeRecordReadBack
 use fandhe_auth_db_tests::contract::auth_code::injection::ExchangeInjection;
 use fandhe_auth_db_tests::contract::auth_code::injection::RecordCounts;
 use fandhe_auth_db_tests::contract::credential::additional::CredentialInterleavedAddition;
+use fandhe_auth_db_tests::contract::credential::delete_condition::CredentialInterleavedRevocation;
 use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkInjection;
 use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkInterrupted;
 use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkReadBack;
@@ -735,6 +736,17 @@ impl RecoveryCodeInterleavedReissue for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+
+impl CredentialInterleavedRevocation for Unit {
+    async fn revoke_credential_with_interleaved_change<'a>(
+        &'a self,
+        _: Recorded<CredentialRevocation>,
+        _: InterleavedOperation<'a>,
+    ) -> Result<InterleavedOutcome<()>, StoreError> {
+        Err(StoreError::Unknown)
+    }
+}
+
 impl CredentialInterleavedAddition for Unit {
     fn register_additional_credential_with_interleaved_change<'a>(
         &'a self,

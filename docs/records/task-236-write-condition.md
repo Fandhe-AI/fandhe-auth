@@ -138,3 +138,37 @@
 - 走査はソースを実行時に読むので、上の `recovery_code_reissue.rs` と `ledger_append.rs` の変異は、組み直さずに組んである走査へ流した。
 - `src/` と契約は変えていないので、PostgreSQL の `--ignored` の試験は流していない。
 - `security-auditor` の監査は未実施（この段の実行環境に専門のサブエージェントが無い）。安全の確定ではない（`CG-2`）。
+
+## 4. 書き込みの拒否の写し先と、削除の割り込みのケース（#8407。2027-01-01）
+
+3.3 の「写す関数は無い」「口は無い」は記録した時点の文で、この章で足した。名前は全て仮称で人の確認待ち（`LIB-15`）。分け方は Claude の案で、決定ではない。
+
+### 4.1 変更
+
+- `ReauthGateRejection::of_acting_write`（crate 内。公開 API は変わらない）: `Rejected(AlreadyConsumed)` だけを「セッションが無効」へ写す（`THRT-25`・`SESS-45`）。渡すのは `ActingSessionCondition` を受ける書き込みの結果だけ。呼ぶ箇所は走査の `SITES` で固定した。
+- 5 操作の入口の誤りに `session_rejection` を足し、どの列挙子が条件つきの書き込みの結果かを固定した。連絡先は保存の契約が無いので関門の分だけで、書き込みの拒否は `ContactChangeEffect` の呼び出し側が `of_acting_write` に通す。
+- 削除の `Unconfirmed` は内部に残す。`session_rejection` が `Some` でも「削除されなかった」を意味しない。
+- 削除の表に、確認と書き込みの間にログアウト・値の入れ替えを挟む 2 件を足した（6 件。口は `CredentialInterleavedRevocation`。`AUDB-2`）。値の入れ替えで旧い `SessionId` が同じ行を指し続ける実装だけは成功を許す（本人とは別の行で、旧い ID の失効が新しい値に及ぶかを見て判定する）。
+- 走査の `production()` は、試験の module の開きから行頭の `}` の行までだけを取り除く。
+
+### 4.2 検証
+
+組込み先の合格にも確定にも数えない（`ACPT-7`）。件数と終了コードは PR 本文に載せる。
+
+- 走査の対照は、直す前の `production()` で落ちた。
+- 偽の実装: 同時の削除どうしは直列で割り込みに対してだけ分ける `DeleteSplitsAgainstSession` は、足した 2 件だけで落ちた。
+- PostgreSQL の手元の変異（コミットしていない）:
+  - 操作中の確認を別のトランザクションに分けると、逆順の試験と重ねた削除のケースが落ちた。挟む 2 件は通った（`contract::acting_change` の doc の限界のとおり）。
+  - `LOCK_PRINCIPAL_SESSIONS` の `FOR UPDATE OF s` を外すと、挟む 2 件（`injection not effective`）・重ねた削除・逆順の試験が落ちた。
+
+### 4.3 限界と未決（決める人は利用者）
+
+- 削除の表は通知と変更の記録を見ない。口を正しい位置に挟まない実装は検知しない。
+- 削除の `Unconfirmed` の条件の拒否を、外向きで関門の拒否と同じ種類にすること。追跡先は #7965。
+- 契約の上の `AlreadyConsumed` は、追加の未登録の本人、招待の発行の発行者の失格、削除の本人のものでない passkey も含み、区別せず「セッションが無効」へ写る。追跡先は #7965。
+- `finish_passkey_add` の state の先の消費は変えていない（推奨で進めた扱い。番号 379。利用者の個別の答えではない）。
+- 5 操作のほかの書き込みに同じ条件を足すかは未決で、伺う時期は、その操作を公開の口か本番の経路につなぐ前（#7965）。再招待の発行は写す対象にしていない。
+- 5 操作はどこにも結線していない（`TODO(#1573)`・`TODO(#8324)`・`TASK-614`）。
+- 5 操作の書き込みの拒否を `record_failed_attempt_after` に分類して渡す本番の呼び出しは無い。試験 `a_refused_acting_write_is_not_recorded_as_reuse` の前半は試験内の分類による doc の約束の例示で、固定するのは `session_rejection` が `Some` になることまで（本番の分類が `ReuseDetected` に当てないことは固定しない）。
+- 版は上げていない（`make api-diff` は署名の変化の終了コード 3 で、破壊的と判定する 1 ではない。`task-717-version-bump.md` の手順 1）。破壊的変更の印と `CHANGELOG.md` の移行の文は付けた。
+- `security-auditor` の監査は未実施（この段の実行環境にサブエージェントを起動する手段が無い）。実装者の自己確認だけで、安全の確定ではない（`CG-2`）。

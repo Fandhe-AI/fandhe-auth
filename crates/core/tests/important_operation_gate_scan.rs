@@ -102,7 +102,7 @@ const ENTRIES: [Entry; 12] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 55] = [
+const SITES: [(&str, &str, usize); 60] = [
     // 本人の停止・再開・削除の操作、保存の契約（宣言）、台帳先行の入口の呼び出し。
     ("AdminOperation::Delete", "principal_state_change.rs", 1),
     ("delete_principal", "db_contract/principal_state.rs", 1),
@@ -215,6 +215,12 @@ const SITES: [(&str, &str, usize); 55] = [
         1,
     ),
     ("register_principal_contact", "db_contract/principal.rs", 1),
+    // 条件つきの書き込みの拒否を写す口。コードなどの消費の側から呼ぶと、使用済みをセッションの無効と読み違える。
+    ("of_acting_write", "reauth_gate/rejection.rs", 1),
+    ("of_acting_write", "passkey_add.rs", 1),
+    ("of_acting_write", "passkey_delete.rs", 1),
+    ("of_acting_write", "recovery_code_reissue.rs", 1),
+    ("of_acting_write", "invitation_issue.rs", 1),
     // 確認コードの印。宣言・`Debug` の 2 件・段 2 と入口の引数。作る口は無い（下の `LIFE-62` の照合）。
     ("RecoveryConfirmationAccepted", "recovery_code_redeem.rs", 5),
 ];
@@ -314,17 +320,29 @@ fn src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
-/// 行コメントと末尾の試験 module を除いた本番部。
+/// 行コメントと試験 module を除いた本番部。module の終わりは行頭が `}` の行とする
+/// （波括弧の対応は、試験の文字列の中の括弧で崩れるので数えない）。
 fn production(src: &str) -> String {
-    let code: Vec<&str> = src
+    let lines: Vec<&str> = src
         .lines()
         .filter(|l| !l.trim_start().starts_with("//"))
         .collect();
-    let code = code.join("\n");
-    match code.find("#[cfg(test)]\nmod tests {") {
-        Some(at) => code[..at].to_owned(),
-        None => code,
+    let mut kept = Vec::new();
+    let mut at = 0;
+    while at < lines.len() {
+        let module = lines[at] == "#[cfg(test)]" && lines.get(at + 1) == Some(&"mod tests {");
+        let close = module
+            .then(|| lines[at + 2..].iter().position(|l| l.starts_with('}')))
+            .flatten();
+        match close {
+            Some(len) => at += len + 3,
+            None => {
+                kept.push(lines[at]);
+                at += 1;
+            }
+        }
     }
+    kept.join("\n")
 }
 
 fn load(rel: &str) -> String {
@@ -538,6 +556,11 @@ fn the_scan_detects_broken_copies() {
         let added = format!("{src}\nfn f() {{ {word}(); }}");
         assert!(count(&added, word) == 1, "{word}");
     }
+    // 消費の側の写しに、拒否を写す口の呼び出しを足すと数に出る。
+    let src = load("recovery_code_redeem.rs");
+    assert!(count(&src, "of_acting_write") == 0);
+    let added = format!("{src}\nfn f() {{ of_acting_write(e); }}");
+    assert!(count(&added, "of_acting_write") == 1);
     let entry = &ENTRIES[0];
     let ignored = format!(
         "async fn {}<S>()\n{{\n    let _ = require_fresh(s).await;\n    issue_state(x);\n}}",
@@ -546,6 +569,30 @@ fn the_scan_detects_broken_copies() {
     assert!(check(&ignored, entry) == Err("gate result ignored"));
     assert!(has_switch("#[cfg(feature = \"x\")]"));
     assert!(has_switch("std::env::var(\"X\")"));
+}
+
+// 試験の module の後ろの本番のコードも走査に残る。
+#[test]
+fn the_production_part_keeps_code_after_the_test_module() {
+    let module = "#[cfg(test)]\nmod tests {\n    fn t() {\n        hidden();\n    }\n}\n";
+    let src = format!("fn a() {{ before(); }}\n{module}fn b() {{ after(); }}\n");
+    let got = production(&src);
+    assert!(count(&got, "before") == 1 && count(&got, "after") == 1);
+    assert!(count(&got, "hidden") == 0);
+    let twice = format!("{src}{module}fn c() {{ last(); }}\n");
+    let got = production(&twice);
+    assert!(count(&got, "after") == 1 && count(&got, "last") == 1);
+    assert!(count(&got, "hidden") == 0);
+    // 閉じの行が無い形は取り除かない（余分に残る側は件数の一致で落ちる）。
+    let open = "#[cfg(test)]\nmod tests {\n    hidden();\n";
+    assert!(count(&production(open), "hidden") == 1);
+    // 1 行の空の module は、後ろの行を取り除く起点にしない。
+    let empty = "#[cfg(test)]\nmod tests {}\nfn d() {\n    after();\n}\n";
+    assert!(count(&production(empty), "after") == 1);
+    // 閉じの行に続きがあっても、後ろの項目を捨てない。
+    let tail = "#[cfg(test)]\nmod tests {\n    hidden();\n} // tests\nfn e() {\n    after();\n}\n";
+    let got = production(tail);
+    assert!(count(&got, "after") == 1 && count(&got, "hidden") == 0);
 }
 
 /// 本番部の全ファイル（相対パスと中身）。

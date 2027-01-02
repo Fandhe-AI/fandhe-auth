@@ -24,6 +24,7 @@ use crate::ports::fixed::FixedRng;
 use crate::reauth_gate::fake_tests::{
     AUTH_AT, FRESH, FakeSessions, WINDOW, presented, principal, refusals,
 };
+use crate::reauth_gate::rejection::ReauthGateRejection;
 use crate::session_value::completion_tests::block_on;
 
 const WHO: u8 = 1;
@@ -337,4 +338,53 @@ fn a_rejected_response_or_failed_write_is_not_success() {
         assert!(got == Err(want), "{got:?}");
         assert!(credentials.count() == registrations, "no retry");
     }
+}
+
+// SESS-38・THRT-25: 書き込みの時点の拒否は、関門の前に失効していたときと同じ外向きの値になる。
+#[test]
+fn a_refused_write_looks_like_an_invalid_session() {
+    let gone = FakeSessions {
+        auth: Ok(None),
+        ..FakeSessions::ok(WHO, AUTH_AT)
+    };
+    let before = finish_rejection(&gone, None);
+    assert!(before.is_some());
+    let consumed = StoreError::Rejected(Rejection::AlreadyConsumed);
+    let alive = FakeSessions::ok(WHO, AUTH_AT);
+    assert!(finish_rejection(&alive, Some(consumed)) == before);
+    for error in [StoreError::Retryable, StoreError::Unknown] {
+        let alive = FakeSessions::ok(WHO, AUTH_AT);
+        assert!(finish_rejection(&alive, Some(error)).is_none());
+    }
+    // state の使用済みは、保存先の同じ値とは別の列挙子で、セッションの無効と読まない。
+    let spent = PasskeyAddFinishError::State(FinishStateError::Store(consumed));
+    assert!(spent.session_rejection().is_none());
+    assert!(
+        PasskeyAddFinishError::ResponseInvalid
+            .session_rejection()
+            .is_none()
+    );
+}
+
+fn finish_rejection(
+    sessions: &FakeSessions,
+    fails_with: Option<StoreError>,
+) -> Option<ReauthGateRejection> {
+    let states = MemStore::default();
+    let id = issued(&states, &StateBinding::AddPasskey(principal(WHO)));
+    let credentials = AddCredentials {
+        fails_with,
+        ..AddCredentials::default()
+    };
+    let verifier = AddVerifier::new(true);
+    let got = finish(
+        sessions,
+        &states,
+        &credentials,
+        &verifier,
+        &id,
+        FRESH,
+        WINDOW,
+    );
+    got.expect_err("refused").session_rejection()
 }
