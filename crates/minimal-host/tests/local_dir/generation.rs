@@ -20,6 +20,7 @@ fn advance(store: &LocalDirGenerationStore, from: i64) -> Result<GenerationAdvan
     block_on(store.advance_generation(generation(from)))
 }
 
+// AUDB-2・ORST-19: 同じ値からの並行した進めは 1 つだけが成功する。
 #[test]
 fn concurrent_advances_from_one_value_succeed_exactly_once() {
     const WRITERS: usize = 8;
@@ -58,6 +59,7 @@ fn concurrent_advances_from_one_value_succeed_exactly_once() {
     }
 }
 
+// ORST-19: 今の値と違う値からは進めない。
 #[test]
 fn another_from_value_writes_nothing() {
     let scratch = Scratch::new();
@@ -74,6 +76,7 @@ fn another_from_value_writes_nothing() {
     assert_eq!(current(&store), Ok(generation(5)));
 }
 
+// ORST-1: 世代は折り返して小さい値にならない。
 #[test]
 fn the_upper_limit_is_an_error_and_does_not_wrap() {
     let scratch = Scratch::new();
@@ -85,6 +88,7 @@ fn the_upper_limit_is_an_error_and_does_not_wrap() {
     assert_eq!(current(&store), Ok(generation(i64::MAX)));
 }
 
+// ORST-17: 読めない世代は初期値に倒さず、作り直さない。
 #[test]
 fn a_missing_or_broken_value_is_an_error_and_is_not_recreated() {
     let scratch = Scratch::new();
@@ -114,6 +118,7 @@ fn a_missing_or_broken_value_is_an_error_and_is_not_recreated() {
     check();
 }
 
+// ORST-1・ORST-17: 既にある保存先を作り直さない。
 #[test]
 fn create_never_reuses_and_open_never_creates() {
     let scratch = Scratch::new();

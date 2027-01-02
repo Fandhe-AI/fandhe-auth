@@ -1,5 +1,6 @@
 use std::fs;
 use std::num::NonZeroU32;
+use std::sync::Barrier;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fandhe_auth_core::db_contract::*;
@@ -45,6 +46,7 @@ fn record_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     files
 }
 
+// AUDB-68: 台帳の契約テスト。
 #[test]
 fn passes_the_ledger_contract_tables() {
     let scratch = Scratch::new();
@@ -72,6 +74,7 @@ fn passes_the_ledger_contract_tables() {
     assert_eq!((report.executed(), report.failed()), (2, 0));
 }
 
+// AUDB-68・AUDB-2: 追記だけで、書いた記録は変えない。
 #[test]
 fn appending_and_reopening_keep_written_files_unchanged() {
     let scratch = Scratch::new();
@@ -93,6 +96,44 @@ fn appending_and_reopening_keep_written_files_unchanged() {
     assert_eq!(page.records().len(), 1);
 }
 
+// AUDB-2: 番号は重複しない。
+#[test]
+fn concurrent_appends_get_distinct_numbers_without_gaps() {
+    const WRITERS: u8 = 8;
+    const ROUNDS: u8 = 12;
+    let scratch = Scratch::new();
+    let root = scratch.path("ledger");
+    LocalDirLedger::create(&root).expect("create");
+    let barrier = Barrier::new(usize::from(WRITERS));
+    let mut numbers: Vec<i64> = std::thread::scope(|s| {
+        let writers: Vec<_> = (0..WRITERS)
+            .map(|n| {
+                let (root, barrier) = (&root, &barrier);
+                s.spawn(move || {
+                    let ledger = LocalDirLedger::open(root).expect("open");
+                    (0..ROUNDS)
+                        .map(|_| {
+                            barrier.wait();
+                            append(&ledger, n)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        writers
+            .into_iter()
+            .flat_map(|w| w.join().expect("writer"))
+            .map(|r| r.expect("append"))
+            .collect()
+    });
+    numbers.sort_unstable();
+    let expected: Vec<i64> = (1..=i64::from(WRITERS) * i64::from(ROUNDS)).collect();
+    assert_eq!(numbers, expected);
+    let ledger = LocalDirLedger::open(&root).expect("open");
+    assert_eq!(seqs(&ledger), Ok(expected));
+}
+
+// AUDB-68: 読めない記録・欠け・別の台帳の記録は、空や途中までにせず誤り。
 #[test]
 fn a_gap_a_broken_record_or_a_foreign_record_is_an_error() {
     let scratch = Scratch::new();
@@ -124,6 +165,7 @@ fn a_gap_a_broken_record_or_a_foreign_record_is_an_error() {
     assert_unreadable(&ledger);
 }
 
+// AUDB-68: ID の無い台帳の読みと追記は誤り。
 #[test]
 fn a_missing_or_broken_id_stops_every_operation() {
     let scratch = Scratch::new();
@@ -141,6 +183,7 @@ fn a_missing_or_broken_id_stops_every_operation() {
     }
 }
 
+// AUDB-68: 台帳の ID は作るときの 1 回だけで、開くだけでは作らない。
 #[test]
 fn create_never_reuses_and_open_never_creates() {
     let scratch = Scratch::new();
