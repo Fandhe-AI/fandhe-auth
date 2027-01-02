@@ -118,6 +118,7 @@ spec への記録は次の仕様の提出で行う）。再認証を促すエラ
 | 陰性対照（復旧のスコープを通常と読む保存先） | `…::the_tally_reports_a_store_that_widens_the_recovery_scope` |
 | 期限切れ・使用済み・失効済みの復旧セッションは「セッションが無効」 | `…::life_29_a_dead_recovery_session_is_not_told_apart` |
 | 招待の一覧は復旧セッションを認可の前に拒否 | `invitation_revoke/tests.rs` の `a_refused_list_reads_nothing_and_is_audited` |
+| 招待の取り消し・再招待の発行・本人の状態の変更と削除・保存まで行う招待と再招待も、復旧の理由で拒否し書き込み 0 件（認可の口がある入口は問い合わせ 0 件） | 関門の拒否の一覧（`recovery` の 1 件）を回す各入口の試験。取り消し・状態の変更・保存の 2 入口には問い合わせの件数の確かめを足した |
 
 ### 書き換えによる確かめ
 
@@ -159,14 +160,15 @@ spec への記録は次の仕様の提出で行う）。再認証を促すエラ
 保存の条件・SQL は変えていないので、PostgreSQL の試験は流していない。
 セキュリティの確認は、実装した担当自身が OWASP Top 10 の観点で差分を見たもので、`security-auditor` の独立した監査ではない。
 
-監査の指摘への対応（試験・コメント・記録）の後に、`f33901e75` を基準にした作業ツリーで流した分:
+監査の指摘への対応（試験・コメント・記録）の後に、`main` を取り込んだ `5493ba0ba` を基準にした作業ツリーで流した分:
 
 | コマンド | 終了コード |
 | --- | --- |
-| `cargo test -p fandhe-auth-core --locked`（通過 4836・失敗 0・無視 2） | 0 |
+| `cargo test -p fandhe-auth-core --locked`（通過 4861・失敗 0・無視 2） | 0 |
 | `cargo clippy -p fandhe-auth-core --all-targets --all-features --locked -- -D warnings` | 0 |
-| `cargo fmt --all -- --check`・`make check` | 0 |
+| `cargo fmt --all -- --check` | 0 |
 
 足した試験は、次の形に壊して `--lib` の対象の 1 件が終了コード 101 になることを見た（壊した形は残していない）。
 無効なセッションを `RecoverySession` にする（期限切れで失敗）。〔モック〕が使用済み・失効の復旧の行にも答える（使用済みで失敗。
 失効済みの分だけが落ちることは単独では見ていない）。招待の一覧がスコープを見ない認証を使う。
+関門が復旧のスコープを通す形に壊すと、取り消し・状態の変更（管理者・本人）・保存の 2 入口の試験 5 件が落ちる。

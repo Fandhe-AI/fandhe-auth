@@ -249,6 +249,9 @@ fn a_refused_revocation_writes_nothing() {
         };
         assert!(error.gate_refusal() == Some(case.want), "{}", case.label);
         assert!(env.store.calls() == 0, "{}", case.label);
+        // 認可を問うのは窓切れだけ。復旧セッションは問う前に拒否する（`LIFE-29`）。
+        let asked = usize::from(case.want == ReauthGateRefusal::ReauthRequired);
+        assert!(env.host.requests().len() == asked, "{}", case.label);
     }
 }
 

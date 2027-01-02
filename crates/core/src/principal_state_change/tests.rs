@@ -369,6 +369,12 @@ fn host_14_a_refused_change_writes_nothing() {
                 _ => panic!("{}", case.label),
             }
             assert!(env.untouched(), "{}", case.label);
+            // 認可を問うのは窓切れだけ。復旧セッションは問う前に拒否する（`LIFE-29`）。
+            assert!(
+                env.host.requests().len() == usize::from(reauth),
+                "{}",
+                case.label
+            );
         }
     }
 }
