@@ -52,12 +52,25 @@ fn kept_unit(path: &str, src: &str) -> Result<Unit, String> {
     unit(path, &kept)
 }
 
+/// `i` の次がマクロの呼び出しの `!` と開き括弧か。`!=` は `!` と `=` に分かれるので括弧まで見る。
+fn is_macro_call(tokens: &[String], i: usize) -> bool {
+    lex::is(tokens, i + 1, "!") && ["(", "[", "{"].iter().any(|d| lex::is(tokens, i + 2, d))
+}
+
+/// `i` が `use` 宣言の中か。型の変換の `as` と別名の取り込みを分ける。
+fn in_use(tokens: &[String], i: usize) -> bool {
+    let mut before = tokens[..i].iter().rev();
+    before
+        .find(|t| *t == "use" || *t == ";")
+        .is_some_and(|t| t == "use")
+}
+
 /// 本番の文字列（行, 中身）。`concat!` の中の文字列はつないで 1 つにする。
 fn literals_of(tokens: &[String]) -> Result<Vec<(usize, String)>, String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
-        if tokens[i] == "concat" && lex::is(tokens, i + 1, "!") {
+        if tokens[i] == "concat" && is_macro_call(tokens, i) {
             let end = lex::closing(tokens, i + 2)?;
             let parts: Vec<_> = tokens[i + 2..end]
                 .iter()
@@ -106,12 +119,14 @@ fn is_prefix_argument(tokens: &[String], i: usize) -> bool {
         && lex::is(tokens, i + 1, ")")
 }
 
-/// F3 の対象のマクロがある行。引数の文字列が無ければ 0。
+/// F3 の対象のマクロの呼び出しと、`use` の別名の取り込みがある行。引数の文字列が無ければ 0。
 fn embedding_lines(tokens: &[String]) -> Vec<usize> {
     const MACROS: [&str; 4] = ["env", "option_env", "include_str", "include_bytes"];
     (0..tokens.len())
         .filter(|&i| MACROS.contains(&tokens[i].as_str()))
-        .filter(|&i| lex::is(tokens, i + 1, "!") || lex::is(tokens, i + 1, "as"))
+        .filter(|&i| {
+            is_macro_call(tokens, i) || (lex::is(tokens, i + 1, "as") && in_use(tokens, i))
+        })
         .map(|i| {
             let mut after = tokens[i..].iter().take(8);
             after
@@ -330,6 +345,9 @@ fn fixed_issuer_forms_are_rejected() {
         ("F3", r#"const A: &str = include_str!("zz.txt");"#),
         ("F3", r#"const A: &[u8] = include_bytes!("zz.bin");"#),
         ("F3", r#"use std::env as zz;"#),
+        ("F3", r#"use std::{fs, env as zz};"#),
+        ("F3", r#"const A: &str = env!["ZZ_ISSUER"];"#),
+        ("F3", r#"const A: &str = env! { "ZZ_ISSUER" };"#),
     ] {
         assert_rejected(ADDED, rule, src);
     }
@@ -345,6 +363,8 @@ fn comments_test_code_and_prefix_checks_are_not_counted() {
         r#"#[cfg(test)] mod t { const A: &str = "https://zz-marker.example"; }"#,
         r#"#![cfg(test)] const A: &str = "https://zz-marker.example";"#,
         r#"fn f(a: &str) { a.strip_prefix("https://"); a.starts_with("http://"); a.split_once("://"); }"#,
+        "fn f() { if env != other {} self.env != x; env as u8; include_str != x; concat != x; }",
+        "use std::fs; fn f() { env as u8; }",
     ] {
         let bad = with_added(&[(ADDED, src)]);
         assert!(bad.is_empty(), "{src}: {bad:#?}");
