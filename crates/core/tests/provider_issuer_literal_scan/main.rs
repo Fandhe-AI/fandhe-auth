@@ -315,6 +315,14 @@ fn fixed_issuer_forms_are_rejected() {
             "F1",
             r#"#[cfg(any(test, feature = "x"))] const A: &str = "https://zz-marker.example";"#,
         ),
+        (
+            "F1",
+            r#"#[cfg(all(test, feature = "x"))] const A: &str = "https://zz-marker.example";"#,
+        ),
+        (
+            "F1",
+            r#"#[cfg_attr(test, allow(dead_code))] const A: &str = "https://zz-marker.example";"#,
+        ),
         ("F2", r#"fn f(s: &mut String) { s.push_str("https://"); }"#),
         ("F2", r#"const SCHEME: &str = "https://";"#),
         ("F3", r#"const A: Option<&str> = option_env!("ZZ_ISSUER");"#),
@@ -395,7 +403,14 @@ fn table_rows_match_file_literal_and_count() {
     assert!(bad.len() == 1 && bad[0].starts_with("表の "), "{bad:#?}");
     // 同じ文字列を別のファイルに置く。
     let src = format!("const A: &str = \"{}\";", TABLE[0].1);
-    assert_rejected(ADDED, "F1", &src);
+    let added = kept_unit(ADDED, &src).expect("合成のソース");
+    let mut moved: Vec<&Unit> = real.iter().collect();
+    moved.push(&added);
+    let bad = judge(&moved, &TABLE);
+    assert!(
+        bad.len() == 1 && bad[0].starts_with(&format!("F1 {ADDED}:")),
+        "{bad:#?}"
+    );
     // 同じファイルで 2 回使う。
     let file = TABLE[0].0;
     let text = fs::read_to_string(crates_dir().join(file)).expect("source");
