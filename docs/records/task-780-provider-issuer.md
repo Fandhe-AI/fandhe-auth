@@ -276,3 +276,54 @@ Claude の案で、人の確認待ちである。`google.rs` の値を自社の 
   反映した。AI の一次の確認で、安全の確定ではない。`CG-2`）。実装した側で見たのは、依存の追加が無い、
   本番のコードを変えていない、失敗の表示に文字列の中身が出ない、足した試験の URL は予約ドメインと既存の表の値、の点だけ。
 - 比較結果の記録と使い方の文書は #5322、生の `&str` を受ける口の置き換えは #5316 の引き継ぎに残る。
+
+# TASK-780 6/6 組み立ての比較結果の記録（#5322）
+
+〔モック〕〔仮想〕の記録で、`DPOL-48`（検討中）・`TASK-780` を満たした・確定にする記録ではない（`ACPT-7`・`CG-2`）。コードと試験は
+変えていない。base は origin/main の `b9b90380d`、実行日は 2027-01-02、rustc は `1.100.0 (0ef1bc386 2026-11-09)`。spec は origin/main が
+指す pin `6c34124a` の `DPOL-48` の行と `TASK-780` の内容の行だけを読み直した。
+
+`DPOL-48` の操作は discovery・ID トークン・アクセストークン・JWKS・introspection の `iss` の比較を挙げる。
+**JWKS と introspection はまだ比べていない**（`TASK-780` の内容の行が挙げるのは前の 3 つ）。
+
+## 比べた組み立て
+
+`https://one.example.test`・`https://two.example.test:8443/tenant`・`https://Three.Example.test:443/Tenant%2fa`。3 つ目は、
+正規化すると変わる表記が保たれることを見る。題は「2 つの組み立て」だが、下の discovery・ID・アクセスの試験は 3 つで見る。
+
+## 比較の表
+
+すべて通った。「試験側」は本番に無く試験が用意した部品。発行・検証・discovery の応答への本番の結線は、どの行にも無い。
+
+| 比べた対象 | 試験 | 本番のコード／試験側 | 言えないこと |
+| --- | --- | --- | --- |
+| discovery の `issuer` の項目 | `dpol48_discovery_issuer_follows_each_assembly` | `validate`・`from_config`・`issuer_member`／なし | 応答そのものは未実装 |
+| ID トークンの `iss` | `dpol48_id_token_iss_follows_each_assembly` | 署名・検証の部品／ペイロードの組み立て | 発行側の追随は循環する。`validate` は通していない |
+| アクセストークンの `iss` と、導くクレーム名（`CLM-17`） | `dpol48_access_token_iss_follows_each_assembly` | クレームの組み立て・署名・検証／生成器と署名の口 | 発行の結線。`validate` は通していない |
+| 検証の設定（発行と検証の 3×3） | `dpol48_verifier_accepts_only_its_own_assembly_issuer` | `from_issuer`・`iss` の照合／鍵は発行側に固定 | 見たのは `iss` の違いだけ（同じ組み立ては受理し、違えば `iss_mismatch`） |
+| 近い発行者（`SIGN-5`） | `sign5_near_issuers_are_rejected_as_iss_mismatch` | 同上／`Issuer::parse` で直接作る | 挙げた表記の差だけ |
+| 4 か所への受け渡し（2 つの発行者） | `configured_issuer_reaches_four_consumers_unchanged` | `validate`・各部品／部品を直接呼ぶ | Logout Token の `iss` と `acr` は見ない |
+| 本体のソースの固定値の走査 | `provider_issuer_literal_scan` | 本番の `src` を読む／走査そのもの | 5/6 の限界のとおり。`db-tests` の 1 件と外部 IdP の値を数えない扱いは人の確認待ち |
+
+実行は `cargo test -p fandhe-auth-core --locked` に次を足した 3 つで、どれも終了コード 0・0 failed・0 ignored、`warning` で始まる行は 0。
+
+- `--lib configured_issuer`: 5 passed
+- `--lib dpol48_`: 4 passed（上と 3 件が重なる）
+- `--test provider_issuer_literal_scan -- --nocapture`: 7 passed。508 ファイル・本番の文字列 9908 件
+
+## 読み方の限界
+
+- 1 つの組み立てで全部を並べて比べる 1 本の試験は無い。一致は、各試験が同じ値のリテラルとの完全一致を見ていることから読んだ。
+- 変異の結果は 2/6〜5/6 の節のもので、この段では流し直していない。
+
+## 残り
+
+| 残り | 持ち主 |
+| --- | --- |
+| discovery の応答の全体 | #3654・#3655（`jwks_uri` は #2557、`device_authorization_endpoint` は #2864、RFC 8414 のパスは #3662） |
+| 本番の ID トークンの組み立てと、そのクレーム名 | `TASK-284`（#3587） |
+| 生の `&str` を受ける口の置き換えと `Issuer::from_config` の結線 | #5316 の引き継ぎ |
+| 開発プロファイルの `http://localhost` | #3570・`TASK-273` の残り |
+| JWKS・introspection の比較（候補は #2557・#3628）、認可応答・誤りのリダイレクト・Logout Token の `iss`、下流の検証部（`crates/client`） | 未定（人が決める） |
+
+使い方と、全体の試験の結果は `task-780-usage.md`。
