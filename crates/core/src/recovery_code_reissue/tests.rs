@@ -209,3 +209,37 @@ fn a_failed_reissue_stays_a_failure_without_retry() {
         assert!(store.count() == 1, "no retry");
     }
 }
+
+// SESS-38・THRT-25: 書き込みの時点の拒否は、関門の前に失効していたときと同じ外向きの値になる。
+#[test]
+fn a_refused_write_looks_like_an_invalid_session() {
+    let outward = |sessions: &FakeSessions, fails_with| {
+        let store = ReissueStore {
+            fails_with,
+            ..ReissueStore::default()
+        };
+        let got = run(sessions, &store, &FixedRng::new(SEED), FRESH, WINDOW);
+        got.err().and_then(|e| e.session_rejection())
+    };
+    let gone = FakeSessions {
+        auth: Ok(None),
+        ..FakeSessions::ok(WHO, AUTH_AT)
+    };
+    let before = outward(&gone, None);
+    assert!(before.is_some());
+    let alive = || FakeSessions::ok(WHO, AUTH_AT);
+    let consumed = StoreError::Rejected(Rejection::AlreadyConsumed);
+    assert!(outward(&alive(), Some(consumed)) == before);
+    for error in [
+        StoreError::Rejected(Rejection::AlreadyRegistered),
+        StoreError::Retryable,
+        StoreError::Unknown,
+    ] {
+        assert!(outward(&alive(), Some(error)).is_none(), "{error:?}");
+    }
+    assert!(
+        RecoveryCodeReissueError::InvalidCodes
+            .session_rejection()
+            .is_none()
+    );
+}
