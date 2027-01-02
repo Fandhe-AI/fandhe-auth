@@ -5,12 +5,12 @@
 //! `cfg(any(test, ..))` などは本番として数える。外す引数・環境変数は置かない（`DPOL-30`〜`DPOL-32`）。
 //! F1 `://` の後ろがある文字列は、固定の表と件数まで一致する。`db-tests` は表でなく予約ドメインで見る。
 //! F2 `://` で終わる文字列は、接頭辞の照合の直接の引数か、表の行だけ。
-//! F3 `env!`・`option_env!`・`include_str!`・`include_bytes!` は 0 件。
+//! F3 `env!`・`option_env!`・`include_str!`・`include_bytes!` は、呼び出しも、名前を単独でマクロに渡す形も 0 件。
 //!
 //! 限界: `://` を含まない断片の組み立て、バイト配列・数値・文字の組み立て、手続きマクロ、外の crate の定数、
-//! 実行時の環境変数、表の URL の使い回し、`src` の外（`build.rs` など）は見えない。〔仮想〕の静的な走査で、
-//! 人のレビュー（`TASK-83`）の代わりにならない。規則 ID と表は案で人の確認待ち
-//! （`docs/records/task-780-provider-issuer.md` の 5/6）。
+//! 実行時の環境変数、表の URL の使い回し、`src` の外（`build.rs` など）、内側の括弧や `,`・`;` 以外の
+//! 区切りでマクロに渡す名前は見えない。〔仮想〕の静的な走査で、人のレビュー（`TASK-83`）の代わりにならない。規則 ID と
+//! 表は案で人の確認待ち（`docs/records/task-780-provider-issuer.md` の 5/6）。
 
 #[expect(
     dead_code,
@@ -119,13 +119,42 @@ fn is_prefix_argument(tokens: &[String], i: usize) -> bool {
         && lex::is(tokens, i + 1, ")")
 }
 
-/// F3 の対象のマクロの呼び出しと、`use` の別名の取り込みがある行。引数の文字列が無ければ 0。
+/// `i` の名前が、区切り（開閉の括弧・`,`・`;`）に挟まれて単独で並ぶか。手前は経路の `::` も認める。
+fn is_lone_argument(tokens: &[String], i: usize) -> bool {
+    let next_to = |j: usize, set: &[&str]| set.iter().any(|d| lex::is(tokens, j, d));
+    i > 0
+        && next_to(i - 1, &["(", "[", "{", ",", ";", "::"])
+        && next_to(i + 1, &[")", "]", "}", ",", ";"])
+}
+
+/// マクロの呼び出しの直接の引数の位置か。内側の括弧の中（`vec![f(env)]` の `env`）は数えない。
+fn in_macro_arguments(tokens: &[String], i: usize) -> bool {
+    let mut depth = 0;
+    let opener = (0..i).rev().find(|&j| match tokens[j].as_str() {
+        "(" | "[" | "{" if depth == 0 => true,
+        "(" | "[" | "{" => {
+            depth -= 1;
+            false
+        }
+        ")" | "]" | "}" => {
+            depth += 1;
+            false
+        }
+        _ => false,
+    });
+    opener.is_some_and(|open| open >= 2 && is_macro_call(tokens, open - 2))
+}
+
+/// F3 の対象のマクロの呼び出し・マクロへの単独の引数・`use` の別名の取り込みがある行。
+/// 後ろに引数の文字列が無ければ 0。
 fn embedding_lines(tokens: &[String]) -> Vec<usize> {
     const MACROS: [&str; 4] = ["env", "option_env", "include_str", "include_bytes"];
     (0..tokens.len())
         .filter(|&i| MACROS.contains(&tokens[i].as_str()))
         .filter(|&i| {
-            is_macro_call(tokens, i) || (lex::is(tokens, i + 1, "as") && in_use(tokens, i))
+            is_macro_call(tokens, i)
+                || (lex::is(tokens, i + 1, "as") && in_use(tokens, i))
+                || (is_lone_argument(tokens, i) && in_macro_arguments(tokens, i))
         })
         .map(|i| {
             let mut after = tokens[i..].iter().take(8);
@@ -348,6 +377,16 @@ fn fixed_issuer_forms_are_rejected() {
         ("F3", r#"use std::{fs, env as zz};"#),
         ("F3", r#"const A: &str = env!["ZZ_ISSUER"];"#),
         ("F3", r#"const A: &str = env! { "ZZ_ISSUER" };"#),
+        (
+            "F3",
+            r#"macro_rules! via { ($m:ident, $k:literal) => { $m!($k) } } const A: &str = via!(env, "ZZ_ISSUER");"#,
+        ),
+        (
+            "F3",
+            r#"const A: Option<&str> = via!("ZZ_ISSUER", option_env);"#,
+        ),
+        ("F3", r#"const A: &str = via![std::include_str; "zz.txt"];"#),
+        ("F3", r#"const A: &[u8] = via! { include_bytes };"#),
     ] {
         assert_rejected(ADDED, rule, src);
     }
@@ -365,6 +404,8 @@ fn comments_test_code_and_prefix_checks_are_not_counted() {
         r#"fn f(a: &str) { a.strip_prefix("https://"); a.starts_with("http://"); a.split_once("://"); }"#,
         "fn f() { if env != other {} self.env != x; env as u8; include_str != x; concat != x; }",
         "use std::fs; fn f() { env as u8; }",
+        "fn f() { g(env, include_str); m!(env.len(), x != env, env as u8, self.env); }",
+        "fn f() { vec![g(env), |env, kind| h(env)]; }",
     ] {
         let bad = with_added(&[(ADDED, src)]);
         assert!(bad.is_empty(), "{src}: {bad:#?}");
