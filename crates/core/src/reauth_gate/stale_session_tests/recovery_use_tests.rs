@@ -4,6 +4,7 @@
 //! 保存先は親の〔モック〕で、合格を充足や確定の根拠にしない（`ACPT-7`）。
 
 use super::*;
+use crate::invitation_issue::{InvitationIssueError, InvitationStoreIssueError};
 use crate::session_logout::revoke_current_session;
 
 /// 復旧の制限による拒否で、外向きが 403 の種類になるか。
@@ -85,6 +86,25 @@ fn life_29_the_same_recovery_session_completes_the_recovery() {
     );
     assert!(world.ledger.calls() == 0, "appended");
     assert!(recover(&world, &holder(&value), now_ms).is_ok(), "recovery");
+}
+
+// LIFE-29・SESS-45: 入口ごとの外向きの写しも、関門の理由を `fold` と同じ種類にする（復旧は 403 の種類のまま）。
+#[test]
+fn life_29_each_entrance_keeps_the_outward_kind() {
+    for refusal in [
+        ReauthGateRefusal::RecoverySession,
+        ReauthGateRefusal::SessionInvalid,
+        ReauthGateRefusal::ReauthRequired,
+        ReauthGateRefusal::WindowInvalid,
+    ] {
+        let want = Some(refusal.fold());
+        assert!(PasskeyAddFinishError::Gate(refusal).session_rejection() == want);
+        assert!(PasskeyDeleteError::Gate(refusal).session_rejection() == want);
+        assert!(RecoveryCodeReissueError::Gate(refusal).session_rejection() == want);
+        assert!(ContactChangeError::Gate(refusal).session_rejection() == want);
+        let invite = InvitationStoreIssueError::Refused(InvitationIssueError::Gate(refusal));
+        assert!(invite.session_rejection() == want);
+    }
 }
 
 // LIFE-29・THRT-25: 期限切れ・使用済み・失効済みの復旧セッションは、未知と同じ「セッションが無効」にする。

@@ -117,6 +117,7 @@ spec への記録は次の仕様の提出で行う）。再認証を促すエラ
 | 同じ復旧セッションで完了が成立し、通常のセッションは拒否 | `…::life_29_the_same_recovery_session_completes_the_recovery` |
 | 陰性対照（復旧のスコープを通常と読む保存先） | `…::the_tally_reports_a_store_that_widens_the_recovery_scope` |
 | 期限切れ・使用済み・失効済みの復旧セッションは「セッションが無効」 | `…::life_29_a_dead_recovery_session_is_not_told_apart` |
+| 書き込みまで行う 5 つの入口の外向きの写しも 403 の種類のまま | `…::life_29_each_entrance_keeps_the_outward_kind` |
 | 招待の一覧は復旧セッションを認可の前に拒否 | `invitation_revoke/tests.rs` の `a_refused_list_reads_nothing_and_is_audited` |
 | 招待の取り消し・再招待の発行・本人の状態の変更と削除・保存まで行う招待と再招待も、復旧の理由で拒否し書き込み 0 件（認可の口がある入口は問い合わせ 0 件） | 関門の拒否の一覧（`recovery` の 1 件）を回す各入口の試験。取り消し・状態の変更・保存の 2 入口には問い合わせの件数の確かめを足した |
 
@@ -132,6 +133,9 @@ spec への記録は次の仕様の提出で行う）。再認証を促すエラ
 | 403 を 401 にする | 3 |
 | `fold()` が `ReauthRequired` に写す | 6 |
 | 復旧の完了が通常のスコープを求める | 16 |
+
+上の件数は、`main` の `ee605869e` を基準にした版で数えた。監査の指摘への対応で足した試験と、その後に取り込んだ `main` の試験は
+含まない（数え直していない）。
 
 ### 限界と人の確認待ち
 
