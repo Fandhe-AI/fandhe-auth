@@ -9,6 +9,9 @@
 
 ### Changed
 
+- `fandhe-auth-adapter-pg`（試験専用。公開しない）が、管理者の再招待の発行と、発行した本人の確認に対応した（`TASK-263`・#8334・`LIFE-40`・`D-2026-12-31-3` の (3)(l)）。下の #8333 の項の「PG の実装はまだ対応していない」は、#8333 の時点の文である。`reinvitations` に列 `issuer_principal_id` を足し、`change_records` の種別の CHECK 制約に `administrator_reinvitation_issuance` を足した。停止・削除・降格・役割の削除の trigger は、招待に加えて再招待も使えなくする。
+  失格の書き込み（停止・削除・降格・役割の行の削除）を READ COMMITTED 以外で行うと、trigger が誤りにする。
+  移行: 表を作る関数は `CREATE TABLE IF NOT EXISTS` で、既にある表の列と制約を変えない。`reinvitations` と `change_records` を消してから作り直す（中の行は失われる）。作り直さないと、再招待の操作と、発行者の停止・削除・降格が失敗する。発行者の無い再招待は使えない。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract::PrincipalStateStore` に必須の `delete_principal` を足した。入力の型 `PrincipalDeletion` と `ChangeKind::Deletion` も足した（`LIFE-49`・`AUDB-68`・`HOST-11`。#1873。名前は仮称）。削除は本人の招待と、本人が発行した未消費の再招待を使えなくし、API Key・PAT をまとめて失効させる。台帳の記録を添えない削除は、台帳の ID を登録していない DB でも `LedgerRecordRequired` で拒否する（人の確認待ち）。削除の入口は crate の中だけで、まだ外から呼べない。`fandhe-auth-db-tests` の `principal_state::cases` は 28 件から 47 件になった。削除済みの操作者の削除を拒むことと、停止・削除の鍵の失効が操作者の分を変えないことも見る（停止の鍵の失効のケースは期待が増えた）。
   移行: 保存先の実装に `delete_principal` を足す。停止と同じ順（台帳の ID・操作中のセッション・操作者の状態・対象の状態と版）を 1 つのトランザクションで確かめ、有効か停止中の本人だけを削除済みにする。変更の記録の種別を制約している表は、削除の種別を受けるようにする。同じトランザクションで、本人が発行した未消費の招待と再招待を使えなくし、API Key・PAT を記録の番号で失効させる。再招待の分は契約の文だけで、契約テストの表は無い（PostgreSQL の参照実装は #8334）。
 - **破壊的変更**: 系列の失効の通知の数と、残すセッションの時刻の契約テストを足した（`AUDB-18`・`AUDB-47`・`SESS-34`・#8364。名前は仮称）。`fandhe-auth-db-tests` に表 `revoked_lineage_notice_cases`・`code_lineage_notice_cases`・`revoked_lineage_interrupted_cases` を足して `suite::token` が流し、`ledger_backed::lineages::lineage_cases` に 2 件を足した。`suite::token` の型は `RefreshLineageNoticeReadBack` と `RevocationInterruptedRevoke`、`lineage_cases` と `suite::ledger_backed` の型は `CredentialDeleteSessionTimesReadBack` が要る。
