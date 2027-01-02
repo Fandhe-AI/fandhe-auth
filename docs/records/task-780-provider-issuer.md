@@ -200,3 +200,60 @@ https://github.com/Fandhe-AI/fandhe-auth/issues/5317#issuecomment-8272971961 ）
 | 組み立ての比較結果の記録と使い方の文書 | #5322 |
 | 下流の検証部（`crates/client`。core に依存できない。`LIB-16`）に core のトークンを通すこと | 未定（人が決める） |
 | JWKS・introspection・認可応答・Logout Token の `iss` | 未定（人が決める） |
+
+# TASK-780 5/6 発行者の固定値が本体に無いことの走査の記録（#5321）
+
+〔仮想〕の静的な走査で、`DPOL-48`（検討中）を満たした・確定にする記録ではない（`ACPT-7`）。人のレビュー（`TASK-83`）の
+代わりにならない（`CG-2`）。この段は走査だけで、発行・検証への結線はしていない。1/6 の節の見直しの契機のうち
+「結線のとき」は #5316 側に残る。走査の名前・規則 ID・固定の表と理由の区分は Claude の案で、人の確認待ちである。
+
+## 範囲と規則
+
+試験は `crates/core/tests/provider_issuer_literal_scan/`（`make test` で流れる）。対象は試験専用でない crate の `src`
+（`backend`・`client`・`core`・`db-tests`・`plugin-oidc`・`secret`）で、crate の増減は一覧の照合で落ちる。コメント・
+doc コメント、`#[cfg(test)]` の項目と試験の mod、`tests/`、試験専用の crate は除く。外す引数・環境変数は置かない。
+
+- F1: `://` の後ろがある文字列は、固定の表（ファイル・リテラル・件数）と過不足なく一致する。`concat!` はつないで見る。
+  `db-tests` は表でなく、末尾の差し込みと port を除いたホストが `.example`・`.invalid`・`.test` で、`@` が無いことを見る。
+- F2: `://` で終わる文字列は、`strip_prefix`・`starts_with`・`split_once` の直接の引数か、表の行だけ。
+- F3: `env!`・`option_env!`・`include_str!`・`include_bytes!` は 0 件（`include!` は共有の部品が検査不能にする）。
+
+失敗の表示はファイル・行・規則名だけで、文字列の中身は出さない（`SECR-23`）。共有の `lex` は中身を捨てるので、
+前処理（`literals.rs`）で文字列を識別子に置き換える。共有の部品は変えていない。
+
+## 表の 13 件
+
+| 区分 | 件数 |
+| --- | --- |
+| 標準のイベント識別子（`client` と `core` のバックチャネルログアウト） | 3 |
+| 渡された値の組み直し（`{scheme}://{authority}`） | 2 |
+| 接続先の scheme だけ（`outbound_http/allowlist.rs`） | 1 |
+| origin の検査で剥がす接頭辞（`rp_config.rs`） | 2 |
+| 外部 IdP の issuer・JWKS・認可・token・discovery（`plugin-oidc/src/google.rs`） | 5 |
+
+自社の発行者の固定値は 0 件だった。`google.rs` の値を自社の `iss` に数えないのは Claude の読みで、人の確認待ちである。
+
+## 結果
+
+基準は origin/main の `8dd10659a`、rustc は `1.100.0 (0ef1bc386 2026-11-09)`。
+
+- `cargo test -p fandhe-auth-core --locked --test provider_issuer_literal_scan`: 終了コード 0、7 passed。走査は
+  506 ファイル・本番の文字列 9884 件。
+- `attempt_gate_scan`・`key_port_scan`・`host_value_copy_scan`: 終了コード 0。`make lint`・`make check`: 終了コード 0。
+- `make test` は 10 分の上限で打ち切られたため、分けて流した。`-p fandhe-auth-core` は終了コード 0（4837 passed・
+  0 failed）。core 以外は 1 回目が上限で打ち切られ（打ち切りまで 0 failed）、残りの 6 crate と 4 crate の doctest を
+  足して流し、終了コード 0。1 回の `make test` の通しは未検証。
+
+変異（どちらもコミットしていない。終了コード 101）:
+
+| 変異 | 落ちた所 |
+| --- | --- |
+| `Issuer::from_config` の未設定を固定の URL で埋める | `F1 core/src/issuer.rs` |
+| `issuer/discovery.rs` に URL の定数を足す | `F1 core/src/issuer/discovery.rs` |
+
+## 限界と残り
+
+- `://` を含まない断片の組み立て、バイト配列・数値・文字リテラルからの組み立て、手続きマクロ、外の crate の定数、
+  実行時の環境変数、表の URL の使い回し、`src` の外（`build.rs` など）は見えない。
+- `db-tests` のホストの末尾の前にある差し込みは見るが、末尾の `{..}` が実行時に何を足すかは見えない。
+- 比較結果の記録と使い方の文書は #5322、生の `&str` を受ける口の置き換えは #5316 の引き継ぎに残る。
