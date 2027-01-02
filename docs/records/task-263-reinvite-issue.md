@@ -264,3 +264,51 @@ member の再招待と管理者の自己再招待を、件数の試験で確か�
   形の検査を保存の操作の入力にも掛けるか（足していない。今の再招待の操作の入力は `PresentedReinvitation` を受けるので、
   型の検査は通る）
 - 対象が管理者か・全ての手段を失ったかは、この操作では見ない（持つ側は未定で、決める人は利用者）
+
+## 追記（2027-01-01。#8334: PG の参照実装。上の文は記録した時点のもので、書き換えない）
+
+どの行も満たした・確定にするものではない（`ACPT-7`）。以下の形は Claude の案で、人の確認待ち。
+
+入れたもの（`crates/adapter-pg`）: `issue_reinvitation`（`reinvitation.rs`）、`reinvitations` の発行者の列、消費の時点の発行者の確認、
+停止・削除・降格・役割の削除の trigger による再招待の失効、記録の種別。発行は READ COMMITTED で、操作者と対象の状態の行を ID の順に
+`FOR UPDATE` で押さえてから後の文で書く。同じ対象への同時の発行は直列になり、後の側が残る。発行者の無い行は拒否する。
+旧い行の失効と新しい行の挿入は、操作中のセッション・発行者・対象の条件を全部持つ 1 文の条件付きの書き込みで、記録は
+その後の別の文で書く（どちらも同じトランザクション。契約の「読んでから書く 2 往復にしない」との対応は Claude の読み）。
+失格の trigger は、READ COMMITTED 以外の書き込みを誤りにする。これから作る降格の操作（#8213）は、READ COMMITTED を明示して書く必要がある。
+
+秘密値の取り出しの一覧は変わらない。一覧の関数の新しい呼び出しは 2 つ（`invitation.rs` の `sha256` に再招待の値、
+`session.rs` の `session_id_sha256` に操作中のセッション）で、どちらもハッシュにする直前だけで使う。
+
+試験は `tests/invitation_reinvite/`（明記の無いもの）。
+
+| 見た振る舞い | 参照 | 試験 |
+| --- | --- | --- |
+| 契約の表 12 件 | `LIFE-40`・`SESS-38` | `reinvite_cases_pass_on_reference_impl` |
+| 発行が先に並んだ後の失格で行に印が付き、戻しても受諾できない | `LIFE-40` | `a_disqualification_after_a_pending_issue_revokes_its_row`（陰性対照 `without_the_stop_trigger_...`） |
+| 発行・消費の確認のロックは確定まで続く | `AUDB-2`・`SESS-38` | `session_revocation_and_target_stop_wait_...`・`issuer_changes_wait_...` |
+| 同じ対象への同時の発行で受諾できるのは 1 件以下。互いを対象にしても `Retryable` なし | `LIFE-40` | `overlapping_issues_...`・`concurrent_issues_...` |
+| 拒否した発行は旧い行も状態の行も変えない | `THRT-25`・`HOST-11` | `refused_issues_change_nothing` |
+| 保存は値の SHA-256 だけ | `SECR-1`・`SECR-34` | `only_the_hash_of_the_value_is_stored` |
+| 消費の時点の確認は印と別に効く | `LIFE-40` | `redemption_checks_the_issuer_even_without_the_revocation_mark` |
+| 失格の書き込みは READ COMMITTED 以外では確定しない | `LIFE-40` | `a_disqualification_outside_read_committed_is_refused` |
+| 停止の操作・台帳の再適用の後は受諾できない | `LIFE-40`・`ORST-5` | `principal_state_pg`・`ledger_reapply` |
+
+変異（コミットしない。1 つずつ壊すと落ちた試験）: 状態の行のロックを `FOR SHARE` に → `concurrent_issues_...`。状態の失効の関数から
+再招待の UPDATE を外す → `a_disqualification_...`。状態の行の挿入の前の関数から外す → 古い停止の再適用。降格の関数から外す →
+`a_disqualification_...` と契約の表。旧い行の失効を外す → 同時の発行の 2 件。消費の発行者の確認を外す → 足す前はどの試験も落ちず、
+`redemption_checks_the_issuer_...` を足して落ちた。
+対象の確認（手前の読みの分岐）を外しても `invitation_contract_pg` の 26 件は合格する（書き込みの文の条件が拒否する）。
+
+`profile_ops_pg` は、再招待の消費の書いてよい表に `principal_ledger_states` を足し（消費が発行者の状態の行を置くため）、
+役割の行の数から準備の発行者を除いた。走査の許可表と秘密値の取り出しの一覧は変えていない。
+
+### 残り
+
+- 停止中の本人の受諾の拒否は #2327（`TASK-267`）、旧い再招待の失効の契約テストは #2312、降格の操作は #8213
+- 台帳の再適用・停止の操作と再招待の `db-tests` の契約の表は無い。契約の表は #8424、実際の停止・削除の操作との並行は #8417
+- 監査は #1864、通知は #1865、2 名の承認は #1867・#1868。入口は公開していない
+
+`adapter-pg` の `#[ignore]` の試験（レビューの指摘を直した後の版。2027-01-01）: 全対象（`tests/` の 131 対象と lib の 1 件）を
+対象ごとに流し、410 件成功・失敗 0。`principal_scope_pg` は 1 回目に 8 件が DB の起動の失敗（`StartFailed`）で落ち、
+並列を下げた流し直しで合格した。`ops_registry_pg` は dev ビルドでは 1 回の実行の上限（600 秒）内に終わらず、
+`--release` で流した。最後に足した陽性対照は、上の変異（対象の確認を外した版）で流した `invitation_contract_pg` で通した。
