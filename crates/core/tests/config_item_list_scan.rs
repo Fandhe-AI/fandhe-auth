@@ -628,6 +628,12 @@ const STRUCTS: &[(&str, &str, &[&str], Class)] = &[
     ),
     (
         "core",
+        "RestoreGeneration",
+        &["0"],
+        Class::NotConfig("保存先が持つ復元の世代"),
+    ),
+    (
+        "core",
         "OutboundResponse",
         &["status"],
         Class::NotConfig("応答の状態コード"),

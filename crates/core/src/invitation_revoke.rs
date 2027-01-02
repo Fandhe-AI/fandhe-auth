@@ -92,6 +92,7 @@ where
         Err(
             refusal @ (ReauthGateRefusal::WindowInvalid
             | ReauthGateRefusal::SessionInvalid
+            | ReauthGateRefusal::RecoverySession
             | ReauthGateRefusal::SessionStore(_)),
         ) => return Err(gate(refusal)),
     };

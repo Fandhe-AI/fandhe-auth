@@ -11,6 +11,7 @@ use std::time::Duration;
 use fandhe_auth_secret::SecretString;
 
 use super::{PasskeyDeleteError, PasskeyDeleteRequest, delete_passkey_with_session, failed};
+use crate::authenticated_principal::{AuthenticatedPrincipal, CallerCredential};
 use crate::db_contract::{
     ActingSessionAfter, ActingSessionCondition, AgentRegistrationRevocation, AuthenticatedSession,
     ChangeKind, CredentialId, CredentialName, CredentialRevocation, CredentialStore,
@@ -335,7 +336,8 @@ fn delete(
 ) -> Result<(), PasskeyDeleteError> {
     let value = presented(value);
     let request = PasskeyDeleteRequest {
-        presented: &value,
+        principal: AuthenticatedPrincipal::from_credential(CallerCredential::Session(&value))
+            .expect("session principal"),
         credential_id: credential_id(id),
         now_ms,
         window,
@@ -464,7 +466,8 @@ fn a_session_without_an_active_authentication_is_refused() {
     };
     let value = fake_presented();
     let request = PasskeyDeleteRequest {
-        presented: &value,
+        principal: AuthenticatedPrincipal::from_credential(CallerCredential::Session(&value))
+            .expect("session principal"),
         credential_id: credential_id(TARGET.1),
         now_ms: FRESH,
         window: WINDOW,
@@ -553,7 +556,7 @@ enum Unusable {
     Unassigned,
 }
 
-// LIFE-29・AUDB-49: 通常のスコープの有効なセッションでなければ拒否し、互いに区別しない。
+// LIFE-29・AUDB-49: 通常のスコープの有効なセッションでなければ拒否する。有効な復旧セッションだけを分け、ほかは互いに区別しない。
 #[test]
 fn an_unusable_session_is_refused() {
     for kind in [
@@ -586,12 +589,17 @@ fn an_unusable_session_is_refused() {
             Unusable::Expired => EXPIRY,
             _ => FRESH,
         };
+        // LIFE-29: 復旧セッションは、未知・失効と分けた理由で拒否する。
+        let want = match kind {
+            Unusable::Recovery => ReauthGateRefusal::RecoverySession,
+            _ => ReauthGateRefusal::SessionInvalid,
+        };
         assert_untouched(
             &model,
             &value,
             now_ms,
             WINDOW,
-            PasskeyDeleteError::Gate(ReauthGateRefusal::SessionInvalid),
+            PasskeyDeleteError::Gate(want),
             &format!("{kind:?}"),
         );
     }
@@ -709,6 +717,24 @@ fn a_removal_from_a_just_revoked_session_is_refused_by_the_write() {
     assert!(authenticated_at(&model, &value, FRESH).is_err(), "current");
     assert!(authenticated_at(&model, &other, FRESH).is_ok(), "rival");
     assert!(store.ledger.entries().len() == 1, "the ledger stays ahead");
+
+    // THRT-25: 外向きの値は、関門の前に失効していたセッションの削除と同じになる。内部の分類は残る。
+    let before = delete(&model, &store, &value, TARGET.1, FRESH, WINDOW);
+    assert!(
+        before == Err(PasskeyDeleteError::Gate(ReauthGateRefusal::SessionInvalid)),
+        "{before:?}"
+    );
+    let outward =
+        |got: Result<(), PasskeyDeleteError>| got.err().and_then(|e| e.session_rejection());
+    assert!(outward(got).is_some() && outward(got) == outward(before));
+    for other in [
+        PasskeyDeleteError::Denied,
+        PasskeyDeleteError::Read(refused),
+        PasskeyDeleteError::Ledger(refused),
+        PasskeyDeleteError::Unconfirmed(StoreError::Unknown),
+    ] {
+        assert!(other.session_rejection().is_none(), "{other:?}");
+    }
 }
 
 // SESS-45: 関門の後に操作中が使えなくなった拒否は、credential の拒否と混ぜず関門と同じ種類にする。

@@ -27,6 +27,7 @@ use crate::host_authorizer::{
 };
 use crate::invitation::{InviteRecord, check_value_reason};
 use crate::ports::{Clock, Rng, RngError};
+use crate::reauth_gate::ReauthGateRefusal;
 use crate::reauth_gate::fake_tests::{AUTH_AT, FRESH, FakeSessions, WINDOW, presented, refusals};
 use crate::session_value::completion_tests::block_on;
 
@@ -169,14 +170,25 @@ fn issue(
     store: &IssueStore,
     rng: &CountingRng,
 ) -> Result<IssuedInvitation, InvitationStoreIssueError> {
+    let host = FakeHostAuthorizer::always(args.host);
+    issue_asking(&host, args, new, store, rng)
+}
+
+/// 認可の口を呼び出し側が持つ形。問い合わせの件数を見る。`args.host` は使わない。
+fn issue_asking(
+    host: &FakeHostAuthorizer,
+    args: IssueArgs<'_>,
+    new: NewInvitation,
+    store: &IssueStore,
+    rng: &CountingRng,
+) -> Result<IssuedInvitation, InvitationStoreIssueError> {
     let IssueArgs {
         sessions,
-        host,
+        host: _,
         human_confirmed,
         now_ms,
         window,
     } = args;
-    let host = FakeHostAuthorizer::always(host);
     let sink = FakeAuthEventSink::always(SinkInjected::Accept);
     let presented = presented();
     let resource = ResourceId::new("tst-resource").expect("resource");
@@ -189,7 +201,7 @@ fn issue(
         window,
     };
     let deps = AdminAuditDeps {
-        host: &host,
+        host,
         sink: &sink,
         clock: &FixedClock,
     };
@@ -268,8 +280,12 @@ fn a_refused_request_draws_no_value_and_writes_nothing() {
             window: case.window,
             ..IssueArgs::ok(&case.sessions)
         };
-        let got = issue(args, invitation(ADDRESS), &store, &rng);
+        let host = FakeHostAuthorizer::always(ALLOW);
+        let got = issue_asking(&host, args, invitation(ADDRESS), &store, &rng);
         assert!(refused(got) == Some(Some(case.want)), "{}", case.label);
+        // 認可を問うのは窓切れだけ。復旧セッションは問う前に拒否する（`LIFE-29`）。
+        let asked = usize::from(case.want == ReauthGateRefusal::ReauthRequired);
+        assert!(host.requests().len() == asked, "{}", case.label);
     }
     let sessions = FakeSessions::ok(WHO, AUTH_AT);
     for host in ALL_FAILURES {
@@ -564,3 +580,40 @@ fn an_administrator_invitation_needs_recent_authentication_and_confirmation() {
 
 #[cfg(test)]
 mod refusal_count_tests;
+
+// SESS-38・THRT-25: 書き込みの時点の拒否は、関門の前に失効していたときと同じ外向きの値になる。
+#[test]
+fn a_refused_write_looks_like_an_invalid_session() {
+    let outward = |sessions: &FakeSessions, result, host, new| {
+        let store = IssueStore::returning(result);
+        let args = IssueArgs {
+            host,
+            ..IssueArgs::ok(sessions)
+        };
+        let got = issue(args, new, &store, &CountingRng::default());
+        got.err().and_then(|e| e.session_rejection())
+    };
+    let gone = FakeSessions {
+        auth: Ok(None),
+        ..FakeSessions::ok(WHO, AUTH_AT)
+    };
+    let before = outward(&gone, Ok(()), ALLOW, invitation(ADDRESS));
+    assert!(before.is_some());
+    let alive = || FakeSessions::ok(WHO, AUTH_AT);
+    let consumed = Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+    assert!(outward(&alive(), consumed, ALLOW, invitation(ADDRESS)) == before);
+    for error in [
+        StoreError::Rejected(Rejection::AlreadyRegistered),
+        StoreError::Retryable,
+        StoreError::Unknown,
+    ] {
+        let got = outward(&alive(), Err(error), ALLOW, invitation(ADDRESS));
+        assert!(got.is_none(), "{error:?}");
+    }
+    // 認可の拒否と入力の拒否は、セッションの無効ではない。
+    let deny = Injected::Respond(Decision::Deny);
+    assert!(outward(&alive(), Ok(()), deny, invitation(ADDRESS)).is_none());
+    let mut missing = invitation(ADDRESS);
+    missing.contact = None;
+    assert!(outward(&alive(), Ok(()), ALLOW, missing).is_none());
+}

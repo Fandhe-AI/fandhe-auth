@@ -26,7 +26,10 @@ impl From<ReauthGateRefusal> for GateRefusal {
     fn from(refusal: ReauthGateRefusal) -> Self {
         // ワイルドカードを置かない。関門の理由が増えたら写し先を決めるまでコンパイルを止める。
         match refusal {
-            ReauthGateRefusal::SessionInvalid => Self::SessionInvalid,
+            // API Key は外向き 1 種類と監査の語を保つので、復旧セッションを分けない。
+            ReauthGateRefusal::SessionInvalid | ReauthGateRefusal::RecoverySession => {
+                Self::SessionInvalid
+            }
             ReauthGateRefusal::SessionStore(e) => Self::SessionStore(e),
             ReauthGateRefusal::ReauthRequired => Self::ReauthRequired,
             ReauthGateRefusal::WindowInvalid => Self::WindowInvalid,

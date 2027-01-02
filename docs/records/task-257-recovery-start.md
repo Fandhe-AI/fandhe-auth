@@ -84,3 +84,95 @@ Claude の見積もり（`D-2026-12-09-2` の (3)(T-03)・`D-2026-12-22-10` の 
 | `make api-diff`（`cargo-public-api` が手元に無く未検証） | 2 |
 
 セキュリティの確認は、実装した担当自身が OWASP Top 10 の観点で差分を見たもので、`security-auditor` の独立した監査ではない。
+
+## #1746 復旧セッションの用途の制限
+
+〔モック〕の試験による記録。`LIFE-29`・`LIFE-28`・`IRUI-15`・`SESS-38`・`SESS-45` の確定の範囲を広げた・満たしたという記録ではない（`ACPT-7`・`CG-2`）。
+
+### 形
+
+拒否そのものは前からあり、この段で足したのは 403 を出せる種類。`reauth_gate::resolve_session` が復旧のスコープを内部の理由 `RecoverySession` にし、
+`fold()` が状態コード 403 の `ReauthGateRejection::RecoverySession` にする。スコープ未保存・未知・失効は `SessionInvalid` のまま。
+API Key の操作は外向き 1 種類と監査の語を保つため、`SessionInvalid` へ写す。復旧セッションが成立するのは復旧の完了
+（`ledger_append::complete_recovery_ledger_first`）。`session_logout::revoke_current_session` はスコープを見ず自分のセッションを終わらせる。
+`session_value::authenticate_and_touch_session` は復旧セッションも認証する（スコープは保証しない）。
+
+`D-2026-12-25-3` の (3)(c) と `D-2026-12-25-4` の (3)(f) は、復旧セッションの拒否を「セッションが無効」のままとしていた。
+復旧セッションの分だけ、`LIFE-29` の 403 に合わせて変える（利用者の答え: 2027-01-02 02:44 UTC。#1746 の issuecomment-8297102019。
+spec への記録は次の仕様の提出で行う）。再認証を促すエラーを返さないことと、スコープ未保存の扱いは変えない。
+
+### `TASK-236` の記録の表との関係
+
+`docs/records/` の接頭辞 `task-236-` の付いた `reauth-freshness.md` の 8 章と 12 章の表の `SessionInvalid` から、
+有効な復旧セッションを分けた。外向きの種類は `RecoverySession`（403。コードの語は無い。`LIFE-29`）。
+再認証にも新しいログインにも送らず、新しい passkey の登録を続ける案内にする（Claude の案。画面は組込み先）。
+スコープ未保存・未知・失効は `SessionInvalid` のまま。
+
+### 試験
+
+| 観点 | 試験 |
+| --- | --- |
+| 起点・窓・窓の設定の不正によらず 403、固定の出力 | `reauth_gate/tests.rs` の `life29_…` |
+| 追加・再発行・削除・連絡先・招待の入口で成功 0 件・状態不変 | `recovery_use_tests::life_29_a_recovery_session_never_succeeds` |
+| 同じ復旧セッションで完了が成立し、通常のセッションは拒否 | `…::life_29_the_same_recovery_session_completes_the_recovery` |
+| 陰性対照（復旧のスコープを通常と読む保存先） | `…::the_tally_reports_a_store_that_widens_the_recovery_scope` |
+| 期限切れ・使用済み・失効済みの復旧セッションは「セッションが無効」 | `…::life_29_a_dead_recovery_session_is_not_told_apart` |
+| 書き込みまで行う 5 つの入口の外向きの写しも 403 の種類のまま | `…::life_29_each_entrance_keeps_the_outward_kind` |
+| 招待の一覧は復旧セッションを認可の前に拒否 | `invitation_revoke/tests.rs` の `a_refused_list_reads_nothing_and_is_audited` |
+| 招待の取り消し・再招待の発行・本人の状態の変更と削除・保存まで行う招待と再招待も、復旧の理由で拒否し書き込み 0 件（認可の口がある入口は問い合わせ 0 件） | 関門の拒否の一覧（`recovery` の 1 件）を回す各入口の試験。取り消し・状態の変更・保存の 2 入口には問い合わせの件数の確かめを足した |
+
+### 書き換えによる確かめ
+
+1 か所ずつ壊し、`cargo test -p fandhe-auth-core --lib --locked` が終了コード 101 になることを見た（壊した形は残していない）。
+
+| 壊し方 | 落ちた試験の数 |
+| --- | --- |
+| `resolve_session` が復旧のスコープを通す | 22 |
+| 復旧を `SessionInvalid` に戻す | 15 |
+| スコープ未保存を `RecoverySession` にする | 12 |
+| 403 を 401 にする | 3 |
+| `fold()` が `ReauthRequired` に写す | 6 |
+| 復旧の完了が通常のスコープを求める | 16 |
+
+上の件数は、`main` の `ee605869e` を基準にした版で数えた。監査の指摘への対応で足した試験と、その後に取り込んだ `main` の試験は
+含まない（数え直していない）。
+
+### 限界と人の確認待ち
+
+- 本体は HTTP を受けない。403 は種類が持つ値で、応答として出すのは組込み先。Cookie 経由と直接の区別は core に無いので、
+  `LIFE-29` の経路別の件数を満たしたという記録ではない。画面側の直接の要求の確認は #4537。
+- 名前（`RecoverySession`・`RecoverySessionRefused`）と、403 に添えるコードの語（`TASK-34`。置いていない）。
+
+### 申し送り
+
+- #1748: 復旧セッションで登録を始める入口と、そのための state の種類（`PKEY-14`）はまだ無い。
+- #1747: 連絡先の変更の拒否が復旧の制限によることは `RecoverySession` で確かめられる。
+- セッションの一覧・他の全失効・個別の失効は、復旧セッションを拒むが 403 の種類を持たない（`IRUI-15` の「他の操作」に当たるかは未決。決める人は利用者。追跡先: #8449）。
+- 承認の画面の `session_valid` に、復旧セッションを真で渡さない前提がある（`TASK-177`・`TASK-238`）。
+- 入口の公開・結線はしていない。公開の条件は #8321 のまま。
+
+### 流したコマンド
+
+`main` の `ee605869e` を基準にした作業ツリーで流した。semver-checks の基準も `ee605869e`。
+
+| コマンド | 終了コード |
+| --- | --- |
+| `cargo fmt --all -- --check`・`make build`・`make lint`・`make check`・`make test`・`make secret-scan` | 0 |
+| `cargo semver-checks -p fandhe-auth-core --baseline-rev ee605869e --release-type patch` | 0 |
+| `make api-diff`（`cargo-public-api` が手元に無く未検証） | 未実行 |
+
+保存の条件・SQL は変えていないので、PostgreSQL の試験は流していない。
+セキュリティの確認は、実装した担当自身が OWASP Top 10 の観点で差分を見たもので、`security-auditor` の独立した監査ではない。
+
+監査の指摘への対応（試験・コメント・記録）の後に、`main` を取り込んだ `5493ba0ba` を基準にした作業ツリーで流した分:
+
+| コマンド | 終了コード |
+| --- | --- |
+| `cargo test -p fandhe-auth-core --locked`（通過 4861・失敗 0・無視 2） | 0 |
+| `cargo clippy -p fandhe-auth-core --all-targets --all-features --locked -- -D warnings` | 0 |
+| `cargo fmt --all -- --check` | 0 |
+
+足した試験は、次の形に壊して `--lib` の対象の 1 件が終了コード 101 になることを見た（壊した形は残していない）。
+無効なセッションを `RecoverySession` にする（期限切れで失敗）。〔モック〕が使用済み・失効の復旧の行にも答える（使用済みで失敗。
+失効済みの分だけが落ちることは単独では見ていない）。招待の一覧がスコープを見ない認証を使う。
+関門が復旧のスコープを通す形に壊すと、取り消し・状態の変更（管理者・本人）・保存の 2 入口の試験 5 件が落ちる。
