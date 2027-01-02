@@ -6,8 +6,6 @@
 //!
 //! adapter-pg の試験がこの file をそのまま取り込むので、`crate::` の参照は `db_contract` だけにする。
 //! 試験の module は隣の `ledger_append_tests` に置く。
-//!
-//! 残り: 本人の削除は保存の操作が無く、専用の入口も無い。TODO(#1873)
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -16,10 +14,10 @@ use crate::db_contract::{
     ActingSessionAfter, ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialId,
     CredentialRevocation, CredentialStore, LedgerActor, LedgerApplicationStore, LedgerApplyError,
     LedgerChange, LedgerEntryError, LedgerId, LedgerRecord, LedgerSeq, LedgerWriterId,
-    NewCredential, NewLedgerEntry, NewRecoveryCode, PrincipalId, PrincipalResumption,
-    PrincipalState, PrincipalStateStore, PrincipalSuspension, Recorded, RecoveryCompletion,
-    RecoveryFlowStore, Rejection, RevocationStore, SessionId, SessionScope, SessionStore,
-    StoreError, StoredCredential, TombstoneLedger, is_listed_transition,
+    NewCredential, NewLedgerEntry, NewRecoveryCode, PrincipalDeletion, PrincipalId,
+    PrincipalResumption, PrincipalState, PrincipalStateStore, PrincipalSuspension, Recorded,
+    RecoveryCompletion, RecoveryFlowStore, Rejection, RevocationStore, SessionId, SessionScope,
+    SessionStore, StoreError, StoredCredential, TombstoneLedger, is_listed_transition,
 };
 
 /// 失敗した段。ID・値を持たない（`SECR-23`）。
@@ -31,8 +29,8 @@ pub(crate) enum LedgerWriteError<R> {
     /// 台帳の ID が追記の戻りで違った場合は、書けた記録が台帳に残る。
     Ledger(StoreError),
     /// 台帳に書けた後の DB の更新の失敗。台帳が先行する（`ORST-10`）。この module の入口で再適用が反映するのは
-    /// 旧い passkey の失効と、本人の停止・再開（停止は API Key・PAT の失効の番号を含む）で、セッションの失効と
-    /// 新しい passkey の登録は反映しない。TODO(#8324)・TODO(#1582)
+    /// 旧い passkey の失効と、本人の停止・再開・削除（停止と削除は API Key・PAT の失効の番号を含む）で、
+    /// セッションの失効と新しい passkey の登録は反映しない。TODO(#8324)・TODO(#1582)
     Update(StoreError),
 }
 
@@ -428,7 +426,59 @@ where
     .await
 }
 
-/// 停止・再開の判定。操作中のセッション、操作者の状態、対象の状態と遷移の表の順に見て、対象の版を返す。
+/// 削除の入口。前提・拒否・台帳の扱いは [`suspend_principal_ledger_first`] と同じで、変更元は有効か停止中。
+///
+/// - 本番の呼び出し元は `principal_state_change` の 2 つの入口（管理者・本人）だけにする。
+/// - 操作者と対象が同じ（本人の削除）なら、対象として読み直した状態も有効なときだけ通す。
+/// - **外へつながない**: 削除は戻せない。追記の後に DB が拒否した削除の記録も、再適用で効く。
+///   TODO(#2122)・TODO(#8324)・TODO(#8325)
+pub(crate) async fn delete_principal_ledger_first<L, A, S, P>(
+    write: LedgerWrite<'_, L, A>,
+    sessions: &S,
+    states: &P,
+    acting: ActingSessionCondition,
+    target: PrincipalId,
+) -> Result<(), LedgerWriteError<EntranceRefusal>>
+where
+    L: TombstoneLedger,
+    A: LedgerApplicationStore,
+    S: SessionStore,
+    P: PrincipalStateStore,
+{
+    let at_ms = write.at_ms;
+    let actor = acting.principal().clone();
+    let current = acting.session().clone();
+    let acted_at_ms = acting.at_ms();
+    let version = std::sync::OnceLock::new();
+    let judge = async {
+        let by = (&actor, &current, acted_at_ms);
+        let to = PrincipalState::Deleted;
+        let read = transition_source(sessions, states, by, &target, to, at_ms).await?;
+        version.get_or_init(|| read);
+        Ok(vec![LedgerChange::principal_deletion(target.clone())])
+    };
+    let target_id = target.clone();
+    let version = &version;
+    write_ledger_first(
+        write,
+        Some(LedgerActor::Principal(actor.clone())),
+        judge,
+        |mut records| async move {
+            let record = records.pop().ok_or(StoreError::Unknown)?;
+            let expected = version.get().copied().ok_or(StoreError::Unknown)?;
+            let change = PrincipalDeletion::new(target_id, expected, acting)
+                .with_ledger_entry(record)
+                .ok_or(StoreError::Unknown)?;
+            // 削除も API Key・PAT のまとめての失効を兼ねる（`HOST-11`）。
+            let recorded =
+                Recorded::new(change, ChangeKind::Deletion).with_kind(ChangeKind::Revocation);
+            states.delete_principal(recorded).await
+        },
+    )
+    .await
+}
+
+/// 停止・再開・削除の判定。操作中のセッション、操作者の状態、対象の状態と遷移の表の順に見て、対象の版を返す。
 async fn transition_source<S, P>(
     sessions: &S,
     states: &P,
@@ -464,6 +514,10 @@ where
         .await
         .map_err(EntranceRefusal::Read)?
         .ok_or(EntranceRefusal::Denied)?;
+    // 自分が対象のときは、2 回の読みの間の停止を表の「停止→削除」で通さない。
+    if actor == target && found.state() != PrincipalState::Active {
+        return Err(EntranceRefusal::Denied);
+    }
     if !is_listed_transition(found.state(), to) {
         return Err(EntranceRefusal::Denied);
     }

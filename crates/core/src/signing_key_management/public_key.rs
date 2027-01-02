@@ -4,7 +4,7 @@
 
 use core::fmt;
 
-use crate::rs256_sign::modulus_is_acceptable;
+use crate::rs256_sign::rs256_public_key_defect;
 use crate::signing_alg::SigningAlg;
 
 /// 公開鍵の形が受け入れられない。理由の細目を運ばない（`AGCR-27`）。
@@ -48,14 +48,9 @@ impl SigningPublicKey {
         Ok(Self(Material::Es256 { point }))
     }
 
-    /// modulus は 3072 bit 以上の奇数で先頭 0 なし（`SIGN-3`）。exponent は空・先頭 0・1・偶数を拒否する
-    /// （1 の鍵の署名は秘密鍵なしで作れる）。残る `e` の値の範囲と modulus の上限は未決（`docs/records/task-348-key-management.md` の 7 節）。
+    /// 受け入れる範囲は [`rs256_public_key_defect`] が持つ。小さい `e` の鍵は署名を偽造されうる。
     pub(crate) fn rs256(modulus: Vec<u8>, exponent: Vec<u8>) -> Result<Self, PublicKeyRejected> {
-        let odd_above_one = exponent.first().is_some_and(|b| *b != 0)
-            && exponent.last().is_some_and(|b| b & 1 == 1)
-            && exponent != [1];
-        let odd_modulus = modulus.last().is_some_and(|b| b & 1 == 1);
-        if !modulus_is_acceptable(&modulus) || !odd_modulus || !odd_above_one {
+        if rs256_public_key_defect(&modulus, &exponent).is_some() {
             return Err(PublicKeyRejected);
         }
         Ok(Self(Material::Rs256 { modulus, exponent }))
