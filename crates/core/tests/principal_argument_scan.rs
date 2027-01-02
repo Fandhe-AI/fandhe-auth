@@ -105,6 +105,20 @@ fn pkey41_no_passkey_file_names_the_raw_session_value() {
     assert!(seen >= 4, "対象が減っている: {seen}");
 }
 
+// 主体を受ける要求が増えたら、上の一覧と契約テストの `ENTRANCES`（`credential_kind_contract_tests.rs`）の両方に足す。
+#[test]
+fn pkey41_every_request_with_a_principal_is_listed() {
+    let mut found = 0;
+    for entry in fs::read_dir(src_path("")).expect("src") {
+        let name = entry.expect("エントリ").file_name();
+        let name = name.to_str().expect("ファイル名");
+        if name.starts_with("passkey_") && name.ends_with(".rs") && !name.ends_with("_tests.rs") {
+            found += read(name).matches(FIELD).count();
+        }
+    }
+    assert_eq!(found, REQUESTS.len(), "一覧と `ENTRANCES` に足す");
+}
+
 #[test]
 fn pkey41_the_principal_is_built_in_one_place() {
     let sources = definition_sources();

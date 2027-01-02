@@ -236,3 +236,7 @@
 | 同じ形で `-p fandhe-auth-client`・`fandhe-auth-secret`・`fandhe-auth-db-tests`・`fandhe-auth-plugin-oidc` | 0 | 各 208 pass。更新は不要 |
 | `make build`・`make lint`・`make check`・`make pid-exits`・`make audit-ids`・`make core-calls`・`make secret-scan` | 0 | 失敗 0 |
 | `make test-ci-1`・`make test-ci-2` | 0 | 8470 passed・0 failed・457 ignored |
+
+## 追記: TASK-266 の 4/8
+
+停止・削除の自己対象の拒否と `DeleteOwnPrincipal` は `docs/records/task-266-self-transition.md`（#1874）。

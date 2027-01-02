@@ -16,7 +16,7 @@ use fandhe_auth_core::ports::Clock;
 
 const AT: i64 = 1_234_567;
 
-const ACTIONS: [(AdminAction, &str); 11] = [
+const ACTIONS: [(AdminAction, &str); 12] = [
     (AdminAction::Invite, "invite"),
     (AdminAction::Reinvite, "reinvite"),
     (AdminAction::Suspend, "suspend"),
@@ -28,6 +28,7 @@ const ACTIONS: [(AdminAction, &str); 11] = [
     (AdminAction::InviteAdministrator, "invite_administrator"),
     (AdminAction::RevokeInvitation, "revoke_invitation"),
     (AdminAction::ListInvitations, "list_invitations"),
+    (AdminAction::DeleteOwnPrincipal, "delete_own"),
 ];
 
 const FAILURES: [(Result<Decision, AuthorizeError>, &str); 4] = [
@@ -243,7 +244,12 @@ fn host_15_every_refusal_is_recorded_once_and_never_executes() {
 #[test]
 fn host_15_allow_executes_exactly_once_positive_control() {
     for (act, _) in ACTIONS {
-        assert_allowed(run(Ok(Decision::Allow), Some(Ok(())), "a", act, "r"));
+        let resource = if act == AdminAction::DeleteOwnPrincipal {
+            "a"
+        } else {
+            "r"
+        };
+        assert_allowed(run(Ok(Decision::Allow), Some(Ok(())), "a", act, resource));
     }
 }
 
@@ -259,6 +265,33 @@ fn life_40_self_reinvite_is_refused_even_when_the_host_allows() {
         let got = run(host, Some(Ok(())), "p", AdminAction::Reinvite, "p");
         assert_refused(got, "reinvite", reason);
     }
+}
+
+#[test]
+fn life_49_self_suspend_and_delete_are_refused_even_when_the_host_allows() {
+    let allow = Ok(Decision::Allow);
+    for (act, op) in [
+        (AdminAction::Suspend, "suspend"),
+        (AdminAction::Delete, "delete"),
+    ] {
+        let got = run(allow, Some(Ok(())), "p", act, "p");
+        assert_refused(got, op, "self_target");
+        // 対照: 別の本人が対象なら通る。
+        assert_allowed(run(allow, Some(Ok(())), "p", act, "q"));
+        for (host, reason) in FAILURES {
+            let got = run(host, Some(Ok(())), "p", act, "p");
+            assert_refused(got, op, reason);
+        }
+    }
+    // 本人の自己削除は、逆に別人が対象なら拒否する。
+    let got = run(
+        allow,
+        Some(Ok(())),
+        "p",
+        AdminAction::DeleteOwnPrincipal,
+        "q",
+    );
+    assert_refused(got, "delete_own", "self_target");
 }
 
 // 限界: 正規化しないので、表し方が違う同じ本人は検出しない。
@@ -284,7 +317,7 @@ fn life_40_limit_differently_written_identifiers_are_not_detected() {
     }
 }
 
-// 停止・削除はここで固定しない（自己対象の拒否は #1874・#1882）。
+// 自己対象を拒否する操作は別の試験が見る。
 #[test]
 fn other_actions_ignore_equal_identifiers() {
     for (act, _) in ACTIONS {

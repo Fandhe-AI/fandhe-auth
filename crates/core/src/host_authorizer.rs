@@ -275,7 +275,7 @@ pub(crate) fn principal_ref(p: &PrincipalId) -> String {
     base64url::encode(p.as_bytes())
 }
 
-/// 認可を問う操作。HOST-14 の操作の欄が名指す 4 つ、`HAPR-20` の再開・削除、`AMTH-24` の他の本人のキーの失効、`AMTH-19` の scope（集合は〔提案〕）。
+/// 認可を問う操作。HOST-14 の操作の欄が名指す 4 つ、`HAPR-20` の再開・削除、`AMTH-24` の他の本人のキーの失効、`AMTH-19` の scope、本人の自己削除（集合は〔提案〕）。
 ///
 /// 値の文字列表現（監査のラベル等）は未定のため持たない。
 // 足したら、契約テスト（`crates/db-tests/src/contract/host_authorizer.rs`）の `ACTIONS` にも足す。自動では増えない。
@@ -287,7 +287,8 @@ pub enum AdminAction {
     Invite,
     /// 再招待。操作者自身を対象にした要求は、認可が許可しても [`authorize_admin_action_recorded`] が拒否する（`LIFE-40`）。
     Reinvite,
-    /// 停止。操作者自身を対象にした要求は、この口ではまだ拒否されない（`LIFE-39`・`LIFE-49`。#1874・#1882）。認可の側で拒否する。
+    /// 停止。操作者自身を対象にした要求は、認可が許可しても拒否する（`LIFE-39`・`LIFE-49`）。
+    /// 組織の管理者であることだけを理由に許可しない（`LIFE-49`）。
     Suspend,
     /// API Key の発行。
     IssueApiKey,
@@ -296,7 +297,8 @@ pub enum AdminAction {
     // 判別値を変えないため、既存の列挙子の後ろに足す（cargo-semver-checks の enum_no_repr_variant_discriminant_changed）。
     /// 再開。
     Resume,
-    /// 削除。操作者自身を対象にした要求は、この口ではまだ拒否されない（`LIFE-39`・`LIFE-49`。#1874・#1882）。認可の側で拒否する。
+    /// 管理者による削除。操作者自身を対象にした要求は、認可が許可しても拒否する（`LIFE-39`・`LIFE-49`）。
+    /// 組織の管理者であることだけを理由に許可しない（`LIFE-49`）。
     Delete,
     /// `actor` が、`resource`（API Key の scope の要素の文字列。内部 ID ではない）の権限を今持つか（`AMTH-19`）。
     ///
@@ -308,32 +310,39 @@ pub enum AdminAction {
     RevokeInvitation,
     /// 未使用の招待の一覧の読み取り。名前は仮称で人の確認待ち。
     ListInvitations,
+    /// 操作者が自分自身を削除する。`actor` と `resource` は同じ本人。名前は仮称で人の確認待ち。
+    ///
+    /// 組込み先は、操作者が管理者のときと判断できないときに `Ok(Decision::Allow)` を返さない（`LIFE-39`・`LIFE-49`）。
+    /// 本体は操作者が管理者かを判定しない。
+    DeleteOwnPrincipal,
 }
 
 impl AdminAction {
-    /// 操作者自身を対象にできない操作か。認可が許可しても拒否する（`LIFE-40`）。
+    /// 操作者自身を対象にできない操作か。認可が許可しても拒否する（`LIFE-39`・`LIFE-40`・`LIFE-49`）。
     /// wildcard を使わず、追加時に見直しを強いる。
-    // TODO(#1874)・TODO(#1882): 停止・削除の自己対象の拒否（`LIFE-39`・`LIFE-49`）はまだ無い。
     pub(crate) const fn forbids_self_target(self) -> bool {
         match self {
-            Self::Reinvite => true,
+            Self::Reinvite | Self::Suspend | Self::Delete => true,
             Self::Invite
-            | Self::Suspend
             | Self::IssueApiKey
             | Self::RevokeApiKey
             | Self::Resume
-            | Self::Delete
             | Self::DelegateApiKeyScope
             | Self::InviteAdministrator
             | Self::RevokeInvitation
-            | Self::ListInvitations => false,
+            | Self::ListInvitations
+            | Self::DeleteOwnPrincipal => false,
         }
     }
 }
 
-/// 自己対象を禁じる操作で、操作者と対象が同じか。比較は文字列の一致。
+/// 自己対象を禁じる操作で、操作者と対象が同じか。本人の自己削除は、逆に違えば拒否する。比較は文字列の一致。
 fn is_forbidden_self_target(action: AdminAction, actor: &ActorId, resource: &ResourceId) -> bool {
-    action.forbids_self_target() && actor.as_str() == resource.as_str()
+    let same = actor.as_str() == resource.as_str();
+    match action {
+        AdminAction::DeleteOwnPrincipal => !same,
+        _ => action.forbids_self_target() && same,
+    }
 }
 
 /// 認可の判定。2 値に閉じる。
@@ -389,6 +398,8 @@ impl std::error::Error for AuthorizeError {}
 /// - 知らない操作には `Ok(Decision::Allow)` を返さない。
 /// - `action` を見ずに許可する実装・`_ => Allow` の実装は、操作が増えると更新しただけで許可が広がる
 ///   （管理者の招待 `InviteAdministrator` も許可する）ので直す。
+/// - 操作を見る前に「管理者なら許可」と答える実装は、[`AdminAction::DeleteOwnPrincipal`] で管理者の自己削除を通す。
+///   この操作を先に分け、管理者には許可しない。
 ///
 /// 本体側の扱い: `Ok(Allow)` だけが次の判定に進める。`Deny` と `Err` は拒否（HOST-14・HOST-15）。
 pub trait HostAuthorizer: Send + Sync {

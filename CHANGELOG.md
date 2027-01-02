@@ -9,6 +9,8 @@
 
 ### Changed
 
+- **破壊的変更**: 管理者の自己停止・自己削除を拒否する（`TASK-266`・#1874・`LIFE-39`・`LIFE-49`。どちらも検討中）。`authorize_admin_action_recorded` は、`AdminAction::Suspend`・`AdminAction::Delete` で `actor` と `resource` が同じ文字列なら、認可が許可しても拒否する。比較は文字列の一致なので、両方を同じ形の本人の内部 ID で渡す。本人の自己削除は、新しい操作 `AdminAction::DeleteOwnPrincipal`（仮称。監査の語は `delete_own`）で組込み先に問う。認可の契約テストの操作の組は 12 になった。
+  移行: 本人が自分を削除してよいかを `AdminAction::Delete` で問っていた呼び出しは `DeleteOwnPrincipal` に替える。`HostAuthorizer` の実装は、新しい操作を、`actor` と `resource` が同じ一般の本人にだけ許可し（違えば本体も拒否する）、管理者と判断できないときは許可しない。本体は操作者が管理者かを判定しないので、管理者にも許可する実装では管理者の自己削除が通る。
 - **破壊的変更**: 発行の記録の後送りの契約（`IssuanceRecordTransfer`）に、保存先の記録の義務を足した。業務の DB が無くても、どの本人（内部の ID）・クライアント・トークンの系列の発行かを読めるようにし、秘密値とそのハッシュは入れない（`AAUD-11`・`AAUD-2`・TASK-483・#1969。系列の ID を復元で使い回されない値にする点は案で、人の確認待ち）。型と署名は変わらない。契約テストは記録の中身を見ない。PostgreSQL の参照実装（`fandhe-auth-adapter-pg`。試験専用）は写しに 3 つの ID を持ち、表 `refresh_lineages` に列 `lineage_uid` を足し、本人を引けない発行を失敗にする。
   移行: 保存先へ送る記録に 3 つの ID を足す。既に送った記録には入らず、同じ ID で送り直すと中身の食い違いとして `Unknown` が続く（上書きしない）。扱いは組込み先が決める。参照実装では、本人を引けない記録が残る間も後送りは `Unknown` を返す。表を作る関数は既にある表に列を足さないので、`refresh_lineages` とそれを参照する表を消してから作り直す（中の行は失われる）。
 - `fandhe-auth-adapter-pg`（試験専用。公開しない）が、管理者の再招待の発行と、発行した本人の確認に対応した（`TASK-263`・#8334・`LIFE-40`・`D-2026-12-31-3` の (3)(l)）。下の #8333 の項の「PG の実装はまだ対応していない」は、#8333 の時点の文である。`reinvitations` に列 `issuer_principal_id` を足し、`change_records` の種別の CHECK 制約に `administrator_reinvitation_issuance` を足した。停止・削除・降格・役割の削除の trigger は、招待に加えて再招待も使えなくする。
@@ -60,6 +62,7 @@
 
 ### Added
 
+- `fandhe-auth-minimal-host`（試験専用。公開しない）に、ローカルのディレクトリに保存する台帳と復元の世代の開発・検証用の実装 `LocalDirLedger`・`LocalDirGenerationStore` を足した（`TASK-558`・#1566。名前と保存の形は仮称）。本番の保存先に使わない。
 - `fandhe-auth-core` に、復元の世代の契約 `db_contract::GenerationStore`（業務の DB の外）と `db_contract::AppliedGenerationStore`（業務の DB の側）、型 `RestoreGeneration`・`GenerationAdvance` を足した（`ORST-1`・`TASK-558`・#1565。名前と形は仮称）。既存の実装の変更は要らない。契約の型だけで、世代の判定と発行の停止はまだ働かない。
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に、発行の記録の転送を待つ上限の欄 `issuance_transfer_wait`（既定 5 秒、範囲 1〜30 秒。範囲外は `validate` が拒否。`with_issuance_transfer_wait`）を足した。あわせて後送りの契約 `db_contract::IssuanceRecordTransfer` と `fandhe-auth-db-tests` の `suite::issuance_transfer` を足した（`AAUD-11`・TASK-483 2/6・#1966。名前は仮称で人の確認待ち）。方式は強制しない。
   移行: 既存のコードの変更は不要。新しい設定は、発行の記録が別の保存先に届くまで待つ実装だけが読み、`ValidConfig::config()` の `issuance_transfer_wait()` をその実装へ渡す。 待つ実装を使う呼び出し元の扱い: `Unknown` は commit 済みかもしれない。呼び出し元は渡したトークンを捨て、端末へ返さない。同じコード・refresh で呼び直すと再提示になり、系列（登録が持ち主なら登録も）が失効する。呼び直さない場合、使われない refresh は期限か失効まで DB に残る。

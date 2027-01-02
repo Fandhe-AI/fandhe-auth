@@ -1,4 +1,5 @@
 //! 認証済みの主体の型の試験（`PKEY-41`）。型の形だけで、操作の入口の拒否の充足の根拠にしない（`ACPT-7`）。
+//! 未認証とエージェントを流す契約テストは `reauth_gate/stale_session_tests/credential_kind_contract_tests.rs`。
 
 use fandhe_auth_secret::SecretString;
 

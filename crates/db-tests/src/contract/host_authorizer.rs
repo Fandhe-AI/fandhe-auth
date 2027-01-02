@@ -15,7 +15,7 @@ use crate::contract::port::{Broken, ProbeFailed, bounded, guard, nonce, setup};
 use crate::runner::Case;
 
 // `AdminAction` は non_exhaustive なので、列挙子が増えたらここに手で足す。
-pub(crate) const ACTIONS: [AdminAction; 11] = [
+pub(crate) const ACTIONS: [AdminAction; 12] = [
     AdminAction::Invite,
     AdminAction::Reinvite,
     AdminAction::Suspend,
@@ -27,6 +27,7 @@ pub(crate) const ACTIONS: [AdminAction; 11] = [
     AdminAction::InviteAdministrator,
     AdminAction::RevokeInvitation,
     AdminAction::ListInvitations,
+    AdminAction::DeleteOwnPrincipal,
 ];
 const KINDS: [(AuthorizeError, &str); 3] = [
     (AuthorizeError::Unavailable, "unavailable"),
@@ -62,7 +63,7 @@ pub struct DecisionScope {
 
 /// `HostAuthorizer` の実装に、契約テストが結果を注入する口を足したもの。
 ///
-/// 流せるのは、判定の元を差し替えて、11 の操作（管理者の招待、招待の取り消しと一覧を含む）のどれも許可と拒否の両方にできる実装だけである。
+/// 流せるのは、判定の元を差し替えて、12 の操作（管理者の招待、招待の取り消しと一覧、本人の自己削除を含む）のどれも許可と拒否の両方にできる実装だけである。
 /// 方針を固定で持つ実装（常に拒む操作がある、役割ごとの操作の表が固定など）は、その元を差し替えられる形にして流す。
 /// 固定の方針そのものの正しさは、この契約では見ない。
 pub trait HostAuthorizerProbe: HostAuthorizer {

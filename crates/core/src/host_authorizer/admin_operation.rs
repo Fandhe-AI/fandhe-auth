@@ -80,7 +80,7 @@ pub(crate) trait AdminOperationEffect: Send {
 pub(crate) enum AdminOperationRefusal {
     Host(AdminDenyReason),
     MarkMismatch,
-    /// 操作者自身を対象にした再招待。名前は仮称で人の確認待ち（`ACPT-7`）。
+    /// 操作者自身を対象にした再招待・停止・削除。名前は仮称で人の確認待ち（`ACPT-7`）。
     SelfTarget,
     Approval(HumanApprovalRefusal),
 }
@@ -472,8 +472,22 @@ mod tests {
         }
     }
 
-    // 本人を対象にしない操作は、識別子の文字列が操作者と同じでも通る。
-    // 停止・再開・削除はここで固定しない（停止・削除の拒否は TODO(#1874)・TODO(#1882)）。
+    // LIFE-49: 自己停止・自己削除は認可が許可しても、承認の判定より前に拒否する。
+    #[test]
+    fn life_49_self_suspend_and_delete_are_refused_before_the_approval_judgement() {
+        for op in [AdminOperation::Suspend, AdminOperation::Delete] {
+            for ap in [FULL(), input(false, false, false)] {
+                let got = run_on_self(op, ALLOW, ap, 0);
+                assert_eq!(got, (0, Some(AdminOperationRefusal::SelfTarget)), "{op:?}");
+            }
+            for deny in ALL_FAILURES {
+                let got = run_on_self(op, deny, FULL(), 0);
+                assert!(matches!(got, (0, Some(AdminOperationRefusal::Host(_)))));
+            }
+        }
+    }
+
+    // 本人を対象にしない操作は、識別子の文字列が操作者と同じでも通る。再開はここで固定しない。
     #[test]
     fn operations_without_a_principal_target_ignore_equal_identifiers() {
         for op in [
