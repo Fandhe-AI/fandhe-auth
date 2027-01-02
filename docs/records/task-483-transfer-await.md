@@ -233,3 +233,7 @@ Claude の読み・案で、判定ではない。規則 1 の確認の記録に�
 ## 5/6（#1969）復元の後の照合
 
 本文は [`task-483-restore-check.md`](task-483-restore-check.md)。
+
+## 6/6（#1970）`AAUD-11` の根拠欄の更新案
+
+本文は [`task-483-aaud-11-update.md`](task-483-aaud-11-update.md)。
