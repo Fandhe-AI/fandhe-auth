@@ -4,7 +4,7 @@
 //! - 一覧は結果の [`SessionListView::rows`] だけから描画する。並び順は保証しない（未決）。
 //! - `viewer` は同じ要求の `authenticate_session` の戻り値を使う（型では保証できない）。
 //! - 一覧を失効の入力にしない（`AUDB-2`）。
-//! - 復旧セッション（`LIFE-29`）とスコープ未保存のセッションには出さない。この確認は module の中で行う。
+//! - 復旧（`LIFE-29`。結果は [`SessionListDisplay::RecoverySession`]）とスコープ未保存には出さない。確認は module の中。
 //! - 本人での絞り込みと失効済みの除外は store の契約の義務で、行からは確かめ直せない。
 //!
 //! 絶対期限だけは行の期限で重ねて落とす。無操作の期限（`SESS-19`）が切れた行の除外は store の契約の義務で、
@@ -19,16 +19,33 @@ use crate::db_contract::{
     AuthenticatedSession, PrincipalSessionSummary, SessionAuthentication, SessionHandle,
     SessionScope, SessionStore, StoreError,
 };
+use crate::reauth_gate::ReauthGateRefusal;
+use crate::reauth_gate::rejection::ReauthGateRejection;
 
 /// 一覧の判定の結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SessionListDisplay {
     /// 表示してよい一覧。
     Shown(SessionListView),
-    /// 通常のスコープでないか、操作中のセッションが有効な行に無い。理由を持たない。
+    /// スコープが未保存か、操作中のセッションが有効な行に無い。理由を持たない。
     Invalid,
+    /// 有効な復旧セッション。一覧は出せず、セッションは有効なまま（`LIFE-29`）。
+    RecoverySession,
     /// 保存先の失敗か、契約に反する結果。空の一覧と読ませない。
     Unavailable,
+}
+
+impl SessionListDisplay {
+    /// セッションを理由とする拒否の外向きの種類（`LIFE-29`・`IRUI-15`）。
+    ///
+    /// `None` はセッションの拒否の種類を持たないことで、成功を意味しない。
+    pub(crate) fn session_rejection(&self) -> Option<ReauthGateRejection> {
+        match self {
+            Self::Invalid => Some(ReauthGateRefusal::SessionInvalid.fold()),
+            Self::RecoverySession => Some(ReauthGateRefusal::RecoverySession.fold()),
+            Self::Shown(_) | Self::Unavailable => None,
+        }
+    }
 }
 
 /// 表示してよい一覧。操作中の行がちょうど 1 件ある。
@@ -95,7 +112,7 @@ pub(crate) async fn session_list_display<S: SessionStore>(
     decide(listed, now_ms)
 }
 
-/// 通常のスコープだけを通す。未知・期限切れ・未保存・復旧は通さない。
+/// 通常のスコープだけを通す。未知・期限切れ・未保存は無効、有効な復旧セッションは別の結果で拒む。
 fn require_standard_scope(
     authentication: Result<Option<SessionAuthentication>, StoreError>,
 ) -> Result<(), SessionListDisplay> {
@@ -108,7 +125,8 @@ fn require_standard_scope(
     // 列挙子を全部書く。足されたらここでコンパイルが止まる（fail-closed）。
     match authentication.and_then(|a| a.scope()) {
         Some(SessionScope::Standard) => Ok(()),
-        None | Some(SessionScope::RecoveryPasskeyRegistration) => Err(SessionListDisplay::Invalid),
+        Some(SessionScope::RecoveryPasskeyRegistration) => Err(SessionListDisplay::RecoverySession),
+        None => Err(SessionListDisplay::Invalid),
     }
 }
 

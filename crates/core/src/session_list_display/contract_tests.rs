@@ -50,7 +50,7 @@ fn shown_as(rows: Vec<SessionListRow>) -> SessionListDisplay {
 }
 
 fn cases() -> Vec<Case> {
-    use SessionListDisplay::{Invalid, Unavailable};
+    use SessionListDisplay::{Invalid, RecoverySession, Unavailable};
     let live = |c, current| summary(c, NOW + 1, current);
     let at_now = |c, current| summary(c, NOW, current);
     let scoped = |scope| Some(Ok(Some(SessionAuthentication::new(Some(0), scope))));
@@ -125,7 +125,7 @@ fn cases() -> Vec<Case> {
         refused(
             "recovery",
             scoped(Some(SessionScope::RecoveryPasskeyRegistration)),
-            Invalid,
+            RecoverySession,
         ),
         refused("unsaved scope", scoped(None), Invalid),
         refused("no session", Some(Ok(None)), Invalid),
@@ -199,6 +199,7 @@ enum ScopeRule {
     Skip,
     UnsavedAsStandard,
     FailurePasses,
+    RecoveryAsInvalid,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -293,7 +294,14 @@ impl Rules {
             Ok(authentication) => match authentication.map(|a| a.scope()) {
                 Some(Some(SessionScope::Standard)) => None,
                 Some(None) if self.scope == ScopeRule::UnsavedAsStandard => None,
-                _ => Some(SessionListDisplay::Invalid),
+                Some(Some(SessionScope::RecoveryPasskeyRegistration))
+                    if self.scope != ScopeRule::RecoveryAsInvalid =>
+                {
+                    Some(SessionListDisplay::RecoverySession)
+                }
+                Some(Some(SessionScope::RecoveryPasskeyRegistration) | None) | None => {
+                    Some(SessionListDisplay::Invalid)
+                }
             },
         }
     }
@@ -360,7 +368,7 @@ fn contract_holds_for_reference_impl() {
 #[test]
 fn loosened_implementations_are_detected() {
     use Reason::{Arguments, ListCalls, Result, ScopeCalls};
-    let mutants: [Mutant; 16] = [
+    let mutants: [Mutant; 17] = [
         (
             "no scope check",
             Rules {
@@ -381,6 +389,14 @@ fn loosened_implementations_are_detected() {
                 ..REFERENCE
             },
             &[("unsaved scope", Result)],
+        ),
+        (
+            "recovery read as invalid",
+            Rules {
+                scope: ScopeRule::RecoveryAsInvalid,
+                ..REFERENCE
+            },
+            &[("recovery", Result)],
         ),
         (
             "scope failure passes",

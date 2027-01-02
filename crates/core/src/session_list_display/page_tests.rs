@@ -11,6 +11,7 @@ use super::tests::{NOW, block_on};
 use super::{SessionListDisplay, SessionListRow, session_list_display};
 use crate::dpop::thumbprint::Sha256Port;
 use crate::html_literal;
+use crate::reauth_gate::rejection::ReauthGateRejection;
 use crate::security_headers::{ContentSecurityPolicy, SecurityHeaders, StyleSrcMode};
 use crate::session_cookie::{SameSite, SessionCookieAttributes};
 use crate::session_value::{SessionRouteKind, authenticate_presented_session};
@@ -79,6 +80,10 @@ fn respond(model: &Model, cookie_lines: &[&SecretString], leak: Leak) -> Page {
                 location = Some(LOGIN);
                 303
             }
+            refused @ SessionListDisplay::RecoverySession => match refused.session_rejection() {
+                Some(ReauthGateRejection::RecoverySession(kind)) => kind.status(),
+                _ => 500,
+            },
             SessionListDisplay::Unavailable => 500,
         },
         Err(error) => match error.unauthenticated_status(SessionRouteKind::Page) {
@@ -171,6 +176,9 @@ fn scenarios(leak: Leak) -> (Vec<(&'static str, Page)>, Needles) {
     model.list_fails = false;
     model.auth_fails = true;
     pages.push(("authentication failure", respond(&model, &[&current], leak)));
+    model.auth_fails = false;
+    model.recovery_scope = true;
+    pages.push(("recovery session", respond(&model, &[&current], leak)));
     (pages, needles)
 }
 
@@ -199,7 +207,7 @@ fn list_page_never_contains_a_session_value() {
     let (pages, needles) = scenarios(Leak::None);
     let statuses: Vec<u16> = pages.iter().map(|(_, p)| p.status).collect();
     assert!(
-        statuses == [200, 200, 200, 303, 200, 303, 303, 500, 500],
+        statuses == [200, 200, 200, 303, 200, 303, 303, 500, 500, 403],
         "unexpected branches: {statuses:?}"
     );
     for (name, page) in &pages {
@@ -207,6 +215,18 @@ fn list_page_never_contains_a_session_value() {
         assert!(in_headers.is_empty(), "{name}: headers: {in_headers:?}");
         assert!(in_body.is_empty(), "{name}: body: {in_body:?}");
     }
+}
+
+// LIFE-29: 復旧セッションの応答は 403 で、遷移先も Cookie の指示も持たない。
+#[test]
+fn a_recovery_session_is_refused_without_a_redirect() {
+    let (pages, _) = scenarios(Leak::None);
+    let refused = page(&pages, "recovery session");
+    assert!(refused.status == 403);
+    let sent = refused.headers.iter().any(|(header, _)| {
+        header.eq_ignore_ascii_case("location") || header.eq_ignore_ascii_case("set-cookie")
+    });
+    assert!(!sent);
 }
 
 // 空の合格を防ぐ対照: 失効の前は 2 行、後は 1 行で、操作中の印はどちらも 1 件。

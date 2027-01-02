@@ -15,9 +15,10 @@ use crate::db_contract::{
     PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore, SessionRevocation,
     StoreError,
 };
+use crate::reauth_gate::rejection::ReauthGateRejection;
 use crate::session_value::completion_tests::{
-    EXPIRY, Model, authenticated_at, begin_recovery, block_on, foreign_value, grant_standard,
-    person, presented,
+    EXPIRY, Model, authenticated_at, begin_recovery, block_on, finish_recovery, foreign_value,
+    grant_standard, person, presented,
 };
 use crate::session_value::rejection_tests::{TRIALS, finish};
 use crate::session_value::{SessionAuthError, SessionRouteKind, authenticate_presented_session};
@@ -326,46 +327,66 @@ enum Refused {
     Unassigned,
     Revoked,
     Expired,
+    RecoveryRevoked,
+    RecoveryExpired,
+    RecoveryUsed,
+}
+
+const REFUSED: [Refused; 7] = [
+    Refused::Recovery,
+    Refused::Unassigned,
+    Refused::Revoked,
+    Refused::Expired,
+    Refused::RecoveryRevoked,
+    Refused::RecoveryExpired,
+    Refused::RecoveryUsed,
+];
+
+/// 本人の全行と他の本人の行が、いま認証できるか。
+fn validity(model: &Model, s: &Sessions) -> Vec<bool> {
+    let owned = s.others().into_iter().chain([&s.current]);
+    let mut all: Vec<bool> = owned.map(|v| valid_for(model, v, 1)).collect();
+    all.push(valid_for(model, &s.stranger, 2));
+    all
 }
 
 // LIFE-29: 通常のスコープの有効なセッションでなければ、失効の口を呼ばず何も変えない。
+// 有効な復旧セッションだけが 403 の種類で、死んだ復旧セッションは「無効」のまま（THRT-25）。
 #[test]
 fn an_unusable_current_session_revokes_nothing() {
-    for kind in [
-        Refused::Recovery,
-        Refused::Unassigned,
-        Refused::Revoked,
-        Refused::Expired,
-    ] {
+    for kind in REFUSED {
         let model = Model::default();
         let s = log_in(&model, 0);
         let value = match kind {
-            Refused::Recovery => &s.recovery,
             Refused::Unassigned => &s.unassigned,
             Refused::Revoked | Refused::Expired => &s.current,
+            Refused::Recovery
+            | Refused::RecoveryRevoked
+            | Refused::RecoveryExpired
+            | Refused::RecoveryUsed => &s.recovery,
         };
         let recorder = Recorder::new(&model, session_of(&model, value));
-        let at_ms = match kind {
-            Refused::Expired => EXPIRY,
-            Refused::Revoked => {
-                model
-                    .end_session(recorder.current.session())
-                    .expect("revoked first");
-                REVOKE_AT
+        let mut at_ms = REVOKE_AT;
+        match kind {
+            Refused::Expired | Refused::RecoveryExpired => at_ms = EXPIRY,
+            Refused::Revoked | Refused::RecoveryRevoked => {
+                let id = recorder.current.session();
+                model.end_session(id).expect("revoked first");
             }
-            Refused::Recovery | Refused::Unassigned => REVOKE_AT,
+            Refused::RecoveryUsed => {
+                finish_recovery(&model, &s.recovery, 1, LOGGED_IN_AT).expect("used");
+            }
+            Refused::Recovery | Refused::Unassigned => {}
+        }
+        let want = match kind {
+            Refused::Recovery => RevokeOthersError::RecoverySession,
+            _ => RevokeOthersError::Invalid,
         };
-        assert!(
-            recorder.revoke(at_ms) == Err(RevokeOthersError::Invalid),
-            "{kind:?}: refused"
-        );
+        let before = validity(&model, &s);
+        assert!(recorder.revoke(at_ms) == Err(want), "{kind:?}: refused");
         assert!(recorder.call_count() == 0, "{kind:?}: no revocation");
         assert!(recorder.other_count() == 0, "{kind:?}: no other operation");
-        assert!(others_valid(&model, &s), "{kind:?}: rows unchanged");
-        assert!(
-            valid_for(&model, &s.current, 1) != matches!(kind, Refused::Revoked),
-            "{kind:?}: current unchanged"
-        );
+        assert!(validity(&model, &s) == before, "{kind:?}: rows unchanged");
     }
 }
 
@@ -405,5 +426,25 @@ fn a_failed_revocation_stays_a_failure_without_retry() {
         assert!(recorder.call_count() == 1, "{error:?}: no retry");
         assert!(recorder.other_count() == 0, "{error:?}: no other operation");
         assert!(others_valid(&model, &s), "{error:?}: still valid");
+    }
+}
+
+// LIFE-29・IRUI-15: 有効な復旧セッションは 403 の種類で、無効と分ける。`None` は成功の意味ではない。
+#[test]
+fn only_session_refusals_carry_an_outward_kind() {
+    let invalid = RevokeOthersError::Invalid.session_rejection();
+    assert!(invalid == Some(ReauthGateRejection::SessionInvalid));
+    let Some(ReauthGateRejection::RecoverySession(kind)) =
+        RevokeOthersError::RecoverySession.session_rejection()
+    else {
+        panic!("recovery kind");
+    };
+    assert!(kind.status() == 403);
+    for error in STORE_ERRORS {
+        assert!(
+            RevokeOthersError::Store(error)
+                .session_rejection()
+                .is_none()
+        );
     }
 }

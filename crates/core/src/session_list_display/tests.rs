@@ -15,6 +15,7 @@ use crate::db_contract::{
     SessionReauthentication, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
     SessionTouchInterval, SessionTouchOutcome, StoreError,
 };
+use crate::reauth_gate::rejection::ReauthGateRejection;
 
 pub(super) type Listed = Result<Vec<PrincipalSessionSummary>, StoreError>;
 type Decide = fn(Listed, i64) -> SessionListDisplay;
@@ -245,14 +246,14 @@ fn session_of_another_principal_shows_nothing() {
 
 /// 表の行: 名前・スコープの読み出しの結果・期待。
 fn scope_cases() -> Vec<(&'static str, Scope, Result<(), SessionListDisplay>)> {
-    use SessionListDisplay::{Invalid, Unavailable};
+    use SessionListDisplay::{Invalid, RecoverySession, Unavailable};
     let with = |scope| Ok(Some(SessionAuthentication::new(Some(0), scope)));
     vec![
         ("standard", with(Some(SessionScope::Standard)), Ok(())),
         (
             "recovery",
             with(Some(SessionScope::RecoveryPasskeyRegistration)),
-            Err(Invalid),
+            Err(RecoverySession),
         ),
         ("unsaved scope", with(None), Err(Invalid)),
         ("no session", Ok(None), Err(Invalid)),
@@ -320,6 +321,20 @@ fn loosened_scope_gates_are_detected() {
             other => require_standard_scope(other),
         }
     }
+    fn recovery_as_invalid(scope: Scope) -> Result<(), SessionListDisplay> {
+        require_standard_scope(scope).map_err(|refused| match refused {
+            SessionListDisplay::RecoverySession => SessionListDisplay::Invalid,
+            other => other,
+        })
+    }
+    fn unsaved_as_recovery(scope: Scope) -> Result<(), SessionListDisplay> {
+        match scope {
+            Ok(Some(a)) if a.scope().is_none() => Err(SessionListDisplay::RecoverySession),
+            other => require_standard_scope(other),
+        }
+    }
+    assert!(scope_violations(recovery_as_invalid).contains(&"recovery"));
+    assert!(scope_violations(unsaved_as_recovery).contains(&"unsaved scope"));
     assert!(scope_violations(ignores_scope).contains(&"recovery"));
     assert!(scope_violations(unsaved_as_standard).contains(&"unsaved scope"));
     assert!(scope_violations(failure_passes).contains(&"unknown"));
@@ -464,6 +479,25 @@ fn row_keeps_the_listed_handle_without_showing_it() {
     };
     assert!(with.handle().is_some_and(|h| h.as_str() == text), "kept");
     assert!(without.handle().is_none(), "no made-up handle");
+}
+
+// LIFE-29・IRUI-15: 有効な復旧セッションは 403 の種類で、無効と分ける。`None` は成功の意味ではない。
+#[test]
+fn only_session_refusals_carry_an_outward_kind() {
+    let invalid = SessionListDisplay::Invalid.session_rejection();
+    assert!(invalid == Some(ReauthGateRejection::SessionInvalid));
+    let recovery = SessionListDisplay::RecoverySession.session_rejection();
+    let Some(ReauthGateRejection::RecoverySession(kind)) = recovery else {
+        panic!("recovery kind");
+    };
+    assert!(kind.status() == 403);
+    let shown = decide(Ok(vec![summary(1, NOW + 1, true)]), NOW);
+    assert!(shown.session_rejection().is_none());
+    assert!(
+        SessionListDisplay::Unavailable
+            .session_rejection()
+            .is_none()
+    );
 }
 
 // SECR-23: 結果の `Debug` にセッション ID と本人 ID が出ない。

@@ -177,6 +177,74 @@ spec への記録は次の仕様の提出で行う）。（→ 追記: spec の 
 失効済みの分だけが落ちることは単独では見ていない）。招待の一覧がスコープを見ない認証を使う。
 関門が復旧のスコープを通す形に壊すと、取り消し・状態の変更（管理者・本人）・保存の 2 入口の試験 5 件が落ちる。
 
+## #8449: 一覧・他の全失効・個別失効の拒否を 403 の種類にそろえる
+
+2027-01-02 の追記。上の「申し送り」の #8449 の行（未決）は記録した時点の文で、書き換えない。この節が追記である。
+
+### 位置づけ
+
+- 進める根拠は「今後の確認は推奨で進める」という一括の指示（番号 391。#8449 の issuecomment-8299446610。Claude が書いた記録）で、この 3 操作への個別の答えでも承認でもない。利用者の確認の条件にはチェックを付けていない。
+- `D-2026-12-25-3` の (3)(c) と `D-2026-12-25-4` の (3)(f) のうち、復旧セッションの分だけを変える。spec への記録は別の仕様の提出で行う（この変更では行っていない）。
+
+### 形
+
+- `SessionListDisplay`・`RevokeOthersError`・`RevokeOwnSessionError` に `RecoverySession` を足し、403 への写しは各型の `session_rejection()` だけに置く。
+
+| 結果 | `session_rejection()` |
+| --- | --- |
+| `Invalid` | `SessionInvalid` の種類 |
+| `RecoverySession` | `RecoverySession` の種類（403） |
+| ほか（`Shown`・`Unavailable`・`Store`・`Refused`） | `None`（セッションの拒否の種類ではない。成功の意味ではない） |
+
+- スコープ未保存・未知・失効・期限切れ・使用済みは「無効」のまま（`THRT-25`）。
+- 変えていないもの: `revoke_current_session`（復旧セッションでも成立する）、保存先が失効の時点で返す拒否、関門 `reauth_gate` の判定。
+- 戻すときは `session_rejection()` の `RecoverySession` の写し先を `SessionInvalid` にする。
+- 2 ファイルが `ReauthGateRefusal` を使うので、`tests/external_strength_scan.rs` の `GATE_FILES` に足した（対象を広げる向き）。
+
+### 観点と試験
+
+| 観点 | 試験 |
+| --- | --- |
+| 有効な復旧セッションは 403 の種類で、照会・失効の呼び出し 0 件 | `session_list_display::tests::only_standard_scope_reaches_the_list`、`session_logout` の `an_unusable_current_session_revokes_nothing`・`a_current_session_without_the_standard_scope_revokes_nothing` |
+| 死んだ復旧セッション（失効・期限切れ・使用済み）と未保存は「無効」 | `session_logout` の上の 2 件 |
+| 写し | 各型の `only_session_refusals_carry_an_outward_kind` |
+| 応答の模型は 403 で、`Location`・`Set-Cookie`・セッション値が無い | `page_tests::a_recovery_session_is_refused_without_a_redirect`・`list_page_never_contains_a_session_value` |
+| 復旧セッションのログアウトは成立する | `old_value_tests::a_recovery_session_can_still_log_out` |
+
+修正の前は `cargo test -p fandhe-auth-core --lib --locked session_` が終了コード 101（失敗 7。復旧の期待だけ）、後は 0。
+
+### 書き換えによる確かめ
+
+1 か所ずつ壊し、`cargo test -p fandhe-auth-core --lib --locked --no-fail-fast` の終了コード 101 を見た（壊した形は残していない）。
+
+| 壊し方 | 落ちた試験の数（一覧 / 他の全失効 / 個別失効） |
+| --- | --- |
+| 復旧を `Invalid` に戻す | 6 / 1 / 1 |
+| 復旧を通す | 6 / 1 / 1 |
+| 未保存を `RecoverySession` にする | 4 / 1 / 1 |
+| `session_rejection()` の復旧を `SessionInvalid` に写す | 3 / 1 / 1 |
+
+`revoke_current_session` はスコープの口を受けないので、入口を「復旧を拒む」形に壊すとコンパイルが止まる。代わりに、模型の保存先が復旧の行の失効を拒む形に壊し、`old_value_tests` の 1 件が落ちることを見た。
+
+### 流したコマンド
+
+`main` の `3a0cea6bc` を基準にした作業ツリーで流した。
+
+| コマンド | 終了コード |
+| --- | --- |
+| `cargo fmt --all -- --check`・`cargo clippy -p fandhe-auth-core --locked -- -D warnings`（`--all-targets --all-features` の形も） | 0 |
+| `cargo test -p fandhe-auth-core --locked --no-fail-fast`（通過 4894・失敗 0・無視 2） | 0 |
+| `make lint`・`make build`・`make test`・`make check`・`make secret-scan` | 0 |
+| `cargo semver-checks -p fandhe-auth-core --baseline-rev 3a0cea6bc --release-type patch` | 0 |
+
+SQL と保存の条件は変えていないので、PostgreSQL の試験は流していない。
+セキュリティの確認は、実装した担当自身が OWASP Top 10 の観点で差分を見たもので、`security-auditor` の独立した監査ではない。
+
+### 限界と人の確認待ち
+
+- 〔モック〕の試験で、`LIFE-29`・`IRUI-15` などを満たした・確定にしたという記録ではない（`ACPT-7`・`CG-2`）。応答を出すのは組込み先。
+- 列挙子と `session_rejection()` の名前、403 に添えるコードの語（`TASK-34`。置いていない）、3 操作をそろえたことの最後の確認。
+
 ## #1747 連絡先の変更の拒否
 
 〔モック〕の試験による記録。`LIFE-29`・`SESS-45` の確定の範囲を広げた・経路別の件数を満たしたという記録ではない（`ACPT-7`・`CG-2`）。
