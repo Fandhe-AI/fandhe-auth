@@ -79,7 +79,7 @@ fn agcr_25_accepts_current_and_previous_step() {
     }
     // 区切りの終わりに発行した値も次の区切りの終わりまで通る。
     let late = issue(&p, CLIENT, START + STEP_MS - 1);
-    assert_eq!(late, nonce);
+    assert!(late == nonce, "late nonce differs");
 }
 
 #[test]
@@ -103,14 +103,16 @@ fn agcr_25_rejects_other_client_key_and_altered_value() {
     assert_eq!(verify(&p, "client-b", START, &nonce), rejected);
     assert_eq!(verify(&port(), CLIENT, START, &nonce), rejected);
     let first = if nonce.starts_with('A') { "B" } else { "A" };
-    for altered in [
+    let cases = [
         String::new(),
         format!("{first}{}", &nonce[1..]),
         nonce[..42].to_string(),
         format!("{nonce}A"),
         format!("{nonce}="),
-    ] {
-        assert_eq!(verify(&p, CLIENT, START, &altered), rejected, "{altered}");
+    ];
+    // 失敗の文言には値を出さず、番号だけを出す（SECR-23）。
+    for (n, altered) in cases.iter().enumerate() {
+        assert_eq!(verify(&p, CLIENT, START, altered), rejected, "case {n}");
     }
     // どの位置の 1 文字の違いも拒否する（一部だけを比べる実装を通さない）。
     for i in 0..nonce.len() {
