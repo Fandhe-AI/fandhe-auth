@@ -6,7 +6,8 @@
 //! （`ORST-13` の固定など）は未決で、core から結線する変更が `UNWIRED` の行を外す。
 //! 除くもの: コメント・文字列、ファイル名が `tests.rs`・`*_tests.rs` か `tests/` の下のもの（試験の module）、
 //! `#[cfg(test)]` の付いた波括弧の module。
-//! 見えない範囲: マクロ生成、別の名前で取り込んだ呼び出し、他の crate（組込み先・参照実装）の呼び出し。
+//! あわせて全 crate の `src` で、本人の状態を変える呼び出しと入力の構築の場所を固定し（`LIFE-49`）、入口の要求の欄を固定する。
+//! 見えない範囲: マクロ生成、別の名前で取り込んだ呼び出し、組込み先の repo の呼び出し。
 //! 発見的で、人のセキュリティレビュー（`TASK-83`）の代わりにならず、`ORST-12` の確定でもない（`ACPT-7`）。
 
 use std::fs;
@@ -263,4 +264,131 @@ fn orst12_scan_detects_synthetic_violations() {
         #[cfg(test)]\nmod tests { fn t() { if a { r.complete_recovery(x); } } }\n\
         fn complete_recovery_ledger_first() {}";
     assert!(violations(&[site, file("other.rs", ignored)]).is_empty());
+}
+
+/// 本人の状態を変える保存の呼び出しと、その入力の構築（`LIFE-49`）。
+const STATE_CHANGES: [&str; 6] = [
+    "suspend_principal",
+    "resume_principal",
+    "delete_principal",
+    "PrincipalSuspension::new",
+    "PrincipalResumption::new",
+    "PrincipalDeletion::new",
+];
+
+/// 出現してよいファイル（各 1 件）。本体の台帳先行の入口と、契約テストの本体だけ。
+const STATE_CHANGE_FILES: [&str; 2] = [
+    "core/src/ledger_append.rs",
+    "db-tests/src/contract/principal_state.rs",
+];
+
+/// `crates/*/src` の本番の部分（`crates/` からの相対パスと中身）と、走査した crate の数。
+fn workspace_sources() -> (Vec<(String, String)>, usize) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates");
+    let mut paths = Vec::new();
+    let mut crates = 0;
+    for entry in fs::read_dir(root).expect("read crates") {
+        let src = entry.expect("entry").path().join("src");
+        if src.is_dir() {
+            crates += 1;
+            production_files(&src, &mut paths);
+        }
+    }
+    let files = paths
+        .iter()
+        .map(|p| (p.strip_prefix(root).expect("under crates"), p))
+        .filter(|(rel, _)| !is_test_file(rel))
+        .map(|(rel, p)| {
+            (
+                rel.to_string_lossy().into_owned(),
+                fs::read_to_string(p).expect("read"),
+            )
+        })
+        .collect();
+    (files, crates)
+}
+
+/// 期待（表のファイルに各 1 件、ほかは 0 件）と違う出現の一覧。
+fn state_change_violations(files: &[(String, String)]) -> Vec<String> {
+    let mut found = Vec::new();
+    for ident in STATE_CHANGES {
+        for site in STATE_CHANGE_FILES {
+            let n: usize = files
+                .iter()
+                .filter(|(p, _)| p == site)
+                .map(|(_, src)| uses(src, ident))
+                .sum();
+            if n != 1 {
+                found.push(format!("{site}: {ident}: {n}"));
+            }
+        }
+        for (path, src) in files {
+            let n = uses(src, ident);
+            if n > 0 && !STATE_CHANGE_FILES.contains(&path.as_str()) {
+                found.push(format!("{path}: {ident}: {n}"));
+            }
+        }
+    }
+    found
+}
+
+/// 構造体の欄の名前（宣言順）。
+fn fields(src: &str, name: &str) -> Vec<String> {
+    let s = strip(src);
+    let head = format!("struct {name}<'a> {{");
+    let start = s.find(&head).expect("struct") + head.len();
+    let body = &s[start..start + s[start..].find('}').expect("struct end")];
+    body.split(',')
+        .filter_map(|field| field.split_once(':'))
+        .map(|(name, _)| name.split_whitespace().last().expect("name").to_owned())
+        .collect()
+}
+
+const ENTRY_FILE: &str = "principal_state_change.rs";
+const ADMIN_REQUEST: [&str; 5] = ["presented", "target", "human_confirmed", "now_ms", "window"];
+const OWN_REQUEST: [&str; 3] = ["presented", "now_ms", "window"];
+
+// LIFE-49: 本人の状態を変える経路は、本体の台帳先行の入口だけ。
+#[test]
+fn life_49_state_changes_have_no_other_path_in_any_crate() {
+    let (files, crates) = workspace_sources();
+    assert!(
+        crates >= 10 && files.len() >= 200,
+        "{crates} {}",
+        files.len()
+    );
+    assert_eq!(state_change_violations(&files), Vec::<String>::new());
+}
+
+// LIFE-49・HAPR-3: 入口の要求は、操作者・役割・組織・自動処理を指定する欄を持たない。
+#[test]
+fn life_49_the_requests_take_no_actor_organization_or_automation() {
+    let files = sources();
+    let (_, src) = files.iter().find(|(p, _)| p == ENTRY_FILE).expect("entry");
+    assert_eq!(fields(src, "PrincipalStateChangeRequest"), ADMIN_REQUEST);
+    assert_eq!(fields(src, "OwnPrincipalDeleteRequest"), OWN_REQUEST);
+}
+
+/// 自己試験: 別の crate の呼び出しと、要求に足した欄を検出する。
+#[test]
+fn life_49_scan_detects_synthetic_paths_and_fields() {
+    let (files, _) = workspace_sources();
+    for bad in [
+        "fn g(p: P) { p.suspend_principal(x); }",
+        "fn g(p: P) { PrincipalStateStore::delete_principal(p, x); }",
+        "fn g() { PrincipalResumption::new(a, b, c); }",
+    ] {
+        let mut added = files.clone();
+        added.push(("backend/src/lib.rs".to_owned(), bad.to_owned()));
+        assert_eq!(state_change_violations(&added).len(), 1, "{bad}");
+    }
+    let entry = sources();
+    let (_, src) = entry.iter().find(|(p, _)| p == ENTRY_FILE).expect("entry");
+    for extra in ["actor", "organization"] {
+        let head = "struct OwnPrincipalDeleteRequest<'a> {";
+        let added = src.replace(head, &format!("{head} pub(crate) {extra}: PrincipalId,"));
+        assert_ne!(fields(&added, "OwnPrincipalDeleteRequest"), OWN_REQUEST);
+    }
 }
