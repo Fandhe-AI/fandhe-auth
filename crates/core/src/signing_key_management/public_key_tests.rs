@@ -47,16 +47,12 @@ fn sign3_rs256_accepts_3072_bits_and_rejects_shorter_or_malformed() {
     for bad in bad_exponents {
         assert!(SigningPublicKey::rs256(modulus(3072), bad.to_vec()).is_err());
     }
-    // 下限の側の対照。下位が 1 だけの複数 byte の値は 1 ではない。
-    for good in [vec![0x03], vec![0x01, 0x01]] {
-        assert!(SigningPublicKey::rs256(modulus(3072), good).is_ok());
-    }
 }
 
 #[test]
 fn secr23_debug_does_not_show_key_material() {
     let es = SigningPublicKey::es256(point(0x04, 0x11)).expect("point");
-    let rs = SigningPublicKey::rs256(modulus(3072), vec![0x03]).expect("rsa");
+    let rs = SigningPublicKey::rs256(modulus(3072), vec![0x01, 0x00, 0x01]).expect("rsa");
     assert_eq!(format!("{es:?}"), "SigningPublicKey(..)");
     assert_eq!(format!("{rs:?}"), "SigningPublicKey(..)");
     assert_eq!(format!("{PublicKeyRejected:?}"), "PublicKeyRejected");

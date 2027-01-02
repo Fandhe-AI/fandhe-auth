@@ -1,19 +1,23 @@
-//! RS256（RSASSA-PKCS1-v1_5 + SHA-256）の署名を口で受け、3072 bit 未満の RSA 鍵を登録で拒否する
+//! RS256（RSASSA-PKCS1-v1_5 + SHA-256）の署名を口で受け、公開鍵の受け入れの範囲を 1 か所で持つ
 //! （SIGN-2・SIGN-3・SIGN-8・`D-2026-12-08-5`・`D-2026-12-08-6`）。
 //!
-//! 暗号は自作せず（DPOL-4・DPOL-47・LIB-21）、署名は口 [`Rs256SignPort`] で受ける。ここは modulus のビット長を数えるだけ。
-//! 下限は 3072 bit で固定し、緩める口も長くする口も置かない。既定の実装・feature は作らない（HOST-23）。
+//! 暗号は自作せず（DPOL-4・DPOL-47・LIB-21）、署名は口 [`Rs256SignPort`] で受ける。ここはビット長と偶奇を見るだけ。
+//! modulus は 3072 bit ちょうど、公開指数 `e` は 65537 以上 2^256 未満で固定する（[`rs256_public_key_defect`]）。
+//! 緩める口は置かない。既定の実装・feature は作らない（HOST-23）。
 //! 拒否した鍵からは [`Rs256SigningKey`] が作られず、署名も JWKS の `n` もこの型からしか取れない。
-//! 範囲外: 本番の口の実装と置き場（DPOL-1・`LIB-15`・`D-2026-12-17-5` の (5)(c) が未決）、JWKS、`NewSigningKey` との結び付け（`jws_issue` の `IssueKey::rs256`）、
-//! 3072 bit を超える鍵の上限（未決）、公開指数の検査。
-//! TODO(#436): 本番の口の実装（TASK-347 の親）。modulus のビット長の上限と公開指数 `e` の検査（口から `e` を受けて検める方針は未決）も
-//! TASK-347 の親（#436）で追う。
+//! 範囲外: 本番の口の実装と置き場（DPOL-1・`LIB-15`・`D-2026-12-17-5` の (5)(c) が未決）、JWKS、
+//! `NewSigningKey` との結び付け（`jws_issue` の `IssueKey::rs256`）。
+//! TODO(#1192): 本番の口の実装。
 //! この型があっても SIGN-2・SIGN-3 を満たしたことにはならない（ACPT-7）。置き場と名前は提案で、人の確認待ち。
 
 use core::fmt;
+use core::ops::RangeInclusive;
 
-/// 受け入れる RSA modulus のビット長の下限（SIGN-3）。
-pub(crate) const RS256_MIN_MODULUS_BITS: usize = 3072;
+/// 受け入れる RSA modulus のビット長（SIGN-3）。ちょうどこの長さだけ。
+pub(crate) const RS256_MODULUS_BITS: usize = 3072;
+
+/// 公開指数のビット長。奇数と合わせて 65537 以上 2^256 未満になる（FIPS 186-5）。
+const RS256_EXPONENT_BITS: RangeInclusive<usize> = 17..=256;
 
 /// 口が応じられなかった。理由の細目を運ばない（AGCR-27）。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -65,7 +69,7 @@ impl fmt::Debug for Rs256SignError {
     }
 }
 
-/// 3072 bit 以上と確かめた鍵。欄は非公開で、作れるのは [`accept_rs256_key`] の成功だけ。
+/// modulus の条件を確かめた鍵。欄は非公開で、作れるのは [`accept_rs256_key`] の成功だけ。
 pub(crate) struct Rs256SigningKey<'p> {
     port: &'p dyn Rs256SignPort,
     modulus: Vec<u8>,
@@ -101,24 +105,50 @@ impl fmt::Debug for Rs256Signature {
     }
 }
 
-/// modulus のビット長。空と先頭 0 は呼び出し側が先に弾く。
-pub(crate) fn bit_len(modulus: &[u8]) -> usize {
-    match modulus.first() {
-        Some(first) => (modulus.len() - 1) * 8 + (8 - first.leading_zeros() as usize),
+/// big-endian の値のビット長。
+fn bit_len(value: &[u8]) -> usize {
+    match value.first() {
+        Some(first) => (value.len() - 1) * 8 + (8 - first.leading_zeros() as usize),
         None => 0,
     }
 }
 
-/// 受け入れる modulus の条件（SIGN-3）: 空でなく、先頭が 0 でなく（最小の符号化）、3072 bit 以上。
-///
-/// バイト長ではなくビット長で数える（3065〜3071 bit の鍵も 384 バイトになるため）。
-pub(crate) fn modulus_is_acceptable(modulus: &[u8]) -> bool {
-    modulus.first().is_some_and(|b| *b != 0) && bit_len(modulus) >= RS256_MIN_MODULUS_BITS
+/// 空でなく、先頭が 0 でなく（最小の符号化）、奇数。
+fn is_minimal_odd(value: &[u8]) -> bool {
+    value.first().is_some_and(|b| *b != 0) && value.last().is_some_and(|b| b & 1 == 1)
 }
 
-/// 口の modulus を検め、3072 bit 以上のときだけ [`Rs256SigningKey`] にする（SIGN-3）。
+/// バイト長ではなくビット長で数える（3065〜3071 bit の鍵も 384 バイトになるため）。
+fn modulus_is_acceptable(modulus: &[u8]) -> bool {
+    is_minimal_odd(modulus) && bit_len(modulus) == RS256_MODULUS_BITS
+}
+
+/// RS256 の公開鍵の、受け入れられない部分。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rs256PublicKeyDefect {
+    Modulus,
+    Exponent,
+}
+
+/// 作る側と検証側が共有する受け入れの条件。両方が悪いときは modulus を返す。
 ///
-/// 取得の失敗と、[`modulus_is_acceptable`] を満たさない値は拒否する。
+/// 素数性と因数は見ない（鍵を作る口の実装の責務）。
+pub(crate) fn rs256_public_key_defect(
+    modulus: &[u8],
+    exponent: &[u8],
+) -> Option<Rs256PublicKeyDefect> {
+    if !modulus_is_acceptable(modulus) {
+        return Some(Rs256PublicKeyDefect::Modulus);
+    }
+    if !(is_minimal_odd(exponent) && RS256_EXPONENT_BITS.contains(&bit_len(exponent))) {
+        return Some(Rs256PublicKeyDefect::Exponent);
+    }
+    None
+}
+
+/// 口の modulus を検め、条件を満たすときだけ [`Rs256SigningKey`] にする（SIGN-3）。
+///
+/// 取得の失敗と、3072 bit の奇数でない値は拒否する。口は `e` を返さないので、`e` は見ない。
 pub(crate) fn accept_rs256_key(
     port: &dyn Rs256SignPort,
 ) -> Result<Rs256SigningKey<'_>, Rs256KeyRejected> {
