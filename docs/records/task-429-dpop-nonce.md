@@ -183,7 +183,7 @@ commit `5ade1875d`（D10 の比較を検証の段の中へ移した。振る舞�
 | 変わる行 | `crates/core/src/dpop/verifier.rs`・`impl<C, R, N, P> DpopPorts<C, R, N, P> / fn check_with_ports`・`expose`・0 → 1 |
 | 区分 | 追加 |
 | 用途 | 照合 |
-| 取り出しが要る理由 | `verify_nonce` が MAC の出力と定数時間で比べるのに `&str` が要り、`SecretString` に比較の口が無い |
+| 取り出しが要る理由 | 照合の口 `verify_nonce` が `&str` を受け、この引数は走査の表（`HAPR-9`）で認められた行（番号 320）のまま変えないため |
 | 取り出した値の行き先 | 比較だけ。拒否の型は値を運ばない（`failure_record`・`agcr_25_claim_extraction_of_nonce`） |
 | `make secret-expose` の結果 | 終了コード 0・呼び出しの総数 232 |
 
@@ -195,7 +195,7 @@ commit `5ade1875d`（D10 の比較を検証の段の中へ移した。振る舞�
 | 承認日（UTC） | |
 | 承認したコミット | |
 | 記録の参照 | |
-| AI・自動処理による承認 | 0 件 |
+| AI・自動処理による承認 | |
 
 ### 人の判定
 
