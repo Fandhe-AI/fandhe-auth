@@ -13,7 +13,8 @@ use crate::db_contract::{
     ChangeKind, Contact, InvitationHandle, InvitationListLimit, InvitationListPosition,
     InvitationRedemption, InvitationRevocation, InvitationStore, OpenInvitation,
     OpenInvitationList, PresentedInvitation, PrincipalId, PrincipalRole, Recorded,
-    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection, StoreError,
+    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection, SessionScope,
+    StoreError,
 };
 use crate::host_authorizer::audit::AdminAuditDeps;
 use crate::host_authorizer::fake::{ALL_FAILURES, FakeHostAuthorizer, Injected};
@@ -321,6 +322,20 @@ fn a_refused_list_reads_nothing_and_is_audited() {
     assert!(matches!(
         got,
         Err(InvitationListError::Gate(ReauthGateRefusal::SessionInvalid))
+    ));
+    assert!(env.host.requests().is_empty() && env.store.calls() == 0);
+    // LIFE-29: 復旧セッションも認可の前に拒否する。
+    let env = RevokeEnv::new(ALLOW);
+    let mut recovery = FakeSessions::ok(WHO, AUTH_AT);
+    recovery.info = Ok(Some((
+        Some(AUTH_AT),
+        Some(SessionScope::RecoveryPasskeyRegistration),
+    )));
+    assert!(matches!(
+        env.list(&recovery, FRESH),
+        Err(InvitationListError::Gate(
+            ReauthGateRefusal::RecoverySession
+        ))
     ));
     assert!(env.host.requests().is_empty() && env.store.calls() == 0);
 }

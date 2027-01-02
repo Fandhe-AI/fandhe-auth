@@ -4,7 +4,8 @@
 //! 起点は `auth_time` で、無ければ拒否する。端（経過 = 窓）は拒否する（`SESS-13`・`SESS-39`・`IDLK-24`）。
 //! ログインの完了の `auth_time` も再認証と同じく起点に数える（`SESS-40`。検討中）。
 //! 復旧セッションと、スコープが未保存のセッションは通さない（`LIFE-29`・`AUDB-49`）。
-//! 復旧セッションは、未知・失効と分けた理由で拒否し、外向きには 403 を持つ。
+//! 復旧セッションは、未知・失効と分けた理由で拒否し、[`ReauthGateRefusal::fold`] が 403 の種類にする。
+//! API Key の操作は `fold` を通さず、外向き 1 種類のまま（`session_gate` の変換）。
 //! 外へ返す種類は [`rejection`] が持つ。
 //! 外部 IdP の step-up の検査（`external_login`）と承認の `recently_authenticated`（`TASK-238`）は別の判定。
 //! `SESS-38` の 5 操作の入口は `passkey_add`・`passkey_delete`・`recovery_code_reissue`・`contact_change`・`invitation_issue`。

@@ -4,6 +4,7 @@
 //! 保存先は親の〔モック〕で、合格を充足や確定の根拠にしない（`ACPT-7`）。
 
 use super::*;
+use crate::session_logout::revoke_current_session;
 
 /// 復旧の制限による拒否で、外向きが 403 の種類になるか。
 fn restricted(got: Result<(), ReauthGateRefusal>) -> bool {
@@ -84,6 +85,39 @@ fn life_29_the_same_recovery_session_completes_the_recovery() {
     );
     assert!(world.ledger.calls() == 0, "appended");
     assert!(recover(&world, &holder(&value), now_ms).is_ok(), "recovery");
+}
+
+// LIFE-29・THRT-25: 期限切れ・使用済み・失効済みの復旧セッションは、未知と同じ「セッションが無効」にする。
+#[test]
+fn life_29_a_dead_recovery_session_is_not_told_apart() {
+    let now_ms = DONE + 1;
+    let holder = |world: &World, value: &SecretString| {
+        block_on(world.model.authenticate_session(&presented(value), now_ms))
+            .expect("store")
+            .expect("live")
+    };
+    let dead = Err(ReauthGateRefusal::SessionInvalid);
+    for operation in ALL {
+        let (world, _, state_id) = World::new(DONE);
+        let value = recovery_session(&world);
+        let got = attempt(&world, operation, &value, &state_id, EXPIRY, 0);
+        assert!(got == dead, "{operation:?}: expired");
+        let current = holder(&world, &value);
+        assert!(
+            recover(&world, &current, now_ms).is_ok(),
+            "{operation:?}: recovery"
+        );
+        let got = attempt(&world, operation, &value, &state_id, now_ms, 1);
+        assert!(got == dead, "{operation:?}: used");
+
+        let (world, _, state_id) = World::new(DONE);
+        let value = recovery_session(&world);
+        let current = holder(&world, &value);
+        let _cleared =
+            block_on(revoke_current_session(&world.model, &current, now_ms)).expect("revoked");
+        let got = attempt(&world, operation, &value, &state_id, now_ms, 2);
+        assert!(got == dead, "{operation:?}: revoked");
+    }
 }
 
 // AUDB-6: 復旧のスコープを通常と読む保存先では、同じ集計が成功を報告する。上の試験の空振りの防止。

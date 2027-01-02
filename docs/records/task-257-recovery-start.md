@@ -97,6 +97,17 @@ API Key の操作は外向き 1 種類と監査の語を保つため、`SessionI
 （`ledger_append::complete_recovery_ledger_first`）。`session_logout::revoke_current_session` はスコープを見ず自分のセッションを終わらせる。
 `session_value::authenticate_and_touch_session` は復旧セッションも認証する（スコープは保証しない）。
 
+`D-2026-12-25-3` の (3)(c) と `D-2026-12-25-4` の (3)(f) は、復旧セッションの拒否を「セッションが無効」のままとしていた。
+復旧セッションの分だけ、`LIFE-29` の 403 に合わせて変える（利用者の答え: 2027-01-02 02:44 UTC。#1746 の issuecomment-8297102019。
+spec への記録は次の仕様の提出で行う）。再認証を促すエラーを返さないことと、スコープ未保存の扱いは変えない。
+
+### `TASK-236` の記録の表との関係
+
+`docs/records/` の接頭辞 `task-236-` の付いた `reauth-freshness.md` の 8 章と 12 章の表の `SessionInvalid` から、
+有効な復旧セッションを分けた。外向きの種類は `RecoverySession`（403。コードの語は無い。`LIFE-29`）。
+再認証にも新しいログインにも送らず、新しい passkey の登録を続ける案内にする（Claude の案。画面は組込み先）。
+スコープ未保存・未知・失効は `SessionInvalid` のまま。
+
 ### 試験
 
 | 観点 | 試験 |
@@ -105,6 +116,8 @@ API Key の操作は外向き 1 種類と監査の語を保つため、`SessionI
 | 追加・再発行・削除・連絡先・招待の入口で成功 0 件・状態不変 | `recovery_use_tests::life_29_a_recovery_session_never_succeeds` |
 | 同じ復旧セッションで完了が成立し、通常のセッションは拒否 | `…::life_29_the_same_recovery_session_completes_the_recovery` |
 | 陰性対照（復旧のスコープを通常と読む保存先） | `…::the_tally_reports_a_store_that_widens_the_recovery_scope` |
+| 期限切れ・使用済み・失効済みの復旧セッションは「セッションが無効」 | `…::life_29_a_dead_recovery_session_is_not_told_apart` |
+| 招待の一覧は復旧セッションを認可の前に拒否 | `invitation_revoke/tests.rs` の `a_refused_list_reads_nothing_and_is_audited` |
 
 ### 書き換えによる確かめ
 
@@ -129,7 +142,7 @@ API Key の操作は外向き 1 種類と監査の語を保つため、`SessionI
 
 - #1748: 復旧セッションで登録を始める入口と、そのための state の種類（`PKEY-14`）はまだ無い。
 - #1747: 連絡先の変更の拒否が復旧の制限によることは `RecoverySession` で確かめられる。
-- セッションの一覧と他のセッションの失効は、復旧セッションを拒むが 403 の種類を持たない。分けるかは未決。
+- セッションの一覧・他の全失効・個別の失効は、復旧セッションを拒むが 403 の種類を持たない（`IRUI-15` の「他の操作」に当たるかは未決。決める人は利用者。追跡先: #8449）。
 - 承認の画面の `session_valid` に、復旧セッションを真で渡さない前提がある（`TASK-177`・`TASK-238`）。
 - 入口の公開・結線はしていない。公開の条件は #8321 のまま。
 
@@ -145,3 +158,15 @@ API Key の操作は外向き 1 種類と監査の語を保つため、`SessionI
 
 保存の条件・SQL は変えていないので、PostgreSQL の試験は流していない。
 セキュリティの確認は、実装した担当自身が OWASP Top 10 の観点で差分を見たもので、`security-auditor` の独立した監査ではない。
+
+監査の指摘への対応（試験・コメント・記録）の後に、`f33901e75` を基準にした作業ツリーで流した分:
+
+| コマンド | 終了コード |
+| --- | --- |
+| `cargo test -p fandhe-auth-core --locked`（通過 4836・失敗 0・無視 2） | 0 |
+| `cargo clippy -p fandhe-auth-core --all-targets --all-features --locked -- -D warnings` | 0 |
+| `cargo fmt --all -- --check`・`make check` | 0 |
+
+足した試験は、次の形に壊して `--lib` の対象の 1 件が終了コード 101 になることを見た（壊した形は残していない）。
+無効なセッションを `RecoverySession` にする（期限切れで失敗）。〔モック〕が使用済み・失効の復旧の行にも答える（使用済みで失敗。
+失効済みの分だけが落ちることは単独では見ていない）。招待の一覧がスコープを見ない認証を使う。
