@@ -32,6 +32,7 @@
 //! 保留した認可要求の表示の判定は [`pending_authz_display`] に置く（仮称・人の確認待ち。`UISF-5` の本体の部分を参照。TASK-774）。
 //! DPoP proof の検証部（D1〜D9・D11〜D14）の枠は `dpop` に置く（置き場と module 名は提案で、人の確認待ち）。
 //! 決まるまで crate の外に出さない（TODO(#7173)）。
+//! 認証が要る操作が引数で受ける主体の型と、資格情報の種別による拒否は `authenticated_principal` に置く（仮称・crate 内・人の確認待ち。`PKEY-41`・TASK-781 6/8）。
 //! 本人が passkey を削除する操作の入口は `passkey_delete` に置く。再認証の鮮度を確かめてから `ledger_append` の台帳先行の削除を通し、操作中のセッションは残す（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-33`・`SESS-34`・`SESS-38`・`AUDB-68`・TASK-234 1/6・4/6・TASK-616 6/8）。
 //! passkey の操作を始めてよいかの判定は `passkey_start` に置く（仮称・crate 内・人の確認待ち。`UISF-7` の本体の部分。TASK-774 4/8）。
 //! passkey の state の種類と本人を持つ型は `passkey_state` に置く（仮称・crate 内・人の確認待ち。TASK-190 1/8・2/8 で state の保存と `state_id` だけを返す処理、3/8 で一度だけの消費と期限の判定、追記 1/2 で login/finish の種類の照合を追加）。
@@ -109,6 +110,14 @@ pub mod attempt_gate;
 mod audit_writer;
 pub mod auth_config;
 pub mod auth_event_sink;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; the operations that take it have no production caller yet"
+    )
+)]
+mod authenticated_principal;
 pub mod client_registry;
 #[cfg_attr(
     not(test),

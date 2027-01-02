@@ -16,21 +16,23 @@
 
 use std::time::Duration;
 
+use crate::authenticated_principal::AuthenticatedPrincipal;
 use crate::db_contract::{
-    CredentialId, CredentialStore, LedgerApplicationStore, LedgerWriterId, PresentedSession,
-    RevocationStore, SessionStore, StoreError, TombstoneLedger,
+    CredentialId, CredentialStore, LedgerApplicationStore, LedgerWriterId, RevocationStore,
+    SessionStore, StoreError, TombstoneLedger,
 };
 use crate::ledger_append::{
     EntranceRefusal, LedgerWrite, LedgerWriteError, remove_credential_ledger_first,
 };
+use crate::reauth_gate::rejection::ReauthGateRejection;
 use crate::reauth_gate::{ReauthGateRefusal, require_fresh};
 
 #[cfg(test)]
 mod tests;
 
-/// 削除の要求。本人は受けず、提示されたセッションからだけ取る。
+/// 削除の要求。本人は受けず、主体のセッションを関門が引いた結果からだけ取る（`PKEY-41`）。
 pub(crate) struct PasskeyDeleteRequest<'a> {
-    pub(crate) presented: &'a PresentedSession,
+    pub(crate) principal: AuthenticatedPrincipal<'a>,
     pub(crate) credential_id: CredentialId,
     /// 判定と書き込みに使う時刻（UTC ミリ秒。`AUDB-16`）。
     pub(crate) now_ms: i64,
@@ -59,6 +61,20 @@ pub(crate) enum PasskeyDeleteError {
     /// 残る（`SESS-33`）。再適用の後に入口から再試行しても [`Self::Denied`] で、残りの失効に届かない。
     /// 解けるまで入口を外へつながない。TODO(#8324)
     Unconfirmed(StoreError),
+}
+
+impl PasskeyDeleteError {
+    /// 関門と条件つきの削除の拒否の外向きの種類（`THRT-25`）。
+    ///
+    /// [`Self::Unconfirmed`] で `Some` でも「削除されなかった」を意味しない。台帳の記録は残り、再適用で passkey が
+    /// 失効しうる。画面で消えていないと示さない。
+    pub(crate) fn session_rejection(self) -> Option<ReauthGateRejection> {
+        match self {
+            Self::Gate(refusal) => Some(refusal.fold()),
+            Self::Unconfirmed(error) => ReauthGateRejection::of_acting_write(error),
+            Self::Denied | Self::Read(_) | Self::Ledger(_) => None,
+        }
+    }
 }
 
 fn failed(error: LedgerWriteError<EntranceRefusal>) -> PasskeyDeleteError {
@@ -99,13 +115,13 @@ where
     R: RevocationStore,
 {
     let PasskeyDeleteRequest {
-        presented,
+        principal,
         credential_id,
         now_ms,
         window,
         writer,
     } = request;
-    let holder = require_fresh(sessions, presented, now_ms, window)
+    let holder = require_fresh(sessions, principal.presented(), now_ms, window)
         .await
         .map_err(PasskeyDeleteError::Gate)?;
     // TODO(TASK-614): 最後の 1 つの拒否は契約の側で原子的に行う。一覧の件数を読んで判定しない。

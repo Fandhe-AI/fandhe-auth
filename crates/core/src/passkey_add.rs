@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
 
+use crate::authenticated_principal::AuthenticatedPrincipal;
 use crate::db_contract::{
-    CredentialAddition, CredentialStore, PresentedSession, SessionStore, StoreError,
-    WebauthnStateStore,
+    CredentialAddition, CredentialStore, SessionStore, StoreError, WebauthnStateStore,
 };
 use crate::invitation::{RegistrationResponseRejection, RegistrationVerifyPort};
 use crate::passkey_state::{
@@ -21,14 +21,15 @@ use crate::passkey_state::{
     consume_finish_state_id, issue_state,
 };
 use crate::ports::Rng;
+use crate::reauth_gate::rejection::ReauthGateRejection;
 use crate::reauth_gate::{ReauthGateRefusal, require_fresh};
 
 #[cfg(test)]
 mod tests;
 
-/// start の要求。本人は受けず、提示されたセッションからだけ取る。
+/// start の要求。本人は受けず、主体のセッションを関門が引いた結果からだけ取る（`PKEY-41`）。
 pub(crate) struct PasskeyAddStartRequest<'a> {
-    pub(crate) presented: &'a PresentedSession,
+    pub(crate) principal: AuthenticatedPrincipal<'a>,
     /// state に保存する不透明な本体。
     pub(crate) body: &'a SecretString,
     /// 判定と書き込みに使う時刻（UTC ミリ秒。`AUDB-16`）。
@@ -41,7 +42,7 @@ pub(crate) struct PasskeyAddStartRequest<'a> {
 
 /// finish の要求。応答の中身は検証の口の実装が持ち、本体は受け取らない。
 pub(crate) struct PasskeyAddFinishRequest<'a> {
-    pub(crate) presented: &'a PresentedSession,
+    pub(crate) principal: AuthenticatedPrincipal<'a>,
     pub(crate) state_id: &'a StateId,
     pub(crate) now_ms: i64,
     pub(crate) window: Option<Duration>,
@@ -69,6 +70,17 @@ pub(crate) enum PasskeyAddFinishError {
     Register(StoreError),
 }
 
+impl PasskeyAddFinishError {
+    /// 関門と条件つきの登録の拒否の外向きの種類。state の拒否などは `None`（`THRT-25`）。
+    pub(crate) fn session_rejection(self) -> Option<ReauthGateRejection> {
+        match self {
+            Self::Gate(refusal) => Some(refusal.fold()),
+            Self::Register(error) => ReauthGateRejection::of_acting_write(error),
+            Self::State(_) | Self::ResponseInvalid => None,
+        }
+    }
+}
+
 /// 再認証を確かめてから、本人の追加登録の state を発行する。
 ///
 /// - 戻り値: `StateId` だけ。
@@ -83,9 +95,14 @@ where
     S: SessionStore,
     W: WebauthnStateStore + ?Sized,
 {
-    let holder = require_fresh(sessions, request.presented, request.now_ms, request.window)
-        .await
-        .map_err(PasskeyAddStartError::Gate)?;
+    let holder = require_fresh(
+        sessions,
+        request.principal.presented(),
+        request.now_ms,
+        request.window,
+    )
+    .await
+    .map_err(PasskeyAddStartError::Gate)?;
     let binding = StateBinding::AddPasskey(holder.into_principal());
     issue_state(
         states,
@@ -117,9 +134,14 @@ where
     C: CredentialStore,
     V: RegistrationVerifyPort + ?Sized,
 {
-    let holder = require_fresh(sessions, request.presented, request.now_ms, request.window)
-        .await
-        .map_err(PasskeyAddFinishError::Gate)?;
+    let holder = require_fresh(
+        sessions,
+        request.principal.presented(),
+        request.now_ms,
+        request.window,
+    )
+    .await
+    .map_err(PasskeyAddFinishError::Gate)?;
     let state = consume_finish_state_id(
         states,
         request.state_id,

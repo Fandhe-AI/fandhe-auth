@@ -8,10 +8,11 @@ use super::{
     ContactChange, ContactChangeEffect, ContactChangeError, ContactChangeRequest,
     change_contact_with_session,
 };
-use crate::db_contract::{Contact, StoreError};
+use crate::db_contract::{Contact, Rejection, StoreError};
 use crate::reauth_gate::fake_tests::{
     AUTH_AT, FRESH, FakeSessions, WINDOW, presented, principal, refusals,
 };
+use crate::reauth_gate::rejection::ReauthGateRejection;
 use crate::session_value::completion_tests::block_on;
 
 const WHO: u8 = 1;
@@ -130,4 +131,23 @@ fn a_failed_change_stays_a_failure_without_retry() {
         assert!(got == Ok(Err(error)), "{got:?}");
         assert!(calls.lock().unwrap().len() == 1);
     }
+}
+
+// SESS-38・THRT-25: 状態を変える側の拒否を写すと、関門の前に失効していたときと同じ外向きの値になる。
+#[test]
+fn a_refused_write_looks_like_an_invalid_session() {
+    let calls = Mutex::default();
+    let gone = FakeSessions {
+        auth: Ok(None),
+        ..FakeSessions::ok(WHO, AUTH_AT)
+    };
+    let refused = run(&gone, &calls, Ok(()), FRESH, WINDOW).expect_err("gate");
+    let before = refused.session_rejection();
+    assert!(before.is_some());
+
+    let consumed = StoreError::Rejected(Rejection::AlreadyConsumed);
+    let sessions = FakeSessions::ok(WHO, AUTH_AT);
+    let written = run(&sessions, &calls, Err(consumed), FRESH, WINDOW).expect("gate passed");
+    let after = written.err().and_then(ReauthGateRejection::of_acting_write);
+    assert!(after == before);
 }

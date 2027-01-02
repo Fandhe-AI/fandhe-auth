@@ -11,6 +11,7 @@ use super::{
     AUTH_AT, Credentials, FRESH, SPARE, STRANGER, Split, TARGET, UNKNOWN_ID, WINDOW, authenticated,
     credential_id, delete, logged_in, writer,
 };
+use crate::authenticated_principal::{AuthenticatedPrincipal, CallerCredential};
 use crate::db_contract::{
     ActingSessionAfter, ActingSessionCondition, CredentialRevocation, LedgerActor, LedgerChange,
     LedgerRecord, NewLedgerEntry, Rejection, StoreError, TombstoneLedger,
@@ -212,7 +213,8 @@ fn the_entry_writes_nothing_to_the_session_store() {
     let sessions = FakeSessions::ok(TARGET.0, AUTH_AT);
     let value = fake_presented();
     let request = PasskeyDeleteRequest {
-        presented: &value,
+        principal: AuthenticatedPrincipal::from_credential(CallerCredential::Session(&value))
+            .expect("session principal"),
         credential_id: credential_id(TARGET.1),
         now_ms: FRESH,
         window: WINDOW,
