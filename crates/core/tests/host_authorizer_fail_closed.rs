@@ -244,7 +244,12 @@ fn host_15_every_refusal_is_recorded_once_and_never_executes() {
 #[test]
 fn host_15_allow_executes_exactly_once_positive_control() {
     for (act, _) in ACTIONS {
-        assert_allowed(run(Ok(Decision::Allow), Some(Ok(())), "a", act, "r"));
+        let resource = if act == AdminAction::DeleteOwnPrincipal {
+            "a"
+        } else {
+            "r"
+        };
+        assert_allowed(run(Ok(Decision::Allow), Some(Ok(())), "a", act, resource));
     }
 }
 
@@ -278,6 +283,15 @@ fn life_49_self_suspend_and_delete_are_refused_even_when_the_host_allows() {
             assert_refused(got, op, reason);
         }
     }
+    // 本人の自己削除は、逆に別人が対象なら拒否する。
+    let got = run(
+        allow,
+        Some(Ok(())),
+        "p",
+        AdminAction::DeleteOwnPrincipal,
+        "q",
+    );
+    assert_refused(got, "delete_own", "self_target");
 }
 
 // 限界: 正規化しないので、表し方が違う同じ本人は検出しない。

@@ -312,3 +312,7 @@ member の再招待と管理者の自己再招待を、件数の試験で確か�
 対象ごとに流し、410 件成功・失敗 0。`principal_scope_pg` は 1 回目に 8 件が DB の起動の失敗（`StartFailed`）で落ち、
 並列を下げた流し直しで合格した。`ops_registry_pg` は dev ビルドでは 1 回の実行の上限（600 秒）内に終わらず、
 `--release` で流した。最後に足した陽性対照は、上の変異（対象の確認を外した版）で流した `invitation_contract_pg` で通した。
+
+## 追記: TASK-266 の 4/8
+
+停止・削除の自己対象の拒否は `docs/records/task-266-self-transition.md`（#1874）。

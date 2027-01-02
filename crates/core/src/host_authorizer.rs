@@ -336,9 +336,13 @@ impl AdminAction {
     }
 }
 
-/// 自己対象を禁じる操作で、操作者と対象が同じか。比較は文字列の一致。
+/// 自己対象を禁じる操作で、操作者と対象が同じか。本人の自己削除は、逆に違えば拒否する。比較は文字列の一致。
 fn is_forbidden_self_target(action: AdminAction, actor: &ActorId, resource: &ResourceId) -> bool {
-    action.forbids_self_target() && actor.as_str() == resource.as_str()
+    let same = actor.as_str() == resource.as_str();
+    match action {
+        AdminAction::DeleteOwnPrincipal => !same,
+        _ => action.forbids_self_target() && same,
+    }
 }
 
 /// 認可の判定。2 値に閉じる。
@@ -394,6 +398,8 @@ impl std::error::Error for AuthorizeError {}
 /// - 知らない操作には `Ok(Decision::Allow)` を返さない。
 /// - `action` を見ずに許可する実装・`_ => Allow` の実装は、操作が増えると更新しただけで許可が広がる
 ///   （管理者の招待 `InviteAdministrator` も許可する）ので直す。
+/// - 操作を見る前に「管理者なら許可」と答える実装は、[`AdminAction::DeleteOwnPrincipal`] で管理者の自己削除を通す。
+///   この操作を先に分け、管理者には許可しない。
 ///
 /// 本体側の扱い: `Ok(Allow)` だけが次の判定に進める。`Deny` と `Err` は拒否（HOST-14・HOST-15）。
 pub trait HostAuthorizer: Send + Sync {
