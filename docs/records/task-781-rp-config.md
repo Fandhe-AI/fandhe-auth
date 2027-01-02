@@ -223,6 +223,8 @@ port の両端（1・65535）の受理は `production_accepts_origin_port_bounda
 
 `make check` の 1 回目は、呼び出しに付けた時間の上限（560 秒）で打ち切られた（終了コード 124）。上限を付けずに流し直した結果が上の行である。
 
+その後 `main`（`57f3c6c6b`）を取り込んだ。`572e00793` との差は、`rp_config.rs` では監査の指摘で直した試験のコメント 1 行だけで、`Cargo.lock` には無い。取り込みとこの直しの後の版では `cargo test -p fandhe-auth-core --lib rp_config`（58 件、失敗 0）・`make build`・`make lint`・`make check` を流した（終了コード 0）。上のほかのコマンドと下の表の 8 通りは流し直しておらず、先端の結果は PR の CI による。
+
 ### 壊し方と落ちた試験
 
 判定を一時的に 1 か所ずつ変えて `--lib rp_config` を流し、毎回戻した（コミットしていない）。8 通りとも、下の試験だけが落ちた。前段までの 52 件はどれでも落ちなかった。
@@ -245,3 +247,4 @@ port の両端（1・65535）の受理は `production_accepts_origin_port_bounda
 - `webauthn-rs` 側の RP ID と origin の検査は未検証（#1766）。
 - `RpConfig`・`validate`・`RpConfigRejected` の公開の範囲と表示名の欄は、#5449 の着手の前に利用者へ伺う。
 - `PKEY-17` の対照 1 組は拒否のままで（3/8）、満たしたかの判定は人に残る。
+- 不正な punycode のラベルと、同じ origin の重複を受理する（この段より前からの動きで、変えていない）。拒否に変えるかは利用者に伺う。

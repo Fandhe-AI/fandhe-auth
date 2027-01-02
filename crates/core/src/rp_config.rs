@@ -1553,7 +1553,7 @@ mod tests {
         );
     }
 
-    // PKEY-18・PKEY-40: RP ID が origin の公開サフィックスと同じラベル数なら拒否（PSL の例外規則の下位。本体の設計）。
+    // PKEY-18・PKEY-40: RP ID が origin の公開サフィックスと同じラベル数なら拒否（host が PSL の例外規則の名前か、その下位。本体の設計）。
     #[test]
     fn production_rejects_rp_id_equal_to_origin_public_suffix() {
         for (rp_id, origin) in [
