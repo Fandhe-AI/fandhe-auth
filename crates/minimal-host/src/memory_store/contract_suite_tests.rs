@@ -16,14 +16,15 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_core::db_contract::{ChangeKind, SessionRevocation, SessionStore};
 use fandhe_auth_core::db_contract::{
-    CredentialAddition, CredentialStore, OwnSessionRevocation, OwnSessionRevoked,
-    RecoveryCodeReissue, RevocationStore,
+    CredentialAddition, CredentialRevocation, CredentialStore, OwnSessionRevocation,
+    OwnSessionRevoked, RecoveryCodeReissue, RevocationStore,
 };
 use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
 use fandhe_auth_db_tests::contract::auth_code::injection::{
     self, AuthCodeInterruptedExchange, AuthCodeRecordReadBack,
 };
 use fandhe_auth_db_tests::contract::credential::additional::CredentialInterleavedAddition;
+use fandhe_auth_db_tests::contract::credential::delete_condition::CredentialInterleavedRevocation;
 use fandhe_auth_db_tests::contract::invitation::issue::{
     InterleavedWrite, InvitationInterleavedRevocation, InvitationInterruptedIssue,
     InvitationIssueReadBack,
@@ -298,6 +299,20 @@ impl CredentialInterleavedAddition for MemoryStore {
         Ok(InterleavedOutcome {
             change_committed_first: true,
             outcome: self.register_additional_credential(addition).await,
+        })
+    }
+}
+
+impl CredentialInterleavedRevocation for MemoryStore {
+    async fn revoke_credential_with_interleaved_change<'a>(
+        &'a self,
+        revocation: Recorded<CredentialRevocation>,
+        change: InterleavedOperation<'a>,
+    ) -> Result<InterleavedOutcome<()>, StoreError> {
+        change.await?;
+        Ok(InterleavedOutcome {
+            change_committed_first: true,
+            outcome: self.revoke_credential_with_notice(revocation).await,
         })
     }
 }
