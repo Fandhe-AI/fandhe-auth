@@ -6,6 +6,7 @@
 use core::fmt;
 
 use super::ReauthGateRefusal;
+use crate::db_contract::{Rejection, StoreError};
 
 // TODO(TASK-34): PoC の値を置いた仮の値。エラー形式の統一の後に最終にする。
 const REAUTH_REQUIRED_STATUS: u16 = 403;
@@ -97,6 +98,36 @@ impl ReauthGateRefusal {
             Self::SessionInvalid => ReauthGateRejection::SessionInvalid,
             // 再認証で直らないので、再認証を促さない。
             Self::SessionStore(_) | Self::WindowInvalid => ReauthGateRejection::Unavailable,
+        }
+    }
+}
+
+impl ReauthGateRejection {
+    /// 操作中のセッションを条件にする書き込みの誤りを写す（`SESS-38`・`THRT-25`。名前は仮称）。
+    ///
+    /// - 前提: `ActingSessionCondition` を受ける書き込みの結果だけを渡す。コード・state・招待・refresh の消費の
+    ///   結果は渡さない（同じ値が使用済みを表す）。再利用の検知（`ReuseDetected`）にも当てない。
+    /// - 戻り値: `None` はセッションの無効ではないことで、成功ではない。
+    pub(crate) fn of_acting_write(error: StoreError) -> Option<Self> {
+        // ワイルドカードを置かない。種類が増えたら写し先を決めるまでコンパイルを止める。
+        match error {
+            StoreError::Rejected(rejection) => match rejection {
+                // 再認証では直らないので `ReauthRequired` にしない（`SESS-45`）。
+                Rejection::AlreadyConsumed => Some(Self::SessionInvalid),
+                Rejection::AlreadyRegistered
+                | Rejection::Expired
+                | Rejection::Reused
+                | Rejection::CapacityReached
+                | Rejection::AlreadyLinked
+                | Rejection::LastLoginMethod
+                | Rejection::Collision
+                | Rejection::ActorNotAccepted
+                | Rejection::DifferentLedger
+                | Rejection::UnregisteredLedger
+                | Rejection::LedgerRecordRequired
+                | Rejection::StateMismatch => None,
+            },
+            StoreError::Retryable | StoreError::Unknown => None,
         }
     }
 }

@@ -11,6 +11,7 @@ use crate::db_contract::{
     StoreError,
 };
 use crate::ports::{Rng, RngError};
+use crate::reauth_gate::rejection::ReauthGateRejection;
 use crate::reauth_gate::{ReauthGateRefusal, require_fresh};
 use crate::recovery_code_issue::{IssuedRecoveryCodes, generate_recovery_codes};
 
@@ -28,6 +29,17 @@ pub(crate) enum RecoveryCodeReissueError {
     InvalidCodes,
     /// 契約の操作の失敗。`Unknown` は反映済みかもしれず、成功と読まない（`AUDB-28`）。
     Reissue(StoreError),
+}
+
+impl RecoveryCodeReissueError {
+    /// 関門と条件つきの再発行の拒否の外向きの種類。ほかは `None`（`THRT-25`）。
+    pub(crate) fn session_rejection(self) -> Option<ReauthGateRejection> {
+        match self {
+            Self::Gate(refusal) => Some(refusal.fold()),
+            Self::Reissue(error) => ReauthGateRejection::of_acting_write(error),
+            Self::Random(_) | Self::InvalidCodes => None,
+        }
+    }
 }
 
 /// 再認証を確かめてから、本人の復旧コードを置き換える。

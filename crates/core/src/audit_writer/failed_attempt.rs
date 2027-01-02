@@ -41,6 +41,7 @@ impl<S: AuditStore> AuditWriter<S> {
     /// 業務の単位が終わった後に、`classify` が `Some` を返した失敗を 1 件追記する（AUDB-26）。
     ///
     /// 再試行せず、追記の成否は戻り値で返す（AUDB-28・THRT-25）。成功には `None` を返す。
+    /// 操作中のセッションを条件にする書き込みの拒否（`session_rejection` が `Some`）は `ReuseDetected` に当てない。
     pub(crate) async fn record_failed_attempt_after<T, F, C>(
         &self,
         business: F,
@@ -72,6 +73,7 @@ mod tests {
     use super::*;
     use crate::audit_writer::test_support::block_on;
     use crate::db_contract::{NewAuditEntry, Rejection, StoreError};
+    use crate::recovery_code_reissue::RecoveryCodeReissueError;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -247,6 +249,46 @@ mod tests {
             let seen = db.seen.lock().unwrap();
             assert_eq!(seen.last().unwrap().kind(), want.event_kind().code());
         }
+    }
+
+    #[test]
+    fn a_refused_acting_write_is_not_recorded_as_reuse() {
+        // SESS-38・THRT-25: 同じ使用済みの値でも、条件つきの書き込みの拒否は再利用の検知にしない。
+        // 本番の分類は未配線で、下の分類は doc の約束の例示（docs/records/task-236-write-condition.md の 4.3）。
+        type Written = Result<(), RecoveryCodeReissueError>;
+        let db = Db::new(Ok(()));
+        let w = AuditWriter::new(db.clone());
+        let consumed = StoreError::Rejected(Rejection::AlreadyConsumed);
+        let refused: Written = Err(RecoveryCodeReissueError::Reissue(consumed));
+        let (_, audit) = block_on(w.record_failed_attempt_after(
+            async move { refused },
+            1,
+            None,
+            |r: &Written| match r {
+                Err(e) if e.session_rejection().is_some() => None,
+                Err(RecoveryCodeReissueError::Reissue(e)) if *e == consumed => {
+                    Some(FailedAttempt::ReuseDetected)
+                }
+                _ => None,
+            },
+        ))
+        .into_parts();
+        assert!(audit.is_none());
+        assert_eq!(db.appends.load(Ordering::SeqCst), 0);
+
+        // 対照: コードの消費の使用済みは 1 件になる。
+        let _ = block_on(w.record_failed_attempt_after(
+            async move { Err::<(), _>(consumed) },
+            1,
+            None,
+            |r| match r {
+                Err(StoreError::Rejected(Rejection::AlreadyConsumed)) => {
+                    Some(FailedAttempt::ReuseDetected)
+                }
+                _ => None,
+            },
+        ));
+        assert_eq!(db.appends.load(Ordering::SeqCst), 1);
     }
 
     #[test]
