@@ -6,6 +6,7 @@
 //! F1 `://` の後ろがある文字列は、固定の表と件数まで一致する。`db-tests` は表でなく予約ドメインで見る。
 //! F2 `://` で終わる文字列は、接頭辞の照合の直接の引数か、表の行だけ。
 //! F3 `env!`・`option_env!`・`include_str!`・`include_bytes!` は、呼び出しも、名前を単独でマクロに渡す形も 0 件。
+//! `include` は名前を渡す形を F3 で数え、直接の呼び出しは共有の部品が検査不能にする。
 //!
 //! 限界: `://` を含まない断片の組み立て、バイト配列・数値・文字の組み立て、手続きマクロ、外の crate の定数、
 //! 実行時の環境変数、表の URL の使い回し、`src` の外（`build.rs` など）、内側の括弧や `,`・`;` 以外の
@@ -146,9 +147,15 @@ fn in_macro_arguments(tokens: &[String], i: usize) -> bool {
 }
 
 /// F3 の対象のマクロの呼び出し・マクロへの単独の引数・`use` の別名の取り込みがある行。
-/// 後ろに引数の文字列が無ければ 0。
+/// 8 字句以内で、`;` より前に引数の文字列が無ければ 0。
 fn embedding_lines(tokens: &[String]) -> Vec<usize> {
-    const MACROS: [&str; 4] = ["env", "option_env", "include_str", "include_bytes"];
+    const MACROS: [&str; 5] = [
+        "env",
+        "option_env",
+        "include",
+        "include_str",
+        "include_bytes",
+    ];
     (0..tokens.len())
         .filter(|&i| MACROS.contains(&tokens[i].as_str()))
         .filter(|&i| {
@@ -157,7 +164,7 @@ fn embedding_lines(tokens: &[String]) -> Vec<usize> {
                 || (is_lone_argument(tokens, i) && in_macro_arguments(tokens, i))
         })
         .map(|i| {
-            let mut after = tokens[i..].iter().take(8);
+            let mut after = tokens[i..].iter().take(8).take_while(|t| *t != ";");
             after
                 .find_map(|t| literals::decode(t))
                 .map_or(0, |(line, _)| line)
@@ -387,10 +394,17 @@ fn fixed_issuer_forms_are_rejected() {
         ),
         ("F3", r#"const A: &str = via![std::include_str; "zz.txt"];"#),
         ("F3", r#"const A: &[u8] = via! { include_bytes };"#),
+        (
+            "F3",
+            r#"macro_rules! via { ($m:ident, $k:literal) => { $m!($k) } } const A: &str = via!(include, "zz.inc");"#,
+        ),
     ] {
         assert_rejected(ADDED, rule, src);
     }
-    // `include!` は共有の部品が検査不能にする。
+    // 違反の行は、文をまたいで探さない。
+    let bad = with_added(&[(ADDED, "use std::env as zz;\nconst A: &str = \"x\";")]);
+    assert_eq!(bad, [format!("F3 {ADDED}:0")]);
+    // `include!` の直接の呼び出しは共有の部品が検査不能にする。
     assert!(kept_unit(ADDED, r#"include!("zz.rs");"#).is_err());
 }
 

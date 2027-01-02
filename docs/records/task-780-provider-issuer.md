@@ -217,9 +217,9 @@ doc コメント、`#[cfg(test)]` の項目と試験の mod、`tests/`、試験�
 - F1: `://` の後ろがある文字列は、固定の表（ファイル・リテラル・件数）と過不足なく一致する。`concat!` はつないで見る。
   `db-tests` は表でなく、末尾の差し込みと port を除いたホストが `.example`・`.invalid`・`.test` で、`@` が無いことを見る。
 - F2: `://` で終わる文字列は、`strip_prefix`・`starts_with`・`split_once` の直接の引数か、表の行だけ。
-- F3: `env!`・`option_env!`・`include_str!`・`include_bytes!` は 0 件（`include!` は共有の部品が検査不能にする）。
-  この 4 つの名前をマクロの呼び出しに単独の引数で渡す形（`via!(env, ..)`。`macro_rules!` の `$m!` を経由する呼び出し）も
-  数える。同じ名前の変数を単独で渡す場合も違反になる（安全側）。
+- F3: `env!`・`option_env!`・`include_str!`・`include_bytes!` は 0 件（`include!` の直接の呼び出しは共有の部品が検査不能にする）。
+  この 4 つと `include` の名前をマクロの呼び出しに単独の引数で渡す形（`via!(env, ..)`。`macro_rules!` の `$m!` を
+  経由する呼び出し）も数える。違反の行は `;` までで探し、引数の文字列が無ければ 0 と出す。同じ名前の変数を単独で渡す場合も違反になる（安全側）。
 
 失敗の表示はファイル・行・規則名だけで、文字列の中身は出さない（`SECR-23`）。共有の `lex` は中身を捨てるので、
 前処理（`literals.rs`）で文字列を識別子に置き換える。共有の部品は変えていない。
@@ -249,6 +249,8 @@ doc コメント、`#[cfg(test)]` の項目と試験の mod、`tests/`、試験�
 - F3 にマクロへの単独の引数を足した後に流し直したのは、この走査の試験（7 passed・506 ファイル・9884 件）、
   `cargo clippy -p fandhe-auth-core --all-targets -- -D warnings`、`cargo fmt --all -- --check`。`make check` は
   時間の上限で打ち切り、`make test`・`make lint` とあわせて足した後は未検証。
+- F3 に `include` の名前を足した後（2027-01-02）: この走査の試験は 7 passed・506 ファイル・9884 件で終了コード 0、同じ対象の
+  `cargo clippy -- -D warnings` は終了コード 0。`include` を外した形では、`via!(include, ..)` の対照で落ちる（終了コード 101）。
 
 変異（どちらもコミットしていない。終了コード 101）:
 
