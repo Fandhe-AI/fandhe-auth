@@ -66,7 +66,7 @@ spec の本文は写さず、ID と項で引く。名前は全て仮称。1/8〜
 | 署名・検証（`SIGN-1`・`SIGN-2`） | 公開鍵の集合と既存の発行・検証 | `jws_verify` の `generated_key_tests` | 保存と読み戻しは通らない | |
 | 読み戻した後の検証（`SIGN-21`） | `store`・`published` | `jws_verify` の `reloaded_key_tests` | JWKS の文書と配信 | |
 | 更新の順序（`SIGN-29`） | `lifecycle`・`store`・`published` | `jws_verify` の `key_rotation_order_tests` | 同時の切替 | |
-| HTTP の層と DB の接続を持たない | module 全体 | `make sign-deps`（HTTP の枠組み）・`make lint` の `db-deps`・`lib-deps` | 依存の有無だけを見る | |
+| HTTP の層と DB の接続を持たない | module 全体 | `make sign-deps`（HTTP の枠組み）・`make lib-deps`（DB のドライバーほか） | 依存の有無だけを見る（`lib-deps` は dev の依存を見ない） | |
 
 - 受け先: JWKS の文書・配信・再起動・2 インスタンスは `TASK-356`、契約への接続と DB は `TASK-349`。
 - `TASK-348` の成果物は「crate」と書かれ、今は module である差が残る（`D-2026-12-31-3` の (4)(d)。記録者の読み）。
