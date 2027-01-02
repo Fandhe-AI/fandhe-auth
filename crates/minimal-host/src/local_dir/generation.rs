@@ -1,14 +1,13 @@
 //! 復元の世代の実装。`<root>/values/<世代>` の中身は同じ世代の 10 進で、今の世代は最大の番号。
 
 use std::fmt;
-use std::fs;
 use std::path::PathBuf;
 
 use fandhe_auth_core::db_contract::{
     GenerationAdvance, GenerationStore, RestoreGeneration, StoreError,
 };
 
-use super::{Published, create_root, failed, number_name, numbers, publish};
+use super::{Published, create_root, number_name, numbers, publish, read_text};
 
 const VALUES: &str = "values";
 
@@ -54,7 +53,7 @@ impl LocalDirGenerationStore {
     fn read(&self) -> Result<RestoreGeneration, StoreError> {
         let values = self.root.join(VALUES);
         let last = numbers(&values)?.pop_last().ok_or(StoreError::Unknown)?;
-        let text = fs::read_to_string(values.join(number_name(last))).map_err(failed)?;
+        let text = read_text(&values.join(number_name(last)))?;
         if text != last.to_string() {
             return Err(StoreError::Unknown);
         }

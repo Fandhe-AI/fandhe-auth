@@ -7,7 +7,8 @@
 //! - 末尾の記録や新しい世代のファイルの削除、ディレクトリごと古い写しへ戻したことは見つけられない。
 //! - 同期のファイル操作なので、その間 async の実行器を止める。ハードリンクが使えるローカルのファイルシステムが要る。
 //! - 操作のたびにファイルの一覧を読むので、件数に比例して遅くなる。
-//! - 台帳の ID は番号・記録の前後で読んで照らすだけで、契約の 1 回の読みではない（別の台帳へ替えて戻すと見つからない）。
+//! - 台帳の ID は記録のディレクトリ名に入れる。ID を読んだ後で別の台帳へ替わると、そのパスが無いので誤りになる
+//!   （ファイルを直接触って同じ名前を作ることは防げない）。
 //! - 同期の実装なので、契約テストの並行のケースの合格は排他の証拠にならない。
 //!
 //! 誤りは `Retryable` にせず [`StoreError::Unknown`] に倒し、パス・ID を出さない（`SECR-23`）。
@@ -18,7 +19,7 @@ mod record;
 
 use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 
 use fandhe_auth_core::db_contract::StoreError;
@@ -31,6 +32,8 @@ pub use ledger::LocalDirLedger;
 const PARTIAL: &str = "partial";
 /// 番号のファイル名の桁数（`i64::MAX` の桁数）。
 const NAME_LEN: usize = 19;
+/// 読み書きする 1 ファイルの上限（試験の値）。
+const MAX_FILE_BYTES: u64 = 64 * 1024;
 
 /// [`publish`] の結果。
 #[derive(Debug, PartialEq, Eq)]
@@ -81,6 +84,23 @@ fn parse_name(name: &str) -> Option<i64> {
     (number >= 1).then_some(number)
 }
 
+fn too_large(len: usize) -> bool {
+    u64::try_from(len).map_or(true, |n| n > MAX_FILE_BYTES)
+}
+
+/// 上限までの UTF-8 のファイルを読む。超えていれば誤り。
+fn read_text(path: &Path) -> Result<String, StoreError> {
+    let mut text = String::new();
+    let file = File::open(path).map_err(failed)?;
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(failed)?;
+    if too_large(text.len()) {
+        return Err(StoreError::Unknown);
+    }
+    Ok(text)
+}
+
 /// ディレクトリの項目を確定させる。Unix 以外では何もしない。
 fn sync_dir(dir: &Path) -> Result<(), StoreError> {
     if cfg!(unix) {
@@ -113,6 +133,10 @@ fn create_root(root: &Path, data: &str) -> Result<(), StoreError> {
 ///
 /// `Err` は公開できたかどうかが分からない場合を含む。
 fn publish(root: &Path, dir: &Path, name: &str, bytes: &[u8]) -> Result<Published, StoreError> {
+    // 読めない大きさのファイルは公開しない。
+    if too_large(bytes.len()) {
+        return Err(StoreError::Unknown);
+    }
     let partial = root.join(PARTIAL).join(hex(&random_16()?));
     let mut file = OpenOptions::new()
         .write(true)
@@ -196,6 +220,28 @@ mod tests {
             assert_eq!(numbers(&data), Err(StoreError::Unknown), "{bad}");
             fs::remove_file(data.join(&bad)).expect("remove");
         }
+    }
+
+    #[test]
+    fn files_over_the_size_limit_are_neither_published_nor_read() {
+        let s = Scratch::new();
+        let data = s.0.join("data");
+        let max = usize::try_from(MAX_FILE_BYTES).expect("limit");
+        let full = "a".repeat(max);
+        let over = "a".repeat(max + 1);
+        let name = number_name(1);
+        assert_eq!(
+            publish(&s.0, &data, &name, over.as_bytes()),
+            Err(StoreError::Unknown)
+        );
+        assert_eq!(numbers(&data), Ok(BTreeSet::new()));
+        assert_eq!(
+            publish(&s.0, &data, &name, full.as_bytes()),
+            Ok(Published::Done)
+        );
+        assert_eq!(read_text(&data.join(&name)), Ok(full));
+        fs::write(data.join(&name), &over).expect("write");
+        assert_eq!(read_text(&data.join(&name)), Err(StoreError::Unknown));
     }
 
     #[test]

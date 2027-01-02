@@ -36,9 +36,15 @@ fn assert_unreadable(ledger: &LocalDirLedger) {
     assert_eq!(seqs(ledger), Err(StoreError::Unknown));
 }
 
+/// 記録のディレクトリ（名前に台帳の ID を含む）。
+fn records_dir(root: &std::path::Path) -> std::path::PathBuf {
+    let id = fs::read_to_string(root.join("ledger.id")).expect("id");
+    root.join(format!("records-{id}"))
+}
+
 /// 番号の順に並んだ記録のファイル。
 fn record_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut files: Vec<_> = fs::read_dir(root.join("records"))
+    let mut files: Vec<_> = fs::read_dir(records_dir(root))
         .expect("records")
         .map(|e| e.expect("item").path())
         .collect();
@@ -133,6 +139,37 @@ fn concurrent_appends_get_distinct_numbers_without_gaps() {
     assert_eq!(seqs(&ledger), Ok(expected));
 }
 
+// AUDB-68: 追記と重なる読み取りは、1 からの続いた番号で、後から前に増えない。
+#[test]
+fn reads_during_concurrent_appends_only_grow_at_the_end() {
+    const WRITERS: u8 = 4;
+    const ROUNDS: u8 = 25;
+    let scratch = Scratch::new();
+    let root = scratch.path("ledger");
+    let reader = LocalDirLedger::create(&root).expect("create");
+    let barrier = Barrier::new(usize::from(WRITERS) + 1);
+    let reads: Vec<Vec<i64>> = std::thread::scope(|s| {
+        for n in 0..WRITERS {
+            let (root, barrier) = (&root, &barrier);
+            s.spawn(move || {
+                let ledger = LocalDirLedger::open(root).expect("open");
+                barrier.wait();
+                for _ in 0..ROUNDS {
+                    append(&ledger, n).expect("append");
+                }
+            });
+        }
+        barrier.wait();
+        (0..50).map(|_| seqs(&reader).expect("read")).collect()
+    });
+    assert!(reads.windows(2).all(|p| p[1].starts_with(&p[0])));
+    assert!(
+        reads
+            .iter()
+            .all(|r| r.iter().copied().eq((1..).take(r.len())))
+    );
+}
+
 // AUDB-68: 読めない記録・欠け・別の台帳の記録は、空や途中までにせず誤り。
 #[test]
 fn a_gap_a_broken_record_or_a_foreign_record_is_an_error() {
@@ -161,7 +198,13 @@ fn a_gap_a_broken_record_or_a_foreign_record_is_an_error() {
 
     fs::write(&files[1], &middle).expect("restore");
     assert_eq!(seqs(&ledger), Ok(vec![1, 2, 3]));
-    fs::write(root.join("records").join("extra"), b"x").expect("extra");
+
+    // 最後の記録が読めなければ、先頭の番号も返さない。
+    let tail = fs::read(&files[2]).expect("read");
+    fs::write(&files[2], b"").expect("empty");
+    assert_eq!(block_on(ledger.ledger_head()), Err(StoreError::Unknown));
+    fs::write(&files[2], &tail).expect("restore");
+    fs::write(records_dir(&root).join("extra"), b"x").expect("extra");
     assert_unreadable(&ledger);
 }
 
