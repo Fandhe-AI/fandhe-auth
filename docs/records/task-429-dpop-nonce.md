@@ -88,6 +88,21 @@ DPoP の nonce の HMAC の鍵は口の実装の中にあり、本体へは出�
 `agcr_25_nonce_mac_port_passes_contract`。空の鍵と 0 で埋めた鍵は HMAC では同じ値なので、検知としては 1 つである。
 別の鍵の口が別の MAC を返すことの検査（N6）も同じ 2 つの試験が持つ（固定の鍵の代役は N4 を通り、N6 で見つかる）。
 
+### 実行した版・コマンド・結果（2027-01-02）
+
+版は commit `d5cc601fd`。
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-core --locked --lib dpop::port_contract_tests` | 11 件合格（終了コード 0） |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test key_separation_scan` | 7 件合格（終了コード 0） |
+| `make lint`・`make check`（コミット前の同じ内容の作業ツリー） | いずれも終了コード 0 |
+
+N4・N5・N6 の比較を 1 つずつ一時的に無効にして 1 行目のコマンドを流すと、いずれも 10 件合格・1 件失敗（終了コード 101）だった。失敗した試験は
+N4 と N6 が `secr_9_unkeyed_nonce_mac_is_detected`、N5 が `avlb_28_shared_nonce_key_is_detected` である（確かめの変更は戻し、コミットしていない）。
+
+保存面の走査のうち `key_separation_pg`（PostgreSQL を使う試験）はこの段では流していない。その結果は `task-509-secret-store.md` の 8.2（commit `5238e00ac`）による。
+
 ### 限界
 
 - 保存面の走査の nonce の鍵は DB に渡していない代役で、0 件は当然の結果である
