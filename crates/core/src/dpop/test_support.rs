@@ -6,6 +6,8 @@ use std::pin::pin;
 use std::sync::Mutex;
 use std::task::{Context, Waker};
 
+use fandhe_auth_secret::SecretString;
+
 use super::DpopError;
 use super::compact::check_compact_jwt;
 use super::d6_tests::{jwk_with, q};
@@ -54,18 +56,27 @@ pub(super) fn jwt(h: &[u8], p: &[u8], s: &[u8]) -> String {
     format!("{}.{}.{}", enc(h), enc(p), enc(s))
 }
 
-pub(super) type Members = Vec<(String, String)>;
+/// 名前と値の字句。デバイスコードと nonce が入るので、値は `SecretString` で持つ（SECR-10・SECR-29）。
+pub(super) type Members = Vec<(String, SecretString)>;
+
+pub(super) fn member(k: &str, v: String) -> (String, SecretString) {
+    (k.to_string(), SecretString::new(v))
+}
 
 pub(super) fn put(m: &mut Members, k: &str, v: &str) {
     match m.iter_mut().find(|e| e.0 == k) {
-        Some(e) => e.1 = v.to_string(),
-        None => m.push((k.to_string(), v.to_string())),
+        Some(e) => e.1 = SecretString::new(v.to_string()),
+        None => m.push(member(k, v.to_string())),
     }
 }
 
 pub(super) fn json(m: &Members, i: usize) -> String {
     let sp = if i.is_multiple_of(2) { "" } else { " " };
-    let mut parts: Vec<String> = m.iter().map(|(k, v)| format!("\"{k}\":{sp}{v}")).collect();
+    // 組み立てのときだけ取り出す。
+    let mut parts: Vec<String> = m
+        .iter()
+        .map(|(k, v)| format!("\"{k}\":{sp}{}", v.expose()))
+        .collect();
     if !parts.is_empty() {
         let n = i % parts.len();
         parts.rotate_left(n);
@@ -142,15 +153,15 @@ impl Proof {
 
 pub(super) fn base(i: usize) -> Proof {
     let header = vec![
-        ("typ".to_string(), q("dpop+jwt")),
-        ("alg".to_string(), q("ES256")),
-        ("jwk".to_string(), jwk_of(i, 32, 32, "")),
+        member("typ", q("dpop+jwt")),
+        member("alg", q("ES256")),
+        member("jwk", jwk_of(i, 32, 32, "")),
     ];
     let payload = vec![
-        ("jti".to_string(), q(&format!("id-{i}"))),
-        ("htm".to_string(), q("POST")),
-        ("htu".to_string(), q("https://example.test/t")),
-        ("iat".to_string(), (1_700_000_000 + i).to_string()),
+        member("jti", q(&format!("id-{i}"))),
+        member("htm", q("POST")),
+        member("htu", q("https://example.test/t")),
+        member("iat", (1_700_000_000 + i).to_string()),
     ];
     let sig = (0..64).map(|k| ((i * 31 + k * 7) % 256) as u8).collect();
     Proof {

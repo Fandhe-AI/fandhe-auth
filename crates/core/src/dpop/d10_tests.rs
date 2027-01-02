@@ -16,7 +16,7 @@ use super::port_fakes::{
 };
 use super::public_url::RequestPath;
 use super::rejection::{DPOP_NONCE_HEADER, DpopRejection, ProofPlace};
-use super::test_support::{MAX, MAX_JTI, Proof, base, enc, limits, rec, run, signed};
+use super::test_support::{MAX, MAX_JTI, Proof, base, enc, limits, member, rec, run, signed};
 use super::verifier::{DpopPorts, PortCheckError, PortsChecked, ProofRequest, ProofSite};
 use super::{DpopCheck, DpopError};
 use crate::ports::fixed::FixedClock;
@@ -303,7 +303,7 @@ fn agcr_25_claim_extraction_of_nonce() {
         );
     }
     let mut twice = with(15, "a");
-    twice.payload.push(("nonce".to_string(), q("b")));
+    twice.payload.push(member("nonce", q("b")));
     // 重複したキーは D2 の時点で拒否する。
     let text = twice.render();
     assert!(check_compact_jwt(text.as_bytes(), MAX).is_err());
