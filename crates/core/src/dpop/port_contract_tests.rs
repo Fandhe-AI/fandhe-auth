@@ -3,6 +3,7 @@
 //! 検査関数は実装をジェネリクスかファクトリで受け、合格の試験と変異の試験が同じ関数を使う。違反は種別だけを持つ（SECR-23）。
 //! 限界: プロセス内の同時実行だけを見る。2 プロセスでの共有と〔実機〕は含まない。回数（64 並列・100 組）は PoC の値で要件の値ではない。
 //! 窓の幅は `test_support` 経由で `limits` に宣言した初期値から取る（AGCR-26）。
+//! N4・N5 は出力の比較による発見的な検査で、鍵の置き場そのものは見ない。
 //! 合格は AGCR-56 を満たした証拠でも proof の受理でもない（ACPT-7）。名前・置き場は〔提案〕で人の確認待ち。
 
 use std::collections::{HashMap, HashSet};
@@ -21,6 +22,9 @@ use super::public_url::{PublicUrlError, PublicUrlResolver, RequestPath, TrustedP
 use super::replay::{RecordOutcome, ReplayKey, ReplayStore, ReplayStoreError};
 use super::test_support::{WF, WP, base, run, signed};
 use super::verifier_tests::StubSha;
+// 4 つの口のメソッド名が同じなので、ほかの用途の trait は module 経由で名指しする。
+use crate::access_claims::{sid, sub};
+use crate::low_entropy_hmac;
 use fandhe_auth_secret::SecretString;
 
 /// 契約違反の種別。値を運ばない。
@@ -42,6 +46,8 @@ pub(super) enum Violation {
     PathIgnored,
     OtherHostAccepted,
     NotDeterministic,
+    Keyless,
+    KeyShared,
 }
 
 type Verdict = Result<(), Violation>;
@@ -173,7 +179,7 @@ fn check_nonce_present<N: NonceMacPort>(mk: impl Fn() -> N) -> Verdict {
 }
 
 /// N3: 欠け・使えないは対応する `Err` で、仮の鍵の `Ok` にしない（HOST-23）。
-fn check_nonce_failures<N: NonceMacPort>(missing: &N, unavailable: &N) -> Verdict {
+fn check_nonce_failures<M: NonceMacPort, U: NonceMacPort>(missing: &M, unavailable: &U) -> Verdict {
     match run(missing.mac_sha256(NONCE_INPUT)) {
         Err(NonceMacError::Missing) => {}
         Ok(_) => return Err(Violation::MissingAccepted),
@@ -183,6 +189,66 @@ fn check_nonce_failures<N: NonceMacPort>(missing: &N, unavailable: &N) -> Verdic
         Err(NonceMacError::Unavailable) => Ok(()),
         Ok(_) => Err(Violation::MissingAccepted),
         Err(NonceMacError::Missing) => Err(Violation::WrongFailure),
+    }
+}
+
+/// N4: 鍵なしの SHA-256 と、空の鍵の HMAC の値を返さない（SECR-9・HOST-23）。
+/// HMAC は 64 バイトまでの鍵を 0 で埋めるので、全て 0 の鍵も空の鍵と同じ値になる。
+fn check_nonce_keyed<N: NonceMacPort>(n: &N) -> Verdict {
+    let value = mac_of(n)?;
+    let plain = ring::digest::digest(&ring::digest::SHA256, NONCE_INPUT);
+    let empty = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &[]);
+    let empty = ring::hmac::sign(&empty, NONCE_INPUT);
+    if value.as_slice() == plain.as_ref() || value.as_slice() == empty.as_ref() {
+        return Err(Violation::Keyless);
+    }
+    Ok(())
+}
+
+/// N5: 同じ入力に、ほかの用途の口と同じ MAC を返さない（鍵を兼ねていない。AGCR-25・AVLB-28）。
+/// `sub` と `sid` が同じ鍵であることは違反にしない（task-509 の記録の仮の読み）。
+fn check_nonce_key_is_separate<N: NonceMacPort>(
+    nonce: &N,
+    sub: &dyn sub::SubMacPort,
+    sid: &dyn sid::SidMacPort,
+    low: &dyn low_entropy_hmac::LowEntropyMacPort,
+) -> Verdict {
+    let value = mac_of(nonce)?;
+    let others = [
+        sub.mac_sha256(NONCE_INPUT)
+            .map_err(|_| Violation::WrongFailure)?,
+        sid.mac_sha256(NONCE_INPUT)
+            .map_err(|_| Violation::WrongFailure)?,
+        low.mac_sha256(&[NONCE_INPUT])
+            .map_err(|_| Violation::WrongFailure)?,
+    ];
+    if others.contains(&value) {
+        return Err(Violation::KeyShared);
+    }
+    Ok(())
+}
+
+// ほかの用途の口の代役。試験用の材料で計算する同じ入れ物を使う。
+
+impl sub::SubMacPort for ConfiguredNonceMac {
+    fn mac_sha256(&self, input: &[u8]) -> Result<[u8; 32], sub::SubMacPortFailed> {
+        run(NonceMacPort::mac_sha256(self, input)).map_err(|_| sub::SubMacPortFailed)
+    }
+}
+
+impl sid::SidMacPort for ConfiguredNonceMac {
+    fn mac_sha256(&self, input: &[u8]) -> Result<[u8; 32], sid::SidMacPortFailed> {
+        run(NonceMacPort::mac_sha256(self, input)).map_err(|_| sid::SidMacPortFailed)
+    }
+}
+
+impl low_entropy_hmac::LowEntropyMacPort for ConfiguredNonceMac {
+    fn mac_sha256(
+        &self,
+        parts: &[&[u8]],
+    ) -> Result<[u8; 32], low_entropy_hmac::LowEntropyMacPortFailed> {
+        run(NonceMacPort::mac_sha256(self, &parts.concat()))
+            .map_err(|_| low_entropy_hmac::LowEntropyMacPortFailed)
     }
 }
 
@@ -279,12 +345,32 @@ fn agcr_25_nonce_mac_port_passes_contract() {
         ),
         Ok(())
     );
+    assert_eq!(
+        check_nonce_keyed(&ConfiguredNonceMac::present(fresh_material())),
+        Ok(())
+    );
     // 空の材料は空の鍵の MAC にならず、欠けとして返る。
     assert_eq!(
         check_nonce_failures(
             &ConfiguredNonceMac::present(SecretString::new(String::new())),
             &ConfiguredNonceMac::unavailable()
         ),
+        Ok(())
+    );
+}
+
+#[test]
+fn avlb_28_nonce_key_is_separate_from_other_uses() {
+    let mk = || ConfiguredNonceMac::present(fresh_material());
+    let nonce = mk();
+    assert_eq!(
+        check_nonce_key_is_separate(&nonce, &mk(), &mk(), &mk()),
+        Ok(())
+    );
+    // `sub` と `sid` が同じ鍵でも、nonce の鍵と別なら合格する。
+    let derive = mk();
+    assert_eq!(
+        check_nonce_key_is_separate(&nonce, &derive, &derive, &mk()),
         Ok(())
     );
 }
@@ -454,6 +540,67 @@ fn agcr_25_mutants_of_nonce_mac_port_are_detected() {
         ),
         Err(Violation::WrongFailure)
     );
+}
+
+/// 鍵を使わない口（鍵なしのハッシュ・空の鍵・0 で埋めた鍵）。
+#[derive(Clone, Copy)]
+enum UnkeyedMac {
+    PlainSha256,
+    EmptyKey,
+    ZeroKey,
+}
+
+impl NonceMacPort for UnkeyedMac {
+    async fn mac_sha256(&self, input: &[u8]) -> Result<[u8; 32], NonceMacError> {
+        let hmac = |key: &[u8]| {
+            let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
+            ring::hmac::sign(&key, input).as_ref().try_into()
+        };
+        match self {
+            Self::PlainSha256 => ring::digest::digest(&ring::digest::SHA256, input)
+                .as_ref()
+                .try_into(),
+            Self::EmptyKey => hmac(&[]),
+            Self::ZeroKey => hmac(&[0; 32]),
+        }
+        .map_err(|_| NonceMacError::Unavailable)
+    }
+}
+
+#[test]
+fn secr_9_unkeyed_nonce_mac_is_detected() {
+    for kind in [
+        UnkeyedMac::PlainSha256,
+        UnkeyedMac::EmptyKey,
+        UnkeyedMac::ZeroKey,
+    ] {
+        // 同じ鍵・入力の検査は通り、N4 だけが見つける。
+        assert_eq!(check_nonce_present(move || kind), Ok(()));
+        assert_eq!(check_nonce_keyed(&kind), Err(Violation::Keyless));
+    }
+    // 空の鍵で `Ok` を返すと、鍵が無い状態の検査も通らない。
+    assert_eq!(
+        check_nonce_failures(&UnkeyedMac::EmptyKey, &ConfiguredNonceMac::unavailable()),
+        Err(Violation::MissingAccepted)
+    );
+}
+
+#[test]
+fn avlb_28_shared_nonce_key_is_detected() {
+    let material = fresh_material();
+    let shared = || ConfiguredNonceMac::present(material.clone());
+    let own = || ConfiguredNonceMac::present(fresh_material());
+    let nonce = shared();
+    for (sub, sid, low) in [
+        (shared(), own(), own()),
+        (own(), shared(), own()),
+        (own(), own(), shared()),
+    ] {
+        assert_eq!(
+            check_nonce_key_is_separate(&nonce, &sub, &sid, &low),
+            Err(Violation::KeyShared)
+        );
+    }
 }
 
 struct MutUrl {
