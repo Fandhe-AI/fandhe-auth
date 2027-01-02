@@ -4,7 +4,7 @@
 # provider_api_judge <対応表> <区分の表> <一覧> <Cargo.toml>: S1・S3・S4・S5（名前と feature）・S6 を見る。S2 と cfg の走査は入口が持つ。
 # 出力の最後は `summary: S1=.. S3=.. S4=.. S5=.. S6=.. errors=.. active=.. pending=..`（分類段の失敗時は summary を出さず 2）。
 # 終了コード: 0 合格 / 1 違反 / 2 検査不能、または active の口が 0 件（fail-closed。errors=0 で区別する）。
-# 限界: 別名・マクロの生成・応答の意味・語に当たらない名前は見えない。合否は人のレビューの代わりにならない（ACPT-7・CG-2）。
+# 限界: 別名・マクロの生成・応答の意味・語に当たらない名前・引数の名前（bool などで受ける配備の形）は見えない。合否は人のレビューの代わりにならない（ACPT-7・CG-2）。
 # 判定部は渡された一覧だけを見る。`doc(hidden)` の公開項目を一覧に含めるのは入口（check-provider-api.sh の list_for）。
 
 _provider_api_py() {
@@ -302,7 +302,9 @@ def judge(table, classes, listing, manifest, records, state):
         named = it.kind == "fn" and any(w in names[-1] for w in NAME_WORDS)
         endpoint = any("endpoint" in words(n) for n in names[:-1])
         if cls == "self-issued" or named or endpoint:
-            need[it.path] = None
+            need[it.path] = need.get(it.path, False) or cls == "self-issued"
+    state["self"] = sum(need.values())
+    state["outside"] = len(need) - state["self"]
     active = [e for e in entries if e[1] == "active"]
     listed = {e[2] for e in active} | set(parts)
     for p in need:
@@ -319,13 +321,15 @@ def judge(table, classes, listing, manifest, records, state):
         args = resolved_args(it)
         if args.count(req) != 1 or collections.Counter(args) != collections.Counter([req] + deps):
             viol("S3", "core %s (arguments differ from the table)" % p)
+        if any("::" not in t for t in [req, resp] + deps):
+            viol("S3", "core %s (a bare primitive type is not one of the three kinds)" % p)
         if it.sig[2] != resp:
             viol("S4", "core %s (return type differs from the table)" % p)
     for x in manifest_features(manifest):
         viol("S5", "core " + x)
 
 
-state = {"active": 0, "pending": 0}
+state = {"active": 0, "pending": 0, "self": 0, "outside": 0}
 try:
     judge(*sys.argv[1:5], sys.stdin.readlines(), state)
 except Insp as e:
@@ -337,6 +341,7 @@ for m in errors:
 for rule, what in found:
     print("%s: %s" % (rule, what))
 c = collections.Counter(r for r, _ in found)
+print("scope: self-issued=%d named-outside=%d" % (state["self"], state["outside"]))
 print("summary: %s errors=%d active=%d pending=%d"
       % (" ".join("%s=%d" % (r, c[r]) for r in RULES), len(errors), state["active"], state["pending"]))
 if errors:
@@ -417,11 +422,16 @@ _pa_case() {
 # provider_api_selftest <空の作業場所>: 全件が期待どおりなら 0、1 件でも違えば 1。
 provider_api_selftest() {
   local d="$1" bad=0 p=fandhe_auth_core::provider a=fandhe_auth_core::alpha
-  local req="${p}::Req" resp="${p}::Resp"
+  local req="${p}::Req" resp="${p}::Resp" w out
   _pa_case "${d}" pass 0 - '' '' || bad=1
+  # 母数の件数の出力（直前の pass の入力を使う）。
+  out="$(provider_api_judge "${d}/table" "${d}/classes" "${d}/list" "${d}/Cargo.toml")" || true
+  [[ "${out}" == *"scope: self-issued=4 named-outside=1"* ]] ||
+    { echo "error: self-test scope mismatch" >&2; bad=1; }
   _pa_case "${d}" http-request 1 S1 "s/token(${req}/token(http::Request/" "/^token|/s/|${req}|/|http::Request|/" || bad=1
   _pa_case "${d}" http-response 1 S1 "s/-> ${resp}\$/-> http::Response/" "/^token|/s/|${resp}|/|http::Response|/" || bad=1
   _pa_case "${d}" db-driver 1 S1 "s/Cfg) ->/Cfg, sqlx::PgPool) ->/" "s/Cfg|active/Cfg ;; dep:sqlx::PgPool|active/" || bad=1
+  _pa_case "${d}" primitive-argument 1 S3 "s/Cfg) ->/Cfg, bool) ->/" "/^token|/s/Cfg|active/Cfg ;; cfg:bool|active/" || bad=1
   _pa_case "${d}" extra-argument 1 S3 "s/Cfg) ->/Cfg, u32) ->/" '' || bad=1
   _pa_case "${d}" request-differs 1 S3 '' "/^token|/s/|${req}|/|${p}::Other|/" || bad=1
   _pa_case "${d}" request-missing 1 S3 "s/token(${req}, /token(/" '' || bad=1
@@ -439,6 +449,18 @@ core|${p}::Cfg::standalone|builder|OPRV-74" "pub fn ${p}::Cfg::standalone() -> S
   _pa_case "${d}" active-not-public 1 S6 "/::provider::token(/d" '' || bad=1
   _pa_case "${d}" pending-published 1 S6 '' '' "pub fn ${p}::userinfo() -> u32" || bad=1
   _pa_case "${d}" pending-outside 1 S6 '' '' "pub fn ${a}::token_endpoint() -> u32" || bad=1
+  for w in authorize authorization token userinfo user_info introspect revoke revocation discovery openid_configuration \
+    metadata jwks auth_methods end_session device resume; do
+    _pa_case "${d}" "word-${w}" 1 S6 '' '' "pub fn ${a}::x_${w}_x() -> u32" || bad=1
+  done
+  _pa_case "${d}" top-optional 1 S5 '' '' '' '[dependencies]\ny = { version = "1", optional = true }\n' || bad=1
+  _pa_case "${d}" missing-issue 2 - '' '/^jwks|/s/|#1|/||/' || bad=1
+  _pa_case "${d}" missing-basis 2 - '' '/^jwks|/s/|OPRV-74$/|/' || bad=1
+  _pa_case "${d}" part-missing-basis 2 - '' '/Req|data type|/s/|OPRV-74$/|/' || bad=1
+  _pa_case "${d}" repeated-entry 2 - '' "\$a\\
+jwks|core|-|-|-|-|pending|#1|OPRV-74" || bad=1
+  _pa_case "${d}" argument-prefix 2 - '' '/^token|/s/cfg:/xxx:/' || bad=1
+  _pa_case "${d}" pending-filled 2 - '' "/^jwks|/s/|core|-|/|core|${p}::jwks|/" || bad=1
   _pa_case "${d}" endpoint-type 1 S6 '' '' "pub fn ${a}::TokenEndpoint::handle(&self) -> u32" || bad=1
   _pa_case "${d}" empty-list 2 - 'd' '' || bad=1
   _pa_case "${d}" unclassified 2 - '' '' "pub mod fandhe_auth_core::gamma

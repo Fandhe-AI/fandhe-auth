@@ -2,6 +2,7 @@
 # OIDC Provider の公開 API の走査（OPRV-74 の静的な期待。TASK-779）。定義は docs/records/task-779-api-scan.md。
 # 判定は provider-api-lib.sh（S1・S3〜S6）、対応表は provider-api-entries.txt。S2 は check-core-deps.sh、feature の cfg と環境変数（S5）は check-test-paths.sh の合否を使う。
 # 一覧は cargo-public-api の `-sss`（既定の feature。rustdoc の `--document-hidden-items` で `doc(hidden)` の公開項目も含める）。
+# 限界: `cfg(doc)`・`cfg(not(doc))` と OS・アーキテクチャの `cfg` で分かれる公開項目は、流した環境の一覧に出なければ見えない。
 # 実行のたびに自己試験と、道具を通した見本（合格 1 件と、違反の型・`doc(hidden)` の口の 2 件）を先に流す。
 # 検査を外す引数・環境変数・例外の一覧は作らない（DPOL-30〜32）。出力は crate 名・経路・規則の id・件数だけ（道具の生の出力・絶対パスは出さない）。
 # 終了コード: 0 合格 / 1 違反か自己試験の異常 / 2 検査不能（道具の欠けを含む）、または違反は 0 件だが active の口が 0 件（result の行で区別する）。
