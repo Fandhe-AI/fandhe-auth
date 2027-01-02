@@ -4,8 +4,7 @@
 //! - 一覧は結果の [`SessionListView::rows`] だけから描画する。並び順は保証しない（未決）。
 //! - `viewer` は同じ要求の `authenticate_session` の戻り値を使う（型では保証できない）。
 //! - 一覧を失効の入力にしない（`AUDB-2`）。
-//! - 復旧セッション（`LIFE-29`）とスコープ未保存のセッションには出さない。この確認は module の中で行う。
-//!   有効な復旧セッションだけは [`SessionListDisplay::RecoverySession`] に分ける。
+//! - 復旧（`LIFE-29`。結果は [`SessionListDisplay::RecoverySession`]）とスコープ未保存には出さない。確認は module の中。
 //! - 本人での絞り込みと失効済みの除外は store の契約の義務で、行からは確かめ直せない。
 //!
 //! 絶対期限だけは行の期限で重ねて落とす。無操作の期限（`SESS-19`）が切れた行の除外は store の契約の義務で、
