@@ -136,7 +136,7 @@ fn a_missing_or_broken_id_stops_every_operation() {
         assert_unreadable(&ledger);
         assert_eq!(append(&ledger, 1), Err(StoreError::Unknown));
         assert!(LocalDirLedger::open(&root).is_err());
-        assert_eq!(snapshot(&root), before);
+        assert!(snapshot(&root) == before);
         let _ = fs::remove_file(root.join("ledger.id"));
     }
 }
@@ -150,5 +150,5 @@ fn create_never_reuses_and_open_never_creates() {
     LocalDirLedger::create(&root).expect("create");
     let before = snapshot(&root);
     assert!(LocalDirLedger::create(&root).is_err());
-    assert_eq!(snapshot(&root), before);
+    assert!(snapshot(&root) == before);
 }

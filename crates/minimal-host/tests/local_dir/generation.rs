@@ -70,7 +70,7 @@ fn another_from_value_writes_nothing() {
         };
         assert_eq!(advance(&store, from), Ok(unmatched));
     }
-    assert_eq!(snapshot(&root), before);
+    assert!(snapshot(&root) == before);
     assert_eq!(current(&store), Ok(generation(5)));
 }
 
@@ -81,7 +81,7 @@ fn the_upper_limit_is_an_error_and_does_not_wrap() {
     let store = LocalDirGenerationStore::create(&root, generation(i64::MAX)).expect("create");
     let before = snapshot(&root);
     assert_eq!(advance(&store, i64::MAX), Err(StoreError::Unknown));
-    assert_eq!(snapshot(&root), before);
+    assert!(snapshot(&root) == before);
     assert_eq!(current(&store), Ok(generation(i64::MAX)));
 }
 
@@ -102,7 +102,7 @@ fn a_missing_or_broken_value_is_an_error_and_is_not_recreated() {
         assert_eq!(current(&store), Err(StoreError::Unknown));
         assert_eq!(advance(&store, 1), Err(StoreError::Unknown));
         assert!(LocalDirGenerationStore::open(&root).is_err());
-        assert_eq!(snapshot(&root), before);
+        assert!(snapshot(&root) == before);
     };
     fs::write(&value, b"2").expect("mismatch");
     check();
@@ -123,5 +123,5 @@ fn create_never_reuses_and_open_never_creates() {
     LocalDirGenerationStore::create(&root, generation(3)).expect("create");
     let before = snapshot(&root);
     assert!(LocalDirGenerationStore::create(&root, generation(1)).is_err());
-    assert_eq!(snapshot(&root), before);
+    assert!(snapshot(&root) == before);
 }
