@@ -8,7 +8,8 @@
 //! F3 `env!`・`option_env!`・`include_str!`・`include_bytes!` は、呼び出しも、名前を単独でマクロに渡す形も 0 件。
 //! `include` は名前を渡す形を F3 で数え、直接の呼び出しは共有の部品が検査不能にする。
 //!
-//! 限界: `://` を含まない断片の組み立て、バイト配列・数値・文字の組み立て、手続きマクロ、外の crate の定数、
+//! 限界: `://` を含まない値（スキームの無いホスト名などを生の `&str` の `iss` の口へ直接渡す形を含む。口の置き換えは #5316）と
+//! 断片の組み立て、バイト配列・数値・文字の組み立て、手続きマクロ、外の crate の定数、
 //! 実行時の環境変数、表の URL の使い回し、`src` の外（`build.rs` など）、内側の括弧や `,`・`;` 以外の
 //! 区切りでマクロに渡す名前は見えない。〔仮想〕の静的な走査で、人のレビュー（`TASK-83`）の代わりにならない。規則 ID と
 //! 表は案で人の確認待ち（`docs/records/task-780-provider-issuer.md` の 5/6）。
@@ -103,7 +104,10 @@ fn only_reserved_hosts(value: &str) -> bool {
         {
             host = name;
         }
-        !authority.contains('@')
+        // ホストと port・差し込みに使う文字だけを認める。`@` や `,` で別のホストを並べる形を落とす。
+        authority
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._:{}".contains(&b))
             && [".example", ".invalid", ".test"]
                 .iter()
                 .any(|tld| host.ends_with(tld))
@@ -274,6 +278,13 @@ fn dpol48_no_fixed_provider_issuer_in_body_sources() {
         .map(|u| literals_of(&u.tokens).expect("文字列").len())
         .sum();
     println!("files={} literals={strings}", scanned.len());
+    for c in SCANNED {
+        let prefix = format!("{c}/src/");
+        assert!(
+            scanned.iter().any(|u| u.path.starts_with(&prefix)),
+            "{c} の本番のファイルが 0 件"
+        );
+    }
     assert!(scanned.len() >= 450, "走査したファイルが少ない");
     assert!(strings >= 8900, "走査した文字列が少ない");
 }
@@ -294,7 +305,9 @@ fn keeping_strings_does_not_change_other_tokens() {
                 assert!(
                     tokens == lex::tokens(&src).expect("字句"),
                     "{}",
-                    path.display()
+                    path.strip_prefix(crates_dir())
+                        .unwrap_or(Path::new("?"))
+                        .display()
                 );
                 *count += 1;
             }
@@ -455,6 +468,7 @@ fn db_tests_urls_are_limited_to_reserved_domains() {
         "https://zz-marker.com/a.example",
         "https://{host}",
         "https://zz-marker.example and https://zz-marker.com",
+        "https://zz-marker.com,a.example",
     ] {
         assert_rejected(FILE, "F1", &format!("const A: &str = \"{url}\";"));
     }
