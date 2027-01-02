@@ -61,3 +61,5 @@
 
 未検証: `make api-diff`（`cargo-public-api` が無く 2。署名の変化は見ていない）・`make test` の 1 回の通し・PostgreSQL の要る試験・CI。
 `make test-ci-1` は 2 回とも 595 秒で打ち切り、上の分けた実行に替えた。
+
+追記: その後 `origin/main` の `83f05e50f` を取り込んだ `729f25110` で、`cargo test -p fandhe-auth-core --locked --no-fail-fast` は 0（4900 件成功・失敗 0・対象外 2）、`make lint` は 0。上の表のほかのコマンドは流し直していない。
