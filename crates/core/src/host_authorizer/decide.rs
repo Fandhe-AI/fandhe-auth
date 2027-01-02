@@ -319,6 +319,7 @@ mod tests {
             AdminAction::Resume,
             AdminAction::Delete,
             AdminAction::DelegateApiKeyScope,
+            AdminAction::DeleteOwnPrincipal,
         ] {
             let m = run(authorize_admin_action(
                 &Fixed(Ok(Decision::Allow)),

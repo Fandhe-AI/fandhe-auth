@@ -1,6 +1,8 @@
 //! 停止・再開・削除の入口の試験。台帳・保存先・認可は〔モック〕で、充足や確定の根拠にしない（`ACPT-7`・`CG-2`）。
 
 use core::future::Future;
+use core::pin::pin;
+use core::task::{Context, Waker};
 use std::sync::Mutex;
 
 use super::{
@@ -8,8 +10,8 @@ use super::{
     PrincipalStateDeps, delete_own_principal_with_session, delete_principal_with_session,
     resume_principal_with_session, suspend_principal_with_session,
 };
-use crate::auth_event_sink::AuthEvent;
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected as SinkInjected};
+use crate::auth_event_sink::{AuthEvent, SinkError};
 use crate::db_contract::SessionScope;
 use crate::db_contract::{
     ChangeKind, LedgerSeq, PrincipalDeletion, PrincipalId, PrincipalResumption, PrincipalState,
@@ -18,7 +20,9 @@ use crate::db_contract::{
 };
 use crate::host_authorizer::audit::AdminAuditDeps;
 use crate::host_authorizer::fake::{ALL_FAILURES, FakeHostAuthorizer, Injected};
-use crate::host_authorizer::{AdminAction, Decision, principal_ref};
+use crate::host_authorizer::{
+    ActorId, AdminAction, AuthorizeError, Decision, HostAuthorizer, ResourceId, principal_ref,
+};
 use crate::ledger_append_tests::{CountingLedger, REGISTERED};
 use crate::ports::Clock;
 use crate::reauth_gate::ReauthGateRefusal;
@@ -231,8 +235,21 @@ impl Env {
         }
     }
 
-    /// 本人の削除。認可の口を受け取らない。
+    /// 本人の削除。
     fn run_own(&self, call: &Call) -> Result<(), PrincipalStateChangeError> {
+        block_on(self.own(&self.host, call))
+    }
+
+    async fn own<H: HostAuthorizer>(
+        &self,
+        host: &H,
+        call: &Call,
+    ) -> Result<(), PrincipalStateChangeError> {
+        let audit = AdminAuditDeps {
+            host,
+            sink: &self.sink,
+            clock: &FixedClock,
+        };
         let deps = PrincipalStateDeps {
             ledger: &self.ledger,
             application: &REGISTERED,
@@ -245,11 +262,7 @@ impl Env {
             now_ms: call.now_ms,
             window: call.window,
         };
-        block_on(delete_own_principal_with_session(
-            &call.sessions,
-            deps,
-            request,
-        ))
+        delete_own_principal_with_session(&call.sessions, &audit, deps, request).await
     }
 
     fn untouched(&self) -> bool {
@@ -522,12 +535,86 @@ fn audb28_a_failure_after_the_append_is_unconfirmed_and_not_retried() {
     }
 }
 
-// LIFE-49・AUDB-68: 本人の削除は認可を問わず、自分を対象に台帳へ 1 件書いて 1 回だけ保存する。
+/// 管理者が自分を削除する操作だけを拒否する組込み先。管理者による削除は許可する。
+struct DenyOwnDeletion;
+
+impl HostAuthorizer for DenyOwnDeletion {
+    async fn authorize(
+        &self,
+        _: &ActorId,
+        action: AdminAction,
+        _: &ResourceId,
+    ) -> Result<Decision, AuthorizeError> {
+        Ok(match action {
+            AdminAction::DeleteOwnPrincipal => Decision::Deny,
+            _ => Decision::Allow,
+        })
+    }
+}
+
+fn own_refusal(got: Result<(), PrincipalStateChangeError>) -> Result<(), SinkError> {
+    match got {
+        Err(PrincipalStateChangeError::OwnDeletionRefused { recorded }) => recorded,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+// LIFE-49・LIFE-50: 組込み先が拒否する管理者の自己削除は、`Delete` を許可していても読みも書きもしない。
+#[test]
+fn life_49_an_admin_refused_by_the_host_cannot_delete_itself() {
+    let env = Env::new(None);
+    let got = block_on(env.own(&DenyOwnDeletion, &Call::new()));
+    assert_eq!(own_refusal(got), Ok(()));
+    assert_eq!(*env.states.reads.lock().unwrap(), 0);
+    assert!(env.untouched());
+    assert_eq!(rejections(&env), [("delete_own", "host_denied")]);
+}
+
+// HOST-14・HOST-15: 認可の拒否・誤り・打ち切りは全て拒否する。監査の失敗は拒否を変えない。
+#[test]
+fn host_15_a_failed_authorization_never_deletes_the_principal_itself() {
+    for failure in ALL_FAILURES {
+        for sink in [SinkInjected::Accept, SinkInjected::Fail(SinkError::Unknown)] {
+            let mut env = Env::new(None);
+            env.host = FakeHostAuthorizer::always(failure);
+            env.sink = FakeAuthEventSink::always(sink);
+            let recorded = own_refusal(env.run_own(&Call::new()));
+            assert_eq!(recorded.is_ok(), sink == SinkInjected::Accept);
+            assert_eq!(*env.states.reads.lock().unwrap(), 0);
+            assert!(env.untouched());
+            assert_eq!(env.sink.calls(), 1);
+        }
+    }
+}
+
+// HOST-14: 認可の応答が無い間は進まず、何も書かない。
+#[test]
+fn host_14_an_unanswered_authorization_never_deletes_the_principal_itself() {
+    let env = Env::new(None);
+    let host = FakeHostAuthorizer::always(Injected::NoResponse);
+    let call = Call::new();
+    let mut pending = pin!(env.own(&host, &call));
+    let mut context = Context::from_waker(Waker::noop());
+    for _ in 0..3 {
+        assert!(pending.as_mut().poll(&mut context).is_pending());
+    }
+    assert_eq!(*env.states.reads.lock().unwrap(), 0);
+    assert!(env.untouched());
+    assert_eq!(env.sink.calls(), 0);
+}
+
+// LIFE-49・AUDB-68: 本人の削除は自分について 1 回問い、台帳へ 1 件書いて 1 回だけ保存する。
 #[test]
 fn life_49_a_principal_deletes_itself_once() {
     let env = Env::new(None);
     assert!(env.run_own(&Call::new()).is_ok());
-    assert!(env.host.requests().is_empty());
+    let requests = env.host.requests();
+    assert!(requests.len() == 1);
+    let (actor, action, resource) = &requests[0];
+    assert!(*action == AdminAction::DeleteOwnPrincipal);
+    assert!(actor.as_str() == principal_ref(&principal(ADMIN)));
+    assert!(resource.as_str() == actor.as_str());
+    assert_eq!(env.sink.calls(), 0);
     assert_eq!(env.ledger.entries().len(), 1);
     let expected = Written {
         to: Deleted,
@@ -556,6 +643,7 @@ fn life_54_a_stale_principal_cannot_delete_itself() {
             case.label
         );
         assert_eq!(*env.states.reads.lock().unwrap(), 0, "{}", case.label);
+        assert!(env.host.requests().is_empty(), "{}", case.label);
         assert!(env.untouched(), "{}", case.label);
     }
 }

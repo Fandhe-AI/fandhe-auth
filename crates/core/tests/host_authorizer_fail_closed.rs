@@ -16,7 +16,7 @@ use fandhe_auth_core::ports::Clock;
 
 const AT: i64 = 1_234_567;
 
-const ACTIONS: [(AdminAction, &str); 11] = [
+const ACTIONS: [(AdminAction, &str); 12] = [
     (AdminAction::Invite, "invite"),
     (AdminAction::Reinvite, "reinvite"),
     (AdminAction::Suspend, "suspend"),
@@ -28,6 +28,7 @@ const ACTIONS: [(AdminAction, &str); 11] = [
     (AdminAction::InviteAdministrator, "invite_administrator"),
     (AdminAction::RevokeInvitation, "revoke_invitation"),
     (AdminAction::ListInvitations, "list_invitations"),
+    (AdminAction::DeleteOwnPrincipal, "delete_own"),
 ];
 
 const FAILURES: [(Result<Decision, AuthorizeError>, &str); 4] = [

@@ -275,7 +275,7 @@ pub(crate) fn principal_ref(p: &PrincipalId) -> String {
     base64url::encode(p.as_bytes())
 }
 
-/// 認可を問う操作。HOST-14 の操作の欄が名指す 4 つ、`HAPR-20` の再開・削除、`AMTH-24` の他の本人のキーの失効、`AMTH-19` の scope（集合は〔提案〕）。
+/// 認可を問う操作。HOST-14 の操作の欄が名指す 4 つ、`HAPR-20` の再開・削除、`AMTH-24` の他の本人のキーの失効、`AMTH-19` の scope、本人の自己削除（集合は〔提案〕）。
 ///
 /// 値の文字列表現（監査のラベル等）は未定のため持たない。
 // 足したら、契約テスト（`crates/db-tests/src/contract/host_authorizer.rs`）の `ACTIONS` にも足す。自動では増えない。
@@ -310,6 +310,11 @@ pub enum AdminAction {
     RevokeInvitation,
     /// 未使用の招待の一覧の読み取り。名前は仮称で人の確認待ち。
     ListInvitations,
+    /// 操作者が自分自身を削除する。`actor` と `resource` は同じ本人。名前は仮称で人の確認待ち。
+    ///
+    /// 組込み先は、操作者が管理者のときと判断できないときに `Ok(Decision::Allow)` を返さない（`LIFE-39`・`LIFE-49`）。
+    /// 本体は操作者が管理者かを判定しない。
+    DeleteOwnPrincipal,
 }
 
 impl AdminAction {
@@ -325,7 +330,8 @@ impl AdminAction {
             | Self::DelegateApiKeyScope
             | Self::InviteAdministrator
             | Self::RevokeInvitation
-            | Self::ListInvitations => false,
+            | Self::ListInvitations
+            | Self::DeleteOwnPrincipal => false,
         }
     }
 }

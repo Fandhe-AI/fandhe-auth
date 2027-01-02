@@ -86,11 +86,11 @@ const ENTRIES: [Entry; 12] = [
         gates: &["resolve_session(", "check_recent_auth("],
         writes: &["run_admin_operation_recorded("],
     },
-    // 本人の削除は認可を問わないので、再認証の関門が書き込みの前の唯一の判定になる。
+    // 本人の削除は、再認証の関門と組込み先の認可の後でだけ書く。
     Entry {
         file: "principal_state_change.rs",
         function: "delete_own_principal_with_session",
-        gates: &["require_fresh("],
+        gates: &["require_fresh(", "authorize_admin_action_recorded("],
         writes: &["delete_principal_ledger_first("],
     },
     Entry {

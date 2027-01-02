@@ -32,6 +32,7 @@ const fn operation_word(action: AdminAction) -> &'static str {
         AdminAction::InviteAdministrator => "invite_administrator",
         AdminAction::RevokeInvitation => "revoke_invitation",
         AdminAction::ListInvitations => "list_invitations",
+        AdminAction::DeleteOwnPrincipal => "delete_own",
         AdminAction::IssueApiKey => "api_key_issue",
         AdminAction::RevokeApiKey => "api_key_revoke",
         AdminAction::DelegateApiKeyScope => "api_key_scope_delegate",

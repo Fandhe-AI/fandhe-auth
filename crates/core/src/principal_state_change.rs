@@ -1,14 +1,13 @@
 //! 本人の停止・再開・削除の入口（`LIFE-49`・`HOST-14`・`SESS-38`。名前・置き場は仮称で人の確認待ち（#1870）。`LIB-15`・`ACPT-7`）。
 //!
 //! - 管理者: セッションの解決 → 再認証の鮮度 → 組込み先の認可と人の確認 → 台帳先行の書き込み（`ledger_append`）。
-//! - 本人の削除: 再認証の関門 → 台帳先行の書き込み。対象は受けず、セッションの本人だけ。
+//! - 本人の削除: 再認証の関門 → 組込み先の認可（`DeleteOwnPrincipal`）→ 台帳先行の書き込み。対象は受けず、セッションの本人だけ。
 //!
 //! HTTP は受けず、CSRF の検査は呼び出し側が先に行う（`CSRF-1`）。
 //!
 //! **外へつながない**。次がそろうまで本番から呼ばない。
 //! - 停止・削除した本人のセッション等の失効とログインの拒否。TODO(#2328)
 //! - 台帳を照らせない間に発行とログインを止める仕組み。TODO(#1573)
-//! - 管理者が自分自身を停止・削除することの禁止。本人の削除の入口でも塞ぐ。TODO(#1874)
 //! - 理由と監査の欄。TODO(#1875)
 //! - 追記の後の競合で残る記録の扱い。TODO(#2122)・TODO(#8324)・TODO(#8325)
 //! - 状態と遷移の表による拒否（`EntranceRefusal::Denied`）の監査（`LIFE-50`）。今は認可の拒否だけが残る。TODO(#1876)
@@ -25,9 +24,13 @@ use crate::db_contract::{
 use crate::host_authorizer::admin_operation::{
     AdminOperation, AdminOperationEffect, AdminOperationRefusal, AdminOperationRefused,
 };
-use crate::host_authorizer::audit::{AdminAuditDeps, run_admin_operation_recorded};
+use crate::host_authorizer::audit::{
+    AdminAuditDeps, authorize_admin_action_recorded, run_admin_operation_recorded,
+};
 use crate::host_authorizer::human_approval::{HumanApprovalInput, HumanApprovalRefusal};
-use crate::host_authorizer::{ActorId, HostAuthorized, HostAuthorizer, ResourceId, principal_ref};
+use crate::host_authorizer::{
+    ActorId, AdminAction, HostAuthorized, HostAuthorizer, ResourceId, principal_ref,
+};
 use crate::ledger_append::{
     EntranceRefusal, LedgerWrite, LedgerWriteError, delete_principal_ledger_first,
     resume_principal_ledger_first, suspend_principal_ledger_first,
@@ -77,6 +80,11 @@ pub(crate) enum PrincipalStateChangeError {
         /// 再認証で直る拒否だけ `Some`。専用の誤りを返してよい（`SESS-38`）。
         reauth: Option<ReauthGateRefusal>,
         refused: AdminOperationRefused,
+        /// 拒否の監査の記録の成否（`HOST-12`）。
+        recorded: Result<(), SinkError>,
+    },
+    /// 本人の自己削除を組込み先が許可しなかった。何も書いていない。
+    OwnDeletionRefused {
         /// 拒否の監査の記録の成否（`HOST-12`）。
         recorded: Result<(), SinkError>,
     },
@@ -246,19 +254,22 @@ where
     finish(outcome)
 }
 
-/// 再認証を通った本人が、自分を 1 回削除する。削除は戻せない。
+/// 再認証と組込み先の認可を通った本人が、自分を 1 回削除する。削除は戻せない。
 ///
 /// - 前提: CSRF の検査は呼び出し側。有効な本人だけが通る（停止中からの削除は管理者だけ。`LIFE-49`）。
+///   管理者の自己削除は、組込み先が [`AdminAction::DeleteOwnPrincipal`] を拒否して止める（`LIFE-39`）。
 /// - エラー: 窓の外は状態を読む前に [`ReauthGateRefusal::ReauthRequired`]。拒否では何も書かない。再試行しない。
-/// - 管理者の役割の本人も通る。TODO(#1874)
-/// - 監査の記録はまだ残さない。TODO(#1875)
-pub(crate) async fn delete_own_principal_with_session<S, L, A, P>(
+/// - 成功と再認証の拒否の監査は残さない。TODO(#1875)
+pub(crate) async fn delete_own_principal_with_session<S, H, K, L, A, P>(
     sessions: &S,
+    audit: &AdminAuditDeps<'_, H, K>,
     deps: PrincipalStateDeps<'_, L, A, P>,
     request: OwnPrincipalDeleteRequest<'_>,
 ) -> Result<(), PrincipalStateChangeError>
 where
     S: SessionStore,
+    H: HostAuthorizer,
+    K: AuthEventSink,
     L: TombstoneLedger,
     A: LedgerApplicationStore,
     P: PrincipalStateStore,
@@ -272,6 +283,20 @@ where
         .await
         .map_err(PrincipalStateChangeError::Gate)?;
     let target = holder.principal().clone();
+    let (actor, resource) = subjects(&target, &target)?;
+    // 台帳は戻せないので、認可は追記の前に終える。
+    let _allowed = authorize_admin_action_recorded(
+        audit.host,
+        audit.sink,
+        audit.clock,
+        &actor,
+        AdminAction::DeleteOwnPrincipal,
+        &resource,
+    )
+    .await
+    .map_err(|outcome| PrincipalStateChangeError::OwnDeletionRefused {
+        recorded: outcome.into_parts().1,
+    })?;
     let write = LedgerWrite {
         ledger: deps.ledger,
         application: deps.application,
