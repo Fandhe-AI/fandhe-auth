@@ -15,3 +15,5 @@
 2026-12-25 追記（TASK-791 3/4）: part 39（pid-exits）は、`check.sh` への結線の試験を除き、tomllib を持つ python3（3.11 以上）が要る。無ければ CI では失敗、手元では skip する。cargo は要らない。
 
 2026-12-31 追記（#8313）: part 40（ci-test-group）は jq が要る。無ければローカルは TAP の `# SKIP`、CI では失敗。
+
+2027-01-01 追記（TASK-779 6/8）: part 41（provider-api）は tomllib を持つ python3（3.11 以上）が要る。無ければ CI では失敗、手元では skip する。cargo と jq は要らない（偽の cargo を使う）。
