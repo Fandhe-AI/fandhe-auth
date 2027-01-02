@@ -5,6 +5,7 @@
 //! - `viewer` は同じ要求の `authenticate_session` の戻り値を使う（型では保証できない）。
 //! - 一覧を失効の入力にしない（`AUDB-2`）。
 //! - 復旧セッション（`LIFE-29`）とスコープ未保存のセッションには出さない。この確認は module の中で行う。
+//!   有効な復旧セッションだけは [`SessionListDisplay::RecoverySession`] に分ける。
 //! - 本人での絞り込みと失効済みの除外は store の契約の義務で、行からは確かめ直せない。
 //!
 //! 絶対期限だけは行の期限で重ねて落とす。無操作の期限（`SESS-19`）が切れた行の除外は store の契約の義務で、
@@ -27,7 +28,7 @@ use crate::reauth_gate::rejection::ReauthGateRejection;
 pub(crate) enum SessionListDisplay {
     /// 表示してよい一覧。
     Shown(SessionListView),
-    /// 通常のスコープでないか、操作中のセッションが有効な行に無い。理由を持たない。
+    /// スコープが未保存か、操作中のセッションが有効な行に無い。理由を持たない。
     Invalid,
     /// 有効な復旧セッション。一覧は出せず、セッションは有効なまま（`LIFE-29`）。
     RecoverySession,
@@ -112,7 +113,7 @@ pub(crate) async fn session_list_display<S: SessionStore>(
     decide(listed, now_ms)
 }
 
-/// 通常のスコープだけを通す。未知・期限切れ・未保存・復旧は通さない。
+/// 通常のスコープだけを通す。未知・期限切れ・未保存は無効、有効な復旧セッションは別の結果で拒む。
 fn require_standard_scope(
     authentication: Result<Option<SessionAuthentication>, StoreError>,
 ) -> Result<(), SessionListDisplay> {
@@ -125,7 +126,8 @@ fn require_standard_scope(
     // 列挙子を全部書く。足されたらここでコンパイルが止まる（fail-closed）。
     match authentication.and_then(|a| a.scope()) {
         Some(SessionScope::Standard) => Ok(()),
-        None | Some(SessionScope::RecoveryPasskeyRegistration) => Err(SessionListDisplay::Invalid),
+        Some(SessionScope::RecoveryPasskeyRegistration) => Err(SessionListDisplay::RecoverySession),
+        None => Err(SessionListDisplay::Invalid),
     }
 }
 

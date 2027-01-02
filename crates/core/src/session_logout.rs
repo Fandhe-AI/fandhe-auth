@@ -63,7 +63,7 @@ pub(crate) async fn revoke_current_session<S: RevocationStore>(
 /// 他の全セッションの失効の失敗。値を持たない（`SECR-23`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RevokeOthersError {
-    /// 操作中のセッションが有効でない、または通常のスコープでない（区別しない）。何も失効させていない。
+    /// 操作中のセッションが有効でない、またはスコープが未保存（区別しない）。何も失効させていない。
     Invalid,
     /// 有効な復旧セッション。この操作は行えず、セッションは有効なまま（`LIFE-29`）。何も失効させていない。
     RecoverySession,
@@ -103,9 +103,10 @@ pub(crate) async fn revoke_other_sessions<S: SessionStore, R: RevocationStore>(
     // 列挙子を全部書く。足されたらここでコンパイルが止まる（fail-closed）。
     match authentication.and_then(|a| a.scope()) {
         Some(SessionScope::Standard) => {}
-        None | Some(SessionScope::RecoveryPasskeyRegistration) => {
-            return Err(RevokeOthersError::Invalid);
+        Some(SessionScope::RecoveryPasskeyRegistration) => {
+            return Err(RevokeOthersError::RecoverySession);
         }
+        None => return Err(RevokeOthersError::Invalid),
     }
     let target = PrincipalSessionsRevocation::new(
         current.principal().clone(),
@@ -121,7 +122,7 @@ pub(crate) async fn revoke_other_sessions<S: SessionStore, R: RevocationStore>(
 /// 本人のセッション 1 件の失効の失敗。値を持たない（`SECR-23`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RevokeOwnSessionError {
-    /// 操作中のセッションが有効でない、または通常のスコープでない（区別しない）。何も失効させていない。
+    /// 操作中のセッションが有効でない、またはスコープが未保存（区別しない）。何も失効させていない。
     Invalid,
     /// 有効な復旧セッション。この操作は行えず、セッションは有効なまま（`LIFE-29`）。何も失効させていない。
     RecoverySession,
@@ -167,9 +168,10 @@ pub(crate) async fn revoke_own_session<S: SessionStore, R: RevocationStore>(
     // 列挙子を全部書く。足されたらここでコンパイルが止まる（fail-closed）。
     match authentication.and_then(|a| a.scope()) {
         Some(SessionScope::Standard) => {}
-        None | Some(SessionScope::RecoveryPasskeyRegistration) => {
-            return Err(RevokeOwnSessionError::Invalid);
+        Some(SessionScope::RecoveryPasskeyRegistration) => {
+            return Err(RevokeOwnSessionError::RecoverySession);
         }
+        None => return Err(RevokeOwnSessionError::Invalid),
     }
     let target = OwnSessionRevocation::new(
         current.principal().clone(),
