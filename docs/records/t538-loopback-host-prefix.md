@@ -7,6 +7,8 @@
 ## 結果
 
 流せたのは Firefox だけで、**Chrome と Safari は未実施**。受け入れ条件の「ブラウザごとの結果」は満たせていない。
+（→ 2027-01-02: Chrome も流した。下の「Chrome の結果（2027-01-02）」を見る。下の表の Chrome の欄は 2026-12-31 の時点のもの。Safari は未実施のままで、
+受け入れ条件の「ブラウザごとの結果」が揃ったとは書かない。満たしたかの判定は人が行う。）
 
 | host の形（`host_kind`） | origin | Firefox 158 | Chrome | Safari |
 | --- | --- | --- | --- | --- |
@@ -26,6 +28,8 @@
 - Chrome: ホストの `chromedriver`（snap の `chromium.chromedriver`）が `--version` の段で `cannot track application process` を出して
   起動しない。利用者の systemd の user manager にも接続できなかった（`Connection refused`。起動しない原因との関係は未確認）。
   環境の復旧、`sudo`、`--no-sandbox` などの検証を緩める指定は試していない。
+  （→ 2027-01-02: 上は 2026-12-31 の時点のもの。ホストの計算機を再起動した後は起動し、Chrome の 4 つの host の形を流した。
+  起動しなかった原因は調べていない。）
 - Safari・実機: ハーネスの `Browser` に変種が無い。確かめる手順は `ACPT-9` と `docs/real-device/preparation.md`。
 
 ## 版・コード・コマンド・環境
@@ -54,6 +58,30 @@ cargo test --jobs 2 --locked -p fandhe-auth-e2e-harness --test firefox_state_coo
 - 計測は 2026-12-31 20:17〜20:21 UTC、壊し方の確認は 20:20〜20:24 UTC。イメージの ID は `eee02127b21d`（手元で作ったもの）。
 - load average（1 分）は、計測の直前と途中で約 49〜65、壊し方の確認の直後で約 98。
 - `make e2e-firefox` の全体は流していない。
+
+## Chrome の結果（2027-01-02）
+
+ホストの計算機を再起動した後、`chromedriver --version` が終了コード 0 で返るようになったので流した〔仮想〕。
+
+| host の形（`host_kind`） | 保存・送信 | 消去 | 対照 | 終了コード |
+| --- | --- | --- | --- | --- |
+| `localhost` | 10/10 | 10/10 | 0/10 | 0 |
+| `ipv4_literal` | 10/10 | 10/10 | 0/10 | 0 |
+| `sub_localhost` | 10/10 | 10/10 | 0/10 | 0 |
+| `ipv6_literal` | 10/10 | 10/10 | 0/10 | 0 |
+
+- 4 つの記録はすべて `invalid_runs: 0`・`completed: true`・`not_sent: 0`・`remaining_after_clear: 0`・`control_sent: 0`。
+- 版: Chromium 159.0.8154.112（snap）、ChromeDriver 159.0.8154.112、rustc 1.100.0。Linux 7.0.0-56-generic、10 コア。
+- Chromium と ChromeDriver はホストに入っているもので、配布物の照合はしていない。足した環境変数は無い。
+- コードはコミット `5cbed3fc8`（無効の条件を足した後の形）。host の形ごとに 1 回、ホストで直接流した。検証を緩める引数は足していない。
+- 計測は 04:54〜04:55 UTC、load average（1 分）は約 8。`make e2e-chrome` の全体は流していない。
+- 下の「測り方が変化を拾うかの確認」は Firefox だけで、Chrome では流していない。
+- Safari・実機・https は未実施のまま。
+
+```bash
+cargo test --jobs 2 --locked -p fandhe-auth-e2e-harness --test chrome_state_cookie_loopback \
+  state_cookie_loopback_<kind>_chrome -- --ignored --test-threads=1 --show-output
+```
 
 ## 測り方が変化を拾うかの確認
 
@@ -110,6 +138,8 @@ cargo test --jobs 2 --locked -p fandhe-auth-e2e-harness --test firefox_state_coo
 | Safari・実機・https の `state` の Cookie | 未実施 | #1988（下の注） |
 | 属性を弱めた対照を足すか | 人の判断（未記入） | #1988 |
 | 上の表の扱いの案の採否 | 人の判断（未記入） | #1988 |
+
+（→ 2027-01-02: 1 行目の Chrome の 4 つの host の形は流して、上の節に記録した。）
 
 追跡先を #1988 とするのは Claude の案で、#1988 を閉じる場合は先に残りを別の issue へ移す。
 

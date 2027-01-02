@@ -169,3 +169,7 @@ rustdoc の `TODO(#862)` 2 件は、#870 の後に親が閉じても行き先が
 - 走査の表の変更: `free_text_judgement_scan.rs` の型の分類表 `EXTERNAL` に port の trait `PrincipalStateStore` を 1 行足した（取り込んだ時点で 66 件から 67 件）。関数名が判定の語 `delete` を含み、総称の境界が表に無いと検査不能になるため。規則と語の一覧は変えていない。この 1 行の追加は利用者が番号 386 で認めた（2027-01-01。#1873 の issuecomment-8283837061）。
 - `important_operation_gate_scan` は、入口を 10 件から 12 件、出現の固定を 46 行から 51 行にした。
 - 上の 2 項の件数は取り込んだ時点の値で、その後の取り込みで変わる。
+
+## 追記: TASK-266 の 4/8
+
+本人の自己削除の認可の問いと、全 crate の経路の走査は `docs/records/task-266-self-transition.md`（#1874）。

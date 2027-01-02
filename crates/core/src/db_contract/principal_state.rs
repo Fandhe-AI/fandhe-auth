@@ -246,6 +246,24 @@ impl PrincipalResumption {
 ///
 /// 期待する状態は有効か停止中。操作者は本人のセッションからだけ取る。
 /// passkey などの削除と墓標は含まない。TODO(#2349)
+///
+/// 運用担当の ID を操作者に渡す口は無い。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::*;
+/// fn f(target: PrincipalId, operator: LedgerOperatorId) {
+///     let _ = PrincipalDeletion::new(target, None, operator);
+/// }
+/// ```
+///
+/// 陽性対照（操作中のセッションの条件なら作れる）。
+///
+/// ```
+/// use fandhe_auth_core::db_contract::*;
+/// fn f(target: PrincipalId, acting: ActingSessionCondition) {
+///     let _ = PrincipalDeletion::new(target, None, acting);
+/// }
+/// ```
 #[derive(Debug)]
 pub struct PrincipalDeletion(StateChange);
 
