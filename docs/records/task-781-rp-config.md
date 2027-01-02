@@ -311,3 +311,4 @@ port の両端（1・65535）の受理は `production_accepts_origin_port_bounda
 - `invitation_issue`・`reinvite_issue`・`host_authorizer` の `TODO(TASK-781)` は `PKEY-41` の操作でなく、受け先は `TASK-457`。
 - 200 件の契約テスト・メモリ実装での確かめ・偽装の変異の検知は #5448、使い方の文書は #5449。
 - `security-auditor` の監査はこの段の実装の担当では流していない（担当の自己点検だけ）。
+- この記録は 30 KB に近い。7/8（#5448）で追記する前に、主題ごとのファイルに分ける。
