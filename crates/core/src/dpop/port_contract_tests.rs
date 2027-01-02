@@ -255,7 +255,7 @@ impl low_entropy_hmac::LowEntropyMacPort for ConfiguredNonceMac {
         &self,
         parts: &[&[u8]],
     ) -> Result<[u8; 32], low_entropy_hmac::LowEntropyMacPortFailed> {
-        run(NonceMacPort::mac_sha256(self, &parts.concat()))
+        self.mac_parts(parts)
             .map_err(|_| low_entropy_hmac::LowEntropyMacPortFailed)
     }
 }
@@ -558,15 +558,16 @@ fn agcr_25_mutants_of_nonce_mac_port_are_detected() {
 }
 
 /// 構成の鍵を使わない口（鍵なしのハッシュ・空の鍵・0 で埋めた鍵・固定の鍵）。
+/// 固定の鍵の材料は実行時に生成して保持し、直書きしない（SECR-23）。
 #[derive(Clone, Copy)]
-enum UnkeyedMac {
+enum UnkeyedMac<'a> {
     PlainSha256,
     EmptyKey,
     ZeroKey,
-    FixedKey,
+    FixedKey(&'a ConfiguredNonceMac),
 }
 
-impl NonceMacPort for UnkeyedMac {
+impl NonceMacPort for UnkeyedMac<'_> {
     async fn mac_sha256(&self, input: &[u8]) -> Result<[u8; 32], NonceMacError> {
         let hmac = |key: &[u8]| {
             let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
@@ -577,8 +578,8 @@ impl NonceMacPort for UnkeyedMac {
                 .as_ref()
                 .try_into(),
             Self::EmptyKey => hmac(&[]),
-            Self::ZeroKey => hmac(&[0; 32]),
-            Self::FixedKey => hmac(&[7; 32]),
+            Self::ZeroKey => hmac(&<[u8; ring::digest::SHA256_OUTPUT_LEN]>::default()),
+            Self::FixedKey(retained) => return retained.mac_sha256(input).await,
         }
         .map_err(|_| NonceMacError::Unavailable)
     }
@@ -601,7 +602,8 @@ fn secr_9_unkeyed_nonce_mac_is_detected() {
         Err(Violation::MissingAccepted)
     );
     // 固定の鍵は N4 を通り、N6 だけが見つける。
-    let fixed = UnkeyedMac::FixedKey;
+    let retained = ConfiguredNonceMac::present(fresh_material());
+    let fixed = UnkeyedMac::FixedKey(&retained);
     assert_eq!(check_nonce_keyed(&fixed), Ok(()));
     assert_eq!(
         check_nonce_uses_its_key(&fixed, &fixed),
