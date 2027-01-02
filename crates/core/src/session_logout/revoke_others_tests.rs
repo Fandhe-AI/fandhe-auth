@@ -15,6 +15,7 @@ use crate::db_contract::{
     PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore, SessionRevocation,
     StoreError,
 };
+use crate::reauth_gate::rejection::ReauthGateRejection;
 use crate::session_value::completion_tests::{
     EXPIRY, Model, authenticated_at, begin_recovery, block_on, foreign_value, grant_standard,
     person, presented,
@@ -405,5 +406,25 @@ fn a_failed_revocation_stays_a_failure_without_retry() {
         assert!(recorder.call_count() == 1, "{error:?}: no retry");
         assert!(recorder.other_count() == 0, "{error:?}: no other operation");
         assert!(others_valid(&model, &s), "{error:?}: still valid");
+    }
+}
+
+// LIFE-29・IRUI-15: 有効な復旧セッションは 403 の種類で、無効と分ける。`None` は成功の意味ではない。
+#[test]
+fn only_session_refusals_carry_an_outward_kind() {
+    let invalid = RevokeOthersError::Invalid.session_rejection();
+    assert!(invalid == Some(ReauthGateRejection::SessionInvalid));
+    let Some(ReauthGateRejection::RecoverySession(kind)) =
+        RevokeOthersError::RecoverySession.session_rejection()
+    else {
+        panic!("recovery kind");
+    };
+    assert!(kind.status() == 403);
+    for error in STORE_ERRORS {
+        assert!(
+            RevokeOthersError::Store(error)
+                .session_rejection()
+                .is_none()
+        );
     }
 }

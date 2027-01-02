@@ -19,6 +19,8 @@ use crate::db_contract::{
     AuthenticatedSession, PrincipalSessionSummary, SessionAuthentication, SessionHandle,
     SessionScope, SessionStore, StoreError,
 };
+use crate::reauth_gate::ReauthGateRefusal;
+use crate::reauth_gate::rejection::ReauthGateRejection;
 
 /// 一覧の判定の結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,8 +29,23 @@ pub(crate) enum SessionListDisplay {
     Shown(SessionListView),
     /// 通常のスコープでないか、操作中のセッションが有効な行に無い。理由を持たない。
     Invalid,
+    /// 有効な復旧セッション。一覧は出せず、セッションは有効なまま（`LIFE-29`）。
+    RecoverySession,
     /// 保存先の失敗か、契約に反する結果。空の一覧と読ませない。
     Unavailable,
+}
+
+impl SessionListDisplay {
+    /// セッションを理由とする拒否の外向きの種類（`LIFE-29`・`IRUI-15`）。
+    ///
+    /// `None` はセッションの拒否の種類を持たないことで、成功を意味しない。
+    pub(crate) fn session_rejection(&self) -> Option<ReauthGateRejection> {
+        match self {
+            Self::Invalid => Some(ReauthGateRefusal::SessionInvalid.fold()),
+            Self::RecoverySession => Some(ReauthGateRefusal::RecoverySession.fold()),
+            Self::Shown(_) | Self::Unavailable => None,
+        }
+    }
 }
 
 /// 表示してよい一覧。操作中の行がちょうど 1 件ある。

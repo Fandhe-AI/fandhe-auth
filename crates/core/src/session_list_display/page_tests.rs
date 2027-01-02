@@ -11,6 +11,7 @@ use super::tests::{NOW, block_on};
 use super::{SessionListDisplay, SessionListRow, session_list_display};
 use crate::dpop::thumbprint::Sha256Port;
 use crate::html_literal;
+use crate::reauth_gate::rejection::ReauthGateRejection;
 use crate::security_headers::{ContentSecurityPolicy, SecurityHeaders, StyleSrcMode};
 use crate::session_cookie::{SameSite, SessionCookieAttributes};
 use crate::session_value::{SessionRouteKind, authenticate_presented_session};
@@ -79,6 +80,10 @@ fn respond(model: &Model, cookie_lines: &[&SecretString], leak: Leak) -> Page {
                 location = Some(LOGIN);
                 303
             }
+            refused @ SessionListDisplay::RecoverySession => match refused.session_rejection() {
+                Some(ReauthGateRejection::RecoverySession(kind)) => kind.status(),
+                _ => 500,
+            },
             SessionListDisplay::Unavailable => 500,
         },
         Err(error) => match error.unauthenticated_status(SessionRouteKind::Page) {

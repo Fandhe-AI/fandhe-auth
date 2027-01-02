@@ -15,6 +15,7 @@ use crate::db_contract::{
     SessionReauthentication, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
     SessionTouchInterval, SessionTouchOutcome, StoreError,
 };
+use crate::reauth_gate::rejection::ReauthGateRejection;
 
 pub(super) type Listed = Result<Vec<PrincipalSessionSummary>, StoreError>;
 type Decide = fn(Listed, i64) -> SessionListDisplay;
@@ -464,6 +465,25 @@ fn row_keeps_the_listed_handle_without_showing_it() {
     };
     assert!(with.handle().is_some_and(|h| h.as_str() == text), "kept");
     assert!(without.handle().is_none(), "no made-up handle");
+}
+
+// LIFE-29・IRUI-15: 有効な復旧セッションは 403 の種類で、無効と分ける。`None` は成功の意味ではない。
+#[test]
+fn only_session_refusals_carry_an_outward_kind() {
+    let invalid = SessionListDisplay::Invalid.session_rejection();
+    assert!(invalid == Some(ReauthGateRejection::SessionInvalid));
+    let recovery = SessionListDisplay::RecoverySession.session_rejection();
+    let Some(ReauthGateRejection::RecoverySession(kind)) = recovery else {
+        panic!("recovery kind");
+    };
+    assert!(kind.status() == 403);
+    let shown = decide(Ok(vec![summary(1, NOW + 1, true)]), NOW);
+    assert!(shown.session_rejection().is_none());
+    assert!(
+        SessionListDisplay::Unavailable
+            .session_rejection()
+            .is_none()
+    );
 }
 
 // SECR-23: 結果の `Debug` にセッション ID と本人 ID が出ない。
