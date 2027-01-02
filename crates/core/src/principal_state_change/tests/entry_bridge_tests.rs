@@ -545,6 +545,7 @@ fn run(bridge: &Bridge, op: &str, target: PrincipalId, human_confirmed: bool) ->
         Err(E::Gate(_)) => "gate",
         Err(E::Refused { reauth: None, .. }) => "refused",
         Err(E::Refused { .. }) => "refused-reauth",
+        Err(E::OwnDeletionRefused { .. }) => "refused-own",
         Err(E::Denied) => "denied",
         Err(E::NotApplied(_)) => "not-applied",
         Err(E::Unconfirmed(_)) => "unconfirmed",
