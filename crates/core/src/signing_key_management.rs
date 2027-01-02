@@ -2,7 +2,7 @@
 //!
 //! 公開面: 全て crate の中だけ。入口は [`generate::generate_signing_key`]・[`lifecycle::SigningKeyRing`]・[`store::load_ring`]・
 //! [`store::save_ring`]・[`published::PublishedKeySet`]。外の実装が満たす口は [`generate::SigningKeyGeneratePort`]・[`store::SigningKeyRingPort`]。
-//! core の module とするのは `D-2026-12-31-3` の (3)(d)。別の crate にするかは `LIB-15` の判定のときに決め、公開はそれまで広げない。名前は仮称。
+//! core の module とするのは `D-2026-12-31-3` の (3)(d)。別の crate にするかは `LIB-15` の判定のときに決める。名前は仮称。
 //!
 //! 秘密値: 秘密の材料を受け渡す型も口も無い（`SECR-5`・`SIGN-18`）。`Debug` は公開鍵・`kid`・鍵の参照の値を出さない（`SECR-23`）。
 //! 鍵の参照は秘密ではないが、ログと公開鍵の集合に出さない。
