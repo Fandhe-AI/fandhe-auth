@@ -16,9 +16,10 @@
 
 use std::time::Duration;
 
+use crate::authenticated_principal::AuthenticatedPrincipal;
 use crate::db_contract::{
-    CredentialId, CredentialStore, LedgerApplicationStore, LedgerWriterId, PresentedSession,
-    RevocationStore, SessionStore, StoreError, TombstoneLedger,
+    CredentialId, CredentialStore, LedgerApplicationStore, LedgerWriterId, RevocationStore,
+    SessionStore, StoreError, TombstoneLedger,
 };
 use crate::ledger_append::{
     EntranceRefusal, LedgerWrite, LedgerWriteError, remove_credential_ledger_first,
@@ -29,9 +30,9 @@ use crate::reauth_gate::{ReauthGateRefusal, require_fresh};
 #[cfg(test)]
 mod tests;
 
-/// 削除の要求。本人は受けず、提示されたセッションからだけ取る。
+/// 削除の要求。本人は受けず、主体のセッションを関門が引いた結果からだけ取る（`PKEY-41`）。
 pub(crate) struct PasskeyDeleteRequest<'a> {
-    pub(crate) presented: &'a PresentedSession,
+    pub(crate) principal: AuthenticatedPrincipal<'a>,
     pub(crate) credential_id: CredentialId,
     /// 判定と書き込みに使う時刻（UTC ミリ秒。`AUDB-16`）。
     pub(crate) now_ms: i64,
@@ -114,13 +115,13 @@ where
     R: RevocationStore,
 {
     let PasskeyDeleteRequest {
-        presented,
+        principal,
         credential_id,
         now_ms,
         window,
         writer,
     } = request;
-    let holder = require_fresh(sessions, presented, now_ms, window)
+    let holder = require_fresh(sessions, principal.presented(), now_ms, window)
         .await
         .map_err(PasskeyDeleteError::Gate)?;
     // TODO(TASK-614): 最後の 1 つの拒否は契約の側で原子的に行う。一覧の件数を読んで判定しない。

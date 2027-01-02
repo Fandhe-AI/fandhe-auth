@@ -11,6 +11,7 @@ use super::{
     PasskeyAddFinishError, PasskeyAddFinishRequest, PasskeyAddStartError, PasskeyAddStartRequest,
     finish_passkey_add, start_passkey_add,
 };
+use crate::authenticated_principal::{AuthenticatedPrincipal, CallerCredential};
 use crate::db_contract::{
     CredentialAddition, CredentialId, CredentialName, CredentialStore, NewCredential,
     PrincipalHandle, PrincipalId, Rejection, SessionId, SessionStore, StoreError, StoredCredential,
@@ -153,7 +154,8 @@ fn finish(
 ) -> Result<(), PasskeyAddFinishError> {
     let presented = presented();
     let request = PasskeyAddFinishRequest {
-        presented: &presented,
+        principal: AuthenticatedPrincipal::from_credential(CallerCredential::Session(&presented))
+            .expect("session principal"),
         state_id,
         now_ms,
         window,
@@ -176,7 +178,8 @@ fn start(
     let presented = presented();
     let body = SecretString::new("tst-body");
     let request = PasskeyAddStartRequest {
-        presented: &presented,
+        principal: AuthenticatedPrincipal::from_credential(CallerCredential::Session(&presented))
+            .expect("session principal"),
         body: &body,
         now_ms,
         ttl_ms: TTL,

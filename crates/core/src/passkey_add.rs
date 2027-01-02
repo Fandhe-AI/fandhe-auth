@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
 
+use crate::authenticated_principal::AuthenticatedPrincipal;
 use crate::db_contract::{
-    CredentialAddition, CredentialStore, PresentedSession, SessionStore, StoreError,
-    WebauthnStateStore,
+    CredentialAddition, CredentialStore, SessionStore, StoreError, WebauthnStateStore,
 };
 use crate::invitation::{RegistrationResponseRejection, RegistrationVerifyPort};
 use crate::passkey_state::{
@@ -27,9 +27,9 @@ use crate::reauth_gate::{ReauthGateRefusal, require_fresh};
 #[cfg(test)]
 mod tests;
 
-/// start の要求。本人は受けず、提示されたセッションからだけ取る。
+/// start の要求。本人は受けず、主体のセッションを関門が引いた結果からだけ取る（`PKEY-41`）。
 pub(crate) struct PasskeyAddStartRequest<'a> {
-    pub(crate) presented: &'a PresentedSession,
+    pub(crate) principal: AuthenticatedPrincipal<'a>,
     /// state に保存する不透明な本体。
     pub(crate) body: &'a SecretString,
     /// 判定と書き込みに使う時刻（UTC ミリ秒。`AUDB-16`）。
@@ -42,7 +42,7 @@ pub(crate) struct PasskeyAddStartRequest<'a> {
 
 /// finish の要求。応答の中身は検証の口の実装が持ち、本体は受け取らない。
 pub(crate) struct PasskeyAddFinishRequest<'a> {
-    pub(crate) presented: &'a PresentedSession,
+    pub(crate) principal: AuthenticatedPrincipal<'a>,
     pub(crate) state_id: &'a StateId,
     pub(crate) now_ms: i64,
     pub(crate) window: Option<Duration>,
@@ -95,9 +95,14 @@ where
     S: SessionStore,
     W: WebauthnStateStore + ?Sized,
 {
-    let holder = require_fresh(sessions, request.presented, request.now_ms, request.window)
-        .await
-        .map_err(PasskeyAddStartError::Gate)?;
+    let holder = require_fresh(
+        sessions,
+        request.principal.presented(),
+        request.now_ms,
+        request.window,
+    )
+    .await
+    .map_err(PasskeyAddStartError::Gate)?;
     let binding = StateBinding::AddPasskey(holder.into_principal());
     issue_state(
         states,
@@ -129,9 +134,14 @@ where
     C: CredentialStore,
     V: RegistrationVerifyPort + ?Sized,
 {
-    let holder = require_fresh(sessions, request.presented, request.now_ms, request.window)
-        .await
-        .map_err(PasskeyAddFinishError::Gate)?;
+    let holder = require_fresh(
+        sessions,
+        request.principal.presented(),
+        request.now_ms,
+        request.window,
+    )
+    .await
+    .map_err(PasskeyAddFinishError::Gate)?;
     let state = consume_finish_state_id(
         states,
         request.state_id,

@@ -248,3 +248,68 @@ port の両端（1・65535）の受理は `production_accepts_origin_port_bounda
 - `RpConfig`・`validate`・`RpConfigRejected` の公開の範囲と表示名の欄は、#5449 の着手の前に利用者へ伺う。
 - `PKEY-17` の対照 1 組は拒否のままで（3/8）、満たしたかの判定は人に残る。
 - 不正な punycode のラベルと、同じ origin の重複を受理する（この段より前からの動きで、変えていない）。拒否に変えるかは利用者に伺う。
+
+## 6/8: 認証済みの主体を操作の引数で受ける（#5447）
+
+### 位置づけ
+
+`PKEY-41`（Must・検討中）の主体の型と、資格情報の種別による拒否を crate 内に置いた（`authenticated_principal`）。満たした・確定したとは扱わない（`ACPT-7`）。基準は `main` の `8dd10659a`、行は spec の `30fab2951` の版を引く。置き場は行の中で分ける形（`D-2026-12-05-1`）で、`LIB-15` の判定の記録までは今の core で要求が効く。`HAPR-6`・`HAPR-11` と使う型なので、passkey 専用にしていない。
+
+主体が示すのは資格情報の種別の規則を通ったことだけで、セッションが有効なことは示さない。有効性（`SESS-9`）・スコープ（`LIFE-29`）・鮮度（`SESS-38`）と本人は、今までどおり関門が操作ごとに引く。呼び出し側が作った照会の結果は受けない（`AMTH-23`）。
+
+### 受け入れ条件と根拠
+
+| 条件 | 根拠 |
+|---|---|
+| 認証が要る操作が主体を引数で受ける | 下の表の 3 つの入口の要求の型。今ある入口についてだけ |
+| 主体を渡さずに呼べない | 欄は `Option` でない必須。作る口は `from_credential` だけ。`tests/principal_argument_scan.rs`（発見的な走査。`TASK-83` の代わりにならない） |
+| `PKEY-41` に沿う | 無い・判別できない資格情報とエージェントは拒否し、外向きは「認証なし」の 1 種類（`THRT-25`） |
+
+| `PKEY-41` の操作 | core の入口 | この段 |
+|---|---|---|
+| 追加登録 | `start_passkey_add`・`finish_passkey_add` | 主体を受ける |
+| 削除 | `delete_passkey_with_session` | 主体を受ける |
+| 再認証 | start・finish の入口は無い。検証の後に呼ぶ crate 内の関数が 2 つある（`record_passkey_reauthentication` は照会済みのセッション、`reauthenticate_session` は生のセッションの値を受ける） | 変えていない。どちらも今は試験からだけ呼ぶ。主体を受ける入口は `TASK-194` |
+| 一覧・名前変更 | 入口は無い | 変えていない。入口は `TASK-195` |
+| 最初の登録（`PKEY-42`） | 無い | 変えていない。`TASK-782` |
+
+### 採らなかった形
+
+| 案 | 理由 |
+|---|---|
+| 組込み先が作った（セッション ID, 本人）を信じる | 偽の組を作れ、今より緩む |
+| 照会済みの本人を主体にして渡す | 照会と操作の間の失効を見落としうる。既存の拒否の試験が入口の外へ移る |
+| 重要な操作の入口を全て置き換える | `PKEY-41` の列挙の外。管理の操作は `TASK-454`・`TASK-457` |
+
+### 実行したコマンド（どれも終了コード 0）
+
+- `cargo test -p fandhe-auth-core --lib --locked`: 変更の前は 3485 件、後は 3489 件で失敗 0（無視は前後とも 2 件）
+- `cargo test -p fandhe-auth-core --tests --locked`・`--doc --locked`: 失敗 0
+- `cargo test -p fandhe-auth-core --test principal_argument_scan --locked`: 5 件、失敗 0（監査の指摘で 1 件足した後）
+- `cargo clippy -p fandhe-auth-core --all-targets --locked -- -D warnings`
+- `make build`・`make lint`・`make check`
+- `make test-ci-1`（8413 件が通り、失敗 0）・`make test-ci-2`（372 件が通り、失敗 0）
+
+### 壊し方と落ちた試験
+
+一時的に 1 か所ずつ変えて流し、毎回戻した（コミットしていない）。
+
+| 変え方 | 落ちた試験 |
+|---|---|
+| エージェントの拒否の理由を `Missing` にする | `pkey41_missing_and_agent_are_refused` |
+| `Missing` の外向きを `Invalid` にする | `pkey41_refusals_look_the_same_outside` |
+| 削除の要求の欄を `PresentedSession` に戻す | `pkey41_every_passkey_request_requires_the_principal`・`pkey41_operations_do_not_take_the_raw_session_value`・`broken_copies_are_detected` |
+| 削除の要求の欄を `Option` で包む | `pkey41_every_passkey_request_requires_the_principal`・`broken_copies_are_detected` |
+
+エージェントは値を持たないため、「受理する」変異は型を変えないと書けず、流していない。
+
+### 残り
+
+- 再認証・一覧・名前変更・最初の登録の入口は未実装（`TASK-194`・`TASK-195`・`TASK-782`）。
+- `PKEY-42` は認証済みの主体が `sid` を持つ前提だが、この段の型は提示されたセッションの値だけで `sid` を持たない（`PKEY-41` の今回の動作には影響しない）。主体に持たせるか関門の照会の結果から取るかは未決で、設計の判定は人（`TASK-782` で決めるのは Claude の案）。
+- 型の名前（「認証済み」と、示す範囲が種別だけであることのずれ）・置き場（`LIB-15`）・公開の範囲は人の確認待ち。公開の範囲は `RpConfig` と同じく #5449 の着手の前に伺う（Claude の案）。
+- 種別の分類は組込み先が行い、誤った分類は型では防げない。エージェントの値をセッションとして渡しても、関門の照会で行が引けず拒否される想定（この段で試験していない）。
+- `invitation_issue`・`reinvite_issue`・`host_authorizer` の `TODO(TASK-781)` は `PKEY-41` の操作でなく、受け先は `TASK-457`。
+- 200 件の契約テスト・メモリ実装での確かめ・偽装の変異の検知は #5448、使い方の文書は #5449。
+- `security-auditor` の監査はこの段の実装の担当では流していない（担当の自己点検だけ）。
+- この記録は 30 KB に近い。7/8（#5448）で追記する前に、主題ごとのファイルに分ける。

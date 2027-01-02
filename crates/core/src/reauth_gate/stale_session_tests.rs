@@ -16,6 +16,7 @@ use fandhe_auth_secret::SecretString;
 use super::ReauthGateRefusal;
 use super::rejection::ReauthGateRejection;
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected as SinkInjected};
+use crate::authenticated_principal::{AuthenticatedPrincipal, CallerCredential};
 use crate::contact_change::{
     ContactChange, ContactChangeEffect, ContactChangeError, ContactChangeRequest,
     change_contact_with_session,
@@ -178,7 +179,10 @@ impl World {
         let presented = presented(value);
         let body = SecretString::new("tst-body");
         let request = PasskeyAddStartRequest {
-            presented: &presented,
+            principal: AuthenticatedPrincipal::from_credential(CallerCredential::Session(
+                &presented,
+            ))
+            .expect("session principal"),
             body: &body,
             now_ms,
             ttl_ms: TTL,
@@ -479,7 +483,10 @@ fn attempt(
         },
         Operation::AddFinish => {
             let request = PasskeyAddFinishRequest {
-                presented: &presented,
+                principal: AuthenticatedPrincipal::from_credential(CallerCredential::Session(
+                    &presented,
+                ))
+                .expect("session principal"),
                 state_id,
                 now_ms,
                 window: world.window,
@@ -502,7 +509,10 @@ fn attempt(
         }
         Operation::Delete => {
             let request = PasskeyDeleteRequest {
-                presented: &presented,
+                principal: AuthenticatedPrincipal::from_credential(CallerCredential::Session(
+                    &presented,
+                ))
+                .expect("session principal"),
                 credential_id: CredentialId::new(vec![TARGET; 8]).expect("credential id"),
                 now_ms,
                 window: world.window,
