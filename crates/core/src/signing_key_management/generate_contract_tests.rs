@@ -32,10 +32,9 @@ fn check_generate_port(
         }
     }
     break_port();
-    for alg in ALGS {
-        if generate_signing_key(alg, port, &RingSha).is_ok() {
-            return Err("ok after failure");
-        }
+    // core の形の検査を通さず、口の戻り値を直接見る。
+    if port.generate_es256().is_ok() || port.generate_rs256().is_ok() {
+        return Err("ok after failure");
     }
     Ok(())
 }
@@ -44,10 +43,12 @@ fn check_generate_port(
 #[derive(Clone, Copy, PartialEq)]
 enum Flaw {
     None,
-    SameKey,
+    SameKey(SigningAlg),
     ReferencePerAlg,
     ReferenceAcrossAlgs,
     OkAfterFailure(SigningAlg),
+    /// 壊れた後に、core が拒む形の値で `Ok` を返す。
+    GarbageAfterFailure,
 }
 
 /// 合成の値を返す口。署名はしない。
@@ -66,9 +67,16 @@ impl FlawedPort {
         }
     }
 
+    fn returns_garbage(&self) -> bool {
+        self.broken.get() && self.flaw == Flaw::GarbageAfterFailure
+    }
+
     /// 鍵の中身を区別する値と参照。
     fn next(&self, alg: SigningAlg) -> Result<(u8, SigningKeyRef), SigningKeyGeneratePortFailed> {
-        if self.broken.get() && self.flaw != Flaw::OkAfterFailure(alg) {
+        if self.broken.get()
+            && self.flaw != Flaw::OkAfterFailure(alg)
+            && self.flaw != Flaw::GarbageAfterFailure
+        {
             return Err(SigningKeyGeneratePortFailed);
         }
         let i = usize::from(alg == SigningAlg::Rs256);
@@ -79,7 +87,11 @@ impl FlawedPort {
             Flaw::ReferenceAcrossAlgs => format!("ref-{n}"),
             _ => format!("ref-{i}-{n}"),
         };
-        let seed = if self.flaw == Flaw::SameKey { 1 } else { n };
+        let seed = if self.flaw == Flaw::SameKey(alg) {
+            1
+        } else {
+            n
+        };
         Ok((
             seed,
             SigningKeyRef::new(reference).ok_or(SigningKeyGeneratePortFailed)?,
@@ -91,13 +103,14 @@ impl SigningKeyGeneratePort for FlawedPort {
     fn generate_es256(&self) -> Result<GeneratedEs256Parts, SigningKeyGeneratePortFailed> {
         let (seed, key_ref) = self.next(SigningAlg::Es256)?;
         let mut point = [seed; 65];
-        point[0] = 0x04;
+        point[0] = if self.returns_garbage() { 0 } else { 0x04 };
         Ok(GeneratedEs256Parts { point, key_ref })
     }
 
     fn generate_rs256(&self) -> Result<GeneratedRs256Parts, SigningKeyGeneratePortFailed> {
         let (seed, key_ref) = self.next(SigningAlg::Rs256)?;
         let mut modulus = vec![0xff; 384];
+        modulus[0] = if self.returns_garbage() { 0 } else { 0xff };
         modulus[1] = seed;
         Ok(GeneratedRs256Parts {
             modulus,
@@ -127,11 +140,13 @@ fn conforming_synthetic_port_meets_the_generate_port_contract() {
 #[test]
 fn contract_detects_each_broken_port() {
     let cases = [
-        (Flaw::SameKey, "public key reused"),
+        (Flaw::SameKey(SigningAlg::Es256), "public key reused"),
+        (Flaw::SameKey(SigningAlg::Rs256), "public key reused"),
         (Flaw::ReferencePerAlg, "reference reused"),
         (Flaw::ReferenceAcrossAlgs, "reference reused"),
         (Flaw::OkAfterFailure(SigningAlg::Es256), "ok after failure"),
         (Flaw::OkAfterFailure(SigningAlg::Rs256), "ok after failure"),
+        (Flaw::GarbageAfterFailure, "ok after failure"),
     ];
     for (flaw, label) in cases {
         assert_eq!(check_flawed(flaw), Err(label));
