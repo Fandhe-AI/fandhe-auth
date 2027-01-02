@@ -1,4 +1,4 @@
-//! 復元の世代の契約（参照: `ORST-1`・`ORST-3`。名前と形は仮称で Claude の案。人の確認待ち）。
+//! 復元の世代の契約（参照: `ORST-1`。名前と形は仮称で Claude の案。人の確認待ち）。
 //!
 //! DB の外の世代（[`GenerationStore`]）と業務の DB に記録した世代（[`AppliedGenerationStore`]）を分け、
 //! DB だけの復元を不一致として見分けられるようにする。この型だけでは何も止まらず、判定と発行の停止は `TASK-565`。
@@ -68,6 +68,17 @@ pub enum GenerationAdvance {
 /// struct Unit;
 /// impl GenerationStore for Unit {
 ///     fn current_generation(&self) -> impl Future<Output = Result<RestoreGeneration, StoreError>> + Send {
+///         ready(Err(StoreError::Unknown))
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::{GenerationAdvance, GenerationStore, RestoreGeneration, StoreError};
+/// use std::future::{ready, Future};
+/// struct Unit;
+/// impl GenerationStore for Unit {
+///     fn advance_generation(&self, _: RestoreGeneration) -> impl Future<Output = Result<GenerationAdvance, StoreError>> + Send {
 ///         ready(Err(StoreError::Unknown))
 ///     }
 /// }

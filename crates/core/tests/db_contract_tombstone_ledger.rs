@@ -357,7 +357,7 @@ fn mutated(from: &str, to: &str) -> Vec<(String, String)> {
     mutated_in(LEDGER_FILE, from, to)
 }
 
-/// 世代の trait の操作は固定の列挙だけ（下げる口・任意の値にする口を足させない）。
+/// `generation.rs` の 2 つの trait の操作名が固定の列挙と同じか（他の trait・ファイルは見ない）。
 fn check_generation(files: &[(String, String)]) -> Result<(), String> {
     let src = files
         .iter()
