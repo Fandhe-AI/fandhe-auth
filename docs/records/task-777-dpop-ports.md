@@ -208,3 +208,4 @@ spec の本文は写さず、ID で引く。
 2026-12-31 追記（#1300）: `NonceKeyProvider`・`NonceKey` は、鍵を渡さず計算を頼む口 `NonceMacPort`（`dpop/nonce_mac.rs`）に替わった。上の文は記録した時点のもので、書き換えない（`docs/records/task-429-dpop-nonce.md`）。
 
 2027-01-02 追記（#1302）: `PortCheckError` に `UseDpopNonce`（次の nonce と組）を足し、`DpopError` に D10 の列挙子 `Nonce` を足した（「`DpopError` は変えない」は記録した時点のもの）。P11 は今も人の判断待ちで、資源では nonce を求めない。P12 のうち `UseDpopNonce` の対外の種類は `DpopRejection::UseDpopNonce`、`NonceUnavailable`・`ReplayRefused` は未決のまま（`docs/records/task-429-dpop-nonce.md` の 3/8）。
+使い方の節への追記: `check_with_ports` の `signed` は返る future が借りる。返り値に `Err(PortCheckError::UseDpopNonce(次の nonce))` が増え、`PortCheckError` は `Copy`・`PartialEq` を持たない（比較は `matches!`）。

@@ -155,6 +155,9 @@ N4 と N6 が `secr_9_unkeyed_nonce_mac_is_detected`、N5 が `avlb_28_shared_no
 | `cargo test -p fandhe-auth-core --locked --lib dpop::` | 325 件合格（終了コード 0） |
 | `make lint`・`make check`・`make build` | いずれも終了コード 0（版は 1 つ前の commit `f5f684706`） |
 
+commit `5ade1875d`（D10 の比較を検証の段の中へ移した。振る舞いは変えていない）で流し直した結果: `cargo test -p fandhe-auth-core --locked` は 4902 件合格、`cargo clippy`（core・全 target・全 feature・`-D warnings`）と `cargo fmt --check` は終了コード 0。
+`make test` は 1 回の実行では完走していない（commit `f5f684706` で 1700 秒の時間切れ。残りの crate は分けて流して合格）。
+
 確かめの変更（戻し、コミットしていない）はいずれも `d10_tests` が失敗した（終了コード 101）: (a) D10 の分岐を外す、(b) 不一致を一致として扱う、(c) D14 の記録を D10 の前に置く。
 
 ### 組込み先への申し送り（RFC 9449 の 8 章・8.2）
