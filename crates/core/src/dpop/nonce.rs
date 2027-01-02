@@ -2,7 +2,7 @@
 //!
 //! 役割: `client_id` と時刻の区切りの HMAC を `NonceMacPort` に頼み、状態を持たずに nonce を作り、今と 1 つ前の
 //! 区切りの値を受け付ける。時刻は値で受ける（DPOL-1・DPOL-3）。
-//! 境界: proof の `nonce` クレームの取り出しと応答への結線は持たない（#1302）。構成の選びは `docs/records/task-429-dpop-nonce.md`。
+//! 境界: proof の `nonce` の取り出しは `claims`、D10 の結線は `verifier` が持つ。構成の選びは `docs/records/task-429-dpop-nonce.md`。
 //! この部品があることは AGCR-25 を満たしたことを意味しない（ACPT-7）。
 
 use core::fmt;
@@ -34,7 +34,7 @@ pub(crate) enum NonceError {
 pub(crate) struct IssuedDpopNonce(SecretString);
 
 impl IssuedDpopNonce {
-    #[allow(dead_code)] // TODO(#1302): `DPoP-Nonce` の出力で読む。
+    /// `DPoP-Nonce` ヘッダに載せる値。出力の実行は組込み先。
     pub(crate) fn value(&self) -> &SecretString {
         &self.0
     }

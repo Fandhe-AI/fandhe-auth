@@ -1,9 +1,10 @@
 //! 4 つの口を受ける検証の段（AGCR-56。名前は仮称・提案で、人の確認待ち）。
 //!
-//! 役割: D7 を通った [`SignedProof`] に、D8・D9・D11・D12・D13 と、nonce の計算、D14 の記録を、4 つの口
+//! 役割: D7 を通った [`SignedProof`] に、D8〜D13 と D14 の記録を、4 つの口
 //! （`Clock`・`ReplayStore`・`NonceMacPort`・`PublicUrlResolver`）経由で順に掛ける。口は 4 つとも必須で、
 //! 既定の実装・省略できる形を置かない（HOST-23）。依存を渡さずに呼ぶ経路は型で 0 件にする（AGCR-56）。
-//! 作らないもの: D1〜D6 の接続（TASK-431・AGCR-29 の人の確認待ち）、nonce の検証の結線（#1302）、長さの上限の結線（値は `limits` が宣言済み）、
+//! D10（proof の `nonce`。AGCR-25）はトークンエンドポイントにだけ掛ける。
+//! 作らないもの: D1〜D6 の接続（TASK-431・AGCR-29 の人の確認待ち）、長さの上限の結線（値は `limits` が宣言済み）、
 //! 対外の種類への写し（TASK-430）。成功は受理ではなく、受理を返す経路は 0 件のまま（ACPT-7）。
 
 use core::fmt;
@@ -18,7 +19,7 @@ use super::htu::check_htu;
 use super::iat::check_iat;
 use super::limits::DpopLimits;
 use super::method::check_htm;
-use super::nonce::NonceRequest;
+use super::nonce::{IssuedDpopNonce, NonceError, NonceRequest};
 use super::nonce_mac::NonceMacPort;
 use super::public_url::{PublicUrlResolver, RequestPath};
 use super::replay::{JtiUse, ReplayStore, record_proof_jti};
@@ -59,14 +60,26 @@ impl fmt::Debug for ProofRequest<'_> {
 }
 
 /// 拒否の理由。入力の値を運ばない（AGCR-27・SECR-23）。対外の種類への写しは TASK-430。
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PortCheckError {
     /// 既存の検査（D8・D9・D11〜D13）の拒否。
     Proof(DpopError),
+    /// D10 の拒否（`nonce` が無い・合わない）。次に使う nonce を必ず組で持つ（RFC 9449 §8）。
+    UseDpopNonce(IssuedDpopNonce),
     /// nonce を計算できない（口の失敗・不正な `client_id`）。安全側に拒否する。
     NonceUnavailable,
     /// `jti` が使用済み、または保存の失敗・成否不明。再試行しない（AGCR-23）。
     ReplayRefused,
+}
+
+impl PortCheckError {
+    /// 属する検査の拒否。対外の種類が未決の 2 つ（nonce の計算不能・記録の拒否）は `None`。
+    pub(crate) fn dpop_error(&self) -> Option<DpopError> {
+        match self {
+            PortCheckError::Proof(e) => Some(*e),
+            PortCheckError::UseDpopNonce(_) => Some(DpopError::Nonce),
+            PortCheckError::NonceUnavailable | PortCheckError::ReplayRefused => None,
+        }
+    }
 }
 
 impl fmt::Debug for PortCheckError {
@@ -75,7 +88,7 @@ impl fmt::Debug for PortCheckError {
     }
 }
 
-/// 今ある検査と 4 つの口を通ったこと。受理ではない（D1・D2・nonce・設定の検査は通していない）。
+/// 今ある検査と 4 つの口を通ったこと。受理ではない（D1・D2・設定の検査は通していない。資源では nonce も見ていない）。
 #[must_use]
 pub(crate) struct PortsChecked(());
 
@@ -109,14 +122,15 @@ where
         }
     }
 
-    /// D8 → D9 → D11 → （資源のみ）D12・D13 → nonce の計算 → D14 の記録の順に掛ける。
+    /// D8 → D9 → D11 → （資源のみ）D12・D13 → D10 → D14 の記録の順に掛ける。
     ///
     /// - 入力は D7 を通った `signed` だけ（AGCR-17）。時計は 1 回だけ読む（AUDB-16）。
+    /// - D10 はトークンエンドポイントだけ。資源では nonce を作れることだけを確かめる。
     /// - D14 の記録は最後で、他の検査で落ちる proof の `jti` を消費しない。どの口の失敗も拒否で、再試行しない。
     /// - `limits` は窓と保持の関係を検査済みの組で、検査していない組は渡せない（AGCR-56 の (b)・AGCR-26）。既定値を持たない。
     pub(crate) fn check_with_ports<'a>(
         &'a self,
-        signed: &SignedProof,
+        signed: &'a SignedProof,
         request: &ProofRequest<'_>,
         limits: DpopLimits,
         sha: &dyn Sha256Port,
@@ -124,11 +138,17 @@ where
     {
         let sync_part = self.sync_checks(signed, request, limits, sha);
         let nonce_mac = &self.nonce_mac;
+        // 場所を足したときに素通りしないよう、`_` の腕を置かない。
+        let nonce_required = match request.site {
+            ProofSite::TokenEndpoint => true,
+            ProofSite::Resource { .. } => false,
+        };
+        let presented = signed.claims().nonce();
         async move {
             let (nonce, record) = sync_part?;
-            // どちらの場所でも計算し、できなければ拒否する。値は比べずに捨てる。
-            // TODO(#1302): proof の `nonce` を `NonceRequest::verify_nonce` で比べる（D14 の前）。
-            if nonce.issue(nonce_mac).await.is_err() {
+            if nonce_required {
+                check_nonce(&nonce, nonce_mac, presented).await?;
+            } else if nonce.issue(nonce_mac).await.is_err() {
                 return Err(PortCheckError::NonceUnavailable);
             }
             match record.await {
@@ -171,6 +191,27 @@ where
         let nonce = NonceRequest::new(request.client_id, now_ms, limits.nonce_step())
             .map_err(|_| PortCheckError::NonceUnavailable)?;
         Ok((nonce, record_proof_jti(signed, sha, &self.replay, now_ms)))
+    }
+}
+
+/// D10: 一致しなければ次の nonce を組にして拒否し、口が計算できなければ nonce を返さずに拒否する。
+async fn check_nonce<N: NonceMacPort>(
+    nonce: &NonceRequest,
+    port: &N,
+    presented: Option<&str>,
+) -> Result<(), PortCheckError> {
+    if let Some(presented) = presented {
+        match nonce.verify_nonce(port, presented).await {
+            Ok(()) => return Ok(()),
+            Err(NonceError::Mismatch) => {}
+            Err(NonceError::InvalidInput | NonceError::Unavailable) => {
+                return Err(PortCheckError::NonceUnavailable);
+            }
+        }
+    }
+    match nonce.issue(port).await {
+        Ok(next) => Err(PortCheckError::UseDpopNonce(next)),
+        Err(_) => Err(PortCheckError::NonceUnavailable),
     }
 }
 

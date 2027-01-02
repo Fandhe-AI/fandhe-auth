@@ -29,8 +29,9 @@ fn agcr_27_every_check_records_body_and_headers() {
         assert!(covered.contains(&c), "no record for {}", c.id());
     }
     for r in &log.records {
-        let want = match r.place {
-            ProofPlace::Resource => DpopRejection::Unauthorized,
+        let want = match (r.check, r.place) {
+            (_, ProofPlace::Resource) => DpopRejection::Unauthorized,
+            (DpopCheck::Nonce, _) => DpopRejection::UseDpopNonce,
             _ => DpopRejection::InvalidDpopProof,
         };
         assert_eq!(r.kind, want);
@@ -58,9 +59,12 @@ fn agcr_27_d12_d13_are_recorded_only_at_resource() {
 }
 
 #[test]
-fn agcr_27_thirteen_checks_and_no_d10() {
-    assert_eq!(all_checks().len(), 13);
-    assert!(all_checks().iter().all(|c| c.id() != "D10"));
+fn agcr_27_fourteen_checks_include_d10() {
+    assert_eq!(all_checks().len(), 14);
+    assert!(all_checks().iter().any(|c| c.id() == "D10"));
+    let log = run_negative_cases(&issued_secrets(0));
+    let d10 = log.records.iter().filter(|r| r.check == DpopCheck::Nonce);
+    assert_eq!(d10.count(), 2);
 }
 
 #[test]

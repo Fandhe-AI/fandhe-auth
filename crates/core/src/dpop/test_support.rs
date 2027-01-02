@@ -19,6 +19,7 @@ use super::signature::{
     Es256VerifyPort, SignatureRejected, SignedProof, UNCOMPRESSED_POINT_LEN, verify_proof_signature,
 };
 use super::thumbprint::Sha256Port;
+use super::verifier::PortCheckError;
 
 // 試験の値は `limits` に宣言した初期値から取る（AGCR-26。本番の定数ではない）。
 pub(super) const MAX: usize = INITIAL_MAX_PROOF_LEN;
@@ -201,6 +202,23 @@ pub(super) fn run_d7(p: &Proof) -> Result<SignedProof, DpopError> {
 
 pub(super) fn signed(p: &Proof) -> SignedProof {
     run_d7(p).expect("D7")
+}
+
+/// nonce なしで出し、返った nonce を載せた同じ `jti` の proof を出し直す（RFC 9449 §8）。
+///
+/// nonce なしが通ったら失敗にする。`use_dpop_nonce` 以外の拒否はそのまま返す。
+pub(super) fn with_nonce<T>(
+    p: &Proof,
+    mut submit: impl FnMut(&SignedProof) -> Result<T, PortCheckError>,
+) -> Result<T, PortCheckError> {
+    match submit(&signed(p)) {
+        Ok(_) => panic!("accepted without nonce"),
+        Err(PortCheckError::UseDpopNonce(next)) => {
+            let again = p.clone().p("nonce", &q(next.value().expose()));
+            submit(&signed(&again))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// SHA-256 の代わりの試験用の口。受けた入力を記録する（暗号ではない）。

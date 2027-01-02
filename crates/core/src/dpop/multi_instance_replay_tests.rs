@@ -6,6 +6,10 @@
 
 use std::sync::Barrier;
 
+use std::sync::LazyLock;
+
+use fandhe_auth_secret::SecretString;
+
 use super::DpopError;
 use super::htu::check_htu;
 use super::iat::check_iat;
@@ -16,7 +20,7 @@ use super::port_fakes::{
 use super::public_url::RequestPath;
 use super::rejection::ProofPlace;
 use super::replay::check_jti_once;
-use super::test_support::{WF, base, limits, rec, run, signed, window};
+use super::test_support::{WF, base, limits, rec, run, signed, window, with_nonce};
 use super::verifier::{DpopPorts, PortCheckError, ProofRequest, ProofSite};
 use super::verifier_tests::StubSha;
 use crate::ports::fixed::FixedClock;
@@ -24,6 +28,8 @@ use crate::ports::fixed::FixedClock;
 const T_S: i64 = 1_700_000_000;
 const N: usize = 100;
 const INSTANCES: usize = 3;
+
+static MATERIAL: LazyLock<SecretString> = LazyLock::new(fresh_material);
 
 type Ports = DpopPorts<FixedClock, SharedReplayStore, ConfiguredNonceMac, ConfiguredPublicUrl>;
 
@@ -39,14 +45,15 @@ fn instance(now_ms: i64, store: &SharedReplayStore) -> Ports {
     DpopPorts::new(
         FixedClock::new(now_ms),
         store.clone(),
-        ConfiguredNonceMac::present(fresh_material()),
+        // 全インスタンスで同じ nonce の鍵（AGCR-25）。
+        ConfiguredNonceMac::present(MATERIAL.clone()),
         ConfiguredPublicUrl::new("https://example.test", &["/t"]),
     )
 }
 
 /// `iat = T + Wf` に固定した proof `i` を `/token` として出す。全インスタンスの時計が窓に入る範囲で選ぶ。
 fn submit(p: &Ports, i: usize) -> Result<(), PortCheckError> {
-    let proof = signed(&base(i).p("iat", &(T_S + i64::from(WF)).to_string()));
+    let proof = base(i).p("iat", &(T_S + i64::from(WF)).to_string());
     let path = RequestPath::new("/t").unwrap();
     let req = ProofRequest {
         client_id: "client-a",
@@ -54,7 +61,9 @@ fn submit(p: &Ports, i: usize) -> Result<(), PortCheckError> {
         path: &path,
         site: ProofSite::TokenEndpoint,
     };
-    run(p.check_with_ports(&proof, &req, limits(), &StubSha)).map(|_| ())
+    with_nonce(&proof, |s| {
+        run(p.check_with_ports(s, &req, limits(), &StubSha)).map(|_| ())
+    })
 }
 
 fn accepted<E>(results: &[Result<(), E>]) -> usize {

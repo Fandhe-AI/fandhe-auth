@@ -184,6 +184,11 @@ fn check(
     run(p.check_with_ports(proof, &req, limits(), &StubSha))
 }
 
+/// `TestMac`（MAC が 0 の 32 バイト）の nonce を載せた `/token` の proof。
+fn token_proof(i: usize) -> super::signature::SignedProof {
+    signed(&base(i).p("nonce", &q(&enc(&[0; 32]))))
+}
+
 fn resource_proof(i: usize) -> (super::signature::SignedProof, String) {
     let with_ath = signed(&base(i).p("ath", &q(&ath())));
     let jkt = key_thumbprint(with_ath.key(), &StubSha).to_base64url();
@@ -193,7 +198,7 @@ fn resource_proof(i: usize) -> (super::signature::SignedProof, String) {
 #[test]
 fn agcr_56_token_endpoint_passes_with_all_four_ports() {
     let (p, c) = ok_ports(1);
-    let proof = signed(&base(1));
+    let proof = token_proof(1);
     assert!(check(&p, &proof, ProofSite::TokenEndpoint, "POST").is_ok());
     assert_eq!((n(&c.clock), n(&c.store), n(&c.key)), (1, 1, 1));
 }
@@ -219,26 +224,26 @@ fn agcr_21_22_resource_rejects_wrong_ath_and_missing_cnf() {
         access_token: &other,
         cnf_jkt: Some(&jkt),
     };
-    assert_eq!(
-        check(&p, &proof, site, "POST").unwrap_err(),
-        PortCheckError::Proof(DpopError::Ath)
-    );
+    assert!(matches!(
+        check(&p, &proof, site, "POST"),
+        Err(PortCheckError::Proof(DpopError::Ath))
+    ));
     let tok = token();
     let site = ProofSite::Resource {
         access_token: &tok,
         cnf_jkt: None,
     };
-    assert_eq!(
-        check(&p, &proof, site, "POST").unwrap_err(),
-        PortCheckError::Proof(DpopError::CnfJkt)
-    );
+    assert!(matches!(
+        check(&p, &proof, site, "POST"),
+        Err(PortCheckError::Proof(DpopError::CnfJkt))
+    ));
     assert_eq!((n(&c.store), n(&c.key)), (0, 0));
 }
 
 #[test]
 fn agcr_21_22_token_endpoint_does_not_check_ath_or_cnf() {
     let (p, _) = ok_ports(4);
-    assert!(check(&p, &signed(&base(4)), ProofSite::TokenEndpoint, "POST").is_ok());
+    assert!(check(&p, &token_proof(4), ProofSite::TokenEndpoint, "POST").is_ok());
 }
 
 #[test]
@@ -250,10 +255,10 @@ fn agcr_20_fixed_clock_outside_window_rejects() {
         Url::Base("https://example.test"),
     );
     let proof = signed(&base(5));
-    assert_eq!(
-        check(&p, &proof, ProofSite::TokenEndpoint, "POST").unwrap_err(),
-        PortCheckError::Proof(DpopError::Iat)
-    );
+    assert!(matches!(
+        check(&p, &proof, ProofSite::TokenEndpoint, "POST"),
+        Err(PortCheckError::Proof(DpopError::Iat))
+    ));
     assert_eq!((n(&c.clock), n(&c.store), n(&c.key)), (1, 0, 0));
 }
 
@@ -261,10 +266,10 @@ fn agcr_20_fixed_clock_outside_window_rejects() {
 fn agcr_19_resolver_decides_htu() {
     for url in [Url::Base("https://other.test"), Url::Unresolvable] {
         let (p, c) = ports(6, Store::Memory, None, url);
-        assert_eq!(
-            check(&p, &signed(&base(6)), ProofSite::TokenEndpoint, "POST").unwrap_err(),
-            PortCheckError::Proof(DpopError::Htu)
-        );
+        assert!(matches!(
+            check(&p, &signed(&base(6)), ProofSite::TokenEndpoint, "POST"),
+            Err(PortCheckError::Proof(DpopError::Htu))
+        ));
         assert_eq!((n(&c.store), n(&c.key)), (0, 0));
     }
 }
@@ -272,22 +277,25 @@ fn agcr_19_resolver_decides_htu() {
 #[test]
 fn agcr_18_method_mismatch_rejects_before_other_ports() {
     let (p, c) = ok_ports(7);
-    assert_eq!(
-        check(&p, &signed(&base(7)), ProofSite::TokenEndpoint, "GET").unwrap_err(),
-        PortCheckError::Proof(DpopError::Htm)
-    );
+    assert!(matches!(
+        check(&p, &signed(&base(7)), ProofSite::TokenEndpoint, "GET"),
+        Err(PortCheckError::Proof(DpopError::Htm))
+    ));
     assert_eq!((n(&c.store), n(&c.key)), (0, 0));
 }
 
 #[test]
 fn agcr_25_nonce_mac_failure_rejects_without_recording() {
-    for e in [NonceMacError::Missing, NonceMacError::Unavailable] {
-        let (p, c) = ports(8, Store::Memory, Some(e), Url::Base("https://example.test"));
-        assert_eq!(
-            check(&p, &signed(&base(8)), ProofSite::TokenEndpoint, "POST").unwrap_err(),
-            PortCheckError::NonceUnavailable
-        );
-        assert_eq!((n(&c.key), n(&c.store)), (1, 0));
+    // nonce の有り（検証）と無し（発行）の両方。
+    for proof in [token_proof(8), signed(&base(8))] {
+        for e in [NonceMacError::Missing, NonceMacError::Unavailable] {
+            let (p, c) = ports(8, Store::Memory, Some(e), Url::Base("https://example.test"));
+            assert!(matches!(
+                check(&p, &proof, ProofSite::TokenEndpoint, "POST"),
+                Err(PortCheckError::NonceUnavailable)
+            ));
+            assert_eq!((n(&c.key), n(&c.store)), (1, 0));
+        }
     }
 }
 
@@ -301,29 +309,29 @@ fn agcr_25_empty_client_id_rejects_without_port_or_record() {
         client_id: "",
         site: ProofSite::TokenEndpoint,
     };
-    assert_eq!(
-        run(p.check_with_ports(&signed(&base(12)), &req, limits(), &StubSha)).unwrap_err(),
-        PortCheckError::NonceUnavailable
-    );
+    assert!(matches!(
+        run(p.check_with_ports(&signed(&base(12)), &req, limits(), &StubSha)),
+        Err(PortCheckError::NonceUnavailable)
+    ));
     assert_eq!((n(&c.key), n(&c.store)), (0, 0));
 }
 
 #[test]
 fn agcr_23_second_use_and_store_failures_reject() {
     let (p, c) = ok_ports(9);
-    let proof = signed(&base(9));
+    let proof = token_proof(9);
     assert!(check(&p, &proof, ProofSite::TokenEndpoint, "POST").is_ok());
-    assert_eq!(
-        check(&p, &proof, ProofSite::TokenEndpoint, "POST").unwrap_err(),
-        PortCheckError::ReplayRefused
-    );
+    assert!(matches!(
+        check(&p, &proof, ProofSite::TokenEndpoint, "POST"),
+        Err(PortCheckError::ReplayRefused)
+    ));
     assert_eq!(n(&c.store), 2);
     for s in [Store::Unavailable, Store::Unknown] {
         let (p, c) = ports(9, s, None, Url::Base("https://example.test"));
-        assert_eq!(
-            check(&p, &proof, ProofSite::TokenEndpoint, "POST").unwrap_err(),
-            PortCheckError::ReplayRefused
-        );
+        assert!(matches!(
+            check(&p, &proof, ProofSite::TokenEndpoint, "POST"),
+            Err(PortCheckError::ReplayRefused)
+        ));
         assert_eq!(n(&c.store), 1);
     }
 }
@@ -349,7 +357,7 @@ fn agcr_56_debug_hides_values() {
         format!("{:?}", PortCheckError::Proof(DpopError::Iat)),
         "PortCheckError(..)"
     );
-    let ok = check(&p, &signed(&base(10)), ProofSite::TokenEndpoint, "POST").unwrap();
+    let ok = check(&p, &token_proof(10), ProofSite::TokenEndpoint, "POST").unwrap();
     assert_eq!(format!("{ok:?}"), "PortsChecked(..)");
 }
 
@@ -357,7 +365,7 @@ fn agcr_56_debug_hides_values() {
 fn agcr_56_future_is_send() {
     fn assert_send<T: Send>(_: &T) {}
     let (p, _) = ok_ports(11);
-    let proof = signed(&base(11));
+    let proof = token_proof(11);
     let path = path();
     let req = ProofRequest {
         method: "POST",

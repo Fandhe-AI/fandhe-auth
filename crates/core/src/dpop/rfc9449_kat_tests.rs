@@ -8,14 +8,18 @@ use fandhe_auth_secret::SecretString;
 
 use super::DpopError;
 use super::compact::{check_compact_jwt, check_header_count};
+use super::htu::check_htu;
+use super::iat::check_iat;
+use super::method::check_htm;
 use super::port_fakes::{
     ConfiguredNonceMac, ConfiguredPublicUrl, MemoryReplayStore, fresh_material,
 };
 use super::public_url::RequestPath;
+use super::replay::check_jti_once;
 use super::signature::{
     Es256VerifyPort, SignatureRejected, SignedProof, UNCOMPRESSED_POINT_LEN, verify_proof_signature,
 };
-use super::test_support::{MAX, MAX_JTI, limits, run, window};
+use super::test_support::{MAX, MAX_JTI, MemStore, limits, run, window};
 use super::thumbprint::{Sha256Port, key_thumbprint};
 use super::verifier::{DpopPorts, PortCheckError, ProofRequest, ProofSite};
 use crate::ports::fixed::FixedClock;
@@ -141,11 +145,20 @@ fn resource_check(
     run(p.check_with_ports(s, &req, limits(), &RingSha)).map(|_| ())
 }
 
+// Figure 2 は nonce を持たない署名済みの例なので、D1〜D9・D11・D14 は個別の検査で通し、
+// `/token` の段では D10（AGCR-25）の拒否になる。
 #[test]
-fn figure_2_passes_with_real_crypto() {
+fn figure_2_passes_every_check_except_the_nonce() {
     let signed = verify(&fig2(FIG2_SIG_SEG)).expect("D1-D7");
     assert_eq!(signed.claims().jti(), "-BwC3ESc6acc2lTc");
-    assert!(token_check(&ports(FIG2_IAT_S, TOKEN_URL, "/token"), &signed).is_ok());
+    let now_ms = FIG2_IAT_S * 1000;
+    assert!(check_htm(&signed, "POST").is_ok());
+    assert!(check_htu(&signed, &format!("{TOKEN_URL}/token")).is_ok());
+    assert!(check_iat(&signed, now_ms, window()).is_ok());
+    let store = MemStore::default();
+    assert!(run(check_jti_once(&signed, &RingSha, &store, now_ms)).is_ok());
+    let r = token_check(&ports(FIG2_IAT_S, TOKEN_URL, "/token"), &signed);
+    assert!(matches!(r, Err(PortCheckError::UseDpopNonce(_))));
 }
 
 #[test]
@@ -172,7 +185,7 @@ fn wrong_access_token_is_refused_at_ath() {
     // 対照の値は RFC の値から実行時に作る（D-2026-12-14-1 の例外は RFC 9449 の値に限るため、別の固定値を置かない）。
     let other_token = format!("{RFC_ACCESS_VALUE}x");
     let r = resource_check(&p, &signed, &other_token, RFC_JKT);
-    assert!(r == Err(PortCheckError::Proof(DpopError::Ath)));
+    assert!(matches!(r, Err(PortCheckError::Proof(DpopError::Ath))));
 }
 
 #[test]
@@ -184,14 +197,14 @@ fn wrong_cnf_jkt_is_refused_at_d13() {
     let mut other_jkt = String::from("1");
     other_jkt.push_str(&RFC_JKT[1..]);
     let r = resource_check(&p, &signed, RFC_ACCESS_VALUE, &other_jkt);
-    assert!(r == Err(PortCheckError::Proof(DpopError::CnfJkt)));
+    assert!(matches!(r, Err(PortCheckError::Proof(DpopError::CnfJkt))));
 }
 
 #[test]
 fn stale_clock_is_refused_at_iat() {
     let signed = verify(&fig2(FIG2_SIG_SEG)).expect("D1-D7");
     let r = token_check(&ports(FIG2_IAT_S + 3600, TOKEN_URL, "/token"), &signed);
-    assert!(r == Err(PortCheckError::Proof(DpopError::Iat)));
+    assert!(matches!(r, Err(PortCheckError::Proof(DpopError::Iat))));
 }
 
 #[test]
@@ -210,7 +223,18 @@ fn signature_of_another_proof_is_refused() {
 #[test]
 fn replay_of_figure_2_is_refused() {
     let signed = verify(&fig2(FIG2_SIG_SEG)).expect("D1-D7");
-    let p = ports(FIG2_IAT_S, TOKEN_URL, "/token");
-    assert!(token_check(&p, &signed).is_ok());
-    assert!(token_check(&p, &signed) == Err(PortCheckError::ReplayRefused));
+    let store = MemStore::default();
+    let now_ms = FIG2_IAT_S * 1000;
+    assert!(run(check_jti_once(&signed, &RingSha, &store, now_ms)).is_ok());
+    let again = run(check_jti_once(&signed, &RingSha, &store, now_ms));
+    assert!(again == Err(DpopError::Jti));
+}
+
+#[test]
+fn replay_of_figure_13_through_the_ports_is_refused() {
+    let signed = verify(&fig13(FIG13_SIG_SEG)).expect("D1-D7");
+    let p = ports(FIG13_IAT_S, RESOURCE_URL, "/protectedresource");
+    assert!(resource_check(&p, &signed, RFC_ACCESS_VALUE, RFC_JKT).is_ok());
+    let again = resource_check(&p, &signed, RFC_ACCESS_VALUE, RFC_JKT);
+    assert!(matches!(again, Err(PortCheckError::ReplayRefused)));
 }

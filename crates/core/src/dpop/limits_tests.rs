@@ -3,6 +3,10 @@
 //! 〔モック〕で、確定の証拠にしない（ACPT-7）。窓の値は PoC の値で要件の値ではない。
 //! 実際の保管の保持と複数インスタンスでの共有は組込み先の契約テストが確かめる（AUDB-71）。
 
+use std::sync::LazyLock;
+
+use fandhe_auth_secret::SecretString;
+
 use super::claims::check_required_claims;
 use super::compact::check_compact_jwt;
 use super::iat::IatWindow;
@@ -12,12 +16,14 @@ use super::port_fakes::{
     fresh_material,
 };
 use super::public_url::RequestPath;
-use super::test_support::{MAX, MAX_JTI, WF, WP, base, limits, run, signed, window};
+use super::test_support::{MAX, MAX_JTI, WF, WP, base, limits, run, window, with_nonce};
 use super::verifier::{DpopPorts, PortCheckError, ProofRequest, ProofSite};
 use super::verifier_tests::StubSha;
 use crate::ports::fixed::FixedClock;
 
 const T_S: i64 = 1_700_000_000;
+
+static MATERIAL: LazyLock<SecretString> = LazyLock::new(fresh_material);
 
 type Ports = DpopPorts<FixedClock, SharedReplayStore, ConfiguredNonceMac, ConfiguredPublicUrl>;
 
@@ -42,14 +48,15 @@ fn instance(now_ms: i64, store: &SharedReplayStore) -> Ports {
     DpopPorts::new(
         FixedClock::new(now_ms),
         store.clone(),
-        ConfiguredNonceMac::present(fresh_material()),
+        // 全インスタンスで同じ nonce の鍵（AGCR-25）。
+        ConfiguredNonceMac::present(MATERIAL.clone()),
         ConfiguredPublicUrl::new("https://example.test", &["/t"]),
     )
 }
 
 /// `iat = T + Wf`（窓の未来側の端）の proof を `p` に出す。
 fn submit(p: &Ports, i: usize) -> Result<(), PortCheckError> {
-    let proof = signed(&base(i).p("iat", &(T_S + i64::from(WF)).to_string()));
+    let proof = base(i).p("iat", &(T_S + i64::from(WF)).to_string());
     let path = RequestPath::new("/t").unwrap();
     let req = ProofRequest {
         client_id: "client-a",
@@ -57,7 +64,9 @@ fn submit(p: &Ports, i: usize) -> Result<(), PortCheckError> {
         path: &path,
         site: ProofSite::TokenEndpoint,
     };
-    run(p.check_with_ports(&proof, &req, limits(), &StubSha)).map(|_| ())
+    with_nonce(&proof, |s| {
+        run(p.check_with_ports(s, &req, limits(), &StubSha)).map(|_| ())
+    })
 }
 
 #[test]
@@ -110,7 +119,10 @@ fn agcr_26_retention_equal_to_window_refuses_replay_at_window_end() {
     let t = T_S * 1000;
     assert!(submit(&instance(t, &store), 1).is_ok());
     let end = instance(t + span() as i64, &store);
-    assert_eq!(submit(&end, 1), Err(PortCheckError::ReplayRefused));
+    assert!(matches!(
+        submit(&end, 1),
+        Err(PortCheckError::ReplayRefused)
+    ));
 }
 
 /// 陰性対照: 保持が窓より 1 ms 短い保管は、同じ手順で再提示を受理してしまう。上の試験がこの構成を検知できることを示す。
@@ -132,7 +144,7 @@ fn agcr_23_replay_to_another_instance_is_refused() {
     let a = instance(T_S * 1000, &store);
     let b = instance(T_S * 1000 + 1000, &store);
     assert!(submit(&a, 1).is_ok());
-    assert_eq!(submit(&b, 1), Err(PortCheckError::ReplayRefused));
+    assert!(matches!(submit(&b, 1), Err(PortCheckError::ReplayRefused)));
 }
 
 /// 陰性対照: 記録を共有しない 2 つのインスタンスは再送を受理する。共有の欠けを上の試験が検知できることを示す。
@@ -155,7 +167,10 @@ fn agcr_26_clock_going_backwards_does_not_forget() {
     let store = SharedReplayStore::new(MemoryReplayStore::with_retention_ms(span()));
     assert!(submit(&instance(T_S * 1000 + 1000, &store), 1).is_ok());
     let earlier = instance(T_S * 1000, &store);
-    assert_eq!(submit(&earlier, 1), Err(PortCheckError::ReplayRefused));
+    assert!(matches!(
+        submit(&earlier, 1),
+        Err(PortCheckError::ReplayRefused)
+    ));
 }
 
 #[test]
@@ -164,10 +179,10 @@ fn agcr_26_store_is_not_called_when_window_check_rejects() {
     let h = inner.calls();
     let store = SharedReplayStore::new(inner);
     let far = instance(T_S * 1000 + 3_600_000, &store);
-    assert_eq!(
+    assert!(matches!(
         submit(&far, 1),
         Err(PortCheckError::Proof(super::DpopError::Iat))
-    );
+    ));
     assert_eq!(calls(&h), 0);
 }
 

@@ -12,7 +12,7 @@ use super::failure_record::{
     IssuedKind, RecordedFailure, d6_proof_string, issued, issued_secrets, render_failure,
     render_failure_with, run_negative_cases,
 };
-use super::rejection::ProofPlace;
+use super::rejection::{DPOP_NONCE_HEADER, ProofPlace};
 use super::response_word::is_fixed_word;
 use super::test_support::base;
 
@@ -146,6 +146,29 @@ fn agcr_27_charset_check_flags_unparseable_and_overlong() {
     let mut r = one(ProofPlace::Resource, word);
     r[0].headers.clear();
     assert_eq!(kinds(&r), vec![Violation::Unparseable]);
+}
+
+// `DPoP-Nonce` の規則の陰性対照: 欠け・2 個・形の違い・ほかの種類での出現。
+#[test]
+fn agcr_27_charset_check_flags_a_broken_nonce_header() {
+    let good = "A".repeat(43);
+    let record = |err: DpopError, values: &[&str]| {
+        let mut r = render_failure(err, ProofPlace::TokenEndpoint);
+        for v in values {
+            r.headers.push((DPOP_NONCE_HEADER, (*v).to_string()));
+        }
+        vec![r]
+    };
+    assert!(kinds(&record(DpopError::Nonce, &[&good])).is_empty());
+    let short = "A".repeat(42);
+    let outside = format!("{short}=");
+    let bad: [&[&str]; 4] = [&[], &[&good, &good], &[&short], &[&outside]];
+    for (n, values) in bad.into_iter().enumerate() {
+        let found = kinds(&record(DpopError::Nonce, values));
+        assert_eq!(found, vec![Violation::NonceHeader], "case {n}");
+    }
+    let found = kinds(&record(d1_error(), &[&good]));
+    assert_eq!(found, vec![Violation::NonceHeader]);
 }
 
 #[test]

@@ -17,6 +17,7 @@ pub(crate) struct ProofClaims {
     htu: String,
     iat: i64,
     ath: Option<String>,
+    nonce: Option<String>,
 }
 
 impl ProofClaims {
@@ -35,6 +36,10 @@ impl ProofClaims {
     /// `ath`。無い・文字列でない・復号できない値は `None`（D12 が拒否する。D3 は拒否しない）。
     pub(crate) fn ath(&self) -> Option<&str> {
         self.ath.as_deref()
+    }
+    /// 提示された `nonce`。無い・文字列でない・復号できない値は `None`（D10 が拒否する。D3 は拒否しない）。
+    pub(crate) fn nonce(&self) -> Option<&str> {
+        self.nonce.as_deref()
     }
 }
 
@@ -66,12 +71,14 @@ pub(crate) fn check_required_claims(
     let iat = parse_integer(find("iat").ok_or(bad)?).ok_or(bad)?;
     // `/token` の proof に `ath` は要らないため、D3 は `ath` の有無・型で拒否しない（D12 が見る）。
     let ath = find("ath").and_then(decode_string);
+    let nonce = find("nonce").and_then(decode_string);
     Ok(ProofClaims {
         jti,
         htm,
         htu,
         iat,
         ath,
+        nonce,
     })
 }
 
