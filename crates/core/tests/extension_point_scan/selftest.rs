@@ -45,7 +45,10 @@ fn each_rule_rejects_its_words() {
             "X2",
             "SigningKeyStore",
         ),
+        ("self.port.load();", "X2", "load"),
+        ("self.port.save(b, a);", "X2", "save"),
         ("self.port.sign_es256(m);", "X3", "sign_es256"),
+        ("self.port.public_modulus();", "X3", "public_modulus"),
         ("issue_compact(c);", "X3", "issue_compact"),
         ("block_on(f);", "X4", "block_on"),
         ("async { f.await };", "X4", "await"),
@@ -123,6 +126,115 @@ fn imported_io_is_not_hidden() {
         assert_eq!(gate(head, body), [hit(rule, word)], "{head}");
     }
     assert_eq!(gate("use sqlx::*;", ""), [format!("X1 {FILE} use *")]);
+}
+
+#[test]
+fn same_file_aliases_are_followed() {
+    for (head, body, rule, word) in [
+        (
+            "type Conn = sqlx::PgConnection;",
+            "Conn::connect(url);",
+            "X1",
+            "Conn",
+        ),
+        ("extern crate sqlx as db;", "db::query(q);", "X1", "db"),
+        // 別名の別名。宣言の順にはよらない。
+        (
+            "type B = A; type A = sqlx::PgPool;",
+            "B::connect(u);",
+            "X1",
+            "B",
+        ),
+        (
+            "use sqlx::PgPool as P; type Q = P;",
+            "Q::connect(u);",
+            "X1",
+            "Q",
+        ),
+        (
+            "type C = db::Conn; extern crate sqlx as db;",
+            "C::open();",
+            "X1",
+            "C",
+        ),
+        (
+            "extern crate sqlx as db; use db::query;",
+            "query(q);",
+            "X1",
+            "query",
+        ),
+        (
+            "extern crate sqlx as db; use self::db::query;",
+            "query(q);",
+            "X1",
+            "query",
+        ),
+        (
+            "type Conn = sqlx::PgConnection; use self::Conn as D;",
+            "D::connect(u);",
+            "X1",
+            "D",
+        ),
+        (
+            "extern crate sqlx as db; use super::db::query;",
+            "query(q);",
+            "X1",
+            "query",
+        ),
+        // 別名が道の途中にある形。
+        (
+            "type Conn = sqlx::PgConnection; use m::Conn as E;",
+            "E::connect(u);",
+            "X1",
+            "E",
+        ),
+        (
+            "type K = dyn SigningKeyStore; use m::K as L;",
+            "L::get(k);",
+            "X2",
+            "L",
+        ),
+        ("type F = std::fs::File;", "F::open(p);", "X1", "F"),
+        ("type E = reqwest::Client;", "E::new();", "X1", "E"),
+        ("use crate::k::load_ring as l;", "l(p);", "X2", "l"),
+        ("use crate::k::block_on as run;", "run(f);", "X4", "run"),
+        ("type K = dyn SigningKeyStore;", "K::get(k);", "X2", "K"),
+        ("type R = dyn SigningKeyRingPort;", "R::get(k);", "X2", "R"),
+        ("type P = Box<dyn Es256SignPort>;", "P::get(k);", "X3", "P"),
+        (
+            "type G = dyn Rs256SignPort; type H = G;",
+            "H::get(k);",
+            "X3",
+            "H",
+        ),
+    ] {
+        assert_eq!(gate(head, body), [hit(rule, word)], "{head}");
+    }
+    assert_eq!(
+        gate("extern crate sqlx as db; use db::*;", ""),
+        [format!("X1 {FILE} use *")]
+    );
+}
+
+#[test]
+fn harmless_or_unused_aliases_are_not_rejected() {
+    for (head, body) in [
+        ("type Name = String;", "Name::new();"),
+        ("extern crate serde as s;", "s::to(v);"),
+        ("use std::net::IpAddr; type Ip = IpAddr;", "Ip::from(a);"),
+        // 宣言だけで本体が使わない。
+        ("type Conn = sqlx::PgConnection;", "deny();"),
+        ("extern crate sqlx as db;", "deny();"),
+        ("extern crate sqlx as _;", "let _ = 1;"),
+        // 取り込んだ名前と同じ綴りが途中にあるだけの道。
+        (
+            "use sqlx::query; use other::query::Decision;",
+            "Decision::Allow;",
+        ),
+    ] {
+        let bad = gate(head, body);
+        assert!(bad.is_empty(), "{head}: {bad:#?}");
+    }
 }
 
 #[test]

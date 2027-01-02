@@ -6,7 +6,7 @@
 ## 1. 置き場と範囲
 
 - `crates/core/tests/extension_point_scan/`。`scripts/ci-test-group.sh` の組 1 に自動で入る（workflow・`Makefile`・script の変更なし）。
-- `crates/` の全 crate の `src`（試験専用の crate を含む。`#[cfg(test)]` を除く）。字句の解析は `attempt_gate_scan` の部品を変えずに共有する。
+- `crates/` の全 crate の `src`（試験専用の crate を含む。`#[cfg(test)]` を除く）。字句の解析は `attempt_gate_scan` の部品を共有する。部品の変更は、`lex.rs` の `impl_for` を `pub` にしただけで、動きは変えていない。
 - 拡張点の trait は `Middleware`・`RequestGate`・`Interceptor`・`UpgradeHandler` と `use .. as` の別名。`fandhe-backend` の版を上げるときに見直す。
 
 ## 2. 規則
@@ -14,22 +14,42 @@
 | ID | 違反とするもの |
 |---|---|
 | X0 | 固定の表 `IMPLS`（今は空）に無い実装、表に残った古い行 |
-| X1 | 本体の DB・ネットワーク・ファイルの語。`use` で取り込んだ名前・別名・`*` を含む（ファイルは「I/O」を受けた案） |
+| X1 | 本体の DB・ネットワーク・ファイルの語。`use` で取り込んだ名前・別名・`*`、下の別名を含む（ファイルは「I/O」を受けた案） |
 | X2 | 本体の鍵の保存の口と鍵の読み書き |
 | X3 | 本体の鍵の生成・署名 |
 | X4 | 本体の同期の待ちと `await` |
 
-語の一覧は走査の `IO_CRATES`・`IO_NAMES`・`IO_PATHS`・`STORE_NAMES`・`SIGN_NAMES`・`WAIT_NAMES`。本体を決められない実装は「検査不能」で落とす。
+語の一覧は走査の `IO_CRATES`（8）・`IO_NAMES`（14）・`IO_PATHS`（2）・`STORE_NAMES`（9）・`SIGN_NAMES`（13）・`WAIT_NAMES`（4）。本体を決められない実装は「検査不能」で落とす。
+
+別名は、同じファイルの次の形を追い、元の語の規則（X1〜X4）を引き継ぐ。別名の別名は、宣言の順によらず追う。本体で使わない別名は違反にしない。
+
+- `use .. as`、および別名を根にした `use`（根にするのは、道の先頭か `self`・`crate`・`super` の次だけ）
+- `type`（型引数と右辺に、見張る crate の根・見張る語・先に増えた語が出るもの。関連型を含む）
+- `extern crate <見張る crate の根> as <名前>`
+
+署名・生成・保存の 5 つの trait（`SigningKeyRingPort`・`SigningKeyStore`・`SigningKeyGeneratePort`・`Es256SignPort`・`Rs256SignPort`）は、
+宣言を読み、全部のメソッド名が `STORE_NAMES` か `SIGN_NAMES` の対応する側にあることを試験で確かめる。trait 自体の追加は検知しない。
 `std::net` は、通信しない型に当たるので語にしない。
 
 ## 3. 結果（ローカル。〔仮想〕）
 
+### 審査の指摘を直した後
+
+基準は枝の `b07e5a67e` に、指摘の直しを重ねた形。
+
+- `cargo test -p fandhe-auth-core --test extension_point_scan --locked -- --nocapture`: 終了コード 0。15 件成功（`selftest.rs` 12 件・`main.rs` 3 件）。`対象 0・走査したファイル 668`。
+- 同じ指定の `--test attempt_gate_scan`（36 件）・`--test key_port_scan`（8 件）: 終了コード 0。
+- `cargo clippy -p fandhe-auth-core --tests --locked -- -D warnings`・`cargo fmt --all -- --check`: 終了コード 0。
+- 直す前の版に対照を先に足すと、`type` と `extern crate` の別名を通した形、`load`・`save`・`public_modulus` が当たらないことを確かめた（終了コード 101）。
+- 対照（検出力）: 足した処理・表の行・語を 1 つずつ外す 19 通りで、どれも終了コード 101。変異は戻した。重複を足さない判定は、繰り返しを止めるためのもので、対象に入れていない。
+
+### 指摘を直す前の実行（流し直していない）
+
 基準は `origin/main` の `57f3c6c6b`。
 
-- `cargo test -p fandhe-auth-core --test extension_point_scan --locked -- --nocapture`: 終了コード 0。12 件成功。`対象 0・走査したファイル 667`。試験の実行は約 5 秒（debug。1 回の実測）。
 - 対照（実ファイル）: `crates/core/src/` に一時の違反の実装を置くと終了コード 101（X0・X1）。消して、コミットしていない。
 - 対照（検出力）: 判定の結果を空にする変異で 7 件が落ちた（終了コード 101）。変異は戻した。
-- `make lint`・`make check`・`make test`: 終了コード 0（`make test` は成功 8775・失敗 0・除外 488）。`attempt_gate_scan`・`key_port_scan` も成功。この行は Review の指摘を直す前の実行（直した後は、上の対象の試験・`make lint`・`cargo fmt --check` を流し直した）。
+- `make lint`・`make check`・`make test`: 終了コード 0（`make test` は成功 8775・失敗 0・除外 488）。この行は Review の指摘を直す前の実行。
 - `security-auditor` の監査: 未実施（実装の担当から呼べない）。
 - `cargo metadata --locked --no-deps --format-version 1` の出力を `<metadata.json>` に保存し、`scripts/ci-test-group.sh plan 1 <metadata.json>` に渡すと、`test fandhe-auth-core extension_point_scan` が出る（終了コード 0）。
 
@@ -38,8 +58,12 @@ CI のログでの確認（受け入れ条件 (a)）は、PR の `build-test` �
 ## 4. 限界
 
 - `impl` の本体だけを見る。呼び出し先の関数の中の I/O は見えない（表に足すときに人が確かめる）。
-- 型の欄に置いた接続（例: `pool: PgPool`）を、本体で `self.pool.acquire()` のように使う形は、語が本体の外にあるので当たらない。
-- マクロの変数で trait 名を受ける `impl`、別のファイルの再輸出・型の別名を通した語、値として受け取る関数は見えない。
+- 型の欄に置いた接続（例: `pool: PgPool`）を、本体で `self.pool.acquire()` のように使う形は、語が本体の外にあるので当たらない。包む型（例: `struct C(PgConnection)`）や `const`・`static` を通した形も同じ。
+- マクロの変数で trait 名を受ける `impl`、別のファイルの再輸出・別名（`lib.rs` の `extern crate` を含む）を通した語、値として受け取る関数は見えない。
+- 過検出（違反にする側に倒れる。Claude の案）:
+  - `load`・`save` は `AtomicBool::load` などの I/O の無い呼び出しにも当たる。`public_modulus` は、受理した鍵が持つ値を返すだけの同名の関数にも当たる。
+  - 別名は mod などの範囲を区別しない。関連型も区別しないので、別の `impl` の `type Error = sqlx::Error;` があると、同じファイルの本体の `Error` が当たる。
+  - `type Result<T> = core::result::Result<T, sqlx::Error>;` のように右辺に見張る根が出る別名は、その名前が当たる。
 - 6/8 の引き継ぎ（`task-348-key-management.md` の 11 節）が違反とする案だった「ハンドラの側」の呼び出しのうち、状態遷移の判定と公開鍵の集合の組み立て（`publish`・`switch`・`retire`・`from_ring` など）は語に入れていない。11 節のとおり I/O が無く、この走査は I/O・鍵の読み書きと生成・署名・同期の待ちを対象にした（Claude の案）。
 - X4 の語は `WAIT_NAMES` の 4 つだけで、`std::thread::sleep(..)` などのほかの同期の待ちは当たらない。
 - 型名などの語を本体に書かないファイル操作（例: `Path::new(p).exists()`）は、X1 に当たらない。

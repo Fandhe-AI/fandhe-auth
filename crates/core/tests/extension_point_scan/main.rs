@@ -4,8 +4,9 @@
 //! X0 実装は固定の表 `IMPLS` と過不足なく一致する。
 //! X1 DB・ネットワーク・ファイル。X2 鍵の保存の口と鍵の読み書き。X3 鍵の生成・署名。X4 同期の待ちと `await`。
 //!
-//! 限界: `impl` の本体だけを見る。呼び出し先の関数の中、マクロで作る形、別のファイルの再輸出・型の別名、
-//! 値として受け取る関数は見えない。字句の照合で、人のレビュー（`TASK-83`）の代わりにならない。
+//! 限界: `impl` の本体だけを見る。呼び出し先の関数の中、マクロで作る形、別のファイルの再輸出・別名、
+//! 値として受け取る関数は見えない。別名は同じファイルの `use`・`type`・`extern crate` だけを追い、
+//! 範囲（mod など）は区別しない。字句の照合で、人のレビュー（`TASK-83`）の代わりにならない。
 //! 規則 ID と語の一覧は案で人の確認待ち（`docs/records/task-348-ext-scan.md`）。
 
 #[expect(
@@ -69,7 +70,9 @@ const IO_NAMES: [&str; 14] = [
 /// 後ろに `::` が続くと X1 になる名前。
 const IO_PATHS: [&str; 2] = ["fs", "File"];
 
-const STORE_NAMES: [&str; 7] = [
+const STORE_NAMES: [&str; 9] = [
+    "load",
+    "save",
     "load_ring",
     "save_ring",
     "SigningKeyRingPort",
@@ -79,13 +82,14 @@ const STORE_NAMES: [&str; 7] = [
     "active_signing_keys",
 ];
 
-const SIGN_NAMES: [&str; 12] = [
+const SIGN_NAMES: [&str; 13] = [
     "generate_signing_key",
     "SigningKeyGeneratePort",
     "generate_es256",
     "generate_rs256",
     "sign_es256",
     "sign_rs256",
+    "public_modulus",
     "Es256SignPort",
     "Rs256SignPort",
     "issue_compact",
@@ -95,6 +99,16 @@ const SIGN_NAMES: [&str; 12] = [
 ];
 
 const WAIT_NAMES: [&str; 4] = ["await", "block_on", "block_in_place", "spawn_blocking"];
+
+/// 語の一覧と規則の対応。別名はここの語の規則を引き継ぐ。
+const WORD_LISTS: [(&str, &[&str]); 6] = [
+    ("X1", &IO_CRATES),
+    ("X1", &IO_NAMES),
+    ("X1", &IO_PATHS),
+    ("X2", &STORE_NAMES),
+    ("X3", &SIGN_NAMES),
+    ("X4", &WAIT_NAMES),
+];
 
 /// 拡張点の実装 1 つ。`body` は本体の字句。
 struct Found<'a> {
@@ -183,15 +197,9 @@ fn found<'a>(t: &'a [String], names: &[(&str, &'static str)]) -> Result<Vec<Foun
             continue;
         };
         let header = &t[from..open];
-        // `for<'a>` は区切りでない。
-        let for_at = (0..header.len())
-            .take_while(|&p| header[p] != "where")
-            .find(|&p| {
-                let bound = lex::is(header, p + 1, "<")
-                    && (lex::is(header, p + 2, "'") || lex::is(header, p + 2, ">"));
-                header[p] == "for" && !bound
-            });
-        let Some(p) = for_at else { continue };
+        let Some(p) = lex::impl_for(header) else {
+            continue;
+        };
         let written = last_name(&header[..p]);
         let Some(&(_, name)) = names.iter().find(|n| n.0 == written) else {
             continue;
@@ -252,42 +260,81 @@ fn use_paths(body: &[String]) -> Vec<Vec<&str>> {
     out
 }
 
-/// ファイルの `use` で増える語（規則 ID と語）と、X1 の crate の `*` の有無。
+/// `word` が当たる規則。`extra` はファイルの中で増えた語。
+fn rules_of(word: &str, extra: &[(&'static str, &str)]) -> Vec<&'static str> {
+    WORD_LISTS
+        .iter()
+        .filter(|l| l.1.contains(&word) || extra.contains(&(l.0, word)))
+        .map(|l| l.0)
+        .collect()
+}
+
+fn add<'a>(out: &mut Vec<(&'static str, &'a str)>, rule: &'static str, word: &'a str) {
+    if !out.contains(&(rule, word)) {
+        out.push((rule, word));
+    }
+}
+
+/// `use` の宣言 1 つで増える語を足し、X1 の crate の `*` の有無を返す。
+fn add_use<'a>(d: &'a lex::Decl, out: &mut Vec<(&'static str, &'a str)>) -> bool {
+    let mut glob = false;
+    // 取り込むのは I/O の根より下の名前だけ（並んだ別の枝は含めない）。
+    for path in use_paths(&d.body) {
+        // 別名が根になるのは、道の先頭（`self`・`crate`・`super` の次）だけ。
+        let head = path
+            .iter()
+            .position(|x| !["self", "crate", "super"].contains(x));
+        let root = path
+            .iter()
+            .position(|x| IO_CRATES.contains(x) || *x == "fs")
+            .or_else(|| head.filter(|&h| out.contains(&("X1", path[h]))));
+        let Some(at) = root else { continue };
+        let rest = &path[at + 1..];
+        glob |= rest.contains(&"*");
+        for x in rest {
+            if lex::is_name(x) && !["as", "self", "_"].contains(x) {
+                add(out, "X1", x);
+            }
+        }
+    }
+    for (from, to) in d.renames() {
+        for rule in rules_of(from, out) {
+            add(out, rule, to);
+        }
+    }
+    glob
+}
+
+/// ファイルの `use`・`type`・`extern crate` で増える語（規則 ID と語）と、X1 の crate の `*` の有無。
 fn imported(u: &Unit) -> (Vec<(&'static str, &str)>, bool) {
     let mut out = Vec::new();
     let mut glob = false;
-    for d in u.parsed.decls.iter().filter(|d| d.kind == "use") {
-        // 取り込むのは I/O の根より下の名前だけ（並んだ別の枝は含めない）。
-        for path in use_paths(&d.body) {
-            let root = path
-                .iter()
-                .position(|x| IO_CRATES.contains(x) || *x == "fs");
-            let Some(at) = root else { continue };
-            let rest = &path[at + 1..];
-            glob |= rest.contains(&"*");
-            out.extend(
-                rest.iter()
-                    .filter(|x| lex::is_name(x) && !["as", "self", "_"].contains(x))
-                    .map(|x| ("X1", *x)),
-            );
-        }
-        for (from, to) in d.renames() {
-            let rules: [(&str, &[&str]); 5] = [
-                ("X1", &IO_NAMES),
-                ("X1", &IO_PATHS),
-                ("X2", &STORE_NAMES),
-                ("X3", &SIGN_NAMES),
-                ("X4", &WAIT_NAMES),
-            ];
-            out.extend(
-                rules
-                    .iter()
-                    .filter(|r| r.1.contains(&from))
-                    .map(|r| (r.0, to)),
-            );
+    // `extern crate <根> as <名前>`。項目の解析は拾わないので字句で見る。
+    for w in u.tokens.windows(5) {
+        let renamed = w[0] == "extern" && w[1] == "crate" && w[3] == "as" && w[4] != "_";
+        if renamed && IO_CRATES.contains(&w[2].as_str()) {
+            add(&mut out, "X1", &w[4]);
         }
     }
-    (out, glob)
+    // 別名の別名は、宣言の順によらず増えなくなるまで追う。
+    loop {
+        let before = out.len();
+        for d in &u.parsed.decls {
+            if d.kind == "use" {
+                glob |= add_use(d, &mut out);
+            } else if d.kind == "type" {
+                // `body` は型引数と右辺。型引数の既定の型も右辺と同じに扱う。
+                for word in &d.body {
+                    for rule in rules_of(word, &out) {
+                        add(&mut out, rule, &d.name);
+                    }
+                }
+            }
+        }
+        if out.len() == before {
+            return (out, glob);
+        }
+    }
 }
 
 /// 本体の中の違反の語（規則 ID と語）。
@@ -418,4 +465,39 @@ fn watched_key_names_exist_in_core() {
         });
         assert!(exists, "{name} が core に無い");
     }
+}
+
+#[test]
+fn every_key_port_method_is_watched() {
+    // 口にメソッドが増えたら、語の一覧に足すまで落とす。
+    let ports: [(&str, &[&str]); 5] = [
+        ("SigningKeyRingPort", &STORE_NAMES),
+        ("SigningKeyStore", &STORE_NAMES),
+        ("SigningKeyGeneratePort", &SIGN_NAMES),
+        ("Es256SignPort", &SIGN_NAMES),
+        ("Rs256SignPort", &SIGN_NAMES),
+    ];
+    let mut missing = Vec::new();
+    for (port, list) in ports {
+        let declared: Vec<&Unit> = real()
+            .iter()
+            .filter(|u| u.path.starts_with("core/") && u.parsed.traits.iter().any(|t| t.0 == port))
+            .collect();
+        assert_eq!(declared.len(), 1, "{port} の宣言が 1 つでない");
+        let methods: Vec<&str> = declared[0]
+            .parsed
+            .funcs
+            .iter()
+            .filter(|f| f.owner == port && f.implements.is_none())
+            .map(|f| f.name.as_str())
+            .collect();
+        assert!(!methods.is_empty(), "{port} のメソッドが読めない");
+        missing.extend(
+            methods
+                .iter()
+                .filter(|m| !list.contains(m))
+                .map(|m| format!("{port}::{m}")),
+        );
+    }
+    assert!(missing.is_empty(), "{missing:?}");
 }
