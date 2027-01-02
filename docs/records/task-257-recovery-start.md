@@ -176,3 +176,65 @@ spec への記録は次の仕様の提出で行う）。再認証を促すエラ
 無効なセッションを `RecoverySession` にする（期限切れで失敗）。〔モック〕が使用済み・失効の復旧の行にも答える（使用済みで失敗。
 失効済みの分だけが落ちることは単独では見ていない）。招待の一覧がスコープを見ない認証を使う。
 関門が復旧のスコープを通す形に壊すと、取り消し・状態の変更（管理者・本人）・保存の 2 入口の試験 5 件が落ちる。
+
+## #1747 連絡先の変更の拒否
+
+〔モック〕の試験による記録。`LIFE-29`・`SESS-45` の確定の範囲を広げた・経路別の件数を満たしたという記録ではない（`ACPT-7`・`CG-2`）。
+本番のコード・公開 API・SQL は変えていない。
+
+### 経路の当て方（Claude の読み。人の確認待ち）
+
+本体の連絡先の変更の入口（`contact_change::change_contact_with_session`）が受けるのは提示された値だけで、認証済みのセッションを
+受ける入口は無い。そこで次のように当てた。
+
+| 経路 | 試験での形 |
+| --- | --- |
+| Cookie 経由 | Cookie の行を `SessionCookieAttributes::read_session_value` で読み、入口へ渡す（試行のたびに読む） |
+| 直接 | 読み取りを通さず、値から作った `PresentedSession` を入口へ渡す |
+
+`ContactChange` を作る箇所が関門の後の 1 つであることは、走査 `crates/core/tests/important_operation_gate_scan.rs` を引く（発見的な走査）。
+#1746 の節の「Cookie 経由と直接の区別は core に無い」は変わらない。足したのは Cookie の値の読み取りを通す試験で、HTTP の経路ではない。
+CSRF の Gate は模型に入れていない（拒否が同じ 403 で、理由が分からなくなるため）。
+
+### 試験
+
+試験は `crates/core/src/reauth_gate/stale_session_tests/recovery_use_tests.rs`。
+
+| 観点 | 試験 |
+| --- | --- |
+| 両方の経路で 100 回ずつ、成功 0 件・復旧の制限の拒否 100 件・状態の変化 0 件。後もセッションは有効 | `life_29_a_contact_change_is_refused_on_each_path` |
+| 陽性対照（通常のセッションは両方の経路で成立） | `a_standard_session_changes_the_contact_on_each_path` |
+| 陰性対照（復旧のスコープを通常と読む保存先では成功を報告） | `the_contact_tally_reports_a_store_that_widens_the_recovery_scope` |
+
+### 書き換えによる確かめ
+
+1 か所ずつ壊し、`cargo test -p fandhe-auth-core --lib --locked recovery_use_tests` が終了コード 101 になることを見た（壊した形は残していない）。
+上の #1746 の表とは絞り込みが違うので、件数は比べられない。
+
+| 壊し方 | 落ちた試験の数（8 件中） |
+| --- | --- |
+| `resolve_session` が復旧のスコープを通す | 3 |
+| 復旧の拒否を `SessionInvalid` に戻す | 3 |
+| `fold()` が復旧を `ReauthRequired` に写す | 3 |
+| `read_session_value` が常に `None` を返す | 3（足した 3 件） |
+
+### 限界と申し送り
+
+- 実際の HTTP・ブラウザ・PostgreSQL では流していない。
+- 同じ復旧セッションを繰り返し使う（試行ごとに作り直していない）。
+- #1734: 連絡先の変更の書き込みの契約はまだ無い。書き込みの側で、操作中のセッションが通常のスコープであることを確かめる条件はそこで試験する。
+- #4537: 画面の側の直接の要求が 403 になることの確認。
+
+### 流したコマンド
+
+基準は `main` の `b9b90380d`。
+
+| コマンド | 終了コード |
+| --- | --- |
+| `cargo fmt --all -- --check`・`make build`・`make lint`・`make check`・`make secret-scan` | 0 |
+| `cargo test -p fandhe-auth-core --locked`（通過 4892・失敗 0・無視 2） | 0 |
+| `make test`（通過 8845・失敗 0・無視 502） | 0 |
+
+公開 API を変えていないので、semver-checks・api-diff は流していない（版も上げない）。保存の条件・SQL を変えていないので、
+PostgreSQL の試験は流していない。
+セキュリティの確認は、実装した担当自身が OWASP Top 10 の観点で差分を見たもので、`security-auditor` の独立した監査ではない。
