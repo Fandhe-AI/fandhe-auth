@@ -31,7 +31,7 @@
 - 対照（検出力）: 判定の結果を空にする変異で 7 件が落ちた（終了コード 101）。変異は戻した。
 - `make lint`・`make check`・`make test`: 終了コード 0（`make test` は成功 8775・失敗 0・除外 488）。`attempt_gate_scan`・`key_port_scan` も成功。この行は Review の指摘を直す前の実行（直した後は、上の対象の試験・`make lint`・`cargo fmt --check` を流し直した）。
 - `security-auditor` の監査: 未実施（実装の担当から呼べない）。
-- `scripts/ci-test-group.sh plan 1` に `test fandhe-auth-core extension_point_scan` が出る。
+- `cargo metadata --locked --no-deps --format-version 1` の出力を `<metadata.json>` に保存し、`scripts/ci-test-group.sh plan 1 <metadata.json>` に渡すと、`test fandhe-auth-core extension_point_scan` が出る（終了コード 0）。
 
 CI のログでの確認（受け入れ条件 (a)）は、PR の `build-test` で行う。
 
