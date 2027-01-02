@@ -8,6 +8,7 @@ use super::{
     PrincipalStateDeps, delete_own_principal_with_session, delete_principal_with_session,
     resume_principal_with_session, suspend_principal_with_session,
 };
+use crate::auth_event_sink::AuthEvent;
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected as SinkInjected};
 use crate::db_contract::SessionScope;
 use crate::db_contract::{
@@ -256,6 +257,18 @@ impl Env {
     }
 }
 
+/// 監査に届いた拒否の（操作, 理由）の語。
+fn rejections(env: &Env) -> Vec<(&'static str, &'static str)> {
+    env.sink
+        .received()
+        .iter()
+        .map(|event| match event {
+            AuthEvent::AdminActionRejected { detail } => (detail.operation(), detail.reason_code()),
+            other => panic!("unexpected event {other:?}"),
+        })
+        .collect()
+}
+
 /// 管理者の操作の（変更先, 変更元）。
 const CASES: [(PrincipalState, PrincipalState); 4] = [
     (Suspended, Active),
@@ -298,6 +311,43 @@ fn life_49_an_allowed_change_is_written_once_with_its_record() {
             with_record: true,
         };
         assert_eq!(*env.states.written.lock().unwrap(), vec![expected]);
+    }
+}
+
+// LIFE-49・LIFE-50: 管理者の自己停止・自己削除は、認可が許可しても拒否し、読みも書きもしない。
+#[test]
+fn life_49_an_admin_cannot_suspend_or_delete_itself() {
+    for (to, operation) in [(Suspended, "suspend"), (Deleted, "delete")] {
+        // 再認証が古くても同じ拒否で、再認証は促さない。
+        for now_ms in [FRESH, FRESH + 1] {
+            let env = Env::new(Some(Active));
+            let call = Call {
+                target: ADMIN,
+                now_ms,
+                ..Call::new()
+            };
+            let Err(PrincipalStateChangeError::Refused {
+                reauth: None,
+                recorded: Ok(()),
+                ..
+            }) = env.run(to, &call)
+            else {
+                panic!("{operation}: not refused");
+            };
+            assert_eq!(*env.states.reads.lock().unwrap(), 0);
+            assert!(env.untouched());
+            assert_eq!(rejections(&env), [(operation, "self_target")]);
+        }
+        // 認可が拒否したときの理由は認可のまま。
+        let mut env = Env::new(Some(Active));
+        env.host = FakeHostAuthorizer::always(Injected::Respond(Decision::Deny));
+        let call = Call {
+            target: ADMIN,
+            ..Call::new()
+        };
+        assert!(env.run(to, &call).is_err());
+        assert!(env.untouched());
+        assert_eq!(rejections(&env), [(operation, "host_denied")]);
     }
 }
 

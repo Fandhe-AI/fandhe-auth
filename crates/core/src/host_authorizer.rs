@@ -287,7 +287,8 @@ pub enum AdminAction {
     Invite,
     /// 再招待。操作者自身を対象にした要求は、認可が許可しても [`authorize_admin_action_recorded`] が拒否する（`LIFE-40`）。
     Reinvite,
-    /// 停止。操作者自身を対象にした要求は、この口ではまだ拒否されない（`LIFE-39`・`LIFE-49`。#1874・#1882）。認可の側で拒否する。
+    /// 停止。操作者自身を対象にした要求は、認可が許可しても拒否する（`LIFE-39`・`LIFE-49`）。
+    /// 組織の管理者であることだけを理由に許可しない（`LIFE-49`）。
     Suspend,
     /// API Key の発行。
     IssueApiKey,
@@ -296,7 +297,8 @@ pub enum AdminAction {
     // 判別値を変えないため、既存の列挙子の後ろに足す（cargo-semver-checks の enum_no_repr_variant_discriminant_changed）。
     /// 再開。
     Resume,
-    /// 削除。操作者自身を対象にした要求は、この口ではまだ拒否されない（`LIFE-39`・`LIFE-49`。#1874・#1882）。認可の側で拒否する。
+    /// 管理者による削除。操作者自身を対象にした要求は、認可が許可しても拒否する（`LIFE-39`・`LIFE-49`）。
+    /// 組織の管理者であることだけを理由に許可しない（`LIFE-49`）。
     Delete,
     /// `actor` が、`resource`（API Key の scope の要素の文字列。内部 ID ではない）の権限を今持つか（`AMTH-19`）。
     ///
@@ -311,18 +313,15 @@ pub enum AdminAction {
 }
 
 impl AdminAction {
-    /// 操作者自身を対象にできない操作か。認可が許可しても拒否する（`LIFE-40`）。
+    /// 操作者自身を対象にできない操作か。認可が許可しても拒否する（`LIFE-39`・`LIFE-40`・`LIFE-49`）。
     /// wildcard を使わず、追加時に見直しを強いる。
-    // TODO(#1874)・TODO(#1882): 停止・削除の自己対象の拒否（`LIFE-39`・`LIFE-49`）はまだ無い。
     pub(crate) const fn forbids_self_target(self) -> bool {
         match self {
-            Self::Reinvite => true,
+            Self::Reinvite | Self::Suspend | Self::Delete => true,
             Self::Invite
-            | Self::Suspend
             | Self::IssueApiKey
             | Self::RevokeApiKey
             | Self::Resume
-            | Self::Delete
             | Self::DelegateApiKeyScope
             | Self::InviteAdministrator
             | Self::RevokeInvitation

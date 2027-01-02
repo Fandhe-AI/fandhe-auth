@@ -212,8 +212,7 @@ where
 
 /// 再認証・認可・人の確認を通ったときだけ、有効か停止中の本人を 1 回削除する。削除は戻せない。
 ///
-/// - 前提と誤りは [`suspend_principal_with_session`] と同じ。
-/// - 管理者が自分を対象にする削除は、まだ拒まない。TODO(#1874)
+/// - 前提と誤りは [`suspend_principal_with_session`] と同じ。自分を対象にする停止・削除は拒否する（`LIFE-49`）。
 pub(crate) async fn delete_principal_with_session<S, H, K, L, A, P>(
     sessions: &S,
     audit: &AdminAuditDeps<'_, H, K>,

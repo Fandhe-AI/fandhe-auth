@@ -261,6 +261,24 @@ fn life_40_self_reinvite_is_refused_even_when_the_host_allows() {
     }
 }
 
+#[test]
+fn life_49_self_suspend_and_delete_are_refused_even_when_the_host_allows() {
+    let allow = Ok(Decision::Allow);
+    for (act, op) in [
+        (AdminAction::Suspend, "suspend"),
+        (AdminAction::Delete, "delete"),
+    ] {
+        let got = run(allow, Some(Ok(())), "p", act, "p");
+        assert_refused(got, op, "self_target");
+        // 対照: 別の本人が対象なら通る。
+        assert_allowed(run(allow, Some(Ok(())), "p", act, "q"));
+        for (host, reason) in FAILURES {
+            let got = run(host, Some(Ok(())), "p", act, "p");
+            assert_refused(got, op, reason);
+        }
+    }
+}
+
 // 限界: 正規化しないので、表し方が違う同じ本人は検出しない。
 #[test]
 fn life_40_limit_differently_written_identifiers_are_not_detected() {
@@ -284,7 +302,7 @@ fn life_40_limit_differently_written_identifiers_are_not_detected() {
     }
 }
 
-// 停止・削除はここで固定しない（自己対象の拒否は #1874・#1882）。
+// 自己対象を拒否する操作は別の試験が見る。
 #[test]
 fn other_actions_ignore_equal_identifiers() {
     for (act, _) in ACTIONS {

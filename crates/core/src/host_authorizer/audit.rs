@@ -158,7 +158,7 @@ fn audited_event(operation: AdminAction, reason: AdminOperationRefusal, at_ms: i
 
 /// 組込み先に認可を 1 回問い、拒否は監査へ 1 件送ってから返す（`HOST-12`・`HOST-13`・`HOST-15`）。
 ///
-/// 許可でも、再招待で `actor` と `resource` が同じ文字列なら拒否する（`LIFE-40`）。再招待では両方を同じ形の本人の内部 ID で
+/// 許可でも、再招待・停止・削除で `actor` と `resource` が同じ文字列なら拒否する（`LIFE-40`・`LIFE-49`）。この 3 つは両方を同じ形の本人の内部 ID で
 /// 渡す（正規化しない。大文字小文字・前後の空白・UUID のハイフンの有無・符号化の違いは別の本人と扱い、検出できない）。許可は記録せず時計も読まない（`HOST-11`）。印は人の承認ではない（`HOST-16`）。
 /// 認可か送り先が応答しない間は `Pending` のままで、途中で捨てると記録の成否は分からないが、印は出ない。
 /// `HostAuthorizer::authorize` の直接の呼び出しは型で止められない。
