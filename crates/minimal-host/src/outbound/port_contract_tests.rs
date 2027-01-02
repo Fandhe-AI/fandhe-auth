@@ -273,6 +273,10 @@ fn serve(socket: TcpStream, destination: Ipv4Addr, shared: &Shared) -> io::Resul
     }
     let mut secured = Stream::new(&mut connection, &mut socket);
     while let Some(request) = read_request(&mut secured)? {
+        // 別の宛先の接続に載った要求には答えない（接続の取り違えを client の失敗にする）。
+        if host_of(&request.url) != Some(host.as_str()) {
+            return Ok(());
+        }
         let outcome = shared.state().outcomes.get(&request.url).copied();
         shared.record(request.url, destination);
         let message = match outcome {
