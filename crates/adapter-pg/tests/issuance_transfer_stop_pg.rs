@@ -13,14 +13,14 @@ use common::issuance_record_fault::{
     CODE_POINTS, REFRESH_POINTS, install_record_faults, set_fault,
 };
 use common::issuance_stop::{
-    CHILD_APP, OpOutcome, Route, hold, prepare, release, run_op, run_op_on, set_point,
-    wait_backends_gone, wait_parked,
+    CHILD_APP, OpOutcome, Route, hold, release, run_op, run_op_on, set_point, wait_backends_gone,
+    wait_parked,
 };
 use common::issuance_stop_run::{StopSignal, TRIALS, WAIT, state};
 use common::rand_secret;
 use common::transfer_stop_run::{
-    Env, SINK_BEFORE_WRITE, Store, record_of, run_transfer_child, run_transfer_route, store,
-    terminate_child_backends,
+    Env, SINK_BEFORE_WRITE, Store, prepare_linked, record_of, run_transfer_child,
+    run_transfer_route, store, terminate_child_backends,
 };
 use common::transfer_store::{
     Copied, committed_issuances, compare, config, reconcile, stored_copies, writer_pool,
@@ -35,6 +35,9 @@ fn copy(id: &str, route: &str, at_ms: i64) -> Copied {
         id: id.to_owned(),
         route: route.to_owned(),
         at_ms,
+        principal: b"p".to_vec(),
+        client: b"c".to_vec(),
+        lineage: "l".to_owned(),
     }
 }
 
@@ -55,6 +58,16 @@ fn reconcile_counts_missing_extra_and_mismatched() {
         counts(&[copy("a", "rotation", 1), copy("b", "rotation", 2)]),
         (0, 0, 1)
     );
+    let changes: [fn(&mut Copied); 3] = [
+        |c| c.principal = b"x".to_vec(),
+        |c| c.client = b"x".to_vec(),
+        |c| c.lineage = "x".to_owned(),
+    ];
+    for change in changes {
+        let mut stored = committed.to_vec();
+        change(&mut stored[0]);
+        assert_eq!(counts(&stored), (0, 0, 1));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -62,7 +75,7 @@ fn reconcile_counts_missing_extra_and_mismatched() {
 async fn sink_is_append_only_and_does_not_overwrite() {
     let env = Env::start().await;
     let seed = SecretString::new(rand_secret());
-    prepare(&env.pool, Route::Exchange, seed.expose()).await;
+    prepare_linked(&env.pool, Route::Exchange, seed.expose()).await;
     assert!(run_op(&env.pool, Route::Exchange, seed.expose()).await);
 
     assert_eq!(env.backfill().await, Ok(()));
@@ -99,6 +112,46 @@ async fn sink_is_append_only_and_does_not_overwrite() {
     env.stop().await;
 }
 
+/// 3 つの ID のどれが違っても、後送りは `Unknown` で上書きしない。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn a_differing_id_in_the_sink_is_not_overwritten() {
+    let env = Env::start().await;
+    let seed = SecretString::new(rand_secret());
+    prepare_linked(&env.pool, Route::Exchange, seed.expose()).await;
+    assert!(run_op(&env.pool, Route::Exchange, seed.expose()).await);
+    assert_eq!(env.backfill().await, Ok(()));
+
+    // 1 欄を書き換え、確かめた後は保存先を空にして入れ直す。
+    for sql in [
+        "UPDATE issuance_record_copies SET principal_id = '\\x01'",
+        "UPDATE issuance_record_copies SET client_id = '\\x01'",
+        "UPDATE issuance_record_copies SET lineage_id = gen_random_uuid()",
+    ] {
+        sqlx::query(sql)
+            .execute(&env.sink_admin)
+            .await
+            .expect("plant");
+        let planted = stored_copies(&env.sink_admin).await;
+        assert_eq!(env.backfill().await, Err(StoreError::Unknown), "{sql}");
+        assert!(
+            stored_copies(&env.sink_admin).await == planted,
+            "{sql}: overwritten"
+        );
+        assert_eq!(
+            compare(&env.pool, &env.sink_admin).await.counts(),
+            (0, 0, 1),
+            "{sql}"
+        );
+        sqlx::query("DELETE FROM issuance_record_copies")
+            .execute(&env.sink_admin)
+            .await
+            .expect("clear");
+        assert_eq!(env.backfill().await, Ok(()), "{sql}");
+    }
+    env.stop().await;
+}
+
 // ---------------------------------------------------------------- 保存先の遅れと停止
 
 /// 用意した 1 件を発行する。呼び出し全体の上限を超えたら不合格。所要時間は準備を含めない。
@@ -108,7 +161,7 @@ async fn issue(
     route: Route,
 ) -> (Result<OpOutcome, StoreError>, SecretString, Duration) {
     let seed = SecretString::new(rand_secret());
-    prepare(&env.pool, route, seed.expose()).await;
+    prepare_linked(&env.pool, route, seed.expose()).await;
     let started = Instant::now();
     let out = tokio::time::timeout(WAIT, run_op_on(store, store, route, seed.expose()))
         .await
@@ -261,7 +314,7 @@ async fn record_write_failure(route: Route, points: [&str; 2]) {
             assert_issues_ok(&env, &transferred, route).await;
 
             let seed = SecretString::new(rand_secret());
-            prepare(&env.pool, route, seed.expose()).await;
+            prepare_linked(&env.pool, route, seed.expose()).await;
             let before = state(&env.pool, route, seed.expose()).await;
             let stored = stored_copies(&env.sink_admin).await.len();
             set_fault(&env.pool, point, true).await;
