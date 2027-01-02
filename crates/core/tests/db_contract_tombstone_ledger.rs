@@ -1,4 +1,4 @@
-//! 墓標の台帳の型と操作の固定の列挙の確認（AUDB-68。名前は仮称で人の確認待ち）。
+//! 墓標の台帳と復元の世代の型と、操作の固定の列挙の確認（AUDB-68・ORST-1。名前は仮称で人の確認待ち）。
 //!
 //! 走査は `src/db_contract.rs` と `src/db_contract/*.rs` の `//` の行と末尾の試験 module を除いた部分の文字列の照合で、
 //! マクロ生成は見えない。対象が 0 件・見出しが無い形は失敗にする。
@@ -8,7 +8,7 @@ use fandhe_auth_core::db_contract::{
     CredentialId, LedgerActor, LedgerApplyError, LedgerChange, LedgerEntryError, LedgerEntryKind,
     LedgerHead, LedgerId, LedgerOperatorId, LedgerPage, LedgerReapplyBatch, LedgerReapplyReport,
     LedgerReceipt, LedgerRecord, LedgerSeq, LedgerTarget, LedgerWriterId, NewLedgerEntry,
-    PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
+    PrincipalId, RestoreGeneration, SigningKeyId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use std::fs;
@@ -17,6 +17,9 @@ use std::num::NonZeroU32;
 use std::task::{Context, Poll, Waker};
 
 const LEDGER_FILE: &str = "tombstone_ledger.rs";
+const GENERATION_FILE: &str = "generation.rs";
+const GENERATION_OPS: [&str; 2] = ["current_generation", "advance_generation"];
+const APPLIED_GENERATION_OPS: [&str; 1] = ["applied_generation"];
 const LEDGER_OPS: [&str; 3] = [
     "append_ledger_entry",
     "ledger_head",
@@ -341,16 +344,87 @@ fn sources() -> Vec<(String, String)> {
         .collect()
 }
 
-/// 台帳のファイルの `from` を `to` に置き換えた合成の入力。
-fn mutated(from: &str, to: &str) -> Vec<(String, String)> {
+/// `file` の `from` を `to` に置き換えた合成の入力。
+fn mutated_in(file: &str, from: &str, to: &str) -> Vec<(String, String)> {
     let mut files = sources();
-    let ledger = files
-        .iter_mut()
-        .find(|(f, _)| f == LEDGER_FILE)
-        .expect("ledger");
-    assert!(ledger.1.contains(from), "置き換え元が無い {from}");
-    ledger.1 = ledger.1.replace(from, to);
+    let target = files.iter_mut().find(|(f, _)| f == file).expect("file");
+    assert!(target.1.contains(from), "置き換え元が無い {from}");
+    target.1 = target.1.replace(from, to);
     files
+}
+
+fn mutated(from: &str, to: &str) -> Vec<(String, String)> {
+    mutated_in(LEDGER_FILE, from, to)
+}
+
+/// 世代の trait の操作は固定の列挙だけ（下げる口・任意の値にする口を足させない）。
+fn check_generation(files: &[(String, String)]) -> Result<(), String> {
+    let src = files
+        .iter()
+        .find(|(f, _)| f == GENERATION_FILE)
+        .map(|(_, s)| code(s))
+        .ok_or("世代のファイルが無い".to_string())?;
+    for (name, ops) in [
+        ("GenerationStore", &GENERATION_OPS[..]),
+        ("AppliedGenerationStore", &APPLIED_GENERATION_OPS[..]),
+    ] {
+        let found: Vec<String> = fns(trait_body(&src, name)?)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        if found != ops {
+            return Err(format!("操作の列挙が違う {name}={found:?}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn generation_starts_at_one_and_is_ordered() {
+    for bad in [i64::MIN, -1, 0] {
+        assert!(RestoreGeneration::new(bad).is_none(), "{bad}");
+    }
+    let one = RestoreGeneration::new(1).unwrap();
+    let max = RestoreGeneration::new(i64::MAX).unwrap();
+    assert_eq!((one.get(), max.get()), (1, i64::MAX));
+    assert!(one < max);
+}
+
+#[test]
+fn generation_ops_are_fixed() {
+    check_generation(&sources()).unwrap();
+}
+
+#[test]
+fn generation_scan_detects_violations() {
+    for (head, extra, name) in [
+        (
+            "    fn advance_generation(",
+            "lower_generation",
+            "GenerationStore",
+        ),
+        (
+            "    fn advance_generation(",
+            "put_generation",
+            "GenerationStore",
+        ),
+        (
+            "    fn applied_generation(",
+            "sync_applied_generation",
+            "AppliedGenerationStore",
+        ),
+    ] {
+        let files = mutated_in(
+            GENERATION_FILE,
+            head,
+            &format!("    fn {extra}(&self);\n{head}"),
+        );
+        let reason = check_generation(&files).expect_err("違反を検出できない");
+        assert!(reason.contains(extra) && reason.contains(name), "{reason}");
+    }
+    assert!(check_generation(&[]).is_err());
+    let empty = (GENERATION_FILE.to_string(), "// nothing".to_string());
+    assert!(check_generation(&[empty]).is_err());
 }
 
 fn violation(files: &[(String, String)]) -> String {
