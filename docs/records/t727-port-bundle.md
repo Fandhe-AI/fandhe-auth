@@ -114,6 +114,56 @@
 | `renew_value` の 1 回目のロックで行を写し、2 回目は旧い鍵の有無だけを見て写した行を書く | 9 回落ち、11 回は通ったまま。落ちた 9 回は全て `audb_2_…` の「失効した行が戻る」 |
 | `SourceClock` が読んだ値を共有の置き場に書いて読み直す | 1 回落ち（`clock`）、19 回は通ったまま |
 
+## 6/6 全体の実行（#5308）
+
+AI が流した事実の記録で、判定ではない。結果は〔モック〕〔仮想〕で、どの行も確定にしない（`ACPT-7`・`CG-2`）。
+
+- 流した commit: `660cc9b2c`（`main`。下の表は作業ツリーに変更が無い状態で流した）
+- 日付: 2027-01-02。rustc 1.100.0。手元の計算機（ほかの作業と共用。1 分の負荷の平均は 17〜32）
+- 出力は件数と終了コードだけを残す。ログは貼らない。
+
+### 依存ポートの名指し
+
+| コマンド（`cargo test --locked` に続ける指定） | 終了コード | 合格 / 不合格 / ignore / filtered out |
+|---|---|---|
+| `-p fandhe-auth-db-tests --lib` | 0 | 126 / 0 / 0 / 0 |
+| `-p fandhe-auth-db-tests --test port_contract -- --nocapture` | 0 | 25 / 0 / 0 / 0 |
+| `-p fandhe-auth-db-tests --test suite_entries` | 0 | 7 / 0 / 0 / 0 |
+| `-p fandhe-auth-db-tests --test port_duties` | 0 | 11 / 0 / 0 / 0 |
+| `-p fandhe-auth-minimal-host --lib -- port_contract port_concurrency session_value_race` | 0 | 5 / 0 / 0 / 228 |
+| `-p fandhe-auth-third-party-host --test port_contract` | 0 | 1 / 0 / 0 / 0 |
+| `-p fandhe-auth-third-party-host --test port_duties` | 0 | 4 / 0 / 0 / 0 |
+| `-p fandhe-auth-core --lib -- secret_provider outbound_http host_authorizer auth_event_sink ports` | 0 | 239 / 0 / 0 / 3248 |
+
+出力で名前と合格を確かめた試験: `lib7_host24_substitute_ports_go_into_the_port_bundle`・`host25_substitute_ports_answer_each_concurrent_call`・`host25_ports_require_send_and_sync`・`sess_16_threads_renew_one_old_value_once`・`audb_2_renewal_does_not_revive_a_revoked_session`・`lib11_host24_port_implementations_run_the_suites`。
+
+### 3 crate の全体
+
+| コマンド | 終了コード | 合格 / 不合格 / ignore |
+|---|---|---|
+| `cargo test --locked --no-fail-fast -p fandhe-auth-db-tests` | 0 | 1348 / 0 / 0 |
+| `cargo test --locked --no-fail-fast -p fandhe-auth-minimal-host` | 0 | 408 / 0 / 5 |
+| `cargo test --locked --no-fail-fast -p fandhe-auth-third-party-host` | 0 | 108 / 0 / 1 |
+
+ignore の 6 件は、別の試験が起こす子プロセスの入口か補助プロセスの入口である。落ちた試験は無く、流し直しもしていない。
+
+### ポートごとのケース数と変異
+
+`minimal-host` の束の件数は、`assert_clean` の後に件数を出す行を一時的に足して取った（コミットしていない）。不合格は全て 0。
+
+| 契約 | `auth_event_sink` | `clock`（実装 2 つ） | `rng` | `secret_provider` | `outbound_http` | `host_authorizer` | 合計 |
+|---|---|---|---|---|---|---|---|
+| 件数 | 4 | 2 + 2 | 6 | 8 | 8 | 5 | 35 |
+
+`db-tests` の `port_contract` の変異は `mutant=` 191 行で、`Detected` 190、`Survived` 1（`clock/ResetsAfter(10000)`。時計の巻き戻りの `A2`。[t718-usage-limits.md](./t718-usage-limits.md) の 4 章）。
+
+### 流していないもの・限界
+
+- PostgreSQL の参照実装（保存先の契約で、依存ポートではない）と `make test`（workspace 全体）。
+- 実際の名前解決と本番の TLS。
+- 欠けた構成がコンパイル失敗になる試験（道具の承認 #6358 と試験 #6359 は、流した時点で open）。
+- 限界は上の各節と [t718-usage-limits.md](./t718-usage-limits.md) の 4 章。
+
 ## 残り
 
 - 代替アダプターを束に載せる: 乱数・秘密（#5304）、外向き通信・イベント（#5305）、認可（#5306）。全ポートの並行（#5307）、結果の記録（#5308）。
@@ -127,3 +177,4 @@
 - 2027-01-01 の追記（上の行は記録した時点のもの。#5305）: `AuthEventSink` の入口と、外向き通信・イベントの束への追加は入った（上の 3/6）。`AuthEvent` を作る口を公開するかは未決のままで、残りの種別を確かめるにはその決定か、ほかの公開の操作が要る。
 - 2027-01-01 の追記（上の行は記録した時点のもの。#5306）: 認可は束に載せた（上の 4/6）。残りは全ポートの並行（#5307）と結果の記録（#5308）。
 - 2027-01-02 の追記（上の行は記録した時点のもの。#5307）: 全ポートの並行は入った（上の 5/6）。残りは結果の記録（#5308）。
+- 2027-01-02 の追記（上の行は記録した時点のもの。#5308）: 全体を流した結果は上の 6/6 に記録した。残りは欠けた構成の試験（#6358・#6359）と、`AuthEvent` を作る口を公開するかの未決。
