@@ -76,6 +76,16 @@ commit の後・転送の前に止まった発行は、後送りの前に業務�
 - `ops_registry_pg` は負荷の下で約 27 分かかった（2 件成功）。
 - `issuance_transfer_stop_pg` は試験名で分けて流した。
 
+`origin/main`（`d22c4a272`。#8416 の本人の削除を含む）を取り込んだ後に流し直した。
+
+| コマンド | 結果 |
+| --- | --- |
+| `make test-ci-1`・`make test-ci-2`・`make lint`・`make check` | 終了コード 0 |
+| `issuance_transfer_restore_pg`（5 件。件数は上の表と同じ）・`issuance_transfer_await_pg`・`principal_state_pg`・`ledger_first_pg` | 終了コード 0 |
+| `API_BASELINE_REV=origin/main make api-diff` | 未検証（`cargo-public-api` がこの環境に無く、終了コード 2）。この段の `core` の変更は doc だけ |
+
+取り込みの後に、adapter-pg のほかの Docker の試験は流し直していない。
+
 ## 見ていないこと
 
 - 保存先の側の復元、並行の発行と復元の組み合わせ、実物の追記専用の保存先。
