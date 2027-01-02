@@ -43,6 +43,8 @@ pub enum GenerationAdvance {
 /// - 業務の DB と別に置き、DB の復元で値が減らない（`ORST-1`。保存先の条件は `ORST-2`）。
 /// - 本番の保存先は `TASK-559` で扱い、製品は組込み先が選ぶ。ローカルのディレクトリの開発用の実装を本番に使わない。
 /// - 既定の実装を置かない（`HOST-23`）。
+/// - 最初の値は、この契約の外の明示の準備の手順で作る（Claude の案。担当と追跡先は未定）。読み取りや進める操作の中で自動では作らない。
+///   一度作った保存先を失った後に、初期値で作り直さない（`ORST-1`・`ORST-17`）。
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::{GenerationAdvance, GenerationStore, RestoreGeneration, StoreError};
