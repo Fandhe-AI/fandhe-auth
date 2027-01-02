@@ -42,6 +42,7 @@ impl DpopCheck {
             DpopCheck::Signature => "dpop-d7-signature",
             DpopCheck::Htm => "dpop-d8-htm",
             DpopCheck::Htu => "dpop-d9-htu",
+            DpopCheck::Nonce => "dpop-d10-nonce",
             DpopCheck::Iat => "dpop-d11-iat",
             DpopCheck::Ath => "dpop-d12-ath",
             DpopCheck::CnfJkt => "dpop-d13-cnf-jkt",
@@ -81,7 +82,7 @@ mod tests {
     use super::super::test_support::base;
     use super::*;
 
-    const ALL_ERRORS: [DpopError; 13] = [
+    const ALL_ERRORS: [DpopError; 14] = [
         DpopError::HeaderCount,
         DpopError::MalformedJwt,
         DpopError::RequiredClaims,
@@ -91,6 +92,7 @@ mod tests {
         DpopError::Signature,
         DpopError::Htm,
         DpopError::Htu,
+        DpopError::Nonce,
         DpopError::Iat,
         DpopError::Ath,
         DpopError::CnfJkt,
@@ -137,10 +139,10 @@ mod tests {
     #[test]
     fn agcr_27_words_are_distinct() {
         let mut words: Vec<&str> = all_checks().iter().map(|c| c.response_word()).collect();
-        assert_eq!(words.len(), 13);
+        assert_eq!(words.len(), 14);
         words.sort_unstable();
         words.dedup();
-        assert_eq!(words.len(), 13);
+        assert_eq!(words.len(), 14);
     }
 
     #[test]

@@ -123,3 +123,85 @@ N4 と N6 が `secr_9_unkeyed_nonce_mac_is_detected`、N5 が `avlb_28_shared_no
 | --- | --- | --- | --- |
 | 条件の読み替え（口の契約と契約テスト） | | | |
 | N4〜N6 の検査の範囲 | | | |
+
+## 3/8 nonce の無い proof の拒否（#1302）
+
+根拠: `AGCR-25`（検査 D10）・`AGCR-27`・`AGCR-23`・`AGCR-56`、RFC 9449 の 8 章。
+
+### 受け入れ条件と試験（代替の口。〔モック〕の範囲）
+
+「誤りと `DPoP-Nonce` ヘッダが返る」は、本体が HTTP の応答を作らないため（`LIB-1`）、`error` の値・ヘッダ名・載せる値を型で返すことと読んだ（Claude の案）。
+
+| 条件 | 試験（`dpop/d10_tests.rs` ほか） |
+| --- | --- |
+| nonce の無い proof は `use_dpop_nonce` | `agcr_25_proofs_without_nonce_are_rejected_100_times` |
+| 次の nonce が組で返る | `agcr_25_returned_nonce_is_the_current_step_value` |
+| 合わない値も同じ誤り | `agcr_25_wrong_nonce_is_rejected_with_a_new_one` |
+| 今と 1 つ前の区切りは通る | `agcr_25_current_and_previous_step_nonce_pass_the_check` |
+| 拒否で `jti` を消費しない | `agcr_23_nonce_rejection_does_not_consume_jti` |
+| 口の失敗は拒否で nonce を返さない | `agcr_25_mac_failure_rejects_without_nonce_or_record` |
+| 失敗応答の記録と文字集合（`AGCR-27`） | `failure_record`（D10 の 2 件）・`agcr_27_charset_check_flags_a_broken_nonce_header` |
+
+- 掛ける場所はトークンエンドポイントだけ。順は D8・D9・D11（資源は D12・D13）→ D10 → D14。外す設定は無い
+- 「無い」だけでなく「合わない」も拒否する（でたらめな値を受理しないため）
+- 提示された `nonce` は `ProofClaims` が `SecretString` で持つ（`SECR-10`・`SECR-30`）。D10 の比較の直前に本番の `expose()` を 1 件足した（`dpop/verifier.rs` の `check_with_ports`。一覧の行も追加）。この行は**未承認**（下の表）
+- 発行する側は本体が `IssuedDpopNonce` を返し、値の取り出しは組込み先が行う。口の呼び出しは 1 要求で最大 3 回（合わない nonce のとき）。通信を伴う実装は、試行の制限と打ち切り時間を前提にする
+
+### 実行した版・コマンド・結果（2027-01-02）
+
+版は commit `812994ac4`。
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-core --locked --lib dpop::` | 325 件合格（終了コード 0） |
+| `make lint`・`make check`・`make build` | いずれも終了コード 0（版は 1 つ前の commit `f5f684706`） |
+
+commit `5ade1875d`（D10 の比較を検証の段の中へ移した。振る舞いは変えていない）で流し直した結果: `cargo test -p fandhe-auth-core --locked` は 4902 件合格、`cargo clippy`（core・全 target・全 feature・`-D warnings`）と `cargo fmt --check` は終了コード 0。
+`make test` は 1 回の実行では完走していない（commit `f5f684706` で 1700 秒の時間切れ。残りの crate は分けて流して合格）。
+
+確かめの変更（戻し、コミットしていない）はいずれも `d10_tests` が失敗した（終了コード 101）: (a) D10 の分岐を外す、(b) 不一致を一致として扱う、(c) D14 の記録を D10 の前に置く。
+
+提示された `nonce` と試験の記録の値を `SecretString` に改めた後（この追記を含む commit の内容）の結果: `cargo test -p fandhe-auth-core --locked` は 4902 件合格、`cargo clippy`（core・全 target・全 feature・`-D warnings`）・`make lint`・`make check`・`make build` は終了コード 0。`make test` は流していない。
+
+### 組込み先への申し送り（RFC 9449 の 8 章・8.2）
+
+`/token` は HTTP 400 で返し、`DPoP-Nonce` は 1 個だけ付け、応答をキャッシュさせない（例: `no-store`）。ブラウザの client には `Access-Control-Expose-Headers` に `DPoP-Nonce` が要る。
+
+### 残り
+
+- 負の試験（#1303）、要求し直しと開始の要求（#1304）、複数インスタンス（#1305）、DB への書き込み（#1306）、`jti` の再使用（#1307）
+- 成功の応答で次の nonce を渡すこと（未着手。要否は未定）
+- 走査の表の `verify_nonce` の行の見直しの契機「nonce を本番へつなぐとき」は、`mod dpop` が本番の入口に未接続のため当たらないと読む（Claude の読み）
+
+### 取り出しの一覧の変更（承認は未取得）
+
+様式は `task-515-expose-paths.md` の 4/4。承認の欄は人だけが書く。
+
+| 欄 | 内容 |
+|---|---|
+| 基準と対象のコミット | 基準は `81d62b991`。対象は `e81787747`（一覧の行と `expose()` を足したコミット）。main の取り込みで一覧の行が変わったら取り直す |
+| 変わる行 | `crates/core/src/dpop/verifier.rs`・`impl<C, R, N, P> DpopPorts<C, R, N, P> / fn check_with_ports`・`expose`・0 → 1 |
+| 区分 | 追加 |
+| 用途 | 照合 |
+| 取り出しが要る理由 | 照合の口 `verify_nonce` が `&str` を受け、この引数は走査の表（`HAPR-9`）で認められた行（番号 320）のまま変えないため |
+| 取り出した値の行き先 | 比較だけ。拒否の型は値を運ばない（`failure_record`・`agcr_25_claim_extraction_of_nonce`） |
+| `make secret-expose` の結果 | 終了コード 0・呼び出しの総数 232 |
+
+| 欄 | 記入 |
+|---|---|
+| 判定 | |
+| 承認した人の役割 | |
+| 指名の根拠 | |
+| 承認日（UTC） | |
+| 承認したコミット | |
+| 記録の参照 | |
+| AI・自動処理による承認 | |
+
+### 人の判定
+
+| 項目 | 判定 | 判定した人 | 日付 |
+| --- | --- | --- | --- |
+| 「返る」の読み | | | |
+| Figure 2 の扱い | | | |
+| D10 の固定の語と型の名前 | | | |
+| 資源で nonce を求めるか（P11） | | | |

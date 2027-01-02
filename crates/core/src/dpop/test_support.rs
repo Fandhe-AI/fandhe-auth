@@ -6,6 +6,8 @@ use std::pin::pin;
 use std::sync::Mutex;
 use std::task::{Context, Waker};
 
+use fandhe_auth_secret::SecretString;
+
 use super::DpopError;
 use super::compact::check_compact_jwt;
 use super::d6_tests::{jwk_with, q};
@@ -19,6 +21,7 @@ use super::signature::{
     Es256VerifyPort, SignatureRejected, SignedProof, UNCOMPRESSED_POINT_LEN, verify_proof_signature,
 };
 use super::thumbprint::Sha256Port;
+use super::verifier::PortCheckError;
 
 // 試験の値は `limits` に宣言した初期値から取る（AGCR-26。本番の定数ではない）。
 pub(super) const MAX: usize = INITIAL_MAX_PROOF_LEN;
@@ -53,18 +56,27 @@ pub(super) fn jwt(h: &[u8], p: &[u8], s: &[u8]) -> String {
     format!("{}.{}.{}", enc(h), enc(p), enc(s))
 }
 
-pub(super) type Members = Vec<(String, String)>;
+/// 名前と値の字句。デバイスコードと nonce が入るので、値は `SecretString` で持つ（SECR-10・SECR-29）。
+pub(super) type Members = Vec<(String, SecretString)>;
+
+pub(super) fn member(k: &str, v: String) -> (String, SecretString) {
+    (k.to_string(), SecretString::new(v))
+}
 
 pub(super) fn put(m: &mut Members, k: &str, v: &str) {
     match m.iter_mut().find(|e| e.0 == k) {
-        Some(e) => e.1 = v.to_string(),
-        None => m.push((k.to_string(), v.to_string())),
+        Some(e) => e.1 = SecretString::new(v.to_string()),
+        None => m.push(member(k, v.to_string())),
     }
 }
 
 pub(super) fn json(m: &Members, i: usize) -> String {
     let sp = if i.is_multiple_of(2) { "" } else { " " };
-    let mut parts: Vec<String> = m.iter().map(|(k, v)| format!("\"{k}\":{sp}{v}")).collect();
+    // 組み立てのときだけ取り出す。
+    let mut parts: Vec<String> = m
+        .iter()
+        .map(|(k, v)| format!("\"{k}\":{sp}{}", v.expose()))
+        .collect();
     if !parts.is_empty() {
         let n = i % parts.len();
         parts.rotate_left(n);
@@ -141,15 +153,15 @@ impl Proof {
 
 pub(super) fn base(i: usize) -> Proof {
     let header = vec![
-        ("typ".to_string(), q("dpop+jwt")),
-        ("alg".to_string(), q("ES256")),
-        ("jwk".to_string(), jwk_of(i, 32, 32, "")),
+        member("typ", q("dpop+jwt")),
+        member("alg", q("ES256")),
+        member("jwk", jwk_of(i, 32, 32, "")),
     ];
     let payload = vec![
-        ("jti".to_string(), q(&format!("id-{i}"))),
-        ("htm".to_string(), q("POST")),
-        ("htu".to_string(), q("https://example.test/t")),
-        ("iat".to_string(), (1_700_000_000 + i).to_string()),
+        member("jti", q(&format!("id-{i}"))),
+        member("htm", q("POST")),
+        member("htu", q("https://example.test/t")),
+        member("iat", (1_700_000_000 + i).to_string()),
     ];
     let sig = (0..64).map(|k| ((i * 31 + k * 7) % 256) as u8).collect();
     Proof {
@@ -201,6 +213,23 @@ pub(super) fn run_d7(p: &Proof) -> Result<SignedProof, DpopError> {
 
 pub(super) fn signed(p: &Proof) -> SignedProof {
     run_d7(p).expect("D7")
+}
+
+/// nonce なしで出し、返った nonce を載せた同じ `jti` の proof を出し直す（RFC 9449 §8）。
+///
+/// nonce なしが通ったら失敗にする。`use_dpop_nonce` 以外の拒否はそのまま返す。
+pub(super) fn with_nonce<T>(
+    p: &Proof,
+    mut submit: impl FnMut(&SignedProof) -> Result<T, PortCheckError>,
+) -> Result<T, PortCheckError> {
+    match submit(&signed(p)) {
+        Ok(_) => panic!("accepted without nonce"),
+        Err(PortCheckError::UseDpopNonce(next)) => {
+            let again = p.clone().p("nonce", &q(next.value().expose()));
+            submit(&signed(&again))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// SHA-256 の代わりの試験用の口。受けた入力を記録する（暗号ではない）。

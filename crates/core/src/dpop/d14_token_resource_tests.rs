@@ -15,7 +15,9 @@ use super::nonce_mac::{NonceMacError, NonceMacPort};
 use super::public_url::{PublicUrlError, PublicUrlResolver, RequestPath, TrustedPublicUrl};
 use super::rejection::{DpopRejection, ProofPlace};
 use super::replay::{RecordOutcome, ReplayKey, ReplayStore, ReplayStoreError, check_jti_once};
-use super::test_support::{MemStore, Proof, base, enc, limits, rec, run, signed, window};
+use super::test_support::{
+    MemStore, Proof, base, enc, limits, rec, run, signed, window, with_nonce,
+};
 use super::thumbprint::{Sha256Port, key_thumbprint};
 use super::verifier::{DpopPorts, PortCheckError, ProofRequest, ProofSite};
 use super::{DpopCheck, DpopError};
@@ -301,20 +303,22 @@ fn agcr_23_ports_token_replay_100_all_refused() {
     let ports = ports();
     let path = RequestPath::new("/token").unwrap();
     let go = |i: usize| {
-        let s = signed(&at_now(base(i).p("htu", &q(TOKEN_URL))));
+        let p = at_now(base(i).p("htu", &q(TOKEN_URL)));
         let req = ProofRequest {
             method: "POST",
             path: &path,
             client_id: "client-a",
             site: ProofSite::TokenEndpoint,
         };
-        run(ports.check_with_ports(&s, &req, limits(), &rec()))
+        with_nonce(&p, |s| {
+            run(ports.check_with_ports(s, &req, limits(), &rec()))
+        })
     };
     for i in 0..100 {
         assert!(go(i).is_ok(), "{i}");
     }
     for i in 0..100 {
-        assert_eq!(go(i).unwrap_err(), PortCheckError::ReplayRefused);
+        assert!(matches!(go(i), Err(PortCheckError::ReplayRefused)));
     }
 }
 
@@ -341,6 +345,6 @@ fn agcr_23_ports_resource_replay_100_all_refused() {
         assert!(go(i).is_ok(), "{i}");
     }
     for i in 0..100 {
-        assert_eq!(go(i).unwrap_err(), PortCheckError::ReplayRefused);
+        assert!(matches!(go(i), Err(PortCheckError::ReplayRefused)));
     }
 }

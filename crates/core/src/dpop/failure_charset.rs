@@ -5,12 +5,13 @@
 //! 取り出しは fail-closed: 型板の接頭辞と接尾辞を外した残り全部を説明とし、型板に合わない面は違反として数える。
 //!
 //! 限界: 英小文字・数字・`-`・`_` だけの短い写しは拾えない（値の写しは 3/4 の走査と `&'static str` の語が担う）。
-//! 対象は試験専用の模型で、組込み先の実際の応答ではない（LIB-1）。D10 は対象外（TASK-429）。
+//! 対象は試験専用の模型で、組込み先の実際の応答ではない（LIB-1）。
+//! `DPoP-Nonce` は説明ではないので、`use_dpop_nonce` の応答にちょうど 1 個あることと値の形だけを見る。
 //! 出力に説明の本文を出さない（SECR-11）。合格は AGCR-27 を満たした証拠ではない（ACPT-7）。
 
 use super::DpopCheck;
 use super::failure_record::RecordedFailure;
-use super::rejection::ProofPlace;
+use super::rejection::{DpopRejection, ProofPlace};
 use super::response_word::FIXED_WORD_MAX_LEN;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +26,8 @@ pub(super) enum Violation {
     BadLength,
     MissingCheckId,
     Unparseable,
+    /// `DPoP-Nonce` の欠け・重複・形の違い・ほかの種類での出現。
+    NonceHeader,
 }
 
 /// 値を持たない違反の記録。
@@ -84,6 +87,15 @@ fn extract_body<'a>(body: &'a str, expected_error: Option<&str>) -> Extracted<'a
     Ok((DescShape::Body, desc))
 }
 
+/// `DPoP-Nonce` の規則を満たすか。値は 43 文字の base64url（MAC の 32 バイト）。
+fn nonce_header_ok(r: &RecordedFailure) -> bool {
+    if r.kind != DpopRejection::UseDpopNonce {
+        return r.nonces.is_empty();
+    }
+    matches!(r.nonces.as_slice(), [v] if v.expose().len() == 43
+        && v.expose().bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+}
+
 pub(super) fn check_description(check: DpopCheck, desc: &str) -> Vec<Violation> {
     let mut v = vec![];
     if !desc
@@ -116,6 +128,9 @@ pub(super) fn charset_findings(records: &[RecordedFailure]) -> (Vec<CharsetFindi
                 violation,
             });
         };
+        if !nonce_header_ok(r) {
+            push(DescShape::Header, Violation::NonceHeader);
+        }
         let descs = extract_descriptions(r);
         if descs.is_empty() {
             push(DescShape::Body, Violation::Unparseable);

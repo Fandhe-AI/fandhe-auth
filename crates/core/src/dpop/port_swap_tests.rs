@@ -1,6 +1,7 @@
 //! 4 つの口の差し替えを `check_with_ports` 越しに流す試験（TASK-777 5/6。AGCR-56 の (a)(c)(d) と D14）。
 //! 流すのは今つながっている区分（D8・D9・D11〜D14）だけ。件数 100 は spec の操作の値を引くだけで、要件の値の決定ではない。
-//! (b) の検査は `limits`（`limits_tests`）、D1〜D7・D10 の区分はここでは流さない（`docs/records/task-777-dpop-ports.md`）。
+//! (b) の検査は `limits`（`limits_tests`）、D1〜D7 の区分はここでは流さない（`docs/records/task-777-dpop-ports.md`）。
+//! D10 は nonce を載せ直して通すだけで、拒否の試験は `d10_tests` が持つ。
 //! 成功は受理ではない（ACPT-7）。
 
 use super::DpopError;
@@ -9,7 +10,7 @@ use super::port_fakes::{
     fresh_material,
 };
 use super::public_url::RequestPath;
-use super::test_support::{base, limits, run, signed};
+use super::test_support::{base, limits, run, with_nonce};
 use super::verifier::{DpopPorts, PortCheckError, ProofRequest, ProofSite};
 use super::verifier_tests::StubSha;
 use crate::ports::fixed::FixedClock;
@@ -54,15 +55,20 @@ fn check(p: &Ports, i: usize) -> Result<(), PortCheckError> {
         path: &path,
         site: ProofSite::TokenEndpoint,
     };
-    run(p.check_with_ports(&signed(&base(i)), &req, limits(), &StubSha)).map(|_| ())
+    with_nonce(&base(i), |s| {
+        run(p.check_with_ports(s, &req, limits(), &StubSha)).map(|_| ())
+    })
 }
 
 /// 100 件が全て同じ拒否になること。
-fn all_rejected(make: impl Fn(usize) -> (Ports, Handles), expect: PortCheckError) -> Vec<Handles> {
+fn all_rejected(
+    make: impl Fn(usize) -> (Ports, Handles),
+    expect: fn(&PortCheckError) -> bool,
+) -> Vec<Handles> {
     (0..N)
         .map(|i| {
             let (p, h) = make(i);
-            assert_eq!(check(&p, i), Err(expect), "case {i}");
+            assert!(matches!(check(&p, i), Err(e) if expect(&e)), "case {i}");
             h
         })
         .collect()
@@ -78,8 +84,12 @@ fn agcr_56_positive_control_and_replay_rejected() {
             good_url(),
         );
         assert!(check(&p, i).is_ok(), "case {i}");
-        assert_eq!((calls(&h.key), calls(&h.store)), (1, 1));
-        assert_eq!(check(&p, i), Err(PortCheckError::ReplayRefused), "case {i}");
+        // 口の呼び出しは、nonce なしの発行 1 回と、載せ直しの検証 1 回。
+        assert_eq!((calls(&h.key), calls(&h.store)), (2, 1));
+        assert!(
+            matches!(check(&p, i), Err(PortCheckError::ReplayRefused)),
+            "case {i}"
+        );
     }
 }
 
@@ -94,7 +104,7 @@ fn agcr_56_a_clock_outside_window_rejects_before_other_ports() {
                 good_url(),
             )
         },
-        PortCheckError::Proof(DpopError::Iat),
+        |e| matches!(e, PortCheckError::Proof(DpopError::Iat)),
     );
     assert!(
         hs.iter()
@@ -110,7 +120,7 @@ fn agcr_56_c_missing_nonce_mac_key_rejects_without_recording() {
     ] {
         let hs = all_rejected(
             |i| build(at(i), MemoryReplayStore::new(), mk(), good_url()),
-            PortCheckError::NonceUnavailable,
+            |e| matches!(e, PortCheckError::NonceUnavailable),
         );
         assert!(hs.iter().all(|h| calls(&h.store) == 0));
     }
@@ -133,7 +143,7 @@ fn agcr_56_d_wrong_or_unresolvable_public_url_rejects() {
                     u,
                 )
             },
-            PortCheckError::Proof(DpopError::Htu),
+            |e| matches!(e, PortCheckError::Proof(DpopError::Htu)),
         );
         assert!(
             hs.iter()
@@ -152,7 +162,10 @@ fn agcr_23_store_failures_reject_and_do_not_consume() {
                 ConfiguredNonceMac::present(fresh_material()),
                 good_url(),
             );
-            assert_eq!(check(&p, i), Err(PortCheckError::ReplayRefused), "case {i}");
+            assert!(
+                matches!(check(&p, i), Err(PortCheckError::ReplayRefused)),
+                "case {i}"
+            );
             assert_eq!(calls(&h.store), 1);
             // 未消費: 失敗した呼び出しは何も記録しない（AGCR-23）。
             assert_eq!(calls(&h.recorded), 0, "case {i}");

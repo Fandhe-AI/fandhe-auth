@@ -1,6 +1,6 @@
 //! DPoP の失敗応答の本文とヘッダを記録する試験専用の仕組み（TASK-430 2/4・AGCR-27）。
 //!
-//! 役割: D1〜D14（D10 は TASK-429）の各負の場合を本物の検査関数に通し、失敗の対外の種類と固定の語から
+//! 役割: D1〜D14 の各負の場合を本物の検査関数に通し、失敗の対外の種類と固定の語から
 //! 応答の模型（本文・ヘッダ）を組み立てて記録する。あわせて、試験が発行・送信した秘密値の一覧を作る。
 //! 3/4・4/4 がこの記録に走査と文字集合の検査を掛ける。
 //!
@@ -25,13 +25,19 @@ use super::htu::check_htu;
 use super::iat::check_iat;
 use super::jwk::check_jwk;
 use super::method::check_htm;
-use super::rejection::{DpopRejection, ProofPlace};
+use super::port_fakes::{
+    ConfiguredNonceMac, ConfiguredPublicUrl, MemoryReplayStore, fresh_material,
+};
+use super::public_url::RequestPath;
+use super::rejection::{DPOP_NONCE_HEADER, DpopRejection, ProofPlace};
 use super::replay::check_jti_once;
 use super::signature::{UNCOMPRESSED_POINT_LEN, verify_proof_signature};
 use super::test_support::{
-    Exact, MAX, MAX_JTI, MemStore, Proof, base, enc, rec, run, signed, window,
+    Exact, MAX, MAX_JTI, MemStore, Proof, base, enc, limits, rec, run, signed, window,
 };
+use super::verifier::{DpopPorts, PortCheckError, ProofRequest, ProofSite};
 use super::{DpopCheck, DpopError};
+use crate::ports::fixed::FixedClock;
 
 /// 試験が発行・送信する秘密値の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,13 +114,15 @@ pub(super) fn issued_kinds(reg: &IssuedSecrets) -> Vec<IssuedKind> {
     reg.iter().map(|(k, _)| *k).collect()
 }
 
-/// 失敗応答の模型。秘密値を持たない。
+/// 失敗応答の模型。秘密値は `nonces`（`DPoP-Nonce` の値）だけで、`SecretString` で持つ（`Debug` は持たせない）。
 pub(super) struct RecordedFailure {
     pub(super) check: DpopCheck,
     pub(super) place: ProofPlace,
     pub(super) kind: DpopRejection,
     pub(super) body: String,
     pub(super) headers: Vec<(&'static str, String)>,
+    /// `DPoP-Nonce` のヘッダの値。1 要素が 1 ヘッダ。
+    pub(super) nonces: Vec<SecretString>,
     /// 応答ではない参考の面（内部の文言・`Debug`）。組込み先がログに出しうる面として走査に掛ける。
     pub(super) internal: Vec<String>,
 }
@@ -150,6 +158,7 @@ pub(super) fn render_failure_with(
         kind,
         body,
         headers,
+        nonces: vec![],
         internal: vec![err.to_string(), format!("{err:?}"), format!("{err:#?}")],
     }
 }
@@ -166,6 +175,11 @@ impl RecordedFailure {
     pub(super) fn response_texts(&self) -> Vec<String> {
         let mut v = vec![self.body.clone()];
         v.extend(self.headers.iter().map(|(n, val)| format!("{n}: {val}")));
+        v.extend(
+            self.nonces
+                .iter()
+                .map(|n| format!("{DPOP_NONCE_HEADER}: {}", n.expose())),
+        );
         v
     }
 }
@@ -191,6 +205,16 @@ impl FailureLog {
         };
         assert_eq!(err.check(), expected, "wrong check at {place:?}");
         self.records.push(render_failure(err, place));
+    }
+
+    /// D10 の負の場合。次の nonce を `DPoP-Nonce` のヘッダに載せて記録する。
+    pub(super) fn record_nonce<T>(&mut self, outcome: Result<T, PortCheckError>) {
+        let Err(PortCheckError::UseDpopNonce(next)) = outcome else {
+            panic!("D10 negative case did not return use_dpop_nonce");
+        };
+        let mut r = render_failure(DpopError::Nonce, ProofPlace::TokenEndpoint);
+        r.nonces.push(next.value().clone());
+        self.records.push(r);
     }
 
     pub(super) fn checks_covered(&self) -> Vec<DpopCheck> {
@@ -242,7 +266,34 @@ pub(super) fn d6_proof_string(i: usize, reg: &IssuedSecrets) -> String {
     p.h("jwk", &jwk).render()
 }
 
-/// 各区分の負の場合を本物の検査関数に通して記録する。D10 は無い（TASK-429）。
+/// D10 の 2 件（nonce なし・合わない nonce）を `/token` の検証の段に通す。
+fn run_nonce_cases(reg: &IssuedSecrets, log: &mut FailureLog) {
+    let ports = DpopPorts::new(
+        FixedClock::new(1_700_000_000_000),
+        MemoryReplayStore::new(),
+        ConfiguredNonceMac::present(fresh_material()),
+        ConfiguredPublicUrl::new("https://example.test", &["/t"]),
+    );
+    let path = RequestPath::new("/t").expect("path");
+    let req = ProofRequest {
+        method: "POST",
+        path: &path,
+        client_id: "client-a",
+        site: ProofSite::TokenEndpoint,
+    };
+    let code = q(issued(reg, IssuedKind::DeviceCode).expose());
+    let proof = with_codes(0, reg);
+    for p in [proof.clone(), proof.p("nonce", &code)] {
+        log.record_nonce(run(ports.check_with_ports(
+            &signed(&p),
+            &req,
+            limits(),
+            &rec(),
+        )));
+    }
+}
+
+/// 各区分の負の場合を本物の検査関数に通して記録する。D10 は `/token` だけ（開始の要求は #1304）。
 pub(super) fn run_negative_cases(reg: &IssuedSecrets) -> FailureLog {
     let mut log = FailureLog::default();
     let token = issued(reg, IssuedKind::AccessToken);
@@ -329,5 +380,6 @@ pub(super) fn run_negative_cases(reg: &IssuedSecrets) -> FailureLog {
             log.record(DpopCheck::CnfJkt, place, check_cnf_jkt(&sp, None, &rec()));
         }
     }
+    run_nonce_cases(reg, &mut log);
     log
 }
