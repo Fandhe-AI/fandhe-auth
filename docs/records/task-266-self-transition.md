@@ -45,3 +45,19 @@
 
 ## 確認結果
 
+
+`origin/main` の `c22c72a57` を取り込んだ `e77708e20` の上で 2027-01-02 に実行した（以後の変更はこの節だけ）。
+
+| コマンド | 終了コード | 件数・範囲 |
+|---|---|---|
+| `cargo build --workspace --locked` | 0 | |
+| `cargo test -p fandhe-auth-core --locked --no-fail-fast` | 0 | 4885 件成功・失敗 0・対象外 2。走査 `ledger_write_paths_scan`・`important_operation_gate_scan`・`host_authorizer_fail_closed` を含む |
+| `cargo test --workspace --exclude fandhe-auth-core --exclude fandhe-auth-db-tests --locked --no-fail-fast` | 0 | 2605 件成功・失敗 0・対象外 500（PostgreSQL 等の要る試験を含み、流していない） |
+| `cargo test -p fandhe-auth-db-tests`（分けて実行） | 下記 | `--no-fail-fast` の全体は 595 秒で打ち切り（124。そこまで失敗 0）。打ち切りの時点で残った `session_renewal_tokens_fake` 以降の 13 の試験対象を `--test` で流して 0（94 件）。`--doc` は 0（14 件） |
+| `make lint` | 0 | |
+| `make check` の各段（`scripts/check.sh` の順のコマンドを 1 つずつ） | 全て 0 | `make check` 1 回は時間の上限で打ち切られ、通しでは未確認 |
+| `make secret-scan` | 0 | 検出 0 件 |
+| `cargo semver-checks -p <crate> --baseline-rev c22c72a57 --release-type minor`（core・db-tests） | 0・0 | 版の更新は要らないという判定。版は変えていない |
+
+未検証: `make api-diff`（`cargo-public-api` が無く 2。署名の変化は見ていない）・`make test` の 1 回の通し・PostgreSQL の要る試験・CI。
+`make test-ci-1` は 2 回とも 595 秒で打ち切り、上の分けた実行に替えた。
